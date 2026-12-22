@@ -122,7 +122,8 @@ def _snapshot(db, registry, settings, day, actor, staff_id, patient_scope, allow
         if estimated:
             guessed.add(key)
     for key, spans in worked.items():       # two residents seen at once took that time once
-        shared_seconds[key] += sum(b - a for a, b in _intervals(spans)) * 60
+        worked[key] = [(a * 60, b * 60) for a, b in _intervals(spans)]
+        shared_seconds[key] += sum(b - a for a, b in worked[key])
     jobs = []
     for key, group in groups.items():
         first, item = group[0]
@@ -162,7 +163,8 @@ def _snapshot(db, registry, settings, day, actor, staff_id, patient_scope, allow
                      "kinds": list(dict.fromkeys(r["kind"] for r, _ in group)),
                      "service_seconds": service + shared_seconds[key],
                      "estimated": key in guessed or any(r["planned_minutes"] is None for r, _ in group),
-                     "walk_seconds": item["walk_minutes"] * 60, "position": item["position"]})
+                     "walk_seconds": item["walk_minutes"] * 60, "position": item["position"],
+                     "worked": worked.get(key, [])})
         if draft:
             jobs[-1].update(locked=locked, urgent=draft["urgent"] in ids, new=ids[0] < 0,
                             preferred=any(any(p[:3]) for p in wishes), preferences=wishes,
@@ -255,7 +257,8 @@ def _fit(cursor, job, travel, busy):
         if "buffer_seconds" in job:
             # A stored appointment has minute precision. Never round a late arrival down into its window.
             begin = (begin + 59) // 60 * 60
-        finish = begin + job["service_seconds"]
+        # The stop cannot be left before the work already recorded there had ended.
+        finish = max([begin + job["service_seconds"], *(b for _, b in job["worked"])])
         depart_site = finish + walk + job.get("buffer_seconds", 0)
         if begin > job["upper"]:
             return None
@@ -266,7 +269,7 @@ def _fit(cursor, job, travel, busy):
 
 
 def _public(job):
-    return {key: value for key, value in job.items() if key not in ("position", "lower", "upper", "preferences")}
+    return {key: value for key, value in job.items() if key not in ("position", "lower", "upper", "preferences", "worked")}
 
 
 def _calculate(data, settings, controls, deadline):
@@ -317,7 +320,7 @@ def _calculate(data, settings, controls, deadline):
         for job in data["jobs"]:
             if job["id"] not in active and job["start_time"]:
                 booked = _seconds(job["start_time"])
-                busy.append((booked, booked + job["service_seconds"]))
+                busy += [(booked, booked + job["service_seconds"]), *job["worked"]]
         if data.get("draft") and not controls["fixed"]:
             fixed = dict(controls, fixed=True)
 
@@ -352,7 +355,13 @@ def _itinerary(data, controls, deadline, matrix, jobs, excluded, reservations, *
     mode, manual = controls["mode"], controls["minutes"]
     start, close, rest = controls["start"], controls["end"], controls["rest"]
     busy = _intervals(reservations + ([rest] if rest else []))
+    worked = {job["id"]: job["worked"] for job in jobs if job["worked"]}
     stops, legs = [], []
+
+    def blocked(own=None):
+        """Recorded work at one stop occupies the staff member for every other stop and drive."""
+        spans = [span for vid, work in worked.items() if vid != own for span in work]
+        return _intervals(busy + spans) if spans else busy
 
     def exclude(job, reason):
         excluded.extend({"visit_id": vid, "key": job["key"], "reason": reason} for vid in job["visit_ids"])
@@ -379,7 +388,7 @@ def _itinerary(data, controls, deadline, matrix, jobs, excluded, reservations, *
         if cost is None:
             raise ValueError("route_failed")
         duration, metres = cost
-        depart = _leave(cursor, duration, busy)
+        depart = _leave(cursor, duration, blocked())
         leg(base, duration, metres, depart, destination)
         previous, cursor = base, depart + duration
 
@@ -397,13 +406,14 @@ def _itinerary(data, controls, deadline, matrix, jobs, excluded, reservations, *
                 reasons[job["id"]] = "unreachable"
                 continue
             drive, distance = cost
-            fitted = _fit(cursor, job, drive, busy)
+            taken = blocked(job["id"])
+            fitted = _fit(cursor, job, drive, taken)
             if not fitted:
                 reasons[job["id"]] = "window" if job["start_time"] else "availability"
                 continue
             depart, arrival, begin, finish, leave = fitted
             home = matrix.cost(target, base)[0] if matrix else (manual[-1] * 60 if len(jobs) == 1 else 0)
-            if _leave(leave, home, busy) + home > limit:
+            if _leave(leave, home, taken) + home > limit:
                 reasons[job["id"]] = "return_limit"
                 continue
             # Avoid starting an untimed visit that would make the next appointment impossible.
@@ -448,7 +458,7 @@ def _itinerary(data, controls, deadline, matrix, jobs, excluded, reservations, *
             urgent_at = begin
         stops.append(job if probe else {**_public(job), "car_arrival": _clock(arrived), "arrival": _clock(begin),
                       "finish": _clock(finish), "leave": _clock(leave), "travel_seconds": drive,
-                      "distance_m": distance, "wait_seconds": begin - arrived - job["walk_seconds"]})
+                      "distance_m": distance, "wait_seconds": finish - arrived - job["walk_seconds"] - job["service_seconds"]})
         previous, cursor = job["position"], leave
         jobs.remove(job)
     if not stops:

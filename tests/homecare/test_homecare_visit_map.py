@@ -550,6 +550,24 @@ class VisitMapTest(VisitMapCase):
         stop, = self.plan()["stops"]
         self.assertEqual((stop["visit_ids"], stop["service_seconds"]), ([waiting], 70 * 60))
 
+    def test_shared_stop_is_not_left_before_the_completed_resident_was_finished(self):
+        self.facility(self.a, self.b)
+        done, waiting = self.visit(self.a, "10:00", minutes=30), self.visit(self.b, "10:00", minutes=5)
+        visits.update(self.db, self.registry, done, {"status": "done", "actual_start_time": "10:15",
+                                                     "actual_end_time": "10:45"}, actor=self.actor, expected_version=1)
+        plan = self.plan()
+        stop, = plan["stops"]
+        self.assertEqual((stop["visit_ids"], stop["arrival"], stop["finish"]), ([waiting], "09:45", "10:45"))
+        self.assertEqual((stop["service_seconds"], plan["totals"]["service_seconds"]), (35 * 60, 35 * 60))
+        self.assertEqual(plan["totals"]["wait_seconds"], stop["wait_seconds"])
+        self.assertNotIn("worked", stop)
+
+    def test_work_recorded_at_one_stop_blocks_the_visits_elsewhere(self):
+        job = {"walk_seconds": 0, "lower": 0, "upper": 86400, "service_seconds": 600, "worked": []}
+        span = (10 * 3600 + 900, 10 * 3600 + 2700)
+        self.assertEqual(homecare_local_route._fit(10 * 3600, job, 300, [span])[0], span[1])
+        self.assertEqual(homecare_local_route._fit(10 * 3600, {**job, "worked": [span]}, 300, [])[3], span[1])
+
     def test_errand_elsewhere_at_the_same_time_is_not_part_of_the_facility_stop(self):
         self.facility(self.a, self.b)
         vid = self.visit(self.a, "10:00")
