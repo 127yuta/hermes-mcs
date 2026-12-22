@@ -441,7 +441,24 @@ def _plan_row(db, project_id, message_id):
                       (project_id, message_id)).fetchone()
 
 
-def _priority_reprocess_sql(db, limit, generation, *, exclude=(), now=None):
+def _runnable_scope_sql(project_ids, job='j'):
+    """Apply the same project, permission and pause gates before each bounded read.
+
+    Checking only after LIMIT lets the very same paused or inaccessible rows
+    take every priority slot, even while a full backlog blocks the bulk walk.
+    As in mcs_queries.paused, an unreadable latest control means paused.
+    """
+    from mcs_queries import SEMANTIC_CONTROL_KIND
+    scope = "" if project_ids is None else f"AND {job}.project_id IN (SELECT value FROM json_each(?)) "
+    args = [] if project_ids is None else [json.dumps(sorted(project_ids))]
+    denied = ','.join('?' for _ in _limits.DENIED_REASONS)
+    return (scope + f"AND COALESCE(p.fetch_reason,'') NOT IN ({denied}) "
+            "AND COALESCE((SELECT ctl.content IS 'running' FROM artifacts ctl INDEXED BY idx_artifacts_lookup "
+            f"WHERE ctl.kind=? AND ctl.project_id={job}.project_id ORDER BY ctl.artifact_id DESC LIMIT 1),1) ",
+            (*args, *_limits.DENIED_REASONS, SEMANTIC_CONTROL_KIND))
+
+
+def _priority_reprocess_sql(db, limit, generation, *, exclude=(), now=None, project_ids=None):
     """The bounded priority candidate query itself.
 
     It returns post IDs only (message_id, project_id, parent_id); bodies are
@@ -454,6 +471,7 @@ def _priority_reprocess_sql(db, limit, generation, *, exclude=(), now=None):
     import patient_priority
     import semantic_qc
     recent_sql, recent_params = semantic_qc.qc_scope_sql(now) if now is not None else ('1', ())
+    scope, params = _runnable_scope_sql(project_ids)
     return db.execute(
         'WITH candidate AS (SELECT m.message_id,m.project_id,m.parent_id,m.posted_at_ts FROM fetch_jobs j '
         'JOIN patients p ON p.project_id=j.project_id AND COALESCE(p.is_archived,0)=0 '
@@ -463,7 +481,7 @@ def _priority_reprocess_sql(db, limit, generation, *, exclude=(), now=None):
         'JOIN messages m ON m.project_id=j.project_id AND COALESCE(m.parent_id,m.message_id)=+j.message_id '
         "WHERE j.kind=? AND j.state IN ('pending','done','failed') " + _limits.NOT_RETIRED_SQL +
         "AND j.project_id NOT IN (SELECT value FROM json_each(?)) "
-        f"AND {recent_sql} "
+        f"AND {recent_sql} {scope}"
         "AND COALESCE(CASE WHEN json_valid(j.payload) THEN ("
         "(json_type(j.payload,'$.execution_contract')='integer' "
         "AND json_extract(j.payload,'$.execution_contract')=1 "
@@ -490,11 +508,11 @@ def _priority_reprocess_sql(db, limit, generation, *, exclude=(), now=None):
         'SELECT m.message_id,m.project_id,m.parent_id FROM ranked m WHERE m.patient_rank<=? '
         'ORDER BY ' + patient_priority.latest_activity_sql('m.project_id') + ' DESC,m.project_id ASC,'
         'm.posted_at_ts DESC,m.message_id DESC LIMIT ?',
-        (JOB_KIND, json.dumps(list(exclude)), *recent_params, _HASH64_GLOB, generation, CURRENT_VERSION,
+        (JOB_KIND, json.dumps(list(exclude)), *recent_params, *params, _HASH64_GLOB, generation, CURRENT_VERSION,
          generation, _limits.PRIORITY_ROWS_PER_PATIENT, limit)).fetchall()
 
 
-def _stub_reprocess_sql(db, limit, generation, *, exclude=()):
+def _stub_reprocess_sql(db, limit, generation, *, exclude=(), project_ids=None):
     """Posts whose stored summary is a no-claims stub of an earlier summary meaning
     generation, with their thread job not yet adopted under ``generation``.
 
@@ -507,18 +525,19 @@ def _stub_reprocess_sql(db, limit, generation, *, exclude=()):
     readers see, and a kept summary is never adopted, so it would hold a slot
     on every pass. The later row's meta stays unread for the same reason.
     ``exclude`` names patients already at their daily cap."""
+    scope, params = _runnable_scope_sql(project_ids)
     return db.execute(
         'SELECT DISTINCT ' + _limits.PLAN_ROW_COLUMNS + ' FROM artifacts a '
         'JOIN messages m ON m.project_id=a.project_id AND m.message_id=a.message_id '
         'JOIN fetch_jobs j ON j.kind=? AND j.project_id=m.project_id '
         'AND j.message_id=COALESCE(m.parent_id,m.message_id) '
-        'LEFT JOIN patients p ON p.project_id=m.project_id '
+        'JOIN patients p ON p.project_id=m.project_id '
         f'WHERE {ledger_schema.summary_stub_where("a.")} '
         "AND NOT EXISTS (SELECT 1 FROM artifacts later WHERE later.kind='semantic_summary' "
         "AND later.project_id=a.project_id AND later.message_id=a.message_id "
         "AND later.artifact_id>a.artifact_id) "
         "AND j.state IN ('pending','done','failed') " + _limits.NOT_RETIRED_SQL +
-        "AND m.project_id NOT IN (SELECT value FROM json_each(?)) "
+        f"AND m.project_id NOT IN (SELECT value FROM json_each(?)) {scope}"
         "AND COALESCE(CASE WHEN json_valid(j.payload) THEN "
         "json_extract(j.payload,'$.execution_generation') ELSE NULL END,'')!=? "
         # the same review marker as the active-patient slice: a job this
@@ -531,7 +550,7 @@ def _stub_reprocess_sql(db, limit, generation, *, exclude=()):
         "AND (m.body_state IS NULL OR m.body_state='full') "
         "AND m.body_text IS NOT NULL AND m.body_text!='' "
         'ORDER BY m.message_id DESC LIMIT ?',
-        (JOB_KIND, json.dumps(list(exclude)), generation, generation, limit)).fetchall()
+        (JOB_KIND, json.dumps(list(exclude)), *params, generation, generation, limit)).fetchall()
 
 
 def _mark_priority_reviewed(ledger, key, generation):
@@ -567,21 +586,13 @@ def _reprocess_backlog(db, now, project_ids=None):
 
     A legacy notification-free job is never selected, so it is not counted:
     only the bulk scan re-seeds it, and counting it would stop that scan."""
-    from mcs_queries import SEMANTIC_CONTROL_KIND
     from semantic_due_selection import _REPROCESS_LAST_SQL, selectable_version_sql
-    scope = "" if project_ids is None else "AND project_id IN (SELECT value FROM json_each(?)) "
-    args = [] if project_ids is None else [json.dumps(sorted(project_ids))]
-    # Apply the same permission boundary as patient verification, before the cap.
-    denied = ','.join('?' for _ in _limits.DENIED_REASONS)
-    # The most recent control wins, including an unreadable value (paused by default).
+    scope, params = _runnable_scope_sql(project_ids, 'fetch_jobs')
     return db.execute(
-        "SELECT COUNT(*) FROM (SELECT 1 FROM fetch_jobs WHERE kind=? AND state='pending' "
+        "SELECT COUNT(*) FROM (SELECT 1 FROM fetch_jobs LEFT JOIN patients p ON p.project_id=fetch_jobs.project_id "
+        "WHERE kind=? AND state='pending' "
         f"AND next_try<=? AND ({_REPROCESS_LAST_SQL})=1 AND {selectable_version_sql()} {scope}"
-        "AND NOT EXISTS (SELECT 1 FROM patients p WHERE p.project_id=fetch_jobs.project_id "
-        f"AND p.fetch_reason IN ({denied})) "
-        "AND COALESCE((SELECT a.content IS 'running' FROM artifacts a WHERE a.kind=? "
-        "AND a.project_id=fetch_jobs.project_id ORDER BY a.artifact_id DESC LIMIT 1),1) LIMIT ?)",
-        (JOB_KIND, now, *args, *_limits.DENIED_REASONS, SEMANTIC_CONTROL_KIND, _limits.REPROCESS_BACKLOG_MAX)).fetchone()[0]
+        "LIMIT ?)", (JOB_KIND, now, *params, _limits.REPROCESS_BACKLOG_MAX)).fetchone()[0]
 
 
 def _reprocess_next_day(now):
@@ -977,14 +988,16 @@ def _reprocess_pass(ledger, cfg, *, limit, deadline, live):
                     if patient_limit and count >= patient_limit)
     stub_rows, stub_scan_skip = (_priority_reprocess_rows(
         ledger.db, min(priority_limit, 32), generation, priority_deadline,
-        query=lambda db, size, gen: _stub_reprocess_sql(db, size, gen, exclude=capped))
+        query=lambda db, size, gen: _stub_reprocess_sql(
+            db, size, gen, exclude=capped, project_ids=scfg['project_ids']))
         if adopt and priority_limit else ([], None))
     # Active patients keep their whole read slice: a stub row this pass cannot
     # plan (patient cap, hold) must not take their place on every pass; the
     # planned replays of both together stay within the priority half.
     priority_rows, priority_scan_skip = (_priority_reprocess_rows(
         ledger.db, min(priority_limit, 32), generation, priority_deadline,
-        query=lambda db, size, gen: _priority_reprocess_sql(db, size, gen, exclude=capped, now=now))
+        query=lambda db, size, gen: _priority_reprocess_sql(
+            db, size, gen, exclude=capped, now=now, project_ids=scfg['project_ids']))
         if adopt and priority_limit else ([], None))
     priority_rows = [*stub_rows, *priority_rows]
     priority_planned, priority_sources, priority_seen = [], {}, set()

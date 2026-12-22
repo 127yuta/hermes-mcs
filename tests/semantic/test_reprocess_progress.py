@@ -523,9 +523,9 @@ def test_a_pass_leaves_patients_at_their_cap_out_of_the_priority_read(store, mon
     excluded = []
     sql = semantic_reprocess._priority_reprocess_sql
 
-    def spy(db, limit, generation, *, exclude=(), now=None):
+    def spy(db, limit, generation, *, exclude=(), now=None, project_ids=None):
         excluded.append(list(exclude))
-        return sql(db, limit, generation, exclude=exclude, now=now)
+        return sql(db, limit, generation, exclude=exclude, now=now, project_ids=project_ids)
 
     monkeypatch.setattr(semantic_reprocess, '_priority_reprocess_sql', spy)
     first = drain.reprocess_step(store, cfg, limit=4)
@@ -534,6 +534,38 @@ def test_a_pass_leaves_patients_at_their_cap_out_of_the_priority_read(store, mon
     second = drain.reprocess_step(store, cfg, limit=4)
     assert excluded[-1] == [1] and second['priority_processed'] == 1
     assert json.loads(_job(store, 3, 2)['payload'])['execution_generation'] == _generation()
+
+
+@pytest.mark.parametrize('block', ['permission', 'scope', 'paused', 'invalid_control'])
+def test_unavailable_project_cannot_keep_the_only_priority_slot(store, monkeypatch, block):
+    _patient(store, 2)
+    _save(store, 3)
+    for mid in (1, 2):
+        _save(store, mid, 2)
+    drain.reprocess_step(store, UNCAPPED, limit=8)
+    _make_stale(store, 3)
+    _make_stale(store, 1, 2)
+    with store.db:
+        if block == 'permission':
+            store.db.execute("UPDATE patients SET fetch_reason='access_revoked' WHERE project_id=1")
+        elif block in ('paused', 'invalid_control'):
+            store.db.execute("INSERT INTO artifacts(kind,project_id,content,created_at) VALUES('semantic_control',1,?,0)",
+                             ('paused' if block == 'paused' else 'broken',))
+        for mid, pid in ((3, 1), (1, 2)):
+            store.db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,meta,created_at) "
+                             "VALUES('semantic_summary',?,?,'{}',?,0)", (pid, mid, '{"output_overlong":1}'))
+    scope = [2] if block == 'scope' else None
+    for query in (semantic_reprocess._priority_reprocess_sql, semantic_reprocess._stub_reprocess_sql):
+        assert [row['message_id'] for row in query(store.db, 1, _generation(), project_ids=scope)] == [1]
+        assert not query(store.db, 1, _generation(), project_ids=[])
+    monkeypatch.setattr(semantic_reprocess_limits, 'REPROCESS_BACKLOG_MAX', 1)
+    cfg = _cfg(loop_mode='off', project_ids=scope, reprocess_daily_job_limit=0, reprocess_patient_daily_limit=0)
+    blocked = tuple(_job(store, 3))
+    report = drain.reprocess_step(store, cfg, limit=2)
+    assert report['cap_backlog'] == 1 and report['priority_processed'] == 1
+    assert tuple(_job(store, 3)) == blocked
+    assert json.loads(_job(store, 1, 2)['payload'])['execution_generation'] == semantic_runtime.execution_generation(
+        semantic_policy.runtime_config(cfg)[0])
 
 
 def test_priority_read_finds_thread_jobs_through_the_thread_index(store):
