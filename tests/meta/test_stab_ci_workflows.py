@@ -10,7 +10,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = [ROOT / ".github/workflows" / name
-             for name in ("ci.yml", "release-notes.yml", "main-sync.yml", "main-check.yml", "pr-review-signal.yml")]
+             for name in ("ci.yml", "fresh-install.yml", "release-notes.yml", "main-sync.yml",
+                          "main-check.yml", "pr-review-signal.yml")]
 
 
 def _jobs(text):
@@ -48,6 +49,27 @@ def test_ci_has_a_macos_lane_with_the_pinned_actions():
         assert pin in jobs["pytest-macos"]
     assert 'python-version: "3.14"' in jobs["pytest-macos"]
     assert "python3 ci/run_pytest_groups.py macos" in jobs["pytest-macos"]
+
+
+def test_fresh_install_bounds_pr_concurrency_but_preserves_both_modes_and_runtime_paths():
+    text = (ROOT / ".github/workflows/fresh-install.yml").read_text()
+    events = text.split("\npermissions:", 1)[0]
+    assert "tags: ['v*']" in events and "  schedule:" in events and "  workflow_dispatch:" in events
+    assert events.count("    paths:") == 1
+    paths = events.split("\n  pull_request:\n", 1)[1].split("\n  schedule:", 1)[0].split("    paths:\n", 1)[1]
+    patterns = [line.strip().removeprefix("- ").strip("'") for line in paths.splitlines()]
+    assert {"install.sh", "deployment/**", "scripts/**", "mcs/**", "mcs_standalone/**", "adapters/**",
+            "hermes_plugin/**", "lineworks_adapter/**", "pyproject.toml", ".github/workflows/fresh-install.yml"} <= set(patterns)
+    exclusions = {pattern for pattern in patterns if pattern.startswith("!")}
+    assert exclusions == {"!scripts/development/**", "!scripts/diagnostics/**", "!scripts/evaluation/**",
+                          "!mcs/views/local_chat/**/*.js", "!mcs/views/local_chat/**/*.css",
+                          "!mcs/views/local_chat/**/*.html"}
+    for pattern in exclusions:
+        assert patterns.index(pattern.split("/")[0][1:] + "/**") < patterns.index(pattern)
+    install = _jobs(text)["install"]
+    assert "mode: [standalone, hermes]" in install and "fail-fast: false" in install
+    assert "max-parallel: ${{ github.event_name == 'pull_request' && 1 || 2 }}" in install
+    assert install.index("- name: block real services") < install.index("- name: preflight")
 
 
 def test_parallel_test_lanes_keep_diagnostics_and_pinned_dependency_caches():
