@@ -67,7 +67,7 @@
     "batchTimes",
     "bindDebouncedSearch",
     "bindDirectoryArrows",
-    "bindFilterEscape",
+    "bindDisclosureEscape",
     "bindReadButton",
     "boardTools",
     "captureTabStripFocus",
@@ -702,7 +702,7 @@
      "$",
      "bindDebouncedSearch",
      "bindDirectoryArrows",
-     "bindFilterEscape",
+     "bindDisclosureEscape",
      "el",
      "helpSequence",
      "icon"
@@ -757,7 +757,7 @@
      "$",
      "bindDebouncedSearch",
      "bindDirectoryArrows",
-     "bindFilterEscape"
+     "bindDisclosureEscape"
     ],
     "app.js": [
      "closeDetailByReader",
@@ -2911,6 +2911,7 @@
     "emptyRow",
     "endedPatientVisits",
     "expandRow",
+    "extraScreenMenu",
     "facilityOptionsRevision",
     "facilityScopeChoices",
     "focusOperator",
@@ -3079,6 +3080,7 @@
      "batchNow",
      "batchStep",
      "batchTimes",
+     "bindDisclosureEscape",
      "bindReadButton",
      "boardTools",
      "card",

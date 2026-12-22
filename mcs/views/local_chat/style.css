@@ -356,9 +356,21 @@ button.chip:hover { filter: brightness(.96); }
    the left edge, where right-aligning the popup to the button cuts it off. */
 .nav-other summary, .patient-filters summary { list-style: none; }
 .nav-other summary::-webkit-details-marker, .patient-filters summary::-webkit-details-marker { display: none; }
-.nav-other-list { --focus: #075fcc; position: absolute; right: 0; top: calc(100% + 8px); z-index: 45; min-width: min(11rem, 100%); max-width: 100%; max-height: 55dvh; overflow: auto; padding: 6px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--ink); box-shadow: 0 12px 36px #00000029; }
-.nav-other-list button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 8px 12px; border-radius: var(--radius-sm); text-align: left; font-size: var(--fs-sm); }
-.nav-other-list button:hover, .nav-other-list button[aria-current="page"] { color: var(--accent-ink); background: var(--accent-soft); }
+.nav-other-list {
+  --focus: #075fcc; position: absolute; right: 0; top: calc(100% + 8px); z-index: 45;
+  width: min(16rem, 100%); max-height: 55dvh; overflow: auto; overscroll-behavior: contain; scroll-padding-block: 6px;
+  padding: 6px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--ink);
+  box-shadow: 0 12px 36px #00000029;
+}
+.nav-other-list :is(button, summary) { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 8px 12px; border-radius: var(--radius-sm); text-align: left; font-size: var(--fs-sm); }
+.nav-other-list :is(button, summary):hover, .nav-other-list button[aria-current="page"] { color: var(--accent-ink); background: var(--accent-soft); }
+.nav-group > summary { font-weight: 650; cursor: pointer; }
+.nav-group > summary .icon:last-child { margin-inline-start: auto; width: 16px; height: 16px; }
+.nav-group[open] > summary .icon:last-child { transform: rotate(180deg); }
+.nav-group[open] > summary, .nav-group:has([aria-current="page"]) > summary { color: var(--accent-ink); }
+.nav-group-items { margin: 0 0 6px 21px; padding-inline-start: 6px; border-inline-start: 2px solid var(--line); }
+.nav-group-items .icon { display: none; }
+.nav-group-items button[aria-current="page"] { font-weight: 650; }
 .hc-scope { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: var(--fs-xs); }
 .hc-account { position: relative; flex: none; min-width: 0; color: white; }
 .hc-account-summary {
@@ -666,7 +678,10 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   .hc-modes > .selected, .hc-modes > .selected:hover, .nav-other > summary[aria-current="page"] { background: var(--accent-soft); color: var(--accent-ink); }
   .hc-modes > button .icon, .nav-other > summary .icon { display: block; width: 19px; height: 19px; }
   .nav-other > summary { width: 100%; height: 100%; }
-  .nav-other-list { top: auto; right: 4px; bottom: calc(100% + 10px); min-width: min(11rem, 94vw); }
+  .nav-other-list {
+    top: auto; right: 4px; bottom: calc(100% + 10px); width: min(17rem, 94vw);
+    max-height: min(24rem, calc(100dvh - 100% - 20px));
+  }
   .nav-badge { position: absolute; top: 0; right: 1px; min-width: 17px; padding: 0; background: none; font-size: 0; }
   .nav-badge::after { content: attr(data-count); display: block; padding: 2px 4px; border-radius: 6px; font-size: .6875rem; line-height: 1.25; color: var(--warn-ink); background: var(--warn-bg); }
 }
@@ -703,7 +718,6 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   .hc-modes > .selected, .hc-modes > .selected:hover, .nav-other > summary[aria-current="page"] { background: var(--accent-soft); color: var(--accent-ink); }
   .hc-modes > button .icon, .nav-other > summary .icon { display: block; width: 19px; height: 19px; }
   .nav-other > summary { width: 100%; height: 100%; }
-  .nav-other-list { top: auto; right: 4px; bottom: calc(100% + 10px); min-width: min(11rem, 94vw); }
   .nav-badge { position: absolute; top: 0; right: 1px; min-width: 17px; padding: 0; background: none; font-size: 0; }
   .nav-badge::after { content: attr(data-count); display: block; padding: 2px 4px; border-radius: 6px; font-size: .6875rem; line-height: 1.25; color: var(--warn-ink); background: var(--warn-bg); }
   .page-head { container: patient-bar / inline-size; min-height: var(--head-h); padding-block: 1px; gap: 2px 5px; border-bottom: 1px solid var(--line); }

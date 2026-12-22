@@ -1980,10 +1980,10 @@ const pickList = pairs => {const select = el("select"); for (const [value, text]
 
 hcScreens.register("patients", {label: "患者", order: 40, show: options => showPatientsScreen(options), available: () => true,
   listKind: () => hc.enabled ? "unified" : "mcs"});
-hcScreens.register("facilities", {label: "施設", order: 60, show: () => showFacilities(), available: () => hc.enabled, listKind: "hc"});
+hcScreens.register("facilities", {label: "施設", order: 60, navGroup: "care", show: () => showFacilities(), available: () => hc.enabled, listKind: "hc"});
 hcScreens.register("visits", {label: "訪問", order: 50, show: options => showDay(options.date || hc.day || siteToday()),
   available: () => hc.enabled, listKind: "hc"});
-hcScreens.register("office", {label: "事業所", order: 80, show: showOffice, available: () => hc.enabled});
+hcScreens.register("office", {label: "事業所", order: 80, navGroup: "office", show: showOffice, available: () => hc.enabled});
 
 const LEGACY_MODE_MAP = {
   mcs: {screen: "patients", view: "mcs"}, pharmacy: {screen: "patients", view: "register"},
@@ -2117,6 +2117,45 @@ function navButton(definition) {
   };
   return button;
 }
+// Group only the screens that passed the registry's visibility checks. A single choice stays one tap away.
+function extraScreenMenu(extras) {
+  const labels = new Map([
+    ["care", ["訪問・在宅連携", "visits"]],
+    ["medicine", ["薬局・処方", "notes"]],
+    ["office", ["事業所・配信・運用", "office"]],
+  ]);
+  const groups = new Map();
+  for (const screen of extras) {
+    const key = labels.has(screen.navGroup) ? screen.navGroup : screen;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(screen);
+  }
+  const other = el("details", null, "nav-other"), summary = el("summary", "その他");
+  summary.prepend(icon("more"));
+  const list = el("div", null, "nav-other-list");
+  for (const [key, screens] of groups) {
+    const current = screens.some(screen => screen.key === hc.mode);
+    if (current) summary.setAttribute("aria-current", "page");
+    if (screens.length === 1) {
+      list.append(navButton(screens[0]));
+      continue;
+    }
+    const [label, symbol] = labels.get(key);
+    const toggle = el("summary", null, "", icon(symbol), el("span", label), icon("chevron"));
+    const group = el("details", null, "nav-group", {name: "hc-nav-group", open: current}, toggle,
+      el("div", null, "nav-group-items", screens.map(navButton)));
+    bindDisclosureEscape(group);
+    list.append(group);
+  }
+  other.append(summary, list);
+  // On a short screen the previous group's collapse can leave the new title above the menu.
+  other.addEventListener("toggle", () => {
+    if (!other.open || list.scrollHeight <= list.clientHeight) return;
+    const group = list.querySelector(".nav-group[open]");
+    if (group) list.scrollTop = group.offsetTop - list.firstElementChild.offsetTop;
+  }, true);
+  return other;
+}
 function renderScreenNav() {
   const box = $("hc-modes");
   box.replaceChildren();
@@ -2126,15 +2165,7 @@ function renderScreenNav() {
   const primary = visible.length <= 5 ? visible : primaryKeys.map(key => visible.find(definition => definition.key === key)).filter(Boolean);
   const extras = visible.filter(definition => !primary.includes(definition));
   for (const definition of primary) box.append(navButton(definition));
-  if (extras.length) {
-    const other = el("details", null, "nav-other"), summary = el("summary", "その他");
-    summary.prepend(icon("more"));
-    const list = el("div", null, "nav-other-list");
-    if (extras.some(definition => definition.key === hc.mode)) summary.setAttribute("aria-current", "page");
-    for (const definition of extras) list.append(navButton(definition));
-    other.append(summary, list);
-    box.append(other);
-  }
+  if (extras.length) box.append(extraScreenMenu(extras));
   markMode(hc.mode);
   if (!hc.navLoaded) refreshNavBadges();
 }

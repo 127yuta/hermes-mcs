@@ -110,10 +110,10 @@ function boardTools(label, ...controls) {
   const toggle = el("summary", null, "button", icon("filter"), el("span", label),
     el("span", "適用中", "board-tools-state", {hidden: true}), icon("chevron"));
   const tools = el("details", null, "board-options", toggle, el("div", null, "board-tools-content", controls));
-  bindFilterEscape(tools);
+  bindDisclosureEscape(tools);
   return tools;
 }
-function bindFilterEscape(tools) {
+function bindDisclosureEscape(tools) {
   tools.addEventListener("keydown", event => {
     if (!tools.open || event.key !== "Escape" || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
     event.preventDefault();

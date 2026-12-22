@@ -697,6 +697,6 @@ async function showCooperationScreen(options = {}) {
   hcMain(page);
 }
 hcScreens.register("pharmacy.cooperation", {
-  label: "在宅協力", order: 66, nav: true, available: () => hc.enabled && hc.meta.modules?.some(module => module.name === "pharmacy"),
+  label: "在宅協力", order: 66, navGroup: "care", available: () => hc.enabled && hc.meta.modules?.some(module => module.name === "pharmacy"),
   listKind: "none", show: options => showCooperationScreen(options)
 });

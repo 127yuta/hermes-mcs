@@ -312,7 +312,7 @@ const livePatientSearch = bindDebouncedSearch($("patient-search"),
   () => listedQuery != null && samePatientQuery(listedQuery) ? listedQuery : null,
   () => document.body.dataset.listKind === "mcs" ? previewMcsPatients() : loadHcPatients({searchMode: "input"}),
   {delay: 120, enabled: remotePatientPreview});
-bindFilterEscape($("patient-filters"));
+bindDisclosureEscape($("patient-filters"));
 bindDirectoryArrows($("patient-browser"), (current, down) => {
   const list = $("patients"), search = $("patient-search");
   if (livePatientSearch.composing() || list.getAttribute("aria-busy") || (document.body.dataset.listKind === "mcs" &&

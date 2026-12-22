@@ -420,4 +420,4 @@ async function showSummaries() {
   }
   await load();
 }
-hcScreens.register("summary", {label: "まとめ配信", order: 70, show: () => showSummaries(), available: () => Boolean(hc.summary), listKind: "none"});
+hcScreens.register("summary", {label: "まとめ配信", order: 70, navGroup: "office", show: () => showSummaries(), available: () => Boolean(hc.summary), listKind: "none"});

@@ -1299,6 +1299,42 @@ async function checkScreenRegistryAndHash() {
   const extraKeys = overflow ? overflow.querySelectorAll("button").map(node => node.screenKey) : [];
   assert.deepEqual(navButtons.map(node => node.screenKey), ["chats", "today", "patients", "collab", "visits"], "secondary screens never crowd the top-level bar");
   assert.ok(!run('hcScreens.items["pharmacy.episode"]') || extraKeys.includes("pharmacy.episode"), "module screens stay reachable");
+  {
+    const definitions = run("hcScreens.visible()");
+    assert.deepEqual([...extraKeys].sort(), Array.from(definitions, d => d.key)
+      .filter(key => !navButtons.some(button => button.screenKey === key)).sort(), "all and only visible destinations exactly once");
+    const groups = overflow.querySelectorAll(".nav-group");
+    const keys = group => group.querySelectorAll("button").map(button => button.screenKey);
+    assert.ok(groups.every(group => keys(group).length > 1 && !group.open));
+    if (extraKeys.includes("pharmacy.episode")) {
+      assert.deepEqual(keys(groups[0]), ["facilities", "pharmacy.episode", "pharmacy.cooperation"]);
+      assert.deepEqual(keys(groups[1]), ["pharmacy.office", "pharmacy.adopted", "pharmacy.usage-presets"]);
+    } else {
+      assert.ok(!extraKeys.some(key => key.startsWith("pharmacy.")));
+      assert.equal(overflow.querySelector(".nav-other-list").firstElementChild.screenKey, "facilities");
+    }
+    const selected = run("hc.mode"), active = extraKeys.includes("pharmacy.adopted") ? "pharmacy.adopted" : "office";
+    const menu = run("extraScreenMenu"), destinations = definitions.filter(d => extraKeys.includes(d.key));
+    run(`hc.mode = "${active}"`);
+    const open = menu(destinations), selectedGroup = open.querySelectorAll(".nav-group").find(group => group.open);
+    assert.equal(open.querySelector("summary").getAttribute("aria-current"), "page");
+    if (active === "pharmacy.adopted" || extraKeys.some(key => key === "summary" || key === "operations")) {
+      assert.ok(selectedGroup);
+      assert.ok(keys(selectedGroup).includes(active));
+      open.open = true;
+      const escape = {key: "Escape", preventDefault() {}, stopPropagation() {}};
+      selectedGroup.listeners.keydown({...escape, isComposing: true});
+      assert.equal(selectedGroup.open, true);
+      selectedGroup.listeners.keydown(escape);
+      assert.equal(selectedGroup.open, false);
+      assert.equal(open.open, true, "Escape leaves the other groups reachable");
+      assert.equal(document.activeElement, selectedGroup.querySelector("summary"));
+    }
+    run(`hc.mode = "${selected}"`);
+    const one = menu([destinations[0], {key: "sample", label: "追加画面"}]);
+    assert.deepEqual(keys(one), [destinations[0].key, "sample"]);
+    assert.equal(one.querySelectorAll(".nav-group").length, 0, "a single destination has no extra step");
+  }
   const path = require("node:path");
   const markup = fs.readFileSync(path.join(path.dirname(process.argv[2]), "index.html"), "utf8");
   assert.doesNotMatch(markup, /hc-patient-view|統合一覧/);
