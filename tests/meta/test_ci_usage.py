@@ -106,3 +106,16 @@ def test_fetch_reads_pages_once_and_keeps_each_run_with_its_jobs(monkeypatch):
     assert [item["id"] for item in runs] == list(range(101))
     assert all(item["jobs"][0]["name"] == str(item["id"]) for item in runs)
     assert sum("/jobs" not in path for path in asked) == 2
+
+
+def test_a_run_repeated_between_pages_does_not_shorten_the_result(monkeypatch):
+    pages = {1: range(100), 2: range(99, 199), 3: range(199, 250)}
+
+    def answer(path, _query):
+        if "/jobs" in path:
+            return []
+        return [{"id": n, "event": "pull_request", "conclusion": "success", "branch": "synthetic/a",
+                 "created": "2026-01-01T00:00:00Z"} for n in pages[int(path.rsplit("=", 1)[1])]]
+
+    monkeypatch.setattr(ci_usage, "_gh", answer)
+    assert [item["id"] for item in ci_usage.fetch("synthetic/repository", 200)] == list(range(200))

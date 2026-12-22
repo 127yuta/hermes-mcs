@@ -38,17 +38,16 @@ def _gh(path, query):
 
 def fetch(repository, limit):
     """The newest ``limit`` completed runs of ci.yml, each with its jobs."""
-    runs = []
+    found_runs = {}   # by id: a run finishing between two pages shifts them, which repeats a run
     page = 1
-    while len(runs) < limit:
+    while len(found_runs) < limit:
         found = _gh(f"repos/{repository}/actions/workflows/ci.yml/runs?status=completed&per_page=100&page={page}",
                     f"[.workflow_runs[] | {RUN_FIELDS}]")
-        runs += found
+        found_runs.update((run["id"], run) for run in found)
         if len(found) < 100:
             break
         page += 1
-    # A run finishing while the pages are read shifts them, which repeats a run.
-    runs = list({run["id"]: run for run in runs}.values())[:limit]
+    runs = list(found_runs.values())[:limit]
 
     def jobs(run):
         return _gh(f"repos/{repository}/actions/runs/{run['id']}/jobs?per_page=100", f"[.jobs[] | {JOB_FIELDS}]")
@@ -74,7 +73,9 @@ def _group(run):
     """What stands for the run's `ci-${{ github.ref }}` group in ci.yml.
 
     A pull request runs on refs/pull/N/merge and every other event on the branch
-    itself, so both show the same head branch without ever cancelling each other."""
+    itself, so both show the same head branch without ever cancelling each other. Two
+    pull requests opened from one branch count as one group: the runs API leaves the
+    pull request number out once the pull request is closed."""
     return run["branch"], run["event"] == "pull_request"
 
 
