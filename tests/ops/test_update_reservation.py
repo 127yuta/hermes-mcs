@@ -263,6 +263,12 @@ def world(updater, monkeypatch):
     return repo, picked, notices, journal
 
 
+def _before_the_update(repo, picked):
+    """Put the checkout on v1.0.0: a target already in place ends as applied before the change."""
+    _git(repo, "reset", "-q", "--hard", "v1.0.0")
+    picked["base_sha"] = _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+
 @pytest.mark.parametrize("read", ["load_config", "config_unreadable"])
 def test_a_provider_read_interruption_holds_the_check_but_not_recovery(updater, monkeypatch, capsys, read):
     def unavailable():
@@ -592,6 +598,8 @@ def test_only_a_provider_save_in_progress_holds_a_chat_approval(world, monkeypat
     from types import SimpleNamespace
 
     repo, picked, notices, journal = request.getfixturevalue("installed") if rollback else world
+    if not rollback:
+        _before_the_update(repo, picked)
     if problem != "board":
         picked.pop("not_after")
     monkeypatch.setattr(update_apply, "quiesce", lambda: pytest.fail("nothing may stop"))
@@ -618,6 +626,7 @@ def test_only_a_provider_save_in_progress_holds_a_chat_approval(world, monkeypat
 @pytest.mark.parametrize("published", [False, True])
 def test_a_provider_interruption_under_lock_only_waits_before_settings_publication(world, monkeypatch, published):
     repo, picked, notices, journal = world
+    _before_the_update(repo, picked)
     picked.pop("not_after")
     monkeypatch.setattr(update_apply, "quiesce", lambda: pytest.fail("nothing may stop"))
     reads = []
@@ -758,8 +767,7 @@ def test_an_undo_keeps_comparisons_out_until_it_ends(installed, model_dir, monke
 
 def test_the_post_merge_child_is_handed_the_model_lock(world, model_dir, monkeypatch):
     repo, picked, _notices, _journal = world
-    _git(repo, "reset", "-q", "--hard", "v1.0.0")           # a target already in place ends before the merge
-    picked["base_sha"] = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    _before_the_update(repo, picked)
     monkeypatch.setattr(service_management, "retire_to_snapshot", lambda *_a, **_k: [])
     handed = []
 
