@@ -267,17 +267,23 @@ def test_an_approval_that_cannot_start_ends_there_and_is_announced(world, monkey
     assert len(notices) == 1 and _git(repo, "rev-parse", "HEAD").stdout.strip() == picked["base_sha"]
 
 
-@pytest.mark.parametrize("withdrawn", [True, False])
-def test_only_a_withdrawn_version_leaves_the_care_board(world, updater, monkeypatch, withdrawn):
+@pytest.mark.parametrize("withdrawn, offered, kept", [
+    (True, "v1.1.0", False), (True, "v1.2.0", True), (False, "v1.1.0", True)])
+def test_only_a_withdrawn_version_leaves_the_care_board(world, updater, monkeypatch, withdrawn, offered, kept):
+    import update_offer
+    _repo, picked, _notices, _journal = world
     def published(*_a, **_k):
         if withdrawn:
             return False
         raise update_discovery.DiscoveryError("release_unconfirmed: URLError")
     monkeypatch.setattr(update_discovery, "still_published", published)
-    offer = Path(updater.STATE_PATH).parent / "update_offer.json"
-    offer.write_text("{}")
+    data = Path(updater.STATE_PATH).parent
+    monkeypatch.setattr(update_offer, "head_sha", lambda _checkout: picked["base_sha"])
+    update_offer.write(data, update_offer.build(
+        {"tag": "v1.0.0", "sha": picked["base_sha"]}, target={"tag": offered, "sha": "b" * 40},
+        plan={"route": "apply", "blockers": [], "reinstall": [], "restarts": [], "rollback": "program"}))
     assert mcs_update.cmd_check() != 0
-    assert offer.exists() is not withdrawn
+    assert (data / update_offer.FILENAME).exists() is kept
 
 
 def test_a_cancellation_taken_in_while_the_updater_prepared_stops_it_quietly(world, monkeypatch):

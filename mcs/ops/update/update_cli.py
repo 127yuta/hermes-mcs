@@ -173,8 +173,10 @@ def _unpublished(tag, include_prerelease) -> str | None:
     try:
         if update_discovery.still_published(tag, include_prerelease, checkout=REPO, environment=os.environ):
             return None
-        with suppress(OSError):
-            update_offer.clear(os.path.dirname(STATE_PATH))
+        directory = os.path.dirname(STATE_PATH)
+        if (update_offer.read(directory, REPO).get("target") or {}).get("tag") == tag:
+            with suppress(OSError):
+                update_offer.clear(directory)
         return "この版の公開が取り下げられています"
     except update_discovery.DiscoveryError:
         return "この版が公開中か確認できませんでした。通信を確かめて、もう一度予約してください"
