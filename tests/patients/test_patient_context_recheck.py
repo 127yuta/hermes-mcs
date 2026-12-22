@@ -11,6 +11,7 @@ import time
 import pytest
 
 import ledger as ledger_module
+from llm_switch import Refused
 import mcs_requests
 import mcs_view
 import notify_views
@@ -24,6 +25,9 @@ import patient_context_refresh_state as state
 import patient_context_status
 import patient_context_view
 from test_patient_context_refresh import CFG, _prepare_summary, document, runtime as runtime, seed, step
+
+# the real ``local_llm.resolve``, captured before the runtime fixture replaces the attribute
+_REAL_RESOLVE = readiness.local_llm.resolve
 
 COMMAND_ID = "00000000-0000-4000-8000-0000000000{:02d}"
 _SCAN_FAILURE = "cloud_result_discarded"
@@ -474,3 +478,146 @@ def test_a_model_switch_never_splits_what_is_approved_written_and_counted(runtim
         assert (receipt["outcome"], receipt["error"]) == ("rejected", "nothing_to_release"), receipt
         assert written == []
     assert _rows(led, exclude_pid=1) == others
+
+
+def _broken_resolve(monkeypatch, error):
+    """Make every read of the active model fail with ``error``; return the list counting the calls."""
+    calls = []
+
+    def broken(cfg, *args, **kwargs):
+        calls.append(True)
+        raise error
+    monkeypatch.setattr(readiness.local_llm, "resolve", broken)
+    return calls
+
+
+@pytest.mark.parametrize("error", [Refused("empty model marker"), OSError("permission denied"),
+                                   UnicodeError("not utf-8")])
+def test_an_unreadable_model_marker_refuses_a_recheck_that_needs_it_without_raising(runtime, monkeypatch, error):
+    """A failure row whose checks and generation are current needs the model comparison. An empty or
+    unreadable marker raises out of ``selected_model``; the recheck must refuse as ``model_unreadable``
+    instead of raising into the command drain, where the exception is not a per-command data failure
+    and would stop every later command."""
+    led, _, _ = runtime
+    seed(led)
+    _hold_scan(runtime, monkeypatch)
+    calls = _broken_resolve(monkeypatch, error)
+    before = _rows(led)
+    found = recheck.preview(led.db, 1, cfg=CFG, now=time.time())
+    assert found["refusal"] == "model_unreadable" and calls
+    receipt = mcs_requests.apply_command(led, _request(led), cfg=CFG)   # a receipt, never an exception
+    assert (receipt["outcome"], receipt["error"]) == ("rejected", "model_unreadable"), receipt
+    assert _rows(led) == before
+
+
+def test_a_quality_wait_recheck_never_reads_the_active_model(runtime, monkeypatch):
+    """A quality wait holds no failure, so its release never needs the model comparison: the marker
+    is not read at all, and a broken one cannot stop the release."""
+    led, clock, _ = runtime
+    seed(led)
+    _prepare_summary(runtime)
+    source, scan = _scan_view(led)
+    chunks = scan["_chunks_sig"]
+    hold = sources._source_quality_state_key(led.db, 1, CFG, source, chunks)
+    row = led.db.execute("SELECT artifact_id,content FROM artifacts WHERE kind=? AND project_id=1 "
+                         "ORDER BY artifact_id DESC LIMIT 1", (state.SCAN,)).fetchone()
+    held = {**json.loads(row[1]), "audited": False, "quality_state": "held", "quality_hold_key": hold,
+            "quality_refused_sig": chunks, "next_try": clock.wall + 3 * 3600}
+    with led.db:
+        led.db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?", (json.dumps(held), row[0]))
+    calls = _broken_resolve(monkeypatch, Refused("empty model marker"))
+    receipt = mcs_requests.apply_command(led, _request(led), cfg=CFG)
+    assert receipt["outcome"] == "applied" and receipt["released"]["scan"]["quality_held"] == 1, receipt
+    assert calls == []
+    assert "quality_hold_key" not in document(led, state.SCAN)
+
+
+def test_a_failure_already_due_for_the_workers_retry_never_reads_the_active_model(runtime, monkeypatch):
+    """A failure whose retry signal already reads as older code is due for the worker's own retry:
+    it is excluded without the model comparison, so the marker is not read and the preview honestly
+    answers ``nothing_to_release`` even while the marker is broken."""
+    led, _, _ = runtime
+    seed(led)
+    _hold_scan(runtime, monkeypatch)
+    row = led.db.execute("SELECT artifact_id,content FROM artifacts WHERE kind=? AND project_id=1 "
+                         "ORDER BY artifact_id DESC LIMIT 1", (state.SCAN,)).fetchone()
+    stale = {key: value for key, value in json.loads(row[1]).items() if key != recheck.RETRY_SIGNAL}
+    with led.db:
+        led.db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?", (json.dumps(stale), row[0]))
+    calls = _broken_resolve(monkeypatch, Refused("empty model marker"))
+    before = _rows(led)
+    found = recheck.preview(led.db, 1, cfg=CFG, now=time.time())
+    assert found["refusal"] == "nothing_to_release" and calls == []
+    receipt = mcs_requests.apply_command(led, _request(led), cfg=CFG)
+    assert (receipt["outcome"], receipt["error"]) == ("rejected", "nothing_to_release"), receipt
+    assert _rows(led) == before
+
+
+def test_a_targetless_refusal_takes_precedence_over_an_unreadable_model(runtime, monkeypatch):
+    """A patient the worker never selects is refused as out of scope whether the marker reads or not:
+    the refusal that needs no target rows takes precedence over ``model_unreadable``."""
+    led, _, _ = runtime
+    seed(led)
+    _hold_scan(runtime, monkeypatch)
+    with led.db:
+        led.db.execute("UPDATE patients SET fetch_state='failed',fetch_reason='access_revoked' WHERE project_id=1")
+    _broken_resolve(monkeypatch, Refused("empty model marker"))
+    before = _rows(led)
+    assert recheck.preview(led.db, 1, cfg=CFG, now=time.time())["refusal"] == "patient_out_of_scope"
+    receipt = mcs_requests.apply_command(led, _request(led), cfg=CFG)
+    assert (receipt["outcome"], receipt["error"]) == ("rejected", "patient_out_of_scope"), receipt
+    assert _rows(led) == before
+
+
+def test_a_real_empty_marker_refuses_the_recheck_through_the_real_resolution(runtime, monkeypatch, tmp_path):
+    """Not a stubbed ``resolve``: the real ``selected_model`` reads a real empty marker file and the
+    recheck answers ``model_unreadable`` with a stored receipt instead of raising."""
+    import llm_switch
+    led, _, _ = runtime
+    seed(led)
+    _hold_scan(runtime, monkeypatch)
+    monkeypatch.setattr(readiness.local_llm, "resolve", _REAL_RESOLVE)
+    monkeypatch.setattr(llm_switch, "ROOT", tmp_path)
+    (tmp_path / "active").write_text("")
+    before = _rows(led)
+    assert recheck.preview(led.db, 1, cfg=CFG, now=time.time())["refusal"] == "model_unreadable"
+    receipt = mcs_requests.apply_command(led, _request(led), cfg=CFG)
+    assert (receipt["outcome"], receipt["error"]) == ("rejected", "model_unreadable"), receipt
+    assert _rows(led) == before
+
+
+def test_a_failure_of_a_source_nobody_reads_never_reads_the_active_model(runtime, monkeypatch):
+    """A scan row of a source that no longer exists is skipped before the retry-signal comparison:
+    its failure cannot make an unrelated recheck read the marker, and the preview honestly answers
+    ``nothing_to_release`` while the marker is broken."""
+    led, _, _ = runtime
+    seed(led)
+    _hold_scan(runtime, monkeypatch)
+    row = led.db.execute("SELECT artifact_id,meta FROM artifacts WHERE kind=? AND project_id=1 "
+                         "ORDER BY artifact_id DESC LIMIT 1", (state.SCAN,)).fetchone()
+    meta = {**json.loads(row[1]), "source_key": "karte:999999"}   # well-formed, but no such source
+    with led.db:
+        led.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?", (json.dumps(meta), row[0]))
+    calls = _broken_resolve(monkeypatch, Refused("empty model marker"))
+    before = _rows(led)
+    found = recheck.preview(led.db, 1, cfg=CFG, now=time.time())
+    assert found["refusal"] == "nothing_to_release" and found["unreadable_rows"] == 0 and calls == []
+    receipt = mcs_requests.apply_command(led, _request(led), cfg=CFG)
+    assert (receipt["outcome"], receipt["error"]) == ("rejected", "nothing_to_release"), receipt
+    assert _rows(led) == before
+
+
+def test_a_row_holding_nothing_never_reaches_the_source_lookup(runtime, monkeypatch):
+    """Rows with nothing to release are excluded before the original-source check, as the status
+    aggregator does it: even a malformed source key is not counted as unreadable, and the preview
+    does not pay the lookup for them."""
+    led, _, _ = runtime
+    seed(led)
+    _prepare_summary(runtime)   # scans complete: nothing held, nothing failed
+    row = led.db.execute("SELECT artifact_id,meta FROM artifacts WHERE kind=? AND project_id=1 "
+                         "ORDER BY artifact_id DESC LIMIT 1", (state.SCAN,)).fetchone()
+    meta = {**json.loads(row[1]), "source_key": "synthetic-malformed-key"}
+    with led.db:
+        led.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?", (json.dumps(meta), row[0]))
+    found = recheck.preview(led.db, 1, cfg=CFG, now=time.time())
+    assert found["refusal"] == "nothing_to_release" and found["unreadable_rows"] == 0, found

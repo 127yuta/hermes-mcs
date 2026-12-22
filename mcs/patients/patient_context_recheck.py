@@ -28,6 +28,7 @@ import patient_context_refresh_readiness as readiness
 import patient_context_refresh_state as state
 import patient_context_status
 from inference_version import CURRENT_VERSION, current_meta_pred
+from llm_switch import Refused
 from mcs_util import load_config_checked, loads_dict, payload_hash, valid_hash, valid_text
 
 COMMAND = "ops.patient_context_recheck"
@@ -41,32 +42,55 @@ HOLD_KEY = "quality_hold_key"
 CATEGORIES = ("held", "failed", "quality_held")
 REFUSALS = frozenset({
     "config_unreadable", "patient_context_disabled", "patient_not_active", "patient_out_of_scope",
-    "generation_active",
+    "generation_active", "model_unreadable",
     "quality_claim_active", "nothing_to_release", "preview_changed", "patient_busy"})
 
 
-def _model(cfg):
-    """The local model the retry signal names, resolved once per recheck (None: not compared).
+class _ModelUnreadable(Exception):
+    """The active-model marker could not be read where the comparison needed it (``_model_resolver``)."""
+
+
+def _model_resolver(cfg):
+    """The lazy, memoized read of the local model the retry signal names (None when ``cfg`` is None).
 
     ``local_llm.resolve`` reads the active-model marker on every call, and a model switch replaces
     it apart from the patient lock and the ledger transaction; one value keeps what is approved,
-    written and counted the same set of rows."""
-    return None if cfg is None else readiness.local_llm.resolve(cfg)[1]
+    written and counted the same set of rows. The read is lazy because only a failure row whose
+    checks and generation are current can be excluded by the comparison: a recheck of quality
+    waits, and one of failures already due for the worker's retry, never touches the marker, so a
+    broken marker (empty or unreadable) does not stop them. The marker's own failures — an empty
+    one (``Refused``), one the read permissions refuse (``OSError``) or one that is not UTF-8
+    (``UnicodeError``) — are re-raised only as ``_ModelUnreadable``, so nothing else a target scan
+    does can ever be misreported as a broken marker."""
+    saved = []
+
+    def resolve():
+        if not saved:
+            try:
+                saved.append(None if cfg is None else readiness.local_llm.resolve(cfg)[1])
+            except (OSError, UnicodeError, Refused) as error:
+                raise _ModelUnreadable() from error
+        return saved[0]
+
+    return resolve
 
 
-def _signal_changed(doc, model):
-    """``readiness._retry_signal_changed`` with the model already resolved (``_model``)."""
-    return readiness._retry_signal_changed(doc) or bool(model is not None and doc.get("retry_model") != model)
+def _signal_changed(doc, resolve):
+    """``readiness._retry_signal_changed`` with the model read through ``resolve`` (``_model_resolver``)."""
+    if readiness._retry_signal_changed(doc):
+        return True
+    model = resolve()
+    return bool(model is not None and doc.get("retry_model") != model)
 
 
-def _category(doc, model):
+def _category(doc, resolve):
     """Which hold a stored row's retry state is, or None when it holds nothing to release.
 
     A failure whose retry signal already reads as older code or another model is due for the
     worker's own retry (``_ready``), so it holds nothing more to release, though its failure stays
     shown until that retry runs."""
     if doc.get("failure"):
-        if _signal_changed(doc, model):
+        if _signal_changed(doc, resolve):
             return None
         return "held" if doc.get("held") else "failed"
     if doc.get(HOLD_KEY) is not None and state.quality_unsettled(doc.get("quality_state")):
@@ -80,7 +104,7 @@ def _released(doc):
     return {key: value for key, value in doc.items() if key not in RETRY_KEYS and key != HOLD_KEY}
 
 
-def _targets(db, pid, model):
+def _targets(db, pid, resolve):
     """The patient's current progress row and current source scan rows that hold something, read once.
 
     A scan row of a source that changed, was deleted or emptied is no longer read by anyone
@@ -94,7 +118,7 @@ def _targets(db, pid, model):
         doc = loads_dict(row[1])
         if doc is None:
             unreadable += 1
-        elif _category(doc, model):
+        elif _category(doc, resolve):
             found.append(("progress", row[0], row[1], doc, loads_dict(row[2]) or {}))
     for artifact_id, mid, content, raw_meta in db.execute(
             "SELECT artifact_id,message_id,content,meta FROM artifacts WHERE kind=? AND project_id=? AND "
@@ -104,7 +128,13 @@ def _targets(db, pid, model):
         if doc is None or meta is None:
             unreadable += 1
             continue
-        if not _category(doc, model):
+        # model-free narrowing first, as ``patient_context_status`` does it: rows holding nothing
+        # never reach the source lookup, and a failure already due for the worker's retry is excluded
+        # without the marker. Only a current-signal failure or a quality wait can remain.
+        if doc.get("failure"):
+            if readiness._retry_signal_changed(doc):
+                continue
+        elif not _category(doc, resolve):
             continue
         key = meta.get("source_key", mid)
         try:
@@ -113,7 +143,9 @@ def _targets(db, pid, model):
         except (ValueError, TypeError, KeyError):
             unreadable += 1
             continue
-        if live:
+        # liveness before the comparison: a row nobody reads any more is skipped without reading
+        # the marker, so a stale failure cannot make an unrelated recheck depend on it
+        if live and _category(doc, resolve):
             found.append(("scan", artifact_id, content, doc, meta))
     return found, unreadable
 
@@ -147,19 +179,33 @@ def preview(db, pid, *, cfg, now):
 
 
 def _plan(db, pid, cfg, now):
-    """The preview and the target rows it was computed from, with one resolved model for both."""
-    model = _model(cfg)
-    targets, unreadable = _targets(db, pid, model)
-    released = {kind: dict.fromkeys(CATEGORIES, 0) for kind in ("progress", "scan")}
-    codes = {}
-    for kind, _, _, doc, _ in targets:
-        released[kind][_category(doc, model)] += 1
-        if doc.get("failure"):
-            code = patient_context_status.reason_code(doc["failure"])
-            codes[code] = codes.get(code, 0) + 1
+    """The preview and the target rows it was computed from, with at most one model read for both.
+
+    The marker is only read when a failure row whose other retry signals are current needs the
+    comparison. An empty or unreadable marker raises out of ``selected_model``; catching it here
+    refuses the recheck as ``model_unreadable`` instead of raising into the command drain, where
+    the exception is not a per-command data failure and would stop every later command. Refusals
+    that need no targets still take precedence over it."""
+    resolve = _model_resolver(cfg)
     kept = {name: db.execute("SELECT COUNT(*) FROM artifacts WHERE project_id=? AND kind IN (" + ",".join("?" * len(kinds))
                              + ")", (pid, *kinds)).fetchone()[0]
             for name, kinds in (("chunks", (state.CHUNK,)), ("overviews", (state.KIND, state.LEGACY_KIND)))}
+    released = {kind: dict.fromkeys(CATEGORIES, 0) for kind in ("progress", "scan")}
+    try:
+        targets, unreadable = _targets(db, pid, resolve)
+    except _ModelUnreadable:
+        refusal = _refusal(db, pid, cfg, now, ())
+        if refusal in (None, "nothing_to_release"):
+            refusal = "model_unreadable"
+        return {"project_id": pid, "refusal": refusal, "released": released, "rows": 0, "codes": {},
+                "unreadable_rows": 0, "kept": kept, "other_patients": 0,
+                "preview_hash": payload_hash([pid, []])}, []
+    codes = {}
+    for kind, _, _, doc, _ in targets:
+        released[kind][_category(doc, resolve)] += 1
+        if doc.get("failure"):
+            code = patient_context_status.reason_code(doc["failure"])
+            codes[code] = codes.get(code, 0) + 1
     binding = [pid, [[kind, artifact_id, hashlib.sha256(content.encode()).hexdigest()]
                      for kind, artifact_id, content, _, _ in targets]]
     return {"project_id": pid, "refusal": _refusal(db, pid, cfg, now, targets), "released": released,
