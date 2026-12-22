@@ -320,9 +320,9 @@ def _conflict(data, job, taken):
     if not job["start_time"]:
         return None
     begin, end = _slot(job)
-    for name, clock, a, b in taken:
+    for other, a, b in taken:
         if a < end and begin < b:
-            return {"type": "visit", "name": name, "start_time": clock}
+            return {"type": "visit", "name": other["patient_name"], "start_time": other["start_time"], "id": other["id"]}
     if any(a < end and begin < b for a, b in data["commitments"]):
         return {"type": "commitment"}
     return None
@@ -387,13 +387,19 @@ def calculate(data, settings, options, deadline):
                 trip = drive([], busy)
         lost = [job for job in jobs if job["id"] in missed]
         final = not trip.stops or not any(job["start_time"] for job in lost)
-        taken = [(s.job["patient_name"], s.job["start_time"] or _clock(s.begin), s.arrived, s.leave) for s in trip.stops]
-        taken += [(job["patient_name"], job["start_time"], *_slot(job)) for job in reserved]
+        taken = [(s.job, s.arrived, s.leave) for s in trip.stops]
+        taken += [(job, *_slot(job)) for job in reserved]
         for job in lost:
             if final or job["start_time"]:
                 reason, contested = missed[job["id"]]
                 drop(job, reason, _conflict(data, job, taken if contested else ()))
         if final:
+            # The other visit may have moved, or dropped out too, since it was named: give the time this plan shows for it.
+            shown = {s.job["id"]: _clock(s.begin) for s in trip.stops}
+            for row in excluded:
+                clash = row["conflict"]
+                if clash and "id" in clash:
+                    row["conflict"] = {"type": "visit", "name": clash["name"], "start_time": shown.get(clash["id"], clash["start_time"])}
             return _report(data, options, matrix, trip, busy, excluded)
         jobs = [job for job in jobs if job["id"] not in missed or not job["start_time"]]
 

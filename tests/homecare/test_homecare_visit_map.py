@@ -537,6 +537,16 @@ class VisitMapTest(VisitMapCase):
         self.assertEqual([(r["reason"], r["conflict"]) for r in plan["excluded"]], [("window", {"type": "commitment"})])
         self.assertNotIn("合成の会議名", str(plan))
 
+    def test_a_clash_names_the_time_shown_for_the_other_visit(self):
+        kept = self.visit(self.a, "09:30", minutes=65)
+        self.save(self.a, EAST)
+        lost = self.visit(self.b, "10:00", minutes=30)
+        self.save(self.b, NORTH)
+        visits.update(self.db, self.registry, kept, {"time_confirmed": True}, actor=self.actor, expected_version=1)
+        rows = {row["visit_id"]: row["conflict"] for row in self.plan()["excluded"]}
+        # Both bookings drop out of the plan, so each is named by its booked time and not by a trial's.
+        self.assertEqual((rows[lost]["start_time"], rows[kept]["start_time"]), ("09:30", "10:00"))
+
     def test_a_promised_time_outside_the_wish_is_kept_and_pointed_out(self):
         vid = self.visit(self.a, "09:40", minutes=20)
         self.save(self.a, EAST)
