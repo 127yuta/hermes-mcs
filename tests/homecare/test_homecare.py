@@ -1173,16 +1173,21 @@ def test_resident_mcs_reads_are_recorded_before_they_are_answered(server, tmp_pa
     cookie, _staff = enroll_session(server)
     assert resident_request(server, "GET", "/api/patients?q=%E5%90%88%E6%88%90", login="Nurse@Example.invalid",
                             cookie=cookie)[0] == 200
+    assert resident_request(server, "GET", "/api/patients?filter=waiting", cookie=cookie)[0] == 200
     assert resident_request(server, "GET", "/api/timeline?project=1", cookie=cookie)[0] == 200
     assert resident_request(server, "GET", "/api/timeline?project=2", cookie=cookie) == (
         400, b'{"error": "project_not_allowed"}')
     assert resident_request(server, "GET", "/api/drugs?q=x", cookie=cookie)[0] == 200  # the catalogue holds no patient record
     assert resident_request(server, "GET", "/api/hc/patients", cookie=cookie)[0] == 200  # ledger reads are not MCS reads
-    seen = [{key: entry[key] for key in ("via", "actor", "op", "kind", "project_id", "patients", "outcome", "query")}
+    seen = [{key: entry[key] for key in ("via", "actor", "op", "kind", "project_id", "patients", "outcome", "query",
+                                       "channel", "patients_more")}
             for entry in access_log.read(tmp_path)]
-    who = {"via": "local_chat", "actor": "tailscale:nurse@example.invalid", "op": "view"}
+    who = {"via": "local_chat", "actor": "tailscale:nurse@example.invalid", "op": "view", "channel": None,
+           "patients_more": 0}
     assert seen == [
         {**who, "kind": "patients", "project_id": None, "patients": [1, 7], "outcome": "ok", "query": True},
+        {**who, "kind": "patients", "project_id": None, "patients": [], "outcome": "ok", "query": False,
+         "channel": "scope=all;filter=waiting", "patients_more": 2},
         {**who, "kind": "timeline", "project_id": 1, "patients": [1], "outcome": "ok", "query": False},
         {**who, "kind": "timeline", "project_id": 2, "patients": [2], "outcome": "project_not_allowed", "query": False}]
     assert "合成" not in "".join(path.read_text() for path in (tmp_path / "access_log").glob("*.jsonl"))
@@ -1252,9 +1257,9 @@ def test_resident_scope_reads_are_recorded_and_belong_to_the_signed_in_member(se
     for query in ("scope=mine", f"scope=mine&actor={other['staff_id']}"):
         status, data = resident_request(server, "GET", "/api/hc/scope?" + query, cookie=cookie)
         assert status == 200 and json.loads(data)["projects"] == [11], data
-    seen = [(entry["op"], entry["kind"], entry["project_id"], entry["patients"], entry["outcome"])
+    seen = [(entry["op"], entry["kind"], entry["channel"], entry["patients"], entry["patients_more"], entry["outcome"])
             for entry in access_log.read(tmp_path)]
-    assert seen == [("view", "homecare.scope", None, [11], "ok")] * 2
+    assert seen == [("view", "homecare.scope", "scope=mine", [], 1, "ok")] * 2
 
     (tmp_path / "access_log").chmod(0o755)
     status, data = resident_request(server, "GET", "/api/hc/scope?scope=mine", cookie=cookie)
@@ -1294,8 +1299,8 @@ def test_homecare_access_audit_uses_the_ledger_id_parser_and_covers_out_of_scope
     status, data = resident_request(server, "GET", "/api/hc/patients", cookie=cookie)
     assert status == 200
     entries = list(access_log.read(tmp_path))[seen:]
-    assert [(entry["kind"], entry["patients"]) for entry in entries] == [
-        ("homecare.patient", [1, 2]), ("homecare.patients", [2])]
+    assert [(entry["kind"], entry["patients"], entry["patients_more"]) for entry in entries] == [
+        ("homecare.patient", [1, 2], 0), ("homecare.patients", [], 1)]
 
     (tmp_path / "access_log").chmod(0o755)
     status, data = resident_request(server, "GET", "/api/hc/patients", cookie=cookie)
@@ -1310,7 +1315,7 @@ def test_homecare_access_audit_uses_the_ledger_id_parser_and_covers_out_of_scope
     assert status == 200 and json.loads(data)["mcs"] == {"project_id": None, "patient_name": None, "kind": None}
     entries = list(access_log.read(tmp_path))
     assert [(entry["kind"], entry["project_id"], entry["patients"]) for entry in entries[-2:]] == [
-        ("homecare.patients", None, [2]), ("homecare.patient", None, [1, 2])]
+        ("homecare.patients", None, []), ("homecare.patient", None, [1, 2])]
 
 
 def test_homecare_link_audit_uses_the_ledger_id_parser_and_never_marks_rejection_success(server, tmp_path, monkeypatch):

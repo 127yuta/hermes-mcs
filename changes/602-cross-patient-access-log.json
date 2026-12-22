@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "多くの患者を並べる画面の閲覧記録を、範囲と件数で残すようにする",
+  "summary": "ケアボードの常駐モードで患者一覧・対応待ち・患者ボード・施設ボード・チャット・記録のまとめ・通知・申し送りなどを開いたとき、閲覧記録には患者IDを並べず、開いた範囲と表示した部屋の数を残します。患者を個別に開いたとき、検索したとき、一覧を1人の患者に絞ったときは、これまでどおり患者IDを残します。",
+  "upgrade": "追加操作は不要です。これまでの記録は書き換えず、記録の形式と改ざん検査、記録できないときに表示しない動作は変わりません。mcs_compliance.py access-log show --project では、更新後に範囲と件数で残した画面は出ません。Slack・Discord・LINE WORKS の記録と、1日の締めの記録は変わりません。",
+  "details": [
+    "範囲は channel に決まった符号で残し、事業所名などの自由な文字列は残さない。表示した部屋の数は patients_more に入れる。",
+    "利用者ごとの点検（access-log review）の患者数と many_patients の印は、件数だけの記録も数える。件数だけの記録があると patients_at_least が true になる。"
+  ],
+  "refs": ["#602", "mcs/ops/local_chat/local_chat_access.py", "mcs/core/records/access_log.py"]
+}
