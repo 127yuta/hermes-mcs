@@ -231,8 +231,8 @@ async function openVisitLocation(detail, query, {current, close, preview, pickin
 }
 
 function routeCard(date) {
-  const card = el("section", null, "card");
-  if (!hc.visitMap && !hc.routes) return {card, pick() {}};
+  if (!hc.visitMap && !hc.routes) return {card: el("section", null, "card"), pick() {}};
+  const card = el("section", null, "card actor-restricted");
   const panel = el("details", null, "visit-map-panel"), summary = el("summary", "訪問マップ・ルート");
   const form = el("form", null, "route-form"), staffPick = field(["staff", "担当職員", "staff"], null, "route");
   const select = staffPick.querySelector("select"), make = el("button", "ルートを試算", "button button-primary", {type: "submit"});
@@ -520,6 +520,7 @@ function routeCard(date) {
     return load();
   };
   sync();
+  card.refreshActor = () => load();
   return {card, panel, pick(key) {
     const value = key === "all" ? "" : String(key);
     requestedStaff = key === "all" ? null : key;

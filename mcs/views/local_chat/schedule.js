@@ -482,9 +482,10 @@ function roundCard(round) {
       warning: roundNotes, failure: error => roundFailure(error, names)});
   };
   const complete = el("button", "巡回を実施済みにする", "button", {type: "button", "aria-haspopup": "dialog"});
-  const kept = el("p", "入力した実際の時刻が残っています。「巡回を実施済みにする」を押すと、続きから入力できます。", "hc-quiet");
+  const kept = el("p", "入力した実際の時刻が残っています。「巡回を実施済みにする」を押すと、続きから入力できます。", "hc-quiet actor-restricted");
   const showKept = () => {kept.hidden = !roundActualDrafts.has(roundActualKey(round));};
   showKept();
+  kept.refreshActor = showKept;
   complete.onclick = async () => {await send("round.complete"); showKept();};
   for (const [issue, message] of Object.entries(ROUND_ISSUES)) {
     if (round.visits.some(v => v[issue] && (issue === "duplicate_patient" || v.status === "planned"))) {

@@ -2443,6 +2443,7 @@
      "recordActions",
      "refreshAfterWrite",
      "registerSection",
+     "sameReader",
      "scopeAllowsPatient",
      "showPrintPreview",
      "warningText"
@@ -2933,6 +2934,7 @@
     "roomName",
     "sameAssignments",
     "sameNameLabels",
+    "sameReader",
     "scopeAllowsPatient",
     "scopeAllowsProject",
     "scopeChoices",
@@ -3890,6 +3892,7 @@
      "historyPages",
      "kindLabel",
      "recordActions",
+     "sameReader",
      "scopeAllowsPatient",
      "scopeLabel",
      "setScreen",

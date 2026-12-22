@@ -12,7 +12,7 @@ function showUrgentStaffing() {
   shell.heading("急な訪問", "空き時間を調べて、訪問の順序と時刻を決める");
   const reload = () => leaveEditors(form, () => setScreen("office", {section: "urgent"}));
   const save = recordActions("急な訪問の予定", reload);
-  const form = el("form", null, "urgent-form", save.box);
+  const form = el("form", null, "urgent-form actor-restricted", save.box);
   const day = el("input", null, "", {type: "date", required: true, value: siteToday()});
   const time = el("input", null, "", {type: "time", required: true, value: urgentStart(day.value)});
   const minutes = el("input", null, "", {type: "number", min: 15, max: 240, step: 1, inputMode: "numeric", value: 60, required: true});
@@ -29,6 +29,7 @@ function showUrgentStaffing() {
   const slotCard = card("職員の空き時間", [fields, actions, summary, results]);
   const planner = visitPlanner({day, time, kind, minutes, save, form, current, reload});
   save.controls.append(slotCard, planner.box);
+  form.refreshActor = planner.refreshActor;
   const valid = () => [day, time, minutes].every(input => input.reportValidity());
   let read = 0;
   async function load() {
@@ -152,7 +153,7 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
       tools.append(button("外す", `${name}を予定案から外す`, () => {sequence.splice(index, 1); showSelection(Math.min(index, sequence.length - 1));}));
       return el("li", null, "", {tabIndex: -1}, el("span", `${index + 1}. ${name}`), tools);
     }));
-    trackEditor(form, Boolean(sequence.length && hc.actor), "訪問の予定案");
+    trackEditor(form, sequence.length > 0, "訪問の予定案");
     if (focus >= 0) selected.children[focus].focus();
     else if (!add.disabled) add.focus();
   };
@@ -236,7 +237,7 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
   plan.onclick = propose;
   box.append(summary, info, person, explain, picker, loading, selected, plan, progress, result);
   reset();
-  return {box, select, reset};
+  return {box, select, reset, refreshActor: () => {progress.textContent = ""; reset();}};
 }
 
 function visitProposalReview(proposal, who, byId) {

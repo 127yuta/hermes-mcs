@@ -177,7 +177,7 @@ function visitTaskControl(visit, reload) {
   let loaded = false;
   box.ontoggle = async () => {
     if (!box.open || loaded) return;
-    const actor = hc.actor, view = hc.view, current = () => box.isConnected && actor === hc.actor && view === hc.view && !closingSession;
+    const actor = hc.actor, view = hc.view, current = () => box.isConnected && sameReader(actor) && view === hc.view && !closingSession;
     loaded = true;
     content.replaceChildren(el("p", "用件を読み込んでいます…", "hc-quiet", {role: "status"}));
     try {
@@ -274,7 +274,7 @@ function outstandingVisitTasks(date) {
   const load = async () => {
     const generation = ++turn, actor = hc.actor, view = hc.view, scope = hc.scope;
     const current = () => generation === turn && box.isConnected && box.open && !closingSession &&
-      scope === hc.scope && view === hc.view && actor === hc.actor;
+      scope === hc.scope && view === hc.view && sameReader(actor);
     results.replaceChildren();
     if (!current()) return;
     const params = scopeParams({through: date, staff, task: task.value, method: task.value === "collection" ? method.value : ""});

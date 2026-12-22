@@ -423,6 +423,8 @@ function focusOperator() {
   actor.focus();
   return actor;
 }
+// Choosing the first operator keeps the page and its reads; a change between operators does not.
+const sameReader = actor => actor == null || actor === hc.actor;
 function chooseOperator() {
   const actor = focusOperator();
   try {actor?.showPicker?.();} catch {} // Some browsers only allow opening the focused select directly.
@@ -3222,6 +3224,9 @@ async function initHomecare() {
       // The patient sheet includes operator-specific messages even when no form is dirty.
       const reloadPatient = hc.page?.isConnected && hc.page.reloadForActor &&
         (hc.page.querySelector(".hc-sheet") || hc.actor && hasEditors(hc.page)) ? hc.page.reloadForActor : null;
+      // Input made before anyone was chosen belongs to whoever is chosen now: refresh around it, never rebuild it.
+      const keepInput = !hc.actor && ["visits", "office"].includes(hc.mode) &&
+        (hasEditors(hc.page) || [...hc.page?.querySelectorAll("form") || []].some(form => form.refreshActor));
       const change = () => {
         $("hc-actor").value = next;
         hc.actor = next ? Number(next) : null;
@@ -3231,12 +3236,12 @@ async function initHomecare() {
         if (typeof startNotificationCenter === "function") startNotificationCenter();
         for (const control of $("patient-chips").querySelectorAll(".actor-restricted")) control.refreshActor();
         if (reloadPatient) return reloadPatient();
-        if (hc.mode === "visits") return showDay(hc.day || siteToday());
-        if (hc.mode === "office") showOffice();
+        if (!keepInput && hc.mode === "visits") return showDay(hc.day || siteToday());
+        if (!keepInput && hc.mode === "office") showOffice();
         else if (hc.mode === "collab" && typeof showCollab === "function") showCollab({section: collabState.tab});
         else for (const control of hc.page?.querySelectorAll(".actor-restricted") || []) control.refreshActor();
       };
-      if (reloadPatient || (hc.mode === "office" || hc.mode === "visits") && hasEditors(hc.page)) {
+      if (reloadPatient || !keepInput && (hc.mode === "office" || hc.mode === "visits") && hasEditors(hc.page)) {
         $("hc-actor").value = hc.actor || "";
         return leaveEditors(hc.page, change);
       }
