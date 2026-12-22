@@ -215,6 +215,8 @@ def test_hotspots(top, files=None, log=None):
             authors.setdefault(line, set()).add(author)
     rows = []
     for path in files:
+        if not path.name.startswith("test_"):
+            continue   # fixtures and helpers hold no tests to split
         rel = path.relative_to(ROOT).as_posix()
         try:
             lines = len(path.read_text(encoding="utf-8").splitlines())

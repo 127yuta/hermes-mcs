@@ -161,7 +161,8 @@ def test_collect_shape_flows_through_text_and_json(monkeypatch):
 def test_hotspots_rank_large_test_files_by_lines_authors_and_commits(monkeypatch, tmp_path):
     monkeypatch.setattr(baseline, "ROOT", tmp_path)
     files = []
-    for name, lines in (("test_quiet.py", 3000), ("test_busy.py", 1000), ("test_small.py", 999)):
+    for name, lines in (("test_quiet.py", 3000), ("test_busy.py", 1000), ("test_small.py", 999),
+                        ("synthetic_generator.py", 5000)):
         path = tmp_path / "tests" / name
         path.parent.mkdir(exist_ok=True)
         path.write_text("x\n" * lines, encoding="utf-8")

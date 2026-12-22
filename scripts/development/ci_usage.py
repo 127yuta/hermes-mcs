@@ -3,8 +3,9 @@
 
 Reads the workflow's completed runs and their jobs through the GitHub CLI
 (`gh api`, GET only) and prints runner hours by conclusion, lane and branch,
-plus how soon a newer run replaced each cancelled one. It changes nothing on
-GitHub. `--save` keeps the fetched data and `--load` reports it again without
+plus how soon a newer run of the same concurrency group followed each cancelled
+one. GitHub does not say why a run was cancelled, so that part is an estimate.
+It changes nothing on GitHub. `--save` keeps the fetched data and `--load` reports it again without
 the network, so two people can compare the same numbers.
 
 The jobs endpoint returns a run's latest attempt only: time spent on earlier
@@ -69,23 +70,31 @@ def job_hours(job):
     return max(0.0, _seconds(job["completed"]) - _seconds(job["started"])) / 3600
 
 
+def _group(run):
+    """What stands for the run's `ci-${{ github.ref }}` group in ci.yml.
+
+    A pull request runs on refs/pull/N/merge and every other event on the branch
+    itself, so both show the same head branch without ever cancelling each other."""
+    return run["branch"], run["event"] == "pull_request"
+
+
 def summarize(runs, top=10):
     """Aggregate fetched runs; the same input always gives the same report."""
     hours, counts = Counter(), Counter()
     lanes, branches = Counter(), Counter()
-    by_branch = {}
+    groups = {}
     for run in runs:
         used = sum(map(job_hours, run["jobs"]))
         conclusion = run["conclusion"] or "unknown"
         hours[conclusion] += used
         counts[conclusion] += 1
-        by_branch.setdefault(run["branch"], []).append((_seconds(run["created"]), run["id"], conclusion, used))
+        groups.setdefault(_group(run), []).append((_seconds(run["created"]), run["id"], conclusion, used))
         if conclusion == "cancelled":
             branches[run["branch"]] += used
             for job in run["jobs"]:
                 lanes[job["name"].split(" (")[0]] += job_hours(job)
     replaced = {limit: {"runs": 0, "hours": 0.0} for limit in REPLACED_WITHIN}
-    for entries in by_branch.values():
+    for entries in groups.values():
         entries.sort()
         for (started, _id, conclusion, used), following in zip(entries, entries[1:]):
             if conclusion != "cancelled":
@@ -125,7 +134,7 @@ def print_text(report):
         print(f"cancelled runner hours by {title}:")
         for entry in report[key]:
             print(f"  {entry['hours']:>8} h  {entry['name']}")
-    print("cancelled runs replaced by a newer run of the same branch (cumulative):")
+    print("cancelled runs followed by a newer run of the same concurrency group (estimate, cumulative):")
     for limit, entry in report["cancelled_replaced_within_minutes"].items():
         print(f"  within {limit:>2} min  {entry['runs']:>5} runs {entry['hours']:>8} h")
 

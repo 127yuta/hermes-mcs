@@ -16,8 +16,8 @@ def job(name, start, end, runner="synthetic-runner"):
             "completed": f"2026-01-01T{end}:00Z", "runner": runner}
 
 
-def run(number, created, conclusion, jobs, branch="synthetic/a"):
-    return {"id": number, "event": "pull_request", "conclusion": conclusion, "branch": branch,
+def run(number, created, conclusion, jobs, branch="synthetic/a", event="pull_request"):
+    return {"id": number, "event": event, "conclusion": conclusion, "branch": branch,
             "created": f"2026-01-01T{created}:00Z", "jobs": jobs}
 
 
@@ -48,6 +48,19 @@ def test_replacement_looks_at_the_next_run_of_the_same_branch():
     assert replaced["2"] == {"runs": 0, "hours": 0.0}
     assert replaced["5"]["runs"] == 1
     assert replaced["60"]["runs"] == 1   # exactly 60 minutes is not within 60
+
+
+def test_a_branch_run_does_not_replace_a_pull_request_run():
+    # full-ci dispatches on the branch ref, which is another concurrency group
+    runs = [run(1, "12:00", "cancelled", [job("lint", "12:00", "12:04")]),
+            run(2, "12:01", "cancelled", [job("lint", "12:01", "12:09")], event="workflow_dispatch"),
+            run(3, "12:04", "success", []),
+            run(4, "12:09", "success", [], event="workflow_dispatch")]
+    report = ci_usage.summarize(runs)
+    replaced = report["cancelled_replaced_within_minutes"]
+    assert [replaced[limit]["runs"] for limit in ("2", "5", "10")] == [0, 1, 2]
+    # the hours of a branch still cover both kinds of run
+    assert report["cancelled_by_branch"] == [{"name": "synthetic/a", "hours": 0.2}]
 
 
 def test_the_order_of_the_input_does_not_change_the_report():
