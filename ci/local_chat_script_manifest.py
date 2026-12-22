@@ -9,25 +9,31 @@ order, what each script provides and which symbols of which other script it need
   python3 ci/local_chat_script_manifest.py --write   # record the current scripts
 
 The check fails on: a script missing from the manifest, the server's allowlist or
-index.html, or in a different order; a cross-file reference the manifest does not
-declare; a global defined by two scripts; a load-time reference to a later script;
-and a free name that neither a script nor the declared browser environment has.
+index.html, listed twice or in a different order; script tags the asset server
+cannot bundle; a cross-file reference the manifest does not declare; a global
+defined by two scripts; a load-time reference to a later script (typeof included
+when that script declares the name with const, let or class); globalThis.name for a
+const, let or class; and a free name that neither a script nor "environment" has.
 Entries that merely became unnecessary, and new globals no other script uses, are
 printed as notices: --write brings the manifest up to date.
+
+"environment" is the allowlist of browser names. --write keeps it as it is and
+refuses to record a script with any other undefined name: add one by hand.
 
 This is a tokenizer with bracket-based scopes, not a JavaScript parser. Known
 limits: names reached through strings, eval or computed access are invisible;
 object properties are not checked; and code inside any function counts as running
 after load, even when a top-level statement calls that function immediately.
-Standard library only, offline; the scripts are read, never executed.
+Standard library only, offline; the scripts are read, never executed. Only the
+asset server's module (standard library, no side effects) is loaded.
 """
 from __future__ import annotations
 
 import argparse
-import ast
 import bisect
 import json
 import re
+import runpy
 import sys
 from collections import namedtuple
 from pathlib import Path
@@ -36,9 +42,12 @@ ROOT = Path(__file__).resolve().parent.parent
 VIEWS = "mcs/views/local_chat"
 ASSETS = "mcs/ops/local_chat/local_chat_assets.py"
 MANIFEST = "ci/local_chat_scripts.json"
+SCRIPT_TAG = '<script src="{}" defer></script>'     # as in resident_page() of ASSETS
 
 Token = namedtuple("Token", "kind text line")
-Script = namedtuple("Script", "provides duplicates references load_references")
+# lexical: const/let/class globals, unreadable before their line and never properties of globalThis.
+# properties: var/function/window.x globals, which are. typeof_references: load-time "typeof name".
+Script = namedtuple("Script", "provides duplicates lexical properties references load_references typeof_references")
 
 _IDENT = re.compile(r"[^\W\d][\w$]*|\$[\w$]*")
 _NUMBER = re.compile(r"0[xXbBoO][\da-fA-F_]+n?|(?:\d[\d_]*\.?[\d_]*|\.\d[\d_]*)(?:[eE][+-]?\d+)?n?")
@@ -174,6 +183,7 @@ class _Scan:
         self.declared = set()  # token indexes that are binding names, not references
         self.globals = {}
         self.duplicates = set()
+        self.lexical, self.properties = set(), set()
         self._functions()
         self._declarations()
 
@@ -357,6 +367,7 @@ class _Scan:
                 if text in self.globals and not var:
                     self.duplicates.add(text)
                 self.globals.setdefault(text, self.tokens[name].line)
+                (self.lexical if self.text(i) in ("const", "let", "class") else self.properties).add(text)
         elif self.text(block) == "(":                 # for (const x of rows) body
             self._bind(block, self._statement_end(self.close[block] + 1), names)
         else:
@@ -383,51 +394,65 @@ class _Scan:
         deferred = bytearray(len(self.tokens))
         for start, end in self.functions:
             deferred[start:end] = b"\1" * (end - start)
-        references, load = {}, {}
+        references, load, probes = {}, {}, {}
+
+        def bound(name, at):
+            return name in self.globals or any(start <= at < end for start, end in visible.get(name, ()))
+
         for i, token in enumerate(self.tokens):
             if not self._is_reference(i):
                 continue
             through_global = self.text(i - 1) in (".", "?.")
+            if through_global and bound(self.text(i - 2), i):
+                continue                                             # const self = this; self.name
             if through_global and self.text(i + 1) == "=":
                 self.globals.setdefault(token.text, token.line)      # window.name = ...
+                self.properties.add(token.text)
                 continue
-            if not through_global and (token.text in self.globals or any(
-                    start <= i < end for start, end in visible.get(token.text, ()))):
+            if not through_global and bound(token.text, i):
                 continue
-            key = (token.text, through_global)
-            references.setdefault(key, token.line)
-            if not deferred[i] and self.text(i - 1) != "typeof":
-                load.setdefault(token.text, token.line)
-        return Script(self.globals, self.duplicates, references, load)
+            references.setdefault((token.text, through_global), token.line)
+            if deferred[i]:
+                continue
+            # "typeof name" tolerates a missing name; "typeof name.key" reads it.
+            probe = self.text(i - 1) == "typeof" and self.text(i + 1) not in (".", "?.", "[", "(")
+            (probes if probe else load).setdefault(token.text, token.line)
+        return Script(self.globals, self.duplicates, self.lexical, self.properties, references, load, probes)
 
 
 def scan(source: str) -> Script:
     return _Scan(source).result()
 
 
-def server_order(root: Path) -> list[str]:
-    """The _SCRIPTS literal of the asset server, read without importing it."""
-    for node in ast.parse((root / ASSETS).read_text(encoding="utf-8")).body:
-        if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "_SCRIPTS" for t in node.targets):
-            return list(ast.literal_eval(node.value))
-    raise ScanError(f"{ASSETS}: no _SCRIPTS literal")
-
-
-def page_order(root: Path) -> list[str]:
+def _load_order(root: Path, files: set[str], errors: list[str]) -> list[str]:
+    """The scripts in load order, each once; what the server could not bundle goes to errors."""
+    server = runpy.run_path(str(root / ASSETS))      # its allowlist and its own bundling rule
+    listed = list(server["_SCRIPTS"])
+    order = list(dict.fromkeys(listed))
     page = (root / VIEWS / "index.html").read_text(encoding="utf-8")
-    return re.findall(r'<script src="([^"]+)" defer></script>', page)
-
-
-def inventory(root: Path):
-    """(manifest for the current scripts, violations no manifest can declare away)."""
-    order, errors = server_order(root), []
-    files = {path.name for path in (root / VIEWS).glob("*.js")}
+    for name in order:
+        if listed.count(name) > 1:
+            errors.append(f"{name}: listed twice in _SCRIPTS of {ASSETS}")
     for name in sorted(files - set(order)):
         errors.append(f"{name}: not in _SCRIPTS of {ASSETS}")
     for name in sorted(set(order) - files):
         errors.append(f"{name}: in _SCRIPTS but the file is gone")
-    if page_order(root) != order:
+    if re.findall(r"""<script\b[^>]*?\bsrc\s*=\s*["']?([^"'\s>]+)""", page) != listed:
         errors.append(f"index.html and _SCRIPTS of {ASSETS} load different scripts or orders")
+    if files.issuperset(order):
+        try:
+            server["_combine"](page, listed, SCRIPT_TAG, "workspace.js", b"")
+        except ValueError as error:
+            errors.append(f"index.html: the server cannot bundle these script tags ({error}): "
+                          "keep one exact tag per script on consecutive lines")
+    return order
+
+
+def inventory(root: Path):
+    """(manifest for the current scripts, violations no manifest can declare away)."""
+    errors = []
+    files = {path.name for path in (root / VIEWS).glob("*.js")}
+    order = _load_order(root, files, errors)
     scripts = {}
     for name in order:
         if name in files:
@@ -443,11 +468,15 @@ def inventory(root: Path):
             if symbol in owner:
                 errors.append(f"{name}:{line}: global {symbol} is already defined by {owner[symbol]}")
             owner.setdefault(symbol, name)
+    properties = {symbol for script in scripts.values() for symbol in script.properties}
     rows, environment, position = [], set(), {name: i for i, name in enumerate(order)}
     for name, script in scripts.items():
         needs = {}
-        for symbol, through_global in script.references:
+        for (symbol, through_global), line in script.references.items():
             if symbol in owner:
+                if through_global and symbol not in properties:
+                    errors.append(f"{name}:{line}: globalThis.{symbol} does not exist: "
+                                  f"{owner[symbol]} declares it with const, let or class")
                 if owner[symbol] != name:
                     needs.setdefault(owner[symbol], set()).add(symbol)
             elif not through_global:
@@ -459,6 +488,11 @@ def inventory(root: Path):
                 at_load.setdefault(provider, set()).add(symbol)
                 if position[provider] > position[name]:
                     errors.append(f"{name}:{line}: uses {symbol} while loading, but {provider} loads later")
+        for symbol, line in script.typeof_references.items():
+            provider = owner.get(symbol, name)
+            if position[provider] > position[name] and symbol in scripts[provider].lexical:
+                errors.append(f"{name}:{line}: typeof {symbol} throws while loading: "
+                              f"{provider} declares it later with const, let or class")
         rows.append({"name": name, "provides": sorted(script.provides),
                      "needs": _ordered(needs, position), "needs_at_load": _ordered(at_load, position)})
     return {"environment": sorted(environment), "scripts": rows}, errors, scripts
@@ -466,6 +500,15 @@ def inventory(root: Path):
 
 def _ordered(needs, position):
     return {name: sorted(needs[name]) for name in sorted(needs, key=position.get)}
+
+
+def undefined_names(environment, current: dict, scripts: dict) -> list[str]:
+    """References to names that no script defines and the browser allowlist does not have."""
+    unknown = set(current["environment"]) - set(environment)
+    return [f"{name}:{line}: {symbol} is defined by no script and is not a declared browser name"
+            for name, script in scripts.items()
+            for (symbol, through_global), line in script.references.items()
+            if symbol in unknown and not through_global]
 
 
 def compare(recorded: dict, current: dict, scripts: dict):
@@ -481,13 +524,8 @@ def compare(recorded: dict, current: dict, scripts: dict):
         errors.append("the manifest lists a script twice")
     if old.keys() == new.keys() and list(old) != list(new):
         errors.append("the manifest order differs from the load order")
-    known = set(recorded["environment"])
-    for name, script in scripts.items():
-        for (symbol, _), line in script.references.items():
-            if symbol in current["environment"] and symbol not in known:
-                errors.append(f"{name}:{line}: {symbol} is defined by no script and is not a declared browser name")
-    for symbol in sorted(known - set(current["environment"])):
-        notices.append(f"environment name {symbol} is no longer used")
+    for symbol in sorted(set(recorded["environment"]) - set(current["environment"])):
+        notices.append(f"environment name {symbol} is no longer used: remove it by hand")
     for name in [name for name in new if name in old]:
         for field, why in (("needs", "undeclared reference to"), ("needs_at_load", "undeclared load-time use of")):
             before, after = _pairs(old[name][field]), _pairs(new[name][field])
@@ -513,12 +551,15 @@ def main(argv=None, root: Path = ROOT) -> int:
     args = parser.parse_args(argv)
     path = root / MANIFEST
     try:
+        recorded = json.loads(path.read_text(encoding="utf-8"))
         current, errors, scripts = inventory(root)
+        errors += undefined_names(recorded["environment"], current, scripts)
         found, notices = [], []
         if args.write and not errors:
+            current["environment"] = sorted(set(recorded["environment"]))
             path.write_text(json.dumps(current, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
         elif not args.write:
-            found, notices = compare(json.loads(path.read_text(encoding="utf-8")), current, scripts)
+            found, notices = compare(recorded, current, scripts)
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(f"FAIL local_chat_script_manifest: {type(error).__name__}: {error}")
         return 1
@@ -529,8 +570,8 @@ def main(argv=None, root: Path = ROOT) -> int:
         for error in errors + found:
             print(f"  - {error}")
         if errors:
-            print("The first violations cannot be recorded away: fix the scripts or their load order."
-                  if found else "These cannot be recorded away: fix the scripts or their load order.")
+            print(f"--write cannot record {'the first ' + str(len(errors)) if found else 'these'}: fix the scripts "
+                  "or their load order. Only a real browser API may be added to \"environment\", by hand.")
         if found:
             print("Prefer an existing dependency. If the new one is intended, record it with: "
                   "python3 ci/local_chat_script_manifest.py --write")
