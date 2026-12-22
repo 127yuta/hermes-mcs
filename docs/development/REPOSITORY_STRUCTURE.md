@@ -119,7 +119,7 @@ SDKチェックは`scripts/development/`、オフライン評価の実行コー�
 
 `python3 ci/import_graph.py`は`mcs/`のimportをASTだけで読み、module数・edge数・循環・相互import・`core`から他領域への依存・領域間の集計をJSONで出力します。importは、読み込み時に実行される`top_level`、関数内の`deferred`、`TYPE_CHECKING`内の`type_checking`に分けます。起動時の循環は`top_level_cycles`で確認します。`scc_sizes_with_deferred`は関数内のimportも含む結合の大きさで、起動時の循環を示すものではありません。`importlib`による動的なimportは計測しません。
 
-`--check-cycles`を付けると、スクリプト内の`KNOWN_CYCLES`にない`top_level`の循環が見つかったときに終了コード1を返します。CIではまだ実行していません。
+`--check-cycles`を付けると、`top_level`の循環が1つでも見つかったときに終了コード1を返します。CIの`incident-gates`と`make gates`で実行します。
 
 ## 統括に残す状態と互換入口
 

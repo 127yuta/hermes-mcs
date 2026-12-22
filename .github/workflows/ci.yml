@@ -345,6 +345,8 @@ jobs:
         run: python3 ci/mine_gates.py --check
       - name: care-board script manifest
         run: python3 ci/local_chat_script_manifest.py
+      - name: start-up import cycles
+        run: python3 ci/import_graph.py --check-cycles >/dev/null
 
   pytest-macos:
     # production runs on macOS: launchd/LaunchAgent plists, plutil, BSD

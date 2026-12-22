@@ -1,0 +1,43 @@
+name: main check
+
+# Pull requests are tested against the main of their last run, and main does not have to
+# be merged in again before merging. Two green pull requests can therefore break main
+# together. This runs the static checks on the merged result after every push to main.
+# It is a report, not a required check: a failure shows on the main commit and stops
+# nothing. The test suite stays in ci.yml.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  # A newer push may replace a waiting run, never one that has started: with cancellation
+  # a series of merges would keep main unchecked until it ends. The ref keeps a manual run
+  # on another branch from replacing the waiting run of main.
+  group: main-check-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.15"
+          cache-dependency-glob: Makefile
+      - name: static gates
+        run: make gates
+      - name: ruff
+        if: ${{ !cancelled() }}   # report both, whichever fails first
+        run: make lint
