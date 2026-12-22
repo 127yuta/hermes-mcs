@@ -19,6 +19,7 @@ import owned_process  # noqa: E402
 import update_discovery  # noqa: E402
 import update_reservation  # noqa: E402
 import update_homecare  # noqa: E402
+import service_contract  # noqa: E402
 import local_backup  # noqa: E402
 import restore_evidence  # noqa: E402
 import notify_flush  # noqa: E402,F401 - restore text quarantine
@@ -44,6 +45,7 @@ from update_execution import (
     _read_manifest_snapshot,
     _record_attempt,
     _run_post_merge,
+    approval_refused,
 )
 from update_lifecycle_context import (
     DATA,
@@ -115,6 +117,7 @@ from update_restore import (
     _consent_hold,
     _hold_rollback_for_consent,
     _rollback_applying,
+    _recovery_tool_error,
     _rollback_refusal,
     _rollback_tree,
 )
@@ -581,7 +584,11 @@ class _ApplyRun:
 
     def _claim_reservation(self):
         """Last look at a care-board approval. Commands are taken in under run.lock, which this
-        run holds from here on, so no cancellation can arrive between this answer and the change."""
+        run holds from here on, so no cancellation can arrive between this answer and the change.
+        Every approval, also one from a chat, needs its approver to be registered still."""
+        refused = approval_refused(self.command_id)
+        if refused:
+            return self.bail(refused)
         if self.not_after is None:
             return None
         if update_reservation.cancelled(LEDGER, self.command_id):
@@ -1146,9 +1153,13 @@ def rollback(command_id: str | None = None, *, undo: dict | None = None, accept_
             if not _tree_clean():
                 raise UpdateError("tree_dirty_before_rollback")
             _provider_rollback_preflight(prev)
+            refused = approval_refused(command_id)
+            if refused:
+                raise UpdateError(refused)
             # an unusable backup aborts before the journal: nothing runs
             homecare = update_homecare.plan_restore(entry)
-            err = _rollback_refusal(entry) or homecare["error"]
+            err = _rollback_refusal(entry) or homecare["error"] or (
+                _recovery_tool_error() if homecare["needed"] else None)
             if err:
                 raise UpdateError(err)
             if homecare["needed"] and not (undo["homecare_loss"] if undo is not None else accept_homecare_loss):
@@ -1156,6 +1167,8 @@ def rollback(command_id: str | None = None, *, undo: dict | None = None, accept_
                     print(_homecare_loss_text(homecare["lost"]))
                     return 2
                 raise UpdateError(_homecare_loss_text(homecare["lost"]))
+            if homecare["needed"]:
+                entry = {**entry, "homecare_loss": homecare["lost"]["events"]}      # what the person agreed to
             try:
                 _check_runtime_restore(entry)
             except UpdateError as e:
@@ -1243,6 +1256,10 @@ def rollback(command_id: str | None = None, *, undo: dict | None = None, accept_
             # restart ALWAYS runs after quiesce — a failed rollback
             # must never leave drainers down (H4)
             problems = restart_agents()
+            # The program and its records went back: a care board that did not start is told, not a failure.
+            board_down = f"bootstrap_failed:{service_contract.REMOTE_ACCESS_LABEL}" in problems and not rb_error
+            if board_down:
+                problems.remove(f"bootstrap_failed:{service_contract.REMOTE_ACCESS_LABEL}")
             _remove_marker()
             quiesced = False
             if rb_error or problems:
@@ -1265,7 +1282,9 @@ def rollback(command_id: str | None = None, *, undo: dict | None = None, accept_
             journal_open = False
             # gateway restart AFTER the durable save (self-deadlock)
             _enqueue_notice(f"[MCS] ロールバックしました: "
-                            f"{entry.get('tag')} → {prev[:12]}" + (f"\n{records}" if records else ""),
+                            f"{entry.get('tag')} → {prev[:12]}" + (f"\n{records}" if records else "")
+                            + ("\nケアボードを起動できませんでした。Macの端末で mcs setup services を実行してください。"
+                               if board_down else ""),
                             notice_code="rolled_back")
             restart_services(mcs_util.load_config(), entry.get("plugin_changed"), notice_handoff=True)
             return 0
@@ -1286,6 +1305,9 @@ def rollback(command_id: str | None = None, *, undo: dict | None = None, accept_
             # consume the receipt — the attempt genuinely ran and the
             # human must see a result, not an infinite retry
             if command_id:
+                if journal_open:            # the rollback journaled where the records are: keep that
+                    fresh = journal_store.load_state(STATE_PATH)
+                    state = state if fresh.get("_corrupt") else fresh
                 _record_executed(state, command_id, "rollback_failed", str(e))
                 journal_store.save_state(STATE_PATH, state)
             journal_open = False   # escalate-like contract: the applying record stays, the hold is released

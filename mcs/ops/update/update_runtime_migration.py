@@ -472,15 +472,6 @@ def _post_merge(state: dict, *, native_provider_migration: bool = False,
 
 def _post_merge_stages(state: dict, *, native_provider_migration: bool, legacy_provider_migration: bool) -> int:
     applying = state["applying"]
-    if "homecare_backup" not in applying:
-        # The parent is an updater that copied the ledger while the care board still ran and
-        # recorded no copy: take one now that nothing can enter a record any more.
-        stop_care_board()
-        try:
-            applying["homecare_backup"] = update_homecare.take_copy()
-        except local_backup.MaintenanceError as error:
-            raise UpdateError(f"homecare_{error}") from error
-        journal_store.save_state(STATE_PATH, state)
     try:
         with ExitStack() as guards:
             before_publication = (guards.enter_context(_legacy_provider_migration_guard(state))
@@ -496,6 +487,15 @@ def _post_merge_stages(state: dict, *, native_provider_migration: bool, legacy_p
                                           "（scripts/mcs_upgrade.py apply --reinstall）で実行してください")
                     _verify_install_options_base(applying)
                 _plan_runtime_migration(state)
+            if "homecare_backup" not in applying:
+                # The parent is an updater that copied the ledger while the care board still ran and
+                # recorded no copy: take one now that nothing can enter a record any more.
+                stop_care_board()
+                try:
+                    applying["homecare_backup"] = update_homecare.take_copy()
+                except local_backup.MaintenanceError as error:
+                    raise UpdateError(f"homecare_{error}") from error
+                journal_store.save_state(STATE_PATH, state)
             if applying.get("reinstall") and not applying.get("reinstall_done"):
                 # durable before install.sh may change the venv: an abort reads it
                 applying["reinstall_started"] = True

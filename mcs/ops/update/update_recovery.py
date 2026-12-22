@@ -3,12 +3,14 @@ from __future__ import annotations
 import os
 import re
 import time
+from contextlib import suppress
 from pathlib import Path
 import service_management  # noqa: E402
 import mcs_util  # noqa: E402
 import update_migrations  # noqa: E402
 import update_journal as journal_store  # noqa: E402
 import update_policy  # noqa: E402
+import update_homecare  # noqa: E402
 import notify_flush  # noqa: E402,F401 - restore text quarantine
 import notify_digest  # noqa: E402,F401 - restored digest card reissue
 import notify_urgent  # noqa: E402,F401 - restored alert settlement
@@ -275,6 +277,19 @@ def _provider_migration_recovery_hold(*, allow_resume=False, expected_mode=None)
     return 1
 
 
+def _put_back_records(applying) -> None:
+    """A rollback put the older home-care copy in place and died before the program returned:
+    the newer program goes on, with the records it had."""
+    if not isinstance(applying, dict) or not applying.get("homecare_set_aside") \
+            or not update_homecare.return_unfinished():
+        return
+    kept = put_back_homecare()
+    applying.pop("homecare_set_aside", None)
+    applying.pop("restore_staging", None)
+    if kept:
+        _enqueue_notice("[MCS] " + kept, notice_code="recovery_required")
+
+
 @_legacy_entry
 def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: bool = False) -> int:
     """Journal-driven recovery (⑤). Safe to call any time.
@@ -310,6 +325,8 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
         if if_stale and _journal_is_fresh(state, applying):
             return 0                   # fresh journal — leave it alone
         unfinished = bool(applying or stages or os.path.lexists(MARKER_PATH))
+        with suppress(UpdateError):        # first, whatever holds the rest; asked again below, where it escalates
+            _put_back_records(applying)
         provider_recovery_needs_migration = False
         provider_recovery_mode = None
         try:
@@ -522,14 +539,7 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
             return _finish_recovery(state, "interrupted_pre_merge", removed)
 
         head = _head_sha()
-        if applying.get("homecare_set_aside") and head == (prev if applying.get("rollback") else target):
-            # The rollback put the older home-care copy in place and died before the program returned.
-            # The newer program goes on, with the records it had.
-            kept = put_back_homecare()
-            applying.pop("homecare_set_aside", None)
-            applying.pop("restore_staging", None)
-            if kept:
-                _enqueue_notice("[MCS] " + kept, notice_code="recovery_required")
+        _put_back_records(applying)
         head_route = update_policy.classify_recovery_head_position(
             head=head, previous_sha=prev, target_sha=target,
             restore_incomplete=bool(applying.get("restore_incomplete")))

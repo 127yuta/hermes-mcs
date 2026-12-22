@@ -1373,10 +1373,19 @@ def homecare_entries_since(copy: str, ledger: str) -> dict:
     return {"events": events, "since": since, "until": until}
 
 
+def last_homecare_entry(path: str, *, finished=False) -> list | None:
+    """The newest operation a home-care ledger recorded: its id, time and kind, or None without any.
+
+    ``finished``: a completed copy, read without creating SQLite's side files next to it."""
+    with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro" + ("&immutable=1" if finished else ""),
+                                 uri=True, timeout=5)) as db:
+        last = db.execute("SELECT event_id,at,kind FROM audit_events ORDER BY event_id DESC LIMIT 1").fetchone()
+    return None if last is None else list(last)
+
+
 def holds_homecare_entries(ledger: str, copy: str) -> bool:
     """Whether ``ledger`` still has the last operation ``copy`` recorded."""
-    with closing(sqlite3.connect(Path(copy).resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
-        last = db.execute("SELECT event_id,at,kind FROM audit_events ORDER BY event_id DESC LIMIT 1").fetchone()
+    last = last_homecare_entry(copy, finished=True)
     if last is None:
         return True
     with closing(sqlite3.connect(Path(ledger).resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
@@ -1508,7 +1517,7 @@ def _stamped_copy(db_path: str, prefix: str, valid, deadline: float | None, *,
             raise MaintenanceError("backup_deadline_exceeded")
     os.makedirs(backup_dir, mode=0o700, exist_ok=True)
     os.chmod(backup_dir, 0o700)
-    # same room check as daily_backup: apply bails on this before quiesce
+    # same room check as daily_backup: apply bails on this before it switches the program
     if _short_of_room(backup_dir, db_path):
         raise MaintenanceError("backup_disk_low")
     stamp = time.strftime("%Y%m%d-%H%M%S")

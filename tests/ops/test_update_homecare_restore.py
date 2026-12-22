@@ -152,6 +152,50 @@ def test_the_newer_program_keeps_its_records_when_the_rollback_fails(world, upda
     assert world.at() == world.head and (_core(world.ledger), _count(world.ledger)) == (newest, 3)
 
 
+def test_a_return_that_fails_too_keeps_and_tells_where_the_records_are(world, updater, monkeypatch):
+    _reset_raises(monkeypatch, update_restore.UpdateError("synthetic reset failure"))
+    read = local_backup.last_homecare_entry
+
+    def unreadable(path, *, finished=False):
+        if finished:
+            return read(path, finished=True)
+        raise sqlite3.OperationalError("synthetic")
+    monkeypatch.setattr(local_backup, "last_homecare_entry", unreadable)
+    assert updater.rollback("rb-1", accept_homecare_loss=True) == 1
+    [kept] = _set_aside(world)
+    assert world.state()["applying"]["homecare_set_aside"]["path"] == str(kept) and kept.name in world.notices[-1]
+
+
+def test_nobodys_entries_are_given_up_by_an_unattended_rollback(world):
+    assert "戻せませんでした" in update_restore._restore_homecare(world.entry, False)
+    assert _count(world.ledger) == 3 and not _set_aside(world)
+    with pytest.raises(update_restore.UpdateError, match="homecare_loss_not_accepted"):
+        update_homecare.restore({**world.entry, "homecare_loss": 1}, lambda *_a, **_k: pytest.fail("more than agreed"))
+
+
+@pytest.mark.parametrize("installed", ["older", "same"])
+def test_an_older_recovery_tool_refuses_before_anything_stops(world, updater, monkeypatch, tmp_path, installed):
+    shipped, folder = tmp_path / "shipped", tmp_path / "installed"
+    (shipped / "deployment/recovery").mkdir(parents=True)
+    folder.mkdir()
+    (shipped / "deployment/recovery/mcs_recover.py").write_text("new")
+    (folder / "mcs_recover.py").write_text("new" if installed == "same" else "old")
+    monkeypatch.setattr(update_restore, "REPO", str(shipped))
+    monkeypatch.setattr(update_restore, "_service_paths", lambda: SimpleNamespace(recovery_dir=str(folder)))
+    if installed == "same":
+        assert update_restore._recovery_tool_error() is None
+        return
+    patch_updater(monkeypatch, "quiesce", lambda: pytest.fail("nothing may stop"))
+    assert updater.rollback("rb-1", accept_homecare_loss=True) == 1
+    assert "recovery_tool_outdated" in world.state()["executed"]["rb-1"]["detail"] and _count(world.ledger) == 3
+
+
+def test_a_care_board_that_does_not_start_is_told_but_is_no_failed_rollback(world, updater, monkeypatch):
+    patch_updater(monkeypatch, "restart_agents", lambda **_k: ["bootstrap_failed:ai.mcs.local-chat"])
+    assert updater.rollback("rb-1", accept_homecare_loss=True) == 0
+    assert world.state()["executed"]["rb-1"]["result"] == "rolled_back" and "ケアボードを起動できませんでした" in world.notices[-1]
+
+
 class Died(BaseException):
     """The process ended here."""
 
@@ -179,6 +223,15 @@ def interrupted(request, world, updater, monkeypatch):
 def test_recovery_returns_the_records_of_the_program_that_stayed(interrupted):
     assert interrupted.recover() == "" and _count(interrupted.ledger) == 3
     assert interrupted.recover() == "" and _count(interrupted.ledger) == 3       # a second pass changes nothing
+
+
+def test_opening_the_older_copy_is_no_entry_and_the_care_board_waits_for_the_return(interrupted, monkeypatch):
+    import mcs_local_chat
+    assert update_homecare.return_unfinished()
+    with pytest.raises(SystemExit, match="ケアボードを起動していません"):
+        mcs_local_chat.main(["--resident"])
+    homecare_store.connect(interrupted.ledger, NEW).close()         # a start before this version held itself
+    assert interrupted.recover() == "" and _count(interrupted.ledger) == 3
 
 
 def test_recovery_never_replaces_a_ledger_somebody_has_used_since(interrupted):

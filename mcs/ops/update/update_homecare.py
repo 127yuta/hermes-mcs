@@ -8,7 +8,7 @@ import sqlite3
 import homecare_store  # noqa: E402
 import local_backup  # noqa: E402
 import update_journal as journal_store  # noqa: E402
-from mcs_util import file_sha256 as _file_sha256, has_sqlite_sidecars  # noqa: E402
+from mcs_util import file_sha256 as _file_sha256  # noqa: E402
 
 from update_lifecycle_context import (
     DATA,
@@ -17,6 +17,7 @@ from update_lifecycle_context import (
 )
 from update_repository import (
     _git_out,
+    _head_sha,
 )
 
 _BLOCKED = "rollback_blocked_homecare_schema"
@@ -130,16 +131,19 @@ def restore(entry: dict, replace) -> str:
 
     Runs just before the program returns, so older code never meets a newer ledger: whenever a
     later step is interrupted with the older program checked out, its ledger is already in place.
-    The ledger being replaced is kept under its own name, which no rotation removes."""
+    The ledger being replaced is kept under its own name, which no rotation removes. Nobody loses
+    more than they agreed to: ``homecare_loss`` in the entry is that number, none without a person."""
     plan = plan_restore(entry)
     if not plan["needed"]:
         return ""
     if plan["error"]:
         raise UpdateError(plan["error"])
+    if plan["lost"]["events"] > entry.get("homecare_loss", 0):
+        raise UpdateError(f"homecare_loss_not_accepted: 更新後の操作{plan['lost']['events']}件が残っています")
     copy, path = entry["homecare_backup"], str(_ledger())
     try:
         aside = local_backup.set_aside_homecare(path)
-        record = {"path": aside, "sha256": _file_sha256(aside), "restored_sha256": copy["sha256"]}
+        record = {"path": aside, "sha256": _file_sha256(aside), "restored_last": local_backup.last_homecare_entry(copy["path"], finished=True)}
         _journal_set_aside(record)
         replace(copy["path"], copy["sha256"], lambda: None, database=path)
         missing = local_backup.restore_homecare_files(copy["path"])
@@ -150,6 +154,25 @@ def restore(entry: dict, replace) -> str:
     return (f"在宅の記録は更新前の状態に戻りました（更新後の操作{plan['lost']['events']}件は含まれません）。"
             f"戻す直前の台帳: data/backups/{os.path.basename(aside)}"
             + (f"。見つからない添付ファイル: {missing}件" if missing else ""))
+
+
+def _newer_program(applying) -> str | None:
+    """The version with the newer ledger in this journal: a rollback leaves it, an update moves to it."""
+    return applying.get("prev_sha" if applying.get("rollback") else "sha")
+
+
+def return_unfinished() -> bool:
+    """Whether the older ledger is in place while the newer program is still checked out.
+
+    A care board started now would migrate that copy and take entries into it, so it stays down
+    until recovery has put the records back. An unreadable checkout counts as unfinished."""
+    applying = journal_store.load_state(STATE_PATH).get("applying") or {}
+    if not applying.get("homecare_set_aside"):
+        return False
+    try:
+        return _head_sha() == _newer_program(applying)
+    except UpdateError:
+        return True
 
 
 def _journal_set_aside(record) -> None:
@@ -166,7 +189,7 @@ def _journal_set_aside(record) -> None:
 def put_back(replace) -> str:
     """Undo ``restore`` when the rollback stopped while the newer program is still checked out.
 
-    Only the untouched copy is replaced. A ledger somebody has used since stays, and the returned
+    Only a copy nobody has entered anything into is replaced; opening it (a migration) is no entry. A ledger somebody has used since stays, and the returned
     sentence says where the other one is kept."""
     record = (journal_store.load_state(STATE_PATH).get("applying") or {}).get("homecare_set_aside")
     if not isinstance(record, dict):
@@ -174,11 +197,12 @@ def put_back(replace) -> str:
     path, kept = str(_ledger()), ""
     try:
         if not local_backup.holds_homecare_entries(path, record["path"]):
-            if not has_sqlite_sidecars(Path(path)) and _file_sha256(path) == record["restored_sha256"]:
+            if local_backup.last_homecare_entry(path) == record["restored_last"]:
                 replace(record["path"], record["sha256"], lambda: None, database=path)
             else:
                 kept = f"中断した巻戻しの直前の在宅の記録は data/backups/{os.path.basename(record['path'])} に残っています"
     except (sqlite3.Error, OSError) as error:
-        raise UpdateError(f"homecare_put_back_failed: {error}") from error
+        raise UpdateError(f"homecare_put_back_failed: 戻す直前の台帳は data/backups/"
+                          f"{os.path.basename(record['path'])} に残っています: {error}") from error
     _journal_set_aside(None)
     return kept

@@ -29,7 +29,7 @@ import local_llm  # noqa: E402,F401 - postcheck model/admission diagnostics
 import llm_admission  # noqa: E402,F401 - postcheck admission diagnostics
 import mcs_restore  # noqa: E402,F401 - existing backup-adoption marker gate
 import cloud_inference  # noqa: E402,F401 - rollback cloud-contract validation
-from mcs_util import file_sha256 as _file_sha256  # noqa: E402
+from mcs_util import REPO, file_sha256 as _file_sha256  # noqa: E402
 from safe_io import fsync_dir, fdopen_owned  # noqa: E402
 
 from update_execution import (
@@ -110,6 +110,7 @@ def _rollback_applying(entry, prev_sha, command_id) -> dict:
         "schema_bump": entry.get("schema_bump"),
         "backup_path": entry.get("backup_path"),
         **({"homecare_backup": entry["homecare_backup"]} if entry.get("homecare_backup") else {}),
+        **({"homecare_loss": entry["homecare_loss"]} if "homecare_loss" in entry else {}),
         "manifest_snapshot": entry.get("manifest_snapshot"),
         **({"runtime_migration": entry["runtime_migration"]}
            if entry.get("runtime_migration") else {}),
@@ -260,6 +261,22 @@ def _rollback_refusal(entry: dict) -> str | None:
             or _standalone_sdk_rollback_error(entry, mcs_util.load_config()))
 
 
+def _recovery_tool_error() -> str | None:
+    """Why the installed watchdog could not put the home-care records back after a rollback that died.
+
+    An older one drops the journal that says where they are. Without a watchdog only this program recovers."""
+    try:
+        installed = Path(_service_paths().recovery_dir, "mcs_recover.py").read_bytes()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        installed = None
+    with suppress(OSError):
+        if installed == Path(REPO, "deployment/recovery/mcs_recover.py").read_bytes():
+            return None
+    return "recovery_tool_outdated: 復旧ツールがこの版と異なります。./install.sh --no-services を再実行してから、もう一度戻してください"
+
+
 def rollback_outlook(entry: dict) -> dict:
     """What undoing ``entry`` needs, judged by rollback()'s own checks before anything stops."""
     prev = entry["prev_sha"]
@@ -275,7 +292,7 @@ def rollback_outlook(entry: dict) -> dict:
         reach = _rollback_reach(entry["sha"], None, prev)
         if refused is None and reach == "homecare":
             # The ledger may not have been opened by the new version yet, so ask about the copy itself.
-            refused = update_homecare.copy_error(entry.get("homecare_backup"), prev)
+            refused = update_homecare.copy_error(entry.get("homecare_backup"), prev) or _recovery_tool_error()
         if refused:
             raise UpdateError(refused)
     except (UpdateError, OSError, ValueError) as error:

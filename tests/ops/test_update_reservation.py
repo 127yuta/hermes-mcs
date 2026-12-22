@@ -234,7 +234,7 @@ def world(updater, monkeypatch):
     return repo, picked, notices, journal
 
 
-@pytest.mark.parametrize("trouble", ["lock", "unreachable", "expired", "refused", "ledger"])
+@pytest.mark.parametrize("trouble", ["lock", "unreachable", "expired", "refused", "ledger", "unregistered"])
 def test_an_approval_that_cannot_start_ends_there_and_is_announced(world, monkeypatch, trouble):
     repo, picked, notices, journal = world
     if trouble == "lock":
@@ -247,6 +247,8 @@ def test_an_approval_that_cannot_start_ends_there_and_is_announced(world, monkey
         picked["not_after"] = int(time.time()) - 1
     elif trouble == "refused":
         monkeypatch.setattr(update_apply, "_apply_runtime_gate_errors", lambda *_a: ["synthetic"])
+    elif trouble == "unregistered":
+        monkeypatch.setattr(update_apply, "approval_refused", lambda cid: cid == "reserved" and "developer_not_registered")
     else:
         def unreadable(*_a):
             raise sqlite3.OperationalError("synthetic")
@@ -317,6 +319,24 @@ def test_the_agreement_reaches_the_rollback(intake, monkeypatch, agreed):
     assert picked["homecare_loss"] is agreed
 
 
+def test_a_registration_removed_after_the_approval_was_read_still_stops_it(intake, monkeypatch):
+    import update_developers
+    import update_execution
+    monkeypatch.setattr(update_execution, "LEDGER", str(intake.path))
+    monkeypatch.setattr(mcs_util, "load_config", lambda: {})
+    req = _schedule()
+    assert intake(req)["outcome"] == "applied" and update_execution.approval_refused(req["command_id"]) is None
+    monkeypatch.setattr(update_developers, "registration", lambda *_a, **_k: None)
+    assert update_execution.approval_refused(req["command_id"]) == "developer_not_registered"
+    assert update_execution.approval_refused("synthetic-other") is None is update_execution.approval_refused(None)
+
+
+def test_the_daily_check_holds_the_release_lock_for_its_whole_run(monkeypatch):
+    import update_lifecycle_context
+    monkeypatch.setattr(update_lifecycle_context, "_call_legacy", lambda function, *_a, **_k: function.__name__)
+    assert update_cli.cmd_check() == "cmd_check"
+
+
 def test_an_undo_runs_only_in_its_hour_and_no_older_version_runs_it(intake, monkeypatch):
     update_journal.save_state(str(intake.state), _applied())
     req = _undo()
@@ -361,12 +381,15 @@ def test_an_approved_undo_returns_to_the_version_before(installed, monkeypatch):
     assert changed == [{"update.mode": "notify"}] and len(notices) == 1
 
 
-@pytest.mark.parametrize("trouble", ["lock", "moved", "expired", "schema", "refused", "loss", "runtime", "auto_mode"])
+@pytest.mark.parametrize("trouble", ["lock", "moved", "expired", "schema", "refused", "loss", "runtime", "auto_mode",
+                                     "unregistered"])
 def test_an_undo_that_cannot_start_stops_nothing_and_ends_there(installed, updater, monkeypatch, trouble):
     repo, picked, notices, journal = installed
     monkeypatch.setattr(update_apply, "quiesce", lambda: pytest.fail("nothing may stop"))
     if trouble == "lock":
         patch_updater(monkeypatch, "_acquire_run_lock_wait", lambda **_k: None)
+    elif trouble == "unregistered":
+        monkeypatch.setattr(update_apply, "approval_refused", lambda cid: cid == "reserved" and "developer_not_registered")
     elif trouble == "moved":
         picked["target_sha"] = "c" * 40
     elif trouble == "expired":

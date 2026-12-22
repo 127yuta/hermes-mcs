@@ -5,6 +5,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 import environment_diagnostics  # noqa: E402
 import mcs_runtime  # noqa: E402
@@ -69,6 +70,21 @@ from update_services import (
 def _commit_order(op: dict) -> tuple:
     """Receipt commit order (rowid); a row without processed_at, which the schema forbids, stays the oldest as before."""
     return op["at"] is not None, op["rowid"]
+
+
+def approval_refused(command_id) -> str | None:
+    """Whether the person behind a stored approval lost the registration since it was read, or None.
+
+    Asked again right before anything stops: waiting for the locks and the backup takes minutes."""
+    if not command_id or not os.path.isfile(LEDGER):
+        return None
+    with closing(sqlite3.connect(Path(LEDGER).resolve().as_uri() + "?mode=ro", uri=True, timeout=10)) as db:
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='command_receipts'").fetchone() is None:
+            return None
+        row = db.execute("SELECT receipt_json FROM command_receipts WHERE command_id=? AND outcome='applied'",
+                         (command_id,)).fetchone()
+    receipt = read_scheduled_receipt(row[0], command_id) if row else None
+    return update_developers.refusal(receipt, mcs_util.load_config()) if receipt else None
 
 
 def _spend(applies, consumed, result, matches) -> None:

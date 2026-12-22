@@ -519,13 +519,13 @@ def _replace_database(backup_path, expected_sha, before_replace, database=None):
 
 def _put_back_homecare(applying):
     """= update_homecare.put_back, self-contained: a rollback put the older home-care copy in place and
-    died before the program returned. Only the untouched copy is replaced; a ledger somebody has used
-    since stays, and the returned sentence says where the other one is kept."""
+    died before the program returned. Only a copy nobody has entered anything into is replaced (a migration
+    is no entry); any other stays, and the returned sentence says where the records before it are kept."""
     record = applying.get("homecare_set_aside")
     path = os.path.join(mcs_recovery_core.DATA, "homecare.db")
     _settle_staging(mcs_recovery_core.DATA)
     if not isinstance(record, dict) or not all(
-            isinstance(record.get(key), str) for key in ("path", "sha256", "restored_sha256")):
+            isinstance(record.get(key), str) for key in ("path", "sha256")) or "restored_last" not in record:
         raise OSError("homecare_set_aside_invalid")
     try:
         with closing(sqlite3.connect(Path(record["path"]).resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
@@ -533,12 +533,12 @@ def _put_back_homecare(applying):
         with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
             kept = last is None or db.execute(
                 "SELECT 1 FROM audit_events WHERE event_id=? AND at=? AND kind=?", last).fetchone() is not None
+            newest = db.execute("SELECT event_id,at,kind FROM audit_events ORDER BY event_id DESC LIMIT 1").fetchone()
     except sqlite3.Error as exc:
         raise OSError("homecare_put_back_unverifiable") from exc
     if kept:
         return ""
-    if not any(os.path.lexists(path + suffix) for suffix in ("-wal", "-shm", "-journal")) \
-            and _file_sha256(path) == record["restored_sha256"]:
+    if (None if newest is None else list(newest)) == record["restored_last"]:
         _replace_database(record["path"], record["sha256"], lambda: None, path)
         return ""
     return "中断した巻戻しの直前の在宅の記録は data/backups/" + os.path.basename(record["path"]) + " に残っています"

@@ -1684,6 +1684,9 @@ def main(argv=None):
     if argv == ["--resident"]:
         # The LaunchAgent form: every setting comes from config.json, so the agent's plist stays fixed.
         import mcs_util
+        import update_homecare
+        if update_homecare.return_unfinished():     # launchd asks again until recovery is done
+            sys.exit("元の版へ戻す処理が途中で止まっているため、ケアボードを起動していません。自動の復旧が終わると起動します。")
         cfg = mcs_util.load_config_checked()
         try:
             argv = resident_argv(cfg or {}, mcs_util.HOME)

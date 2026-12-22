@@ -984,6 +984,8 @@ def _apply_update_op_tx(db, req, current) -> tuple[str | None, dict]:
         if refused:
             return refused, {}
         extra.update({key: req[key] for key in ("target_sha", "base_sha", "start", "not_before", "not_after")})
+        if "homecare_loss" in req:          # the agreement the rollback reads back from the receipt
+            extra["homecare_loss"] = req["homecare_loss"]
     return None, extra
 
 

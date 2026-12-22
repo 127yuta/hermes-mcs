@@ -173,7 +173,8 @@ supervised（discord/slack 時）→ wrapper drift の順に検証し、末尾�
   事後チェック・`applied` 記録・通知）→ gateway restart は
   fire-and-forget（自己待機回避）
 - **モード**: `update.mode` = `off|notify`（未設定と保存済みの `auto` は notify、`update` がブロックでなければ off。#1312）。承認できるのは
-  `update.developers` の登録者だけで、受付時と実行直前に照合する（#1306）。承認は
+  `update.developers` の登録者だけで、受付時と実行直前（run.lock の取得後）に照合する（#1306）。`ops.restore_approve` は
+  受付時に照合する。承認は
   `ops.update_apply` — **receipt commit が承認確定の境界**（receipt
   駆動キュー、`command_id` 単位の実行管理、`{tag,target_sha,base_sha}`
   ピン・`human_confirmed`/`actor`/`reason` 必須・projectless）。
@@ -207,7 +208,10 @@ supervised（discord/slack 時）→ wrapper drift の順に検証し、末尾�
   停止の前に拒否する。復元は `reset --hard` の直前に行い、置き換える台帳は `homecare-rollback-*.db` に残して
   `applying.homecare_set_aside` に記録する。旧版が checkout されている間は、台帳も必ず旧版の形式になる。
   HEAD が新版のまま終わったときは、その場の処理か次の復旧（独立復旧ツールを含む）が別名の台帳を戻す。
-  復元したコピーのSHA-256が変わっていれば使用済みとみなし、置き換えずに場所を知らせる。
+  使用済みかどうかは、台帳の最後の操作記録（`audit_events`）が復元したコピーと同じかで決める（起動時の移行だけなら未使用）。
+  使用済みなら置き換えずに場所を知らせる。戻しが済むまで、ケアボードは起動時に自分で止まり、launchd が30秒ごとに起動し直す。
+  台帳を戻すのは、失われる操作が了承した件数（`homecare_loss`。人の了承がなければ0）以下のときだけ。
+  台帳を戻すロールバックは、導入済みの独立復旧ツールが配布版と違うと `recovery_tool_outdated` で停止前に拒否する。
   自動巻戻しと中断復旧では、台帳を戻せないことを理由にプログラムの復旧を止めない
 - **スキーマ互換**: 候補の `SCHEMA_VERSION` > 現行 DB の
   `user_version` なら auto は中止（旧コードが migrated DB を拒否する

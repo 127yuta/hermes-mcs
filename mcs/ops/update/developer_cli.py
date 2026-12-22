@@ -108,7 +108,7 @@ def _remove(cfg, actor) -> int:
     if not _save(cfg, kept):
         return 1
     print(f"開発者の登録を解除しました: {actor}")
-    print("承認済みで未実行の更新も実行されません。")
+    print("承認済みで未実行の更新とロールバックも実行されません。")
     if actor.startswith("tailscale:") and os.path.exists(local_backup.HOMECARE_DB):
         import homecare_developers
         if _ledger_call(lambda db: homecare_developers.revoke(db, actor.partition(":")[2])) is None:

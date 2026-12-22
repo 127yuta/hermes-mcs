@@ -138,7 +138,6 @@ def _publish_offer(tag, sha, cur_tag, cur_sha, newer, state) -> None:
         update_offer.write(os.path.dirname(STATE_PATH), offer)
 
 
-@_legacy_entry
 def _give_up(state, tag, reason, *, undo=False) -> None:
     """Record and announce a care-board approval that never started. The caller holds update.lock and saves."""
     if undo:                            # the update itself stands: it has no failed attempt
@@ -167,6 +166,7 @@ def _settle_unstarted(picked) -> None:
         os.close(upd_fd)
 
 
+@_legacy_entry
 def cmd_check() -> int:
     """Daily driver: detect -> notify -> pending approvals. Nothing applies without a person.
 

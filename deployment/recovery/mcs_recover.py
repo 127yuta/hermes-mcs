@@ -50,7 +50,7 @@ import types
 import linecache
 
 # The entrypoint and each retained .prev select only their own complete generation.
-SUPPORT_FILES = {'mcs_recovery_gateway.py': 'c7458d8f4ec76f5012a298278e5cc7ae380edfacf39f136ce75ef0bb51d46148', 'mcs_recovery_core.py': '672b311548479b66464db7beffabd54b603c5078ef55dc66a7ee300d94a74214', 'mcs_recovery_services.py': 'c3c78b074e7ffd41009d07ec5c40dadf7df17f9cfbe4e06c3f1cf9c051761e00', 'mcs_recovery_database.py': '561c833736c0779316a42dd9ec7afd88e204585d1141702023f068a306dd3609'}
+SUPPORT_FILES = {'mcs_recovery_gateway.py': 'c7458d8f4ec76f5012a298278e5cc7ae380edfacf39f136ce75ef0bb51d46148', 'mcs_recovery_core.py': '672b311548479b66464db7beffabd54b603c5078ef55dc66a7ee300d94a74214', 'mcs_recovery_services.py': 'c3c78b074e7ffd41009d07ec5c40dadf7df17f9cfbe4e06c3f1cf9c051761e00', 'mcs_recovery_database.py': '844b8f0ff7aaba2a7847e7b48b7767b9f7110c674cd83a22b8a78198d54195d3'}
 
 
 class _PinnedSourceLoader(importlib.abc.SourceLoader):
@@ -886,6 +886,25 @@ def _lock_provider_editor():
         os.close(root_fd)
 
 
+def _put_back_records(state):
+    """= update_recovery._put_back_records: while the newer program is still checked out it goes on with
+    the records it had. Returns the journal as it is then."""
+    applying = state.get("applying")
+    if not isinstance(applying, dict) or not applying.get("homecare_set_aside"):
+        return state
+    head = mcs_recovery_core._head()
+    if not head or head != applying.get("prev_sha" if applying.get("rollback") else "sha"):
+        return state
+    kept = mcs_recovery_database._put_back_homecare(applying)
+    state = mcs_recovery_core._load_state()     # the replacement journaled its own staging
+    state["applying"].pop("homecare_set_aside", None)
+    mcs_recovery_core._save_state(state)
+    if kept:
+        mcs_recovery_core._report("homecare_set_aside_kept", kept)
+        mcs_recovery_services._notify("[MCS] " + kept)
+    return state
+
+
 def _recover_legacy(if_stale=False):
     mcs_recovery_core._check_recovery_root()
     state = mcs_recovery_core._load_state()
@@ -971,6 +990,9 @@ def _recover_legacy(if_stale=False):
                 return provider_migration_hold()
         if if_stale and _journal_fresh(state):
             return 0                        # newest locked journal is still fresh
+        with suppress(OSError, ValueError, TypeError):
+            state = _put_back_records(state)    # first, whatever holds the rest; asked again below
+            applying = state.get("applying")
         if isinstance(applying, dict) and "runtime_migration" in applying:
             # Only the target updater may change an interrupted source+venv migration.
             _report_alert("runtime_migration_pending", state,
@@ -1149,19 +1171,11 @@ def _recover_legacy(if_stale=False):
             return _finish(state, "interrupted_pre_merge", removed)
 
         head = mcs_recovery_core._head()
-        if applying.get("homecare_set_aside") and head and head == (prev if applying.get("rollback") else target):
-            # The newer program is still checked out: it goes on with the records it had.
-            try:
-                kept = mcs_recovery_database._put_back_homecare(applying)
-            except (OSError, ValueError, TypeError) as error:
-                return escalate("homecare put back: " + str(error))
-            state = mcs_recovery_core._load_state()     # the replacement journaled its own staging
-            applying = state["applying"]
-            applying.pop("homecare_set_aside", None)
-            mcs_recovery_core._save_state(state)
-            if kept:
-                mcs_recovery_core._report("homecare_set_aside_kept", kept)
-                mcs_recovery_services._notify("[MCS] " + kept)
+        try:
+            state = _put_back_records(state)
+        except (OSError, ValueError, TypeError) as error:
+            return escalate("homecare put back: " + str(error))
+        applying = state["applying"]
         if provider_head is not None and head != provider_head:
             return _hold("provider_checkout_hold", 1)
         if ("provider_settings_migration_required" in applying
