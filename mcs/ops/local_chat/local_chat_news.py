@@ -48,6 +48,8 @@ KINDS = {
                       everyone=True),
     "cancelled": Kind("取り消し", "", "{tag} への更新の予定を取り消しました",
                       "いまの版をそのまま使えます。", everyone=True),
+    "missed": Kind("行われず", "", "{tag} への更新は予定の時間に行われませんでした",
+                   "いまの版をそのまま使えます。", everyone=True),
     "returning": Kind("予定", "planned", "{tag} を元の版へ戻します",
                       "{when}、ケアボードが数分間使えなくなります。", everyone=True),
     "undo_failed": Kind("戻せず", "warn", "{tag} を元の版へ戻せませんでした",
@@ -72,7 +74,7 @@ def _item(kind, tag, at, *, when="", **extra):
 
 
 def _planned(data_dir, state, now) -> list[dict]:
-    """The approved update or undo that has not started, the withdrawn morning one, or the undo that failed. An unreadable ledger names none:
+    """The approved update or undo that has not started, the morning one that was withdrawn or missed, or the undo that failed. An unreadable ledger names none:
     the developer's page says so, and this list still shows the rest."""
     with suppress(OSError, ValueError, sqlite3.Error):
         row = update_reservation.read(os.path.join(data_dir, "ledger.db"), state, now=now)
@@ -84,9 +86,10 @@ def _planned(data_dir, state, now) -> list[dict]:
             begin = datetime.fromtimestamp(row["not_before"], timezone(timedelta(hours=9)))
             when = "まもなく" if row["start"] == update_reservation.NOW else f"{begin.month}月{begin.day}日の朝5時から7時の間"
             return [_item("scheduled", row["tag"], row["at"], when=when)]
-        # A removed developer's approval is withdrawn like a cancelled one: everyone was told of the plan.
-        if row and row["status"] in ("cancelled", update_developers.NOT_REGISTERED) and row["start"] == update_reservation.MORNING:
-            return [_item("cancelled", row["tag"], row["at"])]
+        # Everyone was told of a morning plan, so its end is told too. A removed developer's approval is withdrawn.
+        ended = {"cancelled": "cancelled", update_developers.NOT_REGISTERED: "cancelled", "expired": "missed"}
+        if row and row["status"] in ended and row["start"] == update_reservation.MORNING:
+            return [_item(ended[row["status"]], row["tag"], row["at"])]
     return []
 
 

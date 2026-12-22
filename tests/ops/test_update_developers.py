@@ -143,6 +143,8 @@ def test_settings_that_cannot_be_read_end_no_approval(tmp_path, monkeypatch):
     config.write_text(json.dumps(_cfg({"actor": DEV})))
     candidates, consumed = mcs_update.scan_pending_approvals({"executed": {}})
     assert [row["command_id"] for row in candidates] == ["chat"] and dict(consumed) == {"board": "expired"}
+    path.write_bytes(b"synthetic: no database")
+    assert update_execution.approval_refused("chat") == "developer_unverified"
 
 
 @pytest.fixture

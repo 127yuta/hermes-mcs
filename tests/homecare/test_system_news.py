@@ -149,6 +149,9 @@ def test_everyone_learns_of_a_planned_update_and_of_its_withdrawal(db, data, mon
     _approve(data, "cancelled", monkeypatch, start)
     kinds = [item["kind"] for item in local_chat_news.items(data, now=NOW)["items"]]
     assert kinds == (["cancelled"] if start == "morning" else [])
+    _approve(data, "expired", monkeypatch, start)
+    local_chat_news.sync(db, _server(data), now=NOW)
+    assert ("v1.6.0 への更新は予定の時間に行われませんでした" in _titles(db, member)) is (start == "morning")
 
 
 def test_an_undo_is_announced_and_its_failure_reaches_the_developers(db, data, monkeypatch):
