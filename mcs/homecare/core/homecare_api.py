@@ -2054,7 +2054,8 @@ def _write_round_complete(db, body, op, ctx):
     return {"record": homecare_rounds.set_status(db, ctx.registry, _id(body.get("id")),
                                                  "done" if op == "round.complete" else "cancelled",
                                                  expected_version=body.get("expected_version"), actor=actor,
-                                                 allowed=ctx.allowed, expected_digest=body.get("expected_digest"))}
+                                                 allowed=ctx.allowed, expected_digest=body.get("expected_digest"),
+                                                 actuals=body.get("actuals"))}
 
 
 def _write_absence_start(db, body, op, ctx):

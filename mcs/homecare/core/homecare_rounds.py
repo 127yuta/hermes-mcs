@@ -420,14 +420,32 @@ def for_day(db, round_date, *, facility_id=None, patients=None):
     return rows
 
 
-def set_status(db, registry, round_id, status, *, expected_version, actor, expected_digest=None, allowed=None):
+def _actual_times(actuals, children):
+    """The actual times sent with a completion, by visit; each names one of the round's planned visits once.
+
+    The times themselves are checked where every visit edit is (``homecare_visits``)."""
+    planned = {child["visit_id"] for child in children if child["status"] == "planned"}
+    times = {}
+    for item in actuals if isinstance(actuals, list) else [None]:
+        if not isinstance(item, dict) or records.unknown_fields(item, ("visit_id", *visits.ACTUAL_FIELDS)) \
+                or type(item.get("visit_id")) is not int or item["visit_id"] not in planned or item["visit_id"] in times:
+            raise records.InvalidFields(["actuals"])
+        times[item["visit_id"]] = {field: item[field] for field in visits.ACTUAL_FIELDS if field in item}
+    return times
+
+
+def set_status(db, registry, round_id, status, *, expected_version, actor, expected_digest=None, allowed=None,
+               actuals=None):
     """Complete or cancel a planned round and its unchecked child visits in one transaction.
 
     Completion needs the round's staff and at least one visit that is not cancelled; when any visit cannot be
-    made done by the actor, nothing is written and ``fields`` names those residents.
+    made done by the actor, nothing is written and ``fields`` names those residents. ``actuals`` optionally gives
+    the actual times of some of those visits (None gives none); a wrong time is refused for the whole round too.
     """
     if status not in ("done", "cancelled"):
         raise ValueError("bad_request")
+    if status == "cancelled" and actuals is not None:
+        raise records.InvalidFields(["actuals"])
     with homecare_store.transaction(db):
         records.require_actor(db, actor)
         before = _planned(db, round_id, expected_version)
@@ -449,18 +467,26 @@ def set_status(db, registry, round_id, status, *, expected_version, actor, expec
                           if child["status"] == "planned" and not visits.matches_round(child, before)]
             if mismatched:
                 raise records.InvalidFields(["round_id", *_named(mismatched)])
-            refused = []
+            times = {} if actuals is None else _actual_times(actuals, children)
+            refused, mistimed = [], []
             for child in children:
                 if child["status"] != "planned":
                     continue
                 try:
                     visits.update_tx(db, registry, child["visit_id"],
-                                     {"status": "done", "staff_id": child["staff_id"] or before["staff_id"]},
+                                     {"status": "done", "staff_id": child["staff_id"] or before["staff_id"],
+                                      **times.get(child["visit_id"], {})},
                                      expected_version=child["version"], actor=actor, in_round=True)
+                except records.InvalidFields as error:
+                    if not set(error.fields) <= set(visits.ACTUAL_FIELDS):
+                        raise
+                    mistimed += [*error.fields, *_named([child["patient_id"]])]
                 except ValueError as error:
                     if str(error) != "visit_not_qualified":
                         raise
                     refused.append(child["patient_id"])
+            if mistimed:
+                raise records.InvalidFields(mistimed)
             if refused:
                 error = ValueError("visit_not_qualified")
                 error.fields = _named(refused)
