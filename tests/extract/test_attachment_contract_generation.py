@@ -140,7 +140,9 @@ PINNED = {
     # sends, the sampling the model runs with and the stored outputs are unchanged.
     # Pre-POST deferral and idle checks use the actual switch/slot. Page payload,
     # response parsing and stored fields are unchanged on both backends.
-    ('local_llm', 'chat'): '3add4ba8363673075153e940500563407e1e14ddd47531ccfb0557881c15c0a6',
+    # A request without a permit is timed in a marker file just before the POST: nothing sent or
+    # stored changes.
+    ('local_llm', 'chat'): '0ccee5acc1e6864bcbf3b06f5d0378f073260b35a8e189f51ae8cd6ec3f6df9f',
     ('local_llm', 'probe_format'): '889e153234c0d11258997e1bb90e343645c35a78625eb30370ac27c4807c1e4e',
     ('extract_llm_provider', '_llm_call'): '43bfd8ec8694ccac22b284362420498c3a5f1583db3737d253daaaa690e6571e',
     ('extract_llm_provider', '_probe_format'): '3f5d79fe514eda2b2c5f2fb287d4a52ce235bfdbf333bac8c72902f060194a55',
