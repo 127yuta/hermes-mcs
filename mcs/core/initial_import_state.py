@@ -240,18 +240,29 @@ def progress(db, project_id):
 
 def acquisition_status(db, project_id):
     """Bind whole-history acquisition evidence to the caller's read snapshot."""
+    return _acquisition_status(db, project_id, legacy=False)
+
+
+def published_history_check(db):
+    """Resolve reader compatibility once per report, outside the readiness witness."""
     from snapshot_access import READABLE_SCHEMA_VERSIONS, snapshot_meta
 
     if not db.in_transaction:
         raise RuntimeError("history_snapshot_required")
-    if type(project_id) is not int or project_id <= 0:
-        raise ValueError("history_scope_invalid")
     # Only a published pre-v10 copy may lack the capture column. An incomplete live or
     # current schema must never silently bypass the cohort and its capture proof.
     version = db.execute("PRAGMA user_version").fetchone()[0]
     legacy = (version in READABLE_SCHEMA_VERSIONS and version < 10
               and not any(row[1] == "initial_import" for row in db.execute("PRAGMA table_info(patients)"))
               and snapshot_meta(db)["published"])
+    return lambda pid: _acquisition_status(db, pid, legacy=legacy)["complete"]
+
+
+def _acquisition_status(db, project_id, *, legacy):
+    if not db.in_transaction:
+        raise RuntimeError("history_snapshot_required")
+    if type(project_id) is not int or project_id <= 0:
+        raise ValueError("history_scope_invalid")
     fields = ("NULL,NULL" if legacy else
               "CASE WHEN length(CAST(initial_import AS BLOB))<=16384 THEN initial_import END,"
               "length(CAST(initial_import AS BLOB))")
@@ -262,7 +273,7 @@ def acquisition_status(db, project_id):
     fetch, reason, floor, raw, size = row
     valid = size is None or type(size) is int and size <= 16384
     capture = None
-    if valid and raw is not None:
+    if valid and not legacy:
         try:
             capture = load(db, project_id)
         except (ValueError, TypeError, KeyError):

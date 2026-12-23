@@ -34,7 +34,7 @@ def _patients(db):
 
 def _posts(db, charts):
     """Whole-history evidence, extraction holds and automatic retries are separate checks."""
-    from initial_import_state import acquisition_status
+    from initial_import_state import published_history_check
     from mcs_queries import ELIGIBLE_MESSAGE, current_v4_id
     from extract_llm_qc import UPGRADE_KIND, _hold_sql, pending_pred
 
@@ -42,6 +42,7 @@ def _posts(db, charts):
     if not charts:
         return counts
     with read_snapshot(db, "ai_post_counts", "ai_progress_read_changed"):
+        history_complete = published_history_check(db)
         projects = [pid for chart in charts for pid in chart]
         # Like upgrade_status, count a current hold only if no projection supersedes it.
         held = {row[0] for row in db.execute(
@@ -58,7 +59,7 @@ def _posts(db, charts):
                      AND (m.body_state NOT IN ('full','deleted')
                           OR (COALESCE(m.body_state,'full')='full' AND m.body_text IS NULL)) LIMIT 1"""
         for chart in charts:
-            if any(not acquisition_status(db, pid)["complete"] or db.execute(missing, (pid,)).fetchone()
+            if any(not history_complete(pid) or db.execute(missing, (pid,)).fetchone()
                    for pid in chart):
                 counts["incomplete"] += 1
             # The retry predicate allows human feedback to bypass an automatic hold.
