@@ -59,7 +59,7 @@ def transfer_plan(cfg, settings, key_present, transfer_status, *, semantic, now=
     if offered and settings["mode"] == "on":
         if "reextract" in settings["routes"] and cloud_policy.reextract_backlog_window(cfg, now=now):
             backlog.append("reextract")
-        if ("semantic_backlog" in settings["routes"] and semantic["mode"] != "off"
+        if ("semantic_backlog" in settings["routes"] and semantic_policy.primary_verdicts_consumed(semantic)
                 and not semantic_policy.local_judge(semantic) and semantic_count != 0
                 and cloud_policy.semantic_backlog_window(cfg, now=now)):
             backlog.append("semantic_backlog")

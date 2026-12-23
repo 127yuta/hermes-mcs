@@ -240,13 +240,20 @@ def sample_host(server):
         return
 
 
-def _status_settings(handler):
-    """The office and audit gates are identical for the model panel and its progress counts."""
+def _status_settings(handler, *, progress_only=False):
+    """Authenticate the office and audit before reading either kind of status."""
     if not allowed(handler):
         handler._send(403)
         return None
     settings = profile()
-    if not viewer(handler.server, settings):
+    if progress_only and not settings and not os.path.lexists(sw.ROOT / "restore.json"):
+        # Published counts do not need a switch profile. Bind the snapshot, ledger
+        # and audit directory just as the office activity panel does.
+        import local_chat_llm
+        authorized = local_chat_llm.office(handler) is not None
+    else:
+        authorized = viewer(handler.server, settings)
+    if not authorized:
         handler._send(403)
         return None
     if not tenant(handler.server, settings):
@@ -259,7 +266,7 @@ def _status_settings(handler):
 
 def progress(handler, query):
     """Only anonymous totals from the office's published copy. Never probe or start the model."""
-    if _status_settings(handler) is None:
+    if _status_settings(handler, progress_only=True) is None:
         return
     if query:
         return handler._error(400, "bad_request")

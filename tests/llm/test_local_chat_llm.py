@@ -127,6 +127,9 @@ def test_room_scope_reports_distinct_configured_ids_without_exposing_them(target
 
 @pytest.mark.parametrize("semantic,count", [
     ({"mode": "off"}, 0), ({"mode": "assist"}, 0), ({"judge": "local"}, 0),
+    ({"summary_mode": "off", "loop_mode": "off"}, 0),
+    ({"summary_mode": "assist", "loop_mode": "off"}, 2),
+    ({"summary_mode": "off", "loop_mode": "assist"}, 2),
     ({"project_ids": [2, 4]}, 0), ({"project_ids": [1, 2, 4]}, 1), ({}, 2)])
 def test_semantic_route_requires_an_enabled_mode_and_shared_scope(semantic, count):
     review = {"state": "not_required", "auto_enable": True}
@@ -214,6 +217,25 @@ def test_office_gate_precedes_reads(office, denied, monkeypatch):
     h._view.assert_not_called()
     h._json.assert_not_called()
     assert not mcs_local_chat.reader_route("api/ops/llm.status", write=False)
+
+
+def test_progress_without_a_model_profile_uses_the_offices_own_snapshot(office, monkeypatch):
+    panel = screen.local_chat_models
+    h, view, root = office
+    monkeypatch.setattr(panel.sw, "ROOT", root / "no-switch")
+    monkeypatch.setattr(panel.sw, "verified_backend", Mock(side_effect=AssertionError))
+    report = Mock(return_value={"patients": 3})
+    monkeypatch.setattr("local_ai_progress.report", report)
+    panel.progress(h, {})
+    h._audit.assert_called_once_with("view", "system_status", outcome="ok")
+    h._json.assert_called_once_with(200, {"patients": 3})
+    assert report.call_args.args == (view,)
+    h._view.reset_mock()
+    h.server.snapshot = root / "other.db"
+    panel.progress(h, {})
+    h._send.assert_called_once_with(403)
+    h._view.assert_not_called()
+    assert report.call_count == 1
 
 
 @pytest.fixture
