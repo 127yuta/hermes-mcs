@@ -25,6 +25,23 @@ class ClinicalReview(unittest.TestCase):
         claim, = compare(body, {"meds": [_drug(body, dose="5mg")]}).assertions
         self.assertNotIn("dose", claim.reasons)
 
+    def test_a_dose_cannot_start_inside_a_number_even_when_the_quote_does(self):
+        for number in ("1,500mg", "１，５００ｍｇ", "1, 500mg", "1,000,500mg", "1,500.5mg", "1,500錠"):
+            suffix = number.split("，" if "，" in number else ",")[-1].strip()
+            body = f"本人は{number}の合成薬Aを服用しています。"
+            for quote in (body, body[body.index(suffix):]):
+                with self.subTest(number=number, quote=quote):
+                    item = _drug(quote, dose=suffix)
+                    self.assertIn("dose", compare(body, {"meds": [item]}).assertions[0].reasons)
+            body = f"本人は合成薬Aを{number}服用しています。"
+            with self.subTest(number=number, position="after"):
+                self.assertIn("dose", compare(body, {"meds": [_drug(body, dose=suffix)]}).assertions[0].reasons)
+        for body, dose in (("本人は,500mgの合成薬Aを服用しています。", "500mg"),
+                           ("本人は1,500mgの合成薬Aを1錠服用しています。", "1錠"),
+                           ("本人は合成薬Aを各1錠服用しています。", "1回1錠")):
+            with self.subTest(body=body):
+                self.assertEqual(compare(body, {"meds": [_drug(body, dose=dose)]}).assertions[0].decision, "supported")
+
     def test_dose_immediately_before_the_name_belongs_to_that_drug_only(self):
         for phrase, value in (("5mgの合成薬A", "5mg"), ("5 mg の合成薬A", "5mg"),
                               ("２．５ｍｇの合成薬A", "2.5mg")):
@@ -173,6 +190,44 @@ class ClinicalReview(unittest.TestCase):
                 earlier, latest = compare(body, {"symptoms": items}).assertions
                 self.assertEqual(earlier.decision, "supported")
                 self.assertIn("withdrawal", latest.reasons)
+
+    def test_inline_correction_belongs_to_its_source_occurrence(self):
+        first = "本人に発熱があります"
+        fever = dict(text="発熱", status="ongoing", subject="patient", negated=False, evidence=first)
+        for other, owner, status in (("母は、発熱がありますが", "family", "ongoing"),
+                                     ("昨日は発熱していましたが", "patient", "past"),
+                                     ("本日も発熱がありますが", "patient", "ongoing")):
+            for punctuation in ("。", "、"):
+                tail = other + "、これは誤記です。"
+                body = first + punctuation + tail
+                items = [fever, dict(fever, subject=owner, status=status, evidence=tail)]
+                with self.subTest(body=body):
+                    current, corrected = compare(body, {"symptoms": items}).assertions
+                    self.assertEqual(current.decision, "supported")
+                    self.assertIn("withdrawal", corrected.reasons)
+        for other in ("昨日の発熱の記載は誤りです。", "母は、発熱の記載が誤りです。",
+                      "発熱はありませんが、これは誤記です。"):
+            with self.subTest(other=other):
+                current, = compare(first + "。" + other, {"symptoms": [fever]}).assertions
+                self.assertEqual(current.decision, "supported")
+
+    def test_a_retracted_report_does_not_confirm_a_later_resolution(self):
+        first = "本人は発熱しています。"
+        item = dict(text="発熱", status="ongoing", subject="patient", negated=False, evidence=first)
+        retracted = ("、との報告は誤りでした。", "、という記録を撤回します。", "、との報告はありません。",
+                     "、これは誤記です。", "、この記載を撤回します。", "。その報告は誤りです。",
+                     "。これは誤記です。", "。先程の解熱の記載は誤りです。", "。 \n撤回します。")
+        confirmed = ("。", "、との報告は誤りではありません。", "、との報告は誤りですか？",
+                     "との報告は誤りではありません。", "が、咳は続いています。", "。母の解熱の記録は誤りです。",
+                     "、別の報告は誤りです。", "、来週の訪問を取り消しました。", "、咳が出たとの報告はありません。")
+        for ending in retracted + confirmed:
+            body = first + "解熱を確認しました" + ending
+            with self.subTest(ending=ending):
+                current, = compare(body, {"symptoms": [item]}).assertions
+                if ending in retracted:
+                    self.assertEqual(current.decision, "supported")
+                else:
+                    self.assertIn("status", current.reasons)
 
     def test_dose_must_be_the_target_with_consistent_units_and_direction(self):
         for old, new, word, dose, expected in (
