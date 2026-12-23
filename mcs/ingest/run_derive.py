@@ -5,11 +5,17 @@ import time
 
 import extract_validation
 import maintenance
+import writer_lock
 from mcs_util import CONF_PATH, HOME, load_config
-from run_stage_budget import _defer_stage, _require_closed_transaction, _run_stage, _stage_timer
+from run_stage_budget import (RUN_DEADLINE_S, _defer_stage, _require_closed_transaction,
+                              _run_stage, _stage_timer)
 
 REALTIME_CARRY_S = 86400      # notified arrivals stay on the realtime slot this long
 MED_DERIVE_STATE_KIND = "med_ref_derive_state_v1"
+lock_yield_s = 0.5            # one window; waiting writers try the lock every 0.2 s
+# A run_check started together with this one polls for the lock for run_check.LOCK_WAIT_S
+# (150 s, pinned by a test) after its startup; no window opens until it has given up.
+rival_start_s = 160.0
 
 
 def _read_med_derive_state(db):
@@ -182,6 +188,23 @@ def _derive_homecare_cooperation(ledger, cfg, work_deadline, path, names):
             db.close()
 
 
+def _yield_run_lock(ledger, run_lock_fd, deadline, work_deadline) -> bool:
+    """Let waiting writers save between two derive substages; True when the lock was released.
+
+    Losing the lock ends the run without delivery or health, so a window opens only when
+    another holder is unlikely to cost it: a run_check started with this one has given up
+    waiting, and the whole bounded reacquire still fits before the work deadline.
+    RunLockLost passes to run_check unchanged. The caller reads anything that must
+    match the ledger after this returns."""
+    now = time.monotonic()
+    if (run_lock_fd is None or now - (deadline - RUN_DEADLINE_S) < rival_start_s
+            or work_deadline - now < lock_yield_s + writer_lock.RUN_LOCK_REACQUIRE_S):
+        return False
+    with writer_lock.unlocked_transport(ledger.db, run_lock_fd, deadline=work_deadline):
+        time.sleep(lock_yield_s)
+    return True
+
+
 def stage_derive(ledger, result, deadline, cfg=None,
                  llm_budget_cap: float = 90, run_lock_fd=None, finish_deadline=None):
     """Run bounded rule/LLM extraction, medication mapping, rollups and signals.
@@ -189,7 +212,9 @@ def stage_derive(ledger, result, deadline, cfg=None,
     The rule pass supplies pattern-based hints before LLM extraction.
     Each phase leaves time for downstream clinical work. Medication
     mapping walks the ledger by a resumable cursor before rollups and signals.
-    The LLM pass also mints extract_v1 when the rule pass has not."""
+    The LLM pass also mints extract_v1 when the rule pass has not.
+    With ``run_lock_fd`` the run lock is yielded briefly between substages,
+    never between an input fingerprint and the reads it certifies."""
     def transaction_pending():
         _require_closed_transaction(ledger, result)
 
@@ -219,6 +244,7 @@ def stage_derive(ledger, result, deadline, cfg=None,
         result["errors"].append(f"extract: {type(e).__name__}")
 
     transaction_pending()
+    _yield_run_lock(ledger, run_lock_fd, deadline, work_deadline)
     with _stage_timer(result, "derive_llm", work_deadline):
         _derive_realtime_llm(ledger, result, work_deadline, cfg, llm_budget_cap, run_lock_fd)
 
@@ -286,6 +312,7 @@ def stage_derive(ledger, result, deadline, cfg=None,
         result["errors"].append(f"drug_map: {type(e).__name__}")
 
     transaction_pending()
+    yielded = _yield_run_lock(ledger, run_lock_fd, deadline, work_deadline)
     # rebuild rollups for patients whose underlying data changed —
     # union of touched-this-run + dirty detection (Oracle B23)
     rollup_timing = {}
@@ -373,14 +400,17 @@ def stage_derive(ledger, result, deadline, cfg=None,
             result["rollup_timing"] = rollup_timing
 
     transaction_pending()
+    yielded = _yield_run_lock(ledger, run_lock_fd, deadline, work_deadline) or yielded
     # prospective review candidates — lifecycle-persisted signal_v1
     # artifacts; notify intents only when config signals.notify is set
     try:
         import mcs_signals
         with _stage_timer(result, "derive_signals", work_deadline):
+            # Other writers may have saved inputs in a window: without a fingerprint
+            # the scheduled evaluation takes its own, just before it reads them.
             result["signals"] = mcs_signals.evaluate(
                 ledger, cfg or load_config(CONF_PATH), deadline=work_deadline,
-                scheduled=True, input_fingerprint=input_fingerprint)
+                scheduled=True, input_fingerprint=None if yielded else input_fingerprint)
         result["errors"].extend(
             f"signals: {e}" for e in result["signals"].get("errors") or [])
         if result["signals"].get("detectors_deferred"):
@@ -388,6 +418,7 @@ def stage_derive(ledger, result, deadline, cfg=None,
     except Exception as e:
         result["errors"].append(f"signals: {type(e).__name__}")
     transaction_pending()
+    _yield_run_lock(ledger, run_lock_fd, deadline, work_deadline)
     try:
         import followup_items
         with _stage_timer(result, "derive_followup_items", work_deadline):
