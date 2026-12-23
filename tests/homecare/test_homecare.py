@@ -15,6 +15,7 @@ import pytest
 
 import homecare_api
 import homecare_catalog
+import homecare_devices as devices
 import homecare_facilities as facilities
 import homecare_links as links
 import homecare_meetings as meetings
@@ -448,13 +449,37 @@ def test_staff_cannot_lock_themselves_out_and_logins_are_unique(db, change):
     assert error.value.fields == ["tailscale_login"]
 
 
+def _peer(login):
+    return SimpleNamespace(key="d" * 64, owner="a" * 64, label="synthetic", login=login, personal_owner=False)
+
+
 def test_a_lone_administrator_adds_a_first_login_then_reaches_resident_mode(db):
     me = first_staff(db)
     assert me["tailscale_login"] is None
     saved = records.update(db, "staff", me["staff_id"], {"tailscale_login": "Admin@example.invalid"},
                            expected_version=1, actor=me["staff_id"], registry=REGISTRY)
     assert saved["tailscale_login"] == "admin@example.invalid"
-    assert records.staff_for_login(db, "admin@example.invalid")["staff_id"] == me["staff_id"]
+    peer = _peer("admin@example.invalid")
+    devices.approve(db, peer, shared=False)
+    assert devices.policy(db, peer).staff_id == me["staff_id"]
+
+
+def test_a_personal_device_needs_an_active_staff_member_with_its_login(db):
+    me = first_staff(db, tailscale_login="admin@example.invalid")
+    member = staff(db, me["staff_id"], tailscale_login="member@example.invalid")
+    peer, other = _peer("member@example.invalid"), _peer("other@example.invalid")
+    with pytest.raises(ValueError, match="enrollment_login_mismatch"):
+        devices.approve(db, other, shared=False)
+    devices.approve(db, peer, shared=False)
+    assert devices.policy(db, peer).staff_id == member["staff_id"]
+    with pytest.raises(ValueError, match="device_not_approved"):  # the approved node under another login
+        devices.policy(db, other)
+    records.update(db, "staff", member["staff_id"], {"active": False}, expected_version=1, actor=me["staff_id"],
+                   registry=REGISTRY)
+    with pytest.raises(ValueError, match="device_not_approved"):
+        devices.policy(db, peer)
+    with pytest.raises(ValueError, match="enrollment_login_mismatch"):
+        devices.approve(db, peer, shared=False)
 
 
 def test_care_team_roles_need_the_declared_qualification_and_hand_over(db):
@@ -540,7 +565,7 @@ def test_patient_rooms_are_one_to_one_and_facility_groups_hold_many_residents(db
     mcs = [{"project_id": 11, "patient_name": "合成　花子"}, {"project_id": 12, "patient_name": "合成 花"}]
     assert [row["project_id"] for row in links.candidates(db, one["patient_id"], mcs)] == [11]
     links.link(db, one["patient_id"], 11, actor=me["staff_id"])
-    assert links.project_of(db, one["patient_id"]) == 11 and links.patient_of(db, 11) == one["patient_id"]
+    assert links.projects_of(db, one["patient_id"]) == [11] and links.patient_of(db, 11) == one["patient_id"]
     with pytest.raises(homecare_store.Conflict, match="already_linked"):
         links.link(db, two["patient_id"], 11, actor=me["staff_id"])
     with pytest.raises(homecare_store.Conflict, match="already_linked"):
@@ -557,7 +582,7 @@ def test_patient_rooms_are_one_to_one_and_facility_groups_hold_many_residents(db
     with pytest.raises(homecare_store.Conflict, match="not_linked"):
         links.unlink(db, two["patient_id"], 11, actor=me["staff_id"])
     links.unlink(db, one["patient_id"], 11, actor=me["staff_id"], reason="合成の取り違え")
-    assert links.project_of(db, one["patient_id"]) is None
+    assert links.projects_of(db, one["patient_id"]) == []
     links.link(db, one["patient_id"], 11, actor=me["staff_id"])
     assert [row["action"] for row in links.history(db, one["patient_id"])] == ["link", "unlink", "link"]  # newest first
     for statement in ("UPDATE patient_mcs_links SET project_id=99", "DELETE FROM patient_mcs_links",
@@ -642,7 +667,7 @@ def test_bulk_link_candidates_exclude_group_suggestions_but_explicit_group_links
     assert result["linked"] == 2
     assert [(row["ok"], row["error"] if not row["ok"] else None) for row in result["results"]] == [
         (True, None), (False, "already_linked"), (True, None)]
-    assert links.project_of(db, one["patient_id"]) == 11
+    assert links.projects_of(db, one["patient_id"]) == [11]
     assert links.residents_of(db, 13) == [two["patient_id"]]
     assert links.history(db, one["patient_id"])[0]["reason"] == "導入時の確認"
     three = patient(db, me["staff_id"], name="合成 次郎")
@@ -1350,7 +1375,7 @@ def test_homecare_link_audit_uses_the_ledger_id_parser_and_never_marks_rejection
                                     {"patient": target["patient_id"], "project": "1", "reason": "合成修正"}, cookie=cookie)
     assert status == 503 and json.loads(data)["error"] == "access_log_unavailable"
     db = homecare_store.connect(server.homecare, REGISTRY.modules)
-    assert links.project_of(db, target["patient_id"]) == 1
+    assert links.projects_of(db, target["patient_id"]) == [1]
     db.close()
     (tmp_path / "access_log").chmod(0o700)
 

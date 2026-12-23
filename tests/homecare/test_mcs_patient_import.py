@@ -131,7 +131,7 @@ class PatientImportTest(unittest.TestCase):
         patient, = records.patient_list(self.db)
         self.assertEqual((patient["name"], patient["status"], patient["phone"], patient["version"]),
                          ("合成 修正", "suspended", "000-0000", 3))
-        self.assertEqual(links.project_of(self.db, pid), 2)
+        self.assertEqual(links.projects_of(self.db, pid), [2, 1])
         reviewed = links.history(self.db, pid)[0]["link_id"]
         links.check_history(self.db, pid, reviewed)
         links.unlink(self.db, pid, 2, actor=staff)
@@ -316,7 +316,7 @@ class PatientImportTest(unittest.TestCase):
         self.assertNotEqual(patient, manual)
         self.assertEqual(links.projects_of(self.db, patient), [1, 2])
         self.assertEqual(len(records.patient_list(self.db)), 2)
-        self.assertIsNone(links.project_of(self.db, manual))
+        self.assertEqual(links.projects_of(self.db, manual), [])
 
     def test_manual_link_pins_only_the_selected_room_before_first_import(self):
         actor = self.staff()
@@ -753,7 +753,7 @@ class PatientImportTest(unittest.TestCase):
                 expected = [row for row in current if row["patient_id"] == pid]
                 self.assertEqual(links.current_rows(self.db, patient_id=pid), expected)
                 self.assertEqual(links.projects_of(self.db, pid), [row["project_id"] for row in expected])
-                self.assertEqual(links.project_of(self.db, pid), links.current(self.db).get(pid))
+                self.assertEqual(next(iter(links.projects_of(self.db, pid)), None), links.current(self.db).get(pid))
                 for project in (11, 12, 31, 41, 51):
                     self.assertEqual(links.reserved_rows(self.db, project=project, patient_id=pid),
                                      [row for row in expected if row["project_id"] == project])

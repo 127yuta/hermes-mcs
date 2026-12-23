@@ -37,6 +37,12 @@ class VisitTasksTest(VisitMapCase):
         return self.write("visit.create", values=inputs | values,
                           **({"visit_tasks": {"module": "pharmacy", "values": tasks}} if tasks is not None else {}))
 
+    def placement(self, kind):
+        """The placed patients and the reasons for the others, from the proposal staff see."""
+        result = proposals.propose(self.db, self.registry, DAY, [self.a], self.actor, kind)
+        return ([item["patient_id"] for item in result["items"]],
+                [reason["code"] for row in result["unplaceable"] for reason in row["reasons"]])
+
     def check(self, vid):
         return self.read("pharmacy/visit-tasks", visit=vid)
 
@@ -103,12 +109,11 @@ class VisitTasksTest(VisitMapCase):
         self.assertEqual(records.get(self.db, "patient", self.a)["status"], "ended")
 
     def test_clerk_collection_is_separate_from_regular_visit_and_uses_no_claim_or_medication_tasks(self):
+        self.save(self.a, EAST)
         first = self.appointment()
         self.assertEqual(self.check(first["visit_id"])["visit_tasks"]["collection"], "pending")
-        self.assertNotIn("already_planned", proposals.check_conditions(
-            self.db, self.registry, self.a, DAY, self.actor, "pharmacy.home_visit"))
-        self.assertIn("already_planned", proposals.check_conditions(
-            self.db, self.registry, self.a, DAY, self.actor, "pharmacy.task.collection"))
+        self.assertEqual(self.placement("pharmacy.home_visit"), ([self.a], []))
+        self.assertEqual(self.placement("pharmacy.task.collection"), ([], ["already_planned"]))
         for method in ("cash", "transfer", "debit", "cashless", "other"):
             changed = self.task(first["visit_id"], method=method)
             self.assertEqual(changed["visit_tasks"]["method"], method)
@@ -126,8 +131,9 @@ class VisitTasksTest(VisitMapCase):
     def test_manual_destination_is_not_guessed_by_print_csv_round_or_route_even_if_pharmacy_is_disabled(self):
         self.save(self.a, EAST)
         kind = "pharmacy.task.bereavement"
-        self.assertEqual(proposals.check_conditions(self.db, self.registry, self.a, DAY, self.actor, kind),
-                         ["manual_destination"])
+        # The same patient, day and staff member are placeable: only the kind keeps the visit out of a proposal.
+        self.assertEqual(self.placement("pharmacy.home_visit"), ([self.a], []))
+        self.assertIn(kind, self.registry.visit_kinds)
         with self.assertRaisesRegex(ValueError, "bad_request"):
             proposals.propose(self.db, self.registry, DAY, [self.a], self.actor, kind)
         with self.assertRaises(records.InvalidFields):

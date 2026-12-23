@@ -29,7 +29,6 @@ REASONS = {
     "patient_inactive": "患者が利用中ではありません",
     "preference_day": "患者の希望の曜日ではありません",
     "no_location": "位置がまだありません",
-    "manual_destination": "訪問先を個別に確認して予定を登録してください",
     "time_insufficient": "時間が足りません",
     "already_planned": "その日に予定がもうあります",
     "staff_unavailable": "職員の稼働の日ではありません",
@@ -45,18 +44,10 @@ def _clock(minutes):
     return f"{minutes // 60:02d}:{minutes % 60:02d}"
 
 
-def check_conditions(db, registry, patient_id, day, staff_id, kind):
+def _assess(db, registry, patient_id, day, staff_id, kind, point):
     """The reasons one patient cannot be placed on ``day`` with ``staff_id`` — empty when placeable.
 
-    One function for both the proposal and the screen's re-check (#658 設計2): the same facts decide both."""
-    if kind in registry.manual_destinations:
-        return ["manual_destination"]
-    point = locations.patient_point(db, patient_id, day=day)
-    return _assess(db, registry, patient_id, day, staff_id, kind, point)
-
-
-def _assess(db, registry, patient_id, day, staff_id, kind, point):
-    """Keep the point checked for eligibility so the proposal never re-reads unchecked coordinates."""
+    Keep the point checked for eligibility so the proposal never re-reads unchecked coordinates."""
     out = []
     patient = db.execute("SELECT status FROM patients WHERE patient_id=?", (patient_id,)).fetchone()
     if patient is None:

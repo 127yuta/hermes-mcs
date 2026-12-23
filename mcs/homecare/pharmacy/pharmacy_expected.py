@@ -208,15 +208,11 @@ def _next(prescriptions):
     return expected
 
 
-def variance(db, patient_id):
+def _variance(prescriptions):
     """The median gap in days between expected and actual prescription dates of the past, per patient.
 
     Pair consecutive issue days. As for the current expectation, the longest counted line
     of the entire earlier day sets its expectation. Needs at least two pairs to say anything."""
-    return _variance(_effective(db, patient_id))
-
-
-def _variance(prescriptions):
     by_day = {}
     for row in prescriptions:  # already ordered by issue day
         by_day.setdefault(row["issued_on"], []).extend(row["lines"])
