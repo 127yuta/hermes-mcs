@@ -32,6 +32,43 @@ const modelRunSeconds = value => modelRunValue(value, number => `${number.toFixe
 const modelRunSize = value => modelRunValue(value, number => `${(number / 1073741824).toFixed(2)} GiB`);
 const modelRunSigned = (value, digits, unit) => `${value > 0 ? "+" : value < 0 ? "−" : "±"}${Math.abs(value).toFixed(digits)}${unit}`;
 
+// Both model panels own one pending read each. Do not retain the previous screen
+// until a long idle timeout, or spend requests on a background tab.
+const modelPolls = (() => {
+  const pending = new WeakMap();
+  function cancel(host) {pending.get(host)?.();}
+  function after(host, current, delay, read) {
+    cancel(host);
+    const shown = () => current() && host.isConnected && !host.hidden;
+    if (!shown()) return;
+    const due = Date.now() + delay;
+    let timer;
+    const observer = typeof MutationObserver === "function" ? new MutationObserver(() => {
+      if (!shown()) stop();
+    }) : null;
+    function stop() {
+      clearTimeout(timer);
+      observer?.disconnect();
+      document.removeEventListener?.("visibilitychange", schedule);
+      pending.delete(host);
+    }
+    function schedule() {
+      clearTimeout(timer);
+      if (!shown()) return stop();
+      if (!document.hidden) timer = setTimeout(() => {
+        if (pending.get(host) !== stop || document.hidden) return;
+        stop();
+        if (shown()) read();
+      }, Math.max(0, due - Date.now()));
+    }
+    pending.set(host, stop);
+    observer?.observe(document.getElementById("panel-view"), {childList: true});
+    document.addEventListener?.("visibilitychange", schedule);
+    schedule();
+  }
+  return {after, cancel};
+})();
+
 // One view per mounted screen. A chooser or a confirmation stays as it is while the state is asked again.
 async function mountLocalAI(host, current, {loadPanel, reasons, csrf}) {
   const view = {runs: el("div", null, "model-runs"), panel: el("div"), current, loadPanel, reasons, csrf, mode: "", turn: 0, texts: {}, picked: new Set()};
@@ -64,6 +101,7 @@ function modelRunCommand(text) {return el("pre", text, "model-run-command", {tab
 
 async function refreshModelRuns(view, {focus = false} = {}) {
   if (!view.current()) return;
+  modelPolls.cancel(view.runs);
   const turn = ++view.turn;
   let data;
   try {data = await api("ops/model.runs");}
@@ -84,6 +122,7 @@ async function refreshModelRuns(view, {focus = false} = {}) {
   view.state = data.state;
   view.panel.hidden = open;
   if (open) {
+    modelPolls.cancel(view.panel);
     const mode = data.state;
     if (before !== mode) (mode === "running" ? buildModelRunProgress : buildModelRunRecovery)(view, data, focus);
     (mode === "running" ? updateModelRunProgress : updateModelRunRecovery)(view, data);
@@ -97,7 +136,7 @@ async function refreshModelRuns(view, {focus = false} = {}) {
   pollModelRuns(view, turn, MODEL_RUN_POLL[data.state] || MODEL_RUN_POLL.idle);
 }
 function pollModelRuns(view, turn, delay) {
-  setTimeout(() => {if (turn === view.turn && view.current() && view.runs.isConnected) refreshModelRuns(view);}, delay);
+  modelPolls.after(view.runs, () => turn === view.turn && view.current(), delay, () => refreshModelRuns(view));
 }
 
 // ---- 実行中 ----

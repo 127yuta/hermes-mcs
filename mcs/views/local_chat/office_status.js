@@ -399,6 +399,7 @@ const modelPanelRequests = new WeakMap();
 
 async function loadModelPanel(panel, current) {
   if (!current()) return;
+  modelPolls.cancel(panel);
   const request = Symbol();
   modelPanelRequests.set(panel, request);
   const latest = () => current() && modelPanelRequests.get(panel) === request;
@@ -595,11 +596,11 @@ async function loadModelPanel(panel, current) {
       if (!latest() || !panel.isConnected || !panel.contains(note)) return;
       if (!running && (panel.contains(document.activeElement) || panel.querySelector("details[open]") ||
           !controls.contains(refresh))) {
-        setTimeout(poll, 60000);
+        modelPolls.after(panel, latest, 60000, poll);
         return;
       }
       reload();
     };
-    setTimeout(poll, running ? 3000 : busy ? 10000 : 60000);
+    modelPolls.after(panel, latest, running ? 3000 : busy ? 10000 : 60000, poll);
   }
 }

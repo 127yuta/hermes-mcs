@@ -45,10 +45,11 @@ const renewToken = () => vm.runInContext('hc.csrf = "renewed"', sandbox);
 async function screen(check, state = idle()) {
   const prior = {api: sandbox.api, fetch: sandbox.fetch, panel: sandbox.loadModelPanel}, active = document.activeElement;
   const server = {state, found: {candidates: [ORIGIN, B], baseline_reason: null, definitions_broken: false, outdated: [], unchecked: []},
-    plan, answer: () => reply({ok: true}, true, 202), posted: [], tokens: [], panels: 0};
+    plan, answer: () => reply({ok: true}, true, 202), posted: [], tokens: [], panels: 0, reads: 0};
   residentSession();
   sandbox.api = async path => {
     assert.equal(path, "ops/model.runs");
+    server.reads++;
     if (server.state instanceof Error) throw server.state;
     return server.state;
   };
@@ -65,7 +66,9 @@ async function screen(check, state = idle()) {
   };
   sandbox.loadModelPanel = async () => {server.panels++;};
   const page = {host: new Element("div"), current: true};
+  const dispose = () => page.host.children.forEach(vm.runInContext("modelPolls.cancel", sandbox));
   const open = async () => {
+    dispose();
     page.host = new Element("div");
     document.activeElement = null;
     timers.splice(0);
@@ -80,6 +83,7 @@ async function screen(check, state = idle()) {
       heading: () => page.host.querySelector("h3")});
   } finally {
     page.current = false;
+    dispose();
     timers.splice(0);
     Object.assign(sandbox, {api: prior.api, fetch: prior.fetch, loadModelPanel: prior.panel});
     document.activeElement = active;
@@ -655,7 +659,36 @@ async function checkPatientProgress() {
   }
 }
 
+async function checkModelPollVisibility() {
+  const before = new Set(listeners.visibilitychange), hidden = document.hidden;
+  const changed = () => (listeners.visibilitychange || []).filter(f => !before.has(f));
+  const hide = value => {document.hidden = value; for (const f of changed()) f();};
+  try {
+    await screen(async ({server, page}) => {
+      assert.equal(server.reads, 1);
+      hide(true);
+      await runTimers();
+      assert.equal(server.reads, 1, "a hidden comparison sends no polls");
+      hide(false);
+      await runTimers();
+      assert.equal(server.reads, 2, "one new read on return");
+      page.host.children[1].jobEnded();
+      await settle();
+      assert.equal(server.reads, 3, "manual refresh replaces the old timer");
+      await runTimers();
+      assert.equal(server.reads, 4);
+      hide(true);
+      page.current = false;
+      hide(false);
+      await runTimers();
+      assert.equal(server.reads, 4, "a previous screen stays closed");
+      assert.equal(changed().length, 0);
+    });
+  } finally {document.hidden = hidden;}
+}
+
 module.exports = [
+  collected("LLM稼働状況: 非表示・再表示・手動更新と画面離脱で定期通信を重ねない", checkModelPollVisibility),
   collected("LLM稼働状況: 通信と設定・集計失敗・停止を区別", checkLLMStatus),
   collected("LLM稼働状況: APIキーの登録確認と応答不明時の結果照会", checkLLMRegistration),
   collected("ローカルAI: 患者単位の解析・公開と部屋単位の作業", checkPatientProgress),

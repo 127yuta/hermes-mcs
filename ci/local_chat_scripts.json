@@ -2085,6 +2085,7 @@
      "closingFields"
     ],
     "model_runs.js": [
+     "modelPolls",
      "mountLocalAI"
     ],
     "system_news.js": [
@@ -2185,6 +2186,7 @@
     "buildModelRunProgress",
     "buildModelRunRecovery",
     "inspectModelRuns",
+    "modelPolls",
     "modelRunButton",
     "modelRunCommand",
     "modelRunEnding",
