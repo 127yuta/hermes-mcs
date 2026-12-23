@@ -714,6 +714,46 @@ function mountCollabFeed(container, section, patient = null) {
     return data.items;
   }
 
+  async function refill(page, cursor, params, {signal, current}) {
+    // A notification target fetched separately isn't part of the paged range.
+    const ids = [...rows].filter(([, row]) => !row.linked).map(([id]) => id);
+    const remaining = new Set(ids), tail = ids.at(-1), cursors = new Set();
+    let chunk = page;
+    while (cursor) {
+      if (cursors.has(cursor) || !chunk.length) throw new Error(label + "の続きを照合できませんでした。");
+      const prior = remaining.size;
+      for (const item of chunk) remaining.delete(itemId(item));
+      // New tasks can sort into *any* page. Stop at the previous end, or after
+      // covering the old length if the tail has disappeared and pages no longer overlap.
+      if (page.length >= ids.length && (!remaining.has(tail) || remaining.size === prior)) break;
+      cursors.add(cursor);
+      const limit = Math.min(100, remaining.size);
+      const next = await api("hc/" + section, {...params, before: cursor, limit}, {signal});
+      if (!current()) return null;
+      chunk = pageItems(next);
+      page.push(...chunk);
+      cursor = next.next_before || null;
+    }
+    return cursor;
+  }
+
+  function visibleAnchor() {
+    const area = index.getBoundingClientRect?.();
+    if (!area?.height) return null;
+    const top = Math.max(0, area.top), bottom = Math.min(globalThis.innerHeight, area.bottom);
+    if (bottom <= top) return null;
+    let first = null;
+    for (const [id, row] of rows) {
+      const rect = row.button.getBoundingClientRect();
+      if (rect.bottom <= top) continue;
+      if (rect.top >= bottom) break;
+      const anchor = {id, top: rect.top};
+      if (row.wrap.contains(document.activeElement)) return anchor;
+      first ??= anchor;
+    }
+    return first;
+  }
+
   async function load({append = false, background = false, reset = false, created = null, reviewSlot = null} = {}) {
     if (!active() || (background && shouldDeferCollabBackgroundRefresh(container)) || (!append && !canChange())) return;
     const slot = selection && reviewSlot === draftKey(selection) ? reviewSlot : null;
@@ -744,22 +784,9 @@ function mountCollabFeed(container, section, patient = null) {
       if (!current()) return;
       const page = [...pageItems(data)];
       let cursor = data.next_before || null;
-      // Rebuild the loaded range from fresh, authorised pages. Keep the old list
-      // mounted until all reads succeed. A new first-page row displaces an older one.
       if (background && !append && expanded) {
-        const needed = rows.size + page.filter(item => !rows.has(itemId(item))).length;
-        const seen = new Set();
-        while (cursor && page.length < needed) {
-          if (seen.has(cursor)) throw new Error(label + "の続きを照合できませんでした。");
-          seen.add(cursor);
-          const next = await api("hc/" + section,
-            {...params, before: cursor, limit: Math.min(100, needed - page.length)}, {signal});
-          if (!current()) return;
-          const items = pageItems(next);
-          if (!items.length && next.next_before) throw new Error(label + "の続きを照合できませんでした。");
-          page.push(...items);
-          cursor = next.next_before || null;
-        }
+        cursor = await refill(page, cursor, params, {signal, current});
+        if (!current()) return;
       }
       const target = !append && focus && !page.some(item => itemId(item) === focus);
       let linked = null;
@@ -777,8 +804,8 @@ function mountCollabFeed(container, section, patient = null) {
       const previous = selection;
       const indexTop = index.scrollTop;
       const reading = list.classList.contains("feed-reading");
-      const focusedRow = previous && rows.get(previous)?.button === document.activeElement;
-      const anchorTop = background && expanded && rows.get(previous)?.button.getBoundingClientRect?.().top;
+      const focusedRow = !append && [...rows].find(([, row]) => row.button === document.activeElement)?.[0];
+      const anchor = background && expanded && visibleAnchor();
       if (!append) {
         rememberEntry();
         rows.clear();
@@ -789,6 +816,7 @@ function mountCollabFeed(container, section, patient = null) {
         if (list.firstElementChild !== index) list.replaceChildren(index, detail);
         if (linked) {
           appendRow(linked);
+          rows.get(focus).linked = true;
           rows.get(focus).outside = !matches(linked);
         }
       } else button?.remove();
@@ -834,12 +862,12 @@ function mountCollabFeed(container, section, patient = null) {
         showCard(selected, {restore: keep});
         index.scrollTop = keep ? indexTop : 0;
         list.classList.toggle("feed-reading", rows.has(selected) && (keep ? reading : selected === focus));
-        if (keep && Number.isFinite(anchorTop)) {
-          const shift = rows.get(previous).button.getBoundingClientRect().top - anchorTop;
+        if (anchor && rows.has(anchor.id)) {
+          const shift = rows.get(anchor.id).button.getBoundingClientRect().top - anchor.top;
           const viewport = scroller(index, scroller());
           if (viewport && shift) viewport.scrollTop += shift;
         }
-        if (focusedRow && keep) rows.get(selected)?.button.focus({preventScroll: true});
+        if (focusedRow) rows.get(focusedRow)?.button.focus({preventScroll: true});
         if (selected === focus && !keep) rows.get(selected)?.button.scrollIntoView?.({block: "nearest"});
         if (selection === focus && rows.has(focus)) return selection;
       }

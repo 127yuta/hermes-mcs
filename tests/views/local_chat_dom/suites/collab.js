@@ -1179,7 +1179,7 @@ async function checkTenantCollabAndNotifications() {
         const older = [512, 513].map(id => ({...previews[0], message_id: id, title: "合成の過去の連絡" + id,
           reactions: [{kind: "thanks", count: 1, mine: false, actors: ["合成花子"]}]}));
         const newest = {...previews[0], message_id: 514, title: "合成の新着"};
-        let changed = false, failNext = false;
+        let changed = false, inserted = false, failNext = false;
         const pages = [];
         sandbox.api = async (kind, params) => {
           if (kind !== "hc/messages") return savedApi(kind, params);
@@ -1187,6 +1187,18 @@ async function checkTenantCollabAndNotifications() {
           if (!params.before) return changed ? {items: [newest, previews[0]], next_before: "fresh"}
             : {items: previews, next_before: "old"};
           if (failNext) throw new Error("次のページを読み込めません");
+          if (inserted) {
+            if (params.before === "fresh") {
+              assert.equal(params.limit, 3);
+              return {items: [previews[1], {...newest, message_id: 515}, older[0]], next_before: "displaced"};
+            }
+            if (params.before === "displaced") {
+              assert.equal(params.limit, 1);
+              return {items: [older[1]], next_before: "following"};
+            }
+            assert.equal(params.before, "following");
+            return {items: [{...newest, message_id: 516, title: "追加の連絡"}]};
+          }
           return {items: changed ? [previews[1], ...older] : older};
         };
         await run("collabState.reloadList()");
@@ -1207,7 +1219,17 @@ async function checkTenantCollabAndNotifications() {
         await run("collabState.reloadList({background: true})");
         assert.equal(panelView.querySelectorAll(".feed-row")[3], loaded[3]);
         assert.match(content(panelView.querySelector(".feed-notice")), /再読み込み/);
-        loaded[1].onclick();
+        failNext = false;
+        inserted = true;
+        loaded[4].onclick();
+        await run("collabState.reloadList({background: true})");
+        const refreshed = panelView.querySelectorAll(".feed-row");
+        assert.equal(refreshed.length, 6);
+        assert.equal(refreshed[5].getAttribute("aria-current"), "true");
+        assert.match(content(refreshed[5]), /合成の過去の連絡513/);
+        await panelView.querySelector(".feed-index").querySelector(".load-more").onclick();
+        assert.match(content(panelView.querySelectorAll(".feed-row")[6]), /追加の連絡/);
+        refreshed[1].onclick();
         sandbox.api = savedApi;
         await run("collabState.reloadList()");
       } finally {
