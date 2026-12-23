@@ -98,7 +98,8 @@ class ReleaseNotesTest(unittest.TestCase):
                 notes.validate(self.item() | change)
         with self.assertRaises(ValueError):
             notes.validate(self.item() | {"unexpected": True})
-        notes.validate(self.item() | {"meaning_contract": "unchanged"})
+        for value in ("unchanged", "constants_changed"):
+            notes.validate(self.item() | {"meaning_contract": value})
         with self.assertRaises(ValueError):
             notes.validate(self.item() | {"meaning_contract": "changed"})
 
