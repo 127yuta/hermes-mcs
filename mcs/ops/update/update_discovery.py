@@ -1,5 +1,4 @@
 """Observe checkout, origin tags and published releases through bounded, owned reads."""
-import json
 import re
 import subprocess
 import urllib.error
@@ -111,10 +110,11 @@ def release_published(repository: str, tag: str, include_prerelease: bool = Fals
             raw = response.read(RELEASE_LIMIT + 1)
         if len(raw) > RELEASE_LIMIT:
             raise ValueError("too large")
-        release = json.loads(raw)
-        if release["tag_name"] != tag:
-            raise ValueError("another tag")
-        return release["draft"] is False and (include_prerelease or release["prerelease"] is False)
+        release = mcs_util.strict_json(raw.decode("utf-8"))
+        if (release["tag_name"] != tag or type(release["draft"]) is not bool
+                or type(release["prerelease"]) is not bool):
+            raise ValueError("release_unconfirmed")
+        return not release["draft"] and (include_prerelease or not release["prerelease"])
     except urllib.error.HTTPError as error:
         error.close()
         if error.code == 404:

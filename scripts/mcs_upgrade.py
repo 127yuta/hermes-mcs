@@ -25,6 +25,7 @@ from contextlib import ExitStack, contextmanager
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -211,6 +212,21 @@ def _github_repository(repo: str) -> str:
     return "/".join(remote.groups())
 
 
+def _release_object(pairs):
+    """Reject ambiguous release metadata even when running outside the checkout."""
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate_json_key")
+    return obj
+
+
+def _release_number(text):
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("nonfinite_json_number")
+    return value
+
+
 def _release_published(repository: str, tag: str) -> bool:
     """Whether GitHub publicly serves a final Release for <tag>; a draft or bare tag answers 404."""
     request = urllib.request.Request(
@@ -222,10 +238,12 @@ def _release_published(repository: str, tag: str) -> bool:
             raw = response.read(RELEASE_LIMIT + 1)
         if len(raw) > RELEASE_LIMIT:
             raise ValueError("too large")
-        release = json.loads(raw)
-        if release["tag_name"] != tag:
-            raise ValueError("another tag")
-        return release["draft"] is False and release["prerelease"] is False
+        release = json.loads(raw.decode("utf-8"), object_pairs_hook=_release_object,
+                             parse_float=_release_number, parse_constant=_release_number)
+        if (release["tag_name"] != tag or type(release["draft"]) is not bool
+                or type(release["prerelease"]) is not bool):
+            raise ValueError("release_unconfirmed")
+        return not release["draft"] and not release["prerelease"]
     except urllib.error.HTTPError as error:
         error.close()
         if error.code == 404:

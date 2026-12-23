@@ -123,11 +123,21 @@ def test_check_and_terminal_skip_a_version_without_a_published_release(monkeypat
 
 
 @pytest.mark.parametrize("newest", [403, 301, 500, OSError("SYNTHETIC_DETAIL"), b"not json", b"[]",
+                                    _release("v1.3.0", draft=0), _release("v1.3.0", prerelease=None),
+                                    b'{"tag_name":"v1.3.0","draft":true,"draft":false,"prerelease":false}',
+                                    b'{"tag_name":"v1.3.0","draft":false,"prerelease":false,"n":1e999}',
+                                    b'{"tag_name":"v1.3.0","draft":false,"prerelease":false,"n":NaN}',
                                     _release("v9.9.9"), b" " * (update_discovery.RELEASE_LIMIT + 1)])
 def test_an_unconfirmed_release_names_no_version_at_all(monkeypatch, newest):
     picked, chosen = _both(monkeypatch, {"v1.3.0": newest, "v1.2.0": _release("v1.2.0")}, ["v1.2.0", "v1.3.0"])
     assert picked.startswith("release_unconfirmed") and "SYNTHETIC_DETAIL" not in picked
     assert "--to" in chosen and "SYNTHETIC_DETAIL" not in chosen
+
+
+def test_opting_into_prereleases_does_not_accept_missing_release_fields(monkeypatch):
+    answers = {"v1.3.0": {"tag_name": "v1.3.0", "draft": False}, "v1.2.0": _release("v1.2.0")}
+    picked, chosen = _both(monkeypatch, answers, list(answers), include_prerelease=True)
+    assert picked.startswith("release_unconfirmed") and "--to" in chosen
 
 
 def test_a_prerelease_is_offered_only_on_request(monkeypatch):
