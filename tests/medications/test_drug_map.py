@@ -79,6 +79,25 @@ def test_load_missing_pin_private_path_and_symlink(tmp_path):
         drug_map.load(link, expected_sha256=dictionary.sha256)
 
 
+def test_load_keeps_the_checked_edition_when_another_reader_refreshes_the_cache(tmp_path, monkeypatch):
+    other = tmp_path / "other"
+    other.mkdir()
+    first = _dictionary(tmp_path)
+    key, _ = drug_map._LOADED
+    second = _dictionary(other, _source_document())
+    replacement = list(drug_map._LOADED)
+
+    class SwitchAtComparison:
+        def __eq__(self, candidate):
+            drug_map._LOADED[:] = replacement
+            return key == candidate
+
+    monkeypatch.setattr(drug_map, "_LOADED", [SwitchAtComparison(), first])
+    loaded = drug_map.load(tmp_path / "fictional-drug-map.json", expected_sha256=first.sha256)
+    assert drug_map._LOADED[1] is second
+    assert loaded is first
+
+
 @pytest.mark.parametrize("failure", ["fdopen", "fstat", "read"])
 def test_dictionary_io_failure_is_safe_and_closes_acquired_fd(tmp_path, monkeypatch, failure):
     dictionary = _dictionary(tmp_path)

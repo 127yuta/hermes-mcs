@@ -18,6 +18,7 @@ from typing import Literal, NotRequired, TypedDict
 from clinical_medication_text import MedicationSurface, fold_surface, medication_surface
 from mcs_queries import current_extract_pred, current_fact_pred
 from mcs_requests import parse_command
+from safe_io import read_bounded
 
 SCHEMA = "mcs-drug-map/1"
 SOURCE_SCHEMA = "mcs-drug-map/2"
@@ -359,9 +360,11 @@ def load(path: str | Path, *, expected_sha256: str) -> DrugMap | None:
                     raise ValueError("drug_map_private_or_size")
                 identity = (str(path), expected_sha256, info.st_dev, info.st_ino, info.st_size,
                        info.st_mtime_ns, info.st_ctime_ns)
-                if _LOADED[0] == identity:
-                    return _LOADED[1]
-                raw = stream.read(MAX_BYTES + 1)
+                # Another reader can publish a different edition during the comparison.
+                cached_identity, cached = _LOADED
+                if cached_identity == identity:
+                    return cached
+                raw = read_bounded(stream, info.st_size, MAX_BYTES)
         finally:
             os.close(fd)
     except OSError as exc:
