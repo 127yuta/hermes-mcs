@@ -184,6 +184,11 @@ def _process_job(ledger, scfg, job, jev_client, llm_fn, deadline,
                             unsent = (getattr(error, "stage", None) in UNSENT_HOLD_STAGES
                                       or getattr(error, "unsent", False) is True)
                             stopped = getattr(error, "send_stopped", False) is True
+                            send_stop = getattr(error, "send_stop", None)
+                            if send_stop is not None:
+                                # observed per job: a stop that clears by itself names it first
+                                diagnostics["send_stop"] = (
+                                    diagnostics.get("send_stop", send_stop) if stopped else send_stop)
                             if getattr(error, "restart_local", False) is True:
                                 pass   # the same pass redoes the member locally: no hold to judge
                             elif unsent:

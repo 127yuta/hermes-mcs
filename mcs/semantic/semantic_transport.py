@@ -749,8 +749,10 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                 # its own can settle the owned unit: only a process that may
                 # send (the backlog worker) can.
                 not_sent.worker_wait = owned and not send_capable()
-                not_sent.send_stopped = cloud_send_admission.lasting_stop(
-                    getattr(provider, "refusal", None))
+                refusal = getattr(provider, "refusal", None)
+                not_sent.send_stopped = cloud_send_admission.lasting_stop(refusal)
+                not_sent.send_stop = (refusal[1] if type(refusal) is tuple and len(refusal) == 2
+                                      and refusal[0] == "pre_send" else None)
                 raise not_sent from error
             current()
             return _failed("cloud_failed")

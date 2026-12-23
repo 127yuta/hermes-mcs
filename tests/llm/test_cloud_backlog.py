@@ -1013,3 +1013,75 @@ def test_semantic_turn_takes_the_run_lock_only_for_a_waiting_job(carry_worker, t
     passes = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     passes = [item for item in passes if item['event'] == 'cloud_backlog_pass']
     assert [item['phase'] for item in passes] == ['extract', 'semantic'] and state.closed
+
+
+_LASTING = {'done': 0, 'deferred': 1, 'selected': 1, 'send_stops': {'monthly_cap': 1}}
+_HELD = {'done': 0, 'deferred': 0, 'selected': 0, 'cloud_held': 2}
+_DAILY = {'done': 0, 'deferred': 1, 'selected': 1, 'send_stops': {'daily_cap': 1}}
+_EMPTY = {'done': 0, 'deferred': 0, 'selected': 0}
+
+
+@pytest.mark.parametrize('results,expected', [
+    ([_LASTING] * 9, [2, 4, 8, 16, 32, 64, 128, 256, 300]),
+    ([_LASTING, _HELD] * 4 + [_HELD], [2, 4, 8, 16, 32, 64, 128, 256, 300]),
+    ([_DAILY] * 6, [2, 4, 8, 16, 30, 30]),                       # clears by itself: the ordinary cap
+    ([_LASTING] * 6 + [_EMPTY, _LASTING], [2, 4, 8, 16, 32, 64, 128, 128]),
+    ([_LASTING] * 6 + [_DAILY, _DAILY], [2, 4, 8, 16, 32, 64, 30, 30]),
+    ([_LASTING] * 6 + [{'done': 1}, _LASTING], [2, 4, 8, 16, 32, 64, 2]),
+    ([{**_LASTING, 'deferred': 2}] * 6, [2, 4, 8, 16, 30, 30]),  # another row waits on something else
+])
+def test_only_lasting_send_stops_lengthen_the_idle_wait(carry_worker, monkeypatch, capsys, results, expected):
+    import extract_llm
+    import semantic_drain
+    state, _ = carry_worker
+    left, waits = list(results), []
+
+    def run(*args, **kwargs):
+        if len(left) == 1:
+            state.alive = False
+        return dict(left.pop(0))
+
+    monkeypatch.setattr(extract_llm, 'run_pending', run)
+    monkeypatch.setattr(extract_llm_resident, 'run_pending', extract_llm.run_pending)
+    monkeypatch.setattr(semantic_drain, 'run_due', run)
+    real, steps = backlog._idle_step, []
+
+    def step(*args):
+        steps.append(real(*args))
+        return steps[-1]
+
+    monkeypatch.setattr(backlog, '_idle_step', step)
+    monkeypatch.setattr(backlog.time, 'sleep', waits.append)
+    with legacy_cloud_routes():
+        backlog.worker(991)
+    assert [wait for wait, _next in steps] == expected
+    assert max(waits) <= backlog._IDLE_MAX_S                     # the parent and the update are checked between
+    passes = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    passes = [item for item in passes if item['event'] == 'cloud_backlog_pass']
+    assert [item.get('send_stops') for item in passes] == [item.get('send_stops') for item in results]
+    assert [item.get('cloud_held') for item in passes] == [item.get('cloud_held') for item in results]
+
+
+def test_a_long_idle_wait_ends_with_the_parent(carry_worker, monkeypatch):
+    import extract_llm
+    state, _ = carry_worker
+    waits = []
+
+    def sleep(seconds):
+        waits.append(seconds)
+        state.alive = False
+
+    monkeypatch.setattr(extract_llm, 'run_pending', lambda *a, **kw: dict(_LASTING))
+    monkeypatch.setattr(extract_llm_resident, 'run_pending', extract_llm.run_pending)
+    monkeypatch.setattr(backlog, '_idle_step', lambda idle_s, result: (300.0, 300.0))
+    monkeypatch.setattr(backlog.time, 'sleep', sleep)
+    with legacy_cloud_routes():
+        backlog.worker(991)
+    assert waits == [30] and state.closed
+
+
+def test_pass_record_reports_only_fixed_send_stop_codes():
+    record = backlog._backlog_pass_observation(
+        {'send_stops': {'monthly_cap': 2, 'synthetic-private-detail': 1}, 'cloud_held': 0},
+        extract=True, exit_settle=True)
+    assert record['send_stops'] == {'monthly_cap': 2} and 'cloud_held' not in record

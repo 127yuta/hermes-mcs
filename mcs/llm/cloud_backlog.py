@@ -20,6 +20,7 @@ from cloud_backlog_codes import (
     _DEFER_REASONS, _FALLBACK_CODES, _PASS_MS_LIMIT, _REFILL_STOP_CODES, _WAIT_CODES, _context_pass_observation,
     _context_retry_delay, _exception_observation, _pass_timing_observation)
 from cloud_backlog_locks import _lock, _open_lock_file
+import cloud_send_admission
 
 _parent = None
 
@@ -188,9 +189,38 @@ _SEMANTIC_LOCK_TRY_S = 30.0
 # A pass that saved nothing waits before the next one, doubling from the first
 # wait up to the cap (the resident lane's idle cap), so an idle or all-deferred
 # worker stops re-running selection every few seconds; any saved work or carried
-# result resets it. The worker holds no lock while it waits.
+# result resets it. The worker holds no lock while it waits. Passes that meet only
+# lasting send stops wait longer (_idle_step).
 _IDLE_FIRST_S = 2.0
 _IDLE_MAX_S = 30.0
+
+
+def _only_lasting_stops(result):
+    """Whether only send stops that waiting does not lift kept a pass from saving work:
+    every row it served met one, or every row left for it already waits one out."""
+    if result.get("done") or result.get("failed"):
+        return False
+    deferred = result.get("deferred")
+    if deferred:
+        stops = result.get("send_stops") or {}
+        return deferred == sum(count for code, count in stops.items()
+                               if cloud_send_admission.lasting_stop(("pre_send", code)))
+    return result.get("selected") == 0 and bool(result.get("cloud_held"))
+
+
+def _idle_step(idle_s, result):
+    """This wait after a pass that saved nothing, and the next one.
+
+    Only lasting stops raise the cap to five minutes. A pass that waited on anything else
+    returns to the ordinary cap, and one that found no work keeps the wait it was given."""
+    if _only_lasting_stops(result):
+        cap = 300.0
+    elif result.get("deferred") or result.get("failed") or result.get("cloud_selection_incomplete"):
+        cap = _IDLE_MAX_S
+    else:
+        cap = max(_IDLE_MAX_S, idle_s)
+    wait = min(idle_s, cap)
+    return wait, min(cap, wait * 2)
 
 
 def _known_counts(counts, allowed):
@@ -224,6 +254,14 @@ def _backlog_pass_observation(result, *, extract, exit_settle):
     codes = _known_counts(codes, _FALLBACK_CODES) if isinstance(codes, dict) else {}
     if codes:
         record["fallback_codes"] = codes
+    # the pool admitted this pass; these are the send check's own reasons for refusing it
+    stops = result.get("send_stops")
+    stops = _known_counts(stops, cloud_send_admission.PRE_SEND_VERDICTS) if isinstance(stops, dict) else {}
+    if stops:
+        record["send_stops"] = stops
+    held = result.get("cloud_held")
+    if type(held) is int and held > 0:
+        record["cloud_held"] = held
     refilled = result.get("refilled")
     if type(refilled) is int and 0 <= refilled <= 64:   # the extract pass's finite lookahead
         record["refilled"] = refilled
@@ -304,6 +342,15 @@ def worker(parent, *, index=None, context_only=False):
 
         def wait(code):
             _defer(waiting, code)
+
+        def idle_wait(seconds):
+            # A long wait still notices a parent exit or an update every ordinary cap.
+            while seconds > 0:
+                step = min(_IDLE_MAX_S, seconds)
+                time.sleep(step)
+                seconds -= step
+                if seconds > 0 and (os.getppid() != parent or writer_lock.updater_state() != initial):
+                    return
 
         def settle_carry(trigger):
             deadline = time.monotonic() + 3.0
@@ -490,8 +537,8 @@ def worker(parent, *, index=None, context_only=False):
                         idle_s = _IDLE_FIRST_S
                         time.sleep(idle_s)
                     else:
-                        time.sleep(idle_s)
-                        idle_s = min(_IDLE_MAX_S, idle_s * 2)
+                        pause, idle_s = _idle_step(idle_s, result)
+                        idle_wait(pause)
                 except writer_lock.RunLockLost:
                     return
                 except semantic_runtime.RuntimeGuardError:

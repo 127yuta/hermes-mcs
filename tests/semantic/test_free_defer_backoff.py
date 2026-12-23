@@ -835,6 +835,8 @@ def test_unowned_lasting_stop_waits_only_in_the_cloud_lane(refused_unowned, monk
     outs = [drain() for _ in range(3)]
     assert _asked(seen) == list(_CLOUD_HEADS)              # one refusal each, then the job behind them
     assert [out["done"] for out in outs] == [0, 0, 1] and outs[0]["deferred"] == 1
+    assert [out.get("send_stops") for out in outs] == [{"monthly_cap": 1}, {"monthly_cap": 1}, None]
+    assert semantic_due_selection._cloud_held_count() == 2
     assert [tuple(_row(led, job_id)) for job_id in heads] == before
     assert set(heads) <= local_view()
     for _ in range(3):                             # an idle re-read ranks them, the hold keeps them out

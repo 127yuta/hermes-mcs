@@ -916,6 +916,12 @@ def _hold_cloud_job(job, wait_s: float) -> bool:
     return True
 
 
+def _cloud_held_count() -> int:
+    """How many jobs this process still keeps out of its cloud selection."""
+    held = (_cloud_selection_progress or {}).get('held', {})
+    return sum(until > time.monotonic() for until, _written in held.values())
+
+
 def _push_ranks(heap, rows):
     """Rank (job_id, project_id, archived, latest activity, reprocess-last) rows into the selection heap."""
     for job_id, project_id, archived, latest, reprocess_last in rows:

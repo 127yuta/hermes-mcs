@@ -150,6 +150,7 @@ from semantic_due_selection import (
     _cloud_selection_memory_guard as _cloud_selection_memory_guard,
     _select_cloud_due as _select_cloud_due,
     _hold_cloud_job as _hold_cloud_job,
+    _cloud_held_count as _cloud_held_count,
     _cloud_selection_page as _cloud_selection_page,
     _refill_due as _refill_due,
     _free_hold_scan_bound as _free_hold_scan_bound,
@@ -619,7 +620,8 @@ def idle_cloud_pass(ledger, cfg: dict) -> dict | None:
     selector answers on its own read-only connection; what it accepted stays
     in its progress, so ``run_due`` selects and verifies the same job again
     under the lock. A read that cannot finish within its few seconds answers
-    None: the pass then runs as if a job were waiting."""
+    None: the pass then runs as if a job were waiting. ``cloud_held`` counts
+    the jobs this lane alone keeps waiting out a refused send."""
     scfg, _errors = runtime_config(cfg)
     kinds = drain_kinds(scfg)
     if kinds:
@@ -629,7 +631,7 @@ def idle_cloud_pass(ledger, cfg: dict) -> dict | None:
                 return None
         except _CloudSelectionIncomplete:
             return None
-    return {"done": 0, "deferred": 0, "selected": 0}
+    return {"done": 0, "deferred": 0, "selected": 0, "cloud_held": _cloud_held_count() if kinds else 0}
 
 
 @semantic_transport.with_local_model_scope

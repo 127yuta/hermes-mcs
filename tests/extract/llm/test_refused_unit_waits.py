@@ -342,7 +342,8 @@ def test_cloud_lane_passes_over_a_lasting_stop_without_hiding_the_row(cloud_cand
     first = _cloud_pass(led)
     assert seen == [head] and not calls and first["done"] == 0
     assert first["defer_reasons"] == {"cloud_fallback": 1}
-    assert first["fallback_codes"] == {"cloud_send_blocked": 1}
+    assert first["fallback_codes"] == {"cloud_send_blocked": 1} and first["send_stops"] == {code: 1}
+    assert first["cloud_held"] == (1 if lasting else 0)
     assert not claim_rows(led) and local_view() == before and head in before
     led._cloud_priority_progress = None            # a restarted walk
     second = _cloud_pass(led)

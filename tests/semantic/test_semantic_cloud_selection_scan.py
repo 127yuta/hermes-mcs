@@ -277,7 +277,7 @@ def test_idle_check_leaves_the_same_job_for_the_locked_selection(cloud, monkeypa
     with led.db:
         led.db.execute("UPDATE fetch_jobs SET next_try=? WHERE job_id=?", (time.time() + 600, job['job_id']))
     with legacy_cloud_routes():
-        assert semantic_drain.idle_cloud_pass(led, cfg) == {'done': 0, 'deferred': 0, 'selected': 0}
+        assert semantic_drain.idle_cloud_pass(led, cfg) == {'done': 0, 'deferred': 0, 'selected': 0, 'cloud_held': 0}
 
 
 def test_idle_check_that_cannot_finish_counts_as_a_waiting_job(cloud, monkeypatch):
