@@ -266,7 +266,9 @@ function mountCollabFeed(container, section, patient = null) {
   const list = el("div", null, "collab-list");
   const index = el("div", null, "feed-index", {role: "group", "aria-label": label + "一覧"});
   const notice = el("div", null, "feed-notice", {role: "status"});
-  const back = el("button", null, "text-button feed-back", {type: "button"}, icon("list"), el("span", "一覧に戻る"));
+  const moreNotice = el("div", null, "feed-notice feed-more-notice", {role: "status"});
+  const back = el("button", null, "text-button feed-back", {type: "button", "aria-keyshortcuts": "Escape"},
+    icon("list"), el("span", "一覧に戻る"));
   const earlier = el("button", null, "text-button feed-prev", {type: "button"}, icon("chevron"), el("span", "前へ"));
   const later = el("button", null, "text-button feed-next", {type: "button"}, el("span", "次へ"), icon("chevron"));
   const position = el("span", "", "feed-position", {"aria-live": "polite"});
@@ -332,15 +334,17 @@ function mountCollabFeed(container, section, patient = null) {
 
   function updatePosition() {
     const at = [...rows.keys()].indexOf(selection);
+    const atEnd = at === rows.size - 1;
     position.textContent = at < 0 ? "" : (at + 1) + " / " + rows.size + (before ? "+" : "");
     earlier.disabled = at <= 0;
-    later.disabled = at < 0 || at >= rows.size - 1;
+    later.disabled = at < 0 || (atEnd && (!before || Boolean(nextButton?.disabled)));
+    later.title = atEnd && before ? "続きを読み込んで次の" + label + "を開く" : "";
   }
 
-  function focusDetail(row) {
+  function focusDetail(row, control) {
     if (!list.classList.contains("feed-reading")) returnTop = scroller()?.scrollTop || 0;
     list.classList.add("feed-reading");
-    detail.focus({preventScroll: true});
+    (control && !control.disabled ? control : detail).focus({preventScroll: true});
     row.button.scrollIntoView?.({block: "nearest"});
     if (detail.getBoundingClientRect?.().top < 0) detail.scrollIntoView?.({block: "start"});
   }
@@ -362,6 +366,7 @@ function mountCollabFeed(container, section, patient = null) {
   }
 
   function showCard(id, {restore = false} = {}) {
+    moreNotice.remove();
     const row = rows.get(id);
     if (selection !== id) rows.get(selection)?.button.removeAttribute("aria-current");
     selection = row ? id : null;
@@ -402,28 +407,40 @@ function mountCollabFeed(container, section, patient = null) {
   function canChange() {
     const editor = cardHost.querySelector(".collab-edit-form");
     if (!editor) return true;
-    notice.textContent = "編集中の内容を保存するか、キャンセルしてから切り替えてください。";
+    const thread = editor.closest("details");
+    if (thread) thread.open = true;
+    let hint = editor.querySelector(".feed-edit-hint");
+    if (!hint) {
+      hint = el("div", "切り替える前に、編集内容を保存するかキャンセルしてください。", "feed-edit-hint", {role: "alert"});
+      editor.prepend(hint);
+    }
     (editor.querySelector("input:not([type=\"hidden\"]), textarea") || editor.querySelector("textarea"))?.focus();
+    hint.scrollIntoView({block: "nearest"});
     return false;
   }
 
-  function select(id) {
+  function select(id, control = null) {
     if (!rows.has(id) || selection !== id && !canChange()) return;
     rememberEntry();
     notice.replaceChildren();
     setTarget(id);
     if (selection !== id) showCard(id);
-    focusDetail(rows.get(id));
+    focusDetail(rows.get(id), control);
     resumeCollabListRefresh(detail);
   }
 
   function moveBy(delta) {
     const ids = [...rows.keys()];
-    select(ids[ids.indexOf(selection) + delta]);
+    const at = ids.indexOf(selection);
+    if (at < 0) return;
+    if (at + delta === ids.length && before) return loadMore(later);
+    select(ids[at + delta], delta > 0 ? later : earlier);
   }
   earlier.onclick = () => moveBy(-1);
   later.onclick = () => moveBy(1);
   back.onclick = () => {
+    if (!canChange()) return;
+    moreNotice.remove();
     setTarget(null);
     list.classList.remove("feed-reading");
     const button = rows.get(selection)?.button;
@@ -433,6 +450,14 @@ function mountCollabFeed(container, section, patient = null) {
     button?.scrollIntoView?.({block: "nearest"});
     resumeCollabListRefresh(detail);
   };
+  detail.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+        !list.classList.contains("feed-reading") ||
+        event.target.closest("input, textarea, select, [contenteditable], dialog, [role=listbox], .inline-help")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    back.onclick();
+  });
 
   const selectedIds = new Set();
   let bulkLimit = 50; // Compatibility with servers predating the limit in the list response.
@@ -745,8 +770,8 @@ function mountCollabFeed(container, section, patient = null) {
     }
   }
 
-  function showError(text, retry) {
-    notice.replaceChildren(el("span", text), el("button", null, "text-button", icon("refresh"), el("span", "再読み込み"),
+  function showError(text, retry, slot = notice) {
+    slot.replaceChildren(el("span", text), el("button", null, "text-button", icon("refresh"), el("span", "再読み込み"),
       {type: "button", onclick: retry}));
   }
 
@@ -754,6 +779,45 @@ function mountCollabFeed(container, section, patient = null) {
     if (!Array.isArray(data?.items)) throw new Error(label + "の一覧を取得できませんでした。");
     if (!data.items.every(inScope)) throw new Error("一覧の患者を照合できませんでした。");
     return data.items;
+  }
+
+  // Both the list and the detail request the same continuation. A late reply can
+  // extend the list, but must not reopen a detail or take focus from another task.
+  async function loadMore(trigger) {
+    const button = nextButton, advance = trigger === later, from = selection;
+    if (!active() || !before || !button?.isConnected || button.disabled ||
+        (advance ? !canChange() : trigger !== button)) return;
+    moreNotice.remove();
+    // A disabled button would otherwise leave focus on body and Esc would miss the detail.
+    if (advance) detail.focus({preventScroll: true});
+    const finish = watchActionFocus(advance ? detail : button);
+    let follow, result;
+    try {
+      setButtonBusy(button, true);
+      if (advance) setButtonBusy(later, true);
+      result = await load({append: true});
+    } finally {
+      follow = finish();
+      if (button.isConnected) setButtonBusy(button, false);
+      if (advance) setButtonBusy(later, false);
+      if (active()) updatePosition();
+    }
+    if (!result || !active()) return;
+    if (result.error) {
+      const here = advance && selection === from && list.classList.contains("feed-reading");
+      const retryFrom = here ? later : button;
+      (here ? cardHost : button).before(moreNotice);
+      showError(result.error, () => loadMore(retryFrom), moreNotice);
+      if (follow) {
+        retryFrom.focus({preventScroll: true});
+        moreNotice.scrollIntoView({block: "nearest"});
+      }
+      return;
+    }
+    if (!follow || selection !== from) return;
+    if (advance && result.first != null) select(result.first, later);
+    else if (advance) (later.disabled ? detail : later).focus({preventScroll: true});
+    else (rows.get(result.first)?.button || nextButton || rows.get(selection)?.button)?.focus();
   }
 
   async function load({append = false, background = false, reset = false, created = null, reviewSlot = null} = {}) {
@@ -769,7 +833,6 @@ function mountCollabFeed(container, section, patient = null) {
     const showLoading = reset || !rows.size;
     const spinner = !showLoading && !append ? buildRevalidateBar(label + "を更新しています…") : null;
     notice.replaceChildren();
-    if (button) setButtonBusy(button, true);
     if (showLoading) {
       rememberEntry();
       rows.clear();
@@ -847,9 +910,10 @@ function mountCollabFeed(container, section, patient = null) {
       if (isTask) syncBulkBar();
       nextButton = null;
       if (before) {
-        nextButton = el("button", isTask ? "残りのタスクをさらに表示" : "過去の連絡をさらに表示",
-          "button load-more", {type: "button", onclick: () => load({append: true})});
-        index.append(nextButton);
+        const moreButton = el("button", isTask ? "残りのタスクをさらに表示" : "過去の連絡をさらに表示",
+          "button load-more", {type: "button", onclick: () => loadMore(moreButton)});
+        nextButton = moreButton;
+        index.append(moreButton);
       }
       if (created && !rows.has(created)) {
         notice.replaceChildren(el("span", isTask ? "タスクを作成しました。" : "送信しました。"),
@@ -866,9 +930,7 @@ function mountCollabFeed(container, section, patient = null) {
         showCard(null);
         showEmpty();
       } else if (append) {
-        updatePosition();
-        const firstNew = rows.get([...rows.keys()][start]);
-        (firstNew?.button || nextButton)?.focus();
+        return {first: [...rows.keys()][start]};
       } else {
         const selected = rows.has(previous) && !reset ? previous
           : rows.has(created) ? created : focus || rows.keys().next().value;
@@ -887,10 +949,11 @@ function mountCollabFeed(container, section, patient = null) {
     } catch (err) {
       if (!current() || err.name === "AbortError") return;
       if (showLoading) list.replaceChildren();
-      showError(err.message || label + "を取得できませんでした。", () => load({append, reset, background}));
+      const error = err.message || label + "を取得できませんでした。";
+      if (append) return {error};
+      showError(error, () => load({reset, background}));
     } finally {
       spinner?.remove();
-      if (button) setButtonBusy(button, false);
     }
   }
   container.replaceChildren(...[controls.bar, isTask ? bulkBar : null, notice, list].filter(Boolean));

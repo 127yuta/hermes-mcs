@@ -5236,7 +5236,8 @@
      "refillLoadedRange",
      "reviewAction",
      "setBoardToolsActive",
-     "visibleListAnchor"
+     "visibleListAnchor",
+     "watchActionFocus"
     ],
     "app.js": [
      "api",

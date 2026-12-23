@@ -2795,11 +2795,10 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
   to { opacity: 1; }
 }
 
-.btn-spinner {
-  display: inline-block; width: 14px; height: 14px; flex: none;
-  border-radius: 999px; border: 2px solid currentColor; border-right-color: transparent;
-  animation: mcs-spin 650ms linear infinite;
+button.is-loading:not(:empty)::before {
+  flex: none; border-color: currentColor; border-inline-end-color: transparent; margin-inline-end: 0;
 }
+button.is-loading > .icon { display: none; }
 @keyframes mcs-spin {
   100% { transform: rotate(360deg); }
 }
@@ -2882,6 +2881,11 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 .feed-reset.text-button { padding-inline: 4px; }
 .feed-notice { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: var(--fs-sm); color: var(--warn-ink); }
 .feed-notice:empty, .collab-list:empty { display: none; }
+.feed-edit-hint, .feed-more-notice {
+  padding: 8px 10px; font-size: var(--fs-sm); background: var(--warn-bg); color: var(--warn-ink);
+  border-radius: var(--radius-sm); scroll-margin-block: 4rem;
+}
+.feed-more-notice { justify-content: space-between; }
 .collab-list {
   display: grid; gap: 10px; align-items: start; min-width: 0;
   grid-template-columns: var(--feed-index-width) minmax(0, 1fr);
@@ -2958,7 +2962,7 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 .feed-heading .feed-subject { max-width: 100%; }
 .feed-row .feed-subject {
   flex: none; white-space: normal; overflow-wrap: anywhere; display: -webkit-box;
-  -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical; -webkit-line-clamp: 2; text-wrap: pretty;
 }
 @container feed-index (max-width: 30rem) {
   .feed-row .feed-snippet { display: none; }
@@ -3398,7 +3402,7 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
   .notif-bell, .notif-toast, .notif-item, .collab-msg-card, .collab-task-card,
   .collab-reaction-btn { transition: none; }
   .skel-pill::after, .skel-meta::after, .skel-line::after, .skel-btn::after,
-  .is-loading:not(:empty)::before, .collab-progress-track, .btn-spinner { animation: none; }
+  .is-loading:not(:empty)::before, .collab-progress-track { animation: none; }
   .collab-progress-track { width: 100%; transform: none; opacity: 0.45; }
 }
 

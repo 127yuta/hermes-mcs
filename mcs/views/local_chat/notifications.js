@@ -190,32 +190,20 @@ function buildRevalidateBar(label = "最新の状態を確認しています…"
 
 function setButtonBusy(btn, busy, busyLabel = "") {
   if (!btn) return;
+  const label = [...btn.children].find(node => node.tagName.toLowerCase() === "span") ||
+    (!btn.children.length ? btn : null);
+  btn.disabled = busy;
+  btn.classList.toggle("is-loading", busy);
   if (busy) {
-    btn.disabled = true;
-    btn.classList.add("is-loading");
     btn.setAttribute("aria-busy", "true");
-    if (!btn.querySelector?.(".btn-spinner")) {
-      btn.prepend(el("span", null, "btn-spinner", {"aria-hidden": "true"}));
-    }
-    if (busyLabel) {
-      const textNode = [...(btn.children || [])].find(
-        n => n.tagName?.toLowerCase() === "span" && !(n.className || "").split(" ").includes("btn-spinner"),
-      );
-      if (textNode) {
-        btn.dataset.origLabel = textNode.textContent;
-        textNode.textContent = busyLabel;
-      } else if (!btn.children?.length || btn.children.length === 1) {
-        btn.dataset.origText = btn.textContent;
-      }
+    if (busyLabel && label && btn.dataset.origLabel == null) {
+      btn.dataset.origLabel = label.textContent;
+      label.textContent = busyLabel;
     }
   } else {
-    btn.disabled = false;
-    btn.classList.remove("is-loading");
     btn.removeAttribute("aria-busy");
-    btn.querySelector?.(".btn-spinner")?.remove();
-    if (btn.dataset?.origLabel) {
-      const textNode = [...(btn.children || [])].find(n => n.tagName?.toLowerCase() === "span");
-      if (textNode) textNode.textContent = btn.dataset.origLabel;
+    if (btn.dataset.origLabel != null) {
+      if (label) label.textContent = btn.dataset.origLabel;
       delete btn.dataset.origLabel;
     }
   }

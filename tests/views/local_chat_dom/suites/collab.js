@@ -673,6 +673,93 @@ async function checkCollabSearchConsistency(run) {
   }
 }
 
+async function checkFeedDetailNavigation(run) {
+  const originalApi = sandbox.api, previousFocus = document.activeElement;
+  const state = run("collabState"), previous = {...state};
+  const host = document.createElement("div");
+  document.body.append(host);
+  const get = name => host.querySelector(".feed-" + name);
+  const escape = (target, extra) => {
+    const e = {key: "Escape", target, preventDefault() {this.defaultPrevented = true;}, stopPropagation() {}, ...extra};
+    get("detail").listeners.keydown(e);
+    return !!e.defaultPrevented;
+  };
+  try {
+    for (const section of ["tasks", "messages"]) {
+      const task = section === "tasks";
+      run("resetMessageFilters(); resetTaskFilters()");
+      Object.assign(state, {tab: section, focusId: null, entryDrafts: new Map()});
+      const row = id => ({title: "合成の項目" + id, version: 1, priority: "normal", ...(task
+        ? {task_id: id, status: "open", assignee_staff_id: 1, checklist: [], comments: []}
+        : {message_id: id, author_staff_id: 2, channel: "general", body: "合成本文", created_at: 1793491200})});
+      let finish, requests = 0, offline = true;
+      sandbox.api = async (kind, params) => {
+        if (!params.before) return {items: [row(81)], next_before: "more"};
+        if (offline) throw new Error("合成の通信エラー");
+        requests++;
+        return new Promise(resolve => {finish = resolve;});
+      };
+      await run("mountCollabFeed")(host, section);
+      get("row").onclick();
+      const memo = () => host.querySelector(".collab-reply-form").querySelector("textarea");
+      const input = memo();
+      input.value = "ここまで入力";
+      assert.equal(get("next").disabled, false);
+      assert.equal(escape(input), false, "Esc in an editor must not leave the item");
+      assert.equal(escape(get("detail"), {isComposing: true}), false);
+      const next = get("next");
+      next.focus();
+      await next.onclick();
+      assert.equal(state.focusId, 81);
+      assert.equal(memo().value, "ここまで入力");
+      assert.ok(get("detail").contains(get("more-notice")));
+      assert.match(content(get("more-notice")), /合成の通信エラー/);
+      offline = false;
+      const opening = get("more-notice").querySelector("button").onclick();
+      assert.equal(next.disabled, true);
+      await next.onclick();
+      assert.equal(requests, 1, "one page read at a time");
+      finish({items: [row(82)], next_before: "last"});
+      await opening;
+      assert.equal(state.focusId, 82);
+      assert.match(content(get("card")), /合成の項目82/);
+      get("prev").onclick();
+      assert.equal(memo().value, "ここまで入力");
+      next.onclick();
+      next.focus();
+      const pending = next.onclick();
+      assert.equal(document.activeElement, get("detail"), "a disabled Next keeps Esc in the detail");
+      assert.equal(escape(document.activeElement), true);
+      const selected = host.querySelectorAll(".feed-row")[1];
+      assert.equal(document.activeElement, selected);
+      finish({items: [row(83)]});
+      await pending;
+      assert.equal(document.activeElement, selected, "a late page must not take focus after going back");
+      assert.equal(state.focusId, null);
+      assert.equal(host.querySelectorAll(".feed-row").length, 3);
+      const last = host.querySelectorAll(".feed-row")[2];
+      last.onclick();
+      assert.equal(next.disabled, true, "no more pages");
+      const edit = document.createElement("form");
+      edit.className = "collab-edit-form";
+      edit.append(document.createElement("textarea"));
+      get("card").append(edit);
+      get("back").onclick();
+      assert.equal(state.focusId, 83, "an edit must not be hidden by the list");
+      assert.equal(document.activeElement, edit.querySelector("textarea"));
+      assert.match(content(edit.querySelector(".feed-edit-hint")), /保存.*キャンセル/);
+      edit.remove();
+      get("back").onclick();
+      assert.equal(document.activeElement, last);
+    }
+  } finally {
+    host.remove();
+    sandbox.api = originalApi;
+    document.activeElement = previousFocus;
+    Object.assign(state, previous);
+  }
+}
+
 async function checkFeedWriteOrder(run) {
   const api = sandbox.api, post = sandbox.hcPost, changed = sandbox.collabChanged;
   const state = run("collabState"), previous = {...state};
@@ -820,6 +907,7 @@ async function checkTenantCollabAndNotifications() {
     await checkCollabWriteSafety(run);
     await checkFeedWriteOrder(run);
     await checkCollabSearchConsistency(run);
+    await checkFeedDetailNavigation(run);
 
     // The notification count has its own poll. Do not wait for the task counters or reuse another actor's unread.
     const saves = run("({page:hc.page, actor:notifState.actor, unread:notifState.unreadTotal})");
@@ -2544,6 +2632,16 @@ function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
 
 async function checkNotificationPaginationFocus() {
   const makeMoreButton = vm.runInContext("notificationMoreButton", sandbox);
+  const busy = vm.runInContext("setButtonBusy", sandbox);
+  const save = document.createElement("button");
+  save.textContent = "保存";
+  busy(save, true, "保存中…");
+  assert.equal(save.textContent, "保存中…");
+  assert.equal(save.getAttribute("aria-busy"), "true");
+  assert.equal(save.children.length, 0, "the shared loading style already draws the indicator");
+  busy(save, false);
+  assert.equal(save.textContent, "保存");
+  assert.equal(save.getAttribute("aria-busy"), null);
   const previousFocus = document.activeElement;
   const other = document.createElement("button");
   try {
@@ -2555,6 +2653,7 @@ async function checkNotificationPaginationFocus() {
       const more = makeMoreButton("newest", () => new Promise(resolve => {finish = resolve;}));
       more.focus();
       const loading = more.onclick();
+      assert.match(content(more), /読み込み中/);
       if (moved) {
         if (moved === "focusin") other.focus();
         for (const listener of listeners[moved] || []) listener({type: moved, target: other});
@@ -2563,6 +2662,7 @@ async function checkNotificationPaginationFocus() {
       document.activeElement = document.body;
       finish(next);
       await loading;
+      assert.match(content(more), /過去の通知をさらに表示/);
       assert.deepEqual(watched(), prior, "listeners are released after each request");
       assert.ok(document.activeElement === (moved ? document.body : next),
         moved ? "a transient focus move cancels the handoff" : "focus moves to the first added item");
