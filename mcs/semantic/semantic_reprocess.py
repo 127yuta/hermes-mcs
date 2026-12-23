@@ -1137,8 +1137,8 @@ def _plan_priority(run, cap_state, adopt, limit, deadline):
             break
         if not reasons:
             # repair_required/failed rows are unresolved evidence, not scan noise.
-            # legacy_kept: a superseded stub row still selects a post whose
-            # later summary stays in use, so unmarked it returns on every pass.
+            # A kept summary selected by another member of the thread also
+            # needs no replay. Superseded stubs are excluded by the query.
             if _state in ('current', 'current_skipped', 'legacy_passed',
                           'legacy_skipped', 'legacy_kept'):
                 review_keys.append(

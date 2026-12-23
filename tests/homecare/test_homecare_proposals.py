@@ -278,5 +278,7 @@ def test_an_errand_takes_the_day_only_from_the_same_errand(world, held, wanted, 
     db, actor, _ = world
     pid = _patient(db, actor, "合成 あり", 34.01, 135.01)
     homecare_visits.create(db, REGISTRY, {"patient_id": pid, "kind": held, "visit_date": "2026-01-12"}, actor=actor)
-    reasons = proposals.check_conditions(db, REGISTRY, pid, "2026-01-12", actor, wanted)
+    plan = proposals.propose(db, REGISTRY, "2026-01-12", [pid], actor, wanted)
+    reasons = [reason["code"] for item in plan["unplaceable"] for reason in item["reasons"]]
     assert reasons == (["already_planned"] if blocked else [])
+    assert [item["patient_id"] for item in plan["items"]] == ([] if blocked else [pid])

@@ -340,34 +340,36 @@ def test_an_earlier_generation_summary_outside_active_recent_posts_stays_in_use(
     assert _shown(store, cfg)["artifact_id"] == old_id
 
 
-def test_a_kept_summary_behind_a_superseded_stub_leaves_the_priority_slice(store, monkeypatch):
-    """A stub row of an earlier input still matches the stub query after a later
-    summary passed. Once a pass has judged that summary as kept, the post must
-    not take a priority slot again under the same generation."""
+def test_a_kept_summary_behind_a_superseded_stub_never_takes_a_priority_slot(store, monkeypatch):
+    """A later accepted summary keeps the earlier stub out of priority even before the first pass."""
     import semantic_qc
     import semantic_reprocess
+    from semantic_testkit import _message
     cfg = _cfg(loop_mode="off")
     scfg = semantic_policy.runtime_config(cfg)[0]
     monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 1)
+    store.save_messages([_message(1)], project_id=1, semantic=True)
     # written first: the summary that passes below is the newer row
     store.artifact_add("semantic_summary", json.dumps({"claims": []}), project_id=1, message_id=1,
                        meta={VERSION_KEY: CURRENT_VERSION, "fingerprint": "0" * 64, "output_overlong": 1})
-    _evaluated(store, cfg, "history_import")
+    _drain(store, cfg)
+    assert _job(store)["state"] == "done" and _state(store, cfg) == "current"
+    original_payload = _job(store)["payload"]
     shown = _shown(store, cfg)["artifact_id"]
     monkeypatch.setattr(semantic_qc, "QC_REALTIME_MAX_AGE_S", 0)
     monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 2)
     generation = semantic_runtime.execution_generation(scfg)
     row = semantic_reprocess._plan_row(store.db, 1, 1)
     assert semantic_store.reprocess_target_state(store, row, scfg, cfg=cfg, keep_earlier_summary=True) == "legacy_kept"
-    assert [r["message_id"] for r in semantic_reprocess._stub_reprocess_sql(store.db, 10, generation)] == [1]
-
-    report = drain.reprocess_step(store, cfg)
-    assert report["priority_scan"]["stub_candidates"] == 1 and report["priority_scan"]["reviewed"] == 1
     assert semantic_reprocess._stub_reprocess_sql(store.db, 10, generation) == []
-    # only the scan mark was written: nothing queued, the same summary shown
-    payload = json.loads(_job(store)["payload"])
-    assert _job(store)["state"] == "done" and payload["priority_review"]["execution_generation"] == generation
-    assert "reprocess_reasons" not in payload and _shown(store, cfg)["artifact_id"] == shown
+    for _ in range(2):
+        report = drain.reprocess_step(store, cfg)
+        assert report["priority_scan"]["status"] == "ok"
+        assert report["priority_scan"]["candidates"] == 0
+        assert semantic_reprocess._stub_reprocess_sql(store.db, 10, generation) == []
+        assert _job(store)["state"] == "done" and _job(store)["payload"] == original_payload
+        assert "reprocess_reasons" not in json.loads(original_payload)
+        assert _shown(store, cfg)["artifact_id"] == shown
 
 
 def _pair_rows(store, mid):
