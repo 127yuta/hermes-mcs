@@ -1339,6 +1339,9 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
   position: sticky; bottom: 0; z-index: 3; border-top: 1px solid var(--line); background: var(--bg);
 }
 .patient-create-actions .button { padding-inline: 22px; }
+.patient-create-actions .form-problem-jump {
+  color: var(--danger); text-decoration: underline; text-underline-offset: .2em; overflow-wrap: anywhere;
+}
 .patient-create-actions .state-note { margin: 0; flex: 1 1 10em; color: var(--danger); }
 .patient-create-actions .state-note:empty { display: none; }
 .patient-create-actions .state-note[data-tone="draft"] { color: var(--muted); }

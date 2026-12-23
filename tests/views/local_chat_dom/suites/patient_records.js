@@ -350,6 +350,28 @@ function checkRegisterNavigation() {
 
 async function checkRecordProblems() {
   const run = code => vm.runInContext(code, sandbox), before = sandbox.fetch;
+  {
+    const form = document.createElement("form");
+    const first = document.createElement("input"), next = document.createElement("input");
+    first.setAttribute("aria-describedby", "previous-hint");
+    const panels = run("tabbedPanels")([["one", "本人", [first]], ["two", "連絡先", [next]]], "two");
+    for (const panel of panels.node.querySelectorAll(".tabbed-panel")) panel.classList.add("tabbed-panel");
+    const jump = document.createElement("button"), problems = run("formProblems")(form, jump);
+    form.append(problems.summary, panels.node, jump);
+    problems.show([{input: first, text: "条件1"}, {input: first, text: "条件2"}, {input: next, text: "条件3"}]);
+    assert.match(content(problems.summary), /本人　条件1 条件2[\s\S]*連絡先　条件3/);
+    assert.equal(problems.summary.querySelectorAll("button").length, 2);
+    assert.match(jump.getAttribute("aria-label"), /2か所/);
+    jump.click(); assert.equal(panels.current(), "one"); assert.equal(document.activeElement, first);
+    form.listeners.input({target: first});
+    assert.equal(first.getAttribute("aria-describedby"), "previous-hint");
+    assert.doesNotMatch(content(problems.summary), /条件[12]/);
+    assert.match(jump.textContent, /1か所/);
+    jump.click(); assert.equal(panels.current(), "two"); assert.equal(document.activeElement, next);
+    form.listeners.input({target: next});
+    assert.equal(jump.hidden, true); assert.equal(problems.summary.hidden, true);
+    assert.equal(form.querySelectorAll(".field-problem").length, 0);
+  }
   try {
     const form = run('recordForm("patient", PATIENT_FORM, null, () => {}, {groups: PATIENT_GROUPS, keypersons: keypersonsEditor()})');
     const post = () => form.onsubmit({preventDefault() {}});

@@ -348,16 +348,22 @@ function recordIssueText(error, key, input, label) {
   return !input.value?.trim() ? `${label}を入力してください。` : `${label}の長さと内容を確かめてください。`;
 }
 
-function formProblems(form) {
+function formProblems(form, jump = null) {
   const summary = el("div", null, "form-problems", {tabIndex: -1, role: "group"});
   summary.hidden = true;
   const heading = el("strong"), list = el("ul");
   summary.append(heading, list);
   const marked = new Map();
+  if (jump) jump.onclick = () => marked.values().next().value?.link.click();
   function count() {
     summary.hidden = !marked.size;
     heading.textContent = `入力を確認してください（${marked.size}か所）`;
     summary.setAttribute("aria-label", heading.textContent);
+    if (jump) {
+      jump.hidden = !marked.size;
+      jump.textContent = `入力エラー ${marked.size}か所`;
+      jump.setAttribute("aria-label", jump.textContent + "。先頭の項目に移動");
+    }
   }
   function unmark(input) {
     if (!marked.has(input)) return;
@@ -392,6 +398,14 @@ function formProblems(form) {
     clear();
     if (!problems.length) return false;
     for (const {input, text, prefix = ""} of problems) {
+      // One field can fail more than one rule. Keep every explanation under
+      // one target so fixing it leaves neither a stale link nor an orphaned hint.
+      const existing = marked.get(input);
+      if (existing) {
+        existing.message.textContent += " " + text;
+        existing.link.textContent += " " + text;
+        continue;
+      }
       const box = input.closest(".hc-field") || input.parentNode;
       const message = el("span", text, "field-problem"), original = input.getAttribute("aria-describedby");
       const id = `hc-issue-${++recordControlId}`;
@@ -399,14 +413,17 @@ function formProblems(form) {
       input.setAttribute("aria-invalid", "true");
       input.setAttribute("aria-describedby", [original, id].filter(Boolean).join(" "));
       box.classList.add("invalid"); box.append(message);
-      const link = el("button", prefix + text, "text-button", {type: "button"});
+      const panel = input.closest(".tabbed-panel");
+      const tab = panel && form.contains(panel) && panel.getAttribute("aria-labelledby");
+      const section = tab && document.getElementById(tab)?.textContent;
+      const link = el("button", (section ? `${section}　` : "") + prefix + text, "text-button", {type: "button"});
       link.onclick = () => {
         revealEditorField(input);
         input.focus({preventScroll: true});
         input.scrollIntoView({block: "center"});
       };
       const item = el("li", null, "", link);
-      list.append(item); marked.set(input, {box, item, message, original});
+      list.append(item); marked.set(input, {box, item, message, original, link});
     }
     count();
     summary.focus({preventScroll: true}); summary.scrollIntoView({block: "start"});
@@ -551,7 +568,8 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
     const text = dirty ? "未保存の入力があります。" : "";
     if (text !== message.textContent) message.textContent = text;
   });
-  const problems = formProblems(form);
+  const jump = arrange ? el("button", null, "text-button form-problem-jump", {type: "button", hidden: true}) : null;
+  const problems = formProblems(form, jump);
   form.append(problems.summary);
   if (groups) for (const [title, fields] of groups) {
     const set = el("fieldset", null, "hc-group"), grid = el("div", null, "hc-group-fields");
@@ -568,7 +586,7 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
   const syncRequirements = setFormRequirements(form, kind, keypersons, () => current);
   resetDraft();
   const save = el("button", record ? "保存" : createLabel, "button button-primary", {type: "submit"});
-  const actions = arrange ? el("div", null, "patient-create-actions", save, message) : null;
+  const actions = arrange ? el("div", null, "patient-create-actions", save, jump, message) : null;
   if (actions) form.append(actions);
   else form.append(save, message);
   form.addEventListener("change", event => {
