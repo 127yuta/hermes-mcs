@@ -1,6 +1,7 @@
 """在宅記録などから使う医薬品の共通入口（承認済み辞書の公式コードで検索・照会する）。"""
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections import Counter
 from collections.abc import Mapping
 import re
@@ -8,7 +9,7 @@ import unicodedata
 from typing import NamedTuple
 
 import drug_map
-from mcs_util import search_fold
+from mcs_util import fold_blocks, search_fold
 
 CODE_SYSTEM = "mhlw_medicine"
 
@@ -56,7 +57,7 @@ def _products(dictionary):
 
 
 # Number boundaries also matter within words: 5mg must not find 15mg or 2.5mg.
-_NUMBER = re.compile(r"[0-9]+(?:\.[0-9]+)?")
+_NUMBER = re.compile(r"[0-9]+(?:\.[0-9]+)?|\.[0-9]+")
 _CODE_WORD = re.compile(r"[a-z0-9]+")
 _SEP = "\x1f"
 # A digits-only word shorter than this is a strength ("1" of 1mg), never the head of a code.
@@ -67,7 +68,8 @@ _INDEX: list = [None, {}]
 
 _NUMBER_BREAK = re.compile(r"(?<=[0-9])[()・\s]+(?=[0-9])")
 _GROUPED = re.compile(r"(?<![0-9.,])[0-9]{1,3}(?:,[0-9]{3})+(?![0-9,])")
-_STRENGTH = re.compile(r"(?<![0-9.])([0-9]+(?:\.[0-9]+)?|\.[0-9]+)[ \t]*(mcg|mg|μg|g|ml|%|錠|カプセル|包|滴|単位)")
+_STRENGTH = re.compile(rf"(?<![0-9.])({_GROUPED.pattern}(?:\.[0-9]+)?|{_NUMBER.pattern})"
+                       r"[ \t]*(mcg|mg|μg|g|ml|%|錠|カプセル|包|滴|単位)")
 
 
 def _search_fold(text: str) -> str:
@@ -80,25 +82,75 @@ def _search_fold(text: str) -> str:
 
 def _decimal(number: str) -> str:
     """Ignore trailing fractional zeros without rounding or rewriting codes."""
+    if number.startswith("."):
+        number = "0" + number
     return number.rstrip("0").rstrip(".") if "." in number else number
+
+
+def _strength_spelling(value):
+    return unicodedata.normalize("NFKC", value).casefold()
 
 
 def contains_strength(value: str) -> bool:
     """Only opt into numeric matching if the user has typed a dose and its unit."""
-    return _STRENGTH.search(unicodedata.normalize("NFKC", value).casefold()) is not None
+    return _STRENGTH.search(_strength_spelling(value)) is not None
+
+
+def _mark_strength(match):
+    number, unit = match.groups()
+    # NUL is not accepted from a search client. Never equate two different units.
+    return "\x00" + _decimal(number.replace(",", "")) + unit
 
 
 def prescription_text(value: str) -> str:
     """Protect strengths in mixed prescription text without requiring complete dates or IDs."""
-    text = unicodedata.normalize("NFKC", value).casefold()
-    text = _GROUPED.sub(lambda match: match[0].replace(",", ""), text)
+    return _STRENGTH.sub(_mark_strength, _strength_spelling(value))
+
+
+def _original_span(text, key, start, end):
+    """Project the selected normalized strength back to the spelling in the prescription."""
+    base = prefix = offset = matched = 0
+    for pos, block in fold_blocks(text, 256):
+        last = pos + len(block)
+        part = _strength_spelling(text[matched:last])
+        # Adjacent bases (e.g. Hangul Jamo) can also compose. Keep them together.
+        if not key.startswith(part, offset):
+            continue
+        matched = last
+        offset += len(part)
+        if offset <= start:
+            base, prefix = last, offset
+        if offset >= end:
+            break
+
+    # Only measure prefixes in the block(s) containing this strength. NFKC
+    # can expand a unit or compose letters preceding it, changing both offsets.
+    def boundary(target):
+        positions = range(base, matched + 1)
+        return base + bisect_right(positions, target - prefix, key=lambda i: len(_strength_spelling(text[base:i]))) - 1
+
+    a, b = boundary(start), boundary(end)
+    return (a, b) if _strength_spelling(text[a:b]) == key[start:end] else None
+
+
+def prescription_span(text, terms):
+    """Find the original strength in a matching term, including a compound such as 5mg/10mL."""
+    # Keep spaces until after marking so dates or amounts on separate lines cannot merge.
+    original = _strength_spelling(text)
+    spans = []
 
     def mark(match):
-        number, unit = match.groups()
-        # NUL is not accepted from a search client. Never equate two different units.
-        return "\x00" + _decimal("0" + number if number.startswith(".") else number) + unit
+        spans.append(match.span())
+        return _mark_strength(match)
 
-    return _STRENGTH.sub(mark, text)
+    key = search_fold(_STRENGTH.sub(mark, original))
+    positions = [at + term.index("\x00") for term in terms if "\x00" in term and (at := key.find(term)) >= 0]
+    if not positions:
+        return None
+    # Each leading marker corresponds to exactly one original match, even for
+    # ５．００㎎ or 1,005mg whose lengths change after normalization.
+    index = key.count("\x00", 0, min(positions))
+    return _original_span(text, original, *spans[index]) if index < len(spans) else None
 
 
 def _text_key(text: str) -> str:
@@ -169,8 +221,11 @@ def _words(query) -> tuple:
     """Keep the folded word for code/head matches and its numeric key for text matches."""
     if not drug_map.valid_text(query) or not _search_fold(query):
         raise ValueError("drug_catalog_query")
+    # Treat a number and its unit as one condition, even with a space. Otherwise
+    # the "5" of 5mL and the "mg" of 15mg together satisfy a query for "5 mg".
+    joined = _STRENGTH.sub(r"\1\2", _strength_spelling(query))
     words = []
-    for part in query.split():
+    for part in joined.split():
         word = _search_fold(part)
         if word and all(word != w for _, w, _ in words):
             kind = ("number" if _NUMBER.fullmatch(word)

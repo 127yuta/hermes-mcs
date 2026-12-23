@@ -163,6 +163,17 @@ def test_search_units_of_identically_named_products_and_compound_strengths(tmp_p
     assert len(drug_catalog.lookup_names(cfg, ["見本液"])["見本液"]) == 4
 
 
+def test_spaces_join_a_strength_to_its_own_unit_and_preserve_leading_decimal_points(tmp_path):
+    cfg = _cfg(tmp_path, _products_document([
+        ("900000121", "架空液15mg/5mL"), ("900000122", "架空液5mg/10mL"),
+        ("900000123", "架空液.5mg"), ("900000124", "架空液0.50mg")]))
+    for query in ("5 mg", "５　ｍｇ", "5.00 mg", "架空液5 mg/10 mL"):
+        assert _codes(drug_catalog.search(cfg, query)) == ["900000122"], query
+    assert _codes(drug_catalog.search(cfg, "5 ml")) == ["900000121"]
+    for query in (".5mg", "0.5 mg", "．５０ｍｇ"):
+        assert sorted(_codes(drug_catalog.search(cfg, query))) == ["900000123", "900000124"], query
+
+
 def test_a_number_shorter_than_four_digits_is_a_strength_never_a_code_head(tmp_path):
     cfg = _cfg(tmp_path, _products_document([("100000401", "試験錠1mg"), ("100000402", "試験錠2mg"),
                                              ("600000403", "試験錠3mg")]))

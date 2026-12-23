@@ -85,9 +85,9 @@ def _context(text, start, width):
     return left + side(range(start, len(text))), len(left)
 
 
-def excerpt(text, terms, *, width=160):
+def excerpt(text, terms, *, width=160, locate=None):
     """Bound the display text and locate its first match in the original post or OCR page."""
-    span = _excerpt_span(text, terms)
+    span = locate(text, terms) if locate else _excerpt_span(text, terms)
     clean, offset = _context(text, span[0] if span else 0, width)
     if span is None:
         return {"excerpt": clean[:width] + ("…" if len(clean) > width else "")}
@@ -142,11 +142,12 @@ def _timestamp(value):
 class Query:
     """Whitespace separates AND terms. Only names and readings equate hiragana with katakana."""
 
-    def __init__(self, query, *, prepare=None):
+    def __init__(self, query, *, prepare=None, locate=None):
         if not isinstance(query, str) or len(query) > QUERY_LIMIT or "\x00" in query:
             raise ValueError("bad_query")
         self.text = query.strip()
         self.prepare = prepare
+        self.locate = locate
         value = prepare(self.text) if prepare else self.text
         self.terms = tuple(dict.fromkeys(filter(None, map(search_fold, value.split()))))
         if not self.terms:
@@ -154,6 +155,10 @@ class Query:
         self.phrase = "".join(self.terms)
         self.kana = tuple(map(patient_name_key, self.terms))
         self.name = "".join(self.kana)
+
+    def snippet(self, text):
+        """Use the same matching rules to select and quote the visible evidence."""
+        return excerpt(text, self.terms, locate=self.locate)
 
     def match_detail(self, title, text, *names):
         """A full patient name is not a request for every chart detail, even when a name part
@@ -241,9 +246,9 @@ class Results:
             return
         match = (matcher or self.query).match(title, text, names=names, ids=ids, identity=identity)
         if match:
-            self.keep(source, match, title=title, text=text, at=at, **fields)
+            self.keep(source, match, title=title, text=text, at=at, matcher=matcher, **fields)
 
-    def keep(self, source, match, *, title="", text="", at=None, **fields):
+    def keep(self, source, match, *, title="", text="", at=None, matcher=None, **fields):
         """Keep the best matching records for this source; ties preserve the source's stable order."""
         heap = self._heaps.setdefault(source, [])
         self._counts[source] += 1
@@ -258,10 +263,11 @@ class Results:
             item["at"] = at
         if not isinstance(text, str):
             text = ""
+        query = matcher or self.query
         if len(text) > _DEFER_EXCERPT_LIMIT:
-            item.update(excerpt(text, self.query.terms))
+            item.update(query.snippet(text))
             text = ""
-        row = (key, -self._sequence, item, text)
+        row = (key, -self._sequence, item, text, query)
         if len(heap) < self.limit:
             heapq.heappush(heap, row)
         else:
@@ -270,8 +276,8 @@ class Results:
     def response(self):
         """Flat items in global order also give the best entry and order within each genre."""
         items = []
-        for _, _, item, text in sorted((row for heap in self._heaps.values() for row in heap), reverse=True):
-            snippet = excerpt(text, self.query.terms) if text else {}
+        for _, _, item, text, query in sorted((row for heap in self._heaps.values() for row in heap), reverse=True):
+            snippet = query.snippet(text) if text else {}
             items.append({**item, **snippet})
         groups = [{"source": name, "count": self._counts[name], "more": self._counts[name] > len(heap),
                    **({"problem": self._problems[name]} if name in self._problems else {})}

@@ -66,7 +66,7 @@ def _prescriptions(search):
 
     query = search.results.query
     if drug_catalog.contains_strength(query.text):
-        query = care_search.Query(query.text, prepare=drug_catalog.prescription_text)
+        query = care_search.Query(query.text, prepare=drug_catalog.prescription_text, locate=drug_catalog.prescription_span)
     rows = search.patient_rows(
         "pharmacy_prescriptions", "x.prescription_id, x.issued_on, x.institution, x.department, x.prescriber, "
         "x.note, x.voided_at, l.drug_name, l.code_system, l.drug_code, l.usage, l.comment, l.started_on, l.ended_on",

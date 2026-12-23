@@ -75,6 +75,21 @@ class RankingTest(unittest.TestCase):
         self.assertEqual(result["groups"][0]["count"], 2)
         self.assertEqual(found.response(), result)
 
+    def test_strength_excerpt_survives_composed_characters_and_multiple_amounts(self):
+        import drug_catalog
+
+        for term, original in (("5mg/10mL", "５．００㎎"), ("1005mg", "1,005mg"), (".5mg", "０．５　ｍｇ")):
+            matcher = care_search.Query(term, prepare=drug_catalog.prescription_text,
+                                        locate=drug_catalog.prescription_span)
+            for length in (250, 255, 8200):
+                prefix = "試" * length + "가 ﾊﾟ 5mg/20mL 15mg 合成薬"
+                found = care_search.Results(term, group="prescriptions", limit=1)
+                found.add("prescriptions", text=prefix + original + "/10mL", matcher=matcher)
+                hit, = found.response()["items"]
+                self.assertEqual(hit["source_span"], [len(prefix), len(prefix) + len(original)])
+                self.assertEqual(hit["match_text"], " ".join(original.split()))
+                self.assertIn(hit["match_text"], hit["excerpt"])
+
     def test_score_then_date_then_input_order_or_explicit_latest(self):
         def order(newest):
             found = care_search.Results("Ａbc", limit=2, newest=newest)
@@ -430,6 +445,24 @@ class SearchReadTest(unittest.TestCase):
         self.assertEqual(titles("2026-11"), set(strengths))
         self.assertEqual(titles("みぎ 5mg"), set())
 
+    def test_prescription_excerpt_uses_the_matching_strength_beyond_the_visible_title(self):
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        self.server.homecare = directory / "long.db"
+        with closing(kit.connect(self.server.homecare)) as db:
+            self.actor = kit.first_staff(db)["staff_id"]
+            patient = kit.patient(db, self.actor, name="合成 左", kana="ゴウセイ ヒダリ")["patient_id"]
+            names = ["架空錠15mg", *(f"見本の別候補{i}錠" for i in range(15)), "合成錠５．００ｍｇ"]
+            pharmacy_prescriptions.create(db, {
+                "patient_id": patient, "issued_on": "2026-11-08", "institution": "見本処方元", "note": "合成メモ" * 50,
+                "lines": [line(name, days=7) for name in names]}, actor=self.actor)
+        for query in ("5mg", "5 mg", "合成錠5mg", "ひだり 5.0mg", "見本処方元 5mg"):
+            page = self.read(query, "group=prescriptions")
+            hit, = page["items"]
+            self.assertNotIn("５．００ｍｇ", hit["title"])
+            self.assertEqual(hit["match_text"], "５．００ｍｇ")
+            self.assertIn("合成錠５．００ｍｇ", hit["excerpt"])
+            self.assertNotIn("15mg", hit["excerpt"])
+
     def test_prescription_codes_are_searchable_but_not_quoted_in_the_result(self):
         for query in ("合成薬", "690000001", "ひだり 690000001"):
             page = self.read(query, "group=prescriptions")
@@ -464,7 +497,7 @@ class SearchReadTest(unittest.TestCase):
             self.assertEqual(data, {"source": "drugs", "count": 122, "more": True})
             self.assertEqual(len(hits), 100 if group != "all" else care_search.GROUP_LIMIT)
             self.assertEqual((hits[0]["title"], hits[0]["reason"]), ("架空薬", "exact"))
-        for query in ("合成別名 ５ｍｇ", "5.0mg 合成別名", "架空薬錠5", "5mg", "別の名前5 5mg", "fiction-005"):
+        for query in ("合成別名 ５ｍｇ", "5.0mg 合成別名", "架空薬錠5", "5mg", "5 mg", "別の名前5 5mg", "fiction-005"):
             result = self.read(query, "group=drugs")
             self.assertEqual([item["title"] for item in result["items"]], ["架空薬錠5mg"], query)
             self.assertFalse(result["truncated"])
@@ -514,7 +547,7 @@ class SearchReadTest(unittest.TestCase):
                 "INSERT INTO pharmacy_adopted_drugs(code_system,drug_code,name,adopted_at,adopted_by,removed_at,"
                 "created_at,updated_at) VALUES('mhlw_medicine',?,?,1,?,?,1,1)",
                 [("900000002", "合成の旧名", self.actor, None), ("900000005", "架空錠15mg", self.actor, None),
-                 ("900000001", "外した薬", self.actor, 2)])
+                 ("900000006", "見本液15mg/5mL", self.actor, None), ("900000001", "外した薬", self.actor, 2)])
         document = _source_document()
         document["entries"][1]["products"] = [
             {"medicine": "900000002", "name": "架空後発錠5mg", "unit": "錠", "form_code": "1"}]
@@ -522,7 +555,7 @@ class SearchReadTest(unittest.TestCase):
         cfg = {"drug_map": {"path": str(directory / "fictional-drug-map.json"), "sha256": dictionary.sha256}}
         with patch("mcs_util.config_read_state", return_value=(cfg, "read")), \
                 patch("drug_search_file.path", return_value=directory / "not-configured"):
-            for query in ("架空後発", "【般】", "架空ブランド", "５ｍｇ", "架空 5", "900000002", "00002"):
+            for query in ("架空後発", "【般】", "架空ブランド", "５ｍｇ", "5 mg", "架空 5", "900000002", "00002"):
                 page = self.read(query, "group=adopted")
                 self.assertEqual([hit["title"] for hit in page["items"]], ["架空後発錠5mg"], query)
                 self.assertIn("【般】架空5mg錠", page["items"][0]["excerpt"])
