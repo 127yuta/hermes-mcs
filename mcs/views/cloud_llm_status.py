@@ -6,7 +6,6 @@ import re
 from types import SimpleNamespace
 
 import cloud_policy
-import external_transfer
 import llm_activity
 import provider_registry
 from stats_math import finite_number
