@@ -22,7 +22,7 @@ def _dates_in(text):
     return {f"{y}-{int(m):02d}-{int(d):02d}" for y, m, d in _DATE_FULL.findall(text)}
 
 
-def generate(db, registry, *, upto_day, room_posts, actor=None, patient_ids=None):
+def generate(db, registry, *, upto_day, room_posts, actor=None, patient_ids=None, allowed=None):
     """Build suggestions for past planned visits from room posts.
 
     room_posts(patient_id, since, until) returns a coverage state and posts with their source project_id.
@@ -33,7 +33,7 @@ def generate(db, registry, *, upto_day, room_posts, actor=None, patient_ids=None
     with transaction(db):
         # Words in a shared facility room cannot identify the resident who received a visit.
         active = homecare_links.current_rows(db)
-        links = homecare_links.personal_channels(active)
+        links = homecare_links.personal_channels(active, allowed=allowed)
         shared = {row["patient_id"] for row in active if row["kind"] == "facility_group"}
         overdue = [row for row in db.execute(
             "SELECT * FROM visits WHERE status='planned' AND visit_date<? ORDER BY visit_date", (upto_day,))

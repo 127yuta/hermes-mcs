@@ -381,7 +381,7 @@ def _valid_model(row, position):
             and row["tasks"].keys() == TASKS.keys()
             and all(isinstance(task["reasons"], list) and task["state"] in ("eligible", "ineligible", "unranked", "review")
                     and (task["state"] != "eligible" or row["identity"] and not task["reasons"]
-                         and task["invalid"] == task["review"] == 0)
+                         and all(type(task[k]) is int and task[k] == 0 for k in ("invalid", "review")))
                     for task in row["tasks"].values()))
 
 
@@ -422,7 +422,11 @@ def publish(run, report):
     if os.path.lexists(sw.ROOT / "restore.json"):
         raise llm_operation.OperationRefused("llm_recovery_required")
     data = dict(report, version=VERSION, run=run)
-    if len(json.dumps(data, ensure_ascii=False).encode()) > LIMIT:
+    try:
+        raw_size = len(json.dumps(data, ensure_ascii=False, allow_nan=False).encode())
+    except ValueError:
+        raise RunRefused("llm_run_publish_failed") from None
+    if raw_size > LIMIT:
         raise RunRefused("llm_run_publish_failed")
     if not _valid_report(data, run, report.get("kind")):
         raise ValueError("llm_run_invalid")

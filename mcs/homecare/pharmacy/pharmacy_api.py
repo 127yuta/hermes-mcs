@@ -356,14 +356,16 @@ def _read_usage_review(db, params, ctx):
 
 def _read_sources(db, params, ctx):
     patient = params.get("patient")
+    inside = homecare_links.in_scope_patient_ids(db, ctx.allowed)
     if params.get("purpose") == "entry":
         # Opening the editor does not need the office-wide pairwise merge analysis.
         patient_id = _id(patient)
-        return {"items": sources.for_office(db), "patient_items": sources.for_patient(db, patient_id),
+        return {"items": sources.for_office(db, patients=inside),
+                "patient_items": sources.for_patient(db, patient_id),
                 "institutions": sources.institution_names(db, patient_id)}
-    return {"items": sources.for_office(db),
+    return {"items": sources.for_office(db, patients=inside),
             "patient_items": sources.for_patient(db, _id(patient)) if patient not in (None, "") else [],
-            "candidates": sources.candidates(db)}
+            "candidates": [] if inside is not None else sources.candidates(db)}
 
 
 def _read_drug_search(db, params, ctx):

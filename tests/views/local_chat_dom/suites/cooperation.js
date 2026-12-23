@@ -833,6 +833,16 @@ async function checkPharmacyExpectationAndCandidates() {
     assert.match(content(review.node), /見込み日（傾向で補正）[\s\S]*服用期間からの計算日[\s\S]*早く来ることが多い/);
     assert.doesNotMatch(content(review.node), /読み込めませんでした|訪問前に準備内容を確認/);
     assert.match(content(review.node), /間隔指定のある2件は終了日未入力のため計算外/);
+    const good = {width, expected: sheet.expected_next};
+    width = null;
+    sheet.expected_next = null;
+    sheet.prescription_diff = {state: "unreadable_direction", items: [], evidence: []};
+    review = run("previsitReview")(1, () => true, readPart); await settle();
+    assert.match(content(review.node), /用法を読み取れない処方[\s\S]*見込み日を計算できません[\s\S]*直近の確定記録から/);
+    assert.doesNotMatch(content(review.node), /比較できる処方の記録がありません|計算できる服用期間なし/);
+    assert.ok(button(review.node.querySelector(".previsit-change"), "もう一度読み込む"));
+    width = good.width;
+    sheet.expected_next = good.expected;
     const current = rxPreviousRecord(), previous = rxPreviousRecord({prescription_id: 6});
     sheet.prescription_diff = {state: "no_change", items: [], evidence: [current, previous]};
     review = run("previsitReview")(1, () => true, readPart); await settle();

@@ -1193,7 +1193,10 @@ def _source_quality_verified(db, pid, source, route, cfg, scan, *, scan_proof=No
                 return patient_context_quality_receipts._quality_skip_receipt(db, pid, identity, set(), policy["match_threshold"]) is not None
             return semantic_runtime.patient_source_pass_verified(db, pid, identity, descriptor)
         finally:
-            db.execute("RELEASE source_quality_read")
+            try:
+                db.execute("RELEASE source_quality_read")
+            except sqlite3.Error:
+                pass
     except (ValueError, TypeError, KeyError, OSError, RuntimeError):
         return False
 

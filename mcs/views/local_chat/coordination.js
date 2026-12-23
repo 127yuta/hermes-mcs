@@ -169,6 +169,10 @@ function externalEntry(patient, row, data, organizations, reload, visits) {
   entry.append(title, el("p", org), el("p", null, "hc-quiet", el("span", externalPeriod(row) + "　"), el("span", externalTime(row), "external-time")));
   if (shared) entry.append(el("p", `${row.facility_name}（施設ID ${row.facility_id}）のほかの入居者とも共有します。`, "hc-quiet"));
   if (row.note) entry.append(el("p", row.note, "hc-note"));
+  if (shared && row.facility_read_only) {
+    if (!past) entry.append(el("p", "起動時に指定した患者の範囲では、施設共通の予定を変更できません。", "hc-quiet"));
+    return entry;
+  }
   const actions = recordActions(`${kind}の予定`, reload);
   const accompany = hc.meta.modules.map(module => hc.modules[module.name]?.accompany).find(Boolean);
   let join;

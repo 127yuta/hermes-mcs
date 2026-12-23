@@ -88,8 +88,8 @@ def _config_summary(handler):
     if path is None or not path.is_file():
         return {"available": False, "collection_interval_min": interval, "homecare_modules": modules}
     try:
-        cfg = mcs_util.load_config(str(path))
-        if not isinstance(cfg, dict):
+        cfg, cfg_state = mcs_util.config_read_state(str(path))
+        if cfg_state != "read" or not isinstance(cfg, dict):
             return {"available": False, "collection_interval_min": interval, "homecare_modules": modules}
         errors, warnings = mcs_config.validate_config(cfg)
     except Exception:
@@ -210,7 +210,7 @@ def statistics(handler, query, *, period=False):
                 db.execute("BEGIN")
                 answer["counts"].update(homecare_statistics.office_counts(db, registry))
         except (OSError, sqlite3.Error, ValueError):
-            pass
+            answer["homecare_stats_unavailable"] = True
     if handler.server.tailnet_host and not handler._audit("view", "office_statistics", outcome="ok"):
         handler._error(503, "access_log_unavailable")
         return

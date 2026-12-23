@@ -5,6 +5,7 @@ from decimal import Decimal
 import re
 import unicodedata
 
+from mcs_util import strict_json
 import pharmacy_dosage as dosage
 import pharmacy_usage_master as master
 
@@ -58,6 +59,26 @@ _CLOCK = re.compile(
     rf"正午|(?P<period>午前|午後|朝|昼|夕|夜)?(?P<hour>{_NUM}+)"
     rf"(?::(?P<colon>[0-9:]*)|時(?!間)(?P<minute>(?:半|{_NUM}+分)+|{_NUM}+(?=$|に|から|まで|ごろ|頃|[。.]))?)")
 _DIGITS = str.maketrans("零一二三四五六七八九", "0123456789")
+
+
+class UnreadableDirection(ValueError):
+    """A stored electronic direction cannot safely be interpreted as a dosing schedule."""
+
+
+def read_stored(raw):
+    """Read stored instructions without looking them up against a newer usage master."""
+    try:
+        data = strict_json(raw)
+    except (ValueError, TypeError, RecursionError):
+        raise UnreadableDirection("invalid_direction") from None
+    if (not isinstance(data, dict) or not isinstance(data.get("form"), str) or data["form"] not in FORMS
+            or not isinstance(data.get("form_name"), str)):
+        raise UnreadableDirection("invalid_direction")
+    errors = []
+    _supplements(data.get("supplements"), None, errors)
+    if errors:
+        raise UnreadableDirection("invalid_direction")
+    return data
 
 
 def _compact(text):

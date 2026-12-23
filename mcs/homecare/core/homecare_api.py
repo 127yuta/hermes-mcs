@@ -86,7 +86,8 @@ ERRORS = frozenset({"version_conflict", "offboarding_changed", "already_linked",
                     "batch_stale", "batch_already_reverted", "batch_revert_not_allowed",
                     "batch_nothing_to_revert", "identity_already_linked", "event_crosses_midnight", "bad_format", "file_too_large", "pdf_document_only", "too_many_files", "file_missing", "disk_full", "upload_floor_invalid", "unknown_setting", "module_disabled", "resident_required", "reason_required", "already_ended",
                     "already_reversed", "not_reversible", "period_too_long", "overlapping_period", "already_confirmed", "not_confirmed",
-                    "already_decided", "no_open_absence", "organization_inactive", "stale_client", "auth_required"})
+                    "already_decided", "no_open_absence", "organization_inactive", "stale_client", "auth_required",
+                    "payload_too_large"})
 
 MAX_CHECK_DAYS = 93  # 予定チェックの期間の上限（日）: 3か月
 
@@ -262,14 +263,38 @@ def _read_visit_proposal(db, params, ctx):
 
 
 def _read_external_visits(db, params, ctx):
-    return {"items": external.of_patient(db, _id(params.get("patient"))),
-            "kinds": external.KINDS, "rules": external.RULES, "sources": external.SOURCES}
+    rows = external.of_patient(db, _id(params.get("patient")))
+    if ctx.allowed is not None:
+        # The patient's own schedule can include entries shared by their current facility.
+        shared = [row for row in rows if row.get("from_facility")]
+        if shared and not _facility_in_scope(db, shared[0]["facility_id"], ctx.allowed):
+            for row in shared:
+                row["facility_read_only"] = True
+    return {"items": rows, "kinds": external.KINDS, "rules": external.RULES, "sources": external.SOURCES}
+
+
+def _facility_in_scope(db, facility_id, allowed):
+    """Match the patient's schedule, including the last day of a stay and excluding future arrivals."""
+    if allowed is None:
+        return True
+    if not positive(facility_id):
+        return False
+    residents = homecare_facilities.residents(db, facility_id=facility_id, today=visits.site_today())
+    return bool(residents) and residents <= links.in_scope_patient_ids(db, allowed)
+
+
+def _require_facility_scope(db, facility_id, allowed):
+    """Refuse facility-wide rows in a restricted launch unless every active resident is in scope (#1147)."""
+    if not _facility_in_scope(db, facility_id, allowed):
+        raise ValueError("project_not_allowed")
 
 
 def _read_external_visit_occurrences(db, params, ctx):
     patient = params.get("patient")
     links.require_row_patient_scope(db, "external_visits", "external_id", _id(params.get("id")), ctx.allowed)
     row = external.get(db, _id(params.get("id")))
+    if row["patient_id"] is None:
+        _require_facility_scope(db, row["facility_id"], ctx.allowed)
     if patient in (None, ""):
         return {"dates": external.occurrences(row)}
     return external.preview(db, row, _id(patient), day=params.get("date"))
@@ -1623,7 +1648,7 @@ def _write_visit_suggestions_generate(db, body, op, ctx):
         patients = links.compose_scope(links.in_scope_patient_ids(db, ctx.allowed),
                                        homecare_scope.visit_filter(db, body.get("scope", "all"), actor=actor))
         return post_suggestions.generate(db, ctx.registry, upto_day=upto, room_posts=ctx.room_posts,
-                                         actor=actor, patient_ids=patients)
+                                         actor=actor, patient_ids=patients, allowed=ctx.allowed)
 
 
 def _check_suggestion_patient(db, body, actor, row, allowed):
@@ -1758,15 +1783,27 @@ def _write_visit_proposal_confirm(db, body, op, ctx):
 
 def _write_external_visit_create(db, body, op, ctx):
     actor = body.get("actor")
+    values = body.get("values")
     with transaction(db):
-        created = external.create_tx(db, body.get("values"), actor=actor)
+        if ctx.allowed is not None and isinstance(values, dict) and values.get("patient_id") is None:
+            _require_facility_scope(db, values.get("facility_id"), ctx.allowed)
+        created = external.create_tx(db, values, actor=actor)
     return {"record": created}
 
 
 def _write_external_visit_update(db, body, op, ctx):
     actor = body.get("actor")
+    values = body.get("values")
     with transaction(db):
-        updated = external.update_tx(db, _id(body.get("id")), body.get("values"),
+        if ctx.allowed is not None:
+            before = external.get(db, _id(body.get("id")))
+            if before["patient_id"] is None:
+                _require_facility_scope(db, before["facility_id"], ctx.allowed)
+            if isinstance(values, dict) and values.get("patient_id", before["patient_id"]) is None:
+                target = values.get("facility_id", before["facility_id"])
+                if before["patient_id"] is not None or target != before["facility_id"]:
+                    _require_facility_scope(db, target, ctx.allowed)
+        updated = external.update_tx(db, _id(body.get("id")), values,
                                      expected_version=body.get("expected_version"), actor=actor,
                                      context_patient=_id(body["patient"]) if "patient" in body else None)
     return {"record": updated}

@@ -189,6 +189,7 @@ def create_loss_report(*, live_path: str, backup_path: str, report_path: str) ->
         intake = _intake_comparison(live, back)
         live_digest = _restore_content_digest(live)
         watermark = _watermark(back)
+        backup_schema = back.execute("PRAGMA user_version").fetchone()[0]
         stored = {t: _table_count(live, t) - _table_count(back, t)
                   for t in _STORED_TABLES}
         effects = {t: _table_count(live, t) - _table_count(back, t)
@@ -202,7 +203,7 @@ def create_loss_report(*, live_path: str, backup_path: str, report_path: str) ->
         metrics = {"v": 1,
                    "live_content_sha256": live_digest,
                    "backup_sha256": file_sha256(backup_path),
-                   "backup_schema": database_version(backup_path),
+                   "backup_schema": backup_schema,
                    "watermark_ts": watermark,
                    "stored_since_backup": stored,
                    "external_effects": effects,

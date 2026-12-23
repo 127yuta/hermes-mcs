@@ -141,6 +141,11 @@ def _ledger_call(action):
 
 def _remove(cfg, actor) -> int:
     import local_backup
+    raw = (cfg.get("update") or {}).get("developers", []) if isinstance(cfg.get("update"), dict) else []
+    bad = update_developers.problems(raw)
+    if bad:
+        print("update.developers の設定に不備があります。先に config.json を直してください: " + ", ".join(bad))
+        return 1
     entries = update_developers.entries(cfg)
     kept = [item for item in entries if item["actor"] != actor]
     # The registration goes first: every check reads it, so a leftover session opens nothing.

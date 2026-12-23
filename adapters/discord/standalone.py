@@ -483,7 +483,7 @@ def _payload(root, payload):
                 or len(content.encode("utf-8")) > 8 * 1024 * 1024 \
                 or not isinstance(files, list) or len(files) > 10:
             raise ValueError
-        data_root = Path(root).resolve() / "data"
+        data_root = Path(root).expanduser().resolve() / "data"
         attachment_root = data_root / "attachments"
         blobs = []
         for pin in files:

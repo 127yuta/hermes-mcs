@@ -166,5 +166,5 @@ def handle(handler, route, *, write):
                 _sign_out(handler, session)
     except update_developers.RegistrationUnverified:
         handler._error(503, update_developers.UNVERIFIED)
-    except (OSError, sqlite3.Error, RuntimeError):
+    except (OSError, sqlite3.Error, RuntimeError, update_discovery.DiscoveryError):
         handler._error(503, "storage_unavailable")

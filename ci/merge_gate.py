@@ -14,21 +14,26 @@ else:
     from auto_merge import BOT_LOGIN, GitHubAPI, GitHubAPIError, _repo_path, default_branch_pr
 
 
-def _apply_attempts(api, repo, number, attempts):
+def _apply_attempts(api, repo, number, attempts, errors=None):
     for attempt in attempts:
         issue = attempt["issue"]
         labels = api.get(_repo_path(repo, f"issues/{issue}"))["labels"]
         remove, add, exhausted = next_attempt([label["name"] for label in labels])
+        failed_remove = []
         for label in remove:
             try:
                 api.request("DELETE", _repo_path(repo, f"issues/{issue}/labels/{quote(label, safe='')}"))
-            except GitHubAPIError:
-                pass
+            except GitHubAPIError as exc:
+                if getattr(exc, "status", None) != 404 and "HTTP 404" not in str(exc):
+                    failed_remove.append(label)
+                    if errors is not None:
+                        errors.append({"pr": number, "issue": issue, "source": "label delete", "reason": str(exc)})
         api.post(_repo_path(repo, f"issues/{issue}/labels"), {"labels": add})
         if exhausted:
-            api.post(_repo_path(repo, f"issues/{issue}/comments"), {
-                "body": f"AIによる試行が上限に達したため、担当を外して要オーナー対応にしました（PR #{number} の CI 失敗）。",
-            })
+            body = (f"AIによる試行が上限に達したため、担当を外して要オーナー対応にしました（PR #{number} の CI 失敗）。"
+                    if not failed_remove else
+                    f"AIによる試行が上限に達し要オーナー対応にしましたが、ラベル（{', '.join(failed_remove)}）の削除に失敗しました（PR #{number} の CI 失敗）。")
+            api.post(_repo_path(repo, f"issues/{issue}/comments"), {"body": body})
 
 
 def _gate_unchanged(api, repo, sha, plan):
@@ -92,7 +97,7 @@ def publish_gates(api, repo, default_branch, *, automation_enabled, event="",
                         or not same_repository(pr) or not is_agent_branch(pr["head"]["ref"])):
                     continue
                 attempts = [{"issue": issue} for issue in linked_issues(pr.get("body"))]
-                _apply_attempts(api, repo, number, attempts)
+                _apply_attempts(api, repo, number, attempts, result["errors"])
             except Exception as exc:
                 result["errors"].append({"pr": number, "source": "CI attempts", "reason": str(exc)})
     return result

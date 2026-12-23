@@ -144,7 +144,8 @@ def failure(exc):
         local = {"sender_busy", "validation_invalid", "credentials_invalid",
                  "private_key_permissions", "signature_failed", "upload_url_invalid",
                  "rate_state_invalid", "scope_mismatch"}
-        rejected = isinstance(exc.status, int) and 400 <= exc.status < 500
+        from adapters.common.worker import NOT_SENT_STATUS
+        rejected = isinstance(exc.status, int) and exc.status in (NOT_SENT_STATUS | {413, 415, 422, 429})
         # pre_send: the token or upload stage failed before any room post was made.
         pre_send = getattr(exc, "pre_send", False) is True
         code = exc.error_code

@@ -52,6 +52,39 @@ def test_no_inferred_end_in_preview_previsit_or_office_lists(desk, details):
         assert [row["patient_id"] for row in listing["uncomputable"]] == [pid]
 
 
+@pytest.mark.parametrize("stored", [
+    "{", "[]", '{"form":"1","form_name":"","supplements":null}',
+    '{"form":"1","form_name":"","supplements":[{"kind":"3"}]}',
+    '{"form":"1","form_name":"","supplements":[true]}',
+    '{"form":"1","form_name":"","supplements":[{"kind":"3","text":"隔日"}],"supplements":[]}',
+])
+def test_unreadable_directions_are_not_daily_courses(desk, stored):
+    db, actor, pid = desk
+    record = rx.create(db, _values(pid, line(days=3, started_on="2026-12-01",
+                                              supplements=[{"kind": "3", "text": "隔日"}])), actor=actor)
+    other = patient(db, actor, name="別の合成患者")["patient_id"]
+    historical(db, _values(other, {"drug_name": "合成薬", "days": 3}), actor=actor)
+    rid = record["prescription_id"]
+    db.execute("PRAGMA ignore_check_constraints=ON")
+    try:
+        db.execute("UPDATE pharmacy_prescription_lines SET direction=? WHERE prescription_id=?", (stored, rid))
+    finally:
+        db.execute("PRAGMA ignore_check_constraints=OFF")
+    assert expected.expected_next(db, pid) is None
+    days = expected.expected_with_width_many(db, [pid, other])
+    assert days[pid] is None and days[other]["expected"] == "2026-12-04"
+    sheet = previsit.sheet(db, pid)
+    assert sheet["prescription_diff"]["state"] == "unreadable_direction" and sheet["expected_next"] is None
+    listing = prep.overdue(db, "2026-12-05")
+    assert [item["patient_id"] for item in listing["patients"]] == [other]
+    assert [item["patient_id"] for item in listing["uncomputable"]] == [pid]
+    rx.create(db, _values(pid, line("合成短期", days=1)), actor=actor)
+    assert expected.expected_next(db, pid) is None  # Do not fall back to a shorter course on that day.
+    db.execute("UPDATE pharmacy_prescription_lines SET ended_on='2026-12-05' WHERE prescription_id=?", (rid,))
+    assert previsit.sheet(db, pid)["expected_next"] == "2026-12-06"
+    assert expected.expected_with_width(db, pid)["basis"]["derivation"] == "entered_end"
+
+
 def test_existing_conflicting_intervals_never_produce_an_estimate():
     existing = line(days=3, started_on="2026-12-01", ended_on=None, interval_days=1,
                     supplements=[{"kind": "3", "text": "隔日"}])

@@ -10,6 +10,41 @@ import pytest
 from semantic_testkit import _message, _seeded
 
 
+def test_fact_audit_reuse_requires_policy_and_restart_on_the_same_row(tmp_path, monkeypatch):
+    import semantic_fact_stages as stages
+    import semantic_facts
+
+    ledger = _seeded(tmp_path)
+    try:
+        doc = {"facts": [], "evidence": [], "coverage": {"status": "complete"}}
+        monkeypatch.setattr(stages.v4, "record_stage", lambda *args, **kwargs: None)
+
+        def add(policy):
+            return ledger.artifact_add(semantic_policy.KIND_FACT_AUDIT,
+                                       json.dumps({"status": "PASS", "evaluated": True}),
+                                       project_id=1, message_id=1, meta={
+                                           inference_version.VERSION_KEY: inference_version.CURRENT_VERSION,
+                                           "fingerprint": "same", "policy_fingerprint": policy,
+                                           "doc_hash": semantic_facts.doc_hash(doc)})
+
+        def reused(policy, restart):
+            # With no time for a new evaluation, a cache miss can only defer.
+            early, _, _ = stages._fact_canonical_audit(
+                ledger, {}, {}, 1, 1, "same", policy, {}, doc, None, None, None, 0, restarted_at=restart)
+            if early is not None:
+                assert early["diagnostic_reason"] == "fact_audit_deadline"
+            return early is None
+
+        first, other = add("first"), add("other")
+        assert not reused("new", None)
+        assert not reused("first", other)
+        assert reused("first", first)
+        assert reused("first", None)
+        assert not reused("other", other + 1)
+    finally:
+        ledger.close()
+
+
 def test_chunk_plan_change_invalidates_completed_bundle(tmp_path, monkeypatch):
     import clinical_chunking
     db = _seeded(tmp_path)

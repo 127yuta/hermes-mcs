@@ -1277,6 +1277,7 @@ function buildNotificationCard(item, {onChanged = null, onRemovedFromFilter = nu
     ? item.quick_task : null;
   const top = el("span", null, "notif-item-head",
     notificationBadge(item, meta),
+    task?.checklist_total === null ? chip("手順を読めません", "warn") : null,
     item.snoozed_active ? chip("後で " + postTime(item.snoozed_until), "planned") : (!item.read ? chip("未読", "info") : null),
     item.patient_name ? feedIdentity("notif-patient", item.patient_name, ledgerIdentity(item.patient_name, item.patient_id)) : null,
     timeEl,

@@ -2024,7 +2024,7 @@ async function checkTenantCollabAndNotifications() {
         assignee_staff_id: 1, assignee_name: "合成太郎", created_by: 2, creator_name: "合成花子",
         checklist: [], checklist_done: done, checklist_total: total, comments: [], version: 1});
       let bulkRows = [bulkTask(31, "合成の手順残りタスク", 1, 3), bulkTask(32, "合成の手順なしタスク", 0, 0),
-        bulkTask(33, "合成の次のタスク", 0, 0)];
+        bulkTask(33, "合成の次のタスク", 0, 0), bulkTask(34, "合成の手順不明", null, null)];
       const posted = [], reviews = [];
       const savedReview = sandbox.reviewAction, savedPost = sandbox.hcPost, savedApi = sandbox.api;
       const savedChanged = sandbox.collabChanged;
@@ -2038,12 +2038,13 @@ async function checkTenantCollabAndNotifications() {
         const pick = title => {
           const box = panelView.querySelectorAll(".feed-row-check").find(node => node["aria-label"] === `一括操作で選択: ${title}`);
           box.checked = true; box.onchange();
+          return box;
         };
         pick("合成の手順残りタスク"); pick("合成の手順なしタスク");
         const choices = panelView.querySelectorAll(".feed-row-check");
         const options = panelView.querySelector(".feed-bulk-options");
-        assert.ok(!options.open && choices[2].disabled);
-        assert.equal(findBtn(options, "読み込んだ3件を選択").hidden, true);
+        assert.ok(!options.open && choices[2].disabled && choices[3].disabled);
+        assert.equal(findBtn(options, "読み込んだ4件を選択").hidden, true);
         assert.match(content(options), /2件選択中.*上限/s);
         panelView.querySelector(".feed-row").focus();
         await run("collabState.reloadList({background: true})");
@@ -2059,8 +2060,21 @@ async function checkTenantCollabAndNotifications() {
         assert.notEqual(refreshed[0], choices[0], "clearing the selection replays the pending refresh");
         assert.ok(refreshed.every(box => !box.checked && !box.disabled));
         assert.equal(document.activeElement, refreshed[0]);
-        pick("合成の手順残りタスク"); pick("合成の手順なしタスク");
+        pick("合成の手順残りタスク");
         sandbox.reviewAction = async options => {reviews.push(options); return false;};
+        const unavailable = pick("合成の手順不明");
+        assert.match(content(panelView), /手順を読めないタスクが1件/);
+        assert.equal(findBtn(panelView, "まとめて完了").disabled, true);
+        await findBtn(panelView, "まとめて完了").onclick();
+        assert.equal(reviews.length, 0);
+        assert.equal(posted.length, 0);
+        const badCard = run("buildTaskCard")(bulkRows[3], {staffName: () => "合成職員"});
+        assert.match(content(badCard), /手順を読み込めませんでした/);
+        assert.ok(findBtn(badCard, "もう一度読み込む") && findBtn(badCard, "着手する"));
+        assert.ok(!findBtn(badCard, "完了にする") && !badCard.querySelector(".collab-check-add"));
+        unavailable.checked = false; unavailable.onchange();
+        assert.equal(findBtn(panelView, "まとめて完了").disabled, false);
+        pick("合成の手順なしタスク");
         await findBtn(panelView, "まとめて完了").onclick();
         let review = reviews.at(-1);
         assert.match(JSON.stringify(review.fields), /対象.*2件.*手順が未完了のタスク.*1件/);

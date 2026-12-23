@@ -148,7 +148,7 @@ def _line(row):
     line = dict(row)
     for field in _JSON_FIELDS:
         if line[field] is not None:
-            line[field] = json.loads(line[field])
+            line[field] = directions.read_stored(line[field]) if field == "direction" else json.loads(line[field])
     for field in ("one_pack", "mixing"):
         line[field] = True if line[field] else None
     return rp.prn_times(line)

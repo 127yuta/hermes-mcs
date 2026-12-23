@@ -448,7 +448,9 @@ def _repair(run, t):
             return False
         raise
     if summary2 is not None and summary2.get("_input_oversize") is not True:
-        if not empty_repair and repair_producer.get('providers') in [[name] for name in provider_registry.CLOUD_PROVIDERS]:
+        providers = repair_producer.get('providers')
+        if (not empty_repair and isinstance(providers, list)
+                and any(name in provider_registry.CLOUD_PROVIDERS for name in providers)):
             repair_producer = _cloud_repair_producer(
                 run, t, summary2, repair_producer, repair_id, repair_answers, repair_parts)
         t.summary = summary2

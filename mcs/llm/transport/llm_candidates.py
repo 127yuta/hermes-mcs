@@ -908,7 +908,7 @@ def _compared(item, pid):
     declared = {_place(os.stat(row[1])) for row in item.files}
     weights = {_place(os.stat(path)) for role, path, _value in item.files if role == "weights"}
     held = {place for place, _size, _name, _pid in opened}
-    if any((size >= _LARGE or name.endswith(_MODEL_SUFFIX)) and place not in declared
+    if any((size >= _LARGE or name.lower().endswith(_MODEL_SUFFIX)) and place not in declared
            for place, size, name, _pid in opened) or held & weights and not weights <= held:
         return CHANGED, ()
     notes = []

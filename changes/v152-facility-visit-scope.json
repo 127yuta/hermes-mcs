@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "退去予定の入居者も最終日まで施設共通の訪問予定に反映",
+  "summary": "対象の患者を限定して起動したときも、現在の入居者全員が対象なら、退去予定日を入力した後も施設共通の訪問予定を確認・変更できます。入居最終日も対象です。",
+  "upgrade": "更新後にケアボードを開き直してください。新しい設定は不要です。",
+  "details": [
+    "対象外の入居者がいるときは、患者の画面に共有の予定を表示し、変更できない理由を案内します。",
+    "予定を変更する時点でも入居者の範囲を確認します。個別の予定や登録済みの実施記録は変わりません。"
+  ],
+  "refs": ["mcs/homecare/core/homecare_api.py", "mcs/homecare/core/homecare_facilities.py", "mcs/views/local_chat/coordination.js"]
+}

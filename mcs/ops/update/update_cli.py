@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import secrets
+import sqlite3
 import time
 import uuid
 from contextlib import suppress
@@ -281,7 +282,13 @@ def cmd_check() -> int:
                     state.pop("pending_notices")
             pendings, consumed = scan_pending_approvals(state)
             for cid, result in consumed:
-                approval = update_reservation.approved(LEDGER, cid) if result == "expired" else {}
+                if result == "expired":
+                    try:
+                        approval = update_reservation.approved(LEDGER, cid)
+                    except sqlite3.Error:
+                        continue
+                else:
+                    approval = {}
                 undo = approval.get("cmd") == update_reservation.UNDO
                 if approval and not undo and approval.get("target_sha") == cur_sha:
                     result = "already_applied"      # somebody applied this very version since the approval

@@ -277,7 +277,8 @@ def seal_identity_update(db, delivery_id, card, confirmed=None) -> dict | None:
                (delivery_id,))
     db.execute("UPDATE notification_render_parts SET state='pending',error_code=NULL WHERE delivery_id=?",
                (delivery_id,))
-    db.execute("UPDATE notification_cards SET delivery_state='delivered' WHERE card_id=?",
+    db.execute("UPDATE notification_cards SET delivery_state='delivered' WHERE card_id=? "
+               "AND delivery_state NOT IN ('revoked','delivery_unknown')",
                (card["card_id"],))
     return spec
 

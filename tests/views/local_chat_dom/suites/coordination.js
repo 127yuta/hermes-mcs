@@ -249,6 +249,9 @@ async function checkCoordination() {
   const facility = make(patient, row, {kinds: {house_call: "往診"}}, [], () => {}, () => {});
   assert.equal(Boolean(button(facility, "同行の訪問を予定する")), false);
   assert.ok(button(facility, "施設共通の予定を取り下げる"));
+  const restricted = make(patient, {...row, facility_read_only: true}, {kinds: {house_call: "往診"}}, [], () => {}, () => {});
+  assert.match(content(restricted), /合成施設[\s\S]*患者の範囲では、施設共通の予定を変更できません/);
+  assert.equal(restricted.querySelectorAll("button").length, 0);
   assert.equal(Boolean(button(make(patient, personal, {kinds: {house_call: "往診"}}, [], () => {}, () => {}), "同行の訪問を予定する")),
     run("Boolean(hc.modules.pharmacy)"));
 }

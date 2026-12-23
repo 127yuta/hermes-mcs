@@ -733,6 +733,7 @@ def listing(
     now=None,
 ):
     """List notifications for ``actor`` with unread and snoozed counts."""
+    import homecare_tasks
     records.require_actor(db, actor)
     now = time.time() if now is None else float(now)
     limit = max(1, min(int(limit or 50), 100))
@@ -819,9 +820,7 @@ def listing(
                CASE WHEN {_INBOX_TASK_SQL} AND t.updated_at<=n.created_at
                     AND t.status IN ('open','in_progress') THEN t.status END AS task_status,
                t.version AS task_version, t.assignee_staff_id AS task_assignee, t.visit_id AS task_visit_id,
-               CASE WHEN json_valid(t.checklist_json) THEN
-                 CASE WHEN json_type(t.checklist_json)='array' THEN json_array_length(t.checklist_json) END
-               END AS task_steps
+               t.checklist_json AS task_steps
           FROM inbox JOIN staff_notifications n USING(notification_id)
           LEFT JOIN tenant_tasks t ON n.entity_type='tenant_task' AND t.task_id=n.entity_id
            AND t.project_id IS n.project_id AND t.patient_id IS n.patient_id
@@ -836,7 +835,7 @@ def listing(
         item["quick_task"] = {
             "task_id": item["entity_id"], "version": item.pop("task_version"),
             "status": item.pop("task_status"), "assignee_staff_id": item.pop("task_assignee"),
-            "checklist_total": item.pop("task_steps"),
+            "checklist_total": homecare_tasks.checklist_total(item.pop("task_steps")),
         }
         if item["quick_task"]["status"] is None:
             item["quick_task"] = None
@@ -2038,7 +2037,7 @@ def _open_task_rows(db, *, today, now_hhmm, allowed_projects, limit, patient_id=
         f"SELECT t.task_id, t.title, {fields}t.status, t.priority, t.assignee_staff_id, t.created_by, "
         f"t.patient_id, t.project_id, t.mcs_message_id, t.visit_id AS task_visit_id, "
         f"t.due_date, t.due_time, t.version, t.updated_at, "
-        f"json_array_length(t.checklist_json) AS checklist_total, ({rank_sql}) AS sort_rank, "
+        f"t.checklist_json, ({rank_sql}) AS sort_rank, "
         f"a.name AS assignee_name, c.name AS creator_name FROM tenant_tasks t "
         f"LEFT JOIN staff a ON a.staff_id=t.assignee_staff_id "
         f"JOIN staff c ON c.staff_id=t.created_by {join}"
@@ -2050,6 +2049,7 @@ def _open_task_rows(db, *, today, now_hhmm, allowed_projects, limit, patient_id=
     for row in rows:
         item = dict(row)
         rank = item.pop("sort_rank")
+        item["checklist_total"] = homecare_tasks.checklist_total(item.pop("checklist_json"))
         item.update(overdue=rank == 0, due_today=rank == 1)
         items.append(item)
     attach_task_visits(db, items)

@@ -305,7 +305,7 @@ def settle_attempt_tx(db, attempt, render, result, now,
                 (new_applied, state, now, card["card_id"]))
         cov = "delivered"
     elif result == "not_sent":
-        if card is not None:
+        if card is not None and render["state"] != "cancelled":
             if operator_hold:
                 db.execute(
                     "UPDATE notification_cards SET last_delivery_error=?,updated_at=? "
