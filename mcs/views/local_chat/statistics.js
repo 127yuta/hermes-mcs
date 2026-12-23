@@ -650,8 +650,8 @@ function renderPeriod(output, data, filter, detail = "") {
     tables.append(staffBox);
   }
   // Use the rendered order (including pinned sections) and keep links bound to the same cards after reordering.
-  const cards = tables.querySelectorAll(".card");
-  if (cards.length) output.append(statsLookup("月報の分類", cards));
+  const sections = tables.querySelectorAll(".card");
+  if (sections.length) output.append(statsLookup("月報の分類", sections));
   output.append(periodTrends(selected.series || {}, current.series || {}, {start: selected.start, end: selected.end}, selected.series_coverage || {}), tables,
     el("p", "「対象なし」は数える対象がない値（割合の分母が0件など）、「取得できない」は記録を読めなかった値です。差はどちらかが数値でないときは「計算できない」です。服薬拒否・飲み忘れ・副作用の発生、スタンプの初回送信時刻、削減時間は記録から確定できません。", "hc-quiet"));
 }

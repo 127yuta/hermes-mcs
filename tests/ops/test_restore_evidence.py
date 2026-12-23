@@ -50,7 +50,7 @@ def test_report_closes_observers_before_backup_identity_and_publication(
     def connect(database, **kwargs):
         assert kwargs == {"uri": True} and database.endswith("?mode=ro")
         assert "%3F%23" in database  # Delimiters in the path are URI-escaped.
-        kind = ["live", "backup", "schema"][len(handles)]
+        kind = ["live", "backup"][len(handles)]
         events.append((kind, "open"))
         if failure == "backup_open" and kind == "backup":
             raise sqlite3.OperationalError("synthetic backup open failure")
@@ -66,7 +66,7 @@ def test_report_closes_observers_before_backup_identity_and_publication(
 
     def publish(path, writer, **kwargs):
         assert path == str(tmp_path / "report.json")
-        assert len(handles) == 3 and all(con.closed for con in handles)
+        assert len(handles) == 2 and all(con.closed for con in handles)
         assert kwargs == {"tmp_prefix": ".rreport."}
         events.append(("report", "publish"))
         if failure == "publish":
@@ -94,9 +94,10 @@ def test_report_closes_observers_before_backup_identity_and_publication(
         assert report["intervening_messages"] == report["external_effect_rows"] == 0
         assert events.index(("live", "BEGIN")) < events.index(("backup", "BEGIN"))
         assert events.index(("live", "close")) < events.index(("backup", "hash"))
-        assert events.index(("backup", "close")) < events.index(("schema", "open"))
-        assert events.index(("backup", "hash")) < events.index(("schema", "open"))
-        assert events.index(("schema", "close")) < events.index(("report", "publish"))
+        assert events.index(("backup", "BEGIN")) < events.index(("backup", "PRAGMA user_version"))
+        assert events.index(("backup", "PRAGMA user_version")) < events.index(("backup", "close"))
+        assert events.index(("backup", "close")) < events.index(("backup", "hash"))
+        assert events.index(("backup", "hash")) < events.index(("report", "publish"))
     assert all(con.closed for con in handles)
 
 

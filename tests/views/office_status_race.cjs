@@ -11,9 +11,13 @@ function el(tag, text, cls, ...children) {
 const context = {
   el, card: (_, blocks) => el("card", null, null, ...blocks), kv: () => el("dl"),
   api: () => new Promise((resolve, reject) => requests.push({resolve, reject})),
+  document: {hidden: false}, clearTimeout() {},
   setTimeout: callback => timers.push(callback)
 };
-vm.runInNewContext(fs.readFileSync("mcs/views/local_chat/office_status.js", "utf8"), context);
+vm.createContext(context);
+for (const file of ["model_runs.js", "office_status.js"]) {
+  vm.runInContext(fs.readFileSync("mcs/views/local_chat/" + file, "utf8"), context);
+}
 const load = panel => context.loadModelPanel(panel, () => true);
 const status = active => ({active, job: {state: "running", target: active}, metrics: {}, results: {}});
 async function check() {
