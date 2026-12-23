@@ -208,8 +208,9 @@ def _idle_step(idle_s, result, held_elsewhere=False):
 
     Only a pass left with nothing but held rows raises the cap to five minutes. One that
     deferred a row returns to the ordinary cap. One that found no work keeps its wait only
-    while the other turn's last pass was left with held rows (``held_elsewhere``): the two
-    turns share this wait. With no held row on either turn it returns to the ordinary cap."""
+    when the pass completed just before it was the other turn's and was left with held rows
+    (``held_elsewhere``): the two turns share this wait. With no held row on either turn, or
+    once the other turn no longer runs, it returns to the ordinary cap."""
     if _only_held_left(result):
         cap = 300.0
     elif (result.get("deferred") or result.get("failed") or result.get("cloud_selection_incomplete")
@@ -340,7 +341,7 @@ def worker(parent, *, index=None, context_only=False):
         carry_failures = 0
         semantic_lock_failures = 0
         idle_s = _IDLE_FIRST_S
-        held_turns = {}   # turn -> whether its last pass was left with nothing but held rows
+        held_last = None   # the last completed pass: (its turn, whether only held rows were left)
         capacity_checked = float("-inf")
 
         def wait(code):
@@ -534,7 +535,8 @@ def worker(parent, *, index=None, context_only=False):
                     if not allow_exit_settle:
                         return
                     turn = "extract" if phase % 2 == 0 else "semantic"
-                    held_turns[turn] = _only_held_left(result)
+                    held_elsewhere = held_last is not None and held_last[0] != turn and held_last[1]
+                    held_last = (turn, _only_held_left(result))
                     if result.get("done"):
                         idle_s = _IDLE_FIRST_S
                     elif carry:
@@ -542,8 +544,7 @@ def worker(parent, *, index=None, context_only=False):
                         idle_s = _IDLE_FIRST_S
                         time.sleep(idle_s)
                     else:
-                        pause, idle_s = _idle_step(idle_s, result, any(
-                            held for name, held in held_turns.items() if name != turn))
+                        pause, idle_s = _idle_step(idle_s, result, held_elsewhere)
                         idle_wait(pause)
                 except writer_lock.RunLockLost:
                     return
