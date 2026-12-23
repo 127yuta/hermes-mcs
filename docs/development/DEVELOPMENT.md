@@ -620,7 +620,7 @@
 | `mcs/ops/update/release_auto_revoke.py` | v3 local consent revoke確認deps面。 |
 | `mcs/ops/update/release_auto_services.py` | v3 のサービスの drain（新規受付の停止から退役の証明・同一版の再起動まで）の orchestration。 |
 | `mcs/ops/update/release_auto_stage.py` | v3 stage deps面: 私有stage配置・sink/verify・bundle path・file digest。 |
-| `mcs/ops/update/release_auto_status.py` | v3 status/doctor表示とlegacy auto抑止 (M8/W14)。 |
+| `mcs/ops/update/release_auto_status.py` | v3 status/doctor表示 (M8/W14)。 |
 | `mcs/ops/update/release_auto_trust.py` | v3 pin配布fileのfail-closed loader。 |
 | `mcs/ops/update/release_auto_wire.py` | v3 wire deps面: signed_send/verify/fetch_artifactの実装。 |
 | `mcs/ops/update/release_auto_wire_factory.py` | v3 wire factory: enrollment credentialとpin fileからconsent/owner wireを組み立てる。 |
