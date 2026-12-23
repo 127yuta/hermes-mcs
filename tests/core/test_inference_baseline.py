@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import clinical_comparison
 import cloud_inference
 import extract_llm_progress as progress
 import extract_llm_source_contract as contract
@@ -19,6 +20,7 @@ import mcs_contract
 import patient_context_refresh_save as save
 import patient_context_refresh_state as state
 import patient_context_reset
+import snapshots
 import writer_lock
 
 
@@ -80,6 +82,34 @@ class InferenceContinuity(unittest.TestCase):
             live, = self.rows(contract.KIND)
             self.assertEqual(json.loads(live["content"])["summary"], target)
             self.assertEqual(store._prior_extract(self.db, self.source)["artifact_id"], live["artifact_id"])
+
+    def test_published_snapshot_compares_only_a_committed_replacement(self):
+        self.ledger.ensure_patient(1)
+        self.source["_provider_evidence"] = {"complete": True, "providers": ["local"]}
+        symptom = {"text": "発熱", "evidence": "本人は発熱なし。", "negated": True,
+                   "subject": "patient", "status": "ongoing"}
+
+        def replace(summary, item):
+            return store._replace_current(self.ledger, self.source, json.dumps(
+                {"summary": summary, "symptoms": [item]}))
+
+        self.assertTrue(replace("original", symptom))
+        original, = self.rows(contract.KIND)
+        self.assertFalse(replace("invalid", dict(symptom, status="current")))
+        self.assertEqual(self.rows(contract.KIND), [original])
+        self.assertFalse(self.rows(baseline.EXTRACTION))
+        self.assertTrue(replace("replacement", symptom))
+        self.check_copy(original, baseline.EXTRACTION)
+
+        source = Path(self.db.execute("PRAGMA database_list").fetchone()[2])
+        snapshot = source.with_name("published.db")
+        snapshots._prepare_snapshot(str(source), str(snapshot), None)
+        before = snapshot.read_bytes()
+        report = clinical_comparison.evaluate(snapshot)
+        self.assertEqual(report["coverage"]["paired"], 1)
+        self.assertEqual(report["routes"]["local"]["symptoms.supported"], 1)
+        self.assertEqual(report["differences"], {})
+        self.assertEqual(snapshot.read_bytes(), before)
 
     def test_no_copy_of_failure_invalidated_or_unrelated_generation(self):
         self.seed_extract(error=True)
