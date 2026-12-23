@@ -166,6 +166,13 @@ def cloud_stop_message(stop: str, provider: str, root) -> str:
     return _CLOUD_STOPS[stop].format(provider=provider)
 
 
+def _semantic_continues(cfg: dict, root) -> str:
+    """The sentence that semantic jobs run without Jev, or "" when the resolved settings run none."""
+    import semantic_policy
+    scfg, _errors = semantic_policy.runtime_config(cfg, root=root)
+    return "意味解析はJevなしで続けます。" if semantic_policy.primary_verdicts_consumed(scfg) else ""
+
+
 def cloud_setting_warnings(cfg: dict, root) -> list[str]:
     """Explain, without values, why an external-AI key or setting keeps sending off or stopped."""
     import cloud_policy
@@ -196,7 +203,7 @@ def cloud_setting_warnings(cfg: dict, root) -> list[str]:
         if (block.get("mode", "off") != "off" and not semantic_policy.local_judge(block)
                 and "daily_request_budget" not in block):
             out.append("semantic.modeを指定していますが、semantic.daily_request_budgetが未設定のため"
-                       "Jevの1日の要求上限が0になり、Jevでの確認は行いません。意味解析はJevなしで続けます。"
+                       "Jevの1日の要求上限が0になり、Jevでの確認は行いません。" + _semantic_continues(cfg, root) +
                        "Jevでも確認する場合は、semantic.daily_request_budgetに上限の件数を設定してください。エラーコード: jev_budget_zero")
         until = block.get("until")
         try:
@@ -552,7 +559,7 @@ def check_environment(cfg: dict, *, paths: service_management.ServicePaths,
             and explicit_mode and not qc_requested):
         # newly diagnosed private-dotenv rule: a warning, so an older updater baseline never sees a new error
         warnings.append("TYPESAFE_API_KEYを取得できないため、Jevでの確認は行いません。"
-                        "意味解析はJevなしで続けます。Jevでも確認する場合だけ、キーを登録してください。"
+                        + _semantic_continues(cfg, paths.root) + "Jevでも確認する場合だけ、キーを登録してください。"
                         "エラーコード: no_api_key")
     qc_problem = cause or (_qc_jev_problem(scfg, jev_key_present) if qc_requested else None)
     if qc_requested and qc_problem is not None:

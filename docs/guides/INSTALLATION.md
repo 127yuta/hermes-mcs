@@ -818,7 +818,7 @@ Hermes cronは定期8件を実行します。`backup.enabled=true` の場合は�
 | Hermes コマンドが見つかりません | hermes 未導入（Hermesモードのエラー。独立モードならSTANDALONE.mdを確認。Path Aなら `install.sh` 再実行か `hermes_bin` 設定） |
 | Hermes の通知接続が常駐管理されていません | `services` を実行（`hermes gateway install`+`start` で常駐化） |
 | 通知接続が更新前のプログラムで動いています（注意） | `hermes gateway restart`（§A-6） |
-| TYPESAFE_API_KEYを取得できないため、Jevでの確認は行いません（no_api_key） | `semantic.judge=jev` で `semantic.mode` を `off` 以外に明示し、キーがない環境で表示されます。意味解析はJevなしで続くため、Jevを使わなければ対処は要りません。Jevでも確認する場合は、キーを `~/.mcs/.env` に登録します。`semantic.judge=local`、`mode=off`、mode を省略しキーがない環境は Jev を使わず、この警告は出ません（最後の環境は「情報: Jev: 未導入」を1行表示） |
+| TYPESAFE_API_KEYを取得できないため、Jevでの確認は行いません（no_api_key） | `semantic.judge=jev` で `semantic.mode` を `off` 以外に明示し、キーがない環境で表示されます。要約か依頼の追跡が有効なら、意味解析はJevなしで続きます。Jevを使わなければ対処は要りません。Jevでも確認する場合は、キーを `~/.mcs/.env` に登録します。`semantic.judge=local`、`mode=off`、mode を省略しキーがない環境は Jev を使わず、この警告は出ません（最後の環境は「情報: Jev: 未導入」を1行表示） |
 | 抽出の監査注記（semantic.extract_qc=annotate）は作成されません（extract_qc_inactive） | 警告文が理由に合う対処を示す。semantic の設定に問題があるときは、まず同じチェックの問題・注意に従って設定を直す。`semantic.mode=off` を明示している場合は mode を `off` 以外に変え、`semantic.project_ids` を設定する。`semantic.judge=jev` でキーがない場合は TYPESAFE_API_KEY を登録する。上限が0の場合は 0 より大きい `semantic.daily_request_budget` を設定する（mode を明示すると上限の既定は0）。施設の確認で保留されている場合は、キーの再登録ではなく施設の確認で Jev を含めて記録する。`semantic.judge=local` では Jev のキーと上限は不要。注記が不要なら `extract_qc` を外す |
 
 

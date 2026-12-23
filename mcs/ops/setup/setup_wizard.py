@@ -1309,7 +1309,7 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
     scope_policy, _ = semantic_policy.jev_scope_policy(cfg)
     project_scope = "全対象" if scope_policy["project_ids"] is None else shown(scope_policy["project_ids"])
     features = ("mode", "summary_mode", "loop_mode", "extract_qc")
-    local_judge = semantic["judge"] == "local"
+    local_judge = semantic_policy.local_judge(semantic)
     active_features = (semantic["summary_mode"] != "off" or semantic["loop_mode"] != "off"
                        or semantic["extract_qc"] != "off")
     active_mode = semantic["mode"] != "off"
