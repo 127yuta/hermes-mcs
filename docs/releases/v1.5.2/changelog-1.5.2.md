@@ -45,6 +45,10 @@
 - **画面上部の「検索」で、患者台帳から投稿、連絡、タスク、訪問、処方までまとめて探す**
   「全患者MCS検索」を「全体検索」に広げました。スマホでもパソコンでも、入力を止めると閲覧できる記録が種類ごとに並びます。一致度の高い候補から確認でき、語句を追加したり種類を選んだりして絞れます。未取得の記録や時間内に探せなかった範囲は「検索範囲の詳細」で確認できます。
 
+- **検索で見つけた記録や返信を直接開く**
+  患者の登録内容や連絡の返信、タスクのコメントを選ぶと、該当する箇所に印が付きます。処方や連携の古い履歴は、選んだ1件だけを追加で読み込みます。
+  「検索結果に戻る」でほかの候補を確認できます。画面上部の「再検索」では、直前の条件でもう一度探せます。条件は最長2分で消えます。タブを隠したときや操作者、患者の範囲を変えたときも消えます。
+
 - **スマホで連絡やタスクの入力をすぐに始める**
   画面上部の「連絡」で本文欄、「タスク」でタスク名の欄が開きます。表示中の患者は自動で入りません。連絡は最初に「事業所全体」が選ばれています。送信前に共有先と関連患者を確認してください。パソコンではこれまでの作成ボタンを使います。
 
@@ -74,9 +78,6 @@
   比較は既定で無効です。使う場合は `profile.json` の `web_switch` と `web_benchmark` を有効にし、候補を登録します。比較中は、通常のAI処理と添付ファイルの読み取りが保留になり、元のモデルに戻ってから続きます。実機のMacで複数のモデルを比べる受入試験は、まだ実行していません。手順は[Inklingの手引き](https://github.com/yusuketakuma/hermes-mcs/blob/v1.5.2/docs/guides/INKLING_SWITCH.md)にあります。
 
 ### 改善
-
-- **検索で見つけた返信やコメントを開く**
-  連絡の返信やタスクのコメントを選ぶと、該当する行に印が付きます。別の候補を見たいときは「検索結果に戻る」を押します。画面上部の「再検索」では、直前の条件でもう一度探せます。条件は最長2分で消えます。タブを隠したときや操作者、患者の範囲を変えたときも消えます。
 
 - **投稿を読み終えたところで閉じ、次の検索結果へ移動**
   長い投稿は末尾でも閉じられます。本文・添付の一覧から開ける結果が2件以上あれば、詳細の「前へ」「次へ」で読み進められます。スマホでチャットを絞り込むときは、投稿に戻る前に一致した件数と判定できなかった件数が分かります。
@@ -1545,6 +1546,12 @@
 - 移動の対象は、一覧に表示した本文と添付です。次の範囲は「続きを検索」を押したときに調べます。移動先の患者と投稿を照合できない場合は、読んでいた投稿を残します。
 - 根拠: mcs/views/local_chat/app.js、mcs/views/local_chat/boot.js、mcs/views/local_chat/index.html、mcs/views/local_chat/mcs.css、mcs/views/local_chat/panels.js、docs/guides/LOCAL_CHAT.md
 
+#### 検索のエラー記録と患者概況の参照処理を修正
+
+- エラーには検索語や本文を含めず、ケアボード用の固定コードだけを記録します。解析候補の承認に使うコード一覧は変更していません。
+- 以前に作成した概況を表示できるかどうかは、ほかの抽出結果と同じ窓口から公開時の入力を照合して判断します。
+- 根拠: mcs/core/error_codes.py、mcs/core/mcs_queries.py、mcs/extract/llm/extract_llm.py、tests/core/test_error_code_registry.py
+
 #### 長い投稿や添付の全体検索で使うメモリーを削減
 
 - 長文の候補は一致した箇所の前後を抜き出し、本文全体を候補に残しません。検索対象、件数の上限、結果の並び順は変わりません。
@@ -1556,6 +1563,13 @@
 - search_all.js が pharmacy_cooperation.js の定数を直接読んでいたのをやめ、hc.modules に登録した職種ごとの searchStatus を読む。
 - 薬局機能がない画面では、これまでどおり連携依頼の状態を出さない。
 - 根拠: mcs/views/local_chat/search_all.js、mcs/views/local_chat/pharmacy.js、ci/local_chat_scripts.json
+
+#### 検索結果から患者の記録を直接開けます
+
+- 処方、連携依頼、直接連絡、インシデントの古い履歴は、選んだ1件だけを追加で読み込みます。履歴をさらに表示しても同じ記録は重なりません。
+- 閲覧できる範囲で患者と記録の種類、番号が一致する1件を確認します。記録を特定できないときや取得に失敗したときは、その旨を表示します。
+- 読み込み中にスクロールや別の操作を始めると、自動で移動しません。検索から開くだけで編集や保存は行いません。
+- 根拠: mcs/homecare/pharmacy/pharmacy_api.py、mcs/homecare/pharmacy/pharmacy_cooperation.py、mcs/homecare/pharmacy/pharmacy_search.py、mcs/views/local_chat/homecare.css、mcs/views/local_chat/homecare.js、mcs/views/local_chat/meetings.js、mcs/views/local_chat/pharmacy.js、mcs/views/local_chat/pharmacy_cooperation.js、mcs/views/local_chat/pharmacy_history.js、mcs/views/local_chat/pharmacy_insurance.js、mcs/views/local_chat/pharmacy_plans.js、mcs/views/local_chat/pharmacy_records.js、mcs/views/local_chat/pharmacy_reports.js、mcs/views/local_chat/search_all.js、tests/views/local_chat_dom/suites/today_notifications.js、tests/views/test_care_search.py、docs/guides/LOCAL_CHAT.md
 
 #### 全体検索から一致した返信やコメントを直接表示
 
