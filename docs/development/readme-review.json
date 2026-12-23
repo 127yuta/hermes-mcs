@@ -2,52 +2,59 @@
   "version": "1.5.2",
   "sections": {
     "features": {
-      "notes": "v1.5.2の変更記録を機能表と照合しました。ケアボードからの更新と取り消し、直前の更新の戻し、システムのお知らせを機能表に加えました。巡回の実施で入居者ごとの時刻を入れる操作は、訪問の節の説明と矛盾しないため本文は変えていません。通知の範囲の説明は変更不要と判断しました。",
+      "notes": "訪問順の提案と更新予約の操作を手引きと照合しました。機能表に「LLM稼働状況」で確認できる人数や通信結果と、APIキーを登録したときの影響を加えました。",
       "sources": [
         "README.md",
         "CHANGELOG.md",
         "docs/guides/LOCAL_CHAT.md",
-        "mcs/views/local_chat/developer.js"
+        "mcs/views/local_chat/developer.js",
+        "mcs/views/local_chat/pharmacy_routes.js",
+        "docs/guides/CLOUD_LLM.md"
       ]
     },
     "demos": {
-      "notes": "ケアボードの画面例は1.5.0で撮影したもので、今回は撮り直していません。更新の管理とシステムのお知らせは、架空のデータで表示した画面をリリースノートに載せました。Slack・Discord・LINE WORKSの画面例に、更新の通知は含まれていません。",
+      "notes": "自動提案の画面例を追加しました。北九州市小倉北区の実際の道路を表示し、市役所と公共施設の公開住所だけを使って架空の訪問順を計算しました。「更新の管理」と「システムのお知らせ」は合成データの画面例です。従来のケアボードと外部通知の例は引き続き使います。",
       "sources": [
         "README.md",
         "docs/screenshots/careboard/README.md",
         "docs/screenshots/slack-gallery/README.md",
         "docs/screenshots/lineworks-gallery/README.md",
-        "docs/releases/v1.5.2/visual-source.json"
+        "docs/releases/v1.5.2/visual-source.json",
+        "docs/releases/v1.5.2/kitakyushu-route-v152.png"
       ]
     },
     "quickstart": {
-      "notes": "v1.5.1からの差分を導入スクリプトと更新の手引きで確認しました。install.shは同一で、必要環境、導入コマンド、固定URLの手順に変更はありません。復旧ツールの再導入と開発者の登録は更新時の作業なので、リリースノートと更新の手引きに書きました。",
+      "notes": "新規導入のコマンドと固定URLの手順は変わりません。v1.5.1からはインストーラーが変わるため、更新計画に従って再導入する手順を案内しました。更新予約はv1.5.2を導入した後に使えます。",
       "sources": [
         "README.md",
         "docs/guides/INSTALLATION.md",
         "docs/guides/EASY_SETUP.md",
         "docs/guides/UPGRADE_AGENT.md",
-        "scripts/mcs"
+        "scripts/mcs",
+        "install.sh",
+        "scripts/mcs_upgrade.py"
       ]
     },
     "safety": {
-      "notes": "設定がない導入先でも毎朝GitHubへ接続して新しい版を確かめるため、接続先と止め方を表に加えました。更新・復旧を承認できる人が登録した開発者に限られたことを、人の承認の行に加えました。外部AIへ送る範囲、費用上限、既読化の条件は変更不要と判断しました。",
+      "notes": "訪問順を端末内で計算すること、地図データを取得する条件、更新と復旧の承認者を確認しました。クラウドのAPIキーを登録する前に送信範囲と費用上限を確認できる手順へのリンクを加えました。",
       "sources": [
         "README.md",
         "SECURITY.md",
         "docs/guides/CLOUD_LLM.md",
-        "docs/specs/lifecycle-spec.md"
+        "docs/specs/lifecycle-spec.md",
+        "docs/guides/UPGRADE_AGENT.md"
       ]
     },
     "docs": {
-      "notes": "リリース欄を変更履歴から生成し、リリース記録の表に1.5.2を加えました。追加した説明のリンク先がケアボードの手引きであることを確認しました。",
+      "notes": "リリース欄は変更履歴から生成しました。版別の変更一覧、変更ごとの説明、更新時の注意と、訪問ルートの自動提案を含む3枚の画面例をリリース記録から開けます。",
       "sources": [
         "README.md",
         "docs/README.md",
         "docs/releases/README.md",
         "docs/guides/LOCAL_CHAT.md",
         "docs/releases/v1.5.2/changelog-1.5.2.md",
-        "docs/releases/v1.5.2/release-notes-1.5.2.md"
+        "docs/releases/v1.5.2/release-notes-1.5.2.md",
+        "docs/releases/v1.5.2/changes-1.5.2.md"
       ]
     }
   }

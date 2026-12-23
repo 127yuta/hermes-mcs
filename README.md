@@ -151,6 +151,7 @@ MacやiPhoneで事業所の固定URLを開き、職員ごとのパスキーで�
 | 訪問の順番を決める | 担当者ごとに訪問順と帰着の見込みを試算し、[地図](docs/guides/LOCAL_CHAT.md#訪問マップルート)で確かめます。計算はこのMacの中で行い、予定は自動で変わりません。道路を使った試算には、管理者が設定から取得した地図データか、独自の道路データを含む地域ファイルが必要です |
 | 計画と報告をまとめる | 薬学的管理指導計画、訪問記録、医師・ケアマネジャーへの報告を台帳で扱います。確定前の計画書には「下書き」と入ります |
 | 在宅協力薬局と連携する | 利用状態、代行案件、月次精算、実績報告を管理します。職員が患者と対応付けた部屋の定型投稿だけを患者情報や案件に反映します。共用の部屋や未確認の部屋では患者未確定の記録として保存します |
+| 解析の進み具合を確認する | 管理者は「LLM稼働状況」で、投稿の解析状況、患者要約を公開した人数、ローカルとクラウドの通信結果を確認できます。[クラウドのAPIキーを登録する](docs/guides/CLOUD_LLM.md#ケアボードでapiキーを登録する)と、設定に応じて患者情報の外部送信や課金が始まる場合があります |
 | 新しい版へ更新する | 登録した開発者が[ケアボード](docs/guides/LOCAL_CHAT.md#画面から更新する)で、変更点と影響を読んで更新の時刻を選びます。始まるまでは取り消せて、直前の更新は元に戻せます。職員は「システムの状態」の[お知らせ](docs/guides/LOCAL_CHAT.md#システムのお知らせを読む)で予定と結果を読めます |
 | 職員の権限を管理する | 管理者が職員の資格・権限・在籍状態を管理します。閲覧専用の接続では台帳を編集できません |
 
@@ -288,6 +289,8 @@ sh scripts/mcs install --mode standalone
 
 [外部通知を追加する](#notifications)場合は、通知先と操作を許可する範囲を `~/.local/bin/mcs setup` で設定します。更新時は既存の接続方法と通知設定を引き継ぎます。
 
+v1.5.1からv1.5.2へは、インストーラーが変わるため、Macの端末で[更新計画を確認](docs/guides/UPGRADE_AGENT.md#2-起動役の取得と計画書込みなし)してください。計画に `reinstall` と出た場合は、前回の導入で省いた機能を確認して再導入します。ケアボードからの更新予約は、v1.5.2を導入した後に使えます。
+
 詳しい手順は[初めての導入・更新](docs/guides/EASY_SETUP.md)と[導入ガイド](docs/guides/INSTALLATION.md)へ。Hermesを使わない構成は[スタンドアローン](docs/guides/STANDALONE.md)、LINE WORKSは[接続ガイド](docs/guides/LINEWORKS.md)、更新・復旧は[UPGRADE_AGENT](docs/guides/UPGRADE_AGENT.md)を参照してください。AIエージェントに任せる場合は[AGENT_START](docs/guides/AGENT_START.md)を最初に読ませてください。
 
 <a name="data"></a>
@@ -314,7 +317,7 @@ sh scripts/mcs install --mode standalone
 
 <!-- BEGIN GENERATED:release -->
 
-対象版 **v1.5.2**。[変更履歴と版ごとの更新時の注意](CHANGELOG.md) · [GitHub Releases](https://github.com/yusuketakuma/hermes-mcs/releases)
+対象版 **v1.5.2**。[今回の変更と更新時の注意](docs/releases/v1.5.2/changelog-1.5.2.md) · [全変更履歴](CHANGELOG.md) · [GitHub Releases](https://github.com/yusuketakuma/hermes-mcs/releases)
 
 <!-- END GENERATED:release -->
 
