@@ -417,6 +417,7 @@ class _ExtractPass:
         self.fallback_codes: dict = {}
         # The send-check code behind each cloud_send_blocked of them (observation only).
         self.send_stops: dict = {}
+        self.stops_held = 0   # how many of those rows this lane now passes over for the long wait
         self.last_seen = [float("-inf")]
         # finished results whose per-write lock wait timed out (the tick
         # holds the run lock for minutes) — written before returning, or
@@ -818,6 +819,7 @@ class _ExtractPass:
                             if isinstance(res, dict)
                         ]
                 r["_failure_observation"] = observation
+                r["_provider_fixed"] = getattr(provider, "provider_fixed", False) is True
                 if str(error) == "cloud_unit_changed":
                     provider.discard()
                 # An unknown send keeps its source/backend claim; only a known outcome can fall back.
@@ -1212,10 +1214,12 @@ class _ExtractPass:
                         # It keeps no claim and frees no replacement, so the next priority pass
                         # would select the same head again: move past it (in-memory ready only).
                         _cloud_priority_discard(self.ledger, r["message_id"])
-                        if code == "cloud_send_blocked" and cloud_send_admission.lasting_stop(refusal):
+                        if code == "cloud_send_blocked" and cloud_send_admission.lasting_stop(
+                                refusal, stays=r.get("_provider_fixed") is True):
                             # A restarted walk would select it again at once: this lane waits
                             # out the stop, while its released claim leaves it to a local lane.
                             _cloud_priority_hold(self.ledger, r["message_id"], _SETTLED_REPEAT_HOLD_S)
+                            self.stops_held += 1
                 if r.get("_cloud_failed"):
                     cloud_retry()
                 # answered then deferred (no time left to repair) is still
@@ -1878,7 +1882,8 @@ class _ExtractPass:
                 "selected": self.selected_count, "deferred": self.deferred, "refilled": self.refilled,
                 **({"refill_stopped": True, "refill_stop_error": self.refill_stop_error} if self.refill_stopped else {}),
                 "defer_reasons": dict(self.defer_reasons), "fallback_codes": dict(self.fallback_codes),
-                "send_stops": dict(self.send_stops), "cloud_held": len(held["until"]) if held else 0,
+                "send_stops": dict(self.send_stops), "stops_held": self.stops_held,
+                "cloud_held": len(held["until"]) if held else 0,
                 "context_blocked": self.context_blocked,
                 "skipped": self.skipped, "lock_lost": self.lock_lost, "unwritten": self.unwritten,
                 "slow_deferred": self.slow_deferred,

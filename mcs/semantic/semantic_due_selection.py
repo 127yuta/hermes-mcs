@@ -916,6 +916,24 @@ def _hold_cloud_job(job, wait_s: float) -> bool:
     return True
 
 
+def _failover_refusal(job) -> str | None:
+    """The provider that refused this input's send in its previous pass here although another
+    provider takes new work over, or None."""
+    entry = (_cloud_selection_progress or {}).get('refused', {}).get(job['job_id'])
+    return entry[1] if entry and entry[0] == runtime.parse_payload(job).get('generation') else None
+
+
+def _note_failover_refusal(job, provider: str | None) -> None:
+    """Remember that refusal for the job's next pass; any other outcome (None) ends the run."""
+    if _cloud_selection_progress is None:
+        return
+    refused = _cloud_selection_progress.setdefault('refused', {})
+    if provider is None:
+        refused.pop(job['job_id'], None)
+    else:
+        refused[job['job_id']] = (runtime.parse_payload(job).get('generation'), provider, time.monotonic())
+
+
 def _cloud_held_count() -> int:
     """How many jobs this process still keeps out of its cloud selection."""
     held = (_cloud_selection_progress or {}).get('held', {})
@@ -1010,8 +1028,12 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
     if (progress is None or progress['binding'] != binding
             or (progress['scanned'] is not None and not progress['collecting']
                 and time.monotonic() - progress['scanned'] >= _CLOUD_SELECTION_TTL_S)):
-        held = progress.get('held', {}) if progress is not None and progress['binding'] == binding else {}
-        progress = {'held': {job_id: hold for job_id, hold in held.items() if hold[0] > time.monotonic()},
+        kept = progress if progress is not None and progress['binding'] == binding else {}
+        now = time.monotonic()
+        progress = {'held': {job_id: hold for job_id, hold in kept.get('held', {}).items() if hold[0] > now},
+                    # longer than the hourly wait between two refusals of one job
+                    'refused': {job_id: entry for job_id, entry in kept.get('refused', {}).items()
+                                if now - entry[2] < 7200},
                     'binding': binding, 'upper': 0, 'cursor': 0,
                     'rows': [], 'pending': [], 'collecting': True,
                     'yield_early': False, 'scanned': None,

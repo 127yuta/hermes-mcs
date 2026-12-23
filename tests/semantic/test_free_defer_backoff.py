@@ -699,7 +699,8 @@ def _refuse_heads(monkeypatch, kind):
                 "repeat_failed" if kind == "settled_repeat" else "repeat_unsettled")
         if kind == "read_locked":
             raise sqlite3.OperationalError("database is locked")
-        return "monthly_cap" if kind.endswith("lasting_stop") else "daily_cap"
+        return ("monthly_cap" if kind.endswith("lasting_stop")
+                else "provider_monthly_cap" if kind.endswith("provider_cap") else "daily_cap")
 
     monkeypatch.setattr(cloud_policy, "request_send_block_reason", guard)
     if kind.startswith("owned_"):
@@ -863,6 +864,66 @@ def test_unowned_lasting_stop_is_asked_again_within_the_hour(refused_unowned, mo
     held.update({job_id: (0.0, written) for job_id, (_end, written) in held.items()})
     drain()
     assert _asked(seen) == [*_CLOUD_HEADS, _CLOUD_HEADS[0]]
+
+
+def _take_over(monkeypatch):
+    """Another provider would take new work over from the capped one."""
+    real = cloud_policy.refusal_code
+    monkeypatch.setattr(cloud_policy, "refusal_code", lambda cfg, code, **kwargs: (
+        "provider_failover" if code == "provider_monthly_cap" else real(cfg, code, **kwargs)))
+
+
+@pytest.mark.parametrize("owned", [False, True])
+def test_a_job_the_same_provider_refuses_again_takes_the_long_wait(refused_unowned, monkeypatch, owned):
+    """New work keeps the minute: its next pass may send through the other provider. A second
+    refusal by the same provider in the next pass shows that it does not move."""
+    led, drain = refused_unowned
+    _take_over(monkeypatch)
+    seen = _refuse_heads(monkeypatch, "owned_provider_cap" if owned else "provider_cap")
+    head = _job_id(led, _CLOUD_HEADS[0])
+
+    def only_head_due():
+        with led.db:
+            led.db.execute("UPDATE fetch_jobs SET next_try=CASE WHEN job_id=? THEN 0 ELSE ? END",
+                           (head, time.time() + 9000))
+        return tuple(_row(led, head))
+    only_head_due()
+    # saves what precedes the refused call, then forgets that pass
+    drain()
+    semantic_due_selection._cloud_selection_progress["refused"].clear()
+    only_head_due()
+    first = drain()
+    row = _row(led, head)
+    assert first["send_stops"] == {"provider_failover": 1} and "stops_held" not in first
+    assert row["next_try"] == row["updated_at"] + 60
+    before = only_head_due()
+    del seen[:]
+    second = drain()
+    row = _row(led, head)
+    assert set(seen) == {_CLOUD_HEADS[0]}
+    assert second["deferred"] == second["stops_held"] == 1
+    if owned:
+        assert row["next_try"] == row["updated_at"] + semantic_drain.NOT_SENT_BACKOFF_S
+        assert semantic_unsent_defers.PAYLOAD_KEY not in runtime.parse_payload(row)
+    else:
+        assert tuple(row) == before
+        del seen[:]
+        for _ in range(3):
+            drain()
+        assert not seen and semantic_due_selection._cloud_held_count() == 1
+
+
+@pytest.mark.parametrize("change", ["provider", "generation", "outcome"])
+def test_only_consecutive_refusals_of_one_input_by_one_provider_count(monkeypatch, change):
+    monkeypatch.setattr(semantic_due_selection, "_cloud_selection_progress", {})
+    job = {"job_id": 1, "payload": json.dumps({"generation": "g1"})}
+    semantic_due_selection._note_failover_refusal(job, "anthropic")
+    assert semantic_due_selection._failover_refusal(job) == "anthropic"
+    if change == "generation":
+        job = {**job, "payload": json.dumps({"generation": "g2"})}
+    else:
+        semantic_due_selection._note_failover_refusal(job, "openai" if change == "provider" else None)
+    assert semantic_due_selection._failover_refusal(job) != "anthropic"
 
 
 def test_unowned_daily_cap_keeps_the_minute_wait(refused_unowned, monkeypatch):

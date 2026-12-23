@@ -1015,7 +1015,9 @@ def test_semantic_turn_takes_the_run_lock_only_for_a_waiting_job(carry_worker, t
     assert [item['phase'] for item in passes] == ['extract', 'semantic'] and state.closed
 
 
-_LASTING = {'done': 0, 'deferred': 1, 'selected': 1, 'send_stops': {'monthly_cap': 1}}
+_LASTING = {'done': 0, 'deferred': 1, 'selected': 1, 'send_stops': {'monthly_cap': 1}, 'stops_held': 1}
+_FIXED = {**_LASTING, 'send_stops': {'provider_failover': 1}}        # a unit that stays with its provider
+_MOVES = {**_FIXED, 'stops_held': 0}                                 # new work another provider may take
 _HELD = {'done': 0, 'deferred': 0, 'selected': 0, 'cloud_held': 2}
 _DAILY = {'done': 0, 'deferred': 1, 'selected': 1, 'send_stops': {'daily_cap': 1}}
 _EMPTY = {'done': 0, 'deferred': 0, 'selected': 0}
@@ -1024,6 +1026,8 @@ _EMPTY = {'done': 0, 'deferred': 0, 'selected': 0}
 @pytest.mark.parametrize('results,expected', [
     ([_LASTING] * 9, [2, 4, 8, 16, 32, 64, 128, 256, 300]),
     ([_LASTING, _HELD] * 4 + [_HELD], [2, 4, 8, 16, 32, 64, 128, 256, 300]),
+    ([_FIXED, _HELD] * 4 + [_FIXED], [2, 4, 8, 16, 32, 64, 128, 256, 300]),
+    ([_MOVES] * 6, [2, 4, 8, 16, 30, 30]),
     ([_DAILY] * 6, [2, 4, 8, 16, 30, 30]),                       # clears by itself: the ordinary cap
     ([_LASTING] * 6 + [_EMPTY, _LASTING], [2, 4, 8, 16, 32, 64, 128, 128]),
     ([_LASTING] * 6 + [_DAILY, _DAILY], [2, 4, 8, 16, 32, 64, 30, 30]),

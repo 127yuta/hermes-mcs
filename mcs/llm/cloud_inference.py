@@ -712,6 +712,9 @@ class CloudInferenceUnit:
     def _bind_profile(self, cfg, pin, selection, history):
         """Prefer paid history to caller choices. Distribute only new work."""
         route, purpose = self.route, self.purpose
+        # Paid history or a caller's pin keeps every later pass on this provider too;
+        # the pin new work takes from its distribution below does not.
+        self.provider_fixed = history is not None or pin is not None
         history_selection = None
         if history is not None and history[0] == "pinned":
             pin = history[1]

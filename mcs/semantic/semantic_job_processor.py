@@ -134,6 +134,7 @@ def _process_job(ledger, scfg, job, jev_client, llm_fn, deadline,
         with ExitStack() as stack:
             stack.enter_context(semantic_transport.inference_targets(runtime.execution_generation(scfg)))
             if cloud_transport is not None and lane == "backlog":
+                import cloud_send_admission
                 token = runtime.JobToken.from_row(job)
                 payload = runtime.parse_payload(job)
                 targets = payload.get("targets", [job["message_id"]])
@@ -185,6 +186,13 @@ def _process_job(ledger, scfg, job, jev_client, llm_fn, deadline,
                                       or getattr(error, "unsent", False) is True)
                             stopped = getattr(error, "send_stopped", False) is True
                             send_stop = getattr(error, "send_stop", None)
+                            if send_stop == cloud_send_admission.PROVIDER_FAILOVER:
+                                # A semantic unit resolves its provider anew on each pass and
+                                # cannot tell that it will stay. The same provider refusing it
+                                # in the pass before (seeded by the cloud-only drain) shows it.
+                                here = getattr(error, "send_provider", None)
+                                diagnostics["failover_provider"] = here
+                                stopped = here is not None and diagnostics.get("failover_before") == here
                             if send_stop is not None:
                                 # observed per job: a stop that clears by itself names it first
                                 diagnostics["send_stop"] = (

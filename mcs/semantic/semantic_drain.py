@@ -151,6 +151,8 @@ from semantic_due_selection import (
     _select_cloud_due as _select_cloud_due,
     _hold_cloud_job as _hold_cloud_job,
     _cloud_held_count as _cloud_held_count,
+    _failover_refusal as _failover_refusal,
+    _note_failover_refusal as _note_failover_refusal,
     _cloud_selection_page as _cloud_selection_page,
     _refill_due as _refill_due,
     _free_hold_scan_bound as _free_hold_scan_bound,
@@ -1049,6 +1051,8 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
             diagnostics = accounting.diagnostics
             if job_skip is not None:
                 diagnostics["jev_skip_reason"] = job_skip
+            if cloud_only:
+                diagnostics["failover_before"] = _failover_refusal(job)
             job_run_deadline = runtime.job_deadline(scfg, deadline)
             run_lock.job_deadline = job_run_deadline
             llm_failure_seq0 = semantic_transport.llm_failure_state()[0]
@@ -1111,6 +1115,8 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
             if status is None:
                 continue
             _record_job_defer(out, status, diagnostics)
+            if cloud_only:
+                _note_failover_refusal(job, diagnostics.get("failover_provider"))
             free_hold = _free_hold(job, lane, status, diagnostics,
                                    used, accounting.llm_timing["dispatched"], job_progressed)
             input_wait = free_hold and _hold_waits_for_input(job, diagnostics)
@@ -1142,10 +1148,13 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
             congested = (seq1 != llm_failure_seq0 and fail_code == "transport"
                          and isinstance(fail_detail, dict)
                          and fail_detail.get("congested") is True)
-            if (cloud_only and status in ("deferred", "deferred_backoff")
-                    and diagnostics.get("not_sent") == "cloud_not_sent"
-                    and diagnostics.get("not_sent_stopped") is True
-                    and _hold_cloud_job(job, NOT_SENT_BACKOFF_S)):
+            passed_over = (cloud_only and status in ("deferred", "deferred_backoff")
+                           and diagnostics.get("not_sent") == "cloud_not_sent"
+                           and diagnostics.get("not_sent_stopped") is True
+                           and _hold_cloud_job(job, NOT_SENT_BACKOFF_S))
+            if passed_over or input_wait and diagnostics.get("unsent_stopped") is True:
+                out["stops_held"] = out.get("stops_held", 0) + 1
+            if passed_over:
                 # No paid unit binds this job to the cloud, so only this lane waits
                 # out the stop: the row stays due as it was for a local lane.
                 out["deferred"] += 1

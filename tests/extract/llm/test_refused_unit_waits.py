@@ -363,3 +363,27 @@ def test_a_changed_setting_ends_the_cloud_lane_hold(cloud_candidates, monkeypatc
     cfg["cloud_llm"]["max_concurrency"] = 31
     _cloud_pass(led)
     assert seen == [head, head]
+
+
+@pytest.mark.parametrize("fixed", [True, False])
+def test_a_provider_takeover_holds_only_a_unit_that_stays_with_its_provider(cloud_candidates, monkeypatch, fixed):
+    """Another provider takes new work over, never a unit bound to its paid history: before
+    the hold every restarted walk refused that unit again under the same provider's cap."""
+    led, _, calls, *_ = cloud_candidates
+    head = _select(led, "extract")[0]["message_id"]
+    real = cloud_inference._history_shape
+    monkeypatch.setattr(cloud_inference, "_history_shape", lambda *args, **kwargs: (
+        ("unpinned",) if fixed and kwargs["message_id"] == head else real(*args, **kwargs)))
+    refusal_code = cloud_policy.refusal_code
+    monkeypatch.setattr(cloud_policy, "refusal_code", lambda cfg, code, **kwargs: (
+        "provider_failover" if code == "provider_monthly_cap" else refusal_code(cfg, code, **kwargs)))
+    seen = _block_send(monkeypatch, head, "provider_monthly_cap")
+    first = _cloud_pass(led)
+    assert seen == [head] and not calls and not claim_rows(led)
+    assert first["send_stops"] == {"provider_failover": 1}
+    assert first["stops_held"] == first["cloud_held"] == int(fixed)
+    assert cloud_backlog._only_lasting_stops(first) is fixed
+    assert head in [r["message_id"] for r in worker._select_pending(led, 64, None, None, False)[0]]
+    led._cloud_priority_progress = None            # a restarted walk
+    second = _cloud_pass(led)
+    assert seen == ([head] if fixed else [head, head]) and second["done"] == int(fixed)

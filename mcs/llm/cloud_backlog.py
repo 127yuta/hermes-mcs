@@ -197,14 +197,12 @@ _IDLE_MAX_S = 30.0
 
 def _only_lasting_stops(result):
     """Whether only send stops that waiting does not lift kept a pass from saving work:
-    every row it served met one, or every row left for it already waits one out."""
+    every row it served took the long wait for one, or every row left for it already waits."""
     if result.get("done") or result.get("failed"):
         return False
     deferred = result.get("deferred")
     if deferred:
-        stops = result.get("send_stops") or {}
-        return deferred == sum(count for code, count in stops.items()
-                               if cloud_send_admission.lasting_stop(("pre_send", code)))
+        return deferred == result.get("stops_held")
     return result.get("selected") == 0 and bool(result.get("cloud_held"))
 
 
@@ -259,9 +257,9 @@ def _backlog_pass_observation(result, *, extract, exit_settle):
     stops = _known_counts(stops, cloud_send_admission.PRE_SEND_VERDICTS) if isinstance(stops, dict) else {}
     if stops:
         record["send_stops"] = stops
-    held = result.get("cloud_held")
-    if type(held) is int and held > 0:
-        record["cloud_held"] = held
+    for key in ("stops_held", "cloud_held"):
+        if type(result.get(key)) is int and result[key] > 0:
+            record[key] = result[key]
     refilled = result.get("refilled")
     if type(refilled) is int and 0 <= refilled <= 64:   # the extract pass's finite lookahead
         record["refilled"] = refilled
