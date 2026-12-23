@@ -1507,18 +1507,40 @@ function postPreview(row) {
   // original disclosure still holds the full text; nothing here is a classification.
   const progress = chip("要約準備中", "info");
   progress.title = "要約ができるまで原文の冒頭を表示します";
+  // Keep blank lines from using up the three-line preview. Only the
+  // disclosure carries the complete multiline text, including its spacing.
+  const lines = row.body_text.trim().split(/[\r\n]\s*/u, 4);
+  const excerpt = lines.slice(0, 3).join("\n") + (lines.length > 3 ? "…" : "");
   return el("span", null, "post-preview", progress, el("span", "原文の冒頭", "sr-only"),
-    el("span", row.body_text.trim(), "post-preview-text"));
+    el("span", excerpt, "post-preview-text"));
 }
 function postOriginal(row, body, summarized, expandOriginal = false) {
   // Missing and deleted bodies have no text to disclose. Keep their explanation visible.
-  const original = row.body_state !== "deleted" && row.body_text ?
-    el("details", null, "post-original", el("summary", `${summarized || row.summary_state_label ? "" : "要約なし・"}原文`, null, {title: `原文（${Array.from(row.body_text).length}字）`}), body) : null;
-  if (original) {
-    original.open = expandOriginal;
-    bindPostDisclosure(original);
+  if (row.body_state === "deleted" || !row.body_text) return null;
+  let length = 0, lines = 1;
+  for (const point of row.body_text) {
+    length++;
+    if (point === "\n") lines++;
   }
-  return original;
+  const label = summarized || row.summary_state_label ? "原文" : "要約なし・原文";
+  const summary = el("summary", label, null, {title: `原文（${length}字）`});
+  const original = el("details", null, "post-original", summary, body);
+  original.open = expandOriginal;
+  // Long paragraphs and short lines can both push the disclosure off a phone screen.
+  if (length >= 200 || lines >= 8) {
+    summary.append(el("span", `${length}字`, "post-length"));
+    const fold = el("button", "原文を閉じる", "text-button post-fold", {type: "button"}, icon("chevron"));
+    fold.onclick = () => {
+      original.open = false;
+      summary.focus({preventScroll: true});
+      // Show the sender again if the collapsed post fits. A long summary
+      // may still fill the screen, in which case the focused control wins.
+      original.closest(".post")?.querySelector(".post-heading")?.scrollIntoView({block: "nearest", inline: "nearest"});
+      original.scrollIntoView({block: "nearest", inline: "nearest"});
+    };
+    original.append(el("div", null, "post-end", fold));
+  }
+  return bindPostDisclosure(original);
 }
 function post(row, detailed = false, room = null, {expandOriginal = false, sheet = null, searchResult = false, inlineThread = false, chatCard = false} = {}) {
   const article = el("article", null, "post");

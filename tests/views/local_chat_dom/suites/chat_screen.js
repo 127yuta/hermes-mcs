@@ -213,6 +213,13 @@ async function checkChatChannelIdentity() {
   // to the channel's primary key — the same chart can never appear as two columns.
   const chips = feedCol.querySelectorAll(".chat-patient");
   assert.equal(chips.length, 4, "every feed card names its origin");
+  assert.deepEqual(chips.map(chip => chip.querySelector("small").textContent),
+    ["MCS ID 11", "MCS ID 22", "MCS ID 33", "MCS ID 44"], "same names and paired rooms retain the exact source ID");
+  assert.match(chips[1].getAttribute("aria-label"), /合成 あお、MCS ID 22/);
+  assert.match(content(run("chatPatientChip")({project_id: 55})), /MCS ID 55/);
+  const text = "合成の長い投稿。".repeat(40);
+  const card = run("chatPost")({...post(5, 22, "合成 あお"), body_text: text}, run('chatColumn("feed")'), {feed: true});
+  assert.match(content(card.querySelector(".post-end")), /合成 あお[\s\S]*MCS ID 22[\s\S]*原文を閉じる/);
   await chips[1].onclick();
   assert.ok(timeline.querySelector('.chat-col[data-project="22"]'), "before the chart row is known, the column keys by the post's room");
   sandbox.pairRows = [pair, other];

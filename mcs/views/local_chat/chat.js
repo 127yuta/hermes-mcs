@@ -290,11 +290,16 @@ function chatSetStale(cs, on) {
 
 // ---------- rendering ----------
 function chatPatientChip(row) {
-  if (!row.patient_name) return null;
+  // The mixed feed can arrive before the directory. Use the post's own
+  // room, even if a paired chart opens a column under a different ID.
+  const room = chatSubIds(null, row.project_id, row.patient_name);
+  if (!row.patient_name && !room) return null;
+  const name = el("span", row.patient_name || room, "chat-source");
+  if (row.patient_name && room) name.append(el("small", room));
   const jump = el("button", null, "chat-patient", {type: "button"});
-  jump.append(icon("patients"), el("span", row.patient_name));
+  jump.append(icon("patients"), name);
   jump.title = "この患者の列を表示";
-  jump.setAttribute("aria-label", `${row.patient_name} の列を表示`);
+  jump.setAttribute("aria-label", [row.patient_name, room].filter(Boolean).join("、") + " の列を表示");
   jump.onclick = () => openOrFocusChatColumn(row.project_id, {name: row.patient_name});
   return jump;
 }
@@ -549,7 +554,10 @@ function chatPost(row, cs, {feed = false, cont = false} = {}) {
   }
   if (feed) {
     const patient = chatPatientChip(row);
-    if (patient) content.querySelector(".post-heading").prepend(patient);
+    if (patient) {
+      content.querySelector(".post-heading").prepend(patient);
+      content.querySelector(".post-end")?.prepend(patient.querySelector(".chat-source").cloneNode(true));
+    }
   }
   // A root with stored replies opens them in place; the toggle sits beside the detail link.
   const key = card.dataset.message;

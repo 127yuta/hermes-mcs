@@ -1253,6 +1253,21 @@ function checkPostSummaryFrame() {
   assert.equal(detail.children[2].className, "post-original");
   assert.equal(detail.children[2].open, false);
   assert.match(render({...row, body_text: "🙂合成"}).querySelector(".post-original").children[0].title, /原文（3字）/);
+  assert.equal(original.querySelector(".post-fold"), null);
+  for (const body_text of ["🙂".repeat(200), "合成\n\n一行目\r\n　\n二行目\n三行目\n四行目\n五行目"]) {
+    const card = render({...row, body_text, body_complete: true, summary_state: "pending", summary_lines: []});
+    const source = card.querySelector(".post-original"), toggle = source.firstElementChild;
+    assert.equal(source.querySelector(".post-length").textContent, Array.from(body_text).length + "字");
+    assert.equal(source.querySelector(".post-body").textContent, body_text);
+    if (body_text.includes("\n")) assert.equal(card.querySelector(".post-preview-text").textContent, "合成\n一行目\n二行目…");
+    source.open = true;
+    const fold = button(source, "原文を閉じる");
+    assert.equal(fold.type, "button");
+    fold.onclick();
+    assert.equal(source.open, false);
+    assert.equal(document.activeElement, toggle);
+    assert.equal(source.scrollOptions.block, "nearest");
+  }
   for (const status of ["pending", "failed", "attention", "unknown"]) {
     const pending = render({...row, summary_state: status, summary_state_label: null, summary_lines: []});
     assert.equal(pending.querySelector(".post-original").open, false);
