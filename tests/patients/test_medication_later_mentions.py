@@ -222,6 +222,18 @@ def test_a_stop_belongs_only_to_the_drug_it_is_written_of(body, other, expected)
     using = _fact(1, "2026-10-01", USING)
     later = ([_fact(2, "2026-10-10", body)] if "合成薬K" in body else []) + [_fact(2, "2026-10-10", body, other or "合成薬L")]
     assert _groups(using, *later)[0][using["id"]] == expected
+    if other == "合成薬L" and expected == "current":
+        assert _groups(using, later[-1])[0][using["id"]] == "current"
+
+
+@pytest.mark.parametrize("name", ["合成薬Ｋ", "合成薬K錠", "合成薬K5mg"])
+def test_a_stop_with_a_variant_name_questions_but_does_not_replace_the_older_use(name):
+    using = _fact(1, "2026-10-01", USING)
+    stop = _fact(2, "2026-10-10", f"本人は{name}を本日から中止しました。", name)
+    for reports in permutations((using, stop)):
+        groups, relations = _groups(*reports)
+        assert groups == {using["id"]: "unknown", stop["id"]: "current"}
+        assert relations == [{"type": "use_questioned", "source_fact_id": stop["id"], "target_fact_id": using["id"]}]
 
 
 def test_form_and_strength_do_not_hide_the_same_medication():
