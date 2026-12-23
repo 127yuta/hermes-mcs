@@ -77,7 +77,9 @@ REVIEWED = {
     # The occurrence digest and the inputs selected for a patient summary are unchanged.
     # The new daily-dose and correction checks touch only clinical medication facts.
     # No patient overview category supplies those facts (see the disjointness test below).
-    'summary': {1: '4141d49f59d0d6679d1ef324afeedaf5422a0dea09bf99a16940500dbbbe91a8'},
+    # The dose scope is compared for medication reports only. The quoted OCR
+    # scan input stays unchanged (test_daily_amount_preserves_the_published_ocr_scan_input).
+    'summary': {1: '1ae4d907780aec8a8be5c3c0dcf3ea1a5cdeb776b800f7b8c0bddae5baf6a4e9'},
 }
 
 

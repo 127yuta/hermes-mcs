@@ -288,6 +288,11 @@ def _entity(fact):
 
 def _values(fact):
     values = [(d["key"], d["value"]) for d in fact.get("details", []) if d["key"] in _VALUE_KEYS]
+    if (fact.get("category") == "medications" and fact.get("dose_scope") == "daily"
+            and not any(key == "actual_dose" for key, _ in values)):
+        # Keep the same dependency axis as the original dose. It must still
+        # suppress an older dose after the new report is deleted or withdrawn.
+        values.insert(0, ("actual_dose", fact["reported"]["dose"]))
     temporal = fact.get("temporal") or {}
     if temporal.get("use_state"):
         values.append(("use_state", temporal["use_state"]))
@@ -296,6 +301,18 @@ def _values(fact):
     if any(d["key"] == "symptom" for d in fact.get("details", [])) and temporal.get("symptom_state"):
         values.append(("symptom_presence", "absent" if temporal["symptom_state"] in ("resolved", "absent") else "present"))
     return values
+
+
+def _observed_values(fact):
+    """Compare explicit division counts, never infer a dose from a daily total."""
+    for key, value in _values(fact):
+        if key == "actual_dose" and fact.get("dose_scope") == "daily":
+            value = ("daily", value)
+        elif key == "actual_frequency" and fact.get("dose_scope") == "daily" and isinstance(value, str):
+            division = re.fullmatch(r"分\s*([2-6２-６])", value)
+            if division:
+                value = f"1日{int(division[1])}回"
+        yield key, value
 
 
 def _unbound_target(fact):
@@ -618,38 +635,36 @@ def project(facts, *, dependency_losses=()):
         entity = _entity(fact)
         if entity is None or fact["id"] in replaced or buckets[fact["id"]] in ("history", "plan"):
             continue
-        for key, value in _values(fact):
+        for key, value in _observed_values(fact):
             groups.setdefault((entity, key), []).append((fact, value))
-    for rows in groups.values():
+    for (_, axis), rows in groups.items():
         values = {value for _, value in rows}
         if len(values) < 2:
             continue
-        if any(initial_buckets[f["id"]] == "unknown" for f, _ in rows):
-            known = [(f, value) for f, value in rows if initial_buckets[f["id"]] != "unknown"]
-            by_known_day = {}
-            for fact, value in known:
-                temporal = fact.get("temporal") or {}
-                day = temporal.get("state_day") or temporal.get("event_day") or temporal.get("as_of_day")
-                if day is not None:
-                    by_known_day.setdefault(day, set()).add(value)
-            if any(len(values) > 1 for values in by_known_day.values()):
-                disputed.update(f["id"] for f, _ in known)
-            else:
-                for fact, _ in known:
-                    buckets[fact["id"]] = "unknown"
-            continue
-        days = [(f.get("temporal") or {}).get("state_day") or (f.get("temporal") or {}).get("event_day")
-                or (f.get("temporal") or {}).get("as_of_day") for f, _ in rows]
-        by_day = {}
-        for (_, value), day in zip(rows, days):
-            by_day.setdefault(day, set()).add(value)
-        if None in days or any(len(values) > 1 for values in by_day.values()):
-            disputed.update(f["id"] for f, _ in rows)
+        # On one day only amounts of the same scope can disagree. Across
+        # different days a newly reported regimen can replace either scope.
+        known, by_day = [], {}
+        for fact, value in rows:
+            if initial_buckets[fact["id"]] == "unknown":
+                continue
+            temporal = fact.get("temporal") or {}
+            day = temporal.get("state_day") or temporal.get("event_day") or temporal.get("as_of_day")
+            known.append((fact["id"], day))
+            if day is not None:
+                scope = fact.get("dose_scope") if axis == "actual_dose" else None
+                by_day.setdefault((day, scope), set()).add(value)
+        if any(len(items) > 1 for items in by_day.values()):
+            disputed.update(fid for fid, _ in known)
+        elif len(known) < len(rows):
+            for fid, _ in known:
+                buckets[fid] = "unknown"
+        elif any(day is None for _, day in known):
+            disputed.update(fid for fid, _ in known)
         else:
-            latest = max(days)
-            for fact, _ in rows:
-                if (fact["temporal"].get("state_day") or fact["temporal"].get("event_day") or fact["temporal"].get("as_of_day")) != latest:
-                    buckets[fact["id"]] = "history"
+            latest = max(day for _, day in known)
+            for fid, day in known:
+                if day != latest:
+                    buckets[fid] = "history"
     dependency_barriers = _dependency_barriers(dependency_losses)
     for fact in facts:
         fid = fact["id"]
@@ -701,7 +716,10 @@ def clinical_state_fact(message, item, category, source="extract_llm"):
     if span:
         quote = body[span[0]:span[1]]
         for raw_key, key in keys:
-            if raw_key == "dose" and dose_issue:
+            # An OCR scan consumes the quoted amount and its full context as
+            # in 1.5.1. Only the patient display separates the daily amount.
+            if raw_key == "dose" and (dose_issue == "unrecorded"
+                                      or dose_issue == "daily_total" and source != "attachment_ocr"):
                 continue
             value = item.get(raw_key)
             inner = locate_quote_span(quote, value) if isinstance(value, str) and value else None
@@ -719,8 +737,8 @@ def clinical_state_fact(message, item, category, source="extract_llm"):
             "posted_at": message.get("posted_at"), "source": source, "reported": dict(item)}
     temporal = (annotate(fact, body) if span else
                 {"subject": item.get("subject", "unknown"), "period": "unknown", "unknown": True})
-    if (source == "extract_v1" and category == "medications" or item_unverified(item) or not span or dose_issue
-            or message.get("body_state") not in (None, "full")
+    if (source == "extract_v1" and category == "medications" or item_unverified(item) or not span
+            or dose_issue == "unrecorded" or message.get("body_state") not in (None, "full")
             or span and name_span is None):
         temporal["unknown"] = True
     if dose_issue == "daily_total":

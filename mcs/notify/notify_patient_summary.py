@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from local_chat_vocabulary import ACQUISITION_STATES
-from clinical_display import vital_line
+from clinical_display import rollup_dose_text, vital_line
 from drug_map import candidate_note
 from rollup import current_cached_refs
 from mcs_queries import karte_summary_block, karte_summary_bound
@@ -58,9 +58,7 @@ def patient_summary_text(db, project_id, *, cfg=None, now=None) -> tuple:
             if isinstance(period, dict) and period.get("start"):
                 lines.append(f"処方期間の候補: {period.get('start')}"
                              f"〜{period.get('end') or '?'}")
-            lines.extend("・" + " ".join(str(m[k]) for k in
-                                         ("name", "dose", "freq", "route")
-                                         if m.get(k))
+            lines.extend("・" + _medication_words(m)
                          + (f"（最終言及 {m['last']}）" if m.get("last") else "")
                          + (" — " + note if (note := candidate_note(m.get("ref"))) else "")
                          for m in meds[:15])
@@ -71,8 +69,7 @@ def patient_summary_text(db, project_id, *, cfg=None, now=None) -> tuple:
             for key, label in (("planned_medications", "予定"), ("unverified_medications", "確認待ち")):
                 candidates = [m for m in roll.get(key) or [] if isinstance(m, dict) and m.get("name")]
                 if candidates:
-                    lines.append(f"・{label}: " + " / ".join(" ".join(str(m[k]) for k in
-                        ("name", "dose", "freq", "route") if m.get(k)) for m in candidates[:5])
+                    lines.append(f"・{label}: " + " / ".join(_medication_words(m) for m in candidates[:5])
                         + (f" 他{len(candidates) - 5}剤" if len(candidates) > 5 else ""))
             vit = roll.get("latest_vitals")
             vline = (vital_line({"vitals": vit}, {})
@@ -92,6 +89,10 @@ def patient_summary_text(db, project_id, *, cfg=None, now=None) -> tuple:
     # (updated or emptied summary) supersedes
     lines.append("■ " + (KARTE_SUMMARY_UNKNOWN_LINE if reading == "unknown" else _karte_summary_line(summary)))
     return title, "\n".join(lines)
+
+
+def _medication_words(row) -> str:
+    return " ".join(str(v) for v in (row["name"], rollup_dose_text(row), row.get("freq"), row.get("route")) if v)
 
 
 def _open_task_lines(db, project_id, now=None) -> list[str]:

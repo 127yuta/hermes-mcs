@@ -20,6 +20,13 @@ def medication_display_fields(item, *, body=None):
             "display_name": _medication_label(item, issue)}
 
 
+def rollup_dose_text(row):
+    """The amount of one patient-rollup row, naming a daily total so it is not read as a single dose."""
+    if row.get("dose_scope") == "daily" and row.get("daily_dose"):
+        return f"1日量 {row['daily_dose']}"
+    return row.get("dose")
+
+
 def medication_display_name(item, *, body=None):
     return medication_display_fields(item, body=body)["display_name"]
 
