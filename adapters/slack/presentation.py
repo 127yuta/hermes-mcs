@@ -286,7 +286,8 @@ def render_parts(parts, names=None, silent=False, card_kind=None, stamp_control=
             blocks.append(dict(_DIVIDER))
         if (card_kind == "thread" and version in (2, 3, 4) and item.get("provider_scope") == "header"
                 and kind == "text"):
-            from processing_route import provider_text_prefix, sealed_header_view, validate_visible_providers
+            from processing_route import (PROVIDERS, display_provider_order, provider_text_prefix,
+                                          sealed_header_view, validate_visible_providers)
             view = sealed_header_view(parts, item)
             if view is not None:
                 blocks.extend(_compact_header_context(item, view, parts["processing_display_version"]))
@@ -297,11 +298,13 @@ def render_parts(parts, names=None, silent=False, card_kind=None, stamp_control=
             # The validated fallback is the last part of the text; it remains
             # available to non-Slack transports while Slack shows native images.
             sequence = item.get("provider_sequence") if version == 4 else None
+            # Reject a bad sequence before the text is cut by it.
+            ordered = display_provider_order(PROVIDERS if visible is None else visible, sequence)
             prefix = provider_text_prefix(text, states, visible, sequence)
             if len(prefix) > CONTEXT_MAX:
                 blocks.extend(contexts(prefix[:-CONTEXT_MAX]))
                 prefix = prefix[-CONTEXT_MAX:]
-            blocks.append(_provider_context(states, prefix, visible, sequence))
+            blocks.append(_provider_context(states, prefix, sequence=sequence, ordered=ordered))
             continue
         if card_kind == "thread" and item.get("rule") and kind == "text":
             states = item.get("provider_states")
