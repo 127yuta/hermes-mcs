@@ -205,6 +205,15 @@ def _save_unit(u, fd):
     return None
 
 
+def _guard_refused(u, reason):
+    """The result of a pass whose save a paid-history guard refused: nothing was saved, and the
+    record still names the lane, and whether it was a rescan, like one that reached its save."""
+    return {"status": "deferred", "done": 0, "reason": reason, "lane": u.lane,
+            **({"rescan": True} if u.rescan else {}), "guard_error": u.guard_error,
+            **({"cloud_refusal": u.cloud_refusal} if u.cloud_refusal is not None else {}),
+            **_history_fields(u)}
+
+
 def _recheck_guards(u):
     """In the save transaction, check again the paid-history guards and the quality proofs the result relies on.
 
@@ -216,16 +225,14 @@ def _recheck_guards(u):
             u.guard_summary_sources()
         except patient_context_refresh_state.Deferred:
             ledger.db.rollback()
-            return {"status": "deferred", "done": 0, "reason": "patient_context_cloud_not_sent",
-                    "guard_error": u.guard_error}
+            return _guard_refused(u, "patient_context_cloud_not_sent")
     for check in u.local_checks:
         # Read-only here: nothing is recorded as replaced before every check below passed.
         try:
             u.guard_local_input(*check[:3], allow=check[3])
         except patient_context_refresh_state.Deferred as refused:
             ledger.db.rollback()
-            return {"status": "deferred", "done": 0, "reason": str(refused),
-                    "guard_error": u.guard_error, "cloud_refusal": u.cloud_refusal, **_history_fields(u)}
+            return _guard_refused(u, str(refused))
     if u.quality_current is not None:
         with patient_context_refresh_state.capture_quality_detail() as detail:
             fenced = u.quality_current()
@@ -362,8 +369,7 @@ def _record_replacements(u):
             u.guard_local_input(*check[:3], allow=check[3], recorded=True)
     except patient_context_refresh_state.Deferred as refused:
         ledger.db.rollback()
-        return {"status": "deferred", "done": 0, "reason": str(refused),
-                "guard_error": u.guard_error, "cloud_refusal": u.cloud_refusal, **_history_fields(u)}
+        return _guard_refused(u, str(refused))
     if u.lane == "B" and u.replaced and not u.rescan:
         # The source's cloud scan cites receipts that are now ended: it can never
         # verify again, and would shadow the local scan once the cloud route returns.

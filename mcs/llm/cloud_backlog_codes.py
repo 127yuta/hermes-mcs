@@ -332,6 +332,9 @@ def _context_pass_observation(result):
     lane = result.get("lane")
     if type(lane) is str and lane in ("A", "B", "C"):
         record["lane"] = lane
+    # A hidden rescan of an already scanned source, apart from the lane's ordinary work.
+    if result.get("rescan") is True:
+        record["rescan"] = True
     # Save-stage detail: seconds spent waiting for the run lock (the wait
     # stops at 60) and the fixed code of a guard refusal.
     wait = result.get("lock_wait_s")
