@@ -87,8 +87,6 @@ def _tally(report, route, review):
     counts = report["coverage"]
     counts["reviewed"] += 1
     counts["paired"] += int(review.differences is not None)
-    if review.differences:
-        counts["messages_with_differences"] += 1
     has_stored = (any(item.decision != "missing" for item in review.vitals)
                   or any(item.index is not None for item in review.assertions))
     counts["no_assessable_claims"] += int(not has_stored)
@@ -101,10 +99,17 @@ def _tally(report, route, review):
         stats[f"{result.section}.{result.decision}"] += 1
         for code in result.reasons:
             report["reasons"][f"{result.section}.{code}"] += 1
+    confirmed = False
     for change in review.differences or ():
         report["differences"][f"{change.section}.{change.decision}"] += 1
+        # Keep unbound and ambiguous findings visible without inferring a change.
+        if change.decision not in ("changed", "missing", "weakened"):
+            continue
+        confirmed = True
         for code in change.reasons:
             report["changed_attributes"][f"{change.section}.{code}"] += 1
+    if confirmed:
+        counts["messages_with_differences"] += 1
 
 
 def _uncovered_cues(body, doc):
