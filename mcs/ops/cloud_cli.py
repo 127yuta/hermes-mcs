@@ -711,11 +711,13 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
             if evidence_holds_wanted:
                 # A deadline or size stop leaves it unknown instead of failing the estimate it accompanies.
                 try:
-                    evidence_holds = cloud_usage_tally.evidence_hold_counts(db, now=now)
+                    evidence_holds = cloud_usage_tally.evidence_hold_counts(
+                        db, now=now, **({"scan_limit": TALLY_READ_ROWS} if full else {}))
                     _check_reader(db, deadline)
                 except ValueError:   # the reader's row/byte budget
                     _check_reader(db, deadline)
                     evidence_holds = {"unknown": "observation_budget_exceeded"}
+                    raise
                 except sqlite3.Error as error:
                     _raise_reader_interrupt(error)
                     _check_reader(db, deadline)
@@ -723,6 +725,7 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
                     evidence_holds = {"unknown": "deadline" if code == sqlite3.SQLITE_INTERRUPT
                                       else "value_too_large" if code == sqlite3.SQLITE_TOOBIG
                                       else "read_failed"}
+                    raise   # the section records the stop; its data keeps the item's own code
                 if "unknown" not in evidence_holds and evidence_holds.get("unattributable_accounting_rows") is not None:
                     completed.append("source_repair_evidence_holds")
         with section("retained_records") as deadline:
@@ -731,7 +734,8 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
                 # Same bounded snapshot: cause and prefix coverage, never a guessed total.
                 import cloud_observation
                 try:
-                    retained_observation = cloud_observation.observe(db, now=now, full=full)
+                    retained_observation = cloud_observation.observe(
+                        db, now=now, limits=(TALLY_READ_ROWS, TALLY_READ_BYTES) if full else None)
                 except (ValueError, sqlite3.Error) as error:
                     retained_observation = cloud_observation.unknown("observation_unavailable")
                     _raise_reader_interrupt(error)
