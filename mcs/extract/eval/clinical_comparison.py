@@ -89,8 +89,9 @@ def _tally(report, route, review):
     counts["paired"] += int(review.differences is not None)
     if review.differences:
         counts["messages_with_differences"] += 1
-    counts["no_assessable_claims"] += int(not review.vitals and not any(
-        item.index is not None for item in review.assertions))
+    has_stored = (any(item.decision != "missing" for item in review.vitals)
+                  or any(item.index is not None for item in review.assertions))
+    counts["no_assessable_claims"] += int(not has_stored)
     stats = report["routes"].setdefault(route, Counter())
     stats["messages"] += 1
     for result in review.vitals:
@@ -114,7 +115,7 @@ def _uncovered_cues(body, doc):
             yield code
 
 
-def _review(row, duplicate, binding, current, counts):
+def _review(row, duplicate, binding, current):
     """A malformed older result must not hide an independently verifiable current one."""
     if row["old_id"] is not None:
         if not duplicate:
@@ -124,7 +125,6 @@ def _review(row, duplicate, binding, current, counts):
                     return compare(row["body_text"], current, prior=prior[0])
             except _MALFORMED:
                 pass
-        counts["unverified_baseline"] += 1
     return compare(row["body_text"], current)
 
 
@@ -157,9 +157,11 @@ def evaluate(snapshot, *, since=None, until=None):
                 if live is None:
                     counts["unverified_current"] += 1
                     continue
-                review = _review(row, duplicate, binding, live[0], counts)
+                review = _review(row, duplicate, binding, live[0])
                 uncovered = list(_uncovered_cues(row["body_text"], live[0]))
                 _tally(report, live[1], review)
+                if review.differences is None:
+                    counts["no_baseline" if row["old_id"] is None else "unverified_baseline"] += 1
                 report["uncovered_cues"].update(uncovered)
             except _MALFORMED:
                 counts["unreadable"] += 1
