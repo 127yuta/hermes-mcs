@@ -562,7 +562,10 @@ function mountCollabFeed(container, section, patient = null) {
     bulkStatus.textContent = "";
     try {
       await hcPost("task.bulk-update", {items: targets, values}, {quiet: true});
-      if (!active()) return;
+      if (!active()) {
+        if (hc.actor === actor) collabChanged();
+        return;
+      }
       selectedIds.clear();
       bulkAssignee.value = "";
       bulkDue.value = "";

@@ -1688,6 +1688,7 @@ async function checkTenantCollabAndNotifications() {
         bulkTask(33, "合成の次のタスク", 0, 0)];
       const posted = [], reviews = [];
       const savedReview = sandbox.reviewAction, savedPost = sandbox.hcPost, savedApi = sandbox.api;
+      const savedChanged = sandbox.collabChanged;
       sandbox.api = async kind => kind === "hc/tasks"
         ? {items: bulkRows, bulk_limit: 2, next_before: null, counts: {mine_open: bulkRows.length, unassigned_open: 0, overdue: 0, due_today: 0}}
         : {items: []};
@@ -1749,8 +1750,24 @@ async function checkTenantCollabAndNotifications() {
         assert.deepEqual(JSON.parse(JSON.stringify(posted.at(-1))),
           ["task.bulk-update", {items: [{task_id: 31, version: 1}, {task_id: 32, version: 1}], values: {status: "done"}}]);
         assert.match(content(document.activeElement), /合成の次のタスク/, "focus returns to the row after the last changed one");
+
+        let finishBulk, changes = 0;
+        sandbox.collabChanged = () => {changes++;};
+        sandbox.hcPost = () => new Promise(resolve => {finishBulk = resolve;});
+        pick("合成の次のタスク");
+        const pendingBulk = findBtn(panelView, "まとめて完了").onclick();
+        await tick();
+        await run('setScreen("collab", {section: "messages"})');
+        const messagesFeed = panelView.querySelector(".collab-list");
+        assert.ok(messagesFeed && !panelView.querySelector(".feed-row-check"));
+        assert.equal(changes, 0, "a pending bulk update does not signal a change");
+        finishBulk({ok: true});
+        await pendingBulk;
+        assert.equal(changes, 1, "a successful bulk update signals a change after leaving the task list");
+        assert.equal(panelView.querySelector(".collab-list"), messagesFeed, "the old response leaves the new feed mounted");
       } finally {
         sandbox.reviewAction = savedReview; sandbox.hcPost = savedPost; sandbox.api = savedApi;
+        sandbox.collabChanged = savedChanged;
       }
     }
 
