@@ -6,6 +6,7 @@ import time
 import generation_store
 import patient_channels
 import patient_context_status
+from patient_read_scope import read_snapshot
 import sql_deadline
 
 
@@ -27,45 +28,47 @@ def _patients(db):
     rooms = patient_channels.rooms(db, None)
     identified, _ = patient_channels.charts(rooms)
     charts = [tuple(room["project_id"] for room in members) for members in identified.values()]
-    incomplete = {row["project_id"] for row in rooms if row.get("fetch_state") != "complete"}
     unmatched = sum(patient_channels.eligible(row) for row in rooms) - sum(map(len, charts))
-    return charts, incomplete, unmatched
+    return charts, unmatched
 
 
-def _posts(db, charts, incomplete):
-    # Use the worker's current-version, QC and retry rules. A patient with no eligible
-    # source or an incompletely acquired room cannot be counted as processed.
-    from extraction_predicates import ELIGIBLE_MESSAGE
-    from extract_llm_qc import pending_pred
+def _posts(db, charts):
+    """Whole-history evidence, extraction holds and automatic retries are separate checks."""
+    from initial_import_state import acquisition_status
+    from mcs_queries import ELIGIBLE_MESSAGE, current_v4_id
+    from extract_llm_qc import UPGRADE_KIND, _hold_sql, pending_pred
 
-    incomplete = set(incomplete)
-    projects = [pid for chart in charts for pid in chart if pid not in incomplete]
-    seen, pending = set(), set()
-    if projects:
-        rows = db.execute(
-            f"""SELECT p.project_id,
-                       EXISTS(SELECT 1 FROM messages m WHERE m.project_id=p.project_id
-                              AND {ELIGIBLE_MESSAGE}),
-                       EXISTS(SELECT 1 FROM messages m WHERE m.project_id=p.project_id
-                              AND {pending_pred(db)}),
-                       EXISTS(SELECT 1 FROM messages m WHERE m.project_id=p.project_id
-                              AND (m.body_state NOT IN ('full','deleted')
-                                   OR (COALESCE(m.body_state,'full')='full' AND m.body_text IS NULL)))
-                FROM patients p WHERE p.project_id IN (SELECT value FROM json_each(?))""",
-            (json.dumps(projects),))
-        for pid, has_posts, waiting, missing in rows:
-            if missing:
-                incomplete.add(pid)
-            if has_posts:
-                seen.add(pid)
-            if waiting:
-                pending.add(pid)
-    counts = dict.fromkeys(("complete", "pending", "incomplete", "empty"), 0)
-    for chart in charts:
-        state = ("incomplete" if not incomplete.isdisjoint(chart) else
-                 "pending" if not pending.isdisjoint(chart) else
-                 "empty" if seen.isdisjoint(chart) else "complete")
-        counts[state] += 1
+    counts = dict.fromkeys(("complete", "pending", "held", "incomplete", "empty"), 0)
+    if not charts:
+        return counts
+    with read_snapshot(db, "ai_post_counts", "ai_progress_read_changed"):
+        projects = [pid for chart in charts for pid in chart]
+        # Like upgrade_status, count a current hold only if no projection supersedes it.
+        held = {row[0] for row in db.execute(
+            f"""SELECT DISTINCT m.project_id FROM artifacts a
+                JOIN messages m ON a.message_id=m.message_id AND a.project_id=m.project_id
+                WHERE a.kind=? AND m.project_id IN (SELECT value FROM json_each(?))
+                  AND {ELIGIBLE_MESSAGE} AND {current_v4_id()} IS NULL AND EXISTS ({_hold_sql()})""",
+            (UPGRADE_KIND, json.dumps(projects)))}
+        # Keep the shared (deep) retry predicate at top level for SQLite's fixed parser stack.
+        # Reuse the same statement and stop at the first pending post per room.
+        waiting = f"SELECT 1 FROM messages m WHERE m.project_id=? AND {pending_pred(db)} LIMIT 1"
+        eligible = f"SELECT 1 FROM messages m WHERE m.project_id=? AND {ELIGIBLE_MESSAGE} LIMIT 1"
+        missing = """SELECT 1 FROM messages m WHERE m.project_id=?
+                     AND (m.body_state NOT IN ('full','deleted')
+                          OR (COALESCE(m.body_state,'full')='full' AND m.body_text IS NULL)) LIMIT 1"""
+        for chart in charts:
+            if any(not acquisition_status(db, pid)["complete"] or db.execute(missing, (pid,)).fetchone()
+                   for pid in chart):
+                counts["incomplete"] += 1
+            elif not held.isdisjoint(chart):
+                counts["held"] += 1
+            elif any(db.execute(waiting, (pid,)).fetchone() for pid in chart):
+                counts["pending"] += 1
+            elif any(db.execute(eligible, (pid,)).fetchone() for pid in chart):
+                counts["complete"] += 1
+            else:
+                counts["empty"] += 1
     return counts
 
 
@@ -80,9 +83,9 @@ def _processing(view):
     scope = _read(db, 1, lambda: _patients(db))
     if scope is None:
         return None
-    charts, incomplete, unmatched = scope
+    charts, unmatched = scope
     context = _read(db, 3, lambda: patient_context_status.chart_state_counts(db, charts))
-    posts = _read(db, 6, lambda: _posts(db, charts, incomplete))
+    posts = _read(db, 6, lambda: _posts(db, charts))
     result = {"total": len(charts), "paired": sum(len(chart) > 1 for chart in charts),
               "unmatched_rooms": unmatched, "posts": posts, "context": context}
     if context is not None and posts is not None:

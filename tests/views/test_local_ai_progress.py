@@ -4,6 +4,7 @@ import json
 import sqlite3
 from types import SimpleNamespace
 
+from extract_llm_qc import EXTRACT_VERSION, UPGRADE_KIND, _upgrade_contract
 from extract_testkit import _hash, _ledger, _message, _v2_artifact
 from inference_version import CURRENT_VERSION, VERSION_KEY
 import local_ai_progress as progress
@@ -26,6 +27,7 @@ def _rooms(ledger):
         ledger.db.execute("INSERT INTO patients(project_id,patient_name,project_type,karte_id,fetch_state,is_archived) "
                           "VALUES(?,?,?,?,?,?)", (pid, f"合成-private-{chart}", kind, chart,
                           {7: "incomplete", 12: "forbidden"}.get(pid, "complete"), int(pid == 11)))
+    ledger.db.execute("UPDATE patients SET history_floor=-1")
     ledger.db.commit()
     for pid in (1, 2, 3, 4, 5, 6, 7):
         ledger.save_messages([_message(mid=pid, project_id=pid, body="synthetic-only-body")])
@@ -43,12 +45,40 @@ def test_one_chart_one_patient_and_no_completion_from_an_empty_or_incomplete_roo
         result = progress.report(view, now=510)
         people = result["patients"]
         assert (people["total"], people["paired"], people["unmatched_rooms"]) == (6, 2, 1)
-        assert people["posts"] == {"complete": 2, "pending": 2, "incomplete": 1, "empty": 1}
+        assert people["posts"] == {"complete": 2, "pending": 2, "held": 0, "incomplete": 1, "empty": 1}
         assert people["context"]["published"] == people["context"]["partial"] == 1
         assert people["context"]["no_record"] == 4
         assert result["work"] == {"state": "missing"}
         for secret in ("project_id", "karte_id", "patient_name", "synthetic-only-body", "private", str(tmp_path)):
             assert secret not in json.dumps(result, ensure_ascii=False)
+
+
+def test_history_and_held_reanalysis_prevent_premature_completion(tmp_path):
+    with closing(_ledger(tmp_path)) as ledger:
+        _rooms(ledger)
+        db = ledger.db
+
+        def check(state):
+            counts = progress._posts(db, [(1, 2)])
+            assert counts[state] == sum(counts.values()) == 1
+
+        db.execute("UPDATE patients SET history_floor=20 WHERE project_id=1")
+        check("incomplete")
+        db.execute("UPDATE patients SET history_floor=-1 WHERE project_id=1")
+        db.execute("INSERT INTO fetch_jobs(kind,project_id,state) VALUES('thread',2,'pending')")
+        check("incomplete")
+        db.execute("UPDATE fetch_jobs SET state='done' WHERE kind='thread'")
+        check("complete")
+        prior, raw = db.execute("SELECT artifact_id,meta FROM artifacts WHERE kind='extract_llm' AND message_id=1").fetchone()
+        meta = {**json.loads(raw), "extract_version": EXTRACT_VERSION - 1}
+        db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?", (json.dumps(meta), prior))
+        check("pending")
+        receipt = {"state": "held_prior", "prior_artifact_id": prior, "reason": "protected_loss",
+                   "target_version": EXTRACT_VERSION, "contract": _upgrade_contract(), "hash": meta["hash"]}
+        ledger.artifact_add(UPGRADE_KIND, json.dumps(receipt), project_id=1, message_id=1, meta=META)
+        check("held")
+        db.execute("UPDATE artifacts SET meta=json_set(meta,'$.invalidated',1) WHERE kind=?", (UPGRADE_KIND,))
+        check("pending")
 
 
 def test_incomplete_read_recovers_and_worker_counts_age_independently(tmp_path, monkeypatch):

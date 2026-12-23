@@ -387,7 +387,7 @@ async function checkPatientProgress() {
   const savedAPI = sandbox.api, active = document.activeElement, hc = vm.runInContext("hc", sandbox);
   const prior = {...hc};
   const patients = {total: 7, paired: 2, unmatched_rooms: 1,
-    posts: {complete: 2, pending: 2, incomplete: 2, empty: 1},
+    posts: {complete: 2, pending: 1, held: 1, incomplete: 2, empty: 1},
     context: {published: 3, partial: 1, held: 1, failed: 0, dependency_gap: 1, invalid: 0, in_progress: 1, no_record: 0,
       producers: {local: 1, cloud: 0, mixed: 1, unknown: 1}}};
   const work = {state: "stale", rooms: 11, computed_at: 1799980000, counts: {initial_pending: 6, delta_pending: 3,
@@ -412,7 +412,7 @@ async function checkPatientProgress() {
     const update = button(box, "進捗を更新");
     assert.deepEqual(findAll(box, node => node.tagName === "progress").map(node => node.getAttribute("aria-valuetext")),
       ["2 / 7人", "3 / 7人"]);
-    for (const label of ["一部公開 1人", "取得未完了 2人", "ローカル 1人", "両方 1人", "作成元不明 1人",
+    for (const label of ["一部公開 1人", "再解析保留 1人", "取得未完了 2人", "ローカル 1人", "両方 1人", "作成元不明 1人",
       "1室は人数に含めていません", "前回の集計が古い", "11室", "根拠の照合待ち", "7室"]) assert.ok(text().includes(label), label);
     box.querySelector("details").open = true;
     wait = new Promise(resolve => {done = resolve;});
@@ -440,12 +440,12 @@ async function checkPatientProgress() {
     const late = update.onclick();
     here = false;
     await late;
-    assert.doesNotMatch(text(), /解析待ち 2人/);
+    assert.doesNotMatch(text(), /解析待ち 1人/);
     here = true;
     const revoked = update.onclick();
     hc.tenantAdmin = false;
     await revoked;
-    assert.doesNotMatch(text(), /解析待ち 2人/);
+    assert.doesNotMatch(text(), /解析待ち 1人/);
     const before = reads;
     await make(() => true).load();
     assert.equal(reads, before);

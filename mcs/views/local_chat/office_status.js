@@ -306,7 +306,7 @@ function modelProgressContents(data, open) {
   else if (!total) nodes.push(el("p", "集計対象の患者はいません。"));
   else nodes.push(el("div", null, "ai-progress-metrics",
     metric("投稿の解析済み", patients.posts, "complete", [
-      ["pending", "解析待ち"], ["incomplete", "取得未完了", true], ["empty", "対象投稿なし"]]),
+      ["pending", "解析待ち"], ["held", "再解析保留", true], ["incomplete", "取得未完了", true], ["empty", "対象投稿なし"]]),
     metric("患者コンテキスト公開済み", patients.context, "published", [
       ["partial", "一部公開"], ["in_progress", "作成途中"], ["no_record", "記録なし"],
       ["held", "保留", true], ["failed", "失敗", true], ["dependency_gap", "根拠不足", true], ["invalid", "状態不明", true]])));
@@ -329,7 +329,7 @@ function modelProgressContents(data, open) {
   }
   extra.append(el("p", "人数は利用中の個人カルテごとに数えます。医療者側と患者側の両方があれば1人です。" +
     (count(patients?.paired) && patients.paired ? `今回は${patients.paired}人が該当します。` : ""), "hc-quiet"),
-    el("p", "投稿の解析済みは、対象の本文があり、全室で取得が済み、解析待ちがない患者です。患者コンテキストは全室の直近の記録が公開済みの患者を数えます。", "hc-quiet"),
+    el("p", "投稿の解析済みは、対象の本文があり、全室で過去分の取得まで済み、解析待ちや再解析の保留がない患者です。患者コンテキストは全室の直近の記録が公開済みの患者を数えます。", "hc-quiet"),
     el("p", "作成元は公開したコンテキストの要約を作ったAIです。部屋によって違えば「両方」、確認できない部屋があれば「作成元不明」とします。", "hc-quiet"));
   return [...nodes, extra];
 }
