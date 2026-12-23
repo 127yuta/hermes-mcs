@@ -124,6 +124,8 @@ def _failed(exc, op, message_id):
         return {"result": "delivered", "message_id": message_id}
     if code in _MAY_HAVE_APPLIED:   # normalised: a non-str error must not raise
         return {"result": "unknown", "error_code": code}
+    if status == 408:
+        return {"result": "unknown", "error_code": code}
     if (isinstance(status, int) and 400 <= status < 500) \
             or (data.get("ok") is False
                 and isinstance(status, int) and status < 500):

@@ -266,7 +266,11 @@ def apply_tx(db, req, filesystem_changes):
             else:
                 row = db.execute("SELECT receipt_json FROM command_receipts WHERE command_id=? AND outcome='applied'",
                                  (req["approval_id"],)).fetchone()
-                record = json.loads(row[0]) if row else {}
+                try:
+                    loaded = json.loads(row[0]) if row else {}
+                except (ValueError, TypeError, RecursionError):
+                    loaded = {}
+                record = loaded if isinstance(loaded, dict) else {}
             if (record.get("cmd") != "ops.drug_alias_apply"
                     or record.get("approval_id") != req["approval_id"]
                     or before not in (record.get("after_pin"), record.get("before_pin"))

@@ -672,7 +672,10 @@ def _quality_pass_content(db, pid, identity, *, threshold=None, descriptor=None)
             return None
         return semantic_runtime.patient_source_pass_content(db, pid, identity, descriptor)
     finally:
-        db.execute("RELEASE source_pass_read")
+        try:
+            db.execute("RELEASE source_pass_read")
+        except sqlite3.Error:
+            pass
 
 
 def _quality_passed(db, pid, identity, *, expected=None):

@@ -48,8 +48,8 @@ def external_handled_targets(db):
         if not isinstance(content, dict):
             continue
         if content.get("target_kind") == "signal" and isinstance(content.get("signal_key"), str) \
-                and (positive_int := content.get("signal_artifact_id")):
-            pinned_signals.append((content["signal_key"], positive_int))
+                and type(content.get("signal_artifact_id")) is int and content["signal_artifact_id"] > 0:
+            pinned_signals.append((content["signal_key"], content["signal_artifact_id"]))
         elif content.get("target_kind") == "loop" and type(content.get("loop_artifact_id")) is int:
             loops.add(content["loop_artifact_id"])
         elif content.get("target_kind") == "task" and type(content.get("request_id")) is int \

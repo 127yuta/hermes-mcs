@@ -41,20 +41,25 @@ def latest_signal_states(db):
     # Keep a tombstone for an unreadable latest row. Falling back to an
     # older open row could revive a dismissed signal or duplicate a notice.
     latest = {}
+    corrupt_pids = set()
     for pid, content_s, meta_s in db.execute(
             "SELECT project_id, content, meta FROM artifacts "
             "WHERE kind=? ORDER BY artifact_id", (ARTIFACT_KIND,)):
         try:
             meta = json.loads(meta_s)
         except (ValueError, TypeError, RecursionError):
+            corrupt_pids.add(pid)
             continue
         key = meta.get("key") if isinstance(meta, dict) else None
         if isinstance(key, str) and key:
             latest[key] = (content_s, pid)
+        else:
+            corrupt_pids.add(pid)
     # parse in place so each raw document is freed as its parsed form
     # replaces it, instead of holding both copies of every signal
     for key in latest:
-        latest[key] = signal_content(*latest[key])
+        raw_content, pid = latest[key]
+        latest[key] = None if pid in corrupt_pids else signal_content(raw_content, pid)
     return latest
 
 

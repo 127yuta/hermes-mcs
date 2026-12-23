@@ -282,7 +282,7 @@ def _fact_canonical_audit(ledger, scfg, member, pid, mid, fp, policy,
     audited = False
     for _attempt in range(2):
         doc_hash = semantic_facts.doc_hash(v2_doc)
-        prev_fa = current_artifact(ledger.db, KIND_FACT_AUDIT, mid, fp, policy)
+        prev_fa = _current_facts(ledger.db, KIND_FACT_AUDIT, mid, fp, restarted_at)
         # C04: only a COMPLETED evaluation is a reusable audit — a
         # stored evaluated:false row (mid-audit outage) must be
         # re-run, otherwise a transient failure pins the generation

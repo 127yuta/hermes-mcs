@@ -99,10 +99,29 @@ def link_or_create_tx(db, name, department=""):
         return found["source_id"]
 
 
-def for_office(db):
-    """Every source record, unmerged ones first, newest first inside each group."""
+def for_office(db, *, patients=None):
+    """Source records, unmerged ones first, newest first inside each group.
+
+    When ``patients`` is given (a restricted launch), only sources referenced by
+    effective prescriptions of those patients — and their merge targets — are returned."""
+    if patients is None:
+        return [dict(row) for row in db.execute(
+            "SELECT * FROM pharmacy_rx_sources ORDER BY merged_into IS NOT NULL, source_id DESC")]
+    if not patients:
+        return []
+    from pharmacy_prescriptions import EFFECTIVE  # deferred: prescriptions imports this module
     return [dict(row) for row in db.execute(
-        "SELECT * FROM pharmacy_rx_sources ORDER BY merged_into IS NOT NULL, source_id DESC")]
+        "WITH used AS ("
+        "  SELECT DISTINCT p.source_id AS sid FROM pharmacy_prescriptions p "
+        f"  WHERE p.source_id IS NOT NULL AND {EFFECTIVE} "
+        "    AND p.patient_id IN (SELECT value FROM json_each(?))"
+        "), visible AS ("
+        "  SELECT sid AS source_id FROM used "
+        "  UNION SELECT s.merged_into FROM pharmacy_rx_sources s JOIN used u ON s.source_id=u.sid "
+        "  WHERE s.merged_into IS NOT NULL"
+        ") SELECT s.* FROM pharmacy_rx_sources s JOIN visible v ON s.source_id=v.source_id "
+        "ORDER BY s.merged_into IS NOT NULL, s.source_id DESC",
+        (json.dumps(sorted(patients)),))]
 
 
 def for_patient(db, patient_id):

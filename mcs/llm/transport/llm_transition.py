@@ -206,6 +206,8 @@ def _left_unnoted(start):
     if result.returncode or not found:
         raise TransitionRefused(RELEASE_UNVERIFIED)
     alive, age = {row[0] for row in found}, time.time() - start["at"] + 2       # etime counts whole seconds
+    if age < 0:
+        raise TransitionRefused(RELEASE_UNVERIFIED)
     try:
         return any(group not in alive and f" {start['server']} " in f" {args} "
                    and llm_candidates._seconds(elapsed) <= age for _pid, group, elapsed, args in found)
@@ -649,8 +651,9 @@ def restore(record):
         if service and service[:2] == origin.place and service[2]:
             if not _until(lambda: sw.serving(*origin.place, origin.model), sw.START_WAIT_S):
                 raise TransitionRefused(REQUESTS_ACTIVE if _generating() else START_FAILED)
-            pid = sw.current()[2]
-            if llm_candidates.running_matches(origin.item, pid)[0] == ENTITY_CHANGED:
+            service = sw.current()
+            pid = service[2] if service and service[:2] == origin.place and service[2] else None
+            if pid is not None and llm_candidates.running_matches(origin.item, pid)[0] == ENTITY_CHANGED:
                 pid = None                          # the same contents were put back; it still holds the old files
         if pid is None:
             stopped = time.monotonic()

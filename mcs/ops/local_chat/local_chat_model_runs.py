@@ -325,7 +325,11 @@ def launch(run, entry):
         errors.close()
         raise
     _CHILD.update(run=run, process=process, code=None)
-    threading.Thread(target=_watch, args=(run, process, errors, entry), daemon=True).start()
+    try:
+        threading.Thread(target=_watch, args=(run, process, errors, entry), daemon=True).start()
+    except Exception:
+        errors.close()
+        raise
 
 
 def start(server, run, plan_id, actor):

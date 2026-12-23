@@ -1247,6 +1247,7 @@ def _revive_kind(ledger, kind, now, execution, out) -> None:
     renewed = ("(? IS NOT NULL AND (CASE WHEN json_valid(payload) THEN "
                f"json_extract(payload,'$.{REVIVE_EXECUTION_KEY}') END) IS NOT ?)")
     where = ("WHERE kind=? AND state='failed' AND updated_at<=? "
+             "AND json_valid(payload) "
              "AND reason_code IS NOT 'semantic_payload_invalid' AND reason_code IS NOT 'semantic_retired' AND ")
     params = (kind, now - REVIVE_COOLDOWN_S)
     if kind == QC_JOB_KIND:

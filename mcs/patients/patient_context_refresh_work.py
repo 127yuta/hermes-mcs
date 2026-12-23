@@ -385,9 +385,11 @@ def _retire_stray_rescan_unit(u, unit_key):
         try:
             ledger.db.execute(
                 "UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true')) "
-                "WHERE kind=? AND project_id=? AND json_extract(meta,'$.unit_key')=? "
+                "WHERE kind=? AND project_id=? AND "
+                + current_meta_pred("meta", target=patient_context_refresh_state.CURRENT_VERSION)
+                + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.unit_key')=? "
                 "AND COALESCE(json_extract(meta,'$.rescan_signal_key'),'')=? "
-                "AND json_extract(meta,'$.invalidated') IS NOT 1",
+                "AND json_extract(meta,'$.invalidated') IS NOT 1 ELSE 0 END",
                 (patient_context_refresh_state.CHUNK_RESCAN, pid, unit_key, u.rescan_signal_key))
             ledger.db.commit()
         except BaseException:

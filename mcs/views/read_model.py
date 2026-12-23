@@ -447,5 +447,10 @@ def message_patient_context(db, message, scope="detail", *, by_kind=None, art_ro
         selected = next((row for row in art_rows
                          if row["artifact_id"] == by_kind["extract_llm"]["artifact_id"]), None)
         meta = selected["meta"] if selected is not None else None
-        _context_references(db, message, items, json.loads(meta) if isinstance(meta, str) else meta)
+        if isinstance(meta, str):
+            try:
+                meta = json.loads(meta)
+            except (ValueError, TypeError, RecursionError):
+                meta = None
+        _context_references(db, message, items, meta)
     return project_context_items(items, scope, source)

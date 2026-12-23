@@ -326,6 +326,8 @@ def record_result(ledger, reservation, metadata, *, answer=None):
         if evidence_error is not None:
             raise AnthropicError("pricing_unverified", evidence_error)
         if "contract_error_detail" in metadata:
+            if error is None:
+                raise AnthropicError("pricing_unverified", "result_mismatch")
             error.detail = metadata["contract_error_detail"]
         maximum = _decimal(reservation["max_cost_usd"])
         cost = (usage_cost(usage, model=model, price_version=reservation["price_version"]) if usage is not None

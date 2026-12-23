@@ -93,7 +93,7 @@ def absolute_date(text: str) -> str | None:
     time_text preserves it (spec §15.2)."""
     if not isinstance(text, str):
         return None
-    m = re.match(r"^\s*(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})", text)
+    m = re.match(r"^\s*(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})(?!\d)", text)
     if not m:
         return None
     y, mo, d = int(m[1]), int(m[2]), int(m[3])

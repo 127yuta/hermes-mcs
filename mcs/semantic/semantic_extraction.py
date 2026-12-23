@@ -770,7 +770,8 @@ def extract_facts_v2(llm_fn, member: dict,
             break
         clean_verdicts = {category: verdicts.get(category)
                           for category in sf.MANDATORY_CATEGORIES
-                          if verdicts.get(category) in assembly.CATEGORY_VERDICTS}
+                          if isinstance(verdicts.get(category), str)
+                          and verdicts.get(category) in assembly.CATEGORY_VERDICTS}
         link_marks = {oid: len(ob["fact_ids"])
                       for oid, ob in obligations.items()
                       if ob["owner_id"] == cid}

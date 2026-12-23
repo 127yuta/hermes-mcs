@@ -2,6 +2,7 @@
 import contextlib
 from datetime import date, datetime, timedelta
 import json
+import math
 import re
 import sqlite3
 import sys
@@ -150,8 +151,11 @@ def _cancelled_visit_dates(body, patient_name=None, reference_ts=None):
     no longer hides a plan dated the same month-day of every later year."""
     from rules_message import _NEXT_CANCELLED  # shortcut: reuses the rule extractor's cancel cue without a RULE_VERSION bump
     reference = None
-    if type(reference_ts) in (int, float):
-        reference = datetime.fromtimestamp(reference_ts, JST).date()
+    if type(reference_ts) in (int, float) and math.isfinite(reference_ts):
+        try:
+            reference = datetime.fromtimestamp(reference_ts, JST).date()
+        except (ValueError, OverflowError, OSError):
+            reference = None
     out, previous = set(), None
     for match in re.finditer(r"(?<!\d)(?:(\d{4})[-－/／年])?(\d{1,2})[-－/／月](\d{1,2})(?!\d)日?", body):
         year, month, day = (int(v) if v else None for v in match.groups())
@@ -214,7 +218,8 @@ def materialized_time_fresh(payload) -> bool:
     if not isinstance(payload, dict):
         return False
     generated, until = payload.get("generated_at"), payload.get("valid_until")
-    if type(generated) not in (int, float) or type(until) not in (int, float):
+    if (type(generated) not in (int, float) or type(until) not in (int, float)
+            or not math.isfinite(generated) or not math.isfinite(until)):
         return False
     return 0 < generated <= rollup_source_pages.time.time() < until
 

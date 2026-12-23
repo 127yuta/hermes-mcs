@@ -12,10 +12,10 @@ from homecare_store import Conflict, audit, transaction
 from mcs_util import canonical, positive
 from site_time import JST
 
-_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-_MONTH = re.compile(r"\d{4}-(0[1-9]|1[0-2])")
-_CLOCK = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
-_WEEKDAYS = re.compile(r"[0-6](,[0-6])*")
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$", re.ASCII)
+_MONTH = re.compile(r"\d{4}-(0[1-9]|1[0-2])", re.ASCII)
+_CLOCK = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]", re.ASCII)
+_WEEKDAYS = re.compile(r"[0-6](,[0-6])*", re.ASCII)
 _PHONE = re.compile(r"^[0-9+\-() ]*$")
 _POSTAL = re.compile(r"^([0-9]{3}-?[0-9]{4})?$")
 # Dashes a Japanese keyboard produces in a number; NFKC alone leaves them as they are.
@@ -213,12 +213,12 @@ def page(fetch, params, *, size):
 
 def record_id(value):
     """A positive integer id from JSON or a query string; anything else is a bad request."""
-    if isinstance(value, str) and value.isdecimal():
+    if isinstance(value, str) and value.isascii() and value.isdecimal():
         try:
             value = int(value)
         except ValueError:
             raise ValueError("bad_request") from None
-    if not positive(value):
+    if not positive(value) or value > 2**63 - 1:
         raise ValueError("bad_request")
     return value
 

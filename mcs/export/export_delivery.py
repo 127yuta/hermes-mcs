@@ -455,9 +455,11 @@ class GovernedExporter:
                 prior = self._journal(eid)
                 kind = receipt.get("kind", "delete" if "deleted_at" in receipt else "receive")
                 if kind == "receive":
-                    if self._valid_rejection(receipt, prior) \
-                            and self._valid_ack(sink.ack(eid), prior):
-                        # Conflicting evidence never overwrites an accepted receipt.
+                    if (self._valid_rejection(receipt, prior)
+                            and self._valid_ack(sink.ack(eid), prior)
+                            or self._valid_ack(receipt, prior)
+                            and self._valid_rejection(sink.ack(eid), prior)):
+                        # Conflicting evidence never overwrites an accepted or rejected receipt.
                         self._audit("reconcile", "receipt_conflict", envelope_id=eid)
                         results.append({"status": "held", "reason": "receipt_conflict",
                                         "envelope_id": eid})

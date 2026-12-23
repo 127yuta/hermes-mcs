@@ -90,7 +90,7 @@ def _recent(db, now, lookback=LOOKBACK_S):
     for cid, raw, at in db.execute("SELECT command_id,receipt_json,processed_at FROM command_receipts"
                                    " WHERE outcome='applied' ORDER BY rowid DESC"):
         if type(at) in (int, float) and at < now - lookback:
-            return
+            continue
         if not isinstance(raw, str) or not any(command in raw for command in (SCHEDULE, CANCEL, UNDO)):
             continue
         receipt = read_scheduled_receipt(raw, cid)

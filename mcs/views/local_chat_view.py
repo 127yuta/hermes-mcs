@@ -1886,7 +1886,8 @@ def _search_all(view, allowed, query, *, limit=50, deadline=None):
             })
         if deadline is not None and time.monotonic() >= deadline:
             raise sqlite3.OperationalError("interrupted")
-    hits.sort(key=lambda item: (item["posted_at_ts"] if type(item["posted_at_ts"]) in (int, float) else UNKNOWN_TIME,
+    hits.sort(key=lambda item: (item["posted_at_ts"] if type(item["posted_at_ts"]) in (int, float)
+                                and math.isfinite(item["posted_at_ts"]) else UNKNOWN_TIME,
                                 item["message_id"] or 0), reverse=True)
     truncated = chat_truncated or ocr_truncated or len(hits) > limit
     coverage_deadline = time.monotonic() + SEARCH_ALL_COVERAGE_SECONDS
