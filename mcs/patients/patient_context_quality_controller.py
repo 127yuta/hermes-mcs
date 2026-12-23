@@ -342,16 +342,29 @@ def _refused_for_good(provider, local_repair):
     return refusal is not None and local_repair is not None and local_repair(refusal=refusal) == 'local'
 
 
-def _repair_stop(provider):
+def _repair_result_due(db, unit_id):
+    """Whether the reserved request of the stored repair unit may still get its result recorded."""
+    import cloud_request_guard
+    row = db.execute("SELECT r.created_at,r.meta FROM artifacts u JOIN artifacts r "
+                     "ON r.artifact_id=json_extract(u.meta,'$.reservation_artifact_id') WHERE u.artifact_id=?",
+                     (unit_id,)).fetchone()
+    return row is not None and not cloud_request_guard._result_stale(row, loads_dict(row["meta"]) or {}, None)
+
+
+def _repair_stop(provider, result_due):
     """The code of the stop that kept a begun repair from being sent, when time alone does not end it, else None.
 
     A cloud header keeps its provider, so ``provider_failover`` (another provider takes new work)
-    is such a stop here. What a request met after it was sent is not: its outcome is still open."""
+    is such a stop here. What a request met after it was sent is not: its outcome is still open.
+    Nor is a missing result while ``result_due()`` holds: the process that sent it may still
+    record it."""
     import cloud_send_admission
     refusal = getattr(provider, 'refusal', None)
     if refusal is None or refusal[0] == 'after_send':
         return None
     stage, code = refusal
+    if code in ('result_missing', 'cloud_result_missing') and result_due():
+        return None
     return code if (code == cloud_send_admission.PROVIDER_FAILOVER
                     or cloud_send_admission.classify_refusal(stage, code, progress=True) == 'local') else None
 
@@ -605,7 +618,7 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
         that no retry of it passes: its slot is spent, or ``_repair_stop``."""
         if slot[0] is None:
             return 'deferred', None
-        code = _repair_stop(provider)
+        code = _repair_stop(provider, lambda: _repair_result_due(ledger.db, slot[0]))
         return 'unknown', ({'repair_stopped': code} if slot_spent or code is not None else None)
     try:
         response = []

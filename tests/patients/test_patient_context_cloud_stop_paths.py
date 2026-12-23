@@ -1447,8 +1447,10 @@ def test_same_prompt_held_by_another_unit_key_stays_held(runtime, real_cloud, mo
 _KEPT = "SELECT * FROM artifacts WHERE kind IN (?,?,?,'cloud_usage_disposition') ORDER BY artifact_id"
 
 
-@pytest.mark.parametrize('fault', ['nothing_recorded', 'another_unit_key'])
-def test_local_result_is_not_saved_unless_every_replaced_request_is_recorded(runtime, real_cloud, monkeypatch, fault):
+@pytest.mark.parametrize('fault,guard_error', [('nothing_recorded', 'cloud_unit_unresolved'),
+                                               ('another_unit_key', 'repeat_success')])
+def test_local_result_is_not_saved_unless_every_replaced_request_is_recorded(
+        runtime, real_cloud, monkeypatch, fault, guard_error):
     ledger, clock, local_calls = runtime
     cfg, _ = real_cloud
     sent = _partial_cloud_scan(runtime, cfg, monkeypatch,
@@ -1479,7 +1481,7 @@ def test_local_result_is_not_saved_unless_every_replaced_request_is_recorded(run
         # request of the prompt is neither recorded as replaced nor ended, the local answer is
         # dropped with everything the pass wrote.
         assert (outcome['status'], outcome['reason']) == ('deferred', 'patient_context_cloud_not_sent'), outcome
-        assert outcome['cloud_refusal'] and outcome['guard_error'] in ('cloud_unit_unresolved', 'repeat_success')
+        assert outcome['cloud_refusal'] and outcome['guard_error'] == guard_error
         # Refused in the save, the pass still names its lane.
         assert outcome['lane'] == 'B'
         assert not ledger.db.in_transaction and len(_local_sources(local_calls)) == attempt + 1
