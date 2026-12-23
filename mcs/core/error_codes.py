@@ -191,7 +191,7 @@ HOMECARE_ERROR_CODES = frozenset({
 })
 UPDATE_ERROR_CODES = frozenset({
     "agreed_on_required", "agreed_with_required", "developer_login_invalid", "model_lock_missing",
-    "update_offer_too_large",
+    "release_unconfirmed", "update_offer_too_large",
 })
 # Why a model comparison, a model switch or an update did not start (llm_operation.MESSAGES).
 LLM_OPERATION_CODES = frozenset({

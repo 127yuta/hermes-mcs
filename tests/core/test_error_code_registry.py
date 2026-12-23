@@ -73,7 +73,7 @@ def test_new_update_and_visit_errors_do_not_change_the_analysis_vocabulary():
 
     assert {"bad_transition", "episode_closed"} <= HOMECARE_ERROR_CODES
     assert {"agreed_on_required", "agreed_with_required", "developer_login_invalid",
-            "model_lock_missing", "update_offer_too_large"} <= UPDATE_ERROR_CODES
+            "model_lock_missing", "release_unconfirmed", "update_offer_too_large"} <= UPDATE_ERROR_CODES
     for code in UPDATE_ERROR_CODES:
         assert mcs_util.safe_error_code(ValueError(code)) == code
         assert refresh.bounded_quality_detail(code) == "unclassified"
