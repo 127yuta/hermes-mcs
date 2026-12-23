@@ -1943,6 +1943,10 @@ function scopeLabel() {
 // ---------- Screen registry and hash navigation ----------
 const hcScreens = {
   items: {},
+  navGroups: new Map([
+    ["care", ["訪問・在宅連携", "visits"]],
+    ["office", ["事業所・配信・運用", "office"]],
+  ]),
   register(key, definition) {
     if (this.items[key]) throw new Error(`duplicate screen: ${key}`);
     this.items[key] = {nav: true, available: () => true, listKind: "none", ...definition, key};
@@ -2119,11 +2123,7 @@ function navButton(definition) {
 }
 // Group only the screens that passed the registry's visibility checks. A single choice stays one tap away.
 function extraScreenMenu(extras) {
-  const labels = new Map([
-    ["care", ["訪問・在宅連携", "visits"]],
-    ["medicine", ["薬局・処方", "notes"]],
-    ["office", ["事業所・配信・運用", "office"]],
-  ]);
+  const labels = hcScreens.navGroups;
   const groups = new Map();
   for (const screen of extras) {
     const key = labels.has(screen.navGroup) ? screen.navGroup : screen;
