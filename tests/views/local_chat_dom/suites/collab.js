@@ -1535,7 +1535,7 @@ async function checkTenantCollabAndNotifications() {
         assignee_staff_id: 1, assignee_name: "合成太郎", created_by: 2, creator_name: "合成花子",
         checklist: [], checklist_done: done, checklist_total: total, comments: [], version: 1});
       let bulkRows = [bulkTask(31, "合成の手順残りタスク", 1, 3), bulkTask(32, "合成の手順なしタスク", 0, 0),
-        bulkTask(33, "合成の次のタスク", 0, 0)];
+        bulkTask(33, "合成の次のタスク", 0, 0), bulkTask(34, "合成の手順不明", null, null)];
       const posted = [], reviews = [];
       const savedReview = sandbox.reviewAction, savedPost = sandbox.hcPost, savedApi = sandbox.api;
       sandbox.api = async kind => kind === "hc/tasks"
@@ -1548,9 +1548,22 @@ async function checkTenantCollabAndNotifications() {
         const pick = title => {
           const box = panelView.querySelectorAll(".feed-row-check").find(node => node["aria-label"] === `一括操作で選択: ${title}`);
           box.checked = true; box.onchange();
+          return box;
         };
         pick("合成の手順残りタスク"); pick("合成の手順なしタスク");
         sandbox.reviewAction = async options => {reviews.push(options); return false;};
+        const unavailable = pick("合成の手順不明");
+        assert.match(content(panelView), /手順を読めないタスクが1件/);
+        assert.equal(findBtn(panelView, "まとめて完了").disabled, true);
+        await findBtn(panelView, "まとめて完了").onclick();
+        assert.equal(reviews.length, 0);
+        assert.equal(posted.length, 0);
+        const badCard = run("buildTaskCard")(bulkRows[3], {staffName: () => "合成職員"});
+        assert.match(content(badCard), /手順を読み込めませんでした/);
+        assert.ok(findBtn(badCard, "もう一度読み込む") && findBtn(badCard, "着手する"));
+        assert.ok(!findBtn(badCard, "完了にする") && !badCard.querySelector(".collab-check-add"));
+        unavailable.checked = false; unavailable.onchange();
+        assert.equal(findBtn(panelView, "まとめて完了").disabled, false);
         await findBtn(panelView, "まとめて完了").onclick();
         let review = reviews.at(-1);
         assert.match(JSON.stringify(review.fields), /対象.*2件.*手順が未完了のタスク.*1件/);

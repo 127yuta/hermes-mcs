@@ -12,7 +12,7 @@ import homecare_notifications as notifications
 import homecare_records as records
 from homecare_store import Conflict, audit, escape_like, in_values, transaction
 from homecare_visits import SITE_TIME, site_today
-from mcs_util import positive
+from mcs_util import positive, strict_json
 
 STATUSES = ("open", "in_progress", "done", "cancelled")
 PRIORITIES = ("low", "normal", "high", "urgent")
@@ -109,11 +109,20 @@ def _clean_checklist(raw, bad):
 
 
 def _parse_checklist(raw_json):
+    """Only an actual empty list means no steps. Do not repair a stored list by dropping entries."""
     try:
-        items = json.loads(raw_json or "[]")
-        return items if isinstance(items, list) else []
-    except (TypeError, ValueError):
-        return []
+        items = strict_json(raw_json)
+        bad = []
+        cleaned = _clean_checklist(items, bad)
+        return cleaned if not bad and cleaned == items else None
+    except (TypeError, ValueError, RecursionError):
+        return None
+
+
+def checklist_total(raw_json):
+    """Return the same step count for a notice or brief as on the task, including an unreadable count."""
+    items = _parse_checklist(raw_json)
+    return len(items) if items is not None else None
 
 
 def _site_observation():
@@ -265,7 +274,7 @@ def _hydrate(db, rows, *, actor, today, now_hhmm=None, allowed_projects=None):
         overdue = _is_overdue(r["status"], r["due_date"], r["due_time"], today, now_hhmm)
         due_today = bool(active and r["due_date"] and r["due_date"] == today and not overdue)
         checklist = _parse_checklist(r["checklist_json"])
-        done_checks = sum(1 for item in checklist if item.get("done"))
+        done_checks = sum(item["done"] for item in checklist) if checklist is not None else None
         src_mid = r["source_message_id"] if r["source_message_id"] in source_titles else None
         comments = comments_map.get(tid, [])
         item = {
@@ -274,9 +283,9 @@ def _hydrate(db, rows, *, actor, today, now_hhmm=None, allowed_projects=None):
             "overdue": overdue,
             "due_today": due_today,
             "bookmarked": tid in saved,
-            "checklist": checklist,
+            "checklist": checklist or [],
             "checklist_done": done_checks,
-            "checklist_total": len(checklist),
+            "checklist_total": len(checklist) if checklist is not None else None,
             "source_message_label": source_titles.get(src_mid) if src_mid else None,
             "comment_count": len(comments),
             "comments": comments,
@@ -516,10 +525,13 @@ def update_tx(db, task_id, values, *, actor, allowed_projects=None, notification
     title = records.text_field(values, bad, "title", 160, required=True) if "title" in values else before["title"]
     detail = records.text_field(values, bad, "detail", 2000) if "detail" in values else before["detail"]
     status = values.get("status", before["status"])
+    steps = _parse_checklist(before["checklist_json"])
     if notification_id is not None:
         if (before["status"] not in ("open", "in_progress") or status not in ("in_progress", "done")
-                or status == "done" and _parse_checklist(before["checklist_json"])):
+                or status == "done" and steps != []):
             raise Conflict("version_conflict")
+    if steps is None and ("checklist" in values or status == "done" and before["status"] != "done"):
+        raise records.InvalidFields(["checklist"])
     if status not in STATUSES:
         bad.append("status")
     priority = values.get("priority", before["priority"])
@@ -563,11 +575,14 @@ def update_tx(db, task_id, values, *, actor, allowed_projects=None, notification
         completed_by = None
 
     next_version = before["version"] + 1
+    # Leave the stored steps untouched for unrelated changes, even if they are unreadable.
+    checklist_field = "checklist_json=?, " if "checklist" in values else ""
+    checklist_args = (checklist_json,) if checklist_field else ()
     db.execute(
         "UPDATE tenant_tasks SET title=?, detail=?, status=?, priority=?, assignee_staff_id=?, "
-        "checklist_json=?, due_date=?, due_time=?, completed_at=?, completed_by=?, completion_note=?, "
+        f"{checklist_field}due_date=?, due_time=?, completed_at=?, completed_by=?, completion_note=?, "
         "version=?, updated_at=? WHERE task_id=?",
-        (title, detail, status, priority, assignee, checklist_json, due_date, due_time,
+        (title, detail, status, priority, assignee, *checklist_args, due_date, due_time,
          completed_at, completed_by, completion_note, next_version, now, task_id),
     )
     before_audit = {
@@ -588,7 +603,7 @@ def update_tx(db, task_id, values, *, actor, allowed_projects=None, notification
         before_audit["detail"] = before["detail"]
         after_audit["detail"] = detail
     if checklist_json != before["checklist_json"]:
-        before_audit["checklist"] = _parse_checklist(before["checklist_json"])
+        before_audit["checklist"] = steps
         after_audit["checklist"] = _parse_checklist(checklist_json)
     audit(db, actor, "tenant_task.update", task_id, before_audit, after_audit)
 
@@ -779,6 +794,8 @@ def toggle_check_tx(db, task_id, item_id, done, *, actor, version, allowed_proje
         raise records.InvalidFields(["task_id"])
     before = _task_for_update(db, task_id, allowed_projects, version)
     checklist = _parse_checklist(before["checklist_json"])
+    if checklist is None:
+        raise records.InvalidFields(["checklist"])
     matched = False
     for entry in checklist:
         if entry.get("id") == item_id:
@@ -1040,8 +1057,8 @@ def listing(
             "(t.title LIKE ? ESCAPE '\\' OR t.detail LIKE ? ESCAPE '\\' "
             "OR COALESCE(p.name, '') LIKE ? ESCAPE '\\' "
             "OR COALESCE(a.name, '') LIKE ? ESCAPE '\\' "
-            "OR EXISTS(SELECT 1 FROM json_each(COALESCE(t.checklist_json, '[]')) je "
-            "          WHERE json_extract(je.value, '$.text') LIKE ? ESCAPE '\\'))"
+            "OR EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(t.checklist_json) THEN t.checklist_json END) je "
+            "          WHERE CASE WHEN je.type='object' THEN json_extract(je.value, '$.text') END LIKE ? ESCAPE '\\'))"
         )
         args.extend([like, like, like, like, like])
 

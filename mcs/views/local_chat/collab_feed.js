@@ -224,7 +224,8 @@ function feedRowContent(item, isTask, staffName) {
     else if (item.due_today) meta.append(chip("本日締切", "planned"));
     if (item.priority === "urgent" || item.priority === "high") meta.append(chip(TASK_PRIORITIES[item.priority], "warn"));
     info.append(el("span", TASK_STATUSES[item.status]));
-    if (item.checklist_total) {
+    if (item.checklist_total === null) info.append(el("span", "手順を読めません", "feed-alert"));
+    else if (item.checklist_total) {
       const steps = item.checklist_done == null ? item.checklist_total + "件" : item.checklist_done + "/" + item.checklist_total;
       info.append(el("span", "手順 " + steps));
     }
@@ -413,6 +414,7 @@ function mountCollabFeed(container, section, patient = null) {
   const selectedIds = new Set();
   const bulkCount = el("span", "", "feed-bulk-count");
   const bulkStatus = el("span", "", "hc-quiet", {role: "status"});
+  const bulkSteps = el("span", "", "hc-caution", {role: "status", hidden: true});
   const bulkAssignee = el("select", null, "feed-status", {"aria-label": "選択したタスクの担当を一括変更"},
     new Option("担当を一括変更…", ""), new Option("未割当にする", "none"),
     ...collabStaff().map(({id, label}) => new Option(label + (id === hc.actor ? "（自分）" : ""), String(id))));
@@ -424,7 +426,7 @@ function mountCollabFeed(container, section, patient = null) {
   const bulkClear = el("button", "選択解除", "text-button", {type: "button"});
   const bulkBar = el("div", null, "card collab-bulk-bar", {
     role: "region", "aria-label": "選択したタスクの一括操作", hidden: true,
-  }, bulkCount, bulkSelectAll, bulkClear, bulkAssignee, bulkAssignBtn, bulkDue, bulkDueBtn, bulkDoneBtn, bulkStatus);
+  }, bulkCount, bulkSelectAll, bulkClear, bulkAssignee, bulkAssignBtn, bulkDue, bulkDueBtn, bulkDoneBtn, bulkSteps, bulkStatus);
 
   // One bulk operation at a time: while it is in flight the selection and every bulk
   // control are locked, because the success path replaces the selection wholesale.
@@ -441,7 +443,10 @@ function mountCollabFeed(container, section, patient = null) {
     bulkDue.disabled = bulkRunning;
     bulkAssignBtn.disabled = bulkRunning || !n || !bulkAssignee.value;
     bulkDueBtn.disabled = bulkRunning || !n || !bulkDue.value;
-    bulkDoneBtn.disabled = bulkRunning || !n;
+    const unreadable = bulkTargets().filter(item => item.checklist_total === null).length;
+    bulkDoneBtn.disabled = bulkRunning || !n || unreadable > 0;
+    bulkSteps.hidden = !unreadable;
+    bulkSteps.textContent = unreadable ? `手順を読めないタスクが${unreadable}件あります。まとめて完了するには選択から外してください。` : "";
   }
   bulkAssignee.onchange = syncBulkBar;
   bulkDue.oninput = syncBulkBar;
@@ -549,7 +554,7 @@ function mountCollabFeed(container, section, patient = null) {
     }
   }
   async function bulkConfirmed(values, actionLabel, btn, title, change, accept) {
-    if (!selectedIds.size || bulkRunning) return;
+    if (!selectedIds.size || bulkRunning || btn.disabled) return;
     const items = bulkTargets();
     const snapshot = items.map(item => ({task_id: item.task_id, version: item.version}));
     const ok = await confirmBulk(items, title, change, accept);
@@ -674,6 +679,7 @@ function mountCollabFeed(container, section, patient = null) {
         return;
       }
       row.item = item;
+      if (selectedIds.has(id)) syncBulkBar();
       row.button.replaceChildren(...feedRowContent(item, isTask, staffName));
       if (opts.forceCommentsOpen || opts.forceThreadOpen) openThreads.set(id, true);
       if (selection === id) showCard(id, {restore: true});

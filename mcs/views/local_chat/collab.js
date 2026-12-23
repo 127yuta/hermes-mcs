@@ -1251,7 +1251,7 @@ function buildChecklistSection(task, statusLine, onRecordPatched) {
       box.append(row);
     }
   }
-  if ((task.status === "open" || task.status === "in_progress") && items.length < 30) {
+  if (task.checklist_total !== null && (task.status === "open" || task.status === "in_progress") && items.length < 30) {
     const addForm = el("form", null, "collab-check-add");
     const addInput = el("input", null, "", {type: "text", maxlength: "160", placeholder: "＋ 手順項目を追加…", "aria-label": "手順項目を追加"});
     const addBtn = el("button", null, "text-button", el("span", "追加"), {type: "submit"});
@@ -1420,7 +1420,9 @@ function buildTaskEditForm(task, statusLine, onSaved, onCancel) {
       checkListBox.append(addItemBtn);
     }
   };
-  renderChecklistEditor();
+  const stepsReadable = task.checklist_total !== null;
+  if (stepsReadable) renderChecklistEditor();
+  else checkListBox.append(el("span", "手順を読み込めないため、手順以外の項目だけを保存します。", "hc-caution"));
 
   const errNote = el("p", "", "state-note", {role: "alert"});
   const saveBtn = el("button", null, "button button-primary", el("span", "保存"), {type: "submit"});
@@ -1467,7 +1469,7 @@ function buildTaskEditForm(task, statusLine, onSaved, onCancel) {
         priority: prioIn.value,
         due_date: dueDateIn.value || null,
         due_time: dueTimeIn.value || "",
-        checklist: cleanedChecklist,
+        ...(stepsReadable ? {checklist: cleanedChecklist} : {}),
       });
       resetEdit();
       collabChanged();
@@ -1532,6 +1534,10 @@ function buildTaskCard(task, handlers) {
   const actions = el("div", null, "card-actions");
   const statusLine = el("span", "", "hc-quiet", {role: "status"});
   const checklist = buildChecklistSection(task, statusLine, patchCard);
+  const stepsReadable = task.checklist_total !== null;
+  if (!stepsReadable) checklist.node.append(readProblem(
+    "手順を読み込めませんでした。手順を確認できるまで、手順の変更とタスクの完了はできません。", null,
+    () => leaveEditors(card, () => patchCard(null), {reloading: true})));
 
   const applyUpdate = async (patch, label, btn = null) => {
     if (btn) setButtonBusy(btn, true);
@@ -1553,7 +1559,7 @@ function buildTaskCard(task, handlers) {
     }
   };
 
-  const completionNoteInput = (task.status === "open" || task.status === "in_progress")
+  const completionNoteInput = stepsReadable && (task.status === "open" || task.status === "in_progress")
     ? el("input", null, "collab-completion-note", {
       type: "text", maxLength: 500, placeholder: "完了メモ（任意）", "aria-label": "完了メモ（任意）",
     })
@@ -1596,7 +1602,8 @@ function buildTaskCard(task, handlers) {
     const doneBtn = el("button", null, "button button-primary", el("span", "完了にする"), {
       type: "button", onclick: () => completeWithPrompt({assignee_staff_id: task.assignee_staff_id || hc.actor}, doneBtn),
     });
-    actions.append(startBtn, doneBtn, completionNoteInput);
+    actions.append(startBtn);
+    if (stepsReadable) actions.append(doneBtn, completionNoteInput);
   } else if (task.status === "in_progress") {
     const doneBtn = el("button", null, "button button-primary", el("span", "完了にする"), {
       type: "button", onclick: () => completeWithPrompt({}, doneBtn),
@@ -1604,7 +1611,8 @@ function buildTaskCard(task, handlers) {
     const reopenBtn = el("button", null, "text-button", el("span", "未着手へ戻す"), {
       type: "button", onclick: () => applyUpdate({status: "open"}, "戻す", reopenBtn),
     });
-    actions.append(doneBtn, completionNoteInput, reopenBtn);
+    if (stepsReadable) actions.append(doneBtn, completionNoteInput);
+    actions.append(reopenBtn);
   } else {
     const restartBtn = el("button", null, "button", el("span", "再開する"), {
       type: "button", onclick: () => applyUpdate({status: "open"}, "再開", restartBtn),

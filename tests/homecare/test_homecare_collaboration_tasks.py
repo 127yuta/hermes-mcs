@@ -66,6 +66,49 @@ def test_inbox_task_uses_the_displayed_version_and_only_consumes_its_notice(db):
     assert [item["notification_id"] for item in notices if not item["read"]] == [reminder, clipped["notification_id"]]
 
 
+@pytest.mark.parametrize("stored", [
+    "{", "{}", "[null]", '["合成"]', '[{"id":1,"text":"合成","done":1}]',
+    '[{"id":1,"text":"合成","done":false,"done":true}]',
+])
+def test_unreadable_steps_are_not_an_empty_task(db, stored):
+    author, me, _other, pid = _setup_tenant(db)
+
+    def assign(title, steps):
+        return homecare_tasks.create(
+            db, {"title": title, "patient_id": pid, "assignee_staff_id": me, "checklist": steps},
+            actor=author)["task_id"]
+
+    ready = assign("合成の通常タスク", [])
+    task = assign("合成の手順あり", ["合成項目"])
+    db.execute("PRAGMA ignore_check_constraints=ON")
+    try:
+        db.execute("UPDATE tenant_tasks SET checklist_json=? WHERE task_id=?", (stored, task))
+    finally:
+        db.execute("PRAGMA ignore_check_constraints=OFF")
+    notices = homecare_notifications.listing(db, actor=me)["items"]
+    for rows in (homecare_notifications.patient_brief(db, pid, actor=me)["tasks"],
+                 homecare_tasks.listing(db, actor=me)["items"], [row["quick_task"] for row in notices]):
+        assert {row["task_id"]: row["checklist_total"] for row in rows} == {ready: 0, task: None}
+        assert all("task_steps" not in row and "checklist_json" not in row for row in rows)
+    assert [row["task_id"] for row in homecare_tasks.listing(db, actor=me, query="通常タスク")["items"]] == [ready]
+    with pytest.raises(homecare_store.Conflict):
+        homecare_api._write_task_update(
+            db, {"task_id": task, "actor": me, "notification_id": notices[0]["notification_id"],
+                 "values": {"version": 1, "status": "done"}}, "task.update", SimpleNamespace(allowed=None))
+    for values in ({"status": "done"}, {"checklist": []}):
+        with pytest.raises(homecare_records.InvalidFields):
+            homecare_tasks.update(db, task, {"version": 1, **values}, actor=me)
+    with pytest.raises(homecare_records.InvalidFields):
+        homecare_tasks.toggle_check(db, task, 1, True, actor=me, version=1)
+    with pytest.raises(homecare_records.InvalidFields):
+        homecare_tasks.bulk_update(db, [{"task_id": tid, "version": 1} for tid in (ready, task)],
+                                   {"status": "done"}, actor=me)
+    assert len(homecare_tasks.listing(db, actor=me, status="active")["items"]) == 2
+    edited = homecare_tasks.update(db, task, {"version": 1, "title": "合成の変更"}, actor=me)
+    assert edited["version"] == 2 and edited["checklist_total"] is None
+    assert db.execute("SELECT checklist_json FROM tenant_tasks WHERE task_id=?", (task,)).fetchone()[0] == stored
+
+
 def test_only_current_visible_assignment_notice_can_update_the_task(db):
     author, old, new, pid = _setup_tenant(db)
     task = homecare_tasks.create(db, {"title": "合成の依頼", "assignee_staff_id": old}, actor=author)
