@@ -99,6 +99,7 @@ hermes-mcs（以下「本システム」）で保存・整理・通知するに�
 次回の照合に使う値は、`--checkpoint` を付けた `verify` が成功したときの表示から書き写す（初回は付けない）。`log-review record` の表示は使わない。
 `verify` が失敗したときと、`unchained` が前回と違うときは、前回の値を残したまま原因を確かめる。
 台帳をバックアップから復元したなど、一致しない理由を確認できた場合は、日時と理由を点検記録に残し、`--checkpoint` を付けない `verify` の値を新しい照合値にする。
+このときは `log-review record` にも `--restart output_log`（アクセスログは `--restart access_log`）を付け、理由を `--reason` に書く。付けないと、復元前の値と比べて失敗し続ける。
 
 `many_patients`・`denied`・`off_hours` の印がある利用者は、業務上の理由を確認する。
 `verify` が失敗した場合は第18条の事故として扱う。
