@@ -100,7 +100,7 @@ jobs:
           python-version: "3.14"
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          version: "0.13.15"
+          version: "0.13.17"
           cache-dependency-glob: |
             Makefile
             .github/workflows/ci.yml
@@ -143,7 +143,7 @@ jobs:
           python-version: "3.14"
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          version: "0.13.15"
+          version: "0.13.17"
           cache-python: true
           cache-dependency-glob: |
             Makefile
@@ -295,7 +295,7 @@ jobs:
         id: comparison
         if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') }}
         env:
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ inputs.pr_number || '' }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           GH_TOKEN: ${{ inputs.pr_number && github.token || '' }}
@@ -334,7 +334,7 @@ jobs:
           python-version: "3.14"
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          version: "0.13.15"
+          version: "0.13.17"
           cache-dependency-glob: |
             Makefile
             .github/workflows/ci.yml
@@ -390,7 +390,7 @@ jobs:
           python-version: "3.14"
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          version: "0.13.15"
+          version: "0.13.17"
           cache-python: true
           cache-dependency-glob: |
             Makefile
@@ -487,7 +487,7 @@ jobs:
           python-version: "3.14"
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          version: "0.13.15"
+          version: "0.13.17"
           cache-dependency-glob: hermes-agent/uv.lock
       - name: install hermes (pinned ref) + integration test deps
         run: |
