@@ -240,20 +240,29 @@ def progress(db, project_id):
 
 def acquisition_status(db, project_id):
     """Bind whole-history acquisition evidence to the caller's read snapshot."""
+    from snapshot_access import READABLE_SCHEMA_VERSIONS, snapshot_meta
+
     if not db.in_transaction:
         raise RuntimeError("history_snapshot_required")
     if type(project_id) is not int or project_id <= 0:
         raise ValueError("history_scope_invalid")
-    row = db.execute("SELECT fetch_state,fetch_reason,history_floor,"
-                     "CASE WHEN length(CAST(initial_import AS BLOB))<=16384 THEN initial_import END,"
-                     "length(CAST(initial_import AS BLOB)) FROM patients WHERE project_id=?",
+    # Only a published pre-v10 copy may lack the capture column. An incomplete live or
+    # current schema must never silently bypass the cohort and its capture proof.
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    legacy = (version in READABLE_SCHEMA_VERSIONS and version < 10
+              and not any(row[1] == "initial_import" for row in db.execute("PRAGMA table_info(patients)"))
+              and snapshot_meta(db)["published"])
+    fields = ("NULL,NULL" if legacy else
+              "CASE WHEN length(CAST(initial_import AS BLOB))<=16384 THEN initial_import END,"
+              "length(CAST(initial_import AS BLOB))")
+    row = db.execute(f"SELECT fetch_state,fetch_reason,history_floor,{fields} FROM patients WHERE project_id=?",
                      (project_id,)).fetchone()
     if row is None:
         return {"complete": False, "signature": payload_hash([project_id, "missing"])}
     fetch, reason, floor, raw, size = row
     valid = size is None or type(size) is int and size <= 16384
     capture = None
-    if valid:
+    if valid and raw is not None:
         try:
             capture = load(db, project_id)
         except (ValueError, TypeError, KeyError):

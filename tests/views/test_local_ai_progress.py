@@ -54,6 +54,30 @@ def test_one_chart_one_patient_and_no_completion_from_an_empty_or_incomplete_roo
             assert secret not in json.dumps(result, ensure_ascii=False)
 
 
+def test_pre_capture_column_is_optional_only_for_an_older_published_copy(tmp_path):
+    with closing(_ledger(tmp_path)) as ledger:
+        _rooms(ledger)
+        db = ledger.db
+        db.execute("CREATE TABLE IF NOT EXISTS snapshot_meta(singleton INTEGER PRIMARY KEY, "
+                   "generation_id TEXT, generated_at REAL)")
+        db.execute("INSERT OR REPLACE INTO snapshot_meta(singleton,generation_id,generated_at) VALUES(1,'old',500)")
+        db.execute("ALTER TABLE patients DROP COLUMN initial_import")
+        db.execute("PRAGMA user_version=9")
+        assert progress._posts(db, [(1, 2)])["complete"] == 1
+        db.execute("UPDATE patients SET history_floor=100 WHERE project_id=1")
+        assert progress._posts(db, [(1, 2)])["incomplete"] == 1
+        db.execute("UPDATE patients SET history_floor=-1")
+        db.execute("INSERT INTO fetch_jobs(kind,project_id,state) VALUES('reply',2,'pending')")
+        assert progress._posts(db, [(1, 2)])["incomplete"] == 1
+        db.execute("UPDATE fetch_jobs SET state='done' WHERE kind='reply'")
+        db.execute("PRAGMA user_version=10")
+        # An unexpectedly missing column is never evidence of a completed import.
+        assert progress.report(_view(ledger, tmp_path), now=510)["patients"]["posts"] is None
+        db.execute("PRAGMA user_version=9")
+        db.execute("DELETE FROM snapshot_meta")
+        assert progress.report(_view(ledger, tmp_path), now=520)["patients"]["posts"] is None
+
+
 def test_history_and_held_reanalysis_prevent_premature_completion(tmp_path):
     with closing(_ledger(tmp_path)) as ledger:
         _rooms(ledger)
