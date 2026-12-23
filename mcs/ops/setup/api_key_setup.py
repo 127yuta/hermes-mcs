@@ -68,6 +68,10 @@ class EnvLockError(ValueError):
     pass
 
 
+class EnvLockBusy(BlockingIOError, EnvLockError):
+    """Another writer holds the edit lock; no replacement was attempted."""
+
+
 class EnvChangedBeforeReplace(ValueError):
     """The reviewed file or its admission conditions changed before replacement."""
 
@@ -84,7 +88,10 @@ def _env_edit_lock(path):
                 or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1 or info.st_size
                 or _identity(os.stat(str(path) + '.edit.lock', follow_symlinks=False)) != _identity(info)):
             raise EnvLockError('env_lock_invalid')
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise EnvLockBusy(exc.errno, 'env_lock_busy') from exc
         if _identity(os.stat(str(path) + '.edit.lock', follow_symlinks=False)) != _identity(info):
             raise EnvLockError('env_lock_changed')
         yield

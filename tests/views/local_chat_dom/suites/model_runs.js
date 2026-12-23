@@ -480,7 +480,8 @@ async function checkLLMRegistration() {
         return {ok: false, unknown: true, data: {}};
       }
       assert.deepEqual(Object.keys(body).sort(), ["provider", "ticket"]);
-      changed = ++request === 2;
+      if (++request === 1) return {ok: false, status: 403, data: {}};
+      changed = request === 3;
       return {ok: true, data: {provider, state: changed ? "saved" : "saving"}};
     };
     const {box, load} = vm.runInContext("llmStatusPanel", sandbox)(() => true);
@@ -498,13 +499,15 @@ async function checkLLMRegistration() {
     assert.match(content(box), /再送せず/);
     await load();
     await button(box, "今回の保存結果を確認").onclick();
+    assert.match(content(box), /権限かログイン状態が変わりました。画面を開き直してください/);
+    await button(box, "今回の保存結果を確認").onclick();
     assert.match(content(box), /まだ保存中/);
     await button(box, "今回の保存結果を確認").onclick();
     assert.match(content(box), /保存済み・接続未確認/);
     assert.ok(!content(box).includes(value));
     hc.tenantAdmin = false;
     await button(box, "APIキーを変更").onclick();
-    assert.deepEqual(calls, ["preview", "preview", "save", "preview", "save", "result", "result"]);
+    assert.deepEqual(calls, ["preview", "preview", "save", "preview", "save", "result", "result", "result"]);
   } finally {
     Object.assign(sandbox, original);
     Object.assign(hc, prior);
