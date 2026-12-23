@@ -32,13 +32,19 @@ _QUALIFIERS = ("subject", "status", "negated", "action", "dose", "route", "freq"
 _WITHDRAWN = re.compile(r"取り?消|とりけ|撤回|白紙|見送|取り?やめ|とりやめ|誤記|訂正|誤り|間違|実際に?は")
 _UNCONFIRMED = re.compile(
     r"\s*(?:し|する?|され|い|って)?(?:は|が|を)?(?:では|じゃ|して|て)?"
-    r"(?:ない|ません|ありません|いない|いません|不要|予定|検討|未定|かどうか|(?:です|でした|ます|ました)か)")
+    r"(?:ない|ません|ありません|いない|いません|不要|予定|検討|未定|かどうか|かもしれ|(?:です|でした|ます|ました)か)")
 _RECORD = r"(?:記載|投稿|報告|内容|記録|情報|件|話|こと)"
 _BACK_REFERENCE = re.compile(rf"(?:それ|これ|上記|(?:先ほどの|先程の|上記の|直前の|先の|その|この){_RECORD})")
+_INLINE_REFERENCE = re.compile(rf"(?:が|けど|けれども)?[、,，]\s*{_BACK_REFERENCE.pattern}$")
 _MED_REFERENCE = re.compile(rf"(?:薬|内服|服用|投与|用量|処方|{rx._RX_ANY})(?:の{_RECORD})?")
-_STATED_RECORD = re.compile(rf"(?:(?:は|が)?(?:あり(?:ます)?|なし|ありません|ない))?(?:(?:の|との|という){_RECORD})?")
+_STATED_RECORD = re.compile(rf"(?:(?:は|が|も)?(?:あり(?:ます)?|なし|ありません|ない|していま(?:す|した)))?"
+                            rf"(?:(?:の|との|という){_RECORD})?")
 _IMPLICIT_CORRECTION = re.compile(r"(?:い|し|いたし)?(?:です|でした|ます|ました|た)?[。！!\s]*")
+_CONFIRMED_RESOLUTION = re.compile(r"\s*(?:を|が|は)?確認(?:しました|した|できました|できた|済み(?:です)?)\s*(?=$|[、,，])")
 _DOSE_BOUNDARY = re.compile(rf"(?<![\d.．\s]){extract_schema.RX_DOSE_ONE}", re.I)
+_DOSE_MODIFIER = re.compile(rf"{_DOSE_BOUNDARY.pattern}\s*の\s*\Z", re.I)
+_OTHER_DOSE_CONTEXT = re.compile(r"(?:[A-Za-zァ-ヶー薬剤錠](?:の)?|[+\-−/]|(?:規格|含有量|[1一]日量?)(?:は|:)?)$")
+_DOSAGE_FORM = re.compile(rf"(?:錠剤|{clinical_medication_text.MED_FORMS})", re.I)
 _SENTENCE = re.compile(r"[。!?！？;；\n]")
 _OTHER_OWNER = re.compile(rf"(?:これ|それ|上記|先ほどの記載|先程の記載)(?:は|が)\s*"
                           rf"(?:{clinical_scope.FAMILY_PERSON}|{clinical_scope.OTHER_PERSON}|別人|別の人)"
@@ -108,7 +114,6 @@ def _qualifiers(old, new):
 
 def _dose_transition(text, item):
     """Check both ends of an explicit dose change, never converting between units."""
-    text = unicodedata.normalize("NFKC", text)
     amounts = [x for x in extract_quantities(text) if x["kind"] == "amount"]
     if len(amounts) < 2:
         # The full evidence may include another drug, even if the model
@@ -157,6 +162,11 @@ def _withdrawal_matches(sentence, claim, *, adjacent):
         if _UNCONFIRMED.match(sentence, marker.end()):
             continue
         target = re.sub(r"(?:について|を|は|も|が|の|に)$", "", sentence[:marker.start()].strip())
+        # In 「発熱がありますが、これは誤記」 resolve これ to the preceding
+        # clause only. Reuse the same named-object and subject checks as for 発熱は誤記.
+        reference = _INLINE_REFERENCE.search(target)
+        if reference:
+            target = re.split(r"[、,，]", target[:reference.start()])[-1].strip()
         if _named_target(target, claim):
             return True
         if not target:
@@ -216,7 +226,9 @@ def _later_conflict(body, claim, bindings):
         limit = _assertion_end(body, end)
         negative = clinical_scope.source_polarity(body, start, limit, target_end=end, medication=medication)
         if match[0] != claim.label:
-            if negative is False and item.get("negated") is False:
+            # 解熱を確認した is affirmative only when the check was completed.
+            if (item.get("negated") is False and not re.search(clinical_scope.REPORTED_ABSENCE, body[end:limit])
+                    and (negative is False or _CONFIRMED_RESOLUTION.match(body, end, limit))):
                 return True
         elif negative is not None and negative != item.get("negated"):
             return True
@@ -244,18 +256,45 @@ def _resolved(body, start, end, limit):
                              body[end:limit]))
 
 
-def _dose_region(body, claim):
-    """Keep later changes to this drug, even beyond a cropped quote, up to the next drug."""
-    start = claim.anchor[1]
-    stop = _SENTENCE.search(body, start)
-    region = body[start:stop.start() if stop else len(body)]
+def _dose_modifier_start(text, end):
+    """Start of the adjacent amount in 5mgの薬, or the name itself if absent."""
+    modifier = _DOSE_MODIFIER.search(text, 0, end)
+    return modifier.start() if modifier else end
+
+
+def _next_drug_start(region, label):
+    """Find the next drug, including a dose that directly modifies its name."""
     # For name detection only, give 薬B 20mg the same boundary as 薬Bを. Masking
     # prevents 20mgを itself looking like a Latin name and keeps offsets intact.
     names = _DOSE_BOUNDARY.sub(lambda m: "を".ljust(len(m[0])), region)
-    siblings = clinical_medication_text.written_medication_mentions(names)
-    end = min((m.start() for m in siblings
-               if not m[0].endswith((claim.label, "同薬", "同剤", "当該薬"))), default=len(region))
-    return region[:end]
+    end = len(region)
+    for mention in clinical_medication_text.written_medication_mentions(names):
+        word = mention[0]
+        if mention.start() >= end or word.endswith((label, "同薬", "同剤", "当該薬")):
+            continue
+        if ((_DOSAGE_FORM.fullmatch(word) or clinical_medication_text.GENERIC_MEDICATION_FORM.fullmatch(word))
+                and region[:mention.start()].strip() in ("", "の")):
+            continue
+        end = mention.start()
+    return _dose_modifier_start(region, end) if end < len(region) else end
+
+
+def _dose_region(body, claim):
+    """Include this drug's dose modifier and stop before the next drug's modifier."""
+    start, end = claim.anchor
+    stop = _SENTENCE.search(body, end)
+    region = unicodedata.normalize("NFKC", body[end:stop.start() if stop else len(body)])
+    name = unicodedata.normalize("NFKC", body[start:end])
+    region = region[:_next_drug_start(region, name)]
+    # An explicit administration amount (5mgの薬を1錠) takes precedence over
+    # the strength before the name. Never attach an earlier drug's trailing dose.
+    if _DOSE_BOUNDARY.search(region):
+        return region
+    before = unicodedata.normalize("NFKC", _SENTENCE.split(body[claim.span[0]:start])[-1])
+    left = _dose_modifier_start(before, len(before))
+    if left == len(before) or _OTHER_DOSE_CONTEXT.search(before[:left].rstrip()):
+        return region
+    return before[left:] + name + region
 
 
 def _med_check(body, claim, bindings):
