@@ -78,7 +78,7 @@ DEVELOPMENT.md の生成表を比較元から変更していないことを検�
 `release-notes.yml` は PR ではマージ予定の内容を、手動の `pr_check` では指定ブランチを、タグや Release のイベントでは main を検査する。
 README の生成部分、最新 CHANGELOG 版との一致、5項目の記録、ソースの存在、ファイルリンク、主要アンカーが対象になる。
 タグから Release 下書きを作るときは、タグの内容を取得してタグ・CHANGELOG・README の版も照合する。
-main への通常の push では `release-notes.yml` は起動しない。`main-check.yml` が `make gates` と `make lint` を実行し、
+main への通常の push では `release-notes.yml` は起動しない。`main-check.yml` が `make gates`・`make lint` と、公開版との候補指紋の比較を実行し、
 `main-sync.yml` は書き込み用の鍵が設定されていれば DEVELOPMENT.md の生成表を更新する。
 見直し記録の版が古ければ失敗する。CIは文章の事実性や医療的妥当性を自動保証しない。
 

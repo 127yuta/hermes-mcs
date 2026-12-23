@@ -350,3 +350,33 @@ def test_only_the_job_without_the_code_of_main_can_write_issues():
     jobs = _jobs((ROOT / '.github/workflows/main-check.yml').read_text())
     assert [name for name, block in jobs.items() if 'issues: write' in block] == ['report']
     assert 'uses:' not in jobs['report'] and 'git ' not in jobs['report']
+
+
+@pytest.mark.parametrize('tag,ancestor,gate,passes,compared', [
+    ('v9.9.9', 'b' * 40, 0, True, True),
+    ('v9.9.9', 'b' * 40, 1, False, True),   # an undeclared move since the release fails main
+    ('', 'b' * 40, 1, True, False),         # GitHub gave no release: say so instead of opening an issue
+    ('v9.9.9', '', 0, False, False),        # an empty base would make the gate skip and pass
+])
+def test_main_check_compares_the_approval_fingerprint_with_the_release(
+        tmp_path, tag, ancestor, gate, passes, compared):
+    block = _jobs((ROOT / '.github/workflows/main-check.yml').read_text())['static']
+    assert 'fetch-depth: 0' in block
+    step = block.split('- name: approval fingerprint since the published release\n')[1]
+    script = textwrap.dedent(re.search(r'^        run: \|\n((?:          .*\n?|\n)+)', step, re.M)[1])
+    for name, body in {
+            'python3': 'case "$1" in ci/published_release.py) echo "tag=$TAG";; '
+                       'ci/meaning_contract_gate.py) echo "$2" > "$CALLS"; exit "$GATE";; *) exit 9;; esac',
+            'git': '[ "$*" = "merge-base refs/tags/$TAG HEAD" ] && [ -n "$ANCESTOR" ] && echo "$ANCESTOR"'}.items():
+        (tmp_path / name).write_text(f'#!/bin/sh\n{body}\n')
+        (tmp_path / name).chmod(0o755)
+    calls = tmp_path / 'calls'
+    # GitHub runs a step without `shell:` as `bash -e`
+    result = subprocess.run(['bash', '-e', '-c', script], capture_output=True, text=True, env={
+        'PATH': f'{tmp_path}:{os.environ["PATH"]}', 'TAG': tag, 'ANCESTOR': ancestor, 'GATE': str(gate),
+        'CALLS': str(calls)})
+    assert (result.returncode == 0) is passes
+    assert calls.exists() is compared
+    if compared:
+        assert calls.read_text().strip() == ancestor
+    assert ('::warning::' in result.stdout) is (not tag)
