@@ -996,13 +996,17 @@ async function checkRequestListFollowsPatient() {
 }
 async function checkRequestSearchTarget() {
   const run = code => vm.runInContext(code, sandbox), view = document.getElementById("panel-view");
-  const {api} = sandbox, state = run("state"), saved = state.openPatient;
-  const target = {id: 8, project: 102, current: () => true, back: () => run("el")("button", "検索結果に戻る")};
+  const {api, openLinkedPatient} = sandbox, state = run("state"), saved = state.openPatient;
+  const bar = document.getElementById("open-search-all");
   const item = {request_id: 8, project_id: 102, title: "合成の依頼", status: "done", updated_at: 1793491200};
   const pair = {project_id: 101, project_ids: [101, 102]};
-  const open = () => run("openRequestsPanel")(101, "open", false, target);
+  const hit = {source: "requests", project_id: 102, request_id: 8, status: "open"};
+  const open = () => run("searchHitAction")(hit)();
   state.openPatient = pair;
   try {
+    run("installCareSearch()");
+    bar.rememberSearch("合成", "all", "relevance", run("searchHitKey")(hit));
+    sandbox.openLinkedPatient = project => {assert.equal(project, 102);};
     const query = [];
     let items = [item];
     sandbox.api = async (kind, opts) => {
@@ -1014,10 +1018,15 @@ async function checkRequestSearchTarget() {
     assert.match(content(view), /検索後に状態が変わりました/);
     assert.match(content(view), /合成の依頼/);
     assert.ok(button(view, "「完了」の依頼一覧"));
-    assert.ok(button(view, "検索結果に戻る"));
+    const back = view.querySelector(".care-search-back");
+    assert.equal(back.tagName, "button");
+    assert.match(content(back), /検索結果に戻る/);
+    assert.equal(typeof back.onclick, "function");
     assert.ok(view.querySelector(".request-edit"));
+    bar.takeSearch();
     items = [{...item, source_state: "source_missing"}];
     await open();
+    assert.equal(view.querySelector(".care-search-back"), null);
     assert.match(content(view), /編集できません/);
     assert.equal(view.querySelector(".request-edit"), null);
     for (items of [[], [{...item, project_id: 101}], [{...item, request_id: 9}], [item, item]]) {
@@ -1028,11 +1037,14 @@ async function checkRequestSearchTarget() {
     let finish;
     sandbox.api = () => new Promise(resolve => {finish = resolve;});
     const pending = open();
+    await tick();
     state.openPatient = {project_id: 101};
     finish({...pair, items: [item]});
     await pending;
     assert.doesNotMatch(content(view), /合成の依頼/);
   } finally {
+    bar.takeSearch();
+    sandbox.openLinkedPatient = openLinkedPatient;
     state.openPatient = saved;
     sandbox.api = api;
   }
