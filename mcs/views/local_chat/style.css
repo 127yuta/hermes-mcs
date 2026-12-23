@@ -390,7 +390,8 @@ button.chip:hover { filter: brightness(.96); }
   padding: 8px; border: 1px solid var(--line); border-radius: var(--radius);
   background: var(--bg); color: var(--ink); box-shadow: 0 12px 36px #00000029;
 }
-.hc-actor { display: grid; gap: 6px; margin: 0; padding: 6px 6px 10px; font-size: var(--fs-xs); font-weight: 650; color: var(--ink-2); }
+.hc-actor, .account-identity { display: grid; gap: 6px; margin: 0; padding: 6px 6px 10px; font-size: var(--fs-xs); font-weight: 650; color: var(--ink-2); }
+.account-identity strong { color: var(--ink); font-size: var(--fs); overflow-wrap: anywhere; }
 .hc-actor select { width: 100%; min-height: 44px; padding: 7px 10px; border-color: var(--line-strong); background: var(--bg); color: var(--ink); font-size: var(--fs-sm); }
 .account-menu-divider { height: 1px; margin: 0 0 6px; background: var(--line); }
 .hc-account-menu > button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 8px 12px; border-radius: var(--radius-sm); text-align: left; font-size: var(--fs-sm); font-weight: 600; }

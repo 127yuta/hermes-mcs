@@ -1288,6 +1288,8 @@ async function checkScreenRegistryAndHash() {
   assert.equal(byId("hc-actor").closest("label").parentElement.className, "hc-account-menu", "operator choice lives in the account menu");
   run('hc.resident = true; hc.user = {staff_id: 2, name: "合成 看護師"}; hc.device = {mode: "personal"}; updateAccountMenu()');
   assert.equal(byId("hc-account-name").textContent, "合成 看護師");
+  assert.equal(byId("hc-current-staff").hidden, false);
+  assert.match(content(byId("hc-current-staff")), /利用中の職員　職員ID 2\n合成 看護師/);
   assert.equal(byId("account-login").hidden, false, "personal devices keep login settings in the account menu");
   assert.equal(byId("account-logout").hidden, false, "signed-in staff can always find logout in the account menu");
   assert.equal(byId("account-logout").children.at(-1).textContent, "ログアウト");
@@ -1295,6 +1297,8 @@ async function checkScreenRegistryAndHash() {
   assert.equal(byId("account-logout").children.at(-1).textContent, "職員切替", "shared terminals label the same lock action honestly");
   assert.equal(byId("account-login").hidden, true, "shared terminals keep one staff-switch action rather than duplicate login settings");
   run('hc.resident = false; hc.user = null; hc.device = null; updateAccountMenu()');
+  assert.equal(byId("hc-current-staff").hidden, true);
+  assert.doesNotMatch(content(byId("hc-current-staff")), /合成 看護師/);
   const disabledBefore = byId("hc-actor").disabled;
   byId("hc-actor").disabled = false;
   byId("board-expand").click();
@@ -1420,7 +1424,12 @@ async function checkScreenRegistryAndHash() {
   await run('setScreen("visits", {date: "2026-12-04"})');
   const initialWide = run("hc.officeWide");
   run("hc.officeWide = true");
-  await run('setScreen("office", {section: "closing"})');
+  byId("account-settings").focus();
+  const opening = run('openMenuScreen("office", {section: "closing"})');
+  assert.equal(document.activeElement, byId("patient-name"), "leave the closing menu when navigation starts");
+  byId("refresh").focus();
+  await opening;
+  assert.equal(document.activeElement, byId("refresh"), "a delayed screen never takes back focus");
   assert.equal(params().get("section"), "closing", "the office link names the screen just opened");
   assert.equal(byId("panel-view").querySelector(".office-switch").querySelector("select").value, "closing");
   assert.equal(byId("panel-view").querySelector(".tabs").children.length, 9, "navigation also works without a staff session");

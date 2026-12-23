@@ -2114,11 +2114,7 @@ function navButton(definition) {
   button.prepend(icon(primaryIcons[definition.key] || "notes"));
   const badge = navBadge(definition.key);
   if (badge) button.append(badge);
-  button.onclick = () => {
-    const shown = setScreen(definition.key, definition.key === "patients" && hc.enabled ? {directory: true} : {});
-    $("patient-name").focus({preventScroll: true});
-    return shown;
-  };
+  button.onclick = () => openMenuScreen(definition.key, definition.key === "patients" && hc.enabled ? {directory: true} : {});
   return button;
 }
 // Group only the screens that passed the registry's visibility checks. A single choice stays one tap away.
@@ -2182,7 +2178,7 @@ function accountDisplayName() {
   if (hc.user?.name) return hc.user.name;
   if (hc.actor) {
     const person = hc.staff.find(staff => staff.staff_id === hc.actor);
-    if (person) return person.name;
+    if (person) return staffOptionLabel(person);
   }
   return "操作者";
 }
@@ -2199,6 +2195,13 @@ function updateAccountMenu() {
   const actor = $("hc-actor");
   const row = actor?.closest("label");
   if (row) row.hidden = Boolean(hc.resident);
+  const identity = $("hc-current-staff");
+  identity.hidden = account.hidden || !(hc.resident && hc.user?.name);
+  identity.replaceChildren();
+  if (!identity.hidden) {
+    const id = hc.user.staff_id;
+    identity.append(el("span", Number.isSafeInteger(id) ? `利用中の職員　職員ID ${id}` : "利用中の職員"), el("strong", name));
+  }
   const shared = typeof isSharedPC === "function" && isSharedPC();
   $("account-login").hidden = shared || !(hc.resident && hc.user && hc.device);
   const logout = $("account-logout");
@@ -2211,13 +2214,8 @@ function updateAccountMenu() {
 }
 
 function openMenuScreen(key, options) {
-  const shown = setScreen(key, options);
-  const view = hc.view, focus = document.activeElement;
-  Promise.resolve(shown).then(() => {
-    if (view === hc.view && hc.mode === key && document.activeElement === focus) {
-      $("patient-name").focus({preventScroll: true});
-    }
-  }, fail);
+  const shown = setScreen(key, {...options, focusHeading: true});
+  Promise.resolve(shown).catch(fail);
   return shown;
 }
 function installAccountMenu() {
@@ -3097,6 +3095,8 @@ function setScreen(key, options = {}) {
   }
   else if (!keep && (kind === "hc" || kind === "unified")) listed = loadHcPatients({position}).catch(fail);
   const shown = definition.show({...options, project});
+  // Move out of the closing menu once navigation is allowed. A late read must not steal focus.
+  if (options.focusHeading) $("patient-name").focus({preventScroll: true});
   // A unified directory is independent of the explicit room verified by openRoomTarget.
   // A linked action must run as soon as that room opens, before a later action can replace it.
   // In an MCS-only list the list read itself selects the room, so it must still finish first.

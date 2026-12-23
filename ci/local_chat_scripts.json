@@ -3277,6 +3277,7 @@
      "recordForm",
      "requiredField",
      "restrictToActor",
+     "staffOptionLabel",
      "visitActualText"
     ],
     "clinical.js": [
