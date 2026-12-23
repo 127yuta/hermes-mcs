@@ -1669,9 +1669,7 @@ function postStampNotes(row, detailed, footer, readProblemShown) {
   if (actors.state === "complete" && actors.observed_at != null && !mismatch && !stamps.refresh_failed && items.length) {
     const first = items.find(actor => !actor.self && actor.name?.trim()) || items[0];
     const name = first.self ? "自分" : first.name?.trim() || "氏名不明";
-    const preview = el("span", null, "stamp-people-preview", el("span", name));
-    if (items.length > 1) preview.append(el("span", `ほか${items.length - 1}件`));
-    summary.append(preview);
+    summary.append(stampPeoplePreview(name, items.length));
   }
   // Keep long lists off the unopened cards without asking readers to open a different screen.
   if (detailed || items.length <= 12) notes.append(...stampDetail(stamps, items));
@@ -1681,6 +1679,11 @@ function postStampNotes(row, detailed, footer, readProblemShown) {
     notes.append(...stampDetail(stamps, items));
   };
   return [notes];
+}
+function stampPeoplePreview(name, count) {
+  const preview = el("span", null, "stamp-people-preview", el("span", name));
+  if (count > 1) preview.append(el("span", `ほか${count - 1}件`));
+  return preview;
 }
 function stampDetail(stamps, items = stamps.actors?.items || []) {
   if (stamps.state === "invalid") return [el("p", "スタンプの記録を読み取れませんでした。", "post-note state-note")];

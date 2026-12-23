@@ -3224,6 +3224,10 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 .collab-quick-tokens { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 .collab-reactions { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin: 4px 0 6px; }
 .collab-reactions .help-bubble { white-space: pre-line; overflow-y: auto; }
+.collab-reaction-people { min-width: 0; max-width: 100%; font-size: var(--fs-sm); }
+.collab-reaction-people[open] { flex: 1 0 100%; }
+.collab-reaction-people .kv { margin-block: 0 4px; padding-block: 6px; font-size: inherit; }
+.collab-reaction-people .kv dd { overflow-wrap: anywhere; }
 .collab-reactions[aria-busy="true"] .collab-reaction-btn { cursor: progress; opacity: .7; }
 .collab-reaction-btn .icon { width: 13px; height: 13px; margin-inline-end: 2px; }
 .reaction-feedback:not(:empty) {

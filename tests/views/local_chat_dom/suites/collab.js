@@ -1030,6 +1030,20 @@ async function checkTenantCollabAndNotifications() {
 
     // Zero-GET reaction stamp update
     const stampBtn = findBtn(panelView, "承知");
+    assert.equal(stampBtn.parentNode.querySelector(".collab-reaction-people"), null);
+    const replyReactions = run("buildReactionBar")({parent_id: 501, reactions: [
+      {kind: "thanks", count: 2, mine: false, actors: ["合成花子", "合成次郎"]},
+      {kind: "working", count: 1, mine: false, actors: ["合成花子"]},
+    ]});
+    const people = replyReactions.querySelector(".collab-reaction-people");
+    assert.equal(people.tagName, "details");
+    assert.equal(people.open, false);
+    assert.match(content(people.querySelector("summary")), /押した人.*合成花子.*ほか2件/s);
+    assert.match(content(people.querySelector("dl")), /感謝 2.*合成花子、合成次郎.*対応中 1.*合成花子/s);
+    const incomplete = run("buildReactionBar")({reactions: [{kind: "checked", count: 2, actors: ["合成花子"]}]});
+    assert.match(content(incomplete.querySelector(".collab-reaction-people")), /未取得/);
+    assert.equal(incomplete.querySelector(".stamp-people-preview"), null);
+    assert.doesNotMatch(content(incomplete), /合成花子/);
     await Promise.all([stampBtn.onclick(), stampBtn.onclick()]);
     assert.equal(stampCalls, 1, "a busy reaction bar must ignore repeated clicks");
     assert.equal(listCalls, 1, "reaction stamp must not refetch the full message list");
@@ -1037,8 +1051,12 @@ async function checkTenantCollabAndNotifications() {
     const stamped = findBtn(panelView, "承知 1");
     assert.equal(stamped.getAttribute("aria-pressed"), "true");
     assert.match(content(stamped.parentNode.querySelector(".help-bubble")), /承知.*合成太郎/);
+    const stampPeople = stamped.parentNode.querySelector(".collab-reaction-people");
+    assert.match(content(stampPeople.querySelector("summary")), /押した人.*合成太郎/s);
     await stamped.onclick();
     assert.equal(stamped.disabled, true);
+    assert.match(content(stampPeople.querySelector("summary")), /押した人（更新前）/);
+    assert.equal(stamped.parentNode.querySelector(".stamp-people-preview"), null);
     assert.ok(findBtn(stamped.parentNode, "再読み込み"));
     await stamped.onclick();
     assert.equal(stampCalls, 2, "never toggle an uncertain result again");

@@ -326,6 +326,7 @@
     "staleBand",
     "stampDetail",
     "stampIncomplete",
+    "stampPeoplePreview",
     "startPatientReads",
     "startupHashParams",
     "state",
@@ -4954,6 +4955,7 @@
     "buildTaskEditForm",
     "collabChanged",
     "collabListReads",
+    "collabReactionPeople",
     "collabRecordLinks",
     "collabSearchMatches",
     "collabState",
@@ -4994,6 +4996,7 @@
      "chip",
      "el",
      "icon",
+     "kv",
      "postTime",
      "readProblem",
      "reviewAction",
@@ -5003,9 +5006,11 @@
      "tabs"
     ],
     "app.js": [
+     "acquisitionLabel",
      "api",
      "patientApi",
-     "shell"
+     "shell",
+     "stampPeoplePreview"
     ],
     "record_forms.js": [
      "RESEND_WINDOW_MS",

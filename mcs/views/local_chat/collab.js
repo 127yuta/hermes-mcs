@@ -110,6 +110,7 @@ function getActorMessageDraft(actor = hc.actor) {
 function isUserEditingInsideList(container) {
   const listHost = container?.querySelector?.(".collab-list");
   if (!listHost) return false;
+  if (listHost.querySelector(".collab-reaction-people[open]")) return true;
   if (listHost.querySelector(".collab-edit-form")) return true;
   for (const box of listHost.querySelectorAll?.("textarea") || []) {
     if (box.value?.trim()) return true;
@@ -609,19 +610,34 @@ function reactionMatches(data, request, actor) {
   return mine === request.active;
 }
 
-function buildReactionBar(message, reload) {
+function collabReactionPeople(groups, open) {
+  const summary = el("summary", null, null, el("span", "押した人", "stamp-people-label"));
+  const complete = groups.every(entry => entry.people);
+  if (complete) {
+    const count = groups.reduce((sum, entry) => sum + entry.count, 0);
+    summary.append(stampPeoplePreview(groups[0].people[0], count));
+  } else summary.append(chip("一部の名前は" + acquisitionLabel("not_fetched"), "warn"));
+  const lines = groups.map(({label, count, people}) =>
+    [label + " " + count, people ? people.join("、") : "名前は" + acquisitionLabel("not_fetched")]);
+  return el("details", null, "stamp-actors collab-reaction-people", {open}, summary, kv(lines));
+}
+
+function buildReactionBar(message, reload, peopleOpen = false) {
   const actor = hc.actor;
-  const byKind = new Map((message.reactions || []).map(r => [r.kind, r]));
+  const byKind = new Map((message.reactions || []).map(r => [r?.kind, r]));
   const bar = el("div", null, "collab-reactions", {role: "group", "aria-label": "リアクションスタンプ"});
   const feedback = el("span", "", "reaction-feedback", {role: "status"});
   const live = () => bar.isConnected && actor === hc.actor;
-  const summary = [];
+  const summary = [], groups = [];
   const buttons = [];
   for (const [kind, label] of REACTION_CATALOG) {
     const entry = byKind.get(kind);
-    const count = entry?.count || 0;
+    const count = Number.isSafeInteger(entry?.count) && entry.count > 0 ? entry.count : 0;
     const mine = Boolean(entry?.mine);
-    const names = count ? label + "　" + entry.actors.join("、") : "";
+    const people = count && Array.isArray(entry.actors) && entry.actors.length === count &&
+      entry.actors.every(name => typeof name === "string" && name.trim()) ? entry.actors : null;
+    if (count) groups.push({label, count, people});
+    const names = people ? label + "　" + people.join("、") : "";
     if (names) summary.push(names);
     const btn = el("button", null, "collab-reaction-btn" + (mine ? " is-mine" : "") + (count ? " has-count" : ""),
       mine ? icon("check") : null, el("span", count ? label + " " + count : label), {
@@ -641,7 +657,7 @@ function buildReactionBar(message, reload) {
               return;
             }
             message.reactions = res.reactions;
-            const next = buildReactionBar(message, reload);
+            const next = buildReactionBar(message, reload, Boolean(bar.querySelector(".collab-reaction-people")?.open));
             const focus = buttons.indexOf(document.activeElement);
             replaceNodeInPlace(bar, next);
             if (focus >= 0) next.children[focus]?.focus({preventScroll: true});
@@ -652,6 +668,11 @@ function buildReactionBar(message, reload) {
               return;
             }
             for (const other of buttons) other.disabled = true;
+            const old = bar.querySelector(".collab-reaction-people");
+            if (old) {
+              old.querySelector(".stamp-people-label").textContent = "押した人（更新前）";
+              old.querySelector(".stamp-people-preview")?.remove();
+            }
             const retry = el("button", null, "text-button", icon("refresh"), el("span", "再読み込み"), {
               type: "button", onclick: async () => {
                 if (!live() || retry.disabled) return;
@@ -680,7 +701,9 @@ function buildReactionBar(message, reload) {
   if (!message.parent_id && message.author_staff_id !== actor && !message.acked_by_me) {
     summary.push("確認の記録は「確認しました」から。");
   }
-  bar.append(actionHelp("リアクションと確認", summary.join("\n")), feedback);
+  bar.append(actionHelp("リアクションと確認", summary.join("\n")));
+  if (groups.length) bar.append(collabReactionPeople(groups, peopleOpen));
+  bar.append(feedback);
   return bar;
 }
 
