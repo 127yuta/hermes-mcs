@@ -660,7 +660,8 @@ def _build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LI
                              ("unverified", "unverified_medications", 20),
                              ("planned", "planned_medications", 10)):
         rows = [{"name": fact["reported"]["name"],
-                 "dose": None if fact.get("dose_is_daily_total") else fact["reported"].get("dose"),
+                 **({"dose_scope": "daily", "daily_dose": fact["reported"]["dose"], "dose": None}
+                    if fact.get("dose_scope") == "daily" else {"dose": fact["reported"].get("dose")}),
                  "last": fact["posted_at"],
                  **{f: fact["reported"][f] for f in ("route", "freq", "prn", "ref") if f in fact["reported"]}}
                 for fact in med_state.values() if _med_bucket(fact, groups[fact["id"]]) == bucket][:cap]

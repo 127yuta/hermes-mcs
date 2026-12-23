@@ -99,9 +99,10 @@ def test_daily_amount_does_not_enter_the_single_dose_field(legacy, amount):
     context = (body, None, "patient")
     confirmed, unverified = structured_view._med_entries(llm, v1, context=context)
     label = (unverified if legacy else confirmed)[0][0]
-    assert "1回量要確認" in label and "15mg" not in label
+    assert "（1日量 15mg）" in label and label.count("15mg") == 1
     row, = post_summary._med_rows(llm, v1, context)
-    assert "1回量要確認" in row.fields["display_name"] and "dose" not in row.fields
+    assert "（1日量 15mg）" in row.fields["display_name"] and "dose" not in row.fields
+    assert row.fields["daily_dose"] == "15mg" and row.fields["dose_scope"] == "daily"
     if not legacy:
         assert row.fields["freq"] == "1日3回"
     fact = clinical_state_fact({"body_text": body}, item, "medications")

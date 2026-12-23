@@ -780,6 +780,6 @@ def clinical_state_fact(message, item, category, source="extract_llm"):
             or span and name_span is None):
         temporal["unknown"] = True
     if dose_issue == "daily_total":
-        fact["dose_is_daily_total"] = True
+        fact["dose_scope"] = "daily"
     fact["temporal"] = temporal
     return fact

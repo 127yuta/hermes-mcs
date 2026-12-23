@@ -166,8 +166,9 @@ def _written_as_daily_total(wanted, prefix, tail, surface=None):
     分N, and an amount written onto the drug name (a product strength), stay undecided."""
     if re.match(r"1日|一日", wanted):
         return False  # the value itself already says it is a daily amount
-    if re.search(r"(?<![0-9月/十週])(?:1日|一日)$", prefix):
-        return True
+    if (re.search(r"(?:mg|μg|mcg|g)$", wanted)
+            and re.match(r"\s*(?:[0-9.]+\s*)?(?:錠|カプセル|包)", tail)):
+        return False  # 5mg錠を3錠: a product strength beside its count
     if re.search(r"(?:(?<![0-9])1日|一日)(?:の)?(?:総量|合計|量)(?:は|が|で|として|:)?$"
                  r"|(?<![0-9])日量(?:は|が|で|として|:)?$", prefix):
         return True
@@ -176,7 +177,7 @@ def _written_as_daily_total(wanted, prefix, tail, surface=None):
         return True
     # 10月1日に15mgへ増量 is a calendar date, and 1日に15mgへ変更 may be one.
     dated = re.match(r"\s*(?:を|へ|に|から|で)?\s*(?:増量|減量|変更|開始|再開|投与開始|処方)", tail)
-    if re.search(r"(?<![0-9月/十週])(?:1日|一日)に$", prefix) and not counted and not dated:
+    if re.search(r"(?<![0-9月/十週])(?:1日|一日)に?$", prefix) and not counted and not dated:
         return True
     if (re.match(r"(?:1回|一回|毎回|各)", wanted)
             or re.search(r"(?:1回|一回|毎回|各)(?:量)?(?:に|は|が|:)?(?:[0-9.]+(?:mg|μg|mcg|g))?$", prefix)):
@@ -189,7 +190,8 @@ def _written_as_daily_total(wanted, prefix, tail, surface=None):
     if re.match(joint + r"(?:(?:1日|一日)\s*(?:に\s*)?)?[2-6]\s*回\s*(?:に\s*分け|分割|に\s*分割)", tail):
         return True
     name = re.sub(r"\s+", "", unicodedata.normalize("NFKC", surface).casefold()) if isinstance(surface, str) else None
-    if name and re.search(re.escape(name) + r"(?:" + MED_FORMS + r")?$", prefix):
+    if name and (re.search(re.escape(name) + r"(?:" + MED_FORMS + r")?$", prefix)
+                 or (prefix + wanted).endswith(name)):
         return False
     # 5mg分3か月 and 5mg分3錠 count a supply, so only a word that can follow a dosing schedule qualifies.
     divided = r"分\s*[2-6](?!か月|\.[0-9])(?=$|\W|[ぁ-ん朝昼夕就眠毎食内服経継処投開変増減追])"
@@ -206,6 +208,7 @@ def _daily_total(value, assertion, *, surface):
     # Map only the ends of matching amounts back to the spaced text. No
     # regex is compiled from an arbitrarily long value in a stored record.
     boundary = r"[0-9.]" if wanted[-1] in "0123456789." else r"[a-zμµ/%]"
+    found = False
     start = seen = end = 0
     while (at := compact.find(wanted, start)) >= 0:
         start = at + len(wanted)
@@ -216,9 +219,10 @@ def _daily_total(value, assertion, *, surface):
         while seen < start:
             seen += not written[end].isspace()
             end += 1
-        if _written_as_daily_total(wanted, compact[:at], written[end:], surface):
-            return True
-    return False
+        if not _written_as_daily_total(wanted, compact[:at], written[end:], surface):
+            return False
+        found = True
+    return found
 
 
 def medication_dose_issue(item, body):
@@ -233,10 +237,10 @@ def medication_dose_issue(item, body):
     if body is None and isinstance(quote, str):
         body, span = quote, None
     clause = _stored_medication_clause(body, name, quote, span)
-    if clause and _daily_total(dose, clause, surface=name):
-        return "daily_total"
     if clause and medication_dose_unrecorded(clause, surface=name):
         return "unrecorded"
+    if clause and _daily_total(dose, clause, surface=name):
+        return "daily_total"
     return None
 
 

@@ -10,8 +10,12 @@ from mcs_util import search_fold
 def medication_display_fields(item, *, body=None):
     """Give grouped and legacy views the same dose label and the same structured fields."""
     issue = clinical_medication_text.medication_dose_issue(item, body)
+    daily = item.get("daily_dose") if item.get("dose_scope") == "daily" else None
     if issue == "daily_total":
-        return {"name": item["name"], "display_name": f"{item['name']}（1回量要確認）"}
+        daily = item["dose"]
+    if daily and issue != "unrecorded":
+        return {"name": item["name"], "display_name": f"{item['name']}（1日量 {daily}）",
+                "dose_scope": "daily", "daily_dose": daily}
     return {**{key: item[key] for key in ("name", "dose") if item.get(key) not in (None, "")},
             "display_name": _medication_label(item, issue)}
 
