@@ -1,0 +1,72 @@
+"""Synthetic edits change one property at a time to check correction specificity."""
+import unittest
+
+from clinical_measurement_review import review_vitals
+import extract_validation
+
+
+class VitalComparison(unittest.TestCase):
+    def test_explicit_correction_is_an_alternative_with_original_offsets(self):
+        for label, before, after, unit, old, new in (
+                ("体温", "３８．５", "３６．５", "℃", {"bt": 38.5}, {"bt": 36.5}),
+                ("脈拍", "72", "82", "回/分", {"hr": 72}, {"hr": 82}),
+                ("呼吸数", "20", "16", "回／分", {"rr": 20}, {"rr": 16}),
+                ("ＳｐＯ２", "93", "96", "％", {"spo2": 93}, {"spo2": 96}),
+                ("血糖", "100", "120", "mg/dL", {"bs": 100}, {"bs": 120}),
+                ("血圧", "132/80", "120/75", "mmHg", {"sbp": 132, "dbp": 80}, {"sbp": 120, "dbp": 75}),
+                ("血圧", "１３２／８０", "１２０／８０", "", {"sbp": 132, "dbp": 80}, {"sbp": 120, "dbp": 80})):
+            for link, end in (("ではなく、", "です"), ("は誤り。正しくは", ""), ("から", "に訂正しました"),
+                              ("、正しくは" + label, "")):
+                body = f"本人の{label}は{before}{unit}{link}{after}{unit}{end}。"
+                with self.subTest(body=body):
+                    prior = old.copy()
+                    review, = review_vitals(body, old)
+                    self.assertEqual(review.decision, "correction")
+                    self.assertEqual(review.candidate.numbers, tuple(new.values()))
+                    self.assertEqual(body[slice(*review.candidate.span)], after)
+                    self.assertEqual(body[slice(*review.superseded.span)], before)
+                    self.assertEqual(old, prior)
+                    self.assertEqual(review_vitals(body, new)[0].decision, "supported")
+                    self.assertEqual(review_vitals(body, {})[0].decision, "missing")
+
+    def test_approved_validation_is_still_separate(self):
+        body = "訂正します。本人の体温は38.5℃ではなく、36.5℃です。"
+        old = {"vitals": {"bt": 38.5}}
+        self.assertEqual(extract_validation.validate(old, body)["vitals"], old["vitals"])
+        self.assertEqual(review_vitals(body, old["vitals"])[0].candidate.numbers, (36.5,))
+        self.assertEqual(old, {"vitals": {"bt": 38.5}})
+
+    def test_wrong_scope_unit_or_ambiguity_never_supplies_a_number(self):
+        statement = "体温は38.5℃ではなく、36.5℃。"
+        for body in ("家族の" + statement, "昨日の" + statement, "体温計が故障。" + statement,
+                     statement + "訂正を取り消します。", statement + "体温は37.5℃。", statement * 2,
+                     "体温は38.5℃は誤り。正しくは母の体温36.5℃。", "体温38.5℃。測定値は誤り。",
+                     "体温38.5℃から36.5℃に低下。", "体温は38.5mgです。", "体温38.5錠。", "体温38.5℃台。",
+                     "体温38.5℃以上。", "体温38.5℃〜39℃。", "体温は38.5℃。体温は37.5℃。",
+                     *("体温38.5℃ではなく、" + tail for tail in (
+                         "36.5℃なら連絡。", "36.5℃？", "36.5℃の予定です。", "36.5℃かもしれない。",
+                         "36.5mg。", "36.5%。", "36.5。", "36.5度。", "脈拍60回/分。", "99℃。", "36.5℃以下。"))):
+            with self.subTest(body=body):
+                review, = review_vitals(body, {"bt": 38.5})
+                self.assertEqual(review.decision, "hold")
+                self.assertIsNone(review.candidate)
+                self.assertFalse(review_vitals(body, {}))
+
+    def test_pressure_is_atomic_and_no_partial_or_foreign_reading_is_completed(self):
+        body = "血圧132/80ではなく120/75です。"
+        for raw in ({"sbp": 132}, {"sbp": 132, "dbp": 75}, {"sbp": 120, "dbp": 80},
+                    {"sbp": True, "dbp": 75}, {"sbp": 150, "dbp": 70}):
+            decision, = review_vitals(body, raw)
+            self.assertEqual((decision.decision, decision.candidate), ("hold", None))
+        for value in ("20/5", "70/95", "11/12", "120mg", "120", "120/75/60"):
+            self.assertFalse(review_vitals(body.replace("120/75", value), {}))
+
+    def test_independent_measurements_and_time_do_not_cancel_each_other(self):
+        for body, expected in (("本人の体温は36.5℃、脈拍は72回/分。", {"bt": 36.5, "hr": 72}),
+                               ("本人の体温は36.5℃。昨日の体温は38.5℃。", {"bt": 36.5}),
+                               ("本人の体温は36.5℃。家族の体温は38.5℃。", {"bt": 36.5}),
+                               ("血圧は132/80mmHg。脈拍は72回/分。", {"sbp": 132, "dbp": 80, "hr": 72})):
+            with self.subTest(body=body):
+                result = review_vitals(body, expected)
+                self.assertEqual({x.decision for x in result}, {"supported"})
+                self.assertEqual(len(result), len(expected) - ("sbp" in expected))
