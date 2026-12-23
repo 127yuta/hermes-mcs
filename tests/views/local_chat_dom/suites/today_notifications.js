@@ -432,6 +432,36 @@ async function checkCareSearch() {
     assert.equal(filters[1].disabled, true);
     await choose("all");
     assert.equal(filters[1].disabled, false);
+    // Expanding a group, then returning to this same response, restores its
+    // position and the particular control that opened the group.
+    output.scrollTop = 80;
+    output.querySelector(".search-filters").scrollLeft = 33;
+    await output.querySelector(".search-filter").onclick();
+    assert.equal(output.scrollTop, 0);
+    assert.equal(document.activeElement, filters[0]);
+    await output.querySelector(".search-reset").onclick();
+    assert.equal(output.scrollTop, 80);
+    assert.equal(output.querySelector(".search-filters").scrollLeft, 33);
+    assert.equal(document.activeElement, output.querySelector(".search-filter"));
+    assert.equal(reads.length, 3);
+    const cachedApi = sandbox.api;
+    sandbox.api = async () => ({items: [chat, {...chat, message_id: 101}], groups: [{source: "chat", count: 9, more: true}]});
+    output.scrollTop = 310;
+    await output.querySelector(".search-more").onclick();
+    assert.match(content(output.querySelector(".search-count")), /9件一致（上位2件を表示）/);
+    await output.querySelector(".search-reset").onclick();
+    assert.equal(document.activeElement, output.querySelector(".search-more"));
+    assert.equal(output.scrollTop, 310);
+    assert.doesNotMatch(content(output.querySelector(".search-count")), /上位/);
+    // A failed refresh must not bring back old matches through a filter.
+    sandbox.api = async () => {throw new Error("合成の失敗");};
+    await submit();
+    assert.ok(output.querySelector(".read-problem"));
+    await choose("tasks");
+    assert.ok(output.querySelector(".read-problem"));
+    sandbox.api = cachedApi;
+    await choose("all");
+    assert.equal(output.scrollTop, 0);
     const oldActorResult = output.querySelector(".search-hit");
     let finish;
     sandbox.api = () => new Promise(resolve => {finish = resolve;});

@@ -523,7 +523,8 @@ function searchResultSummary(data, count, retry, picked) {
     interrupted ? "時間内に検索を完了できませんでした。患者の範囲を絞るか、種類を選んでください。" :
     unavailable ? "対象の記録を検索できませんでした。" :
     notes.length ? "検索できた範囲では一致する記録がありません。" : "一致する記録はありません。";
-  const info = el("div", null, "search-summary", el("span", message, "search-count", {role: "status"}));
+  const limit = picked !== "all" && data.groups.some(g => g.more) ? "（上位" + data.items.length + "件を表示）" : "";
+  const info = el("div", null, "search-summary", el("span", message + limit, "search-count", {role: "status"}));
   if (notes.length) {
     const details = el("details", null, "search-coverage", el("summary", "検索範囲の詳細"), notes.map(note => el("p", note)));
     details.open = !count;
@@ -541,7 +542,7 @@ function searchResultGroup(group, rows, {terms, follow, filter, all}) {
   const heading = el("h3", label, "", el("span", count.toLocaleString("ja-JP"), "hit-count"));
   const bar = el("div", null, "search-group-head", heading);
   if (all && (more || rows.length > shown.length)) {
-    bar.append(el("button", count > 100 ? "上位100件を見る" : "すべて見る", "text-button", {type: "button", "aria-label": label + "の一致をさらに表示",
+    bar.append(el("button", count > 100 ? "上位100件を見る" : "すべて見る", "text-button search-more", {type: "button", "aria-label": label + "の一致をさらに表示",
       onclick: () => filter(source)}));
   }
   const items = el("ul", null, "search-hits", shown.map(row => searchHitRow(row, terms, follow)));
@@ -666,7 +667,10 @@ function careSearchSection(current, close = null) {
     }
     return search(true);
   }
-  group.onchange = chooseGroup;
+  group.onchange = () => {
+    if (broad && group.value !== "all") delete broad.position;
+    return chooseGroup();
+  };
   order.onchange = () => {
     broad = null;
     if (input.value.trim()) return search();
@@ -695,7 +699,22 @@ function careSearchSection(current, close = null) {
   function draw(data, terms, picked) {
     const shown = reads.follow(active);
     const open = (action, key) => shown() && follow(action, key);
-    const select = source => shown() && filter(source);
+    const all = picked === "all";
+    const restore = all && broad?.data === data ? broad.position : null;
+    if (restore) delete broad.position;
+    let chips, opener;
+    const select = (source, chip = false) => {
+      if (!shown()) return;
+      // Keep just the coordinates and control identity on this response. A new
+      // query, order, operator or patient scope discards them with the response.
+      if (all && broad?.data === data) {
+        broad.position = {source, chip, top: body.scrollTop, left: chips?.scrollLeft,
+          expanded: body.querySelector(".search-coverage")?.open};
+      }
+      group.focus({preventScroll: true});
+      if (!close && all) group.scrollIntoView({block: "nearest"});
+      return filter(source);
+    };
     const bySource = new Map();
     for (const item of data.items) {
       if (!bySource.has(item.source)) bySource.set(item.source, []);
@@ -703,13 +722,14 @@ function careSearchSection(current, close = null) {
     }
     const count = data.groups.reduce((n, g) => n + g.count, 0);
     const pages = [searchResultSummary(data, count, () => shown() && search(), picked)];
-    const all = picked === "all";
     if (all && bySource.size > 1) {
-      const chips = el("div", null, "search-filters", {role: "group", "aria-label": "結果の種類で絞り込む"});
+      chips = el("div", null, "search-filters", {role: "group", "aria-label": "結果の種類で絞り込む"});
       for (const source of bySource.keys()) {
         const {count} = data.groups.find(g => g.source === source);
-        chips.append(el("button", CARE_SEARCH_GROUPS[source], "search-filter", {type: "button", onclick: () => select(source)},
-          el("span", count.toLocaleString("ja-JP"))));
+        const chip = el("button", CARE_SEARCH_GROUPS[source], "search-filter", {type: "button", onclick: () => select(source, true)},
+          el("span", count.toLocaleString("ja-JP")));
+        chips.append(chip);
+        if (restore?.chip && restore.source === source) opener = chip;
       }
       pages.push(chips);
     } else if (!all) {
@@ -717,11 +737,20 @@ function careSearchSection(current, close = null) {
     }
     for (const [source, rows] of bySource) {
       const group = data.groups.find(g => g.source === source);
-      pages.push(searchResultGroup(group, rows, {terms, follow: open, filter: select, all}));
+      const section = searchResultGroup(group, rows, {terms, follow: open, filter: select, all});
+      pages.push(section);
+      if (restore?.source === source && !restore.chip) opener = section.querySelector(".search-more");
     }
     if (!count && data.groups.some(g => !g.problem)) pages.push(el("p", "検索語を短くするか、別の表記を試してください。", "hc-quiet search-zero"));
     body.replaceChildren(...pages);
-    body.scrollTop = 0;
+    const coverage = body.querySelector(".search-coverage");
+    if (coverage && restore?.expanded) coverage.open = true;
+    if (chips && restore) chips.scrollLeft = restore.left;
+    body.scrollTop = restore?.top || 0;
+    if (opener) {
+      opener.focus({preventScroll: true});
+      opener.scrollIntoView({block: "nearest", inline: "nearest"});
+    }
   }
   function cached(q, picked) {
     if (broad?.q !== q || broad.order !== order.value) return null;
@@ -748,6 +777,7 @@ function careSearchSection(current, close = null) {
     lookup.cancel();
     const q = input.value.trim(), picked = group.value, sort = order.value;
     reads.cancel();
+    if (!reuse) broad = null;
     requested = q;
     clear.hidden = !input.value;
     submit.disabled = !q;
