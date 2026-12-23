@@ -1175,18 +1175,21 @@ def _preview_cloud_transfers(cfg, key_presence, transfer_status, semantic, shown
                                                    cloud_held, provider_registry.display_name(provider_registry.DEFAULT_PROVIDER)),
                                                transfer_status()))
     elif plan["in_flight_only"]:
-        _tell("  外部AI追加処理: 患者コンテキストの新規処理では送信しません。")
+        _tell(f"  外部AI追加処理: {cloud['mode']} / 選択したサービスのキーを確認できません。"
+              "患者コンテキストの新規処理では送信しません。")
     else:
         reason = ("この設定では外部へ送りません" if cloud["mode"] in ("off", "dry_run")
                   else "選択したサービスのキーを確認できないため、現在は外部へ送りません")
         _tell(f"  外部AI追加処理: {cloud['mode']} / {reason}。")
     if previous_providers:
         previous = "・".join(provider_registry.display_name(name) for name in previous_providers)
-        subject = "処理途中の患者コンテキストは"
         if plan["in_flight_only"]:
-            subject = "次の処理回でクラウド送信は再開しません。すでに実行中の患者コンテキストに限り"
-        _tell(f"  {subject}、開始時の提供元が{previous}なら、施設の許可と費用上限の範囲で、"
-              "引き続きその提供元に患者名を含む投稿本文・参考文脈を匿名化せず送信する場合があります。")
+            _tell("  次の処理回でクラウド送信は再開しません。すでに実行中の患者コンテキストに限り、"
+                  f"開始時の提供元が{previous}なら、施設の許可と費用上限の範囲で送信が続く場合があります。"
+                  "送信対象は患者名を含む投稿本文と参考文脈です。匿名化は行いません。")
+        else:
+            _tell(f"  処理途中の患者コンテキストは、開始時の提供元が{previous}なら、施設の許可と費用上限の範囲で、"
+                  "引き続きその提供元に患者名を含む投稿本文・参考文脈を匿名化せず送信する場合があります。")
     open_windows = [f"{label} {cloud[key]} まで" if key in cloud else f"{label}（期限なし）"
                     for label, key, route in (("保存済み投稿の再抽出", "reextract_backlog_until", "reextract"),
                                               ("意味解析の滞留分", "semantic_backlog_until", "semantic_backlog"))
