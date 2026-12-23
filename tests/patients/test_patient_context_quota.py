@@ -5,6 +5,7 @@ import sqlite3
 
 import pytest
 
+import inference_baseline
 import patient_context_quota as quota
 
 BASE = datetime(2026, 11, 7, 8, tzinfo=timezone(timedelta(hours=9))).timestamp()
@@ -417,6 +418,24 @@ def test_single_patient_clock_jump_recovers_from_any_later_write(db):
     admitted = reserve(db, 2, now=BASE + 100 + quota.INTERVAL)
     assert admitted["allowed"] and admitted["used"] == 1
     assert unresolved(db, future["artifact_id"]) == kept
+
+
+def test_a_comparison_copy_of_an_old_result_dates_the_record_at_the_copy_write(db, monkeypatch):
+    stamp = BASE - 20 * 86400
+    first = db.execute("INSERT INTO artifacts(kind,project_id,content,model,meta,created_at) "
+                       "VALUES('synthetic_overview',1,'{}','synthetic','{}',?)", (stamp,)).lastrowid
+    reserve(db, now=BASE + 10 * YEAR)
+    original = {"artifact_id": first, "kind": "synthetic_overview", "project_id": 1, "message_id": None,
+                "content": "{}", "model": "synthetic", "meta": "{}", "created_at": stamp}
+    monkeypatch.setattr(inference_baseline.time, "time", lambda: BASE + 100)
+    db.execute("BEGIN IMMEDIATE")
+    copy = inference_baseline.retain_tx(db, inference_baseline.OVERVIEW, 1, original)
+    db.commit()
+    assert copy["created_at"] == BASE + 100 and json.loads(copy["meta"])["created_at"] == stamp
+    # The copy is a later write like any other: it never dates the record back to the old result.
+    denied = quota.inspect(db, 1, key(2), now=BASE + 161)
+    assert denied["reason"] == "patient_context_generation_interval" and denied["used"] == 1
+    assert denied["next_at"] == BASE + 100 + quota.INTERVAL
 
 
 def test_later_write_refreshed_in_place_does_not_postpone_forever(db):
