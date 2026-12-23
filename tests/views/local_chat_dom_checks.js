@@ -18,10 +18,13 @@ const SUITES = [
   "sheet_pipeline", "visit_task_reviews", "day_overview", "route_planning",
 ];
 // What a suite needs from an earlier one when --suite runs it without the rest (page state its checks start from).
+// Chat checks restore the screen's stubbed patient list when they leave the deck.
+// Without it their cleanup waits for the low-level fetch stub indefinitely.
+const chatPrerequisites = ["patient_selection", "chat_screen"];
 const NEEDS = {
   visits: ["patient_selection"],
-  chat_workflow: ["patient_selection"], chat_channels: ["patient_selection"], chat_defects: ["patient_selection"],
-  chat_units: ["patient_selection"], chat_periods: ["patient_selection"], chat_focus: ["patient_selection"],
+  chat_workflow: chatPrerequisites, chat_channels: chatPrerequisites, chat_defects: chatPrerequisites,
+  chat_units: chatPrerequisites, chat_periods: chatPrerequisites, chat_focus: chatPrerequisites,
   stamps_requests: ["patient_selection", "facilities"], patient_board: ["patient_selection"],
   patient_records: ["facilities"], collab: ["patient_selection"],
 };
