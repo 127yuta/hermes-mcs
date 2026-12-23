@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "LLM稼働状況と解析の進み具合の追加で意味解析の承認が失効しない",
+  "summary": "「LLM稼働状況」と解析の進み具合の表示に伴う内部の変更で、承認済みの意味解析が止まらないようにしました。承認前の環境でも、保存済みの解析結果を引き続き利用できます。",
+  "upgrade": "この修正のための操作は不要です。",
+  "details": [
+    "版の表記を調べるSQLは、意味解析の候補指紋に入る箇所だけv1.5.1と同じ文字列に戻しました。古いSQLite向けに入れ子を浅くした形は、抽出の照合で引き続き使います。",
+    "LLMの稼働記録のファイル名を候補指紋の対象から外しました。保存場所と内容は変わりません。",
+    "解析の内容、モデル、取得範囲、通知、既読化、承認の条件は変わりません。"
+  ],
+  "meaning_contract": "unchanged",
+  "refs": ["mcs/core/inference_version.py", "mcs/core/extraction_predicates.py", "mcs/llm/admission/llm_availability.py"]
+}

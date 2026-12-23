@@ -80,11 +80,13 @@ def _circuit_lock(path):
 _HEALTH_SUCCESS_REFRESH_S = 60.0
 
 
-HEALTH_FILE = "llm_health.json"
+def health_path(data_dir):
+    # Not a module constant: those feed the semantic candidate fingerprint.
+    return data_dir / "llm_health.json"
 
 
 def llm_health_path(db):
-    return circuit_state_path(db).with_name(HEALTH_FILE)
+    return health_path(circuit_state_path(db).parent)
 
 
 def _finite_ts(value) -> float | None:

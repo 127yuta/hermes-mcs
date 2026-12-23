@@ -57,7 +57,7 @@ def status(handler, query):
         policy = cloud_llm_status.destinations(cfg, present, external_transfer.status(root), now)
     except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
         policy = None
-    endpoint = llm_availability.recorded_health(root / "data" / llm_availability.HEALTH_FILE)
+    endpoint = llm_availability.recorded_health(llm_availability.health_path(root / "data"))
     report = {"at": now, "local": health.get("local_activity"), "endpoint": endpoint, "keys": keys, "policy": policy,
               "cloud": None, "stops": None}
     try:
