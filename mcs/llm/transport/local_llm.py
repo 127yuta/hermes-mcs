@@ -143,7 +143,7 @@ def wire_floor(prompt: str, max_tokens) -> float:
                + gen_tokens / WIRE_GEN_TOK_S, WIRE_TIMEOUT_CAP)
 
 
-# The smallest n_ctx this process saw in a /slots answer (None until one is
+# The smallest n_ctx in the last usable /slots answer (None until one is
 # read). It only ever lowers the output room and feeds the health mismatch
 # check; it never sizes prompts or chunks, so no stored result depends on it.
 _SLOT_CTX_SEEN: int | None = None
@@ -162,7 +162,7 @@ def _note_slot_ctx(answer) -> None:
     slots = answer
     if isinstance(answer, bytes | bytearray):
         try:
-            slots = json.loads(answer.decode("utf-8"))
+            slots = strict_json(answer.decode("utf-8"))
         except (UnicodeDecodeError, ValueError, RecursionError):
             return
     if not isinstance(slots, list) or not slots:
@@ -283,7 +283,9 @@ def scheduling_scope(data_root, *, realtime=False):
 def _request_turn(deadline, min_s, slot, *, held_slots=None):
     owned = _OWNED_TURN.get()
     if owned is not None:
-        yield owned
+        # A probe or an earlier request on this turn may have spent the
+        # remaining budget. Holding the lock does not extend a deadline.
+        yield owned if deadline is None or time.monotonic() + min_s < deadline else None
         return
     directory = os.environ.get(SCHEDULE_ENV)
     if directory:
@@ -444,7 +446,7 @@ def _slots_snapshot(endpoint: str, deadline: float | None, request=None):
             probe_urls(endpoint)[1], "GET", None, 2, deadline)
         if status != 200 or len(raw) > bounded_http.MAX_RESPONSE_BYTES:
             return None
-        slots = json.loads(raw.decode("utf-8"))
+        slots = strict_json(raw.decode("utf-8"))
     except Exception:
         return None
     if not isinstance(slots, list) or not slots:
@@ -487,16 +489,36 @@ def probe_status(endpoint: str, deadline: float | None = None, request=None) -> 
     return out
 
 
-def _slots_idle(endpoint: str, deadline: float | None, request=None,
-                slot: int | None = None) -> bool:
+def slot_activity(endpoint: str, deadline: float | None, request=None) -> dict[int, bool] | None:
+    """Return physical slot states only for a single unambiguous observation.
+
+    Health counters can use anonymous rows. An admission or a retry decision
+    needs an integer id per row, with no aliases, duplicates or coerced flags.
+    """
     slots = _slots_snapshot(endpoint, deadline, request)
     if slots is None:
+        return None
+    activity = {}
+    for item in slots:
+        if not isinstance(item, dict):
+            return None
+        index, busy = item.get("id"), item.get("is_processing")
+        if (type(index) is not int or not 0 <= index < SLOT_COUNT
+                or index in activity or type(busy) is not bool):
+            return None
+        activity[index] = busy
+    return activity
+
+
+def _slots_idle(endpoint: str, deadline: float | None, request=None,
+                slot: int | None = None) -> bool:
+    activity = slot_activity(endpoint, deadline, request)
+    if activity is None:
         return False
     if slot is not None:
-        return any(isinstance(s, dict) and s.get("id") == slot
-                   and s.get("is_processing") is False for s in slots)
-    return all(isinstance(s, dict) and s.get("is_processing") is False
-               for s in slots)
+        return type(slot) is int and activity.get(slot) is False
+    # Reopening the broker needs proof for every physical slot.
+    return len(activity) == SLOT_COUNT and not any(activity.values())
 
 
 def _wait_slot_idle(request, endpoint: str, slot: int,
@@ -518,18 +540,15 @@ def _wait_slot_idle(request, endpoint: str, slot: int,
     idle = 0
     congested = False
     while idle < SLOT_WAIT_IDLE_SAMPLES and time.monotonic() < until:
-        slots = _slots_snapshot(endpoint, until, request=request)
-        if slots is None:
+        activity = slot_activity(endpoint, until, request)
+        if activity is None or type(slot) is not int or slot not in activity:
             idle = 0
         else:
-            idle = idle + 1 if any(
-                isinstance(s, dict) and s.get("id") == slot
-                and s.get("is_processing") is False for s in slots) else 0
+            idle = 0 if activity[slot] else idle + 1
             # a generation spans far longer than this post-failure wait, so
             # another slot still decoding now was already decoding while the
             # failed call ran — the only admissible congestion evidence
-            if any(isinstance(s, dict) and s.get("id") != slot
-                   and s.get("is_processing") is True for s in slots):
+            if any(busy for index, busy in activity.items() if index != slot):
                 congested = True
         if idle < SLOT_WAIT_IDLE_SAMPLES:
             if time.monotonic() + SLOT_WAIT_POLL_S >= until:
@@ -1538,10 +1557,9 @@ def probe_format_cached(endpoint: str, model: str, schema: dict | None, *,
             mode = admitted_probe_format(client_route, endpoint, model, schema, **kw)
         else:
             now = (clock or time.monotonic)()
-            slots = _slots_snapshot(endpoint, deadline, request_fn)
+            activity = slot_activity(endpoint, deadline, request_fn)
             key = (endpoint, model)
-            if slots is not None and len(slots) > 0 and all(isinstance(sl, dict)
-                                                            and sl.get("is_processing") is True for sl in slots):
+            if activity and all(activity.values()):
                 since = _probe_defer_since.setdefault(key, now)
                 if now - since < PROBE_DEFER_STARVATION_S:
                     # unobserved by choice: the caller defers exactly as it

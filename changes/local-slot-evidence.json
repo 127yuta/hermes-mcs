@@ -1,0 +1,9 @@
+{
+  "category": "fixed",
+  "title": "ローカル推論の実行枠と残り時間を再確認",
+  "summary": "重複した枠番号や不正な応答を空き・混雑の根拠から除きます。受付の再開には全3枠の空きを確認し、同じ枠で次の要求を送る前に残り時間を確かめます。",
+  "upgrade": "追加操作は不要です。モデル、実行枠の数と優先順位、クラウドへの送信条件、通知、既読化に変更はありません。",
+  "details": ["枠の取得に失敗した場合も、取得途中のロックを解放します。"],
+  "refs": ["mcs/llm/transport/local_llm.py", "mcs/llm/admission/llm_slot_schedule.py", "mcs/extract/llm/extract_llm_provider.py"],
+  "meaning_contract": "unchanged"
+}
