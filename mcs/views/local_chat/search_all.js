@@ -515,7 +515,7 @@ function searchCoverageText(coverage, picked) {
   return parts.length ? `検索できていない部分があります（${parts.join("、")}）。` : "";
 }
 
-function searchReadingNotes(data, picked) {
+function searchReadingNotes(data, picked, retryTypes) {
   const notes = [];
   if (data.missing?.includes("ledger")) notes.push("患者台帳や連絡・タスクを読み込めませんでした。");
   if (data.missing?.includes("snapshot")) notes.push("MCSの公開データを読み込めませんでした。");
@@ -526,31 +526,47 @@ function searchReadingNotes(data, picked) {
     unavailable: "利用できません", interrupted: "時間内に検索を完了できませんでした",
     incomplete: "未取得または確認できない情報があります", limited: "候補の一部を表示しています"
   })) {
-    const labels = data.groups.filter(g => g.problem === key).map(g => CARE_SEARCH_GROUPS[g.source]);
+    const labels = data.groups.filter(g => g.problem === key && !retryTypes.has(g.source)).map(g => CARE_SEARCH_GROUPS[g.source]);
     if (labels.length) notes.push(labels.join("・") + "は" + description + "。");
   }
   return notes;
 }
-function searchResultSummary(data, count, retry, picked) {
-  const notes = searchReadingNotes(data, picked);
+function searchResultSummary(data, count, {picked, groups, retry, filter}) {
+  const retryTypes = new Set(data.groups.filter(g => picked === "all" && g.problem === "interrupted" &&
+    groups.has(g.source)).map(g => g.source));
+  const notes = searchReadingNotes(data, picked, retryTypes);
+  const partial = notes.length || retryTypes.size;
   const interrupted = data.coverage?.scan_interrupted || data.groups.some(g => g.problem === "interrupted");
   const unavailable = data.groups.every(g => g.source === "screens" || g.problem === "unavailable") && notes.length;
   const total = count.toLocaleString("ja-JP") + "件";
-  const message = count ? (notes.length ? "確認できた範囲で" : "") + total + "一致" :
-    interrupted ? "時間内に検索を完了できませんでした。患者の範囲を絞るか、種類を選んでください。" :
+  const message = count ? (partial ? "確認できた範囲で" : "") + total + "一致" :
+    interrupted ? "時間内に検索を完了できませんでした。" :
     unavailable ? "対象の記録を検索できませんでした。" :
     notes.length ? "検索できた範囲では一致する記録がありません。" : "一致する記録はありません。";
   const limit = picked !== "all" && data.groups.some(g => g.more) ? "（上位" + data.items.length + "件を表示）" : "";
   const info = el("div", null, "search-summary", el("span", message + limit, "search-count", {role: "status"}));
-  if (notes.length) {
-    const details = el("details", null, "search-coverage", el("summary", "検索範囲の詳細"), notes.map(note => el("p", note)));
+  if (partial) {
+    const label = "検索範囲の詳細" + (retryTypes.size ? `（未完了${retryTypes.size}種類）` : "");
+    const details = el("details", null, "search-coverage", el("summary", label));
     details.open = !count;
+    if (retryTypes.size) {
+      const choices = el("div", null, "search-shortcuts", {role: "group", "aria-label": "未完了の種類を選んで再検索"});
+      for (const source of retryTypes) {
+        const name = CARE_SEARCH_GROUPS[source];
+        const button = el("button", name, "search-filter search-retry-kind", {type: "button",
+          "aria-label": name + "だけを検索し直す", onclick: () => filter(source, "retry")});
+        button.dataset.source = source;
+        choices.append(button);
+      }
+      details.append(el("p", "選んだ種類だけを検索し直せます。患者の範囲を絞る方法もあります。"), choices);
+    } else if (interrupted) details.append(el("p", "患者の範囲を絞ると、検索する記録を減らせます。"));
+    details.append(...notes.map(note => el("p", note)));
     if (interrupted || data.missing?.length || data.groups.some(g => g.problem === "unavailable" && g.source !== "drugs")) {
-      details.append(el("button", "検索し直す", "text-button", {type: "button", onclick: retry}));
+      details.append(el("button", retryTypes.size ? "全体を検索し直す" : "検索し直す", "text-button", {type: "button", onclick: retry}));
     }
     info.append(details);
   }
-  return info;
+  return {info, interrupted};
 }
 function searchResultGroup(group, rows, {terms, follow, filter, all}) {
   const {source, count, more} = group;
@@ -678,8 +694,7 @@ function careSearchSection(current, close = null) {
       }
     }
     const help = el("div", null, "search-guide", el("p", "空白で区切ると、すべての語を含む記録に絞れます。"),
-      group.value === "all" ? el("h3", "種類を選んで探す") : el("button", "すべての種類に戻る", "text-button",
-        {type: "button", onclick: () => filter("all")}), links);
+      group.value === "all" ? el("h3", "種類を選んで探す") : backToAll(reads.follow(active)), links);
     if (!close) help.append(el("p", "画面上部の「検索」からも開けます。", "hc-quiet"));
     body.replaceChildren(help);
   }
@@ -704,6 +719,13 @@ function careSearchSection(current, close = null) {
   function filter(source) {
     group.value = source;
     return chooseGroup();
+  }
+  function backToAll(valid) {
+    return el("button", "すべての種類に戻る", "text-button search-reset", {type: "button", onclick: () => {
+      if (!valid()) return;
+      group.focus({preventScroll: true});
+      return filter("all");
+    }});
   }
   function chooseGroup() {
     if (!active()) return;
@@ -750,15 +772,16 @@ function careSearchSection(current, close = null) {
     const shown = reads.follow(active);
     const open = (action, key) => shown() && follow(action, key);
     const all = picked === "all";
+    const dialog = box.closest(".care-search-dialog");
     const restore = all && broad?.data === data ? broad.position : null;
     if (restore) delete broad.position;
     let chips, opener;
-    const select = (source, chip = false) => {
+    const select = (source, origin = "more") => {
       if (!shown()) return;
       // Keep just the coordinates and control identity on this response. A new
       // query, order, operator or patient scope discards them with the response.
       if (all && broad?.data === data) {
-        broad.position = {source, chip, top: body.scrollTop, left: chips?.scrollLeft,
+        broad.position = {source, origin, top: body.scrollTop, dialogTop: dialog?.scrollTop, left: chips?.scrollLeft,
           typesOpen: chips?.classList.contains("is-expanded"),
           expanded: body.querySelector(".search-coverage")?.open};
       }
@@ -772,36 +795,43 @@ function careSearchSection(current, close = null) {
       bySource.get(item.source).push(item.source === "registered" ? {...item, generation: data.snapshot?.generation_id} : item);
     }
     const count = data.groups.reduce((n, g) => n + g.count, 0);
-    const info = searchResultSummary(data, count, () => shown() && search(), picked);
+    const {info, interrupted} = searchResultSummary(data, count, {picked, groups, filter: select,
+      retry: () => shown() && search()});
     const pages = [info];
     if (all && bySource.size > 1) {
       chips = el("div", null, "search-filters", {role: "group", "aria-label": "結果の種類で絞り込む"});
       for (const source of bySource.keys()) {
         const {count} = data.groups.find(g => g.source === source);
-        const chip = el("button", CARE_SEARCH_GROUPS[source], "search-filter", {type: "button", onclick: () => select(source, true)},
+        const chip = el("button", CARE_SEARCH_GROUPS[source], "search-filter", {type: "button", onclick: () => select(source, "chip")},
           el("span", count.toLocaleString("ja-JP")));
         chips.append(chip);
-        if (restore?.chip && restore.source === source) opener = chip;
+        if (restore?.origin === "chip" && restore.source === source) opener = chip;
       }
       pages.push(chips);
     } else if (!all) {
-      pages.push(el("button", "すべての種類に戻る", "text-button search-reset", {type: "button", onclick: () => select("all")}));
+      const back = backToAll(shown);
+      if (document.activeElement?.classList.contains("search-reset") && body.contains(document.activeElement)) opener = back;
+      pages.push(back);
     }
     for (const [source, rows] of bySource) {
       const group = data.groups.find(g => g.source === source);
       const section = searchResultGroup(group, rows, {terms, follow: open, filter: select, all});
       pages.push(section);
-      if (restore?.source === source && !restore.chip) opener = section.querySelector(".search-more");
+      if (restore?.origin === "more" && restore.source === source) opener = section.querySelector(".search-more");
     }
-    if (!count && data.groups.some(g => !g.problem)) pages.push(el("p", "検索語を短くするか、別の表記を試してください。", "hc-quiet search-zero"));
+    if (!count && !interrupted && data.groups.some(g => !g.problem)) {
+      pages.push(el("p", "検索語を短くするか、別の表記を試してください。", "hc-quiet search-zero"));
+    }
     body.replaceChildren(...pages);
     const coverage = body.querySelector(".search-coverage");
     if (coverage && restore?.expanded) coverage.open = true;
+    if (restore?.origin === "retry") opener = coverage?.querySelector(`.search-retry-kind[data-source="${restore.source}"]`);
     if (chips) {
       filterLayout = searchFilterLayout(chips, info, restore?.typesOpen);
       if (restore) chips.scrollLeft = restore.left;
     }
     body.scrollTop = restore?.top || 0;
+    if (dialog) dialog.scrollTop = restore?.dialogTop || 0;
     if (opener) {
       opener.focus({preventScroll: true});
       opener.scrollIntoView({block: "nearest", inline: "nearest"});
@@ -846,8 +876,9 @@ function careSearchSection(current, close = null) {
     if (held) return draw(held, terms, picked);
     const {signal, current: valid} = reads.begin(() => active() && input.value.trim() === q &&
       group.value === picked && order.value === sort);
+    const back = picked === "all" ? [] : [backToAll(valid)];
     body.setAttribute("aria-busy", "true");
-    body.replaceChildren(el("p", "検索しています…", "search-wait is-loading", {role: "status"}));
+    body.replaceChildren(el("p", "検索しています…", "search-wait is-loading", {role: "status"}), ...back);
     try {
       const params = scopeParams({q, group: picked, order: sort, actor: hc.enabled ? hc.actor : null,
         limit: picked === "all" ? null : 100});
@@ -875,7 +906,12 @@ function careSearchSection(current, close = null) {
         matches[0].scrollIntoView({block: "center", inline: "nearest"});
       }
     } catch (error) {
-      if (valid()) body.replaceChildren(readProblem("全体検索に失敗しました。", error, () => valid() && search()));
+      if (!valid()) return;
+      // If a scoped refresh failed, returning must recheck access before showing the earlier matches.
+      broad = null;
+      const focused = back.includes(document.activeElement);
+      body.replaceChildren(readProblem("全体検索に失敗しました。", error, () => valid() && search()), ...back);
+      if (focused) back[0].focus();
     } finally {if (valid()) body.removeAttribute("aria-busy");}
   }
   box.addEventListener("keydown", event => {

@@ -535,6 +535,44 @@ async function checkCareSearch() {
     await submit();
     assert.match(content(output), /対象の記録を検索できませんでした/);
     assert.doesNotMatch(content(output), /一致する記録|別の表記/);
+    const attempts = [];
+    sandbox.api = async (_kind, params) => {
+      attempts.push([params.q, params.group, params.order]);
+      return params.group === "all" ? {items: [], groups: [
+        {source: "chat", count: 0}, {source: "tasks", count: 0, problem: "interrupted"},
+        {source: "files", count: 0, problem: "interrupted"},
+        {source: "attachments", count: 0, problem: "incomplete"}]} :
+        {items: [task], groups: [{source: "tasks", count: 1}]};
+    };
+    await submit();
+    assert.doesNotMatch(content(output), /別の表記|一致する記録がありません/);
+    assert.match(content(output), /時間内に検索を完了できませんでした[\s\S]*添付ファイルは未取得/);
+    const retry = output.querySelector(".search-retry-kind");
+    assert.equal(output.querySelectorAll(".search-retry-kind").length, 1);
+    assert.equal(retry.getAttribute("aria-label"), "タスクだけを検索し直す");
+    assert.ok(output.querySelector(".search-coverage").open);
+    await retry.onclick();
+    assert.deepEqual(attempts, [["範囲", "all", "relevance"], ["範囲", "tasks", "relevance"]]);
+    assert.equal(output.querySelectorAll(".search-hit").length, 1);
+    await output.querySelector(".search-reset").onclick();
+    assert.equal(document.activeElement, output.querySelector(".search-retry-kind"));
+    assert.ok(output.querySelector(".search-coverage").open);
+    await retry.onclick();  // Superseded rows cannot launch a new request.
+    assert.equal(attempts.length, 2);
+    let finishRetry;
+    sandbox.api = () => new Promise(resolve => {finishRetry = resolve;});
+    const loading = document.activeElement.onclick();
+    await output.querySelector(".search-reset").onclick();
+    finishRetry({items: [task], groups: [{source: "tasks", count: 1}]});
+    await loading;
+    assert.ok(output.querySelector(".search-coverage").open);
+    assert.equal(output.querySelectorAll(".search-hit").length, 0);
+    sandbox.api = async () => {throw new Error("合成の失敗");};
+    await output.querySelector(".search-retry-kind").onclick();
+    assert.ok(output.querySelector(".read-problem"));
+    sandbox.api = async () => broad;
+    await output.querySelector(".search-reset").onclick();
+    assert.equal(output.querySelectorAll(".search-hit").length, 2); // Fresh broad read, not the old timeout.
     input.value = "編集中"; input.oninput(); input.value = ""; input.oninput();
     assert.ok(output.querySelector(".search-guide"));
     input.value = "再検索";
