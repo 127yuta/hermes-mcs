@@ -4,6 +4,7 @@ import json
 import os
 import semantic_policy
 import cloud_backlog_codes
+import inference_baseline
 import inference_dependency_loss as dependency_loss
 from inference_version import VERSION_KEY
 import patient_context_plan as context_plan
@@ -726,6 +727,11 @@ def _promote_rescan_tx(u, checkpoint, adoption_writes):
         ledger.db, pid, source["message_id"], artifact_ids=old_chunk_ids,
         **({"source_key": key} if isinstance(key, str) else {})) if old_chunk_ids else None
     writes_before = ledger.db.total_changes
+    active = ledger.db.execute("SELECT * FROM artifacts WHERE artifact_id=? AND kind=? AND project_id=?",
+        (active_row[0], patient_context_refresh_state.SCAN, pid)).fetchone()
+    if active is None:
+        raise ValueError("patient_context_source_adoption_changed")
+    witnesses = patient_context_refresh_state._retain_source_tx(ledger.db, pid, [active, *old_chunks])
     cur = ledger.db.execute(
         "UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true')) WHERE artifact_id=?",
         (active_row[0],))
@@ -738,7 +744,10 @@ def _promote_rescan_tx(u, checkpoint, adoption_writes):
         if cur.rowcount != len(old_chunk_ids):
             raise ValueError("patient_context_source_adoption_changed")
     if adoption_writes is not None:
-        adoption_writes[0] += ledger.db.total_changes - writes_before
+        expected = 1 + len(old_chunk_ids) + sum(row["inserted"] for row in witnesses)
+        if ledger.db.total_changes - writes_before != expected:
+            raise ValueError("patient_context_source_adoption_changed")
+        adoption_writes[0] += expected
 
     hidden_chunks = patient_context_refresh_sources._rescan_chunk_entries(ledger.db, pid, source, result)
     spans = _hidden_chunk_spans(hidden_chunks)
@@ -783,6 +792,8 @@ def _promote_rescan_tx(u, checkpoint, adoption_writes):
          context_plan.source_key(source)))
     if adoption_writes is not None:
         adoption_writes[0] += ledger.db.total_changes - writes_before
+    for witness in witnesses:
+        inference_baseline.verify_tx(ledger.db, witness)
     u.promoted_chunk_ids = replacement_ids
     return scan_id, patient_context_refresh_state.SCAN, scan_content_out, scan_meta_out, True
 

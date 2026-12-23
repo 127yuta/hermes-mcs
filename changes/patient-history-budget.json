@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "推論結果を保管した後も測定値とケア履歴を表示",
+  "summary": "再処理前の結果を比較用に保管しても、その複製が閲覧時の件数や容量の上限に達して、測定値やケア履歴の表示を妨げることがないようにしました。",
+  "upgrade": "追加操作は不要です。閲覧の上限や権限、取得範囲、通知、既読化、承認条件は変わりません。",
+  "refs": ["mcs/patients/patient_artifact_scope.py"],
+  "meaning_contract": "unchanged"
+}
