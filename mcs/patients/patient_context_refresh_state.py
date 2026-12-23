@@ -437,6 +437,16 @@ def _retain_source_tx(db, pid, rows):
     return witnesses
 
 
+def retain_message_tx(db, pid, mid):
+    """Keep the completed scans and their parts before a message edit retires them."""
+    rows = db.execute(
+        "SELECT * FROM artifacts WHERE kind IN (?,?) AND project_id=? AND message_id=? AND "
+        + current_meta_pred("meta", target=CURRENT_VERSION)
+        + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.invalidated') IS NOT 1 END"
+        + " ORDER BY artifact_id DESC", (SCAN, CHUNK, pid, mid)).fetchall()
+    return _retain_source_tx(db, pid, rows)
+
+
 def _replace(ledger, kind, pid, content, meta, mid=None, *, write_count=None, keep=None):
     """Write the row in place of the current rows of its slot; ``keep`` names one row to leave."""
     # Linked summaries have no messages row; their checkpoint is patient-scoped.

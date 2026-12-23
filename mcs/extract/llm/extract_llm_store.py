@@ -33,7 +33,7 @@ import mcs_queries
 import mcs_util
 import extraction_context
 import semantic_qc
-from mcs_queries import (current_extract_pred, json_or_null)
+from mcs_queries import json_or_null
 from mcs_util import HOME, load_config, load_config_checked, loads_dict
 from writer_lock import TX_HOLD_REPORT_S
 
@@ -590,13 +590,7 @@ def _replace_current_tx(ledger, r, content: str, ctx: bool = False,
                 "prior_version": prior_meta.get("extract_version"),
                 "facts_lost": len(extract_quality.facts(extract_validation.validate(old, source["body_text"]) or {})
                                   - extract_quality.facts(extract_validation.validate(loads_dict(content) or {}, source["body_text"]) or {}))}
-        previous = ledger.db.execute(
-            "SELECT a.* FROM artifacts a JOIN messages m "
-            "ON m.message_id=a.message_id WHERE a.kind=? AND a.message_id=? "
-            "AND m.project_id=? " + current_extract_pred()
-            + f" AND COALESCE(json_extract({json_or_null('a.content')},'$._error'),0)=0"
-            + " ORDER BY a.artifact_id DESC LIMIT 1",
-            (KIND, r["message_id"], r["project_id"])).fetchone()
+        previous = inference_baseline.current_extraction(ledger.db, r["project_id"], r["message_id"])
         current_signature = mcs_queries.extraction_input_signature(content, meta, actual_model)
         try:
             previous_signature = mcs_queries.extraction_input_signature(

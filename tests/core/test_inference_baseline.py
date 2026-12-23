@@ -120,6 +120,49 @@ class InferenceContinuity(unittest.TestCase):
         self.assertFalse(self.rows(baseline.EXTRACTION))
         self.assertIn(old, [row["artifact_id"] for row in self.rows(contract.KIND)])
 
+    def _edit_original(self):
+        self.ledger.save_messages([mcs_contract.Message(
+            message_id=1, project_id=1, parent_id=None, sender_id=1, sender_name="synthetic",
+            sender_type="user", profession="", organization="", posted_at=self.source["posted_at"],
+            body_html="合成の報告を訂正しました。", body_state="full", is_unread=False, reply_count=0)])
+
+    def test_edit_then_reextract_keeps_the_unmodified_extract_scan_and_all_parts(self):
+        self.seed_extract(pid=None)
+        self._save_parts(state.context_plan.MAX_SOURCE_FACTS + 1)
+        with self.db:
+            state._replace(self.ledger, state.SCAN, 1, {"complete": True}, {"model": "synthetic"}, 1)
+        original, = self.rows(contract.KIND)
+        scan, = self.rows(state.SCAN)
+        chunks = self.rows(state.CHUNK)
+        self.assertEqual(len(chunks), 2)
+        self._edit_original()
+        self.assertTrue(json.loads(self.rows(contract.KIND)[0]["meta"])["invalidated"])
+        self.assertIsNone(baseline.current_extraction(self.db, 1, 1))
+        self.assertFalse(self.replace("stale"))
+        self.source.update(dict(self.db.execute("SELECT * FROM messages WHERE message_id=1").fetchone()),
+                           _source_binding=inference_dependency_loss.source_binding(self.db, 1, 1), _source_revision=2)
+        for summary in ("updated", "second"):
+            self.assertTrue(self.replace(summary))
+            self.check_copy(original, baseline.EXTRACTION)
+            self.check_copy(scan, baseline.SCAN)
+            self.assertCountEqual([(json.loads(row["meta"])["meta"], row["content"])
+                                   for row in self.rows(baseline.CHUNK)],
+                                  [(row["meta"], row["content"]) for row in chunks])
+            self.assertEqual(json.loads(baseline.current_extraction(self.db, 1, 1)["content"])["summary"], summary)
+
+    def test_lost_archive_rolls_back_the_edit_and_invalidation(self):
+        self.seed_extract()
+        original, = self.rows(contract.KIND)
+        self.db.execute(f"""CREATE TRIGGER lose_archive AFTER UPDATE OF meta ON artifacts
+            WHEN NEW.kind='{contract.KIND}' BEGIN
+            DELETE FROM artifacts WHERE kind='{baseline.EXTRACTION}'; END""")
+        with self.assertRaisesRegex(RuntimeError, "inference_baseline_unverified"):
+            self._edit_original()
+        self.assertEqual(self.rows(contract.KIND), [original])
+        self.assertFalse(self.rows(baseline.EXTRACTION))
+        self.assertEqual(self.db.execute("SELECT content_hash FROM messages WHERE message_id=1").fetchone()[0],
+                         self.source["content_hash"])
+
     def test_cloud_check_uses_one_prior_and_keeps_the_exact_producer_and_source_proof(self):
         def checked():
             with patch.object(progress, "_prior_extract", wraps=progress._prior_extract) as read:
