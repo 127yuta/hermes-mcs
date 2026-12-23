@@ -74,17 +74,20 @@ function llmPolicySummary(policy) {
   rows.push(["MCSの新規処理", [LLM_CLOUD_STATES.get(policy.state), ...targets].join(" ・ ")]);
   if (continuing.length) rows.push(["処理中の患者コンテキスト", "開始時の送信先を継続する場合あり ・ " + continuing.join(" ・ ")]);
   if (running.length) rows.push(["患者コンテキスト", "再開は停止。実行中の処理に限り送信の可能性あり ・ " + running.join(" ・ ")]);
-  if (targets.length || continuing.length || running.length) {
-    const {scope_count: included, excluded_count: excluded} = policy;
-    const count = n => Number.isSafeInteger(n) && n >= 0;
-    // An exclusion is a configured room ID, not a count of current rooms or patients.
-    const scopeKnown = count(excluded) && (included === null || count(included));
+  const {scope_count: included, excluded_count: excluded} = policy;
+  const count = n => Number.isSafeInteger(n) && n >= 0;
+  const scopeKnown = count(excluded) && (included === null || count(included));
+  const hasDestination = targets.length || continuing.length || running.length;
+  if (hasDestination) {
     if (scopeKnown) {
       const scope = included === null ? (excluded ? "除外設定のない全チャットルーム" : "すべてのチャットルーム")
         : (excluded ? "除外後の" : "指定した") + included + "室";
       rows.push(["MCSの送信範囲", scope]);
-      if (excluded) rows.push(["除外指定", "部屋ID " + excluded + "件"]);
     } else rows.push(["MCSの送信範囲", acquisitionLabel("not_fetched")]);
+  }
+  // A configured exclusion remains meaningful even if it removed the last destination.
+  if (count(excluded) && excluded) rows.push(["除外指定", "部屋ID " + excluded + "件"]);
+  if (hasDestination) {
     const routeLabels = new Map([["patient_context", "患者コンテキスト"], ["reextract", "過去の投稿の再解析"],
       ["semantic_backlog", "意味解析の未処理分"]]);
     if (targets.length) rows.push(["新規処理の用途", (policy.routes || []).map(key => routeLabels.get(key)).filter(Boolean).join("・")]);

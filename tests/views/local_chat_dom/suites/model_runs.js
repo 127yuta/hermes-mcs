@@ -420,6 +420,10 @@ async function checkLLMStatus() {
     assert.match(content(display({...except, scope_count: 2})), /除外後の2室.*部屋ID 3件/s);
     assert.match(content(display({...all, scope_count: 7})), /指定した7室/);
     assert.match(content(display({...all, scope_count: undefined})), /MCSの送信範囲.*未取得/s);
+    const none = {state: "no_scope", providers: [], scope_count: 0, excluded_count: 1};
+    assert.match(content(display(none)), /対象なし.*除外指定.*部屋ID 1件/s);
+    assert.doesNotMatch(content(display(none)), /MCSの送信範囲|新規処理の用途/);
+    assert.match(content(display({...except, scope_count: undefined})), /未取得.*除外指定.*部屋ID 3件/s);
     assert.doesNotMatch(content(display({...all, excluded_count: -1})), /全チャットルーム|すべてのチャットルーム/);
     const uncapped = {state: "cost_limit_required", providers: [], daily_usd: null, monthly_usd: null, window_usd: null};
     assert.match(content(display(uncapped)), /費用上限がなく自動送信を停止.*日 上限なし.*月 上限なし/s);

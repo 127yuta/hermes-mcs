@@ -111,6 +111,7 @@ def test_review_and_scope_follow_send_configuration():
     cfg = {"cloud_llm": {"mode": "on", "project_ids": [30], "exclude_project_ids": [30]}}
     report = cloud.destinations(cfg, {"openai"}, allowed, NOW)
     assert report["state"] == "no_scope" and report["providers"] == []
+    assert report["scope_count"] == 0 and report["excluded_count"] == 1
 
 
 @pytest.mark.parametrize("targets,excluded,scope,removed", [
