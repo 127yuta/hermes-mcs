@@ -455,7 +455,8 @@ async function refillLoadedRange(page, cursor, ids, idOf, readMore, pastTail) {
     // available, even if the tail was deleted. In reorderable feeds a short probe
     // may consist solely of an insertion. Allow a page's worth of consecutive misses.
     const noOverlap = remaining.size === prior;
-    unmatched = noOverlap ? unmatched + chunk.length : 0;
+    // The first page is the refresh itself, not a probe of the old range.
+    unmatched = noOverlap && cursors.size ? unmatched + chunk.length : 0;
     if (!remaining.size || (page.length >= size &&
         (pastTail ? pastTail(chunk.at(-1)) : unmatched >= pageWidth))) break;
     cursors.add(cursor);

@@ -2842,6 +2842,22 @@ async function checkTenantCollabAndNotifications() {
 }
 function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
 
+async function checkFeedRefillAfterBurst() {
+  const refill = vm.runInContext("refillLoadedRange", sandbox);
+  for (const next of [[1, 2], [7, 6]]) {
+    const page = [9, 8], seen = [];
+    const cursor = await refill(page, "older", [1, 2], item => item, async (before, limit) => {
+      seen.push([before, limit]);
+      return {items: next, next_before: "rest"};
+    });
+    assert.deepEqual(page, [9, 8, ...next]);
+    assert.deepEqual(seen, [["older", 2]], "one extra page even if every old item was removed");
+    assert.equal(cursor, "rest");
+  }
+  const stale = await refill([9, 8], "older", [1, 2], item => item, async () => null);
+  assert.equal(stale, null);
+}
+
 async function checkNotificationPaginationFocus() {
   const makeMoreButton = vm.runInContext("notificationMoreButton", sandbox);
   const busy = vm.runInContext("setButtonBusy", sandbox);
@@ -2910,6 +2926,7 @@ function checkBriefReadingPlace() {
 
 module.exports = [
   direct(checkBriefReadingPlace),
+  direct(checkFeedRefillAfterBurst),
   direct(checkNotificationPaginationFocus),
   direct(checkTenantCollabAndNotifications),
 ];
