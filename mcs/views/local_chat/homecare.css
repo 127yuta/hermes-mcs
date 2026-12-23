@@ -3254,7 +3254,7 @@ button.is-loading > .icon { display: none; }
 .brief-confirmed, .brief-choices button, .brief-status { display: flex; align-items: center; gap: 6px; }
 .brief-toolbar { flex-wrap: wrap; }
 .brief-toolbar .button { margin-left: auto; }
-.brief-hours { min-height: 36px; padding-block: 4px; font-size: var(--fs-sm); }
+.brief-hours { min-height: var(--control); padding-block: 4px; font-size: var(--fs-sm); }
 .brief-duty { color: var(--ink-2); overflow-wrap: anywhere; font-size: var(--fs-sm); }
 .brief-duty:empty, .brief-choices, .brief-status:empty { display: none; }
 .brief-columns, .sheet-collab-body, .brief-side {
@@ -3266,7 +3266,7 @@ button.is-loading > .icon { display: none; }
 .brief-head { min-height: 40px; padding: 2px 8px; flex-wrap: wrap; }
 .brief-head h3 { font-size: var(--fs); margin: 0; }
 .brief-head .feed-count { color: var(--accent-ink); }
-.brief-head .text-button { margin-left: auto; gap: 1px; min-height: 36px; }
+.brief-head .text-button { margin-left: auto; gap: 1px; min-height: var(--control); }
 .brief-head .text-button .icon, .brief-row .feed-row.has-chevron > .icon { transform: rotate(-90deg); }
 .brief-head .icon { color: var(--accent-ink); width: 16px; height: 16px; }
 .brief-section > .hc-quiet { margin: 0; padding: 3px 10px 9px; }
@@ -3295,7 +3295,7 @@ button.is-loading > .icon { display: none; }
 .brief-choices { gap: 3px; margin-bottom: 6px; padding: 2px; background: var(--bg-soft); border-radius: var(--radius-sm); }
 .brief-choices button {
   flex: 1; justify-content: center; background: transparent; border: 1px solid transparent;
-  min-height: 40px; border-radius: var(--radius-sm); font-weight: 600; font-size: var(--fs-sm); color: var(--ink-2);
+  min-height: max(40px, var(--control)); border-radius: var(--radius-sm); font-weight: 600; font-size: var(--fs-sm); color: var(--ink-2);
 }
 .brief-choices button[aria-pressed=true] { border-color: var(--line); background: var(--bg); color: var(--accent-ink); }
 .brief-choices button:hover { color: var(--accent-ink); background: var(--bg-hover); }
@@ -3389,25 +3389,25 @@ button.is-loading > .icon { display: none; }
 .today-collab-banner .icon { width: 16px; transform: rotate(-90deg); }
 .today-metrics { display: flex; flex: 1 1 auto; min-width: 0; flex-wrap: wrap; gap: 4px; }
 .today-metric {
-  display: inline-flex; align-items: center; justify-content: space-between; gap: 6px;
+  display: inline-flex; align-items: center; align-content: center; flex-wrap: wrap; gap: 0 6px;
   min-height: var(--control); padding: 4px 6px; font-size: var(--fs-sm); color: var(--ink-2);
   border-radius: var(--radius-sm); text-align: left;
 }
 .today-metric:hover { background: var(--bg-soft); text-decoration: underline; }
-.today-metric strong { white-space: nowrap; padding: 1px 6px; border-radius: 4px; }
+.today-metric strong { white-space: nowrap; padding: 1px 6px; border-radius: 4px; font-variant-numeric: tabular-nums; }
 .today-warn strong { color: var(--warn-ink); background: var(--warn-bg); }
 .today-planned strong { color: var(--planned-ink); background: var(--planned-bg); }
 .today-info strong { color: var(--info-ink); background: var(--info-bg); }
 @media (max-width: 1120px) {
   .today-collab-banner { gap: 0 8px; padding-block: 2px 6px; }
-  .today-metrics { order: 1; flex: 1 1 100%; }
-  .today-metric { flex: 1 1 9rem; padding-inline: 4px; }
+  .today-metrics { order: 1; flex: 1 1 100%; display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); }
+  .today-metric { padding-inline: 4px; }
+  .today-metrics .state-note { grid-column: 1 / -1; }
 }
 
 @media (max-width: 699px) {
-  .today-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 8px; }
-  .today-metric { min-height: 40px; padding-inline: 0; gap: 2px; }
-  .today-metrics .state-note { grid-column: 1 / -1; }
+  .today-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 8px; }
+  .today-metric { min-height: max(40px, var(--control)); padding-inline: 0; }
   .notif-drawer {
     top: 52px; right: 0; left: 0; width: auto;
     max-height: calc(100dvh - 52px - var(--mobile-nav-height));

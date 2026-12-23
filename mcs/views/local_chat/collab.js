@@ -1741,7 +1741,7 @@ function openBriefFeed(section, patient, id = null) {
   if (section === "tasks") resetTaskFilters("all");
   else resetMessageFilters();
   const patientFilter = patient ? {name: patient.name, patient_id: patient.patient_id} : null;
-  return setScreen("collab", {section, id, patientFilter});
+  return setScreen("collab", {section, id, patientFilter, focusTab: !id});
 }
 
 function acknowledgeCollab(messageId, notificationId) {
@@ -1911,7 +1911,7 @@ function mountHandoverTab(container) {
       }
       if (c.mcs_recent > data.mcs_recent.length) {
         mcs.append(el("button", "通知をすべて開く", "text-button", {type: "button",
-          onclick: () => showCollab({section: "notifications"})}));
+          onclick: () => showCollab({section: "notifications", focusTab: true})}));
       }
       grid.append(briefSection("messages", data, context),
         el("div", null, "brief-side", briefSection("tasks", data, context), mcs));
@@ -2000,7 +2000,7 @@ function resetTaskFilters(view = "mine") {
 
 function openTaskView(view) {
   resetTaskFilters(view);
-  return setScreen("collab", {section: "tasks"});
+  return setScreen("collab", {section: "tasks", focusTab: true});
 }
 
 function resetMessageFilters({unacked = false, unresolved = false} = {}) {
@@ -2032,11 +2032,11 @@ function attachTodayCollabStrip(host) {
       collabState.notifCategory = "";
       collabState.notifSeverity = "";
       collabState.notifQuery = "";
-      setScreen("collab", {section: "notifications"});
+      setScreen("collab", {section: "notifications", focusTab: true});
     });
     const items = el("div", null, "today-metrics", unread);
     const more = el("button", "シフト申し送り", "text-button", icon("chevron"), {
-      type: "button", onclick: () => setScreen("collab", {section: "handover"}),
+      type: "button", onclick: () => setScreen("collab", {section: "handover", focusTab: true}),
     });
     const banner = el("section", null, "today-collab-banner", el("strong", "事業所内"), items, more);
     // The first notification poll and the board totals can arrive in either order.
@@ -2062,7 +2062,7 @@ function attachTodayCollabStrip(host) {
       };
       const messages = filters => {
         resetMessageFilters(filters);
-        return setScreen("collab", {section: "messages"});
+        return setScreen("collab", {section: "messages", focusTab: true});
       };
       add("期限超過タスク", c.overdue_tasks, "warn", () => openTaskView("overdue"));
       add("本日締切タスク", c.due_today_tasks, "planned", () => openTaskView("due_today"));

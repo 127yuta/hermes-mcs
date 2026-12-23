@@ -1090,6 +1090,16 @@ async function checkTenantCollabAndNotifications() {
     finish({counts: {open_tasks: 4, overdue_tasks: 1, unacked_messages: 2}});
     await new Promise(setImmediate);
     assert.match(content(slot), /期限超過タスク\s*1件[\s\S]*未完了タスク\s*4件[\s\S]*未確認の連絡\s*2件/);
+    const screen = sandbox.setScreen, previousFilters = {...run("collabState")}, links = [];
+    try {
+      sandbox.setScreen = (key, options) => links.push([key, options.section, options.focusTab]);
+      for (const jump of slot.querySelectorAll(".today-metric")) jump.click();
+      slot.querySelector(".text-button").click();
+      assert.deepEqual(links, ["notifications", "tasks", "tasks", "messages", "handover"].map(key => ["collab", key, true]));
+    } finally {
+      Object.assign(run("collabState"), previousFilters);
+      sandbox.setScreen = screen;
+    }
     run("notifState.unreadTotal = 0; updateBellBadge()");
     assert.equal(slot.querySelector(".today-metric").hidden, true);
     assert.equal(slot.hidden, false);
@@ -2206,6 +2216,8 @@ async function checkTenantCollabAndNotifications() {
     await new Promise(r => setImmediate(r));
     assert.equal(listPatient, undefined);
     assert.equal(panelView.querySelector(".feed-scope"), null);
+    assert.equal(document.activeElement.getAttribute("role"), "tab", "removing the patient filter keeps a keyboard stop");
+    assert.equal(document.activeElement.getAttribute("aria-selected"), "true");
     sandbox.api = previousBriefAPI;
     sandbox.hcPost = previousBriefPost;
 

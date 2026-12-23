@@ -335,7 +335,7 @@ function mountCollabFeed(container, section, patient = null) {
       type: "button", "aria-label": name + " の絞り込みを解除", title: "この患者の絞り込みを解除",
       onclick: () => {
         if (!active()) return;
-        setScreen("collab", {section});
+        setScreen("collab", {section, focusTab: true});
       },
     }, icon("patients"), el("span", name), icon("close"));
     controls.bar.querySelector(".feed-groups").prepend(release);

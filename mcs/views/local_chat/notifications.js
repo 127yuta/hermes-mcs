@@ -1931,7 +1931,7 @@ function renderNotifDrawer() {
   const foot = el("div", null, "notif-drawer-foot",
     el("button", "通知一覧", "button button-primary", {
       type: "button",
-      onclick: () => {closeNotifDrawer(); setScreen("collab", {section: "notifications"});},
+      onclick: () => {closeNotifDrawer(); setScreen("collab", {section: "notifications", focusTab: true});},
     }),
     el("button", "連絡を書く", "button", {
       type: "button",
