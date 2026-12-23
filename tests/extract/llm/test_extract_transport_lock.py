@@ -2,6 +2,7 @@
 import extract_llm_runner
 import extract_llm_source_contract
 from contextlib import closing
+import functools
 import os
 import threading
 import time
@@ -10,6 +11,7 @@ import pytest
 
 import extract_llm
 from extract_testkit import _ledger, _message
+import run_stage_budget
 import writer_lock
 
 def _acquire_within(path, timeout_s=5.0):
@@ -77,6 +79,33 @@ def test_only_transport_yields_and_source_changes_cannot_be_published(locked, mo
     assert calls == ["GET", "POST"]
     assert outcome["done"] == (0 if changed else 1)
     assert bool(ledger.artifacts(extract_llm.KIND, message_id=1)) is not changed
+    assert writer_lock.acquire_run_lock(path) is None
+
+
+def test_a_callers_window_measures_each_unlocked_call(locked, monkeypatch):
+    ledger, fd, path, _ = locked
+
+    def request(*_args):
+        other = writer_lock.acquire_run_lock(path)
+        assert other is not None, "the borrowed lock is released for transport"
+        os.close(other)
+        return 200, {}, b"{}"
+
+    def infer(_body, **kw):
+        for method in ("GET", "POST"):
+            extract_llm._opener_request("http://localhost", method, {}, 1, kw["deadline"])
+        return {"summary": "完全合成の経過記録。"}
+
+    monkeypatch.setattr(extract_llm.local_llm, "bounded_request", request)
+    monkeypatch.setattr(extract_llm, "llm_extract", infer)
+    monkeypatch.setattr(extract_llm_runner, 'llm_extract', extract_llm.llm_extract)
+    result = {}
+    deadline = time.monotonic() + run_stage_budget.RUN_DEADLINE_S
+    outcome = extract_llm.run_pending(
+        ledger, limit=1, budget_s=120, admitted_ids={1}, allow_cloud=False, run_lock_fd=fd,
+        lock_window=functools.partial(run_stage_budget._lock_window, result, deadline))
+    assert outcome["done"] == 1
+    assert result["run_lock"]["hold_count"] == 2 and result["run_lock"]["yields"] == 0
     assert writer_lock.acquire_run_lock(path) is None
 
 

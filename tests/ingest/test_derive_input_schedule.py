@@ -1,6 +1,7 @@
 """Input-aware derive scheduling for medication mapping and jobs-only ticks."""
 import hashlib
 import json
+import os
 import sqlite3
 import time
 from copy import deepcopy
@@ -14,6 +15,7 @@ import mcs_signals
 import rollup
 import run_check
 import run_derive
+import writer_lock
 from extract_testkit import _hash, _message
 from inference_version import CURRENT_VERSION, VERSION_KEY
 from medications_testkit import DOCUMENT, _dictionary, _seed, store as store  # noqa: F401
@@ -148,6 +150,40 @@ def test_restarted_walk_does_not_inherit_the_cut_cycle_fingerprint(
     assert restarted["status"] == "ok" and "skipped" not in restarted
     assert _mapped(store, 1)
     assert _tick(store, config)["skipped"] == "unchanged"
+
+
+def test_an_extraction_saved_in_a_lock_window_is_mapped_by_the_next_tick(store, tmp_path, monkeypatch):
+    """The mapping state names the inputs from before its walk, not those saved while the lock was yielded."""
+    config = _config(tmp_path)
+    _seed_unextracted_first(store)
+    _inert_derive_stages(monkeypatch)
+    monkeypatch.setattr(writer_lock, "HOME", str(tmp_path))
+    monkeypatch.setattr(writer_lock, "code_stamp", lambda: 1)
+    (tmp_path / "data").mkdir(exist_ok=True)
+    monkeypatch.setattr(run_derive, "_drain_may_wait", lambda now: False)
+    windows, real_sleep = [], time.sleep
+
+    def window(seconds):
+        if seconds != run_derive.lock_yield_s:    # time.sleep is shared by the whole process
+            return real_sleep(seconds)
+        windows.append(seconds)
+        if len(windows) == 2:             # the first one after the medication walk
+            _add_meds(store, 1)
+
+    monkeypatch.setattr(run_derive.time, "sleep", window)
+    fd = writer_lock.acquire_run_lock(str(tmp_path / "run.lock"))
+    try:
+        # The clock stands at 1, with 269 s of work time left.
+        result = {"errors": [], "snapshot_reserve": "released"}
+        run_derive.stage_derive(store, result, 300, config, llm_budget_cap=0, run_lock_fd=fd)
+    finally:
+        os.close(fd)
+    assert result["errors"] == [] and len(windows) == 4
+    assert result["drug_map"]["status"] == "ok" and not _mapped(store, 1)
+
+    following = _tick(store, config)
+    assert "skipped" not in following
+    assert _mapped(store, 1)
 
 
 def _tick_args():

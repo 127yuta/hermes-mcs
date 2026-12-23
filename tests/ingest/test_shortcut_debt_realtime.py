@@ -1,6 +1,7 @@
 """Realtime claims include fragmented batch and single-fallback budget floors."""
 import extract_llm_admission
 import extract_llm_resident
+import os
 import time
 from contextlib import closing
 
@@ -8,6 +9,7 @@ import pytest
 
 import extract_llm
 import run_derive
+import writer_lock
 from ingest_testkit import _ledger
 
 
@@ -26,15 +28,18 @@ def test_realtime_limit_includes_batch_fallback(tmp_path, monkeypatch, batch_k, 
     monkeypatch.setattr(extract_llm, "run_pending", lambda ledger, **kw: (
         seen.append(kw) or {"done": 0, "failed": 0, "pids": []}))
     monkeypatch.setattr(extract_llm_resident, 'run_pending', extract_llm.run_pending)
-    with closing(_ledger(tmp_path)) as ledger:
+    monkeypatch.setattr(run_derive, "_drain_may_wait", lambda now: False)
+    monkeypatch.setattr(run_derive, "lock_yield_s", 0)
+    fd = writer_lock.acquire_run_lock(str(tmp_path / "run.lock"))
+    with closing(_ledger(tmp_path)) as ledger, os.fdopen(fd, "rb"):
         result = {"errors": [], "realtime_ids": [1]}
         # The tick reserves half its remaining time for downstream clinical work.
         run_derive.stage_derive(ledger, result, time.monotonic() + 2 * budget + 120, {},
-                               llm_budget_cap=budget, run_lock_fd=71)
+                               llm_budget_cap=budget, run_lock_fd=fd)
     assert len(seen) == 1
     assert seen[0]["limit"] == expected
     assert seen[0]["budget_s"] == budget
     assert seen[0]["batch_k"] == batch_k
     assert seen[0]["admitted_ids"] == {1}
     assert seen[0]["oldest_first"] is False
-    assert seen[0]["run_lock_fd"] == 71
+    assert seen[0]["run_lock_fd"] == fd
