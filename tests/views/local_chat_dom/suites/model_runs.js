@@ -476,6 +476,7 @@ async function checkLLMRegistration() {
       assert.equal(key.value, "");
       if (step === "save") {
         assert.ok(body.confirm_human === true && body.api_key === value && body.reason === "register");
+        if (calls.filter(call => call === "save").length === 1) return {ok: true, data: {provider, state: "rejected"}};
         return {ok: false, unknown: true, data: {}};
       }
       assert.deepEqual(Object.keys(body).sort(), ["provider", "ticket"]);
@@ -491,6 +492,9 @@ async function checkLLMRegistration() {
     Object.assign(policy, {daily_usd: null, monthly_usd: null, window_usd: null});
     accept = true;
     await Promise.all([register.onclick(), register.onclick()]);
+    assert.match(content(box), /保存されませんでした/);
+    assert.ok(!register.hidden && !key.value);
+    await button(box, "APIキーを登録").onclick();
     assert.match(content(box), /再送せず/);
     await load();
     await button(box, "今回の保存結果を確認").onclick();
@@ -500,7 +504,7 @@ async function checkLLMRegistration() {
     assert.ok(!content(box).includes(value));
     hc.tenantAdmin = false;
     await button(box, "APIキーを変更").onclick();
-    assert.deepEqual(calls, ["preview", "preview", "save", "result", "result"]);
+    assert.deepEqual(calls, ["preview", "preview", "save", "preview", "save", "result", "result"]);
   } finally {
     Object.assign(sandbox, original);
     Object.assign(hc, prior);
