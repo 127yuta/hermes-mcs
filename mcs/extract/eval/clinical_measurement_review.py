@@ -42,9 +42,15 @@ _QUALIFIED = re.compile(r"約|およそ|前後|程度|以上|以下|未満|超�
 _SIGNED_OR_BOUND = re.compile(r"(?:[<>](?:[ \t]*=)?|[≤≥≦≧±+−\-≈≒])\s*$")
 _REFERENCE = re.compile(r"(?:これ|それ|(?:この|その|先ほどの|先程の|上記の|直前の|先の|前の)?"
                         r"(?:測定値|数値|値|結果|記録|記載|投稿))(?:は|を|が)?\s*")
-_RETRACTED = (r"(?:(?:訂正|撤回|取り?消)(?:し(?:ます|ました))?|"
-              r"(?:誤り|誤記|間違い)(?:です|でした)?)")
+_CHANGE = r"(?:訂正|撤回|取り?消)"
+_ERROR = r"(?:誤り|誤記|間違い)"
+_COMPLETE = rf"(?:{_CHANGE}し(?:ます|ました)|{_ERROR}(?:です|でした))"
+_RETRACTED = rf"(?:{_COMPLETE}|{_CHANGE}|{_ERROR})"
 _RETRACTION = re.compile(_RETRACTED + r"[。!;\s]*")
+_NOTICE = rf"(?:訂正|撤回|取り?消し?|追記|修正|{_ERROR})"
+_NO_CHANGE = re.compile(
+    rf"{_NOTICE}(?:[ \t]*[、,・やと][ \t]*{_NOTICE}){{0,5}}[ \t]*(?:は|が|も)?[ \t]*"
+    r"(?:ありません|ない|なし|無し|不要)(?:です)?[ \t]*(?=[。!;；\n]|$)")
 _KEYS = {"bt": ("bt",), "bp": ("sbp", "dbp"), "hr": ("hr",), "rr": ("rr",),
          "spo2": ("spo2",), "bs": ("bs",)}
 
@@ -72,7 +78,7 @@ _GRAMMAR = {key: _grammar(*form) for key, form in _FORM.items()}
 _NAMED_RETRACTION = {
     key: re.compile(rf"(?<![A-Za-z])(?P<label>{values._outside_words(label)})[ \t]*"
                     rf"(?:の(?:測定値|実測値|数値|値|結果|記録|記載|報告))?(?:は|を|が|も|の|について)?[ \t]*"
-                    rf"{_RETRACTED}[ \t]*(?=[。!;；、,\n]|$)", re.I)
+                    rf"(?:{_RETRACTED}[ \t]*(?=[。!;；\n]|$)|{_COMPLETE}[ \t]*(?=[、,]))", re.I)
     for key, (label, _, _) in _FORM.items()
 }
 _END_UNIT = {key: re.compile(rf"[ \t]*(?:{unit})[ \t]*(?:でした|です)?(?:[。!、,;\n]|$)", re.I)
@@ -160,7 +166,7 @@ def _followup_denies(text, end, key):
                                 rf"(?:の{reading})?(?:です|でした|の間違いです)[。!;\s]*", sentence, re.I))
 
 
-def _support(text, key, raw):
+def _support(text, context, key, raw):
     """A contextual check may support an existing result, never supply a new number."""
     if values._possible(raw) != raw or values.grounded_vitals(text, raw) != raw:
         return "value_or_label"
@@ -175,8 +181,8 @@ def _support(text, key, raw):
         if not _current(text, span):
             return "subject_or_time"
         unit = sources._vital_unit(text, text, match, side)
-        sentence = measurement_sentence(text, span) or ""
-        if (_REVIEW_MARK.search(sentence) or sources.measurement_retracted(text, span, target=side, unit=unit)):
+        sentence = measurement_sentence(context, span) or ""
+        if (_REVIEW_MARK.search(sentence) or sources.measurement_retracted(context, span, target=side, unit=unit)):
             return "possible_correction"
         if (sources._UNCERTAIN.search(sentence) or _QUALIFIED.search(sentence)
                 or sources._instrument_failure(text, key)):
@@ -189,7 +195,7 @@ def _support(text, key, raw):
         return "value_or_label"
     if _SIGNED_OR_BOUND.search(text, 0, start):
         return "uncertain"
-    if _followup_denies(text, end, key):
+    if _followup_denies(context, end, key):
         return "possible_correction"
     for other in values._vital_numbers(text):
         if (not start <= other.start() < end and values._nearest_vital_label(text, *other.span()) == key
@@ -204,6 +210,10 @@ def review_vitals(body, vitals):
         return [VitalReview("unknown", "hold", "shape")]
     text = values.fold_width(body)
     explicit = _explicit(text)
+    # A final negation in 訂正、追記はありません governs the whole list.
+    # Mask only for context checks that split on commas. Keep all offsets and
+    # use the untouched text for grounding and for explicit alternatives.
+    context = _NO_CHANGE.sub(lambda m: " " * len(m[0]), text)
     result = []
     for key, sides in _KEYS.items():
         raw = {side: vitals[side] for side in sides if side in vitals}
@@ -222,7 +232,7 @@ def review_vitals(body, vitals):
                 result.append(VitalReview(key, "correction", "superseded", new, old))
             else:
                 result.append(VitalReview(key, "hold", "value_or_label"))
-        elif reason := _support(text, key, raw):
+        elif reason := _support(text, context, key, raw):
             result.append(VitalReview(key, "hold", reason))
         else:
             result.append(VitalReview(key, "supported", "context"))

@@ -36,7 +36,13 @@ _UNCONFIRMED = re.compile(
     r"(?:ない|ません|ありません|いない|いません|不要|予定|検討|未定|かどうか|かもしれ|(?:です|でした|ます|ました)か)")
 _RECORD = r"(?:記載|投稿|報告|内容|記録|情報|件|話|こと)"
 _BACK_REFERENCE = re.compile(rf"(?:それ|これ|上記|(?:先ほどの|先程の|上記の|直前の|先の|その|この){_RECORD})")
-_REPORT_REFERENCE = re.compile(rf"(?:との|という){_RECORD}")
+_REPORT_REFERENCE = re.compile(rf"(?:との|という)(?:{_RECORD}|連絡)")
+_REPORT_RECEIVED = re.compile(
+    r"\s*(?:(?:が|は|も)?(?:あり(?:ました|ます)?|あった|届(?:いた|きました|いています)|入(?:った|りました|っています))"
+    r"|(?:を|は|も)?(?:受け(?:た|ました|ています)|(?:受領|確認)(?:した|しました|済み(?:です)?)))"
+    r"\s*(?=$|(?:が|けど|けれども)?[、,，])")
+_REPORT_DISPUTE = re.compile(
+    r"(?:は|が)(?:誤り|誤記|間違い)(?:(?:では|じゃ)(?:ない|ありません)|(?:です|でした)か[?？]?)\s*$")
 _INLINE_REFERENCE = re.compile(rf"(?:が|けど|けれども)?[、,，]\s*(?:{_BACK_REFERENCE.pattern}|{_REPORT_REFERENCE.pattern})$")
 _MED_REFERENCE = re.compile(rf"(?:薬|内服|服用|投与|用量|処方|{rx._RX_ANY})(?:の{_RECORD})?")
 _STATED_RECORD = re.compile(rf"(?:(?:は|が|も)?(?:あり(?:ます)?|なし|ありません|ない|していま(?:す|した)))?"
@@ -155,6 +161,28 @@ def _sentence_start(body, at):
     return max(body.rfind(mark, 0, at) for mark in _STOPS) + 1
 
 
+def _symptom_reference(body, claim, position, owner, period):
+    """Resolve the closest compatible mention. The default 'current' is not a time cue."""
+    start, end = position
+    if start < claim.anchor[1]:
+        return False
+    timed = period != "current" or clinical_scope.source_current(body, start, end, _assertion_end(body, end))
+    if not timed:
+        # In 本日の本人の発熱 the time qualifies the whole owner phrase.
+        left = _sentence_start(body, start)
+        subject = clinical_scope._DIRECT_OWNER.search(body, left, start)
+        timed = subject is not None and clinical_scope._LEADING_CURRENT.search(body, left, subject.start()) is not None
+    if timed and clinical_scope.source_axes(body, *claim.anchor, axis_version=12)[1] != period:
+        return False
+    # An intervening occurrence supersedes this one only for the person
+    # and (when stated) time identified by the correction.
+    while (start := body.rfind(claim.label, claim.anchor[1], start)) >= 0:
+        person, when = clinical_scope.source_axes(body, start, start + len(claim.label), axis_version=12)
+        if (owner == "unknown" or owner == person) and (not timed or period == when):
+            return False
+    return True
+
+
 def _named_target(body, claim, text, offset, *, inline=False):
     """Resolve the target at its source position, retaining the owner and time before a comma."""
     at = text.rfind(claim.label)
@@ -173,8 +201,7 @@ def _named_target(body, claim, text, offset, *, inline=False):
     owner, period = clinical_scope.source_axes(body, *position, default="unknown", axis_version=12)
     if owner != "unknown" and claim.item.get("subject") not in (None, "unknown", owner):
         return False
-    return (claim.section != "symptoms"
-            or period == clinical_scope.source_axes(body, *claim.anchor, axis_version=12)[1])
+    return claim.section != "symptoms" or _symptom_reference(body, claim, position, owner, period)
 
 
 def _withdrawal_targets(sentence):
@@ -227,15 +254,22 @@ def _withdrawn(body, claim):
 
 
 def _report_disclaimed(body, claim, mention, limit):
-    """Check only a report about this assertion, not a later unrelated report."""
+    """A quoted event requires an affirmed report, which can itself be withdrawn."""
     tail = body[mention.end():limit]
     boundary = re.search(r"[、,，]|(?=との|という)", tail)
     if boundary:
         report = tail[boundary.end():].lstrip()
-        if re.match(clinical_scope.REPORTED_ABSENCE, report):
-            return True
-        return any(_REPORT_REFERENCE.fullmatch(target) or _BACK_REFERENCE.fullmatch(target)
-                   for target, _ in _withdrawal_targets(report))
+        reference = _REPORT_REFERENCE.match(report)
+        if reference and not _REPORT_DISPUTE.match(report, reference.end()):
+            # 確認した is inside the quotation. Only the outer predicate can
+            # establish receipt. A request or an awaited report is not evidence.
+            received = _REPORT_RECEIVED.match(report, reference.end())
+            if not received:
+                return True
+            report = report[received.end():].lstrip("が、,， ")
+        if report:
+            return any(_REPORT_REFERENCE.fullmatch(target) or _BACK_REFERENCE.fullmatch(target)
+                       for target, _ in _withdrawal_targets(report))
     if limit >= len(body) or body[limit] not in _STOPS:
         return False
     following = _STATEMENT.search(body, limit + 1)

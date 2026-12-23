@@ -17,6 +17,54 @@ def _request(body, **values):
 
 
 class ClinicalReview(unittest.TestCase):
+    def test_named_correction_without_a_time_targets_the_last_compatible_occurrence(self):
+        past = ("本人は昨日発熱していました。", "patient", "past")
+        present = ("本人は現在発熱しています。", "patient", "ongoing")
+        family = ("母は昨日発熱していました。", "family", "past")
+        earlier = ("本人に発熱があります。", "patient", "ongoing")
+        reference = "先ほどの発熱の記載は誤りです。"
+        for records, correction, target in (
+                ([past], reference, 0), ([past], "発熱の記録を撤回します。", 0),
+                ([present, past], reference, 1), ([past, present], reference, 1),
+                ([earlier, present], reference, 1), ([present, past], "本日の発熱の記載は誤りです。", 0),
+                ([present, past], "本日の本人の発熱の記載は誤りです。", 0),
+                ([present, past], "本日の体温は正しいですが、先ほどの発熱の記載は誤りです。", 1),
+                ([past, present], "昨日の発熱の記載を訂正します。", 0),
+                ([past, family], "本人の発熱の記載を撤回します。", 0), ([past, family], reference, 1),
+                ([past], "今日の発熱の記載は誤りです。", None), ([past], "母の発熱の記載は誤りです。", None),
+                ([present], "昨日の発熱の記載は誤りです。", None)):
+            body = "".join(row[0] for row in records) + correction
+            items = [dict(text="発熱", status=status, subject=owner, negated=False, evidence=quote)
+                     for quote, owner, status in records]
+            with self.subTest(body=body):
+                results = compare(body, {"symptoms": items}).assertions
+                self.assertEqual(len(results), len(items))
+                for index, result in enumerate(results):
+                    if index == target:
+                        self.assertIn("withdrawal", result.reasons)
+                    else:
+                        self.assertEqual(result.decision, "supported")
+
+    def test_a_quoted_resolution_requires_an_affirmed_report(self):
+        first = "本人は発熱しています。"
+        item = dict(text="発熱", status="ongoing", subject="patient", negated=False, evidence=first)
+        received = ("がありました。", "を受けました。", "が届きました。", "を確認しました。", "あり。")
+        unconfirmed = ("を待っています。", "待ちです。", "をお願いします。", "を受けていません。",
+                       "は未着です。", "がありましたか？", "があったか確認してください。", "があれば連絡してください。",
+                       "がありました。その報告を撤回します。", "がありました、これは誤りです。")
+        for statement in ("解熱を確認したとの報告", "解熱を確認しました、という報告", "解熱したという連絡"):
+            for ending in received + unconfirmed:
+                body = first + statement + ending
+                with self.subTest(body=body):
+                    result, = (finding for finding in compare(body, {"symptoms": [item]}).assertions
+                               if finding.section == "symptoms")
+                    if ending in received:
+                        self.assertIn("status", result.reasons)
+                    else:
+                        self.assertEqual(result.decision, "supported")
+        body = first + "解熱を確認しました、訪問したとの報告を待っています。"
+        self.assertIn("status", compare(body, {"symptoms": [item]}).assertions[0].reasons)
+
     def test_a_dose_cannot_start_inside_a_number_even_when_the_quote_does(self):
         for number in ("1,500mg", "１，５００ｍｇ", "1, 500mg", "1,000,500mg", "1,500.5mg", "1,500錠"):
             suffix = number.split("，" if "，" in number else ",")[-1].strip()
