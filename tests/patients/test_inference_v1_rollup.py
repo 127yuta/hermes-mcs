@@ -597,7 +597,7 @@ def test_scan_propagates_interrupt_instead_of_treating_it_as_a_patient_gap(tmp_p
     with closing(_seed(tmp_path)) as ledger:
         calls = []
 
-        def interrupted(_db, pid, _now):
+        def interrupted(_db, pid, _now, **_shared):
             calls.append(pid)
             error = sqlite3.OperationalError('synthetic interrupt')
             error.sqlite_errorcode = sqlite3.SQLITE_INTERRUPT
@@ -710,7 +710,7 @@ def test_scan_does_not_reclassify_unknown_or_fatal_errors(tmp_path, monkeypatch,
                                           'busy': sqlite3.SQLITE_BUSY,
                                           'locked': sqlite3.SQLITE_LOCKED}[error_kind]
 
-        def failed(*_args):
+        def failed(*_args, **_shared):
             raise error
 
         monkeypatch.setattr(rollup_scan, '_dirty_project_snapshot', failed)

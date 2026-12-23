@@ -35,12 +35,14 @@ def _newest_source_ts(db, project_id: int) -> float:
         " WHERE project_id=:p), 0))", {"p": project_id}).fetchone()[0]
 
 
-def _message_source_signature(db, project_id, now, *, deadline=None):
-    """Rollup inputs and deletion heuristic, excluding mere message observation time."""
+def _message_source_signature(db, project_id, now, *, deadline=None, shared=None):
+    """Rollup inputs and deletion heuristic, excluding mere message observation time.
+
+    ``shared`` carries verified schemas between patients read on one snapshot."""
     rollup_source_pages._check_deadline(deadline)
     with rollup_source_pages._freshness_snapshot(db):
         try:
-            value = _message_source_signature_snapshot(db, project_id, now, deadline=deadline)
+            value = _message_source_signature_snapshot(db, project_id, now, deadline=deadline, shared=shared)
             rollup_source_pages._check_deadline(deadline)
             return value
         except sqlite3.Error as error:
@@ -49,8 +51,8 @@ def _message_source_signature(db, project_id, now, *, deadline=None):
             raise
 
 
-def _extraction_source_signature(db, project_id, *, deadline=None):
-    """Bind extraction rows without materializing large TEXT/BLOB columns."""
+def _verify_artifact_schema(db):
+    """Require the artifact layout whose rows incremental blob reads can address."""
     # Incremental blobs address SQLite rowids, so reject an unexpected schema
     # rather than hash a different occurrence. Preserve the existing TEXT
     # conversion contract for the supported sqlite3 text factories.
@@ -75,6 +77,14 @@ def _extraction_source_signature(db, project_id, *, deadline=None):
     if (not isinstance(definition, str)
             or re.search(r'\bWITHOUT\s+ROWID\b', definition, re.IGNORECASE)):
         raise rollup_builder.RollupSourceUnverified('rollup_artifact_rowid_unverified')
+
+
+def _extraction_source_signature(db, project_id, *, deadline=None, shared=None):
+    """Bind extraction rows without materializing large TEXT/BLOB columns."""
+    shared = {} if shared is None else shared
+    if "artifact_schema" not in shared:
+        _verify_artifact_schema(db)
+        shared["artifact_schema"] = True
     if getattr(db, 'text_factory', str) not in (str, bytes):
         raise rollup_builder.RollupSourceUnverified('rollup_text_factory_unverified')
     digest = hashlib.sha256()
@@ -168,8 +178,8 @@ def _body_source_fingerprint(db, rowid, body_type, *, deadline=None):
     return digest.hexdigest()
 
 
-def _message_source_signature_snapshot(db, project_id, now, *, deadline=None):
-    from registered_data import registered_data
+def _verify_message_schema(db):
+    """Require the message layout the signature reads; return whether HTML bodies are stored."""
     if db.execute('PRAGMA encoding').fetchone()[0].upper() != 'UTF-8':
         raise rollup_builder.RollupSourceUnverified('rollup_encoding_unverified')
     message_columns = {row[1] for row in db.execute('PRAGMA table_info(messages)')}
@@ -185,6 +195,14 @@ def _message_source_signature_snapshot(db, project_id, now, *, deadline=None):
     if (schema is None or not isinstance(schema[0], str)
             or re.search(r'\bWITHOUT\s+ROWID\b', schema[0], re.IGNORECASE)):
         raise rollup_builder.RollupSourceUnverified('rollup_rowid_unverified')
+    return "body_html" in message_columns
+
+
+def _message_source_signature_snapshot(db, project_id, now, *, deadline=None, shared=None):
+    from registered_data import registered_data
+    shared = {} if shared is None else shared
+    if "html_available" not in shared:
+        shared["html_available"] = _verify_message_schema(db)
     patient = db.execute("SELECT patient_name,karte_id,project_type FROM patients WHERE project_id=?",
                          (project_id,)).fetchone()
     context = db.execute("SELECT artifact_id,kind,meta FROM artifacts WHERE (project_id=? "
@@ -203,12 +221,12 @@ def _message_source_signature_snapshot(db, project_id, now, *, deadline=None):
     """, (project_id,)):
         rollup_source_pages._check_deadline(deadline)
         rows.append((*row[:4], _body_source_fingerprint(db, row[4], row[12], deadline=deadline), *row[5:]))
-    html_available = any(row[1] == "body_html" for row in db.execute("PRAGMA table_info(messages)"))
-    empty_proofs = rollup_source_pages._empty_body_proofs(db, project_id, html_available=html_available, deadline=deadline)
+    empty_proofs = rollup_source_pages._empty_body_proofs(db, project_id, html_available=shared["html_available"],
+                                                           deadline=deadline)
     empty_sources = [(r[0], empty_proofs.get(r[0], False))
                      for r in rows if r[11] == "full" and r[13] == 1]
     payload = (tuple(patient) if patient else None, rollup_source_pages._acquisition_state(db, project_id), [tuple(a) for a in context],
-               _extraction_source_signature(db, project_id, deadline=deadline),
+               _extraction_source_signature(db, project_id, deadline=deadline, shared=shared),
                registered_data(db, "aggregate", project_id, None),
                [tuple(r[:-1]) for r in rows],
                rollup_source_pages._attachment_count(db, project_id), empty_sources,
