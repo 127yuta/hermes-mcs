@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "実行されないまま残る意味解析の待ちを health に表示",
+  "summary": "意味解析の待ちのうち、旧版の記録のためどの処理にも選ばれず止まったままの件数と最古の経過時間を `health.json` で確認できます。失敗した処理の自動再試行は、選ばれない旧版の処理を待ちへ戻さず、失敗の理由を残します。選ばれる処理の自動再試行、人の操作による再試行、通知の条件、保存済みの結果は変わりません。",
+  "upgrade": "追加操作は不要です。すでに待ちのまま残っている旧版の処理は、この更新では書き換えません。",
+  "details": [
+    "`semantic_jobs.unselectable_pending` は件数、`semantic_jobs.unselectable_oldest_age_s` はそのうち最も古い受付からの秒数。該当がなければ0件と `null`、読めなかったときはどちらも `null`。監視用の状態出力（`status_snapshot.py`）にも加えた。滞留の判定には使わない。",
+    "旧版の新着で、通知元の記録が見つからず300秒先へ見送った件数を、意味解析の1回ごとの記録に `arrival_origin_missing` として出す（0件のときは出さない）。見送りの動作は変わらない。",
+    "選ばれるかどうかは、処理を選ぶ条件（`selectable_version_sql`）をそのまま使って判定する。"
+  ],
+  "refs": [
+    "mcs/ingest/health_report.py",
+    "mcs/semantic/semantic_drain.py",
+    "mcs/semantic/semantic_due_selection.py",
+    "mcs/ops/status_fields.json"
+  ],
+  "meaning_contract": "unchanged"
+}

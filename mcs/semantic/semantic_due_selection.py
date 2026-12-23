@@ -401,9 +401,13 @@ def _held_cursor_for(job, lane):
 
 def selectable_version_sql() -> str:
     """Payload versions the drain selects: current jobs, legacy notifiable
-    arrivals and unreadable payloads it fails. A quiet re-seed may retain
-    ``eligible`` but _adopt_pending_arrival cannot upgrade it. A legacy
-    notification-free job is never selected; only a reprocess re-seed moves it."""
+    arrivals and unreadable payloads it fails (the cloud-only lane: current
+    jobs only). A quiet re-seed may retain ``eligible`` but
+    _adopt_pending_arrival cannot upgrade it. Any other legacy job, marked
+    notification-free or merely not an arrival, is never selected; only a new
+    seed (an arrival, a source change or a reprocess pass) moves it.
+    Always 0 or 1, never NULL, so ``NOT`` names exactly the unselectable jobs:
+    health counts the pending ones and revive_failed leaves the failed ones."""
     return ('(' + current_meta_pred('fetch_jobs.payload')
             + ' OR (' + current_meta_pred('fetch_jobs.payload', target=LEGACY_VERSION)
             + f" AND ({_ARRIVAL_FIRST_SQL})=0)"
@@ -446,8 +450,11 @@ def _class_scope(archived: bool, excluded, *, lane=None, held_after=None,
     return scope, json.dumps(sorted(excluded))
 
 
-def _adopt_pending_arrival(ledger, job):
-    """Upgrade a selected legacy arrival from its actual unconsumed intent, without a corpus scan."""
+def _adopt_pending_arrival(ledger, job, out=None):
+    """Upgrade a selected legacy arrival from its actual unconsumed intent, without a corpus scan.
+
+    Without such an intent the row only waits 300 s; ``out`` (the pass record)
+    counts those waits as ``arrival_origin_missing``."""
     payload = runtime.parse_payload(job)
     if is_current(payload):
         return job
@@ -473,6 +480,8 @@ def _adopt_pending_arrival(ledger, job):
         if origin is None:
             ledger.db.execute('UPDATE fetch_jobs SET next_try=? WHERE job_id=?',
                               (time.time() + 300, job['job_id']))
+            if out is not None:
+                out['arrival_origin_missing'] = out.get('arrival_origin_missing', 0) + 1
             return None
         ledger.semantic_seed_tx(job['project_id'], targets,
             {'source': 'unread', 'event_id': origin}, _source_generation=source)

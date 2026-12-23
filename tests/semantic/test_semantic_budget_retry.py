@@ -676,6 +676,36 @@ def test_source_edit_resets_the_automatic_revival_count(tmp_path):
         db.close()
 
 
+@pytest.mark.parametrize("remove,revived", [
+    ((), True),                                                  # current version
+    (("$.inference_engine_version",), True),                     # legacy arrival: still selected
+    (("$.inference_engine_version", "$.eligible"), False)])      # legacy, never selected
+def test_revive_leaves_a_job_the_drain_never_selects_failed_with_its_reason(
+        tmp_path, remove, revived):
+    import semantic_drain
+    db = _seeded(tmp_path)
+    try:
+        now = time.time()
+        with db.db:
+            db.db.execute("UPDATE fetch_jobs SET state='failed',attempts=6,updated_at=?,"
+                          "reason_code='fact_extract_model' WHERE kind='semantic'",
+                          (now - semantic_drain.REVIVE_COOLDOWN_S - 1,))
+            for path in remove:
+                db.db.execute("UPDATE fetch_jobs SET payload=json_remove(payload,?) "
+                              "WHERE kind='semantic'", (path,))
+        before = dict(db.db.execute("SELECT * FROM fetch_jobs WHERE kind='semantic'").fetchone())
+        assert before["state"] == "failed"
+        assert semantic_drain.revive_failed(db, now) == {"revived": int(revived), "skipped_cap": 0}
+        after = dict(db.db.execute("SELECT * FROM fetch_jobs WHERE kind='semantic'").fetchone())
+        if revived:
+            assert (after["state"], after["reason_code"]) == ("pending", None)
+            assert json.loads(after["payload"])["auto_retry"] == 1
+        else:
+            assert after == before
+    finally:
+        db.close()
+
+
 _OLD_POST = "2020-01-01T09:00:00+09:00"
 
 
