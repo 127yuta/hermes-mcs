@@ -1229,7 +1229,29 @@ async function checkTenantCollabAndNotifications() {
         assert.match(content(refreshed[5]), /合成の過去の連絡513/);
         await panelView.querySelector(".feed-index").querySelector(".load-more").onclick();
         assert.match(content(panelView.querySelectorAll(".feed-row")[6]), /追加の連絡/);
-        refreshed[1].onclick();
+        // The notification target shown first is also the last item on the next
+        // page. Once loaded normally it remains in range after choosing a neighbour.
+        const history = [...previews, ...older, newest];
+        sandbox.api = async (kind, params) => {
+          if (kind === "hc/message" && params.id === 513) return {record: older[1]};
+          if (kind !== "hc/messages") return savedApi(kind, params);
+          const start = Number(params.before || 0), end = start + Math.min(params.limit, 2);
+          return {items: history.slice(start, end), next_before: end < history.length ? String(end) : null};
+        };
+        await run("collabState.reloadList({reset:true})");
+        assert.match(content(panelView.querySelectorAll(".feed-row")[0]), /合成の過去の連絡513/);
+        const more = () => panelView.querySelector(".feed-index").querySelector(".load-more").onclick();
+        await more();
+        assert.equal(panelView.querySelectorAll(".feed-row").length, 4);
+        panelView.querySelectorAll(".feed-row")[3].onclick();
+        await run("collabState.reloadList({background:true})");
+        const linked = panelView.querySelectorAll(".feed-row");
+        assert.equal(linked.length, 4);
+        assert.match(content(linked[3]), /合成の過去の連絡513/);
+        assert.equal(linked[2].getAttribute("aria-current"), "true");
+        await more();
+        assert.match(content(panelView.querySelectorAll(".feed-row")[4]), /合成の新着/);
+        linked[0].onclick();
         sandbox.api = savedApi;
         await run("collabState.reloadList()");
       } finally {
