@@ -181,6 +181,11 @@ function searchResultText(value, terms, className, name = false, medicine = fals
   }
   node.textContent = "";
   markBody(node, text, merged);
+  if (medicine) {
+    for (const mark of node.querySelectorAll("mark")) {
+      if (/\d/u.test(searchLabelKey(mark.textContent))) mark.className += " hit-amount";
+    }
+  }
   return node;
 }
 
@@ -451,7 +456,16 @@ function searchHitRow(item, terms, follow) {
   const {source, patient_id: patient, project_id: project, title, patient_name: name} = item;
   const date = searchHitDate(item);
   const heading = title || name || item.author || CARE_SEARCH_GROUPS[source];
-  const subject = name && name !== heading ? name : "";
+  const medicine = ["drugs", "adopted", "prescriptions"].includes(source) && terms.some(term => /\d/u.test(term));
+  const words = medicine ? terms.join(" ").replace(/(\d) (?=mcg|mg|μg|g|ml|%|錠|カプセル|包|滴|単位)/gu, "$1").split(" ") : terms;
+  const headingText = searchResultText(heading, words, "hit-title", true, medicine);
+  const excerpt = item.excerpt && item.excerpt !== heading && searchResultText(item.excerpt, words, "hit-excerpt", false, medicine);
+  // The list of medicines in the heading may end before the actual match.
+  // Keep the identity and date together, then show the evidence before unrelated names.
+  const lead = source === "prescriptions" && name && title && name !== title && excerpt &&
+    (excerpt.querySelector(".hit-amount") ? !headingText.querySelector(".hit-amount") :
+      excerpt.querySelector("mark") && !headingText.querySelector("mark"));
+  const subject = name && name !== heading && !lead ? name : "";
   const who = [item.sender_name, item.author, item.assignee, item.kana].filter(value => value && value !== heading);
   const numbers = [patient && "患者ID " + patient, project && "MCS ID " + project, item.staff_id && "職員ID " + item.staff_id];
   const label = [subject, ...who, ...numbers, item.page && "添付 " + item.page + "ページ"].filter(Boolean).join(" · ");
@@ -466,16 +480,18 @@ function searchHitRow(item, terms, follow) {
       row.setAttribute("aria-label", [heading, label, date, item.excerpt, "添付の" + item.page + "ページを開く"].join("　"));
     }
   }
-  const medicine = ["drugs", "adopted", "prescriptions"].includes(source) && terms.some(term => /\d/u.test(term));
-  const words = medicine ? terms.join(" ").replace(/(\d) (?=mcg|mg|μg|g|ml|%|錠|カプセル|包|滴|単位)/gu, "$1").split(" ") : terms;
-  const headline = el("span", null, "hit-top", searchResultText(heading, words, "hit-title", true, medicine));
+  const headline = el("span", null, "hit-top", lead ? searchResultText(name, words, "hit-title", true) : headingText);
   if (stateLabel) headline.append(el("span", stateLabel, "hit-state"));
   const reason = {exact: "完全一致", id: "ID一致", alias: "別名・コード", name: "名前で一致"}[item.reason];
   if (reason) headline.append(el("span", reason, "hit-reason"));
   if (date) headline.append(el("time", date, "hit-date"));
   const content = el("span", null, "hit-content", headline);
-  if (label) content.append(searchResultText(label, terms, "hit-who", true));
-  if (item.excerpt && item.excerpt !== heading) content.append(searchResultText(item.excerpt, words, "hit-excerpt", false, medicine));
+  if (label) content.append(searchResultText(label, words, "hit-who", true));
+  if (excerpt) content.append(excerpt);
+  if (lead) {
+    headingText.className = "";
+    content.append(el("span", "処方薬　", "hit-who", headingText));
+  }
   row.append(content);
   if (action) row.append(icon("chevron"));
   return el("li", null, "", row);

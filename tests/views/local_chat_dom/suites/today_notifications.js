@@ -301,6 +301,12 @@ async function checkSummaryScreen() {
       const row = run("searchHitRow")(prescription, terms, () => {});
       assert.deepEqual(row.querySelectorAll("mark").map(mark => mark.textContent), ["５．０ｍｇ", "5mg", "５．０ｍｇ"]);
     }
+    const lateHit = run("searchHitRow")({...prescription, patient_name: "合成 太郎", patient_id: 15,
+      title: "見本液15mg/5mL・ほか…", excerpt: "…合成錠５．００㎎ 合成用法"}, ["5", "mg"], () => {});
+    assert.equal(lateHit.querySelector(".hit-title").textContent, "合成 太郎");
+    assert.deepEqual(lateHit.querySelectorAll("mark").map(mark => mark.textContent), ["５．００㎎"]);
+    assert.equal(lateHit.querySelector(".hit-amount").textContent, "５．００㎎");
+    assert.match(content(lateHit), /患者ID 15[\s\S]*５．００㎎[\s\S]*見本液15mg/);
     sandbox.searchAnswer = searched({items: [], truncated: true, scan_interrupted: true,
       coverage: {range_complete: false, scan_interrupted: true}});
     await searchBox.querySelector("form").onsubmit({preventDefault() {}});
