@@ -1,7 +1,7 @@
 "use strict";
 // ローカルAI: choosing, confirming, following, stopping and recovering a comparison, and its result.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {Element, document, timers, sandbox, content, find, findAll, button, settle, runTimers, reply, lostAnswers} = require("../runtime");
+const {Element, document, listeners, timers, sandbox, content, find, findAll, button, settle, runTimers, reply, lostAnswers} = require("../runtime");
 const {residentSession} = require("../resident_support");
 const {collected} = require("../registry");
 
@@ -484,6 +484,11 @@ async function checkLLMRegistration() {
       assert.deepEqual(Object.keys(body).sort(), ["provider", "ticket"]);
       if (++request === 1) return {ok: false, status: 403, data: {}};
       changed = request === 3;
+      if (changed) {
+        // A different control took focus and was detached by the re-read.
+        listeners.focusin.at(-1)({type: "focusin", target: new Element("button")});
+        document.activeElement = document.body;
+      }
       return {ok: true, data: {provider, state: changed ? "saved" : "saving"}};
     };
     const {box, load} = vm.runInContext("llmStatusPanel", sandbox)(() => true);
@@ -510,6 +515,7 @@ async function checkLLMRegistration() {
     await button(box, "今回の保存結果を確認").onclick();
     assert.match(content(box), /まだ保存中/);
     await button(box, "今回の保存結果を確認").onclick();
+    assert.equal(document.activeElement, document.body, "a receipt must not take focus back from another action");
     assert.match(content(box), /保存済み・接続未確認/);
     assert.match(content(box), /稼働状況を取得できません/);
     assert.equal(register.hidden, true, "a missing status cannot offer a new write");

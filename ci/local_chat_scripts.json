@@ -2136,7 +2136,8 @@
      "csrfPost",
      "el",
      "reviewAction",
-     "reviewField"
+     "reviewField",
+     "watchActionFocus"
     ],
     "app.js": [
      "focusReadingStart"
