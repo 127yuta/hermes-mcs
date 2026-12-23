@@ -75,11 +75,18 @@ def _grammar(label, number, unit):
 
 
 _GRAMMAR = {key: _grammar(*form) for key, form in _FORM.items()}
+_MEASUREMENT_DETAIL = r"(?:の(?:測定値|実測値|数値|値|結果|記録|記載|報告))?"
+_LABELS = {key: values._outside_words(label) for key, (label, _, _) in _FORM.items()}
+_NEW_MEASUREMENT_CLAUSE = re.compile(
+    rf"(?<![A-Za-z])((?:{'|'.join(_LABELS.values())})[ \t]*{_MEASUREMENT_DETAIL}"
+    rf"[はをがも][ \t]*(?:{_RETRACTED}|正しい(?:です)?が?|正しく)[ \t]*)[、,]"
+    rf"(?=[ \t]*(?!{_NOTICE}|報告|確認|連絡|指摘|可能性)[一-龥々ァ-ヶーA-Za-z0-9₂]{{2,16}}"
+    rf"[ \t]*{_MEASUREMENT_DETAIL}[はをがもに][ \t]*[^\s。、,;；!?！？])", re.I)
 _NAMED_RETRACTION = {
-    key: re.compile(rf"(?<![A-Za-z])(?P<label>{values._outside_words(label)})[ \t]*"
-                    rf"(?:の(?:測定値|実測値|数値|値|結果|記録|記載|報告))?(?:は|を|が|も|の|について)?[ \t]*"
+    key: re.compile(rf"(?<![A-Za-z])(?P<label>{label})[ \t]*"
+                    rf"{_MEASUREMENT_DETAIL}(?:は|を|が|も|の|について)?[ \t]*"
                     rf"(?:{_RETRACTED}[ \t]*(?=[。!;；\n]|$)|{_COMPLETE}[ \t]*(?=[、,]))", re.I)
-    for key, (label, _, _) in _FORM.items()
+    for key, label in _LABELS.items()
 }
 _END_UNIT = {key: re.compile(rf"[ \t]*(?:{unit})[ \t]*(?:でした|です)?(?:[。!、,;\n]|$)", re.I)
              for key, (_, _, unit) in _FORM.items()}
@@ -134,15 +141,15 @@ def _unique_match(text, matches):
     return found
 
 
-def _followup_denies(text, end, key):
+def _followup_denies(text, context, end, key):
     """A named retraction can refer back across sentences. A bare reference cannot."""
-    boundary = sources._SENTENCE.search(text, end)
+    boundary = sources._SENTENCE.search(context, end)
     if boundary is None:
         return False
-    following = text[boundary.end():].lstrip()
+    following = context[boundary.end():].lstrip()
     if not following:
         return False
-    for match in _NAMED_RETRACTION[key].finditer(text, boundary.end()):
+    for match in _NAMED_RETRACTION[key].finditer(context, boundary.end()):
         owner, period = clinical_scope.source_axes(text, *match.span("label"), default="unknown", axis_version=12)
         if owner in ("patient", "unknown") and period == "current":
             return True
@@ -195,7 +202,7 @@ def _support(text, context, key, raw):
         return "value_or_label"
     if _SIGNED_OR_BOUND.search(text, 0, start):
         return "uncertain"
-    if _followup_denies(context, end, key):
+    if _followup_denies(text, context, end, key):
         return "possible_correction"
     for other in values._vital_numbers(text):
         if (not start <= other.start() < end and values._nearest_vital_label(text, *other.span()) == key
@@ -210,10 +217,13 @@ def review_vitals(body, vitals):
         return [VitalReview("unknown", "hold", "shape")]
     text = values.fold_width(body)
     explicit = _explicit(text)
-    # A final negation in 訂正、追記はありません governs the whole list.
-    # Mask only for context checks that split on commas. Keep all offsets and
-    # use the untouched text for grounding and for explicit alternatives.
-    context = _NO_CHANGE.sub(lambda m: " " * len(m[0]), text)
+    context = text
+    if vitals:
+        # Split independent predicates (体温は誤り、脈拍は正しい) before
+        # masking negated lists (訂正、追記はありません) in either clause.
+        # Keep offsets and the original text for grounding, owner and time.
+        context = _NEW_MEASUREMENT_CLAUSE.sub(r"\1。", text)
+        context = _NO_CHANGE.sub(lambda m: " " * len(m[0]), context)
     result = []
     for key, sides in _KEYS.items():
         raw = {side: vitals[side] for side in sides if side in vitals}
