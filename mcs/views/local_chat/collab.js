@@ -679,6 +679,7 @@ function buildReactionBar(message, reload, peopleOpen = false) {
             const focus = buttons.indexOf(document.activeElement);
             replaceNodeInPlace(bar, next);
             if (focus >= 0) next.children[focus]?.focus({preventScroll: true});
+            resumeCollabReactionRefresh(next);
           } catch (err) {
             if (!live()) return;
             if (!["outcome_unknown", "version_conflict", "not_found"].includes(err.code)) {
