@@ -7,7 +7,7 @@
 function changeScheduleDay(date, options) {
   return leaveEditors(hc.page, () => showDay(typeof date === "function" ? date() : date, options));
 }
-async function showDay(date, {from = date, focus = "", weekOpen = false, range = null} = {}) {
+async function showDay(date, {from = date, focus = "", weekOpen = false, range = null, searchTarget = null} = {}) {
   const current = hcScreen();
   const {signal} = current;
   closeDetail(); markPatient(null);
@@ -103,10 +103,18 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
     ]);
     if (!current()) return;
     const data = schedule?.visits ? {items: schedule.visits, events: schedule.events} : null;
-    board = dayBoard(date, data, rounds, meetingJump);
+    const hits = searchTarget?.active() && Array.isArray(data?.events) ?
+      data.events.filter(event => event.event_date === date && event.event_id === searchTarget.id &&
+        event.created_at === searchTarget.created) : [];
+    const found = hits.length === 1 ? hits[0] : null;
+    board = dayBoard(date, data, rounds, meetingJump, found);
     board.querySelector(".day-visits").append(meetings);
     placeMeetings();
     body.replaceChildren(board);
+    if (searchTarget && board.querySelector(".day-entries")) {
+      const row = found && board.querySelector('.event-card[data-search-match="1"]');
+      searchTarget.show(board.querySelector(".day-visits"), row, row?.querySelector(".visit-body"));
+    }
   };
   const readMeetings = async () => {
     const retry = meetings.querySelector("button");
@@ -711,8 +719,9 @@ function staffEventForm(date, record, saved) {
   for (const input of [title, note]) input.setAttribute("aria-describedby", privacy.id);
   return form;
 }
-function eventCard(event, date) {
+function eventCard(event, date, match = false) {
   const box = el("article", null, "visit-card event-card");
+  if (match) box.dataset.searchMatch = "1";
   const body = el("div", null, "visit-body"), top = el("span", null, "visit-top");
   const kind = (hc.meta.event_kinds || {})[event.kind] || event.kind;
   const time = event.all_day ? "終日" : `${event.start_time}〜${event.end_time}`;
@@ -1135,7 +1144,7 @@ function dayRoundsMatch(date, visits, rounds) {
   return remaining.size === 0;
 }
 
-function dayBoard(date, data, roundsData, meetingJump) {
+function dayBoard(date, data, roundsData, meetingJump, searchedEvent = null) {
   if (data) data = {...data, items: scopedRows(data.items, "patient")};
   if (roundsData) roundsData = {...roundsData, items: (roundsData.items || []).filter(roundInScope)};
   const board = el("div", null, "day-board"), list = el("section", null, "day-visits");
@@ -1167,10 +1176,14 @@ function dayBoard(date, data, roundsData, meetingJump) {
   const staff = new Map([...data.items, ...(roundsData?.items || []), ...events]
     .map(item => [item.staff_id ?? "none", scheduledStaffName(item)]));
   let who = dayStaffStart(staff);
+  // Only this day follows the selected event. Preserve the operator's saved filter
+  // for other days, even if today's meeting participants arrive after the event.
+  if (searchedEvent && who !== "all") who = searchedEvent.staff_id;
   const filters = new Map();
   const selectStaff = key => {
-    if (who === key) {hc.dayStaff = {actor: hc.actor, key}; return;}
+    if (who === key) {searchedEvent = null; hc.dayStaff = {actor: hc.actor, key}; return;}
     return leaveEditors(entriesBox, () => {
+      searchedEvent = null;
       who = key; hc.dayStaff = {actor: hc.actor, key}; route.pick(key); draw();
     }, {also: route.panel});
   };
@@ -1238,7 +1251,7 @@ function dayBoard(date, data, roundsData, meetingJump) {
     if (joining.size) {
       for (const id of joining) staff.set(id ?? "none", assignedName(id));
       drawPeople();
-      const chosen = hc.dayStaff ? dayStaffStart(staff) : who;
+      const chosen = hc.dayStaff && !searchedEvent ? dayStaffStart(staff) : who;
       // Redrawing the day would throw away a form being typed in, so the choice then waits.
       const typing = editingControls(entriesBox).length || editingControls(route.panel).length;
       if (chosen !== who && !typing) {who = chosen; route.pick(who); draw(); return;}
@@ -1298,7 +1311,7 @@ function dayBoard(date, data, roundsData, meetingJump) {
       ...rounds.map(round => ({time: round.start_time, card: roundCard({...round, visits: round.visits.map(visit =>
         ({...visit, visit_tasks: byId.get(visit.visit_id)?.visit_tasks}))}, date)})),
       ...separate.map(visit => ({time: visit.start_time, card: visitMoveWrap(visit, () => changeScheduleDay(date), {allowMove: !(visit.round_id && partial)})})),
-      ...shownEvents.map(event => ({time: event.all_day ? "" : event.start_time, card: eventCard(event, date)})),
+      ...shownEvents.map(event => ({time: event.all_day ? "" : event.start_time, card: eventCard(event, date, event === searchedEvent)})),
       ...meetingEntries()];
     placed.sort((a, b) => orderOf(a).localeCompare(orderOf(b)));
     const cards = placed.map(entry => entry.card);

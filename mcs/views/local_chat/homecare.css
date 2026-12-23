@@ -1647,6 +1647,7 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
   .rx-adopted-rows thead { position: absolute; overflow: hidden; clip-path: inset(50%); width: 1px; height: 1px; display: block; }
   .rx-adopted-rows, .rx-adopted-rows tbody { display: block; }
   .rx-adopted-rows tr { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; padding: 8px 4px; border-bottom: 1px solid var(--line); }
+  .rx-adopted-rows tr.register-search-hit { background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent); padding-inline-start: 10px; }
   .rx-adopted-rows td { display: block; min-width: 0; max-width: 100%; padding: 0; border: 0; font-size: var(--fs-sm); }
   .rx-adopted-rows td:first-child { flex-basis: 100%; font-size: var(--fs); }
   .rx-adopted-rows td.value-absent { display: none; }

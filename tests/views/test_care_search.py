@@ -16,6 +16,7 @@ import care_search
 import homecare_links
 import homecare_messages
 import homecare_notifications
+import homecare_schedule
 import homecare_tasks
 import homecare_testkit as kit
 from inference_version import CURRENT_VERSION, VERSION_KEY
@@ -177,6 +178,9 @@ class SearchReadTest(unittest.TestCase):
             cls.actor = kit.first_staff(db, name="架空 管理")["staff_id"]
             sender = kit.staff(db, cls.actor, name="架空 担当")["staff_id"]
             cls.other = kit.staff(db, cls.actor, name="架空 第三者")["staff_id"]
+            cls.events = [homecare_schedule.create(db, kit.REGISTRY, {
+                "kind": next(iter(kit.REGISTRY.event_kinds)), "staff_id": staff, "title": "全社連絡会",
+                "event_date": "2026-12-24", "all_day": True}, actor=cls.actor) for staff in (cls.actor, sender)]
             cls.left = kit.patient(db, cls.actor, name="架空 左", kana="カクウ ヒダリ", address="左見本町")["patient_id"]
             right = kit.patient(db, cls.actor, name="架空 右", kana="カクウ ミギ", address="右見本町")["patient_id"]
             cls.right = right
@@ -369,6 +373,14 @@ class SearchReadTest(unittest.TestCase):
         comment = self.read("追記", "group=tasks")["items"][0]
         self.assertEqual(comment["kind"], "comment")
         self.assertEqual(comment["comment_id"], self.comment["comment_id"])
+
+    def test_staff_event_links_name_one_visible_occurrence_even_when_titles_match(self):
+        rows = self.read("全社連絡会", "group=events")["items"]
+        self.assertEqual({(row["event_id"], row["event_created_at"], row["date"]) for row in rows},
+                         {(row["event_id"], row["created_at"], row["event_date"]) for row in self.events})
+        self.assertEqual(self.read("全社連絡会", f"group=all&scope=person:{self.left}")["items"], [])
+        self.server.allowed = {101}
+        self.assertEqual(self.read("全社連絡会")["items"], [])
 
     def test_prescription_once_and_name_only_hides_private_profile_fields(self):
         hits = self.read("ひだり 合成薬")["items"]

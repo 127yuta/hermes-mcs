@@ -969,6 +969,42 @@ async function checkDayScheduleAndOutput() {
   // A disabled retry loses focus in browsers. Keep the day open, ignore a
   // second activation and restore the selected day only if the user waited.
   const scheduleApi = sandbox.api;
+  // Follow the exact staff event without overwriting the filter for the next day.
+  // The same number may be issued again after a deletion, even on the same date.
+  const originalStaff = run("hc.dayStaff"), originalFocus = document.activeElement;
+  try {
+    run("hc.dayStaff = {actor: 1, key: 1}");
+    const date = "2026-06-16";
+    const selected = {...events[0], event_date: date, created_at: 123};
+    const open = async (rows, move = false) => {
+      sandbox.api = async kind => kind === "hc/schedule" ?
+        {visits: [visit(1, "10:00", null)], events: rows} : scheduleApi(kind);
+      document.body.focus();
+      const searchTarget = run("searchListTarget")("events", 9, 123);
+      const reading = run("showDay")(date, {searchTarget});
+      if (move) page().querySelector(".day-today").focus();
+      await reading;
+      const hits = page().querySelectorAll(".event-card").filter(card => card.classList.contains("register-search-hit"));
+      assert.ok(hits.length <= 1);
+      return hits[0] || null;
+    };
+    const match = await open([{...selected, event_id: 8}, selected]);
+    assert.ok(match && document.activeElement === match);
+    assert.match(content(match), /検索した職員の予定/);
+    assert.equal(match.querySelector(".event-editor").id, "event-form-9");
+    assert.equal(match.querySelector(".event-editor").hidden, true);
+    assert.equal(run("hc.dayStaff.key"), 1);
+    for (const rows of [[{...selected, created_at: 124}], [selected, selected], [{...selected, event_date: "2026-06-15"}]]) {
+      assert.equal(await open(rows), null);
+      assert.match(content(page()), /検索した職員の予定を現在の一覧で確認できませんでした/);
+    }
+    assert.equal(await open([selected], true), null);
+    assert.equal(document.activeElement, page().querySelector(".day-today"));
+  } finally {
+    sandbox.api = scheduleApi;
+    document.activeElement = originalFocus;
+    run("hc").dayStaff = originalStaff;
+  }
   // Crossing midnight must leave an open schedule alone, but 今日 follows the clock at activation.
   // Switching in the seven-day strip must guard the same unsaved forms as 前日 and 翌日.
   const realNow = run("Date.now"), review = sandbox.reviewAction, scope = run("hc.scope");

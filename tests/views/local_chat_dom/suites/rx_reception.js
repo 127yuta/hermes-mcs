@@ -330,6 +330,28 @@ async function checkPrescriptionDrugSearch() {
     const posts = [];
     let answer = () => ({ok: true, data: {record: {added: 1, readopted: 0, unchanged: 0}}});
     sandbox.csrfPost = async (path, body) => {posts.push([path, JSON.parse(JSON.stringify(body))]); return answer(path, body);};
+    const before = document.activeElement;
+    try {
+      const fromSearch = async (id, typing = false) => {
+        document.body.focus();
+        const target = run("searchListTarget")("adopted", id);
+        const opened = run("adoptedDrugsPanel")(() => true, async () => listing, target);
+        if (typing) opened.querySelector('[name="adopted_query"]').focus();
+        await settle();
+        return opened;
+      };
+      const selected = await fromSearch(6);
+      const hits = panel => panel.querySelectorAll("tr").filter(row => row.classList.contains("register-search-hit"));
+      const active = hits(selected)[0];
+      assert.ok(active && document.activeElement === active);
+      assert.match(content(active), /検索した採用薬[\s\S]*見本液（20mL1瓶）/);
+      assert.equal(hits(selected).length, 1);
+      assert.match(content(await fromSearch(3)), /検索した採用薬を現在の一覧で確認できませんでした/);
+      const busy = await fromSearch(6, true);
+      assert.equal(hits(busy).length, 0);
+      assert.equal(document.activeElement, busy.querySelector('[name="adopted_query"]'));
+      assert.deepEqual(posts, []);
+    } finally {document.activeElement = before;}
     const panel = run("adoptedDrugsPanel")(() => true);
     await settle();
     assert.deepEqual(panelReads, ["hc/pharmacy/adopted-drugs"]);

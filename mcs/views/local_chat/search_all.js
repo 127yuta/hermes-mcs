@@ -222,6 +222,35 @@ function searchRegisterField(item) {
   return {prescriptions: "prescription_id", meetings: "meeting_id", records: "record_id",
     reports: "report_id", plans: "plan_id", coverage: "coverage_id"}[item.source];
 }
+function searchHitHeading(target, text, found) {
+  const bar = el("div", null, "register-search-head", el("strong", text, found ? "hit-reason" : "state-note"));
+  const back = searchBackButton(target);
+  if (back) bar.append(back);
+  if (!found) bar.setAttribute("role", "status");
+  return bar;
+}
+// A day and the adopted-drug table each load on their own. Pass only a numeric identity,
+// never the result text, and never move focus after the reader has started using the page.
+function searchListTarget(source, id, created) {
+  if (!Number.isSafeInteger(id) || id <= 0) return null;
+  // Staff events may be deleted. SQLite can give their row number to a later event.
+  if (source === "events" && !Number.isFinite(created)) return null;
+  const current = careSearchScope();
+  const active = () => current() && !document.hidden &&
+    (document.activeElement === document.body || document.activeElement === $("patient-name"));
+  return {id, created, active, show(list, row, heading) {
+    if (!active() || !list?.isConnected) return;
+    const label = "検索した" + CARE_SEARCH_GROUPS[source];
+    if (!row || !heading) {
+      list.prepend(searchHitHeading(list, label + "を現在の一覧で確認できませんでした。", false));
+      return;
+    }
+    row.classList.add("register-search-hit");
+    heading.prepend(searchHitHeading(row, label, true));
+    row.tabIndex = -1;
+    focusReadingStart(row);
+  }};
+}
 async function focusRegisterHit(section, record, current) {
   const heading = section?.querySelector("h3");
   if (!heading) return;
@@ -246,14 +275,10 @@ async function focusRegisterHit(section, record, current) {
   }
   const hit = matches.length === 1 ? matches[0] : null;
   const missing = unavailable ? "以前の記録を読み込めませんでした。" : "この一覧で検索した記録を特定できませんでした。";
-  const bar = el("div", null, "register-search-head", el("strong",
-    hit ? "検索した" + label + (older ? "（履歴）" : "") : missing, hit ? "hit-reason" : "state-note"));
   const target = hit?.matches("details") ? hit.querySelector("summary") :
     hit?.matches("tr") ? hit.querySelector(".hc-toggle") : hit || heading;
-  const back = searchBackButton(target);
-  if (back) bar.append(back);
+  const bar = searchHitHeading(target, hit ? "検索した" + label + (older ? "（履歴）" : "") : missing, Boolean(hit));
   if (!hit) {
-    bar.setAttribute("role", "status");
     heading.parentNode.after(bar);
     return;
   }
@@ -304,8 +329,10 @@ function searchHitAction(item) {
   if (source === "staff" || source === "organizations") {
     return () => setScreen("office", {section: "staff", staff: item.staff_id, organization: item.organization_id});
   }
-  if (source === "events" && item.date) return () => setScreen("visits", {date: item.date});
-  if (source === "adopted") return () => setScreen("pharmacy.adopted");
+  if (source === "events" && item.date) return () => setScreen("visits",
+    {date: item.date, searchTarget: searchListTarget(source, item.event_id, item.event_created_at)});
+  if (source === "adopted") return () => setScreen("pharmacy.adopted",
+    {searchTarget: searchListTarget(source, item.adopted_id)});
   if (patient) {
     if (source === "visits" && item.visit_id && item.date) {
       return () => setScreen("patients", {patient, tab: "visits", section: {visit: item.visit_id, date: item.date}});
@@ -386,9 +413,11 @@ function searchHitKey(item) {
   const id = {patients: "patient", rooms: "project", chat: "message", attachments: "attachment",
     attachment_ocr: "artifact", messages: "message", tasks: "task", notifications: "notification",
     visits: "visit", files: "file", work: "work_item", facilities: "facility",
-    staff: "staff", organizations: "organization"}[item.source];
+    staff: "staff", organizations: "organization", events: "event", adopted: "adopted"}[item.source];
   const number = item[id + "_id"];
   if (!id || !Number.isSafeInteger(number)) return null;
+  if (item.source === "events") return Number.isFinite(item.event_created_at) ?
+    JSON.stringify(["events", number, item.event_created_at]) : null;
   if (item.kind === "comment" && !Number.isSafeInteger(item.comment_id)) return null;
   return JSON.stringify([item.source, item.patient_id, item.project_id, number, item.message_id, item.page, item.comment_id]);
 }

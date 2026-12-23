@@ -477,6 +477,19 @@ async function checkCareSearch() {
     assert.deepEqual(opened.at(-1), ["office", {section: "staff", staff: undefined, organization: 5}]);
     await go({source: "facilities", facility_id: 10});
     assert.deepEqual(opened.at(-1), ["facilities", {facility: 10}]);
+    const keyOf = run("searchHitKey");
+    const day = {source: "events", date: "2026-12-19", event_id: 10, event_created_at: 15};
+    await go(day);
+    const [screen, destination] = opened.at(-1);
+    assert.deepEqual([screen, destination.date, destination.searchTarget.id, destination.searchTarget.created],
+      ["visits", day.date, 10, 15]);
+    assert.notEqual(keyOf(day), keyOf({...day, event_created_at: 16}));
+    assert.equal(keyOf({...day, event_created_at: null}), null);
+    const drug = {source: "adopted", adopted_id: 10};
+    await go(drug);
+    assert.equal(opened.at(-1)[0], "pharmacy.adopted");
+    assert.equal(opened.at(-1)[1].searchTarget.id, drug.adopted_id);
+    assert.notEqual(keyOf(drug), keyOf({...drug, adopted_id: 11}));
     // A fresh read, not the earlier excerpt or its row position, drives the return.
     run("installCareSearch()");
     const top = document.getElementById("open-search-all");

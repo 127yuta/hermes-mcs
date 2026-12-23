@@ -310,11 +310,12 @@ class LedgerSearch:
                              identity=True, at=row["updated_at"], staff_id=row["staff_id"], kana=row["kana"])
 
     def events(self):
-        for row in self.rows("SELECT e.event_date,e.start_time,e.kind,e.title,e.note,s.name "
+        for row in self.rows("SELECT e.event_id,e.created_at,e.event_date,e.start_time,e.kind,e.title,e.note,s.name "
                              "FROM staff_events e LEFT JOIN staff s USING(staff_id) ORDER BY e.event_id DESC"):
             self.results.add("events", title=row["title"] or self.registry.event_kinds.get(row["kind"], "職員の予定"),
                              text=_text(row["event_date"], row["start_time"], row["name"], row["note"]),
-                             names=(row["name"],), at=row["event_date"], date=row["event_date"])
+                             names=(row["name"],), at=row["event_date"], date=row["event_date"],
+                             event_id=row["event_id"], event_created_at=row["created_at"])
 
     def providers(self):
         """Offer only the enabled modules and sources appropriate to this screen."""

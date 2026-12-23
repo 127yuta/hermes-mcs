@@ -89,7 +89,7 @@ function rxCsvLines(text) {
   return lines;
 }
 
-function adoptedDrugsPanel(current, readPart = api) {
+function adoptedDrugsPanel(current, readPart = api, searchTarget = null) {
   const box = el("div", null, "rx-adopted");
   const message = el("p", "", "rx-adopted-message", {role: "status"});
   const query = el("input", null, "", {type: "search", name: "adopted_query", autocomplete: "off"});
@@ -148,7 +148,7 @@ function adoptedDrugsPanel(current, readPart = api) {
       () => `${rxDrugLabel(item)}を${again ? "もう一度" : ""}採用しました。`);
   };
 
-  const render = () => {
+  const render = (target = null) => {
     const matches = rxAdoptedFilter(filter);
     const catalog = data.catalog || {};
     const rows = data.items.filter(row => (include.checked || !row.removed_at) && matches(row));
@@ -161,6 +161,8 @@ function adoptedDrugsPanel(current, readPart = api) {
     if (!rows.length) {
       table.body.append(emptyRow(data.items.length ? "条件に合う採用薬はありません。" : "採用薬はまだありません。「＋ 薬を採用する」から入れられます。", 5));
     }
+    const hits = target ? rows.filter(row => !row.removed_at && row.adopted_id === target.id) : [];
+    let match;
     for (const row of rows) {
       const label = rxDrugLabel(row);
       const name = el("div", null, "rx-adopted-name", el("strong", label));
@@ -180,9 +182,11 @@ function adoptedDrugsPanel(current, readPart = api) {
         action.disabled = true;
         name.append(el("small", RX_DRUG_AMBIGUOUS, "rx-adopted-gone"));
       }
-      table.body.append(plainRow([name, rxDrugDetail(row, false),
+      const entry = plainRow([name, rxDrugDetail(row, false),
         row.generic === true ? chip("後発", "muted") : "", `${row.adopted_by_name || `職員ID ${row.adopted_by}`}・${fmt(row.adopted_at, {year: "numeric", month: "2-digit", day: "2-digit"})}`,
-        action]));
+        action]);
+      table.body.append(entry);
+      if (hits.length === 1 && row === hits[0]) match = entry;
     }
     const active = data.items.filter(row => !row.removed_at).length;
     list.replaceChildren(el("p", `採用中 ${active}件${data.items.length > active ? `・外した薬 ${data.items.length - active}件` : ""}`, "hc-quiet"), table.table);
@@ -190,6 +194,7 @@ function adoptedDrugsPanel(current, readPart = api) {
     const rebuild = catalog.status === "active" && catalog.search_file && catalog.search_file !== "active" ?
       "検索用のファイルの作り直しを推奨します（運用者が mcs drug build-search で作ります）。" : "";
     footer.textContent = `医薬品マスター　${edition}${RX_CATALOG_STATES[catalog.status] || "状態を確認できません"}${rebuild ? "。" + rebuild : ""}`;
+    target?.show(list, match, match?.firstElementChild);
   };
   let loadTurn = 0;
   const load = async () => {
@@ -199,7 +204,8 @@ function adoptedDrugsPanel(current, readPart = api) {
       const next = await readPart("hc/pharmacy/adopted-drugs");
       if (!latest()) return;
       data = next;
-      render();
+      render(searchTarget);
+      searchTarget = null;
     } catch (error) {
       if (!latest()) return;
       data = null;
@@ -348,13 +354,13 @@ function adoptedDrugsPanel(current, readPart = api) {
   return box;
 }
 
-function showAdoptedDrugsScreen() {
+function showAdoptedDrugsScreen({searchTarget} = {}) {
   const current = hcScreen(); markPatient(null);
   shell.heading("採用薬", "事業所全体");
-  hcMain(adoptedDrugsPanel(current));
+  hcMain(adoptedDrugsPanel(current, api, searchTarget));
 }
 hcScreens.register("pharmacy.adopted", {
   label: "採用薬", order: 68, navGroup: "medicine",
   available: () => hc.enabled && Boolean(hc.meta?.modules?.some(m => m.name === "pharmacy")),
-  listKind: "none", show: () => showAdoptedDrugsScreen()
+  listKind: "none", show: showAdoptedDrugsScreen
 });
