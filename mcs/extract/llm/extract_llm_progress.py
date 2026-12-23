@@ -375,7 +375,10 @@ def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, re
                 and (authentic_only or (extract_quality.completeness_resolved(meta) and quality_clean))):
             out.update(state="complete", completed=out["total"])
             return out
-        if allow_partial and bound and not meta.get("error") and valid is not None and quality_clean:
+        # Partial material alone accepts a loss the stored final already counted (see
+        # _reread_lossless); a complete result still requires a read that counts nothing.
+        if (allow_partial and bound and not meta.get("error") and valid is not None
+                and not _fix_failed(meta) and _reread_lossless(document, valid)):
             partial = extract_quality.completeness_repair_exhausted(meta)
             if partial is not None:
                 out["partial"] = partial
@@ -401,6 +404,32 @@ def _material_retired_binding(r, context, recorded):
         return False
     return sum(_chunk_context(r, context, prompt_head=head, schema=schema) == recorded
                for _gen_id, head, schema in retired) == 1
+
+
+def _content(document) -> dict:
+    """A result's content as validate() reads it when it decides whether anything survived:
+    the keys without a leading underscore that hold a non-empty list, mapping or text."""
+    return {key: value for key, value in document.items() if not key.startswith("_") and (
+        isinstance(value, list | dict) and value or isinstance(value, str) and value.strip())}
+
+
+def _reread_lossless(document, valid) -> bool:
+    """True when reading a stored final again loses nothing it had not already lost.
+
+    The validator supplies the default polarity of a medicine or symptom whose polarity an
+    earlier read removed, and removes it again: such a final counts the same loss at every
+    read. That is the known loss only while the final carries at least the count and its
+    content reproduces exactly. A lower, missing or malformed count and any changed content
+    are a new loss."""
+    counted = {key: valid.get(key, 0) for key in ("_items_dropped", "_evidence_dropped")}
+    if not any(counted.values()):
+        return True
+    try:
+        return (all(type(document.get(key)) is int and document[key] >= count
+                    for key, count in counted.items() if count)
+                and mcs_util.canonical(_content(valid)) == mcs_util.canonical(_content(document)))
+    except (TypeError, ValueError, OverflowError, RecursionError):
+        return False
 
 
 def _fix_failed(meta) -> bool:

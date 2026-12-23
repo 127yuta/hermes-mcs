@@ -15,12 +15,17 @@ from mcs_queries import selected_artifact_proof_valid
 pytestmark = pytest.mark.usefixtures('audit_before_overview')
 
 
-def _unresolved_extraction(tmp_path, monkeypatch):
-    body = PREFIX + "本人の血圧120/80です。"
+DENIED = "本人は合成薬Aを内服していません。"
+
+
+def _unresolved_extraction(tmp_path, monkeypatch, *, lead="", meds=None):
+    body = PREFIX + lead + "本人の血圧120/80です。"
     led = _ledger(tmp_path)
     led.ensure_patient(1)
     led.save_messages([_message(body=body)])
     answer = copy.deepcopy(OBSERVATIONS)
+    if meds is not None:
+        answer["meds"] = meds
     answer["summary"] = "合成の要約"
     answer["patient_context"] = [{
         "category": "observations", "text": "本人の血圧120/80です。",
@@ -89,6 +94,51 @@ def test_unfinished_repair_is_not_partial_material(tmp_path, monkeypatch):
         row = led.artifacts("extract_llm")[0]
         integrity = json.loads(row["meta"])["integrity"]
         assert {entry["state"] for entry in integrity["completeness"].values()} != {"unresolved"}
+        assert not selected_artifact_proof_valid(led.db, row["artifact_id"], material=True, allow_partial=True)
+    finally:
+        led.close()
+
+
+def _refuted_polarity(tmp_path, monkeypatch):
+    """The text denies the medicine the answer affirms. The stored final keeps the medicine
+    without a polarity, and every later read supplies the default and removes it again."""
+    led, row = _unresolved_extraction(tmp_path, monkeypatch, lead=DENIED, meds=[{
+        "name": "合成薬A", "dose": None, "status": "current", "subject": "patient", "action": "none",
+        "negated": False, "evidence": DENIED}])
+    document = json.loads(row["content"])
+    assert "negated" not in document["meds"][0] and document["_evidence_dropped"] >= 1
+    return led, row
+
+
+def test_a_loss_counted_again_at_every_read_stays_partial_material(tmp_path, monkeypatch):
+    led, row = _refuted_polarity(tmp_path, monkeypatch)
+    try:
+        assert not selected_artifact_proof_valid(led.db, row["artifact_id"], material=True)
+        assert selected_artifact_proof_valid(led.db, row["artifact_id"], material=True, allow_partial=True)
+    finally:
+        led.close()
+
+
+@pytest.mark.parametrize("fault", ["missing_count", "lower_count", "malformed_count", "restated_polarity"])
+def test_a_read_that_loses_more_than_was_recorded_is_not_partial_material(tmp_path, monkeypatch, fault):
+    led, row = _refuted_polarity(tmp_path, monkeypatch)
+    try:
+        document = json.loads(row["content"])
+        if fault == "missing_count":
+            document.pop("_evidence_dropped")
+        elif fault == "lower_count":
+            document["_evidence_dropped"] = 0
+        elif fault == "malformed_count":
+            document["_evidence_dropped"] = True
+        else:
+            document["meds"][0]["negated"] = False
+        # The result seal follows the edit, so only the content itself is in question.
+        content = json.dumps(document, ensure_ascii=False)
+        meta = json.loads(row["meta"])
+        meta["provider_provenance"]["result_hash"] = extract_llm._provider_result_hash(content)
+        with led.db:
+            led.db.execute("UPDATE artifacts SET content=?, meta=? WHERE artifact_id=?",
+                           (content, json.dumps(meta, ensure_ascii=False), row["artifact_id"]))
         assert not selected_artifact_proof_valid(led.db, row["artifact_id"], material=True, allow_partial=True)
     finally:
         led.close()
