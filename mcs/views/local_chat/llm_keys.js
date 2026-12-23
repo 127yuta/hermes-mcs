@@ -19,17 +19,32 @@ async function reviewLLMKey(preview, selected) {
     spellcheck: false, autocapitalize: "none", autocorrect: "off"});
   const confirm = el("input", null, "", {type: "checkbox", required: true});
   const prefix = preview.provider === "anthropic" ? "sk-ant-" : "sk-";
+  const hint = prefix + " で始まるキーを入力してください。接続テストは行いません。";
+  const field = reviewField(provider + "のAPIキー", key, hint);
+  const feedback = field.querySelector("small");
+  feedback.setAttribute("role", "status");
+  function formatIssue(value) {
+    if (!value) return "";
+    if (preview.provider === "openai" && value.startsWith("sk-ant-")) {
+      return "Anthropic用の形式です。OpenAIのキーを入力してください。";
+    }
+    if (prefix.startsWith(value)) return "キーの先頭部分だけです。全体を入力してください。";
+    if (!value.startsWith(prefix)) return provider + "のキーは " + prefix + " で始まります。";
+    if (value.length > 4096) return "キーが長すぎます。キーだけをコピーしたか確認してください。";
+    return /^[A-Za-z0-9._~+/-]+=*$/.test(value) ? "" : "空白や使えない文字が含まれています。";
+  }
   key.oninput = () => {
-    const value = key.value;
-    const match = value.startsWith(prefix) && value.length > prefix.length &&
-      !(preview.provider === "openai" && value.startsWith("sk-ant-"));
-    key.setCustomValidity?.(!value || (match && value.length <= 4096 && /^[A-Za-z0-9._~+/-]+=*$/.test(value))
-      ? "" : LLM_KEY_ERRORS.get("key_format"));
+    const issue = formatIssue(key.value);
+    key.setCustomValidity?.(issue);
+    // Never echo a fragment of the value. Do not repeat a live announcement on every keystroke.
+    const text = issue || (key.value ? "形式が一致しました。未保存・接続未確認です。" : hint);
+    if (feedback.textContent !== text) feedback.textContent = text;
+    feedback.classList.toggle("ai-progress-warning", Boolean(issue));
   };
   const state = preview.current === "saved" ? "登録済みのキーを差し替えます" :
     preview.current === "invalid" ? "読み込めないキーを差し替えます" : "未登録";
   const controls = el("div", null, "llm-key-review",
-    reviewField(provider + "のAPIキー", key, prefix + " で始まるキーを入力してください。接続テストは行いません。"),
+    field,
     el("label", null, "hc-check", el("span", "送信先・範囲と費用を確認し、キーの" + action + "を承認します"), confirm));
   const clear = () => {key.value = ""; confirm.checked = false;};
   const dismiss = () => {clear(); key.closest?.("dialog")?.close();};

@@ -456,7 +456,23 @@ async function checkLLMRegistration() {
       const controls = review.controls.at(-1);
       key = find(controls, item => item.type === "password");
       assert.ok(key.required && !key.name && !key.value && key.autocomplete === "new-password");
+      const feedback = controls.querySelector("small");
+      const issues = [];
+      key.setCustomValidity = text => issues.push(text);
+      for (const [input, expected] of [
+        ["sk-ant-" + "synthetic", /Anthropic用/], ["sk-", /先頭部分/],
+        ["sk-wrong provider", /空白/], ["sk-" + "x".repeat(4094), /長すぎ/], ["", /接続テストは行いません/],
+      ]) {
+        key.value = input;
+        key.oninput();
+        assert.match(content(feedback), expected);
+        assert.equal(Boolean(issues.at(-1)), Boolean(input));
+      }
       key.value = value;
+      key.oninput();
+      assert.equal(issues.at(-1), "");
+      assert.match(content(feedback), /形式が一致.*未保存・接続未確認/);
+      assert.ok(!content(controls).includes(value));
       const confirm = find(controls, item => item.type === "checkbox");
       assert.ok(confirm.required);
       assert.equal(review.collect(), null);
