@@ -1143,6 +1143,19 @@ function postStart(panel, article) {
   if (!article?.getBoundingClientRect) return null;
   return article.getBoundingClientRect().top - readingEdge(panel);
 }
+function focusReadingStart(target, block = target) {
+  if (!target) return;
+  target.focus({preventScroll: true});
+  const area = scroller();
+  // Include the heading above a short group if the focused row still fits above the bottom bar.
+  if (target !== block && target.getBoundingClientRect && block.getBoundingClientRect) {
+    const bottom = area === $("timeline-panel") ? area.getBoundingClientRect().bottom : area.clientHeight;
+    const available = bottom - readingEdge(area) - (parseFloat(getComputedStyle(area).scrollPaddingBottom) || 0);
+    if (target.getBoundingClientRect().bottom - block.getBoundingClientRect().top > available) block = target;
+  }
+  const offset = postStart(area, block);
+  if (offset != null) area.scrollTop += offset;
+}
 function showLatestPost() {
   const panel = scroller();
   panel.scrollTop = panel.scrollHeight;

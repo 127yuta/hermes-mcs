@@ -701,12 +701,8 @@ function noticeList(card, rows, undo) {
 function focusNoticeTitle(card, reveal) {
   const heading = card.querySelector("h3");
   heading.tabIndex = -1;
-  heading.focus({preventScroll: true});
-  if (reveal) {
-    // Only move the reading pane. Align the result above the title below the pinned header.
-    const area = scroller(), offset = postStart(area, card);
-    if (offset != null) area.scrollTop += offset;
-  }
+  if (reveal) focusReadingStart(heading, card);
+  else heading.focus({preventScroll: true});
 }
 async function loadNotices(card, {showAcked = false, message = ""} = {}) {
   const request = Symbol();
