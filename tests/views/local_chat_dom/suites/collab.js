@@ -1787,6 +1787,40 @@ async function checkTenantCollabAndNotifications() {
         await pendingBulk;
         assert.equal(changes, 1, "a successful bulk update signals a change after leaving the task list");
         assert.equal(panelView.querySelector(".collab-list"), messagesFeed, "the old response leaves the new feed mounted");
+
+        // Finishing a checked item from its detail card can also clear the selection.
+        bulkRows = [bulkTask(34, "合成の個別完了", 0, 0), bulkTask(35, "合成の次の個別完了", 0, 0),
+          bulkTask(36, "合成の未処理", 0, 0)];
+        const listApi = sandbox.api;
+        let backgroundReads = 0;
+        sandbox.api = async (kind, params) => {
+          if (kind === "hc/tasks" && !params.overview) backgroundReads++;
+          return listApi(kind, params);
+        };
+        await run('setScreen("collab", {section: "tasks"})');
+        await tick();
+        backgroundReads = 0;
+        pick("合成の個別完了");
+        pick("合成の次の個別完了");
+        await run("collabState.reloadList({background: true})");
+        assert.equal(backgroundReads, 0);
+        sandbox.hcPost = async (op, body) => {
+          assert.equal(op, "task.update");
+          assert.equal(body.task_id, bulkRows[0].task_id);
+          assert.equal(body.values.status, "done");
+          const completed = bulkRows.shift();
+          if (completed.task_id === 34) bulkRows.push(bulkTask(37, "合成の新着", 0, 0));
+          return {record: {...completed, status: "done", version: 2}};
+        };
+        await findBtn(panelView.querySelector(".collab-task-card"), "完了にする").onclick();
+        await tick();
+        assert.equal(backgroundReads, 0, "another checked item still defers list updates");
+        assert.ok(panelView.querySelector(".feed-row-check").checked);
+        await findBtn(panelView.querySelector(".collab-task-card"), "完了にする").onclick();
+        await tick();
+        assert.ok(panelView.querySelector(".collab-bulk-bar").hidden);
+        assert.equal(backgroundReads, 1, "removing the last checked row replays a deferred refresh once");
+        assert.match(content(panelView.querySelector(".collab-list")), /合成の新着/);
       } finally {
         sandbox.reviewAction = savedReview; sandbox.hcPost = savedPost; sandbox.api = savedApi;
         sandbox.collabChanged = savedChanged;
