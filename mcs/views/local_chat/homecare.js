@@ -346,8 +346,8 @@ function sectionAdder(label, makeForm, reload) {
   let generation = 0;
   const add = adder(label, () => {
     const opened = ++generation;
-    return makeForm(async () => {
-      const refreshed = await reload();
+    return makeForm(async record => {
+      const refreshed = await reload(record);
       if (opened === generation && refreshed !== false) add.close();
     });
   });

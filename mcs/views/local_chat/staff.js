@@ -120,7 +120,7 @@ function showStaff(initialView = "staff") {
   const first = !hc.staff.length;
   shell.heading(first ? "職員の初回登録" : "職員", first ? "事業所の管理者を登録します" : "職員の資格・権限・当番・関係機関");
   const root = el("section", null, "staff-directory");
-  const directory = {query: "", status: "all", view: "staff"};
+  const directory = {query: "", status: "all", view: "staff", organizations: {}};
   let request = 0;
   const refresh = async (id, task = "profile") => {
     const turn = ++request;
@@ -142,9 +142,17 @@ function showStaff(initialView = "staff") {
     if (directory.view === "staff" && preserveEditors(hc.page, reload, "職員の一覧")) return;
     installStaff(rows);
     if (directory.view !== "staff") return;
+    const searching = root.querySelector(".staff-tools")?.querySelector("input") === document.activeElement;
+    const restore = document.activeElement === document.body || root.contains(document.activeElement);
     hc.openStaffId = id;
-    if (first) return showStaff();
-    renderStaffWorkspace(root, "staff", task, refresh, current, directory);
+    directory.revealId = id;
+    if (first) showStaff();
+    else renderStaffWorkspace(root, "staff", task, refresh, current, directory);
+    if (searching) hc.page.querySelector(".staff-tools input")?.focus({preventScroll: true});
+    else if (restore) {
+      const heading = hc.page.querySelector(".staff-entry[open] > summary");
+      heading?.focus({preventScroll: true}); heading?.scrollIntoView({block: "nearest"});
+    }
   };
   if (first) root.append(staffForm(null, saved => refresh(saved.staff_id), true));
   else renderStaffWorkspace(root, initialView, "profile", refresh, current, directory);
@@ -166,7 +174,7 @@ function renderStaffWorkspace(root, view, task, refresh, current, directory) {
   root.replaceChildren(strip, content);
   restoreTabs(strip);
   if (activeView === "organizations") {
-    renderOrganizationDirectory(content, current);
+    renderOrganizationDirectory(content, current, directory.organizations);
   } else if (activeView === "audit") {
     renderAuditLog(content, current);
   } else {
@@ -181,11 +189,14 @@ function renderStaffDirectory(root, task, refresh, directory) {
   const status = pickList([["all", "全員"], ["active", "在籍中"], ["admin", "在籍中の管理者"], ["ended", "退職"]]);
   search.value = directory.query;
   status.value = directory.status; status.setAttribute("aria-label", "職員の絞り込み");
-  const filters = boardTools("絞込み", status);
+  const filters = boardTools("絞り込み", status);
   const tools = el("div", null, "staff-tools", search);
   root.replaceChildren(tools);
   if (manage) {
     const add = adder("＋ 職員を追加", () => staffForm(null, saved => refresh(saved.staff_id)));
+    add.button.addEventListener("click", () => {
+      if (!add.area.hidden) add.area.querySelector('[name="name"]')?.focus();
+    });
     tools.append(add.button); root.append(add.area);
   } else {
     root.append(el("p", hc.actor ? "職員・外部ID・当番の変更は管理者が行えます。" :
@@ -196,38 +207,24 @@ function renderStaffDirectory(root, task, refresh, directory) {
     tools.append(deviceGuideButton(hc.user, manage),
       el("button", "ログアウト", "text-button", {type: "button", "aria-haspopup": "dialog", onclick: signOut}));
   }
-  const count = el("p", null, "hc-quiet", {role: "status"});
   const list = el("div", null, "staff-rows");
+  let reveal;
   const rows = hc.staff.map(person => {
     const opened = hc.openStaffId === person.staff_id;
     const card = staffEntry(person, manage, refresh, opened ? task : "");
     list.append(card);
-    return {card, person, key: directoryKey(`${person.name} ${person.kana || ""} ${person.staff_id}`)};
+    if (directory.revealId === person.staff_id) reveal = card;
+    const matches = () => status.value === "all" || (status.value === "active" && person.active) ||
+      (status.value === "admin" && person.active && person.admin) || (status.value === "ended" && !person.active);
+    return {card, matches, key: directoryKey(`${person.name} ${person.kana || ""} ${person.staff_id}`)};
   });
-  root.append(count, list);
-  const filter = () => {
+  directory.revealId = null;
+  const results = directoryResults(search, [[status, "all"]], rows, {label: "職員", unit: "人", reveal, sync() {
     directory.query = search.value;
     directory.status = status.value;
     setBoardToolsActive(filters, status.value !== "all");
-    const key = directoryKey(search.value);
-    let shown = 0, retained = 0;
-    for (const row of rows) {
-      const {person, card} = row;
-      const statusOK = status.value === "all" || (status.value === "active" && person.active) ||
-        (status.value === "admin" && person.active && person.admin) || (status.value === "ended" && !person.active);
-      const match = statusOK && row.key.includes(key);
-      card.hidden = !match && !hasEditors(card);
-      if (!card.hidden) {shown++; if (!match) retained++;}
-    }
-    count.textContent = !shown ? "該当する職員はいません。氏名や絞り込みを確認してください。" :
-      `${shown} / ${rows.length}人を表示` + (retained ? `（編集中の${retained}人を含む）` : "");
-  };
-  search.oninput = status.onchange = filter;
-  filter();
-  if (root.isConnected) {
-    const heading = list.querySelector("details[open] > summary");
-    heading?.focus({preventScroll: true}); heading?.scrollIntoView({block: "nearest"});
-  }
+  }});
+  root.append(results, list);
 }
 
 function staffEntry(person, manage, refresh, initial) {

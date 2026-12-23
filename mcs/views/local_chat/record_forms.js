@@ -154,6 +154,44 @@ function preserveEditors(box, reload, name, failed = false) {
 const directoryKey = text => String(text || "").normalize("NFKC").toLowerCase().replace(/\s+/g, "")
   .replace(/[ぁ-ゖ]/g, c => String.fromCharCode(c.charCodeAt(0) + 0x60));
 
+// Staff and organizations share the same local search. Never hide a draft when the filter changes.
+function directoryResults(search, filters, rows, {label, unit, sync, reveal}) {
+  const count = el("p", null, "hc-quiet", {role: "status"});
+  const reset = el("button", "検索条件をリセット", "text-button", {type: "button"});
+  const update = () => {
+    const key = directoryKey(search.value);
+    let shown = 0, editing = 0, extra = false;
+    for (const row of rows) {
+      const match = row.key.includes(key) && row.matches();
+      const draft = !match && hasEditors(row.card);
+      row.card.hidden = !match && !draft && row.card !== reveal;
+      if (!row.card.hidden) shown++;
+      if (draft) editing++;
+      else if (!match && row.card === reveal) extra = true;
+    }
+    const changed = filters.filter(([field, initial]) => field.value !== initial);
+    reset.hidden = !search.value && !changed.length && !extra;
+    const active = changed.map(([field]) => [...field.options].find(option => option.value === field.value)?.textContent);
+    const summary = shown ? `${shown} / ${rows.length}${unit}を表示` :
+      rows.length ? `条件に合う${label}は0${unit}です。` : `${label}はまだ登録されていません。`;
+    const kept = [editing && `編集中の${editing}${unit}`, extra && `条件外の${label}1${unit}`].filter(Boolean);
+    count.textContent = [...active, summary].join("　") + (kept.length ? `（${kept.join("・")}を含む）` : "");
+    sync?.();
+  };
+  const filter = () => {reveal = null; update();};
+  search.oninput = event => {if (!event?.isComposing) filter();};
+  search.oncompositionend = filter;
+  for (const [field] of filters) field.onchange = filter;
+  reset.onclick = () => {
+    search.value = "";
+    for (const [field, initial] of filters) field.value = initial;
+    filter();
+    search.focus();
+  };
+  update();
+  return el("div", null, "directory-results", count, reset);
+}
+
 // One selected task for this record. Switching with an unsaved editor uses the same guard as leaving the page.
 function recordTasks(content, owner, kind, panels, initial, reload) {
   const nav = el("div", null, `record-subnav ${kind}-nav`, {role: "group", "aria-label": `${owner}の操作`});

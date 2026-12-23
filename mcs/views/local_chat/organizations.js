@@ -214,7 +214,7 @@ async function organizationContacts(org) {
 
 // A directory entry may have been stored even if its response never reached this browser.
 // A match is a choice, not proof of which user's request created the entry.
-async function chooseSharedEntry(org, values, fields, active) {
+async function chooseSharedEntry(org, values, fields, active, linking) {
   const contact = Boolean(org), label = contact ? "担当者" : "機関";
   const key = contact ? "contact_id" : "organization_id", id = contact ? "担当者ID" : "事業所ID";
   const items = contact ? (await api("hc/organization", {id: org.organization_id, contacts_only: 1})).contacts :
@@ -232,13 +232,14 @@ async function chooseSharedEntry(org, values, fields, active) {
     controls.push(reviewField(`使う${label}（必須）`, select, `同じ内容が${same.length}件あります。番号を確認して選んでください。`));
   }
   const record = await reviewAction({title: `登録済みの${label}を確認`, fields, controls,
-    description: "入力と同じ内容です。選ぶと紐付けの入力欄に戻ります。患者への紐付けは次に確認します。",
+    description: linking ? "入力と同じ内容です。選ぶと紐付けの入力欄に戻ります。患者への紐付けは次に確認します。" :
+      "入力と同じ内容です。選ぶと登録済みの連絡先を使い、一覧に戻ります。新たに登録することはありません。",
     accept: `この${label}を選ぶ`, collect: () => same.length === 1 ? same[0] : same.find(row => row[key] === Number(select.value)) ?? null});
   return record ? {record} : null;
 }
 
 // Register shared directory entries separately. Never create an organization as a side effect of linking a patient.
-function directoryForm(directory, org, saved) {
+function directoryForm(directory, org, saved, {linking = false} = {}) {
   const contact = Boolean(org);
   const facilityOptions = {"": "施設と結ばない"};
   for (const f of directory.facilities) facilityOptions[f.facility_id] = `${f.name}（施設ID ${f.facility_id}）`;
@@ -258,12 +259,14 @@ function directoryForm(directory, org, saved) {
     const duplicate = !contact && directory.items.some(item => directoryKey(item.name) === directoryKey(values.name));
     return reviewAction({title: contact ? "担当者の登録内容を確認" : "機関の登録内容を確認", fields,
       description: (duplicate ? "同名の機関があります。別の機関か確認してください。" : "") +
-        "事業所内で共有する連絡先に保存します。患者への紐付けは次の画面で確認します。", accept: contact ? "担当者を登録" : "機関を登録"});
+        "事業所内で共有する連絡先に保存します。" +
+        (linking ? "患者への紐付けは次の画面で確認します。" : "患者への紐付けは、患者の「登録内容」から行えます。"),
+      accept: contact ? "担当者を登録" : "機関を登録"});
   };
   const form = recordForm(contact ? "organization-contact" : "organization", spec, null, saved,
     {fixed: contact ? {organization_id: org.organization_id} : {}, idField: contact ? "contact_id" : "organization_id",
       defaults: {facility_id: ""}, review, createLabel: "登録内容を確認",
-      compare: (_, draft, active) => chooseSharedEntry(org, draft, details(draft), active)});
+      compare: (_, draft, active) => chooseSharedEntry(org, draft, details(draft), active, linking)});
   const input = key => form.querySelector(`[name="${key}"]`);
   const name = input("name");
   name.maxLength = contact ? 60 : 100;
@@ -426,7 +429,7 @@ function organizationLinkForm(patient, directory, {links, close: complete, reloa
       }
       form.dispatchEvent(new Event("change")); close();
       showNotice((existing ? "登録済みの連絡先を選びました。" : "連絡先を登録しました。") + "続けて患者への紐付けを確認してください。", "done");
-    });
+    }, {linking: true});
     const heading = el("h4", target ? `${identity(target)}に担当者を登録` : "機関を登録", "", {tabIndex: -1});
     const help = target ? "氏名が不明な場合は職種や窓口などを入力できます。" :
       "施設台帳にある機関は参照先を選んでください。機関名は登録時の施設名になります。";
@@ -650,48 +653,53 @@ function organizationDirectoryEntry(org, directory, reload) {
   return entry;
 }
 
-async function renderOrganizationDirectory(root, current) {
+async function renderOrganizationDirectory(root, current, state = {}, revealId = null) {
+  const restore = revealId && (document.activeElement === document.body || root.contains(document.activeElement));
   root.replaceChildren(el("p", "関係機関を読み込んでいます…", "hc-quiet", {role: "status"}));
   const data = await api("hc/organizations", {picker: 1, inactive: 1}).catch(() => null);
   if (!current() || !root.isConnected) return;
-  if (!data?.items || !data.kinds) {
-    root.replaceChildren(readProblem("関係機関の一覧を読み込めませんでした。", null, () => renderOrganizationDirectory(root, current)));
+  if (!Array.isArray(data?.items) || !data.kinds || !Array.isArray(data.facilities)) {
+    const problem = readProblem("関係機関の一覧を読み込めませんでした。", null, () => renderOrganizationDirectory(root, current, state, revealId));
+    root.replaceChildren(problem);
+    if (restore && document.activeElement === document.body) problem.querySelector("button")?.focus();
     return;
   }
-  const reload = () => {
+  const reload = id => {
     if (!current() || !root.isConnected) return;
-    if (!preserveEditors(root, reload, "関係機関一覧")) return renderOrganizationDirectory(root, current);
+    if (!preserveEditors(root, () => reload(id), "関係機関一覧")) return renderOrganizationDirectory(root, current, state, id);
   };
   const search = el("input", null, "", {type: "search", autocomplete: "off", placeholder: "機関名・ふりがな・電話・所在地・事業所ID",
     "aria-label": "関係機関を探す"});
   const kindFilter = pickList([["all", "すべての種類"], ...Object.entries(data.kinds)]);
+  search.value = state.query || "";
+  kindFilter.value = Object.hasOwn(data.kinds, state.kind) ? state.kind : "all";
   kindFilter.setAttribute("aria-label", "種類で絞り込み");
   const statusFilter = pickList([["active", "有効のみ"], ["all", "すべて"], ["inactive", "無効のみ"]]);
-  statusFilter.value = "active";
+  statusFilter.value = state.status || "active";
   statusFilter.setAttribute("aria-label", "状態で絞り込み");
-  const add = sectionAdder("＋ 機関を登録", saved => directoryForm(data, null, saved), reload);
-  const tools = el("div", null, "staff-tools", search, kindFilter, statusFilter, add.button);
-  const count = el("p", null, "hc-quiet", {role: "status"});
-  const list = el("div", null, "staff-rows");
-  const rows = data.items.map(org => {
-    const node = organizationDirectoryEntry(org, data, reload);
-    list.append(node);
-    return {org, node, key: directoryKey(`${org.name} ${org.kana || ""} ${org.phone || ""} ${org.address || ""} ${org.organization_id}`)};
+  const add = sectionAdder("＋ 機関を登録", saved => directoryForm(data, null, saved), record => reload(record.organization_id));
+  add.button.addEventListener("click", () => {
+    if (!add.area.hidden) add.area.querySelector('[name="facility_id"]')?.focus();
   });
-  root.replaceChildren(tools, add.area, count, list);
-  const filter = () => {
-    const q = directoryKey(search.value);
-    let shown = 0;
-    for (const row of rows) {
-      const statusOk = statusFilter.value === "all" || (statusFilter.value === "active" && row.org.active) ||
-        (statusFilter.value === "inactive" && !row.org.active);
-      const kindOk = kindFilter.value === "all" || row.org.kind === kindFilter.value;
-      const match = statusOk && kindOk && row.key.includes(q);
-      row.node.hidden = !match && !hasEditors(row.node);
-      if (!row.node.hidden) shown++;
-    }
-    count.textContent = !shown ? "該当する関係機関はありません。" : `${shown} / ${rows.length}件を表示`;
-  };
-  search.oninput = kindFilter.onchange = statusFilter.onchange = filter;
-  filter();
+  const tools = el("div", null, "staff-tools", search, kindFilter, statusFilter, add.button);
+  const list = el("div", null, "staff-rows");
+  let reveal;
+  const rows = data.items.map(org => {
+    const card = organizationDirectoryEntry(org, data, () => reload(org.organization_id));
+    if (org.organization_id === revealId) reveal = card;
+    list.append(card);
+    const matches = () => (kindFilter.value === "all" || org.kind === kindFilter.value) &&
+      (statusFilter.value === "all" || (statusFilter.value === "active" && org.active) || (statusFilter.value === "inactive" && !org.active));
+    return {card, matches, key: directoryKey(`${org.name} ${org.kana || ""} ${org.phone || ""} ${org.address || ""} ${org.organization_id}`)};
+  });
+  const results = directoryResults(search, [[kindFilter, "all"], [statusFilter, "active"]], rows, {
+    label: "関係機関", unit: "件", reveal, sync() {
+      state.query = search.value; state.kind = kindFilter.value; state.status = statusFilter.value;
+    },
+  });
+  root.replaceChildren(tools, add.area, results, list);
+  if (restore && document.activeElement === document.body) {
+    const target = reveal?.querySelector("summary") || search;
+    target.focus({preventScroll: true}); target.scrollIntoView({block: "nearest"});
+  }
 }
