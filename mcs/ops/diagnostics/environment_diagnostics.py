@@ -170,7 +170,9 @@ def _semantic_continues(cfg: dict, root) -> str:
     """The sentence that semantic jobs run without Jev, or "" when the resolved settings run none."""
     import semantic_policy
     scfg, _errors = semantic_policy.runtime_config(cfg, root=root)
-    runs = semantic_policy.primary_verdicts_consumed(scfg) and scfg["project_ids"] != []
+    # Past semantic.until the drain holds external-judge jobs, including those that skip Jev.
+    runs = (semantic_policy.primary_verdicts_consumed(scfg) and scfg["project_ids"] != []
+            and (scfg["until"] is None or time.time() < mcs_util.until_epoch(scfg["until"])))
     return "意味解析はJevなしで続けます。" if runs else ""
 
 

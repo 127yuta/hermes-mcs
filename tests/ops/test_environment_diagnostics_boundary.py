@@ -132,6 +132,8 @@ def test_local_judge_needs_no_external_jev_budget_warning(tmp_path):
     ({"mode": "assist", "project_ids": None}, True),
     ({"mode": "assist", "project_ids": None, "summary_mode": "off", "loop_mode": "off"}, False),
     ({"mode": "assist", "project_ids": []}, False),      # no patient is covered
+    ({"mode": "assist", "project_ids": None, "until": "2000-01-01T00:00:00+00:00"}, False),  # jobs are held
+    ({"mode": "assist", "project_ids": None, "until": "2999-01-01T00:00:00+00:00"}, True),
     ({"mode": "assist"}, False),                         # no patient scope: resolved to off
     ({"mode": "enforce", "project_ids": [1]}, False),    # not calibrated: resolved to off
 ])
