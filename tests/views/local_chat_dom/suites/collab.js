@@ -1085,7 +1085,10 @@ async function checkTenantCollabAndNotifications() {
     const {api: messageAPI} = sandbox;
     const previews = [
       {...baseMsg, message_id: 510, title: "合成の連絡1", patient_name: "同名", patient_id: 31,
-        reactions: [{kind: "thanks", count: 1, mine: false, actors: ["合成花子"]}]},
+        reactions: [
+          {kind: "thanks", count: 1, mine: true, actors: ["合成太郎"]},
+          {kind: "working", count: 1, mine: true, actors: ["合成太郎"]},
+        ]},
       {...baseMsg, message_id: 511, title: "合成の連絡2", patient_name: "同名", patient_id: 32},
     ];
     sandbox.api = async (kind, params) => {
@@ -1108,7 +1111,7 @@ async function checkTenantCollabAndNotifications() {
     assert.equal(panelView.querySelectorAll(".collab-msg-card").length, 1);
     assert.match(content(panelView.querySelector(".feed-context")), /患者ID 31/);
     {
-      const savedApi = sandbox.api;
+      const {api: savedApi, hcPost: savedPost} = sandbox;
       const details = () => panelView.querySelector(".collab-reaction-people");
       const toggle = (node, open) => {
         node.open = open;
@@ -1150,8 +1153,30 @@ async function checkTenantCollabAndNotifications() {
         assert.equal(loads, 3, "closing also retries a response held back while reading");
         complete({items: previews});
         await new Promise(r => setImmediate(r));
+
+        let reactions = previews[0].reactions;
+        sandbox.hcPost = async (op, request, {verify}) => {
+          assert.equal(op, "message.react");
+          assert.equal(request.active, false);
+          reactions = reactions.filter(entry => entry.kind !== request.reaction);
+          const receipt = {...request, staff_id: 1, added: false, reactions};
+          assert.equal(verify(receipt), true);
+          return receipt;
+        };
+        toggle(details(), true);
+        run("refreshVisibleNotifViews(); refreshVisibleNotifViews()");
+        await findBtn(panelView, "感謝 1").onclick();
+        assert.equal(details()?.open, true, "removing one reaction keeps the remaining names open");
+        assert.equal(loads, 3, "the refresh stays deferred while reaction names remain open");
+        await findBtn(panelView, "対応中 1").onclick();
+        assert.equal(details(), null, "removing the last reaction removes the details");
+        assert.equal(loads, 4, "removing the last open reaction replays the deferred refresh once");
+        complete({items: [{...previews[0], reactions, title: "更新された合成の連絡1"}, previews[1]]});
+        await new Promise(r => setImmediate(r));
+        assert.match(content(panelView.querySelector(".collab-msg-card")), /更新された合成の連絡1/);
       } finally {
         sandbox.api = savedApi;
+        sandbox.hcPost = savedPost;
       }
     }
     indexRows = panelView.querySelectorAll(".feed-row");
