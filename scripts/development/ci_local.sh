@@ -275,6 +275,7 @@ job_hygiene() {
     python3 scripts/development/update_readme.py --check --base "$base"
     python3 scripts/development/release_notes.py check --base "$base"
     python3 ci/meaning_contract_gate.py "$base"
+    python3 ci/stored_result_identity.py "$base"
 }
 job_standalone_sdk() {
     PATH="$(shim standalone "$standalone_python"):$PATH"
