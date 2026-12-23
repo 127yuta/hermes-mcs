@@ -269,6 +269,12 @@ async function checkStaffSecurityScreens() {
     await form.onsubmit({preventDefault() {}});
     await tick();
     from.value = "2026-12-31";
+    form.oninput();
+    const status = root.querySelector(".audit-results");
+    assert.match(content(status), /2026-12-01〜2026-12-10/);
+    assert.doesNotMatch(content(status), /2026-12-31/);
+    assert.match(csv.textContent, /変更前の1件をCSV出力/);
+    assert.equal(csv.getAttribute("aria-describedby"), status.id);
     csv.onclick();
     const [body, name] = files.at(-1);
     const head = body.replace(/^\uFEFF/, "").split("\r\n")[0];
@@ -295,8 +301,26 @@ async function checkStaffSecurityScreens() {
     assert.match(problem.textContent, /期間（開始）が期間（終了）より後の日付です/);
     assert.equal(from.getAttribute("aria-invalid"), "true");
     from.value = "";
+    form.oninput();
+    assert.equal(problem.hidden, true);
+    assert.equal(from.getAttribute("aria-invalid"), null);
+    assert.match(content(status), /絞り込み/);
     await form.onsubmit({preventDefault() {}});
     assert.equal(problem.hidden, true);
+    const savedOptions = audit.kinds;
+    audit.kinds = [{label: "新しい操作名"}, savedOptions[1]];
+    await form.onsubmit({preventDefault() {}}); await tick();
+    assert.equal(kinds.options[1].textContent, "新しい操作名", "kind labels can change without changing the number of choices");
+    audit.kinds = savedOptions;
+    to.validity = {badInput: true};
+    const partialBefore = reads.length;
+    await root.querySelectorAll("button").find(node => node.textContent === "端末イベント").onclick();
+    assert.equal(reads.length, partialBefore, "an incomplete date must not become an open-ended read on tab change");
+    assert.equal(document.activeElement, to);
+    assert.equal(to.getAttribute("aria-invalid"), "true");
+    to.validity = {badInput: false};
+    await root.querySelectorAll("button").find(node => node.textContent === "監査イベント").onclick();
+    await tick();
     for (const [label, pattern, raw] of [["端末イベント", /経路: 事業所のMacで操作/, /local/], ["出力履歴", /その日の訪問の一覧（CSV）[\s\S]*項目: 連絡先つき/, /daily-visits|contact/]]) {
       await root.querySelectorAll("button").find(node => node.textContent === label).onclick();
       await tick(); await tick();
@@ -363,11 +387,18 @@ async function checkStaffSecurityScreens() {
     form.oninput();
     assert.equal(tab("次へ").disabled, true);
     assert.equal(csv.disabled, false);
+    tab("表示中の条件に戻す").click();
+    assert.equal(from.value, "2026-12-01");
+    assert.equal(tab("次へ").disabled, false);
+    assert.equal(csv.textContent, "表示中の1件をCSV出力");
+    assert.equal(document.activeElement, from);
     from.value = "2026-12-01";
     form.oninput();
     tab("次へ").click();
     await tick(); await tick();
     assert.equal(reads.at(-1)[1].offset, 50);
+    assert.equal(document.activeElement, status);
+    assert.match(content(status), /51〜51件/);
     assert.equal(reads.at(-1)[1].through, output.through);
     assert.equal(reads.at(-1)[1].range, "2026-12-01..2026-12-10");
 
@@ -383,6 +414,7 @@ async function checkStaffSecurityScreens() {
     await tick(); await tick();
     assert.ok(csv.disabled);
     assert.doesNotMatch(content(root), /表示中の1件をCSV出力/);
+    assert.equal(document.activeElement, tab("もう一度読み込む"));
     from.value = "2026-12-02";
     sandbox.api = async (kind, params) => {reads.push([kind, params]); return output;};
     await tab("もう一度読み込む").onclick();

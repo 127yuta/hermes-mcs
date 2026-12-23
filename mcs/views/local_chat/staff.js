@@ -832,15 +832,17 @@ function renderAuditLog(root, current) {
   const applyBtn = el("button", "絞り込み", "button button-primary", {type: "submit"});
   const csvLabel = "表示中の記録をCSV出力";
   const csvBtn = el("button", csvLabel, "button", {type: "button", disabled: true});
-  const filterForm = el("form", null, "staff-tools", kindSelect, staffSelect,
+  const filterForm = el("form", null, "staff-tools audit-filters", kindSelect, staffSelect,
     el("label", null, "", {htmlFor: fromInput.id}, "期間（開始）", fromInput),
     el("label", null, "", {htmlFor: toInput.id}, "期間（終了）", toInput), applyBtn, csvBtn, dateProblem);
-  const status = el("p", "", "hc-quiet", {role: "status"});
+  const status = el("p", "", "hc-quiet audit-results", {id: "audit-results", role: "status", tabIndex: -1});
+  csvBtn.setAttribute("aria-describedby", status.id);
+  const restoreBtn = el("button", "表示中の条件に戻す", "text-button", {type: "button", hidden: true});
   const tableWrap = el("div", null, "audit-log-list");
   const prevBtn = el("button", "前へ", "button", {type: "button", disabled: true});
   const nextBtn = el("button", "次へ", "button", {type: "button", disabled: true});
   const pager = el("div", null, "staff-tools", prevBtn, nextBtn);
-  root.replaceChildren(tabBar, filterForm, status, tableWrap, pager);
+  root.replaceChildren(tabBar, filterForm, status, restoreBtn, tableWrap, pager);
 
   function renderTabs() {
     if (!hc.officeWide) {
@@ -867,11 +869,15 @@ function renderAuditLog(root, current) {
     restoreTabs(strip);
   }
 
-  // Exports exactly the page on screen. Its first line and the file name state the conditions that page was read
-  // with (not the form's current values, which may have changed since).
+  // Both the screen and CSV describe the applied query, even while the form is being edited.
+  function appliedConditions({tab, kind, staff, staffLabel, from, to}) {
+    const period = `${from || "最初"}〜${to || "最新"}`;
+    return [tab === "audit" ? `種別: ${kind || "すべて"}` : "", `操作者: ${staff ? staffLabel : "すべて"}`,
+      `期間: ${period}`].filter(Boolean).join(" ／ ");
+  }
   function exportCsv() {
     if (!lastItems.length || !lastQuery) return;
-    const {tab, kind, kindLabel, staff, staffLabel, from, to, first} = lastQuery;
+    const {tab, kind, staff, from, to, first} = lastQuery;
     let headers, rows;
     if (tab === "audit") {
       headers = ["日時", "種別", "種別コード", "操作者", "対象ID", "内容"];
@@ -887,10 +893,7 @@ function renderAuditLog(root, current) {
       rows = lastItems.map(r => [fmt(r.at), r.device_label || "", String(r.device_key || "").slice(0, 16),
         deviceModeLabel(r.mode), r.staff_name || "", auditWord(AUDIT_SOURCES, r.source)]);
     }
-    const period = `${from || "最初"}〜${to || "最新"}`;
-    const conditions = [`${AUDIT_TABS[tab]}（表示中の${first}〜${first + lastItems.length - 1}件目）`,
-      tab === "audit" ? `種別: ${kind ? kindLabel : "すべて"}` : "", `操作者: ${staff ? staffLabel : "すべて"}`, `期間: ${period}`];
-    const head = [conditions.filter(Boolean).join(" ／ ")];
+    const head = [`${AUDIT_TABS[tab]}（表示中の${first}〜${first + lastItems.length - 1}件目） ／ ${appliedConditions(lastQuery)}`];
     const csv = "\uFEFF" + [head, headers, ...rows].map(row => row.map(csvSafeCell).join(",")).join("\r\n");
     const name = ["audit", tab, kind && kind.replace(/[^a-z0-9_.-]/gi, ""), staff && `staff${staff}`,
       `${from || "start"}_${to || siteToday()}`, `${first}-${first + lastItems.length - 1}`].filter(Boolean).join("-");
@@ -899,38 +902,65 @@ function renderAuditLog(root, current) {
   csvBtn.onclick = exportCsv;
 
   // A page offset and its through boundary belong to the applied filters only.
-  function filtersMatch(query) {
-    return query.tab === activeTab && query.kind === (activeTab === "audit" ? kindSelect.value : "") &&
-      query.staff === staffSelect.value && query.from === fromInput.value && query.to === toInput.value;
+  function filterChanges(query) {
+    const fields = [[staffSelect, query.staff], [fromInput, query.from], [toInput, query.to]];
+    if (activeTab === "audit") fields.unshift([kindSelect, query.kind]);
+    return fields.filter(([input, value]) => input.value !== value || input.validity?.badInput);
   }
   function updatePager() {
     if (!lastQuery) return;
-    const changed = !filtersMatch(lastQuery);
+    const changed = filterChanges(lastQuery).length > 0;
     prevBtn.disabled = changed || offset <= 0;
     nextBtn.disabled = changed || !lastQuery.more;
-    status.textContent = changed ? "条件を変更しました。「絞り込み」で一覧を更新してください。" : lastQuery.status;
+    restoreBtn.hidden = !changed;
+    if (lastItems.length) csvBtn.textContent = `${changed ? "変更前" : "表示中"}の${lastItems.length}件をCSV出力`;
+    status.dataset.pending = String(changed);
+    const filtered = lastQuery.kind || lastQuery.staff || lastQuery.from || lastQuery.to;
+    const conditions = changed || filtered ? `\n${appliedConditions(lastQuery)}` : "";
+    const prompt = changed ? "条件を変更しました。「絞り込み」で反映します。\n" : "";
+    status.textContent = prompt + lastQuery.status + conditions;
   }
-  filterForm.oninput = filterForm.onchange = updatePager;
 
-  async function load() {
+  // A browser can report an incomplete date as an empty value, including when switching tabs.
+  function periodProblem() {
+    const partial = [fromInput, toInput].find(input => input.validity?.badInput);
+    const reversed = fromInput.value && toInput.value && fromInput.value > toInput.value;
+    dateProblem.hidden = !partial && !reversed;
+    dateProblem.textContent = partial ? "日付は年月日をすべて入力するか、欄を空にしてください。" :
+      reversed ? "期間（開始）が期間（終了）より後の日付です。日付を確かめてください。" : "";
+    for (const input of [fromInput, toInput]) {
+      if (reversed || input.validity?.badInput) {input.setAttribute("aria-invalid", "true"); input.setAttribute("aria-describedby", dateProblem.id);}
+      else {input.removeAttribute("aria-invalid"); input.removeAttribute("aria-describedby");}
+    }
+    return partial || (reversed && fromInput);
+  }
+  filterForm.oninput = filterForm.onchange = () => {
+    if (!dateProblem.hidden && !periodProblem()) status.textContent = "「絞り込み」で一覧を更新してください。";
+    updatePager();
+  };
+  restoreBtn.onclick = () => {
+    if (!lastQuery) return;
+    const changes = filterChanges(lastQuery);
+    for (const [input, value] of changes) input.value = value;
+    updatePager();
+    changes[0]?.[0].focus();
+  };
+
+  async function load(focusResults = false) {
     // Retire the previous page even when the next tab or filter cannot start a read.
     const request = ++loadSeq;
     lastItems = [];
     lastQuery = null;
     tableWrap.replaceChildren();
     status.textContent = "";
+    delete status.dataset.pending;
+    restoreBtn.hidden = true;
     csvBtn.textContent = csvLabel;
     csvBtn.disabled = prevBtn.disabled = nextBtn.disabled = true;
-    // A period that ends before it starts reads nothing; say so next to the dates instead.
-    const reversed = fromInput.value && toInput.value && fromInput.value > toInput.value;
-    dateProblem.hidden = !reversed;
-    dateProblem.textContent = reversed ? "期間（開始）が期間（終了）より後の日付です。日付を確かめてください。" : "";
-    for (const input of [fromInput, toInput]) {
-      if (reversed) {input.setAttribute("aria-invalid", "true"); input.setAttribute("aria-describedby", dateProblem.id);}
-      else {input.removeAttribute("aria-invalid"); input.removeAttribute("aria-describedby");}
-    }
-    if (reversed) {fromInput.focus(); return;}
+    const problem = periodProblem();
+    if (problem) {problem.focus(); return;}
     status.textContent = "監査ログを読み込んでいます…";
+    if (focusResults) status.focus({preventScroll: true});
     const params = {};
     if (hc.actor) params.actor = hc.actor;
     if (activeTab !== "audit") params.tab = activeTab;
@@ -942,7 +972,7 @@ function renderAuditLog(root, current) {
     // The first page is still pinned when returning from page two. Only a new search or tab starts over.
     if (pinThrough) params.through = pinThrough;
 
-    const query = {tab: activeTab, kind: params.kind_label || "", kindLabel: params.kind_label || "",
+    const query = {tab: activeTab, kind: params.kind_label || "",
       staff: params.staff || "", staffLabel: staffSelect.selectedOptions?.[0]?.textContent || params.staff || "",
       from: fromInput.value, to: toInput.value, first: offset + 1};
     const data = await api("hc/audit-log", params).catch(() => null);
@@ -950,13 +980,15 @@ function renderAuditLog(root, current) {
     if (!data || !Array.isArray(data.items)) {
       status.textContent = "";
       tableWrap.replaceChildren(readProblem("監査ログを読み込めませんでした。", null, () => {
-        if (!filtersMatch(query)) {offset = 0; pinThrough = null;}
-        return load();
+        if (filterChanges(query).length) {offset = 0; pinThrough = null;}
+        return load(true);
       }));
+      if (document.activeElement === status) focusReadingStart(tableWrap.querySelector("button"), tableWrap);
       return;
     }
     if (offset === 0) pinThrough = data.through || null;
-    if (activeTab === "audit" && Array.isArray(data.kinds) && data.kinds.length !== lastKindOptions.length) {
+    if (activeTab === "audit" && Array.isArray(data.kinds) && (data.kinds.length !== lastKindOptions.length ||
+        data.kinds.some((kind, i) => kind.label !== lastKindOptions[i].label))) {
       const prev = kindSelect.value;
       lastKindOptions = data.kinds;
       kindSelect.replaceChildren(new Option("すべての種別", ""),
@@ -965,13 +997,15 @@ function renderAuditLog(root, current) {
     }
     lastItems = data.items;
     csvBtn.disabled = !lastItems.length;
-    if (lastItems.length) csvBtn.textContent = `表示中の${lastItems.length}件をCSV出力`;
     const message = lastItems.length
       ? `${offset + 1}〜${offset + lastItems.length}件を表示` + (data.more ? "（続きあり）" : "")
       : "該当する記録はありません。";
     lastQuery = {...query, more: data.more, status: message};
     updatePager();
-    if (!lastItems.length) return;
+    if (!lastItems.length) {
+      if (document.activeElement === status) focusReadingStart(status, filterForm);
+      return;
+    }
     const list = el("ul", null, "staff-assignments-list audit-log-rows");
     for (const row of lastItems) {
       if (activeTab === "audit") {
@@ -991,16 +1025,17 @@ function renderAuditLog(root, current) {
       }
     }
     tableWrap.replaceChildren(list);
+    if (document.activeElement === status) focusReadingStart(status);
   }
 
   filterForm.onsubmit = event => {
     event.preventDefault();
     offset = 0;
     pinThrough = null;
-    load();
+    load(true);
   };
-  prevBtn.onclick = () => {offset = Math.max(0, offset - limit); load();};
-  nextBtn.onclick = () => {offset += limit; load();};
+  prevBtn.onclick = () => {offset = Math.max(0, offset - limit); load(true);};
+  nextBtn.onclick = () => {offset += limit; load(true);};
   renderTabs();
   load();
 }

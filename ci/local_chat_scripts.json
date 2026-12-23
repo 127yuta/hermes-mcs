@@ -1824,6 +1824,7 @@
     "app.js": [
      "api",
      "closeDetail",
+     "focusReadingStart",
      "shell"
     ],
     "record_forms.js": [

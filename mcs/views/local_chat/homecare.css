@@ -123,6 +123,9 @@
 }
 
 .staff-directory { min-width: 0; }
+.audit-results { white-space: pre-line; overflow-wrap: anywhere; }
+.audit-results[data-pending="true"] { color: var(--ink); font-size: var(--fs-sm); line-height: 1.6; }
+.audit-results + .text-button { min-height: 44px; }
 .staff-rows { display: grid; gap: 8px; margin-top: 10px; }
 .directory-results { display: flex; align-items: center; flex-wrap: wrap; gap: 0 12px; }
 .directory-results .text-button { min-height: 44px; text-decoration: underline; text-underline-offset: .2em; }
@@ -164,6 +167,9 @@
   .staff-heading > .chips { grid-column: 1; grid-row: 3; }
   .staff-tools input { flex-basis: 100%; }
   .staff-tools select { flex: 1 0 119px; min-width: 0; }
+  .audit-filters select { flex-basis: 100%; }
+  .audit-filters label { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px; flex: 1 1 230px; }
+  .audit-filters input { width: 100%; }
   .staff-inner { padding: 6px 10px; }
 }
 
