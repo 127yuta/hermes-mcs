@@ -130,6 +130,7 @@ def test_written_daily_total_is_not_a_single_dose(dose, amount):
     ("1錠", "1錠 分3で内服中です"), ("3錠", "3錠 分3で内服中です"),
     ("5mg", "1日に5mgを3回内服中です"), ("5mg", "1日に5mgずつ3回内服中です"), ("5mg", "1日あたり1回5mg内服中です"),
     ("5mg", "10月1日に5mgへ増量しました"), ("5mg", "11日に5mg内服しました"), ("5mg", "5mg分30錠を処方しました"),
+    ("5mg", "5mg分3か月です"), ("5mg", "5mg分2枚です"), ("6mg", "週1日に6mg内服中です"),
     ("5mg", "1日15mg、1回5mgで内服中です"),
     ("15mg分3", "15mg分3で内服中です"), ("1日15mg", "1日15mg内服中です"), ("1日あたり15mg", "1日あたり15mg内服中です"),
 ])
@@ -145,3 +146,10 @@ def test_divided_daily_total_keeps_its_frequency_but_not_the_dose():
     item = result["meds"][0]
     assert item["dose"] is None and item["freq"] == "1日3回" and item["unverified"] is True
     assert drops["attr"] == ["15mg"]
+
+
+@pytest.mark.parametrize("name", ["合成薬K", "合成薬K錠"])
+@pytest.mark.parametrize("amount", ["5mg 分3", "錠5mg 分3"])
+def test_strength_written_onto_the_drug_name_stays_undecided(name, amount):
+    body = f"{name}{amount.removeprefix('錠') if name.endswith('錠') else amount}で内服中です"
+    assert clinical_medication_text.medication_attribute_supported("dose", "5mg", body, surface=name) is True
