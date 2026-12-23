@@ -44,14 +44,20 @@
 
 - **画面上部の「検索」で、患者台帳から投稿、連絡、タスク、訪問、処方までまとめて探す**
   「全患者MCS検索」を「全体検索」に広げました。スマホでもパソコンでも、入力を止めると閲覧できる記録が種類ごとに並びます。一致度の高い候補から確認でき、語句を追加したり種類を選んだりして絞れます。未取得の記録や時間内に探せなかった範囲は「検索範囲の詳細」で確認できます。
+  1種類で100件を超えるときは、冒頭で一致した件数と表示中の件数を確認できます。「すべての種類に戻る」を押すと、一覧で選んだボタンに戻ります。
+
+- **薬名と規格を組み合わせて探す**
+  全体検索の「薬剤辞書」や「採用薬」では別名も使えます。「処方」でも「5mg」を探すと「5.0mg」が見つかり、「15mg」「2.5mg」だけの薬は出ません。単位は換算しません。
 
 - **検索で見つけた記録や返信を直接開く**
   患者の登録内容、連絡の返信、タスクのコメント、職員の予定、採用薬を選ぶと、該当する箇所に印が付きます。処方や連携の古い履歴は、選んだ1件だけを追加で読み込みます。
+  「MCSの依頼」を選ぶと、該当する1件が開きます。検索後に状態が変わっていたときは、最新の状態をお知らせします。
   「訪問業務」では、担当と期限を確認してから「この訪問を開く」を押すと、同じ日に複数ある訪問の中から該当する1件を開けます。
   「検索結果に戻る」でほかの候補を確認できます。画面上部の「再検索」では、直前の条件でもう一度探せます。条件は最長2分で消えます。タブを隠したときや操作者、患者の範囲を変えたときも消えます。
 
 - **スマホで連絡やタスクの入力をすぐに始める**
   画面上部の「連絡」で本文欄、「タスク」でタスク名の欄が開きます。表示中の患者は自動で入りません。連絡は最初に「事業所全体」が選ばれています。送信前に共有先と関連患者を確認してください。パソコンではこれまでの作成ボタンを使います。
+  スマホで患者の記録を読むときは、本文を表示する広さに余裕があれば上部のボタンが残ります。「投稿検索」では、選んだ患者の投稿や添付だけを探せます。
 
 - **患者の記録の解析状況をケアボードで確認**
   管理者は「LLM稼働状況」で、投稿の解析や患者要約の進み具合と、ローカルとクラウドの通信結果を確認できます。モデルの切り替えを使っていない事業所でも開けます。
@@ -1128,6 +1134,12 @@
 - ログイン、職員切替、管理者権限の条件は変わりません。
 - 根拠: mcs/views/local_chat/homecare.js、mcs/views/local_chat/index.html、mcs/views/local_chat/style.css
 
+#### 全体検索で採用薬を現在の品名や一般名から探せるように修正
+
+- 承認済みの辞書を利用できないときは、採用時の薬名とコードから探し、検索できない情報があることを表示します。現在の辞書にない薬には印を付けます。
+- 採用薬と処方の検索結果にはレセ電番号を載せません。処方をレセ電番号で探すときは番号全体を入力してください。
+- 根拠: mcs/homecare/pharmacy/pharmacy_search.py、mcs/medications/drug_catalog.py、tests/medications/test_drug_catalog.py、tests/views/test_care_search.py、docs/guides/LOCAL_CHAT.md、mcs/views/local_chat/pharmacy.js、tests/views/local_chat_dom/suites/today_notifications.js
+
 #### 「LLM稼働状況」で投稿の解析と患者コンテキストの進み具合を確認
 
 - 医療者側と患者側の部屋が同じカルテに結び付く場合は1人と数えます。過去の投稿や返信の取得途中、再解析の保留、患者コンテキストの一部公開や失敗を区別します。
@@ -1258,6 +1270,11 @@
 - 日付を変えると、直前に表示していた日の訪問、巡回、会議の読み込みを中止します。同じ7日間の件数を読み込んでいる間は、重ねて取得しません。予定の保存や患者の表示範囲は変わりません。
 - 根拠: mcs/views/local_chat/schedule.js、mcs/views/local_chat/homecare.js、docs/guides/LOCAL_CHAT.md
 
+#### 薬剤辞書を読み込むときに、確認した版を使うように修正
+
+- 設定にある識別情報と辞書の内容を一緒に取り出します。読込みの上限、所有者と権限の確認、承認の条件は変わりません。
+- 根拠: mcs/core/safe_io.py、mcs/medications/drug_map.py、tests/medications/test_drug_map.py
+
 #### 患者と施設の一覧で、確認が必要な項目と検索結果を見やすく
 
 - 施設の検索欄から上下キーで施設を選び、Enter キーで開けます。患者一覧で絞り込みを開いたまま検索欄に移っても、Esc キーで検索語と一覧を残して絞り込みだけを閉じられます。
@@ -1289,6 +1306,12 @@
 - 編集を終える必要があるときは、保存とキャンセルの案内を入力欄のそばに表示します。
 - 読み込み中のボタンに進捗マークが二重に表示される問題を修正しました。
 - 根拠: mcs/views/local_chat/collab_feed.js、mcs/views/local_chat/notifications.js、mcs/views/local_chat/homecare.css、docs/guides/LOCAL_CHAT.md
+
+#### 全体検索で名前が一致する薬が候補から漏れる問題を修正
+
+- 通知用の先頭10件や医薬品マスターの先頭20件で候補を区切らず、一致度を計算してから表示します。薬剤辞書に絞ると上位100件まで確認できます。
+- 全体検索と通知の薬剤検索ではレセ電番号を別名として表示しません。
+- 根拠: mcs/medications/drug_catalog.py、mcs/medications/drug_map.py、mcs/notify/notify_drug_views.py、mcs/views/care_search_view.py、tests/views/test_care_search.py、docs/guides/LOCAL_CHAT.md
 
 #### シフト申し送りでタスク完了後に操作位置が失われる問題を修正
 
@@ -1381,6 +1404,13 @@
 - 患者の範囲と操作者は引き続き画面上部で確認できます。表示中の患者は自動で入力しません。連絡の共有先の初期値はこれまでどおり「事業所全体」です。
 - パソコンでは既存の作成ボタンを使います。送信や登録の手順と権限は変わりません。
 - 根拠: mcs/views/local_chat/index.html、mcs/views/local_chat/collab_composer.js、mcs/views/local_chat/homecare.js、mcs/views/local_chat/style.css、docs/guides/LOCAL_CHAT.md
+
+#### スマホで患者の記録を読みながら全体検索や連絡・タスクを開けます
+
+- 画面が低いときや文字を大きくしたときは、本文の広さに応じて上部のボタンも一緒にスクロールします。
+- 「検索」が「再検索」に変わったときに操作者の欄が次の行に移る問題と、タブレットで開いた記録の先頭が隠れる問題を修正しました。
+- 連絡・タスクの作成ボタンはスマホだけに追加しています。パソコンの作成方法や、利用できる人の範囲は変わりません。
+- 根拠: docs/guides/LOCAL_CHAT.md、mcs/views/local_chat/app.js、mcs/views/local_chat/boot.js、mcs/views/local_chat/index.html、mcs/views/local_chat/style.css、mcs/views/local_chat/mcs.css、tests/views/local_chat_dom/suites/timeline_detail.js
 
 #### モデルの切替中にロックの保存先が変わったら処理を中断
 
@@ -1498,6 +1528,12 @@
 - 画面の幅が699px以下の場合は、これまでどおり新規登録の操作を隠します。登録時の確認や権限の条件は変わりません。
 - 根拠: mcs/views/local_chat/pharmacy_editor.js、mcs/views/local_chat/homecare.css、mcs/views/local_chat/homecare.js、docs/guides/LOCAL_CHAT.md
 
+#### 全体検索で処方の規格が一部だけ一致する問題を修正
+
+- 処方に複数の規格があるときは、一致した数字と単位を元の表記のまま強調します。単位は換算しません。
+- 患者名や処方元、日付の一部も一緒に入力できます。
+- 根拠: mcs/core/care_search.py、mcs/homecare/pharmacy/pharmacy_search.py、mcs/medications/drug_catalog.py、tests/views/test_care_search.py、docs/guides/LOCAL_CHAT.md、mcs/views/local_chat/search_all.js、tests/views/local_chat_dom/suites/today_notifications.js
+
 #### 書き出し先の受理と拒否が食い違う場合は照合を保留
 
 - 一度に取り込む受領証同士が食い違う場合も、読み込む順番で結果が変わりません。矛盾のない送信分は個別に照合します。
@@ -1525,6 +1561,12 @@
 - 日付の入力途中、年の範囲外、開始日と終了日の逆転、366日を超える期間を区別して案内し、修正する欄に移動します。指定できる期間は変わりません。
 - 集計ボタンの連打による重複した読み込みを防ぎます。集計後は月報の先頭に移動しますが、待っている間にほかの欄で操作を始めたときは、その位置を保ちます。
 - 根拠: mcs/views/local_chat/statistics.js、mcs/views/local_chat/homecare.css、mcs/views/office_report.py
+
+#### 全体検索で選んだMCSの依頼を開く
+
+- 依頼の番号とMCSルームを照合し、選んだ1件だけを読み込みます。検索結果に戻ることも、同じ状態の依頼を一覧で見ることもできます。
+- 元の投稿が削除された依頼は編集できません。閲覧範囲、アクセス記録、更新時の承認手順は変わりません。
+- 根拠: mcs/ops/commands/mcs_requests.py、mcs/ops/local_chat/local_chat_requests.py、mcs/views/mcs_view.py、mcs/views/care_search_view.py、tests/views/test_patient_channels.py、tests/views/test_local_chat_ops.py、docs/guides/LOCAL_CHAT.md、mcs/views/local_chat/search_all.js、mcs/views/local_chat/ops.js、mcs/views/local_chat/operations.js、mcs/views/local_chat/mcs.css、tests/views/local_chat_dom/suites/stamps_requests.js
 
 #### 全体検索で別の候補を確認するときの再入力を省略
 
@@ -1573,6 +1615,11 @@
 - エラーには検索語や本文を含めず、ケアボード用の固定コードだけを記録します。解析候補の承認に使うコード一覧は変更していません。
 - 以前に作成した概況を表示できるかどうかは、ほかの抽出結果と同じ窓口から公開時の入力を照合して判断します。
 - 根拠: mcs/core/error_codes.py、mcs/core/mcs_queries.py、mcs/extract/llm/extract_llm.py、tests/core/test_error_code_registry.py
+
+#### 全体検索で種類を絞る前の位置に戻れるように変更
+
+- 一覧に戻るだけなら再度の通信は発生しません。再検索に失敗した後に種類を変えても、古い結果が表示されないようにしました。
+- 根拠: docs/guides/LOCAL_CHAT.md、mcs/views/local_chat/search_all.js、tests/views/local_chat_dom/suites/today_notifications.js
 
 #### 長い投稿や添付の全体検索で使うメモリーを削減
 
