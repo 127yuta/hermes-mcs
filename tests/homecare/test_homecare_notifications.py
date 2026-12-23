@@ -39,8 +39,8 @@ def test_archive_rejects_invalid_actors_before_mutating_a_borrowed_transaction(d
 def test_positive_record_ids_stay_in_sqlite_range_and_keep_query_conversion():
     maximum = 2**63 - 1
     assert homecare_records.record_id(str(maximum)) == maximum
-    assert homecare_records.record_id("００１") == 1
-    for value in (True, 0, 2**63, str(2**63), "²", "9" * 6000):
+    assert homecare_records.record_id("001") == 1
+    for value in (True, 0, 2**63, str(2**63), "００１", "0１", "²", "9" * 6000):
         with pytest.raises(ValueError, match="bad_request"):
             homecare_records.record_id(value)
     bad = []

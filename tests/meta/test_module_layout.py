@@ -143,11 +143,6 @@ def test_core_does_not_gain_new_upward_feature_imports():
     assert actual == CORE_UPWARD_IMPORTS
 
 
-# cloud_policy loads the contract at its end on purpose, so a long-running process keeps the contract
-# code it started with across an update. Every other pair of modules must import in one direction.
-IMPORT_TIME_CYCLES = {frozenset({'cloud_policy', 'cloud_profile_contract'})}
-
-
 def _import_time_modules(body):
     """The modules a module body imports while it loads: not inside a function, nor for type checking only."""
     for node in body:
@@ -195,7 +190,8 @@ def test_import_cycles_ignore_deferred_and_typing_imports():
 def test_modules_do_not_gain_import_time_cycles():
     sources = {path.stem: path.read_text() for path in (ROOT / 'mcs').rglob('*.py')
                if path.name not in ('_mcs_path.py', '__init__.py')}
-    assert _import_cycles(sources) == IMPORT_TIME_CYCLES
+    # The cloud profile now registers its judge with the policy. No reciprocal import is needed.
+    assert _import_cycles(sources) == set()
 
 
 @pytest.mark.parametrize('first', ['extract', 'clinical_values'])
