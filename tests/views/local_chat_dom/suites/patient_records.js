@@ -372,7 +372,10 @@ async function checkRecordProblems() {
     assert.equal(jump.hidden, true); assert.equal(problems.summary.hidden, true);
     assert.equal(form.querySelectorAll(".field-problem").length, 0);
   }
+  const home = run("hc"), actor = home.actor;
   try {
+    // Registration validation runs after operator selection, including when the preceding suite signed out.
+    home.actor = 1;
     const form = run('recordForm("patient", PATIENT_FORM, null, () => {}, {groups: PATIENT_GROUPS, keypersons: keypersonsEditor()})');
     const post = () => form.onsubmit({preventDefault() {}});
     const field = key => form.querySelector(`[name="${key}"]`);
@@ -450,7 +453,7 @@ async function checkRecordProblems() {
     assert.ok(form.dataset.unsaved, "the uncertain registration retains its draft");
     form.isConnected = false;
     run("editingControls(document.body)");
-  } finally {sandbox.fetch = before;}
+  } finally {sandbox.fetch = before; home.actor = actor;}
 }
 
 async function checkMeetingForms() {
