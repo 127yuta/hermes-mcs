@@ -2580,6 +2580,11 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 .period-inputs { display: grid; align-items: end; min-width: 0; gap: 8px 12px; grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr)); }
 .period-inputs :is(select, input), .hc-period-controls select { width: 100%; max-width: 100%; min-width: 0; font-size: var(--fs-field); min-height: 44px; }
 .period-inputs .button { min-height: 44px; justify-self: start; }
+.period-inputs :is(.field-problem, .period-candidates) { grid-column: 1 / -1; margin: 0; }
+.period-inputs .field-problem { color: var(--danger); }
+.period-inputs [aria-invalid="true"] { border-color: var(--danger); }
+.period-candidates:empty { display: none; }
+.hc-period .period-heading { scroll-margin-block-start: 12px; }
 .period-inputs .review-reason, .hc-period-controls .review-reason { grid-template-columns: minmax(0, 1fr); margin: 0; }
 .period-guide, .stats-trends { border-block-end: 1px solid var(--line); }
 .period-subject { margin-block: 6px; font-weight: 600; color: var(--accent-ink); }

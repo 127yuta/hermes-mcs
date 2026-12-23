@@ -356,20 +356,56 @@ function periodReport(current) {
   const value = pickList([]);
   const choice = reviewField("絞り込み", value);
   choice.hidden = true;
+  const candidates = el("div", null, "period-candidates");
+  const dateIssue = el("p", "", "field-problem", {role: "alert", hidden: true});
+  dateIssue.id = `period-issue-${++recordControlId}`;
+  function checkDates() {
+    const incomplete = [start, end].find(day => !day.value || day.validity?.badInput);
+    const outside = [start, end].find(day => day.value.length !== 10 || day.value < day.min || day.value > day.max);
+    const reversed = end.value < start.value;
+    const tooLong = dayOf(end.value) - dayOf(start.value) > 365 * 86400000;
+    const invalid = incomplete || outside || ((reversed || tooLong) && end);
+    const label = invalid === start ? "開始日" : "終了日";
+    dateIssue.textContent = incomplete ? `${label}の年月日をすべて入力してください。` :
+      outside ? `${label}は2001年から2098年の範囲で指定してください。` :
+        reversed ? "終了日は開始日と同じ日か、それより後の日付にしてください。" :
+          tooLong ? "開始日を含めて366日以内の期間を指定してください。" : "";
+    dateIssue.hidden = !invalid;
+    for (const input of [start, end]) {
+      if (input === invalid) {
+        input.setAttribute("aria-invalid", "true");
+        input.setAttribute("aria-describedby", dateIssue.id);
+      } else {
+        input.removeAttribute("aria-invalid");
+        input.removeAttribute("aria-describedby");
+      }
+    }
+    return invalid;
+  }
   const run = el("button", "集計する", "button button-primary", {type: "button"});
   let choices = {}, seq = 0, options = 0, indexed = null, initialized = false;
-  const invalidate = () => {seq++; output.replaceChildren(); run.disabled = Boolean(filter.value && !value.value);};
+  const ready = () => {
+    run.removeAttribute("aria-busy");
+    run.removeAttribute("aria-disabled");
+    run.disabled = Boolean(filter.value && !value.value);
+  };
+  const invalidate = () => {
+    seq++; output.replaceChildren(); ready();
+    if (!dateIssue.hidden) checkDates();
+  };
   preset.onchange = () => {
-    invalidate();
     const [, a, b] = ranges[Number(preset.value)];
     if (a) {start.value = a; end.value = b;}
     else start.focus();
+    invalidate();
   };
   start.onchange = end.onchange = start.oninput = end.oninput = () => {invalidate(); preset.value = String(ranges.length - 1);};
   compare.onchange = value.onchange = invalidate;
   const changeFilter = async () => {
     const kind = filter.value, token = ++options;
-    choice.hidden = !kind; value.replaceChildren();
+    // A period edit invalidates the report, but not the subject choices or their retry action.
+    if (!candidates.contains(document.activeElement)) candidates.replaceChildren();
+    choice.hidden = !kind; value.replaceChildren(); value.value = "";
     invalidate();
     if (!kind) return;
     value.append(el("option", "候補を取得中…", "", {value: ""}));
@@ -381,6 +417,7 @@ function periodReport(current) {
       else if (kind === "facility") rows = (await api("hc/facilities")).items;
       else {
         if (!choices[kind] && indexed) await indexed;
+        if (!current() || token !== options) return;
         if (!choices[kind]) {
           const result = await api("ops/statistics.period", {start: today, end: today, compare: "previous"});
           if (!current() || token !== options) return;
@@ -399,28 +436,36 @@ function periodReport(current) {
         value.append(el("option", name, "", {value: String(optVal)}));
       });
       value.disabled = !rows.length;
-      if (!rows.length) output.append(el("p", "選択できる項目がありません。対象を変更してください。", "hc-quiet"));
+      const restore = candidates.contains(document.activeElement);
+      candidates.replaceChildren();
+      if (!rows.length) candidates.append(el("p", "選択できる項目がありません。対象を変更してください。", "hc-quiet", {role: "status"}));
+      if (restore && !panel.hidden) (rows.length ? value : filter).focus();
     } catch (error) {
       if (current() && token === options) {
         value.replaceChildren(el("option", acquisitionLabel("not_fetched"), "", {value: ""}));
-        output.replaceChildren(readProblem("集計対象を取得できませんでした。", error, changeFilter));
+        const restore = candidates.contains(document.activeElement);
+        const problem = readProblem("集計対象を取得できませんでした。", error, changeFilter);
+        candidates.replaceChildren(problem);
+        if (restore && !panel.hidden) problem.querySelector("button").focus();
       }
     }
   };
   filter.onchange = changeFilter;
   run.onclick = async () => {
+    if (run.getAttribute("aria-busy") === "true" || run.disabled) return;
     const from = start.value, until = end.value, kind = filter.value, id = value.value;
-    const invalid = !from || from < "2001-01-01" || from > "2098-12-31" ? start :
-      !until || until < from || until > "2098-12-31" || dayOf(until) - dayOf(from) > 365 * 86400000 ? end :
-        kind && !id ? value : null;
+    const invalid = checkDates();
     if (invalid) {
-      const hint = invalid === value ? "対象を選んでください。" : "2001〜2098年の範囲で開始日から366日以内の期間を指定してください。";
-      output.replaceChildren(el("p", hint, "state-note", {role: "alert"}));
-      invalid.focus?.();
+      invalid.focus({preventScroll: true});
+      invalid.scrollIntoView?.({block: "center"});
       return;
     }
+    if (kind && !id) {value.focus(); return;}
     const token = ++seq;
-    run.disabled = true; output.replaceChildren(el("p", "集計しています…", "hc-quiet", {role: "status"}));
+    if (output.contains(document.activeElement)) run.focus({preventScroll: true});
+    run.setAttribute("aria-busy", "true");
+    run.setAttribute("aria-disabled", "true");
+    output.replaceChildren(el("p", "集計しています…", "hc-quiet", {role: "status"}));
     try {
       const data = await api("ops/statistics.period", {start: from, end: until, compare: compare.value, filter: kind, value: id});
       if (!current()) return;
@@ -428,12 +473,18 @@ function periodReport(current) {
       if (seq !== token) return;
       const detail = kind ? value.selectedOptions?.[0]?.textContent : "";
       renderPeriod(output, data, kind, detail);
+      if (!panel.hidden && document.activeElement === run) {
+        const heading = output.querySelector(".period-heading");
+        heading.tabIndex = -1;
+        heading.focus({preventScroll: true});
+        heading.scrollIntoView?.({block: "start"});
+      }
     } catch (error) {
       if (current() && token === seq) output.replaceChildren(readProblem("集計できません。期間と閲覧範囲を確認してください。", error, () => run.onclick()));
-    } finally {if (token === seq) run.disabled = false;}
+    } finally {if (token === seq) ready();}
   };
   controls.append(reviewField("対象期間", preset), reviewField("比較期間", compare), reviewField("開始日", start),
-    reviewField("終了日", end), reviewField("集計対象", filter), choice, run);
+    reviewField("終了日", end), dateIssue, reviewField("集計対象", filter), choice, candidates, run);
   panel.append(el("h2", "期間比較・月報・CSV"), controls, output);
   panel.startReport = () => {
     if (initialized) return;

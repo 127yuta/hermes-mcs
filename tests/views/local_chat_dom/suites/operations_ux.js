@@ -975,13 +975,62 @@ async function checkPeriodReport() {
   assert.deepEqual(money.querySelectorAll("td").map(td => td.textContent),
     ["0.000128", "0.000125", "+0.000003"]);
   // The period panel validates its range before it asks the server.
-  sandbox.api = async () => {throw new Error("must not be called");};
+  let periodReads = 0;
+  sandbox.api = async () => {periodReads++; throw new Error("must not be called");};
   const panel = run("periodReport(() => true)");
   const start = panel.querySelectorAll("input")[0], end = panel.querySelectorAll("input")[1];
+  const calculate = panel.querySelectorAll("button").find(node => node.textContent === "集計する");
+  const [preset, compare, kind, subject] = panel.querySelectorAll("select");
+  const dateIssue = panel.querySelector(".field-problem");
   start.value = "2026-12-31"; end.value = "2026-12-01";
-  await panel.querySelectorAll("button").find(node => node.textContent === "集計する").onclick();
-  await settle();
+  await calculate.onclick();
+  assert.match(dateIssue.textContent, /終了日は開始日と同じ日/);
+  assert.ok(document.activeElement === end);
+  assert.equal(end["aria-invalid"], "true");
+  assert.equal(end["aria-describedby"], dateIssue.id);
+  start.value = "2025-11-30"; start.oninput();
   assert.match(content(panel), /366日以内の期間を指定してください/);
+  start.value = ""; start.oninput();
+  assert.match(dateIssue.textContent, /開始日の年月日/);
+  assert.equal(start["aria-invalid"], "true");
+  assert.ok(!end.getAttribute("aria-invalid"));
+  start.value = "2000-12-31"; start.oninput();
+  assert.match(dateIssue.textContent, /2001年から2098年/);
+  preset.value = "0"; preset.onchange();
+  assert.ok(dateIssue.hidden && !start.getAttribute("aria-describedby"));
+  assert.equal(periodReads, 0);
+  // A failed subject lookup is still actionable after edits to the comparison range.
+  sandbox.api = async () => {throw new Error("合成・取得失敗");};
+  kind.value = "patient"; await kind.onchange();
+  const retry = () => panel.querySelector(".read-problem").querySelector("button");
+  const firstRetry = retry();
+  compare.value = "week"; compare.onchange();
+  assert.ok(retry() === firstRetry && calculate.disabled && subject.disabled);
+  await retry().onclick();
+  assert.ok(document.activeElement === retry());
+  sandbox.api = async path => {
+    assert.equal(path, "hc/patients");
+    return {items: [{patient_id: 2, name: "合成 患者"}]};
+  };
+  await retry().onclick();
+  assert.ok(document.activeElement === subject && !subject.disabled && calculate.disabled);
+  assert.ok(!panel.querySelector(".read-problem"));
+  subject.value = "2"; subject.onchange();
+  assert.ok(!calculate.disabled);
+  let finish;
+  sandbox.api = async () => {periodReads++; return await new Promise(resolve => {finish = resolve;});};
+  calculate.focus();
+  const firstRead = calculate.onclick();
+  await calculate.onclick();
+  assert.equal(periodReads, 1, "ignore repeat activation while calculating");
+  assert.equal(calculate["aria-busy"], "true");
+  compare.value = "month"; compare.focus(); compare.onchange();
+  finish(payload); await firstRead;
+  assert.ok(!panel.querySelector(".period-heading") && !calculate.getAttribute("aria-busy"));
+  assert.ok(document.activeElement === compare, "an older result must not move focus");
+  sandbox.api = async () => payload;
+  calculate.focus(); await calculate.onclick();
+  assert.ok(document.activeElement === panel.querySelector(".period-heading"));
   delete sandbox.window; delete sandbox.Blob; delete sandbox.URL;
 }
 async function checkAdminUx() {
