@@ -363,7 +363,7 @@ function mountNotificationsTab(container) {
   });
   const {sevSelect, sortSelect} = filters;
 
-  const search = feedSearch("通知の件名・内容・患者名", "notifQuery", changeFilter, () => true);
+  const search = feedSearch("通知を検索", "件名・内容・患者名", "notifQuery", changeFilter, () => true);
 
   const readAllBtn = notificationReadAllButton(() => loadList());
 

@@ -600,6 +600,59 @@ async function checkCollabWriteSafety(run) {
   }
 }
 
+function checkTaskFilterCombinations(run) {
+  const state = run("collabState"), previous = {...state};
+  try {
+    run("resetTaskFilters()");
+    const feed = run("feedControls")(true, document.createElement("div"), () => {});
+    const choose = label => feed.bar.querySelector(".feed-filters").querySelectorAll("button")
+      .find(b => content(b).trim().startsWith(label)).onclick();
+    const select = (label, value) => {
+      const control = feed.bar.querySelectorAll("select").find(s => s["aria-label"] === label);
+      control.value = value;
+      control.onchange();
+    };
+    const query = () => run("feedQuery(true)");
+    select("優先度で絞り込む", "high");
+    select("担当者で絞り込む", "unassigned");
+    assert.equal(query().view, "all");
+    choose("自分の担当");
+    assert.equal(query().assignee, null);
+    select("担当者で絞り込む", "2");
+    choose("未割当");
+    assert.equal(query().assignee, null);
+    select("期限で絞り込む", "none");
+    choose("期限超過");
+    assert.equal(query().due_bucket, null);
+    assert.equal(feed.bar.querySelector(".feed-applied").textContent, "優先度: 高");
+    select("期限で絞り込む", "today");
+    assert.equal(query().view, "all");
+    select("タスクの状態", "done");
+    assert.equal(query().due_bucket, null);
+    select("期限で絞り込む", "this_week");
+    assert.equal(query().status, "active");
+    select("タスクの状態", "open");
+    choose("本日締切");
+    assert.equal(query().status, "open");
+    assert.equal(query().due_bucket, "this_week");
+    select("期限で絞り込む", "none");
+    assert.equal(query().view, "all");
+    select("タスクの状態", "cancelled");
+    assert.equal(query().due_bucket, "none");
+    assert.equal(query().priority, "high", "compatible details stay applied");
+    choose("本日締切");
+    assert.equal(query().status, "active");
+    assert.equal(query().due_bucket, null);
+    const patientFeed = run("feedControls")(true, document.createElement("div"), () => {}, () => true, {patient_id: 7});
+    patientFeed.bar.querySelector(".feed-reset").onclick();
+    assert.equal(query().view, "all", "clearing a patient's filters restores that patient's original task view");
+    assert.equal(patientFeed.bar.querySelector(".feed-reset").hidden, true);
+    assert.equal(query().status, "active");
+  } finally {
+    Object.assign(state, previous);
+  }
+}
+
 async function checkCollabSearchConsistency(run) {
   const api = sandbox.api, post = sandbox.hcPost, changed = sandbox.collabChanged;
   const state = run("collabState"), previous = {...state};
@@ -619,6 +672,36 @@ async function checkCollabSearchConsistency(run) {
       complete = true;
       await host.querySelector(".feed-notice").querySelector("button").onclick();
       assert.match(content(host), /該当する.+はありません/);
+      const form = host.querySelector(".collab-search-form"), input = form.querySelector("input");
+      const tasks = section === "tasks";
+      const option = host.querySelector(".feed-options").querySelectorAll("button")
+        .find(b => content(b).trim() === "しおり");
+      option.onclick();
+      await tick();
+      assert.equal(host.querySelector(".feed-applied").textContent, "しおり");
+      input.value = "合成の未該当語";
+      input.listeners.compositionstart();
+      form.onsubmit({preventDefault() {}});
+      assert.equal(run(tasks ? "collabState.taskQuery" : "collabState.msgQuery"), "");
+      input.listeners.compositionend();
+      form.onsubmit({preventDefault() {}});
+      await tick();
+      assert.equal(host.querySelector(".feed-result").textContent, "0件");
+      assert.doesNotMatch(content(host.querySelector(".feed-applied")), /合成の未該当語/);
+      const clear = host.querySelector(".feed-empty").querySelector("button");
+      assert.equal(clear.textContent, "検索語を消す");
+      clear.onclick();
+      await tick();
+      assert.equal(input.value, "");
+      assert.equal(document.activeElement, input);
+      assert.equal(run("feedQuery")(tasks).bookmarked, "1");
+      assert.equal(run("feedQuery")(tasks).q, "");
+      host.querySelector(".feed-empty").querySelector("button").onclick();
+      assert.equal(host.querySelector(".board-options").open, true);
+      assert.equal(document.activeElement, host.querySelector(".board-options").querySelector("summary"));
+      host.querySelector(".feed-reset").onclick();
+      await tick();
+      assert.equal(host.querySelector(".feed-result").textContent, "");
     }
 
     const task = {task_id: 88, title: "合成", detail: "本文", patient_id: 12, status: "in_progress",
@@ -906,6 +989,7 @@ async function checkTenantCollabAndNotifications() {
     await checkComposerPatientLookup(run);
     await checkCollabWriteSafety(run);
     await checkFeedWriteOrder(run);
+    checkTaskFilterCombinations(run);
     await checkCollabSearchConsistency(run);
     await checkFeedDetailNavigation(run);
 
