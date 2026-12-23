@@ -764,6 +764,10 @@ class PatientChannelsTest(unittest.TestCase):
                                 cursor=first["next_cursor"])
         self.assertEqual([(row["project_id"], row["source_message_id"], row["source_state"])
                           for row in first["items"] + second["items"]], [(22, 2, "unchanged"), (11, 1, "unchanged")])
+        target = first["items"][0]["request_id"]
+        hit = self.view.read("requests", project=11, channel_projects=(11, 22), request_id=target)
+        self.assertEqual(hit["items"], first["items"])
+        self.assertEqual(self.view.read("requests", project=11, request_id=target)["items"], [])
         with self.assertRaisesRegex(ValueError, "cursor_scope_or_generation_changed"):
             self.view.read("requests", project=11, cursor=first["next_cursor"])
 

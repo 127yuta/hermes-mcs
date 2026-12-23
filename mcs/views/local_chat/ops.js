@@ -625,19 +625,24 @@ function requestCreateButton(row) {
   return button;
 }
 
-function requestRow(project, item) {
+function requestSummaryRow(item, identity) {
   const row = el("article", null, "request-row");
   const head = el("div", null, "request-head");
   head.append(el("strong", item.title), chip(requestStatusLabel(item.status), item.status === "open" ? "warn" : "muted"));
   row.append(head);
   const meta = [];
-  if (channelIds(currentChannel()).length === 2) meta.push(patientIdentity(project));
   if (item.assignee) meta.push(`担当 ${item.assignee}`);
   if (item.due_date) meta.push(`期限 ${item.due_date}`);
   meta.push(`更新 ${postTime(item.updated_at)}`);
-  row.append(el("div", meta.join(" · "), "request-meta"));
+  row.append(el("div", null, "request-meta", identity, meta.map(value => el("span", value))));
   if (item.source_state === "stale") row.append(chip("起点の投稿は変更されています", "warn"));
-  if (item.source_state === "source_missing") row.append(chip("起点の投稿が見つかりません", "warn"));
+  if (item.source_state === "source_missing") row.append(chip("元の投稿を確認できないため編集できません", "warn"));
+  return row;
+}
+
+function requestRow(project, item) {
+  const row = requestSummaryRow(item, channelIds(currentChannel()).length === 2 ? patientIdentity(project) : null);
+  if (item.source_state === "source_missing") return row;
   const edit = el("button", "編集", "button request-edit");
   edit.setAttribute("aria-label", `編集（${item.title}）`);
   edit.type = "button";
@@ -671,18 +676,22 @@ function requestPage(title, ...nodes) {
   }
 }
 
-async function openRequestsPanel(project, status = "open", focusTab = false) {
+async function openRequestsPanel(project, status = "open", focusTab = false, target = null) {
   if (!opsAvailable() || project !== state.project) return;
+  const channel = currentChannel();
+  const visible = () => !target || (target.current() && sameChannel(channel, currentChannel()) &&
+    channelIds(channel).includes(target.project) && scopeAllowsProject(target.project));
+  if (!visible()) return;
   const loading = el("p", "依頼を読み込んでいます…", "context-empty");
   loading.setAttribute("role", "status");
   shell.main(loading);
   const user = hc.user;
   let turn = state.mainRequest;
   const current = () => turn === state.mainRequest && state.project === project &&
-    !closingSession && opsAvailable() && hc.user === user;
-  const channel = currentChannel();
+    !closingSession && opsAvailable() && hc.user === user && visible();
   const page = async cursor => {
-    const result = await api("requests", {project, status, cursor});
+    // A selected request can be older than the first page or have changed status since search.
+    const result = await api("requests", target ? {project, request_id: target.id} : {project, status, cursor});
     if ((result.project_id != null && !sameChannel(channel, result)) ||
         result.items?.some(row => row.project_id != null && !channelIds(channel).includes(row.project_id))) {
       throw new Error("患者と依頼の対応を確認できませんでした。");
@@ -691,10 +700,28 @@ async function openRequestsPanel(project, status = "open", focusTab = false) {
   };
   let data;
   try {data = await page(null);} catch (error) {
-    if (current()) requestPage("依頼一覧", readProblem("依頼を読み込めませんでした。", error, () => openRequestsPanel(project, status)));
+    if (current()) requestPage(target ? "検索したMCSの依頼" : "依頼一覧",
+      readProblem("依頼を読み込めませんでした。", error, () => openRequestsPanel(project, status, focusTab, target)));
     return;
   }
   if (!current()) return;
+  if (target) {
+    const item = data.items?.length === 1 && !data.next_cursor ? data.items[0] : null;
+    const found = sameChannel(channel, data) && item?.project_id === target.project &&
+      item.request_id === target.id && Object.hasOwn(requestStatuses(), item.status);
+    const detail = found ? requestRow(target.project, item) :
+      el("p", "選んだ依頼をこの患者の記録で確認できませんでした。", "state-note", {role: "status"});
+    detail.tabIndex = -1;
+    if (found && item.status !== status) detail.prepend(el("span", "検索後に状態が変わりました", "state-note"));
+    const filter = found ? item.status : Object.hasOwn(requestStatuses(), status) ? status : "open";
+    const actions = el("div", null, "hc-inline");
+    const back = searchBackButton(detail);
+    if (back) actions.append(back);
+    actions.append(el("button", "「" + requestStatusLabel(filter) + "」の依頼一覧", "text-button",
+      {type: "button", onclick: () => openRequestsPanel(project, filter, true)}));
+    requestPage("検索したMCSの依頼", detail, actions);
+    return;
+  }
   // The status tabs redraw the whole panel: an unsent notify-level or filter input must not vanish silently.
   const strip = tabs(Object.entries(requestStatuses()), status,
     key => leaveRequestPage(() => openRequestsPanel(project, key, true)), {label: "依頼の状態"});

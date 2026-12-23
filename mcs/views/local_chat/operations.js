@@ -136,20 +136,10 @@ function opsScopedOpen(label, allowed, open) {
 // Cross-patient MCS requests (#467 read model). Rows keep the links a person already uses elsewhere:
 // the patient opens her room, the source opens the original post. Editing stays in the patient's own panel.
 function opsRequestAllRow(item) {
-  const row = el("article", null, "request-row");
-  const head = el("div", null, "request-head");
-  head.append(el("strong", item.title), chip(requestStatusLabel(item.status), item.status === "open" ? "warn" : "muted"));
-  row.append(head);
   const patientBox = el("span", null, "request-patient");
   patientBox.append(...opsScopedOpen(item.patient_name || `MCS ID ${item.project_id}`,
     scopeAllowsProject(item.project_id), () => openLinkedPatient(item.project_id).catch(fail)));
-  const bits = [];
-  if (item.assignee) bits.push(`担当 ${item.assignee}`);
-  if (item.due_date) bits.push(`期限 ${item.due_date}`);
-  bits.push(`更新 ${postTime(item.updated_at)}`);
-  row.append(el("div", null, "request-meta", patientBox, bits.join(" · ")));
-  if (item.source_state === "stale") row.append(chip("起点の投稿は変更されています", "warn"));
-  if (item.source_state === "source_missing") row.append(chip("起点の投稿が見つかりません", "warn"));
+  const row = requestSummaryRow(item, patientBox);
   const tools = el("div", null, "item-actions");
   if (item.source_message_id && item.source_state !== "source_missing") {
     tools.append(...opsScopedOpen("起点の投稿を開く", scopeAllowsProject(item.project_id),

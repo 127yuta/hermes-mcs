@@ -1,0 +1,24 @@
+{
+  "category": "fixed",
+  "title": "全体検索で選んだMCSの依頼を開く",
+  "summary": "以前の依頼も、一覧をめくらずに検索結果から直接開けます。検索後に依頼の状態が変わったときは、変更を知らせて現在の状態を表示します。",
+  "upgrade": "更新後にケアボードを開き直してください。追加の設定は不要です。",
+  "details": [
+    "依頼の番号とMCSルームを照合し、選んだ1件だけを読み込みます。検索結果に戻ることも、同じ状態の依頼を一覧で見ることもできます。",
+    "元の投稿が削除された依頼は編集できません。閲覧範囲、アクセス記録、更新時の承認手順は変わりません。"
+  ],
+  "refs": [
+    "mcs/ops/commands/mcs_requests.py",
+    "mcs/ops/local_chat/local_chat_requests.py",
+    "mcs/views/mcs_view.py",
+    "mcs/views/care_search_view.py",
+    "tests/views/test_patient_channels.py",
+    "tests/views/test_local_chat_ops.py",
+    "docs/guides/LOCAL_CHAT.md",
+    "mcs/views/local_chat/search_all.js",
+    "mcs/views/local_chat/ops.js",
+    "mcs/views/local_chat/operations.js",
+    "mcs/views/local_chat/mcs.css",
+    "tests/views/local_chat_dom/suites/stamps_requests.js"
+  ]
+}

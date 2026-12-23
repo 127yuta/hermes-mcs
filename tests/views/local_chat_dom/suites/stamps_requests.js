@@ -991,7 +991,50 @@ async function checkRequestListFollowsPatient() {
   await end;
   assert.equal(button(view, "さらに表示"), null);
   assert.match(content(document.activeElement), /表示できる依頼はここまで/);
+  await checkRequestSearchTarget();
   await checkNotifyLevelFromList();
+}
+async function checkRequestSearchTarget() {
+  const run = code => vm.runInContext(code, sandbox), view = document.getElementById("panel-view");
+  const {api} = sandbox, state = run("state"), saved = state.openPatient;
+  const target = {id: 8, project: 102, current: () => true};
+  const item = {request_id: 8, project_id: 102, title: "合成の依頼", status: "done", updated_at: 1793491200};
+  const pair = {project_id: 101, project_ids: [101, 102]};
+  const open = () => run("openRequestsPanel")(101, "open", false, target);
+  state.openPatient = pair;
+  try {
+    const query = [];
+    let items = [item];
+    sandbox.api = async (kind, opts) => {
+      query.push([kind, {...opts}]);
+      return {...pair, items};
+    };
+    await open();
+    assert.deepEqual(query, [["requests", {project: 101, request_id: 8}]]);
+    assert.match(content(view), /検索後に状態が変わりました/);
+    assert.match(content(view), /合成の依頼/);
+    assert.ok(button(view, "「完了」の依頼一覧"));
+    assert.ok(view.querySelector(".request-edit"));
+    items = [{...item, source_state: "source_missing"}];
+    await open();
+    assert.match(content(view), /編集できません/);
+    assert.equal(view.querySelector(".request-edit"), null);
+    for (items of [[], [{...item, project_id: 101}], [{...item, request_id: 9}], [item, item]]) {
+      await open();
+      assert.match(content(view), /選んだ依頼をこの患者の記録で確認できませんでした/);
+      assert.doesNotMatch(content(view), /合成の依頼/);
+    }
+    let finish;
+    sandbox.api = () => new Promise(resolve => {finish = resolve;});
+    const pending = open();
+    state.openPatient = {project_id: 101};
+    finish({...pair, items: [item]});
+    await pending;
+    assert.doesNotMatch(content(view), /合成の依頼/);
+  } finally {
+    state.openPatient = saved;
+    sandbox.api = api;
+  }
 }
 async function checkNotifyLevelFromList() {
   const run = code => vm.runInContext(code, sandbox), view = document.getElementById("panel-view");

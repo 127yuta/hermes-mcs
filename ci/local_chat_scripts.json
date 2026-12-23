@@ -610,6 +610,7 @@
     "requestStatusFallback",
     "requestStatusLabel",
     "requestStatuses",
+    "requestSummaryRow",
     "reviewRequest",
     "runOpsCommand",
     "sendLocalStamp",
@@ -685,7 +686,11 @@
      "hc",
      "navBadgesStale",
      "openLinkedPatient",
+     "scopeAllowsProject",
      "setScreen"
+    ],
+    "search_all.js": [
+     "searchBackButton"
     ],
     "chat.js": [
      "settleChatStamp"
@@ -3561,8 +3566,8 @@
     "ops.js": [
      "opsAvailable",
      "opsPost",
-     "requestStatusLabel",
-     "requestStatuses"
+     "requestStatuses",
+     "requestSummaryRow"
     ],
     "homecare.js": [
      "applyScope",
@@ -4948,9 +4953,10 @@
     ],
     "app.js": [
      "api",
+     "channelIds",
+     "currentChannel",
      "focusReadingStart",
      "focusSearchTarget",
-     "inCurrentChannel",
      "markBody",
      "scopeParams",
      "scroller",

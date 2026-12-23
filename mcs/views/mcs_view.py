@@ -335,9 +335,8 @@ class View:
     def _requests(self, pid, request_id, status, limit, cursor, *, projects=()):
         if status is not None and status not in requests.STATUSES:
             raise ValueError("bad_status")
-        sql = """SELECT r.request_id AS _key,r.*,m.content_hash AS current_source_hash,
-          CASE WHEN m.message_id IS NULL THEN 'source_missing'
-            WHEN m.content_hash IS NOT r.source_hash THEN 'stale' ELSE 'unchanged' END AS source_state
+        sql = f"""SELECT r.request_id AS _key,r.*,m.content_hash AS current_source_hash,
+          {requests.SOURCE_STATE_SQL} AS source_state
           FROM requests r LEFT JOIN messages m ON m.message_id=r.source_message_id AND m.project_id=r.project_id
           WHERE r.project_id IN ("""
         params = list(projects or (pid,))

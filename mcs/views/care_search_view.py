@@ -8,6 +8,7 @@ import time
 import care_search_records
 import followup_items
 import local_chat_view
+import mcs_requests
 import notify_views
 from patient_read_scope import patient_available_sql
 import periodic_summary_view
@@ -152,8 +153,7 @@ class SnapshotSearch:
         scope = scope_temp.project_filter(self.view.db, self.rooms, "r.project_id")
         for row in self.view.db.execute(
                 "SELECT r.request_id,r.title,r.assignee,r.due_date,r.updated_at,r.status,r.project_id,"
-                "CASE WHEN m.message_id IS NULL OR m.body_state='deleted' THEN 'source_missing' "
-                "WHEN m.content_hash IS NOT r.source_hash THEN 'stale' ELSE 'unchanged' END AS source_state "
+                f"{mcs_requests.SOURCE_STATE_SQL} AS source_state "
                 "FROM requests r LEFT JOIN messages m ON m.message_id=r.source_message_id AND m.project_id=r.project_id "
                 "WHERE 1" + scope + " ORDER BY r.request_id DESC"):
             self._check_time()

@@ -17,6 +17,10 @@ from safe_io import fsync_dir, read_regular_nofollow, fdopen_owned
 
 MAX_COMMAND_BYTES = 16384
 STATUSES = ("open", "in_progress", "done", "cancelled")
+# Requests keep their source identity after a post is withdrawn. A retained hash
+# alone cannot establish availability. All readers join requests r to messages m.
+SOURCE_STATE_SQL = """CASE WHEN m.message_id IS NULL OR m.body_state='deleted' THEN 'source_missing'
+                     WHEN m.content_hash IS NOT r.source_hash THEN 'stale' ELSE 'unchanged' END"""
 ALIAS_RETIRED_KIND = 'drug_alias_retired_command'
 ALIAS_RETIRED_LIMIT = 2048
 

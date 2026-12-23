@@ -364,12 +364,15 @@ function searchHitAction(item) {
     return () => openPatient(patient);
   }
   if (!project) return null;
+  if (source === "requests" && (!Number.isSafeInteger(item.request_id) || item.request_id <= 0)) return null;
   if (["registered", "requests", "handoffs"].includes(source) ||
       !message && ["signals", "background", "measurements"].includes(source)) return async () => {
+    const current = careSearchScope();
     const opening = openLinkedPatient(project);
     const request = state.patientRequest;
     await opening;
-    if (request !== state.patientRequest || !inCurrentChannel(project) || !scopeAllowsProject(project)) return;
+    if (!current() || request !== state.patientRequest || !channelIds(currentChannel()).includes(project) ||
+        !scopeAllowsProject(project)) return;
     if (source === "registered") {
       const {dataset, dataset_index: index, row_index: row, generation} = item;
       const located = generation && Number.isSafeInteger(index) && index >= 0 && Number.isSafeInteger(row) && row >= 0;
@@ -377,7 +380,7 @@ function searchHitAction(item) {
     }
     if (source === "signals" || source === "measurements") return showView(source);
     if (source === "handoffs" || source === "background") return togglePatientContext({expand: true});
-    return openRequestsPanel(state.project, item.status || "open", true);
+    return openRequestsPanel(state.project, item.status, false, {id: item.request_id, project, current});
   };
   if (message) return async () => {
     // A patient or sender name alone has no match in the post body to verify.
@@ -422,7 +425,7 @@ function searchHitKey(item) {
   if (field) return registerRecordKey(item, field);
   const id = {patients: "patient", rooms: "project", chat: "message", attachments: "attachment",
     attachment_ocr: "artifact", messages: "message", tasks: "task", notifications: "notification",
-    visits: "visit", files: "file", work: "work_item", facilities: "facility",
+    requests: "request", visits: "visit", files: "file", work: "work_item", facilities: "facility",
     staff: "staff", organizations: "organization", events: "event", adopted: "adopted"}[item.source];
   const number = item[id + "_id"];
   if (!id || !Number.isSafeInteger(number)) return null;

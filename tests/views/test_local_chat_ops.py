@@ -194,6 +194,44 @@ def test_requests_read_lists_and_scopes(env):
     assert call(env.server, "GET", "/cap/api/requests?project=1", cookie=env.cookie, capability=True)[0] == 404
 
 
+def test_request_hit_reads_only_the_selected_request_and_keeps_the_audit(env, tmp_path):
+    import access_log
+    path = "/api/requests?project=1&request_id="
+
+    def read(suffix):
+        status, raw = call(env.server, "GET", path + suffix, cookie=env.cookie)
+        return status, json.loads(raw)
+
+    status, result = read("1")
+    assert status == 200 and [r["request_id"] for r in result["items"]] == [1]
+    assert result["query"]["request_id"] == 1 and result["next_cursor"] is None
+    entries = [entry for entry in access_log.read(env.server.access_log_dir) if entry.get("kind") == "requests"]
+    assert [(entry["project_id"], entry["patients"]) for entry in entries] == [(1, [1])]
+    assert read("2")[1]["items"] == []
+    assert read("1&status=done")[1]["items"] == []
+    for suffix in ("", "0", "1&request_id=2", "1&project=2", "-1", "1.0", str(2**63)):
+        assert read(suffix) == (400, {"error": "bad_request"})
+    env.server.allowed = {2}
+    assert read("1") == (400, {"error": "project_not_allowed"})
+    env.server.allowed = {1}
+    blocker = tmp_path / "blocked"
+    blocker.write_text("synthetic")
+    env.server.access_log_dir = blocker
+    assert read("1") == (503, {"error": "access_log_unavailable"})
+    assert not list(env.inbox.glob("*.json"))
+
+
+def test_request_reads_do_not_treat_a_withdrawn_post_as_unchanged(env, tmp_path):
+    import contextlib
+    with contextlib.closing(ledger.Ledger(str(env.live))) as store, store.db as db:
+        db.execute("UPDATE messages SET body_state='deleted',body_text=NULL WHERE message_id=100")
+    env.server.snapshot = ledger.publish_snapshot(str(env.live), str(tmp_path / "data" / "snapshots"))
+    for path in ("requests?project=1", "requests?project=1&request_id=1", "ops/requests-all"):
+        status, raw = call(env.server, "GET", "/api/" + path, cookie=env.cookie)
+        assert status == 200
+        assert [(r["request_id"], r["source_state"]) for r in json.loads(raw)["items"]] == [(1, "source_missing")]
+
+
 def test_receipt_query_is_audited_even_when_pending_and_fail_closed(env, tmp_path):
     _status, raw = preview(env)
     answer = json.loads(raw)
