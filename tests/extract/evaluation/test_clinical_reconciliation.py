@@ -17,6 +17,38 @@ def _request(body, **values):
 
 
 class ClinicalReview(unittest.TestCase):
+    def test_dose_immediately_before_the_name_belongs_to_that_drug_only(self):
+        for phrase, value in (("5mgの合成薬A", "5mg"), ("5 mg の合成薬A", "5mg"),
+                              ("２．５ｍｇの合成薬A", "2.5mg")):
+            body = f"本人は{phrase}を内服しています。"
+            with self.subTest(phrase=phrase):
+                self.assertEqual(compare(body, {"meds": [_drug(body, dose=value)]}).assertions[0].decision, "supported")
+        body = "本人は5mgの合成薬Aを内服し10mgの合成薬Bを内服しています。"
+        for name, correct, wrong in (("合成薬A", "5mg", "10mg"), ("合成薬B", "10mg", "5mg")):
+            with self.subTest(name=name):
+                item = _drug(body, name=name, dose=correct)
+                self.assertEqual(compare(body, {"meds": [item]}).assertions[0].decision, "supported")
+                self.assertIn("dose", compare(body, {"meds": [dict(item, dose=wrong)]}).assertions[0].reasons)
+        for text in ("合成薬B 5mgの合成薬Aを内服", "合成薬Bの5mgの合成薬Aを内服", "合成薬Bは5mgを継続し合成薬Aを内服",
+                     "合成薬Aを内服し5mgの合成薬Bを内服", "15mgの合成薬Aを内服",
+                     "1日量5mgの合成薬Aを内服", "規格5mgの合成薬Aを内服"):
+            body = f"本人は{text}しています。"
+            with self.subTest(text=text):
+                self.assertIn("dose", compare(body, {"meds": [_drug(body, dose="5mg")]}).assertions[0].reasons)
+
+    def test_attached_dosage_form_does_not_end_the_dose_region(self):
+        for form, dose in (("錠剤", "1錠"), ("カプセル", "1カプセル"), ("シロップ", "5mL"), ("OD錠", "1錠")):
+            body = f"本人は合成薬Aの{form}を{dose}内服しています。"
+            with self.subTest(form=form):
+                self.assertEqual(compare(body, {"meds": [_drug(body, dose=dose)]}).assertions[0].decision, "supported")
+        for sibling in ("合成薬Bの錠剤", "合成薬B錠剤", "試験錠剤"):
+            body = f"本人は合成薬Aを内服し、{sibling}を1錠内服しています。"
+            with self.subTest(sibling=sibling):
+                self.assertIn("dose", compare(body, {"meds": [_drug(body, dose="1錠")]}).assertions[0].reasons)
+        body = "本人は5mgの合成薬Aを1錠内服しています。"
+        self.assertEqual(compare(body, {"meds": [_drug(body, dose="1錠")]}).assertions[0].decision, "supported")
+        self.assertIn("dose", compare(body, {"meds": [_drug(body, dose="5mg")]}).assertions[0].reasons)
+
     def test_dose_change_does_not_borrow_another_drugs_amount(self):
         sibling = "合成薬Bは20mgを継続しています"
         for amounts in ("5mgから10mgに", "10mgに", ""):
@@ -94,6 +126,45 @@ class ClinicalReview(unittest.TestCase):
                         item = dict(text=label, subject="patient", status="ongoing", negated=False, evidence=body)
                         result = compare(body, {"symptoms": [item]}).assertions[0]
                         self.assertEqual(result.decision, expected)
+
+    def test_confirmed_fever_resolution_is_distinct_from_a_check_or_a_plan(self):
+        first = "本人は発熱していましたが"
+        confirmed = ("解熱を確認しました。", "解熱を確認した。", "解熱を確認できました。")
+        controls = ("解熱を確認していません。", "解熱を確認できていません。", "解熱を確認しましたか？",
+                    "解熱を確認する予定です。", "解熱を確認したら連絡してください。", "母の解熱を確認しました。",
+                    "解熱剤を確認しました。", "昨日は解熱を確認しました。", "解熱しましたという報告はありません。")
+        for tail in confirmed + controls:
+            body = first + "、" + tail
+            for quote in (first, body):
+                with self.subTest(tail=tail, cropped=quote == first):
+                    item = dict(text="発熱", status="ongoing", subject="patient", negated=False, evidence=quote)
+                    result = compare(body, {"symptoms": [item]}).assertions[0]
+                    if tail in confirmed:
+                        self.assertIn("status", result.reasons)
+                    else:
+                        self.assertEqual(result.decision, "supported")
+
+    def test_inline_retraction_targets_the_immediately_preceding_statement(self):
+        first = "本人に発熱がありますが"
+        fever = dict(text="発熱", status="ongoing", subject="patient", negated=False)
+        for ending in ("これは誤記です。", "それは誤りでした。", "この記載を撤回します。"):
+            body = first + "、" + ending
+            for quote in (first, body):
+                with self.subTest(ending=ending, cropped=quote == first):
+                    self.assertIn("withdrawal", compare(body, {"symptoms": [dict(fever, evidence=quote)]}).assertions[0].reasons)
+        for ending in ("これは誤記ではありません。", "これは誤記ですか？", "これは誤記かもしれません。",
+                       "訪問の予定は誤記です。", "来週は訪問予定で、これは誤記です。"):
+            body = first + "、" + ending
+            with self.subTest(ending=ending):
+                self.assertEqual(compare(body, {"symptoms": [dict(fever, evidence=body)]}).assertions[0].decision, "supported")
+        for text, subject in (("本人に発熱がありますが、咳もありますが", "patient"),
+                              ("本人に発熱があり母は咳がありますが", "family")):
+            body = text + "、これは誤記です。"
+            items = [dict(fever, evidence=body), dict(fever, evidence=body, text="咳", subject=subject)]
+            with self.subTest(subject=subject):
+                earlier, latest = compare(body, {"symptoms": items}).assertions
+                self.assertEqual(earlier.decision, "supported")
+                self.assertIn("withdrawal", latest.reasons)
 
     def test_dose_must_be_the_target_with_consistent_units_and_direction(self):
         for old, new, word, dose, expected in (
