@@ -12,7 +12,7 @@ import extract_llm_store
 import setup_config_snapshot
 import setup_integration
 import patient_context_plan as context_plan
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime
 from decimal import Decimal
 import hashlib
@@ -844,8 +844,12 @@ def test_period_budget_interruption_marks_the_right_section(world, monkeypatch):
     report = cli.observe(config, root=str(root))
     assert report["state"] == "partial"
     assert report["interrupted_section"] == "period_budget"
-    assert report["sections_verified"] == ["accounting", "retained_records"]
-    assert "accounting" not in report["sections_unverified"]
+    # the stop marks its own section; the ones after it are still read
+    assert {"accounting", "routes", "history_days", "artifact_log", "retained_records"} <= set(
+        report["sections_verified"])
+    assert "period_budget" in report["sections_unverified"]
+    assert report["section_reasons"]["period_budget"] == "read_failure"
+    assert isinstance(report["routes"], dict) and isinstance(report["history_days"], list)
 
 
 def test_failed_block_reason_is_not_counted_verified(world, monkeypatch):
@@ -881,8 +885,6 @@ def test_unverified_period_spend_is_not_counted_verified(world, monkeypatch):
 
 @pytest.mark.parametrize('phase', ['accounting', 'period_budget', 'block_reason', 'source_repair_evidence_holds'])
 def test_actual_shared_reader_budget_stops_at_original_section(world, monkeypatch, phase):
-    import cloud_observation
-
     root, _path, config = world
     config['cloud_llm'].update(window_start='2026-12-22T00:00:00+09:00', window_budget_usd=80)
     observed = []
@@ -915,11 +917,12 @@ def test_actual_shared_reader_budget_stops_at_original_section(world, monkeypatc
             return {'unknown': 'observation_budget_exceeded'}
         monkeypatch.setattr(cloud_usage_tally, 'evidence_hold_counts', holds)
 
-    monkeypatch.setattr(cloud_observation, 'observe', lambda *a, **kw: pytest.fail('exhausted reader reused'))
+    # READ_BYTES stays 1, so every later section stops on its own limit as well
     report = cli.observe(config, root=str(root), evidence_holds_wanted=True)
-    assert observed == ['swallowed']
+    assert observed and set(observed) == {'swallowed'}
     assert report['state'] == 'partial' and report['interrupted_section'] == phase
     assert report['incomplete_reason'] == 'observation_budget_exceeded'
+    assert report['section_reasons'][phase] == 'observation_budget_exceeded'
     assert phase in report['sections_unverified'] and phase not in report['sections_verified']
     assert report['retained_records_observation']['state'] == 'unknown'
     assert 'synthetic-private-detail' not in json.dumps(report)
@@ -945,13 +948,11 @@ def test_partial_report_marks_retained_records_verified_only_if_complete(world, 
     assert report['retained_records_observation']['state'] == state
     assert ('retained_records' in report['sections_verified']) is (state == 'complete')
     assert ('retained_records' in report['sections_unverified']) is (state != 'complete')
-    assert report['routes'] is None and report['history_days'] is None
+    assert report['routes'] is None and isinstance(report['history_days'], list)
     json.dumps(report)
 
 
 def test_sqlite_interrupt_during_block_check_stops_in_that_section(world, monkeypatch):
-    import cloud_observation
-
     root, _path, config = world
 
     def interrupted(ledger, *, model):
@@ -959,17 +960,114 @@ def test_sqlite_interrupt_during_block_check_stops_in_that_section(world, monkey
         ledger.db.execute('SELECT 1').fetchone()
 
     monkeypatch.setattr(cli.policy, 'global_block_reason', interrupted)
-    monkeypatch.setattr(cloud_observation, 'observe', lambda *a, **kw: pytest.fail('interrupted reader reused'))
     report = cli.observe(config, root=str(root))
     assert report['state'] == 'partial' and report['interrupted_section'] == 'block_reason'
     assert report['incomplete_reason'] == 'read_deadline'
 
 
-def _cloud_args(action):
+def _exhaust_accounting(monkeypatch):
+    """Spend the accounting section's own row budget with real reads; the other sections stay small."""
+    monkeypatch.setattr(cli, 'READ_ROWS', 2000)
+
+    def heavy(ledger, **kw):
+        try:
+            ledger.db.execute('WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<3000) '
+                              'SELECT i FROM n').fetchall()
+        except ValueError:
+            return cloud_usage_tally._unverified_report()   # as usage_report does
+        return {**cloud_usage_tally._unverified_report(), 'daily_requests': 0, 'pricing_unverified': False}
+
+    monkeypatch.setattr(cloud_usage_tally, 'usage_report', heavy)
+
+
+def _later_sections_are_read(report):
+    assert report['state'] == 'partial' and report['interrupted_section'] == 'accounting'
+    assert {'block_reason', 'routes', 'history_days', 'artifact_log', 'source_repair_evidence_holds',
+            'retained_records'} <= set(report['sections_verified'])
+    assert report['routes']['patient_context']['targets'] == 1
+    assert isinstance(report['history_days'], list)
+    assert set(report['section_reasons']) == set(report['sections_unverified'])
+    assert report['section_reasons']['usage_calibration'] == 'accounting_unverified'
+    assert report['section_reasons']['period_budget'] == 'not_configured'
+    assert report['accounting']['monthly_cost_usd'] is None
+
+
+def test_an_exhausted_accounting_section_leaves_the_later_ones_readable(world, monkeypatch):
+    root, _path, config = world
+    _exhaust_accounting(monkeypatch)
+    report = cli.observe(config, root=str(root), evidence_holds_wanted=True)
+    _later_sections_are_read(report)
+    assert report['section_reasons']['accounting'] == 'observation_budget_exceeded'
+
+
+def test_an_accounting_deadline_leaves_the_later_sections_their_own_time(world, monkeypatch):
+    root, _path, config = world
+    clock = [1000.0]
+    monkeypatch.setattr(cli.time, 'monotonic', lambda: clock[0])
+
+    def slow(ledger, **kw):
+        clock[0] += cli.READ_SECONDS
+        return cloud_usage_tally._unverified_report()
+
+    monkeypatch.setattr(cloud_usage_tally, 'usage_report', slow)
+    report = cli.observe(config, root=str(root), evidence_holds_wanted=True)
+    _later_sections_are_read(report)
+    assert report['section_reasons']['accounting'] == report['incomplete_reason'] == 'read_deadline'
+
+
+@pytest.mark.parametrize('full', [False, True])
+def test_every_section_deadline_is_finite_and_reserves_time_for_the_later_ones(world, monkeypatch, full):
+    root, _path, config = world
+    monkeypatch.setattr(cli.time, 'monotonic', lambda: 1000.0)
+    seen, phase = [], cli._reader_phase
+
+    @contextmanager
+    def recorded(db, **kw):
+        with phase(db, **kw):
+            seen.append((db.row_factory.deadline - 1000.0, kw['rows'], kw['size']))
+            yield
+
+    monkeypatch.setattr(cli, '_reader_phase', recorded)
+    cli.observe(config, root=str(root), evidence_holds_wanted=True, full=full)
+    count = len(cli._SECTION_ORDER)
+    total = cli.FULL_READ_SECONDS if full else cli.READ_SECONDS * count
+    assert [at for at, _rows, _size in seen] == [
+        total - cli.READ_SECONDS * later for later in range(count - 1, -1, -1)]
+    assert seen[0][0] >= cli.READ_SECONDS
+    limits = (cli.TALLY_READ_ROWS, cli.TALLY_READ_BYTES) if full else (None, None)
+    assert {(rows, size) for _at, rows, size in seen} == {limits}
+
+
+@pytest.mark.parametrize('action', ['plan', 'log'])
+def test_full_reads_the_sections_the_default_limits_stop(world, monkeypatch, capsys, action):
+    _root, path, _config = world
+    _one_dryrun_row(path)
+    monkeypatch.setattr(cli, 'READ_BYTES', 1)
+    args = _cloud_args(action)
+    assert args.full is False and args.fn(args) == 0
+    stopped = _cloud_json(capsys)
+    args = _cloud_args(action, '--full')
+    assert args.fn(args) == 0
+    full = _cloud_json(capsys)
+    if action == 'plan':
+        assert 'accounting' in stopped['sections_unverified']
+        assert 'state' not in full and full['accounting']['pricing_unverified'] is False
+    else:
+        assert stopped['entries'] is None
+        assert stopped['observation']['log_reason'] == 'observation_budget_exceeded'
+        assert len(full['entries']) == 1 and 'observation' not in full
+
+
+def _one_dryrun_row(path):
+    with closing(Ledger(str(path))) as db:
+        db.artifact_add('cloud_usage_dryrun', '{}', project_id=1, message_id=1, meta={'route': 'reextract'})
+
+
+def _cloud_args(action, *options):
     import argparse
     parser = argparse.ArgumentParser()
     cli.add_parsers(parser.add_subparsers(dest="command", required=True))
-    return parser.parse_args(["cloud-llm", action])
+    return parser.parse_args(["cloud-llm", action, *options])
 
 
 def _cloud_json(capsys):
@@ -977,7 +1075,8 @@ def _cloud_json(capsys):
 
 
 def test_compare_and_log_on_unverified_partial_report_none_not_zeros(world, monkeypatch, capsys):
-    root, _path, config = world
+    _root, path, _config = world
+    _one_dryrun_row(path)   # the log section stops on its own row, not on an earlier section's
     monkeypatch.setattr(cli, "READ_BYTES", 64)
     assert _cloud_args("compare").fn(_cloud_args("compare")) == 0
     result = _cloud_json(capsys)

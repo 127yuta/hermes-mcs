@@ -25,14 +25,15 @@ import provider_registry
 import semantic_jev as jev
 
 READ_SECONDS = 5.0
-FULL_READ_SECONDS = 300.0   # `outstanding --full`: a read-only snapshot never blocks the writers
+FULL_READ_SECONDS = 300.0   # `--full` (plan, estimate, log, outstanding): a read-only snapshot never blocks the writers
 READ_ROWS = 100000
 READ_BYTES = 16 * 1024 * 1024
 # The local-rebuild dry run's month-tally phase only (Astra c2b-M1-design-r5): about twice the
 # month-end estimate (~80k accounting rows, ~280 MiB observed bytes, strings x4), rounded up to an
 # ordinary unit. An operating capacity, not a proven maximum or a memory bound. Used once per
 # preview; over it the tally stays unverified and the preview partial (tally_budget_exceeded),
-# never borrowed from another phase.
+# never borrowed from another phase. `--full` gives the same capacity to each section of
+# the estimate, because several of them read this month's accounting rows.
 TALLY_READ_ROWS = 200000
 TALLY_READ_BYTES = 640 * 1024 * 1024
 # The local-rebuild history phase re-reads only candidate messages, but their retained
@@ -78,13 +79,14 @@ def _reader(root=None, *, seconds=None):
         raise ValueError("ledger_unavailable")
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=.25)) as db:
         deadline = time.monotonic() + (READ_SECONDS if seconds is None else seconds)
+        # bounded_row.deadline is the one in force: a _reader_phase may narrow it for its own reads
 
         def bounded_row(cursor, values):
             budget = bounded_row.budget
             budget["rows_used"] += 1
             budget["bytes_used"] += sum(len(value) * 4 if isinstance(value, str) else len(value)
                                         if isinstance(value, bytes) else 8 for value in values)
-            if time.monotonic() >= deadline:
+            if time.monotonic() >= bounded_row.deadline:
                 bounded_row.stop_reason = "read_deadline"
                 raise _ReaderLimit("read_deadline")
             # the outer budget reads the module limits on every row, as before (None = READ_ROWS/BYTES)
@@ -99,11 +101,12 @@ def _reader(root=None, *, seconds=None):
                               "reason": "observation_budget_exceeded"}
 
         def interrupt_on_deadline():
-            if time.monotonic() >= deadline:
+            if time.monotonic() >= bounded_row.deadline:
                 bounded_row.stop_reason = "read_deadline"
                 return 1
             return 0
 
+        bounded_row.deadline = deadline
         bounded_row.stop_reason = None
         db.row_factory = bounded_row
         db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 2 * 1024 * 1024)
@@ -114,16 +117,22 @@ def _reader(root=None, *, seconds=None):
 
 
 @contextmanager
-def _reader_phase(db, *, rows, size, reason):
+def _reader_phase(db, *, rows, size, reason, deadline=None):
     """Count one narrow phase of a _reader against its own finite budget (same connection, same
-    snapshot, same deadline); the outer budget and its counters are restored on every exit."""
+    snapshot, same deadline); the outer budget and its counters are restored on every exit.
+
+    A phase given its own ``deadline`` is independent: it never runs past the reader's
+    deadline, and an earlier phase's stop does not carry over into it."""
     factory = db.row_factory
-    outer = factory.budget
+    outer, outer_deadline = factory.budget, factory.deadline
+    if deadline is not None:
+        factory.deadline = min(outer_deadline, deadline)
+        factory.stop_reason = None
     factory.budget = {"rows": rows, "bytes": size, "rows_used": 0, "bytes_used": 0, "reason": reason}
     try:
         yield
     finally:
-        factory.budget = outer
+        factory.budget, factory.deadline = outer, outer_deadline
 
 
 def _context_reset_preview(cfg):
@@ -154,8 +163,14 @@ def _raise_reader_interrupt(error):
         raise error
 
 
-def _checkpoint(deadline, rows=0):
-    if time.monotonic() >= deadline or rows > READ_ROWS:
+def _row_limit(db):
+    """The row limit of the reader phase in force (READ_ROWS unless the phase names its own)."""
+    rows = getattr(db.row_factory, "budget", {}).get("rows")
+    return READ_ROWS if rows is None else rows
+
+
+def _checkpoint(db, deadline, rows=0):
+    if time.monotonic() >= deadline or rows > _row_limit(db):
         raise ValueError("observation_budget_exceeded")
 
 
@@ -166,8 +181,8 @@ def _dryrun_report(db, deadline, now, provider=provider_registry.DEFAULT_PROVIDE
     for n, row in enumerate(db.execute(
             "SELECT created_at,model,meta FROM artifacts WHERE kind='cloud_usage_dryrun' "
             "AND created_at>=? ORDER BY artifact_id LIMIT ?",
-            (start, READ_ROWS + 1)), 1):
-        _checkpoint(deadline, n)
+            (start, _row_limit(db) + 1)), 1):
+        _checkpoint(db, deadline, n)
         meta = mcs_util.loads_dict(row["meta"])
         if not isinstance(meta, dict):
             raise ValueError("dryrun_observation_invalid")
@@ -187,7 +202,7 @@ def _dryrun_report(db, deadline, now, provider=provider_registry.DEFAULT_PROVIDE
         item["units"] += 1
         for field in fields:
             item[field] += meta[field]
-    _checkpoint(deadline)
+    _checkpoint(db, deadline)
     return {"observed_at": now, "since": start, "timezone": "Asia/Tokyo",
             "input_estimate_basis": "character_proxy", "output_estimate_basis": "request_ceiling",
             "days": [days[day] for day in sorted(days)]}
@@ -319,7 +334,7 @@ def _route_counts(db, cfg, settings, deadline):
         rows = db.execute("SELECT p.project_id FROM patients p WHERE COALESCE(p.is_archived,0)=0"
                           + scope + " ORDER BY p.project_id", params)
         for count, row in enumerate(rows, 1):
-            _checkpoint(deadline, count)
+            _checkpoint(db, deadline, count)
             item = out["patient_context"]
             pending = context.pending_estimate(db, row["project_id"], cfg, now=time.time(), route=context_route)
             item["invalid_rows"] += pending["invalid"]
@@ -344,10 +359,10 @@ def _route_counts(db, cfg, settings, deadline):
         # claim filter's source binding still reads the full body.
         query = extract._selection_sql(db, "DESC", scope, cloud_followup=True).replace(
             "m.body_text,", "length(m.body_text) AS body_length,", 1)
-        rows = db.execute(query, (*params, None, None, None, now, now, READ_ROWS + 1))
+        rows = db.execute(query, (*params, None, None, None, now, now, _row_limit(db) + 1))
         with policy.history_selection_check(db) as receipt_check:
             for count, row in enumerate(rows, 1):
-                _checkpoint(deadline, count)
+                _checkpoint(db, deadline, count)
                 if (not policy.history_target_ready(db, row["project_id"], row["message_id"])
                         or not receipt_check(row["project_id"], row["message_id"])):
                     continue
@@ -375,7 +390,7 @@ def _route_counts(db, cfg, settings, deadline):
             "WHERE j.kind='semantic' AND j.state='pending' AND json_valid(j.payload) " + scope, params)
         item = out["semantic_backlog"]
         for count, row in enumerate(rows, 1):
-            _checkpoint(deadline, count)
+            _checkpoint(db, deadline, count)
             if (not policy.history_target_ready(db, row["project_id"], row["message_id"])
                     or not policy.history_thread_allowed(db, row["project_id"], row["message_id"])):
                 continue
@@ -392,8 +407,8 @@ def _calibration(db, since):
     reserves, seen = {}, set()
     for n, row in enumerate(db.execute("SELECT kind,meta,model,project_id,message_id FROM artifacts WHERE kind IN "
             "('cloud_usage_reserve','cloud_usage_result') AND created_at>=? ORDER BY artifact_id LIMIT ?",
-            (since, READ_ROWS + 1)), 1):
-        if n > READ_ROWS:
+            (since, _row_limit(db) + 1)), 1):
+        if n > _row_limit(db):
             raise ValueError("observation_budget_exceeded")
         meta = mcs_util.loads_dict(row["meta"])
         if not isinstance(meta, dict) or not isinstance(meta.get("reservation_id"), str):
@@ -577,8 +592,11 @@ def _observed_log(row, meta):
     return safe
 
 
-def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds_wanted=False):
-    """Compute a single bounded read snapshot without sending or persisting anything."""
+def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds_wanted=False, full=False):
+    """Compute a single bounded read snapshot without sending or persisting anything.
+
+    Each section reads under its own limits, so one that stops leaves only itself unverified.
+    ``full`` widens those limits; the whole observation stays finite either way."""
     if type(days) is not int or not 1 <= days <= 62:
         raise ValueError("days_invalid")
     settings, errors, key = _settings(cfg, root)
@@ -596,17 +614,31 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
         if type(project) is not int or project <= 0:
             raise ValueError("project_invalid")
     serving = None
-    with _reader(root) as (db, deadline):
+    accounting = period = reason = calibration = routes = counts = log = None
+    evidence_holds = retained_observation = None
+    completed, stopped = [], {}   # stopped: section -> fixed reason code, in reading order
+    with _reader(root, seconds=FULL_READ_SECONDS if full else READ_SECONDS * len(_SECTION_ORDER)) as (db, end):
         borrowed = SimpleNamespace(db=db)
-        accounting = period = reason = calibration = routes = counts = log = None
-        evidence_holds = retained_observation = None
-        completed, phase = [], "accounting"
-        try:
+
+        @contextmanager
+        def section(name):
+            """Read one section; a stop marks it alone. Time it leaves unused passes on, and
+            every later section keeps at least READ_SECONDS."""
+            later = len(_SECTION_ORDER) - _SECTION_ORDER.index(name) - 1
+            deadline = end - READ_SECONDS * later
+            try:
+                with _reader_phase(db, rows=TALLY_READ_ROWS if full else None, size=TALLY_READ_BYTES if full else None,
+                                   reason="observation_budget_exceeded", deadline=deadline):
+                    yield deadline
+            except (ValueError, sqlite3.Error, policy.AnthropicError) as error:
+                stopped[name] = _reader_failure_reason(error)
+
+        with section("accounting") as deadline:
             accounting = cloud_usage_tally.usage_report(borrowed)
             _check_reader(db, deadline)
             if accounting and not accounting.get("pricing_unverified"):
                 completed.append("accounting")
-            phase = "period_budget"
+        with section("period_budget") as deadline:
             if settings["window_budget_usd"] is not None:
                 try:
                     # rows maintenance already pruned from the period cannot be counted: unknown, not a smaller sum
@@ -623,7 +655,7 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
                           "spent_or_reserved_usd": spent}
                 if spent is not None:
                     completed.append("period_budget")
-            phase = "block_reason"
+        with section("block_reason") as deadline:
             try:
                 reason = policy.global_block_reason(borrowed, model=settings["model"])
                 _check_reader(db, deadline)
@@ -641,14 +673,14 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
                 reason = "block_reason_unverified"
             else:
                 completed.append("block_reason")
-            phase = "usage_calibration"
-            calibration = _calibration(db, now - 62 * 86400) if not accounting["pricing_unverified"] else None
+        with section("usage_calibration"):
+            calibration = _calibration(db, now - 62 * 86400) if "accounting" in completed else None
             if calibration is not None:
                 completed.append("usage_calibration")
-            phase = "routes"
+        with section("routes") as deadline:
             routes = _route_counts(db, cfg, planning, deadline)
             completed.append("routes")
-            phase = "history_days"
+        with section("history_days") as deadline:
             counts = {}
             scope, params = _source_scope(planning)
             for n, row in enumerate(db.execute("SELECT CAST((m.posted_at_ts+32400)/86400 AS INTEGER) AS day,"
@@ -656,10 +688,10 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
                 "COALESCE(SUM(MAX(1,(COALESCE(length(m.body_text),0)+2999)/3000)),0) AS scan_requests "
                 "FROM messages m WHERE m.posted_at_ts>=? AND m.posted_at_ts<=?" + scope + " GROUP BY day",
                 (start, now, *params)), 1):
-                _checkpoint(deadline, n)
+                _checkpoint(db, deadline, n)
                 counts[row["day"]] = dict(row)
             completed.append("history_days")
-            phase = "artifact_log"
+        with section("artifact_log") as deadline:
             log = []
             sql, args = "created_at>=?", [start]
             if project is not None:
@@ -667,18 +699,17 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
                 args.append(project)
             for n, row in enumerate(db.execute("SELECT kind,created_at,model,meta FROM artifacts WHERE kind IN "
                     "('cloud_usage_reserve','cloud_usage_result','cloud_usage_dryrun','cloud_usage_disposition','cloud_compare_v1') AND "
-                    + sql + " ORDER BY artifact_id LIMIT ?", (*args, READ_ROWS + 1)), 1):
-                _checkpoint(deadline, n)
+                    + sql + " ORDER BY artifact_id LIMIT ?", (*args, _row_limit(db) + 1)), 1):
+                _checkpoint(db, deadline, n)
                 meta = mcs_util.loads_dict(row["meta"])
                 if not isinstance(meta, dict):
                     continue
                 log.append(_observed_log(row, meta))
-            _checkpoint(deadline)
+            _checkpoint(db, deadline)
             completed.append("artifact_log")
-            phase = "source_repair_evidence_holds"
+        with section("source_repair_evidence_holds") as deadline:
             if evidence_holds_wanted:
-                # Last read of the snapshot: a deadline or size stop leaves it unknown
-                # instead of failing the estimate it accompanies.
+                # A deadline or size stop leaves it unknown instead of failing the estimate it accompanies.
                 try:
                     evidence_holds = cloud_usage_tally.evidence_hold_counts(db, now=now)
                     _check_reader(db, deadline)
@@ -692,49 +723,31 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
                     evidence_holds = {"unknown": "deadline" if code == sqlite3.SQLITE_INTERRUPT
                                       else "value_too_large" if code == sqlite3.SQLITE_TOOBIG
                                       else "read_failed"}
-            if evidence_holds_wanted and isinstance(evidence_holds, dict) and (
-                    "unknown" not in evidence_holds
-                    and evidence_holds.get("unattributable_accounting_rows") is not None):
-                completed.append("source_repair_evidence_holds")
-            phase = "retained_records"
-            holds_unverified = isinstance(evidence_holds, dict) and (
-                "unknown" in evidence_holds or evidence_holds.get("unattributable_accounting_rows") is None)
-            if reason == "block_reason_unverified" or accounting["pricing_unverified"] or holds_unverified:
+                if "unknown" not in evidence_holds and evidence_holds.get("unattributable_accounting_rows") is not None:
+                    completed.append("source_repair_evidence_holds")
+        with section("retained_records") as deadline:
+            holds_unverified = evidence_holds is not None and "source_repair_evidence_holds" not in completed
+            if stopped or reason == "block_reason_unverified" or accounting["pricing_unverified"] or holds_unverified:
                 # Same bounded snapshot: cause and prefix coverage, never a guessed total.
                 import cloud_observation
                 try:
-                    retained_observation = cloud_observation.observe(db, now=now)
+                    retained_observation = cloud_observation.observe(db, now=now, full=full)
                 except (ValueError, sqlite3.Error) as error:
+                    retained_observation = cloud_observation.unknown("observation_unavailable")
                     _raise_reader_interrupt(error)
-                    _check_reader(db, deadline)
-                    retained_observation = cloud_observation.unknown("observation_unavailable")
                 _check_reader(db, deadline)
-                if (isinstance(retained_observation, dict) and retained_observation.get('state') == 'unknown'
-                        and retained_observation.get('reason') == 'read_deadline'):
+                if retained_observation.get('state') == 'unknown' and retained_observation.get('reason') == 'read_deadline':
                     raise _ReaderLimit('read_deadline')
-            if isinstance(retained_observation, dict) and retained_observation.get("state") == "complete":
-                completed.append("retained_records")
-            phase = None
-        except (ValueError, sqlite3.Error, policy.AnthropicError) as error:
-            # The bound was already spent: stop early, keep verified sections, mark the
-            # rest unknown, and attach whatever the bounded snapshot can still see.
-            import cloud_observation
-            if (_reader_failure_reason(error) in ('observation_budget_exceeded', 'read_deadline')
-                    or getattr(db.row_factory, 'stop_reason', None)):
-                retained_observation = cloud_observation.unknown("observation_unavailable")
-            else:
-                try:
-                    retained_observation = cloud_observation.observe(db, now=now)
-                except (ValueError, sqlite3.Error):
-                    retained_observation = cloud_observation.unknown("observation_unavailable")
-            if isinstance(retained_observation, dict) and retained_observation.get('state') == 'complete':
-                completed.append('retained_records')
-            return _incomplete_report(settings, cfg=cfg, key=key, error=error, interrupted=phase,
-                                      completed=completed, accounting=accounting,
-                                      evidence_holds=evidence_holds, log=log,
-                                      holds_wanted=evidence_holds_wanted,
-                                      retained=retained_observation, days=days, period=period,
-                                      reason=reason, calibration=calibration, routes=routes, counts=counts)
+                if retained_observation.get("state") == "complete":
+                    completed.append("retained_records")
+    if stopped:
+        # Verified sections keep their data; every other section is named with its reason.
+        return _incomplete_report(settings, cfg=cfg, key=key, stopped=stopped,
+                                  completed=completed, accounting=accounting,
+                                  evidence_holds=evidence_holds, log=log,
+                                  holds_wanted=evidence_holds_wanted,
+                                  retained=retained_observation, days=days, period=period,
+                                  reason=reason, calibration=calibration, routes=routes, counts=counts)
     calibrated = bool(calibration and calibration["tokens_per_char"] is not None)
     ratio = calibration["tokens_per_char"] if calibrated else Decimal(1) / 3
     output_mean = calibration["output_tokens_per_request"] if calibration else None
@@ -833,16 +846,37 @@ def _reader_failure_reason(error):
     return getattr(error, "kind", None) or "policy_unverified"
 
 
-def _incomplete_report(settings, *, cfg, key, error, interrupted, completed, accounting,
+def _unverified_reasons(stopped, completed, *, period, evidence_holds, retained):
+    """A fixed code for every section the partial report leaves unverified."""
+    if evidence_holds is None:
+        holds = "not_requested"
+    else:
+        holds = evidence_holds.get("unknown") or "scan_limit"
+    reasons = {
+        "accounting": "pricing_unverified",
+        "period_budget": "not_configured" if period is None else "spend_unverified",
+        "block_reason": "block_reason_unverified",
+        "usage_calibration": "records_unverified" if "accounting" in completed else "accounting_unverified",
+        "source_repair_evidence_holds": holds,
+        "retained_records": (retained or {}).get("reason") or "records_unverified",
+        **stopped}
+    return {section: reasons[section] for section in _SECTION_ORDER if section not in completed}
+
+
+def _incomplete_report(settings, *, cfg, key, stopped, completed, accounting,
                        evidence_holds, log, holds_wanted, retained, days, period, reason, calibration, routes, counts):
-    """Honest partial report once a bounded read is spent: verified sections keep their
-    data, interrupted and untouched sections are named unknown, nothing is guessed."""
+    """Honest partial report once a section's bounded read stops: verified sections keep their
+    data, every other section is named unknown with its reason, nothing is guessed."""
+    interrupted, stop = next(iter(stopped.items()))   # the first one; section_reasons names them all
+    reasons = _unverified_reasons(stopped, completed, period=period,
+                                  evidence_holds=evidence_holds, retained=retained)
     report = {"mode": settings["mode"], "key_present": key,
               "send_decision": "observation_incomplete",
-              "state": "partial", "incomplete_reason": _reader_failure_reason(error),
+              "state": "partial", "incomplete_reason": stop,
               "interrupted_section": interrupted,
               "sections_verified": list(completed),
-              "sections_unverified": [section for section in _SECTION_ORDER if section not in completed],
+              "sections_unverified": list(reasons),
+              "section_reasons": reasons,
               "provider": settings["provider"], "model": settings["model"],
               "usd_jpy": settings["usd_jpy"], "days": days, "until": settings["until"],
               "accounting": accounting or {"daily_requests": None, "monthly_cost_usd": None,
@@ -1075,7 +1109,8 @@ def command(args):
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0 if result["state"] == "complete" else 1
         report = observe(cfg, days=getattr(args, "days", 14), since=getattr(args, "since", None), project=getattr(args, "project", None),
-                         evidence_holds_wanted=action in ("plan", "estimate"))
+                         evidence_holds_wanted=action in ("plan", "estimate"),
+                         full=getattr(args, "full", False) is True)
         log_verified = "artifact_log" in report.get("sections_verified", ("artifact_log",))
         if action == "log":
             result = {"entries": report["log"] if log_verified else None}
@@ -1086,6 +1121,8 @@ def command(args):
         if action in ("log", "compare") and report.get("state") == "partial":
             result["observation"] = {key: report[key]
                                      for key in ("state", "incomplete_reason", "interrupted_section")}
+            if not log_verified:
+                result["observation"]["log_reason"] = report["section_reasons"]["artifact_log"]
         print(json.dumps(result, ensure_ascii=False, indent=2))
         print("件数・文字数からの試算です。Unicode文字数は実トークン数ではなく、修復・再試行・追加文脈の量は確定していません。")
         return 0
@@ -1107,6 +1144,9 @@ def add_parsers(sub):
         q = actions.add_parser(action, help=label, description=label)
         q.add_argument("--days", type=int, default=14, help="集計する日数（既定14日）")
         q.add_argument("--since", help="集計の開始日（日本時間の YYYY-MM-DD）")
+        if action != "compare":
+            q.add_argument("--full", action="store_true",
+                           help="既定の上限（全体で最長45秒、項目ごとに10万件・16MiB）では確認しきれないとき、上限を広げて確認（最長5分）")
         if action == "log":
             q.add_argument("--project", type=int, help="対象を絞り込むMCSプロジェクトID")
         q.set_defaults(fn=command)
