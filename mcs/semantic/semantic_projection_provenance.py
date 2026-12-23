@@ -10,6 +10,23 @@ import semantic_facts
 from semantic_policy import (KIND_FACTS_V2, KIND_FACT_AUDIT, KIND_FACT_REPAIR)
 
 
+def _local_repair_answer_valid(answer, prompt):
+    """Whether a stored local answer is the one the current local model gave this prompt.
+
+    The ledger holds no outside receipt for local work, so this is the same bar an
+    unrepaired local chunk meets: its stored result, its input and the current model."""
+    import bounded_http
+    import semantic_transport
+    if (set(answer) != {'backend', 'text', 'text_sha256', 'prompt_sha256', 'model'}
+            or answer['backend'] != 'local' or not isinstance(answer['text'], str)):
+        return False
+    text = answer['text'].encode('utf-8')
+    return (len(text) <= bounded_http.MAX_RESPONSE_BYTES_CEILING
+            and answer['text_sha256'] == hashlib.sha256(text).hexdigest()
+            and answer['prompt_sha256'] == hashlib.sha256(prompt.encode('utf-8')).hexdigest()
+            and answer['model'] == semantic_transport.llm_model())
+
+
 def _repaired_projection_producer(db, pid, mid, fp, policy, member, doc, meta):
     """Verify a retained QC repair by replaying its bound answers without I/O."""
     import bounded_http
@@ -75,7 +92,9 @@ def _repaired_projection_producer(db, pid, mid, fp, policy, member, doc, meta):
         answers = evidence.get('answers')
         chunks = original.get('chunks')
         if (not isinstance(answers, list) or not answers or not isinstance(chunks, list)
-                or len(answers) > len(chunks)):
+                or len(answers) > len(chunks)
+                # one repair is answered by the cloud or by the local model, never by both
+                or len({'backend' in answer for answer in answers}) != 1):
             return None
         index = 0
         repair_contracts = []
@@ -87,6 +106,11 @@ def _repaired_projection_producer(db, pid, mid, fp, policy, member, doc, meta):
                 raise semantic_runtime.RuntimeStale('repair_evidence_missing')
             answer = answers[index]
             index += 1
+            if 'backend' in answer:
+                if not _local_repair_answer_valid(answer, prompt):
+                    raise semantic_runtime.RuntimeStale('repair_answer_invalid')
+                repair_contracts.append({'provider': 'local', 'contract': None, 'reservation_id': None})
+                return answer['text']
             # The absolute read ceiling here; verify_cloud_repair_evidence below
             # checks the exact bound of the answer's own reservation.
             if (not isinstance(answer, dict) or set(answer) != {'text', 'prompt_sha256', 'reservation_id', 'contract', 'unit_key', 'owner'}

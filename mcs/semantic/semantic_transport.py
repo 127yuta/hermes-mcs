@@ -236,6 +236,24 @@ def repair_answer_record(prompt, value, previous_requests):
             'contract': contract, 'unit_key': receipt.get('unit_key'), 'owner': receipt.get('owner')}
 
 
+def local_repair_answer_record(prompt, value):
+    """Return the replay record of one answer the local model gave, or None.
+
+    Call it only when ``trace_inference`` saw exactly the local model accept this
+    call. A cloud answer without a usable receipt must stay unproven, never local."""
+    import bounded_http
+    import hashlib
+    try:
+        text = value.encode('utf-8')
+        if len(text) > bounded_http.MAX_RESPONSE_BYTES_CEILING:
+            return None
+        prompt_sha256 = hashlib.sha256(prompt.encode('utf-8')).hexdigest()
+    except (AttributeError, UnicodeError):
+        return None
+    return {'backend': 'local', 'text': value, 'text_sha256': hashlib.sha256(text).hexdigest(),
+            'prompt_sha256': prompt_sha256, 'model': llm_model()}
+
+
 def inference_provider() -> str:
     """Identify the current inference backend without inferring old provenance."""
     provider = _job_model.get()
