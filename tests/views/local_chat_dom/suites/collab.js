@@ -1482,6 +1482,44 @@ async function checkTenantCollabAndNotifications() {
       run("notifState.channel = null;");
     }
 
+    // A last page of one task can become two when a new deadline lands just above it.
+    {
+      const savedApi = sandbox.api;
+      const task = id => ({task_id: id, title: "合成の期限順タスク" + id, status: "open", priority: "normal",
+        assignee_staff_id: 1, created_by: 2, checklist: [], comments: [], version: 1});
+      const tasks = [21, 22, 23].map(task);
+      const reads = [];
+      sandbox.api = async (kind, params) => {
+        if (kind !== "hc/tasks") return savedApi(kind, params);
+        const start = Number(params.before || 0), end = start + (params.limit || 2);
+        reads.push(start);
+        return {items: tasks.slice(start, end), next_before: end < tasks.length ? String(end) : null};
+      };
+      try {
+        await run("collabState.reloadList({reset: true})");
+        await findBtn(panelView, "残りのタスクをさらに表示").onclick();
+        const rows = () => panelView.querySelectorAll(".feed-row");
+        assert.equal(rows().length, 3);
+        rows()[2].focus();
+        tasks.splice(2, 0, task(24));
+        await run("collabState.reloadList({background: true})");
+        assert.equal(rows().length, 4);
+        assert.match(content(rows()[3]), /合成の期限順タスク23/);
+        assert.equal(document.activeElement, rows()[3]);
+        assert.equal(findBtn(panelView, "残りのタスクをさらに表示"), undefined);
+
+        // An absent task must not cause the whole backlog to load.
+        tasks.splice(3, 1, ...Array.from({length: 20}, (_, i) => task(30 + i)));
+        reads.length = 0;
+        await run("collabState.reloadList({background: true})");
+        assert.doesNotMatch(content(panelView), /合成の期限順タスク23/);
+        assert.ok(reads.length <= 4);
+        assert.ok(findBtn(panelView, "残りのタスクをさらに表示"));
+      } finally {
+        sandbox.api = savedApi;
+      }
+    }
+
     // Refreshing a filtered notifications tab must NOT advance the poll delivery cursor (`notifState.latestId`),
     // so an unread alert excluded from that filter is still delivered on the next poll.
     let pollAfterIdSeen = null;

@@ -413,17 +413,20 @@ function sectionRuntime(owner, key) {
 // Extend a fresh first page through the previously loaded range. New rows may
 // sort into any page. Each reader validates its own scope and aborts stale work.
 async function refillLoadedRange(page, cursor, ids, idOf, readMore, pastTail) {
-  const remaining = new Set(ids), size = remaining.size;
+  const remaining = new Set(ids), size = remaining.size, pageWidth = page.length;
   const cursors = new Set();
-  let chunk = page, minimum = 1;
+  let chunk = page, minimum = 1, unmatched = 0;
   while (cursor) {
     if (cursors.has(cursor) || !chunk.length) throw new Error("一覧の続きを照合できませんでした。");
     const prior = remaining.size;
     for (const item of chunk) remaining.delete(idOf(item));
     // A page of new items can precede the old tail. Use a stable sort boundary when
-    // available, even if the tail was deleted. Other feeds can reorder on edits.
+    // available, even if the tail was deleted. In reorderable feeds a short probe
+    // may consist solely of an insertion. Allow a page's worth of consecutive misses.
     const noOverlap = remaining.size === prior;
-    if (!remaining.size || (page.length >= size && (pastTail ? pastTail(chunk.at(-1)) : noOverlap))) break;
+    unmatched = noOverlap ? unmatched + chunk.length : 0;
+    if (!remaining.size || (page.length >= size &&
+        (pastTail ? pastTail(chunk.at(-1)) : unmatched >= pageWidth))) break;
     cursors.add(cursor);
     const limit = Math.min(100, Math.max(minimum, remaining.size));
     // Avoid a long series of single-item reads when a burst lands just before the tail.
