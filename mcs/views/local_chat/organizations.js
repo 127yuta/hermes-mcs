@@ -269,6 +269,7 @@ function directoryForm(directory, org, saved, {linking = false} = {}) {
       compare: (_, draft, active) => chooseSharedEntry(org, draft, details(draft), active, linking)});
   const input = key => form.querySelector(`[name="${key}"]`);
   const name = input("name");
+  form.focusEntry = () => (contact ? name : input("facility_id")).focus();
   name.maxLength = contact ? 60 : 100;
   input("phone").maxLength = 20;
   if (contact) {
@@ -678,9 +679,6 @@ async function renderOrganizationDirectory(root, current, state = {}, revealId =
   statusFilter.value = state.status || "active";
   statusFilter.setAttribute("aria-label", "状態で絞り込み");
   const add = sectionAdder("＋ 機関を登録", saved => directoryForm(data, null, saved), record => reload(record.organization_id));
-  add.button.addEventListener("click", () => {
-    if (!add.area.hidden) add.area.querySelector('[name="facility_id"]')?.focus();
-  });
   const tools = el("div", null, "staff-tools", search, kindFilter, statusFilter, add.button);
   const list = el("div", null, "staff-rows");
   let reveal;

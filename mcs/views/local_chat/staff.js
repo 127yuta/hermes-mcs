@@ -96,6 +96,7 @@ function staffForm(person, refresh, first = false) {
   }, {fixed, review, createLabel: first ? "登録内容を確認" : "職員の登録を確認"});
   form.noValidate = true;
   const input = key => form.querySelector(`[name="${key}"]`);
+  if (!person) box.focusEntry = () => input("name").focus();
   input("name").maxLength = 60; input("kana").maxLength = 60;
   input("name").required = true;
   const login = input("tailscale_login");
@@ -194,9 +195,6 @@ function renderStaffDirectory(root, task, refresh, directory) {
   root.replaceChildren(tools);
   if (manage) {
     const add = adder("＋ 職員を追加", () => staffForm(null, saved => refresh(saved.staff_id)));
-    add.button.addEventListener("click", () => {
-      if (!add.area.hidden) add.area.querySelector('[name="name"]')?.focus();
-    });
     tools.append(add.button); root.append(add.area);
   } else {
     root.append(el("p", hc.actor ? "職員・外部ID・当番の変更は管理者が行えます。" :

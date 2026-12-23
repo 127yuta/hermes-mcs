@@ -473,6 +473,24 @@ async function checkRxMobileGate() {
     adder.onclick();
     await settle();
     assert.ok(area.querySelector(".rx-do"), "前回Do sits inside the gated workspace");
+    const workspace = area.querySelector("form");
+    const person = workspace.querySelector(".rx-person");
+    assert.ok(document.activeElement === person, "read the patient and cautions before the reception controls");
+    const toReview = workspace.querySelector(".rx-recv").querySelector(".rx-jump");
+    assert.equal(toReview.type, "button");
+    toReview.click();
+    assert.ok(document.activeElement === workspace.querySelector(".rx-next"));
+    const back = workspace.querySelector(".rx-next").querySelector(".rx-jump");
+    assert.equal(back.type, "button");
+    back.click();
+    const date = workspace.querySelector('[name="issued_on"]');
+    assert.ok(document.activeElement === date);
+    date.value = "2026-10-20";
+    adder.onclick();
+    assert.ok(area.hidden);
+    adder.onclick();
+    assert.ok(document.activeElement === person);
+    assert.equal(workspace.querySelector('[name="issued_on"]').value, "2026-10-20");
     h.run("trackEditor")(area.querySelector("form"), false);
 
     // この処方から作る: the draft is gated too and its explanation rides with it.
