@@ -33,17 +33,17 @@ def repo(tmp_path, monkeypatch):
     """A synthetic repository whose v1.0.0 release stores results under generation 1."""
     root = tmp_path / "repo"
     (root / "mcs").mkdir(parents=True)
-    (root / "changes").mkdir()
+    (root / "changes/archive/1.0.0").mkdir(parents=True)
 
     def git(*args):
         return subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
                                "-c", "commit.gpgsign=false", *args],
                               check=True, capture_output=True, text=True).stdout.strip()
 
-    def commit(source="GENERATION = 1\nPROMPT = 'p'\n", note=None):
+    def commit(source="GENERATION = 1\nPROMPT = 'p'\n", note=None, path="changes/note.json"):
         (root / "mcs/identity.py").write_text(source)
         if note is not None:
-            (root / "changes/note.json").write_text(json.dumps(note))
+            (root / path).write_text(json.dumps(note))
         git("add", "-A")
         git("commit", "-q", "--allow-empty", "-m", "synthetic")
         return git("rev-parse", "HEAD")
@@ -89,6 +89,11 @@ def test_a_declaration_already_in_the_base_is_not_reused(repo):
     base = repo(MOVED, DECLARED)
     repo("GENERATION = 3\nPROMPT = 'p'\n")
     assert gate.main(["gate", base]) == 1
+
+
+def test_a_declaration_in_the_released_records_is_not_accepted(repo):
+    repo(MOVED, DECLARED, path="changes/archive/1.0.0/note.json")
+    assert gate.main(["gate", repo.base]) == 1
 
 
 def test_a_value_head_cannot_compute_fails_even_when_declared(repo, capsys):

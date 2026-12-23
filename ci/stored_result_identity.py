@@ -218,7 +218,8 @@ def _declared(base):
     """Return the fragment in which this change newly declares the invalidation, or None."""
     for path in meaning._git("diff", "--name-only", "-z", "--diff-filter=AM", base, "HEAD", "--",
                              "changes").split("\0"):
-        if not path.endswith(".json"):
+        # changes/archive/ is the record of released versions, never a decision about this change.
+        if not path.endswith(".json") or Path(path).parent.as_posix() != "changes":
             continue
         try:
             fragment = json.loads(meaning._git("show", f"HEAD:{path}"))
