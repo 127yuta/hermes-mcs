@@ -2561,9 +2561,10 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
   overflow: hidden;
 }
 .notif-drawer:has(> .notif-drawer-list) { display: flex; flex-direction: column; overflow-y: auto; }
-.notif-drawer-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; padding: 6px 8px; }
+.notif-drawer-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; padding-block: 4px; }
 .notif-drawer-controls > * { min-width: 0; }
-.notif-drawer-search { grid-column: 1 / -1; }
+.notif-drawer-search, .notif-drawer-controls .hc-quiet { grid-column: 1 / -1; }
+.notif-drawer-controls .text-button { grid-column: 1 / -1; justify-self: end; }
 .notif-drawer-list { min-height: 5rem; }
 .collab-body > .collab-search-form { display: flex; gap: 4px; min-width: 0; }
 .notif-drawer-head {
@@ -2574,9 +2575,21 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 .notif-drawer-head h2 { margin: 0; font-size: var(--fs-lg); }
 .notif-drawer-head-actions { display: flex; align-items: center; gap: 4px; }
 .notif-drawer-bar {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  display: grid; align-items: start; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 6px;
   padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--bg);
 }
+.notif-drawer-bar .chips { grid-column: 1 / -1; }
+.notif-drawer-bar .notif-bulk { grid-column: 2; grid-row: 2; }
+.notif-filter-tools { grid-area: 2 / 1 / 3 / -1; min-width: 0; }
+.notif-filter-tools summary {
+  list-style: none; cursor: pointer; width: fit-content; max-width: calc(100% - 7em);
+  min-height: 40px; display: flex; align-items: center; gap: 5px; padding-inline: 4px; text-align: left;
+}
+.notif-filter-tools summary::-webkit-details-marker { display: none; }
+.notif-filter-tools summary span { min-width: 0; overflow-wrap: anywhere; }
+.notif-filter-tools summary .icon { flex: none; }
+.notif-filter-tools[open] summary .icon:last-child { transform: rotate(180deg); }
+.notif-filter-tools:not(:has(~ .notif-bulk:not([hidden]))) summary { max-width: 100%; }
 .notif-drawer-list, .notif-drawer-body {
   min-width: 0; overflow-y: auto; overscroll-behavior: contain; padding: 8px 10px;
   display: grid; gap: 8px; align-content: start; grid-template-columns: minmax(0, 1fr);
@@ -2700,7 +2713,7 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 .notif-drawer-bar .chips { gap: 4px; }
 .notif-drawer-bar .chip { padding-inline: 6px; min-height: 36px; }
 @media (any-pointer: coarse) {
-  .notif-drawer :is(.chip, .button, .text-button) { min-height: 44px; }
+  .notif-drawer :is(button.chip, .button, .text-button) { min-height: 44px; }
   .notif-drawer-bar .chip { min-width: 44px; padding-inline: 9px; }
 }
 .notif-drawer-foot { padding: 6px 8px; gap: 5px; }
@@ -2799,6 +2812,8 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 .inbox-toolbar .chips { gap: 4px; }
 .inbox-toolbar select { max-width: 100%; font-size: var(--fs-sm); min-width: 0; }
 .inbox-toolbar .chip { min-height: 36px; }
+.inbox-toolbar .board-tools-content > .hc-quiet { flex-basis: 100%; }
+.inbox-toolbar ~ .collab-active-filters .hc-quiet { color: var(--ink-2); overflow-wrap: anywhere; }
 @container inbox (max-width: 40rem) {
   .inbox-toolbar.collab-toolbar { gap: 3px; }
   .inbox-toolbar .chips { flex: 1 0 100%; }
@@ -3345,6 +3360,13 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
   .notif-toasts { right: 8px; left: 8px; bottom: calc(var(--mobile-nav-height) + 8px); width: auto; }
   .collab-search-form { margin-left: 0; max-width: none; flex-basis: 100%; }
   .collab-author-lines { text-align: left; }
+}
+@media (max-height: 740px) {
+  .notif-drawer { top: 6px; max-height: calc(100dvh - 12px); }
+  .notif-drawer:has(> .notif-drawer-list) > * { flex-shrink: 0; }
+  .notif-drawer-list { overflow: visible; }
+  .notif-drawer-head { position: sticky; top: 0; z-index: 1; }
+  .notif-drawer :is(button, input, select, summary) { scroll-margin-block-start: 4rem; }
 }
 @media (any-pointer: coarse) {
   .collab-reply-actions .text-button { min-height: 44px; min-width: 44px; padding: 6px 10px; }

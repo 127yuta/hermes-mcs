@@ -318,6 +318,7 @@ function mountNotificationsTab(container) {
     || collabState.notifSort !== "newest";
   const syncToolbarState = () => {
     setBoardToolsActive(tools, hasFilter());
+    filters.hint.hidden = !["all", "unread"].includes(collabState.notifFilter) || !filters.labels(collabState.notifQuery).length;
     for (const [mode, btn] of modeBtns.entries()) {
       const active = collabState.notifFilter === mode;
       btn.className = active ? "chip chip-info" : "chip chip-muted";
@@ -355,29 +356,12 @@ function mountNotificationsTab(container) {
     changeFilter();
   };
 
-  const sevSelect = el("select", null, "",
-    new Option("全重要度", ""),
-    new Option("緊急", "urgent"),
-    new Option("重要", "important"),
-    new Option("通常", "normal"),
-    new Option("情報", "info"),
-  );
-  sevSelect.value = collabState.notifSeverity;
-  sevSelect.onchange = () => {
-    collabState.notifSeverity = sevSelect.value;
+  const filters = notificationFilters(collabState.notifSeverity, collabState.notifSort, (severity, sort) => {
+    collabState.notifSeverity = severity;
+    collabState.notifSort = sort;
     changeFilter();
-  };
-
-  const sortSelect = el("select", null, "", {"aria-label": "通知の並び替え"},
-    new Option("新しい順", "newest"),
-    new Option("古い順", "oldest"),
-    new Option("重要度順", "severity"),
-  );
-  sortSelect.value = collabState.notifSort;
-  sortSelect.onchange = () => {
-    collabState.notifSort = sortSelect.value;
-    changeFilter();
-  };
+  });
+  const {sevSelect, sortSelect} = filters;
 
   const search = feedSearch("通知の件名・内容・患者名", "notifQuery", changeFilter, () => true);
 
@@ -404,11 +388,30 @@ function mountNotificationsTab(container) {
   const tools = boardTools("絞込み", modeWrap,
     el("label", null, "collab-inline-select", el("span", "種別", "sr-only"), catSelect),
     el("label", null, "collab-inline-select", el("span", "重要度", "sr-only"), sevSelect),
-    el("label", null, "collab-inline-select", sortSelect));
+    el("label", null, "collab-inline-select", sortSelect), filters.hint);
   filterBar.append(tools, readAllBtn, prefsToggle);
   syncToolbarState();
 
-  const filterMeta = el("div", null, "collab-active-filters", {hidden: true});
+  const condition = el("span", "", "hc-quiet", {role: "status"});
+  const clearFilters = el("button", "絞り込みを解除", "text-button", {type: "button", onclick: () => {
+    const searched = Boolean(search.input.value);
+    collabState.notifFilter = "all";
+    collabState.notifCategory = catSelect.value = "";
+    collabState.notifQuery = search.input.value = "";
+    collabState.notifSeverity = sevSelect.value = "";
+    collabState.notifSort = sortSelect.value = "newest";
+    changeFilter();
+    (searched ? search.input : tools.querySelector("summary")).focus();
+  }});
+  const filterMeta = el("div", null, "collab-active-filters", {hidden: true}, condition, clearFilters);
+  function showFilters(fetched) {
+    filterMeta.hidden = !hasFilter();
+    const mode = collabState.notifFilter;
+    const labels = [mode !== "all" && modeBtns.get(mode)?.textContent,
+      NOTIF_CATEGORIES[collabState.notifCategory]?.label, ...filters.labels(collabState.notifQuery)];
+    if (fetched) labels.push(collabState.notifItems.length + "件" + (collabState.notifNextBefore ? "以上" : ""));
+    condition.textContent = labels.filter(Boolean).join(" ・ ");
+  }
   filterBar.append(actionHelp("通知の操作", "件名を押すと詳細が開きます。「確認」は送信者に伝わり、「既読」は自分の通知だけに反映されます。「後で」は再通知、しおりは保存、×は一覧から非表示です。「非表示」には隠した通知が並び、そこから一覧へ戻せます。"));
   const listBox = el("div", null, "inbox-list");
   const urgent = urgentPin(() => {
@@ -419,13 +422,9 @@ function mountNotificationsTab(container) {
   });
   container.replaceChildren(filterBar, prefsSlot, search.form, filterMeta, urgent, listBox);
 
-  const emptyMessage = () => ({
-    unread: "未読の通知はありません。",
-    snoozed: "スヌーズ（後で再通知）中の通知はありません。",
-    bookmarked: "しおりを付けた通知はありません。",
-    dismissed: "非表示にした通知はありません。",
-    all: "通知はまだありません。MCSの新着や事業所内の連絡・タスク割り当てがあるとここに届きます。",
-  }[collabState.notifFilter]);
+  const emptyMessage = () => emptyNotificationMessage(collabState.notifFilter,
+    collabState.notifCategory || collabState.notifSeverity || collabState.notifQuery.trim(),
+    "MCSの新着や事業所内の連絡・タスク割り当てがあるとここに届きます。");
 
   // While the search is being composed or debounced, retire the old page and prevent
   // a background refresh from re-enabling its read-all button. Undoing the edit reloads it.
@@ -434,7 +433,8 @@ function mountNotificationsTab(container) {
     collabState.notifItems = [];
     collabState.notifNextBefore = null;
     listBox.replaceChildren();
-    filterMeta.hidden = urgent.hidden = true;
+    urgent.hidden = true;
+    showFilters(false);
     syncToolbarState();
     waitingForQuery = search.input.value.trim() !== collabState.notifQuery;
     if (!waitingForQuery) return loadList();
@@ -455,6 +455,7 @@ function mountNotificationsTab(container) {
     let progressBar = null;
     if (!append) {
       readAllBtn.bindPage(collabState.notifFilter, collabState.notifCategory);
+      showFilters(false);
       collabState.notifNextBefore = null;
       listBox.querySelector(".load-more")?.remove();
       if (listBox.querySelectorAll(".notif-item").length > 0) {
@@ -511,31 +512,7 @@ function mountNotificationsTab(container) {
       }
       collabState.notifNextBefore = data.next_before || null;
 
-      const filteredCount = () => `絞り込み表示中（${collabState.notifItems.length}${collabState.notifNextBefore ? "+" : ""}件）`;
-      if (hasFilter()) {
-        filterMeta.hidden = false;
-        filterMeta.replaceChildren(
-          el("span", filteredCount(), "hc-quiet"),
-          el("button", "絞り込みを解除", "text-button", {
-            type: "button",
-            onclick: () => {
-              collabState.notifFilter = "all";
-              collabState.notifCategory = "";
-              collabState.notifSeverity = "";
-              collabState.notifQuery = "";
-              collabState.notifSort = sortSelect.value = "newest";
-              catSelect.value = "";
-              sevSelect.value = "";
-              search.input.value = "";
-              changeFilter();
-              search.input.focus({preventScroll: true});
-            },
-          }),
-        );
-      } else {
-        filterMeta.hidden = true;
-        filterMeta.replaceChildren();
-      }
+      showFilters(true);
 
       if (!collabState.notifItems.length) {
         listBox.replaceChildren(el("p", emptyMessage(), "empty"));
@@ -546,7 +523,7 @@ function mountNotificationsTab(container) {
         if (!listBox.isConnected || actor !== hc.actor || !collabState.notifItems.includes(removedItem)) return;
         collabState.notifItems = collabState.notifItems.filter(i => i !== removedItem);
         readAllBtn.restrictTo(collabState.notifItems[0]);
-        if (filterMeta.firstChild) filterMeta.firstChild.textContent = filteredCount();
+        showFilters(true);
         syncToolbarState();
         if (!listBox.querySelectorAll(".notif-item").length) {
           if (collabState.notifNextBefore) {
@@ -571,22 +548,9 @@ function mountNotificationsTab(container) {
           loadList();
         },
       });
-      let nextBtn = null;
-      if (collabState.notifNextBefore) {
-        nextBtn = el("button", null, "load-more", el("span", "過去の通知をさらに表示"), {
-          type: "button",
-          onclick: () => {
-            setButtonBusy(nextBtn, true, "読み込み中…");
-            loadList({append: true, moreBtn: nextBtn});
-          },
-        });
-      }
+      const nextBtn = collabState.notifNextBefore ? notificationMoreButton(collabState.notifSort, loadList) : null;
       if (append && listBox.querySelector(".notif-item")) {
-        const newNodes = newlyAdded.map(makeNotifNode);
-        if (moreBtn && moreBtn.parentNode === listBox) moreBtn.remove();
-        else listBox.querySelector(".load-more")?.remove();
-        listBox.append(...newNodes, ...(nextBtn ? [nextBtn] : []));
-        return;
+        return appendNotifications(listBox, moreBtn, newlyAdded.map(makeNotifNode), nextBtn);
       }
       const nodes = collabState.notifItems.map(makeNotifNode);
       if (nextBtn) nodes.push(nextBtn);
@@ -597,7 +561,6 @@ function mountNotificationsTab(container) {
       if (!current()) return;
       if (deferNotificationRefresh(listBox, loadList, revision)) return;
       if (append) {
-        setButtonBusy(moreBtn, false);
         if (typeof showNotice === "function") showNotice("通知の続きを読み込めませんでした。もう一度お試しください。", "warn");
       } else {
         listBox.replaceChildren(notificationReadProblem(() => loadList()));

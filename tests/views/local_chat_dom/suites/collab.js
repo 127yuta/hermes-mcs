@@ -1515,6 +1515,13 @@ async function checkTenantCollabAndNotifications() {
       assert.equal(findBtn(checklistCard, "完了"), undefined);
       assert.ok(findBtn(checklistCard, "手順 1件"));
       assert.throws(() => run('notificationRows({items:[{notification_id:1, recipient_staff_id:2}]}, 1)'), /宛先/);
+      const alertLabel = (category, severity) => content(run("buildNotificationCard")({
+        notification_id: 86, recipient_staff_id: 1, category, severity, title: "合成のお知らせ", read: true,
+      }).querySelector(".notif-item-head"));
+      assert.match(alertLabel("message", "urgent"), /緊急・事業所内の連絡/);
+      assert.match(alertLabel("task_assigned", "important"), /重要・タスク割当/);
+      assert.equal((alertLabel("mcs_urgent", "urgent").match(/緊急/g) || []).length, 1);
+      assert.equal(run('emptyNotificationMessage("unread", true)'), "条件に合う通知はありません。");
       let narrowed = false;
       const bulk = run("notificationReadAllButton")(() => {}, () => narrowed);
       panelView.append(bulk);
@@ -2078,6 +2085,24 @@ async function checkTenantCollabAndNotifications() {
     search.closest("form").onsubmit({preventDefault() {}});
     await tick();
     assert.deepEqual(queries.at(-1), [1, "合成患者"]);
+    const filtersInUse = panelView.querySelector(".collab-active-filters");
+    assert.match(content(filtersInUse), /検索中.*1件以上/s);
+    assert.doesNotMatch(content(filtersInUse), /合成患者/);
+    assert.ok(readAll.hidden && readAll.disabled);
+    const toolbar = panelView.querySelector(".inbox-toolbar");
+    const sort = toolbar.querySelectorAll("select").find(field => field["aria-label"] === "通知の並び替え");
+    sort.value = "oldest";
+    sort.onchange();
+    await tick();
+    assert.match(content(filtersInUse), /古い順/);
+    assert.match(content(panelView.querySelector(".load-more")), /続きの通知を表示/);
+    findBtn(filtersInUse, "絞り込みを解除").onclick();
+    await tick();
+    assert.ok(filtersInUse.hidden && !readAll.hidden && !readAll.disabled);
+    assert.equal(document.activeElement, search);
+    search.value = "合成患者";
+    search.closest("form").onsubmit({preventDefault() {}});
+    await tick();
     // A polling restart preserves the operator's choices. Their successor starts with visible notifications.
     const noticeFilters = () => Array.from(run(`[collabState.notifFilter, collabState.notifCategory,
       collabState.notifSeverity, collabState.notifQuery, collabState.notifSort, notifState.drawerFilter,
@@ -2101,6 +2126,10 @@ async function checkTenantCollabAndNotifications() {
       run("notifState.open = true; notifState.query = '合成'; renderNotifDrawer()");
       await tick();
       const input = drawer.querySelector(".notif-drawer-search"), start = queries.length;
+      const tools = drawer.querySelector(".notif-filter-tools");
+      assert.ok(!tools.open);
+      assert.match(content(tools.querySelector("summary")), /検索中/);
+      tools.open = true;
       input.listeners.compositionstart?.();
       input.value = "";
       input.listeners.input({isComposing: true});
@@ -2111,6 +2140,13 @@ async function checkTenantCollabAndNotifications() {
       input.listeners.compositionend();
       timers.pop()?.(); await tick();
       assert.deepEqual(queries.at(-1), [2, "合成確定"]);
+      const beforeClear = run("notifState.drawerFilter");
+      findBtn(tools, "条件を解除").onclick();
+      await tick();
+      assert.equal(run("notifState.drawerFilter"), beforeClear);
+      assert.equal(input.value, "");
+      assert.equal(tools.open, false);
+      assert.equal(document.activeElement, tools.querySelector("summary"));
       run("closeNotifDrawer()");
     }
     // A refresh retires the old cursor immediately, even while keeping the cards visible.
