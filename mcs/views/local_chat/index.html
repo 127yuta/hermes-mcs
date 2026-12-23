@@ -181,6 +181,7 @@
           <label class="sr-only" for="patient-search">患者名・IDで検索</label>
           <div class="patient-search-box">
             <input id="patient-search" type="search" enterkeyhint="search" placeholder="患者名・IDで検索" maxlength="200" autocomplete="off" aria-controls="patients" aria-keyshortcuts="ArrowDown">
+            <button id="clear-patient-search" type="button" aria-label="患者の検索語を消す" title="検索語を消す" aria-controls="patients" hidden><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
             <button class="search-submit" aria-label="患者を検索" type="submit"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
           </div>
           <label id="partial-id-option" hidden><input type="checkbox" id="partial-id">ID部分一致</label>

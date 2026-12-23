@@ -656,7 +656,7 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
     sameReader: () => actor === hc.actor && source === state.generation && !pendingSnapshotGeneration,
     matches: value => value === text && partialId === partialPatientId(value)};
   empty.directory = directory;
-  const reset = clearPatientSearch(() => query ? loadHcPatients() : preview(""));
+  const reset = clearPatientSearch(() => preview(""));
   const mounted = [];
   let shown = [], generation = 0;
   function updateCount(which) {

@@ -746,7 +746,11 @@ async function checkReviewFixes() {
   assert.equal(document.activeElement, byId("close-detail"), "the outside press restores the drawer's opener");
   run("shell.openList(true)");
   byId("patient-search").focus();
-  listeners.keydown.forEach(handler => handler({key: "Escape"}));
+  const exitList = {key: "Escape", target: byId("patient-search"), preventDefault() {this.defaultPrevented = true;}};
+  listeners.keydown.forEach(handler => handler({...exitList, keyCode: 229}));
+  assert.equal(document.body.classList.contains("list-open"), true, "do not close under an IME");
+  listeners.keydown.forEach(handler => handler(exitList));
+  assert.equal(exitList.defaultPrevented, true, "a native search field must not clear on the same Escape");
   assert.equal(document.body.classList.contains("list-open"), false); assert.equal(byId("workspace").inert, false);
   assert.equal(byId("site-header").inert, false);
   assert.equal(byId("sidebar").role, undefined);

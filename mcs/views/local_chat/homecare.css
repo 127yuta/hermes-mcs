@@ -562,7 +562,8 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 @container patient-directory (width <= 42rem) {
   .directory #patient-form { background: var(--bg-soft); padding-block: 5px; margin-block: -5px; }
   .pin-directory .directory #patient-form { position: sticky; top: var(--directory-top, 0); z-index: 3; }
-  .directory :is(.directory-actions button, .directory-filter select) { scroll-margin-block-start: calc(var(--directory-pin, 0px) + 6px); }
+  .directory :is(.patient-filters summary, .patient-filters input, .patient-filters select, .patient-filters button,
+      .directory-actions button, .directory-filter select) { scroll-margin-block-start: calc(var(--directory-pin, 0px) + 6px); }
 }
 .directory-filter select, .directory-actions .short-action { display: none; }
 .directory .patient-browser { display: grid; grid-template-columns: minmax(18rem, 1fr) auto auto; align-items: center; gap: 8px 14px; }

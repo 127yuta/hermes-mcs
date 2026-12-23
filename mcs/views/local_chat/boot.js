@@ -37,12 +37,15 @@ $("board-expand").onclick = () => {
   $("board-expand").focus({preventScroll: true});
 };
 document.addEventListener("keydown", event => {
-  if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+  if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
   if (helpSequence && document.querySelector(".help-bubble:popover-open")) return;
   if ([closeOtherMenu(true), closeAccountMenu(true), closeViewerMenu(true)].some(Boolean)) return;
   if (compactHeader?.matches && $("message-form").contains(event.target)) {setSearchOpen(false); $("toggle-search").focus(); return;}
-  if (document.body.classList.contains("list-open")) shell.openList(false);
-  else if ($("detail").classList.contains("open")) closeDetailByReader();
+  if (document.body.classList.contains("list-open")) {
+    // Closing the drawer must not also clear a native search field behind it.
+    if (event.target === $("patient-search")) event.preventDefault();
+    shell.openList(false);
+  } else if ($("detail").classList.contains("open")) closeDetailByReader();
   else if (typeof chatEscape === "function" && chatEscape(event)) return;
   else if (document.body.classList.contains("board-reading") && !document.querySelector('dialog[open], [aria-modal="true"]')
       && !event.target.closest("input, textarea, select, [contenteditable], [role=listbox]")) $("board-expand").click();
@@ -312,6 +315,9 @@ const livePatientSearch = bindDebouncedSearch($("patient-search"),
   () => listedQuery != null && samePatientQuery(listedQuery) ? listedQuery : null,
   () => document.body.dataset.listKind === "mcs" ? previewMcsPatients() : loadHcPatients({searchMode: "input"}),
   {delay: 120, enabled: remotePatientPreview});
+// Clearing text is an edit, not a submission: keep the other filters and
+// never open a patient merely because one row remains.
+clearPatientSearch(() => previewPatientSearch() ?? livePatientSearch(), $("clear-patient-search"));
 bindDisclosureEscape($("patient-filters"), $("patient-browser"));
 bindDirectoryArrows($("patient-browser"), (current, down) => {
   const list = $("patients"), search = $("patient-search");

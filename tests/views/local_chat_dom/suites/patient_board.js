@@ -251,6 +251,18 @@ async function checkPatientDirectory() {
   tabs.find(b => b.dataset.link === "ledger").onclick();
   await button(list, "検索を解除").onclick();
   assert.deepEqual(ids(), ["2"]);
+  const erase = byId("clear-patient-search");
+  preview("１０");
+  partial.checked = true;
+  preview("１０");
+  assert.equal(erase.hidden, false);
+  erase.focus();
+  await erase.onclick();
+  assert.equal(erase.hidden, true);
+  assert.equal(document.activeElement, search);
+  assert.equal(partial.checked, false);
+  assert.equal(select.value, "ledger");
+  assert.deepEqual(ids(), ["2"], "clearing the text keeps the linkage filter");
   select.value = "outside"; select.onchange();
   assert.deepEqual(visible().map(b => b.dataset.patient), ["3"]);
   assert.equal(tabs.find(b => b.dataset.link === "outside").getAttribute("aria-pressed"), "true");
@@ -459,6 +471,18 @@ async function checkPatientDirectory() {
   assert.equal(filters.children.length, 0, "buttons for the previous list cannot restore rejected rows");
   assert.match(content(list), /合成の再検索失敗/);
   sandbox.api = directoryApi;
+  // A server-only search has no full index. Its empty-state button and the
+  // clear button in the field must preserve exactly the same constraints.
+  for (const inField of [true, false]) {
+    search.value = "範囲外";
+    run("syncPatientIdOption()");
+    run("renderHcPatients")(rows.slice(2, 3), true, search.value, {selected: "ledger"});
+    assert.deepEqual(ids(), []);
+    await (inField ? erase : button(list, "検索を解除")).onclick();
+    assert.equal(search.value, "");
+    assert.deepEqual(ids(), ["2"], "keep the linkage selection after a remote clear");
+    assert.equal(document.activeElement, search);
+  }
   search.value = "失敗"; await run("loadHcPatients()");
   assert.equal(visible().length, 0, "a failed search does not leave selectable stale patients");
   assert.match(content(list), /合成の取得失敗/);

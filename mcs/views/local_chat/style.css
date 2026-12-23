@@ -443,14 +443,18 @@ body[data-directory] .workspace { grid-column: 1 / -1; }
 body[data-list-kind]:not([data-list-kind="none"]):not([data-directory]) .patients-toggle { display: inline-flex; flex-shrink: 0; }
 body[data-list-kind]:not([data-list-kind="none"]):not([data-directory]) .sheet-close { display: inline-flex; }
 
-#patient-form { display: flex; align-items: center; gap: 8px; margin: 0; position: relative; }
-.patient-search-box { flex: 1; min-width: 0; position: relative; display: flex; align-items: center; }
+#patient-form { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin: 0; position: relative; }
+.patient-search-box { flex: 1 1 min(100%, 12rem); min-width: 0; position: relative; display: flex; align-items: center; }
 #partial-id-option { display: flex; align-items: center; gap: 5px; min-height: 44px; cursor: pointer; color: var(--ink-2); font-size: var(--fs-sm); font-weight: 550; }
 #partial-id { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
 #partial-id-option:has(:checked) { color: var(--accent-ink); }
 #patient-search { width: 100%; min-height: 44px; padding: 8px 46px 8px 12px; font-size: var(--fs-sm); }
-.search-submit { position: absolute; right: 1px; display: grid; place-items: center; height: 42px; width: 44px; border-radius: var(--radius-sm); color: var(--accent); }
-.search-submit:hover { background: var(--bg-hover); }
+.patient-search-box:has(#clear-patient-search:not([hidden])) input { padding-inline-end: 90px; }
+#patient-search::-webkit-search-cancel-button { appearance: none; }
+.search-submit, #clear-patient-search { position: absolute; right: 1px; display: grid; place-items: center; height: 44px; width: 44px; border-radius: var(--radius-sm); color: var(--accent); }
+#clear-patient-search { right: 45px; color: var(--muted); }
+.patient-search-box button:hover { background: var(--bg-hover); }
+.patient-search-box button:focus-visible { outline-offset: -4px; }
 body:not([data-list-kind="mcs"], [data-list-kind="unified"]) .patient-filters { display: none; }
 .patient-filters {
   font-size: var(--fs-sm); border: 1px solid var(--line); border-radius: var(--radius-sm);

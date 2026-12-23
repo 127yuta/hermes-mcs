@@ -627,12 +627,12 @@ function partialPatientId(value) {
   return Boolean($("partial-id").checked && hasIdTerm(value));
 }
 function syncPatientIdOption() {
-  const available = hasIdTerm($("patient-search").value);
+  const value = $("patient-search").value, available = hasIdTerm(value);
+  $("clear-patient-search").hidden = !value;
   $("partial-id-option").hidden = !available;
   if (!available) $("partial-id").checked = false;
 }
-function clearPatientSearch(reload) {
-  const reset = el("button", "検索を解除", "text-button", {type: "button"});
+function clearPatientSearch(reload, reset = el("button", "検索を解除", "text-button", {type: "button"})) {
   reset.onclick = () => {
     const search = $("patient-search");
     search.value = ""; syncPatientIdOption(); search.focus();

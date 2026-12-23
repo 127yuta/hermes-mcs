@@ -718,6 +718,7 @@
      "icon"
     ],
     "app.js": [
+     "clearPatientSearch",
      "closeDetail",
      "closeDetailByReader",
      "focusPostStart",
@@ -770,6 +771,7 @@
      "bindDisclosureEscape"
     ],
     "app.js": [
+     "clearPatientSearch",
      "closeDetailByReader",
      "shell"
     ],
