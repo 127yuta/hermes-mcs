@@ -2864,6 +2864,8 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 }
 .collab-list > :is(.empty, .skel-wrap), .collab-list:has(.feed-detail[hidden]) .feed-index { grid-column: 1 / -1; }
 .feed-index {
+  /* Keep absolutely positioned screen reader labels inside this scroll area. */
+  position: relative;
   display: grid; align-content: start; grid-template-columns: minmax(0, 1fr); min-width: 0;
   border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg);
   container: feed-index / inline-size;
@@ -2879,6 +2881,8 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start;
   flex: none; min-width: 0; padding-inline: 10px; background: var(--bg); color: var(--ink);
   border: 1px solid var(--accent); border-radius: var(--radius-sm);
+  position: sticky; top: var(--patient-heading, 0px); z-index: 3;
+  max-height: max(9rem, 55dvh); overflow-y: auto;
 }
 .feed-bulk-options { min-width: 0; grid-area: 1 / 1 / 2 / -1; }
 .feed-bulk-options > summary {
@@ -2897,10 +2901,6 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 .feed-bulk-status:not(:empty) { grid-column: 1 / -1; color: var(--warn-ink); padding-bottom: 8px; }
 .feed-bulk-status:empty { display: none; }
 @container feed (max-width: 54rem) {
-  .collab-bulk-bar:not([hidden]) {
-    position: sticky; top: var(--patient-heading, 0px); z-index: 3;
-    max-height: max(9rem, 55dvh); overflow-y: auto;
-  }
   .collab-bulk-bar:has(~ .feed-reading) { display: none; }
   .feed-bulk-options-body :is(button, input, select) { min-height: 44px; }
   .feed-bulk-pair { flex-basis: 100%; }
@@ -2942,7 +2942,7 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 .feed-identity > span:last-child { flex: none; }
 .feed-alert { color: var(--warn-ink); font-weight: 700; }
 .feed-pending { color: var(--accent-ink); font-weight: 700; }
-.feed-detail { min-width: 0; scroll-padding-top: 3rem; }
+.feed-detail { position: relative; min-width: 0; scroll-padding-top: 3rem; }
 .feed-detail:focus-visible { outline-offset: -2px; }
 .feed-paging {
   display: flex; align-items: center; gap: 3px; position: sticky; top: 0; z-index: 2;
