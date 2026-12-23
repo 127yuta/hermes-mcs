@@ -14,10 +14,15 @@ from stats_math import finite_number
 PROVIDERS = provider_registry.CLOUD_PROVIDERS
 
 
+def _scope_count(settings):
+    scopes = settings["project_ids"]
+    return None if scopes is None else len(set(scopes) - set(settings["exclude_project_ids"]))
+
+
 def transfer_plan(cfg, settings, key_present, transfer_status, *, semantic, now=None):
     """The same scope, spending and route preview for terminal setup and the office screen."""
     scopes = settings["project_ids"]
-    count = None if scopes is None else len(set(scopes) - set(settings["exclude_project_ids"]))
+    count = _scope_count(settings)
     active = settings["mode"] in ("on", "shadow") and key_present(settings["provider"])
     period = cloud_policy.setting_block_reason(settings, now=now)
     stop = period if period in ("expired", "window_history_unverified") else None
@@ -33,9 +38,19 @@ def transfer_plan(cfg, settings, key_present, transfer_status, *, semantic, now=
     offered = cloud_policy.offered_providers(cfg, funded, transfer_status) if planned else ()
     context = planned and "patient_context" in settings["routes"]
     continuing = []
-    if context and settings["mode"] == "on":
-        continuing = [name for name in PROVIDERS if name not in offered and
-                      cloud_policy.provider_permitted(settings, name, funded, transfer_status())]
+    # A patient already in progress keeps its provider. The service for *new* work may
+    # have lost its key or approval since then. Evaluate each possible pin independently.
+    if not stop and "patient_context" in settings["routes"]:
+        for name in PROVIDERS:
+            if name in offered or not cloud_policy.provider_permitted(settings, name, funded, transfer_status()):
+                continue
+            pinned, errors, _ = cloud_policy.select_settings(cfg, funded, transfer_status, pinned=name)
+            if not errors and pinned["mode"] == "on" and _scope_count(pinned) != 0:
+                continuing.append(name)
+                # With an implicit scope the disabled new-work view has an empty project
+                # list, even if the enabled pinned view would cover all rooms.
+                if not planned:
+                    count = _scope_count(pinned)
     semantic_count = count
     if semantic["project_ids"] is not None:
         targets = set(semantic["project_ids"]) - set(settings["exclude_project_ids"])
@@ -59,14 +74,16 @@ def destinations(cfg, present, review, now):
         return None
     keyed = present.__contains__
     settings, errors, held = cloud_policy.select_settings(cfg, keyed, lambda: review)
-    if errors or cfg.get("provider_unavailable"):
+    if cloud_policy.blocking_errors(errors) or cfg.get("provider_unavailable"):
         return None
     semantic, _ = semantic_policy.semantic_config(cfg, transfer_status=lambda: review)
     plan = transfer_plan(cfg, settings, keyed, lambda: review, semantic=semantic, now=now)
     mode = settings["mode"]
     excluded = set(settings["exclude_project_ids"])
     routes = (["patient_context"] if plan["context"] else []) + plan["backlog"]
-    if held:
+    if cloud_policy.COST_LIMIT_REQUIRED in errors:
+        state = "cost_limit_required"
+    elif held:
         state = "review"
     elif mode == "dry_run":
         state = "dry_run"

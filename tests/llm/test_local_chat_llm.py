@@ -126,6 +126,33 @@ def test_semantic_route_requires_an_enabled_mode_and_shared_scope(semantic, coun
     assert result["semantic_count"] == (count or None)
 
 
+@pytest.mark.parametrize("scope,expected", [({}, None), ({"project_ids": [41]}, 1)])
+def test_continuation_uses_its_own_provider_when_the_new_one_has_no_key(scope, expected):
+    review = {"state": "not_required", "auto_enable": True}
+    cfg = {"cloud_llm": {"provider": "anthropic", **scope}}
+    result = cloud.destinations(cfg, {"openai"}, review, NOW)
+    assert result["providers"] == [] and result["continuing"] == ["openai"]
+    assert result["scope_count"] == expected
+    denied = {"state": "acknowledged", "acknowledged": {"services": ["anthropic"]}}
+    assert cloud.destinations(cfg, {"openai"}, denied, NOW)["continuing"] == []
+    for stop in ({"mode": "off"}, {"daily_cost_limit_usd": 0}, {"project_ids": []},
+                 {"routes": ["reextract"]}, {"mode": "shadow", "project_ids": [41]}):
+        stopped = {"cloud_llm": {**cfg["cloud_llm"], **stop}}
+        assert cloud.destinations(stopped, {"openai"}, review, NOW)["continuing"] == []
+
+
+def test_missing_cost_limit_is_a_send_stop_and_not_an_unreadable_configuration():
+    review = {"state": "not_required", "auto_enable": True}
+    block = {"daily_cost_limit_usd": None, "monthly_cost_limit_usd": None}
+    automatic = cloud.destinations({"cloud_llm": block}, {"openai"}, review, NOW)
+    assert automatic["state"] == "cost_limit_required"
+    assert not automatic["providers"] and not automatic["continuing"]
+    explicit = cloud.destinations({"cloud_llm": {**block, "mode": "on", "project_ids": None}}, {"openai"}, review, NOW)
+    assert explicit["state"] == "on" and explicit["providers"] == ["openai"]
+    assert explicit["daily_usd"] is explicit["monthly_usd"] is explicit["window_usd"] is None
+    assert cloud.destinations({"cloud_llm": {**block, "mode": "invalid"}}, {"openai"}, review, NOW) is None
+
+
 def test_preview_respects_zero_limits_backlog_only_and_continuing_contexts():
     review = {"state": "not_required", "auto_enable": True}
     both = set(cloud.PROVIDERS)

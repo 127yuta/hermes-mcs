@@ -4,10 +4,11 @@
 const LLM_PROVIDERS = new Map([["anthropic", "Anthropic"], ["openai", "OpenAI"]]);
 const LLM_CLOUD_STATES = new Map([
   ["on", "送信対象あり"], ["shadow", "並行評価"], ["off", "設定で停止"], ["dry_run", "試算のみ"],
-  ["no_key", "キー未登録"], ["no_scope", "対象なし"], ["review", "施設確認が必要"],
+  ["no_key", "利用可能なキーなし"], ["no_scope", "対象なし"], ["review", "施設確認が必要"],
   ["zero_cap", "上限が0のため停止"],
+  ["cost_limit_required", "費用上限がなく自動送信を停止"],
   ["expired", "対象期間終了"], ["not_started", "対象期間前"], ["window_history_unverified", "費用履歴の確認が必要"],
-  ["unavailable", "送信先なし"],
+  ["unavailable", "新規送信先なし"],
 ]);
 const LLM_CLOUD_STOPS = new Map([
   ["paused", "送信停止"], ["auth_error", "認証で停止"], ["payment_required", "支払いの確認が必要"],
@@ -59,7 +60,7 @@ function llmPolicySummary(policy) {
   const targets = policy.providers.map(name => LLM_PROVIDERS.get(name)).filter(Boolean);
   const continuing = (policy.continuing || []).map(name => LLM_PROVIDERS.get(name)).filter(Boolean);
   rows.push(["MCSの新規処理", [LLM_CLOUD_STATES.get(policy.state), ...targets].join(" ・ ")]);
-  if (continuing.length) rows.push(["継続中の患者文脈の送信先候補", continuing.join(" ・ ")]);
+  if (continuing.length) rows.push(["処理中の患者コンテキスト", "開始時の送信先を継続する場合あり ・ " + continuing.join(" ・ ")]);
   if (targets.length || continuing.length) {
     const scope = policy.scope_count == null ? "全部屋" + (policy.excluded_count ? "から" + policy.excluded_count + "室を除外" : "")
       : policy.scope_count + "室を指定";
@@ -72,11 +73,15 @@ function llmPolicySummary(policy) {
     }
   }
   const caps = [];
-  for (const [key, label] of [["daily_usd", "日"], ["monthly_usd", "月"], ["window_usd", "期間"]]) {
+  for (const [key, label] of [["daily_usd", "日"], ["monthly_usd", "月"]]) {
     if (Number.isFinite(policy[key])) caps.push(label + " " + policy[key] + " USD");
+    else if (policy[key] === null) caps.push(label + " 上限なし");
   }
+  if (Number.isFinite(policy.window_usd)) caps.push("期間 " + policy.window_usd + " USD");
   if (Number.isSafeInteger(policy.daily_requests)) caps.push("日 " + policy.daily_requests + "件");
-  if (caps.length) rows.push(["共通の上限", el("div", null, "llm-limits", ...caps.map(t => el("span", t)))]);
+  const unlimited = policy.daily_usd === null && policy.monthly_usd === null && policy.window_usd === null;
+  if (caps.length) rows.push(["共通の上限", el("div", null, unlimited ? "llm-limits ai-progress-warning" : "llm-limits",
+    ...caps.map(t => el("span", t)))]);
   for (const [name, label] of LLM_PROVIDERS) {
     const budget = policy.provider_budgets?.[name];
     if (budget) rows.push([label + "の上限", "日 " + budget.daily_cost_limit_usd + " USD・月 " + budget.monthly_cost_limit_usd + " USD"]);
@@ -108,6 +113,7 @@ function llmStatusContents(data, open) {
   const stopped = [...LLM_PROVIDERS.keys()].filter(name => data.stops?.[name]).length;
   if (stopped) summary.append(chip(stopped + "社で停止", "warn"));
   else summary.append(chip(state || acquisitionLabel("not_fetched"), state ? "" : "warn"));
+  if (data.policy?.continuing?.length) summary.append(chip("継続先あり"));
   const details = el("details", null, "ai-progress-detail llm-provider-details", summary,
     el("div", null, "ai-progress-metrics", ...[...LLM_PROVIDERS.keys()].map(name => llmProviderLine(data, name))),
     llmPolicySummary(data.policy),
