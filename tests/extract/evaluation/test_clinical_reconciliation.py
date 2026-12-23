@@ -75,6 +75,47 @@ class ClinicalReview(unittest.TestCase):
                 else:
                     self.assertEqual(result.decision, "supported")
 
+    def test_a_question_about_a_later_action_does_not_hide_a_symptom_record(self):
+        first = "本人は発熱しています。"
+        item = dict(text="発熱", status="ongoing", subject="patient", negated=False, evidence=first)
+        correction = "先ほどの発熱の記載は誤りです。"
+        for later in ("本人は発熱が続いていますが訪問できるかどうかは未定です。",
+                      "本人は発熱していますが訪問できますか？",
+                      "本人に発熱がありましたが訪問できるかどうかは未定です。",
+                      "本人には発熱がありますけれど訪問できるかどうかは未定です。",
+                      "本人に発熱がありますので訪問を予定しています。",
+                      "本人は発熱が続いていますが変化があれば連絡してください。"):
+            with self.subTest(later=later):
+                docs = {"symptoms": [item, dict(item, evidence=later)]}
+                old, latest = (x for x in compare(first + later + correction, docs).assertions
+                               if x.section == "symptoms")
+                self.assertEqual(old.decision, "supported")
+                self.assertIn("withdrawal", latest.reasons)
+
+        for later in ("発熱が続いていますか？", "発熱が続いているかどうかは未定です。",
+                      "発熱が続いている場合は連絡してください。", "本人は発熱を確認する予定です。",
+                      "母は発熱が続いていますが訪問できますか？", "本人は昨日発熱していましたが訪問できますか？"):
+            with self.subTest(later=later):
+                body = first + later + "本日の本人の発熱の記載は誤りです。"
+                self.assertIn("withdrawal", compare(body, {"symptoms": [item]}).assertions[0].reasons)
+
+    def test_only_a_new_receipt_switches_the_target_of_a_report_correction(self):
+        first = "本人は発熱しています。"
+        item = dict(text="発熱", status="ongoing", subject="patient", negated=False, evidence=first)
+        same = ("変化があれば連絡をお願いします。", "別の報告を待っています。", "連絡があれば教えてください。",
+                "別の連絡はありません。", "その報告を確認しました。", "別の連絡を受けましたか？")
+        other = ("別の報告も届きました。", "別の連絡を受けました。", "別件の報告あり。",
+                 "別の報告が届いている。", "別の連絡を受けている。")
+        for link in ("ので、", "。"):
+            for middle in same + other:
+                body = first + "解熱を確認したとの報告があった" + link + middle + "その報告を撤回します。"
+                with self.subTest(body=body):
+                    result, = (x for x in compare(body, {"symptoms": [item]}).assertions if x.section == "symptoms")
+                    if middle in other:
+                        self.assertIn("status", result.reasons)
+                    else:
+                        self.assertEqual(result.decision, "supported")
+
     def test_a_quoted_resolution_requires_an_affirmed_report(self):
         first = "本人は発熱しています。"
         item = dict(text="発熱", status="ongoing", subject="patient", negated=False, evidence=first)
@@ -91,7 +132,8 @@ class ClinicalReview(unittest.TestCase):
                        "がありましたが、撤回します。", "がありましたので、経過観察を続けます。その報告を撤回します。",
                        "を受けたため、経過を見ます。先ほどの解熱の記載は誤りです。",
                        "がありましたので、必要ならご連絡ください。その報告を撤回します。")
-        for statement in ("解熱を確認したとの報告", "解熱を確認しました、という報告", "解熱したという連絡"):
+        for statement in ("解熱を確認したとの報告", "解熱を確認しました、という報告", "解熱したという連絡",
+                          "「解熱を確認した」との報告", "『解熱を確認しました』という連絡"):
             for ending in received + unconfirmed:
                 body = first + statement + ending
                 with self.subTest(body=body):

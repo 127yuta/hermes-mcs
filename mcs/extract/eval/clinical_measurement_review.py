@@ -2,6 +2,7 @@
 from dataclasses import dataclass, field
 import re
 
+from clinical_report import REPORT_REFERENCE, received_report
 import clinical_scope
 import clinical_values as values
 import measurement_sources as sources
@@ -77,9 +78,14 @@ def _grammar(label, number, unit):
 _GRAMMAR = {key: _grammar(*form) for key, form in _FORM.items()}
 _MEASUREMENT_DETAIL = r"(?:の(?:測定値|実測値|数値|値|結果|記録|記載|報告))?"
 _LABELS = {key: values._outside_words(label) for key, (label, _, _) in _FORM.items()}
+_MEASUREMENT_CLAUSE = (rf"(?<![A-Za-z])(?:{'|'.join(_LABELS.values())})[ \t]*{_MEASUREMENT_DETAIL}"
+                       rf"[はをがも][ \t]*(?:{_RETRACTED}|正しい(?:です)?が?|正しく)")
+_REPORTED_CLAUSES = re.compile(
+    rf"(?:[「『](?P<quote>[^「『」』]+)[」』]"
+    rf"|(?P<plain>{_MEASUREMENT_CLAUSE}(?:[ \t]*[、,][ \t]*{_MEASUREMENT_CLAUSE}){{0,5}}))"
+    rf"[ \t]*(?:[、,][ \t]*)?(?P<ref>{REPORT_REFERENCE.pattern})(?=(?P<tail>[^。！？!?;；\n、,]*[、,]?))", re.I)
 _NEW_MEASUREMENT_CLAUSE = re.compile(
-    rf"(?<![A-Za-z])((?:{'|'.join(_LABELS.values())})[ \t]*{_MEASUREMENT_DETAIL}"
-    rf"[はをがも][ \t]*(?:{_RETRACTED}|正しい(?:です)?が?|正しく)[ \t]*)[、,]"
+    rf"({_MEASUREMENT_CLAUSE}[ \t]*)[、,]"
     rf"(?=[ \t]*(?!{_NOTICE}|報告|確認|連絡|指摘|可能性)[一-龥々ァ-ヶーA-Za-z0-9₂]{{2,16}}"
     rf"[ \t]*{_MEASUREMENT_DETAIL}[はをがもに][ \t]*[^\s。、,;；!?！？])", re.I)
 _NAMED_RETRACTION = {
@@ -96,6 +102,19 @@ def _current(text, span):
     return (clinical_scope.source_axes(text, *span, axis_version=12) == ("patient", "current")
             and clinical_scope.patient_source_scope(text, *span, measurement=True) == "patient"
             and not ambiguous_patient_context(text, span[0]))
+
+
+def _report_context(match):
+    """Resolve the outer report before treating any quoted comma as a sentence break."""
+    if not _RETRACTION.search(match[0]):
+        return match[0]
+    text = match.string
+    reference = REPORT_REFERENCE.match(text, match.start("ref"))
+    if not received_report(text, reference, match.end("tail")):
+        return " " * len(match[0])
+    # Close the final assertion even when its predicate ends at the closing quote.
+    end = match.end("quote" if match["quote"] else "plain") - match.start()
+    return match[0][:end] + "。" + " " * (len(match[0]) - end - 1)
 
 
 def _read(text, key, match, name):
@@ -222,7 +241,9 @@ def review_vitals(body, vitals):
         # Split independent predicates (体温は誤り、脈拍は正しい) before
         # masking negated lists (訂正、追記はありません) in either clause.
         # Keep offsets and the original text for grounding, owner and time.
-        context = _NEW_MEASUREMENT_CLAUSE.sub(r"\1。", text)
+        if "との" in text or "という" in text:
+            context = _REPORTED_CLAUSES.sub(_report_context, text)
+        context = _NEW_MEASUREMENT_CLAUSE.sub(r"\1。", context)
         context = _NO_CHANGE.sub(lambda m: " " * len(m[0]), context)
     result = []
     for key, sides in _KEYS.items():
