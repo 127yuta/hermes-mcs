@@ -998,9 +998,19 @@ summary.chat-reply-quote-head time { margin-inline-start: 8px; }
 .chat-filter-more[aria-expanded="true"] { border-color: var(--accent, #17635a); color: var(--accent, #17635a); }
 .chat-filter-more .icon { width: 12px; height: 12px; margin-inline-start: 3px; }
 .chat-filter-more[aria-expanded="true"] .icon { transform: rotate(180deg); }
-.chat-filter-done { display: none; }
+.chat-filter-actions { display: none; }
 @media (max-width: 899px), (max-height: 600px) {
-  .chat-filter-done { display: inline-flex; justify-self: end; min-height: var(--control); }
+  .chat-filter-actions {
+    display: flex; align-items: center; gap: 8px; position: sticky; bottom: 0; z-index: 1;
+    border-top: 1px solid var(--line); background: var(--bg); padding-block: 5px;
+  }
+  .chat-filter-done { flex: none; margin-inline-start: auto; min-height: 44px; }
+  .chat-filter-tally {
+    font-size: var(--fs-sm); font-variant-numeric: tabular-nums; line-height: 1.45;
+    color: var(--ink-2); white-space: pre-line; overflow-wrap: anywhere;
+  }
+  .chat-filter-tally::first-line { color: var(--ink); font-weight: 650; }
+  .chat-col:has(.chat-filters:not([hidden])), .chat-filters { scroll-padding-block-end: min(4.5rem, 26dvh); }
 }
 .chat-filter-active { display: flex; align-items: center; gap: 6px; font-size: var(--fs-sm); color: var(--accent, #17635a); }
 .chat-filter-note p { margin: 0 0 2px; }

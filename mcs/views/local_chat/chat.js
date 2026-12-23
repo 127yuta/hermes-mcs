@@ -660,6 +660,7 @@ function chatFilterLabel(key) {return CHAT_FILTERS.find(([name]) => name === key
 // The loaded window split by the selected conditions: matched (any true), undecidable (none
 // true, some null), and the deleted posts no condition covers.
 function chatFilterSplit(cs) {
+  if (!cs.filters.size) return null;
   const tests = [...cs.filters].map(chatFilterTest);
   const matched = [], undecided = [], excluded = [];
   for (const row of cs.items) {
@@ -670,9 +671,9 @@ function chatFilterSplit(cs) {
   }
   return {matched, undecided, excluded};
 }
-function chatFilteredItems(cs) {
-  if (!cs.filters.size) return cs.items;
-  const {matched, undecided} = chatFilterSplit(cs);
+function chatFilteredItems(cs, split = chatFilterSplit(cs)) {
+  if (!split) return cs.items;
+  const {matched, undecided} = split;
   if (!cs.showUndecided) return matched;
   const keep = new Set([...matched, ...undecided]);
   return cs.items.filter(row => keep.has(row));
@@ -761,11 +762,16 @@ function syncChatFilterLayout(cs, mobile) {
   els.toggle.setAttribute("aria-expanded", String(!els.bar.hidden));
   syncChatFilterBar(cs);
 }
+// An unavailable window is not an observed zero. A failed extension keeps the loaded rows.
+function chatWindowCountable(cs) {
+  return cs.loaded && (cs.items.length > 0 || (!cs.error && cs.columnState !== "no_access"));
+}
 // The bar's state and counts follow the loaded window; a condition no loaded post can decide is
 // disabled with the reason. The head shows what is applied, with a one-tap 解除.
 function syncChatFilterBar(cs) {
   const els = cs.filterEls;
   if (!els) return;
+  const countable = chatWindowCountable(cs);
   const live = cs.items.filter(row => row.body_state !== "deleted");
   const undecidable = [];
   for (const button of els.bar.querySelectorAll(".chat-filter")) {
@@ -784,16 +790,18 @@ function syncChatFilterBar(cs) {
     const on = cs.filters.has(key);
     button.setAttribute("aria-pressed", String(on));
     button.classList.toggle("active", on);
-    button.querySelector(".chat-filter-count").textContent = cs.loaded ? String(count) : "";
+    const figure = !countable ? "" : decidable ? String(count) : "—";
+    button.querySelector(".chat-filter-count").textContent = figure;
     const label = chatFilterLabel(key);
-    button.setAttribute("aria-label", cs.loaded ? `${label}　読込み済みの投稿${count}件` : label);
+    button.setAttribute("aria-label", !countable ? label : decidable
+      ? `${label}　読込み済みの投稿${count}件` : `${label}　判定できる情報がありません`);
     const shortcut = els.shortcuts.get(key);
     if (shortcut) {
       shortcut.hidden = !cs.loaded || !count && !on;
       shortcut.setAttribute("aria-pressed", String(on));
       shortcut.classList.toggle("active", on);
       shortcut.title = CHAT_FILTERS.find(([name]) => name === key)?.[4] || chatFilterLabel(key);
-      shortcut.querySelector(".chat-filter-count").textContent = String(count);
+      shortcut.querySelector(".chat-filter-count").textContent = figure;
       shortcut.setAttribute("aria-label", button.getAttribute("aria-label"));
     }
     button.disabled = !decidable && !on;
@@ -898,14 +906,13 @@ function chatGroupSub(group) {
 }
 // What the grouping summed and how to read further (#1068): the loaded window, the conditions
 // applied with what they left, and the continuations, parents and replies apart.
-function chatPatientRangeNote(cs) {
+function chatPatientRangeNote(cs, split) {
   const count = rows => {
     const roots = rows.filter(row => !row.parent_id).length;
     return `投稿${roots}件・返信${rows.length - roots}件`;
   };
   const labels = [...cs.filters].map(chatFilterLabel).join("・");
   // The matches and, when 「判定できない投稿も表示」 shows them too, the undecidable posts, counted apart.
-  const split = cs.filters.size ? chatFilterSplit(cs) : null;
   const undecided = split && cs.showUndecided && split.undecided.length ? `と、判定できない${count(split.undecided)}` : "";
   const parts = [`読込み済みの範囲（${count(cs.items)}）` +
     (split ? `のうち、絞込み「${labels}」に当たる${count(split.matched)}${undecided}` : "") + "を患者ごとにまとめています。"];
@@ -940,7 +947,7 @@ function chatPendingSource(row) {
   jump.onclick = () => openDetail(row, {opener: jump, expandOriginal: true});
   return jump;
 }
-function renderChatPatientView(cs, fragment, items) {
+function renderChatPatientView(cs, fragment, items, split) {
   // While news waits in the pill, the patients keep the order the reader last accepted: a
   // refresh never moves a card under the reader's eyes. Accepting (the pill, or the top) re-sorts.
   let groups = chatPatientGroups(items);
@@ -953,7 +960,7 @@ function renderChatPatientView(cs, fragment, items) {
   } else cs.groupOrder = groups.map(group => group.project);
   const scope = el("div", null, "chat-group-scope");
   const reading = el("details", null, "chat-group-range",
-    el("summary", `読込み済み ${cs.items.length}件　表示 ${items.length}件`), el("p", chatPatientRangeNote(cs)));
+    el("summary", `読込み済み ${cs.items.length}件　表示 ${items.length}件`), el("p", chatPatientRangeNote(cs, split)));
   scope.append(reading);
   if (held) scope.append(el("span", "並びは更新前のままです。上の帯で並べ直せます。"));
   fragment.append(scope);
@@ -1169,8 +1176,9 @@ function renderChatPosts(cs, {switched = false, top = false, extend = false} = {
   // density change builds a fresh card including its current action permissions.
   const incremental = extend && (!cs.feed || cs.feedView === "time");
   const fragment = incremental ? [] : document.createDocumentFragment();
-  const items = chatFilteredItems(cs);
-  if (cs.feed && cs.feedView === "patient") renderChatPatientView(cs, fragment, items);
+  // Grouping, counts and posts reflect a single pass over this window.
+  const split = chatFilterSplit(cs), items = chatFilteredItems(cs, split);
+  if (cs.feed && cs.feedView === "patient") renderChatPatientView(cs, fragment, items, split);
   else if (cs.feed && cs.feedView === "change") renderChatChangeView(cs, fragment, items);
   else {
     const previousCards = new Map();
@@ -1210,7 +1218,7 @@ function renderChatPosts(cs, {switched = false, top = false, extend = false} = {
   else posts.replaceChildren(fragment, status, more);
   const next = replacement?.thread;
   if (next && next !== inline && height && posts.contains(next)) next.style.minHeight = height + "px";
-  syncChatColumnTail(cs);
+  syncChatColumnTail(cs, split);
   syncChatFilterBar(cs);
   syncChatNewPill(cs);
   if (top) {cs.scrollTop = 0; cs.anchor = null; cs.seek = null;}
@@ -1266,7 +1274,7 @@ function chatPreviousWindow(cs) {
   return notice;
 }
 // Status line, the paging button and the new-posts pill reflect the column state.
-function syncChatColumnTail(cs) {
+function syncChatColumnTail(cs, split = chatFilterSplit(cs)) {
   const posts = cs.postsEl;
   if (!posts) return;
   const previous = chatPreviousWindow(cs);
@@ -1282,7 +1290,7 @@ function syncChatColumnTail(cs) {
     status.textContent = cs.feed
       ? "表示できる投稿はまだありません。収集が進むとここに並びます。"
       : cs.columnState === "no_access" ? chatNoAccessText(cs) : "この患者の保存済みの投稿はありません。";
-  } else if (cs.loaded && cs.filters.size && !chatFilteredItems(cs).length && !cs.error) {
+  } else if (cs.loaded && split && !split.matched.length && (!cs.showUndecided || !split.undecided.length) && !cs.error) {
     status.hidden = false;
     status.textContent = "この範囲で一致なし（読込み済みの投稿に、選んだ条件に当たるものはありません）。";
   } else if (!cs.error) {
@@ -1313,13 +1321,23 @@ function syncChatColumnTail(cs) {
     }
     limitNote.querySelector(".chat-post-limit-reset").disabled = busy;
   } else limitNote?.remove();
+  const tally = cs.filterEls?.tally;
+  const countable = chatWindowCountable(cs);
+  if (tally) {
+    let count = "";
+    if (countable) {
+      count = split ? `${cs.filters.size > 1 ? "いずれかに" : ""}一致 ${split.matched.length}件` : `読込み済み ${cs.items.length}件`;
+      if (split?.undecided.length) count += `\n判定できず ${split.undecided.length}件${cs.showUndecided ? "も表示" : ""}`;
+    }
+    if (tally.textContent !== count) tally.textContent = count;
+  }
   let filterNote = posts.querySelector(".chat-filter-note");
-  if (cs.filters.size && cs.loaded) {
+  if (split && countable) {
     if (!filterNote) {
       filterNote = el("div", null, "chat-filter-note", {role: "status"});
       posts.prepend(filterNote);
     }
-    const {matched, undecided, excluded} = chatFilterSplit(cs);
+    const {matched, undecided, excluded} = split;
     const labels = [...cs.filters].map(chatFilterLabel).join("・");
     const lines = [el("p", `「${labels}」${cs.filters.size > 1 ? "のいずれか" : ""}に当たる投稿${matched.length}件を、読込み済みの範囲から表示しています。`)];
     if (undecided.length) {
@@ -3028,9 +3046,10 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
   const reasons = el("p", null, "chat-filter-reasons state-note");
   reasons.hidden = true;
   const tools = el("div", null, "chat-display-options", {role: "group", "aria-label": "表示と保存"});
-  const done = el("button", "投稿に戻る", "button chat-filter-done", {type: "button"});
+  const tally = el("span", null, "chat-filter-tally", {id: "chat-tally-" + cs.key});
+  const done = el("button", "投稿に戻る", "button button-primary chat-filter-done", {type: "button", "aria-describedby": tally.id});
   filters.id = "chat-filters-" + cs.key;
-  filters.append(mainRow, moreRow, tools, reasons, done);
+  filters.append(mainRow, moreRow, tools, reasons, el("div", null, "chat-filter-actions", tally, done));
   filters.hidden = !cs.filters.size;  // opened from the header button; closed by default to keep posts dense
   const toggle = el("button", "絞込み", "chip chip-link chat-filter-toggle", {type: "button"});
   toggle.setAttribute("aria-controls", filters.id);
@@ -3090,7 +3109,7 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
       moves.push({node, next: node.nextElementSibling, patientAction});
     }
   }
-  cs.filterEls = {bar: filters, more: moreFilters, moreRow, active, activeText, reasons, quick, shortcuts, head, tools, toggle, expand, refresh, moves};
+  cs.filterEls = {bar: filters, more: moreFilters, moreRow, active, activeText, reasons, tally, quick, shortcuts, head, tools, toggle, expand, refresh, moves};
   syncChatFilterLayout(cs, mobileColumns());
   // 「前回の訪問からの変化」: the visit sheet's own read, reused inside the column. The
   // evidence posts open in the detail reader; a shared facility room never attributes

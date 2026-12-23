@@ -373,6 +373,8 @@ async function checkChatA2ColumnStates() {
     assert.ok(a1Col("p77"), "a room closed to the collection keeps its column open");
     assert.match(status("p77"), /収集に使う MCS アカウント/, "the column says the collecting account cannot read the room");
     assert.match(status("p77"), /閲覧権限なし/, "with the patient list's own reason");
+    assert.equal(a1Col("p77").querySelector(".chat-filter-tally").textContent, "", "do not report an unreadable room as zero");
+    assert.equal(a1Col("p77").querySelector(".chat-filters").querySelector(".chat-filter-count").textContent, "");
     assert.doesNotMatch(status("p77"), /保存済みの投稿はありません/, "a closed room is not shown as an empty one");
     assert.doesNotMatch(status("p77"), /あなた|操作者/, "the words never blame the reader's permissions");
     await a1Run("openOrFocusChatColumn(78)");
@@ -381,6 +383,7 @@ async function checkChatA2ColumnStates() {
     await a1Run("openOrFocusChatColumn(80)");
     await a1Flush();
     assert.match(status("p80"), /この患者の保存済みの投稿はありません/, "an empty room that is read keeps the usual words");
+    assert.equal(a1Col("p80").querySelector(".chat-filter-tally").textContent, "読込み済み 0件");
     await a1Run("openOrFocusChatColumn(79)");
     await a1Flush();
     assert.ok(!a2Columns().split(",").includes("p79"), "a room the snapshot does not know closes its column");
