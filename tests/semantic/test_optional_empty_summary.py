@@ -44,6 +44,24 @@ def test_prior_audit_of_another_policy_does_not_hold_current_empty_audit(tmp_pat
         db.close()
 
 
+def test_unreadable_version_is_not_proof_of_an_unrelated_prior_audit(tmp_path):
+    from types import SimpleNamespace
+    from inference_version import VERSION_KEY
+    from semantic_testkit import _ledger, _message
+
+    db = _ledger(tmp_path)
+    try:
+        db.save_messages([_message()])
+        run = SimpleNamespace(ledger=db, pid=1, fp='same', policy='same')
+        target = SimpleNamespace(mid=1, prev_audit=None)
+        for version, unrelated in [('2.0', True), ('2.0\x00', False)]:
+            db.artifact_add('semantic_audit', '{}', project_id=1, message_id=1,
+                            meta={VERSION_KEY: version, 'fingerprint': 'same', 'policy_fingerprint': 'same'})
+            assert semantic_job_audit._prior_audit_bound(run, target) is unrelated
+    finally:
+        db.close()
+
+
 def _prior_audit_bound_with_invalidated(tmp_path, invalidated):
     from types import SimpleNamespace
     from inference_version import CURRENT_VERSION, VERSION_KEY
