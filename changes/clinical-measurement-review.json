@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "訂正前後の測定値を別の候補として照合",
+  "summary": "独立した評価処理で、本人の測定項目、時点、単位、訂正の記述を照合します。原文から訂正前後の値を切り分けられる場合だけ、訂正後の値を比較候補にします。血圧は上下を一組で扱います。",
+  "upgrade": "追加操作は不要です。自動処理では動作せず、保存済みの結果、表示、承認、モデル、送信条件は変わりません。",
+  "refs": ["mcs/extract/eval/clinical_measurement_review.py"],
+  "meaning_contract": "unchanged"
+}

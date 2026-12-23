@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -15,6 +16,7 @@ import inference_dependency_loss
 import inference_version as version
 from ledger import Ledger
 import mcs_contract
+import patient_context_refresh_save as save
 import patient_context_refresh_state as state
 import patient_context_reset
 import writer_lock
@@ -155,6 +157,7 @@ class InferenceContinuity(unittest.TestCase):
         self.check_copy(original, baseline.OVERVIEW)
         self.assertIn(baseline.OVERVIEW, patient_context_reset.ERASED_KINDS)
         self.assertIn(baseline.SCAN, patient_context_reset.ERASED_KINDS)
+        self.assertIn(baseline.CHUNK, patient_context_reset.ERASED_KINDS)
         self.assertNotIn(baseline.EXTRACTION, patient_context_reset.ERASED_KINDS)
 
     def test_quality_refusal_keeps_history_but_never_shows_it(self):
@@ -181,6 +184,18 @@ class InferenceContinuity(unittest.TestCase):
                 self.assertEqual(self.rows(state.KIND), original)
                 self.assertFalse(self.rows(baseline.OVERVIEW))
 
+    def test_later_write_cannot_remove_the_already_retained_original(self):
+        self.overview("first")
+        self.overview("second")
+        copy = self.rows(baseline.OVERVIEW)
+        current = self.rows(state.KIND)
+        self.db.execute(f"""CREATE TEMP TRIGGER synthetic_erase AFTER INSERT ON artifacts
+            WHEN NEW.kind='{state.KIND}' BEGIN DELETE FROM artifacts WHERE kind='{baseline.OVERVIEW}'; END""")
+        with self.assertRaisesRegex(RuntimeError, "inference_baseline_unverified"):
+            self.overview("third")
+        self.assertEqual(self.rows(baseline.OVERVIEW), copy)
+        self.assertEqual(self.rows(state.KIND), current)
+
     def test_scan_archives_only_completed_sources_and_counts_adoption_writes(self):
         expected = []
         for source in ("synthetic-1", "synthetic-2"):
@@ -197,3 +212,62 @@ class InferenceContinuity(unittest.TestCase):
                         expected.append(result_id)
         self.assertCountEqual(expected, [json.loads(row["meta"])["artifact_id"] for row in self.rows(baseline.SCAN)])
         self.assertEqual(len(self.rows(state.SCAN)), 4)
+
+    def _save_parts(self, n):
+        meta = {"source_sig": "b" * 64, "contract": {}, "source_occurrence": {"source_binding": "c" * 64}}
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            state._save_source_chunk_tx(self.ledger, 1, 1, 1, [0, 10],
+                [{"item": str(i)} for i in range(n)], meta)
+
+    def test_first_unit_is_retained_whole_when_the_number_of_parts_changes(self):
+        size = state.context_plan.MAX_SOURCE_FACTS
+        self._save_parts(size + 3)
+        original = self.rows(state.CHUNK)
+        self.assertEqual(len(original), 2)
+        self._save_parts(size * 2 + 1)
+        self._save_parts(0)
+        self.assertEqual(len(self.rows(state.CHUNK)), 1)
+        archived = self.rows(baseline.CHUNK)
+        self.assertCountEqual([(json.loads(row["meta"])["artifact_id"], row["content"]) for row in archived],
+                              [(row["artifact_id"], row["content"]) for row in original])
+
+    def test_retired_local_unit_survives_replay_with_its_original_metadata(self):
+        self._save_parts(state.context_plan.MAX_SOURCE_FACTS + 1)
+        original = self.rows(state.CHUNK)
+        key = json.loads(original[0]["meta"])["unit_key"]
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            state._retire_local_unit_tx(self.ledger, 1, key)
+        self.assertTrue(all(json.loads(row["meta"])["invalidated"] for row in self.rows(state.CHUNK)))
+        self._save_parts(1)
+        self.assertEqual(len(self.rows(state.CHUNK)), 1)
+        self.assertCountEqual(
+            [(json.loads(row["meta"])["meta"], row["content"]) for row in self.rows(baseline.CHUNK)],
+            [(row["meta"], row["content"]) for row in original])
+
+    def test_rescan_invalidation_is_fenced_before_new_rows_are_promoted(self):
+        self._save_parts(1)
+        chunk, = self.rows(state.CHUNK)
+        old = {"complete": True, "dropped": {"invalid": 1}}
+        meta = {"source_key": 1, "model": "synthetic"}
+        with self.db:
+            scan_id = state._replace(self.ledger, state.SCAN, 1, old, meta, 1)
+        original, = self.rows(state.SCAN)
+        key = json.loads(chunk["meta"])["chunk_key"]
+        sig = state._digest([state._digest([key, chunk["content"]])])
+        result = {"complete": True, "audited": True, "base_chunks_sig": sig}
+        unit = SimpleNamespace(ledger=self.ledger, pid=1, source={"message_id": 1, "body_length": 10},
+            result=result, snapshot={"route": {}}, meta=meta, rescan_signal_key="synthetic")
+        hidden = [(0, chunk["content"], json.loads(chunk["meta"]))]
+        self.enterContext(patch.object(save, "_active_scan_row", return_value=(scan_id, old, meta)))
+        self.enterContext(patch.object(save.context_artifacts, "original_rows", return_value=[chunk]))
+        self.enterContext(patch.object(save.patient_context_refresh_sources, "_rescan_chunk_entries", return_value=hidden))
+        count, before = [0], self.db.total_changes
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.assertTrue(save._promote_rescan_tx(unit, result, count)[-1])
+        self.assertEqual(self.db.total_changes - before, count[0])
+        self.check_copy(original, baseline.SCAN)
+        self.check_copy(chunk, baseline.CHUNK)
+        self.assertTrue(json.loads(self.rows(state.SCAN)[0]["meta"])["invalidated"])

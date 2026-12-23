@@ -415,6 +415,28 @@ def _retain_result_tx(db, kind, pid, rows):
     return None
 
 
+def _retain_chunks_tx(db, pid, rows):
+    """Save all parts of a displaced source unit, including facts beyond the scan's preview."""
+    grouped = {}
+    for row in rows:
+        meta = loads_dict(row["meta"]) or {}
+        if row["kind"] != CHUNK or meta.get("invalidated"):
+            continue
+        slot = _digest([meta.get("source_key"), meta.get("unit_key") or meta.get("chunk_key")])
+        grouped.setdefault((row["message_id"], slot), []).append(row)
+    return [witness for (_, slot), group in grouped.items()
+            for witness in inference_baseline.retain_group_tx(db, inference_baseline.CHUNK, pid, group, slot=slot)]
+
+
+def _retain_source_tx(db, pid, rows):
+    witnesses = _retain_chunks_tx(db, pid, rows)
+    for row in rows:
+        if row["kind"] == SCAN:
+            if witness := _retain_result_tx(db, SCAN, pid, [row]):
+                witnesses.append(witness)
+    return witnesses
+
+
 def _replace(ledger, kind, pid, content, meta, mid=None, *, write_count=None, keep=None):
     """Write the row in place of the current rows of its slot; ``keep`` names one row to leave."""
     # Linked summaries have no messages row; their checkpoint is patient-scoped.
@@ -438,10 +460,23 @@ def _replace(ledger, kind, pid, content, meta, mid=None, *, write_count=None, ke
     if write_count is not None:
         if deleted.rowcount < 0:
             raise ValueError("patient_context_source_adoption_changed")
-        write_count[0] += deleted.rowcount + 1 + int(witness is not None)
+        write_count[0] += deleted.rowcount + 1 + int(witness is not None and witness["inserted"])
     elif not _adoption_artifact_matches(ledger.db, artifact_id, kind, pid, mid, content, meta):
         raise RuntimeError("patient_context_write_unverified")
     return artifact_id
+
+
+def _retire_source_tx(db, pid, scope, params):
+    """Preserve the original rows before retirement changes their metadata."""
+    if not db.in_transaction:
+        raise RuntimeError("patient_context_source_transaction_required")
+    rows = db.execute("SELECT * FROM artifacts " + scope + " ORDER BY artifact_id DESC", params).fetchall()
+    witnesses = _retain_source_tx(db, pid, rows)
+    changed = db.execute("UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true')) " + scope, params)
+    if changed.rowcount != len(rows):
+        raise RuntimeError("patient_context_write_unverified")
+    for witness in witnesses:
+        inference_baseline.verify_tx(db, witness)
 
 
 def _retire_cloud_scan_tx(ledger, pid, mid, source_key, source_sig):
@@ -449,16 +484,13 @@ def _retire_cloud_scan_tx(ledger, pid, mid, source_key, source_sig):
 
     Local work replaced their paid requests, so their receipts can never verify again. The
     rows stay as invalidated history, like the scan rows of a source that changed."""
-    if not ledger.db.in_transaction:
-        raise RuntimeError("patient_context_source_transaction_required")
-    ledger.db.execute(
-        "UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true')) "
+    scope = (
         "WHERE kind IN (?,?) AND project_id=? AND message_id IS ? AND "
         + current_meta_pred("meta", target=CURRENT_VERSION)
         + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key') IS ? "
         "AND json_extract(meta,'$.source_sig') IS ? AND json_type(meta,'$.provider')='object' "
-        "AND json_extract(meta,'$.invalidated') IS NOT 1 END",
-        (SCAN, CHUNK, pid, mid or None, source_key, source_sig))
+        "AND json_extract(meta,'$.invalidated') IS NOT 1 END")
+    _retire_source_tx(ledger.db, pid, scope, (SCAN, CHUNK, pid, mid or None, source_key, source_sig))
 
 
 def _retire_local_unit_tx(ledger, pid, unit_key):
@@ -466,14 +498,11 @@ def _retire_local_unit_tx(ledger, pid, unit_key):
 
     A local unit is free to run again. The rows stay as invalidated history until the unit's
     next save replaces every row of its key (:func:`_save_source_chunk_tx`)."""
-    if not ledger.db.in_transaction:
-        raise RuntimeError("patient_context_source_transaction_required")
-    ledger.db.execute(
-        "UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true')) "
+    scope = (
         "WHERE kind=? AND project_id=? AND " + current_meta_pred("meta", target=CURRENT_VERSION)
         + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.unit_key') IS ? "
-        "AND json_type(meta,'$.provider') IS NULL AND json_extract(meta,'$.invalidated') IS NOT 1 END",
-        (CHUNK, pid, unit_key))
+        "AND json_type(meta,'$.provider') IS NULL AND json_extract(meta,'$.invalidated') IS NOT 1 END")
+    _retire_source_tx(ledger.db, pid, scope, (CHUNK, pid, unit_key))
 
 
 def _save_source_chunk_tx(ledger, pid, mid, source_key, chunk_span, facts, meta):
@@ -489,9 +518,11 @@ def _save_source_chunk_tx(ledger, pid, mid, source_key, chunk_span, facts, meta)
         + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.unit_key') END=?", (CHUNK, pid, unit_key))]
     loss_snapshot = dependency_loss.capture_tx(ledger.db, pid, mid, artifact_ids=replaced_ids,
         **({"source_key": source_key} if isinstance(source_key, str) else {})) if replaced_ids else None
-    ledger.db.execute("DELETE FROM artifacts WHERE kind=? AND project_id=? AND "
+    displaced = ledger.db.execute("DELETE FROM artifacts WHERE kind=? AND project_id=? AND "
         + current_meta_pred("meta", target=CURRENT_VERSION)
-        + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.unit_key') END=?", (CHUNK, pid, unit_key))
+        + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.unit_key') END=? RETURNING *",
+        (CHUNK, pid, unit_key)).fetchall()
+    witnesses = _retain_chunks_tx(ledger.db, pid, displaced)
     replacement_ids = []
     for part in range(parts):
         replacement_ids.append(_replace(ledger, CHUNK, pid,
@@ -500,6 +531,8 @@ def _save_source_chunk_tx(ledger, pid, mid, source_key, chunk_span, facts, meta)
             {**meta, "unit_key": unit_key, "chunk_key": _digest([unit_key, part])}, mid))
     if loss_snapshot is not None:
         dependency_loss.record_tx(ledger.db, loss_snapshot, replacement_ids=replacement_ids)
+    for witness in witnesses:
+        inference_baseline.verify_tx(ledger.db, witness)
     return replacement_ids
 
 
