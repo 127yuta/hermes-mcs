@@ -1530,6 +1530,7 @@ async function checkScreenRegistryAndHash() {
   await run("initHomecare()");
   assert.equal(run("hc.mode"), "office");
   sandbox.location.hash = "";
+  sandbox.api = realApi;
 }
 
 module.exports = [

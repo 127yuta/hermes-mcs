@@ -3218,6 +3218,7 @@ async function initHomecare() {
   try {
     const sent = Date.now();
     const session = await api("session");
+    if (closingSession) return;
     hc.csrf = session.csrf; hc.enabled = session.homecare; hc.routes = session.routes; hc.resident = session.resident; hc.user = session.user; hc.login = session.login;
     hc.visitMap = session.visit_map === true;
     hc.routeState = session.route_state;
@@ -3233,6 +3234,8 @@ async function initHomecare() {
       hc.personalViewer = session.personal_viewer;
       hc.device = session.device || null;
       watchResidentSession(sent);
+      // On a shared workstation the initial idle limit can close and clear the document immediately.
+      if (closingSession) return;
     }
     const tools = $("viewer-tools");
     tools.hidden = !(hc.readOnly && hc.resident && hc.user);
@@ -3336,6 +3339,7 @@ async function initHomecare() {
       } else await opening;
     }
   } catch (error) {
+    if (closingSession) return;
     patientUnavailable("画面を開けませんでした", "「更新」で読み直してください。");
     fail(error);
   }

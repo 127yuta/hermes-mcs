@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "認証画面に戻る途中で起きる起動エラーを修正",
+  "summary": "共用端末で起動時に職員認証が必要になったとき、閉じたケアボードの読み込みを止めます。認証画面への移動中に古い画面を更新しようとして起きるエラーを防ぎます。",
+  "upgrade": "更新後にケアボードを開き直してください。新しい設定は不要です。",
+  "details": ["端末をロックする条件や時間、職員認証の手順は変わりません。"],
+  "refs": ["mcs/views/local_chat/homecare.js", "mcs/views/local_chat/resident_session.js"]
+}
