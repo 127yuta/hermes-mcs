@@ -2295,6 +2295,36 @@ async function checkTenantCollabAndNotifications() {
       const previousApi = sandbox.api;
       const fresh = id => ({notification_id: id, recipient_staff_id: 2, category: "message",
         severity: "normal", title: "合成の通知" + id, read: false});
+      // A one-row continuation may contain only a new, lower-priority notice.
+      // Continue to the previous boundary without scanning older informational items.
+      {
+        const previous = [{...fresh(90), severity: "urgent"}, {...fresh(89), severity: "important"}, fresh(88)];
+        const older = Array.from({length: 12}, (_, i) => ({...fresh(80 - i), severity: "info"}));
+        const request = run("notificationPage");
+        const load = async items => {
+          let requests = 0;
+          sandbox.api = async (path, {before, limit}) => {
+            requests++;
+            const start = Number(before || 0), end = start + limit;
+            return {items: items.slice(start, end), next_before: end < items.length ? String(end) : null};
+          };
+          const page = await request({notificationExpanded: true}, {actor: 2, mode: "all", sort: "severity",
+            previous, current: () => true, query: "", limit: 2});
+          return [Array.from(page.items, item => item.notification_id), requests];
+        };
+        const first = [...previous.slice(0, 2), fresh(99)];
+        const [ids, requests] = await load([...first, previous[2], ...older]);
+        assert.deepEqual(ids, [90, 89, 99, 88]);
+        assert.equal(requests, 3);
+        const [removed, reads] = await load([...first, ...older]);
+        assert.deepEqual(removed, [90, 89, 99, 80]);
+        assert.equal(reads, 3, "a removed tail must not load the entire history");
+        const burst = Array.from({length: 35}, (_, i) => fresh(150 - i));
+        const [expanded, length] = await load([...previous.slice(0, 2), ...burst, previous[2], ...older]);
+        assert.equal(expanded.indexOf(88), 37);
+        assert.ok(length < 10, "a burst should not require one request per new notice");
+        await assert.rejects(load([previous[1], previous[0], previous[2]]), /並び順/);
+      }
       for (const drawer of [false, true]) {
         const notices = [85, 84, 83, 82, 81].map(fresh);
         let invalid = false;
@@ -2436,6 +2466,37 @@ async function checkTenantCollabAndNotifications() {
 }
 function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
 
+async function checkNotificationPaginationFocus() {
+  const makeMoreButton = vm.runInContext("notificationMoreButton", sandbox);
+  const previousFocus = document.activeElement;
+  const other = document.createElement("button");
+  try {
+    for (const moved of [null, "focusin", "pointerdown"]) {
+      const watched = () => ["focusin", "pointerdown"].map(type => listeners[type]?.length || 0);
+      const prior = watched();
+      const next = document.createElement("button");
+      let finish;
+      const more = makeMoreButton("newest", () => new Promise(resolve => {finish = resolve;}));
+      more.focus();
+      const loading = more.onclick();
+      if (moved) {
+        if (moved === "focusin") other.focus();
+        for (const listener of listeners[moved] || []) listener({type: moved, target: other});
+      }
+      // The browser falls back to body when the focused control disappears.
+      document.activeElement = document.body;
+      finish(next);
+      await loading;
+      assert.deepEqual(watched(), prior, "listeners are released after each request");
+      assert.ok(document.activeElement === (moved ? document.body : next),
+        moved ? "a transient focus move cancels the handoff" : "focus moves to the first added item");
+    }
+  } finally {
+    document.activeElement = previousFocus;
+  }
+}
+
 module.exports = [
+  direct(checkNotificationPaginationFocus),
   direct(checkTenantCollabAndNotifications),
 ];

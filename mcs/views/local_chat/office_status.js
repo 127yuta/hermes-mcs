@@ -343,7 +343,12 @@ function modelObservationPanel(current, {path, title, action, loading, failed, t
   const replace = render => {
     if (!selected()) return;
     open = body.querySelector("details")?.open ?? open;
+    // Rendering can detach and reinsert a provider's existing controls.
+    const active = document.activeElement, held = body.contains(active);
     body.replaceChildren(...render());
+    if (held && body.contains(active) && !active.hidden && document.activeElement === document.body) {
+      active.focus({preventScroll: true});
+    }
   };
   const load = async () => {
     if (!selected()) return;

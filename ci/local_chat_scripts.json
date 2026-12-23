@@ -134,6 +134,7 @@
     "timeFormats",
     "visibleListAnchor",
     "waitingBand",
+    "watchActionFocus",
     "watchVisibleArea",
     "workspaceFetch",
     "workspaceRequest"
@@ -2139,7 +2140,8 @@
      "csrfPost",
      "el",
      "reviewAction",
-     "reviewField"
+     "reviewField",
+     "watchActionFocus"
     ],
     "app.js": [
      "focusReadingStart"
@@ -4804,6 +4806,7 @@
     "NOTIF_MAX_BACKOFF_MS",
     "NOTIF_POLL_MS",
     "NOTIF_SEVERITIES",
+    "NOTIF_SEVERITY_RANK",
     "NOTIF_SORTS",
     "NOTIF_TAB_DEDUP_MS",
     "TASK_TEMPLATES",
@@ -4828,6 +4831,7 @@
     "closeNotifDrawer",
     "collabStaff",
     "collabStaffNames",
+    "compareNotifications",
     "computeNotifPollDelayMs",
     "computeSnoozeTarget",
     "deferNotificationRefresh",
@@ -4894,7 +4898,8 @@
      "reviewAction",
      "reviewField",
      "setModal",
-     "visibleListAnchor"
+     "visibleListAnchor",
+     "watchActionFocus"
     ],
     "app.js": [
      "api",

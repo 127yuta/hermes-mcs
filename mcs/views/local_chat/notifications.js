@@ -16,6 +16,7 @@ const NOTIF_CATEGORIES = {
 };
 
 const NOTIF_SEVERITIES = new Map([["urgent", "緊急"], ["important", "重要"], ["normal", "通常"], ["info", "情報"]]);
+const NOTIF_SEVERITY_RANK = new Map([...NOTIF_SEVERITIES.keys()].map((key, index) => [key, index]));
 const NOTIF_SORTS = new Map([["newest", "新しい順"], ["oldest", "古い順"], ["severity", "重要度順"]]);
 
 function notificationBadge(item, meta) {
@@ -980,6 +981,16 @@ function deferNotificationRefresh(list, refresh, revision) {
   return true;
 }
 
+// Match the server cursor order: highest severity first, newest ID first on ties.
+function compareNotifications(left, right, sort) {
+  if (sort === "severity") {
+    const rank = item => NOTIF_SEVERITY_RANK.get(item.severity) ?? NOTIF_SEVERITY_RANK.get("info");
+    const difference = rank(left) - rank(right);
+    if (difference) return difference;
+  }
+  return sort === "oldest" ? left.notification_id - right.notification_id : right.notification_id - left.notification_id;
+}
+
 function notificationRows(data, actor, {sort = "newest"} = {}) {
   if (!Array.isArray(data?.items)) {
     throw new Error("通知の宛先を照合できませんでした。");
@@ -992,10 +1003,8 @@ function notificationRows(data, actor, {sort = "newest"} = {}) {
       throw new Error("通知の宛先を照合できませんでした。");
     }
     seen.add(item.notification_id);
-    if (index > 0) {
-      const prevId = data.items[index - 1].notification_id;
-      if (sort === "newest" && item.notification_id >= prevId) throw new Error("通知の宛先を照合できませんでした。");
-      if (sort === "oldest" && item.notification_id <= prevId) throw new Error("通知の宛先を照合できませんでした。");
+    if (index && compareNotifications(data.items[index - 1], item, sort) >= 0) {
+      throw new Error("通知の並び順を照合できませんでした。");
     }
   }
   return data.items;
@@ -1036,13 +1045,15 @@ async function notificationPage(list, {actor, mode, category, severity, query, s
   if (before) {
     const seen = new Set(previous.map(idOf));
     const newlyAdded = fetched.filter(item => !seen.has(idOf(item)));
-    return {data, items: previous.concat(newlyAdded), newlyAdded, cursor};
+    const items = notificationRows({items: previous.concat(newlyAdded)}, actor, {sort});
+    return {data, items, newlyAdded, cursor};
   }
   if (list.notificationExpanded && previous.length && cursor) {
+    const tail = previous.at(-1);
     cursor = await refillLoadedRange(fetched, cursor, previous.map(idOf), idOf, async (before, limit) => {
       const next = await read({...params, before, limit});
       return current() ? {items: notificationRows(next, actor, {sort}), next_before: next.next_before} : null;
-    });
+    }, item => compareNotifications(item, tail, sort) > 0);
     if (!current()) return null;
     notificationRows({items: fetched}, actor, {sort}); // Also check order and duplicates across page boundaries.
   }
@@ -1621,12 +1632,16 @@ function notificationMoreButton(sort, load) {
   const button = el("button", null, "load-more", el("span", label), {type: "button"});
   button.onclick = async () => {
     if (button.disabled || !button.isConnected) return;
-    const focused = document.activeElement === button;
-    setButtonBusy(button, true, "読み込み中…");
-    const next = await load({append: true, moreBtn: button});
-    if (!button.onclick) return; // A newer refresh has retired this cursor.
-    if (button.isConnected) setButtonBusy(button, false);
-    if (!focused || (document.activeElement !== button && document.activeElement !== document.body)) return;
+    const finishFocus = document.activeElement === button && watchActionFocus(button);
+    let next, follow;
+    try {
+      setButtonBusy(button, true, "読み込み中…");
+      next = await load({append: true, moreBtn: button});
+    } finally {
+      follow = finishFocus && finishFocus();
+      if (button.isConnected && button.onclick) setButtonBusy(button, false);
+    }
+    if (!follow || !button.onclick) return;
     const target = next || button;
     if (target.isConnected) target.focus();
   };
