@@ -40,7 +40,12 @@ _SYMPTOM_PREDICATE = re.compile(
     r"(?:は|が|も)?(?:あり(?:ます|ました)?|なし|ありません(?:でした)?|ない|してい(?:る|た|ます|ました)|した|しました)")
 _STATED_RECORD = re.compile(rf"(?:{_SYMPTOM_PREDICATE.pattern})?(?:(?:の|との|という){reports.RECORD})?")
 _CONJUNCTION = re.compile(reports.CONJUNCTION)
-_IMPLICIT_CORRECTION = re.compile(r"(?:い|し|いたし)?(?:です|でした|ます|ました|た)?[。！!\s]*")
+_COMMA = re.compile(r"[、,，]")
+_CHANGE_CONDITION = re.compile(
+    r"[ \t　]*(?:今後|その後|もし)?(?:(?:状態|症状|体調)(?:に|の|が))?"
+    r"(?:(?:変化|異変)(?:が|は)?(?:あれば|あったら|あった(?:場合|とき|時)(?:は|には)?)"
+    r"|(?:変わっ|悪化し|急変し)(?:たら|た(?:場合|とき|時)(?:は|には)?))"
+    r"[、, \t　]*(?:至急|すぐに?)?ご?")
 _CONFIRMED_RESOLUTION = re.compile(
     rf"\s*(?:を|が|は)?確認(?:しました|した|できました|できた|済み(?:です)?)\s*"
     rf"(?=$|{reports.CLAUSE_BREAK}|(?:[」』]\s*)?{reports.REPORT_REFERENCE.pattern})")
@@ -159,15 +164,26 @@ def _sentence_start(body, at):
 def _observation_axes(body, start, end):
     """Keep a question or plan about the next action out of a completed observation."""
     axes = clinical_scope.source_axes(body, start, end, axis_version=12)
-    if axes[1] in ("current", "past"):
-        return axes
     # The first が in 発熱が続いていますが is a particle. Split only after
     # a complete predicate, retaining the original owner, time and conditions.
-    for link in _CONJUNCTION.finditer(body, end, _assertion_end(body, end)):
+    limit = _assertion_end(body, end)
+    comma = _COMMA.search(body, end, limit)
+    clause_end = comma.start() if comma else limit
+    for link in _CONJUNCTION.finditer(body, end, clause_end):
         stop = link.start()
-        if (clinical_scope._TARGET_PREDICATE.fullmatch(body, end, stop)
+        if not (clinical_scope._TARGET_PREDICATE.fullmatch(body, end, stop)
                 or _SYMPTOM_PREDICATE.fullmatch(body, end, stop)):
-            return clinical_scope.source_axes(body[:stop], start, end, axis_version=12)
+            continue
+        if axes[1] == "conditional" or clinical_scope._has_condition(body, link.end(), clause_end):
+            # A condition can govern both findings (発熱があるが咳はない場合).
+            # Split only an independent change trigger directly tied to a request.
+            condition = _CHANGE_CONDITION.match(body, link.end(), limit)
+            if not condition or not any(cue.match(body, condition.end(), limit)
+                                        for cue in requests._REQUEST_CUES.values()):
+                return axes[0], "conditional"
+        if axes[1] in ("current", "past"):
+            return axes
+        return clinical_scope.source_axes(body[:stop], start, end, axis_version=12)
     return axes
 
 
@@ -220,10 +236,12 @@ def _named_target(body, claim, text, offset, *, inline=False):
 def _withdrawal_matches(body, claim, match, *, adjacent):
     """A named object takes precedence over mere proximity to a cancellation."""
     sentence, offset = match[0].rstrip(), match.start()
-    if adjacent and (projection._FOLLOWING_RETRACTION.match(sentence)
-                     or claim.item.get("subject") == "patient" and _OTHER_OWNER.fullmatch(sentence)):
+    if adjacent and claim.item.get("subject") == "patient" and _OTHER_OWNER.fullmatch(sentence):
         return True
+    following = adjacent and projection._FOLLOWING_RETRACTION.match(sentence)
     for target, after in reports.withdrawal_targets(sentence):
+        if following and after <= following.end():
+            return True
         reference = _INLINE_REFERENCE.search(target)
         if reference:
             if _named_target(body, claim, target[:reference.start()].rstrip(), offset, inline=True):
@@ -235,7 +253,7 @@ def _withdrawal_matches(body, claim, match, *, adjacent):
             tail = sentence[after:].lstrip("、,：: ")
             at = offset + len(sentence) - len(tail)
             if (_named_target(body, claim, tail.removesuffix("です"), at)
-                    or adjacent and _IMPLICIT_CORRECTION.fullmatch(tail)):
+                    or adjacent and reports.implicit_withdrawal(tail)):
                 return True
             if adjacent and claim.section == "meds" and re.match(r"内服|服用|投与|継続|中止|用量", tail):
                 return True

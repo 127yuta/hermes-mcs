@@ -6,6 +6,44 @@ import extract_validation
 
 
 class VitalComparison(unittest.TestCase):
+    def test_disclaimed_readings_neither_ground_nor_compete_with_the_patient_reading(self):
+        readings = {"bt": 36.5}
+        current = "本人の体温３６．５℃。"
+        for quote in ("「本人の体温36.5℃、記載は誤りです」", "「本人の体温36.5℃。記載は誤りです」",
+                      "『本人の体温36.5℃』", "「本人の体温36.5℃、食事済み」", "「本人の体温37.5℃。」"):
+            for report in ("との報告はありません。", "との報告を待っています。",
+                           "との報告がありました。その報告を撤回します。"):
+                unconfirmed = quote + report
+                with self.subTest(unconfirmed=unconfirmed):
+                    review, = review_vitals(unconfirmed, readings)
+                    self.assertEqual((review.decision, review.reason, review.candidate),
+                                     ("hold", "value_or_label", None))
+                    self.assertFalse(review_vitals(unconfirmed, {}))
+                    for body in (current + unconfirmed, unconfirmed + current):
+                        self.assertEqual(review_vitals(body, readings)[0].decision, "supported")
+                    for other in ("母の体温36.5℃。", "昨日の体温36.5℃。", "本人の体温36.5mg。"):
+                        self.assertEqual(review_vitals(unconfirmed + other, readings)[0].decision, "hold")
+
+        received = "「本人の体温36.5℃」との報告がありました。"
+        self.assertEqual(review_vitals(received, readings)[0].decision, "supported")
+        self.assertEqual(review_vitals(current + received, readings)[0].reason, "ambiguous")
+        for other in ("母の体温36.5℃", "昨日の体温36.5℃", "本人の体温36.5mg", "本人の体温36.5℃、記載は誤りです"):
+            with self.subTest(other=other):
+                self.assertEqual(review_vitals(f"「{other}」との報告がありました。", readings)[0].decision, "hold")
+        pressure = "「血圧１３２／８０mmHg」との報告はありません。本人の血圧132/80mmHg。"
+        self.assertEqual(review_vitals(pressure, {"sbp": 132, "dbp": 80})[0].decision, "supported")
+
+    def test_bare_withdrawal_applies_only_immediately_after_the_report(self):
+        for gap in ("", "食事を終えました。"):
+            report = "体温36.5℃。" + gap + "「体温は誤り」との報告がありましたが、"
+            for tail, expected in (("撤回します。", "supported"), ("撤回しません。", "hold"),
+                                   ("撤回してください。", "hold"), ("訪問を撤回します。", "hold"),
+                                   ("訪問を予定しました。撤回します。", "hold"), ("別の報告がありました。撤回します。", "hold"),
+                                   ("その報告を撤回したとの連絡がありました。", "supported"),
+                                   ("その報告を撤回するとの連絡を待っています。", "hold")):
+                with self.subTest(gap=gap, tail=tail):
+                    self.assertEqual(review_vitals(report + tail, {"bt": 36.5})[0].decision, expected)
+
     def test_report_predicate_governs_the_whole_quoted_correction(self):
         for gap in ("", "食事を終えました。"):
             base = "脈拍72回/分。体温36.5℃。" + gap

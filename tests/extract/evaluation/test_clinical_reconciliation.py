@@ -50,11 +50,19 @@ class ClinicalReview(unittest.TestCase):
         item = dict(text="発熱", status="ongoing", subject="patient", negated=False, evidence=first)
         correction = "先ほどの発熱の記載は誤りです。"
         conditions = ("発熱したら連絡してください。", "発熱した場合は、看護師に連絡してください。",
+                      "本人に発熱があるが咳はない場合は連絡してください。",
+                      "発熱がありますが咳がなければ連絡をお願いします。",
+                      "本人に発熱があるけれど咳はないときは連絡してください。",
+                      "発熱があるが咳はない場合は変化があれば連絡してください。",
+                      "もし発熱がありますが変化があれば連絡してください。",
                       "発熱していますか？", "明日発熱の有無を確認予定です。",
                       "発熱したら連絡してください。発熱していますか？",
                       "発熱の有無を確認してください。", "発熱との報告を待っています。",
                       "発熱時のみ連絡してください。", "発熱はありますか。", "発熱の報告待ちです。")
         observations = ("本人は昨日発熱していました。", "本人に発熱がありますので連絡してください。",
+                        "本人は発熱が続いていますが変化があれば連絡してください。",
+                        "本人は発熱していますが状態に変化があったらご連絡ください。",
+                        "本人には発熱がありますが症状が変わった場合は連絡をお願いします。",
                         "本人に発熱があります。発熱したら連絡してください。",
                         "発熱はありますから連絡してください。", "発熱との報告を受けました。", "発熱はありません。")
         for middle in conditions + observations:
@@ -107,6 +115,28 @@ class ClinicalReview(unittest.TestCase):
                         self.assertIn("status", result.reasons)
                     else:
                         self.assertEqual(result.decision, "supported")
+
+    def test_a_reported_withdrawal_needs_its_own_confirmation(self):
+        first = "本人は発熱しています。"
+        item = dict(text="発熱", status="ongoing", subject="patient", negated=False, evidence=first)
+        valid = ("その報告を撤回します。", "その報告を撤回したとの連絡がありました。",
+                 "その報告を撤回しました、との連絡がありました。", "その報告は誤りでした。",
+                 "「その報告を撤回します」との連絡を受けました。", "その報告が誤りだったとの報告を受けました。")
+        pending = ("その報告を撤回するとの連絡を待っています。", "その報告を撤回したという報告はありません。",
+                   "その報告を撤回します、との連絡を待っています。", "その報告は誤りです、との報告を待っています。",
+                   "その報告の撤回について確認中です。", "その報告を撤回したか確認してください。",
+                   "その報告を撤回しましたとの連絡は未着です。", "その報告が誤りだったとの報告を待っています。",
+                   "その報告を撤回するようお願いしました。", "その報告を撤回しません。",
+                   "その報告を撤回したとの連絡がありましたか？", "その報告を撤回してください。")
+        for gap in ("", "経過を見ます。"):
+            for tail in valid + pending:
+                body = first + "解熱を確認したとの報告がありました。" + gap + tail
+                with self.subTest(gap=gap, tail=tail):
+                    result, = (x for x in compare(body, {"symptoms": [item]}).assertions if x.section == "symptoms")
+                    if tail in valid:
+                        self.assertEqual(result.decision, "supported")
+                    else:
+                        self.assertIn("status", result.reasons)
 
     def test_a_quoted_resolution_requires_an_affirmed_report(self):
         first = "本人は発熱しています。"

@@ -20,7 +20,18 @@ STATEMENT = re.compile(rf"[^{STOPS}\s][^{STOPS}]*[?？]?")
 _WITHDRAWN = re.compile(r"取り?消|とりけ|撤回|白紙|見送|取り?やめ|とりやめ|誤記|訂正|誤り|間違|実際に?は")
 _UNCONFIRMED = re.compile(
     r"\s*(?:し|する?|され|い|って)?(?:は|が|を)?(?:では|じゃ|して|て)?"
-    r"(?:ない|ません|ありません|いない|いません|不要|予定|検討|未定|かどうか|かもしれ|(?:です|でした|ます|ました)か)")
+    r"(?:ない|ません|ありません|いない|いません|不要|予定|検討|未定|かどうか|かもしれ|(?:です|でした|ます|ました)か"
+    r"|ください|下さい|ほしい|欲しい|お願い|依頼|よう(?:に|お願い|依頼))")
+_WITHDRAWAL_END = (r"(?:い?(?:です|でした|である|だ|だった)?|する|(?:し|いたし|され)(?:ます|ました|た|ている|ています)?"
+                   r"|った|っていま(?:す|した)|があり(?:ます|ました))")
+_ATTRIBUTED_WITHDRAWAL = re.compile(
+    rf"{_WITHDRAWAL_END}[ \t　]*(?:[」』][ \t　]*)?(?:[、,][ \t　]*)?(?:{REPORT_REFERENCE.pattern}|の(?:報告|連絡))")
+_DIRECT_WITHDRAWAL = re.compile(rf"{_WITHDRAWAL_END}[ \t　]*(?=$|{CLAUSE_BREAK})")
+
+
+def implicit_withdrawal(tail):
+    """An omitted object is meaningful only for a complete, unqualified withdrawal."""
+    return _DIRECT_WITHDRAWAL.fullmatch(tail.lstrip("、,：: ")) is not None
 
 
 def withdrawal_targets(sentence):
@@ -30,17 +41,28 @@ def withdrawal_targets(sentence):
     for marker in _WITHDRAWN.finditer(sentence):
         if _UNCONFIRMED.match(sentence, marker.end()):
             continue
-        target = re.sub(r"(?:について|を|は|も|が|の|に)$", "", sentence[:marker.start()].rstrip())
-        yield target.rstrip(), marker.end()
+        # 撤回するとの連絡を待っています describes an expected message.
+        # Check the outer predicate locally without recursively following reports.
+        report = _ATTRIBUTED_WITHDRAWAL.match(sentence, marker.end())
+        if report and not _REPORT_RECEIVED.match(sentence, report.end()):
+            continue
+        target = re.sub(r"(?:について|を|は|も|が|の|に)$", "", sentence[:marker.start()].rstrip()).rstrip()
+        if (not report and _REPORT_BACK_REFERENCE.fullmatch(target.lstrip("「『"))
+                and not _DIRECT_WITHDRAWAL.match(sentence, marker.end())):
+            continue
+        yield target, marker.end()
 
 
 def _report_withdrawn(text, start):
     """A request for contact cannot change the referent of その報告. Another receipt can."""
-    for statement in STATEMENT.finditer(text, start):
+    for index, statement in enumerate(STATEMENT.finditer(text, start)):
         sentence = statement[0].rstrip()
-        if _REPORT_BACK_REFERENCE.match(sentence) and any(
-                _REPORT_BACK_REFERENCE.fullmatch(target) for target, _ in withdrawal_targets(sentence)):
-            return True
+        if index == 0 or _REPORT_BACK_REFERENCE.match(sentence.lstrip("「『")):
+            for target, after in withdrawal_targets(sentence):
+                if _REPORT_BACK_REFERENCE.fullmatch(target.lstrip("「『")):
+                    return True
+                if index == 0 and not target and implicit_withdrawal(sentence[after:]):
+                    return True
         if any(not noun["same"] and _REPORT_RECEIVED.match(sentence, noun.end())
                for noun in _REPORT_NOUN.finditer(sentence)):
             break
