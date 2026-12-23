@@ -1,0 +1,81 @@
+"""Every fixed code the homecare ledger raises is either shown to the browser or listed here as withheld."""
+import ast
+from pathlib import Path
+import re
+
+import homecare_api
+import homecare_catalog
+
+HOMECARE = Path(__file__).resolve().parents[2] / "mcs" / "homecare"
+_CODE = re.compile(r"[a-z][a-z0-9]*(_[a-z0-9]+)+")
+_RAISED = {"ValueError", "Conflict"}
+
+# Codes ``homecare_api.error_body`` turns into ``bad_request`` on purpose. A code the person at the screen can act
+# on belongs in ``homecare_api.ERRORS`` or in its module's ``Module.errors`` instead.
+WITHHELD = frozenset({
+    # a malformed request
+    "bad_arguments", "bad_notification_id", "bad_project", "bad_query", "bad_reason",
+    # sign-in, devices and passkeys: their own routes and commands answer, not error_body
+    "activity_invalid", "developer_login_invalid", "device_not_approved", "enrollment_expired", "enrollment_invalid",
+    "enrollment_login_mismatch", "enrollment_login_unset", "enrollment_not_first", "enrollment_staff_invalid",
+    "passkey_invalid", "passkey_limit", "passkey_recent_login", "passkey_required", "unknown_device",
+    # configuration and local data
+    "bad_route_data", "unknown_importer", "unknown_module", "unknown_system_actor",
+})
+
+
+def _codes(value):
+    """Only the two possible values are error codes, never a literal in the condition."""
+    if isinstance(value, ast.IfExp):
+        yield from _codes(value.body)
+        yield from _codes(value.orelse)
+    elif isinstance(value, ast.Constant) and isinstance(value.value, str) and _CODE.fullmatch(value.value):
+        yield value.value
+
+
+def raised_codes(tree):
+    """The code literals raised as ValueError or Conflict, with their lines. A code held in a variable is not seen."""
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and node.exc.args):
+            continue
+        name = getattr(node.exc.func, "id", None) or getattr(node.exc.func, "attr", None)
+        if name in _RAISED:
+            for code in _codes(node.exc.args[0]):
+                yield code, node.lineno
+
+
+def _raised():
+    found = {}
+    for path in sorted(HOMECARE.rglob("*.py")):
+        for code, line in raised_codes(ast.parse(path.read_text(encoding="utf-8"))):
+            found.setdefault(code, f"{path.relative_to(HOMECARE)}:{line}")
+    return found
+
+
+def _shown():
+    return homecare_api.ERRORS.union(*(module.errors for module in homecare_catalog.AVAILABLE.values()))
+
+
+def test_every_raised_code_is_shown_or_withheld_on_purpose():
+    """An unregistered code reaches the browser as ``bad_request``, so the text written for it never shows."""
+    shown = _shown()
+    forgotten = {code: where for code, where in _raised().items() if code not in shown | WITHHELD}
+    assert not forgotten
+
+
+def test_the_withheld_list_names_only_codes_still_raised_and_not_shown():
+    assert not WITHHELD - _raised().keys()
+    assert not WITHHELD & _shown()
+
+
+def test_the_scan_sees_both_branches_and_qualified_names():
+    source = ("def f(a):\n raise homecare_store.Conflict('one_code' if a else 'two_code')\n"
+              "def g():\n raise ValueError('three_code')\ndef h():\n raise RuntimeError('not_a_code')\n"
+              "def i():\n raise ValueError('a sentence')\n")
+    assert [code for code, _ in raised_codes(ast.parse(source))] == ["one_code", "two_code", "three_code"]
+
+
+def test_nested_choices_skip_condition_literals_and_dynamic_values():
+    source = ("raise ValueError(('one_code' if flag else 'two_code') if mode == 'not_a_code' "
+              "else ('three_code' if other else dynamic('not_a_code')))")
+    assert list(raised_codes(ast.parse(source))) == [("one_code", 1), ("two_code", 1), ("three_code", 1)]
