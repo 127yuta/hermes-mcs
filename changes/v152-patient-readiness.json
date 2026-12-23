@@ -6,6 +6,7 @@
   "details": [
     "読み取りの検査では、形式の確認に使うSQLiteのJSON演算子だけを追加で許可します。保存時に読み直して値が変わっていた場合や、版の値に不正な文字を含む場合は採用しません。"
   ],
+  "meaning_contract": "unchanged",
   "refs": [
     "mcs/patients/patient_readiness_witness.py",
     "mcs/core/inference_version.py",

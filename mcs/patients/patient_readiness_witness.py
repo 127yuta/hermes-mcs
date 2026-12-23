@@ -18,7 +18,6 @@ _FUNCTIONS = frozenset({
     'ltrim', 'max', 'min', 'nullif', 'printf', 'replace', 'round', 'rtrim',
     'substr', 'substring', 'sum', 'total', 'trim', 'typeof', 'unicode', 'upper', 'octet_length',
     'mcs_thin_fact_count',
-    '->',  # SQLite reports the JSON read operator used by version_has_nul_pred as a function.
 })
 _PRAGMAS = frozenset({'data_version', 'table_info', 'table_xinfo', 'table_list',
                       'index_list', 'index_info', 'index_xinfo', 'encoding', 'database_list'})
@@ -192,7 +191,8 @@ class Recording:
             allowed = database in (None, 'main', 'temp')
         elif action == sqlite3.SQLITE_FUNCTION:
             name = second.lower() if isinstance(second, str) else ''
-            if name not in _FUNCTIONS:
+            # SQLite also reports the JSON read operator used to inspect a version token here.
+            if name != '->' and name not in _FUNCTIONS:
                 self.fail()
             allowed = bool(name) and name != 'load_extension'
         elif action == sqlite3.SQLITE_PRAGMA:
