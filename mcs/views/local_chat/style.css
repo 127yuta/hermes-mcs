@@ -449,6 +449,7 @@ body[data-list-kind]:not([data-list-kind="none"]):not([data-directory]) .sheet-c
 
 #patient-form { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin: 0; position: relative; }
 .patient-search-box { flex: 1 1 min(100%, 12rem); min-width: 0; position: relative; display: flex; align-items: center; }
+#patient-moved { flex: 1 0 100%; margin: 4px 0; }
 #partial-id-option { display: flex; align-items: center; gap: 5px; min-height: 44px; cursor: pointer; color: var(--ink-2); font-size: var(--fs-sm); font-weight: 550; }
 #partial-id { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
 #partial-id-option:has(:checked) { color: var(--accent-ink); }

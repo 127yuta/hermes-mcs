@@ -166,6 +166,33 @@ async function checkPatientDirectory() {
   assert.match(content(visible()[3]), /MCS ID 104[\s\S]*患者情報/);
   assert.equal(list.querySelectorAll(".patient-room").length, 0, "no room shortcut on a directory row");
   assert.ok(visible().every(button => content(button).includes("患者情報")));
+  {
+    const [first, second] = visible(), notice = byId("patient-moved");
+    const down = row => list.listeners.pointerdown({target: row.firstElementChild});
+    const click = (row, detail = 1) => {
+      let prevented = false, stopped = false;
+      list.listeners.click({target: row.lastElementChild, detail,
+        preventDefault() {prevented = true;}, stopImmediatePropagation() {stopped = true;}});
+      assert.equal(prevented, stopped);
+      return stopped;
+    };
+    down(first);
+    list.listeners.pointerdown({target: second, isPrimary: false});
+    list.listeners.pointercancel({isPrimary: false});
+    assert.equal(click(second), true, "a touch must never open a different patient after a layout shift");
+    assert.equal(notice.hidden, false);
+    assert.equal(document.activeElement, notice);
+    down(second);
+    assert.equal(click(second), false, "a new press on the same row may reach another part of that button");
+    assert.equal(notice.hidden, true);
+    down(first);
+    assert.equal(click(first.cloneNode(true)), true, "a replaced row must be checked again even with identical text");
+    down(first);
+    assert.equal(click(second, 0), false, "a keyboard action does not inherit a previous touch");
+    down(first);
+    list.listeners.pointercancel({});
+    assert.equal(click(second), false, "cancelled scrolling leaves no pending press");
+  }
   const activity = waiting => content(sandbox.patientChoice({...rows[0], activity: {latest_at: 1793664600, waiting}}, true));
   assert.doesNotMatch(activity(0), /確認 0件/);
   assert.match(activity(null), /確認件数不明[\s\S]*最終投稿/);

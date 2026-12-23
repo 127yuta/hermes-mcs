@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "患者一覧をスクロールした直後に別の患者が開く問題を修正",
+  "summary": "長い患者一覧で、表示がずれて別の患者が開くことがありました。行の高さを実際の内容に合わせてから表示し、押したボタンと操作が確定したボタンが異なる場合は開かずに選び直しを案内します。",
+  "upgrade": "更新後にケアボードを開き直してください。追加の設定は不要です。",
+  "details": [
+    "患者一覧と左側の一覧に同じ保護を加えました。キーボードからの操作も引き続き使えます。",
+    "患者情報や投稿から同じ一覧に戻ったときに、選んだ並び順を保ちます。スマートフォンでは、残りの行を読み込んでも、戻った行が画面の外に押し出されないようにしました。"
+  ],
+  "refs": ["mcs/views/local_chat/app.js", "mcs/views/local_chat/boot.js", "mcs/views/local_chat/homecare.css", "mcs/views/local_chat/homecare.js", "mcs/views/local_chat/index.html", "mcs/views/local_chat/style.css", "docs/guides/LOCAL_CHAT.md"]
+}

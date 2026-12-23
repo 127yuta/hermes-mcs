@@ -604,9 +604,12 @@ const DIRECTORY_CHUNK = 48;
 function continuePatientRows(next) {
   function resume(deadline) {
     const until = batchNow() + 6;
+    // The browser measures variable-height rows after this callback. Bound
+    // that work too, even when building the elements themselves is fast.
+    let batches = 0;
     do {
       if (!next()) return;
-    } while (batchNow() < until && (!deadline || deadline.timeRemaining() > 2));
+    } while (++batches < 4 && batchNow() < until && (!deadline || deadline.timeRemaining() > 2));
     continuePatientRows(next);
   }
   if (typeof requestIdleCallback === "function") requestIdleCallback(resume, {timeout: 150});
@@ -3160,9 +3163,11 @@ function setScreen(key, options = {}) {
     $("directory-filter").replaceChildren(); $("directory-count").textContent = "";
     $("patients").removeAttribute("aria-busy");
   } else markPatient(hc.patient);
-  document.body.dataset.listKind = kind;
   const sortPick = $("patient-sort");
-  if (["activity", "name"].includes(sortPick.value)) sortPick.value = kind === "unified" ? "name" : "activity";
+  if (document.body.dataset.listKind !== kind && ["activity", "name"].includes(sortPick.value)) {
+    sortPick.value = kind === "unified" ? "name" : "activity";
+  }
+  document.body.dataset.listKind = kind;
   const search = $("patient-search");
   clearSearchError(search);
   if (options.openRoom && !hc.enabled) search.value = "";

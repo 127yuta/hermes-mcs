@@ -777,6 +777,9 @@ async function checkOpenMcsPatientSelection() {
   await run('setMode("pharmacy")');
   assert.equal(byId("patient-name").textContent, "患者一覧");
   assert.equal(document.body.dataset.listKind, "unified");
+  const sort = byId("patient-sort"), previousSort = sort.value;
+  sort.value = "activity";
+  await sort.onchange();
   const firstChoice = byId("patients").querySelector(".hc-patient");
   const checking = inside(card);
   await inside(secondCard);
@@ -784,6 +787,9 @@ async function checkOpenMcsPatientSelection() {
   resolveRoom({items: [p22]}); await checking;
   assert.equal(run("state.project"), 33);
   assert.equal(byId("patients").querySelector(".hc-patient"), firstChoice, "keep one scoped directory in the room");
+  assert.equal(sort.value, "activity", "a kept list and its sort control must agree");
+  assert.equal(byId("filter-state").textContent, "1");
+  sort.value = previousSort;
   assert.equal(search.value, "合成");
   assert.equal(run("hc.patient"), 133);
   assert.ok(button(byId("heading-actions"), "患者情報へ戻る"));

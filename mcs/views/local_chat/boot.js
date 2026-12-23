@@ -319,6 +319,29 @@ const livePatientSearch = bindDebouncedSearch($("patient-search"),
 // never open a patient merely because one row remains.
 clearPatientSearch(() => previewPatientSearch() ?? livePatientSearch(), $("clear-patient-search"));
 bindDisclosureEscape($("patient-filters"), $("patient-browser"));
+// A late refresh or a reflow can put a different row under a finger. Match the
+// exact control, without retaining a detached row or any of its patient data.
+{
+  const list = $("patients"), notice = $("patient-moved");
+  let pressed = null;
+  list.addEventListener("pointerdown", event => {
+    if (event.isPrimary === false) return;
+    pressed = new WeakSet([event.target.closest("button") || list]);
+  }, true);
+  list.addEventListener("pointercancel", event => {if (event.isPrimary !== false) pressed = null;}, true);
+  list.addEventListener("click", event => {
+    const start = pressed, button = event.target.closest("button");
+    pressed = null;
+    if (!button) return;
+    // Keyboard and assistive activation have no pointer sequence.
+    if (!start || start.has(button) || (!event.detail && !event.pointerType)) {notice.hidden = true; return;}
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    notice.hidden = false;
+    notice.focus({preventScroll: true});
+    notice.scrollIntoView({block: "nearest"});
+  }, true);
+}
 bindDirectoryArrows($("patient-browser"), (current, down) => {
   const list = $("patients"), search = $("patient-search");
   if (livePatientSearch.composing() || list.getAttribute("aria-busy") || (document.body.dataset.listKind === "mcs" &&

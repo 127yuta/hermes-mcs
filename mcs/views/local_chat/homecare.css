@@ -653,11 +653,10 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .directory #patients { grid-column: 1 / -1; overflow: visible; margin: 0; padding: 0; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); }
 .directory #patients .sidebar-more { display: none; }
 .directory .hc-patient { grid-template-columns: minmax(0, 1fr) minmax(9em, .6fr) minmax(0, .95fr) auto; align-items: center; gap: 4px 14px; margin: 0; min-width: 0; padding: 7px 14px; border: none; border-radius: 0; }
-/* Keep offscreen rows searchable and keyboard accessible while the list moves into the sidebar. */
-.sidebar #patients > .hc-patient { content-visibility: auto; contain-intrinsic-block-size: auto 5.75rem; }
-.directory #patients > .hc-patient {
-  border-bottom: 1px solid var(--line); content-visibility: auto; contain-intrinsic-block-size: auto 2.85rem;
-}
+/* Measure each batch before it becomes interactive. Estimated row heights can move
+   another patient under a finger between touchend and the browser's click. */
+#patients > .hc-patient { contain: layout style; }
+.directory #patients > .hc-patient { border-bottom: 1px solid var(--line); }
 .directory #patients > .hc-patient:nth-last-child(1 of .hc-patient) { border-bottom: none; }
 .directory .hc-patient:focus-visible { outline-offset: -3px; }
 .directory .hc-patient:focus { background: var(--accent-soft); }
@@ -680,6 +679,9 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
   .directory-count { grid-column: 2; }
   .directory .hc-patient { grid-template-columns: minmax(0, 1fr) minmax(7em, .65fr) minmax(0, .85fr) auto; padding: 9px 12px; }
   .directory-filter:not(:empty) + .directory-count {
+    /* A clipped status sits halfway down the grid. It must not pull the
+       viewport away from the focused patient as new batches are appended. */
+    overflow-anchor: none;
     position: absolute; clip-path: inset(50%); width: 1px; height: 1px; padding: 0; overflow: hidden;
   }
 }
@@ -699,7 +701,6 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
   .directory #patient-form { grid-column: 1 / -1; }
   .directory-actions .button { flex: 1; padding-inline: 6px; }
   .directory-count { font-size: var(--fs-xs); }
-  .directory #patients > .hc-patient { contain-intrinsic-block-size: auto 4.2rem; }
   .directory .hc-patient { grid-template-columns: minmax(0, 1fr) auto; padding: 7px 9px; gap: 2px 6px; }
   .directory .hc-patient .patient-label { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 8px; }
   .directory .hc-patient .patient-numbers { display: flex; grid-column: 1 / -1; font-size: var(--fs-xs); }

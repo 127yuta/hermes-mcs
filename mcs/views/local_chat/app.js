@@ -76,6 +76,7 @@ const shell = {
       // The list's own status (which chat column it showed) goes with the list.
       const status = $("chat-list-status");
       if (status) status.textContent = "";
+      $("patient-moved").hidden = true;
     }
   },
 };
@@ -634,6 +635,7 @@ function partialPatientId(value) {
 }
 function syncPatientIdOption() {
   const value = $("patient-search").value, available = hasIdTerm(value);
+  $("patient-moved").hidden = true;
   $("clear-patient-search").hidden = !value;
   $("partial-id-option").hidden = !available;
   if (!available) $("partial-id").checked = false;
