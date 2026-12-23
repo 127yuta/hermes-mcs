@@ -32,6 +32,7 @@ from mcs_util import loads_dict
 from self_identity import self_sets
 import signal_list_stats
 from signal_evidence_queries import (
+    SharedReads,
     _self_post_exists,
     request_registered,
     _self_reaction_response,
@@ -488,13 +489,14 @@ def evaluate(ledger, cfg: dict, now: float | None = None,
         order = [item for item in order if item[0] in selected]
     remaining = set()
     detector_s = {}
+    reads = SharedReads(ledger.db, now, th)
     for index, (stype, det) in enumerate(order):
         started = time.monotonic()
         if deadline is not None and started >= deadline:
             remaining = {name for name, _ in order[index:]}
             break
         try:
-            found = dict(det(ledger.db, now, th, sig_cfg))
+            found = dict(det(ledger.db, now, th, sig_cfg, reads))
         except Exception as e:
             errors.append(f"{stype}:{type(e).__name__}")
             continue

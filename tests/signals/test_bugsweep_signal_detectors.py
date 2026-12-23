@@ -59,7 +59,7 @@ def test_deadline_cut_resumes_at_next_detector_and_runs_immediate_first(led, mon
     clock, calls = [0], []
 
     def detector(name):
-        def run(db, now, th, sig_cfg):
+        def run(db, now, th, sig_cfg, reads):
             calls.append(name)
             clock[0] += 1
             return []
@@ -85,10 +85,10 @@ def test_freshness_only_advances_when_every_detector_was_evaluated(led, monkeypa
     assert res["detectors_ran"] == []
     assert mcs_signals.current_open(led.db)["pipeline_last_run_at"] == NOW
 
-    def ok(db, now, th, sig_cfg):
+    def ok(db, now, th, sig_cfg, reads):
         return []
 
-    def boom(db, now, th, sig_cfg):
+    def boom(db, now, th, sig_cfg, reads):
         raise RuntimeError("synthetic failure")
 
     monkeypatch.setattr(mcs_signals, "DETECTORS", (("request_overdue", ok), ("request_aging", boom)))

@@ -26,7 +26,7 @@ def scan_clock(monkeypatch):
     fake_time.monotonic = lambda: clock.mono
     monkeypatch.setattr(rollup_source_pages, "time", fake_time)
 
-    def dirty(_db, project_id, _now, *, deadline=None):
+    def dirty(_db, project_id, _now, *, deadline=None, **_shared):
         clock.calls.append(project_id)
         clock.mono += 2.0 if clock.slow and project_id == 1 else 0.1
         return True
@@ -80,7 +80,7 @@ def test_scheduled_scan_finds_jst_expiries_before_slow_source_check(ledger, monk
     clock, calls = [0], []
     monkeypatch.setattr(rollup_source_pages.time, "monotonic", lambda: clock[0])
 
-    def slow(_db, pid, _now, *, deadline):
+    def slow(_db, pid, _now, *, deadline, **_shared):
         calls.append(pid)
         clock[0] = deadline
         return False
@@ -102,7 +102,7 @@ def test_scheduled_scan_does_not_confirm_removed_expiry_candidate(ledger, monkey
     monkeypatch.setattr(rollup_source_pages.time, "monotonic", lambda: clock[0])
     path = ledger.db.execute("PRAGMA database_list").fetchone()[2]
 
-    def remove_then_stop(_db, _pid, _now, *, deadline):
+    def remove_then_stop(_db, _pid, _now, *, deadline, **_shared):
         with sqlite3.connect(path) as writer:
             writer.execute("DELETE FROM patients WHERE project_id=4")
         clock[0] = deadline
@@ -123,7 +123,7 @@ def test_slow_scan_and_rebuild_do_not_pin_first_expiry_candidate(ledger, monkeyp
     clock, attempted = [0], []
     monkeypatch.setattr(rollup_source_pages.time, "monotonic", lambda: clock[0])
 
-    def slow_scan(_db, pid, _now, *, deadline):
+    def slow_scan(_db, pid, _now, *, deadline, **_shared):
         assert pid == 1
         clock[0] = deadline
         return False
@@ -154,7 +154,7 @@ def test_two_slow_detail_checks_cannot_pin_expiry_rebuild_order(ledger, monkeypa
     clock, attempted, completed = [0], [], []
     monkeypatch.setattr(rollup_source_pages.time, "monotonic", lambda: clock[0])
 
-    def slow_scan(_db, pid, _now, *, deadline):
+    def slow_scan(_db, pid, _now, *, deadline, **_shared):
         assert pid in (3, 4)
         clock[0] = deadline
         return False
@@ -191,7 +191,7 @@ def test_intermittent_detail_candidate_keeps_its_place_until_reconfirmed(ledger,
     clock, attempts, completed = [0], [], []
     monkeypatch.setattr(rollup_source_pages.time, "monotonic", lambda: clock[0])
 
-    def check(_db, pid, _now, *, deadline):
+    def check(_db, pid, _now, *, deadline, **_shared):
         assert pid == 2
         if tick % 2:
             clock[0] = deadline
@@ -248,7 +248,7 @@ def test_waiting_order_drops_clean_and_removed_patients(ledger, monkeypatch):
         ledger.db.execute("DELETE FROM patients WHERE project_id=4")
     ledger.artifact_add("patient_walk_cursor_v1", '{"next":1,"rebuild_waiting":[2,3,4]}',
                         meta={"stage": "rollup"})
-    monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", lambda db, pid, now: pid == 3)
+    monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", lambda db, pid, now, **_shared: pid == 3)
     scan = rollup_scan.scan_fair_dirty_projects(ledger, now=10)
     assert scan.dirty == (3,) and scan.unknown == ()
     assert _stored_cursors(ledger) == [{"next": 2, "stalled": [], "rebuild_waiting": []}]
@@ -294,7 +294,7 @@ def test_expiry_at_front_does_not_rewind_cursor_after_timeout(
     monkeypatch.setattr(rollup_source_pages.time, "monotonic", lambda: clock[0])
     following = slow_pid + 1
 
-    def scan_patient(_db, pid, _now, *, deadline):
+    def scan_patient(_db, pid, _now, *, deadline, **_shared):
         calls.append(pid)
         if pid == slow_pid:
             clock[0] = deadline
@@ -493,7 +493,7 @@ def test_cursor_does_not_reuse_clean_status_or_modify_rollup(ledger, monkeypatch
     changed = set()
     calls = []
 
-    def dirty(_db, pid, _now, *, deadline=None):
+    def dirty(_db, pid, _now, *, deadline=None, **_shared):
         calls.append(pid)
         return pid in changed
 

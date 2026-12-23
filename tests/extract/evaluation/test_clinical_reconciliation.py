@@ -294,6 +294,32 @@ class ClinicalReview(unittest.TestCase):
                 result = compare(request + other, {"requests": [_request(request)]})
                 self.assertEqual(result.assertions[0].decision, "supported")
 
+    def test_an_emphatic_adverb_or_a_seal_is_not_a_correction(self):
+        first = "本人は合成薬Aを内服しています。"
+        doc = {"meds": [_drug(first)]}
+        for tail, decision in (("内服は間違いなくできています。", "supported"), ("それは間違いなく本人の記録です。", "supported"),
+                               ("処方は間違いでした。", "hold"), ("処方は間違っていました。", "hold"),
+                               ("処方は間違いなく誤記です。", "hold"), ("それは間違いです。", "hold"),
+                               ("処方の訂正印をもらいました。", "supported"),
+                               ("処方の訂正をしました。", "hold"), ("処方を訂正しました。", "hold")):
+            with self.subTest(tail=tail):
+                self.assertEqual(compare(first + tail, doc).assertions[0].decision, decision)
+
+    def test_an_emphatic_adverb_or_a_seal_does_not_hide_the_corrected_object(self):
+        drug = "本人は合成薬Aを内服しています。"
+        fever = "本人に発熱があります。"
+        symptom = dict(text="発熱", subject="patient", status="ongoing", negated=False, evidence=fever)
+        for first, doc, tails in (
+                (drug, {"meds": [_drug(drug)]}, ("合成薬Aは間違いなく、誤記です。", "合成薬Aは 間違いなく 誤記です。",
+                                                 "合成薬Aの処方は訂正印のうえ訂正しました。")),
+                (fever, {"symptoms": [symptom]}, ("発熱は間違いなく、誤りでした。", "発熱は訂正印を押して訂正しました。"))):
+            for tail in tails:
+                with self.subTest(tail=tail):
+                    self.assertIn("withdrawal", compare(first + tail, doc).assertions[0].reasons)
+        for tail in ("発熱は間違いなくありました。", "発熱の記載に訂正印を押しました。", "咳は間違いなく誤りでした。"):
+            with self.subTest(tail=tail):
+                self.assertEqual(compare(fever + tail, {"symptoms": [symptom]}).assertions[0].decision, "supported")
+
     def test_denied_resolution_is_consistent_with_an_ongoing_symptom(self):
         for label, verbs in (("咳", (("治まりました", "治まっていません"), ("消失しました", "消失していません"),
                                   ("治まった", "治まりません"), ("消えました", "消えていません"))),

@@ -19,7 +19,7 @@ def scan_clock(monkeypatch):
     fake_time.monotonic = lambda: clock.mono
     monkeypatch.setattr(rollup_source_pages, "time", fake_time)
 
-    def dirty(_db, project_id, _now, *, deadline=None):
+    def dirty(_db, project_id, _now, *, deadline=None, **_shared):
         clock.mono += clock.cost[project_id]
         rollup_source_pages._check_deadline(deadline)
         clock.done.add(project_id)

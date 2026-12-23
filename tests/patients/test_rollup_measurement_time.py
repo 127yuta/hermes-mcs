@@ -262,7 +262,7 @@ def test_acquisition_signature_uses_one_borrowed_snapshot_during_other_writer(st
         other.close()
 
 
-def test_dirty_scan_rechecks_changed_patient_without_invalidating_other_patients(store, monkeypatch):
+def test_change_during_scan_is_left_to_the_next_scan_without_invalidating_other_patients(store, monkeypatch):
     _seed_out_of_order(store)
     store.ensure_patient(2)
     store.save_messages([_message(mid=3, project_id=2, body="合成の記録")])
@@ -273,8 +273,8 @@ def test_dirty_scan_rechecks_changed_patient_without_invalidating_other_patients
     original = rollup_scan._dirty_project_snapshot
     updates = []
 
-    def mutate_after_read(db, project_id, now):
-        result = original(db, project_id, now)
+    def mutate_after_read(db, project_id, now, **shared):
+        result = original(db, project_id, now, **shared)
         if project_id == 1:
             updates.append(len(updates))
             other.execute("UPDATE patients SET fetch_state=? WHERE project_id=1",
@@ -285,11 +285,11 @@ def test_dirty_scan_rechecks_changed_patient_without_invalidating_other_patients
     monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", mutate_after_read)
     try:
         scan = rollup_scan.scan_dirty_projects(store)
-        assert 1 in set(scan.dirty) | set(scan.unknown)
-        assert 2 not in set(scan.dirty) | set(scan.unknown)
-        assert scan.rechecked == 2 and not store.db.in_transaction
+        assert scan.dirty == () and not scan.incomplete
+        assert updates == [0] and scan.rechecked == 0 and not store.db.in_transaction
         monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", original)
-        assert not rollup_scan.scan_dirty_projects(store).incomplete
+        following = rollup_scan.scan_dirty_projects(store)
+        assert following.dirty == (1,) and not following.incomplete
     finally:
         other.close()
 
@@ -1123,8 +1123,8 @@ def test_irrelevant_accounting_write_does_not_make_clean_patients_unknown(store,
     other = sqlite3.connect(store.db.execute("PRAGMA database_list").fetchone()[2])
     original = rollup_scan._dirty_project_snapshot
 
-    def account_after_read(db, project_id, now):
-        result = original(db, project_id, now)
+    def account_after_read(db, project_id, now, **shared):
+        result = original(db, project_id, now, **shared)
         other.execute("INSERT INTO artifacts(kind,content,created_at) VALUES('cloud_usage_result','{}',0)")
         other.commit()
         return result
@@ -1133,7 +1133,7 @@ def test_irrelevant_accounting_write_does_not_make_clean_patients_unknown(store,
     try:
         scan = rollup_scan.scan_dirty_projects(store)
         assert not scan.incomplete and scan.unknown == () and scan.dirty == ()
-        assert scan.rechecked == 2 and not store.db.in_transaction
+        assert (scan.scanned, scan.hashed, scan.rechecked) == (2, 2, 0) and not store.db.in_transaction
     finally:
         other.close()
 
@@ -1150,14 +1150,15 @@ def clean_scan_pair(store):
 
 
 @pytest.mark.parametrize("change", ["acquisition", "configuration", "shared_policy"])
-def test_final_snapshot_rechecks_real_input_changes(clean_scan_pair, monkeypatch, change):
+def test_real_input_changes_during_scan_are_dirty_on_the_next_scan(clean_scan_pair, monkeypatch, change):
     store = clean_scan_pair
     other = sqlite3.connect(store.db.execute("PRAGMA database_list").fetchone()[2])
     original = rollup_scan._dirty_project_snapshot
-    changed = []
+    changed, judged = [], []
 
-    def change_after_read(db, pid, now):
-        result = original(db, pid, now)
+    def change_after_read(db, pid, now, **shared):
+        judged.append(pid)
+        result = original(db, pid, now, **shared)
         if not changed:
             changed.append(True)
             if change == "acquisition":
@@ -1174,42 +1175,43 @@ def test_final_snapshot_rechecks_real_input_changes(clean_scan_pair, monkeypatch
     monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", change_after_read)
     try:
         scan = rollup_scan.scan_dirty_projects(store, cfg={})
-        assert not scan.incomplete and scan.unknown == ()
-        assert set(scan.dirty) == ({1, 2} if change == "shared_policy" else {1})
+        # Patient 2 is read after the commit, yet both are judged at the scan's own snapshot.
+        assert scan.dirty == () and not scan.incomplete
+        assert judged == [1, 2]
+        following = rollup_scan.scan_dirty_projects(store, cfg={})
+        assert not following.incomplete
+        assert set(following.dirty) == ({1, 2} if change == "shared_policy" else {1})
         assert not store.db.in_transaction
     finally:
         other.close()
 
 
-def test_patient_added_during_final_snapshot_is_unknown(clean_scan_pair, monkeypatch):
+@pytest.mark.parametrize("change", ["removed", "expired"])
+def test_rollup_lost_during_scan_is_dirty_in_the_same_scan(clean_scan_pair, monkeypatch, change):
     store = clean_scan_pair
     other = sqlite3.connect(store.db.execute("PRAGMA database_list").fetchone()[2])
-    original_check, original_ids = rollup_scan._dirty_project_snapshot, rollup_scan._rollup_patient_ids
-    checks, listings = [], []
+    original = rollup_scan._dirty_project_snapshot
+    judged = []
 
-    def account(db, pid, now):
-        value = original_check(db, pid, now)
-        if not checks:
-            other.execute("INSERT INTO artifacts(kind,content,created_at) VALUES('cloud_usage_result','{}',0)")
+    def lose_after_read(db, pid, now, **shared):
+        value = original(db, pid, now, **shared)
+        judged.append(pid)
+        if len(judged) == 1:
+            if change == "removed":
+                other.execute("DELETE FROM artifacts WHERE kind=? AND project_id=1", (rollup_builder.KIND,))
+            else:
+                other.execute("UPDATE artifacts SET meta=json_set(meta,'$.valid_until',0) "
+                              "WHERE kind=? AND project_id=1", (rollup_builder.KIND,))
             other.commit()
-        checks.append(pid)
         return value
 
-    def add_during_closing(db):
-        ids = original_ids(db)
-        listings.append(True)
-        if len(listings) == 2:
-            other.execute("INSERT INTO patients(project_id) VALUES(3)")
-            other.commit()
-        return ids
-
-    monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", account)
-    monkeypatch.setattr(rollup_scan, "_rollup_patient_ids", add_during_closing)
+    monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", lose_after_read)
     try:
-        scan = rollup_scan.scan_dirty_projects(store)
-        assert scan.dirty == () and scan.unknown == (3,) and scan.incomplete
-        assert dict(scan.unknown_reasons) == {"new_patient": 1}
-        assert scan.rechecked == 2 and not store.db.in_transaction
+        scan = rollup_scan.scan_dirty_projects(store, cfg={})
+        assert scan.dirty == (1,) and not scan.incomplete
+        assert judged == [1, 2] and not store.db.in_transaction
+        rollup.rebuild_many(store, scan.dirty, cfg={})
+        assert rollup_scan.scan_dirty_projects(store, cfg={}).dirty == ()
     finally:
         other.close()
 
@@ -1220,8 +1222,8 @@ def test_removed_patient_cannot_be_returned_clean(clean_scan_pair, monkeypatch):
     original = rollup_scan._dirty_project_snapshot
     deleted = []
 
-    def remove_after_read(db, pid, now):
-        value = original(db, pid, now)
+    def remove_after_read(db, pid, now, **shared):
+        value = original(db, pid, now, **shared)
         if not deleted:
             other.execute("DELETE FROM messages WHERE project_id=2")
             other.execute("DELETE FROM patients WHERE project_id=2")
@@ -1245,8 +1247,8 @@ def test_unverified_patient_stays_held_during_unrelated_commits(clean_scan_pair,
     other = sqlite3.connect(store.db.execute("PRAGMA database_list").fetchone()[2])
     original = rollup_scan._dirty_project_snapshot
 
-    def account(db, pid, now):
-        result = original(db, pid, now)
+    def account(db, pid, now, **shared):
+        result = original(db, pid, now, **shared)
         other.execute("INSERT INTO artifacts(kind,content,created_at) VALUES('cloud_usage_result','{}',0)")
         other.commit()
         return result
@@ -1297,17 +1299,17 @@ def test_scan_does_not_commit_caller_write_transaction(clean_scan_pair):
         other.close()
 
 
-def test_recheck_does_not_swallow_sql_failure(clean_scan_pair, monkeypatch):
+def test_scan_does_not_swallow_sql_failure_after_an_external_commit(clean_scan_pair, monkeypatch):
     store = clean_scan_pair
     other = sqlite3.connect(store.db.execute("PRAGMA database_list").fetchone()[2])
     original = rollup_scan._dirty_project_snapshot
     calls = []
 
-    def interrupted(db, pid, now):
+    def interrupted(db, pid, now, **shared):
         calls.append(pid)
-        if len(calls) == 3:
+        if len(calls) == 2:
             raise sqlite3.OperationalError('synthetic read interrupted')
-        value = original(db, pid, now)
+        value = original(db, pid, now, **shared)
         if len(calls) == 1:
             other.execute("INSERT INTO artifacts(kind,content,created_at) VALUES('cloud_usage_result','{}',0)")
             other.commit()
@@ -1317,7 +1319,7 @@ def test_recheck_does_not_swallow_sql_failure(clean_scan_pair, monkeypatch):
     try:
         with pytest.raises(sqlite3.OperationalError, match='synthetic read interrupted'):
             rollup_scan.scan_dirty_projects(store)
-        assert calls == [1, 2, 1] and not store.db.in_transaction
+        assert calls == [1, 2] and not store.db.in_transaction
     finally:
         other.close()
 
@@ -1326,8 +1328,8 @@ def test_same_connection_changes_keep_the_conservative_hold(clean_scan_pair, mon
     store = clean_scan_pair
     original = rollup_scan._dirty_project_snapshot
 
-    def mutate_self(db, pid, now):
-        value = original(db, pid, now)
+    def mutate_self(db, pid, now, **shared):
+        value = original(db, pid, now, **shared)
         db.execute("INSERT INTO artifacts(kind,content,created_at) VALUES('cloud_usage_result','{}',0)")
         return value
 

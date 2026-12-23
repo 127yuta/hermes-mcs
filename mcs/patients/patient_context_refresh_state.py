@@ -399,6 +399,22 @@ def _stored_unit_key(meta, chunk_span):
                      _local_producer(meta), meta["source_occurrence"])
 
 
+# What an audit, its hold or a retry records on a scan row. The rest of the row is the scan's own result.
+_scan_audit_fields = frozenset((
+    "audited", "audited_chunks_sig", "source_quality_audit_key", "source_quality_state",
+    "quality_state", "quality_hold_key", "quality_repeats", "quality_reask_at", "quality_refused_sig",
+    "failure", "failure_breakdown", "failure_at", "held", "attempts", "next_try",
+    "checks", "retry_generation", "retry_model", "same_reason", "same_reason_streak"))
+
+
+def _same_scan(saved, content):
+    """Whether ``content`` only updates the audit state of a completed scan and can be retained in its place.
+
+    A row that now fails or is held is never retained later, so writing one still displaces the scan."""
+    return inference_baseline.scan_completed(content) and all(
+        saved.get(key) == content.get(key) for key in (saved.keys() | content.keys()) - _scan_audit_fields)
+
+
 def _replace(ledger, kind, pid, content, meta, mid=None, *, write_count=None, keep=None):
     """Write the row in place of the current rows of its slot; ``keep`` names one row to leave."""
     # Linked summaries have no messages row; their checkpoint is patient-scoped.
@@ -418,7 +434,9 @@ def _replace(ledger, kind, pid, content, meta, mid=None, *, write_count=None, ke
     witness = None
     if kind in (KIND, SCAN):
         archive = inference_baseline.OVERVIEW if kind == KIND else inference_baseline.SCAN
-        witness = inference_baseline.retain_context_tx(ledger.db, archive, pid, deleted.fetchall())
+        witness = inference_baseline.retain_context_tx(
+            ledger.db, archive, pid, deleted.fetchall(),
+            rewritten=None if kind == KIND else lambda saved: _same_scan(saved, content))
     artifact_id = ledger.artifact_add_tx(kind, json.dumps(content, ensure_ascii=False),
                                          project_id=pid, message_id=mid, model=meta.get("model", ""), meta=meta)
     inference_baseline.verify_tx(ledger.db, witness)

@@ -468,6 +468,16 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
     providers = []
     restored_parts = []
 
+    def restart_plan():
+        # A local takeover replaces all earlier cloud parts of this input,
+        # including answers obtained during this pass.
+        answers.clear()
+        providers.clear()
+        restored_parts.clear()
+        if parts_out is not None:
+            del parts_out[out_start:]
+        return plan()
+
     def subdivide(key, part, limit=None):
         children = chunks.split_part(part, limit)
         if part_store is not None:
@@ -520,26 +530,31 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
         cloud_part = semantic_transport.inference_provider() != "local"
         rejected = False
         try:
-            with semantic_transport.summary_request(system=chunks.SUMMARY_SYSTEM, schema=schema), \
+            with semantic_transport.summary_request(system=chunks.SUMMARY_SYSTEM, schema=schema,
+                                                    replan=not fixed_parts), \
                     semantic_transport.trace_inference() as observed:
                 kwargs = {"max_tokens": cap} if runtime.accepts_keyword(llm_fn, "max_tokens") else {}
                 response = llm_fn(prompt, **kwargs)
         except runtime.LLMRejected:
             rejected = True
+        except runtime.LLMNotSent as error:
+            if (fixed_parts or local_only or getattr(error, "restart_local", False) is not True
+                    or semantic_transport.inference_provider() != "local"):
+                raise
+            # The cloud refused this part and the local model was not asked yet:
+            # start over in the parts a local pass plans, so that every pass
+            # finds the parts an earlier one stored.
+            local_only = True
+            pending = restart_plan()
+            continue
         if cloud_part and semantic_transport.inference_provider() == "local":
-            # A local takeover replaces all earlier cloud parts of this input,
-            # including answers obtained during this pass. Reuse the new
-            # local reply only if its part still belongs to the new plan.
+            # The local model already answered this request. Reuse its reply
+            # only if its part still belongs to the new plan.
             local_only = True
             key = chunks.part_key(
                 model, saved_prompt, semantic_transport.summary_output_cap(local_llm_chars=len(saved_prompt)), schema)
             if any(p != "local" for p in providers):
-                answers.clear()
-                providers.clear()
-                restored_parts.clear()
-                if parts_out is not None:
-                    del parts_out[out_start:]
-                pending = plan()
+                pending = restart_plan()
                 if part not in pending:
                     continue
                 pending.remove(part)

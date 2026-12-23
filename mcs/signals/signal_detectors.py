@@ -15,9 +15,8 @@ from health_policy import COVERAGE_STALL_S
 from extraction_predicates import FACT_KINDS_SQL, current_fact_pred, json_or_null
 from medication_queries import (CHANGE_ACTIONS, CHANGE_ACTIONS_SQL, JSON_OBJECT_SQL,
                                 MED_NOT_CAPABILITY_SQL, MED_PATIENT_CURRENT_SQL, TRANSITION_EVENTS_SQL,
-                                iter_period_ends, med_capability_evidence, med_is_patient_current,
-                                med_period_artifacts, item_unverified, patient_med_mention_sql,
-                                transition_cooccurrences)
+                                med_capability_evidence, med_is_patient_current,
+                                item_unverified, patient_med_mention_sql)
 from clinical_medication_text import MED_FORMS
 from clinical_values import patient_item_scope
 
@@ -25,6 +24,8 @@ from addressee import own_target_words, target_sql
 from self_identity import self_sets
 from signal_evidence_queries import (
     REQ_ACTIONABLE_SQL as REQ_ACTIONABLE_SQL,
+    FACTS_BY_MESSAGE_SQL,
+    SharedReads,
     _member_sql,
     _patient_med_source,
     _request_rows,
@@ -32,10 +33,6 @@ from signal_evidence_queries import (
     _self_author_pred,
     _engagement_checker,
     _self_reaction_response,
-    _archived_pids,
-    _patient_period,
-    _patient_transition,
-    _patient_change_message,
 )
 
 from signal_notices import _med_followup_note
@@ -57,7 +54,7 @@ def _med_excludes(sig_cfg):
             if isinstance(x, str) and x.strip()}
 
 
-def _med_followup(db, now, th, sig_cfg):
+def _med_followup(db, now, th, sig_cfg, reads=None):
     """Per (room, med surface form) episodes: flag when the LATEST
     change-action mention of a med in a non-archived room has passed the
     follow-up window with no later room post and no registered request
@@ -81,7 +78,8 @@ def _med_followup(db, now, th, sig_cfg):
     orgs, _, _ = self_sets(sig_cfg, db)
     self_pred, self_params = _self_author_pred(orgs)
     excludes = _med_excludes(sig_cfg)
-    source, source_params = _patient_med_source(db, now - th["followup_max_age_d"] * DAY_S)
+    source, source_params = _patient_med_source(reads or SharedReads(db, now, th),
+                                                now - th["followup_max_age_d"] * DAY_S)
     # streamed: one statement consumed before any other read, so the
     # snapshot is the same as fetchall without holding every Row
     rows = db.execute(
@@ -222,7 +220,7 @@ def _profession_expansion(db, pid, now, th):
     return _profession_expansions(db, [pid], now, th).get(pid, [])
 
 
-def _comm_concentration(db, now, th, sig_cfg):
+def _comm_concentration(db, now, th, sig_cfg, reads=None):
     """Non-archived rooms whose recent volume exceeds the patient baseline, or whose
     current window brings at least two professions absent from the preceding baseline.
     Volume is not severity."""
@@ -285,13 +283,12 @@ def _coverage_gap_projects(db, now):
         "(state='pending' AND COALESCE(updated_at,0)<?)))",
         (*fetch_job_kinds.SOURCE_GAP_JOB_KINDS, now - COVERAGE_STALL_S))}
     gaps.update(row[0] for row in db.execute(
-        "SELECT DISTINCT project_id FROM messages WHERE COALESCE(body_state,'') NOT IN ('full','deleted')"))
-    gaps.update(row[0] for row in db.execute(
-        f"SELECT DISTINCT project_id FROM messages m WHERE {REPLY_GAP}"))
+        "SELECT DISTINCT m.project_id FROM messages m "
+        f"WHERE COALESCE(m.body_state,'') NOT IN ('full','deleted') OR ({REPLY_GAP})"))
     return gaps
 
 
-def _posting_silence(db, now, th, sig_cfg):
+def _posting_silence(db, now, th, sig_cfg, reads=None):
     """Patients with an established posting rhythm whose observed posts have stopped
     for at least the configured multiple of their ordinary gap. Only a complete fetch whose history walk has
     reached the floor is observed zero; pending, incomplete, failed, forbidden and
@@ -342,7 +339,7 @@ def _posting_silence(db, now, th, sig_cfg):
                     "取得完了済みの範囲で観測された0件です"}
 
 
-def _request_overdue(db, now, th, sig_cfg):
+def _request_overdue(db, now, th, sig_cfg, reads=None):
     """Formal register fact: open/in_progress requests past due_date."""
     # streamed: no other read happens while the rows are consumed
     rows = db.execute(
@@ -366,7 +363,7 @@ def _request_overdue(db, now, th, sig_cfg):
                     "確認が必要です）"}
 
 
-def _request_aging(db, now, th, sig_cfg):
+def _request_aging(db, now, th, sig_cfg, reads=None):
     """Open register items whose created_at is older than the aging
     threshold — regardless of due_date (register fact only)."""
     # streamed: no other read happens while the rows are consumed
@@ -384,26 +381,14 @@ def _request_aging(db, now, th, sig_cfg):
                     "す（登録上の状態です）"}
 
 
-def _patient_period_ends(db):
-    """(pid, mid, period, end date) of the patient's own period expressions in
-    unarchived rooms, read lazily in the artifact order."""
-    archived = _archived_pids(db)
-    for pid, mid, content in med_period_artifacts(db):
-        if pid in archived:
-            continue
-        for p, end_d in iter_period_ends(content):
-            if _patient_period(db, pid, mid, p):
-                yield pid, mid, p, end_d
-
-
-def _rx_period_expiry(db, now, th, sig_cfg):
+def _rx_period_expiry(db, now, th, sig_cfg, reads=None):
     """extract_v1 med_periods whose end date lands within the horizon.
     These are parsed surface expressions (e.g. '4/8-4/21'), not
     verified prescription periods. Scans all current artifacts — the
     horizon is relative to now, so no incremental watermark applies."""
     today = datetime.fromtimestamp(now, JST).date()
     seen = set()
-    for pid, mid, p, end_d in _patient_period_ends(db):
+    for pid, mid, p, end_d in (reads or SharedReads(db, now, th)).period_ends():
         days = (end_d - today).days
         if not (0 <= days <= th["expiry_ahead_days"]):
             continue
@@ -421,7 +406,7 @@ def _rx_period_expiry(db, now, th, sig_cfg):
                     "ありません）"}
 
 
-def _rx_period_lapsed(db, now, th, sig_cfg):
+def _rx_period_lapsed(db, now, th, sig_cfg, reads=None):
     """Patients whose furthest-out recorded period expression has
     already ended with no later period mention — the prescription may
     have lapsed ('内服切れ'). Alerting is bound to `rx_lapsed_days`
@@ -429,7 +414,7 @@ def _rx_period_lapsed(db, now, th, sig_cfg):
     record style rather than a fresh alert."""
     today = datetime.fromtimestamp(now, JST).date()
     latest = {}                    # pid -> (end_d, mid, raw)
-    for pid, mid, p, end_d in _patient_period_ends(db):
+    for pid, mid, p, end_d in (reads or SharedReads(db, now, th)).period_ends():
         cur = latest.get(pid)
         if cur is None or (end_d, mid) > (cur[0], cur[1]):
             latest[pid] = (end_d, mid, p.get("raw"))
@@ -448,7 +433,7 @@ def _rx_period_lapsed(db, now, th, sig_cfg):
                     "い）"}
 
 
-def _transition_reconciliation(db, now, th, sig_cfg):
+def _transition_reconciliation(db, now, th, sig_cfg, reads=None):
     """Rooms where a typed discharge/transfer event (extract_llm
     `events`, not a body substring — '退院できません' etc. does not
     match) co-occurs with a med change-action mention within ±N days.
@@ -457,19 +442,18 @@ def _transition_reconciliation(db, now, th, sig_cfg):
     current extract_llm artifact, same as the med side. Discharge posts
     authored by configured self_organizations are excluded — our own
     reports are not review candidates for us."""
-    lookback = now - th["transition_lookback_d"] * DAY_S
-    win = th["transition_med_window_d"] * DAY_S
+    reads = reads or SharedReads(db, now, th)
     orgs, _, _ = self_sets(sig_cfg, db)
     self_pred, self_params = _self_author_pred(orgs, "d")
-    grouped = transition_cooccurrences(
-        db, win_s=win,
-        extra_where="AND d.posted_at_ts >= ? AND d.posted_at_ts <= ?"
-                    + self_pred,
-        params=(lookback, now, *self_params), exclude_archived=True)
+    grouped = reads.transitions()
+    others = {row[0] for row in db.execute(
+        "SELECT d.message_id FROM messages d "
+        f"WHERE d.message_id IN (SELECT value FROM json_each(?)){self_pred}",
+        (json.dumps(list(grouped)), *self_params))}
     for dmid, (pid, mids) in grouped.items():
-        if not _patient_transition(db, pid, dmid):
+        if dmid not in others or not reads.patient_transition(pid, dmid):
             continue
-        change_ids = sorted(mid for mid in mids if _patient_change_message(db, pid, mid))
+        change_ids = sorted(mid for mid in mids if reads.patient_change_message(pid, mid))
         if change_ids:
             yield _key("transition_reconciliation", pid, dmid), {
                 "type": "transition_reconciliation", "project_id": pid,
@@ -483,7 +467,7 @@ def _transition_reconciliation(db, now, th, sig_cfg):
 # A bare 薬 match would sweep in task-like free-text targets (「薬の
 # 確認」), so own-office matching is restricted to the centralized
 # profession/facility words and exact request_targets in addressee.py.
-def _pharmacist_request(db, now, th, sig_cfg):
+def _pharmacist_request(db, now, th, sig_cfg, reads=None):
     """extract_llm requests addressed to the pharmacy (a pharmacist-role
     target or configured request_targets) whose mention passed the
     response window with no visible responder post — 'no response could
@@ -524,7 +508,7 @@ def _pharmacist_request(db, now, th, sig_cfg):
                     "の応答を確認できませんでした"}
 
 
-def _rx_request_visibility(db, now, th, sig_cfg):
+def _rx_request_visibility(db, now, th, sig_cfg, reads=None):
     """Med-related requests directed at OTHER professions — early
     visibility into the prescription pipeline (a nurse asking the
     doctor for a drug is tomorrow's dispense). FYI only; pharmacist-
@@ -643,7 +627,7 @@ def _inquiry_replied(db, pid, mid, ts, orgs):
         (mid, pid, ts, "医師", *other_params)).fetchone() is not None
 
 
-def _pharmacist_inquiry(db, now, th, sig_cfg):
+def _pharmacist_inquiry(db, now, th, sig_cfg, reads=None):
     """Medication inquiries and proposals posted by a configured own
     organization to a physician, with no later reply in the thread by
     someone else and no later physician post in the room — 'a reply
@@ -747,7 +731,7 @@ def _adherence_phrases(text, *, patient_name=None):
     return hits
 
 
-def _adherence_concern(db, now, th, sig_cfg):
+def _adherence_concern(db, now, th, sig_cfg, reads=None):
     """Medication-management difficulty / non-use mentions — the
     dispensing pharmacist's intervention domain (一包化・管理支援・
     残薬調整の検討余地). Sources: extracted meds marked negated or
@@ -758,7 +742,7 @@ def _adherence_concern(db, now, th, sig_cfg):
     self_pred, self_params = _self_author_pred(orgs)
     horizon = now - th["fyi_max_age_d"] * DAY_S
     groups = {}
-    source, source_params = _patient_med_source(db, horizon)
+    source, source_params = _patient_med_source(reads or SharedReads(db, now, th), horizon)
     rows = db.execute(
         f"""SELECT m.project_id, m.message_id, m.posted_at_ts,
                    TRIM(json_extract({JSON_OBJECT_SQL},'$.name')) AS med
@@ -767,7 +751,7 @@ def _adherence_concern(db, now, th, sig_cfg):
               AND {patient_med_mention_sql()}
               AND (json_extract({JSON_OBJECT_SQL},'$.negated') IS 1
                    OR NOT ({MED_NOT_CAPABILITY_SQL}))
-            ORDER BY m.project_id, m.message_id""",
+            ORDER BY m.project_id, m.message_id, a.artifact_id, je.key""",
         (*source_params, *self_params))
     for pid, mid, ts, med in rows:
         groups.setdefault((pid, mid, ts), []).append(med)
@@ -808,29 +792,25 @@ def _adherence_concern(db, now, th, sig_cfg):
                     "（介入の検討余地を示す記録上の言及です）"}
 
 
-def _discharge_notice(db, now, th, sig_cfg):
+def _discharge_notice(db, now, th, sig_cfg, reads=None):
     """Bare discharge/transfer mentions with no med-change
     co-occurrence (co-occurring ones are transition_reconciliation) —
     the heads-up that a prescription-reconciliation window may be
     open. Resolves when a co-occurrence appears (the sibling signal
     takes over), when a responder posts, or at the lookback edge."""
     lookback = now - th["transition_lookback_d"] * DAY_S
-    win = th["transition_med_window_d"] * DAY_S
+    reads = reads or SharedReads(db, now, th)
     orgs, profs, _ = self_sets(sig_cfg, db)
     self_pred, self_params = _self_author_pred(orgs, "d")
-    grouped = transition_cooccurrences(
-        db, win_s=win,
-        extra_where="AND d.posted_at_ts >= ? AND d.posted_at_ts <= ?",
-        params=(lookback, now), exclude_archived=True)
-    covered = {mid for mid, (pid, mids) in grouped.items()
-               if _patient_transition(db, pid, mid)
-               and any(_patient_change_message(db, pid, item) for item in mids)}
+    covered = {mid for mid, (pid, mids) in reads.transitions().items()
+               if reads.patient_transition(pid, mid)
+               and any(reads.patient_change_message(pid, item) for item in mids)}
     rows = db.execute(
         f"""SELECT DISTINCT d.project_id, d.message_id, d.posted_at_ts
             FROM messages d
             JOIN patients p ON p.project_id=d.project_id
-            JOIN artifacts da ON da.message_id=d.message_id
-            JOIN json_each({json_or_null('da.content')},'$.events') ev
+            CROSS JOIN artifacts da ON da.message_id=d.message_id
+            CROSS JOIN json_each({json_or_null('da.content')},'$.events') ev
             WHERE da.kind IN ({FACT_KINDS_SQL})
               {current_fact_pred('da', 'd')}
               AND ev.value IN ({TRANSITION_EVENTS_SQL})
@@ -848,7 +828,7 @@ def _discharge_notice(db, now, th, sig_cfg):
     for pid, mid, ts in for_loop:
         if mid in covered:
             continue                    # transition_reconciliation owns it
-        if not _patient_transition(db, pid, mid):
+        if not reads.patient_transition(pid, mid):
             continue
         if engaged(pid, mid, ts):
             continue
@@ -859,7 +839,7 @@ def _discharge_notice(db, now, th, sig_cfg):
             "note": "退院・転院の言及があります — 処方変更の有無を原記録で確認してください"}
 
 
-def _symptom_after_med(db, now, th, sig_cfg):
+def _symptom_after_med(db, now, th, sig_cfg, reads=None):
     """Same-post coupling: a change-action med mention AND a new or
     ongoing non-negated patient symptom in ONE message — an ADR-triage
     prompt. Coupling is deliberately strict (same extraction): a loose
@@ -869,19 +849,18 @@ def _symptom_after_med(db, now, th, sig_cfg):
     rows = db.execute(
         f"""SELECT m.project_id, m.message_id, m.posted_at_ts, a.content,
                    m.body_text, p.patient_name
-            FROM artifacts a
-            JOIN messages m ON m.message_id=a.message_id
-            JOIN patients p ON p.project_id=m.project_id
+            {FACTS_BY_MESSAGE_SQL}
             WHERE a.kind IN ({FACT_KINDS_SQL})
               {current_fact_pred()}
               AND m.posted_at_ts IS NOT NULL
               AND m.posted_at_ts >= ?
               AND COALESCE(p.is_archived,0)=0
               {self_pred}
-            ORDER BY m.project_id, m.message_id""",
+            ORDER BY m.project_id, m.message_id, a.artifact_id""",
         (now - th["fyi_max_age_d"] * DAY_S, *self_params))
     # Stream the content/body rows and keep only the coupled findings, so
-    # the window's documents are never all held at once.
+    # the window's documents are never all held at once. Two coupled current
+    # extractions of one message share a key: the last, newest artifact wins.
     found = []
     for pid, mid, ts, content_s, body, name in rows:
         try:

@@ -296,7 +296,8 @@ _NON_DISCARD_STAGES = _PRESEND_REFUSAL_STAGES | {'cloud_guard'}
 # ``worker_wait`` when this process may not send the phase and the backlog
 # worker may still lift it (the member's own paid unit, or its cloud prefix).
 # ``restart_local`` marks no hold at all: the member's facts requests are all ended
-# and its stage, which read cloud chunks, must run again from the first one.
+# and its stage, which read cloud chunks, must run again from the first one, or a
+# summary part sized for the cloud must be planned again for the local model.
 LOCAL_REFUSED_STAGE = "cloud_fallback_unavailable"
 
 # LLMNotSent stages bound to the member target being inferred — the member's
@@ -619,8 +620,11 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
         # next selection (member_dispatch) is local before any chunk is read. ``ended`` is
         # enough on its own: a request ended by this call may be one facts_restarted cannot
         # attribute to the member's source (a reservation from before that binding).
-        restart = (_job_model.get() is not None and restart_facts
-                   and _inference_target.get() == (mid, 'facts') and (ended or facts_restarted(mid)))
+        # A summary part planned for the cloud's output ceiling is not asked locally
+        # either: its caller plans the parts again for the local model (summary_request).
+        restart = _job_model.get() is not None and (
+            _summary_replans()
+            or restart_facts and _inference_target.get() == (mid, 'facts') and (ended or facts_restarted(mid)))
         switched.add(switch_key(mid))
         _job_model.set(None)
         if restart:
@@ -925,16 +929,23 @@ _SUMMARY_RESPONSE_SCHEMA = {
 
 
 @contextmanager
-def summary_request(*, system: str | None, schema: dict | None):
+def summary_request(*, system: str | None, schema: dict | None, replan: bool = False):
     """Shape of the summary requests sent inside: the fixed ``system`` part the
     prompt starts with (sent as its own leading message to the local model;
     a cloud send keeps the one prompt, whose cache head it is) and the
-    response schema of this part."""
-    token = _summary_request.set((system, schema))
+    response schema of this part. ``replan``: the caller plans its parts again
+    when a refusal carries ``restart_local``, so a request the cloud refused is
+    not answered by the local model at the cloud's part size."""
+    token = _summary_request.set((system, schema, replan))
     try:
         yield
     finally:
         _summary_request.reset(token)
+
+
+def _summary_replans() -> bool:
+    request = _summary_request.get()
+    return request is not None and request[2]
 
 
 def summary_output_cap(local_llm_chars: int | None = None) -> int:

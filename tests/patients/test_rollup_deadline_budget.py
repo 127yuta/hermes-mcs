@@ -43,7 +43,7 @@ def test_scan_that_crosses_deadline_does_not_mark_partial_check_clean(tmp_path, 
         assert dict(scan.unknown_reasons) == {"deadline": 2}
 
 
-def test_recheck_deadline_keeps_unconfirmed_clean_patients_unknown(tmp_path, monkeypatch):
+def test_deadline_after_external_commit_keeps_only_unjudged_patients_unknown(tmp_path, monkeypatch):
     with closing(_seed(tmp_path)) as ledger:
         ledger.ensure_patient(2)
         ledger.db.execute("CREATE TABLE synthetic_marker(value INTEGER)")
@@ -55,13 +55,13 @@ def test_recheck_deadline_keeps_unconfirmed_clean_patients_unknown(tmp_path, mon
             if len(calls) == 1:
                 with sqlite3.connect(ledger.db.execute("PRAGMA database_list").fetchone()[2]) as other:
                     other.execute("INSERT INTO synthetic_marker VALUES(1)")
-            if len(calls) == 3:
+            if len(calls) == 2:
                 clock[0] = 10
             return False
         monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", probe)
         scan = rollup_scan.scan_dirty_projects(ledger, deadline=5)
-        assert scan.unknown == (1, 2) and scan.incomplete and scan.rechecked == 1
-        assert dict(scan.unknown_reasons) == {"deadline": 2}
+        assert scan.unknown == (2,) and scan.incomplete and scan.dirty == ()
+        assert dict(scan.unknown_reasons) == {"deadline": 1} and scan.scanned == 1 and len(calls) == 2
         assert not ledger.db.in_transaction
 
 

@@ -229,7 +229,8 @@ def _derive_rollups(ledger, result, work_deadline, cfg):
         result["rollup_scan"] = {"state": "unknown" if scan.incomplete else "checked",
                                  "unknown_observed": len(scan.unknown),
                                  "unknown_reasons": dict(scan.unknown_reasons),
-                                 "rechecked": scan.rechecked}
+                                 "rechecked": scan.rechecked,
+                                 "scanned": scan.scanned, "hashed": scan.hashed}
         if scan.incomplete:
             if scan.unknown and dict(scan.unknown_reasons) == {"deadline": len(scan.unknown)}:
                 _defer_stage(result, "rollup_scan")

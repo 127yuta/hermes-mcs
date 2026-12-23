@@ -3,6 +3,7 @@ import json
 
 import pytest
 
+import inference_baseline
 import patient_context_quality_controller
 import patient_context_quality_identity
 import patient_context_refresh_readiness as readiness
@@ -52,6 +53,8 @@ def test_scanned_source_is_shown_before_its_audit_and_a_pass_keeps_the_overview(
     shown = readiness.context_view_input(led.db, 1, cfg=CFG)
     drain(runtime)
     assert document(led, state.SCAN)['audited']
+    # A first scan and its audit replace no inference, so there is nothing to keep for comparison.
+    assert not led.artifacts(inference_baseline.SCAN, project_id=1)
     # The audit passed without changing a fact: no new overview, and the same one stays shown.
     assert [row['artifact_id'] for row in led.artifacts(state.KIND, project_id=1)] == overviews
     assert readiness.context_view_input(led.db, 1, cfg=CFG) == shown

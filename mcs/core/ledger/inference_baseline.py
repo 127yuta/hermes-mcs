@@ -15,8 +15,16 @@ CHUNK = "inference_baseline_chunk_v1"
 KINDS = (EXTRACTION, OVERVIEW, SCAN, CHUNK)
 
 
-def retain_context_tx(db, kind, pid, rows):
-    """Keep completed source results per source and backend, and the published overview only."""
+def scan_completed(doc):
+    """Whether a source's scan holds a finished result that is worth keeping."""
+    return doc.get("complete") is True and not doc.get("failure") and not doc.get("held")
+
+
+def retain_context_tx(db, kind, pid, rows, *, rewritten=None):
+    """Keep completed source results per source and backend, and the published overview only.
+
+    ``rewritten`` says whether the scan that would be kept is only being written again in
+    place; then nothing is kept, and an older row never takes its place in the archive."""
     for row in sorted(rows, key=lambda r: r["artifact_id"], reverse=True):
         meta = loads_dict(row["meta"]) or {}
         if meta.get("invalidated"):
@@ -25,7 +33,9 @@ def retain_context_tx(db, kind, pid, rows):
             return retain_tx(db, OVERVIEW, pid, row)
         if kind == SCAN:
             saved = loads_dict(row["content"]) or {}
-            if saved.get("complete") is True and not saved.get("failure") and not saved.get("held"):
+            if scan_completed(saved):
+                if rewritten is not None and rewritten(saved):
+                    return None
                 slot = payload_hash([meta.get("source_key"), meta.get("backend_slot")])
                 return retain_tx(db, SCAN, pid, row, slot=slot)
     return None

@@ -164,7 +164,7 @@ def test_real_scan_timeout_preserves_time_to_rebuild_confirmed_dirty(tmp_path, m
         monkeypatch.setattr(drug_map, "derive", lambda *a, **k: {"pids": [], "status": "complete"})
         monkeypatch.setattr(mcs_signals, "evaluate", lambda *a, **k: {"errors": []})
 
-        def dirty(_db, project_id, _now, *, deadline):
+        def dirty(_db, project_id, _now, *, deadline, **_shared):
             scans.append(project_id)
             if project_id == 2:
                 clock[0] = deadline
