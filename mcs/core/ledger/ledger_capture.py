@@ -834,8 +834,7 @@ class LedgerCaptureMixin:
         if not self.db.execute("SELECT 1 FROM artifacts " + invalidation_scope + " LIMIT 1",
                                (message_id, project_id)).fetchone():
             return []
-        import patient_context_refresh_state
-        witnesses = patient_context_refresh_state.retain_message_tx(self.db, project_id, message_id)
+        witnesses = inference_baseline.retain_message_tx(self.db, project_id, message_id)
         self.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true')) "
                         + invalidation_scope, (message_id, project_id))
         return witnesses

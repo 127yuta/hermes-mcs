@@ -2,6 +2,9 @@
 import json
 
 from extraction_predicates import current_extract_pred, json_or_null
+from inference_version import CURRENT_VERSION, current_meta_pred
+from mcs_util import loads_dict, payload_hash
+import patient_context_artifacts as context_artifacts
 
 
 EXTRACTION = "inference_baseline_extract_v1"
@@ -9,6 +12,56 @@ OVERVIEW = "inference_baseline_overview_v1"
 SCAN = "inference_baseline_scan_v1"
 CHUNK = "inference_baseline_chunk_v1"
 KINDS = (EXTRACTION, OVERVIEW, SCAN, CHUNK)
+
+
+def retain_context_tx(db, kind, pid, rows):
+    """Keep completed source results per source and backend, and the published overview only."""
+    for row in sorted(rows, key=lambda r: r["artifact_id"], reverse=True):
+        meta = loads_dict(row["meta"]) or {}
+        if meta.get("invalidated"):
+            continue
+        if kind == OVERVIEW and meta.get("published") is True:
+            return retain_tx(db, OVERVIEW, pid, row)
+        if kind == SCAN:
+            saved = loads_dict(row["content"]) or {}
+            if saved.get("complete") is True and not saved.get("failure") and not saved.get("held"):
+                slot = payload_hash([meta.get("source_key"), meta.get("backend_slot")])
+                return retain_tx(db, SCAN, pid, row, slot=slot)
+    return None
+
+
+def retain_chunks_tx(db, pid, rows):
+    """Save all parts of a displaced source unit, including facts beyond the scan's preview."""
+    grouped = {}
+    for row in rows:
+        meta = loads_dict(row["meta"]) or {}
+        if row["kind"] != context_artifacts.ORIGINAL_KIND or meta.get("invalidated"):
+            continue
+        slot = payload_hash([meta.get("source_key"), meta.get("unit_key") or meta.get("chunk_key")])
+        grouped.setdefault((row["message_id"], slot), []).append(row)
+    return [witness for (_, slot), group in grouped.items()
+            for witness in retain_group_tx(db, CHUNK, pid, group, slot=slot)]
+
+
+def retain_source_tx(db, pid, rows):
+    """Retain the completed scans and source units before either writer invalidates them."""
+    witnesses = retain_chunks_tx(db, pid, rows)
+    for row in rows:
+        if row["kind"] == context_artifacts.SCAN_KIND:
+            if witness := retain_context_tx(db, SCAN, pid, [row]):
+                witnesses.append(witness)
+    return witnesses
+
+
+def retain_message_tx(db, pid, mid):
+    """Keep the completed scans and their parts before a message edit retires them."""
+    rows = db.execute(
+        "SELECT * FROM artifacts WHERE kind IN (?,?) AND project_id=? AND message_id=? AND "
+        + current_meta_pred("meta", target=CURRENT_VERSION)
+        + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.invalidated') IS NOT 1 END"
+        + " ORDER BY artifact_id DESC",
+        (context_artifacts.SCAN_KIND, context_artifacts.ORIGINAL_KIND, pid, mid)).fetchall()
+    return retain_source_tx(db, pid, rows)
 
 
 def current_extraction(db, pid, mid):

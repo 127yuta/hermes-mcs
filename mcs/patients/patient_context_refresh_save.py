@@ -759,7 +759,7 @@ def _promote_rescan_tx(u, checkpoint, adoption_writes):
         (active_row[0], patient_context_refresh_state.SCAN, pid)).fetchone()
     if active is None:
         raise ValueError("patient_context_source_adoption_changed")
-    witnesses = patient_context_refresh_state._retain_source_tx(ledger.db, pid, [active, *old_chunks])
+    witnesses = inference_baseline.retain_source_tx(ledger.db, pid, [active, *old_chunks])
     cur = ledger.db.execute(
         "UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true')) WHERE artifact_id=?",
         (active_row[0],))

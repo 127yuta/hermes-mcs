@@ -399,54 +399,6 @@ def _stored_unit_key(meta, chunk_span):
                      _local_producer(meta), meta["source_occurrence"])
 
 
-def _retain_result_tx(db, kind, pid, rows):
-    """Keep completed source results per source and backend, and the published overview only."""
-    for row in sorted(rows, key=lambda r: r["artifact_id"], reverse=True):
-        meta = loads_dict(row["meta"]) or {}
-        if meta.get("invalidated"):
-            continue
-        if kind == KIND and meta.get("published") is True:
-            return inference_baseline.retain_tx(db, inference_baseline.OVERVIEW, pid, row)
-        if kind == SCAN:
-            saved = loads_dict(row["content"]) or {}
-            if saved.get("complete") is True and not saved.get("failure") and not saved.get("held"):
-                slot = _digest([meta.get("source_key"), meta.get("backend_slot")])
-                return inference_baseline.retain_tx(db, inference_baseline.SCAN, pid, row, slot=slot)
-    return None
-
-
-def _retain_chunks_tx(db, pid, rows):
-    """Save all parts of a displaced source unit, including facts beyond the scan's preview."""
-    grouped = {}
-    for row in rows:
-        meta = loads_dict(row["meta"]) or {}
-        if row["kind"] != CHUNK or meta.get("invalidated"):
-            continue
-        slot = _digest([meta.get("source_key"), meta.get("unit_key") or meta.get("chunk_key")])
-        grouped.setdefault((row["message_id"], slot), []).append(row)
-    return [witness for (_, slot), group in grouped.items()
-            for witness in inference_baseline.retain_group_tx(db, inference_baseline.CHUNK, pid, group, slot=slot)]
-
-
-def _retain_source_tx(db, pid, rows):
-    witnesses = _retain_chunks_tx(db, pid, rows)
-    for row in rows:
-        if row["kind"] == SCAN:
-            if witness := _retain_result_tx(db, SCAN, pid, [row]):
-                witnesses.append(witness)
-    return witnesses
-
-
-def retain_message_tx(db, pid, mid):
-    """Keep the completed scans and their parts before a message edit retires them."""
-    rows = db.execute(
-        "SELECT * FROM artifacts WHERE kind IN (?,?) AND project_id=? AND message_id=? AND "
-        + current_meta_pred("meta", target=CURRENT_VERSION)
-        + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.invalidated') IS NOT 1 END"
-        + " ORDER BY artifact_id DESC", (SCAN, CHUNK, pid, mid)).fetchall()
-    return _retain_source_tx(db, pid, rows)
-
-
 def _replace(ledger, kind, pid, content, meta, mid=None, *, write_count=None, keep=None):
     """Write the row in place of the current rows of its slot; ``keep`` names one row to leave."""
     # Linked summaries have no messages row; their checkpoint is patient-scoped.
@@ -463,7 +415,10 @@ def _replace(ledger, kind, pid, content, meta, mid=None, *, write_count=None, ke
                       + (" RETURNING *" if kind in (KIND, SCAN) else ""),
                       (keep, *kinds, pid, mid, meta.get("source_key"), *([meta['backend_slot']] if kind == SCAN else []),
                        *([meta["chunk_key"]] if kind == CHUNK else [])))
-    witness = _retain_result_tx(ledger.db, kind, pid, deleted.fetchall()) if kind in (KIND, SCAN) else None
+    witness = None
+    if kind in (KIND, SCAN):
+        archive = inference_baseline.OVERVIEW if kind == KIND else inference_baseline.SCAN
+        witness = inference_baseline.retain_context_tx(ledger.db, archive, pid, deleted.fetchall())
     artifact_id = ledger.artifact_add_tx(kind, json.dumps(content, ensure_ascii=False),
                                          project_id=pid, message_id=mid, model=meta.get("model", ""), meta=meta)
     inference_baseline.verify_tx(ledger.db, witness)
@@ -481,7 +436,7 @@ def _retire_source_tx(db, pid, scope, params):
     if not db.in_transaction:
         raise RuntimeError("patient_context_source_transaction_required")
     rows = db.execute("SELECT * FROM artifacts " + scope + " ORDER BY artifact_id DESC", params).fetchall()
-    witnesses = _retain_source_tx(db, pid, rows)
+    witnesses = inference_baseline.retain_source_tx(db, pid, rows)
     changed = db.execute("UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true')) " + scope, params)
     if changed.rowcount != len(rows):
         raise RuntimeError("patient_context_write_unverified")
@@ -532,7 +487,7 @@ def _save_source_chunk_tx(ledger, pid, mid, source_key, chunk_span, facts, meta)
         + current_meta_pred("meta", target=CURRENT_VERSION)
         + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.unit_key') END=? RETURNING *",
         (CHUNK, pid, unit_key)).fetchall()
-    witnesses = _retain_chunks_tx(ledger.db, pid, displaced)
+    witnesses = inference_baseline.retain_chunks_tx(ledger.db, pid, displaced)
     replacement_ids = []
     for part in range(parts):
         replacement_ids.append(_replace(ledger, CHUNK, pid,
