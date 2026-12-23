@@ -63,6 +63,31 @@ def check_directory(root):
     return info
 
 
+def open_model_lock(path, directory):
+    """Open an owned lock through the directory just checked. The caller closes the descriptor."""
+    parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        if not os.path.samestat(directory, os.fstat(parent)):
+            raise ValueError("llm_operation_unverifiable")
+        fd = os.open(path.name, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+                     0o600, dir_fd=parent)
+    finally:
+        os.close(parent)
+    try:
+        _own_lock_file(fd, path)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def check_model_lock(fd, path, directory):
+    """A wait for another holder may span a directory or file replacement."""
+    if not os.path.samestat(directory, check_directory(path.parent)):
+        raise ValueError("llm_operation_unverifiable")
+    _own_lock_file(fd, path)
+
+
 def hold(root=None, wait_s=0) -> int | None:
     """Take the operation lock and return its descriptor, or None on a host without the directory.
 
@@ -76,15 +101,7 @@ def hold(root=None, wait_s=0) -> int | None:
             directory = check_directory(root)
         except FileNotFoundError:
             return None
-        parent = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            if not os.path.samestat(directory, os.fstat(parent)):
-                raise ValueError("llm_operation_unverifiable")
-            fd = os.open("operation", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
-                         0o600, dir_fd=parent)
-        finally:
-            os.close(parent)
-        _own_lock_file(fd, path)
+        fd = open_model_lock(path, directory)
         deadline = time.monotonic() + wait_s
         while True:
             try:
@@ -94,8 +111,7 @@ def hold(root=None, wait_s=0) -> int | None:
                 if time.monotonic() >= deadline:
                     raise OperationRefused("llm_operation_busy") from None
                 time.sleep(POLL_S)
-        if not os.path.samestat(directory, check_directory(root)):
-            raise ValueError("llm_operation_unverifiable")
+        check_model_lock(fd, path, directory)
         os.fchmod(fd, 0o600)
         _own_lock_file(fd, path)
         held, fd = fd, None

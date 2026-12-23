@@ -48,7 +48,7 @@ def _idle_for_reopen(endpoint, deadline):
     import local_llm
     from mcs_util import strict_json
 
-    if not llm_switch.manages(endpoint) or not llm_switch.ROOT.is_dir():
+    if not llm_switch.manages(endpoint) or not os.path.lexists(llm_switch.ROOT):
         return local_llm._slots_idle(endpoint, deadline)
     try:
         with llm_switch.guard(llm_switch.ROOT / "lock", exclusive=False):
