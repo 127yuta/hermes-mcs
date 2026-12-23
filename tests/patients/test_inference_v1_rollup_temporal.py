@@ -44,6 +44,19 @@ def _source_item(ledger, fact):
     return json.loads(row["content"])[ref["field"]][ref["index"]]
 
 
+def test_divided_daily_total_keeps_original_result_and_frequency_outside_current_doses(tmp_path):
+    with closing(_ledger(tmp_path)) as ledger:
+        body = "本人は現在合成薬Aを15mg分3で服用中です。"
+        _save(ledger, 1, body, {"meds": [_med(body, dose="15mg", freq="1日3回")]})
+        sql = "SELECT content, meta FROM artifacts WHERE kind='extract_llm'"
+        original = tuple(ledger.db.execute(sql).fetchone())
+        view = rollup.build_rollup(ledger.db, 1)
+        assert not view.get("medications")
+        row, = view["unverified_medications"]
+        assert row["dose"] is None and row["freq"] == "1日3回"
+        assert tuple(ledger.db.execute(sql).fetchone()) == original
+
+
 def test_current_dose_and_next_week_dose_are_both_retained_without_plan_execution(tmp_path):
     with closing(_ledger(tmp_path)) as ledger:
         current = "本人は現在合成薬A5mgを服用中です。"

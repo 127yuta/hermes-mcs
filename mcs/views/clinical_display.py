@@ -7,16 +7,25 @@ import clinical_medication_text
 from mcs_util import search_fold
 
 
+def medication_display_fields(item, *, body=None):
+    """Give grouped and legacy views the same dose label and the same structured fields."""
+    issue = clinical_medication_text.medication_dose_issue(item, body)
+    if issue == "daily_total":
+        return {"name": item["name"], "display_name": f"{item['name']}（1回量要確認）"}
+    return {**{key: item[key] for key in ("name", "dose") if item.get(key) not in (None, "")},
+            "display_name": _medication_label(item, issue)}
+
+
 def medication_display_name(item, *, body=None):
+    return medication_display_fields(item, body=body)["display_name"]
+
+
+def _medication_label(item, issue):
     """Medication name and dose wording shared by legacy and grouped summaries."""
     name, dose = str(item["name"]), item.get("dose")
     if not isinstance(dose, str) or not dose.strip():
         return name + (f" {dose}" if dose else "")
-    span = item.get("evidence_span")
-    if isinstance(item.get("span"), dict):
-        span = [item["span"].get("start"), item["span"].get("end")]
-    if clinical_medication_text.medication_source_dose_unrecorded(
-            body, name, evidence=item.get("evidence"), evidence_span=span):
+    if issue == "unrecorded":
         return f"{name}（用量要確認: {dose}）"
     folded_name, folded_dose = search_fold(name), search_fold(dose)
     if not re.search(r"(?<![0-9.])" + re.escape(folded_dose) + r"(?![0-9.a-z])", folded_name):

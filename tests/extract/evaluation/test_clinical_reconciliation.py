@@ -17,6 +17,14 @@ def _request(body, **values):
 
 
 class ClinicalReview(unittest.TestCase):
+    def test_daily_amount_is_flagged_only_for_the_drug_it_belongs_to(self):
+        body = "本人は合成薬Aを15mg分3で内服しています。"
+        claim, = compare(body, {"meds": [_drug(body, dose="15mg")]}).assertions
+        self.assertIn("dose", claim.reasons)
+        body = "本人は合成薬Aを1回5mg、合成薬Bを15mg分3で内服しています。"
+        claim, = compare(body, {"meds": [_drug(body, dose="5mg")]}).assertions
+        self.assertNotIn("dose", claim.reasons)
+
     def test_dose_change_does_not_borrow_another_drugs_amount(self):
         sibling = "合成薬Bは20mgを継続しています"
         for amounts in ("5mgから10mgに", "10mgに", ""):

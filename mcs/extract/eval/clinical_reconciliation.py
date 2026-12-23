@@ -274,7 +274,9 @@ def _med_check(body, claim, bindings):
             yield "status"
     elif any(allowed & rx._RX_CONFLICT for allowed, _ in own):
         yield "action"
-    if action in ("increase", "decrease", "change") or item.get("dose"):
+    if clinical_medication_text.medication_dose_issue(item, body) == "daily_total":
+        yield "dose"
+    elif action in ("increase", "decrease", "change") or item.get("dose"):
         yield from _dose_transition(_dose_region(body, claim), item)
 
 

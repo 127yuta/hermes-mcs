@@ -1,6 +1,7 @@
 """Synthetic medication amounts, people and plans retain their source meaning."""
 import pytest
 
+import attachment_extraction
 import clinical_medication_text
 import clinical_values
 import extract_quality
@@ -106,8 +107,12 @@ def test_explicit_self_suffix_does_not_switch_the_drug_owner(actor, expected):
 
 
 def dose_supported(dose, amount):
-    return clinical_medication_text.medication_attribute_supported(
-        "dose", dose, f"合成薬Kを{amount}", surface="合成薬K")
+    body = f"合成薬Kを{amount}"
+    item = medication(body, name="合成薬K", dose=dose)
+    issue = clinical_medication_text.medication_dose_issue(item, body)
+    assert item["dose"] == dose
+    return issue is None and clinical_medication_text.medication_attribute_supported(
+        "dose", dose, body, surface="合成薬K")
 
 
 @pytest.mark.parametrize("dose,amount", [
@@ -142,10 +147,16 @@ def test_divided_daily_total_keeps_its_frequency_but_not_the_dose():
     body = "本人は合成薬Kを15mg分3で内服中です。"
     drops = {}
     result = extract_validation.validate(
-        {"meds": [medication(body, name="合成薬K", dose="15mg", freq="1日3回")]}, body, drops=drops)
-    item = result["meds"][0]
-    assert item["dose"] is None and item["freq"] == "1日3回" and item["unverified"] is True
-    assert drops["attr"] == ["15mg"]
+        {"symptoms": [], "meds": [medication(body, name="合成薬K", dose="15mg", freq="1日3回")]}, body, drops=drops)
+    stored = result["meds"][0]
+    assert clinical_medication_text.medication_dose_issue(stored, body) == "daily_total"
+    assert stored["freq"] == "1日3回"
+    # The original extraction and its completeness proof remain valid and unchanged.
+    assert stored["dose"] == "15mg" and not drops.get("attr")
+    assert extract_validation.validate(result, body) == result
+    quality = {"completeness_chunks": 1,
+               "completeness": {"0": {"state": "hint_gaps_resolved", "remaining_hint_candidates": 0}}}
+    assert attachment_extraction.validated(result, body, quality)
 
 
 @pytest.mark.parametrize("name", ["合成薬K", "合成薬K錠"])
@@ -153,3 +164,5 @@ def test_divided_daily_total_keeps_its_frequency_but_not_the_dose():
 def test_strength_written_onto_the_drug_name_stays_undecided(name, amount):
     body = f"{name}{amount.removeprefix('錠') if name.endswith('錠') else amount}で内服中です"
     assert clinical_medication_text.medication_attribute_supported("dose", "5mg", body, surface=name) is True
+    item = medication(body, name=name, dose="5mg")
+    assert clinical_medication_text.medication_dose_issue(item, body) is None

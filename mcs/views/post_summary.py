@@ -8,7 +8,7 @@ import re
 import clinical_dates
 from measurement_timeline import measurement_display_dates, measurement_sentence
 import clinical_labs
-from clinical_display import item_scope, lab_retracted, medication_display_name, room_subject, scoped_vitals
+from clinical_display import item_scope, lab_retracted, medication_display_fields, room_subject, scoped_vitals
 from clinical_scope import axis_version_for_extraction, source_axes, source_polarity
 from patient_context import noncurrent_detail
 from medication_queries import item_unverified
@@ -281,21 +281,17 @@ def _symptom_rows(llm, v1, context):
     return rows
 
 
-def _medication_display(item, body):
-    return medication_display_name(item, body=body)
-
-
 def _med_rows(llm, v1, context):
     body = context[0]
     rows = []
     for index, item in enumerate(_items(llm, 'meds')):
         if not isinstance(item, dict) or not item.get('name') or not med_in_patient_scope(item, context):
             continue
-        fields = {key: item[key] for key in ('name', 'dose', 'route', 'freq', 'form', 'timing', 'days', 'period')
-                  if item.get(key) not in (None, '')}
+        fields = medication_display_fields(item, body=body)
+        fields.update({key: item[key] for key in ('route', 'freq', 'form', 'timing', 'days', 'period')
+                       if item.get(key) not in (None, '')})
         if item.get('prn') is True:
             fields['prn'] = True
-        fields['display_name'] = _medication_display(item, body)
         action = item.get('action') if isinstance(item.get('action'), str) else 'none'
         if action in _RX_LABEL:
             fields['action'] = action
@@ -310,8 +306,7 @@ def _med_rows(llm, v1, context):
                     or item_scope(item, context, str(item['name'])) != 'patient':
                 continue
             rows.append(_row(1000 + offset, 'medication_adherence_adverse_effect', 'medication',
-                             {**{key: item[key] for key in ('name', 'dose') if item.get(key)},
-                              'display_name': _medication_display(item, body)},
+                             medication_display_fields(item, body=body),
                              body, (item.get('name'),), state=_state('candidate', verification='candidate'),
                              priority=40))
         for offset, item in enumerate(_items(v1, 'rx_actions')):

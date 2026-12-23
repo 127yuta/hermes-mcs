@@ -75,8 +75,17 @@ REVIEWED = {
              5: 'd4f6062e00b382263c031bca0643106cc909d1c37d972bd8238c943eaa834ca1'},
     # The history reader batches the original fields and revision at one snapshot.
     # The occurrence digest and the inputs selected for a patient summary are unchanged.
-    'summary': {1: 'f54b7de6a84816f997f7903c5034b1208589c779d34740872f8d62e9c96d3994'},
+    # The new daily-dose and correction checks touch only clinical medication facts.
+    # No patient overview category supplies those facts (see the disjointness test below).
+    'summary': {1: '213fd312b221445d41aad65d99da68a3ed667892c86ea7cabf92c331a9177acf'},
 }
+
+
+def test_clinical_medication_facts_are_disjoint_from_patient_overview_inputs():
+    # The rollup and overview share project(). If their input categories ever overlap,
+    # review the contribution of the medication correction rules to the summary generation.
+    assert "medication_management" in context_plan.CATEGORIES
+    assert "medications" not in context_plan.CATEGORIES
 
 
 @pytest.mark.parametrize('name', ['scan', 'summary'])
