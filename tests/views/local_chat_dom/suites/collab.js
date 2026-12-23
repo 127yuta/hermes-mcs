@@ -1252,6 +1252,17 @@ async function checkTenantCollabAndNotifications() {
         await more();
         assert.match(content(panelView.querySelectorAll(".feed-row")[4]), /合成の新着/);
         linked[0].onclick();
+        // The old tail moves to the front while an insertion pushes the third row
+        // beyond the previous length. Seeing the old tail no longer completes the range.
+        await run("collabState.reloadList({reset:true})");
+        await more();
+        assert.equal(panelView.querySelectorAll(".feed-row").length, 4);
+        history.splice(0, history.length, older[1], previews[0], newest, previews[1], older[0], {...newest, message_id: 516});
+        await run("collabState.reloadList({background:true})");
+        const reordered = panelView.querySelectorAll(".feed-row");
+        assert.equal(reordered.length, 5);
+        assert.match(content(reordered[0]), /合成の過去の連絡513/);
+        assert.match(content(reordered[4]), /合成の過去の連絡512/);
         sandbox.api = savedApi;
         await run("collabState.reloadList()");
       } finally {
