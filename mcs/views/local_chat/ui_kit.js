@@ -412,18 +412,23 @@ function sectionRuntime(owner, key) {
 }
 // Extend a fresh first page through the previously loaded range. New rows may
 // sort into any page. Each reader validates its own scope and aborts stale work.
-async function refillLoadedRange(page, cursor, ids, idOf, readMore) {
+async function refillLoadedRange(page, cursor, ids, idOf, readMore, pastTail) {
   const remaining = new Set(ids), size = remaining.size, tail = [...remaining].at(-1);
   const cursors = new Set();
-  let chunk = page;
+  let chunk = page, minimum = 1;
   while (cursor) {
     if (cursors.has(cursor) || !chunk.length) throw new Error("一覧の続きを照合できませんでした。");
     const prior = remaining.size;
     for (const item of chunk) remaining.delete(idOf(item));
-    // A removed tail must not turn a background refresh into a read of the entire history.
-    if (page.length >= size && (!remaining.has(tail) || remaining.size === prior)) break;
+    // A page of new items can precede the old tail. Use a stable sort boundary when
+    // available, even if the tail was deleted. Other feeds can reorder on edits.
+    const noOverlap = remaining.size === prior;
+    if (page.length >= size && (!remaining.has(tail) || (pastTail ? pastTail(chunk.at(-1)) : noOverlap))) break;
     cursors.add(cursor);
-    const next = await readMore(cursor, Math.min(100, remaining.size));
+    const limit = Math.min(100, Math.max(minimum, remaining.size));
+    // Avoid a long series of single-item reads when a burst lands just before the tail.
+    minimum = noOverlap ? limit * 2 : 1;
+    const next = await readMore(cursor, limit);
     if (!next) return null;
     chunk = next.items;
     page.push(...chunk);
