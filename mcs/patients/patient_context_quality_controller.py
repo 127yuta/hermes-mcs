@@ -342,6 +342,20 @@ def _refused_for_good(provider, local_repair):
     return refusal is not None and local_repair is not None and local_repair(refusal=refusal) == 'local'
 
 
+def _repair_stop(provider):
+    """The code of the stop that kept a begun repair from being sent, when time alone does not end it, else None.
+
+    A cloud header keeps its provider, so ``provider_failover`` (another provider takes new work)
+    is such a stop here. What a request met after it was sent is not: its outcome is still open."""
+    import cloud_send_admission
+    refusal = getattr(provider, 'refusal', None)
+    if refusal is None or refusal[0] == 'after_send':
+        return None
+    stage, code = refusal
+    return code if (code == cloud_send_admission.PROVIDER_FAILOVER
+                    or cloud_send_admission.classify_refusal(stage, code, progress=True) == 'local') else None
+
+
 # Input-deterministic scan refusals inside a paid repair dispatch: the same
 # bound inputs can never produce a different outcome, so retrying only spends.
 # nightly_* is the pre-rename spelling of the same persisted codes.
@@ -530,8 +544,9 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
         _note('admission')
         return 'deferred', None
     slot = [reserved_units[0]['artifact_id'] if reserved_units else None]
+    slot_spent = False
     def on_reserved(owner, reservation, artifact_id):
-        nonlocal header
+        nonlocal header, slot_spent
         if (owner is not ledger or not owner.db.in_transaction or not current(1) or not repair_fence(1)
                 or not patient_context_quality_receipts._quality_owns(owner.db, pid, identity['input_key'], claim)
                 or other_spent(owner.db)
@@ -543,6 +558,7 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
         if (header is None) != (actual is None) or header and actual != header:
             raise ValueError('patient_context_source_repair_changed')
         if any(row['meta']['unit_key'] == unit_key for row in patient_context_refresh_sources._source_repair_units(owner.db, pid, repair_key)):
+            slot_spent = True
             raise ValueError('patient_context_source_repair_spent')
         writes = 0
         if actual is None:
@@ -584,6 +600,13 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
         owner={'repair_input_key':repair_key,'unit_key':unit_key},
         purpose='quality_repair', selection=selection, pin=unit_pin,
         input_binding=patient_context_refresh_state._digest(origin))
+    def not_sent():
+        """A repair without a slot is deferred. One with a slot is unknown, and names the stop
+        that no retry of it passes: its slot is spent, or ``_repair_stop``."""
+        if slot[0] is None:
+            return 'deferred', None
+        code = _repair_stop(provider)
+        return 'unknown', ({'repair_stopped': code} if slot_spent or code is not None else None)
     try:
         response = []
         result = _scan(cfg, source, saved, workday_id, deadline, admit, provider=provider,
@@ -594,19 +617,19 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
         provider.commit_guard()
     except patient_context_refresh_state.Deferred:
         _note('repair_dispatch')
-        return ('unknown' if slot[0] is not None else 'deferred'), None
+        return not_sent()
     except (cloud_inference.CloudFallback, cloud_client.CloudNotSent):
         if header is None and slot[0] is None and _refused_for_good(provider, local_repair):
             return local_step()   # nothing was reserved: the commit checks that again
         _note('repair_dispatch')
-        return ('unknown' if slot[0] is not None else 'deferred'), None
+        return not_sent()
     except ValueError as exc:
         # Input-deterministic refusals cannot succeed on retry; each retry is
         # a paid dispatch, so hold until the bound source/config/policy changes.
         _note('repair_dispatch')
         if str(exc) in _SOURCE_REPAIR_HELD_CODES:
             return 'held', None
-        return ('unknown' if slot[0] is not None else 'deferred'), None
+        return not_sent()
     if slot[0] is None or not current():
         return 'unknown', None
     units = patient_context_refresh_sources._source_repair_units(ledger.db, pid, repair_key)

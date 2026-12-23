@@ -496,7 +496,14 @@ def _work_audit(u):
             source_rescan_key=u.rescan_signal_key if u.rescan else None)
     if quality_status not in ("passed", "skipped"):
         u.result = None
-        if quality_status == "unknown" and quality_result is not None:
+        if quality_status == "unknown" and "repair_stopped" in (quality_result or {}):
+            # The begun repair cannot be sent and no retry changes that: it waits for a changed
+            # input or setting, or for the next day, when a cap or a stop may have ended.
+            u.cloud_refusal = quality_result["repair_stopped"] or u.cloud_refusal
+            u.source_quality_unknown_held = True
+            u.source_quality_reask_at = patient_context_refresh_state.workday_window(
+                patient_context_refresh_state.time.time())[1]
+        elif quality_status == "unknown" and quality_result is not None:
             import semantic_runtime
             # Only a request outcome that stays unknown waits for a changed input, or until a
             # request of it left without an answer may be asked once more.
