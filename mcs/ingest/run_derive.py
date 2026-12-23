@@ -291,7 +291,7 @@ def _drain_may_wait(now, localtime=time.localtime) -> bool:
     entries = scheduled_jobs.calendar_entries(schedule)
     if not entries or not all(0 <= entry.get("Hour", 0) < 24 and 0 <= entry.get("Minute", 0) < 60
                               for entry in entries):
-        raise ValueError("drain_schedule_invalid")
+        raise ValueError(f"unsupported schedule {schedule!r}")
     slot = scheduled_jobs.latest_calendar_slots(
         [("drain", entries)], int(now // 60), int(rival_start_s // 60), localtime).get("drain")
     return slot is not None and now - slot <= rival_start_s
