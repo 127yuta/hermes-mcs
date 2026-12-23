@@ -20,7 +20,7 @@ button.secondary:hover { background: #eaf2f4; }
 :focus-visible { outline: 3px solid #075fcc; outline-offset: 2px; }
 [tabindex="-1"]:focus-visible { outline: 0; }
 h2 { margin: 1.75rem 0 .5rem; font-size: 1rem; line-height: 1.5; }
-h5 { margin: 0; font-size: .9375rem; }
+h3 { margin: 0; font-size: .9375rem; }
 a { color: #075f8f; }
 small, .hint, .hc-quiet { display: block; font-size: .8125rem; color: #4b626e; }
 fieldset { margin: 0; padding: 0; border: 0; }
@@ -43,6 +43,12 @@ code { font-family: ui-monospace, Menlo, monospace; font-size: .875rem; }
 .news-part p, .news-part li { white-space: pre-line; }
 .news-part ul { margin: .375rem 0 0; padding-left: 1.4em; }
 .news-part li + li { margin-top: .375rem; }
+.news-choices, .news-end { display: flex; flex-wrap: wrap; gap: .375rem; }
+.news-choices button, .news-end button { margin-top: 0; padding-inline: .5em; }
+.news-choices button { flex: auto; }
+.news-end { margin-top: .75rem; }
+.news-choices button[aria-pressed="true"] { background: #006d63; color: #fff; border-color: #006d63; }
+#release .state-note { padding: .5rem; color: #724700; background: #fff8e6; }
 summary { min-height: 44px; padding: .625rem 0; cursor: pointer; }
 @media (max-width: 30rem) { dl { grid-template-columns: 1fr; gap: 0; } dd { margin-bottom: .625rem; } }
 .problem { color: #a32d29; font-weight: 600; }

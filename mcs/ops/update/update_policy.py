@@ -63,6 +63,7 @@ _CHANGELOG_VER_RE = re.compile(r"^## \[?v?([0-9]+\.[0-9]+\.[0-9]+[^\]\s]*)\]?")
 # Text cut at the limit is named in ``cut`` so a reader can point at the full notes.
 RELEASE_SECTIONS = {
     "features": ("新機能", 6000),
+    "improvements": ("改善", 6000),
     "fixes": ("不具合修正", 6000),
     "notes": ("更新時の注意", 20000),
 }
@@ -72,8 +73,11 @@ _SUMMARY_RE = re.compile(r"^\*\*(.+)\*\*$")
 
 
 def parse_release_notes(text: str, tag: str, cur_tag: str | None) -> list[dict]:
-    """[{version, summary, before, features, fixes, notes, cut}] for every CHANGELOG
-    version in (cur_tag, tag], oldest first. A missing heading leaves "" there."""
+    """Return CHANGELOG sections for versions in (cur_tag, tag], oldest first.
+
+    Keep the original fields even without a heading. The optional improvements
+    field is absent for releases without that section, as in older offers.
+    """
     lo, hi = version_key(cur_tag or "v0.0.0"), version_key(tag)
     headings = {heading: key for key, (heading, _limit) in RELEASE_SECTIONS.items()}
     limits = {"summary": _SUMMARY_LIMIT, "before": _BEFORE_LIMIT,
@@ -105,7 +109,8 @@ def parse_release_notes(text: str, tag: str, cur_tag: str | None) -> list[dict]:
     out = []
     for item in found:
         full = {name: "\n".join(item[name]).strip() for name in limits}
-        out.append({"version": item["version"], **{name: full[name][:limit] for name, limit in limits.items()},
+        texts = {name: full[name][:limit] for name, limit in limits.items() if name != "improvements" or full[name]}
+        out.append({"version": item["version"], **texts,
                     "cut": [name for name, limit in limits.items() if len(full[name]) > limit]})
     return sorted(out, key=lambda item: version_key(item["version"]))
 

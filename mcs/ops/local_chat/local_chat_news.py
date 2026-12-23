@@ -149,25 +149,52 @@ def items(data_dir, *, now=None, everyone=False) -> dict:
     return {**answer, "items": _listed(answer["items"], everyone)}
 
 
-@lru_cache(maxsize=16)
-def _released(path, _signature, tag, since):
-    text = safe_io.read_regular_nofollow(path, CHANGELOG_LIMIT, ValueError).decode("utf-8")
-    versions = update_policy.parse_release_notes(text, tag, since)
-    return versions if since else versions[-1:]
+def _signature(st):
+    return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size
 
 
-def _versions(item, data_dir):
-    """Version sections of one announcement, or [] when the changelog cannot be read."""
-    if item["kind"] == "available":
-        return item["offer"]["versions"]
-    if item["kind"] != "updated":
-        return []
+@lru_cache(maxsize=2)
+def _released(path, signature, windows):
+    """Parse once for all visible updates. Cache only their selected sections, never the source file."""
+    size = signature[-1]
+    if size > CHANGELOG_LIMIT:
+        raise ValueError
+    raw, opened = safe_io.read_regular_nofollow(path, size, ValueError, with_stat=True)
+    if len(raw) != size or signature != _signature(opened):
+        raise ValueError
+    key = update_policy.version_key
+    latest = max((tag for tag, _ in windows), key=key)
+    first = min((since or "v0.0.0" for _, since in windows), key=key)
+    versions = update_policy.parse_release_notes(raw.decode("utf-8"), latest, first)
+    indexed = [(key(version["version"]), version) for version in versions]
+    result = {}
+    for tag, since in windows:
+        end = key(tag)
+        if since:
+            begin = key(since)
+            rows = [version for number, version in indexed if begin < number <= end]
+        else:
+            # No known previous install. An older release is not a substitute for a missing heading.
+            rows = [version for number, version in indexed if number == end][-1:]
+        result[tag, since] = rows
+    return result
+
+
+def _versions(items, data_dir):
+    """Align one group of release sections with each announcement, including missing history."""
+    windows = tuple((item["tag"], item["since"]) for item in items if item["kind"] == "updated")
+    released = {}
     path = os.path.join(os.path.dirname(os.path.abspath(data_dir)), "CHANGELOG.md")
-    try:
-        stat = os.stat(path)
-        return _released(path, (stat.st_mtime_ns, stat.st_size), item["tag"], item["since"])
-    except (OSError, ValueError):
-        return []
+    if windows:
+        with suppress(OSError, ValueError):
+            released = _released(path, _signature(os.stat(path, follow_symlinks=False)), windows)
+    for item in items:
+        if item["kind"] == "available":
+            yield item["offer"]["versions"]
+        elif item["kind"] == "updated":
+            yield released.get((item["tag"], item["since"]), [])
+        else:
+            yield []
 
 
 def developer_staff(cfg, homecare) -> list[int]:
@@ -214,9 +241,9 @@ def read(handler, query):
         handler._error(503, "status_unavailable")
         return
     shown = [{**{key: item[key] for key in ("key", "kind", "label", "tone", "tag", "at", "title", "summary", "url")},
-              "versions": _versions(item, data_dir), "rolled_back": item.get("offer", {}).get("rolled_back", False),
+              "versions": versions, "rolled_back": item.get("offer", {}).get("rolled_back", False),
               "manage": developer and item["kind"] in ("available", "scheduled", "returning", "undo_failed")}
-             for item in answer["items"]]
+             for item, versions in zip(answer["items"], _versions(answer["items"], data_dir), strict=True)]
     answer = {**answer, "items": shown}
     if not manager:                     # what is on offer is for the people who decide
         answer.update(offer=None, checked_at=None)

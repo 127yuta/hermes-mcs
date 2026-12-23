@@ -173,6 +173,23 @@ def test_release_notes_keep_every_skipped_version_and_survive_missing_headings()
                      "features": "- 合成の機能3", "fixes": "", "notes": "- 合成の注意3", "cut": []}
 
 
+def test_improvements_are_bounded_and_optional_in_previous_offers(tmp_path, checkout):
+    limit = update_policy.RELEASE_SECTIONS["improvements"][1]
+    extra = "### 改善\n\n- " + "あ" * limit + "\n\n### 技術詳細"
+    log = CHANGELOG.replace("### 技術詳細", extra)
+    old, empty, new = versions = update_policy.parse_release_notes(log, "v1.3.0", "v1.0.0")
+    assert "improvements" not in old and "improvements" not in empty
+    assert new["improvements"] == "- " + "あ" * (limit - 2)
+    assert new["cut"] == ["improvements"] and new["features"] == "- 合成の機能3"
+    assert new["before"] == "- 合成の確認3" and new["notes"] == "- 合成の注意3"
+    offer = _offer("a" * 40, versions=versions)
+    update_offer.write(tmp_path, offer)
+    assert update_offer.read(tmp_path, checkout, now=NOW)["versions"] == versions
+    new["improvements"] = [1]
+    update_offer.write(tmp_path, offer)
+    assert update_offer.read(tmp_path, checkout, now=NOW) == {"state": "broken"}
+
+
 def test_release_notes_name_the_text_cut_at_the_limit():
     limit = update_policy.RELEASE_SECTIONS["features"][1]
     item, = update_policy.parse_release_notes("## [1.1.0]\n### 新機能\n" + "あ" * (limit + 1), "v1.1.0", "v1.0.0")
@@ -256,6 +273,7 @@ def test_an_oversized_offer_drops_descriptions_but_no_operator_step(tmp_path, ch
     offer = _offer("a" * 40)
     for item in offer["versions"]:
         item["features"] = "- 合成の説明" * 100
+        item["improvements"] = "- 合成の改善" * 100
     monkeypatch.setattr(update_offer, "LIMIT", len(json.dumps(offer, ensure_ascii=False).encode()) - 1)
     update_offer.write(tmp_path, offer)
     monkeypatch.setattr(update_offer, "LIMIT", 100)
@@ -267,6 +285,7 @@ def test_an_oversized_offer_drops_descriptions_but_no_operator_step(tmp_path, ch
     assert [item["before"] for item in versions] == [item["before"] for item in offer["versions"]]
     assert not any(item["features"] or item["fixes"] for item in versions)
     assert all({"features", "fixes"} <= set(item["cut"]) for item in versions)
+    assert all(item["improvements"] == "" and "improvements" in item["cut"] for item in versions)
 
 
 def test_head_is_read_without_git_from_every_checkout_shape(tmp_path):

@@ -1,5 +1,6 @@
 """Synthetic announcements about updates: who sees which type, one bell per event, and nothing read about patients."""
 import json
+import os
 import sqlite3
 import time
 from contextlib import closing
@@ -321,3 +322,63 @@ def test_a_missing_changelog_leaves_the_link_and_the_fixed_summary(data, monkeyp
     _status, seen = _read(data, {"staff_id": 2, "admin": 0}, monkeypatch)
     [item] = seen["items"]
     assert item["versions"] == [] and item["summary"] and item["url"].endswith("/v1.5.2")
+
+
+def test_history_reads_once_and_keeps_each_update_window(data, monkeypatch):
+    log = data.parent / "CHANGELOG.md"
+    text = "## [1.5.3]\n### 改善\n- 合成の改善3\n\n" + CHANGELOG
+    log.write_text(text)
+    _journal(data, applied=[{"tag": "v1.5.1", "at": NOW - 60}, {"tag": "v1.5.3", "at": NOW - 30}])
+    original = local_chat_news.safe_io.read_regular_nofollow
+    sizes = []
+
+    def track(path, size, *args, **kwargs):
+        if os.fspath(path) == str(log):
+            sizes.append(size)
+        return original(path, size, *args, **kwargs)
+
+    monkeypatch.setattr(local_chat_news.safe_io, "read_regular_nofollow", track)
+    for _ in range(2):
+        status, result = _read(data, {"staff_id": 2, "admin": 0}, monkeypatch)
+        assert status == 200
+        new, old = result["items"]
+        assert [v["version"] for v in new["versions"]] == ["1.5.2", "1.5.3"]
+        assert new["versions"][1]["improvements"] == "- 合成の改善3"
+        assert [v["version"] for v in old["versions"]] == ["1.5.1"]
+    assert sizes == [log.stat().st_size]
+    # Do not reuse text from an atomic replacement of the same length and mtime.
+    replacement = log.with_suffix(".tmp")
+    replacement.write_text(text.replace("改善3", "改善4"))
+    os.utime(replacement, ns=(log.stat().st_atime_ns, log.stat().st_mtime_ns))
+    replacement.replace(log)
+    _, changed = _read(data, {"staff_id": 2, "admin": 0}, monkeypatch)
+    assert changed["items"][0]["versions"][-1]["improvements"] == "- 合成の改善4"
+    assert len(sizes) == 2
+
+
+def test_first_install_never_names_an_older_release_as_the_current_one(data, monkeypatch):
+    _journal(data, applied=[{"tag": "v1.5.3", "at": NOW}])
+    status, answer = _read(data, {"staff_id": 2, "admin": 0}, monkeypatch)
+    [item] = answer["items"]
+    assert status == 200 and item["tag"] == "v1.5.3" and item["versions"] == []
+    assert item["summary"] and item["url"].endswith("/v1.5.3")
+
+
+def test_changed_or_oversized_history_does_not_replace_the_offered_version(data, monkeypatch):
+    _journal(data, applied=[{"tag": "v1.5.2", "at": NOW - 60}])
+    _offer(data)
+    log = data.parent / "CHANGELOG.md"
+    original = local_chat_news.safe_io.read_regular_nofollow
+
+    def grow(path, *args, **kwargs):
+        if os.fspath(path) == str(log):
+            log.write_text(CHANGELOG + "x")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(local_chat_news.safe_io, "read_regular_nofollow", grow)
+    for size in (log.stat().st_size - 1, log.stat().st_size + 10):
+        monkeypatch.setattr(local_chat_news, "CHANGELOG_LIMIT", size)
+        status, answer = _read(data, {"staff_id": 1, "admin": 1}, monkeypatch)
+        offer, past = answer["items"]
+        assert status == 200 and offer["versions"][0]["summary"] == "合成の要約3。"
+        assert past["versions"] == []

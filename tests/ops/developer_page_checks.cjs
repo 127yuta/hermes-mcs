@@ -31,9 +31,11 @@ async function open({session = SIGNED_IN, update = [200, state()]} = {}) {
     return {ok: status === 200, status, text: async () => text, json: async () => JSON.parse(text)};
   };
   let last = 0;
-  vm.runInNewContext(source, {$, el, fetch, AbortSignal, fmt: String, newsSection: () => null, location: {hash: ""},
+  const context = {$, el, fetch, AbortSignal, fmt: String, location: {hash: ""},
     setTimeout: (run, delay) => { page.timers.set(++last, {run, at: page.now + delay}); return last; },
-    clearTimeout: id => page.timers.delete(id)});
+    clearTimeout: id => page.timers.delete(id)};
+  vm.runInNewContext(fs.readFileSync("mcs/views/local_chat/system_news.js", "utf8"), context);
+  vm.runInContext(source, context);
   page.$ = $;
   page.count = route => page.reads.filter(path => path === route).length;
   page.pass = async seconds => {

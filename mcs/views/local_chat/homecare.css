@@ -367,6 +367,11 @@
 .news-before { padding: 12px 14px; border: 1px solid var(--warn-ink); border-radius: 12px; background: var(--warn-bg); }
 .news-version { font-weight: 600; }
 .news-more > summary, .news-older > summary { cursor: pointer; min-height: 44px; padding: 12px 0; }
+.news-choices, .news-end { display: flex; flex-wrap: wrap; gap: 6px; }
+.news-choices button, .news-end button { min-height: 44px; padding-inline: .5em; }
+.news-choices button { flex: auto; }
+.news-choices button.button[aria-pressed="true"] { background: var(--accent); color: #fff; border-color: var(--accent); }
+.news-end { margin-top: 12px; }
 .news-link a { display: inline-block; min-height: 44px; padding: 10px 0; }
 @media (max-width: 900px) {
   .closing-day > summary, .closing-blank { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 16px; gap: 2px 6px; padding: 8px 4px; }

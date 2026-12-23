@@ -2268,7 +2268,9 @@
     "NEWS_OFFER_NOTES",
     "loadSystemNews",
     "newsBody",
+    "newsChanges",
     "newsEntry",
+    "newsRelease",
     "newsSection",
     "newsText",
     "openSystemNews"

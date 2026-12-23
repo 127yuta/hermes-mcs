@@ -372,8 +372,9 @@ const fetch = async path => {
   return reply(200, page);
 };
 const settle = () => new Promise(done => setTimeout(done, 20));
-vm.runInNewContext(fs.readFileSync("mcs/views/local_chat/developer.js", "utf8"), {$, el, fetch, AbortSignal,
-  fmt: String, newsSection: () => null, location: {hash: ""}, setTimeout: () => 0, clearTimeout() {}});
+const context = {$, el, fetch, AbortSignal, fmt: String, location: {hash: ""}, setTimeout: () => 0, clearTimeout() {}};
+vm.runInNewContext(fs.readFileSync("mcs/views/local_chat/system_news.js", "utf8"), context);
+vm.runInContext(fs.readFileSync("mcs/views/local_chat/developer.js", "utf8"), context);
 (async () => {
   await settle();
   assert.equal($("plan").hidden, false);

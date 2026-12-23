@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 function el(tag, text, cls, ...rest) {
   const node = {tagName: tag, cls, children: text == null ? [] : [String(text)], attrs: {},
+    setAttribute(name, value) { this.attrs[name] = value; },
     append(...nodes) { for (const item of nodes.flat(9)) if (item != null) this.children.push(item); },
     replaceChildren(...nodes) { this.children = []; this.append(...nodes); },
     get lastElementChild() { return this.children.filter(child => child.tagName).at(-1); }};
@@ -42,6 +43,9 @@ const show = async data => {
   const before = all(box, "section").find(node => node.cls === "news-part news-before");
   assert.ok(text(before).includes("古い版の確認") && text(before).includes("強調 の確認|\n続き"));
   const [more, older] = all(box, "details");
+  assert.equal(all(more, "section").length, 0);
+  more.open = true;
+  more.ontoggle();
   assert.ok(!all(more, "section").includes(before));                     // the check before updating is never folded
   assert.match(text(more), /本文.*注意.*途中まで/s);
   assert.match(text(older), /以前のお知らせ（1件）/);
@@ -51,6 +55,38 @@ const show = async data => {
   const bare = await show({offer: "available", readable: true, items: [item({})]});
   assert.match(text(bare), /定型文/);
   assert.equal(all(bare, "details").length, 0);
+  const skipped = await show({offer: "available", readable: true, items: [item({versions: [
+    version("1.5.4", {cut: ["features", "fixes"], notes: "古い版の注意"}),
+    version("1.5.5", {features: "機能の例", fixes: "不具合の例", improvements: "改善の例",
+      summary: "合成の短い要約", cut: ["summary", "improvements"], notes: "新しい版の注意", before: "先に読む確認"}),
+  ]})]});
+  const changes = all(skipped, "details")[0];
+  assert.match(text(skipped), /要約の続き.*先に読む確認/s);
+  assert.ok(!text(changes).includes("改善の例"));
+  changes.open = true;
+  changes.ontoggle();
+  assert.equal(changes.ontoggle, null);
+  assert.match(text(changes), /v1\.5\.4の変更点の一部を省略/);
+  assert.match(text(changes), /改善の例.*途中まで.*新しい版の注意.*古い版の注意/s);
+  const parts = all(changes, "section"), buttons = all(changes, "button");
+  assert.equal(parts.length, 4);
+  assert.ok(buttons.every(button => button.attrs.type === "button"));
+  for (const [label, key] of [["改善", "improvements"], ["更新時の注意", "notes"], ["すべて", null]]) {
+    const chosen = buttons.find(button => text(button) === label);
+    chosen.onclick();
+    assert.deepEqual(buttons.filter(button => button.attrs["aria-pressed"] === "true"), [chosen]);
+    assert.deepEqual(parts.filter(part => !part.hidden), key ? parts.filter(part => part.cls.endsWith("news-" + key)) : parts);
+    assert.ok(text(skipped).includes("先に読む確認"));
+  }
+  const {changes: onlyCut} = context.newsRelease(item({versions: [version("1.5.2", {cut: ["fixes"]})]}));
+  onlyCut.open = true;
+  onlyCut.ontoggle();
+  assert.match(text(onlyCut), /変更点の一部を省略/);
+  assert.equal(all(onlyCut, "section").length, 0);
+  const incomplete = await show({offer: "available", readable: true, items: [item({
+    tag: "v1.5.4", versions: [version("1.5.3", {summary: "途中の版の要約", before: "途中の版の確認"})],
+  })]});
+  assert.match(text(incomplete), /v1\.5\.4 の変更点を取得できません.*v1\.5\.3　途中の版の要約.*v1\.5\.3.*途中の版の確認/s);
   assert.match(text(await show(new Error())), /読み込めませんでした/);
 
   // The notification is marked read from this answer: not before the notices are read, and not when they were not.

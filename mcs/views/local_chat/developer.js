@@ -223,17 +223,15 @@ function impactRows({offer, storage}) {
 }
 
 function releaseNodes(data) {
-  const versions = [...data.offer.versions].reverse(), many = versions.length > 1;
+  const {summaries, before, changes} = newsRelease(data.offer, "h3");
   const impact = el("dl");
   rows(impact, impactRows(data));
-  const details = [newsSection("できるようになること", versions, "features", {many}),
-    newsSection("直した不具合", versions, "fixes", {many}), newsSection("更新時の注意", versions, "notes", {many})].filter(Boolean);
   return [el("h2", `新しい版 ${data.offer.tag}`),
-    ...versions.filter(version => version.summary).map(version => el("p", (many ? `v${version.version}　` : "") + version.summary)),
+    ...summaries,
     data.offer.rolled_back ? stateBox("前回更新したあとに元へ戻した版です", "戻した原因が直っているか、変更点で確かめてください。", {warn: true}) : null,
-    newsSection("更新前にご確認ください", versions, "before", {many}),
+    before,
     el("h2", "更新の影響"), impact,
-    details.length ? el("details", null, null, el("summary", "変更点と注意を読む"), details) : null,
+    changes,
     el("p", null, null, el("a", "変更履歴の全文（GitHub）", null, {href: data.offer.url, target: "_blank", rel: "noopener noreferrer"})),
   ].filter(Boolean);
 }
