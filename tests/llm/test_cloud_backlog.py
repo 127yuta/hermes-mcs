@@ -1039,6 +1039,10 @@ _EMPTY = {'done': 0, 'deferred': 0, 'selected': 0}
     ([_HELD] * 6 + [_DAILY, _DAILY], [2, 4, 8, 16, 32, 64, 30, 30]),
     ([_HELD] * 6 + [_LASTING, _LASTING], [2, 4, 8, 16, 32, 64, 30, 30]),
     ([_HELD] * 6 + [{'done': 1}, _HELD], [2, 4, 8, 16, 32, 64, 2]),
+    # extract and semantic turns alternate: the wait stays long while the other turn still has held
+    # rows, and returns to the ordinary cap once neither has
+    ([_HELD] * 6 + [_EMPTY] * 3, [2, 4, 8, 16, 32, 64, 128, 30, 30]),
+    ([_EMPTY] * 7, [2, 4, 8, 16, 30, 30, 30]),
 ])
 def test_only_held_rows_left_lengthen_the_idle_wait(carry_worker, monkeypatch, capsys, results, expected):
     import extract_llm
@@ -1072,6 +1076,38 @@ def test_only_held_rows_left_lengthen_the_idle_wait(carry_worker, monkeypatch, c
     assert [item.get('cloud_held') for item in passes] == [item.get('cloud_held') for item in results]
 
 
+def test_disabling_the_only_held_route_restores_the_normal_wait(carry_worker, monkeypatch):
+    import extract_llm
+    import semantic_drain
+    state, _ = carry_worker
+    routes = ("reextract", "semantic_backlog")
+    seen, pauses = [], []
+    step = backlog._idle_step
+
+    def run(*args, **kwargs):
+        seen.append(True)
+        if len(seen) == 7:
+            state.alive = False
+            return dict(_EMPTY)
+        return dict(_HELD)
+
+    def observe(*args):
+        pause, next_wait = step(*args)
+        pauses.append(pause)
+        return pause, next_wait
+
+    # Both turns go idle, then only extraction stays enabled and finds no held work.
+    monkeypatch.setattr(cloud_backlog_pool, "backlog_routes",
+                        lambda *a, **kw: routes if len(seen) < 6 else ("reextract",))
+    monkeypatch.setattr(extract_llm, "run_pending", run)
+    monkeypatch.setattr(extract_llm_resident, "run_pending", run)
+    monkeypatch.setattr(semantic_drain, "run_due", run)
+    monkeypatch.setattr(backlog, "_idle_step", observe)
+    with legacy_cloud_routes():
+        backlog.worker(991)
+    assert pauses == [2, 4, 8, 16, 32, 64, 30]
+
+
 def test_a_long_idle_wait_ends_with_the_parent(carry_worker, monkeypatch):
     import extract_llm
     state, _ = carry_worker
@@ -1083,7 +1119,7 @@ def test_a_long_idle_wait_ends_with_the_parent(carry_worker, monkeypatch):
 
     monkeypatch.setattr(extract_llm, 'run_pending', lambda *a, **kw: dict(_LASTING))
     monkeypatch.setattr(extract_llm_resident, 'run_pending', extract_llm.run_pending)
-    monkeypatch.setattr(backlog, '_idle_step', lambda idle_s, result: (300.0, 300.0))
+    monkeypatch.setattr(backlog, '_idle_step', lambda *args: (300.0, 300.0))
     monkeypatch.setattr(backlog.time, 'sleep', sleep)
     with legacy_cloud_routes():
         backlog.worker(991)

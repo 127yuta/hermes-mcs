@@ -203,14 +203,17 @@ def _only_held_left(result):
                         ("done", "failed", "deferred", "cloud_selection_incomplete")))
 
 
-def _idle_step(idle_s, result):
+def _idle_step(idle_s, result, held_elsewhere=False):
     """This wait after a pass that saved nothing, and the next one.
 
     Only a pass left with nothing but held rows raises the cap to five minutes. One that
-    deferred a row returns to the ordinary cap; one that found no work keeps its wait."""
+    deferred a row returns to the ordinary cap. One that found no work keeps its wait only
+    while the other turn's last pass was left with held rows (``held_elsewhere``): the two
+    turns share this wait. With no held row on either turn it returns to the ordinary cap."""
     if _only_held_left(result):
         cap = 300.0
-    elif result.get("deferred") or result.get("failed") or result.get("cloud_selection_incomplete"):
+    elif (result.get("deferred") or result.get("failed") or result.get("cloud_selection_incomplete")
+          or not held_elsewhere):
         cap = _IDLE_MAX_S
     else:
         cap = max(_IDLE_MAX_S, idle_s)
@@ -336,6 +339,7 @@ def worker(parent, *, index=None, context_only=False):
         carry_failures = 0
         semantic_lock_failures = 0
         idle_s = _IDLE_FIRST_S
+        held_routes = set()  # active routes whose last selection found only held rows
         capacity_checked = float("-inf")
 
         def wait(code):
@@ -399,6 +403,7 @@ def worker(parent, *, index=None, context_only=False):
                 settings = cloud_inference.resolve_cloud_settings(cfg)
                 _note_provider(provider_seen, settings)
                 routes = cloud_backlog_pool.backlog_routes(cfg, settings, worker=True)
+                held_routes.intersection_update(routes)
                 if index is not None:
                     reason = ("cloud_mode_off" if settings["mode"] != "on"
                               else "cloud_route_closed" if not routes
@@ -523,6 +528,11 @@ def worker(parent, *, index=None, context_only=False):
                     print(json.dumps(record), flush=True)
                     if not allow_exit_settle:
                         return
+                    # Admission can skip a turn. Always use the route that actually ran.
+                    held_routes.discard(route)
+                    held_elsewhere = bool(held_routes)
+                    if _only_held_left(result):
+                        held_routes.add(route)
                     if result.get("done"):
                         idle_s = _IDLE_FIRST_S
                     elif carry:
@@ -530,7 +540,7 @@ def worker(parent, *, index=None, context_only=False):
                         idle_s = _IDLE_FIRST_S
                         time.sleep(idle_s)
                     else:
-                        pause, idle_s = _idle_step(idle_s, result)
+                        pause, idle_s = _idle_step(idle_s, result, held_elsewhere)
                         idle_wait(pause)
                 except writer_lock.RunLockLost:
                     return

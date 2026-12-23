@@ -16,17 +16,26 @@ pytestmark = pytest.mark.usefixtures('audit_before_overview', 'memoized_source_s
 __all__ = ['runtime', 'cloud', 'source_repair']
 
 
-@pytest.mark.parametrize('refusal,expected', [
-    (('history', 'repeat_failed'), 'repeat_failed'),
-    (('pre_send', 'provider_monthly_cap'), 'provider_monthly_cap'),
-    (('pre_send', 'payment_required'), 'payment_required'),
-    # A begun repair keeps its provider: another one taking new work does not send it.
-    (('pre_send', 'provider_failover'), 'provider_failover'),
+@pytest.mark.parametrize('refusal,stop,expected', [
+    (('history', 'repeat_failed'), None, 'repeat_failed'),
+    (('pre_send', 'provider_monthly_cap'), None, 'provider_monthly_cap'),
+    (('pre_send', 'payment_required'), None, 'payment_required'),
+    # A begun repair keeps its provider: another one taking new work does not send it, so the
+    # stop of its own provider behind the takeover decides.
+    (('pre_send', 'provider_failover'), 'provider_monthly_cap', 'provider_failover'),
+    (('pre_send', 'provider_failover'), 'provider_daily_cap', None),
+    (('pre_send', 'provider_failover'), 'http_429', None),
+    (('pre_send', 'provider_failover'), 'account_suspected', None),
+    (('pre_send', 'provider_failover'), None, None),
+    # A suspected account stop ends with its cooldown.
+    (('pre_send', 'account_suspected'), None, None),
     # These end by themselves, are not understood, or leave the sent request open.
-    (('pre_send', 'daily_cap'), None), (('pre_send', 'cloud_capacity'), None), (('pre_send', 'deadline'), None),
-    (('pre_send', 'unknown'), None), (('history', 'unknown'), None), (('after_send', 'timeout'), None), (None, None)])
-def test_only_a_definitive_stop_of_a_begun_repair_is_named(refusal, expected):
-    assert controller._repair_stop(SimpleNamespace(refusal=refusal), lambda: False) == expected
+    (('pre_send', 'daily_cap'), None, None), (('pre_send', 'cloud_capacity'), None, None),
+    (('pre_send', 'deadline'), None, None), (('pre_send', 'unknown'), None, None),
+    (('history', 'unknown'), None, None), (('after_send', 'timeout'), None, None), (None, None, None)])
+def test_only_a_definitive_stop_of_a_begun_repair_is_named(refusal, stop, expected):
+    provider = SimpleNamespace(refusal=refusal, provider_stop=stop)
+    assert controller._repair_stop(provider, lambda: False) == expected
 
 
 @pytest.mark.parametrize('reason,lasting', [
