@@ -880,7 +880,7 @@
 {"mode":"100644","path":"mcs/ops/update/release_runtime_proof.py","sha256":"85aac34b11eb89974e8b8ba5f90be1634df3b3ad1a1f5c52aceeca2b33d62c46"},
 {"mode":"100644","path":"mcs/ops/update/settings_migration_receipt.py","sha256":"b56356dbb0dc74ebbfb823faac6d6c3f77e9c56e2b70397b2d6bd4895dfb4bfe"},
 {"mode":"100644","path":"mcs/ops/update/update_apply.py","sha256":"6e227ff3824730127c70c76492d2e9673743d873dadf991c2ab59ca9f0b21331"},
-{"mode":"100644","path":"mcs/ops/update/update_cli.py","sha256":"96293ad6e228579fd26eb52bbccbe29064d2af264ad9d68b172b7a0b113c213f"},
+{"mode":"100644","path":"mcs/ops/update/update_cli.py","sha256":"3719554261c7b9fac9ddae42c0dc988d84382b919bee8a10b31c2d5b5704b118"},
 {"mode":"100644","path":"mcs/ops/update/update_discovery.py","sha256":"a8365b7e6c62f4cb3e597c46626ed9dff709ead49410d7c765eef2e14541be82"},
 {"mode":"100644","path":"mcs/ops/update/update_execution.py","sha256":"590f1938c0a8c245e054976a97ceea0057706adb89b23493bf96a0f2a758c8fe"},
 {"mode":"100644","path":"mcs/ops/update/update_homecare.py","sha256":"ac7374bdb972060a2e18a4a635aa3bd61b3d958ab91f1f4c05d42000b23fd089"},
