@@ -29,6 +29,7 @@ def local_outcome(status, error):
     if error == "not_sent":
         return "not_sent"
     if type(status) is int and 100 <= status <= 599:
+        # Only a final 2xx is a successful response. The client never follows redirects.
         return "responded" if 200 <= status < 300 else "failed"
     return "failed" if error in ("unreachable", "invalid", "transport") else "unknown"
 
