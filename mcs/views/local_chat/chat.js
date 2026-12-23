@@ -324,6 +324,7 @@ function chatFoldTiers(content, compact = false) {
   const organization = states.querySelector(".post-organization");
   const labels = states.children.length > (organization ? 1 : 0) ? ["状態・確認"] : [];
   if (organization) labels.push("所属");
+  const stateLabels = labels.length;
   if (commands) {
     // One direct path to stamps at every density, including replies.
     if (!compact) {
@@ -353,7 +354,11 @@ function chatFoldTiers(content, compact = false) {
   }
   if (details.children.length > 1) {
     label.title = labels.join("・") || "操作";
-    label.append(icon("more"), el("span", label.title, "chat-tiers-name"));
+    const short = labels.slice(stateLabels).join("・") || labels[0] || "操作";
+    label.setAttribute("aria-label", label.title);
+    label.append(icon("more"), el("span", short, "chat-tiers-short", {"aria-hidden": "true"}),
+      el("span", label.title, "chat-tiers-name"));
+    bindPostDisclosure(details);
     const picker = keep.querySelector(".stamp-picker");
     if (picker) keep.append(el("div", null, "chat-reactions", picker, details));
     else keep.append(details);
@@ -1855,7 +1860,7 @@ function settleChatStamp(box, target) {
   if (active === box && target.attempt.state === "confirmed") stampRefreshTargets.set(box, target);
   if (stampRefreshTargets.has(active) && !hasPendingStamps()) pollSnapshotGeneration();
 }
-const CHAT_OPEN_DETAILS = ".post-original[open]:not([data-density-open]), .summary-support[open], .zone-fold[open], .stamp-actors[open]";
+const CHAT_OPEN_DETAILS = ".post-original[open]:not([data-density-open]), .summary-support[open], .zone-fold[open], .stamp-actors[open], .stamp-unavailable[open], .stamp-restriction[open]";
 // The reader is into a column's history, or past the start of its visit changes, when any of these
 // hold. An automatic refresh then waits: it would restart both from their first page and search for
 // the post under the reader's eyes.

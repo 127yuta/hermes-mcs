@@ -69,6 +69,7 @@
     "bindDebouncedSearch",
     "bindDirectoryArrows",
     "bindDisclosureEscape",
+    "bindPostDisclosure",
     "bindReadButton",
     "boardTools",
     "captureTabStripFocus",
@@ -357,6 +358,7 @@
    "needs": {
     "ui_kit.js": [
      "$",
+     "bindPostDisclosure",
      "bindReadButton",
      "card",
      "chip",
@@ -618,6 +620,7 @@
    "needs": {
     "ui_kit.js": [
      "$",
+     "bindPostDisclosure",
      "chip",
      "csrfPost",
      "el",
@@ -5614,6 +5617,7 @@
    "needs": {
     "ui_kit.js": [
      "$",
+     "bindPostDisclosure",
      "chip",
      "connection",
      "el",

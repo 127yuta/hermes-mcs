@@ -147,6 +147,14 @@ async function checkLocalStampControls() {
     assert.match(content(local.querySelector("summary")), /スタンプ送信不可.*端末用/);
     assert.equal(Boolean(local.open), false);
     assert.deepEqual(buttonTexts(local), []);
+    const missing = run("localStampControls")({...post, stamps: {state: "not_fetched"}});
+    assert.equal(missing.dataset.unfetched, "1");
+    assert.match(content(missing), /未取得・送信不可[\s\S]*端末用/);
+    assert.doesNotMatch(content(missing), /取得後に送信できます/);
+    const failed = run("localStampControls")({...post, stamps: {state: "not_fetched", refresh_failed: true}});
+    assert.equal(failed.dataset.unfetched, undefined);
+    assert.match(content(failed), /再取得失敗・送信不可[\s\S]*「更新」[\s\S]*端末用/);
+    assert.deepEqual(buttonTexts(failed), []);
     run("hc.resident = true; hc.readOnly = true");
     unavailable(observed, /閲覧専用/);
     run("hc.readOnly = false; hc.staffAdmin = false; hc.stamps = 'not_operator'");

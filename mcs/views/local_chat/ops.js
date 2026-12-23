@@ -165,7 +165,8 @@ function stampReadProblem(row) {
   }
   if (stamps.state === "invalid") return {cause: "記録不明",
     message: "スタンプの記録を読み取れませんでした。「更新」で確認してください。"};
-  if (stamps.state !== "observed") return {cause: acquisitionLabel("not_fetched"), message: "スタンプの取得後に送信できます。"};
+  if (stamps.state !== "observed") return {cause: acquisitionLabel("not_fetched"), missing: true,
+    message: "スタンプの取得後に送信できます。"};
   return null;
 }
 function stampPanel(row) {
@@ -181,19 +182,22 @@ function stampPanel(row) {
   return box;
 }
 function buildStampControls(row, room) {
-  // Keep one visible reason. Instructions belong inside the disclosure.
+  // The receipt and the operator's permissions are independent. Keep failed
+  // reads distinct from missing data even when the reader cannot send.
   const restriction = stampRestriction(), issue = stampReadProblem(row);
   if (issue) {
-    const reason = restriction ? `（${restriction.cause}）` : "";
-    const summary = el("summary", `スタンプ ${issue.cause}・送信不可${reason}`);
+    const summary = el("summary", `スタンプ ${issue.cause}・送信不可`);
+    if (restriction) summary.title = restriction.cause;
     const details = el("details", null, "stamp-unavailable stamp-read-problem", summary,
-      restriction ? stampHelp(restriction) : el("p", issue.message, "state-note"));
+      !issue.missing || !restriction ? el("p", issue.message, "state-note") : null,
+      restriction ? stampHelp(restriction) : null);
+    if (issue.missing) details.dataset.unfetched = "1";
     details.dataset.stampReadProblem = "1";
-    return details;
+    return bindPostDisclosure(details);
   }
   if (restriction) {
-    return el("details", null, "stamp-unavailable", el("summary", `スタンプ送信不可（${restriction.cause}）`),
-      stampHelp(restriction));
+    return bindPostDisclosure(el("details", null, "stamp-unavailable", el("summary", `スタンプ送信不可（${restriction.cause}）`),
+      stampHelp(restriction)));
   }
   let problem = "";
   if (row.stamps?.archived) problem = "アーカイブ済みの部屋にはスタンプを送信できません。";

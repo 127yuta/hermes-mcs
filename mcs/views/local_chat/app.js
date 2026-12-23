@@ -434,7 +434,7 @@ function snapshotEditing() {
 // decision. The small generation check can still run without requesting any rows.
 function readingSnapshot() {
   if (snapshotEditing() || $("detail").classList.contains("open") || document.body.classList.contains("list-open")) return true;
-  if (document.querySelector?.(".round-screen, .context-records[open], .post-original[open], .zone-fold[open], .stamp-actors[open], .stamp-picker:focus-within, .today-history[open], .hc-acked-notices:not([hidden]), [data-keep-snapshot]")) return true;
+  if (document.querySelector?.(".round-screen, .context-records[open], .post-original[open], .zone-fold[open], .stamp-actors[open], .stamp-unavailable[open], .stamp-restriction[open], .stamp-picker:focus-within, .today-history[open], .hc-acked-notices:not([hidden]), [data-keep-snapshot]")) return true;
   if (globalThis.getSelection?.()?.isCollapsed === false) return true;
   const active = document.activeElement;
   if (active && active !== $("patient-name") && [$("workspace"), $("sidebar")].some(area => area.contains(active))) return true;
@@ -1468,14 +1468,7 @@ function postOriginal(row, body, summarized, expandOriginal = false) {
     el("details", null, "post-original", el("summary", `${summarized || row.summary_state_label ? "" : "要約なし・"}原文`, null, {title: `原文（${Array.from(row.body_text).length}字）`}), body) : null;
   if (original) {
     original.open = expandOriginal;
-    // Wait for the native disclosure to open. Only a direct activation should
-    // scroll here, since search and quoted items reveal a specific passage.
-    const reveal = () => {
-      if (original.isConnected && original.open) original.scrollIntoView({block: "nearest", inline: "nearest"});
-    };
-    original.firstElementChild.onclick = () => {
-      if (!original.open) original.addEventListener("toggle", reveal, {once: true});
-    };
+    bindPostDisclosure(original);
   }
   return original;
 }

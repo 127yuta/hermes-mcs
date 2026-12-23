@@ -1382,6 +1382,19 @@ async function checkChatCardTiers() {
   assert.ok(!compact.querySelector(".summary-support").open);
   assert.doesNotMatch(content(fold), /合成の依頼|合成薬の変更|要確認 2件/);
   assert.match(content(fold), /状態・確認・操作/);
+  const toggle = fold.querySelector("summary");
+  assert.equal(toggle.querySelector(".chat-tiers-short").textContent, "操作");
+  assert.equal(toggle.getAttribute("aria-label"), "状態・確認・操作");
+  toggle.onclick();
+  assert.equal(fold.scrollOptions, undefined);
+  fold.open = true;
+  fold.listeners.toggle();
+  assert.equal(fold.scrollOptions.block, "nearest");
+  fold.listeners.keydown({key: "Escape", isComposing: true});
+  assert.equal(fold.open, true);
+  fold.listeners.keydown({key: "Escape", preventDefault() {}, stopPropagation() {}});
+  assert.equal(fold.open, false);
+  assert.ok(document.activeElement === toggle);
   assert.match(content(fold), /既読 2\/5/, "the stamp state folds into tier-2/3");
   assert.match(content(fold), /要約の対象外/, "the summary state folds into tier-2/3");
   // the missing-reply warning stays outside the fold
@@ -1500,6 +1513,7 @@ async function checkChatCardDensity() {
     const actions = card(long).querySelector(".chat-tiers");
     assert.ok(!actions.open && actions.querySelector(".post-collab-actions"));
     assert.match(content(actions.querySelector("summary")), /連絡・タスク/);
+    assert.equal(actions.querySelector(".chat-tiers-short").textContent, "連絡・タスク");
     run("hc.actor = null");
     assert.match(content(standard.querySelector(".chat-footer-keep")), /@自分宛て/);
     assert.match(content(standard.querySelector(".chat-footer-keep")), /添付 2件/);

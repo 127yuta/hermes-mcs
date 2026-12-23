@@ -123,6 +123,18 @@ function bindDisclosureEscape(tools, scope = tools) {
     tools.querySelector("summary").focus();
   });
 }
+// Wait for the native disclosure. Only the reader's own activation should
+// scroll, since search, saved views and quoted items reveal specific passages.
+function bindPostDisclosure(details) {
+  bindDisclosureEscape(details);
+  const reveal = () => {
+    if (details.isConnected && details.open) details.scrollIntoView({block: "nearest", inline: "nearest"});
+  };
+  details.firstElementChild.onclick = () => {
+    if (!details.open) details.addEventListener("toggle", reveal, {once: true});
+  };
+  return details;
+}
 // Move focus only. The directory decides which rows are visible and safe to visit.
 function bindDirectoryArrows(host, next) {
   host.addEventListener("keydown", event => {
