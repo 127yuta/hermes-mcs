@@ -1174,6 +1174,42 @@ async function checkTenantCollabAndNotifications() {
         complete({items: [{...previews[0], reactions, title: "更新された合成の連絡1"}, previews[1]]});
         await new Promise(r => setImmediate(r));
         assert.match(content(panelView.querySelector(".collab-msg-card")), /更新された合成の連絡1/);
+        // A refresh released from page two must keep the surrounding rows, while using only fresh
+        // results and the new continuation cursor. A failed second read must not replace half the list.
+        const older = [512, 513].map(id => ({...previews[0], message_id: id, title: "合成の過去の連絡" + id,
+          reactions: [{kind: "thanks", count: 1, mine: false, actors: ["合成花子"]}]}));
+        const newest = {...previews[0], message_id: 514, title: "合成の新着"};
+        let changed = false, failNext = false;
+        const pages = [];
+        sandbox.api = async (kind, params) => {
+          if (kind !== "hc/messages") return savedApi(kind, params);
+          pages.push(params.before);
+          if (!params.before) return changed ? {items: [newest, previews[0]], next_before: "fresh"}
+            : {items: previews, next_before: "old"};
+          if (failNext) throw new Error("次のページを読み込めません");
+          return {items: changed ? [previews[1], ...older] : older};
+        };
+        await run("collabState.reloadList()");
+        await panelView.querySelector(".feed-index").querySelector(".load-more").onclick();
+        panelView.querySelectorAll(".feed-row")[2].onclick();
+        toggle(details(), true);
+        changed = true;
+        run("refreshVisibleNotifViews()");
+        toggle(details(), false);
+        await new Promise(r => setImmediate(r));
+        assert.deepEqual(pages, [undefined, "old", undefined, "fresh"]);
+        const loaded = panelView.querySelectorAll(".feed-row");
+        assert.equal(loaded.length, 5);
+        assert.match(content(loaded[0]), /合成の新着/);
+        assert.match(content(loaded[4]), /合成の過去の連絡513/);
+        assert.equal(loaded[3].getAttribute("aria-current"), "true");
+        failNext = true;
+        await run("collabState.reloadList({background: true})");
+        assert.equal(panelView.querySelectorAll(".feed-row")[3], loaded[3]);
+        assert.match(content(panelView.querySelector(".feed-notice")), /再読み込み/);
+        loaded[1].onclick();
+        sandbox.api = savedApi;
+        await run("collabState.reloadList()");
       } finally {
         sandbox.api = savedApi;
         sandbox.hcPost = savedPost;
