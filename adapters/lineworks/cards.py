@@ -203,11 +203,8 @@ def summary_flex(text):
         "type": "bubble", "body": {"type": "box", "layout": "vertical", "contents": nodes}}}
 
 
-def _provider_box(item, quiet=False, display_version=None, *, header_view=None):
-    """Known public logo icons and shared state marks; no clinical inference."""
-    import processing_route
-    if header_view is None:
-        header_view = processing_route.compact_header_view(item, quiet, display_version)
+def _header_nodes(header_view):
+    """The sealed prefix, then known public logo icons and shared state marks; no clinical inference."""
     children = []
     for provider in with_provider_logos(header_view.providers):
         if provider.image_url is not None:
@@ -216,7 +213,10 @@ def _provider_box(item, quiet=False, display_version=None, *, header_view=None):
         else:
             label = provider.name + " " + provider.mark
         children.append(_text_node(label))
-    return {"type": "box", "layout": "baseline", "spacing": "sm", "contents": children} if children else None
+    nodes = [_text_node(header_view.prefix)] if header_view.prefix else []
+    if children:
+        nodes.append({"type": "box", "layout": "baseline", "spacing": "sm", "contents": children})
+    return nodes
 
 
 def _face_nodes(parts, posts):
@@ -224,13 +224,11 @@ def _face_nodes(parts, posts):
     import notify_render
     import processing_route
     text = card_split(display_text(parts))[0]
-    quiet = processing_route.quiet_header(parts)
     # Splitting the exact sealed prefix keeps the overflow boundary unchanged.
     # Header logos replace only the provider-name suffix; the status stays text.
-    headers = {line: item for item in parts["containers"]
-               if item.get("provider_scope") == "header"
-               and parts.get("processing_display_version") in (1, 2, 3, 4, 5)
-               for line in [processing_route.compact_header(item, quiet, parts.get("processing_display_version"))] if line}
+    views = {at: view for at, item in enumerate(parts["containers"])
+             if (view := processing_route.sealed_header_view(parts, item)) is not None}
+    headers = {view.text: view for view in views.values() if view.text}
     if not posts:
         out, plain = [], []
         def flush():
@@ -249,19 +247,12 @@ def _face_nodes(parts, posts):
             if not out and not plain and line == heading_text:
                 out.append(_text_node(line, HEADING_STYLE))
                 continue
-            item = headers.get(line)
-            if item is None:
+            view = headers.get(line)
+            if view is None:
                 plain.append(line)
                 continue
             flush()
-            display_version = parts.get("processing_display_version")
-            view = processing_route.compact_header_view(item, quiet, display_version)
-            box = _provider_box(item, quiet, display_version, header_view=view)
-            prefix = view.prefix
-            if prefix:
-                out.append(_text_node(prefix))
-            if box:
-                out.append(box)
+            out.extend(_header_nodes(view))
         flush()
         return out or [_text_node("MCS")]
     by_at = {post["at"]: post for post in posts}
@@ -276,15 +267,8 @@ def _face_nodes(parts, posts):
         value = notify_render.render_text({**parts, "containers": [item], "footer": []}, head="{}")
         if item.get("rule") and out:
             out.append(SEPARATOR)
-        if item.get("provider_scope") == "header" and parts.get("processing_display_version") in (1, 2, 3, 4, 5):
-            display_version = parts.get("processing_display_version")
-            view = processing_route.compact_header_view(item, quiet, display_version)
-            box = _provider_box(item, quiet, display_version, header_view=view)
-            prefix = view.prefix
-            if prefix:
-                out.append(_text_node(prefix))
-            if box:
-                out.append(box)
+        if at in views:
+            out.extend(_header_nodes(views[at]))
         elif value:
             style = (HEADING_STYLE if item["type"] == "heading"
                      else META_STYLE if item.get("rule") else None)

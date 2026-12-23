@@ -128,8 +128,7 @@ def _fallbacks(header, selected, version, display):
         return [providers]
     status = route.PROCESSING_STATUS_LABELS[header["processing_status"]]
     if "context_progress" not in header:
-        order = " → ".join(route.PROVIDER_NAMES[key] for key in sequence) if sequence else "不明"
-        return [f"{status} · 採用結果の処理順: {order} · {providers}"]
+        return [f"{status} · {route.sequence_text(sequence)} · {providers}"]
     first = route.extraction_progress_text(header["extraction_progress"]) if display == 5 else status
     return [" · ".join(value for value in (first, progress, providers) if value)
             for progress in route.context_progress_texts(header["context_progress"], display)]

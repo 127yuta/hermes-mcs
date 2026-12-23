@@ -6,7 +6,7 @@ from html import escape
 
 from adapters.common.announce import has_header_part, is_header_part  # noqa: F401 - re-exported for Slack callers
 from adapters.common.context_view import context_entries, safe_url  # noqa: F401 - safe_url re-exported for cards
-from adapters.common.provider_assets import PROVIDER_ASSETS as _PROVIDERS, with_provider_logos
+from adapters.common.provider_assets import with_provider_logos
 
 SECTION_MAX = 3000
 HEADER_MAX = 150
@@ -19,7 +19,6 @@ _STAMP_LINE = "スタンプ "
 _DIVIDER = {"type": "divider"}
 _MENTION = re.compile(r"<@[UW][A-Z0-9]{1,30}>")
 MEMBER_LABEL = "メンバー"
-_PROVIDER_NAMES = tuple((key, name) for key, name, _ in _PROVIDERS) + (("local", "💻"),)
 _STATE_MARKS = {"done": "✓", "partial": "✓↷", "skipped": "↷", "unused": "−", "pending": "…", "failed": "!", "unknown": "?", "used": "✓"}
 
 
@@ -28,33 +27,23 @@ def escape_mrkdwn(text: str) -> str:
     """Slack's required ``&``/``<``/``>`` entity escaping for literal text."""
     return escape(text, quote=False)
 
-def _visible_providers(value):
-    from processing_route import validate_visible_providers
-    return validate_visible_providers(value)
-
-
-def _ordered_providers(visible, sequence):
-    from processing_route import display_provider_order
-    return display_provider_order(visible, sequence)
-
-
 def _provider_context(states, prefix=None, visible=None, sequence=None, *, compact=False,
                       display_version=None, ordered=None):
-    visible = visible if visible is not None else [key for key, _ in _PROVIDER_NAMES]
-    ordered = list(ordered) if ordered is not None else _ordered_providers(visible, sequence)
+    from processing_route import (PROVIDERS, UNPROVEN_ORDER_TEXT, compact_marks, display_provider_order,
+                                  provider_display_entry)
+    if ordered is None:
+        ordered = display_provider_order(PROVIDERS if visible is None else visible, sequence)
     if compact:
         # The prefix is already compacted by processing_route.compact_header_parts.
-        from processing_route import compact_marks
         marks = compact_marks(display_version)
         ordered = [key for key in ordered if states[key] in marks]
     else:
         marks = _STATE_MARKS
-    from processing_route import provider_display_entry
     displays = with_provider_logos(provider_display_entry(states, key) for key in ordered)
     elements = ([{"type": "plain_text", "text": prefix}] if prefix else [])
     for index, provider in enumerate(displays):
         if not compact and sequence is not None and index == len(sequence):
-            elements.append({"type": "plain_text", "text": "その他（順序不明）"})
+            elements.append({"type": "plain_text", "text": UNPROVEN_ORDER_TEXT})
         if provider.image_url is None:
             text = f"{provider.name} {marks[provider.state]}"
             if not compact:
@@ -67,12 +56,10 @@ def _provider_context(states, prefix=None, visible=None, sequence=None, *, compa
     return {"type": "context", "elements": elements}
 
 
-def _compact_header_context(header, quiet=False, display_version=None):
+def _compact_header_context(header, view, display_version):
     """The sealed compact header as context blocks: the Jev logo image
     plus the local 💻 mark. The sealed 💬/👤 progress stays inside the text
     prefix, split into plain context blocks when it overflows."""
-    from processing_route import compact_header_view
-    view = compact_header_view(header, quiet, display_version)
     prefix = view.prefix
     blocks = []
     if len(prefix) > CONTEXT_MAX:
@@ -87,10 +74,10 @@ def _compact_header_context(header, quiet=False, display_version=None):
 
 
 def _provider_line(text, *, version=1, visible=None):
-    from processing_route import STATE_LABELS
+    from processing_route import PROVIDER_NAMES, STATE_LABELS
     supported = {key: label for key, label in STATE_LABELS.items() if key != "used" or version in (2, 3, 4)}
     labels = "|".join(map(re.escape, supported.values()))
-    names = [(key, name) for key, name in _PROVIDER_NAMES if visible is None or key in visible]
+    names = [(key, name) for key, name in PROVIDER_NAMES.items() if visible is None or key in visible]
     pattern = " · ".join(rf"{re.escape(name)} ({labels})" for _, name in names)
     match = re.fullmatch(pattern, text)
     if match is None:
@@ -150,7 +137,8 @@ def thread_part_blocks(spec, part, text):
         if version in (3, 4):
             header = next((item for item in parts.get("containers", [])
                            if item.get("provider_scope") == "header"), {})
-            visible = _visible_providers(header.get("visible_providers"))
+            from processing_route import validate_visible_providers
+            visible = validate_visible_providers(header.get("visible_providers"))
         states = (_provider_line(rest[0], version=version, visible=visible) if rest and version in (1, 2, 3, 4)
                   else None)
         if states is not None:
@@ -298,26 +286,25 @@ def render_parts(parts, names=None, silent=False, card_kind=None, stamp_control=
             blocks.append(dict(_DIVIDER))
         if (card_kind == "thread" and version in (2, 3, 4) and item.get("provider_scope") == "header"
                 and kind == "text"):
-            display = parts.get('processing_display_version')
-            if display in (3, 4, 5) or (version == 4 and display in (1, 2)):
-                # One compact path for every transport (processing_route).
-                from processing_route import quiet_header
-                blocks.extend(_compact_header_context(item, quiet_header(parts), display))
+            from processing_route import (PROVIDERS, display_provider_order, provider_text_prefix,
+                                          sealed_header_view, validate_visible_providers)
+            view = sealed_header_view(parts, item)
+            if view is not None:
+                blocks.extend(_compact_header_context(item, view, parts["processing_display_version"]))
                 continue
             states = item["provider_states"]
             text = item["text"]
-            visible = _visible_providers(item.get("visible_providers")) if version in (3, 4) else None
+            visible = validate_visible_providers(item.get("visible_providers")) if version in (3, 4) else None
             # The validated fallback is the last part of the text; it remains
             # available to non-Slack transports while Slack shows native images.
             sequence = item.get("provider_sequence") if version == 4 else None
-            selected = visible if visible is not None else [key for key, _ in _PROVIDER_NAMES]
-            ordered = _ordered_providers(selected, sequence)
-            from processing_route import provider_text_prefix
-            prefix = provider_text_prefix(text, states, selected, sequence)
+            # Reject a bad sequence before the text is cut by it.
+            ordered = display_provider_order(PROVIDERS if visible is None else visible, sequence)
+            prefix = provider_text_prefix(text, states, visible, sequence)
             if len(prefix) > CONTEXT_MAX:
                 blocks.extend(contexts(prefix[:-CONTEXT_MAX]))
                 prefix = prefix[-CONTEXT_MAX:]
-            blocks.append(_provider_context(states, prefix, visible, sequence, ordered=ordered))
+            blocks.append(_provider_context(states, prefix, sequence=sequence, ordered=ordered))
             continue
         if card_kind == "thread" and item.get("rule") and kind == "text":
             states = item.get("provider_states")

@@ -132,3 +132,31 @@ def test_context_header_output_is_frozen_for_context_display_versions(display_ve
 {"type":"separator"},
 {"type":"text","text":"10-01 09:00 合成投稿\\n📋 合成要約","wrap":true}
 ]""".replace("JEV_ICON", JEV_ICON).replace("MARK", mark)))
+
+
+@pytest.mark.parametrize("sequence,proven", [
+    (["openai", "jev"], ["openai", "jev"]), (["jev", "local"], ["jev", "local"]), (None, None),
+    (["openai", "local"], None), (["jev", "jev"], None), (["jev"], None),
+    (["anthropic", "jev"], None), (("openai", "jev"), None), ([[], "jev"], None)])
+def test_writer_seals_only_a_proven_visible_order(sequence, proven):
+    assert processing_route.proven_sequence(["openai", "jev", "local"], sequence) == proven
+
+
+@pytest.mark.parametrize("prefix", ["解析中", "09-24〜 · 2投稿 · 解析中"])
+@pytest.mark.parametrize("sequence", [None, ["openai", "jev"]])
+def test_sealed_header_text_is_taken_apart_where_it_was_joined(prefix, sequence):
+    states = {"anthropic": "unknown", "openai": "done", "jev": "pending", "local": "partial"}
+    visible = list(processing_route.PROVIDERS)
+    header = {"provider_states": states, "visible_providers": visible, "provider_sequence": sequence,
+              "text": " · ".join((prefix, processing_route.sequence_text(sequence),
+                                   processing_route.provider_text(states, visible, sequence)))}
+    assert processing_route.header_own_prefix(header) == prefix
+
+
+@pytest.mark.parametrize("display_version,scope,sealed", [
+    *((version, "header", True) for version in processing_route.COMPACT_DISPLAY_VERSIONS),
+    (None, "header", False), (6, "header", False), (4, None, False)])
+def test_only_a_header_of_a_known_display_version_is_compacted(display_version, scope, sealed):
+    parts = _sequence_parts(display_version)
+    header = {**parts["containers"][1], "provider_scope": scope}
+    assert (processing_route.sealed_header_view(parts, header) is not None) is sealed

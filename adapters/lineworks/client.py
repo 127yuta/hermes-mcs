@@ -77,8 +77,8 @@ def _valid_text_node(child):
 
 def _valid_face_body(nodes):
     """Accept only MCS text, separators and catalog-icon baseline rows, never arbitrary Flex."""
-    from adapters.common.provider_assets import PROVIDER_ASSETS
-    urls = {url for _key, _name, url in PROVIDER_ASSETS}
+    from adapters.common.provider_assets import PROVIDER_LOGO_URLS
+    urls = set(PROVIDER_LOGO_URLS.values())
     if not isinstance(nodes, list) or not 1 <= len(nodes) <= 1000:
         return False
     cost = 0

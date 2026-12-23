@@ -93,8 +93,8 @@ def test_display_v4_without_context_progress_uses_unified_pending_mark():
     validate(spec)
     header = copy.deepcopy(spec["parts"]["containers"][1])
     header["provider_states"]["jev"] = "pending"
-    assert "Jev …" in processing_route.compact_header(header, display_version=2)
-    assert "Jev ⏳" in processing_route.compact_header(header, display_version=4)
+    assert "Jev …" in processing_route.compact_header_view(header, display_version=2).text
+    assert "Jev ⏳" in processing_route.compact_header_view(header, display_version=4).text
 
 
 def test_legacy_display_v3_keeps_legacy_pending_mark():
@@ -103,7 +103,7 @@ def test_legacy_display_v3_keeps_legacy_pending_mark():
     spec = _v4()
     header = spec["parts"]["containers"][1]
     header["provider_states"]["jev"] = "pending"
-    compact = processing_route.compact_header(header, display_version=3)
+    compact = processing_route.compact_header_view(header, display_version=3).text
     assert "Jev …" in compact
 
 

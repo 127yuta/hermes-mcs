@@ -819,8 +819,9 @@ def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=
             dict.fromkeys(processing_route.PROVIDERS, "partial"),
             visible_providers if _provider_version == 4 else None)
         if _provider_version == 4:
-            header_placeholder = (PROCESSING_STATUS_LABELS["attention"] + " · 採用結果の処理順: Anthropic → OpenAI · その他（順序不明） · "
-                                  + header_placeholder)
+            header_placeholder = " · ".join((
+                PROCESSING_STATUS_LABELS["attention"], processing_route.sequence_text(("anthropic", "openai")),
+                processing_route.UNPROVEN_ORDER_TEXT, header_placeholder))
         if len(containers) > 1 and containers[1]["type"] == "text" and not containers[1].get("rule"):
             containers[1]["text"] += " · " + header_placeholder
         else:
@@ -913,19 +914,14 @@ def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=
             header["processing_status"] = status
         visible_posts = [i for i in pages_idx[page] if msgs[i]["body_state"] != "deleted"]
         sequence = post_sequences[visible_posts[0]] if len(visible_posts) == 1 else None
-        if (not isinstance(sequence, list) or len(sequence) != 2 or not all(isinstance(key, str) for key in sequence)
-                or "jev" not in sequence
-                or len(set(sequence)) != 2 or any(key not in visible_providers for key in sequence)):
-            sequence = None
         if _provider_version == 4:
+            sequence = processing_route.proven_sequence(visible_providers, sequence)
             header["provider_sequence"] = sequence
-        order = " → ".join(processing_route.PROVIDER_NAMES[key] for key in sequence) if sequence else "不明"
-        if _provider_version == 4:
             extraction = _extraction_completion(shown_progress)
             header["extraction_progress"] = extraction
             header["text"] = ((prefix + " · " if prefix else "")
                               + processing_route.extraction_progress_text(extraction) + " · "
-                              + "採用結果の処理順: " + order + " · "
+                              + processing_route.sequence_text(sequence) + " · "
                               + processing_route.provider_text(states, visible_providers, sequence))
         else:
             header["text"] = (prefix + " · " if prefix else "") + processing_route.provider_text(states)
