@@ -55,7 +55,8 @@ def test_homecare_refusals_are_safe_to_log_but_not_patient_summary_diagnostics()
     import patient_context_refresh_state as refresh
     from error_codes import HOMECARE_ERROR_CODES, SHARED_ERROR_CODES
 
-    assert {"bad_route_data", "billing_on_hold", "route_plan_expired", "route_timeout", "urgent_already_booked",
+    assert {"bad_route_data", "billing_on_hold", "block_size_must_be_positive", "route_plan_expired",
+            "route_timeout", "urgent_already_booked",
             "visit_settled"} <= HOMECARE_ERROR_CODES
     assert SHARED_ERROR_CODES.isdisjoint(HOMECARE_ERROR_CODES)
     for code in HOMECARE_ERROR_CODES:

@@ -1463,7 +1463,7 @@ def retained_scan_signature(db, source, cfg, *, scan_id):
     Do not adopt the old row or return its contents. All other inputs, including
     the current semantic summary and any v4 context, must still reproduce the scan.
     """
-    import extract_llm_progress
+    import extract_llm
     from patient_context_plan import source_signature
 
     mid = source["message_id"]
@@ -1475,7 +1475,7 @@ def retained_scan_signature(db, source, cfg, *, scan_id):
         content, meta = strict_json(retained["content"]), strict_json(retained["meta"])
     except (ValueError, TypeError, RecursionError):
         return None
-    if (not isinstance(content, dict) or not isinstance(meta, dict) or not extract_llm_progress.retained_scan_input_matches(
+    if (not isinstance(content, dict) or not isinstance(meta, dict) or not extract_llm.retained_scan_input_matches(
             db, source["project_id"], mid, retained, content, meta)):
         return None
     current = [r for r in rows if r["kind"] != "extract_llm"]
