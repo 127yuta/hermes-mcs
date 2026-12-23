@@ -521,6 +521,15 @@ def test_a_binding_that_does_not_match_its_digest_is_not_used(world):
     assert generate(db, actor, document_id)["document"]["problems"] == []
 
 
+def test_a_binding_whose_evidence_is_malformed_is_not_used(world):
+    db, actor, _visit, document_id = world
+    stored = stored_binding(db, actor, document_id)
+    # 束縛そのものは合っていても、項目ごとの根拠が決まった形でなければ使わない。
+    for evidence in ([], {"visit_day": "core.visit"}, {"visit_day": [["core.visit"]]},
+                     {"visit_day": [["core.visit", 0]]}, {"visit_day": [[1, 1]]}):
+        reject(lambda: documents.load_binding(json.dumps(stored | {"evidence": evidence})), "invalid_binding")
+
+
 def test_generation_does_not_join_the_callers_transaction(world):
     db, actor, _visit, document_id = world
     with homecare_store.transaction(db):

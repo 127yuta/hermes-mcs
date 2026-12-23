@@ -38,27 +38,26 @@ def _known(cls, stored):
     return {f.name: stored[f.name] for f in dataclasses.fields(cls) if f.name in stored}
 
 
-def _evidence_map(stored):
-    if not isinstance(stored, dict) or any(
-            not isinstance(refs, list) or any(
-                not isinstance(ref, list) or len(ref) != 2 or not isinstance(ref[0], str) or not positive(ref[1])
-                for ref in refs) for refs in stored.values()):
-        raise ValueError("evidence")
-    return stored
+def _is_evidence_map(stored):
+    """項目ごとの根拠（{項目: [[符号, 行ID], ...]}）の形をしているか。"""
+    return isinstance(stored, dict) and all(
+        isinstance(refs, list) and all(
+            isinstance(ref, list) and len(ref) == 2 and isinstance(ref[0], str) and positive(ref[1])
+            for ref in refs) for refs in stored.values())
 
 
 def load_binding(text):
     """保存した束縛を読む。壊れているもの、入力 digest を計算し直して合わないものは使わない。"""
     try:
         stored = json.loads(text)
-        evidence = _evidence_map(stored["evidence"])
+        evidence = stored["evidence"]
         values = _known(GenerationSession, stored["session"])
         values["period"] = None if values["period"] is None else tuple(values["period"])
         if values["recipient"] is not None:
             values["recipient"] = Recipient(**_known(Recipient, values["recipient"]))
         values["pins"] = tuple(EvidencePin(**_known(EvidencePin, pin)) for pin in values["pins"])
         session = GenerationSession(**values)
-        intact = context.input_digest(session) == session.input_digest
+        intact = _is_evidence_map(evidence) and context.input_digest(session) == session.input_digest
     except (AttributeError, KeyError, TypeError, ValueError):
         intact = False
     if not intact:
