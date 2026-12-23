@@ -245,3 +245,19 @@ def test_a_route_without_a_local_path_refuses_as_before(refused, lane):
         assert transport.inference_provider() == "anthropic"
     assert stopped.value.stage == ("cloud_not_sent" if lane == "cloud_only" else transport.LOCAL_REFUSED_STAGE)
     assert getattr(stopped.value, "restart_local", False) is False
+
+
+def test_a_refused_facts_request_is_still_answered_in_place(refused):
+    """Only an ended facts request restarts its stage; a refused fresh one goes to the local model."""
+    local = []
+
+    def answer(prompt, max_tokens=None):
+        local.append(prompt)
+        return '{"facts": []}'
+
+    with legacy_cloud_routes(), transport.inference_targets("synthetic"), \
+            refused.route(answer, restart_facts=True) as chat:
+        transport.set_inference_target(1)
+        assert chat("synthetic facts prompt") == '{"facts": []}'
+        assert transport.inference_provider() == "local"
+    assert local == ["synthetic facts prompt"] and refused.attempts == 1
