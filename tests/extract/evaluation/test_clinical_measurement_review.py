@@ -6,6 +6,34 @@ import extract_validation
 
 
 class VitalComparison(unittest.TestCase):
+    def test_later_named_retraction_holds_only_the_referenced_measurement(self):
+        for statement, key, raw, label in (
+                ("体温36.5℃", "bt", {"bt": 36.5}, "体温"),
+                ("血圧132/80mmHg", "bp", {"sbp": 132, "dbp": 80}, "血圧"),
+                ("脈拍72回/分", "hr", {"hr": 72}, "心拍数"),
+                ("呼吸数20回/分", "rr", {"rr": 20}, "呼吸数"),
+                ("SpO2 96%", "spo2", {"spo2": 96}, "酸素飽和度"),
+                ("血糖100mg/dL", "bs", {"bs": 100}, "血糖値")):
+            for correction in (f"先ほどの{label}は誤りです。", f"{label}の記載を撤回します。",
+                               f"再確認しました。{label}の測定値を取り消しました。"):
+                body = f"{statement}。食事を終えました。{correction}"
+                with self.subTest(body=body):
+                    result, = review_vitals(body, raw)
+                    self.assertEqual((result.key, result.decision, result.reason), (key, "hold", "possible_correction"))
+                    self.assertIsNone(result.candidate)
+        body = "体温36.5℃。脈拍72回/分。先ほどの体温は誤りです。"
+        results = review_vitals(body, {"bt": 36.5, "hr": 72})
+        self.assertEqual({x.key: x.decision for x in results}, {"bt": "hold", "hr": "supported"})
+
+    def test_distant_generic_or_unrelated_retraction_does_not_cancel_a_reading(self):
+        for tail in ("この値は誤りです。", "訂正します。", "先ほどの脈拍は誤りです。", "母の体温は誤りです。",
+                     "母は、体温の記載を撤回します。", "昨日の体温は誤記でした。", "体温は誤りではありません。",
+                     "体温の記載は訂正しません。", "体温は誤りですか？", "体温は正しいですが、訪問時間は誤りです。"):
+            body = "体温36.5℃。脈拍72回/分。" + tail
+            with self.subTest(body=body):
+                result, = review_vitals(body, {"bt": 36.5})
+                self.assertEqual(result.decision, "supported")
+
     def test_explicit_correction_is_an_alternative_with_original_offsets(self):
         for label, before, after, unit, old, new in (
                 ("体温", "３８．５", "３６．５", "℃", {"bt": 38.5}, {"bt": 36.5}),
