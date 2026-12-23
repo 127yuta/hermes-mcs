@@ -145,11 +145,11 @@ def medication_source_dose_unrecorded(body, surface, *, evidence=None, evidence_
         medication_attribute_source(body[span[0]:span[1]], body[span[1]:]), surface=surface))
 
 
-def _written_as_daily_total(wanted, prefix, tail):
+def _written_as_daily_total(wanted, prefix, tail, surface=None):
     """True when the words around an amount state it as the whole day's total, not one administration.
 
     ``tail`` keeps the source's spaces, so 分3 7日分 is not read as 分37. A tablet count before
-    分N stays undecided: the same wording is used for the daily total and for one administration."""
+    分N, and an amount written onto the drug name (a product strength), stay undecided."""
     if re.match(r"1日|一日", wanted):
         return False  # the value itself already says it is a daily amount
     if re.search(r"(?:(?<![0-9])1日|一日)(?:の)?(?:総量|合計|量)(?:は|が|で|として|:)?$"
@@ -160,7 +160,7 @@ def _written_as_daily_total(wanted, prefix, tail):
         return True
     # 10月1日に15mgへ増量 is a calendar date, and 1日に15mgへ変更 may be one.
     dated = re.match(r"\s*(?:を|へ|に|から|で)?\s*(?:増量|減量|変更|開始|再開|投与開始|処方)", tail)
-    if re.search(r"(?<![0-9月/十])(?:1日|一日)に$", prefix) and not counted and not dated:
+    if re.search(r"(?<![0-9月/十週])(?:1日|一日)に$", prefix) and not counted and not dated:
         return True
     if (re.match(r"(?:1回|一回|毎回|各)", wanted)
             or re.search(r"(?:1回|一回|毎回|各)(?:量)?(?:に|は|が|:)?(?:[0-9.]+(?:mg|μg|mcg|g))?$", prefix)):
@@ -172,7 +172,12 @@ def _written_as_daily_total(wanted, prefix, tail):
     joint = r"\s*(?:を|は)?\s*[、,(]?\s*"
     if re.match(joint + r"(?:(?:1日|一日)\s*(?:に\s*)?)?[2-6]\s*回\s*(?:に\s*分け|分割|に\s*分割)", tail):
         return True
-    return bool(unit and re.match(joint + r"(?:分\s*[2-6](?![0-9.]|日|週|錠|包|カプセル)|[2-6]\s*分割)", tail))
+    name = re.sub(r"\s+", "", unicodedata.normalize("NFKC", surface).casefold()) if isinstance(surface, str) else None
+    if name and re.search(re.escape(name) + r"(?:" + MED_FORMS + r")?$", prefix):
+        return False
+    # 5mg分3か月 and 5mg分3錠 count a supply, so only a word that can follow a dosing schedule qualifies.
+    divided = r"分\s*[2-6](?!か月|\.[0-9])(?=$|\W|[ぁ-ん朝昼夕就眠毎食内服経継処投開変増減追])"
+    return bool(unit and re.match(joint + r"(?:" + divided + r"|[2-6]\s*分割)", tail))
 
 
 def medication_attribute_supported(key, value, assertion, *, surface=None):
@@ -208,7 +213,7 @@ def medication_attribute_supported(key, value, assertion, *, surface=None):
                     and re.match(r"(?:錠|カプセル)(?:を|は)?[0-9.]+(?:錠|カプセル)", suffix)):
                 continue  # The tablet strength is not its administered count or a multiplied dose.
             tail = re.match(r"(?:\s*\S){%d}" % match.end(), written)
-            if _written_as_daily_total(wanted, prefix, written[tail.end():]):
+            if _written_as_daily_total(wanted, prefix, written[tail.end():], surface):
                 continue
         return True
     if matches:
