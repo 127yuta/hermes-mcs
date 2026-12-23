@@ -1,0 +1,147 @@
+"""A cloud repair that was begun and can no longer be sent waits instead of being tried every pass."""
+from types import SimpleNamespace
+
+import pytest
+
+import cloud_policy
+import patient_context_quality_controller as controller
+import patient_context_refresh_state as state
+from anthropic_context_testkit import cloud, runtime, source_repair, step
+from test_context_local_source_repair import _rows, _run, _scan, _until_failed
+
+# These tests follow one source through scan, audit and overview in that order.
+pytestmark = pytest.mark.usefixtures('audit_before_overview', 'memoized_source_scope')
+
+__all__ = ['runtime', 'cloud', 'source_repair']
+
+
+@pytest.mark.parametrize('refusal,expected', [
+    (('history', 'repeat_failed'), 'repeat_failed'),
+    (('pre_send', 'provider_monthly_cap'), 'provider_monthly_cap'),
+    (('pre_send', 'payment_required'), 'payment_required'),
+    # A begun repair keeps its provider: another one taking new work does not send it.
+    (('pre_send', 'provider_failover'), 'provider_failover'),
+    # These end by themselves, are not understood, or leave the sent request open.
+    (('pre_send', 'daily_cap'), None), (('pre_send', 'cloud_capacity'), None), (('pre_send', 'deadline'), None),
+    (('pre_send', 'unknown'), None), (('history', 'unknown'), None), (('after_send', 'timeout'), None), (None, None)])
+def test_only_a_definitive_stop_of_a_begun_repair_is_named(refusal, expected):
+    assert controller._repair_stop(SimpleNamespace(refusal=refusal), lambda: False) == expected
+
+
+@pytest.mark.parametrize('code', ['result_missing', 'cloud_result_missing'])
+def test_a_missing_result_is_a_stop_only_once_it_can_no_longer_arrive(code):
+    provider = SimpleNamespace(refusal=('history', code))
+    assert controller._repair_stop(provider, lambda: True) is None
+    assert controller._repair_stop(provider, lambda: False) == code
+
+
+def _slots(led):
+    return [_rows(led, kind) for kind in (state.SOURCE_REPAIR, state.SOURCE_REPAIR_CANDIDATE)]
+
+
+def _begun(runtime, source_repair):
+    """A repair whose one request went out and lost its answer: that alone holds nothing."""
+    led, _, _ = runtime
+    _until_failed(runtime)
+    source_repair['fault'] = 'lost'
+    outcomes = _run(runtime, lambda: source_repair['sent'])
+    source_repair['fault'] = None
+    assert outcomes[-1]['reason'] == 'source_quality_unknown' and not _scan(led)['_quality_held'], outcomes[-1]
+    assert len(source_repair['sent']) == 1
+    return led, _slots(led)
+
+
+def _stop_repairs(monkeypatch, code):
+    """The send check of every repair request answers ``code``, after its own paid history passed."""
+    check, asked = cloud_policy.request_send_block_reason, []
+
+    def blocked(*args, **kwargs):
+        reason = check(*args, **kwargs)
+        if 'repair_input_key' not in (kwargs.get('owner') or {}):
+            return reason
+        asked.append(kwargs['unit_key'])
+        return code
+    monkeypatch.setattr(cloud_policy, 'request_send_block_reason', blocked)
+    return asked
+
+
+def test_a_begun_repair_that_cannot_be_sent_waits_for_the_next_day(runtime, source_repair, monkeypatch):
+    clock = runtime[1]
+    led, rows = _begun(runtime, source_repair)
+    asked = _stop_repairs(monkeypatch, 'provider_monthly_cap')
+    outcome = _run(runtime, lambda: asked)[-1]
+    # The pass that starts the wait names the stop, and the source keeps its unknown state.
+    assert outcome['reason'] == 'source_quality_unknown' and outcome['lane'] == 'C', outcome
+    assert outcome['cloud_refusal'] == 'provider_monthly_cap'
+    held = _scan(led)
+    assert held['_quality_held'] and held['quality_state'] == 'unknown' and not held.get('audited')
+    assert held['quality_reask_at'] == state.workday_window(clock.wall)[1]
+    # Until then no pass takes the repair up again.
+    tried = len(asked)
+    while clock.wall + 1200 < held['quality_reask_at']:
+        clock.wall += 1200
+        assert step(runtime).get('reason') != 'source_quality_unknown'
+    assert len(asked) == tried and _scan(led)['_quality_held']
+    # On the next day it is tried once more, and waits again while the stop stands.
+    clock.wall = held['quality_reask_at'] + 1
+    _run(runtime, lambda: len(asked) > tried, wall=61)
+    assert _scan(led)['_quality_held'] and _scan(led)['quality_reask_at'] > held['quality_reask_at']
+    assert len(source_repair['sent']) == 1 and _slots(led) == rows
+
+
+def test_a_begun_repair_whose_slot_is_spent_waits_without_a_named_stop(runtime, source_repair):
+    """Nothing stops the send here: the reservation hook finds the unit's slot already used."""
+    led, rows = _begun(runtime, source_repair)
+    reserved = len(led.artifacts('cloud_usage_reserve'))
+    outcome = _run(runtime, lambda: _scan(led)['_quality_held'])[-1]
+    assert outcome['reason'] == 'source_quality_unknown' and outcome.get('cloud_refusal') is None, outcome
+    assert _scan(led)['quality_reask_at'] == state.workday_window(runtime[1].wall)[1]
+    assert len(source_repair['sent']) == 1 and _slots(led) == rows
+    assert len(led.artifacts('cloud_usage_reserve')) == reserved
+
+
+def _tries(runtime, led, count):
+    """Run ``count`` more tries of the repair, none of which starts a wait for the next day."""
+    tried = 0
+    for _ in range(60):
+        runtime[1].wall += 600
+        tried += step(runtime).get('reason') == 'source_quality_unknown'
+        assert not _scan(led)['_quality_held'] and _scan(led)['quality_reask_at'] is None
+        if tried == count:
+            return
+    pytest.fail(f'the repair was tried {tried} times')
+
+
+def test_a_stop_that_may_end_by_itself_keeps_the_ordinary_retry(runtime, source_repair, monkeypatch):
+    led, rows = _begun(runtime, source_repair)
+    asked = _stop_repairs(monkeypatch, 'daily_cap')
+    _tries(runtime, led, 3)
+    assert len(asked) == 3 and _scan(led)['quality_state'] == 'unknown'
+    assert len(source_repair['sent']) == 1 and _slots(led) == rows
+
+
+def test_a_repair_cut_off_before_its_result_waits_once_the_result_can_no_longer_arrive(
+        runtime, source_repair, monkeypatch):
+    led = runtime[0]
+    _until_failed(runtime)
+    reserver = cloud_policy.usage_reserver
+
+    def cut_off(*args, **kwargs):
+        reserve = reserver(*args, **kwargs)
+
+        def stop(body, timeout):
+            reserve(body, timeout)
+            raise RuntimeError('synthetic process boundary after durable reserve')
+        return stop
+    with monkeypatch.context() as patch:
+        patch.setattr(cloud_policy, 'usage_reserver', cut_off)
+        _run(runtime, lambda: led.artifacts(state.SOURCE_REPAIR_CANDIDATE, project_id=1))
+    rows = _slots(led)
+    _tries(runtime, led, 2)
+    with led.db:
+        led.db.execute("UPDATE artifacts SET created_at=created_at-7200 WHERE artifact_id="
+                       "(SELECT json_extract(meta,'$.reservation_artifact_id') FROM artifacts WHERE kind=?)",
+                       (state.SOURCE_REPAIR_CANDIDATE,))
+    outcome = _run(runtime, lambda: _scan(led)['_quality_held'], wall=600)[-1]
+    assert outcome['cloud_refusal'] == 'cloud_result_missing', outcome
+    assert not source_repair['sent'] and _slots(led) == rows

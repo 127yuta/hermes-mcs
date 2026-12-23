@@ -184,6 +184,66 @@ def test_consecutive_zero_progress_passes_are_counted_for_health(store, monkeypa
     assert _idle(store) is None
 
 
+def _scan(store, cfg=None):
+    import health_report
+    return health_report.semantic_stall_detail(store.db, time.time(), cfg=cfg)['reprocess_scan']
+
+
+def test_health_names_a_stopped_walk_apart_from_one_that_moves_nothing(store, monkeypatch):
+    import health_report
+    assert _scan(store) == {'state': 'not_started', 'reason': None}
+    for mid in range(1, 4):
+        _save(store, mid)
+    drain.reprocess_step(store, UNCAPPED, limit=2)
+    assert _scan(store) == {'state': 'running', 'reason': None}
+    # a full drain backlog holds the walk; the idle count alone still reads 0
+    with monkeypatch.context() as patch:
+        patch.setattr(semantic_reprocess_limits, 'REPROCESS_BACKLOG_MAX', 1)
+        drain.reprocess_step(store, UNCAPPED, limit=2)
+    detail = health_report.semantic_stall_detail(store.db, time.time())
+    assert detail['reprocess_idle'] == {'passes': 0}
+    assert detail['reprocess_scan'] == {'state': 'stopped', 'reason': 'reprocess_backlog'}
+    # the switched-off lane is stopped whatever the last pass stored
+    assert _scan(store, _cfg(mode='off')) == {'state': 'stopped', 'reason': 'off'}
+    # an unread window is unknown, never "running"
+    assert health_report.semantic_stall_detail(store.db, time.time(), seconds=0)['reprocess_scan'] is None
+
+
+@pytest.mark.parametrize('fields,expected', [
+    ({'phase': 'seed', 'cap_wait_until': 1e11}, {'state': 'stopped', 'reason': 'reprocess_cap_window'}),
+    ({'phase': 'seed', 'cap_wait_until': 1.0}, {'state': 'no_progress', 'reason': 'seed'}),
+    ({'phase': 'waiting', 'cap_backlog': 500}, {'state': 'stopped', 'reason': 'waiting'}),
+    ({'phase': 'complete'}, {'state': 'stopped', 'reason': 'complete'}),
+    ({'phase': 'verify_patients'}, {'state': 'no_progress', 'reason': 'seed'}),
+    ({'phase': 'synthetic unknown'}, None),
+])
+def test_health_reads_the_scan_state_from_the_stored_progress(store, fields, expected):
+    with drain._sched_update(store) as sched:
+        sched['inference_reprocess'] = fields
+        sched[semantic_reprocess_limits.IDLE_KEY] = {'passes': 2, 'since': 5.0, 'status': 'seed'}
+    assert _scan(store) == expected
+
+
+@pytest.mark.parametrize('loaded,phase,expected', [
+    (True, 'seed', {'state': 'stopped', 'reason': 'off'}),
+    # settings that were not read cannot vouch that the walk still runs
+    (False, 'seed', None),
+    (False, 'complete', {'state': 'stopped', 'reason': 'complete'}),
+])
+def test_build_health_reads_the_scan_with_the_settings_it_loaded(store, tmp_path, monkeypatch,
+                                                                 loaded, phase, expected):
+    import health_report
+    monkeypatch.setattr(health_report, 'HEALTH_FILE', str(tmp_path / 'absent.json'))
+    monkeypatch.setattr(health_report, 'attachment_free_mb', lambda path=None: 10_000)
+    monkeypatch.setattr(health_report.local_backup, 'local_backup_status',
+                        lambda **_: {'state': 'verified', 'newest_age_s': 50, 'observed_at': time.time()})
+    with drain._sched_update(store) as sched:
+        sched['inference_reprocess'] = {'phase': phase}
+    cfg = _cfg(mode='off') if loaded else health_report.CONFIG_NOT_LOADED
+    report = health_report.build_health(store.db, {'errors': [], 'notify': {}}, 'ok', cfg=cfg)
+    assert report['semantic_jobs']['reprocess_scan'] == expected
+
+
 def _finish_round(store, cfg=UNCAPPED, limit=8, passes=16):
     report = {}
     for _ in range(passes):

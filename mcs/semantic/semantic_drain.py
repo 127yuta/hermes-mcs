@@ -269,8 +269,9 @@ class _DrainLock:
     log-only and carry no job identity.
     """
 
-    def __init__(self, ledger, fd, lane, deadline, held_since, out):
+    def __init__(self, ledger, fd, lane, deadline, held_since, out, lock_window=None):
         self.ledger = ledger
+        self.lock_window = lock_window
         self.fd = fd
         self.wait_s = RUN_LOCK_REACQUIRE_S if lane == "backlog" else None
         self.deadline = deadline
@@ -312,8 +313,8 @@ class _DrainLock:
         started, ended, lost = time.monotonic(), None, False
         self._record_hold(started)
         try:
-            with writer_lock.unlocked_transport(self.ledger.db, self.fd, wait_s=self.wait_s,
-                                                deadline=self.deadline):
+            window = self.lock_window or writer_lock.unlocked_transport
+            with window(self.ledger.db, self.fd, wait_s=self.wait_s, deadline=self.deadline):
                 try:
                     return call(*args, **kwargs)
                 finally:
@@ -642,12 +643,14 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
             cfg_path: str | None = None, run_lock_fd=None,
             lane: str | None = None, cloud_only: bool = False,
             prioritize_patients: bool = False, start_by: float | None = None,
-            yield_to_extraction: bool = False) -> dict:
+            yield_to_extraction: bool = False, lock_window=None) -> dict:
     """Drain due semantic jobs inside the tick's remaining budget.
     start_by, when given, ends the window for starting jobs earlier than
     ``deadline``, which still bounds each started job's transports and commit.
     yield_to_extraction (the resident's own extraction could still select work)
     leaves notification-free jobs to a later pass (``_class_scope``).
+    ``lock_window`` replaces ``writer_lock.unlocked_transport`` around each call
+    with a caller's wrapper of it that also measures the window.
     OFF returns before any job creation, external calls, or auto-drain
     (AT-053) — the projection-invalidation maintenance can still run
     first. The caller's shared run lock is held by
@@ -675,7 +678,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
            "progressed": 0,
            # fixed-shape phase timings for the preamble maintenance calls
            "invalidate_s": None, "reprocess_s": None, "reproject_s": None}
-    run_lock = _DrainLock(ledger, run_lock_fd, lane, deadline, held_since, out)
+    run_lock = _DrainLock(ledger, run_lock_fd, lane, deadline, held_since, out, lock_window)
     initial_sched = _drain_preamble(ledger, cfg, scfg, result, out,
                                     deadline=deadline, lane=lane, cloud_only=cloud_only)
     if initial_sched is None:

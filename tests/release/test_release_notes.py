@@ -102,6 +102,10 @@ class ReleaseNotesTest(unittest.TestCase):
             notes.validate(self.item() | {"meaning_contract": value})
         with self.assertRaises(ValueError):
             notes.validate(self.item() | {"meaning_contract": "changed"})
+        notes.validate(self.item() | {"stored_results": "invalidated"})
+        for value in ("unchanged", "", None, True, ["invalidated"]):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                notes.validate(self.item() | {"stored_results": value})
 
     def test_deterministic_render_and_upgrade_deduplication(self):
         items = [self.item(), self.item() | {"title": "別の修正"}]
