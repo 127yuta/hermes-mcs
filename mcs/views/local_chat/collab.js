@@ -78,6 +78,7 @@ const collabState = {
 };
 // Every tab of this screen draws into one list, so they share one generation.
 const collabListReads = sectionRuntime(collabState, "request");
+const pendingCollabListRefreshes = new WeakSet();
 
 // Searches, filters and selected records must not follow an operator change.
 // Drafts remain keyed by operator so the original author can resume editing.
@@ -107,10 +108,18 @@ function getActorMessageDraft(actor = hc.actor) {
   return draft;
 }
 
-function isUserEditingInsideList(container) {
+function shouldDeferCollabBackgroundRefresh(container) {
   const listHost = container?.querySelector?.(".collab-list");
   if (!listHost) return false;
-  if (listHost.querySelector(".collab-reaction-people[open]")) return true;
+  const selection = container.querySelector(".collab-bulk-bar");
+  const reading = [...listHost.querySelectorAll(".collab-reaction-people[open]")].some(people => {
+    const thread = people.closest(".collab-thread");
+    return (!thread || thread.open) && people.getClientRects?.().length !== 0;
+  });
+  if (reading || (selection && !selection.hidden)) {
+    pendingCollabListRefreshes.add(listHost);
+    return true;
+  }
   if (listHost.querySelector(".collab-edit-form")) return true;
   for (const box of listHost.querySelectorAll?.("textarea") || []) {
     if (box.value?.trim()) return true;
@@ -120,16 +129,24 @@ function isUserEditingInsideList(container) {
   }
   const active = document.activeElement;
   if (active && listHost.contains(active) && (active.tagName === "TEXTAREA" || active.tagName === "INPUT")) {
-    return Boolean(active.value?.trim());
+    if (active.type !== "checkbox" && active.value?.trim()) return true;
   }
+  pendingCollabListRefreshes.delete(listHost);
   return false;
+}
+
+function resumeCollabListRefresh(node) {
+  const list = hc.page?.querySelector(".collab-body")?.querySelector(".collab-list");
+  if (pendingCollabListRefreshes.has(list) && list.contains(node)) {
+    refreshActiveCollabTab({background: true});
+  }
 }
 
 function refreshActiveCollabTab({background = false} = {}) {
   if (hc.mode !== "collab" || !hc.page?.isConnected) return;
   const container = hc.page.querySelector(".collab-body");
   if (!container) return;
-  if (background && isUserEditingInsideList(container)) return;
+  if (background && shouldDeferCollabBackgroundRefresh(container)) return;
   if (typeof collabState.reloadList === "function") {
     collabState.reloadList({preserveComposer: true, background});
     return;
@@ -619,7 +636,11 @@ function collabReactionPeople(groups, open) {
   } else summary.append(chip("一部の名前は" + acquisitionLabel("not_fetched"), "warn"));
   const lines = groups.map(({label, count, people}) =>
     [label + " " + count, people ? people.join("、") : "名前は" + acquisitionLabel("not_fetched")]);
-  return el("details", null, "stamp-actors collab-reaction-people", {open}, summary, kv(lines));
+  const people = el("details", null, "stamp-actors collab-reaction-people", {open}, summary, kv(lines));
+  people.addEventListener("toggle", () => {
+    if (!people.open) resumeCollabListRefresh(people);
+  });
+  return people;
 }
 
 function buildReactionBar(message, reload, peopleOpen = false) {
@@ -702,7 +723,11 @@ function buildReactionBar(message, reload, peopleOpen = false) {
     summary.push("確認の記録は「確認しました」から。");
   }
   bar.append(actionHelp("リアクションと確認", summary.join("\n")));
-  if (groups.length) bar.append(collabReactionPeople(groups, peopleOpen));
+  if (groups.length) {
+    const people = collabReactionPeople(groups, peopleOpen);
+    people.dataset.forMessage = String(message.message_id);
+    bar.append(people);
+  }
   bar.append(feedback);
   return bar;
 }
@@ -915,6 +940,9 @@ function buildMessageCard(msg, handlers) {
   const defaultOpen = Boolean(focused || (replies.length > 0 && replies.length <= 4));
   const thread = el("details", null, "collab-thread", {
     open: preserveThreadOpen != null ? Boolean(preserveThreadOpen) : defaultOpen,
+  });
+  thread.addEventListener("toggle", () => {
+    if (!thread.open) resumeCollabListRefresh(thread);
   });
   thread.append(el("summary", replies.length ? `返信 ${replies.length}件` : "返信する"));
   const replyList = el("div", null, "collab-reply-list");

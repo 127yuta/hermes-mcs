@@ -128,6 +128,36 @@ def test_semantic_route_requires_an_enabled_mode_and_shared_scope(semantic, coun
     assert result["semantic_count"] == (count or None)
 
 
+@pytest.mark.parametrize("scope,expected", [({}, None), ({"project_ids": [41]}, 1)])
+def test_missing_current_key_blocks_resume_but_allows_a_running_unit_to_check_its_pin(scope, expected):
+    review = {"state": "not_required", "auto_enable": True}
+    cfg = {"cloud_llm": {"provider": "anthropic", **scope}}
+    result = cloud.destinations(cfg, {"openai"}, review, NOW)
+    assert result["providers"] == result["continuing"] == []
+    assert result["in_flight_only"] == ["openai"]
+    assert result["scope_count"] == expected
+    denied = {"state": "acknowledged", "acknowledged": {"services": ["anthropic"]}}
+    blocked = cloud.destinations(cfg, {"openai"}, denied, NOW)
+    assert blocked["continuing"] == blocked["in_flight_only"] == []
+    for stop in ({"mode": "off"}, {"daily_cost_limit_usd": 0}, {"project_ids": []},
+                 {"routes": ["reextract"]}, {"mode": "shadow", "project_ids": [41]}):
+        stopped = {"cloud_llm": {**cfg["cloud_llm"], **stop}}
+        blocked = cloud.destinations(stopped, {"openai"}, review, NOW)
+        assert blocked["continuing"] == blocked["in_flight_only"] == []
+
+
+def test_missing_cost_limit_is_a_send_stop_and_not_an_unreadable_configuration():
+    review = {"state": "not_required", "auto_enable": True}
+    block = {"daily_cost_limit_usd": None, "monthly_cost_limit_usd": None}
+    automatic = cloud.destinations({"cloud_llm": block}, {"openai"}, review, NOW)
+    assert automatic["state"] == "cost_limit_required"
+    assert not automatic["providers"] and not automatic["continuing"]
+    explicit = cloud.destinations({"cloud_llm": {**block, "mode": "on", "project_ids": None}}, {"openai"}, review, NOW)
+    assert explicit["state"] == "on" and explicit["providers"] == ["openai"]
+    assert explicit["daily_usd"] is explicit["monthly_usd"] is explicit["window_usd"] is None
+    assert cloud.destinations({"cloud_llm": {**block, "mode": "invalid"}}, {"openai"}, review, NOW) is None
+
+
 def test_preview_respects_zero_limits_backlog_only_and_continuing_contexts():
     review = {"state": "not_required", "auto_enable": True}
     both = set(cloud.PROVIDERS)
@@ -141,6 +171,7 @@ def test_preview_respects_zero_limits_backlog_only_and_continuing_contexts():
     assert preview["providers"] == ["anthropic"] and preview["routes"] == ["reextract"]
     pinned = cloud.destinations({"cloud_llm": {"provider": "anthropic"}}, both, review, NOW)
     assert pinned["providers"] == ["anthropic"] and pinned["continuing"] == ["openai"]
+    assert pinned["in_flight_only"] == []
 
 
 @pytest.mark.parametrize("denied", ["room", "readonly", "viewer", "staff", "home", "snapshot", "log", "audit", "query"])
@@ -202,6 +233,24 @@ def _post(h, route, body, *, status=200, query=""):
 def _confirmation(preview, value="sk-" + PRIVATE):
     return {"provider": preview["provider"], "ticket": preview["ticket"],
             "reason": preview["reason"], "confirm_human": True, "api_key": value}
+
+
+@pytest.mark.parametrize("extra,state", [({}, "cost_limit_required"),
+                                         ({"mode": "on", "project_ids": None}, "on"),
+                                         ({"mode": "off"}, "off")])
+def test_registration_keeps_the_shown_policy_when_spending_limits_are_removed(key_board, extra, state):
+    handler, root = key_board
+    config = {"cloud_llm": {"daily_cost_limit_usd": None, "monthly_cost_limit_usd": None, **extra}}
+    (root / "config.json").write_text(json.dumps(config))
+    preview = _post(handler, keys.PREVIEW, {"provider": "openai"})
+    policy = preview["policy"]
+    assert policy["state"] == state
+    assert policy["daily_usd"] is policy["monthly_usd"] is policy["window_usd"] is None
+    assert policy["providers"] == (["openai"] if state == "on" else [])
+    assert not (root / ".env").exists()
+    assert _post(handler, keys.SAVE, _confirmation(preview))["state"] == "saved"
+    assert json.loads((root / "config.json").read_text()) == config
+    assert keys._configuration(root, {"openai"})[0] == policy
 
 
 def test_review_save_and_read_one_receipt_without_replaying_or_exposing_keys(key_board):

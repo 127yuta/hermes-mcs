@@ -341,6 +341,22 @@ function mountCollabFeed(container, section, patient = null) {
     if (detail.getBoundingClientRect?.().top < 0) detail.scrollIntoView?.({block: "start"});
   }
 
+  // Reading a reaction list must not pause incoming messages. Match by message,
+  // including replies which may move when the thread is updated.
+  function restoreReactionLists(card) {
+    const selector = ".collab-reaction-people";
+    const previous = new Map();
+    for (const people of cardHost.querySelectorAll(selector)) previous.set(people.dataset.forMessage, people);
+    let focus = null;
+    for (const people of card.querySelectorAll(selector)) {
+      const old = previous.get(people.dataset.forMessage);
+      if (!old) continue;
+      people.open = old.open;
+      if (old.contains(document.activeElement)) focus = people.querySelector("summary");
+    }
+    return focus;
+  }
+
   function showCard(id, {restore = false} = {}) {
     const row = rows.get(id);
     if (selection !== id) rows.get(selection)?.button.removeAttribute("aria-current");
@@ -372,7 +388,9 @@ function mountCollabFeed(container, section, patient = null) {
     field?.addEventListener("input", rememberEntry);
     const step = card.querySelector(".collab-check-add")?.querySelector("input");
     if (step) step.value = stepDrafts.get(id) || "";
+    const reactionFocus = restore && !isTask ? restoreReactionLists(card) : null;
     cardHost.replaceChildren(card);
+    reactionFocus?.focus({preventScroll: true});
     updatePosition();
     detail.scrollTop = top;
   }
@@ -392,6 +410,7 @@ function mountCollabFeed(container, section, patient = null) {
     setTarget(id);
     if (selection !== id) showCard(id);
     focusDetail(rows.get(id));
+    resumeCollabListRefresh(detail);
   }
 
   function moveBy(delta) {
@@ -408,6 +427,7 @@ function mountCollabFeed(container, section, patient = null) {
     if (page) page.scrollTop = returnTop;
     button?.focus({preventScroll: true});
     button?.scrollIntoView?.({block: "nearest"});
+    resumeCollabListRefresh(detail);
   };
 
   const selectedIds = new Set();
@@ -485,6 +505,7 @@ function mountCollabFeed(container, section, patient = null) {
     bulkStatus.textContent = "";
     syncBulkBar();
     first?.checkbox.focus();
+    resumeCollabListRefresh(list);
   };
 
   // Every bulk change is confirmed on a list of the tasks it covers. The confirmed versions travel with the
@@ -540,6 +561,7 @@ function mountCollabFeed(container, section, patient = null) {
     bulkStatus.textContent = "";
     try {
       await hcPost("task.bulk-update", {items: targets, values}, {quiet: true});
+      if (!active()) return;
       selectedIds.clear();
       bulkAssignee.value = "";
       bulkDue.value = "";
@@ -632,6 +654,7 @@ function mountCollabFeed(container, section, patient = null) {
         else selectedIds.delete(id);
         bulkStatus.textContent = "";
         syncBulkBar();
+        if (!selectedIds.size) resumeCollabListRefresh(list);
       };
       const wrap = el("div", null, "feed-row-wrap", el("label", null, "feed-row-select", checkbox), button);
       rows.set(id, {item, button, wrap, checkbox, revision: 0});
@@ -722,7 +745,7 @@ function mountCollabFeed(container, section, patient = null) {
 
   async function load({append = false, background = false, reset = false, created = null, reviewSlot = null} = {}) {
     // A notification refresh must not clear a selection, including one made while the read was in flight.
-    const canRefresh = () => (!background || (!selectedIds.size && !isUserEditingInsideList(container))) &&
+    const canRefresh = () => (!background || !shouldDeferCollabBackgroundRefresh(container)) &&
       (append || canChange());
     if (!active() || !canRefresh()) return;
     const slot = selection && reviewSlot === draftKey(selection) ? reviewSlot : null;
@@ -770,13 +793,16 @@ function mountCollabFeed(container, section, patient = null) {
       const indexTop = index.scrollTop;
       const reading = list.classList.contains("feed-reading");
       const focusedRow = previous && rows.get(previous)?.button === document.activeElement;
+      const focusedCheck = isTask && background && [...rows].find(([, row]) => row.checkbox === document.activeElement)?.[0];
       if (!append) {
+        pendingCollabListRefreshes.delete(list);
         rememberEntry();
         rows.clear();
         selectedIds.clear();
         syncBulkBar();
         index.replaceChildren();
-        list.replaceChildren(index, detail);
+        // Keep the mounted detail and its keyboard focus until showCard restores the record.
+        if (list.firstElementChild !== index) list.replaceChildren(index, detail);
         if (linked) {
           appendRow(linked);
           rows.get(focus).outside = !matches(linked);
@@ -826,6 +852,7 @@ function mountCollabFeed(container, section, patient = null) {
         index.scrollTop = keep ? indexTop : 0;
         list.classList.toggle("feed-reading", rows.has(selected) && (keep ? reading : selected === focus));
         if (focusedRow && keep) rows.get(selected)?.button.focus({preventScroll: true});
+        if (focusedCheck) rows.get(focusedCheck)?.checkbox.focus({preventScroll: true});
         if (selected === focus && !keep) rows.get(selected)?.button.scrollIntoView?.({block: "nearest"});
         if (selection === focus && rows.has(focus)) return selection;
       }

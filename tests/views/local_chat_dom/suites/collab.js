@@ -1084,7 +1084,8 @@ async function checkTenantCollabAndNotifications() {
     // A stale notification must never select another patient's first visible record.
     const {api: messageAPI} = sandbox;
     const previews = [
-      {...baseMsg, message_id: 510, title: "合成の連絡1", patient_name: "同名", patient_id: 31},
+      {...baseMsg, message_id: 510, title: "合成の連絡1", patient_name: "同名", patient_id: 31,
+        reactions: [{kind: "thanks", count: 1, mine: false, actors: ["合成花子"]}]},
       {...baseMsg, message_id: 511, title: "合成の連絡2", patient_name: "同名", patient_id: 32},
     ];
     sandbox.api = async (kind, params) => {
@@ -1100,12 +1101,60 @@ async function checkTenantCollabAndNotifications() {
     await new Promise(r => setImmediate(r));
     assert.match(content(panelView), /指定のメッセージを開けません/);
     assert.equal(panelView.querySelector(".collab-msg-card"), null);
-    const indexRows = panelView.querySelectorAll(".feed-row");
+    let indexRows = panelView.querySelectorAll(".feed-row");
     assert.equal(indexRows.length, 2);
     assert.match(content(indexRows[1]), /患者ID 32/);
     indexRows[0].onclick();
     assert.equal(panelView.querySelectorAll(".collab-msg-card").length, 1);
     assert.match(content(panelView.querySelector(".feed-context")), /患者ID 31/);
+    {
+      const savedApi = sandbox.api;
+      const details = () => panelView.querySelector(".collab-reaction-people");
+      const toggle = (node, open) => {
+        node.open = open;
+        node.dispatchEvent(new sandbox.Event("toggle"));
+      };
+      let loads = 0, complete;
+      sandbox.api = (kind, params) => {
+        if (kind !== "hc/messages") return savedApi(kind, params);
+        loads++;
+        return new Promise(resolve => {complete = resolve;});
+      };
+      try {
+        const opened = details();
+        toggle(opened, true);
+        run("refreshVisibleNotifViews(); refreshVisibleNotifViews()");
+        assert.equal(loads, 0, "poll updates must not reload the list while reading reaction names");
+        assert.equal(details(), opened);
+        assert.equal(opened.open, true);
+        toggle(opened, false);
+        assert.equal(loads, 1, "closing reaction names replays the deferred updates once");
+        complete({items: [{...previews[0], reactions: [
+          {kind: "thanks", count: 1, mine: false, actors: ["合成次郎"]},
+        ]}, previews[1]]});
+        await new Promise(r => setImmediate(r));
+        assert.match(content(details()), /合成次郎/);
+        toggle(details(), true);
+        toggle(details(), false);
+        assert.equal(loads, 1, "closing without a pending update must not reload");
+
+        // The details can also open while a background request is already in flight.
+        run("refreshVisibleNotifViews()");
+        assert.equal(loads, 2);
+        const duringLoad = details();
+        toggle(duringLoad, true);
+        complete({items: previews});
+        await new Promise(r => setImmediate(r));
+        assert.equal(details(), duringLoad, "the background response must leave open reaction names in place");
+        toggle(duringLoad, false);
+        assert.equal(loads, 3, "closing also retries a response held back while reading");
+        complete({items: previews});
+        await new Promise(r => setImmediate(r));
+      } finally {
+        sandbox.api = savedApi;
+      }
+    }
+    indexRows = panelView.querySelectorAll(".feed-row");
     {
       const savedApi = sandbox.api, savedPost = sandbox.hcPost;
       let finish, calls = 0;
@@ -1580,6 +1629,14 @@ async function checkTenantCollabAndNotifications() {
         choices[2].checked = true;
         choices[2].onchange();
         assert.equal(choices[2].checked, false);
+        await run("collabState.reloadList({background: true})");
+        findBtn(panelView, "選択解除").onclick();
+        await tick();
+        const refreshed = panelView.querySelectorAll(".feed-row-check");
+        assert.notEqual(refreshed[0], choices[0], "clearing the selection replays the pending refresh");
+        assert.ok(refreshed.every(box => !box.checked && !box.disabled));
+        assert.equal(document.activeElement, refreshed[0]);
+        pick("合成の手順残りタスク"); pick("合成の手順なしタスク");
         sandbox.reviewAction = async options => {reviews.push(options); return false;};
         await findBtn(panelView, "まとめて完了").onclick();
         let review = reviews.at(-1);
@@ -1741,12 +1798,15 @@ async function checkTenantCollabAndNotifications() {
         return Promise.resolve({ok: true});
       };
       let unreadPageCalls = 0;
+      const stampedReply = id => ({...baseMsg, message_id: id, parent_id: 701,
+        reactions: [{kind: "thanks", count: 1, mine: false, actors: ["合成花子"]}]});
+      const replies = [stampedReply(703)];
       sandbox.api = async (kind) => {
         if (kind === "hc/messages") {
           return {
             items: [{
               ...baseMsg, message_id: 701, pinned: pinnedFlag,
-              title: "ピン留め並び替え対象連絡", body: "本文",
+              title: "ピン留め並び替え対象連絡", body: "本文", replies,
             }],
             next_before: null, active_staff_count: 2,
           };
@@ -1787,6 +1847,22 @@ async function checkTenantCollabAndNotifications() {
       assert.equal(msgCompBody.value, "送信待ち中に書き始めた次の連絡", "newer composer draft typed during pending POST is preserved");
       assert.equal(collabState_draftBody(run), "送信待ち中に書き始めた次の連絡");
 
+      const stampLists = () => panelView.querySelectorAll(".collab-reaction-people");
+      stampLists()[0].open = true;
+      stampLists()[0].querySelector("summary").focus();
+      replies.unshift(stampedReply(704));
+      await run("collabState.reloadList()");
+      assert.deepEqual(stampLists().map(people => people.open), [false, true]);
+      assert.equal(document.activeElement, stampLists()[1].querySelector("summary"));
+      replies.unshift(stampedReply(705));
+      await run("collabState.reloadList({background: true})");
+      assert.equal(stampLists().length, 2, "keep names stable while reading a reply");
+      const thread = panelView.querySelector(".collab-thread");
+      thread.open = false;
+      thread.dispatchEvent(new sandbox.Event("toggle"));
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(stampLists().map(people => people.open), [false, false, true]);
+      assert.equal(panelView.querySelector(".collab-thread").open, false);
       const msgCardForPin = panelView.querySelector(".collab-msg-card");
       msgCardForPin.querySelector(".collab-reply-textarea").value = "ピン留め前後で保持される返信下書き";
       const pinBtn = findBtn(msgCardForPin, "ピン留め");

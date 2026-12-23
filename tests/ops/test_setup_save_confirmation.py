@@ -318,6 +318,20 @@ def test_preview_reports_an_explicit_mode_the_review_holds(monkeypatch, capsys, 
     output = capsys.readouterr().out
     assert "外部AI追加処理: off" in output
     assert external_transfer.hold_message("Anthropic", external_transfer.status(tmp_path)) in output
+    assert "開始時の提供元がOpenAI" in output
+    assert "次の処理回でクラウド送信は再開しません" in output
+
+
+def test_save_names_a_continuing_provider_even_without_the_configured_key(monkeypatch, capsys):
+    monkeypatch.setattr("builtins.input", lambda prompt: "2")
+    cfg = {"notify_target": "slack:C123", "cloud_llm": {"provider": "anthropic"}}
+    setup_wizard.confirm_save(cfg, plugin_profile=None,
+                              key_presence={"anthropic": False, "openai": True, "jev": False})
+    output = capsys.readouterr().out
+    assert "新規処理では送信しません" in output
+    assert "開始時の提供元がOpenAI" in output
+    assert "次の処理回でクラウド送信は再開しません" in output
+    assert "外部へ送りません" not in output
 
 
 def test_public_drug_lookup_names_only_the_gateway_that_exists(monkeypatch, capsys):

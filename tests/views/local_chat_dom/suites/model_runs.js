@@ -406,6 +406,15 @@ async function checkLLMStatus() {
     for (const label of ["応答 9件", "失敗 2件", "未送信 3件", "結果不明 1件", "古い集計", "接続障害の記録",
       "登録済み", "未登録", "認証で停止", "設定で停止", "日 0 USD", "月 30 USD"]) assert.ok(text().includes(label), label);
     assert.doesNotMatch(text(), /応答あり/);
+    const display = vm.runInContext("llmPolicySummary", sandbox);
+    const uncapped = {state: "cost_limit_required", providers: [], daily_usd: null, monthly_usd: null, window_usd: null};
+    assert.match(content(display(uncapped)), /費用上限がなく自動送信を停止.*日 上限なし.*月 上限なし/s);
+    assert.match(content(display({...uncapped, state: "on", providers: ["openai"]})), /送信対象あり.*OpenAI.*月 上限なし/s);
+    assert.match(content(display({state: "no_key", providers: []})), /利用可能なキーなし/);
+    assert.match(content(display({state: "on", providers: ["anthropic"], continuing: ["openai"]})),
+      /Anthropic.*開始時の送信先を継続.*OpenAI/s);
+    assert.match(content(display({state: "unavailable", providers: [], in_flight_only: ["openai"]})),
+      /新規送信先なし.*再開は停止.*実行中の処理に限り.*OpenAI/s);
     box.querySelector("details").open = true;
     report = {at, local: {at, counts, partial: true}, cloud: null, stops: null, keys: {}, policy: null};
     await update.onclick();
@@ -441,7 +450,7 @@ async function checkLLMRegistration() {
     sandbox.reviewAction = async review => {
       assert.match(review.title, /OpenAIのAPIキーを登録/);
       assert.match(review.description, /在宅台帳/);
-      assert.match(content(review.controls[1]), /日 2 USD/);
+      assert.match(content(review.controls[1]), accept ? /日 上限なし.*月 上限なし/s : /日 2 USD/);
       const controls = review.controls.at(-1);
       key = find(controls, item => item.type === "password");
       assert.ok(key.required && !key.name && !key.value && key.autocomplete === "new-password");
@@ -479,6 +488,7 @@ async function checkLLMRegistration() {
     await register.onclick();
     assert.equal(key.value, "");
     assert.deepEqual(calls, ["preview"]);
+    Object.assign(policy, {daily_usd: null, monthly_usd: null, window_usd: null});
     accept = true;
     await Promise.all([register.onclick(), register.onclick()]);
     assert.match(content(box), /再送せず/);
