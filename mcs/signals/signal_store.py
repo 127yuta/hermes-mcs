@@ -99,12 +99,13 @@ def latest_signal_rows(db, keys=None, *, project_id=None):
     latest, uncertain = {}, {}
     # Read the content only after grouping. Preserve original key order, and do not
     # merge the unkeyed transitions: each can mark a different room or detector.
-    rows = f"""WITH transitions AS ({sql}), latest AS (
-                  SELECT signal_key, min(artifact_id) AS first_id, max(artifact_id) AS last_id
-                  FROM transitions{selection}
-                  GROUP BY signal_key, CASE WHEN signal_key IS NULL THEN artifact_id END)
-               SELECT a.artifact_id, a.project_id, a.content, latest.signal_key
-               FROM latest JOIN artifacts a ON a.artifact_id=latest.last_id"""
+    # Snapshot exports accept only SELECT and read-only PRAGMA statements.
+    rows = f"""SELECT a.artifact_id, a.project_id, a.content, latest.signal_key
+               FROM (
+                   SELECT signal_key, min(artifact_id) AS first_id, max(artifact_id) AS last_id
+                   FROM ({sql}) AS transitions{selection}
+                   GROUP BY signal_key, CASE WHEN signal_key IS NULL THEN artifact_id END
+               ) AS latest JOIN artifacts a ON a.artifact_id=latest.last_id"""
     if project_id is not None:
         # Resolve the key before scoping the content. A later foreign row is not permission
         # to fall back to an older matching room on the notification screen.

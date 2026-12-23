@@ -8,7 +8,8 @@
     "薬の言及・期間表現・退院と薬変更の組合せの読取りは、1回の評価の中で使い回します。途中で台帳に書込みがあれば読み直します。",
     "薬の言及は最も広い対象期間でまとめて読みます。読めない行があれば、各検出器の対象期間だけで読み直します。",
     "対象期間のある読取りは保存済みの抽出を全件たどらず、投稿から始めて期間内の抽出だけを読みます。",
-    "取得の不足がある部屋を調べる投稿の走査を、2回から1回にまとめます。"
+    "取得の不足がある部屋を調べる投稿の走査を、2回から1回にまとめます。",
+    "書き出し時に候補の最新状態を調べる処理を、読み取り専用の検査で確認できる形式に統一します。出力内容は変わりません。"
   ],
-  "refs": ["mcs/signals/signal_evidence_queries.py", "mcs/signals/signal_detectors.py", "mcs/signals/mcs_signals.py"]
+  "refs": ["mcs/signals/signal_evidence_queries.py", "mcs/signals/signal_detectors.py", "mcs/signals/mcs_signals.py", "mcs/signals/signal_store.py"]
 }
