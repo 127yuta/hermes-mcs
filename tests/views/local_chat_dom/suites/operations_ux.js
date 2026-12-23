@@ -1093,6 +1093,17 @@ async function checkAdminUx() {
       assert.match(description([]), /週40件の確認はすべての訪問が対象です/);
       assert.match(description(["synthetic.visit", "synthetic.unknown"]), /確認対象は未取得/);
       assert.doesNotMatch(description(["synthetic.unknown"]), /synthetic\.unknown/);
+      const week = extra => text(run("staffOverview")({
+        items: [{staff_id: 2, name: "合成薬剤師", week_count: 43, week_target: 40}],
+        weekly_guide_kinds: ["synthetic.visit"], weekly_guide_periods: [["2027-01-03", "2027-01-09"]], ...extra,
+      }, "2027-01-03").querySelector(".stats-staff-guide"));
+      assert.match(week({over_weekly_guide: []}), /40件を超えた職員はいません/);
+      assert.match(week({}), /確認結果は未取得/);
+      for (const periods of [null, [null], [["2027-01-03", "2027-01-08"]], [["bad", "bad"]]]) {
+        const missing = week({over_weekly_guide: [], weekly_guide_periods: periods});
+        assert.match(missing, /確認期間は未取得/);
+        assert.doesNotMatch(missing, /職員はいません|NaN/);
+      }
     } finally {model.meta = original;}
   } finally {Object.assign(sandbox, saved);}
   // A configuration error leads the system page; the cloud mode is said in words.

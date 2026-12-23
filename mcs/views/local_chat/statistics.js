@@ -50,17 +50,25 @@ function staffOverview(load, date) {
     load.items?.length ? table : el("p", Array.isArray(load.items) ? "有効な職員の登録はありません。" : "職員別の件数は未取得です。", "hc-quiet"),
     el("p", "「目安超」は今週の訪問が週の目安（勤務日数×1日の目安）を超えた職員です。施設巡回は1件に数えます。", "hc-quiet")];
   const over = load.over_weekly_guide;
+  const guide = el("div", null, "stats-staff-guide", el("h4", "週40件の確認"));
   if (Array.isArray(over)) {
     const labels = Array.isArray(load.weekly_guide_kinds) && load.weekly_guide_kinds.map(kind => hc.meta?.visit_kinds?.[kind]);
     const target = labels && labels.every(Boolean) ? labels.map(name => `「${name}」`).join("、") || "すべての訪問" : null;
     // The fee rules set the week of this check, so its days can differ from the table's.
-    const weeks = (load.weekly_guide_periods || []).map(([from, to]) => `${dayLabel(from)}〜${dayLabel(to)}`).join("、");
-    parts.push(el("p", target ? `週40件の確認は${target}が対象です。${weeks && `${weeks}の実施と予定を数えます。`}予定チェックとは数え方が異なる場合があります。` :
-      "週40件の確認対象は未取得です。", "hc-quiet"));
-    if (over.length) parts.push(el("p", "週40件を超えた職員　" +
+    const periods = load.weekly_guide_periods;
+    const weeks = Array.isArray(periods) && periods.every(pair => Array.isArray(pair) && pair.length === 2
+      && Number.isFinite(dayOf(pair[0]).valueOf()) && shiftDay(pair[0], 0) === pair[0] && shiftDay(pair[0], 6) === pair[1])
+      ? periods.map(([from, to]) => `${dayLabel(from)}〜${dayLabel(to)}`).join("、") : "";
+    if (over.length) guide.append(el("p", "週40件を超えた職員　" +
       over.map(person => `${person.name}（職員ID ${person.staff_id}）${observedCount(person.week_count)}`).join("、"), "hc-caution"));
+    else if (target && weeks && load.items?.length) guide.append(el("p", "40件を超えた職員はいません。"));
+    const scope = target ? `週40件の確認は${target}が対象です。` : "週40件の確認対象は未取得です。";
+    const dates = weeks ? `${weeks}の実施と予定を数えます。` : "確認期間は未取得です。";
+    guide.append(el("p", scope + dates + "予定チェックとは数え方が異なる場合があります。", "hc-quiet"));
+    parts.push(guide);
   } else if (load.items?.length) {
-    parts.push(el("p", "週40件の確認結果は未取得です。", "hc-quiet"));
+    guide.append(el("p", "週40件の確認結果は未取得です。", "hc-quiet"));
+    parts.push(guide);
   }
   return card("職員の負荷", parts);
 }

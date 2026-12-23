@@ -1,0 +1,10 @@
+{
+  "category": "changed",
+  "title": "職員ごとの訪問の目安と週40件の確認結果を分けて表示",
+  "summary": "「統計」の「職員の負荷」で、職員ごとに設定した目安と週40件の確認結果を別の欄に表示します。それぞれの集計期間と対象を確認できます。",
+  "upgrade": "更新後にケアボードを開き直してください。新しい設定は不要です。",
+  "details": [
+    "週40件の確認結果が届いていないときは「未取得」と表示します。40件を超えた職員がいないと表示するのは、対象と期間を確認できた場合だけです。"
+  ],
+  "refs": ["mcs/views/local_chat/statistics.js", "mcs/homecare/core/homecare_stats.py", "docs/guides/LOCAL_CHAT.md"]
+}
