@@ -1,0 +1,163 @@
+"""#1147: a restricted launch never answers with another patient's data when it names an in-scope patient or none.
+
+``test_patient_scope_guard`` asks for the out-of-scope patient directly. A route declared ``patient`` can still
+mix in office-wide rows, which neither the declaration nor the central guard notices. Here two patients share the
+staff member, the day and the facility, and every text of the out-of-scope one carries a mark — fully synthetic."""
+import json
+import time
+
+import pytest
+
+import homecare_absences as absences
+import homecare_api
+import homecare_catalog
+import homecare_external_visits as external
+import homecare_facilities as facilities
+import homecare_links as links
+import homecare_meetings as meetings
+import homecare_organizations as organizations
+import homecare_records as records
+import homecare_series as series
+import homecare_store
+import homecare_visits as visits
+import pharmacy_api
+import pharmacy_care_plans as care_plans
+import pharmacy_cooperation as cooperation
+import pharmacy_count_exceptions as count_exceptions
+import pharmacy_coverages as coverages
+import pharmacy_episodes as episodes
+import pharmacy_records_reports as records_reports
+from rx_testkit import historical
+
+REGISTRY = homecare_catalog.registry(["pharmacy"])
+TODAY = time.strftime("%Y-%m-%d", time.localtime())
+MARK, MARK_ID = "範囲外目印", 987654321
+SHARED = {"day": TODAY, "date": TODAY, "from": TODAY, "start": TODAY, "end": TODAY, "week": TODAY, "month": TODAY[:7]}
+
+ROUTES = {name: spec["subject"] for name, spec in homecare_api.READS.items()}
+ROUTES.update({f"pharmacy/{name}": spec["subject"] for name, spec in pharmacy_api.READS.items()})
+PATIENT_ROUTES = {route for route, subject in ROUTES.items() if subject == "patient"}
+
+# A route that names its patient through a record: (the parameter, the kind of record in ``_seed``).
+BY_RECORD = {
+    "external-visit-occurrences": ("id", "external"), "visit-move-preview": ("id", "visit"),
+    "history/visit": ("id", "visit"), "absence-visits": ("absence", "absence"),
+    "pharmacy/visit-tasks": ("visit", "visit"), "pharmacy/visit-candidates": ("prescription_id", "rx"),
+    "pharmacy/visit-record-revisions": ("id", "record"), "pharmacy/report-document": ("id", "report"),
+    "pharmacy/care-plan-revisions": ("id", "plan"), "pharmacy/care-plan-review": ("id", "plan"),
+    "pharmacy/prescription-copy": ("id", "rx"), "pharmacy/cooperation/case": ("id", "case"),
+}
+# These need the MCS snapshot, which the ledger fixture does not have; their room check has its own tests.
+NEEDS_SNAPSHOT = {"sheet-brief", "sheet-timeline", "sheet-post"}
+
+
+def _seed(db, actor, patient_id, facility_id, text):
+    """One row of each patient-scoped shape, with ``text`` in every free field; returns the ids by kind."""
+    visit = visits.create(db, REGISTRY, {"patient_id": patient_id, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                         "visit_date": TODAY, "start_time": "09:00", "status": "planned",
+                                         "note": text}, actor=actor)["visit_id"]
+    rx = historical(db, {"patient_id": patient_id, "issued_on": TODAY, "institution": text, "prescriber": text,
+                         "lines": [{"drug_name": text, "days": 7}]}, actor=actor)["prescription_id"]
+    facilities.start_residency(db, {"patient_id": patient_id, "facility_id": facility_id, "started_on": TODAY},
+                               actor=actor)
+    absence = absences.create(db, {"patient_id": patient_id, "kind": "hospital", "started_on": TODAY, "note": text},
+                              actor=actor)["absence_id"]
+    series.create(db, REGISTRY, {"patient_id": patient_id, "kind": "pharmacy.home_visit", "staff_id": actor,
+                                 "rule": "weekly", "weekday": 0, "start_date": TODAY, "note": text}, actor=actor)
+    coverages.create(db, {"patient_id": patient_id, "kind": "medical", "started_on": TODAY, "confirmed_on": TODAY,
+                          "confirmed_method": "card", "note": text}, actor=actor)
+    organization = organizations.create(db, {"name": "合成医院", "kind": "medical", "phone": "000"},
+                                        actor=actor)["organization_id"]  # the office's own directory, not a patient's
+    case = cooperation.create_case(db, {"patient_id": patient_id, "status": "reported",
+                                        "requested_at": TODAY + "T09:00:00+09:00",
+                                        "reported_at": TODAY + "T11:00:00+09:00",
+                                        "service_category": "emergency_1", "time_band": "night",
+                                        "physician_requested": True, "physician_name": text}, actor=actor)["case_id"]
+    cooperation.save_enrollment(db, {"patient_id": patient_id, "status": "active", "note": text}, actor=actor)
+    cooperation.save_profile(db, {"patient_id": patient_id, "allergy_side_effect": text}, actor=actor)
+    with homecare_store.transaction(db):
+        organizations.link_tx(db, {"patient_id": patient_id, "organization_id": organization,
+                                   "relation": "physician", "started_on": TODAY, "note": text}, actor=actor)
+        meetings.create_tx(db, REGISTRY, patient_id, {"meeting_date": TODAY, "kind": "core.discharge_conference",
+                                                      "staff_ids": [actor], "note": text}, actor=actor)
+        outside_visit = external.create_tx(db, {"patient_id": patient_id, "kind": "house_call", "start_date": TODAY,
+                                                "note": text}, actor=actor)["external_id"]
+        count_exceptions.create_tx(db, patient_id, {"started_on": TODAY, "note": text}, actor=actor)
+        record = records_reports.create_tx(db, {"visit_id": visit, "patient_id": patient_id, "guidance": text},
+                                           actor=actor)["record_id"]
+        db.execute("UPDATE pharmacy_visit_records SET status='confirmed' WHERE record_id=?", (record,))
+        report = records_reports.draft_report_tx(db, REGISTRY, record, "physician", recipient=text,
+                                                 actor=actor)["report_id"]
+        plan = care_plans.create_tx(db, {"patient_id": patient_id, "policy": text}, actor=actor)["plan_id"]
+    episodes.create_episode(db, {"visit_id": visit}, actor=actor)
+    return {"patient": patient_id, "visit": visit, "rx": rx, "absence": absence, "external": outside_visit,
+            "record": record, "report": report, "plan": plan, "case": case}
+
+
+@pytest.fixture
+def world(tmp_path):
+    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+    actor = records.create(db, "staff", {"name": "合成 職員", "qualifications": ["pharmacy.pharmacist"]},
+                           actor=None, registry=REGISTRY)["staff_id"]
+    facility = facilities.create_facility(db, {"name": "合成ホーム"}, actor=actor)["facility_id"]
+    seeded = []
+    for room, text in ((11, "範囲内"), (12, MARK)):
+        patient_id = records.create(db, "patient", {"name": text + " 花子", "kana": "ゴウセイ", "phone": "0"},
+                                    actor=actor, registry=REGISTRY)["patient_id"]
+        if text == MARK:  # a one-digit id cannot be told from a date or a count in an answer
+            db.execute("UPDATE patients SET patient_id=? WHERE patient_id=?", (MARK_ID, patient_id))
+            patient_id = MARK_ID
+        links.link(db, patient_id, room, actor=actor)
+        seeded.append(_seed(db, actor, patient_id, facility, text))
+    yield db, *seeded
+    db.close()
+
+
+def _named(route, ids):
+    """The parameters with which a screen asks ``route`` about the patient of ``ids``."""
+    if route in BY_RECORD:
+        key, kind = BY_RECORD[route]
+        return {key: str(ids[kind]), **({"format": "full"} if route == "pharmacy/prescription-copy" else {})}
+    return {**SHARED, "patient": str(ids["patient"]), "patient_id": str(ids["patient"])}
+
+
+def _ask(db, route, params, allowed):
+    """The answer as text, or None for a refusal. Any other error fails the test instead of hiding a leak."""
+    rooms = [{"project_id": 11, "patient_name": "範囲内 花子", "project_type": "patient"},
+             {"project_id": 12, "patient_name": MARK + " 花子", "project_type": "patient"}]
+    try:
+        answer = homecare_api.read(db, route, params, registry=REGISTRY, allowed=allowed, mcs_patients=lambda: rooms)
+    except ValueError:
+        return None
+    return json.dumps(answer, ensure_ascii=False, default=str)
+
+
+def _marked(text):
+    return text is not None and (MARK in text or str(MARK_ID) in text)
+
+
+def test_a_restricted_launch_never_shows_the_patient_it_did_not_name(world):
+    db, inside, _outside = world
+    leaked = {(route, how) for route, subject in ROUTES.items() if subject != "self"
+              for how, params in (("in-scope patient", _named(route, inside)), ("no patient", SHARED), ("bare", {}))
+              if _marked(_ask(db, route, params, {11}))}
+    assert leaked == set()
+
+
+def test_the_probe_reaches_every_patient_route(world):
+    """The control for the test above: the routes really answer, and the mark is really there to be found."""
+    db, inside, outside = world
+    asked = PATIENT_ROUTES - NEEDS_SNAPSHOT
+    assert {route for route in asked if _ask(db, route, _named(route, inside), {11}) is None} == set()
+    assert {route for route in asked if _ask(db, route, _named(route, outside), {11}) is not None} == set()
+    # Dates, revision lists and fixed candidates carry no text of the patient; no file or event is seeded.
+    assert {route for route in asked if not _marked(_ask(db, route, _named(route, outside), None))} == {
+        "external-visit-occurrences", "files", "pharmacy/care-plan-revisions", "pharmacy/cooperation/events",
+        "pharmacy/usage-candidates", "pharmacy/visit-record-revisions"}
+
+
+def test_only_the_known_patient_routes_answer_without_a_patient(world):
+    """These two mix in office-wide or fixed choices. A new one needs its rows filtered to the launch scope."""
+    db, *_ = world
+    assert {route for route in PATIENT_ROUTES if _ask(db, route, SHARED, {11}) is not None} == {
+        "pharmacy/sources", "pharmacy/usage-candidates"}
