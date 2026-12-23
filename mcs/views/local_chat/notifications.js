@@ -2006,11 +2006,11 @@ function renderNotifDrawer() {
     }),
     el("button", "連絡を書く", "button", {
       type: "button",
-      onclick: () => {closeNotifDrawer(); openQuickMessageDialog();},
+      onclick: () => {closeNotifDrawer(true); openQuickMessageDialog();},
     }),
     el("button", "タスク作成", "button", {
       type: "button",
-      onclick: () => {closeNotifDrawer(); openQuickTaskDialog();},
+      onclick: () => {closeNotifDrawer(true); openQuickTaskDialog();},
     }),
   );
   drawer.replaceChildren(head, bar, pin, list, foot);

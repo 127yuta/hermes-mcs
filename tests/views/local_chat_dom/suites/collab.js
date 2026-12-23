@@ -199,9 +199,23 @@ async function checkCollabComposer(run) {
       assert.equal(document.activeElement, input(dialogs[0], field));
       assert.equal(input(dialogs[0], field).value, "");
       assert.ok(watched.has(dialogs[0]));
+      // Model the browser missing its return target when the trigger didn't
+      // receive pointer focus or is hidden after a resize.
+      document.body.focus();
       dialogs[0].close();
+      assert.equal(document.activeElement, document.getElementById(id));
       assert.equal(watched.size, 0);
     }
+    const hiddenTrigger = {focus() {}};
+    const widened = build("message", {preset: {opener: hiddenTrigger}});
+    document.body.focus();
+    widened.close();
+    assert.equal(document.activeElement, document.getElementById("notif-bell"));
+    const moved = build("task", {preset: {opener: hiddenTrigger}});
+    const elsewhere = document.getElementById("open-search-all");
+    elsewhere.focus();
+    moved.close();
+    assert.equal(document.activeElement, elsewhere, "a later focus choice wins over the fallback");
     assert.equal(sends.length, 0, "opening and closing blank editors does not post");
     const draftDialog = build("message", {preset: {}});
     const target = draftDialog.querySelector(".compose-channel"), address = input(draftDialog, "channel");

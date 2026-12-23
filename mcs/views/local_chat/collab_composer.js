@@ -649,6 +649,11 @@ function buildComposer(kind, {onCreated, preset = null}) {
     owner.onclose = () => {
       layout?.disconnect(); viewport?.abort();
       trackEditor(form, false); owner.remove();
+      // The mobile trigger can disappear when the window widens while editing.
+      if (preset.opener && document.activeElement === document.body && hc.actor === actor && notifEnabled()) {
+        preset.opener.focus({preventScroll: true});
+        if (document.activeElement === document.body) $("notif-bell").focus({preventScroll: true});
+      }
     };
     editor.first.focus();
     patient?.restore();
@@ -695,12 +700,13 @@ function installQuickCreate() {
   controls.dataset.bound = "1";
   let afterChoice = null;
   function begin(button, compose) {
-    if (notifEnabled()) return compose();
+    const start = () => compose({opener: button});
+    if (notifEnabled()) return start();
     if (hc.actor || hc.resident || hc.readOnly || controls.hidden) return;
     afterChoice = () => {
       account.open = false;
       button.focus({preventScroll: true});
-      compose();
+      start();
     };
     chooseOperator();
   }
