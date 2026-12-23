@@ -426,46 +426,52 @@ def worker(parent, *, index=None, context_only=False):
                         if result.get("updated"):
                             allow_exit_settle = False
                     else:
-                        # The deadline bounds the elapsed time. The fence walks the source
-                        # tree, so it keeps poll_run_lock's default cadence: it only ends a
-                        # wait early, and the checks after the lock is won stay authoritative.
-                        lock, _ = writer_lock.poll_run_lock(
-                            _SEMANTIC_LOCK_TRY_S, clock=time,
-                            deadline=time.monotonic() + _SEMANTIC_LOCK_TRY_S,
-                            fence=lambda: os.getppid() == parent and writer_lock.updater_state() == initial)
-                        if lock is None:
-                            # Give a brief lock contention time to clear, but
-                            # do not indefinitely starve the extract turn.
-                            if (waiting["code"] != "writer_lock_busy"
-                                    or time.monotonic() - waiting["at"] >= 60):
-                                waiting.update(code="writer_lock_busy", at=time.monotonic())
-                                _event("cloud_backlog_deferred", reason="writer_lock_busy", phase="semantic")
-                            semantic_lock_failures += 1
-                            time.sleep(1)
-                            if semantic_lock_failures >= 3:
-                                semantic_lock_failures = 0
-                                phase += 1
-                                _event("cloud_backlog_deferred", reason="writer_lock_yield", phase="semantic")
-                            continue
-                        semantic_lock_failures = 0
-                        waiting["code"] = None
-                        try:
-                            # The loop guards ran before the lock wait: a
-                            # parent exit or update generation change in that
-                            # window must not enter run_due holding the run
-                            # lock.
-                            if (os.getppid() != parent
-                                    or writer_lock.updater_state() != initial
-                                    or initial[0]):
-                                return
-                            scfg = semantic_drain.runtime_config(cfg)[0]
-                            with _phase_progress("semantic"):
-                                result = semantic_drain.run_due(ledger, cfg, {"errors": []},
-                                    time.monotonic() + scfg["job_budget_seconds"] + 30,
-                                    max_jobs=1, cfg_path=CONF_PATH, run_lock_fd=lock,
-                                    lane="backlog", cloud_only=True)
-                        finally:
-                            os.close(lock)
+                        # Without a job to run, the turn passes on and never queues for the run lock.
+                        result = semantic_drain.idle_cloud_pass(ledger, cfg)
+                        if result is not None:
+                            semantic_lock_failures = 0
+                            waiting["code"] = None
+                        else:
+                            # The deadline bounds the elapsed time. The fence walks the source
+                            # tree, so it keeps poll_run_lock's default cadence: it only ends a
+                            # wait early, and the checks after the lock is won stay authoritative.
+                            lock, _ = writer_lock.poll_run_lock(
+                                _SEMANTIC_LOCK_TRY_S, clock=time,
+                                deadline=time.monotonic() + _SEMANTIC_LOCK_TRY_S,
+                                fence=lambda: os.getppid() == parent and writer_lock.updater_state() == initial)
+                            if lock is None:
+                                # Give a brief lock contention time to clear, but
+                                # do not indefinitely starve the extract turn.
+                                if (waiting["code"] != "writer_lock_busy"
+                                        or time.monotonic() - waiting["at"] >= 60):
+                                    waiting.update(code="writer_lock_busy", at=time.monotonic())
+                                    _event("cloud_backlog_deferred", reason="writer_lock_busy", phase="semantic")
+                                semantic_lock_failures += 1
+                                time.sleep(1)
+                                if semantic_lock_failures >= 3:
+                                    semantic_lock_failures = 0
+                                    phase += 1
+                                    _event("cloud_backlog_deferred", reason="writer_lock_yield", phase="semantic")
+                                continue
+                            semantic_lock_failures = 0
+                            waiting["code"] = None
+                            try:
+                                # The loop guards ran before the lock wait: a
+                                # parent exit or update generation change in that
+                                # window must not enter run_due holding the run
+                                # lock.
+                                if (os.getppid() != parent
+                                        or writer_lock.updater_state() != initial
+                                        or initial[0]):
+                                    return
+                                scfg = semantic_drain.runtime_config(cfg)[0]
+                                with _phase_progress("semantic"):
+                                    result = semantic_drain.run_due(ledger, cfg, {"errors": []},
+                                        time.monotonic() + scfg["job_budget_seconds"] + 30,
+                                        max_jobs=1, cfg_path=CONF_PATH, run_lock_fd=lock,
+                                        lane="backlog", cloud_only=True)
+                            finally:
+                                os.close(lock)
                     record = {"event": "cloud_backlog_pass", "pid": os.getpid(),
                         "phase": "extract" if phase % 2 == 0 else "semantic", "done": result.get("done", 0),
                         "done_unit": ("pages" if result.get('attachment_pages')

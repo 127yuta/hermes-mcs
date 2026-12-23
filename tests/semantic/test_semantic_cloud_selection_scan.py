@@ -262,3 +262,30 @@ def test_an_interrupted_due_re_read_never_delays_a_new_arrival(cloud, monkeypatc
     assert re_reads
     assert select() == [arrival]
     assert not calls
+
+
+def test_idle_check_leaves_the_same_job_for_the_locked_selection(cloud, monkeypatch):
+    """The check before the run lock reads with the real selector and consumes nothing."""
+    led, cfg, job, _calls = cloud
+    monkeypatch.setattr(semantic_due_selection, '_cloud_selection_progress', None)
+    before = [tuple(row) for row in led.db.execute('SELECT * FROM fetch_jobs')]
+    with legacy_cloud_routes():
+        for _ in range(2):
+            assert semantic_drain.idle_cloud_pass(led, cfg) is None
+    assert [row['job_id'] for row in _select(led, time.monotonic() + 60)] == [job['job_id']]
+    assert [tuple(row) for row in led.db.execute('SELECT * FROM fetch_jobs')] == before
+    with led.db:
+        led.db.execute("UPDATE fetch_jobs SET next_try=? WHERE job_id=?", (time.time() + 600, job['job_id']))
+    with legacy_cloud_routes():
+        assert semantic_drain.idle_cloud_pass(led, cfg) == {'done': 0, 'deferred': 0, 'selected': 0}
+
+
+def test_idle_check_that_cannot_finish_counts_as_a_waiting_job(cloud, monkeypatch):
+    led, cfg, *_ = cloud
+
+    def unfinished(*args, **kwargs):
+        raise semantic_drain._CloudSelectionIncomplete('deadline')
+    monkeypatch.setattr(semantic_drain, '_select_cloud_due', unfinished)
+    assert semantic_drain.idle_cloud_pass(led, cfg) is None
+    off = {**cfg, 'semantic': {**cfg['semantic'], 'mode': 'off'}}
+    assert semantic_drain.idle_cloud_pass(led, off) is not None

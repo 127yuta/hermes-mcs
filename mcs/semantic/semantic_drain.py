@@ -611,6 +611,26 @@ def _settle_deferral(accounting, token, reservation, status, scfg, job_progresse
     return status, budget_short
 
 
+def idle_cloud_pass(ledger, cfg: dict) -> dict | None:
+    """The result of a cloud-only pass that has no job to run, else None.
+
+    The cloud worker asks this before it waits for the run lock. The real
+    selector answers on its own read-only connection; what it accepted stays
+    in its progress, so ``run_due`` selects and verifies the same job again
+    under the lock. A read that cannot finish within its few seconds answers
+    None: the pass then runs as if a job were waiting."""
+    scfg, _errors = runtime_config(cfg)
+    kinds = drain_kinds(scfg)
+    if kinds:
+        try:
+            if _select_cloud_due(ledger, "backlog", kinds, scfg["extract_qc"] == "annotate", 1,
+                                 deadline=time.monotonic() + 10, isolated=True)[0]:
+                return None
+        except _CloudSelectionIncomplete:
+            return None
+    return {"done": 0, "deferred": 0, "selected": 0}
+
+
 @semantic_transport.with_local_model_scope
 def run_due(ledger, cfg: dict, result: dict, deadline: float,
             jev_client=None, llm_fn=None, max_jobs: int = 4,
