@@ -2,6 +2,7 @@
 // ローカルAI: choose registered models, confirm the plan, follow the comparison and read its result.
 // The server decides the state from files and locks, so another tab, a closed browser or a restarted server
 // makes no difference. Nothing here adopts, downloads or removes a model.
+// office_status.js opens it with the model panel, the reason sentences and the session token.
 const MODEL_RUN_POLL = {running: 3000, recovering: 3000, busy: 10000, recovery: 60000, idle: 60000};
 const MODEL_RUN_CONDITIONS = {short: "短文", long: "長文"};
 const MODEL_RUN_DECISION_TONES = {recommend: "done", review: "warn"};
@@ -32,19 +33,19 @@ const modelRunSize = value => modelRunValue(value, number => `${(number / 107374
 const modelRunSigned = (value, digits, unit) => `${value > 0 ? "+" : value < 0 ? "−" : "±"}${Math.abs(value).toFixed(digits)}${unit}`;
 
 // One view per mounted screen. A chooser or a confirmation stays as it is while the state is asked again.
-async function mountLocalAI(host, current) {
-  const view = {runs: el("div", null, "model-runs"), panel: el("div"), current, mode: "", turn: 0, texts: {}, picked: new Set()};
+async function mountLocalAI(host, current, {loadPanel, reasons, csrf}) {
+  const view = {runs: el("div", null, "model-runs"), panel: el("div"), current, loadPanel, reasons, csrf, mode: "", turn: 0, texts: {}, picked: new Set()};
   view.runs.append(el("p", "モデルの比較の状態を読み込んでいます…", "state-note", {role: "status"}));
   view.panel.append(el("p", "稼働状況を読み込んでいます…", "state-note"));
   host.append(view.runs, view.panel);
   // A switch made in the panel may have changed the model that the result was measured against.
   view.panel.jobEnded = () => refreshModelRuns(view);
-  await Promise.all([loadModelPanel(view.panel, current), refreshModelRuns(view)]);
+  await Promise.all([view.loadPanel(view.panel, current), refreshModelRuns(view)]);
 }
 
 function modelRunReason(view, code) {
   if (!code) return "";
-  const text = LOCAL_AI_REASONS[code] || view.texts.codes?.[code] || "操作を受け付けられませんでした。更新して状態を確認してください";
+  const text = view.reasons[code] || view.texts.codes?.[code] || "操作を受け付けられませんでした。更新して状態を確認してください";
   return text.endsWith("。") ? text : `${text}。`;
 }
 // Replace the screen. The reader's place is kept only when the reader was in the part that goes away.
@@ -79,7 +80,7 @@ async function refreshModelRuns(view, {focus = false} = {}) {
   const before = view.mode, was = view.state, open = ["running", "recovering", "recovery"].includes(data.state);
   // While a comparison or the way back has the model, no other operation is offered.
   // One that another process began takes back what the panel still offers.
-  if (!open && (view.panel.hidden || was && was !== "busy" && data.state === "busy")) loadModelPanel(view.panel, view.current);
+  if (!open && (view.panel.hidden || was && was !== "busy" && data.state === "busy")) view.loadPanel(view.panel, view.current);
   view.state = data.state;
   view.panel.hidden = open;
   if (open) {
@@ -141,7 +142,7 @@ async function stopModelRun(view) {
   const live = view.live;
   if (live.stop.disabled) return;
   live.stop.disabled = true;
-  const reply = await csrfPost("api/ops/model.runs", {action: "cancel", run: live.id}, hc.csrf);
+  const reply = await csrfPost("api/ops/model.runs", {action: "cancel", run: live.id}, view.csrf());
   if (!view.current() || view.live !== live) return;
   live.note.textContent = reply.ok ? "" : reply.data.error === "stale" ? "この比較はすでに終わっています。状態を取り直します。" :
     "中止を受け付けたか確認できません。状態を取り直します。";
@@ -160,7 +161,7 @@ function buildModelRunRecovery(view, data, focus) {
 function updateModelRunRecovery(view, {state, recovery, run}) {
   // Before anybody tried the way back again, the comparison itself tells why it could not return.
   const unrestored = state === "recovery" && run?.recovery_required && run.outcome === "unrestored";
-  const failure = recovery?.failed ? recovery : unrestored ? {reason: LOCAL_AI_REASONS[run.code] ? run.code : null} : null;
+  const failure = recovery?.failed ? recovery : unrestored ? {reason: view.reasons[run.code] ? run.code : null} : null;
   const live = view.live, reason = modelRunReason(view, failure?.reason);
   const text = state === "recovering" ? "動いているモデルを止め、メモリが空いてから元のモデルを起動します。数分かかります。" :
     failure ? reason || "元のモデルに戻ったことを確認できませんでした。「元のモデルに復旧」を押してください。" :
@@ -178,7 +179,7 @@ function updateModelRunRecovery(view, {state, recovery, run}) {
 async function recoverModelRun(view) {
   const live = view.live;
   live.button.disabled = true;
-  const reply = await csrfPost("api/ops/model.switch", {target: "recover", confirm: true}, hc.csrf);
+  const reply = await csrfPost("api/ops/model.switch", {target: "recover", confirm: true}, view.csrf());
   if (!view.current() || view.live !== live) return;
   live.note.textContent = reply.ok ? "" : "復旧を受け付けたか確認できません。状態を取り直します。";
   live.button.disabled = false;
@@ -225,7 +226,7 @@ function showModelRunIdle(view, data, focus) {
 }
 
 async function modelRunPost(view, body) {
-  const chooser = view.chooser, reply = await csrfPost("api/ops/model.runs", body, hc.csrf);
+  const chooser = view.chooser, reply = await csrfPost("api/ops/model.runs", body, view.csrf());
   return view.current() && view.chooser === chooser && view.runs.contains(chooser) ? reply : null;
 }
 async function inspectModelRuns(view, again = false) {

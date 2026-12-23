@@ -466,7 +466,7 @@ async function showLocalAI() {
   shell.heading("LLM稼働状況", "ローカルAI・クラウドLLMと患者の処理状況");
   const models = el("div"), progress = modelProgressPanel(current), activity = llmStatusPanel(current);
   hcMain(officePage("local-ai", activity.box, progress.box, models));
-  await Promise.all([activity.load(), progress.load(), mountLocalAI(models, current)]);
+  await Promise.all([activity.load(), progress.load(), showModelPanels(models, current)]);
 }
 
 function officeSection(key) {
