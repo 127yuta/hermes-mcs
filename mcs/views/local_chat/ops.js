@@ -715,7 +715,7 @@ async function openRequestsPanel(project, status = "open", focusTab = false, tar
     if (found && item.status !== status) detail.prepend(el("span", "検索後に状態が変わりました", "state-note"));
     const filter = found ? item.status : Object.hasOwn(requestStatuses(), status) ? status : "open";
     const actions = el("div", null, "hc-inline");
-    const back = searchBackButton(detail);
+    const back = target.back(detail);
     if (back) actions.append(back);
     actions.append(el("button", "「" + requestStatusLabel(filter) + "」の依頼一覧", "text-button",
       {type: "button", onclick: () => openRequestsPanel(project, filter, true)}));

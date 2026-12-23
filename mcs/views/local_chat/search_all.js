@@ -1,12 +1,15 @@
 "use strict";
 // One search surface for the top bar and まとめ配信. The server remains authoritative for
 // available groups, visibility, counts and ranking. Never persist a search or reuse old rows on return.
+// An occupation's module declares the kinds of its own records in hc.modules.<name>.search.
+const MODULE_SEARCH = Object.fromEntries(Object.entries(hc.modules).flatMap(([module, {search}]) =>
+  Object.entries(search || {}).map(([source, kind]) => [source, {...kind, module}])));
 const CARE_SEARCH_GROUPS = {
   patients: "患者台帳", rooms: "MCSルーム", chat: "MCS投稿", attachments: "添付ファイル",
   attachment_ocr: "添付の文字起こし", messages: "連絡", tasks: "タスク", notifications: "通知",
   visits: "訪問・予定", meetings: "会議", profiles: "患者情報", contacts: "患者の関係先", files: "写真・書類",
-  prescriptions: "処方", records: "訪問記録", reports: "報告書", plans: "指導計画", work: "訪問業務",
-  cooperation: "連携", coverage: "保険", adopted: "採用薬", requests: "MCSの依頼", followups: "確認事項",
+  ...Object.fromEntries(Object.entries(MODULE_SEARCH).map(([source, {label}]) => [source, label])),
+  requests: "MCSの依頼", followups: "確認事項",
   summaries: "まとめ配信", handoffs: "連携サマリー", background: "患者の背景", measurements: "MCSの測定値",
   signals: "未解消のシグナル", registered: "MCS登録データ",
   facilities: "施設", organizations: "関係機関",
@@ -27,9 +30,9 @@ function careSearchGroups() {
     groups.push("staff", "organizations", "facilities");
     if (hc.officeWide) groups.push("events");
   }
-  if (hc.meta?.modules?.some(module => module.name === "pharmacy")) {
-    groups.push("prescriptions", "records", "reports", "plans", "work", "cooperation", "coverage");
-    if (hc.scope === "all") groups.push("adopted");
+  // A kind that opens an office-wide screen is not a patient's record: only the whole scope lists it.
+  for (const [source, {module, screen}] of Object.entries(MODULE_SEARCH)) {
+    if (hc.meta?.modules?.some(({name}) => name === module) && (!screen || hc.scope === "all")) groups.push(source);
   }
   return groups;
 }
@@ -234,12 +237,10 @@ function openCollabSearchHit(section, id, reply) {
   }});
 }
 function searchRegisterField(item) {
-  if (item.source === "cooperation") {
-    const fields = ["case_id", "contact_id", "incident_id"].filter(field => item[field] != null);
-    return fields.length === 1 ? fields[0] : null;
-  }
-  return {prescriptions: "prescription_id", meetings: "meeting_id", records: "record_id",
-    reports: "report_id", plans: "plan_id", coverage: "coverage_id"}[item.source];
+  if (item.source === "meetings") return "meeting_id";
+  // One kind may cover several record types, each with its own number. A row names exactly one.
+  const fields = Object.keys(MODULE_SEARCH[item.source]?.records || {}).filter(field => item[field] != null);
+  return fields.length === 1 ? fields[0] : null;
 }
 function searchHitHeading(target, text, found) {
   const bar = el("div", null, "register-search-head", el("strong", text, found ? "hit-reason" : "state-note"));
@@ -248,7 +249,7 @@ function searchHitHeading(target, text, found) {
   if (!found) bar.setAttribute("role", "status");
   return bar;
 }
-// A day and the adopted-drug table each load on their own. Pass only a numeric identity,
+// A day and a module's office-wide table each load on their own. Pass only a numeric identity,
 // never the result text, and never move focus after the reader has started using the page.
 function searchListTarget(source, id, created) {
   if (!Number.isSafeInteger(id) || id <= 0) return null;
@@ -325,8 +326,7 @@ function openRegisterSearchHit(item, section) {
     const current = careSearchScope();
     const active = () => current() && hc.mode === "patients" && hc.patient === patient &&
       hc.patientIdentity?.patient_id === patient;
-    const label = {case_id: "連携依頼", contact_id: "直接連絡", incident_id: "インシデント"}[field] ||
-      CARE_SEARCH_GROUPS[item.source];
+    const label = MODULE_SEARCH[item.source]?.records[field] || CARE_SEARCH_GROUPS[item.source];
     const record = {key, field, label, id: item[field]};
     options.onShown = tab => {
       if (tab !== "edit" || !active()) return;
@@ -338,6 +338,7 @@ function openRegisterSearchHit(item, section) {
 }
 function searchHitAction(item) {
   const {source, patient_id: patient, project_id: project, message_id: message} = item;
+  const kind = MODULE_SEARCH[source];
   if (source === "screens") return () => setScreen(item.screen, {section: item.section});
   if (source === "messages" || source === "tasks" || source === "notifications") {
     if (item.root_id) return () => openCollabSearchHit("messages", item.root_id,
@@ -353,14 +354,13 @@ function searchHitAction(item) {
   }
   if (source === "events" && item.date) return () => setScreen("visits",
     {date: item.date, searchTarget: searchListTarget(source, item.event_id, item.event_created_at)});
-  if (source === "adopted") return () => setScreen("pharmacy.adopted",
-    {searchTarget: searchListTarget(source, item.adopted_id)});
+  if (kind?.screen) return () => setScreen(kind.screen, {searchTarget: searchListTarget(source, item[kind.id])});
   if (patient) {
-    if ((source === "visits" || source === "work") && item.visit_id && item.date) {
+    if ((source === "visits" || kind?.visitWork) && item.visit_id && item.date) {
       return () => {
         const section = {visit: item.visit_id, date: item.date};
-        if (source === "work") {
-          section.searchWork = searchListTarget(source, item.work_item_id);
+        if (kind) {
+          section.searchWork = searchListTarget(source, item[kind.id]);
           if (!section.searchWork) return setScreen("patients", {patient, tab: "visits"});
         }
         return setScreen("patients", {patient, tab: "visits", section});
@@ -374,11 +374,8 @@ function searchHitAction(item) {
       }
     };
     if (source === "profiles" && item.section === "profile") return () => setScreen("patients", {patient, tab: "profile"});
-    const section = {
-      profiles: item.section, contacts: item.section, visits: item.kind, meetings: "meetings",
-      records: "records", reports: "reports", plans: "plans", cooperation: "cooperation",
-      coverage: "coverage", prescriptions: "prescriptions", work: "visits"
-    }[source];
+    const section = kind ? kind.section :
+      {profiles: item.section, contacts: item.section, visits: item.kind, meetings: "meetings"}[source];
     if (section && /^[a-z_]+$/.test(section)) return () => openRegisterSearchHit(item, section);
     return () => openPatient(patient);
   }
@@ -399,7 +396,7 @@ function searchHitAction(item) {
     }
     if (source === "signals" || source === "measurements") return showView(source);
     if (source === "handoffs" || source === "background") return togglePatientContext({expand: true});
-    return openRequestsPanel(state.project, item.status, false, {id: item.request_id, project, current});
+    return openRequestsPanel(state.project, item.status, false, {id: item.request_id, project, current, back: searchBackButton});
   };
   if (message) return async () => {
     // A patient or sender name alone has no match in the post body to verify.
@@ -444,10 +441,10 @@ function searchHitKey(item) {
   if (field) return registerRecordKey(item, field);
   const id = {patients: "patient", rooms: "project", chat: "message", attachments: "attachment",
     attachment_ocr: "artifact", messages: "message", tasks: "task", notifications: "notification",
-    requests: "request", visits: "visit", files: "file", work: "work_item", facilities: "facility",
-    staff: "staff", organizations: "organization", events: "event", adopted: "adopted"}[item.source];
-  const number = item[id + "_id"];
-  if (!id || !Number.isSafeInteger(number)) return null;
+    requests: "request", visits: "visit", files: "file", facilities: "facility",
+    staff: "staff", organizations: "organization", events: "event"}[item.source];
+  const number = item[id ? id + "_id" : MODULE_SEARCH[item.source]?.id];
+  if (!Number.isSafeInteger(number)) return null;
   if (item.source === "events") return Number.isFinite(item.event_created_at) ?
     JSON.stringify(["events", number, item.event_created_at]) : null;
   if (item.kind === "comment" && !Number.isSafeInteger(item.comment_id)) return null;
@@ -457,13 +454,14 @@ function searchHitRow(item, terms, follow) {
   const {source, patient_id: patient, project_id: project, title, patient_name: name} = item;
   const date = searchHitDate(item);
   const heading = title || name || item.author || CARE_SEARCH_GROUPS[source];
-  const medicine = ["drugs", "adopted", "prescriptions"].includes(source) && terms.some(term => /\d/u.test(term));
+  const kind = MODULE_SEARCH[source];
+  const medicine = (source === "drugs" || kind?.medicine) && terms.some(term => /\d/u.test(term));
   const words = medicine ? terms.join(" ").replace(/(\d) (?=mcg|mg|μg|g|ml|%|錠|カプセル|包|滴|単位)/gu, "$1").split(" ") : terms;
   const headingText = searchResultText(heading, words, "hit-title", true, medicine);
   const excerpt = item.excerpt && item.excerpt !== heading && searchResultText(item.excerpt, words, "hit-excerpt", false, medicine);
-  // The list of medicines in the heading may end before the actual match.
+  // A long heading, such as a list of medicines, may end before the actual match.
   // Keep the identity and date together, then show the evidence before unrelated names.
-  const lead = source === "prescriptions" && name && title && name !== title && excerpt &&
+  const lead = kind?.titleLabel && name && title && name !== title && excerpt &&
     (excerpt.querySelector(".hit-amount") ? !headingText.querySelector(".hit-amount") :
       excerpt.querySelector("mark") && !headingText.querySelector("mark"));
   const subject = name && name !== heading && !lead ? name : "";
@@ -491,7 +489,7 @@ function searchHitRow(item, terms, follow) {
   if (excerpt) content.append(excerpt);
   if (lead) {
     headingText.className = "";
-    content.append(el("span", "処方薬　", "hit-who", headingText));
+    content.append(el("span", kind.titleLabel + "　", "hit-who", headingText));
   }
   row.append(content);
   if (action) row.append(icon("chevron"));
@@ -688,7 +686,8 @@ function careSearchSection(current, close = null) {
     submit.disabled = !input.value.trim();
     const links = el("div", null, "search-shortcuts");
     if (group.value === "all") {
-      for (const source of ["patients", "chat", "messages", "tasks", "visits", "prescriptions", "attachment_ocr", "screens"]) {
+      const common = Object.keys(MODULE_SEARCH).filter(source => MODULE_SEARCH[source].shortcut);
+      for (const source of ["patients", "chat", "messages", "tasks", "visits", ...common, "attachment_ocr", "screens"]) {
         if (groups.has(source)) links.append(el("button", CARE_SEARCH_GROUPS[source], "search-filter",
           {type: "button", onclick: () => filter(source)}));
       }

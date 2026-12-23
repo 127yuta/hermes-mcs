@@ -293,20 +293,22 @@ async function checkSummaryScreen() {
     assert.equal(searchState({source: "background", subject: "family"}), "家族");
     assert.equal(searchState({source: "background", subject: "unspecified"}), "本人か家族か未判定");
     assert.equal(searchState({source: "background", subject: "constructor"}), "対象未確認");
-    // A prescription can contain more than one strength. Highlight complete numbers
-    // in their original spelling, even when the user typed a space or a trailing zero.
-    const prescription = {source: "prescriptions", title: "合成15mg・別の2.5mg・合成５．０ｍｇ・別の5mg/10mL",
-      excerpt: "9.5mg　５．０ｍｇ", prescription_id: 92, patient_id: 1};
-    for (const terms of [["5mg"], ["5", "mg"], ["5.00mg"]]) {
-      const row = run("searchHitRow")(prescription, terms, () => {});
-      assert.deepEqual(row.querySelectorAll("mark").map(mark => mark.textContent), ["５．０ｍｇ", "5mg", "５．０ｍｇ"]);
+    if (pharmacyLoaded) {
+      // A prescription can contain more than one strength. Highlight complete numbers
+      // in their original spelling, even when the user typed a space or a trailing zero.
+      const prescription = {source: "prescriptions", title: "合成15mg・別の2.5mg・合成５．０ｍｇ・別の5mg/10mL",
+        excerpt: "9.5mg　５．０ｍｇ", prescription_id: 92, patient_id: 1};
+      for (const terms of [["5mg"], ["5", "mg"], ["5.00mg"]]) {
+        const row = run("searchHitRow")(prescription, terms, () => {});
+        assert.deepEqual(row.querySelectorAll("mark").map(mark => mark.textContent), ["５．０ｍｇ", "5mg", "５．０ｍｇ"]);
+      }
+      const lateHit = run("searchHitRow")({...prescription, patient_name: "合成 太郎", patient_id: 15,
+        title: "見本液15mg/5mL・ほか…", excerpt: "…合成錠５．００㎎ 合成用法"}, ["5", "mg"], () => {});
+      assert.equal(lateHit.querySelector(".hit-title").textContent, "合成 太郎");
+      assert.deepEqual(lateHit.querySelectorAll("mark").map(mark => mark.textContent), ["５．００㎎"]);
+      assert.equal(lateHit.querySelector(".hit-amount").textContent, "５．００㎎");
+      assert.match(content(lateHit), /患者ID 15[\s\S]*５．００㎎[\s\S]*見本液15mg/);
     }
-    const lateHit = run("searchHitRow")({...prescription, patient_name: "合成 太郎", patient_id: 15,
-      title: "見本液15mg/5mL・ほか…", excerpt: "…合成錠５．００㎎ 合成用法"}, ["5", "mg"], () => {});
-    assert.equal(lateHit.querySelector(".hit-title").textContent, "合成 太郎");
-    assert.deepEqual(lateHit.querySelectorAll("mark").map(mark => mark.textContent), ["５．００㎎"]);
-    assert.equal(lateHit.querySelector(".hit-amount").textContent, "５．００㎎");
-    assert.match(content(lateHit), /患者ID 15[\s\S]*５．００㎎[\s\S]*見本液15mg/);
     sandbox.searchAnswer = searched({items: [], truncated: true, scan_interrupted: true,
       coverage: {range_complete: false, scan_interrupted: true}});
     await searchBox.querySelector("form").onsubmit({preventDefault() {}});
@@ -587,12 +589,14 @@ async function checkCareSearch() {
     await go({source: "visits", visit_id: 17, patient_id: 3, date: "2026-12-13"});
     assert.deepEqual(JSON.parse(JSON.stringify(opened.at(-1))),
       ["patients", {patient: 3, tab: "visits", section: {visit: 17, date: "2026-12-13"}}]);
-    await go({source: "work", patient_id: 3, visit_id: 17, work_item_id: 48, date: "2026-12-13"});
-    const work = opened.at(-1)[1];
-    assert.deepEqual([work.patient, work.tab, work.section.visit, work.section.date, work.section.searchWork.id],
-      [3, "visits", 17, "2026-12-13", 48]);
-    await go({source: "prescriptions", patient_id: 3});
-    assert.deepEqual(opened.at(-1), ["patients", {patient: 3, tab: "edit", section: "prescriptions"}]);
+    if (pharmacyLoaded) {
+      await go({source: "work", patient_id: 3, visit_id: 17, work_item_id: 48, date: "2026-12-13"});
+      const work = opened.at(-1)[1];
+      assert.deepEqual([work.patient, work.tab, work.section.visit, work.section.date, work.section.searchWork.id],
+        [3, "visits", 17, "2026-12-13", 48]);
+      await go({source: "prescriptions", patient_id: 3});
+      assert.deepEqual(opened.at(-1), ["patients", {patient: 3, tab: "edit", section: "prescriptions"}]);
+    }
     await go({source: "notifications", task_id: 30});
     assert.deepEqual(opened.at(-1), ["collab", {section: "tasks", id: 30}]);
     await go({source: "staff", staff_id: 9});
@@ -609,12 +613,12 @@ async function checkCareSearch() {
       ["visits", day.date, 10, 15]);
     assert.notEqual(keyOf(day), keyOf({...day, event_created_at: 16}));
     assert.equal(keyOf({...day, event_created_at: null}), null);
-    const drug = {source: "adopted", adopted_id: 10};
-    await go(drug);
-    assert.equal(opened.at(-1)[0], "pharmacy.adopted");
-    assert.equal(opened.at(-1)[1].searchTarget.id, drug.adopted_id);
-    assert.notEqual(keyOf(drug), keyOf({...drug, adopted_id: 11}));
-    if (run("hc.modules.pharmacy")) {
+    if (pharmacyLoaded) {
+      const drug = {source: "adopted", adopted_id: 10};
+      await go(drug);
+      assert.equal(opened.at(-1)[0], "pharmacy.adopted");
+      assert.equal(opened.at(-1)[1].searchTarget.id, drug.adopted_id);
+      assert.notEqual(keyOf(drug), keyOf({...drug, adopted_id: 11}));
       assert.equal(run("searchHitState")({...drug, status: "recorded"}), "採用時の薬名");
       assert.equal(run("searchHitState")({...drug, status: "unlisted"}), "現在の辞書にない薬");
       assert.equal(run("searchHitState")({...drug, status: "current"}), undefined);
@@ -743,7 +747,51 @@ async function checkCareThreadSearch() {
   }
 }
 
+// The occupation's module owns its kinds. Moving the declaration must not change the menu, its order,
+// who is offered a kind, or where a result opens.
+async function checkModuleSearchKinds() {
+  const run = code => vm.runInContext(code, sandbox), hc = run("hc");
+  const own = ["prescriptions", "records", "reports", "plans", "work", "cooperation", "coverage", "adopted"];
+  const old = Object.fromEntries(["enabled", "readOnly", "actor", "scope", "meta"].map(key => [key, hc[key]]));
+  const open = sandbox.setScreen, opened = [];
+  const offered = () => run("careSearchGroups()").filter(source => own.includes(source));
+  try {
+    Object.assign(hc, {enabled: true, readOnly: false, actor: 8, scope: "all", meta: {...hc.meta, modules: [{name: "pharmacy"}]}});
+    const labels = run("Object.entries(CARE_SEARCH_GROUPS)").filter(([source]) => own.includes(source));
+    if (!pharmacyLoaded) {
+      assert.deepEqual([labels.length, offered().length], [0, 0]);
+      return;
+    }
+    assert.equal(labels.map(([source, label]) => source + ":" + label).join(), "prescriptions:処方,records:訪問記録," +
+      "reports:報告書,plans:指導計画,work:訪問業務,cooperation:連携,coverage:保険,adopted:採用薬");
+    const order = run("Object.keys(CARE_SEARCH_GROUPS)");
+    assert.equal(order[order.indexOf("files") + 1], "prescriptions");
+    assert.equal(order[order.indexOf("adopted") + 1], "requests");
+    assert.equal(offered().join(), own.join());
+    hc.scope = "home";
+    assert.equal(offered().join(), own.slice(0, -1).join(), "the office's own drug list stays out of a narrowed scope");
+    hc.scope = "all"; hc.meta = {...hc.meta, modules: []};
+    assert.equal(offered().length, 0, "a module that is switched off offers nothing");
+    sandbox.setScreen = (screen, options) => {opened.push([screen, options.tab, options.section].join(":"));};
+    const field = {prescriptions: "prescription_id", records: "record_id", reports: "report_id", plans: "plan_id",
+      coverage: "coverage_id", cooperation: "case_id"};
+    for (const [source, name] of Object.entries(field)) {
+      const hit = {source, patient_id: 3, [name]: 37};
+      await run("searchHitAction")(hit)();
+      assert.equal(opened.at(-1), "patients:edit:" + source);
+      assert.equal(run("searchHitKey")(hit), "3:" + name + ":37");
+    }
+    assert.equal(run("searchHitKey")({source: "cooperation", patient_id: 3, case_id: 1, contact_id: 2}), null);
+    assert.notEqual(run("searchHitKey")({source: "work", patient_id: 3, work_item_id: 4}),
+      run("searchHitKey")({source: "work", patient_id: 3, work_item_id: 5}));
+  } finally {
+    sandbox.setScreen = open;
+    Object.assign(hc, old);
+  }
+}
+
 async function checkRegisterSearch() {
+  if (!pharmacyLoaded) return;
   const run = code => vm.runInContext(code, sandbox);
   const hc = run("hc"), old = {mode: hc.mode, page: hc.page, actor: hc.actor, patient: hc.patient,
     patientIdentity: hc.patientIdentity};
@@ -1394,6 +1442,7 @@ module.exports = [
   direct(checkSummaryScreen),
   direct(checkCareSearch),
   direct(checkCareThreadSearch),
+  direct(checkModuleSearchKinds),
   direct(checkRegisterSearch),
   direct(checkPatientScope),
   direct(checkTodayScreen),

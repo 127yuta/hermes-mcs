@@ -689,9 +689,6 @@
      "scopeAllowsProject",
      "setScreen"
     ],
-    "search_all.js": [
-     "searchBackButton"
-    ],
     "chat.js": [
      "settleChatStamp"
     ]
@@ -4912,6 +4909,7 @@
    "name": "search_all.js",
    "provides": [
     "CARE_SEARCH_GROUPS",
+    "MODULE_SEARCH",
     "careSearchGroups",
     "careSearchScope",
     "careSearchSection",
@@ -5002,7 +5000,11 @@
      "setScreen"
     ]
    },
-   "needs_at_load": {}
+   "needs_at_load": {
+    "homecare.js": [
+     "hc"
+    ]
+   }
   },
   {
    "name": "summary.js",
