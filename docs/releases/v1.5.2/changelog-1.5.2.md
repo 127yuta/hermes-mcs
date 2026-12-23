@@ -47,7 +47,8 @@
   1種類で100件を超えるときは、冒頭で一致した件数と表示中の件数を確認できます。「すべての種類に戻る」を押すと、一覧で選んだボタンに戻ります。
 
 - **薬名と規格を組み合わせて探す**
-  全体検索の「薬剤辞書」や「採用薬」では別名も使えます。「処方」でも「5mg」を探すと「5.0mg」が見つかり、「15mg」「2.5mg」だけの薬は出ません。単位は換算しません。
+  全体検索の「薬剤辞書」や「採用薬」では別名も使えます。「処方」を含め、「5mg」「5 mg」「5.0mg」は同じ条件で探せます。「15mg」「2.5mg」「15mg/5mL」だけの薬は出ません。単位は換算しません。
+  処方の見出しに出ていない規格が一致したときは、患者名と日付の下に該当箇所を抜粋します。
 
 - **検索で見つけた記録や返信を直接開く**
   患者の登録内容、連絡の返信、タスクのコメント、職員の予定、採用薬を選ぶと、該当する箇所に印が付きます。処方や連携の古い履歴は、選んだ1件だけを追加で読み込みます。
@@ -1281,6 +1282,11 @@
 - 患者の範囲を絞った状態で操作者を切り替えると、読み込み中でも施設ごとの確認件数と開いている施設ボードを読み直します。閲覧範囲、集計条件、既読化や登録の手順は変わりません。
 - 根拠: mcs/views/local_chat/facilities.js、mcs/views/local_chat/homecare.js、docs/guides/LOCAL_CHAT.md
 
+#### 薬の検索で数字と単位が別々に一致する問題を修正
+
+- 処方の入力候補も同じ方法で探します。「.5mg」と「0.5mg」は同じ規格として扱い、「5mg」と区別します。単位は換算しません。
+- 根拠: mcs/core/care_search.py、mcs/medications/drug_catalog.py、mcs/homecare/pharmacy/pharmacy_search.py、tests/medications/test_drug_catalog.py、tests/views/test_care_search.py、docs/guides/LOCAL_CHAT.md
+
 #### 退去予定の入居者も最終日まで施設共通の訪問予定に反映
 
 - 対象外の入居者がいるときは、患者の画面に共有の予定を表示し、変更できない理由を案内します。
@@ -1527,6 +1533,11 @@
 - 入力欄と確認欄が縦に並ぶ場合は、入力欄の後に登録ボタンが出ます。「確認欄へ」と「処方日へ戻る」で、保存せずに移動できます。
 - 画面の幅が699px以下の場合は、これまでどおり新規登録の操作を隠します。登録時の確認や権限の条件は変わりません。
 - 根拠: mcs/views/local_chat/pharmacy_editor.js、mcs/views/local_chat/homecare.css、mcs/views/local_chat/homecare.js、docs/guides/LOCAL_CHAT.md
+
+#### 処方の検索結果で一致した箇所を先に表示
+
+- スマホなどの狭い画面でも、検索した規格の数字と単位をできるだけ同じ行に表示します。
+- 根拠: mcs/views/local_chat/search_all.js、mcs/views/local_chat/homecare.css、tests/views/local_chat_dom/suites/today_notifications.js
 
 #### 全体検索で処方の規格が一部だけ一致する問題を修正
 
