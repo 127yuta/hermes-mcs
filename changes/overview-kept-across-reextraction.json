@@ -1,0 +1,21 @@
+{
+  "category": "fixed",
+  "title": "抽出方法の更新直後も、参照した記録が変わらない患者の概況を表示",
+  "summary": "抽出方法を更新した直後も、ローカルで作った患者の概況は作成時の内容を確認できれば表示を続けます。対象の投稿は未反映に数え、概況には「一部」と表示します。投稿や意味解析の要約が変わった場合は、古い概況を表示しません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "原本、抽出項目、補助要約を照合し、投稿ごとの入力と公開時の概況全体の署名が一致する場合だけ表示する。人の報告や品質確認の指摘、証明の破損がある場合、再抽出で以前の記録が失われた場合も表示を止める。",
+    "本文の編集・削除、アーカイブ、権限の失効があればすぐに表示を止める。クラウドで作った概況と、概況の品質確認に不合格の記録が残る患者の概況も表示しない。
+    "走査・監査・作り直しの条件、保存済みの結果、通知、既定値は変わらない。"
+  ],
+  "refs": [
+    "mcs/core/mcs_queries.py",
+    "mcs/extract/llm/extract_llm_progress.py",
+    "mcs/patients/patient_context_refresh_state.py",
+    "tests/patients/test_context_extraction_generation_display.py",
+    "mcs/patients/patient_context_refresh_sources.py",
+    "mcs/patients/patient_context_refresh_readiness.py",
+    "docs/specs/patient-context.md"
+  ],
+  "meaning_contract": "unchanged"
+}

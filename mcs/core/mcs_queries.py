@@ -1438,25 +1438,9 @@ def _pin_scan_summaries(db, pid, source, *, hydrate, cfg=None, candidates=None):
     return source
 
 
-def patient_context_sources(db, pid, *, hydrate=True, mid=None, cfg=None,
-                            material=True, allow_partial=None, _snapshot_read=False):
-    """Read original records with current derived summaries as supplemental inputs.
-
-    ``material`` (default) applies the adoption proof: an exact selected
-    extraction stays usable while only thin or upgrade work is scheduled.
-    ``material=False`` checks marked rows against the progress-complete
-    witness and accepts unmarked rows without a proof."""
-    from patient_context import context_items, extract_context, project_context_items
-    allow_partial = material if allow_partial is None else bool(allow_partial)
-    extractions = {}
-    seen = set()
-    try:
-        # Recording must observe each proof query; the stamp's schema PRAGMA
-        # is intentionally outside its authorizer contract.
-        proof_state = [_message_read_stamp(db) if db.in_transaction
-                       and getattr(db, "read_witness", None) is None else None]
-    except sqlite3.Error:
-        proof_state = [None]
+def _context_extractions(db, pid, mid):
+    """Latest selected rows by post and kind, in the same order for both snapshot readers."""
+    extractions, seen = {}, set()
     for row in db.execute(
             "SELECT a.message_id,a.artifact_id,a.kind,a.content,a.model,a.meta FROM artifacts a "
             "JOIN messages m ON m.message_id=a.message_id WHERE m.project_id=? "
@@ -1470,6 +1454,61 @@ def patient_context_sources(db, pid, *, hydrate=True, mid=None, cfg=None,
             continue
         seen.add((row[0], row[2]))
         extractions.setdefault(row[0], []).append(row)
+    return extractions
+
+
+def retained_scan_signature(db, source, cfg, *, scan_id):
+    """Check the original scan input with one retained extraction, for display only.
+
+    Do not adopt the old row or return its contents. All other inputs, including
+    the current semantic summary and any v4 context, must still reproduce the scan.
+    """
+    import extract_llm_progress
+    from patient_context_plan import source_signature
+
+    mid = source["message_id"]
+    rows = _context_extractions(db, source["project_id"], mid).get(mid, [])
+    retained = next((r for r in rows if r["kind"] == "extract_llm"), None)
+    if retained is None or retained["artifact_id"] >= scan_id:
+        return None
+    try:
+        content, meta = strict_json(retained["content"]), strict_json(retained["meta"])
+    except (ValueError, TypeError, RecursionError):
+        return None
+    if (not isinstance(content, dict) or not isinstance(meta, dict) or not extract_llm_progress.retained_scan_input_matches(
+            db, source["project_id"], mid, retained, content, meta)):
+        return None
+    current = [r for r in rows if r["kind"] != "extract_llm"]
+    by_kind = extraction_kind_map(current, source["content_hash"], db=db, material=True, allow_partial=True)
+    v1, _, addition = _selected_context_documents(current, by_kind)
+    summaries = _context_derived_summaries(db, source, current, cfg, material=True, allow_partial=True)
+    text = content.get("summary")
+    if isinstance(text, str) and text.strip():
+        # _context_derived_summaries sorts extract_llm before extract_v1.
+        summaries.insert(0, {"kind": "extract_llm", "artifact_id": retained["artifact_id"], "text": text})
+    return source_signature({**source,
+        "extraction_sig": context_items_signature([(doc or {}).get("patient_context") for doc in (v1, content, addition)]),
+        "derived_summary_sig": derived_summaries_signature(summaries)})
+
+
+def patient_context_sources(db, pid, *, hydrate=True, mid=None, cfg=None,
+                            material=True, allow_partial=None, _snapshot_read=False):
+    """Read original records with current derived summaries as supplemental inputs.
+
+    ``material`` (default) applies the adoption proof: an exact selected
+    extraction stays usable while only thin or upgrade work is scheduled.
+    ``material=False`` checks marked rows against the progress-complete
+    witness and accepts unmarked rows without a proof."""
+    from patient_context import context_items, extract_context, project_context_items
+    allow_partial = material if allow_partial is None else bool(allow_partial)
+    try:
+        # Recording must observe each proof query; the stamp's schema PRAGMA
+        # is intentionally outside its authorizer contract.
+        proof_state = [_message_read_stamp(db) if db.in_transaction
+                       and getattr(db, "read_witness", None) is None else None]
+    except sqlite3.Error:
+        proof_state = [None]
+    extractions = _context_extractions(db, pid, mid)
     # The aggregate already applied current_extract_pred's newer-marked
     # exclusion; reuse it only while this connection provably sees the
     # same committed state it had before the aggregate ran.

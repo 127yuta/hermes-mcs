@@ -109,6 +109,59 @@ def stored_provider_contract(meta):
     return False if "backend" in meta or "prompt" in meta else None
 
 
+def _load_frame(db, source, frame_id, *, check_references):
+    """Bind exactly the saved frame before comparing the extraction context."""
+    frame = extraction_context.load(db, frame_id, source)
+    if frame is None:
+        return False
+    source["_frame"] = frame
+    return not check_references or (_frame_references_current(db, source, frame)
+                                    and _medication_reference_current(db, source))
+
+
+def retained_scan_input_matches(db, pid, mid, row, content, meta):
+    """Verify the retained input solely for display of an older published overview.
+
+    This does not adopt the extraction or mark work complete. The caller also
+    requires the original scan and the whole publication to match independently.
+    """
+    version = meta.get("extract_version")
+    if (type(version) is not int or not 0 <= version < EXTRACT_VERSION
+            or not row["model"] or row["model"] != meta.get("actual_model")
+            or meta.get("plan_version") != PLAN_VERSION or _fix_failed(meta)
+            or not extract_quality.completeness_resolved(meta)):
+        return False
+    binding = inference_dependency_loss.source_binding(db, pid, mid)
+    if not mcs_util.valid_hash(binding) or meta.get("source_binding") != binding:
+        return False
+    inline = content.get(_INTERNAL_REPAIR_PROOF)
+    if (_INTERNAL_REPAIR_PROOF in content or "internal_proof_version" in meta or "internal_proof_hash" in meta):
+        if (not isinstance(inline, dict) or type(meta.get("internal_proof_version")) is not int
+                or meta["internal_proof_version"] != 1 or meta.get("internal_proof_hash") != _internal_proof_hash(inline)):
+            return False
+    source = db.execute(f"SELECT m.*, ({_qc_flagged_sql(version=version)}) IS NOT NULL "
+                        f"OR ({_human_flagged_sql(version=version)}) IS NOT NULL AS flagged "
+                        "FROM messages m WHERE m.project_id=? AND m.message_id=?", (pid, mid)).fetchone()
+    if source is None or source["flagged"] or source["body_state"] not in (None, "full") or not source["body_text"]:
+        return False
+    r = {**dict(source), "_source_binding": binding, "_target": ("", row["model"])}
+    if "backend" in meta or "prompt" in meta:
+        provider = stored_provider_contract(meta)
+        if not provider or not cloud_inference.is_supported_cloud_contract(provider):
+            return False
+        r["_provider_contract"] = provider
+    if "context_snapshot" in meta:
+        if (not _load_frame(db, r, meta["context_snapshot"], check_references=True)
+                or _frame_meta(r) != {key: meta.get(key) for key in _frame_meta(r)}):
+            return False
+        context = r["_frame"]["text"]
+    else:
+        context = _thread_context(db, r)
+    recorded = meta.get("context_binding")
+    return (_chunk_context(r, context) == recorded
+            or isinstance(content.get(_INTERNAL_LEAF_CLAIMS), dict) and _material_retired_binding(r, context, recorded))
+
+
 def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, required_contract=None,
                     material=False, adverse_review=True, allow_partial=False):
     """Apply the shared progress decision, yielding only independent SQL probes.
@@ -170,14 +223,9 @@ def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, re
                               "ORDER BY artifact_id DESC LIMIT 1",
                               (extraction_context.KIND, r["project_id"], r["message_id"], model, r["content_hash"])).fetchone()
     if snapshot is not None:
-        frame = extraction_context.load(db, snapshot[0], r)
-        if frame is None:
+        if not _load_frame(db, r, snapshot[0], check_references=required_contract is not None or material):
             return out
-        r["_frame"] = frame
-        context = frame["text"]
-        if (required_contract is not None or material) and (
-                not _frame_references_current(db, r, frame) or not _medication_reference_current(db, r)):
-            return out
+        context = r["_frame"]["text"]
     else:
         context = _thread_context(db, r)
     size = _saved_chunk_size(db, r, context)

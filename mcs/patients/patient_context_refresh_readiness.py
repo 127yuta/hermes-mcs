@@ -163,6 +163,24 @@ def _legacy_publication_snapshot(db, pid, cfg, doc, meta, snapshot, *, read=None
     return prior if prior['source_sig'] == meta.get('source_sig') else None
 
 
+def _recorded_publication_snapshot(db, pid, cfg, meta, snapshot, *, read=None):
+    """Read a publication's posts as their scans recorded them, when only the extraction generation rose.
+
+    An unchanged original keeps its published overview: the snapshot is returned only when the
+    recorded signatures reproduce the overview's own source signature exactly."""
+    if (meta.get("published") is not True
+            or (context_artifacts.provenance(meta) or {}).get("backend") != "local"):
+        return None
+    recorded = patient_context_refresh_sources._recorded_source_sigs(db, pid, meta, snapshot, cfg=cfg)
+    if not recorded:
+        return None
+    restored = patient_context_refresh_sources._snapshot(
+        db, pid, cfg, hydrate=False, route=snapshot["route"],
+        source_keys=patient_context_refresh_sources._source_scope(meta.get("source_scope")),
+        read=read, recorded=recorded)
+    return restored if restored["source_sig"] == meta.get("source_sig") else None
+
+
 def _summary_quality_input_keys(db, pid, cfg, snapshot, workday_id, *, read_proof=None):
     """The quality input representations of this snapshot, recomputed without extending stored formats."""
     if (not isinstance(workday_id, str)
@@ -619,7 +637,8 @@ def _context_view_input(db, pid, *, cfg, proof_for, shown=None, read=None):
         return None
     if current["source_sig"] != meta.get("source_sig"):
         try:
-            current = _legacy_publication_snapshot(db, pid, cfg, doc, meta, current, read=read)
+            current = (_recorded_publication_snapshot(db, pid, cfg, meta, current, read=read)
+                       or _legacy_publication_snapshot(db, pid, cfg, doc, meta, current, read=read))
         except (ValueError, TypeError):
             return None
         if current is None:
@@ -672,7 +691,9 @@ def _context_view_input(db, pid, *, cfg, proof_for, shown=None, read=None):
     buckets = {fid: group for group, ids in projection["groups"].items() for fid in ids}
     for fact in by_id.values():
         fact["view_bucket"] = buckets[fact["id"]]
-    scan_gaps = sum(bool(context_plan.source_usable(source)
+    # Count each post once, including those that are both unreflected and held.
+    recorded = set(current.get("recorded_sources") or ())
+    scan_gaps = sum(bool(key in recorded or context_plan.source_usable(source)
         and (patient_context_refresh_sources._scan_dropped(scans.get(key, {}))
              or scans.get(key, {}).get("failure") or scans.get(key, {}).get("held")))
         for key, source in sources.items())
@@ -791,7 +812,8 @@ def _bound_signature_matches(db, pid, cfg, record, snapshot, snapshots, *, read=
     # have to match; a hash-format change alone never re-arms the same retry.
     if recorded_scope not in snapshots:
         snapshots[recorded_scope] = patient_context_refresh_sources._snapshot(
-            db, pid, cfg, hydrate=False, route=snapshot['route'], source_keys=recorded_scope, read=read)
+            db, pid, cfg, hydrate=False, route=snapshot['route'], source_keys=recorded_scope, read=read,
+            recorded=patient_context_refresh_sources._recorded_sigs(snapshot))
     bound = snapshots[recorded_scope]
     same_sources = tuple(context_plan.source_key(source) for source in bound['sources']) == keys
     if valid_hash(record.get('input_sig')):
@@ -809,7 +831,8 @@ def _bound_signature_matches(db, pid, cfg, record, snapshot, snapshots, *, read=
                                      cfg if cfg is not None else {}, route="patient_context",
                                      purpose="patient_context"))
         other = patient_context_refresh_sources._snapshot(
-            db, pid, cfg, hydrate=False, route=alternate, source_keys=recorded_scope, read=read)
+            db, pid, cfg, hydrate=False, route=alternate, source_keys=recorded_scope, read=read,
+            recorded=patient_context_refresh_sources._recorded_sigs(snapshot))
     except (ValueError, TypeError, KeyError, sqlite3.Error, RuntimeError, cloud_inference.CloudFallback):
         return False
     other_sources = tuple(context_plan.source_key(source) for source in other['sources'])

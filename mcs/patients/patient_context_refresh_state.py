@@ -805,12 +805,17 @@ def _next_cloud_waits(waits, key, now, *, refused):
     return kept
 
 
+def _source_sig(source):
+    """Use a verified recorded signature only in a restored display snapshot."""
+    return source.get("_recorded_sig") or context_plan.source_signature(source)
+
+
 def _source_quality_hold_key(db, pid, cfg, source, chunks_sig):
     binding = dependency_loss.source_binding(db, pid, source["message_id"],
         **({"source_key": context_plan.source_key(source)} if isinstance(context_plan.source_key(source), str) else {}))
     scope = context_queries.patient_context_scope(db, pid)
     return _digest([cfg, _quality_assessment_for_config(cfg), scope, binding, source.get("first_seen"),
-                    context_plan.source_signature(source), chunks_sig, context_artifacts.SOURCE_REPAIR_RULE])
+                    _source_sig(source), chunks_sig, context_artifacts.SOURCE_REPAIR_RULE])
 
 
 def _comparison_context(value, sources, *, facts=None, prefix_ids=()):
