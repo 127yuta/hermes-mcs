@@ -121,7 +121,8 @@ REVIEWED = {
     'extract_validation': '32fb4b3fcb9192b4e47ec6b90286d5e58c545eda7bf02450919d633f1623c0a9',
     'extract_validation_vocab': 'a77feed976d2f0c2417b81ab680afd07691372b4605c478ae54bcb5fc8c452fa',
     'extraction_medications': '7dc4e4ee48756d850523cf4f5adf6343a21db7a84624018c86f8c1be63eca62f',
-    'inference_version': 'edf929eb191ebfa524af9a16208b0245ede7dfae27d9c5d9cd4f3e2e0ba1cd3f',
+    # Flattening lazy JSON guards reduces parser nesting without changing accepted metadata.
+    'inference_version': '09014bbccf7f7e33951b04d3ada381f116d6ec3fed35ef5d3eea25b298c5d949',
     'intervention_schedule': '264bb5b3c8832e45a0922900320127eee7a855a203f002285d6fa862d5cc14d6',
     'patient_context': '9b6db02d496ff470cb5132ded74221f55c12be7e5e60c2adca9defa800ab44a2',
     'patient_state_context': '7d8a9208ef252d4c5e41676c53a1db700272a4f7883fe2507293c22c63c5e716',
