@@ -101,6 +101,24 @@ class OfflineComparison(unittest.TestCase):
             self.assertEqual(report["routes"][route], {"messages": 1, "vitals.bt.hold": 1, "vitals.hr.supported": 1})
         self.assertEqual(report["reasons"]["vitals.possible_correction"], 2)
 
+    def test_awaited_quote_cannot_support_a_stored_reading_or_hide_an_independent_one(self):
+        quote = "「本人の体温36.5℃、記載は誤りです」との報告を待っています。"
+        contract = cloud_inference.supported_cloud_contracts()[0]
+        with self.db:
+            self.db.executemany("UPDATE messages SET body_text=? WHERE message_id=?",
+                                [(quote, 1), ("本人の体温36.5℃。" + quote, 2)])
+        self.archive()
+        self.extract(1, 36.5)
+        self.extract(2, 36.5, contract)
+        self.publish()
+        before = self.path.read_bytes()
+        report = cli.evaluate(self.path)
+        self.assertEqual(report["coverage"]["paired"], 1)
+        self.assertEqual(report["routes"]["local"], {"messages": 1, "vitals.bt.hold": 1})
+        self.assertEqual(report["routes"][contract["backend"]], {"messages": 1, "vitals.bt.supported": 1})
+        self.assertEqual(report["differences"], {})
+        self.assertEqual(self.path.read_bytes(), before)
+
     def test_missing_stale_or_modified_results_are_never_successfully_paired(self):
         archived = self.archive()
         self.extract(1, 38.5)
