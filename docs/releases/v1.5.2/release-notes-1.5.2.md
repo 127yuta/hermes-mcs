@@ -1685,6 +1685,12 @@
 - 半角カナの濁点や改行をまたぐ一致も、元の投稿や添付の文字起こしで確認できます。
 - 根拠: mcs/core/care_search.py、mcs/core/mcs_util.py、tests/views/test_care_search.py
 
+#### 全体検索で探せる薬局の記録の種類を、薬局の画面側で決める形に整理
+
+- 処方・訪問記録・報告書・指導計画・訪問業務・連携・保険・採用薬の名前、記録の番号、開く場所を、hc.modules.pharmacy の search に移した。search_all.js は登録された宣言を読む。
+- 検索から開いたMCSの依頼の「検索結果に戻る」は、検索側から渡す形にし、ops.js が search_all.js を直接読まないようにした。
+- 根拠: mcs/views/local_chat/search_all.js、mcs/views/local_chat/pharmacy.js、mcs/views/local_chat/ops.js、ci/local_chat_scripts.json、tests/views/local_chat_dom/suites/today_notifications.js
+
 #### 全体検索が薬局の画面ファイルに直接依存しないように整理
 
 - search_all.js が pharmacy_cooperation.js の定数を直接読んでいたのをやめ、hc.modules に登録した職種ごとの searchStatus を読む。
