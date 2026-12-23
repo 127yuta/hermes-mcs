@@ -190,9 +190,11 @@ def _process_job(ledger, scfg, job, jev_client, llm_fn, deadline,
                                 # A semantic unit resolves its provider anew on each pass and
                                 # cannot tell that it will stay. The same provider refusing it
                                 # in the pass before (seeded by the cloud-only drain) shows it.
+                                # Its own stop must also be one that waiting does not lift.
                                 here = getattr(error, "send_provider", None)
                                 diagnostics["failover_provider"] = here
-                                stopped = here is not None and diagnostics.get("failover_before") == here
+                                stopped = (stopped and here is not None
+                                           and diagnostics.get("failover_before") == here)
                             if send_stop is not None:
                                 # observed per job: a stop that clears by itself names it first
                                 diagnostics["send_stop"] = (

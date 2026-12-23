@@ -823,12 +823,15 @@ class _ExtractPass:
                             if isinstance(res, dict)
                         ]
                 r["_failure_observation"] = observation
-                r["_provider_fixed"] = getattr(provider, "provider_fixed", False) is True
+                # A fallback is never the guard's verified refusal of a repeated request.
+                r["_replacement_eligible"] = False
+                provider_fixed = getattr(provider, "provider_fixed", False) is True
+                r["_provider_stop"] = getattr(provider, "provider_stop", None) if provider_fixed else None
                 # The stop of this unit's own provider while another serves the lane: with no
                 # work begun, the next candidate may take the slot. A stop of the whole lane
                 # (a total cap, a pause, a closed route) would only refuse that one too.
-                r["_replacement_eligible"] = (
-                    self.cloud_only and str(error) == "cloud_send_blocked" and r["_provider_fixed"]
+                r["_provider_stop_eligible"] = (
+                    self.cloud_only and str(error) == "cloud_send_blocked" and provider_fixed
                     and refusal == ("pre_send", cloud_send_admission.PROVIDER_FAILOVER)
                     and getattr(provider, "effect_started", True) is False
                     and not saved and not chunks_out and not r.get("_splits")
@@ -1097,6 +1100,7 @@ class _ExtractPass:
         # The terminal outcome decides a freed slot: only the plain deferral below may set it.
         eligible = r.pop("_replacement_eligible", False) is True
         settled = r.pop("_settled_repeat", False) is True
+        provider_stop_eligible = r.pop("_provider_stop_eligible", False) is True
         r["_replacement_freed"] = False
         try:
             if not _owns_current_source(self.ledger, r, lease):
@@ -1171,10 +1175,12 @@ class _ExtractPass:
                 # Only the guard's verified refusal of a repeated same request, or the stop of
                 # a provider the unit cannot leave, in a unit that began no work, frees the
                 # slot (``_replacement_freed`` below).
-                untouched = (eligible and not r.get("_cloud_failed") and transport is None
+                untouched = (not r.get("_cloud_failed") and transport is None
                              and not r.get("_work_seen"))
-                verified_repeat = untouched and r.get("_defer_reason") == "cloud_unit_unresolved"
-                provider_stop = untouched and r.get("_defer_reason") == "cloud_fallback"
+                verified_repeat = (eligible and untouched
+                                   and r.get("_defer_reason") == "cloud_unit_unresolved")
+                provider_stop = (provider_stop_eligible and untouched
+                                 and r.get("_defer_reason") == "cloud_fallback")
                 if r.pop("_quality_hold", False) is True:
                     # Reuse the exact source/owner/lease CAS wait in _release;
                     # an unverified resident unit must also yield to later rows.
@@ -1230,7 +1236,7 @@ class _ExtractPass:
                         # head again: move past it (in-memory ready only).
                         _cloud_priority_discard(self.ledger, r["message_id"])
                         if code == "cloud_send_blocked" and cloud_send_admission.lasting_stop(
-                                refusal, stays=r.get("_provider_fixed") is True):
+                                refusal, provider_stop=r.get("_provider_stop")):
                             # A restarted walk would select it again at once: this lane waits
                             # out the stop, while its released claim leaves it to a local lane.
                             _cloud_priority_hold(self.ledger, r["message_id"], _SETTLED_REPEAT_HOLD_S)
