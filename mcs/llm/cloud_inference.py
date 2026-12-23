@@ -619,6 +619,9 @@ class CloudInferenceUnit:
         # a paid answer discarded after sending (mode off mid-flight) keeps stage pre_send with
         # possibly_sent true; its verdict is the same.
         self.refusal = None
+        # The stop a pre-send refusal was named from: a ``provider_failover`` hides whether its
+        # provider's own stop clears by itself. Read only next to that refusal.
+        self.provider_stop = None
         # ``changed`` proves the unit's input changed; without it every denial closes the unit.
         self._changed = changed
         self._denial_proven = False
@@ -691,7 +694,7 @@ class CloudInferenceUnit:
                     detail = error.detail if type(error.detail) is str else None
                     code = (detail if detail in cloud_send_admission.PRE_SEND_VERDICTS
                             else error.kind if error.kind == "pricing_unverified" else "unknown")
-                    refuse("pre_send", self._blocked_code(code, settings=current_cfg["cloud_llm"]))
+                    refuse("pre_send", self._blocked_code(code, settings=current_cfg["cloud_llm"]), stop=code)
                 raise
         self.reserve = lambda body, timeout: (reserve_dispatch or dispatch)(lambda: reserve(body, timeout))
 
@@ -760,15 +763,17 @@ class CloudInferenceUnit:
         self.pin, self.selection = pin, resolved
         return settings, key, history_selection
 
-    def _refuse(self, stage, code):
+    def _refuse(self, stage, code, *, stop=None):
         if stage == "after_send" and code is None:
             self.refusal = None   # a clean answer
+            self.provider_stop = None
             return
         # A sent attempt carries the outcome of its call; a later pre-send stop in the same
         # call (a retry refused at reservation) does not replace it.
         if stage != "after_send" and self.refusal is not None and self.refusal[0] == "after_send":
             return
         self.refusal = (stage, code if type(code) is str and code in cloud_send_admission.REFUSAL_CODES else "unknown")
+        self.provider_stop = stop if type(stop) is str and stop in cloud_send_admission.REFUSAL_CODES else None
 
     def _observe_attempt(self, metadata):
         """Remember a possible send even if owner dispatch or the accounting write fails."""
@@ -1024,7 +1029,7 @@ class CloudInferenceUnit:
 
         blocked = self.dispatch(send_block_reason, result=True)
         if blocked:
-            self._refuse("pre_send", self._blocked_code(blocked, settings=judged.get("cloud_llm")))
+            self._refuse("pre_send", self._blocked_code(blocked, settings=judged.get("cloud_llm")), stop=blocked)
             # Only a history-checked fresh request may use caller local fallback.
             self.commit_guard()
             _send_blocked(blocked)

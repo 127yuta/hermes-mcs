@@ -109,6 +109,20 @@ def test_classifier_covers_every_code_the_block_functions_return():
     assert all(type(code) is str and code for code in admission.REFUSAL_CODES)
 
 
+@pytest.mark.parametrize("stop,lasts", [
+    ("provider_monthly_cap", True), ("payment_required", True), ("auth_error", True),
+    ("provider_daily_cap", False), ("circuit_open", False), ("http_429", False), ("http_5xx", False),
+    ("transport", False), ("timeout", False), ("contract_error", False), ("account_suspected", False),
+])
+def test_a_takeover_lasts_only_as_long_as_the_stop_behind_it(stop, lasts):
+    assert stop in cloud_policy.FAILOVER_STOPS
+    assert admission.lasting_stop(("pre_send", stop)) is lasts
+    assert admission.lasting_stop(("pre_send", "provider_failover"), provider_stop=stop) is lasts
+    assert admission.lasting_stop(("pre_send", "provider_failover")) is False
+    assert admission.lasting_stop(("after_send", "provider_failover"), provider_stop=stop) is False
+    assert admission.lasting_stop(("pre_send", "daily_cap"), provider_stop=stop) is False   # not behind this one
+
+
 # The corrected decision table (review of plan v2, owner decisions of 2026-11-16).
 TABLE = {
     "defer/defer": ("cloud_capacity", "env_file_unreadable", "reservation_day_changed", "daily_cap", "daily_cost_cap",

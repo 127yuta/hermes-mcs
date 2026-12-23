@@ -700,6 +700,7 @@ def _refuse_heads(monkeypatch, kind):
         if kind == "read_locked":
             raise sqlite3.OperationalError("database is locked")
         return ("monthly_cap" if kind.endswith("lasting_stop")
+                else "circuit_open" if kind.endswith("provider_outage")
                 else "provider_monthly_cap" if kind.endswith("provider_cap") else "daily_cap")
 
     monkeypatch.setattr(cloud_policy, "request_send_block_reason", guard)
@@ -867,19 +868,19 @@ def test_unowned_lasting_stop_is_asked_again_within_the_hour(refused_unowned, mo
 
 
 def _take_over(monkeypatch):
-    """Another provider would take new work over from the capped one."""
-    real = cloud_policy.refusal_code
-    monkeypatch.setattr(cloud_policy, "refusal_code", lambda cfg, code, **kwargs: (
-        "provider_failover" if code == "provider_monthly_cap" else real(cfg, code, **kwargs)))
+    """Another provider would take new work over from the stopped one."""
+    monkeypatch.setattr(cloud_policy, "_failover_judge", lambda *args, **kwargs: True)
 
 
+@pytest.mark.parametrize("stop", ["provider_cap", "provider_outage"])
 @pytest.mark.parametrize("owned", [False, True])
-def test_a_job_the_same_provider_refuses_again_takes_the_long_wait(refused_unowned, monkeypatch, owned):
+def test_only_a_lasting_stop_of_the_same_provider_takes_the_long_wait(refused_unowned, monkeypatch, owned, stop):
     """New work keeps the minute: its next pass may send through the other provider. A second
-    refusal by the same provider in the next pass shows that it does not move."""
+    refusal by the same provider in the next pass shows that it does not move, yet an outage
+    of that provider may end within minutes."""
     led, drain = refused_unowned
     _take_over(monkeypatch)
-    seen = _refuse_heads(monkeypatch, "owned_provider_cap" if owned else "provider_cap")
+    seen = _refuse_heads(monkeypatch, "owned_" + stop if owned else stop)
     head = _job_id(led, _CLOUD_HEADS[0])
 
     def only_head_due():
@@ -901,8 +902,12 @@ def test_a_job_the_same_provider_refuses_again_takes_the_long_wait(refused_unown
     second = drain()
     row = _row(led, head)
     assert set(seen) == {_CLOUD_HEADS[0]}
-    assert second["deferred"] == second["stops_held"] == 1
-    if owned:
+    assert second["deferred"] == 1 and second["send_stops"] == {"provider_failover": 1}
+    assert second.get("stops_held", 0) == (stop == "provider_cap")
+    if stop == "provider_outage":
+        assert row["next_try"] == row["updated_at"] + 60
+        assert semantic_due_selection._cloud_held_count() == 0
+    elif owned:
         assert row["next_try"] == row["updated_at"] + semantic_drain.NOT_SENT_BACKOFF_S
         assert semantic_unsent_defers.PAYLOAD_KEY not in runtime.parse_payload(row)
     else:
@@ -911,6 +916,33 @@ def test_a_job_the_same_provider_refuses_again_takes_the_long_wait(refused_unown
         for _ in range(3):
             drain()
         assert not seen and semantic_due_selection._cloud_held_count() == 1
+
+
+def test_an_unowned_lasting_stop_first_ends_a_counted_run_of_unsent_defers(refused_unowned, monkeypatch):
+    """The hold writes nothing, so a run left in the payload would go on counting after it."""
+    led, drain = refused_unowned
+    _refuse_heads(monkeypatch, "lasting_stop")
+    head = _job_id(led, _CLOUD_HEADS[0])
+
+    def only_head_due():
+        with led.db:
+            led.db.execute("UPDATE fetch_jobs SET next_try=CASE WHEN job_id=? THEN 0 ELSE ? END",
+                           (head, time.time() + 9000))
+    payload = runtime.parse_payload(_row(led, head))
+    payload[semantic_unsent_defers.PAYLOAD_KEY] = {"key": "synthetic-run", "count": 3}
+    with led.db:
+        led.db.execute("UPDATE fetch_jobs SET payload=? WHERE job_id=?",
+                       (json.dumps(payload, ensure_ascii=False, sort_keys=True), head))
+    only_head_due()
+    drain()
+    row = _row(led, head)
+    assert semantic_unsent_defers.PAYLOAD_KEY not in runtime.parse_payload(row)
+    assert row["state"] == "pending" and row["next_try"] == row["updated_at"] + 60
+    assert semantic_due_selection._cloud_held_count() == 0
+    only_head_due()
+    before = tuple(_row(led, head))
+    assert drain()["stops_held"] == 1
+    assert tuple(_row(led, head)) == before and semantic_due_selection._cloud_held_count() == 1
 
 
 @pytest.mark.parametrize("change", ["provider", "generation", "outcome"])

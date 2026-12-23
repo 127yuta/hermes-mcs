@@ -1154,12 +1154,14 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
             passed_over = (cloud_only and status in ("deferred", "deferred_backoff")
                            and diagnostics.get("not_sent") == "cloud_not_sent"
                            and diagnostics.get("not_sent_stopped") is True
+                           # a counted run of unsent defers ends here: _apply_job_status clears it
+                           and semantic_unsent_defers.PAYLOAD_KEY not in payload
                            and _hold_cloud_job(job, NOT_SENT_BACKOFF_S))
             if passed_over or input_wait and diagnostics.get("unsent_stopped") is True:
                 out["stops_held"] = out.get("stops_held", 0) + 1
             if passed_over:
-                # No paid unit binds this job to the cloud, so only this lane waits
-                # out the stop: the row stays due as it was for a local lane.
+                # The refused member holds no paid unit (another member of the job may), so
+                # only this lane waits out the stop: the row stays due as it was for a local lane.
                 out["deferred"] += 1
             elif _apply_job_status(ledger, token, limit, status, budget_short, out,
                                    free_hold=input_wait,
