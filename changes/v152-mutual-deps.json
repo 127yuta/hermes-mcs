@@ -1,0 +1,14 @@
+{
+  "category": "changed",
+  "title": "LLMの画面とチャット・通知の内部の依存を整理",
+  "summary": "動作は変わりません。LLMの稼働状況、APIキーの登録、チャットからの事業所内の連絡とタスク作成は、表示・操作・権限の条件がこれまでと同じです。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "通知を使えるかの判定、クラウドLLMの送信設定の表示、画面を開いた事業所の照合を、中身を変えずに依存される側のファイルへ移し、ファイル同士が互いに依存する組を3つ減らした。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/llm_keys.js",
+    "mcs/ops/local_chat/local_chat_models.py"
+  ]
+}
