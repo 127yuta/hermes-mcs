@@ -887,23 +887,32 @@ def _scan_wait_unit(source, *, rescan):
     return ["B", rescan, context_plan.source_key(source), context_plan.source_signature(source)]
 
 
-def _cloud_waits(db, pid, cfg, snapshot, progress, now):
-    """Whether the overview waits, and the sources whose scan and whose rescan wait, after their
-    request was refused before it was sent (``patient_context_cloud_not_sent``)."""
+def _cloud_waits(cfg, snapshot, progress, now):
+    """The sources whose scan and whose rescan wait after their request was refused before it was
+    sent (``patient_context_cloud_not_sent``), and the running waits that belong to neither."""
     waits = patient_context_refresh_state._valid_cloud_waits(progress.get("cloud_waits"))
-    if now is None or not waits:
-        return False, frozenset(), frozenset()
+    left = {key for key in waits if now is not None and patient_context_refresh_state._cloud_waiting(waits, key, now)}
+    if not left:
+        return frozenset(), frozenset(), frozenset()
     scope = patient_context_refresh_state._cloud_wait_scope(cfg, snapshot)
+    waiting = {False: set(), True: set()}
+    for source in filter(context_plan.source_usable, snapshot["sources"]):
+        for rescan, sources in waiting.items():
+            key = patient_context_refresh_state._cloud_wait_key(scope, _scan_wait_unit(source, rescan=rescan))
+            if key in left:
+                left.remove(key)
+                sources.add(context_plan.source_key(source))
+    return frozenset(waiting[False]), frozenset(waiting[True]), frozenset(left)
 
-    def waiting(unit):
-        return patient_context_refresh_state._cloud_waiting(
-            waits, patient_context_refresh_state._cloud_wait_key(scope, unit), now)
 
-    usable = [source for source in snapshot["sources"] if context_plan.source_usable(source)]
-    scans, rescans = (frozenset(context_plan.source_key(source) for source in usable
-                                if waiting(_scan_wait_unit(source, rescan=rescan))) for rescan in (False, True))
+def _overview_waits(db, pid, cfg, snapshot, left):
+    """Whether one of the waits ``left`` by the sources is the overview's; the stored scans are read
+    only when there is one."""
+    if not left:
+        return False
     scan_sig = patient_context_refresh_state._scan_sig(db, pid, source_keys=snapshot.get("source_scope"))
-    return waiting(_overview_wait_unit(snapshot, scan_sig)), scans, rescans
+    return patient_context_refresh_state._cloud_wait_key(
+        patient_context_refresh_state._cloud_wait_scope(cfg, snapshot), _overview_wait_unit(snapshot, scan_sig)) in left
 
 
 def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=None, cloud_scan=False, source_keys=None,
@@ -1018,14 +1027,15 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
         or snapshot.get('source_coverage', {}).get('unreflected')
         or not snapshot["dependencies"]["complete"] or not patient_context_refresh_state._sources_intact(snapshot["sources"])
         or not snapshot["attachment_coverage"]["complete"] or any(not patient_context_refresh_sources._scan_ready(scan) for scan in required_scans))
-    overview_waits, waiting_scans, waiting_rescans = False, frozenset(), frozenset()
+    waiting_scans, waiting_rescans, other_waits = frozenset(), frozenset(), frozenset()
     if not estimate:
         # A unit the cloud refused before sending waits: its source stays unfinished above, and
         # its lane goes on with the next source.
         snapshot["_cloud_scan"] = cloud_scan
-        overview_waits, waiting_scans, waiting_rescans = _cloud_waits(db, pid, cfg, snapshot, progress, now)
+        waiting_scans, waiting_rescans, other_waits = _cloud_waits(cfg, snapshot, progress, now)
         snapshot["_cloud_waiting"] = waiting_scans
-    pending = {"A": summary_needed and local_ready and _ready(summary_wait, now, cfg) and not overview_waits,
+    pending = {"A": summary_needed and local_ready and _ready(summary_wait, now, cfg)
+               and not _overview_waits(db, pid, cfg, snapshot, other_waits),
                "B": any(not scan.get("complete") and _ready(scan, now, cfg) and key not in waiting_scans
                         for key, scan in zip(required_keys, required_scans)),
                "C": any(scan.get("complete") and _ready(scan, now, cfg)
