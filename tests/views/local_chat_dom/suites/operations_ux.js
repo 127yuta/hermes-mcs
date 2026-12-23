@@ -898,7 +898,8 @@ async function checkPeriodReport() {
                sections: {"訪問日別の実績": rows(8, 1), "患者の増減": [["新規登録", 2, "人"]], "投稿・削除済みを除く": [["投稿", 12]]}},
     current: {start: "2026-12-14", end: "2026-12-14", missing: [], series: {},
               sections: {"利用中の患者・現在": [["利用中", 5, "人"]], "訪問予定・今日を除く": [["今後7日間", 4]]}},
-    choices: {}, favorites: ["投稿・削除済みを除く"], snapshot: {generation_id: "g1", generated_at: 1797000000}};
+    choices: {}, favorites: ["投稿・削除済みを除く"], favorite_actors: {"投稿・削除済みを除く": "合成登録者"},
+    snapshot: {generation_id: "g1", generated_at: 1797000000}};
   sandbox.api = async kind => {
     if (kind === "ops/statistics.period") return payload;
     throw new Error(`unexpected ${kind}`);
@@ -912,6 +913,7 @@ async function checkPeriodReport() {
   await run("renderPeriod")(output, payload, "");
   const text = content(output);
   assert.match(text, /業務月報　2026-12-01 〜 2026-12-07/);
+  assert.match(text, /登録: 合成登録者/);
   // The delta is the selected value minus the comparison one.
   const cardOf = title => output.querySelectorAll(".card").find(node => node.querySelector("h3").textContent === title);
   const visitTds = cardOf("訪問日別の実績").querySelectorAll("tr")[1].querySelectorAll("td").map(node => node.textContent);
@@ -948,8 +950,11 @@ async function checkPeriodReport() {
   assert.equal(document.body.classList.contains("printing"), true);
   const copy = sheet.querySelector(".hc-period");
   assert.equal(copy.querySelectorAll("button").length, 0, "no interactive control reaches the paper");
+  assert.equal(copy.querySelectorAll(".card-actions").length, 0);
   assert.match(content(copy), /訪問（件）/);
   assert.match(content(sheet), /個人の名前は出ません/);
+  assert.doesNotMatch(content(sheet), /登録: |合成登録者/);
+  assert.match(content(output), /登録: 合成登録者/);
   sheet.querySelectorAll("button").find(node => node.textContent === "閉じる").onclick();
   assert.equal(document.body.classList.contains("printing"), false);
   // The CSV carries only aggregate values and fixed labels, quoted, one row per metric.
@@ -959,7 +964,7 @@ async function checkPeriodReport() {
   assert.match(csvText, /^\uFEFF"集計期間","比較期間","分類","項目","単位","対象","比較","差"/);
   assert.match(csvText, /"訪問日別の実績","訪問","件","10","8","2"/);
   assert.match(csvText, /\r\n/);
-  assert.doesNotMatch(csvText, /合成 患者|合成 薬剤師|分類へ/);
+  assert.doesNotMatch(csvText, /合成 患者|合成 薬剤師|分類へ|合成登録者|登録: /);
   // Small monetary differences are significant when the source reports six decimal places.
   const precision = run('el("div")');
   run("renderPeriod")(precision, {...payload,

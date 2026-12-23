@@ -468,6 +468,8 @@ function renderPeriod(output, data, filter, detail = "") {
     for (const node of [...tables.children]) {
       if (node.classList?.contains("no-print")) continue;
       const cloned = node.cloneNode(true);
+      // Favorites also show the registering staff member's name beside the button.
+      for (const actions of cloned.querySelectorAll(".card-actions")) actions.remove();
       for (const hidden of cloned.querySelectorAll(".no-print")) hidden.remove();
       for (const button of cloned.querySelectorAll("button")) button.remove();
       copy.append(cloned);
