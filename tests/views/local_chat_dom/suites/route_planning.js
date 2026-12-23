@@ -270,6 +270,8 @@ async function checkRouteDraftFailures() {
     const {form, make, propose} = draft;
     await propose();
     assert.ok(panel.querySelector(".suggest-output").querySelector(".route-list"));
+    const heading = panel.querySelector(".suggest-output").querySelector("h4");
+    assert.match(content(heading).trim(), /^訪問ルートの自動提案\n.+\n.+$/);
     for (const code of ["route_busy", "outcome_unknown", "payload_too_large"]) {
       reply = () => {throw routeError(code);};
       await propose();

@@ -156,6 +156,7 @@
 }
 .suggest-criteria, .suggest-form { margin-block: 8px; }
 .suggest-output { scroll-margin-top: calc(var(--head-h) + 12px); }
+.suggest-heading { display: flex; flex-wrap: wrap; gap: 4px 1em; overflow-wrap: anywhere; }
 .suggest-output .map-split { grid-template-columns: minmax(0, 1fr) minmax(20rem, 1fr); }
 .suggest-output .state-note, .suggest-output .visit-review-list { margin: 0; }
 .suggest-urgent, .suggest-confirm, .route-history { border-block: 1px solid var(--line); }

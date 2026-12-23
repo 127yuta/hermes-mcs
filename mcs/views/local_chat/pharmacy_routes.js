@@ -256,10 +256,11 @@ function routeDraftView(plan, {previous, request, substitute, live, reload, agai
   const detail = el("div", null, "map-place-wrap"), {urgent, rows} = routeFixes(plan, request);
   const confirmation = routeConfirmation(plan, request, substitute, reload,
     () => screen.retry(ROUTE_ERRORS.route_plan_expired, "もう一度計算する", again));
-  const heading = longDay(plan.date) + "　" + staffLabel(plan.staff_id);
+  const heading = el("h4", null, "suggest-heading", el("span", "訪問ルートの自動提案"),
+    el("span", longDay(plan.date)), el("span", staffLabel(plan.staff_id)));
   if (urgent) output.append(el("p", null, "state-note", {role: "alert"}, chip("緊急", "warn"),
     ` ${visitIdentity(urgent)}の緊急訪問が入っていません。${routeExclusion(urgent).why}`));
-  output.append(el("h4", heading), el("p", [plan.from_previous ? "直前の訪問先から出発" : "薬局から出発",
+  output.append(heading, el("p", [plan.from_previous ? "直前の訪問先から出発" : "薬局から出発",
     plan.mode === "estimate" ? "直線距離からの概算" : "地域の道路で試算"].join(" ・ "), "hc-quiet"),
     el("div", null, "map-split", map, el("div", null, "map-side", detail, result)), confirmation);
   routeTable(result, plan, highlight, previous, rows);
