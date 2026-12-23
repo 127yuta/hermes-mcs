@@ -659,12 +659,7 @@ def _build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LI
     for bucket, key, cap in (("current", "medications", 20),
                              ("unverified", "unverified_medications", 20),
                              ("planned", "planned_medications", 10)):
-        rows = [{"name": fact["reported"]["name"],
-                 **({"dose_scope": "daily", "daily_dose": fact["reported"]["dose"], "dose": None}
-                    if fact.get("dose_scope") == "daily" else {"dose": fact["reported"].get("dose")}),
-                 "last": fact["posted_at"],
-                 **{f: fact["reported"][f] for f in ("route", "freq", "prn", "ref") if f in fact["reported"]}}
-                for fact in med_state.values() if _med_bucket(fact, groups[fact["id"]]) == bucket][:cap]
+        rows = _medication_rows(med_state.values(), groups, bucket, cap)
         if rows:
             out[key] = rows
     symptoms = [{"symptom": fact["reported"]["text"], "last": fact["posted_at"]}
@@ -784,6 +779,35 @@ def _symptom_ts(m, v1: dict, lm: dict, facts: dict, *, patient_name=None,
             if artifact_refs is not None and fact["source_ref"]["artifact_id"] is None:
                 fact["temporal"]["unknown"] = True
             facts.setdefault(fact["id"], fact)
+
+
+def _medication_rows(facts, groups, bucket, cap):
+    """Fill the display limit from newest to oldest, after projecting every report.
+
+    Only repeated current regimens share a row. Keep the latest report's own date
+    and dictionary reference together. Plans and uncertain mentions remain separate.
+    """
+    rows, seen = [], []
+    for fact in facts:
+        if _med_bucket(fact, groups[fact["id"]]) != bucket:
+            continue
+        item = fact["reported"]
+        if bucket == "current":
+            # At most 20 keys. Compare stored values directly without normalizing
+            # drug names or assuming every legacy attribute is hashable.
+            regimen = (item["name"], fact.get("dose_scope"), item.get("dose"), item.get("freq"),
+                       item.get("route"), item.get("prn"), item.get("condition"))
+            if regimen in seen:
+                continue
+            seen.append(regimen)
+        row = {"name": item["name"], "dose": item.get("dose"), "last": fact["posted_at"],
+               **{k: item[k] for k in ("route", "freq", "prn", "ref") if k in item}}
+        if fact.get("dose_scope") == "daily":
+            row.update(dose_scope="daily", daily_dose=item["dose"], dose=None)
+        rows.append(row)
+        if len(rows) == cap:
+            break
+    return rows
 
 
 def _med_bucket(fact, group):

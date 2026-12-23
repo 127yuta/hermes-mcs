@@ -191,6 +191,39 @@ def test_family_reports_are_retained_as_history_and_never_change_patient_use(tmp
         assert {f["temporal"]["subject"] for f in view["clinical_state"]["facts"]} == {"patient", "family"}
 
 
+def test_repeated_current_reports_do_not_hide_another_drug_at_the_display_limit(tmp_path):
+    with closing(_ledger(tmp_path)) as ledger:
+        for mid in range(1, 24):
+            name = "合成薬B" if mid == 1 else "合成薬A"
+            body = f"本人は現在{name}5mgを服用中です。"
+            _save(ledger, mid, body, {"meds": [_med(body, name=name)]}, f"2026-10-{mid:02d}")
+        before = ledger.db.total_changes
+        view = rollup.build_rollup(ledger.db, 1)
+        assert ledger.db.total_changes == before
+        assert [(m["name"], m["last"][:10]) for m in view["medications"]] == [
+            ("合成薬A", "2026-10-23"), ("合成薬B", "2026-10-01")]
+        clinical = view["clinical_state"]
+        assert len(clinical["facts"]) == len(clinical["groups"]["current"]) == 23
+        assert all(_source_item(ledger, f)["name"] == f["attributes"]["name"] for f in clinical["facts"])
+
+
+def test_only_identical_current_regimens_share_a_display_row():
+    def report(i, **info):
+        return {"id": i, "posted_at": str(i), "temporal": {"use_state": "using"},
+                "reported": {"name": "合成薬A", "dose": "5mg", "ref": {"i": i}, **info}}
+
+    facts = [report(9), report(8), report(7, freq="朝"), report(6, route="経口"), report(5, prn=True),
+             report(4, condition="食前"), report(3, dose="10mg"), {**report(2), "dose_scope": "daily"},
+             report(1, name="合成薬Ａ")]
+    groups = {f["id"]: "current" for f in facts}
+    rows = rollup_builder._medication_rows(facts, groups, "current", 20)
+    assert [r["ref"]["i"] for r in rows] == [9, 7, 6, 5, 4, 3, 2, 1]
+    assert rows[0]["last"] == "9" and rows[-2]["daily_dose"] == "5mg" and rows[-2]["dose"] is None
+    for group, bucket in (("plan", "planned"), ("conflict", "unverified"), ("unknown", "unverified")):
+        rows = rollup_builder._medication_rows(facts, {i: group for i in groups}, bucket, 2)
+        assert [r["ref"]["i"] for r in rows] == [9, 8]
+
+
 def test_display_limit_does_not_limit_collected_or_projected_facts(tmp_path):
     with closing(_ledger(tmp_path)) as ledger:
         for index in range(35):
