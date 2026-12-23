@@ -17,6 +17,84 @@ def _request(body, **values):
 
 
 class ClinicalReview(unittest.TestCase):
+    def test_dose_change_does_not_borrow_another_drugs_amount(self):
+        sibling = "合成薬Bは20mgを継続しています"
+        for amounts in ("5mgから10mgに", "10mgに", ""):
+            change = f"合成薬Aを{amounts}増量しました"
+            for text in (change + "が" + sibling, sibling + "が" + change, change + "が合成薬B 20mgを継続しています"):
+                body = "本人は" + text + "。"
+                for dose in ("10mg", "5mg", "20mg"):
+                    with self.subTest(body=body, dose=dose):
+                        item = _drug(body, action="increase", dose=dose)
+                        claim = compare(body, {"meds": [item]}).assertions[0]
+                        if amounts and dose == "10mg":
+                            self.assertEqual(claim.decision, "supported")
+                        else:
+                            self.assertIn("dose", claim.reasons)
+
+        body = "本人は合成薬Aを5mgから10mgに増量しましたが" + sibling + "。"
+        first = _drug(body, action="increase", dose="10mg")
+        second = _drug(body, name="合成薬B", dose="20mg")
+        report = compare(body, {"meds": [first, second]})
+        self.assertEqual([x.decision for x in report.assertions], ["supported", "supported"])
+        wrong = compare(body, {"meds": [first, dict(second, dose="10mg")]})
+        self.assertIn("dose", wrong.assertions[1].reasons)
+        for phrase in ("増量しました（10mg）", "増量し10mgにしました", "増量（1回10mg）しました"):
+            body = f"本人は合成薬Aを{phrase}。"
+            with self.subTest(phrase=phrase):
+                self.assertEqual(compare(body, {"meds": [dict(first, evidence=body)]}).assertions[0].decision, "supported")
+
+    def test_later_amount_of_the_same_drug_is_not_truncated_at_the_first_action(self):
+        start = "本人は合成薬Aを5mgから10mgに増量しました"
+        for tail in ("さらに20mgに増量しました", "その後20mgに変更しました", "同薬が20mgになりました"):
+            body = f"{start}が{tail}。"
+            for quote in (body, start):
+                with self.subTest(tail=tail, cropped=quote == start):
+                    item = _drug(quote, action="increase", dose="10mg")
+                    self.assertIn("dose", compare(body, {"meds": [item]}).assertions[0].reasons)
+
+    def test_cancellation_needs_a_matching_object_or_an_implicit_reference(self):
+        first = "本人に発熱があります。"
+        symptom = dict(text="発熱", subject="patient", status="ongoing", negated=False, evidence=first)
+        doc = {"symptoms": [symptom]}
+        for tail in ("来週の訪問を取り消しました。", "発熱のため訪問を取り消しました。",
+                     "先程の訪問予定を撤回しました。", "咳の記載は誤記でした。",
+                     "発熱の記載は撤回しません。", "その記載は誤りではありません。",
+                     "その記載は誤りですか。", "発熱を理由に受診を取りやめました。",
+                     "訂正、血圧は120/80です。", "それは誤り？", "発熱の記載を取り消す予定です。",
+                     "訂正、母の発熱はありません。", "訂正、発熱のため訪問を取り消します。",
+                     "発熱の記載を訂正する予定です。"):
+            with self.subTest(tail=tail):
+                self.assertEqual(compare(first + tail, doc).assertions[0].decision, "supported")
+        for tail in ("発熱の記載を撤回しました。", "訂正、発熱なしです。", "それは誤りです。",
+                     "発熱ありとの記載は誤りです。", "先ほどの記載は誤りです。", "撤回します。",
+                     "発熱の記載に誤りがあります。"):
+            with self.subTest(tail=tail):
+                self.assertIn("withdrawal", compare(first + tail, doc).assertions[0].reasons)
+
+        family = "母に発熱があります。"
+        item = dict(symptom, subject="family", evidence=family)
+        result = compare(family + "本人の発熱は誤りです。", {"symptoms": [item]})
+        self.assertEqual(result.assertions[0].decision, "supported")
+
+        request = "発熱した場合は、看護師に連絡してください。"
+        for other in ("別の依頼を取り消しました。", "その依頼を取り消しません。", "その依頼を取り消しましたか。"):
+            with self.subTest(other=other):
+                result = compare(request + other, {"requests": [_request(request)]})
+                self.assertEqual(result.assertions[0].decision, "supported")
+
+    def test_denied_resolution_is_consistent_with_an_ongoing_symptom(self):
+        for label, verbs in (("咳", (("治まりました", "治まっていません"), ("消失しました", "消失していません"),
+                                  ("治まった", "治まりません"), ("消えました", "消えていません"))),
+                             ("発熱", (("続いていましたが、解熱しました", "続いており、解熱していません"),))):
+            for positive, negative in verbs:
+                for phrase, expected in ((positive, "hold"), (negative, "supported")):
+                    body = f"本人の{label}は{phrase}。"
+                    with self.subTest(body=body):
+                        item = dict(text=label, subject="patient", status="ongoing", negated=False, evidence=body)
+                        result = compare(body, {"symptoms": [item]}).assertions[0]
+                        self.assertEqual(result.decision, expected)
+
     def test_dose_must_be_the_target_with_consistent_units_and_direction(self):
         for old, new, word, dose, expected in (
                 ("5mg", "10mg", "増量", "10mg", ()), ("5mg", "10mg", "増量", "5mg", ("dose",)),
