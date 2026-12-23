@@ -607,6 +607,8 @@ def test_local_summary_flattens_embedded_group_lines(snapshot, monkeypatch):
 
 
 def test_local_chat_read_route_uses_the_tiered_summary_and_keeps_a_detail_line(snapshot):
+    import notify_render
+
     row = chat.response(snapshot, {1}, "evidence", "project=1&message=1")["message"]
     assert row["body_text"].endswith("体温は37.1℃。看護師へ連絡。")
     tiered = row["summary_lines"]
@@ -614,9 +616,21 @@ def test_local_chat_read_route_uses_the_tiered_summary_and_keeps_a_detail_line(s
     zones = chat.response(snapshot, {1}, "evidence", "project=1&message=1")["message"]["summary_zones"]
     assert [(zone["key"], [item["text"] for item in zone["items"]]) for zone in zones] == [
         ("headline", ["自由文概要"]), ("action", ["看護師へ連絡"]), ("measurements", ["体温 37.1℃"])]
-    carried = chat.response(snapshot, {1}, "evidence", "project=1&message=2")["message"]["summary_lines"]
-    assert any("閾値超過の測定値" in line for line in carried)
+    assert [zone["key"] for zone in zones if zone["supporting"]] == ["measurements"]
+    assert [zone["key"] for zone in zones if zone["is_summary"]] == ["headline"]
+    flagged = chat.response(snapshot, {1}, "evidence", "project=1&message=2")["message"]
+    carried = flagged["summary_lines"]
+    assert any("閾値超過: SpO2 85" in line for line in carried)
+    assert not any(zone["supporting"] for zone in flagged["summary_zones"])
     assert not any(line.startswith("バイタル・測定:") for line in carried)
+    view = mcs_view.View(snapshot)
+    try:
+        for message in (row, flagged):
+            block = notify_render._summary_block(view.db, message["message_id"], progress_by_mid={}, label=False,
+                                                 request_first=True, tiered=True, clarity=True, concise=True)
+            assert message["summary_lines"] == block["text"].splitlines()
+    finally:
+        view.close()
 
 
 def test_cursor_binds_query_patient_and_generation(snapshot):
@@ -907,7 +921,7 @@ def test_workspace_help_identifies_the_app_and_the_patient_scope(capsys):
 
 
 _SCRIPT_ORDER = ("ui_kit.js", "app.js", "panels.js", "ops.js", "boot.js", "today.js",
-                 "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "organizations.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "model_runs.js", "system_news.js", "map_settings.js", "settings.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js", "visit_map.js", "visit_route.js", "schedule.js", "resident_session.js", "homecare.js", "operations.js", "pharmacy_lines.js", "pharmacy_drugs.js", "pharmacy_usage_presets.js", "pharmacy_directions.js", "pharmacy_rp_table.js", "pharmacy_editor.js", "pharmacy_history.js", "pharmacy_care_reviews.js", "pharmacy_visit_tasks.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_previsit.js", "pharmacy_routes.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js", "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js", "summary.js", "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js", "chat_patient.js", "chat.js")
+                 "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "organizations.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "llm_status.js", "llm_keys.js", "model_runs.js", "system_news.js", "map_settings.js", "settings.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js", "visit_map.js", "visit_route.js", "schedule.js", "resident_session.js", "homecare.js", "operations.js", "pharmacy_lines.js", "pharmacy_drugs.js", "pharmacy_usage_presets.js", "pharmacy_directions.js", "pharmacy_rp_table.js", "pharmacy_editor.js", "pharmacy_history.js", "pharmacy_care_reviews.js", "pharmacy_visit_tasks.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_previsit.js", "pharmacy_routes.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js", "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js", "summary.js", "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js", "chat_patient.js", "chat.js")
 
 
 def test_resident_static_page_preserves_script_and_style_order_with_two_requests():
@@ -1443,7 +1457,11 @@ def test_main_navigation_prioritizes_daily_work_and_keeps_module_screens_in_menu
     css = (root / "mcs/views/local_chat/style.css").read_text(encoding="utf-8")
     assert 'const primaryKeys = ["chats", "today", "patients", "collab", "visits"]' in js
     assert "nav-extra" not in js
-    assert "for (const definition of extras) list.append(navButton(definition));" in js
+    assert "const extras = visible.filter(definition => !primary.includes(definition));" in js
+    assert "if (extras.length) box.append(extraScreenMenu(extras));" in js
+    assert "for (const screen of extras)" in js
+    assert "list.append(navButton(screens[0]))" in js
+    assert 'el("div", null, "nav-group-items", screens.map(navButton))' in js
     narrow = re.search(r"@media \(max-width: 899px\) {\s*body:has\(#hc-tools[\s\S]+?\.hc-modes \{ position: fixed", css)
     assert narrow, "small tablets use the same bottom navigation as phones instead of squeezing the patient header"
 

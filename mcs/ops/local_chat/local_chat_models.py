@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -239,16 +240,42 @@ def sample_host(server):
         return
 
 
-def status(handler):
+def _status_settings(handler):
+    """The office and audit gates are identical for the model panel and its progress counts."""
     if not allowed(handler):
-        return handler._send(403)
+        handler._send(403)
+        return None
     settings = profile()
     if not viewer(handler.server, settings):
-        return handler._send(403)
+        handler._send(403)
+        return None
     if not tenant(handler.server, settings):
         settings = {}                   # only the way back is this office's, not what the profile says
     if handler.server.tailnet_host and not handler._audit("view", "system_status", outcome="ok"):
-        return handler._send(503)
+        handler._send(503)
+        return None
+    return settings
+
+
+def progress(handler, query):
+    """Only anonymous totals from the office's published copy. Never probe or start the model."""
+    if _status_settings(handler) is None:
+        return
+    if query:
+        return handler._error(400, "bad_request")
+    import local_ai_progress
+    try:
+        with handler._view() as view:
+            result = local_ai_progress.report(view, now=time.time())
+    except (OSError, sqlite3.Error, ValueError):
+        return handler._error(503, "snapshot_unavailable")
+    handler._json(200, result)
+
+
+def status(handler):
+    settings = _status_settings(handler)
+    if settings is None:
+        return
     active = "unknown"
     with _MUTEX:
         job = dict(_JOB)

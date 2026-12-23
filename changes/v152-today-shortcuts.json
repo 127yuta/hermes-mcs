@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "「今日」から連絡やタスクを開いた後のキーボード操作を改善",
+  "summary": "「今日」の件数や「シフト申し送り」から一覧を開くと、移動先のタブにフォーカスが移ります。Tabキーで続きの操作に進めます。",
+  "upgrade": "更新後にケアボードを開き直してください。新しい設定は不要です。",
+  "details": [
+    "スマートフォンでは件数を項目名のそばに置き、桁数が多いときは件数をまとめて改行します。件数や申し送りの種類を選ぶボタンも押しやすくしました。",
+    "通知一覧を開いたときや、患者による絞り込みを解除したときも、選択中のタブから操作できます。集計や絞り込みの条件は変わりません。"
+  ],
+  "refs": ["mcs/views/local_chat/collab.js", "mcs/views/local_chat/collab_feed.js", "mcs/views/local_chat/notifications.js", "mcs/views/local_chat/homecare.css"]
+}

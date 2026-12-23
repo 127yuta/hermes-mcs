@@ -460,10 +460,19 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const nextText = el("p", "", "rx-next-text hc-caution");
   const outlook = el("section", null, "rx-outlook", {"aria-label": "前回との違い"});
   const after = el("div", null, "rx-after");
-  const next = el("section", null, "rx-next", el("h2", "次にすること", "sr-only"), nextText, save, resend, message);
+  const toInputs = el("button", "処方日へ戻る", "text-button rx-jump", {type: "button"});
+  const next = el("section", null, "rx-next", {tabIndex: -1, "aria-label": "処方の登録・保存"},
+    el("h2", "次にすること", "sr-only"), nextText, save, resend, message, toInputs);
+  const toReview = el("button", "確認欄へ", "text-button rx-jump", {type: "button"});
+  toReview.onclick = () => focusReadingStart(next);
+  toInputs.onclick = () => focusReadingStart(issued, sheet);
+  band.insertBefore(toReview, original);
   const rail = el("aside", null, "rx-rail", {"aria-label": "処方の確認"}, next, outlook, after);
   // The safety band (design 3.1): the allergies and the patient's own cautions, above every line being entered.
-  form.prepend(el("p", identity()[1], "rx-person"));
+  const heading = rxPatientHeading(patientId);
+  heading.tabIndex = -1;
+  form.focusEntry = () => focusReadingStart(heading);
+  form.prepend(heading);
   form.append(problems.summary, el("div", null, "rx-layout", main, rail));
 
   const reset = guardForm(form, "処方");
@@ -492,6 +501,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     save.disabled = busy || blocked || count > 0;
     save.hidden = !resend.hidden;
     resend.disabled = busy;
+    toInputs.disabled = busy || blocked;
     for (const button of after.querySelectorAll(".rx-do-next")) button.disabled = busy || blocked;
   };
 

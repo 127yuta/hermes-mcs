@@ -45,6 +45,8 @@ import local_chat_stamp_operators as stamp_operators
 import local_chat_stamps
 import local_chat_news
 import local_chat_system
+import local_chat_llm
+import local_chat_llm_keys
 import local_chat_model_runs
 import local_chat_models
 import local_chat_view
@@ -729,6 +731,7 @@ class ChatServer(ThreadingHTTPServer):
         self.csrf = secrets.token_urlsafe(32)
         self.csrf_key_fallback = False
         self.denials = DenialRecords()
+        self.llm_key_reviews = local_chat_llm_keys.Reviews()
         self.homecare = None if homecare is None else Path(homecare)
         # None is the catalog's default list; main() passes the configured list or the --homecare-module override.
         self.homecare_registry = homecare_catalog.registry(homecare_catalog.configured(None) if modules is None else modules)
@@ -1380,6 +1383,10 @@ class ChatHandler(BaseHTTPRequestHandler):
             local_chat_system.statistics(self, query)
         elif route == "api/ops/model.status":
             local_chat_models.status(self)
+        elif route == "api/ops/llm.status":
+            local_chat_llm.status(self, query)
+        elif route == "api/ops/model.progress":
+            local_chat_models.progress(self, query)
         elif route == "api/ops/model.runs":
             local_chat_model_runs.status(self)
         elif route == "api/ops/system.status":
@@ -1553,6 +1560,8 @@ class ChatHandler(BaseHTTPRequestHandler):
         if found is None:
             return
         route, _query = found
+        if route in local_chat_llm_keys.ROUTES:
+            return local_chat_llm_keys.handle(self, route, _query)
         if route not in REQUEST_OPS and not route.startswith("api/hc/"):
             self._send(404)
             return

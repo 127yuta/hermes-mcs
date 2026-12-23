@@ -400,7 +400,7 @@ function showUsagePresetsScreen() {
   hcMain(usagePresetsPanel(current));
 }
 hcScreens.register("pharmacy.usage-presets", {
-  label: "用法の候補", order: 69, nav: true,
+  label: "用法の候補", order: 69, navGroup: "medicine",
   available: () => hc.enabled && Boolean(hc.meta?.modules?.some(m => m.name === "pharmacy")),
   listKind: "none", show: () => showUsagePresetsScreen()
 });

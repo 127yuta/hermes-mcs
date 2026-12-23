@@ -39,6 +39,7 @@ import _mcs_path  # noqa: F401,E402
 
 from extract_llm_admission import _llm_call_stats  # noqa: E402
 import extract_quality  # noqa: E402
+import llm_activity  # noqa: E402
 from local_llm import SLOT_CTX_TOKENS  # noqa: E402
 
 # The route names the callers set (local_llm.call_route): extract engine,
@@ -62,7 +63,7 @@ MAX_CAPS = 16   # distinct output caps kept per route; more fold into "other"
 
 # Health block: the last day of call records, read newest first under a byte
 # bound (rotation keeps 5 MiB copies and production writes 11-30 MB a day).
-HEALTH_WINDOW_S = 86400
+HEALTH_WINDOW_S = llm_activity.WINDOW
 HEALTH_MAX_BYTES = 32 * 1024 * 1024
 LOG_NAME = "mcs.log"            # run_log.LOG
 LOG_BACKUPS = "mcs-log-backups"  # run_log.BACKUPS
@@ -218,6 +219,7 @@ def _count_value(value, low=0):
 def summarize(lines, *, since=None, until=None) -> dict:
     """Aggregate an iterable of raw log lines (bytes or str) into a content-free report."""
     records, stats = _records(lines)
+    activity = llm_activity.empty()
     calls: dict[str, list] = {}
     passes: dict[str, list] = {}
     slot_ctx: dict[int, int] = {}
@@ -232,6 +234,7 @@ def summarize(lines, *, since=None, until=None) -> dict:
                        if (value := _number(record.get(key))) is not None}
             status = record.get("status")
             error = record.get("error")
+            llm_activity.record(activity, llm_activity.local_outcome(status, error), _number(record.get("ts")))
             finish = record.get("finish_reason")
             fmt = record.get("fmt")
             repeat = _number(record.get("repeat_ratio"))
@@ -257,7 +260,7 @@ def summarize(lines, *, since=None, until=None) -> dict:
             block = record["llm_calls"]
             passes.setdefault(name, []).append(
                 {key: block[key] for key in (*PASS_COUNTS, "repair_issues") if key in block})
-    return {"input": dict(stats),
+    return {"input": dict(stats), "activity": activity,
             "local_llm_call": {route: _call_report(rows) for route, rows in sorted(calls.items())},
             "extract_passes": {lane: _pass_report(blocks) for lane, blocks in sorted(passes.items())},
             "slot_ctx": {"last": slot_ctx_last[1] if slot_ctx_last else None,
@@ -428,6 +431,7 @@ def health_block(data_dir: str, now: float, *, deadline: float | None = None) ->
         block["reason"] = "log_missing"
         return block
     report = summarize(lines, since=since, until=now + 1)
+    block["activity"] = report["activity"]
     for route, numbers in report["local_llm_call"].items():
         calls = numbers["calls"]
         length = numbers["finish_reason"]["length"]

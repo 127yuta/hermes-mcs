@@ -110,14 +110,42 @@ function boardTools(label, ...controls) {
   const toggle = el("summary", null, "button", icon("filter"), el("span", label),
     el("span", "適用中", "board-tools-state", {hidden: true}), icon("chevron"));
   const tools = el("details", null, "board-options", toggle, el("div", null, "board-tools-content", controls));
-  tools.addEventListener("keydown", event => {
-    if (!tools.open || event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+  bindDisclosureEscape(tools);
+  return tools;
+}
+function bindDisclosureEscape(tools, scope = tools) {
+  scope.addEventListener("keydown", event => {
+    if (!tools.open || event.key !== "Escape" || event.isComposing || event.keyCode === 229 || event.defaultPrevented ||
+        tools.checkVisibility?.() === false) return;
     event.preventDefault();
     event.stopPropagation();
     tools.open = false;
-    toggle.focus();
+    tools.querySelector("summary").focus();
   });
-  return tools;
+}
+// Wait for the native disclosure. Only the reader's own activation should
+// scroll, since search, saved views and quoted items reveal specific passages.
+function bindPostDisclosure(details) {
+  bindDisclosureEscape(details);
+  const reveal = () => {
+    if (details.isConnected && details.open) details.scrollIntoView({block: "nearest", inline: "nearest"});
+  };
+  details.firstElementChild.onclick = () => {
+    if (!details.open) details.addEventListener("toggle", reveal, {once: true});
+  };
+  return details;
+}
+// Move focus only. The directory decides which rows are visible and safe to visit.
+function bindDirectoryArrows(host, next) {
+  host.addEventListener("keydown", event => {
+    if (!["ArrowDown", "ArrowUp"].includes(event.key) || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const target = next(event.target, event.key === "ArrowDown");
+    if (!target) return;
+    event.preventDefault();
+    target.focus({preventScroll: true});
+    target.scrollIntoView({block: "nearest", inline: "nearest"});
+  });
 }
 function setBoardToolsActive(tools, active) {
   tools.querySelector(".board-tools-state").hidden = !active;
@@ -353,7 +381,8 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
       if (input && !input.value.trim() && !refused.includes(input)) refused.push(input);
       if (problems.show(refused.map(control => ({input: control,
         text: control === input && !input.value.trim() ? "理由を入力してください。" : reviewIssueText(control)})))) return;
-      choice = collect ? collect() : input ? input.value.trim() : true;
+      // A rule that depends on several fields can use the same summary as a single refused control.
+      choice = collect ? collect(problems) : input ? input.value.trim() : true;
       if (choice == null) return;
       dialog.close();
     };
@@ -394,11 +423,90 @@ function sectionRuntime(owner, key) {
   }
   return {begin, cancel, follow};
 }
+// Extend a fresh first page through the previously loaded range. New rows may
+// sort into any page. Each reader validates its own scope and aborts stale work.
+async function refillLoadedRange(page, cursor, ids, idOf, readMore, pastTail) {
+  const remaining = new Set(ids), size = remaining.size, pageWidth = page.length;
+  const cursors = new Set();
+  let chunk = page, minimum = 1, unmatched = 0;
+  while (cursor) {
+    if (cursors.has(cursor) || !chunk.length) throw new Error("一覧の続きを照合できませんでした。");
+    const prior = remaining.size;
+    for (const item of chunk) remaining.delete(idOf(item));
+    // A page of new items can precede the old tail. Use a stable sort boundary when
+    // available, even if the tail was deleted. In reorderable feeds a short probe
+    // may consist solely of an insertion. Allow a page's worth of consecutive misses.
+    const noOverlap = remaining.size === prior;
+    unmatched = noOverlap ? unmatched + chunk.length : 0;
+    if (!remaining.size || (page.length >= size &&
+        (pastTail ? pastTail(chunk.at(-1)) : unmatched >= pageWidth))) break;
+    cursors.add(cursor);
+    const limit = Math.min(100, Math.max(minimum, remaining.size));
+    // Avoid a long series of single-item reads when a burst lands just before the tail.
+    minimum = noOverlap ? limit * 2 : 1;
+    const next = await readMore(cursor, limit);
+    if (!next) return null;
+    chunk = next.items;
+    page.push(...chunk);
+    cursor = next.next_before || null;
+  }
+  return cursor;
+}
+
+// When an update removes the selected row, continue in the previous reading order.
+// A new arrival at the same index is not necessarily the next item.
+function survivingListRow(before, selected, after, key) {
+  const index = before.indexOf(selected);
+  if (index < 0) return null;
+  const current = new Map([...after].map(row => [key(row), row]));
+  const order = [...before.slice(index), ...before.slice(0, index).reverse()];
+  const match = order.find(row => key(row) != null && current.has(key(row)));
+  return match ? current.get(key(match)) : null;
+}
+
+// Prefer a focused row only when it is on screen. Otherwise follow the first
+// visible row, never an off-screen selection that could have been reordered.
+function visibleListAnchor(list, rows, element) {
+  const area = list.getBoundingClientRect?.();
+  if (!area?.height) return null;
+  const top = Math.max(0, area.top), bottom = Math.min(globalThis.innerHeight, area.bottom);
+  if (bottom <= top) return null;
+  let first = null;
+  for (const row of rows) {
+    const node = element(row), rect = node.getBoundingClientRect();
+    if (rect.bottom <= top) continue;
+    if (rect.top >= bottom) break;
+    const anchor = {row, restore(replacement, viewport) {
+      if (replacement && viewport) viewport.scrollTop += replacement.getBoundingClientRect().top - rect.top;
+    }};
+    if (node.contains(document.activeElement)) return anchor;
+    first ??= anchor;
+  }
+  return first;
+}
+
 // A redraw discards the control that held keyboard focus. Capture whether focus is inside before the swap; the
 // returned function puts it on the replacement, and does nothing when the reader was elsewhere.
 function holdFocus(container) {
   const held = Boolean(container?.contains(document.activeElement));
   return target => {if (held) target?.focus({preventScroll: true});};
+}
+
+// Disabling or replacing a control can return focus to body. Remember any intervening
+// interaction, even if the new target also disappears before the request finishes.
+function watchActionFocus(origin) {
+  let moved = false;
+  const changed = event => {
+    if (event.type === "focusin" && event.target === document.body) return;
+    if (!origin.contains(event.target)) moved = true;
+  };
+  document.addEventListener("focusin", changed, true);
+  document.addEventListener("pointerdown", changed, true);
+  return () => {
+    document.removeEventListener("focusin", changed, true);
+    document.removeEventListener("pointerdown", changed, true);
+    return !moved && (document.activeElement === origin || document.activeElement === document.body);
+  };
 }
 // Shared UI kit: every screen builds its chips, cards, key-value lists and tab strips from these.
 function chip(text, tone = "") {return el("span", text, tone ? `chip chip-${tone}` : "chip");}

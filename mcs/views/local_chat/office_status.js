@@ -268,6 +268,111 @@ async function showOfficeSystem() {
   } catch {if (current()) officeReadProblem("system");}
 }
 
+// A chart is counted once. Its last stored publication and the worker's overlapping room counts
+// have different units and observation times, so the latter never fills a missing patient count.
+function modelProgressContents(data, open) {
+  const count = n => Number.isSafeInteger(n) && n >= 0;
+  const stamp = n => Number.isFinite(n) && n > 0 && n < 253402300800 ? postTime(n) + "時点" : "時刻未取得";
+  const {patients, work} = data, total = patients?.total;
+  const nodes = [el("p", `事業所全体（クラウド分を含む）　${stamp(data.snapshot_at)}`, "hc-quiet")];
+  function metric(label, values, main, rows) {
+    const box = el("div", null, "ai-progress-metric"), heading = el("div", null, "ai-progress-heading", el("b", label));
+    box.append(heading);
+    const keys = [main, ...rows.map(([key]) => key)];
+    if (!keys.every(key => count(values?.[key])) || keys.reduce((sum, key) => sum + values[key], 0) !== total) {
+      heading.append(chip(acquisitionLabel("not_fetched"), "warn"));
+      return box;
+    }
+    const done = values[main], ratio = `${done} / ${total}人`;
+    heading.append(el("span", null, "ai-progress-count", el("strong", done), ` / ${total}人`));
+    box.append(el("progress", ratio, "", {max: total, value: done, "aria-label": label, "aria-valuetext": ratio}));
+    const reasons = el("div", null, "ai-progress-reasons");
+    for (const [key, name, warn] of rows) {
+      if (values[key]) reasons.append(el("span", `${name} ${values[key]}人`, warn ? "ai-progress-warning" : ""));
+    }
+    if (reasons.children.length) box.append(reasons);
+    if (main === "published" && done) {
+      const sources = values.producers;
+      const kinds = [["local", "ローカル"], ["cloud", "クラウド"], ["mixed", "両方"], ["unknown", "作成元不明"]];
+      if (kinds.every(([key]) => count(sources?.[key])) && kinds.reduce((sum, [key]) => sum + sources[key], 0) === done) {
+        const origin = el("div", null, "ai-progress-reasons ai-progress-source", el("b", "公開分の作成元"));
+        for (const [key, name] of kinds) if (sources[key] || key === "local") origin.append(el("span", `${name} ${sources[key]}人`));
+        box.append(origin);
+      } else box.append(el("p", "公開分の作成元は未取得です。", "hc-quiet"));
+    }
+    return box;
+  }
+  if (!count(total)) nodes.push(readProblem("患者数を集計できませんでした。"));
+  else if (!total) nodes.push(el("p", "集計対象の患者はいません。"));
+  else nodes.push(el("div", null, "ai-progress-metrics",
+    metric("投稿の解析済み", patients.posts, "complete", [
+      ["pending", "解析待ち"], ["held", "再解析保留", true], ["incomplete", "取得未完了", true], ["empty", "対象投稿なし"]]),
+    metric("患者コンテキスト公開済み", patients.context, "published", [
+      ["partial", "一部公開"], ["in_progress", "作成途中"], ["no_record", "記録なし"],
+      ["held", "保留", true], ["failed", "失敗", true], ["dependency_gap", "根拠不足", true], ["invalid", "状態不明", true]])));
+  if (count(patients?.unmatched_rooms) && patients.unmatched_rooms) {
+    nodes.push(el("p", `カルテを特定できない${patients.unmatched_rooms}室は人数に含めていません。`, "hc-quiet"));
+  }
+  const extra = el("details", null, "ai-progress-detail", {open});
+  const summary = el("summary", "作成・更新の内訳と集計条件");
+  extra.append(summary);
+  const fields = [["complete", "完了"], ["initial_pending", "初回作成待ち"], ["delta_pending", "更新待ち"],
+    ["history_pending", "過去分の解析待ち"], ["audit_pending", "根拠の照合待ち"], ["failed", "失敗"], ["invalid", "状態不明"]];
+  if (["fresh", "stale"].includes(work?.state) && count(work.rooms) && fields.every(([key]) =>
+      count(work.counts?.[key]) && work.counts[key] <= work.rooms)) {
+    if (work.state === "stale") summary.append(chip("前回の集計が古い", "warn"));
+    extra.append(el("p", `患者コンテキストの作成状況　${stamp(work.computed_at)}・${work.rooms}室`),
+      kv(fields.map(([key, label]) => [label, `${work.counts[key]}室`])),
+      el("p", "作業は部屋ごとに集計します。同じ部屋で複数の作業が重なることがあります。", "hc-quiet"));
+  } else {
+    summary.append(chip(work?.state === "missing" ? "作業集計の記録なし" : "作業集計は未取得", "warn"));
+  }
+  extra.append(el("p", "人数は利用中の個人カルテごとに数えます。医療者側と患者側の両方があれば1人です。" +
+    (count(patients?.paired) && patients.paired ? `今回は${patients.paired}人が該当します。` : ""), "hc-quiet"),
+    el("p", "投稿の解析済みは、対象の本文があり、全室で過去分の取得まで済み、解析待ちや再解析の保留がない患者です。患者コンテキストは全室の直近の記録が公開済みの患者を数えます。", "hc-quiet"),
+    el("p", "作成元は公開したコンテキストの要約を作ったAIです。部屋によって違えば「両方」、確認できない部屋があれば「作成元不明」とします。", "hc-quiet"));
+  return [...nodes, extra];
+}
+
+function modelObservationPanel(current, {path, title, action, loading, failed, tone, contents, onFailure}) {
+  const {actor, user} = hc, update = el("button", action, "text-button", {disabled: true});
+  const body = el("div", null, "ai-progress-content", {"aria-live": "polite"}, el("p", loading, "hc-quiet"));
+  const box = card(title, [body], {wide: true, tone, actions: [update]});
+  const selected = () => current() && !closingSession && actor === hc.actor && user === hc.user && localAIAllowed();
+  let open = false;
+  const replace = render => {
+    if (!selected()) return;
+    open = body.querySelector("details")?.open ?? open;
+    // Rendering can detach and reinsert a provider's existing controls.
+    const active = document.activeElement, held = body.contains(active);
+    body.replaceChildren(...render());
+    if (held && body.contains(active) && !active.hidden && document.activeElement === document.body) {
+      active.focus({preventScroll: true});
+    }
+  };
+  const load = async () => {
+    if (!selected()) return;
+    body.setAttribute("aria-busy", "true");
+    try {
+      const data = await api(path);
+      replace(() => contents(data, open));
+    } catch {
+      replace(() => [...(onFailure?.() || []), readProblem(failed)]);
+    } finally {
+      body.removeAttribute("aria-busy");
+      update.disabled = false;
+    }
+  };
+  bindReadButton(update, load, selected);
+  return {box, load, selected, update};
+}
+
+function modelProgressPanel(current) {
+  return modelObservationPanel(current, {path: "ops/model.progress", title: "患者の処理状況", action: "進捗を更新",
+    loading: "処理状況を読み込んでいます…", failed: "処理状況を取得できませんでした。「進捗を更新」で読み直せます。",
+    tone: "ai-progress", contents: modelProgressContents});
+}
+
 // Why an operation did not start, or why the way back did not finish. The two unfinished records have their own state in data.
 const LOCAL_AI_REASONS = {
   llm_operation_busy: "ローカルAIの比較・切替か、プログラムの更新・導入が進行中のため、始めませんでした。終わってからやり直してください。",

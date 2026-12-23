@@ -36,6 +36,8 @@
   <script src="suggestions.js" defer></script>
   <script src="schedule_checks.js" defer></script>
   <script src="office_status.js" defer></script>
+  <script src="llm_status.js" defer></script>
+  <script src="llm_keys.js" defer></script>
   <script src="model_runs.js" defer></script>
   <script src="system_news.js" defer></script>
   <script src="map_settings.js" defer></script>
@@ -146,10 +148,11 @@
             <svg class="icon account-chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
           </summary>
           <div class="hc-account-menu" role="group" aria-label="操作者と設定のメニュー">
+            <div id="hc-current-staff" class="account-identity" hidden></div>
             <label class="hc-actor"><span>操作者</span><select id="hc-actor"></select></label>
             <div class="account-menu-divider" aria-hidden="true"></div>
             <button id="account-settings" type="button"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>設定</button>
-            <button id="account-local-ai" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>ローカルAI</button>
+            <button id="account-local-ai" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>LLM稼働状況</button>
             <button id="account-system" type="button"><svg class="icon" aria-hidden="true"><use href="#i-help"/></svg>システムの状態</button>
             <button id="account-login" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-user"/></svg>ログイン設定</button>
             <button id="account-logout" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-logout"/></svg>ログアウト</button>
@@ -179,6 +182,7 @@
           <label class="sr-only" for="patient-search">患者名・IDで検索</label>
           <div class="patient-search-box">
             <input id="patient-search" type="search" enterkeyhint="search" placeholder="患者名・IDで検索" maxlength="200" autocomplete="off" aria-controls="patients" aria-keyshortcuts="ArrowDown">
+            <button id="clear-patient-search" type="button" aria-label="患者の検索語を消す" title="検索語を消す" aria-controls="patients" hidden><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
             <button class="search-submit" aria-label="患者を検索" type="submit"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
           </div>
           <label id="partial-id-option" hidden><input type="checkbox" id="partial-id">ID部分一致</label>

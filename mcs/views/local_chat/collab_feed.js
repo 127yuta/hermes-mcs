@@ -1,10 +1,10 @@
 "use strict";
 // The two work lists share paging, selection, and keyboard behaviour. Only the selected
 // row needs a full conversation, checklist, staff controls or editable fields.
-function feedSearch(label, key, run, canChange) {
+function feedSearch(label, fields, key, run, canChange) {
   const input = el("input", null, "", {
     type: "search", maxlength: "120", autocomplete: "off", value: collabState[key],
-    placeholder: label, "aria-label": label,
+    placeholder: label, enterkeyhint: "search", title: fields, "aria-label": label + "（" + fields + "）",
   });
   const form = el("form", null, "collab-search-form", {role: "search"},
     input, el("button", null, "button", {type: "submit", "aria-label": "検索"}, icon("search")));
@@ -15,21 +15,63 @@ function feedSearch(label, key, run, canChange) {
   });
   form.onsubmit = event => {
     event.preventDefault();
+    if (event.isComposing || flush.composing()) return;
     if (input.value.trim() !== collabState[key]) flush();
     else if (canChange()) run();
   };
-  return {form, input};
+  function clear() {
+    if (flush.composing()) return;
+    input.value = "";
+    flush();
+    input.focus();
+  }
+  return {form, input, clear};
 }
 
-function feedControls(isTask, composer, change, canChange = () => true) {
+function feedControls(isTask, composer, change, canChange = () => true, patient = null) {
   const state = collabState;
+  const defaultView = patient ? "all" : "mine";
   const query = isTask ? "taskQuery" : "msgQuery";
-  const search = feedSearch(isTask ? "タスク名・詳細・手順・患者名・担当者" : "件名・本文・患者名", query, change, canChange);
+  const search = feedSearch(isTask ? "タスクを検索" : "連絡を検索",
+    isTask ? "タスク名・詳細・手順・患者名・担当者" : "件名・本文・返信・患者名", query, reload, canChange);
   const filters = el("div", null, "feed-filters", {role: "group", "aria-label": "絞り込み"});
   const actions = el("div", null, "feed-options");
   const view = el("span", null, "feed-current-view");
+  const applied = el("span", null, "feed-applied");
+  const result = el("span", null, "feed-result", {role: "status"});
   const deadlines = el("span", null, "feed-deadlines", {hidden: true});
   const switches = [], counters = new Map();
+  function reload() {
+    sync();
+    return change();
+  }
+  function applyFilter(key, value) {
+    if (!canChange()) {sync(); return;}
+    state[key] = value;
+    if (isTask) reconcileTaskFilters(key, value);
+    reload();
+  }
+  function reconcileTaskFilters(key, value) {
+    // The API intersects presets with individual fields. The latest choice wins
+    // when two of them are mutually exclusive, regardless of selection order.
+    const {taskView, taskStatus, taskDueBucket} = state;
+    if (["mine", "unassigned"].includes(taskView)) {
+      if (key === "taskView") state.taskAssignee = "";
+      if (key === "taskAssignee" && value) state.taskView = "all";
+    }
+    const byDate = taskView === "overdue" || taskView === "due_today";
+    const requiresActive = ["overdue", "today", "this_week"].includes(taskDueBucket);
+    if (!["active", "open", "in_progress"].includes(taskStatus)) {
+      if (key === "taskStatus") {
+        if (byDate) state.taskView = "all";
+        if (requiresActive) state.taskDueBucket = "";
+      } else if (byDate || requiresActive) state.taskStatus = "active";
+    }
+    if (byDate && (taskDueBucket === "none" || taskDueBucket === (taskView === "overdue" ? "today" : "overdue"))) {
+      if (key === "taskView") state.taskDueBucket = "";
+      if (key === "taskDueBucket") state.taskView = "all";
+    }
+  }
   function addChoice(parent, key, label, value = null, count = null) {
     const button = el("button", null, "chip", {type: "button"});
     if (key.endsWith("BookmarkedOnly")) button.append(icon("bookmark"));
@@ -40,17 +82,15 @@ function feedControls(isTask, composer, change, canChange = () => true) {
       counters.set(count, badge);
       button.append(badge);
     }
-    switches.push(() => {
+    switches.push(labels => {
       button.className = active() ? "chip chip-info" : "chip chip-muted";
       button.setAttribute("aria-pressed", String(active()));
       if (key === "taskView" && active()) view.textContent = label;
+      else if (key !== "taskScopeOnly" && active() && value !== "") labels.push(label);
     });
     button.onclick = () => {
-      if (value != null && active() || !canChange()) return;
-      state[key] = value == null ? !state[key] : value;
-      if (isTask && key === "taskView" && ["overdue", "due_today"].includes(value)) state.taskStatus = "active";
-      sync();
-      change();
+      if (value != null && active()) return;
+      applyFilter(key, value == null ? !state[key] : value);
     };
     parent.append(button);
     return button;
@@ -66,10 +106,14 @@ function feedControls(isTask, composer, change, canChange = () => true) {
     ...Object.entries(TASK_PRIORITIES).map(([k, v]) => new Option("優先度: " + v, k)));
   const dueBucket = el("select", null, "feed-status", {"aria-label": "期限で絞り込む"},
     new Option("すべての期限", ""), new Option("期限超過", "overdue"), new Option("今日", "today"),
-    new Option("今週", "this_week"), new Option("期限なし", "none"));
+    new Option("今日から7日間", "this_week"), new Option("期限なし", "none"));
   const sort = el("select", null, "feed-status", {"aria-label": "並び順"},
     new Option("おすすめ順", "default"), new Option("期限順", "due"),
     new Option("優先度順", "priority"), new Option("更新順", "updated"));
+  const fields = isTask ? [
+    [status, "taskStatus", "active"], [assignee, "taskAssignee", ""],
+    [priority, "taskPriority", ""], [dueBucket, "taskDueBucket", ""], [sort, "taskSort", "default"],
+  ] : [];
   let scopeBtn = null;
   if (isTask) {
     for (const [value, label, count] of [
@@ -78,42 +122,10 @@ function feedControls(isTask, composer, change, canChange = () => true) {
     ]) addChoice(filters, "taskView", label, value, count);
     addChoice(actions, "taskBookmarkedOnly", "しおり");
     scopeBtn = addChoice(actions, "taskScopeOnly", "現在の患者の範囲で絞る");
-    status.onchange = () => {
-      if (!canChange()) {status.value = state.taskStatus; return;}
-      state.taskStatus = status.value;
-      if (!["active", "open", "in_progress"].includes(status.value) && ["overdue", "due_today"].includes(state.taskView)) state.taskView = "all";
-      sync();
-      change();
-    };
-    assignee.onchange = () => {
-      if (!canChange()) {assignee.value = state.taskAssignee; return;}
-      state.taskAssignee = assignee.value;
-      if (assignee.value && ["mine", "unassigned"].includes(state.taskView)) state.taskView = "all";
-      sync();
-      change();
-    };
-    priority.onchange = () => {
-      if (!canChange()) {priority.value = state.taskPriority; return;}
-      state.taskPriority = priority.value;
-      sync();
-      change();
-    };
-    dueBucket.onchange = () => {
-      if (!canChange()) {dueBucket.value = state.taskDueBucket; return;}
-      state.taskDueBucket = dueBucket.value;
-      if (["overdue", "today", "this_week"].includes(dueBucket.value) && !["active", "open", "in_progress"].includes(state.taskStatus)) {
-        state.taskStatus = "active";
-      }
-      sync();
-      change();
-    };
-    sort.onchange = () => {
-      if (!canChange()) {sort.value = state.taskSort; return;}
-      state.taskSort = sort.value;
-      sync();
-      change();
-    };
-    actions.append(status, assignee, priority, dueBucket, sort);
+    for (const [control, key] of fields) {
+      control.onchange = () => applyFilter(key, control.value);
+      actions.append(control);
+    }
   } else {
     for (const [value, label] of [["", "すべて"], ...Object.entries(MSG_CHANNELS)]) {
       addChoice(filters, "msgChannel", label, value);
@@ -124,35 +136,49 @@ function feedControls(isTask, composer, change, canChange = () => true) {
     addChoice(actions, "msgBookmarkedOnly", "しおり");
   }
   const reset = el("button", null, "feed-reset text-button", {type: "button"}, icon("close"), el("span", "解除"));
-  reset.setAttribute("aria-label", isTask ? "自分の未完了タスクに戻す" : "絞り込みを解除");
+  reset.setAttribute("aria-label", !isTask ? "絞り込みを解除"
+    : patient ? "絞り込みを解除してこの患者の未完了タスクに戻す" : "絞り込みを解除して自分の未完了タスクに戻す");
   reset.onclick = () => {
     if (!canChange()) return;
-    if (isTask) resetTaskFilters();
+    if (isTask) resetTaskFilters(defaultView);
     else resetMessageFilters();
     search.input.value = "";
-    sync();
-    change();
+    reload();
     search.input.focus({preventScroll: true});
   };
   const activeScope = el("span", null, "chip chip-info feed-applied-scope", {hidden: true});
-  const sync = () => {
-    for (const update of switches) update();
-    status.value = state.taskStatus;
-    assignee.value = state.taskAssignee;
-    priority.value = state.taskPriority;
-    dueBucket.value = state.taskDueBucket;
-    sort.value = state.taskSort;
+  function sync() {
+    const labels = [];
+    for (const update of switches) update(labels);
+    for (const [control, key, initial] of fields) {
+      control.value = state[key];
+      if (state[key] !== initial) {
+        const option = [...control.children].find(item => item.value === state[key]);
+        let prefix = "";
+        if (control === assignee && state[key] !== "unassigned") prefix = "担当 ";
+        if (control === dueBucket && ["today", "this_week"].includes(state[key])) prefix = "期限 ";
+        labels.push(prefix + (option?.textContent || "指定あり"));
+      }
+    }
     if (scopeBtn) scopeBtn.hidden = !hc.scope || hc.scope === "all";
     activeScope.hidden = !(isTask && state.taskScopeOnly && hc.scope && hc.scope !== "all");
     activeScope.textContent = activeScope.hidden ? "" : $("board-scope").textContent || "現在の患者の範囲";
-    reset.hidden = isTask ? state.taskView === "mine" && state.taskStatus === "active"
-      && !state.taskAssignee && !state.taskPriority && !state.taskDueBucket
-      && state.taskSort === "default" && !state.taskScopeOnly
-      && !state.taskBookmarkedOnly && !state.taskQuery
-      : !state.msgChannel && !state.msgMentionsOnly && !state.msgUnackedOnly
-      && !state.msgUnresolvedOnly && !state.msgBookmarkedOnly && !state.msgQuery;
+    reset.hidden = !labels.length && !state[query] && activeScope.hidden && (!isTask || state.taskView === defaultView);
+    applied.textContent = labels.join("・");
+    applied.hidden = !labels.length;
     setBoardToolsActive(tools, !reset.hidden);
-  };
+  }
+  function showResults(count, more) {
+    result.textContent = count == null || reset.hidden ? "" : count + "件" + (more ? "以上" : "");
+  }
+  function emptyAction() {
+    if (state[query]) return el("button", "検索語を消す", "text-button", {type: "button", onclick: search.clear});
+    if (!isTask && reset.hidden) return null;
+    return el("button", "絞り込みを見直す", "text-button", {type: "button", onclick: () => {
+      tools.open = true;
+      tools.querySelector("summary").focus();
+    }});
+  }
   function showCounts(counts, params = {}) {
     // Like the counts in the menu these precede text search and bookmarks.
     const due = [];
@@ -172,15 +198,15 @@ function feedControls(isTask, composer, change, canChange = () => true) {
     deadlines.textContent = due.length ? population + "の未完了　" + due.join("・") : "";
   }
   const help = isTask
-    ? actionHelp("タスクの絞り込み", "数字は検索やしおりで絞る前の未完了件数です。担当・優先度・期限・並び順を組み合わせて絞り込めます。")
-    : actionHelp("メッセージの絞り込み", "連絡の種類と自分宛て、未確認、未解決、しおりを組み合わせて絞れます。開くだけでは確認済みになりません。");
-  const tools = boardTools("絞込み", filters, actions, help);
+    ? actionHelp("タスクの絞り込み", "ボタンの数字は、検索や個別の条件で絞る前の未完了件数です。タスク名・詳細・手順・患者名・担当者を検索できます。")
+    : actionHelp("メッセージの絞り込み", "件名・本文・返信・患者名を検索できます。未確認や未解決などの条件も組み合わせられます。開くだけでは確認済みになりません。");
+  const tools = boardTools("絞込み", help, filters, actions);
   const groups = el("div", null, "feed-groups");
   if (isTask) groups.append(view);
-  groups.append(tools, activeScope, reset);
+  groups.append(tools, activeScope, reset, applied, result);
   if (isTask) groups.append(deadlines);
   sync();
-  return {bar: el("div", null, "feed-controls", composer, search.form, groups), sync, showCounts};
+  return {bar: el("div", null, "feed-controls", composer, search.form, groups), showCounts, showResults, emptyAction};
 }
 
 function taskFeedScope(params) {
@@ -266,7 +292,9 @@ function mountCollabFeed(container, section, patient = null) {
   const list = el("div", null, "collab-list");
   const index = el("div", null, "feed-index", {role: "group", "aria-label": label + "一覧"});
   const notice = el("div", null, "feed-notice", {role: "status"});
-  const back = el("button", null, "text-button feed-back", {type: "button"}, icon("list"), el("span", "一覧に戻る"));
+  const moreNotice = el("div", null, "feed-notice feed-more-notice", {role: "status"});
+  const back = el("button", null, "text-button feed-back", {type: "button", "aria-keyshortcuts": "Escape"},
+    icon("list"), el("span", "一覧に戻る"));
   const earlier = el("button", null, "text-button feed-prev", {type: "button"}, icon("chevron"), el("span", "前へ"));
   const later = el("button", null, "text-button feed-next", {type: "button"}, el("span", "次へ"), icon("chevron"));
   const position = el("span", "", "feed-position", {"aria-live": "polite"});
@@ -276,7 +304,11 @@ function mountCollabFeed(container, section, patient = null) {
     {"aria-label": label + "の詳細", tabIndex: -1},
     el("div", null, "feed-paging", back, context, position, earlier, later), cardHost);
   const rows = new Map();
+  // Display order may start with a notification target. Track the paged order
+  // independently, including that target once it appears in a regular page.
+  const pagedIds = new Set();
   let selection = null, before = null, nextButton = null, returnTop = 0;
+  let expanded = false;
   const staffName = collabStaffNames();
   let countRequest = 0;
   const sameTab = () => hc.actor === actor && collabState.tab === section;
@@ -295,16 +327,15 @@ function mountCollabFeed(container, section, patient = null) {
   const controls = feedControls(isTask, composer, () => {
     if (!active()) return;
     setTarget(null);
-    controls.sync();
     load({reset: true});
-  }, canChange);
+  }, canChange, patient);
   if (patient) {
     const name = ledgerIdentity(patient.name, patient.patient_id);
     const release = el("button", null, "chip chip-info feed-scope", {
       type: "button", "aria-label": name + " の絞り込みを解除", title: "この患者の絞り込みを解除",
       onclick: () => {
         if (!active()) return;
-        setScreen("collab", {section});
+        setScreen("collab", {section, focusTab: true});
       },
     }, icon("patients"), el("span", name), icon("close"));
     controls.bar.querySelector(".feed-groups").prepend(release);
@@ -328,20 +359,39 @@ function mountCollabFeed(container, section, patient = null) {
 
   function updatePosition() {
     const at = [...rows.keys()].indexOf(selection);
+    const atEnd = at === rows.size - 1;
     position.textContent = at < 0 ? "" : (at + 1) + " / " + rows.size + (before ? "+" : "");
     earlier.disabled = at <= 0;
-    later.disabled = at < 0 || at >= rows.size - 1;
+    later.disabled = at < 0 || (atEnd && (!before || Boolean(nextButton?.disabled)));
+    later.title = atEnd && before ? "続きを読み込んで次の" + label + "を開く" : "";
   }
 
-  function focusDetail(row) {
+  function focusDetail(row, control) {
     if (!list.classList.contains("feed-reading")) returnTop = scroller()?.scrollTop || 0;
     list.classList.add("feed-reading");
-    detail.focus({preventScroll: true});
+    (control && !control.disabled ? control : detail).focus({preventScroll: true});
     row.button.scrollIntoView?.({block: "nearest"});
     if (detail.getBoundingClientRect?.().top < 0) detail.scrollIntoView?.({block: "start"});
   }
 
+  // Reading a reaction list must not pause incoming messages. Match by message,
+  // including replies which may move when the thread is updated.
+  function restoreReactionLists(card) {
+    const selector = ".collab-reaction-people";
+    const previous = new Map();
+    for (const people of cardHost.querySelectorAll(selector)) previous.set(people.dataset.forMessage, people);
+    let focus = null;
+    for (const people of card.querySelectorAll(selector)) {
+      const old = previous.get(people.dataset.forMessage);
+      if (!old) continue;
+      people.open = old.open;
+      if (old.contains(document.activeElement)) focus = people.querySelector("summary");
+    }
+    return focus;
+  }
+
   function showCard(id, {restore = false} = {}) {
+    moreNotice.remove();
     const row = rows.get(id);
     if (selection !== id) rows.get(selection)?.button.removeAttribute("aria-current");
     selection = row ? id : null;
@@ -372,7 +422,9 @@ function mountCollabFeed(container, section, patient = null) {
     field?.addEventListener("input", rememberEntry);
     const step = card.querySelector(".collab-check-add")?.querySelector("input");
     if (step) step.value = stepDrafts.get(id) || "";
+    const reactionFocus = restore && !isTask ? restoreReactionLists(card) : null;
     cardHost.replaceChildren(card);
+    reactionFocus?.focus({preventScroll: true});
     updatePosition();
     detail.scrollTop = top;
   }
@@ -380,27 +432,40 @@ function mountCollabFeed(container, section, patient = null) {
   function canChange() {
     const editor = cardHost.querySelector(".collab-edit-form");
     if (!editor) return true;
-    notice.textContent = "編集中の内容を保存するか、キャンセルしてから切り替えてください。";
+    const thread = editor.closest("details");
+    if (thread) thread.open = true;
+    let hint = editor.querySelector(".feed-edit-hint");
+    if (!hint) {
+      hint = el("div", "切り替える前に、編集内容を保存するかキャンセルしてください。", "feed-edit-hint", {role: "alert"});
+      editor.prepend(hint);
+    }
     (editor.querySelector("input:not([type=\"hidden\"]), textarea") || editor.querySelector("textarea"))?.focus();
+    hint.scrollIntoView({block: "nearest"});
     return false;
   }
 
-  function select(id) {
+  function select(id, control = null) {
     if (!rows.has(id) || selection !== id && !canChange()) return;
     rememberEntry();
     notice.replaceChildren();
     setTarget(id);
     if (selection !== id) showCard(id);
-    focusDetail(rows.get(id));
+    focusDetail(rows.get(id), control);
+    resumeCollabListRefresh(detail);
   }
 
   function moveBy(delta) {
     const ids = [...rows.keys()];
-    select(ids[ids.indexOf(selection) + delta]);
+    const at = ids.indexOf(selection);
+    if (at < 0) return;
+    if (at + delta === ids.length && before) return loadMore(later);
+    select(ids[at + delta], delta > 0 ? later : earlier);
   }
   earlier.onclick = () => moveBy(-1);
   later.onclick = () => moveBy(1);
   back.onclick = () => {
+    if (!canChange()) return;
+    moreNotice.remove();
     setTarget(null);
     list.classList.remove("feed-reading");
     const button = rows.get(selection)?.button;
@@ -408,11 +473,21 @@ function mountCollabFeed(container, section, patient = null) {
     if (page) page.scrollTop = returnTop;
     button?.focus({preventScroll: true});
     button?.scrollIntoView?.({block: "nearest"});
+    resumeCollabListRefresh(detail);
   };
+  detail.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+        !list.classList.contains("feed-reading") ||
+        event.target.closest("input, textarea, select, [contenteditable], dialog, [role=listbox], .inline-help")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    back.onclick();
+  });
 
   const selectedIds = new Set();
-  const bulkCount = el("span", "", "feed-bulk-count");
-  const bulkStatus = el("span", "", "hc-quiet", {role: "status"});
+  let bulkLimit = 50; // Compatibility with servers predating the limit in the list response.
+  const bulkCount = el("span", "", "feed-bulk-count", {"aria-live": "polite", "aria-atomic": "true"});
+  const bulkStatus = el("span", "", "feed-bulk-status", {role: "status"});
   const bulkAssignee = el("select", null, "feed-status", {"aria-label": "選択したタスクの担当を一括変更"},
     new Option("担当を一括変更…", ""), new Option("未割当にする", "none"),
     ...collabStaff().map(({id, label}) => new Option(label + (id === hc.actor ? "（自分）" : ""), String(id))));
@@ -420,22 +495,43 @@ function mountCollabFeed(container, section, patient = null) {
   const bulkDue = el("input", null, "", {type: "date", "aria-label": "選択したタスクの期限日を一括変更"});
   const bulkDueBtn = el("button", "期限を変更", "button", {type: "button", disabled: true});
   const bulkDoneBtn = el("button", "まとめて完了", "button button-primary", {type: "button"});
-  const bulkSelectAll = el("button", "すべて選択", "text-button", {type: "button"});
+  const bulkSelectAll = el("button", "", "text-button", {type: "button"});
   const bulkClear = el("button", "選択解除", "text-button", {type: "button"});
-  const bulkBar = el("div", null, "card collab-bulk-bar", {
+  const bulkHint = el("span", "", "hc-quiet");
+  const bulkOptions = el("details", null, "feed-bulk-options",
+    el("summary", null, null, bulkCount, el("span", "一括操作")),
+    el("div", null, "feed-bulk-options-body",
+      el("div", null, "feed-bulk-scope", bulkSelectAll, bulkHint),
+      el("div", null, "feed-bulk-pair", bulkAssignee, bulkAssignBtn),
+      el("div", null, "feed-bulk-pair", bulkDue, bulkDueBtn), bulkDoneBtn));
+  const bulkBar = el("div", null, "collab-bulk-bar", {
     role: "region", "aria-label": "選択したタスクの一括操作", hidden: true,
-  }, bulkCount, bulkSelectAll, bulkClear, bulkAssignee, bulkAssignBtn, bulkDue, bulkDueBtn, bulkDoneBtn, bulkStatus);
+  }, bulkOptions, bulkClear, bulkStatus);
+  bindDisclosureEscape(bulkOptions, bulkBar);
 
   // One bulk operation at a time: while it is in flight the selection and every bulk
   // control are locked, because the success path replaces the selection wholesale.
   let bulkRunning = false;
+  function canSelectAll() {
+    return !bulkRunning && rows.size > selectedIds.size && rows.size <= bulkLimit;
+  }
   function syncBulkBar() {
     if (!isTask) return;
     for (const id of [...selectedIds]) if (!rows.has(id)) selectedIds.delete(id);
     const n = selectedIds.size;
     bulkBar.hidden = n === 0;
-    bulkCount.textContent = n ? `${n}件選択中` : "";
-    bulkSelectAll.disabled = bulkRunning;
+    if (!n) {
+      bulkOptions.open = false;
+      bulkAssignee.value = bulkDue.value = bulkStatus.textContent = "";
+    }
+    bulkCount.textContent = n ? `${n}件選択中` + (n >= bulkLimit ? "（上限）" : "") : "";
+    bulkSelectAll.textContent = `読み込んだ${rows.size}件を選択`;
+    bulkSelectAll.hidden = rows.size > bulkLimit;
+    bulkSelectAll.disabled = !canSelectAll();
+    bulkHint.textContent = `一度に${bulkLimit}件まで` + (rows.size > bulkLimit ? "。対象を選んでください。" : "");
+    for (const row of rows.values()) {
+      row.checkbox.disabled = bulkRunning || (!row.checkbox.checked && n >= bulkLimit);
+    }
     bulkClear.disabled = bulkRunning;
     bulkAssignee.disabled = bulkRunning;
     bulkDue.disabled = bulkRunning;
@@ -447,19 +543,23 @@ function mountCollabFeed(container, section, patient = null) {
   bulkDue.oninput = syncBulkBar;
   bulkDue.onchange = syncBulkBar;
   bulkSelectAll.onclick = () => {
-    if (bulkRunning) return;
+    if (!canSelectAll()) return;
     for (const [id, row] of rows) {
       selectedIds.add(id);
       if (row.checkbox) row.checkbox.checked = true;
     }
+    bulkStatus.textContent = "";
     syncBulkBar();
   };
   bulkClear.onclick = () => {
     if (bulkRunning) return;
+    const first = [...rows.values()].find(row => row.checkbox.checked);
     selectedIds.clear();
     for (const row of rows.values()) if (row.checkbox) row.checkbox.checked = false;
     bulkStatus.textContent = "";
     syncBulkBar();
+    first?.checkbox.focus();
+    resumeCollabListRefresh(list);
   };
 
   // Every bulk change is confirmed on a list of the tasks it covers. The confirmed versions travel with the
@@ -474,7 +574,9 @@ function mountCollabFeed(container, section, patient = null) {
     const list = el("ul", null, "visit-review-list", {"aria-label": "対象のタスク"});
     for (const item of items) {
       const assignee = staffName(item.assignee_staff_id, item.assignee_name) || "未割当";
-      list.append(el("li", `${item.title || "件名なし"}　担当: ${assignee}`));
+      const subject = item.patient_name ? ledgerIdentity(item.patient_name, item.patient_id) : "";
+      const when = item.due_date ? dayLabel(item.due_date) + (item.due_time ? " " + item.due_time : "") : "";
+      list.append(el("li", [`${item.title || "件名なし"}　担当: ${assignee}`, subject, when].filter(Boolean).join("　")));
     }
     const fields = [["対象", `${items.length}件`], ...change];
     const controls = [list];
@@ -494,13 +596,13 @@ function mountCollabFeed(container, section, patient = null) {
   }
 
   async function runBulk(values, actionLabel, btn, snapshot) {
-    if (!isTask || !canChange() || bulkRunning) return;
+    if (!isTask || !active() || !canChange() || bulkRunning) return;
     const order = [...rows.keys()];
     const targets = bulkTargets().map(item => ({task_id: item.task_id, version: item.version}));
     // The operator confirmed the snapshot's contents; anything drifted since (including a list read again
     // while the review was open, which clears the selection) means the confirmation no longer covers it.
     const before = new Map(snapshot.map(t => [t.task_id, t.version]));
-    const drifted = !targets.length || targets.length !== snapshot.length
+    const drifted = !targets.length || targets.length > bulkLimit || targets.length !== snapshot.length
       || targets.some(t => before.get(t.task_id) !== t.version);
     if (drifted) {
       bulkStatus.textContent = "確認したあとで対象や内容が変わりました。もう一度確認してください。";
@@ -513,6 +615,10 @@ function mountCollabFeed(container, section, patient = null) {
     bulkStatus.textContent = "";
     try {
       await hcPost("task.bulk-update", {items: targets, values}, {quiet: true});
+      if (!active()) {
+        if (hc.actor === actor) collabChanged();
+        return;
+      }
       selectedIds.clear();
       bulkAssignee.value = "";
       bulkDue.value = "";
@@ -549,7 +655,7 @@ function mountCollabFeed(container, section, patient = null) {
     }
   }
   async function bulkConfirmed(values, actionLabel, btn, title, change, accept) {
-    if (!selectedIds.size || bulkRunning) return;
+    if (!active() || !selectedIds.size || selectedIds.size > bulkLimit || bulkRunning) return;
     const items = bulkTargets();
     const snapshot = items.map(item => ({task_id: item.task_id, version: item.version}));
     const ok = await confirmBulk(items, title, change, accept);
@@ -573,6 +679,10 @@ function mountCollabFeed(container, section, patient = null) {
   bulkDoneBtn.onclick = () => bulkConfirmed({status: "done"}, "完了", bulkDoneBtn,
     {text: `選択した ${selectedIds.size} 件のタスクをまとめて完了にしますか？`, done: true}, [], "まとめて完了にする");
 
+  function selectionLabel(item) {
+    const patient = item.patient_name ? ledgerIdentity(item.patient_name, item.patient_id) : "";
+    return "一括操作で選択: " + [item.title || "タスク", patient, item.due_date].filter(Boolean).join("　");
+  }
   function appendRow(item) {
     const id = itemId(item);
     if (rows.has(id)) return;
@@ -590,18 +700,20 @@ function mountCollabFeed(container, section, patient = null) {
     if (isTask) {
       const checkbox = el("input", null, "feed-row-check", {
         type: "checkbox", checked: selectedIds.has(id),
-        "aria-label": `一括操作で選択: ${item.title || "タスク"}`,
+        "aria-label": selectionLabel(item),
       });
       checkbox.onchange = () => {
-        if (bulkRunning) {
+        if (bulkRunning || (checkbox.checked && selectedIds.size >= bulkLimit)) {
           checkbox.checked = selectedIds.has(id);
           return;
         }
         if (checkbox.checked) selectedIds.add(id);
         else selectedIds.delete(id);
+        bulkStatus.textContent = "";
         syncBulkBar();
+        if (!selectedIds.size) resumeCollabListRefresh(list);
       };
-      const wrap = el("div", null, "feed-row-wrap", checkbox, button);
+      const wrap = el("div", null, "feed-row-wrap", el("label", null, "feed-row-select", checkbox), button);
       rows.set(id, {item, button, wrap, checkbox, revision: 0});
       index.append(wrap);
     } else {
@@ -611,8 +723,8 @@ function mountCollabFeed(container, section, patient = null) {
   }
 
   function showEmpty() {
-    const empty = el("p", "該当する" + label + "はありません。", "empty");
-    list.replaceChildren(empty);
+    list.replaceChildren(el("div", null, "empty feed-empty",
+      el("p", "該当する" + label + "はありません。", "", {role: "status"}), controls.emptyAction()));
   }
 
   function remove(id) {
@@ -622,7 +734,9 @@ function mountCollabFeed(container, section, patient = null) {
     const at = [...rows.keys()].indexOf(id);
     (row.wrap || row.button).remove();
     rows.delete(id);
-    selectedIds.delete(id);
+    pagedIds.delete(id);
+    controls.showResults(rows.size, before);
+    const clearedSelection = selectedIds.delete(id) && !selectedIds.size;
     syncBulkBar();
     openThreads.delete(id);
     if (id === collabState.focusId) setTarget(null);
@@ -631,10 +745,9 @@ function mountCollabFeed(container, section, patient = null) {
       list.classList.remove("feed-reading");
       rows.get(selection)?.button.focus({preventScroll: true});
     } else updatePosition();
-    if (!rows.size) {
-      if (before) load({reset: true});
-      else showEmpty();
-    }
+    if (!rows.size && before) return load({reset: true});
+    if (!rows.size) showEmpty();
+    if (clearedSelection) resumeCollabListRefresh(list);
   }
 
   async function refreshCounts() {
@@ -674,6 +787,7 @@ function mountCollabFeed(container, section, patient = null) {
         return;
       }
       row.item = item;
+      if (row.checkbox) row.checkbox.setAttribute("aria-label", selectionLabel(item));
       row.button.replaceChildren(...feedRowContent(item, isTask, staffName));
       if (opts.forceCommentsOpen || opts.forceThreadOpen) openThreads.set(id, true);
       if (selection === id) showCard(id, {restore: true});
@@ -682,13 +796,61 @@ function mountCollabFeed(container, section, patient = null) {
     }
   }
 
-  function showError(text, retry) {
-    notice.replaceChildren(el("span", text), el("button", null, "text-button", icon("refresh"), el("span", "再読み込み"),
+  function showError(text, retry, slot = notice) {
+    slot.replaceChildren(el("span", text), el("button", null, "text-button", icon("refresh"), el("span", "再読み込み"),
       {type: "button", onclick: retry}));
   }
 
+  function pageItems(data) {
+    if (!Array.isArray(data?.items)) throw new Error(label + "の一覧を取得できませんでした。");
+    if (!data.items.every(inScope)) throw new Error("一覧の患者を照合できませんでした。");
+    return data.items;
+  }
+
+  // Both the list and the detail request the same continuation. A late reply can
+  // extend the list, but must not reopen a detail or take focus from another task.
+  async function loadMore(trigger) {
+    const button = nextButton, advance = trigger === later, from = selection;
+    if (!active() || !before || !button?.isConnected || button.disabled ||
+        (advance ? !canChange() : trigger !== button)) return;
+    moreNotice.remove();
+    // A disabled button would otherwise leave focus on body and Esc would miss the detail.
+    if (advance) detail.focus({preventScroll: true});
+    const finish = watchActionFocus(advance ? detail : button);
+    let follow, result;
+    try {
+      setButtonBusy(button, true);
+      if (advance) setButtonBusy(later, true);
+      result = await load({append: true});
+    } finally {
+      follow = finish();
+      if (button.isConnected) setButtonBusy(button, false);
+      if (advance) setButtonBusy(later, false);
+      if (active()) updatePosition();
+    }
+    if (!result || !active()) return;
+    if (result.error) {
+      const here = advance && selection === from && list.classList.contains("feed-reading");
+      const retryFrom = here ? later : button;
+      (here ? cardHost : button).before(moreNotice);
+      showError(result.error, () => loadMore(retryFrom), moreNotice);
+      if (follow) {
+        retryFrom.focus({preventScroll: true});
+        moreNotice.scrollIntoView({block: "nearest"});
+      }
+      return;
+    }
+    if (!follow || selection !== from) return;
+    if (advance && result.first != null) select(result.first, later);
+    else if (advance) (later.disabled ? detail : later).focus({preventScroll: true});
+    else (rows.get(result.first)?.button || nextButton || rows.get(selection)?.button)?.focus();
+  }
+
   async function load({append = false, background = false, reset = false, created = null, reviewSlot = null} = {}) {
-    if (!active() || (background && isUserEditingInsideList(container)) || (!append && !canChange())) return;
+    // A notification refresh must not clear a selection, including one made while the read was in flight.
+    const canRefresh = () => (!background || !shouldDeferCollabBackgroundRefresh(container)) &&
+      (append || canChange());
+    if (!active() || !canRefresh()) return;
     const slot = selection && reviewSlot === draftKey(selection) ? reviewSlot : null;
     const blocked = slot && collabState.pendingReplies.get(slot);
     const focus = collabState.focusId;
@@ -697,10 +859,11 @@ function mountCollabFeed(container, section, patient = null) {
     const showLoading = reset || !rows.size;
     const spinner = !showLoading && !append ? buildRevalidateBar(label + "を更新しています…") : null;
     notice.replaceChildren();
-    if (button) setButtonBusy(button, true);
     if (showLoading) {
       rememberEntry();
+      controls.showResults(null);
       rows.clear();
+      pagedIds.clear();
       if (isTask) {
         countRequest++;
         controls.showCounts(null);
@@ -715,9 +878,15 @@ function mountCollabFeed(container, section, patient = null) {
       if (append) params.before = before;
       const data = await api("hc/" + section, params, {signal});
       if (!current()) return;
-      if (!Array.isArray(data?.items)) throw new Error(label + "の一覧を取得できませんでした。");
-      const page = data.items;
-      if (!page.every(inScope)) throw new Error("一覧の患者を照合できませんでした。");
+      const page = [...pageItems(data)];
+      let cursor = data.next_before || null;
+      if (background && !append && expanded) {
+        cursor = await refillLoadedRange(page, cursor, pagedIds, itemId, async (before, limit) => {
+          const next = await api("hc/" + section, {...params, before, limit}, {signal});
+          return current() ? {items: pageItems(next), next_before: next.next_before} : null;
+        });
+        if (!current()) return;
+      }
       const target = !append && focus && !page.some(item => itemId(item) === focus);
       let linked = null;
       if (target) {
@@ -729,35 +898,50 @@ function mountCollabFeed(container, section, patient = null) {
         if (!current()) return;
         if (linked && (itemId(linked) !== focus || !inScope(linked))) linked = null;
       }
-      if ((background && isUserEditingInsideList(container)) || (!append && !canChange())) return;
+      if (!canRefresh()) return;
+      spinner?.remove();
       const previous = selection;
       const indexTop = index.scrollTop;
       const reading = list.classList.contains("feed-reading");
-      const focusedRow = previous && rows.get(previous)?.button === document.activeElement;
+      const focused = !append && [...rows].find(([, row]) => row.wrap.contains(document.activeElement));
+      const control = focused && focused[1].checkbox === document.activeElement ? "checkbox" : "button";
+      const anchor = background && expanded &&
+        visibleListAnchor(index, rows, ([, row]) => row.wrap);
       if (!append) {
+        pendingCollabListRefreshes.delete(list);
         rememberEntry();
         rows.clear();
+        pagedIds.clear();
         selectedIds.clear();
         syncBulkBar();
         index.replaceChildren();
-        list.replaceChildren(index, detail);
+        // Keep the mounted detail and its keyboard focus until showCard restores the record.
+        if (list.firstElementChild !== index) list.replaceChildren(index, detail);
         if (linked) {
           appendRow(linked);
           rows.get(focus).outside = !matches(linked);
         }
       } else button?.remove();
-      before = data.next_before || null;
+      before = cursor;
+      expanded = append || (background && expanded);
       if (isTask) {
         countRequest++;
         controls.showCounts(data.counts, params);
+        if (Number.isSafeInteger(data.bulk_limit) && data.bulk_limit > 0) bulkLimit = data.bulk_limit;
       }
       const start = rows.size;
-      for (const item of page) appendRow(item);
+      for (const item of page) {
+        pagedIds.add(itemId(item));
+        appendRow(item);
+      }
+      controls.showResults(rows.size, before);
+      if (isTask) syncBulkBar();
       nextButton = null;
       if (before) {
-        nextButton = el("button", isTask ? "残りのタスクをさらに表示" : "過去の連絡をさらに表示",
-          "button load-more", {type: "button", onclick: () => load({append: true})});
-        index.append(nextButton);
+        const moreButton = el("button", isTask ? "残りのタスクをさらに表示" : "過去の連絡をさらに表示",
+          "button load-more", {type: "button", onclick: () => loadMore(moreButton)});
+        nextButton = moreButton;
+        index.append(moreButton);
       }
       if (created && !rows.has(created)) {
         notice.replaceChildren(el("span", isTask ? "タスクを作成しました。" : "送信しました。"),
@@ -774,9 +958,7 @@ function mountCollabFeed(container, section, patient = null) {
         showCard(null);
         showEmpty();
       } else if (append) {
-        updatePosition();
-        const firstNew = rows.get([...rows.keys()][start]);
-        (firstNew?.button || nextButton)?.focus();
+        return {first: [...rows.keys()][start]};
       } else {
         const selected = rows.has(previous) && !reset ? previous
           : rows.has(created) ? created : focus || rows.keys().next().value;
@@ -787,17 +969,19 @@ function mountCollabFeed(container, section, patient = null) {
         showCard(selected, {restore: keep});
         index.scrollTop = keep ? indexTop : 0;
         list.classList.toggle("feed-reading", rows.has(selected) && (keep ? reading : selected === focus));
-        if (focusedRow && keep) rows.get(selected)?.button.focus({preventScroll: true});
+        if (anchor) anchor.restore(rows.get(anchor.row[0])?.wrap, scroller(index, scroller()));
+        if (focused) rows.get(focused[0])?.[control].focus({preventScroll: true});
         if (selected === focus && !keep) rows.get(selected)?.button.scrollIntoView?.({block: "nearest"});
         if (selection === focus && rows.has(focus)) return selection;
       }
     } catch (err) {
       if (!current() || err.name === "AbortError") return;
       if (showLoading) list.replaceChildren();
-      showError(err.message || label + "を取得できませんでした。", () => load({append, reset}));
+      const error = err.message || label + "を取得できませんでした。";
+      if (append) return {error};
+      showError(error, () => load({reset, background}));
     } finally {
       spinner?.remove();
-      if (button) setButtonBusy(button, false);
     }
   }
   container.replaceChildren(...[controls.bar, isTask ? bulkBar : null, notice, list].filter(Boolean));

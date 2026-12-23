@@ -350,7 +350,32 @@ function checkRegisterNavigation() {
 
 async function checkRecordProblems() {
   const run = code => vm.runInContext(code, sandbox), before = sandbox.fetch;
+  {
+    const form = document.createElement("form");
+    const first = document.createElement("input"), next = document.createElement("input");
+    first.setAttribute("aria-describedby", "previous-hint");
+    const panels = run("tabbedPanels")([["one", "本人", [first]], ["two", "連絡先", [next]]], "two");
+    for (const panel of panels.node.querySelectorAll(".tabbed-panel")) panel.classList.add("tabbed-panel");
+    const jump = document.createElement("button"), problems = run("formProblems")(form, jump);
+    form.append(problems.summary, panels.node, jump);
+    problems.show([{input: first, text: "条件1"}, {input: first, text: "条件2"}, {input: next, text: "条件3"}]);
+    assert.match(content(problems.summary), /本人　条件1 条件2[\s\S]*連絡先　条件3/);
+    assert.equal(problems.summary.querySelectorAll("button").length, 2);
+    assert.match(jump.getAttribute("aria-label"), /2か所/);
+    jump.click(); assert.equal(panels.current(), "one"); assert.equal(document.activeElement, first);
+    form.listeners.input({target: first});
+    assert.equal(first.getAttribute("aria-describedby"), "previous-hint");
+    assert.doesNotMatch(content(problems.summary), /条件[12]/);
+    assert.match(jump.textContent, /1か所/);
+    jump.click(); assert.equal(panels.current(), "two"); assert.equal(document.activeElement, next);
+    form.listeners.input({target: next});
+    assert.equal(jump.hidden, true); assert.equal(problems.summary.hidden, true);
+    assert.equal(form.querySelectorAll(".field-problem").length, 0);
+  }
+  const home = run("hc"), actor = home.actor;
   try {
+    // Registration validation runs after operator selection, including when the preceding suite signed out.
+    home.actor = 1;
     const form = run('recordForm("patient", PATIENT_FORM, null, () => {}, {groups: PATIENT_GROUPS, keypersons: keypersonsEditor()})');
     const post = () => form.onsubmit({preventDefault() {}});
     const field = key => form.querySelector(`[name="${key}"]`);
@@ -428,7 +453,7 @@ async function checkRecordProblems() {
     assert.ok(form.dataset.unsaved, "the uncertain registration retains its draft");
     form.isConnected = false;
     run("editingControls(document.body)");
-  } finally {sandbox.fetch = before;}
+  } finally {sandbox.fetch = before; home.actor = actor;}
 }
 
 async function checkMeetingForms() {
@@ -486,6 +511,21 @@ async function checkConditionAllergyDisplay() {
   assert.match(half.textContent, /アレルギー：確認してなし.*／　副作用：確認の記録なし/);
   assert.equal(run('allergyNotice(__a, "visit-caution", "visit-line")').className, "visit-caution");
   const patient = {name: "合成 恵", patient_id: 12};
+  const overview = data => run("patientAlerts")({...patient, allergies: data}, []);
+  const rowsOf = node => node.children.map(pair => pair.children.map(child => child.textContent));
+  assert.equal(overview(undefined), null, "missing information is not an unchecked record");
+  const neither = overview({items: [], none: {}});
+  assert.deepEqual(rowsOf(neither), [["アレルギー・副作用", "確認の記録なし"]]);
+  assert.equal(neither.classList.contains("has-alert"), false);
+  const oneKind = overview({items: [], none: allergies.none});
+  assert.deepEqual(rowsOf(oneKind)[0], ["アレルギー", "確認の記録なし"]);
+  assert.equal(rowsOf(oneKind)[1][0], "副作用");
+  assert.match(rowsOf(oneKind)[1][1], /確認してなし.*1\/15/);
+  const several = overview({items: [...allergies.items, {kind: "allergy", cause: "合成の成分B", symptom: "合成所見"}],
+    none: allergies.none});
+  assert.equal(several.classList.contains("has-alert"), true);
+  assert.deepEqual(rowsOf(several)[0], ["アレルギー", "合成ペニシリン：発疹\n合成の成分B：合成所見"]);
+  assert.deepEqual(rowsOf(several)[1], rowsOf(oneKind)[1], "the date belongs to the other kind");
   // An ended condition can come back: the history row offers to reopen it, the editor's read-only list does not.
   const ended = {condition_id: 3, version: 2, name: "合成既往", source: "other", ended_on: "2026-03-01"};
   const history = run("renderConditions")(patient, [ended], () => {});

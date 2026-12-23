@@ -215,8 +215,11 @@ LLM_RUN_CODES = frozenset({
     "llm_run_no_response", "llm_run_not_ready", "llm_run_not_started", "llm_run_plan_failed",
     "llm_run_publish_failed", "llm_run_scoring_changed", "llm_run_write_failed",
 })
+# Read failures specific to the Local AI progress report.
+AI_PROGRESS_ERROR_CODES = frozenset({"chart_scope_unavailable", "empty_chart"})
 KNOWN_ERROR_CODES = (SHARED_ERROR_CODES | HOMECARE_ERROR_CODES | UPDATE_ERROR_CODES | LLM_OPERATION_CODES
-                     | LLM_PLAN_CODES | LLM_TRANSITION_CODES | LLM_RUN_CODES)
+                     | LLM_PLAN_CODES | LLM_TRANSITION_CODES | LLM_RUN_CODES | AI_PROGRESS_ERROR_CODES)
 
 __all__ = ["KNOWN_ERROR_CODES", "SHARED_ERROR_CODES", "HOMECARE_ERROR_CODES", "UPDATE_ERROR_CODES",
-           "LLM_OPERATION_CODES", "LLM_PLAN_CODES", "LLM_RUN_CODES", "LLM_TRANSITION_CODES"]
+           "LLM_OPERATION_CODES", "LLM_PLAN_CODES", "LLM_RUN_CODES", "LLM_TRANSITION_CODES",
+           "AI_PROGRESS_ERROR_CODES"]

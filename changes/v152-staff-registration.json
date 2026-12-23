@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "職員の氏名とログイン名を登録前に確認",
+  "summary": "氏名が空白だけの場合や、ログイン名に空白がある場合などに、確認画面に進む前に修正が必要な欄をまとめて表示します。",
+  "upgrade": "更新後にケアボードを開き直してください。新しい設定は不要です。",
+  "details": [
+    "形式が正しいログイン名を登録できないときは、ほかの職員への登録状況を確認するよう案内します。",
+    "初回登録での管理者権限や、職員を登録・変更できる条件は変わりません。"
+  ],
+  "refs": ["mcs/views/local_chat/staff.js", "mcs/views/local_chat/record_forms.js", "mcs/homecare/core/homecare_records.py", "docs/guides/LOCAL_CHAT.md"]
+}

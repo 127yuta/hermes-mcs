@@ -15,6 +15,34 @@ const NOTIF_CATEGORIES = {
   system_notice: {label: "システムのお知らせ", tone: "info"},
 };
 
+const NOTIF_SEVERITIES = new Map([["urgent", "緊急"], ["important", "重要"], ["normal", "通常"], ["info", "情報"]]);
+const NOTIF_SEVERITY_RANK = new Map([...NOTIF_SEVERITIES.keys()].map((key, index) => [key, index]));
+const NOTIF_SORTS = new Map([["newest", "新しい順"], ["oldest", "古い順"], ["severity", "重要度順"]]);
+
+function notificationBadge(item, meta) {
+  const priority = ["urgent", "important"].includes(item.severity) && NOTIF_SEVERITIES.get(item.severity);
+  const label = priority && !meta.label.startsWith(priority) ? priority + "・" + meta.label : meta.label;
+  return chip(label, priority ? "warn" : meta.tone);
+}
+
+// Share option labels with the collapsed summary. Never copy a name or search term into it.
+function notificationFilters(severity, sort, change) {
+  const options = choices => Array.from(choices, ([value, text]) => new Option(text, value));
+  const sevSelect = el("select", null, "", {"aria-label": "重要度で絞り込み"},
+    new Option("全重要度", ""), ...options(NOTIF_SEVERITIES));
+  const sortSelect = el("select", null, "", {"aria-label": "通知の並び替え"}, ...options(NOTIF_SORTS));
+  sevSelect.value = severity;
+  sortSelect.value = sort;
+  sevSelect.onchange = sortSelect.onchange = () => change(sevSelect.value, sortSelect.value);
+  const labels = query => [
+    query.trim() ? "検索中" : "",
+    NOTIF_SEVERITIES.get(sevSelect.value),
+    sortSelect.value !== "newest" && NOTIF_SORTS.get(sortSelect.value),
+  ].filter(Boolean);
+  const hint = el("span", "まとめて既読にするには、検索を消して「全重要度」「新しい順」に戻してください。", "hc-quiet");
+  return {sevSelect, sortSelect, labels, hint};
+}
+
 const MESSAGE_TEMPLATES = [
   {label: "申し送り", title: "シフト申し送り", body: "【対象・背景】\n\n【確認・引き継ぎ事項】\n", priority: "normal", needsResolution: false},
   {label: "折り返し依頼", title: "折り返し連絡のお願い", body: "【相手先】\n【用件】\n【希望時間帯】\n", priority: "important", needsResolution: true},
@@ -118,15 +146,13 @@ function animateRemoveNode(node, onRemoved = null) {
     return;
   }
   node.classList.add("is-leaving");
-  if (globalThis.setTimeout) {
-    setTimeout(() => {
-      if (node.parentNode) node.remove();
-      onRemoved?.();
-    }, 160);
-  } else {
-    node.remove();
-    onRemoved?.();
-  }
+  const finish = () => {
+    const focused = node.contains(document.activeElement);
+    if (node.parentNode) node.remove();
+    onRemoved?.(focused);
+  };
+  if (globalThis.setTimeout) setTimeout(finish, 160);
+  else finish();
 }
 
 function buildLoadingSkeleton(count = 3, {compact = false, label = "読み込んでいます…"} = {}) {
@@ -162,32 +188,20 @@ function buildRevalidateBar(label = "最新の状態を確認しています…"
 
 function setButtonBusy(btn, busy, busyLabel = "") {
   if (!btn) return;
+  const label = [...btn.children].find(node => node.tagName.toLowerCase() === "span") ||
+    (!btn.children.length ? btn : null);
+  btn.disabled = busy;
+  btn.classList.toggle("is-loading", busy);
   if (busy) {
-    btn.disabled = true;
-    btn.classList.add("is-loading");
     btn.setAttribute("aria-busy", "true");
-    if (!btn.querySelector?.(".btn-spinner")) {
-      btn.prepend(el("span", null, "btn-spinner", {"aria-hidden": "true"}));
-    }
-    if (busyLabel) {
-      const textNode = [...(btn.children || [])].find(
-        n => n.tagName?.toLowerCase() === "span" && !(n.className || "").split(" ").includes("btn-spinner"),
-      );
-      if (textNode) {
-        btn.dataset.origLabel = textNode.textContent;
-        textNode.textContent = busyLabel;
-      } else if (!btn.children?.length || btn.children.length === 1) {
-        btn.dataset.origText = btn.textContent;
-      }
+    if (busyLabel && label && btn.dataset.origLabel == null) {
+      btn.dataset.origLabel = label.textContent;
+      label.textContent = busyLabel;
     }
   } else {
-    btn.disabled = false;
-    btn.classList.remove("is-loading");
     btn.removeAttribute("aria-busy");
-    btn.querySelector?.(".btn-spinner")?.remove();
-    if (btn.dataset?.origLabel) {
-      const textNode = [...(btn.children || [])].find(n => n.tagName?.toLowerCase() === "span");
-      if (textNode) textNode.textContent = btn.dataset.origLabel;
+    if (btn.dataset.origLabel != null) {
+      if (label) label.textContent = btn.dataset.origLabel;
       delete btn.dataset.origLabel;
     }
   }
@@ -545,7 +559,7 @@ function showNotifToast(item) {
     role: item.severity === "urgent" ? "alert" : "status",
   });
   const head = el("div", null, "notif-toast-head",
-    chip(meta.label, meta.tone),
+    notificationBadge(item, meta),
     item.snoozed_due ? chip("リマインド", "info") : null,
     el("span", notifTime(item.created_at), "notif-time"),
   );
@@ -953,6 +967,16 @@ function deferNotificationRefresh(list, refresh, revision) {
   return true;
 }
 
+// Match the server cursor order: highest severity first, newest ID first on ties.
+function compareNotifications(left, right, sort) {
+  if (sort === "severity") {
+    const rank = item => NOTIF_SEVERITY_RANK.get(item.severity) ?? NOTIF_SEVERITY_RANK.get("info");
+    const difference = rank(left) - rank(right);
+    if (difference) return difference;
+  }
+  return sort === "oldest" ? left.notification_id - right.notification_id : right.notification_id - left.notification_id;
+}
+
 function notificationRows(data, actor, {sort = "newest"} = {}) {
   if (!Array.isArray(data?.items)) {
     throw new Error("通知の宛先を照合できませんでした。");
@@ -965,13 +989,98 @@ function notificationRows(data, actor, {sort = "newest"} = {}) {
       throw new Error("通知の宛先を照合できませんでした。");
     }
     seen.add(item.notification_id);
-    if (index > 0) {
-      const prevId = data.items[index - 1].notification_id;
-      if (sort === "newest" && item.notification_id >= prevId) throw new Error("通知の宛先を照合できませんでした。");
-      if (sort === "oldest" && item.notification_id <= prevId) throw new Error("通知の宛先を照合できませんでした。");
+    if (index && compareNotifications(data.items[index - 1], item, sort) >= 0) {
+      throw new Error("通知の並び順を照合できませんでした。");
     }
   }
   return data.items;
+}
+
+function beginNotificationRefresh(list, compact) {
+  const more = list.querySelector(".load-more");
+  // Removing the last row of a long list would clamp its scroll position
+  // before a fresh page is ready. Retire its cursor but keep the space.
+  if (more && list.notificationExpanded) {
+    more.disabled = true;
+    more.onclick = null;
+  } else more?.remove();
+  if (!list.querySelector(".notif-item")) {
+    list.replaceChildren(buildLoadingSkeleton(3, {compact, label: "通知を読み込んでいます…"}));
+    return null;
+  }
+  const progress = buildRevalidateBar("通知一覧を更新しています…");
+  list.prepend(progress);
+  return progress;
+}
+
+async function notificationPage(list, {actor, mode, category, severity, query, sort, limit, before,
+  previous, current, signal}) {
+  const params = {actor, limit};
+  if (["unread", "snoozed", "bookmarked", "dismissed"].includes(mode)) params[mode] = "1";
+  if (category) params.category = category;
+  if (severity) params.severity = severity;
+  if (query.trim()) params.q = query.trim();
+  if (sort && sort !== "newest") params.sort = sort;
+  if (before) params.before = before;
+  const read = values => api("hc/notifications", values, {signal});
+  const data = await read(params);
+  if (!current()) return null;
+  const fetched = [...notificationRows(data, actor, {sort})];
+  let cursor = data.next_before || null;
+  const idOf = item => item.notification_id;
+  if (before) {
+    const seen = new Set(previous.map(idOf));
+    const newlyAdded = fetched.filter(item => !seen.has(idOf(item)));
+    const items = notificationRows({items: previous.concat(newlyAdded)}, actor, {sort});
+    return {data, items, newlyAdded, cursor};
+  }
+  if (list.notificationExpanded && previous.length && cursor) {
+    const tail = previous.at(-1);
+    cursor = await refillLoadedRange(fetched, cursor, previous.map(idOf), idOf, async (before, limit) => {
+      const next = await read({...params, before, limit});
+      return current() ? {items: notificationRows(next, actor, {sort}), next_before: next.next_before} : null;
+    }, item => compareNotifications(item, tail, sort) > 0);
+    if (!current()) return null;
+    notificationRows({items: fetched}, actor, {sort}); // Also check order and duplicates across page boundaries.
+  }
+  // Keep the read-all cutoff and counts bound to the first response, not a later page.
+  return {data, items: fetched, cursor};
+}
+
+// When a row leaves the current filter, resume at the next title, or the
+// previous title at the end. Never land on a neighbouring write action.
+function focusNotificationAt(list, index) {
+  if (!list?.isConnected) return;
+  const cards = list.querySelectorAll(".notif-item");
+  const title = cards[Math.min(index, cards.length - 1)]?.querySelector(".notif-open");
+  const target = title || list.querySelector(".empty") || list;
+  if (!title) target.tabIndex = -1;
+  target.focus({preventScroll: true});
+  target.scrollIntoView?.({block: "nearest"});
+}
+
+function replaceNotifications(list, nodes) {
+  const cards = list.querySelectorAll(".notif-item");
+  const control = document.activeElement;
+  const focused = [...cards].find(card => card.contains(control));
+  const anchor = list.notificationExpanded && visibleListAnchor(list, cards, card => card);
+  list.replaceChildren(...nodes);
+  const replacement = card => nodes.find(node => node.dataset.notificationId === card.dataset.notificationId);
+  if (anchor) {
+    const drawer = list.closest(".notif-drawer");
+    anchor.restore(replacement(anchor.row), drawer ? scroller(list, drawer) : scroller());
+  }
+  if (focused) {
+    const card = replacement(focused);
+    if (!card) return focusNotificationAt(list, [...cards].indexOf(focused));
+    // Button order can change (e.g. "既読" becomes "未読へ"). Never transfer
+    // focus to a different write just because it is at the same index.
+    const action = card && control.title && focused.querySelector(".notif-item-actions")?.contains(control) &&
+      [...card.querySelectorAll("button, select")].find(node => node.tagName === control.tagName &&
+        node.getAttribute("aria-label") === control.getAttribute("aria-label") &&
+        node.title === control.title && !node.disabled && !node.classList.contains("notif-open"));
+    (action || card?.querySelector(".notif-open"))?.focus({preventScroll: true});
+  } else if (control === list) focusNotificationAt(list, 0);
 }
 
 function notificationReadProblem(retry) {
@@ -1057,19 +1166,18 @@ function notificationReadAllButton(refresh, narrowed = null) {
   let scope = null;
   button.dataset.action = "read-all";
   button.bindPage = (mode, category, data) => {
-    button.hidden = !["all", "unread"].includes(mode);
+    button.hidden = !["all", "unread"].includes(mode) || isNarrowed();
     const items = (data?.items || []).filter(item =>
       Number.isSafeInteger(item?.notification_id) && item.notification_id > 0
       && (!category || item.category === category) && item.recipient_staff_id === hc.actor);
     const id = items.length ? Math.max(...items.map(item => item.notification_id)) : 0;
     const count = category ? data?.unread_by_category?.[category] : data?.unread_total;
-    const narrowedNow = isNarrowed();
-    scope = !button.hidden && !narrowedNow && count > 0 && id > 0 ? {actor: hc.actor, category, id} : null;
+    scope = !button.hidden && count > 0 && id > 0 ? {actor: hc.actor, category, id} : null;
     button.disabled = !scope || button.getAttribute("aria-busy") === "true";
     label.textContent = category ? "この種別を既読" : "すべて既読";
-    button.title = narrowedNow && !button.hidden
-      ? "並び替え・絞り込み中は対象が表示と一致しないため使えません。解除すると既読にできます。"
-      : "この一覧を開いた時点までの未読通知を既読にします。再通知待ちは残ります";
+    const target = NOTIF_CATEGORIES[category]?.label;
+    button.setAttribute("aria-label", target ? label.textContent + "（" + target + "）" : label.textContent);
+    button.title = "この一覧を開いた時点までの未読通知を既読にします。再通知待ちは残ります";
   };
   button.restrictTo = first => {
     if (!scope) return;
@@ -1136,23 +1244,30 @@ async function openNotificationTarget(item) {
   }
 }
 
-function notificationHeading(item, category) {
-  // Only remove exact generated prefixes that are already visible on this row.
+function notificationHeading(item) {
+  // Only remove exact generated prefixes when the same context is visible in
+  // the badge or patient label. Keep direct, reply and response-request text.
+  let meta = NOTIF_CATEGORIES[item.category] || {label: "通知", tone: "info"};
   let title = item.title || "";
-  if (item.entity_type === "tenant_task" && title.startsWith(category + ": ")) title = title.slice(category.length + 2);
-  if (item.patient_name && ["tenant_task", "tenant_message"].includes(item.entity_type)) {
-    const patient = "【" + item.patient_name + "】";
+  if (item.entity_type === "tenant_task" && title.startsWith(meta.label + ": ")) title = title.slice(meta.label.length + 2);
+  const office = !item.patient_name && item.entity_type === "tenant_message" && ["mention", "message"].includes(item.category);
+  if (office || (item.patient_name && ["tenant_task", "tenant_message"].includes(item.entity_type))) {
+    const tag = office ? "【テナント内連絡】" : "【" + item.patient_name + "】";
     for (const prefix of ["", "返信: ", "【要返答】", "返信: 【要返答】"]) {
-      if (title.startsWith(prefix + patient)) return prefix + title.slice(prefix.length + patient.length) || item.title;
+      const lead = prefix + tag;
+      if (!title.startsWith(lead) || title.length === lead.length) continue;
+      if (office && item.category === "mention") meta = {...meta, label: "事業所内のメンション"};
+      title = prefix + title.slice(lead.length);
+      break;
     }
   }
-  return title || item.title;
+  return {meta, title: title || item.title};
 }
 
 function buildNotificationCard(item, {onChanged = null, onRemovedFromFilter = null, compact = false} = {}) {
   const actor = hc.actor;
   const id = item.notification_id;
-  const meta = NOTIF_CATEGORIES[item.category] || {label: "通知", tone: "info"};
+  const {meta, title} = notificationHeading(item);
   const card = el("article", null, "notif-item " + (item.read ? "is-read" : "is-unread") + " notif-sev-" + item.severity);
   card.dataset.notificationId = String(id);
   const live = () => actor === hc.actor && actor === item.recipient_staff_id && card.isConnected;
@@ -1161,19 +1276,21 @@ function buildNotificationCard(item, {onChanged = null, onRemovedFromFilter = nu
   const task = !item.dismissed_at && item.entity_type === "tenant_task" && !item.dedupe_key?.startsWith("task_unassign:")
     ? item.quick_task : null;
   const top = el("span", null, "notif-item-head",
-    chip(meta.label, meta.tone),
+    notificationBadge(item, meta),
     item.snoozed_active ? chip("後で " + postTime(item.snoozed_until), "planned") : (!item.read ? chip("未読", "info") : null),
     item.patient_name ? feedIdentity("notif-patient", item.patient_name, ledgerIdentity(item.patient_name, item.patient_id)) : null,
     timeEl,
   );
-  const text = el("span", notificationHeading(item, meta.label), "notif-item-title");
+  const text = el("span", title, "notif-item-title");
   const summary = item.summary ? el("span", item.summary, "notif-item-summary") : null;
   const open = el("button", null, "notif-open", {type: "button", title: item.title,
     onclick: () => live() && openNotificationTarget(item)},
     top, el("span", null, "notif-copy", text,
       item.visit ? el("span", taskVisitLabel(item.visit), item.visit.status === "cancelled" ? "hc-caution" : "hc-quiet") : null, summary),
     el("span", "を開く", "sr-only"), icon("chevron"));
-  const actions = el("div", null, "notif-item-actions");
+  const primary = el("div", null, "notif-primary");
+  const secondary = el("div", null, "notif-secondary");
+  const actions = el("div", null, "notif-item-actions", primary, secondary);
   const status = el("div", null, "notif-item-status", {role: "status"});
   const controls = [];
   let busy = false;
@@ -1185,6 +1302,12 @@ function buildNotificationCard(item, {onChanged = null, onRemovedFromFilter = nu
       for (const node of controls) node.disabled = value;
       card.setAttribute("aria-busy", String(value));
     };
+    // Disabled controls drop focus to body in the browser. Park it on the
+    // article so a slow response cannot steal it back from a different row.
+    if (document.activeElement === control) {
+      card.tabIndex = -1;
+      card.focus({preventScroll: true});
+    }
     lock(true);
     try {
       const saved = await write();
@@ -1208,52 +1331,62 @@ function buildNotificationCard(item, {onChanged = null, onRemovedFromFilter = nu
     } finally {
       card.removeAttribute("aria-busy");
       if (!busy) lock(false);
+      if (live() && document.activeElement === card && !card.classList.contains("is-leaving")) {
+        const target = busy ? status.querySelector("button") || open : control;
+        target.focus({preventScroll: true});
+      }
       if (card.refreshAfterWrite && live()) card.refreshAfterWrite();
       delete card.refreshAfterWrite;
     }
   };
-  const change = () => onRemovedFromFilter
-    ? animateRemoveNode(card, () => onRemovedFromFilter(item)) : onChanged?.();
-  const add = (label, hint, write, done, symbol = "") => {
+  const remove = done => {
+    const list = card.parentNode;
+    const index = [...list.querySelectorAll(".notif-item")].indexOf(card);
+    animateRemoveNode(card, focused => {
+      done();
+      if (focused && actor === hc.actor) focusNotificationAt(list, index);
+    });
+  };
+  const change = () => onRemovedFromFilter ? remove(() => onRemovedFromFilter(item)) : onChanged?.();
+  const add = (group, label, hint, write, done, symbol = "") => {
     const button = el("button", null, "text-button" + (symbol ? " notif-symbol" : ""), {type: "button", title: hint},
       symbol ? icon(symbol) : null, el("span", label, symbol ? "sr-only" : ""));
     button.onclick = () => run(button, write, done);
     controls.push(button);
-    actions.append(button);
+    group.append(button);
     return button;
   };
   if (!item.dismissed_at && item.entity_type === "tenant_message" && item.can_ack === true && item.summary) {
     card.classList.add("can-confirm");
-    add("確認", "送信者に確認済みと伝える", () => acknowledgeCollab(item.entity_id, id), change);
+    add(primary, "確認を伝える", "送信者に確認済みと伝える", () => acknowledgeCollab(item.entity_id, id), change)
+      .classList.add("notif-ack");
   } else if (task && task.task_id === item.entity_id && Number.isSafeInteger(task.version) && task.version > 0
       && ["open", "in_progress"].includes(task.status)) {
     if (task.checklist_total === 0) card.classList.add("can-confirm");
     const update = next => updateCollabTask(task, {status: next, assignee_staff_id: task.assignee_staff_id || actor}, id);
-    if (task.status === "open") add("着手", "進行中にする", () => update("in_progress"), change);
-    if (task.checklist_total === 0) add("完了", "タスクを完了する", () => update("done"), change);
-    else if (task.checklist_total > 0) actions.append(el("button", "手順 " + task.checklist_total + "件", "text-button",
+    if (task.status === "open") add(primary, "着手", "進行中にする", () => update("in_progress"), change);
+    if (task.checklist_total === 0) add(primary, "完了", "タスクを完了する", () => update("done"), change);
+    else if (task.checklist_total > 0) primary.append(el("button", "手順 " + task.checklist_total + "件", "text-button",
       {type: "button", title: "手順を確認する", onclick: open.onclick}));
   }
-  const secondary = el("span", null, "notif-secondary", {"aria-hidden": "true"});
-  actions.append(secondary);
   if (item.dismissed_at) {
-    add("一覧に戻す", "この通知を一覧へ戻す", () => undismissNotification(id), () =>
-      animateRemoveNode(card, () => onChanged?.({removed: true})));
+    add(primary, "一覧に戻す", "この通知を一覧へ戻す", () => undismissNotification(id), () =>
+      remove(() => onChanged?.({removed: true})));
   } else {
     if (!item.read && !item.snoozed_active) {
-      add("既読", "この通知だけを既読にする", () => markNotificationRead(id), saved => {
+      add(secondary, "既読", "この通知だけを既読にする", () => markNotificationRead(id), saved => {
         if (saved?.updated === 0) onChanged?.();
         else change();
       });
     } else if (item.read && !item.snoozed_active) {
-      add("未読に戻す", "この通知を未読に戻す", () => markNotificationUnread(id), () => onChanged?.());
+      add(secondary, "未読へ", "この通知を未読に戻す", () => markNotificationUnread(id), () => onChanged?.());
     }
 
     const snooze = spec => hcPost("notification.snooze", {notification_id: id, ...spec}, {quiet: true,
       verify: data => data?.notification_id === id && (spec.until_ts ? data.snoozed_until === spec.until_ts
         : spec.minutes ? Number.isFinite(data.snoozed_until) && data.snoozed_until > 0 : data.snoozed_until === null)});
     if (item.snoozed_active) {
-      add("再通知解除", "後で再通知する設定を解除", () => snooze({}), change);
+      add(secondary, "再通知解除", "後で再通知する設定を解除", () => snooze({}), change);
     } else {
       const canEvening = eveningSnoozeUtcSec() > Date.now() / 1000 + 600;
       const select = el("select", null, "notif-snooze-select", {"aria-label": "この通知を後で再通知する", title: "再通知する時間"},
@@ -1264,7 +1397,7 @@ function buildNotificationCard(item, {onChanged = null, onRemovedFromFilter = nu
         if (select.value) return run(select, () => snooze(computeSnoozeTarget(select.value)), change);
       };
       controls.push(select);
-      actions.append(select);
+      secondary.append(select);
     }
   }
 
@@ -1288,16 +1421,16 @@ function buildNotificationCard(item, {onChanged = null, onRemovedFromFilter = nu
         if (live()) onChanged?.();
       },
     }).catch(fail);
-    actions.append(feedback);
+    primary.append(feedback);
   }
-  const bookmark = add("しおり", "しおり", () => toggleItemBookmark("notification", id), bookmarkSaved, "bookmark");
+  const bookmark = add(secondary, "しおり", "しおり", () => toggleItemBookmark("notification", id), bookmarkSaved, "bookmark");
   syncBookmark();
-  if (!compact && !item.dismissed_at) add("一覧から隠す", "この通知を一覧から隠す", () =>
+  if (!compact && !item.dismissed_at) add(secondary, "一覧から隠す", "この通知を一覧から隠す", () =>
     hcPost("notification.dismiss", {notification_id: id}, {quiet: true, verify: data =>
       data?.notification_id === id && Number.isFinite(data.dismissed_at) && data.dismissed_at > 0}),
     () => {
       showDismissUndoToast(item, () => onChanged?.());
-      animateRemoveNode(card, () => onChanged?.({removed: true}));
+      remove(() => onChanged?.({removed: true}));
     }, "close");
   card.append(open, actions, status);
   return card;
@@ -1503,14 +1636,47 @@ function buildNotificationPrefsForm({onSaved = null} = {}) {
   return box;
 }
 
-function emptyDrawerMessage() {
+function emptyNotificationMessage(mode, narrowed, detail = "") {
+  if (narrowed) return "条件に合う通知はありません。";
   return {
     unread: "未読の通知はありません。",
     snoozed: "スヌーズ（後で再通知）中の通知はありません。",
     bookmarked: "しおりを付けた通知はありません。",
     dismissed: "非表示にした通知はありません。",
-    all: "通知はまだありません。",
-  }[notifState.drawerFilter] || "通知はありません。";
+    all: "通知はまだありません。" + detail,
+  }[mode] || "通知はありません。";
+}
+
+function emptyDrawerMessage() {
+  return emptyNotificationMessage(notifState.drawerFilter, notifState.category || notifState.severity || notifState.query.trim());
+}
+
+function notificationMoreButton(sort, load) {
+  const label = sort === "newest" ? "過去の通知をさらに表示" : "続きの通知を表示";
+  const button = el("button", null, "load-more", el("span", label), {type: "button"});
+  button.onclick = async () => {
+    if (button.disabled || !button.isConnected) return;
+    const finishFocus = document.activeElement === button && watchActionFocus(button);
+    let next, follow;
+    try {
+      setButtonBusy(button, true, "読み込み中…");
+      next = await load({append: true, moreBtn: button});
+    } finally {
+      follow = finishFocus && finishFocus();
+      if (button.isConnected && button.onclick) setButtonBusy(button, false);
+    }
+    if (!follow || !button.onclick) return;
+    const target = next || button;
+    if (target.isConnected) target.focus();
+  };
+  return button;
+}
+
+function appendNotifications(list, moreBtn, nodes, next) {
+  list.notificationExpanded = true;
+  moreBtn.remove();
+  list.append(...nodes, ...(next ? [next] : []));
+  return nodes[0]?.querySelector(".notif-open") || next || list.lastElementChild?.querySelector(".notif-open");
 }
 
 function syncDrawerHeaderChips() {
@@ -1563,51 +1729,25 @@ async function loadNotifDrawer({append = false, moreBtn = null} = {}) {
   if (deferNotificationRefresh(list, loadNotifDrawer, revision)) return;
   const req = ++notifState.drawerRequest;
   const actor = hc.actor;
+  const current = () => notifState.open && req === notifState.drawerRequest && hc.actor === actor && list.isConnected;
   const bulk = drawer.querySelector(".notif-bulk");
   let progressBar = null;
   if (!append) {
     bulk?.bindPage(notifState.drawerFilter, notifState.category);
     // Only a successful first page may offer a continuation for its own filters.
     notifState.nextBefore = null;
-    list.querySelector(".load-more")?.remove();
-    const hasCards = list.querySelectorAll(".notif-item").length > 0;
-    if (hasCards) {
-      progressBar = buildRevalidateBar("通知を更新しています…");
-      list.prepend(progressBar);
-    } else {
-      list.replaceChildren(buildLoadingSkeleton(3, {compact: true, label: "通知を読み込んでいます…"}));
-    }
+    progressBar = beginNotificationRefresh(list, true);
   }
   try {
-    const params = {actor: hc.actor, limit: 30};
-    if (notifState.drawerFilter === "unread") params.unread = "1";
-    else if (notifState.drawerFilter === "snoozed") params.snoozed = "1";
-    else if (notifState.drawerFilter === "bookmarked") params.bookmarked = "1";
-    else if (notifState.drawerFilter === "dismissed") params.dismissed = "1";
-    if (notifState.category) params.category = notifState.category;
-    if (notifState.severity) params.severity = notifState.severity;
-    if (notifState.query.trim()) params.q = notifState.query.trim();
-    if (notifState.sort && notifState.sort !== "newest") params.sort = notifState.sort;
-    if (append && notifState.nextBefore) params.before = notifState.nextBefore;
-    const data = await api("hc/notifications", params);
-    if (!notifState.open || req !== notifState.drawerRequest || hc.actor !== actor || !list.isConnected) return;
+    const result = await notificationPage(list, {actor, mode: notifState.drawerFilter, limit: 30, current,
+      category: notifState.category, severity: notifState.severity, query: notifState.query, sort: notifState.sort,
+      before: append && notifState.nextBefore, previous: notifState.items});
     progressBar?.remove();
+    if (!result || !current()) return;
     if (deferNotificationRefresh(list, loadNotifDrawer, revision)) return;
-    const fetched = notificationRows(data, actor, {sort: notifState.sort});
-    const newlyAdded = [];
-    if (append) {
-      const seen = new Set(notifState.items.map(i => i.notification_id));
-      for (const item of fetched) {
-        if (!seen.has(item.notification_id)) {
-          seen.add(item.notification_id);
-          notifState.items.push(item);
-          newlyAdded.push(item);
-        }
-      }
-    } else {
-      notifState.items = fetched;
-    }
-    notifState.nextBefore = data.next_before || null;
+    const {data, items, newlyAdded, cursor} = result;
+    notifState.items = items;
+    notifState.nextBefore = cursor;
     notifState.unreadTotal = Number(data.unread_total || 0);
     notifState.unreadUrgent = Number(data.unread_urgent || 0);
     notifState.snoozedTotal = Number(data.snoozed_total || 0);
@@ -1617,7 +1757,7 @@ async function loadNotifDrawer({append = false, moreBtn = null} = {}) {
     updateBellBadge();
     syncDrawerHeaderChips();
     if (!notifState.items.length) {
-      list.replaceChildren(el("p", emptyDrawerMessage(), "empty"));
+      replaceNotifications(list, [el("p", emptyDrawerMessage(), "empty")]);
       return;
     }
     const handleRemovedFromFilter = removedItem => {
@@ -1651,32 +1791,18 @@ async function loadNotifDrawer({append = false, moreBtn = null} = {}) {
         loadNotifDrawer();
       },
     });
-    let nextBtn = null;
-    if (notifState.nextBefore) {
-      nextBtn = el("button", null, "load-more", el("span", "過去の通知をさらに表示"), {
-        type: "button",
-        onclick: () => {
-          setButtonBusy(nextBtn, true, "読み込み中…");
-          loadNotifDrawer({append: true, moreBtn: nextBtn});
-        },
-      });
-    }
+    const nextBtn = notifState.nextBefore ? notificationMoreButton(notifState.sort, loadNotifDrawer) : null;
     if (append && list.querySelector(".notif-item")) {
-      const newCards = newlyAdded.map(makeDrawerCard);
-      if (moreBtn && moreBtn.parentNode === list) moreBtn.remove();
-      else list.querySelector(".load-more")?.remove();
-      list.append(...newCards, ...(nextBtn ? [nextBtn] : []));
-      return;
+      return appendNotifications(list, moreBtn, newlyAdded.map(makeDrawerCard), nextBtn);
     }
     const cards = notifState.items.map(makeDrawerCard);
     if (nextBtn) cards.push(nextBtn);
-    list.replaceChildren(...cards);
+    replaceNotifications(list, cards);
   } catch {
     progressBar?.remove();
-    if (!notifState.open || req !== notifState.drawerRequest || hc.actor !== actor || !list.isConnected) return;
+    if (!current()) return;
     if (deferNotificationRefresh(list, loadNotifDrawer, revision)) return;
     if (append) {
-      setButtonBusy(moreBtn, false);
       if (typeof showNotice === "function") showNotice("通知の続きを読み込めませんでした。もう一度お試しください。", "warn");
     } else {
       list.replaceChildren(notificationReadProblem(() => loadNotifDrawer()));
@@ -1744,9 +1870,11 @@ function renderNotifDrawer() {
   // Retire old cards and their read-all boundary immediately, even during the debounce.
   function resetPage() {
     ++notifState.drawerRequest;
+    list.notificationExpanded = false;
     notifState.items = [];
     notifState.nextBefore = null;
     readAllBtn.bindPage(notifState.drawerFilter, notifState.category);
+    syncFilters();
     list.replaceChildren();
     syncDrawerHeaderChips();
   }
@@ -1756,47 +1884,54 @@ function renderNotifDrawer() {
   }
   searchInput.addEventListener("compositionstart", waitForQuery);
   searchInput.addEventListener("input", waitForQuery);
-  bindDebouncedSearch(searchInput, () => list.waitingForQuery ? null : notifState.query, query => {
+  const flush = bindDebouncedSearch(searchInput, () => list.waitingForQuery ? null : notifState.query, query => {
     list.waitingForQuery = false;
     notifState.query = query;
+    syncFilters();
     loadNotifDrawer();
   }, {enabled: () => notifState.open && drawer.contains(searchInput)});
-  const sevSelect = el("select", null, "notif-drawer-select", {"aria-label": "重要度で絞り込み"},
-    new Option("すべての重要度", ""),
-    new Option("緊急", "urgent"),
-    new Option("重要", "important"),
-    new Option("通常", "normal"),
-    new Option("情報", "info"),
-  );
-  sevSelect.value = notifState.severity;
-  sevSelect.onchange = () => {
-    notifState.severity = sevSelect.value;
+  const filters = notificationFilters(notifState.severity, notifState.sort, (severity, sort) => {
+    notifState.severity = severity;
+    notifState.sort = sort;
     resetPage();
     loadNotifDrawer();
-  };
-  const sortSelect = el("select", null, "notif-drawer-select", {"aria-label": "並び替え"},
-    new Option("新しい順", "newest"),
-    new Option("古い順", "oldest"),
-    new Option("重要度順", "severity"),
-  );
-  sortSelect.value = notifState.sort;
-  sortSelect.onchange = () => {
-    notifState.sort = sortSelect.value;
-    resetPage();
-    loadNotifDrawer();
-  };
-  const bar = el("div", null, "notif-drawer-bar", filterChips, readAllBtn);
-  const controlsBar = el("div", null, "notif-drawer-controls", searchInput, sevSelect, sortSelect);
+  });
+  const {sevSelect, sortSelect} = filters;
+  const label = el("span");
+  const toggle = el("summary", null, "text-button", icon("search"), label, icon("chevron"));
+  const clear = el("button", "条件を解除", "text-button", {type: "button", onclick: () => {
+    if (flush.composing()) return;
+    flush.cancel();
+    list.waitingForQuery = false;
+    searchInput.value = notifState.query = "";
+    sevSelect.value = "";
+    sortSelect.value = "newest";
+    sortSelect.onchange();
+    tools.open = false;
+    toggle.focus();
+  }});
+  const controlsBar = el("div", null, "notif-drawer-controls", searchInput, sevSelect, sortSelect,
+    filters.hint, clear);
+  const tools = el("details", null, "notif-filter-tools", toggle, controlsBar);
+  function syncFilters() {
+    const applied = filters.labels(searchInput.value);
+    label.textContent = applied.length ? applied.join("・") : "検索・絞り込み";
+    toggle.setAttribute("aria-label", applied.length ? "検索・絞り込み　" + label.textContent : label.textContent);
+    filters.hint.hidden = !applied.length || !["all", "unread"].includes(notifState.drawerFilter);
+    clear.hidden = !applied.length;
+  }
+  syncFilters();
+  const bar = el("div", null, "notif-drawer-bar", filterChips, tools, readAllBtn);
   const pin = urgentPin(() => {
     sortSelect.value = "severity";
     sortSelect.onchange();
-    sortSelect.focus({preventScroll: true});
+    (tools.open ? sortSelect : toggle).focus({preventScroll: true});
   });
   const list = el("div", null, "notif-drawer-list");
   const foot = el("div", null, "notif-drawer-foot",
     el("button", "通知一覧", "button button-primary", {
       type: "button",
-      onclick: () => {closeNotifDrawer(); setScreen("collab", {section: "notifications"});},
+      onclick: () => {closeNotifDrawer(); setScreen("collab", {section: "notifications", focusTab: true});},
     }),
     el("button", "連絡を書く", "button", {
       type: "button",
@@ -1807,7 +1942,7 @@ function renderNotifDrawer() {
       onclick: () => {closeNotifDrawer(); openQuickTaskDialog();},
     }),
   );
-  drawer.replaceChildren(head, bar, controlsBar, pin, list, foot);
+  drawer.replaceChildren(head, bar, pin, list, foot);
   loadNotifDrawer();
 }
 
@@ -1843,11 +1978,17 @@ function closeNotifDrawer(restoreFocus = false) {
 
 // Capture-phase Escape closes only the open notification drawer without tearing down background panels.
 document.addEventListener?.("keydown", event => {
-  if (event.key === "Escape" && notifState.open && !event.defaultPrevented && !event.isComposing) {
+  if (event.key === "Escape" && notifState.open && !event.defaultPrevented && !event.isComposing && event.keyCode !== 229) {
     // Allow an active @mention suggestion popup inside the drawer (if any) to close first.
     if ([...(event.target?.parentNode?.querySelectorAll?.(".mention-suggest") || [])].some(n => !n.hidden)) return;
     event.preventDefault();
     event.stopImmediatePropagation?.();
+    const filters = $("notif-drawer")?.querySelector(".notif-filter-tools");
+    if (filters?.open) {
+      filters.open = false;
+      filters.querySelector("summary").focus();
+      return;
+    }
     closeNotifDrawer(true);
   }
 }, true);

@@ -1,0 +1,12 @@
+{
+  "category": "changed",
+  "title": "スマートフォンでも投稿の操作名を表示",
+  "summary": "チャットの狭い列でも「一時保存」と「ここまで確認」を文字で区別できます。「…」の横には、連絡やタスクなど開いて使える操作の名前が出ます。",
+  "upgrade": "更新後にケアボードを開き直してください。設定の変更は不要です。",
+  "details": [
+    "「コンパクト」では「操作」を開くと「一時保存」と「ここまで確認」があります。印を付けてもMCSの既読状態は変わりません。",
+    "原文や投稿の操作、スタンプを送れない理由を開くと、必要な分だけ画面がスクロールします。Escキーで閉じると見出しに戻ります。",
+    "スタンプの未取得と再取得失敗を区別し、送信できない場合も再取得失敗への対処を表示します。スタンプの送信条件は変わりません。"
+  ],
+  "refs": ["mcs/views/local_chat/chat.js", "mcs/views/local_chat/app.js", "mcs/views/local_chat/ops.js", "mcs/views/local_chat/ui_kit.js", "mcs/views/local_chat/mcs.css", "docs/guides/LOCAL_CHAT.md"]
+}

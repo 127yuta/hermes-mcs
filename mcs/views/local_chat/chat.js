@@ -90,7 +90,7 @@ function chatColumn(key) {
       readToken: 0, readScope: null, near: false, inView: false, stale: false,
       // Reading position by post: {message, delta} of the first visible card; a pending
       // search for it after a new generation ({pages}); whether the search gave up.
-      anchor: null, seek: null, restoreFailed: false, rooms: "",
+      anchor: null, seek: null, pendingAlign: null, restoreFailed: false, rooms: "",
       // The rooms the server read for this column (project_ids, unit order; null until it answers)
       // and its column_state; the card-level reads waiting for the column to be shown.
       unit: null, columnState: null, sideWaiting: [],
@@ -299,21 +299,6 @@ function chatPatientChip(row) {
   return jump;
 }
 
-// An explicit request is tier-1 reading, not one line inside the summary: the action
-// zone's line moves out of the summary box to just under the heading, so it stays visible
-// in every density. Moving (never copying) keeps the original-passage links working.
-function chatHoistRequests(card, content) {
-  const summaryBox = content.querySelector(".post-summary");
-  if (!summaryBox) return;
-  for (const line of summaryBox.querySelectorAll(".zone-act")) {
-    const label = line.querySelector(".zone-label");
-    if (!label || !label.textContent.startsWith("📌")) continue;
-    line.classList.add("chat-request-line");
-    content.querySelector(".post-heading").after(line);
-    if (!summaryBox.querySelector(".zone")) summaryBox.remove();
-    return;
-  }
-}
 // Fold secondary states and follow-up actions, including bookmarks in compact mode, into one
 // disclosure. What decides care — urgency, missing bodies, missing replies, uncertainty —
 // is a warning and never folds; neither does an observed edit or deletion of the post.
@@ -336,7 +321,10 @@ function chatFoldTiers(content, compact = false) {
     footer.remove();
     if (states.children.length) details.append(states);
   }
-  const labels = states.children.length ? ["状態・確認"] : [];
+  const organization = states.querySelector(".post-organization");
+  const labels = states.children.length > (organization ? 1 : 0) ? ["状態・確認"] : [];
+  if (organization) labels.push("所属");
+  const stateLabels = labels.length;
   if (commands) {
     // One direct path to stamps at every density, including replies.
     if (!compact) {
@@ -366,7 +354,11 @@ function chatFoldTiers(content, compact = false) {
   }
   if (details.children.length > 1) {
     label.title = labels.join("・") || "操作";
-    label.append(icon("more"), el("span", label.title, "chat-tiers-name"));
+    const short = labels.slice(stateLabels).join("・") || labels[0] || "操作";
+    label.setAttribute("aria-label", label.title);
+    label.append(icon("more"), el("span", short, "chat-tiers-short", {"aria-hidden": "true"}),
+      el("span", label.title, "chat-tiers-name"));
+    bindPostDisclosure(details);
     const picker = keep.querySelector(".stamp-picker");
     if (picker) keep.append(el("div", null, "chat-reactions", picker, details));
     else keep.append(details);
@@ -406,7 +398,7 @@ function chatOriginalDensity(content, cs, key, density) {
 // same section instead of reading it again, and a new snapshot generation reads it afresh.
 function chatInlineReply(reply, root = null, cs = chatColumn("feed")) {
   const density = chatDensity(cs);
-  const card = post(namedPost(reply, root), false, null, {inlineThread: true});
+  const card = post(namedPost(reply, root), false, null, {inlineThread: true, chatCard: true});
   card.className += " chat-inline-reply";
   // A reply opened in the card is saved like any card: a reference to the reply and its post (#1071).
   // The thread's rows name no unit; the post they answer was read in the same room by the same column
@@ -511,12 +503,20 @@ function chatReviewedButton(cs, card) {
 function chatPost(row, cs, {feed = false, cont = false} = {}) {
   const density = chatDensity(cs);
   const inlineThread = !row.parent_id && row.stored_replies > 0;
-  const card = post(row, false, null, {inlineThread});
+  const card = post(row, false, null, {inlineThread, chatCard: true});
   card.dataset.message = `${row.project_id}:${row.message_id}`;
   if (cont) card.classList.add("chat-post-cont");
   if (density !== "standard") card.dataset.density = density;
   const content = card.querySelector(".post-content");
   if (!content) return card;
+  // The sticky day heading already names the date on a chronological column.
+  // The grouped view and inline replies have no such heading.
+  if (!cs.feed || cs.feedView === "time") {
+    const time = content.querySelector(".timestamp");
+    time.title = time.textContent;
+    time.setAttribute("aria-label", time.title);
+    time.textContent = fmt(row.posted_at_ts, {hour: "2-digit", minute: "2-digit"});
+  }
   // A feed reply card leads with its root's opening lines, so a late answer to an old
   // post reads in context without opening the detail. Activating the card's detail
   // button lands on this reply inside the thread.
@@ -551,7 +551,6 @@ function chatPost(row, cs, {feed = false, cont = false} = {}) {
     const patient = chatPatientChip(row);
     if (patient) content.querySelector(".post-heading").prepend(patient);
   }
-  chatHoistRequests(card, content);
   // A root with stored replies opens them in place; the toggle sits beside the detail link.
   const key = card.dataset.message;
   const replyToggle = inlineThread ? chatInlineToggle(row, cs, key, content) : null;
@@ -704,7 +703,11 @@ function chatSetFilters(cs, keys) {
     cs.viewPlaces = cs.unfilteredPlace;
     cs.unfilteredPlace = null;
     chatRestoreViewPlace(cs);
-  } else renderChatPosts(cs);
+  } else {
+    // A new result starts at its count, even if the same post also appeared
+    // far down the previous list. Clearing still restores the original view.
+    renderChatPosts(cs, {top: keys.size > 0});
+  }
 }
 function chatFilterButton(cs, key, label, title) {
   const button = el("button", null, "chat-filter", {type: "button"});
@@ -714,6 +717,9 @@ function chatFilterButton(cs, key, label, title) {
     const next = new Set(cs.filters);
     if (next.has(key)) next.delete(key); else next.add(key);
     chatSetFilters(cs, next);
+    // In a short column the applied conditions can add a row above this button.
+    if (button.hidden || button.disabled) cs.filterEls.toggle.focus();
+    else button.scrollIntoView({block: "nearest", inline: "nearest"});
   };
   button.append(el("span", label), el("span", "", "chat-filter-count"));
   return button;
@@ -771,6 +777,8 @@ function syncChatFilterBar(cs) {
     button.setAttribute("aria-pressed", String(on));
     button.classList.toggle("active", on);
     button.querySelector(".chat-filter-count").textContent = cs.loaded ? String(count) : "";
+    const label = chatFilterLabel(key);
+    button.setAttribute("aria-label", cs.loaded ? `${label}　読込み済みの投稿${count}件` : label);
     const shortcut = els.shortcuts.get(key);
     if (shortcut) {
       shortcut.hidden = !cs.loaded || !count && !on;
@@ -778,7 +786,7 @@ function syncChatFilterBar(cs) {
       shortcut.classList.toggle("active", on);
       shortcut.title = CHAT_FILTERS.find(([name]) => name === key)?.[4] || chatFilterLabel(key);
       shortcut.querySelector(".chat-filter-count").textContent = String(count);
-      shortcut.setAttribute("aria-label", `${chatFilterLabel(key)}　読込み済みの投稿${count}件`);
+      shortcut.setAttribute("aria-label", button.getAttribute("aria-label"));
     }
     button.disabled = !decidable && !on;
     const title = CHAT_FILTERS.find(([name]) => name === key)?.[4] || "";
@@ -1134,6 +1142,7 @@ function chatPostsHidden(cs) {
 function renderChatPosts(cs, {switched = false, top = false, extend = false} = {}) {
   const posts = cs.postsEl;
   if (!posts) return;
+  cs.pendingAlign = null;
   // While a search for the remembered post is pending, that post wins over whatever card
   // happens to be at the top; a remount (no cards yet) falls back to the remembered anchor;
   // switching arrangements restores the place that arrangement had.
@@ -1412,9 +1421,25 @@ function chatRestoreAnchor(cs, anchor) {
   if (!posts || !anchor || typeof posts.getBoundingClientRect !== "function") return;
   for (const card of posts.querySelectorAll(".post")) {
     if (card.dataset?.message !== anchor.message) continue;
-    const now = card.getBoundingClientRect().top - posts.getBoundingClientRect().top;
-    posts.scrollTop += now - anchor.delta;
-    cs.scrollTop = cs.lastSetTop = posts.scrollTop;
+    const align = () => {
+      const now = card.getBoundingClientRect().top - posts.getBoundingClientRect().top;
+      posts.scrollTop += now - anchor.delta;
+      cs.scrollTop = cs.lastSetTop = posts.scrollTop;
+    };
+    align();
+    // Newly mounted cards use intrinsic placeholder heights until the first
+    // paint. Correct the remaining shift once, only for a stationary reader.
+    if (globalThis.requestAnimationFrame) {
+      const top = posts.scrollTop;
+      cs.pendingAlign = align;
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (cs.pendingAlign !== align) return;
+        cs.pendingAlign = null;
+        if (cs.postsEl !== posts || !posts.isConnected || !posts.contains(card) ||
+            chatPostsHidden(cs) || posts.scrollTop !== top) return;
+        align();
+      }));
+    }
     return true;
   }
   return false;
@@ -1450,6 +1475,7 @@ function chatSeekFailed(cs) {
 }
 // The reader took over: a pending restore stops, and the failure note has served its purpose.
 function chatUserMoved(cs) {
+  cs.pendingAlign = null;
   cs.seek = null;
   if (!cs.restoreFailed) return;
   cs.restoreFailed = false;
@@ -1861,6 +1887,7 @@ function settleChatStamp(box, target) {
   if (active === box && target.attempt.state === "confirmed") stampRefreshTargets.set(box, target);
   if (stampRefreshTargets.has(active) && !hasPendingStamps()) pollSnapshotGeneration();
 }
+const CHAT_OPEN_DETAILS = ".post-original[open]:not([data-density-open]), .summary-support[open], .zone-fold[open], .stamp-actors[open], .stamp-unavailable[open], .stamp-restriction[open]";
 // The reader is into a column's history, or past the start of its visit changes, when any of these
 // hold. An automatic refresh then waits: it would restart both from their first page and search for
 // the post under the reader's eyes.
@@ -1869,7 +1896,7 @@ function chatReadingHistory() {
     const cs = chatColumnState.get(key);
     return cs && chatColumnShown(cs) && (cs.postsEl?.scrollTop > 80 || cs.seek || cs.loading || cs.queued ||
       (cs.visitChangesOpen && (cs.visitChanges?.page > 0 || cs.el.querySelector(".chat-visit-panel")?.scrollTop > 2)) ||
-      cs.postsEl?.querySelector(".post-original[open]:not([data-density-open]), .chat-tiers[open], .chat-inline-thread"));
+      cs.postsEl?.querySelector(CHAT_OPEN_DETAILS + ", .chat-tiers[open], .chat-inline-thread"));
   });
 }
 let publishedChatRefreshing = false;
@@ -1892,7 +1919,7 @@ async function refreshPublishedChat() {
     (target ? box.isConnected && document.activeElement === box && hc.user === target.user &&
       hc.stamps === true && stampAttempts.get(box.dataset.stampKey) === target.attempt &&
       box.closest(".chat-col-posts")?.scrollTop === target.top &&
-      !document.querySelector?.(".post-original[open]:not([data-density-open])") :
+      !document.querySelector?.(CHAT_OPEN_DETAILS) :
       !document.activeElement?.closest?.(".chat-col-posts, #patients, input, textarea, select, [contenteditable]") &&
       !chatReadingHistory());
   if (!ready()) return;
@@ -2984,31 +3011,46 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
   for (const [key, label, tier, , title] of CHAT_FILTERS) {
     (tier === "main" ? mainRow : moreRow).append(chatFilterButton(cs, key, label, title));
   }
-  const moreFilters = el("button", "その他", "chat-filter chat-filter-more", {type: "button"});
+  moreRow.id = "chat-filter-more-" + cs.key;
+  const moreFilters = el("button", "その他", "chat-filter chat-filter-more",
+    {type: "button", "aria-controls": moreRow.id, "aria-label": "その他の絞込み条件"}, icon("chevron"));
   moreFilters.onclick = () => {cs.filtersMore = !cs.filtersMore; syncChatFilterBar(cs);};
   mainRow.append(moreFilters);
   // Conditions the loaded posts cannot decide, by name and why, in words (#1069; a tooltip alone is not read).
   const reasons = el("p", null, "chat-filter-reasons state-note");
   reasons.hidden = true;
   const tools = el("div", null, "chat-display-options", {role: "group", "aria-label": "表示と保存"});
+  const done = el("button", "投稿に戻る", "button chat-filter-done", {type: "button"});
   filters.id = "chat-filters-" + cs.key;
-  filters.append(mainRow, moreRow, tools, reasons);
+  filters.append(mainRow, moreRow, tools, reasons, done);
   filters.hidden = !cs.filters.size;  // opened from the header button; closed by default to keep posts dense
   const toggle = el("button", "絞込み", "chip chip-link chat-filter-toggle", {type: "button"});
   toggle.setAttribute("aria-controls", filters.id);
   toggle.setAttribute("aria-expanded", String(!filters.hidden));
-  toggle.onclick = () => {
-    filters.hidden = !filters.hidden;
-    toggle.setAttribute("aria-expanded", String(!filters.hidden));
+  const setOpen = open => {
+    filters.hidden = !open;
+    toggle.setAttribute("aria-expanded", String(open));
     syncChatFilterBar(cs);
   };
-  filters.addEventListener("keydown", event => {
-    if (event.key !== "Escape" || filters.hidden || event.defaultPrevented || event.isComposing) return;
+  toggle.onclick = event => {
+    setOpen(filters.hidden);
+    if (!filters.hidden && event?.detail === 0) all.focus();
+  };
+  done.onclick = () => {
+    setOpen(false);
+    posts.tabIndex = -1;
+    posts.focus({preventScroll: true});
+    posts.scrollIntoView({block: "nearest", inline: "nearest"});
+  };
+  const escape = event => {
+    if (event.key !== "Escape" || filters.hidden || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
     event.preventDefault();
     event.stopPropagation();
-    toggle.click();
+    setOpen(false);
     toggle.focus();
-  });
+  };
+  filters.addEventListener("keydown", escape);
+  toggle.addEventListener("keydown", escape);
   const expand = el("button", null, "chat-read-toggle text-button", {type: "button"});
   expand.onclick = () => {
     if (hc.mode !== "chats" || !mobileColumns()) return;
@@ -3022,8 +3064,11 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
   head.append(toggle, refresh, expand);
   // What is applied stays in the head while the bar is folded, with a one-tap release.
   const activeText = el("span", null, "chat-filter-active-text");
-  const release = el("button", "解除", "text-button chat-filter-clear", {type: "button"});
-  release.onclick = () => chatSetFilters(cs, new Set());
+  const release = el("button", "解除", "text-button chat-filter-clear", {type: "button", "aria-label": "絞込みを解除"});
+  release.onclick = () => {
+    chatSetFilters(cs, new Set());
+    (filters.hidden ? toggle : all).focus();
+  };
   const active = el("div", null, "chat-filter-active", {role: "status"}, activeText, release);
   head.append(active);
   const shortcuts = new Map(CHAT_QUICK.map(([key, label]) => [key, chatFilterButton(cs, key, label)]));

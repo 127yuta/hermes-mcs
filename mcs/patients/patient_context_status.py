@@ -176,6 +176,56 @@ def state_counts(db):
 
     Rows are read by column name, so the connection is switched to `sqlite3.Row`
     for the call and its own row factory is restored afterwards."""
+    return _read_states(db)[0]
+
+
+def _publication_sources(db, ids):
+    """Only classify a published overview if its stored producer binding is coherent."""
+    import patient_context_artifacts
+    import provider_registry
+
+    sources = {}
+    if ids:
+        for artifact_id, raw in db.execute("SELECT artifact_id, meta FROM artifacts "
+                                           "WHERE artifact_id IN (SELECT value FROM json_each(?))", (json.dumps(ids),)):
+            try:
+                value = patient_context_artifacts.provenance(json.loads(raw))
+            except (ValueError, TypeError, RecursionError):
+                continue
+            if value and value["backend"] in provider_registry.INFERENCE_PROVIDERS:
+                sources[artifact_id] = "local" if value["backend"] == "local" else "cloud"
+    return sources
+
+
+def chart_state_counts(db, charts):
+    """Count each identified chart once, using the same last outcomes as the per-room diagnostic.
+
+    A chart is published only when every room is published. Unreadable, held, failed or missing
+    evidence takes precedence over partial publication. Room identifiers never leave this reader.
+    """
+    _, outcomes, published = _read_states(db)
+    counts = dict.fromkeys((*PARTITION, "partial"), 0)
+    complete = []
+    for projects in charts:
+        states = {outcomes[pid] for pid in projects}
+        if not states:
+            raise ValueError("empty_chart")
+        bucket = next(key for key in PARTITION if key in states)
+        if bucket == "published" and len(states) > 1:
+            bucket = "partial"
+        counts[bucket] += 1
+        if bucket == "published":
+            complete.append([published[pid][0] for pid in projects])
+    producers = dict.fromkeys(("local", "cloud", "mixed", "unknown"), 0)
+    sources = _publication_sources(db, [item for chart in complete for item in chart])
+    for chart in complete:
+        kinds = {sources.get(item) for item in chart}
+        producer = "unknown" if None in kinds else "mixed" if len(kinds) > 1 else kinds.pop()
+        producers[producer] += 1
+    return {**counts, "producers": producers}
+
+
+def _read_states(db):
     previous = db.row_factory
     db.row_factory = sqlite3.Row
     try:
@@ -305,13 +355,15 @@ def _state_counts(db):
     result["dependency_loss"]["patients"] = len(loss)
     result["dependency_gap"]["patients"] = len(gap)
     held_patients, failed_patients = summary_held | scan_held, summary_failed | scan_failed
+    outcomes = {}
     for pid in active:
         bucket = ("invalid" if pid in invalid else "held" if pid in held_patients
                   else "failed" if pid in failed_patients else "dependency_gap" if pid in gap
                   else "published" if published.get(pid, (0, False))[1]
                   else "in_progress" if pid in recorded else "no_record")
         result["partition"][bucket] += 1
-    return result
+        outcomes[pid] = bucket
+    return result, outcomes, published
 
 
 def _count(value):

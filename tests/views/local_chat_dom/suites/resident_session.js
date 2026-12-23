@@ -64,6 +64,35 @@ async function checkResidentExpiry() {
     run("state").generation = saved;
   }
 }
+async function checkClosedStartup() {
+  const run = code => vm.runInContext(code, sandbox);
+  const home = run("hc"), snapshot = {...home}, closing = run("closingSession");
+  const {api, watchResidentSession, patientUnavailable, fail, loadSections} = sandbox;
+  const attempts = [];
+  try {
+    run("closingSession = false");
+    sandbox.api = async path => {
+      attempts.push(path);
+      return {homecare: true, resident: true, user: {staff_id: 1, name: "合成 職員"}};
+    };
+    // An invalid shared clock closes and empties the document during the initial session read.
+    sandbox.watchResidentSession = () => run("closingSession = true");
+    sandbox.loadSections = () => attempts.push("sections");
+    sandbox.patientUnavailable = () => attempts.push("error page");
+    sandbox.fail = () => attempts.push("message");
+    await run("initHomecare()");
+    assert.deepEqual(attempts, ["session"], "nothing more is mounted or read after the screen closes");
+    run("closingSession = false");
+    sandbox.api = async () => {run("closingSession = true"); throw Error("synthetic closed session");};
+    await run("initHomecare()");
+    assert.deepEqual(attempts, ["session"], "a late error must not redraw the closed workspace");
+  } finally {
+    Object.assign(home, snapshot);
+    Object.assign(sandbox, {api, watchResidentSession, patientUnavailable, fail, loadSections});
+    run("closingSession = " + closing);
+  }
+}
+
 async function checkWriteDestinations() {
   const run = code => vm.runInContext(code, sandbox);
   const {fetch} = sandbox;
@@ -682,6 +711,7 @@ async function checkConnectionBand() {
 module.exports = [
   direct(checkWriteDestinations),
   direct(checkResidentExpiry),
+  direct(checkClosedStartup),
   direct(checkFirstSnapshotProbe),
   direct(checkResidentRenewal),
   direct(checkSharedWorkstation),

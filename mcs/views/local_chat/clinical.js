@@ -191,27 +191,32 @@ function patientConditionsEditor(patient = null) {
   return {node, collect, problems, review, differences, restore};
 }
 
-function allergyText(row) {
-  return [ALLERGY_KINDS[row.kind] || row.kind, row.cause, row.symptom].filter(Boolean).join("：");
-}
-// A kind with neither a row nor a checked-and-none marker was never checked: say so, never "なし".
-function allergyKindLines(allergies, kind) {
+// Without a record or a checked-and-none marker there is no confirmation on file.
+function allergyValues(allergies, kind) {
   const rows = allergies.items.filter(row => row.kind === kind), marker = allergies.none?.[kind];
-  if (rows.length) return rows.map(allergyText);
-  return [`${ALLERGY_KINDS[kind]}：${marker ? `確認してなし（${dayLabel(marker.confirmed_on)}確認）` : "確認の記録なし"}`];
+  if (rows.length) return rows.map(row => [row.cause, row.symptom].filter(Boolean).join("："));
+  return [marker ? `確認してなし（${dayLabel(marker.confirmed_on)}確認）` : "確認の記録なし"];
 }
 // Allergies that were not read (no items) say nothing here; the caller tells a failed read apart.
-function allergyLines(allergies) {
+function allergyLines(allergies, kinds = Object.keys(ALLERGY_KINDS)) {
   if (!Array.isArray(allergies?.items)) return [];
-  return Object.keys(ALLERGY_KINDS).flatMap(kind => allergyKindLines(allergies, kind));
+  return kinds.flatMap(kind => allergyValues(allergies, kind).map(value =>
+    [ALLERGY_KINDS[kind], value].filter(Boolean).join("：")));
 }
-// A visit card holds one short line; neither kind ever checked is said once for both.
+// The patient sheet and visit cards can share a single label only when
+// neither kind has any record. Keep the two kinds separate everywhere else.
+function allergySummaryRows(allergies) {
+  if (!Array.isArray(allergies?.items)) return [];
+  if (!allergies.items.length && !Object.keys(ALLERGY_KINDS).some(kind => allergies.none?.[kind])) {
+    return [[Object.values(ALLERGY_KINDS).join("・"), "確認の記録なし"]];
+  }
+  return Object.entries(ALLERGY_KINDS).map(([kind, label]) => [label, allergyValues(allergies, kind).join("\n")]);
+}
 function allergyNotice(allergies, cls = "hc-caution", quiet = "hc-quiet") {
-  const lines = allergyLines(allergies);
-  if (!lines.length) return null;
-  if (allergies.items.length) return el("p", lines.join("　／　"), cls);
-  const checked = Object.keys(ALLERGY_KINDS).some(kind => allergies.none?.[kind]);
-  return el("p", checked ? lines.join("　／　") : `${Object.values(ALLERGY_KINDS).join("・")}：確認の記録なし`, quiet);
+  if (!Array.isArray(allergies?.items)) return null;
+  if (allergies.items.length) return el("p", allergyLines(allergies).join("　／　"), cls);
+  const rows = allergySummaryRows(allergies);
+  return el("p", rows.map(row => row.join("：")).join("　／　"), quiet);
 }
 
 // Keep the safety band on this patient and discard older reads after a copy or a clinical update.
@@ -256,7 +261,7 @@ function prescriptionAllergies(patientId, initial, onPatient) {
     notice.replaceChildren();
     for (const kind of Object.keys(ALLERGY_KINDS)) {
       const registered = allergies.items.some(row => row.kind === kind);
-      notice.append(el("p", allergyKindLines(allergies, kind).join("\n"), registered ? "hc-caution" : "hc-quiet"));
+      notice.append(el("p", allergyLines(allergies, [kind]).join("\n"), registered ? "hc-caution" : "hc-quiet"));
     }
   };
   if (Array.isArray(initial?.items)) notice.updateFor(patientId, initial);

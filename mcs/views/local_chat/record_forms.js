@@ -103,7 +103,9 @@ function guardForm(form, label, onChange = null) {
     delete form.dataset.unsaved;
   };
   const compare = () => {
-    const changed = inputs().filter(input => initial.has(input) ? initial.get(input) !== value(input) : value(input));
+    // Partial numbers and dates can have visible input while the DOM still reports an empty value.
+    const changed = inputs().filter(input => input.validity?.badInput ||
+      (initial.has(input) ? initial.get(input) !== value(input) : value(input)));
     const first = changed.find(input => !input.disabled && !input.closest("[hidden]")) || changed[0];
     trackEditor(form, Boolean(first), label);
     onChange?.(Boolean(first));
@@ -151,6 +153,44 @@ function preserveEditors(box, reload, name, failed = false) {
 // Directory lookups ignore case, width, kana type and spacing, matching the register search.
 const directoryKey = text => String(text || "").normalize("NFKC").toLowerCase().replace(/\s+/g, "")
   .replace(/[ぁ-ゖ]/g, c => String.fromCharCode(c.charCodeAt(0) + 0x60));
+
+// Staff and organizations share the same local search. Never hide a draft when the filter changes.
+function directoryResults(search, filters, rows, {label, unit, sync, reveal}) {
+  const count = el("p", null, "hc-quiet", {role: "status"});
+  const reset = el("button", "検索条件をリセット", "text-button", {type: "button"});
+  const update = () => {
+    const key = directoryKey(search.value);
+    let shown = 0, editing = 0, extra = false;
+    for (const row of rows) {
+      const match = row.key.includes(key) && row.matches();
+      const draft = !match && hasEditors(row.card);
+      row.card.hidden = !match && !draft && row.card !== reveal;
+      if (!row.card.hidden) shown++;
+      if (draft) editing++;
+      else if (!match && row.card === reveal) extra = true;
+    }
+    const changed = filters.filter(([field, initial]) => field.value !== initial);
+    reset.hidden = !search.value && !changed.length && !extra;
+    const active = changed.map(([field]) => [...field.options].find(option => option.value === field.value)?.textContent);
+    const summary = shown ? `${shown} / ${rows.length}${unit}を表示` :
+      rows.length ? `条件に合う${label}は0${unit}です。` : `${label}はまだ登録されていません。`;
+    const kept = [editing && `編集中の${editing}${unit}`, extra && `条件外の${label}1${unit}`].filter(Boolean);
+    count.textContent = [...active, summary].join("　") + (kept.length ? `（${kept.join("・")}を含む）` : "");
+    sync?.();
+  };
+  const filter = () => {reveal = null; update();};
+  search.oninput = event => {if (!event?.isComposing) filter();};
+  search.oncompositionend = filter;
+  for (const [field] of filters) field.onchange = filter;
+  reset.onclick = () => {
+    search.value = "";
+    for (const [field, initial] of filters) field.value = initial;
+    filter();
+    search.focus();
+  };
+  update();
+  return el("div", null, "directory-results", count, reset);
+}
 
 // One selected task for this record. Switching with an unsaved editor uses the same guard as leaving the page.
 function recordTasks(content, owner, kind, panels, initial, reload) {
@@ -320,6 +360,12 @@ function sameVisitActual(visit, values) {
 }
 
 // Use the field definitions for labels and links. Server field names never become selectors.
+// Match the staff register: empty is optional, whitespace alone is not an identifier.
+function staffLoginIssue(value) {
+  const login = value.trim(), length = [...login].length;
+  return value && (length < 3 || length > 254 || login.includes(" ")) ?
+    "Tailscale のログイン名は空白を入れずに3〜254文字で入力してください。" : "";
+}
 function recordIssueText(error, key, input, label) {
   if (error.code === "event_crosses_midnight") return error.message;
   if (error.code !== "invalid_fields") return error.message || "入力を確認してください。";
@@ -337,7 +383,8 @@ function recordIssueText(error, key, input, label) {
   if (key === "name" && input.id?.startsWith("hc-condition-") && registered) {
     return "同じ病名が登録済みか、既往歴にあります。既往歴の病名は「現在の病名に戻す」で戻せます。";
   }
-  if (key === "tailscale_login") return "空白を入れずに3〜254文字で入力してください。";
+  if (key === "tailscale_login") return staffLoginIssue(input.value) ||
+    "Tailscale のログイン名がほかの職員に登録されていないか確認してください。";
   if (key === "staff_id") return "担当する職員を選んでください。";
   if (key === "facility_id" && input.id?.startsWith("hc-organization-")) return "この施設は登録済みか、参照できません。機関の一覧を読み直してください。";
   if (key === "staff_ids") return "出席する職員が現在も選べるか確かめてください。";
@@ -348,16 +395,22 @@ function recordIssueText(error, key, input, label) {
   return !input.value?.trim() ? `${label}を入力してください。` : `${label}の長さと内容を確かめてください。`;
 }
 
-function formProblems(form) {
+function formProblems(form, jump = null) {
   const summary = el("div", null, "form-problems", {tabIndex: -1, role: "group"});
   summary.hidden = true;
   const heading = el("strong"), list = el("ul");
   summary.append(heading, list);
   const marked = new Map();
+  if (jump) jump.onclick = () => marked.values().next().value?.link.click();
   function count() {
     summary.hidden = !marked.size;
     heading.textContent = `入力を確認してください（${marked.size}か所）`;
     summary.setAttribute("aria-label", heading.textContent);
+    if (jump) {
+      jump.hidden = !marked.size;
+      jump.textContent = `入力エラー ${marked.size}か所`;
+      jump.setAttribute("aria-label", jump.textContent + "。先頭の項目に移動");
+    }
   }
   function unmark(input) {
     if (!marked.has(input)) return;
@@ -392,6 +445,14 @@ function formProblems(form) {
     clear();
     if (!problems.length) return false;
     for (const {input, text, prefix = ""} of problems) {
+      // One field can fail more than one rule. Keep every explanation under
+      // one target so fixing it leaves neither a stale link nor an orphaned hint.
+      const existing = marked.get(input);
+      if (existing) {
+        existing.message.textContent += " " + text;
+        existing.link.textContent += " " + text;
+        continue;
+      }
       const box = input.closest(".hc-field") || input.parentNode;
       const message = el("span", text, "field-problem"), original = input.getAttribute("aria-describedby");
       const id = `hc-issue-${++recordControlId}`;
@@ -399,14 +460,17 @@ function formProblems(form) {
       input.setAttribute("aria-invalid", "true");
       input.setAttribute("aria-describedby", [original, id].filter(Boolean).join(" "));
       box.classList.add("invalid"); box.append(message);
-      const link = el("button", prefix + text, "text-button", {type: "button"});
+      const panel = input.closest(".tabbed-panel");
+      const tab = panel && form.contains(panel) && panel.getAttribute("aria-labelledby");
+      const section = tab && document.getElementById(tab)?.textContent;
+      const link = el("button", (section ? `${section}　` : "") + prefix + text, "text-button", {type: "button"});
       link.onclick = () => {
         revealEditorField(input);
         input.focus({preventScroll: true});
         input.scrollIntoView({block: "center"});
       };
       const item = el("li", null, "", link);
-      list.append(item); marked.set(input, {box, item, message, original});
+      list.append(item); marked.set(input, {box, item, message, original, link});
     }
     count();
     summary.focus({preventScroll: true}); summary.scrollIntoView({block: "start"});
@@ -551,7 +615,8 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
     const text = dirty ? "未保存の入力があります。" : "";
     if (text !== message.textContent) message.textContent = text;
   });
-  const problems = formProblems(form);
+  const jump = arrange ? el("button", null, "text-button form-problem-jump", {type: "button", hidden: true}) : null;
+  const problems = formProblems(form, jump);
   form.append(problems.summary);
   if (groups) for (const [title, fields] of groups) {
     const set = el("fieldset", null, "hc-group"), grid = el("div", null, "hc-group-fields");
@@ -568,7 +633,7 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
   const syncRequirements = setFormRequirements(form, kind, keypersons, () => current);
   resetDraft();
   const save = el("button", record ? "保存" : createLabel, "button button-primary", {type: "submit"});
-  const actions = arrange ? el("div", null, "patient-create-actions", save, message) : null;
+  const actions = arrange ? el("div", null, "patient-create-actions", save, jump, message) : null;
   if (actions) form.append(actions);
   else form.append(save, message);
   form.addEventListener("change", event => {

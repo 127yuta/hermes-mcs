@@ -244,4 +244,4 @@ async function showOperations() {
   ], "holds", {label: "運用の対象", onSelect: key => {if (key === "requests") startRequests();}});
   box.replaceChildren(panels.node);
 }
-hcScreens.register("operations", {label: "運用", order: 90, show: () => showOperations(), available: () => opsAvailable(), listKind: "none"});
+hcScreens.register("operations", {label: "運用", order: 90, navGroup: "office", show: () => showOperations(), available: () => opsAvailable(), listKind: "none"});

@@ -1,0 +1,12 @@
+{
+  "category": "fixed",
+  "title": "職員と関係機関を検索中でも、登録した相手を一覧で確認",
+  "summary": "登録や変更の直後は、検索条件に合わない相手も一覧に残し、その人数や件数を表示します。条件を変えると通常の絞り込みに戻ります。",
+  "upgrade": "更新後にケアボードを開き直してください。新しい設定は不要です。",
+  "details": [
+    "日本語の変換を確定してから絞り込みます。検索条件を変えても、編集中の行は表示したままにします。",
+    "「検索条件をリセット」で職員は全員、関係機関は有効な機関だけを表示します。",
+    "事業所の関係機関一覧で連絡先を登録するときは、患者の「登録内容」から紐付けられることを案内します。"
+  ],
+  "refs": ["mcs/views/local_chat/staff.js", "mcs/views/local_chat/organizations.js", "mcs/views/local_chat/record_forms.js", "mcs/views/local_chat/homecare.js"]
+}

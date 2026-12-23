@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "稼働状況を再取得できないときもAPIキーの保存結果を表示",
+  "summary": "「LLM稼働状況」を開くと、AnthropicとOpenAIのキーの登録状態が分かります。保存後の稼働状況を取得できなくても、その画面に今回の保存結果が残ります。",
+  "upgrade": "更新後にケアボードを開き直してください。登録済みのキーを入力し直す必要はありません。",
+  "details": [
+    "稼働状況を再取得するまで、現在の登録状態が分からない提供元には登録や変更のボタンを表示しません。結果が届かなかった操作は、キーを再送せずに結果だけを照会できます。",
+    "「保存済み・接続未確認」は、このMacに保存して読み直せたことを示します。提供元への接続テストは行いません。送信条件や承認手順は変わりません。"
+  ],
+  "refs": ["mcs/views/local_chat/llm_status.js", "mcs/views/local_chat/llm_keys.js", "mcs/views/local_chat/office_status.js", "docs/guides/CLOUD_LLM.md"]
+}

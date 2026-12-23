@@ -128,6 +128,10 @@ async function checkPatientDirectory() {
   assert.match(content(visible()[3]), /MCS ID 104[\s\S]*患者情報/);
   assert.equal(list.querySelectorAll(".patient-room").length, 0, "no room shortcut on a directory row");
   assert.ok(visible().every(button => content(button).includes("患者情報")));
+  const activity = waiting => content(sandbox.patientChoice({...rows[0], activity: {latest_at: 1793664600, waiting}}, true));
+  assert.doesNotMatch(activity(0), /確認 0件/);
+  assert.match(activity(null), /確認件数不明[\s\S]*最終投稿/);
+  assert.match(activity(2), /確認 2件[\s\S]*最終投稿/);
   const select = filters.querySelector("select"), tabs = filters.querySelectorAll("button");
   const preview = (q, isComposing = false) => {search.value = q; return search.oninput({isComposing});};
   const ids = () => visible().map(b => b.dataset.patient);
@@ -163,6 +167,23 @@ async function checkPatientDirectory() {
     second.getBoundingClientRect = () => ({top: 620, bottom: 680, height: 60});
     const sidebar = byId("sidebar"), filters = byId("patient-filters");
     const layout = [sidebar.scrollHeight, sidebar.clientHeight, sidebar.scrollTop, filters.open];
+    filters.open = true;
+    const summary = document.createElement("summary");
+    filters.append(summary);
+    search.focus();
+    let stopped = false;
+    const escape = {key: "Escape", target: search, preventDefault() {}, stopPropagation() {stopped = true;}};
+    browser.listeners.keydown({...escape, isComposing: true});
+    assert.equal(filters.open, true);
+    assert.equal(stopped, false);
+    browser.listeners.keydown(escape);
+    assert.equal(filters.open, false);
+    assert.equal(stopped, true, "the drawer stays open when closing its filters from the search box");
+    assert.equal(document.activeElement, summary);
+    stopped = false;
+    browser.listeners.keydown(escape);
+    assert.equal(stopped, false, "a second Escape can close the drawer");
+    summary.remove(); second.focus();
     filters.open = true;
     sidebar.scrollHeight = 560; sidebar.clientHeight = 390;
     sidebar.scrollTop = 0;
@@ -230,6 +251,18 @@ async function checkPatientDirectory() {
   tabs.find(b => b.dataset.link === "ledger").onclick();
   await button(list, "検索を解除").onclick();
   assert.deepEqual(ids(), ["2"]);
+  const erase = byId("clear-patient-search");
+  preview("１０");
+  partial.checked = true;
+  preview("１０");
+  assert.equal(erase.hidden, false);
+  erase.focus();
+  await erase.onclick();
+  assert.equal(erase.hidden, true);
+  assert.equal(document.activeElement, search);
+  assert.equal(partial.checked, false);
+  assert.equal(select.value, "ledger");
+  assert.deepEqual(ids(), ["2"], "clearing the text keeps the linkage filter");
   select.value = "outside"; select.onchange();
   assert.deepEqual(visible().map(b => b.dataset.patient), ["3"]);
   assert.equal(tabs.find(b => b.dataset.link === "outside").getAttribute("aria-pressed"), "true");
@@ -438,6 +471,18 @@ async function checkPatientDirectory() {
   assert.equal(filters.children.length, 0, "buttons for the previous list cannot restore rejected rows");
   assert.match(content(list), /合成の再検索失敗/);
   sandbox.api = directoryApi;
+  // A server-only search has no full index. Its empty-state button and the
+  // clear button in the field must preserve exactly the same constraints.
+  for (const inField of [true, false]) {
+    search.value = "範囲外";
+    run("syncPatientIdOption()");
+    run("renderHcPatients")(rows.slice(2, 3), true, search.value, {selected: "ledger"});
+    assert.deepEqual(ids(), []);
+    await (inField ? erase : button(list, "検索を解除")).onclick();
+    assert.equal(search.value, "");
+    assert.deepEqual(ids(), ["2"], "keep the linkage selection after a remote clear");
+    assert.equal(document.activeElement, search);
+  }
   search.value = "失敗"; await run("loadHcPatients()");
   assert.equal(visible().length, 0, "a failed search does not leave selectable stale patients");
   assert.match(content(list), /合成の取得失敗/);

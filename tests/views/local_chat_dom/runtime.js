@@ -21,6 +21,7 @@ class Element {
   get firstChild() {return this.children[0];}
   get lastChild() {return this.children[this.children.length - 1] || null;}
   get nextElementSibling() {const siblings = this.parentNode?.children || []; return siblings[siblings.indexOf(this) + 1] || null;}
+  get previousElementSibling() {const siblings = this.parentNode?.children || []; return siblings[siblings.indexOf(this) - 1] || null;}
   remove() {if (!this.parentNode) return; this.parentNode.children = this.parentNode.children.filter(node => node !== this); this.parentNode = null; this.isConnected = false;}
   after(node) {if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(x => x !== node); const siblings = this.parentNode.children; node.parentNode = this.parentNode; reconnect(node); siblings.splice(siblings.indexOf(this) + 1, 0, node);}
   before(...nodes) {const siblings = this.parentNode.children; for (const node of nodes) {if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(x => x !== node); node.parentNode = this.parentNode; reconnect(node);} siblings.splice(siblings.indexOf(this), 0, ...nodes);}
@@ -61,6 +62,7 @@ class Element {
   matches(selector) {
     if (selector === "[name]") return this.name != null;
     if (selector.includes(", ")) return selector.split(", ").some(part => this.matches(part));
+    if (selector.endsWith("[open]")) return Boolean(this.open) && this.matches(selector.slice(0, -6));
     const attr = selector.match(/^(.*?)\[data-([a-z-]+)="([^"]*)"\]$/);
     if (attr) {
       const key = attr[2].replace(/-([a-z])/g, (_, c) => c.toUpperCase());
@@ -102,7 +104,7 @@ class StubEvent {
 }
 const nodes = new Map();
 const listeners = {};
-const document = {body: Object.assign(new Element("body"), {dataset: {}}), activeElement: null, addEventListener(type, handler) {(listeners[type] ||= []).push(handler);}, removeEventListener() {}, getElementById(id) {if (!nodes.has(id)) nodes.set(id, new Element("div")); return nodes.get(id);}, querySelectorAll: () => [], createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag), createTextNode: text => {const node = new Element("#text"); node.textContent = String(text); return node;}, createDocumentFragment: () => new Element("fragment")};
+const document = {body: Object.assign(new Element("body"), {dataset: {}}), activeElement: null, addEventListener(type, handler) {(listeners[type] ||= []).push(handler);}, removeEventListener(type, handler) {if (listeners[type]) listeners[type] = listeners[type].filter(callback => callback !== handler);}, getElementById(id) {if (!nodes.has(id)) nodes.set(id, new Element("div")); return nodes.get(id);}, querySelectorAll: () => [], createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag), createTextNode: text => {const node = new Element("#text"); node.textContent = String(text); return node;}, createDocumentFragment: () => new Element("fragment")};
 // Polls wait on timers the checks step by hand; dialogs answer what each check sets.
 const timers = [];
 function Option(text, value) {const option = new Element("option"); option.textContent = text; option.value = value; return option;}
