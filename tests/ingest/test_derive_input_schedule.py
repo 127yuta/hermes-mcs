@@ -160,9 +160,12 @@ def test_an_extraction_saved_in_a_lock_window_is_mapped_by_the_next_tick(store, 
     monkeypatch.setattr(writer_lock, "HOME", str(tmp_path))
     monkeypatch.setattr(writer_lock, "code_stamp", lambda: 1)
     (tmp_path / "data").mkdir(exist_ok=True)
-    windows = []
+    monkeypatch.setattr(run_derive, "_drain_may_wait", lambda now: False)
+    windows, real_sleep = [], time.sleep
 
     def window(seconds):
+        if seconds != run_derive.lock_yield_s:    # time.sleep is shared by the whole process
+            return real_sleep(seconds)
         windows.append(seconds)
         if len(windows) == 2:             # the first one after the medication walk
             _add_meds(store, 1)
@@ -170,7 +173,7 @@ def test_an_extraction_saved_in_a_lock_window_is_mapped_by_the_next_tick(store, 
     monkeypatch.setattr(run_derive.time, "sleep", window)
     fd = writer_lock.acquire_run_lock(str(tmp_path / "run.lock"))
     try:
-        # The clock stands at 1: 181 s into the run, with 269 s of work time left.
+        # The clock stands at 1, with 269 s of work time left.
         result = {"errors": [], "snapshot_reserve": "released"}
         run_derive.stage_derive(store, result, 300, config, llm_budget_cap=0, run_lock_fd=fd)
     finally:

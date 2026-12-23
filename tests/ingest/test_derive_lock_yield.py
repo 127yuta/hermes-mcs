@@ -1,4 +1,5 @@
 """Derive lets waiting writers in between its substages without losing the tick's own guarantees."""
+import calendar
 import os
 import sqlite3
 import time
@@ -15,10 +16,12 @@ import rollup_scan
 import run_check
 import run_derive
 import run_stage_budget
+import scheduled_jobs
 import writer_lock
 from extract_testkit import _ledger
 
 CFG = {"signals": {}}
+DRAIN_MAY_WAIT = run_derive._drain_may_wait
 
 
 @pytest.fixture
@@ -27,6 +30,8 @@ def derive(tmp_path, monkeypatch):
     monkeypatch.setattr(writer_lock, "code_stamp", lambda: 1)
     monkeypatch.setattr(writer_lock, "HOME", str(tmp_path))
     (tmp_path / "data").mkdir(exist_ok=True)
+    # the real wall clock must not decide whether a window opens
+    monkeypatch.setattr(run_derive, "_drain_may_wait", lambda now: False)
     path = str(tmp_path / "run.lock")
     fd = writer_lock.acquire_run_lock(path)
     seen = []
@@ -168,14 +173,62 @@ def test_an_input_saved_after_signals_is_evaluated_by_the_next_run(derive):
     assert following["input_changed"] is True and following["detectors_skipped"] == []
 
 
-@pytest.mark.parametrize("case", ["rival_may_still_wait", "reacquire_would_not_fit", "no_lock"])
-def test_the_lock_is_kept_when_a_window_could_cost_the_run(derive, case):
-    options = {"rival_may_still_wait": {"elapsed": 100.0},
+@pytest.mark.parametrize("case", ["drain_may_still_wait", "reacquire_would_not_fit", "no_lock"])
+def test_the_lock_is_kept_when_a_window_could_cost_the_run(derive, monkeypatch, case):
+    if case == "drain_may_still_wait":
+        monkeypatch.setattr(run_derive, "_drain_may_wait", lambda now: True)
+    options = {"drain_may_still_wait": {},
                "reacquire_would_not_fit": {"elapsed": 330.0},
                "no_lock": {"lock_fd": None}}[case]
     derive.run(**options)
     assert derive.seen == [name for name in ORDER if name != "window"]
     assert writer_lock.acquire_run_lock(derive.path) is None
+
+
+def test_windows_open_early_in_a_run_that_no_drain_started_with(derive):
+    derive.run(elapsed=20.0)
+    assert derive.seen == ORDER
+
+
+@pytest.mark.parametrize("elapsed, opens", [(100.0, False), (200.0, True)])
+def test_an_unreadable_drain_schedule_falls_back_to_the_runs_own_start(derive, monkeypatch, elapsed, opens):
+    monkeypatch.setattr(run_derive, "_drain_may_wait", DRAIN_MAY_WAIT)
+    monkeypatch.setattr(scheduled_jobs, "CRON_JOBS", [("MCS durable drain", "@hourly", "mcs_deep.sh")])
+    derive.run(elapsed=elapsed)
+    assert ("window" in derive.seen) is opens
+
+
+def _utc(hour, minute, second):
+    return calendar.timegm((2026, 10, 19, hour, minute, second))
+
+
+@pytest.mark.parametrize("schedule, now, waits", [
+    ("10,40 * * * *", _utc(5, 9, 59), False),
+    ("10,40 * * * *", _utc(5, 10, 0), True),
+    ("10,40 * * * *", _utc(5, 12, 40), True),
+    ("10,40 * * * *", _utc(5, 12, 41), False),
+    ("10,40 * * * *", _utc(5, 25, 0), False),
+    ("10,40 * * * *", _utc(5, 40, 0), True),
+    ("59 * * * *", _utc(6, 1, 30), True),              # across the hour
+    ("10 5 * * *", _utc(6, 10, 30), False),            # another hour's slot
+])
+def test_a_drain_may_wait_only_right_after_its_slot(monkeypatch, schedule, now, waits):
+    monkeypatch.setattr(scheduled_jobs, "CRON_JOBS", [
+        ("MCS unread check", "* * * * *", "mcs_check.sh"), ("MCS durable drain", schedule, "mcs_deep.sh")])
+    assert run_derive._drain_may_wait(now, time.gmtime) is waits
+
+
+@pytest.mark.parametrize("jobs", [
+    [], [("MCS durable drain", "10-40 * * * *", "mcs_deep.sh")], [("MCS durable drain", "75 * * * *", "mcs_deep.sh")],
+    [("MCS durable drain", "10 * * * 1", "mcs_deep.sh")]])
+def test_a_schedule_that_cannot_be_placed_on_the_clock_is_refused(monkeypatch, jobs):
+    monkeypatch.setattr(scheduled_jobs, "CRON_JOBS", jobs)
+    with pytest.raises(ValueError):
+        run_derive._drain_may_wait(_utc(5, 25, 0), time.gmtime)
+
+
+def test_the_shipped_drain_schedule_is_readable():
+    assert run_derive._drain_may_wait(time.time()) in (True, False)
 
 
 def test_the_rival_bound_covers_the_wait_of_a_run_started_together():

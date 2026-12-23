@@ -28,7 +28,8 @@ def test_realtime_limit_includes_batch_fallback(tmp_path, monkeypatch, batch_k, 
     monkeypatch.setattr(extract_llm, "run_pending", lambda ledger, **kw: (
         seen.append(kw) or {"done": 0, "failed": 0, "pids": []}))
     monkeypatch.setattr(extract_llm_resident, 'run_pending', extract_llm.run_pending)
-    monkeypatch.setattr(run_derive.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(run_derive, "_drain_may_wait", lambda now: False)
+    monkeypatch.setattr(run_derive, "lock_yield_s", 0)
     fd = writer_lock.acquire_run_lock(str(tmp_path / "run.lock"))
     with closing(_ledger(tmp_path)) as ledger, os.fdopen(fd, "rb"):
         result = {"errors": [], "realtime_ids": [1]}
