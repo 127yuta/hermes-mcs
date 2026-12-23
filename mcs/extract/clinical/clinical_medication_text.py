@@ -145,9 +145,40 @@ def medication_source_dose_unrecorded(body, surface, *, evidence=None, evidence_
         medication_attribute_source(body[span[0]:span[1]], body[span[1]:]), surface=surface))
 
 
+def _written_as_daily_total(wanted, prefix, tail):
+    """True when the words around an amount state it as the whole day's total, not one administration.
+
+    ``tail`` keeps the source's spaces, so 分3 7日分 is not read as 分37. A tablet count before
+    分N stays undecided: the same wording is used for the daily total and for one administration."""
+    if re.match(r"1日|一日", wanted):
+        return False  # the value itself already says it is a daily amount
+    if re.search(r"(?:(?<![0-9])1日|一日)(?:の)?(?:総量|合計|量)(?:は|が|で|として|:)?$"
+                 r"|(?<![0-9])日量(?:は|が|で|として|:)?$", prefix):
+        return True
+    counted = re.match(r"\s*[、,]?\s*(?:ずつ|(?:を\s*)?[1-9]\s*回(?!\s*(?:に\s*)?分))", tail)  # 1日に5mgを3回
+    if re.search(r"(?:(?<![0-9])1日|一日)(?:あたり|当たり|当り)(?:に|で|:)?$", prefix) and not counted:
+        return True
+    # 10月1日に15mgへ増量 is a calendar date, and 1日に15mgへ変更 may be one.
+    dated = re.match(r"\s*(?:を|へ|に|から|で)?\s*(?:増量|減量|変更|開始|再開|投与開始|処方)", tail)
+    if re.search(r"(?<![0-9月/十])(?:1日|一日)に$", prefix) and not counted and not dated:
+        return True
+    if (re.match(r"(?:1回|一回|毎回|各)", wanted)
+            or re.search(r"(?:1回|一回|毎回|各)(?:量)?(?:に|は|が|:)?(?:[0-9.]+(?:mg|μg|mcg|g))?$", prefix)):
+        return False
+    unit = re.search(r"[0-9](mg|μg|mcg|g|ml)?$", wanted)
+    if unit and unit[1] is None:  # a bare number takes the unit the source writes after it
+        written = re.match(r"\s*(mg|μg|mcg|g|ml)", tail)
+        unit, tail = written, tail[written.end():] if written else tail
+    joint = r"\s*(?:を|は)?\s*[、,(]?\s*"
+    if re.match(joint + r"(?:(?:1日|一日)\s*(?:に\s*)?)?[2-6]\s*回\s*(?:に\s*分け|分割|に\s*分割)", tail):
+        return True
+    return bool(unit and re.match(joint + r"(?:分\s*[2-6](?![0-9.]|日|週|錠|包|カプセル)|[2-6]\s*分割)", tail))
+
+
 def medication_attribute_supported(key, value, assertion, *, surface=None):
     """Check a supplied attribute against this drug's own assertion without dose conversions."""
-    source = re.sub(r"\s+", "", unicodedata.normalize("NFKC", assertion).casefold())
+    written = unicodedata.normalize("NFKC", assertion).casefold()
+    source = re.sub(r"\s+", "", written)
     denied = r"(?:は|が|も|を)?(?:(?:では|じゃ)(?:なく|ない|ありません)|せず|しない|しません|して(?:いない|いません))"
     if key == "dose" and medication_dose_unrecorded(assertion, surface=surface):
         return False
@@ -176,6 +207,9 @@ def medication_attribute_supported(key, value, assertion, *, surface=None):
             if (re.search(r"(?:mg|μg|mcg|g)$", wanted)
                     and re.match(r"(?:錠|カプセル)(?:を|は)?[0-9.]+(?:錠|カプセル)", suffix)):
                 continue  # The tablet strength is not its administered count or a multiplied dose.
+            tail = re.match(r"(?:\s*\S){%d}" % match.end(), written)
+            if _written_as_daily_total(wanted, prefix, written[tail.end():]):
+                continue
         return True
     if matches:
         return False
