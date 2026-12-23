@@ -6,6 +6,7 @@
   "details": [
     "「まとめ配信」の「全体検索」からも使えます。文字を入力していないときはCtrl+K（Macでは⌘K）で開けます。種類を選ぶと上位100件まで表示し、新しい順にも並べ替えられます。",
     "名前はひらがなとカタカナ、英数字は全角と半角を区別せずに探せます。空白で区切ると、すべての語に一致する記録に絞ります。",
+    "患者の背景、MCSの測定値、連携サマリー、未解消のシグナルも検索できます。患者名だけでは背景や測定値を一覧に出しません。家族の記載や過去の測定値を区別し、連携サマリーの最新の取得に失敗した場合は前回取得分と表示します。",
     "個別連絡は送信者と宛先の職員だけが検索できます。通知は本人宛てが対象です。閲覧専用の画面では台帳や連絡・タスクを検索しません。",
     "検索できなかった情報と確認できた範囲の件数を分けます。新しい検索語はURLや閲覧記録に残しません。検索による既読化や再解析はありません。"
   ],
@@ -18,6 +19,8 @@
     "mcs/ops/local_chat/local_chat_search.py",
     "mcs/ops/mcs_local_chat.py",
     "mcs/views/care_search_view.py",
+    "mcs/views/care_search_records.py",
+    "mcs/views/patient_context_view.py",
     "mcs/views/local_chat_view.py",
     "mcs/views/local_chat/search_all.js",
     "mcs/views/local_chat/summary.js",

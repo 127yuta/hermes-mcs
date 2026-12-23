@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import sqlite3
+import sys
 import time
 
+import care_search_records
 import followup_items
 import local_chat_view
 import notify_views
@@ -105,6 +107,47 @@ class SnapshotSearch:
             if not cursor:
                 break
 
+    def _signals(self):
+        """Use the latest state once for the whole snapshot, not a fresh scan for each room."""
+        import mcs_signals
+        from notify_render import signal_evidence, signal_label
+        from signal_store import signal_message_ids
+
+        if not self.rooms:
+            return
+        found = mcs_signals.current_open(self.view.db, limit=sys.maxsize)
+        if found["pipeline_last_run_at"] is None or found["errors"]:
+            self.results.problem("signals", "incomplete")
+        for signal in found["items"]:
+            self._check_time()
+            pid = signal["project_id"]
+            if pid not in self.rooms:
+                continue
+            # An older candidate can still refer to a since-withdrawn post. Check every citation,
+            # including ones that the single link on a card does not open.
+            if any(mid >= 2**63 or not self.visible_post(pid, mid) for mid in signal_message_ids(signal)):
+                self.results.problem("signals", "incomplete")
+                continue
+            mid, _ = signal_evidence(self.view.db, signal)
+            self.results.add("signals", title=signal_label(signal)[1:-1], text=signal.get("note") or "",
+                             names=(self.rooms[pid],), patient_name=self.rooms[pid], project_id=pid,
+                             message_id=mid, at=signal.get("detected_at"))
+
+    def _handoffs(self):
+        """Read only the comment the current patient's background card can display."""
+        scope = scope_temp.project_filter(self.view.db, self.rooms)
+        for pid, in self.view.db.execute("SELECT project_id FROM patients WHERE project_type='medical' "
+                                         "AND typeof(karte_id)='integer' AND karte_id>0" + scope):
+            self._check_time()
+            card = notify_views.karte_summary_status(self.view.db, pid)
+            failed = card["failed_at"] is not None
+            if failed or card["state"] not in ("present", "empty"):
+                self.results.problem("handoffs", "incomplete")
+            if card["comment"]:
+                self.results.add("handoffs", title="連携サマリー", text=card["comment"],
+                                 names=(self.rooms[pid],), patient_name=self.rooms[pid], project_id=pid,
+                                 at=card["updated_at"], last_obtained=failed)
+
     def _requests(self):
         scope = scope_temp.project_filter(self.view.db, self.rooms, "r.project_id")
         for row in self.view.db.execute(
@@ -190,12 +233,13 @@ class SnapshotSearch:
             sources["requests"] = self._requests
         if self.results.wants("summaries") and periodic_summary_view.enabled():
             sources["summaries"] = self._summaries
-        sources.update(registered=self._registered, drugs=self._drugs)
+        sources.update(handoffs=self._handoffs, signals=self._signals, registered=self._registered, drugs=self._drugs)
         self.deadline = time.monotonic() + EXTRA_SECONDS
         sql_deadline.stop_at(self.view.db, self.deadline)
         try:
             for source, collect in sources.items():
-                needs_rooms = self.results.group != "drugs" and self.results.group in sources
+                needs_rooms = self.results.group != "drugs" and (
+                    self.results.group in sources or self.results.group in care_search_records.SOURCES)
                 if not self.results.wants(source) and not (source == "rooms" and needs_rooms):
                     continue
                 self.results.include(source)
@@ -206,6 +250,11 @@ class SnapshotSearch:
                     self.results.problem(source, "interrupted" if "interrupted" in str(exc).lower() else "unavailable")
                     if source == "rooms" or not self.view.db.in_transaction:
                         self.deadline = 0
+            try:
+                care_search_records.search(self.view, self.rooms, self.results, self._check_time, self.visible_post)
+            except sqlite3.Error as exc:
+                for source in care_search_records.SOURCES:
+                    self.results.problem(source, "interrupted" if "interrupted" in str(exc).lower() else "unavailable")
         finally:
             sql_deadline.release(self.view.db)
         return coverage

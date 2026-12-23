@@ -277,6 +277,18 @@ async function checkSummaryScreen() {
     await tick(); await tick();
     assert.match(content(searchBox), /検索できた範囲では一致する記録がありません/);
     assert.match(content(searchBox), /検索できていない部分があります（取得が完了していない部屋2件、本文を取得できていない投稿3件、OCRで検索できない添付4件）。/);
+    const scopedCoverage = run("searchCoverageText");
+    const gaps = sandbox.searchAnswer.coverage;
+    assert.match(scopedCoverage(gaps, "attachment_ocr"), /OCRで検索できない添付4件/);
+    assert.doesNotMatch(scopedCoverage(gaps, "attachment_ocr"), /本文/);
+    assert.match(scopedCoverage(gaps, "chat"), /本文を取得できていない投稿3件/);
+    assert.doesNotMatch(scopedCoverage(gaps, "chat"), /OCR/);
+    const searchState = run("searchHitState");
+    assert.equal(searchState({source: "handoffs", last_obtained: true}), "最新の取得に失敗・前回取得分");
+    assert.equal(searchState({source: "measurements", historical: true}), "過去の記録");
+    assert.equal(searchState({source: "background", subject: "family"}), "家族");
+    assert.equal(searchState({source: "background", subject: "unspecified"}), "本人か家族か未判定");
+    assert.equal(searchState({source: "background", subject: "constructor"}), "対象未確認");
     sandbox.searchAnswer = searched({items: [], truncated: true, scan_interrupted: true,
       coverage: {range_complete: false, scan_interrupted: true}});
     await searchBox.querySelector("form").onsubmit({preventDefault() {}});

@@ -1673,15 +1673,13 @@ SEARCH_ALL_SECONDS = 2.0
 SEARCH_ALL_COVERAGE_SECONDS = 0.5
 
 
-def _measurements_panel(view, project, page, cfg):
-    """Source-bound measurement view for one authorized patient."""
+def verified_measurements(view, project, cfg, *, checkpoint=None):
+    """The measurement card and search use the same source, subject and correction checks."""
     import measurement_reader
 
-    now = view.meta["generated_at"]
     if not measurement_reader.patient_scope_valid(view.db, project):
-        return notify_views.patient_context_list(
-            view.db, project, "measurements", cfg=cfg or {}, since=None, now=now, measurement={})
-    raw = measurement_reader.read_measurements(view.db, project, cfg=cfg or {})
+        return {}
+    raw = measurement_reader.read_measurements(view.db, project, cfg=cfg or {}, checkpoint=checkpoint)
     coverage = raw.get("coverage") or {}
     proj_cov = raw.get("projection_coverage") or {}
     if coverage.get("reader_state") != "bounded" or coverage.get("scope_state") != "observed":
@@ -1697,14 +1695,23 @@ def _measurements_panel(view, project, page, cfg):
                 "project_id", "message_id", "state", "kind", "key", "name", "value", "unit", "condition",
                 "measured_on", "posted_at")}
             for item in raw.get("records") or []
-            if (item.get("state") in ("observed", "history")
+            if (item.get("project_id") == project and item.get("state") in ("observed", "history")
                 and item.get("subject") == "patient"
                 and item.get("verification") == "quote_supported")
         ]
         measurement = ({"project_id": project, "items": verified}
                        if verified else {"project_id": project, "items": [], "reason": "observations_unavailable"})
+    return measurement
+
+
+def _measurements_panel(view, project, page, cfg):
+    """Source-bound measurement view for one authorized patient."""
+    measurement = verified_measurements(view, project, cfg)
     rendered = notify_views.patient_context_list(
-        view.db, project, "measurements", cfg=cfg or {}, since=None, now=now, measurement=measurement)
+        view.db, project, "measurements", cfg=cfg or {}, since=None, now=view.meta["generated_at"],
+        measurement=measurement)
+    if not measurement:
+        return rendered
     all_items = rendered.get("items") or []
     src_items = measurement.get("items") or []
     for rendered_row, src_row in zip(all_items, src_items):

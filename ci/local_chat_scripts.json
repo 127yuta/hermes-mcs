@@ -4908,12 +4908,12 @@
     ],
     "app.js": [
      "api",
-     "channelIds",
-     "currentChannel",
      "focusSearchTarget",
+     "inCurrentChannel",
      "markBody",
      "scopeParams",
-     "state"
+     "state",
+     "subjectLabels"
     ],
     "panels.js": [
      "showView"
@@ -4922,6 +4922,9 @@
      "openRequestsPanel",
      "opsAvailable",
      "requestStatusLabel"
+    ],
+    "boot.js": [
+     "togglePatientContext"
     ],
     "record_forms.js": [
      "hasEditors",

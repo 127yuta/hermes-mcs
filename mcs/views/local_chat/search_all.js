@@ -7,11 +7,14 @@ const CARE_SEARCH_GROUPS = {
   visits: "訪問・予定", meetings: "会議", profiles: "患者情報", contacts: "患者の関係先", files: "写真・書類",
   prescriptions: "処方", records: "訪問記録", reports: "報告書", plans: "指導計画", work: "訪問業務",
   cooperation: "連携", coverage: "保険", adopted: "採用薬", requests: "MCSの依頼", followups: "確認事項",
-  summaries: "まとめ配信", registered: "MCS登録データ", facilities: "施設", organizations: "関係機関",
+  summaries: "まとめ配信", handoffs: "連携サマリー", background: "患者の背景", measurements: "MCSの測定値",
+  signals: "未解消のシグナル", registered: "MCS登録データ",
+  facilities: "施設", organizations: "関係機関",
   staff: "職員", events: "職員の予定", drugs: "薬剤辞書", screens: "画面・設定"
 };
 function careSearchGroups() {
-  const groups = ["chat", "rooms", "attachments", "attachment_ocr", "followups", "registered", "drugs", "screens"];
+  const groups = ["chat", "rooms", "attachments", "attachment_ocr", "followups", "registered", "drugs",
+    "handoffs", "signals", "background", "measurements", "screens"];
   if (hc.summary) groups.push("summaries");
   if (opsAvailable()) groups.push("requests");
   if (!hc.enabled || hc.readOnly) return groups;
@@ -166,10 +169,15 @@ function searchHitAction(item) {
     return () => openPatient(patient);
   }
   if (!project) return null;
-  if (source === "registered" || source === "requests") return async () => {
-    await openLinkedPatient(project);
-    if (!channelIds(currentChannel()).includes(project) || !scopeAllowsProject(project)) return;
+  if (["registered", "requests", "handoffs"].includes(source) ||
+      !message && ["signals", "background", "measurements"].includes(source)) return async () => {
+    const opening = openLinkedPatient(project);
+    const request = state.patientRequest;
+    await opening;
+    if (request !== state.patientRequest || !inCurrentChannel(project) || !scopeAllowsProject(project)) return;
     if (source === "registered") return showView("registered");
+    if (source === "signals" || source === "measurements") return showView(source);
+    if (source === "handoffs" || source === "background") return togglePatientContext({expand: true});
     return openRequestsPanel(state.project, item.status || "open", true);
   };
   if (message) return () => openLinkedMessage(project, message, null,
@@ -185,6 +193,10 @@ function searchHitDate(item) {
   return Number.isFinite(instant) ? postTime(instant / 1000) : "";
 }
 function searchHitState(item) {
+  if (item.source === "background" && item.subject) {
+    return Object.hasOwn(subjectLabels, item.subject) ? subjectLabels[item.subject] : "対象未確認";
+  }
+  if (item.last_obtained) return "最新の取得に失敗・前回取得分";
   if (item.voided) return "取消済み";
   if (item.historical) return "過去の記録";
   if (item.source_state === "stale") return "元の投稿に変更あり";
@@ -226,37 +238,41 @@ function searchHitRow(item, terms, follow) {
   return el("li", null, "", row);
 }
 
-function searchCoverageText(coverage) {
+function searchCoverageText(coverage, picked) {
   if (!coverage || coverage.range_complete) return "";
   const parts = [];
   if (coverage.scan_interrupted) parts.push("時間内に終わらなかった範囲");
   if (coverage.rooms_incomplete) parts.push(`取得が完了していない部屋${coverage.rooms_incomplete}件`);
-  if (coverage.body_unavailable) parts.push(`本文を取得できていない投稿${coverage.body_unavailable}件`);
-  if (coverage.ocr_skipped === "disabled") parts.push("添付OCRは設定で無効");
-  else if (coverage.ocr_skipped === "settings") parts.push("添付OCRの設定を確認できません");
-  else if (coverage.ocr_skipped) parts.push("添付OCRの記録を参照できません");
-  else if (coverage.ocr_pending) parts.push(`OCRで検索できない添付${coverage.ocr_pending}件`);
+  if (coverage.body_unavailable && picked !== "attachment_ocr") {
+    parts.push(`本文を取得できていない投稿${coverage.body_unavailable}件`);
+  }
+  if (picked !== "chat") {
+    if (coverage.ocr_skipped === "disabled") parts.push("添付OCRは設定で無効");
+    else if (coverage.ocr_skipped === "settings") parts.push("添付OCRの設定を確認できません");
+    else if (coverage.ocr_skipped) parts.push("添付OCRの記録を参照できません");
+    else if (coverage.ocr_pending) parts.push(`OCRで検索できない添付${coverage.ocr_pending}件`);
+  }
   return parts.length ? `検索できていない部分があります（${parts.join("、")}）。` : "";
 }
 
-function searchReadingNotes(data) {
+function searchReadingNotes(data, picked) {
   const notes = [];
   if (data.missing?.includes("ledger")) notes.push("患者台帳や連絡・タスクを読み込めませんでした。");
   if (data.missing?.includes("snapshot")) notes.push("MCSの公開データを読み込めませんでした。");
   if (data.operator_required) notes.push("操作者を選ぶと、連絡・タスクや自分宛ての通知も探せます。");
-  const coverage = searchCoverageText(data.coverage);
+  const coverage = searchCoverageText(data.coverage, picked);
   if (coverage) notes.push(coverage);
   for (const [key, description] of Object.entries({
     unavailable: "利用できません", interrupted: "時間内に検索を完了できませんでした",
-    incomplete: "未取得の情報があります", limited: "候補の一部を表示しています"
+    incomplete: "未取得または確認できない情報があります", limited: "候補の一部を表示しています"
   })) {
     const labels = data.groups.filter(g => g.problem === key).map(g => CARE_SEARCH_GROUPS[g.source]);
     if (labels.length) notes.push(labels.join("・") + "は" + description + "。");
   }
   return notes;
 }
-function searchResultSummary(data, count, retry) {
-  const notes = searchReadingNotes(data);
+function searchResultSummary(data, count, retry, picked) {
+  const notes = searchReadingNotes(data, picked);
   const interrupted = data.coverage?.scan_interrupted || data.groups.some(g => g.problem === "interrupted");
   const unavailable = data.groups.every(g => g.source === "screens" || g.problem === "unavailable") && notes.length;
   const total = count.toLocaleString("ja-JP") + "件";
@@ -441,7 +457,7 @@ function careSearchSection(current, close = null) {
       bySource.get(item.source).push(item);
     }
     const count = data.groups.reduce((n, g) => n + g.count, 0);
-    const pages = [searchResultSummary(data, count, () => shown() && search())];
+    const pages = [searchResultSummary(data, count, () => shown() && search(), picked)];
     const all = picked === "all";
     if (all && bySource.size > 1) {
       const chips = el("div", null, "search-filters", {role: "group", "aria-label": "結果の種類で絞り込む"});
@@ -468,9 +484,7 @@ function careSearchSection(current, close = null) {
     if (picked === "all") return data;
     const group = data.groups.find(g => g.source === picked);
     if (!group || group.more || group.problem || data.missing?.length) return null;
-    const coverage = (picked === "chat" || picked === "attachment_ocr") && data.coverage ? {...data.coverage} : null;
-    if (coverage && picked === "chat") {delete coverage.ocr_skipped; delete coverage.ocr_pending;}
-    if (coverage && picked === "attachment_ocr") delete coverage.body_unavailable;
+    const coverage = picked === "chat" || picked === "attachment_ocr" ? data.coverage : null;
     return {items: data.items.filter(item => item.source === picked), groups: [group], coverage};
   }
   async function search(reuse = false) {

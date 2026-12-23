@@ -61,11 +61,11 @@ $("timeline-panel").addEventListener("focusin", ({target}) => {
   if (target.matches("textarea, .summary-rail button")) target.scrollIntoView({block: "nearest", inline: "nearest"});
 });
 $("skip-main").onclick = () => $("timeline-panel").focus();
-function togglePatientContext() {
+function togglePatientContext({expand = false} = {}) {
   const context = $("patient-context");
   const details = context.querySelector(".context-records");
-  if (details?.dataset.compact) {
-    details.open = !details.open;
+  if (details && (expand || details.dataset.compact)) {
+    details.open = expand || !details.open;
     if (!details.open) return;
   }
   const target = context.querySelector(".context-brief, summary, button") || context;

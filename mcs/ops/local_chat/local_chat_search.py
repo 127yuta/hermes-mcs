@@ -5,6 +5,7 @@ import sqlite3
 from urllib.parse import parse_qs, unquote
 
 import care_search
+import care_search_records
 import care_search_view
 import homecare_search
 import local_chat_homecare as hc
@@ -12,7 +13,7 @@ from mcs_view import View
 
 HEADER = "X-MCS-Search"
 SNAPSHOT = frozenset({"chat", "attachment_ocr", "rooms", "summaries", "registered", "followups", "requests",
-                      "attachments", "drugs"})
+                      "attachments", "drugs", "signals", "handoffs", *care_search_records.SOURCES})
 
 
 def _request(query, headers, user, *, resident):
