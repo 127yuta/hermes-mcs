@@ -414,6 +414,7 @@ function historyPages(list, first, render, fetchPage, label, current, reload = n
 // ---------- Screens ----------
 // Each screen takes a turn when it starts; a screen whose answer comes back after another one started draws nothing,
 // and a save made on a screen refreshes or moves on only while that screen is still the one shown.
+const hcViewReads = sectionRuntime(hc, "view");
 function hcScreen() {
   // Navigation closes the drawer. A later paint of this screen must not
   // interrupt a search that the reader has opened in the meantime.
@@ -421,9 +422,10 @@ function hcScreen() {
   return hcTurn();
 }
 function hcTurn() {
-  const turn = ++hc.view;
+  const {current, signal} = hcViewReads.begin();
   hc.patientIdentity = null;
-  return () => turn === hc.view;
+  // Only reads tied to this view opt into cancellation. Writes keep their receipts.
+  return Object.assign(current, {signal});
 }
 function hcMain(...nodes) {const page = el("div", null, "hc-page"); hc.page = page; page.append(...(hc.notice ? [noticeBar()] : []), ...nodes); shell.main(page);}
 function focusOperator() {
@@ -900,7 +902,7 @@ function patientScopeDenied(error) {
   return ["bad_scope", "project_not_allowed"].includes(error?.code);
 }
 function invalidatePatient() {
-  ++hc.view;
+  hcViewReads.cancel();
   hc.patientIdentity = hc.patientSection = hc.infoProject = hc.notice = null;
   stopPatientReads();
   hc.patient = null; closeDetail(); markPatient(null);
@@ -2518,7 +2520,7 @@ async function refreshAssignments() {
   if (!resolved) scopeNote("担当範囲を確認できませんでした。「更新」で読み直してください。");
   const redraw = () => setScreen(hc.mode, hc.mode === "patients" && hc.patient != null ? {patient: hc.patient} : {});
   if (preserveEditors(hc.page, redraw, "担当範囲")) {
-    ++hc.view;
+    hcViewReads.cancel();
     stopPatientReads();
     if (hc.mode === "patients") await loadHcPatients();
   } else await redraw();

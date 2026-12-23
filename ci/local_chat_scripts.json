@@ -3095,6 +3095,7 @@
     "hcScreen",
     "hcScreens",
     "hcTurn",
+    "hcViewReads",
     "historyCard",
     "historyPages",
     "initHomecare",
@@ -3276,6 +3277,7 @@
      "reviewAction",
      "rowTable",
      "screenChanged",
+     "sectionRuntime",
      "setModal",
      "shortDate",
      "tabs"
@@ -3471,7 +3473,8 @@
    },
    "needs_at_load": {
     "ui_kit.js": [
-     "screenChanged"
+     "screenChanged",
+     "sectionRuntime"
     ],
     "staff.js": [
      "showStaff"
