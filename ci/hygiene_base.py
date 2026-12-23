@@ -4,13 +4,23 @@ import re
 import subprocess
 
 from agent_control import same_repository
+from ci_scope import merge_problem
 from pr_branch_sync import GitHubError, gh_api
 
 
-def comparison_target(env, api=gh_api):
-    """Use the event's base, or the current base of the exact PR being tested."""
+def merged_base(env, cwd=None):
+    """The base commit GitHub merged the PR into. The event's base.sha can be older."""
+    parents = subprocess.check_output(["git", "rev-list", "--parents", "-n", "1", "HEAD"], cwd=cwd, text=True).split()
+    problem = merge_problem(parents, env["PR_HEAD_SHA"])
+    if problem:
+        raise ValueError(problem)
+    return parents[1]
+
+
+def comparison_target(env, api=gh_api, *, cwd=None):
+    """Use the merged base, or the current base of the exact PR being tested."""
     if env["GITHUB_EVENT_NAME"] == "pull_request":
-        target = env["PR_BASE_SHA"]
+        target = merged_base(env, cwd)
     elif env["GITHUB_EVENT_NAME"] == "workflow_dispatch":
         number = env.get("PR_NUMBER")
         if not number:
@@ -33,7 +43,7 @@ def comparison_target(env, api=gh_api):
 
 
 def merge_base(env, api=gh_api, *, cwd=None):
-    target = comparison_target(env, api)
+    target = comparison_target(env, api, cwd=cwd)
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=cwd, text=True).strip()
     if head != env["GITHUB_SHA"]:
         raise ValueError("the checkout does not match the workflow commit")

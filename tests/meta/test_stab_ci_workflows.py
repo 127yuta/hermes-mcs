@@ -1,5 +1,6 @@
 """CI workflow guards: bounded jobs, complete failure output, a weekly run
 and a macOS lane."""
+import importlib.util
 import os
 import re
 import subprocess
@@ -147,7 +148,7 @@ def test_documentation_drift_is_checked_in_independent_fast_lane():
     assert "persist-credentials: false" in hygiene and ": write" not in hygiene
     resolver = setup.split("      - name: resolve hygiene merge base\n", 1)[1]
     assert "id: comparison" in resolver and DOCS_EVENTS in resolver
-    assert "PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}" in resolver
+    assert "PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}" in resolver
     assert "PR_NUMBER: ${{ inputs.pr_number || '' }}" in resolver
     assert "DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}" in resolver
     assert "GH_TOKEN: ${{ inputs.pr_number && github.token || '' }}" in resolver
@@ -186,7 +187,10 @@ def test_fast_hygiene_step_checks_against_the_merge_base(tmp_path, generator_exi
     base = git("rev-parse", "HEAD")
     git("checkout", "-q", "-b", "pr")
     git("commit", "-q", "--allow-empty", "-m", "pr")
-    env = {"PATH": os.environ["PATH"], "PR_BASE_SHA": base, "GITHUB_EVENT_NAME": "pull_request",
+    head = git("rev-parse", "HEAD")
+    git("checkout", "-q", "--detach", base)
+    git("merge", "-q", "--no-ff", "-m", "merge ref", head)
+    env = {"PATH": os.environ["PATH"], "PR_HEAD_SHA": head, "GITHUB_EVENT_NAME": "pull_request",
            "GITHUB_SHA": git("rev-parse", "HEAD")}
     output = subprocess.check_output([sys.executable, str(ROOT / "ci/hygiene_base.py")],
                                      cwd=tmp_path, env=env, text=True)
@@ -196,6 +200,53 @@ def test_fast_hygiene_step_checks_against_the_merge_base(tmp_path, generator_exi
                             capture_output=True, text=True)
     assert result.returncode == generator_exit, result.stdout + result.stderr
     assert (tmp_path / "args").read_text().split() == [*arguments, base]
+
+
+@pytest.mark.parametrize("pr_touches_tables", [False, True])
+def test_hygiene_blames_a_pr_only_for_its_own_change_after_main_moved(tmp_path, pr_touches_tables):
+    spec = importlib.util.spec_from_file_location("update_readme_base", ROOT / "scripts/development/update_readme.py")
+    update_readme = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(update_readme)
+    doc = tmp_path / "docs/development/DEVELOPMENT.md"
+    doc.parent.mkdir(parents=True)
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t",
+                               "-c", "user.email=t@example.invalid", *args],
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(message, table=None):
+        if table:
+            doc.write_text(f"<!-- BEGIN GENERATED:modules -->\n{table}\n<!-- END GENERATED:modules -->\n")
+        git("add", ".")
+        git("commit", "-q", "--allow-empty", "-m", message)
+        return git("rev-parse", "HEAD")
+
+    def resolve(head):
+        return subprocess.run([sys.executable, str(ROOT / "ci/hygiene_base.py")], cwd=tmp_path,
+                              env={"PATH": os.environ["PATH"], "GITHUB_EVENT_NAME": "pull_request",
+                                   "PR_HEAD_SHA": head, "GITHUB_SHA": git("rev-parse", "HEAD")},
+                              capture_output=True, text=True)
+
+    git("init", "-q", "-b", "main")
+    opened_on = commit("base", "old")
+    main = commit("main-sync rewrites the table", "new")
+    git("checkout", "-q", "-b", "pr", opened_on)
+    head = commit("pr", "edited by the pr" if pr_touches_tables else None)
+
+    # The branch itself is not what GitHub merged: stop instead of guessing a base.
+    refused = resolve(head)
+    assert refused.returncode != 0 and refused.stdout == ""
+    assert "not a pull_request merge commit" in refused.stderr
+
+    git("checkout", "-q", "--detach", main)
+    git("merge", "-q", "--no-ff", "-X", "theirs", "-m", "merge ref", head)
+    assert resolve(main).returncode != 0  # a merge of some other head
+    resolved = resolve(head)
+    assert resolved.stdout == f"base={main}\n", resolved.stderr
+    # The decision update_readme.py --check --base makes about the resolved base.
+    touched = update_readme.touched_dev_blocks(doc.read_text(), git("show", f"{main}:docs/development/DEVELOPMENT.md"))
+    assert touched == (["modules"] if pr_touches_tables else [])
 
 
 def test_main_sync_keeps_its_push_key_on_main_and_never_runs_pr_code():
