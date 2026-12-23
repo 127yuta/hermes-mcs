@@ -341,6 +341,17 @@ def test_key_save_rejects_env_edit_after_review_check_and_accepts_fresh_review(k
     assert env.read_text().startswith(concurrent_edit)
 
 
+def test_key_save_rejects_contended_edit_lock_without_writing(key_board):
+    h, root = key_board
+    env = root / ".env"
+    preview = _post(h, keys.PREVIEW, {"provider": "openai"})
+    with api_key_setup._env_edit_lock(env):
+        result = _post(h, keys.SAVE, _confirmation(preview))
+        assert result["state"] == "rejected"
+        assert not env.exists()
+    assert _post(h, keys.RESULT, {"provider": "openai", "ticket": preview["ticket"]}) == result
+
+
 @pytest.mark.parametrize("stage", ["file_during_write", "config_during_write", "config_after_replace"])
 def test_key_save_distinguishes_pre_and_post_replacement_conflicts(key_board, monkeypatch, stage):
     h, root = key_board
