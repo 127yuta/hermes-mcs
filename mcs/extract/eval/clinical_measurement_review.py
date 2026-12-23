@@ -104,15 +104,24 @@ def _current(text, span):
             and not ambiguous_patient_context(text, span[0]))
 
 
-def _report_context(match):
-    """Resolve the outer report before treating any quoted comma as a sentence break."""
-    text = match.string
-    reference = REPORT_REFERENCE.match(text, match.start("ref"))
-    if not received_report(text, reference, match.end("tail")):
-        return " " * len(match[0])
-    # Close the final assertion even when its predicate ends at the closing quote.
-    end = match.end("quote" if match["quote"] else "plain") - match.start()
-    return match[0][:end] + "。" + " " * (len(match[0]) - end - 1)
+def _report_context(text):
+    """Preserve source offsets and exclude receipt times from the measured values."""
+    parts, start = [], 0
+    for match in _REPORTED_CLAUSES.finditer(text):
+        reference = REPORT_REFERENCE.match(text, match.start("ref"))
+        received = received_report(text, reference, match.end("tail"))
+        if not received:
+            parts.extend((text[start:match.start()], " " * len(match[0])))
+            start = match.end()
+            continue
+        # Close the assertion at the quote. Only the digits of the confirmed
+        # outer predicate belong to a clock (e.g. 14:20), never the next clause.
+        end = match.end("quote" if match["quote"] else "plain")
+        parts.extend((text[start:end], "。", " " * (match.end() - end - 1),
+                      re.sub(r"\d", " ", received[0])))
+        start = received.end()
+    parts.append(text[start:])
+    return "".join(parts)
 
 
 def _read(text, key, match, name):
@@ -237,7 +246,7 @@ def review_vitals(body, vitals):
     # Unconfirmed quotations cannot supply a reading or compete with a
     # reading outside the quote. Preserve offsets for units, owner and time.
     if vitals and ("との" in text or "という" in text):
-        text = _REPORTED_CLAUSES.sub(_report_context, text)
+        text = _report_context(text)
     context = text
     if vitals:
         # Split independent predicates (体温は誤り、脈拍は正しい) before

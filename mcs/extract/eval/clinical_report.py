@@ -9,21 +9,29 @@ REPORT_REFERENCE = re.compile(rf"(?:との|という)(?:{RECORD}|連絡)")
 CONJUNCTION = r"(?:が|けど|けれど(?:も)?|ので|ため|から)"
 # Require punctuation after a conjunction, so のでしょうか cannot end a received report.
 CLAUSE_BREAK = rf"(?:{CONJUNCTION}[ \t　]*)?[、,，]"
+# A receipt time belongs to the outer predicate, not to the quoted measurement.
+# Never skip free text that could contain a negation, a plan or a different report.
+_HOUR = r"(?:[01０１]?\d|[2２][0-3０-３]|午[前後](?:[0０]?\d|[1１][0-2０-２]))"
+_CLOCK = rf"{_HOUR}(?:時(?:[0-5０-５]?\d分|半)?|[:：][0-5０-５]\d)(?:頃|ごろ)?"
+_RECEIVED_AT = (rf"(?:[ \t　]{{0,4}}(?:(?:つい)?(?:先ほど|先程|さきほど)|今しがた|たった今"
+                rf"|(?:本日|今日)(?:{_CLOCK})?|{_CLOCK})に?[ \t　]{{0,4}})?")
 _REPORT_RECEIVED = re.compile(
     r"\s*(?:です|でした|だ|だった"
-    r"|(?:が|は|も)?(?:あり(?:ました|ます)?|あった|届(?:いた|きました|いてい(?:る|ます))|入(?:った|りました|ってい(?:る|ます)))"
-    r"|(?:を|は|も)?(?:受け(?:た|ました|てい(?:る|ます))|(?:受領|確認)(?:した|しました|済み(?:です)?)))"
+    rf"|(?:が|は|も)?{_RECEIVED_AT}(?:あり(?:ました|ます)?|あった|届(?:いた|きました|いてい(?:る|ます))|入(?:った|りました|ってい(?:る|ます)))"
+    rf"|(?:を|は|も)?{_RECEIVED_AT}(?:受け(?:た|ました|てい(?:る|ます))|(?:受領|確認)(?:した|しました|済み(?:です)?)))"
     rf"\s*(?:$|{CLAUSE_BREAK}\s*)")
 _REPORT_NOUN = re.compile(rf"(?P<same>{REFERENCE_PREFIX})?(?:報告|連絡)")
 STOPS = "。!?！？;；\n"
 STATEMENT = re.compile(rf"[^{STOPS}\s][^{STOPS}]*[?？]?")
 # 間違いなく asserts, and 訂正印 is a seal. Neither corrects anything by itself.
 _WITHDRAWN = re.compile(r"取り?消|とりけ|撤回|白紙|見送|取り?やめ|とりやめ|誤記|訂正(?!印)|誤り|間違(?!いなく)|実際に?は")
+_DONE = r"(?:済み?|ずみ)"
 _UNCONFIRMED = re.compile(
-    r"\s*(?:し|する?|され|い|って)?(?:は|が|を)?(?:では|じゃ|して|て)?"
+    rf"\s*(?:し|する?|され|い|って)?{_DONE}?(?:は|が|を)?(?:では|じゃ|して|て)?"
     r"(?:ない|ません|ありません|いない|いません|不要|予定|検討|未定|かどうか|かもしれ|(?:です|でした|ます|ました)か"
     r"|ください|下さい|ほしい|欲しい|お願い|依頼|よう(?:に|お願い|依頼))")
 _WITHDRAWAL_END = (r"(?:い?(?:です|でした|である|だ|だった)?|する|(?:し|いたし|され)(?:ます|ました|た|ている|ています)?"
+                   rf"|し?{_DONE}(?:です|でした|である|だ|だった)?"
                    r"|った|っていま(?:す|した)|があり(?:ます|ました))")
 _ATTRIBUTED_WITHDRAWAL = re.compile(
     rf"{_WITHDRAWAL_END}[ \t　]*(?:[」』][ \t　]*)?(?:[、,][ \t　]*)?(?:{REPORT_REFERENCE.pattern}|の(?:報告|連絡))")

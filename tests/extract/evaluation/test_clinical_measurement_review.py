@@ -33,6 +33,21 @@ class VitalComparison(unittest.TestCase):
         pressure = "「血圧１３２／８０mmHg」との報告はありません。本人の血圧132/80mmHg。"
         self.assertEqual(review_vitals(pressure, {"sbp": 132, "dbp": 80})[0].decision, "supported")
 
+    def test_received_time_does_not_supply_a_second_measurement(self):
+        quote = "「本人の体温36.5℃」との報告"
+        for tail in ("が先ほど届きました。", "を先程受けました。", "が本日午後2時半ごろありました。",
+                     "が14:20に入りました。", "を９：３０に確認しました。"):
+            with self.subTest(tail=tail):
+                body = quote + tail + "『本人の脈拍70回/分』との連絡も今しがたありました。"
+                reviews = review_vitals(body, {"bt": 36.5, "hr": 70})
+                self.assertEqual([(v.key, v.decision) for v in reviews], [("bt", "supported"), ("hr", "supported")])
+                self.assertFalse(review_vitals(body, {}))
+        for tail in ("が先ほど届きませんでした。", "を先ほど受けたか確認中です。", "が14:20に届いたら確認します。",
+                     "が14:20に届きましたか？", "が14:20に届きました。その報告は撤回済みです。",
+                     "が14:20に届きましたが、本人の体温37.5℃。", "が25:80に届きました。"):
+            with self.subTest(tail=tail):
+                self.assertEqual(review_vitals(quote + tail, {"bt": 36.5})[0].decision, "hold")
+
     def test_bare_withdrawal_applies_only_immediately_after_the_report(self):
         for gap in ("", "食事を終えました。"):
             report = "体温36.5℃。" + gap + "「体温は誤り」との報告がありましたが、"

@@ -47,6 +47,9 @@ _CHANGE_CONDITION = re.compile(
     r"(?:(?:変化|異変)(?:が|は)?(?:あれば|あったら|あった(?:場合|とき|時)(?:は|には)?)"
     r"|(?:変わっ|悪化し|急変し)(?:たら|た(?:場合|とき|時)(?:は|には)?))"
     r"[、, \t　]*(?:至急|すぐに?)?ご?")
+# Only separate a completed finding from the next requested action here.
+# Do not add telephone calls to extraction hints or count a missed request.
+_CHANGE_REQUESTS = (*requests._REQUEST_CUES.values(), re.compile(rf"お?電話{requests._REQUEST_DIRECT}"))
 _CONFIRMED_RESOLUTION = re.compile(
     rf"\s*(?:を|が|は)?確認(?:しました|した|できました|できた|済み(?:です)?)\s*"
     rf"(?=$|{reports.CLAUSE_BREAK}|(?:[」』]\s*)?{reports.REPORT_REFERENCE.pattern})")
@@ -179,8 +182,7 @@ def _observation_axes(body, start, end):
             # A condition can govern both findings (発熱があるが咳はない場合).
             # Split only an independent change trigger directly tied to a request.
             condition = _CHANGE_CONDITION.match(body, link.end(), limit)
-            if not condition or not any(cue.match(body, condition.end(), limit)
-                                        for cue in requests._REQUEST_CUES.values()):
+            if not condition or not any(cue.match(body, condition.end(), limit) for cue in _CHANGE_REQUESTS):
                 return axes[0], "conditional"
         if axes[1] in ("current", "past"):
             return axes
