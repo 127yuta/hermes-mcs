@@ -132,6 +132,7 @@
     "tabs",
     "timeFormats",
     "waitingBand",
+    "watchActionFocus",
     "watchVisibleArea",
     "workspaceFetch",
     "workspaceRequest"
@@ -4881,7 +4882,8 @@
      "postTime",
      "reviewAction",
      "reviewField",
-     "setModal"
+     "setModal",
+     "watchActionFocus"
     ],
     "app.js": [
      "api",
