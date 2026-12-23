@@ -15,39 +15,51 @@ const LLM_CLOUD_STOPS = new Map([
   ["account_suspected", "アカウントの確認待ち"], ["pricing_unverified", "料金の確認が必要"], ["circuit_open", "一時停止"],
 ]);
 
+function llmTimestamp(n) {
+  return Number.isFinite(n) && n > 0 && n < 253402300800;
+}
+
+// Provider details and totals must show the same outcomes, including missing observations.
+function llmActivityBreakdown(sample, now, counts) {
+  const outcomes = [["responded", "応答"], ["failed", "失敗"], ["not_sent", "未送信"], ["unknown", "結果不明"]];
+  if (!llmTimestamp(sample?.at) || !llmTimestamp(now) || sample.at > now ||
+      !outcomes.every(([key]) => Number.isSafeInteger(counts?.[key]) && counts[key] >= 0)) return null;
+  const lines = el("div", null, "ai-progress-reasons llm-activity-counts");
+  let total = 0;
+  for (const [key, text] of outcomes) {
+    total += counts[key];
+    if (counts[key] || (key === "responded" || key === "failed") && !sample.partial) {
+      lines.append(el("span", text + " " + counts[key] + "件", key !== "responded" && counts[key] ? "ai-progress-warning" : ""));
+    }
+  }
+  return {lines, total};
+}
+
 function llmActivityMetric(label, sample, now, endpoint) {
   const heading = el("div", null, "ai-progress-heading", el("b", label));
   const panel = el("div", null, "ai-progress-metric", heading);
-  const counts = sample?.counts, keys = ["responded", "failed", "not_sent", "unknown"];
-  const valid = n => Number.isFinite(n) && n > 0 && n < 253402300800;
+  const counts = sample?.counts, breakdown = llmActivityBreakdown(sample, now, counts);
   const down = endpoint?.down_since, success = endpoint?.last_success;
-  const outage = valid(down) && down <= now && (!valid(success) || success <= down);
+  const outage = llmTimestamp(down) && down <= now && (!llmTimestamp(success) || success <= down);
   if (outage) {
     heading.append(chip("接続障害の記録", "warn"));
     panel.append(el("div", postTime(down) + "以降の復旧記録なし", "ai-progress-warning"));
-  } else if (valid(success) && success <= now) {
+  } else if (llmTimestamp(success) && success <= now) {
     panel.append(el("div", "最終成功 " + postTime(success), "hc-note"));
   }
-  if (!valid(sample?.at) || !valid(now) || sample.at > now ||
-      !keys.every(key => Number.isSafeInteger(counts?.[key]) && counts[key] >= 0)) {
+  if (!breakdown) {
     panel.append(el("div", "24時間の集計は" + acquisitionLabel("not_fetched") + "です。", "hc-quiet"));
     return panel;
   }
-  const total = keys.reduce((sum, key) => sum + counts[key], 0);
+  const {total} = breakdown;
   const stale = now - sample.at > 3600;
   const verdict = stale ? "古い集計" : sample.partial ? "一部集計" :
     counts.responded ? "応答あり" : counts.failed ? "通信失敗" : total ? "応答記録なし" : "通信記録なし";
   if (!outage || stale || sample.partial) {
     heading.append(chip(verdict, stale || sample.partial || counts.failed && !counts.responded ? "warn" : counts.responded ? "done" : ""));
   }
-  const lines = el("div", null, "ai-progress-reasons llm-activity-counts");
-  for (const [key, text] of [["responded", "応答"], ["failed", "失敗"], ["not_sent", "未送信"], ["unknown", "結果不明"]]) {
-    if (counts[key] || (key === "responded" || key === "failed") && !sample.partial) {
-      lines.append(el("span", text + " " + counts[key] + "件", key !== "responded" && counts[key] ? "ai-progress-warning" : ""));
-    }
-  }
-  if (lines.children.length) panel.append(lines);
-  if ((!valid(success) || success > now || outage) && valid(counts.last_response_at)) {
+  if (breakdown.lines.children.length) panel.append(breakdown.lines);
+  if ((!llmTimestamp(success) || success > now || outage) && llmTimestamp(counts.last_response_at)) {
     panel.append(el("div", "最終応答 " + postTime(counts.last_response_at), "hc-note"));
   }
   panel.append(el("div", postTime(sample.at) + " 集計" + (sample.partial ? "（一部のみ）" : ""), "hc-quiet"));
@@ -63,13 +75,20 @@ function llmPolicySummary(policy) {
   if (continuing.length) rows.push(["処理中の患者コンテキスト", "開始時の送信先を継続する場合あり ・ " + continuing.join(" ・ ")]);
   if (running.length) rows.push(["患者コンテキスト", "再開は停止。実行中の処理に限り送信の可能性あり ・ " + running.join(" ・ ")]);
   if (targets.length || continuing.length || running.length) {
-    const scope = policy.scope_count == null ? "全部屋" + (policy.excluded_count ? "から" + policy.excluded_count + "室を除外" : "")
-      : policy.scope_count + "室を指定";
-    rows.push(["設定上の範囲", scope]);
+    const {scope_count: included, excluded_count: excluded} = policy;
+    const count = n => Number.isSafeInteger(n) && n >= 0;
+    // An exclusion is a configured room ID, not a count of current rooms or patients.
+    const scopeKnown = count(excluded) && (included === null || count(included));
+    if (scopeKnown) {
+      const scope = included === null ? (excluded ? "除外設定のない全チャットルーム" : "すべてのチャットルーム")
+        : (excluded ? "除外後の" : "指定した") + included + "室";
+      rows.push(["MCSの送信範囲", scope]);
+      if (excluded) rows.push(["除外指定", "部屋ID " + excluded + "件"]);
+    } else rows.push(["MCSの送信範囲", acquisitionLabel("not_fetched")]);
     const routeLabels = new Map([["patient_context", "患者コンテキスト"], ["reextract", "過去の投稿の再解析"],
       ["semantic_backlog", "意味解析の未処理分"]]);
     if (targets.length) rows.push(["新規処理の用途", (policy.routes || []).map(key => routeLabels.get(key)).filter(Boolean).join("・")]);
-    if (Number.isSafeInteger(policy.semantic_count) && policy.semantic_count !== policy.scope_count) {
+    if (scopeKnown && count(policy.semantic_count) && (included === null || policy.semantic_count < included)) {
       rows.push(["意味解析の範囲", "うち" + policy.semantic_count + "室"]);
     }
   }
@@ -102,11 +121,11 @@ function llmProviderLine(data, name, controls) {
   const line = el("div", null, "llm-provider", tags);
   if (!data.stops) line.append(chip("停止状況を確認できません", "warn"));
   else if (stop) line.append(chip(LLM_CLOUD_STOPS.get(stop) || "停止を確認", "warn"));
-  if (counts) {
-    const text = "応答 " + counts.responded + "件・失敗 " + counts.failed + "件";
-    line.append(el("div", text + (counts.not_sent ? "・未送信 " + counts.not_sent + "件" : ""), "hc-note"));
-    if (counts.last_response_at) line.append(el("div", "最終応答 " + postTime(counts.last_response_at), "hc-quiet"));
-  }
+  const breakdown = llmActivityBreakdown(data.cloud, data.at, counts);
+  if (breakdown) {
+    if (breakdown.lines.children.length) line.append(breakdown.lines);
+    if (llmTimestamp(counts.last_response_at)) line.append(el("div", "最終応答 " + postTime(counts.last_response_at), "hc-quiet"));
+  } else line.append(el("div", "通信記録は" + acquisitionLabel("not_fetched") + "です。", "hc-quiet"));
   const actions = controls.forProvider(name, key);
   if (actions) line.append(actions);
   return line;

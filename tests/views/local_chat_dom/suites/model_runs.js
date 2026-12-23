@@ -388,7 +388,7 @@ async function checkLLMStatus() {
   const at = 1800000000, counts = {responded: 9, failed: 2, not_sent: 3, unknown: 1,
     last_at: at - 10, last_response_at: at - 50};
   let report = {at, local: {at, counts}, endpoint: {last_success: at - 300, down_since: at - 100},
-    cloud: {at: at - 7200, counts, providers: {}}, keys: {anthropic: "saved", openai: "missing"},
+    cloud: {at: at - 7200, counts, providers: {anthropic: counts}}, keys: {anthropic: "saved", openai: "missing"},
     stops: {anthropic: "auth_error"}, policy: {state: "off", providers: [], daily_usd: 0, monthly_usd: 30}};
   let reads = 0;
   try {
@@ -407,7 +407,20 @@ async function checkLLMStatus() {
       "登録済み", "未登録", "認証で停止", "設定で停止", "日 0 USD", "月 30 USD"]) assert.ok(text().includes(label), label);
     assert.doesNotMatch(text(), /応答あり/);
     assert.match(content(box.querySelector(".llm-key-overview")), /Anthropic 登録済み.*OpenAI 未登録/s);
+    const [first, second] = box.querySelectorAll(".llm-provider");
+    assert.match(content(first), /未送信 3件.*結果不明 1件/s);
+    assert.match(content(second), /通信記録は未取得/);
+    assert.doesNotMatch(content(second), /応答 0件/);
     const display = vm.runInContext("llmPolicySummary", sandbox);
+    const all = {state: "on", providers: ["anthropic"], routes: ["patient_context"], scope_count: null, excluded_count: 0};
+    assert.match(content(display(all)), /MCSの送信範囲.*すべてのチャットルーム/s);
+    assert.doesNotMatch(content(display(all)), /除外指定/);
+    const except = {...all, excluded_count: 3};
+    assert.match(content(display(except)), /除外設定のない全チャットルーム.*除外指定.*部屋ID 3件/s);
+    assert.match(content(display({...except, scope_count: 2})), /除外後の2室.*部屋ID 3件/s);
+    assert.match(content(display({...all, scope_count: 7})), /指定した7室/);
+    assert.match(content(display({...all, scope_count: undefined})), /MCSの送信範囲.*未取得/s);
+    assert.doesNotMatch(content(display({...all, excluded_count: -1})), /全チャットルーム|すべてのチャットルーム/);
     const uncapped = {state: "cost_limit_required", providers: [], daily_usd: null, monthly_usd: null, window_usd: null};
     assert.match(content(display(uncapped)), /費用上限がなく自動送信を停止.*日 上限なし.*月 上限なし/s);
     assert.match(content(display({...uncapped, state: "on", providers: ["openai"]})), /送信対象あり.*OpenAI.*月 上限なし/s);

@@ -2098,12 +2098,14 @@
     "LLM_CLOUD_STATES",
     "LLM_CLOUD_STOPS",
     "LLM_PROVIDERS",
+    "llmActivityBreakdown",
     "llmActivityMetric",
     "llmKeyLabel",
     "llmPolicySummary",
     "llmProviderLine",
     "llmStatusContents",
-    "llmStatusPanel"
+    "llmStatusPanel",
+    "llmTimestamp"
    ],
    "needs": {
     "ui_kit.js": [

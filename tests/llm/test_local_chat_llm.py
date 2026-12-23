@@ -113,6 +113,17 @@ def test_review_and_scope_follow_send_configuration():
     assert report["state"] == "no_scope" and report["providers"] == []
 
 
+@pytest.mark.parametrize("targets,excluded,scope,removed", [
+    (None, [], None, 0), (None, [11, 12, 12, 13], None, 3),
+    ([10, 11, 12, 12], [10, 20, 21], 2, 3), ([], [], 0, 0)])
+def test_room_scope_reports_distinct_configured_ids_without_exposing_them(targets, excluded, scope, removed):
+    cfg = {"cloud_llm": {"project_ids": targets, "exclude_project_ids": excluded}}
+    review = {"state": "not_required", "auto_enable": True}
+    report = cloud.destinations(cfg, {"openai"}, review, NOW)
+    assert (report["scope_count"], report["excluded_count"]) == (scope, removed)
+    assert "project_ids" not in report and "exclude_project_ids" not in report
+
+
 @pytest.mark.parametrize("semantic,count", [
     ({"mode": "off"}, 0), ({"mode": "assist"}, 0), ({"judge": "local"}, 0),
     ({"project_ids": [2, 4]}, 0), ({"project_ids": [1, 2, 4]}, 1), ({}, 2)])
