@@ -481,6 +481,28 @@ def test_guard_refusal_code_keeps_the_cloud_kind_and_drops_text():
     assert code(cloud_client.CloudNotSent("cloud_budget_blocked")) == "cloud_budget_blocked"
     assert code(ValueError("synthetic private patient")) == "ValueError"
     assert code(sqlite3.OperationalError("database is locked")) == "OperationalError"
+    # Only declared codes echo back: a registered ValueError code and a history reason of the guard.
+    assert code(ValueError("patient_context_cloud_source_unverified")) == "patient_context_cloud_source_unverified"
+    assert code(cloud_client.CloudError("budget_exceeded", "cloud_unit_unresolved")) == "cloud_unit_unresolved"
+    assert code(cloud_client.CloudError("budget_exceeded", "synthetic private")) == "budget_exceeded"
+
+
+@pytest.mark.parametrize("refusal,expected", [
+    ("repeat_success", "repeat_success"), ("result_missing", "result_missing"),
+    ("synthetic private text", "cloud_unit_unresolved"), (7, "cloud_unit_unresolved")])
+def test_guard_refusal_code_names_a_paid_history_refusal_apart_from_a_spent_cap(refusal, expected):
+    import cloud_client
+    import patient_context_refresh
+    error = cloud_client.CloudError("budget_exceeded", "cloud_unit_unresolved")
+    error.history_refusal = refusal
+    assert patient_context_refresh._guard_refusal_code(error) == expected
+
+
+@pytest.mark.parametrize("value,recorded", [(True, True), (False, None), (1, None), ("synthetic private", None)])
+def test_context_pass_reports_a_rescan_beside_its_lane(value, recorded):
+    record = cloud_backlog_codes._context_pass_observation(
+        {"status": "deferred", "reason": "patient_context_cloud_not_sent", "lane": "B", "rescan": value})
+    assert record["lane"] == "B" and record.get("rescan") is recorded
 
 
 def test_context_child_waits_through_unreadable_provider_settings(monkeypatch, tmp_path):

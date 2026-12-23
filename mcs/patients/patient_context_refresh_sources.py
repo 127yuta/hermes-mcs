@@ -565,7 +565,8 @@ def _source_quality_state_key(db, pid, cfg, source, chunks_sig, *, unknown=False
     """Bind a source quality state to the inputs that could change its result.
 
     ``unknown`` names an unknown that only a changed input can clear: a
-    question whose earlier request outcome stays unknown. It waits like a hold
+    question whose earlier request outcome stays unknown, or a begun repair that
+    a definitive stop keeps from being sent. It waits like a hold
     under its own key, or until its ``quality_reask_at`` (``_reask_due``). Every
     other unknown has the plain key and is retried. An unknown held under the
     key of earlier code is checked once more, so a request it waits on that

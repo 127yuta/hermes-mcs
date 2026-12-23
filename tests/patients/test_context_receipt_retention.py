@@ -10,6 +10,7 @@ import pytest
 import cloud_policy
 import cloud_request_guard
 import cloud_usage_record
+import error_codes
 import history_retention
 import patient_context_quality_receipts as quality_receipts
 import patient_context_refresh as refresh
@@ -86,15 +87,18 @@ def test_without_the_pin_retention_defers_the_summary_at_the_source_receipt_guar
     _retire(ledger, monkeypatch, pinned=False)
     with pytest.raises(ValueError):
         cloud_policy.reservation_evidence_batch(ledger.db, cited)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError) as guard:
         _guard_sources(runtime, cfg)
+    assert str(guard.value) in error_codes.KNOWN_ERROR_CODES
     sent, local, refused = len(posts), len(local_calls), []
     for _ in range(5):
         result = step(runtime, cfg=cfg)
         assert result['status'] != 'complete'
-        refused.append((result['status'], result.get('reason'), result.get('guard_error')))
+        refused.append((result['status'], result.get('reason'), result.get('guard_error'),
+                        result.get('lane')))
         clock.wall += 61
-    assert ('deferred', 'patient_context_cloud_not_sent', 'ValueError') in refused
+    # The record names the guard's own code and the lane, not only the exception type.
+    assert ('deferred', 'patient_context_cloud_not_sent', str(guard.value), 'A') in refused
     assert len(posts) == sent and len(local_calls) == local and not ledger.artifacts(state.KIND)
 
 
