@@ -418,9 +418,11 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
         cfg, route="semantic_backlog", project_id=job["project_id"], owned=reserved,
         off_reason=cloud_loss, progress=True, history=True)
     owned = reserved and decision.keeps_cloud
-    if not cloud_policy.history_target_ready(ledger.db, job["project_id"], job["message_id"]) \
-            or not cloud_policy.history_thread_ready(ledger.db, job["project_id"], job["message_id"]) \
-            or not cloud_policy.history_thread_allowed(ledger.db, job["project_id"], job["message_id"]):
+    scope_snapshot = None
+    if (cloud_policy.history_target_ready(ledger.db, job["project_id"], job["message_id"])
+            and cloud_policy.history_thread_ready(ledger.db, job["project_id"], job["message_id"])):
+        scope_snapshot = cloud_policy.history_thread_snapshot(ledger.db, job['project_id'], job['message_id'])
+    if scope_snapshot is None:
         if owned:
             raise runtime.LLMNotSent('cloud_source_unverified')
         yield None
@@ -429,12 +431,6 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                               send_open=send_open) != "on" and not owned:
         # A closed send route retires new sends, never the unit a prior
         # reservation created: owned targets still reach recovery/hold.
-        yield None
-        return
-    scope_snapshot = cloud_policy.history_thread_snapshot(ledger.db, job['project_id'], job['message_id'])
-    if scope_snapshot is None:
-        if owned:
-            raise runtime.LLMNotSent('cloud_source_unverified')
         yield None
         return
     lock_lost = None
@@ -501,11 +497,11 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
     def thread_occurrences():
         # The thread's (member, source_binding) pairs — the same derivation
         # chat() uses for provider.owner. None when any binding is unproven.
-        from inference_dependency_loss import source_binding
-        members = ledger.db.execute("SELECT message_id FROM messages WHERE project_id=? "
-            "AND (message_id=? OR parent_id=?) ORDER BY message_id",
-            (job["project_id"], job["message_id"], job["message_id"])).fetchall()
-        occurrences = [(row[0], source_binding(ledger.db, job["project_id"], row[0])) for row in members]
+        from inference_dependency_loss import UnbindableSource, thread_source_bindings
+        try:
+            occurrences = thread_source_bindings(ledger.db, job["project_id"], job["message_id"])
+        except UnbindableSource:
+            return None
         if not occurrences or any(binding is None for _, binding in occurrences):
             return None
         return occurrences

@@ -171,15 +171,23 @@ def test_snapshot_reuses_exact_authorized_occurrences_once(history, monkeypatch)
     _continuous(history)
     mids = [r[0] for r in history.db.execute('SELECT message_id FROM messages ORDER BY message_id')]
     scope = history.db.execute("SELECT MAX(artifact_id) FROM artifacts WHERE kind='cloud_history_scope'").fetchone()[0]
-    expected = payload_hash({'scope_id': scope, 'project_id': 1, 'target_id': 1,
-                             'members': [(mid, loss.source_binding(history.db, 1, mid)) for mid in mids]})
-    read, calls = loss.source_binding, []
-    def counted(db, pid, mid):
-        calls.append((pid, mid))
-        return read(db, pid, mid)
-    monkeypatch.setattr(loss, 'source_binding', counted)
-    assert cloud_policy.history_thread_snapshot(history.db, 1, 1) == expected
-    assert calls == [(1, mid) for mid in mids]
+    members = [(mid, loss.source_binding(history.db, 1, mid)) for mid in mids]
+    expected = payload_hash({'scope_id': scope, 'project_id': 1, 'target_id': 1, 'members': members})
+    read, calls, queries = loss.source_binding_from_columns, [], []
+
+    def counted(columns):
+        binding = read(columns)
+        calls.append(binding)
+        return binding
+
+    monkeypatch.setattr(loss, 'source_binding_from_columns', counted)
+    history.db.set_trace_callback(queries.append)
+    try:
+        assert cloud_policy.history_thread_snapshot(history.db, 1, 1) == expected
+    finally:
+        history.db.set_trace_callback(None)
+    assert sorted(calls) == sorted(binding for _, binding in members)
+    assert sum('FROM message_revisions' in statement for statement in queries) == 1
 
 
 def _fixed(ledger, sources):
@@ -192,6 +200,50 @@ def _fixed(ledger, sources):
 def _target_ids(ledger):
     sql = cloud_policy.history_scope_target_sql('m.message_id')
     return [row[0] for row in ledger.db.execute(f"SELECT m.message_id FROM messages m WHERE {sql}")]
+
+
+def test_history_check_never_joins_a_previous_scope_to_newer_messages(history, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+    import cloud_history_scope
+    import inference_dependency_loss as loss
+
+    db = history.db
+    original = db.execute('SELECT body_text FROM messages WHERE message_id=1').fetchone()[0]
+    original_binding = loss.source_binding(db, 1, 1)
+    with db:
+        db.execute("UPDATE messages SET body_text='synthetic other content' WHERE message_id=1")
+    _fixed(history, {'1:1': original_binding})
+    assert not cloud_policy.history_thread_allowed(db, 1, 1)
+    path = db.execute("PRAGMA database_list").fetchone()[2]
+    resolve = cloud_history_scope._history_scope
+
+    def change(connection, scope):
+        result = resolve(connection, scope)
+        # Neither snapshot permits the message. Only combining the old receipt with
+        # the later content would make the fixed binding look current.
+        with closing(sqlite3.connect(path)) as writer, writer:
+            writer.execute('UPDATE messages SET body_text=? WHERE message_id=1', (original,))
+            writer.execute("INSERT INTO artifacts(kind,content,meta) VALUES('cloud_history_scope',?,'{}')",
+                           (json.dumps({'version': 1, 'sources': {}}),))
+        return result
+
+    with monkeypatch.context() as changed:
+        changed.setattr(cloud_history_scope, '_history_scope', change)
+        assert not cloud_policy.history_thread_allowed(db, 1, 1)
+    assert loss.source_binding(db, 1, 1) == original_binding
+    assert not cloud_policy.history_thread_allowed(db, 1, 1)
+    assert cloud_policy.history_thread_snapshot(db, 1, 1) is None
+
+
+def test_cached_fixed_sources_cannot_be_changed_by_a_reader():
+    raw = json.dumps({'version': 1, 'sources': {'523:19': 'b' * 64}})
+    document = cloud_policy._history_document(raw)
+    document['version'] = 2
+    with pytest.raises(TypeError):
+        document['sources']['523:19'] = 'c' * 64
+    assert cloud_policy._history_document(raw)['version'] == 1
+    assert cloud_policy._history_sources(raw) == {'523:19': 'b' * 64}
 
 
 def test_no_recorded_scope_is_the_default_continuous_scope(history):

@@ -60,6 +60,11 @@ def source_binding_from_row(row):
     return _source_digest(values, revision)
 
 
+def source_binding_from_columns(columns):
+    """Bind the ordered SOURCE_BINDING_COLUMNS projection, including its revision."""
+    return _source_digest(list(columns[:-1]), columns[-1])
+
+
 # The same occurrence fence computed in SQL over an outer ``messages m``, for
 # filters that must compare it before a LIMIT (register_source_binding_sql).
 SOURCE_BINDING_SQL = ('mcs_source_binding(' + ','.join('m.' + field for field in _SOURCE_FIELDS)
@@ -108,7 +113,23 @@ def source_binding(db, pid, mid, *, source_key=None):
             revision = db.execute('SELECT COALESCE(MAX(seq),1) FROM message_revisions WHERE message_id=?',
                                   (mid,)).fetchone()[0]
             return _source_digest(list(fields), revision)
-    return _source_digest(list(row[:-1]), row[-1]) if row is not None else None
+    return source_binding_from_columns(row) if row is not None else None
+
+
+def thread_source_bindings(db, project_id, root_id):
+    """Read a whole thread at one SQLite instant. Retain only ids and occurrence digests."""
+    params = (project_id, root_id, root_id)
+    where = ' FROM messages m WHERE m.project_id=? AND (m.message_id=? OR m.parent_id=?)'
+    try:
+        with closing(db.execute('SELECT m.message_id,' + SOURCE_BINDING_COLUMNS + where, params)) as rows:
+            members = [(row[0], source_binding_from_columns(row[1:])) for row in rows]
+    except sqlite3.OperationalError as error:
+        if not retryable_batch_read_error(error):
+            raise
+        with _message_snapshot(db), closing(db.execute('SELECT m.message_id' + where, params)) as rows:
+            members = [(row[0], source_binding(db, project_id, row[0])) for row in rows]
+    members.sort()
+    return members
 
 
 @contextmanager
@@ -178,7 +199,7 @@ def _source_bindings_page(db, pairs):
     with closing(db.execute('SELECT m.project_id,m.message_id,' + SOURCE_BINDING_COLUMNS
                             + ' FROM messages m WHERE ' + where, params)) as selected:
         rows = {(row[0], row[1]): list(row[2:]) for row in selected}
-    return [_source_digest(rows[pair][:-1], rows[pair][-1]) if pair in rows else None for pair in pairs]
+    return [source_binding_from_columns(rows[pair]) if pair in rows else None for pair in pairs]
 
 
 def support_binding(db, pid, mid):
