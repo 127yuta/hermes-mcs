@@ -127,6 +127,8 @@ def write_env(path: str, updates: dict[str, str]):
                     raise ValueError('env_save_unverified')
             except (OSError, ValueError):
                 raise OSError('env_save_unverified') from None
+    except BlockingIOError:
+        raise
     except EnvLockError as exc:
         raise OSError("env_edit_lock_unavailable") from exc
 
