@@ -8,6 +8,8 @@ import extract_llm
 from inference_dependency_loss import source_binding
 from inference_version import CURRENT_VERSION, VERSION_KEY
 import semantic_extraction as extraction
+import semantic_job_processor
+import semantic_transport
 
 
 @pytest.fixture
@@ -31,6 +33,39 @@ def ledger():
 def add(ledger, kind, content, meta):
     ledger.execute("INSERT INTO artifacts(kind,project_id,message_id,content,meta) "
                       "VALUES(?,1,1,?,?)", (kind, json.dumps(content), json.dumps(meta)))
+
+
+@pytest.mark.parametrize("raw", [
+    "{", "null", "[]", "{}", '{"source_fingerprint":null}',
+    '{"source_fingerprint":"old","source_fingerprint":"fp"}',
+])
+def test_fallback_cannot_skip_unreadable_owner_on_model_change(ledger, raw):
+    ledger.execute("INSERT INTO artifacts(kind,project_id,message_id,content,meta,model) VALUES(?,1,1,'{}',?,'old')",
+                   (extraction.KIND_CHUNK, raw))
+    with semantic_transport.local_model_scope("new"):
+        assert not semantic_job_processor.local_fallback_allowed(ledger, 1, 1, "fp")
+        assert semantic_job_processor.local_fallback_allowed(ledger, 1, 2, "fp")
+        assert semantic_job_processor.local_fallback_allowed(ledger, 2, 1, "fp")
+
+
+def test_fallback_reads_only_until_the_first_blocking_row(ledger):
+    for _ in range(100):
+        add(ledger, extraction.KIND_CHUNK_V2, {}, {"source_fingerprint": "fp"})
+    reads = 0
+
+    def count(cursor, values):
+        nonlocal reads
+        reads += 1
+        return sqlite3.Row(cursor, values)
+
+    ledger.row_factory = count
+    with semantic_transport.local_model_scope("new"):
+        assert not semantic_job_processor.local_fallback_allowed(ledger, 1, 1, "fp")
+        assert reads == 1
+        assert semantic_job_processor.local_fallback_allowed(ledger, 1, 1, "other")
+        ledger.execute("UPDATE artifacts SET model='old'")
+        assert semantic_job_processor.local_fallback_allowed(ledger, 1, 1, "fp")
+    assert ledger.in_transaction
 
 
 @pytest.mark.parametrize("project_id", [1, None])

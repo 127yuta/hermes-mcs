@@ -3,9 +3,9 @@ from __future__ import annotations
 import semantic_store
 import semantic_transport
 import functools
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 import time
-from mcs_util import load_config, loads_dict
+from mcs_util import load_config
 import semantic_jev as jev
 import semantic_runtime as runtime
 import semantic_publication as v4
@@ -88,23 +88,17 @@ def local_fallback_allowed(db, project_id, message_id, fingerprint) -> bool:
     Never join a member's local result to a previously persisted cloud
     prefix, or to a chunk whose producer cannot be proven — decided per
     actual target, so one member's cloud chunks never forbid another's
-    local. A readable row of another local model is reused by neither
-    side, nor is a cloud chunk whose own request local work already replaced
-    (semantic_chunk_cache.ended_cloud_chunk): the member is then redone from
-    its first chunk. So only a live cloud row or an unproven row of the
-    configured local model (or an unreadable one) forbids the fallback."""
+    local. Only readable, ineligible older rows and proven replacements
+    can be set aside when restarting the member locally."""
     import semantic_chunk_cache
     import semantic_extraction
-    rows = db.execute("SELECT * FROM artifacts WHERE project_id=? AND kind IN (?,?) "
-        "AND message_id IS ? AND (NOT json_valid(meta) OR json_extract(meta,'$.source_fingerprint')=?)",
-        (project_id, semantic_extraction.KIND_CHUNK,
-         semantic_extraction.KIND_CHUNK_V2, message_id, fingerprint)).fetchall()
     model = semantic_transport.scoped_local_model()
-    return all(provider == 'local' or provider is None and (
-                   row['model'] != model and loads_dict(row['meta']) is not None
-                   or semantic_chunk_cache.ended_cloud_chunk(db, row))
-               for row, provider in ((row, semantic_chunk_cache._cached_provider(db, row))
-                                     for row in rows))
+    # Stream a single member's history. SQLite and JSON readers can disagree
+    # on duplicate fingerprint keys, so decide the input with the proof reader.
+    with closing(db.execute(
+            "SELECT * FROM artifacts WHERE project_id=? AND kind IN (?,?) AND message_id IS ?",
+            (project_id, semantic_extraction.KIND_CHUNK, semantic_extraction.KIND_CHUNK_V2, message_id))) as rows:
+        return all(semantic_chunk_cache.allows_local_restart(db, row, fingerprint, model) for row in rows)
 
 
 def _process_job(ledger, scfg, job, jev_client, llm_fn, deadline,

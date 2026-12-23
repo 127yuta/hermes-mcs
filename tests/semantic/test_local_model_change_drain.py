@@ -195,6 +195,47 @@ def test_local_chunks_allow_the_fallback_under_any_local_model(drained):
     assert semantic_job_processor.local_fallback_allowed(db.db, 1, 1, fingerprint)
 
 
+def test_a_model_switch_does_not_bypass_a_broken_cloud_binding(cloud_drained):
+    db, monkeypatch, receipts = cloud_drained
+    fingerprint = _member(db, 1)[1]
+    row, = _kind_rows(db, semantic_extraction.KIND_CHUNK_V2, 1)
+    meta = json.loads(row["meta"])
+    proof = meta["provider_provenance"]
+
+    def allowed():
+        return semantic_job_processor.local_fallback_allowed(db.db, 1, 1, fingerprint)
+
+    def wrong_member(connection, artifact_id):
+        evidence = receipts.evidence(connection, artifact_id)
+        evidence["reservation"]["message_id"] = 2
+        return evidence
+
+    with semantic_transport.local_model_scope("synthetic-local-b"):
+        monkeypatch.setattr(cloud_policy, "reservation_evidence", wrong_member)
+        assert not allowed()
+        monkeypatch.setattr(cloud_policy, "reservation_evidence", receipts.evidence)
+        receipts.valid = False
+        assert allowed()  # intact but ineligible old row, as in the reuse check above
+        for model, data in [
+                (None, meta), ("", meta), (" ", meta), ("other-model", meta),
+                (row["model"], {**meta, "provider_provenance": {**proof, "binding_hash": "0" * 64}}),
+                (row["model"], {k: v for k, v in meta.items() if k != "provider_provenance"})]:
+            db.db.execute("UPDATE artifacts SET model=?,meta=? WHERE artifact_id=?",
+                          (model, json.dumps(data), row["artifact_id"]))
+            assert not allowed()
+        db.db.execute("UPDATE artifacts SET model=?,meta=? WHERE artifact_id=?",
+                      (row["model"], row["meta"], row["artifact_id"]))
+        assert allowed()
+        # Two reservations for one member do not establish a unique paid request.
+        db.db.execute("INSERT INTO artifacts(kind,project_id,message_id,model,meta) "
+                      "SELECT kind,project_id,message_id,model,meta FROM artifacts WHERE kind=? AND message_id=1",
+                      (cloud_policy.KINDS[0],))
+        assert not allowed()
+        assert semantic_job_processor.local_fallback_allowed(db.db, 1, 2, _member(db, 2)[1])
+        db.db.execute("DELETE FROM artifacts WHERE kind=? AND message_id=1", (cloud_policy.KINDS[0],))
+        assert not allowed()
+
+
 def _progress(db, mid, model):
     row = dict(db.db.execute("SELECT * FROM messages WHERE message_id=?", (mid,)).fetchone())
     scfg = semantic_policy.runtime_config(_canonical_cfg())[0]
