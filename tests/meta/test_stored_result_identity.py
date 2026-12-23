@@ -1,5 +1,6 @@
 """The stored-result gate compares computed identities and never passes on values it could not compute."""
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -32,17 +33,17 @@ def repo(tmp_path, monkeypatch):
     """A synthetic repository whose v1.0.0 release stores results under generation 1."""
     root = tmp_path / "repo"
     (root / "mcs").mkdir(parents=True)
-    (root / "changes").mkdir()
+    (root / "changes/archive/1.0.0").mkdir(parents=True)
 
     def git(*args):
         return subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
                                "-c", "commit.gpgsign=false", *args],
                               check=True, capture_output=True, text=True).stdout.strip()
 
-    def commit(source="GENERATION = 1\nPROMPT = 'p'\n", note=None):
+    def commit(source="GENERATION = 1\nPROMPT = 'p'\n", note=None, path="changes/note.json"):
         (root / "mcs/identity.py").write_text(source)
         if note is not None:
-            (root / "changes/note.json").write_text(json.dumps(note))
+            (root / path).write_text(json.dumps(note))
         git("add", "-A")
         git("commit", "-q", "--allow-empty", "-m", "synthetic")
         return git("rev-parse", "HEAD")
@@ -90,6 +91,11 @@ def test_a_declaration_already_in_the_base_is_not_reused(repo):
     assert gate.main(["gate", base]) == 1
 
 
+def test_a_declaration_in_the_released_records_is_not_accepted(repo):
+    repo(MOVED, DECLARED, path="changes/archive/1.0.0/note.json")
+    assert gate.main(["gate", repo.base]) == 1
+
+
 def test_a_value_head_cannot_compute_fails_even_when_declared(repo, capsys):
     # Both trees lacking the value must not read as "unchanged" either.
     base = repo("GENERATION = 1\n")
@@ -131,3 +137,26 @@ def test_the_real_probe_computes_every_value_of_this_tree(tmp_path):
     # The cloud settings really open the cloud: a refused one would compare two local routes.
     assert values["patient_context.route.cloud_off"]["provider"] is None
     assert values["patient_context.route.anthropic"]["provider"]["backend"] == "anthropic"
+
+
+def test_the_real_probe_sees_a_local_judge_prompt_change(tmp_path):
+    """judge=local binds its own prompt version; an installation on Jev keeps its results."""
+    tree, home = tmp_path / "tree", tmp_path / "home"
+    shutil.copytree(ROOT / "mcs", tree / "mcs", ignore=shutil.ignore_patterns("__pycache__"))
+
+    def computed():
+        shutil.rmtree(home, ignore_errors=True)
+        home.mkdir()
+        result = gate._identities(tree, home)
+        assert result["errors"] == {}
+        return result
+
+    before = computed()
+    source = tree / "mcs/semantic/semantic_local_jev.py"
+    text = source.read_text()
+    assert text.count('PROMPT_VERSION = "local-jev-prompt/1"') == 1
+    source.write_text(text.replace('"local-jev-prompt/1"', '"local-jev-prompt/synthetic"'))
+    assert gate._moved(before, computed()) == [
+        "patient_context.quality.assessment_code.local_judge", "patient_context.quality.local_judge_code",
+        "semantic.execution_generation.local_judge", "semantic.local_judge.meta",
+        "semantic.policy_fingerprint.local_judge", "semantic_local_jev.PROMPT_VERSION"]
