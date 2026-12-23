@@ -60,7 +60,7 @@
 - `Module.drafters` に、種別と同じ符号で表示名を挙げる。
 - モジュールの `api` に `DRAFTERS`（種別 → 作り手）を持つ。
 
-`Registry` は、`api.DRAFTERS` の種別がそのモジュールの `documents` と `drafters` の両方にあることと、作り手の形を、同梱の全モジュールで確かめる。作り手の形とは、`sources` が読み手の組であること、`collect` と `compose` を呼べること、`candidates` があれば呼べることである。生成に使うのは有効なモジュールの作り手だけである。
+`Registry` は、`api.DRAFTERS` の種別がそのモジュールの `documents` と `drafters` の両方にあることと、作り手の形を、同梱の全モジュールで確かめる。作り手の形とは、`sources` が読み手（符号 `code` と `observe` を持つもの）の組であること、`collect` と `compose` を呼べること、`candidates` があれば呼べることである。生成に使うのは有効なモジュールの作り手だけである。
 
 作り手（`homecare_document_pipeline.Drafter`）は次を持つ。
 
@@ -102,7 +102,7 @@
 
 `generation_running` と `document_not_editable` は状態の衝突（`Conflict`）の例外になり、ほかは契約の拒否（`ContractError` と `ContextError`）の例外になる。開始・終了・人の保存で、同じ符号は同じ型になる（次の段落の `project_not_allowed` を除く）。
 
-台帳のほかの操作と共通の符号は、符号だけを持つ `ValueError` で返る。文書が無い（`not_found`）、無効なモジュールの文書を開く・保存する（`module_disabled`）、起動の範囲の外の患者（`project_not_allowed`）の3つである。このうち `project_not_allowed` は、終了の点検で見つかったときだけ B01 の `ContextError` になり、束縛は `stale` になる。
+台帳のほかの操作と共通の符号は、符号だけを持つ `ValueError` で返る。文書が無い（`not_found`）、無効なモジュールの文書を開く・保存する（`module_disabled`）、起動の範囲の外の患者（`project_not_allowed`）の3つである。このうち `project_not_allowed` は、B01 の検証が見つけたときは `ContextError` になる。文書を開くとき、`collect` が根拠を固定するとき、終了の点検のときである。終了の点検で見つかれば、束縛は `stale` になる。開始の入口・人の保存・読取りでは `ValueError` で返る。
 
 期限を過ぎたまま終わらなかった束縛は、次にどれかの文書で生成を始めたときに `failed` になる。終わった束縛は開始から30日を過ぎると、次にどれかの文書で生成を始めたときに消える。下書きに写した束縛は消えない。
 
@@ -111,7 +111,7 @@
 - `manual`・`llm_candidate` でない項目、組にない項目、型の合わない値
 - `llm_candidate` の項目で、`collect` がその項目の根拠を1行も固定していないもの
 
-候補を作る先が止まっている・混んでいるとき（`candidates` が `CandidateUnavailable` か `OSError` を出す）と、`candidates` が壊れた値を返したとき（`ValueError` を出す、または辞書でない値を返す）は、候補なしで `rule` の値だけを入れる。`candidates` と `compose` がそれ以外の例外を出したときは、束縛を `failed` にして、その例外をそのまま返す。`generate` の中で、終了が拒否でない例外（台帳の待ち切れなど）で終わったときも同じにする。
+候補を作る先が止まっている・混んでいるとき（`candidates` が `CandidateUnavailable` か `OSError` を出す）と、`candidates` が壊れた値を返したとき（`ValueError` を出す、または辞書でない値を返す）は、候補なしで `rule` の値だけを入れる。`candidates` と `compose` がそれ以外の例外を出したときは、束縛を `failed` にして、その例外をそのまま返す。`generate` の中で、終了が拒否でない例外（台帳の待ち切れなど）で終わったときも同じにする。台帳に書けず `failed` の印を付けられなかった束縛は、期限を過ぎてから `failed` になる。
 
 終了（`finish`・`generate`）は次を返す。
 
