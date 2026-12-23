@@ -434,9 +434,9 @@ def _replace(ledger, kind, pid, content, meta, mid=None, *, write_count=None, ke
     witness = None
     if kind in (KIND, SCAN):
         archive = inference_baseline.OVERVIEW if kind == KIND else inference_baseline.SCAN
-        displaced = [row for row in deleted.fetchall()
-                     if kind == KIND or not _same_scan(loads_dict(row["content"]) or {}, content)]
-        witness = inference_baseline.retain_context_tx(ledger.db, archive, pid, displaced)
+        witness = inference_baseline.retain_context_tx(
+            ledger.db, archive, pid, deleted.fetchall(),
+            rewritten=None if kind == KIND else lambda saved: _same_scan(saved, content))
     artifact_id = ledger.artifact_add_tx(kind, json.dumps(content, ensure_ascii=False),
                                          project_id=pid, message_id=mid, model=meta.get("model", ""), meta=meta)
     inference_baseline.verify_tx(ledger.db, witness)

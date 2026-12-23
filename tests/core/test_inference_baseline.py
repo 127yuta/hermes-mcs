@@ -302,6 +302,17 @@ class InferenceContinuity(unittest.TestCase):
         self.scan(found, facts=[{"item": "再走査"}])
         self.check_copy(original, baseline.SCAN)
 
+    def test_an_older_scan_never_takes_the_place_of_the_one_written_again(self):
+        found = {"complete": True, "facts": [{"item": "合成"}], "dropped": {"invalid": 1}}
+        meta = state._artifact_meta(state.SCAN, {"source_key": 1, "model": "synthetic"}, 1)
+        with self.db:
+            for content in ({**found, "facts": [{"item": "以前"}]}, found):
+                self.ledger.artifact_add_tx(state.SCAN, json.dumps(content, ensure_ascii=False), project_id=1,
+                                            message_id=1, model="synthetic", meta=meta)
+        self.scan(found, audited=True)
+        self.assertFalse(self.rows(baseline.SCAN))
+        self.assertEqual(len(self.rows(state.SCAN)), 1)
+
     def test_a_scan_is_retained_before_a_row_that_no_longer_holds_it(self):
         found = {"complete": True, "facts": [{"item": "合成"}], "dropped": {"invalid": 1}}
         for change in ({"facts": []}, {"dropped": {}}, {"complete": False}, {"failure": "synthetic"}, {"held": True},

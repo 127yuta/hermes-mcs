@@ -20,8 +20,11 @@ def scan_completed(doc):
     return doc.get("complete") is True and not doc.get("failure") and not doc.get("held")
 
 
-def retain_context_tx(db, kind, pid, rows):
-    """Keep completed source results per source and backend, and the published overview only."""
+def retain_context_tx(db, kind, pid, rows, *, rewritten=None):
+    """Keep completed source results per source and backend, and the published overview only.
+
+    ``rewritten`` says whether the scan that would be kept is only being written again in
+    place; then nothing is kept, and an older row never takes its place in the archive."""
     for row in sorted(rows, key=lambda r: r["artifact_id"], reverse=True):
         meta = loads_dict(row["meta"]) or {}
         if meta.get("invalidated"):
@@ -31,6 +34,8 @@ def retain_context_tx(db, kind, pid, rows):
         if kind == SCAN:
             saved = loads_dict(row["content"]) or {}
             if scan_completed(saved):
+                if rewritten is not None and rewritten(saved):
+                    return None
                 slot = payload_hash([meta.get("source_key"), meta.get("backend_slot")])
                 return retain_tx(db, SCAN, pid, row, slot=slot)
     return None
