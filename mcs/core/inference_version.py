@@ -53,11 +53,13 @@ def valid_meta_pred(meta_column: str = 'a.meta') -> str:
         f"AND {dot}>1 AND {dot}<length({value}) "
         f"AND ({major}='0' OR substr({major},1,1) BETWEEN '1' AND '9') "
         f"AND ({minor}='0' OR substr({minor},1,1) BETWEEN '1' AND '9')")
-    return (f'(CASE WHEN json_valid({meta_column}) THEN '
-            f"CASE WHEN json_type({meta_column})='object' THEN "
-            f'CASE WHEN json_type({meta_column},{path}) IS NULL THEN 1 '
+    # Keep lazy JSON guards in a single CASE. This predicate also runs inside nested
+    # QC probes, where repeated CASE levels exhaust the stack of older SQLite parsers.
+    return (f'(CASE WHEN json_valid({meta_column}) IS NOT 1 THEN 0 '
+            f"WHEN json_type({meta_column}) IS NOT 'object' THEN 0 "
+            f'WHEN json_type({meta_column},{path}) IS NULL THEN 1 '
             f"WHEN json_type({meta_column},{path})='text' THEN ({canonical}) "
-            'ELSE 0 END ELSE 0 END ELSE 0 END)')
+            'ELSE 0 END)')
 
 
 def current_meta_pred(meta_column: str = 'a.meta', *, target: str = CURRENT_VERSION) -> str:

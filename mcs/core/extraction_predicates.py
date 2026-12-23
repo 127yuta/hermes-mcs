@@ -141,13 +141,17 @@ def qc_source_id(msg: str = "m", *, version: int) -> str:
             f"'$.extract_version')={version})")
 
 
-def current_qc_pred(art: str = "a", msg: str = "m", *, version: int) -> str:
-    """QC belongs to an exact extraction, including same-body re-extraction."""
+def current_qc_pred(art: str = "a", msg: str = "m", *, version: int, pinned_source: str | None = None) -> str:
+    """QC belongs to the exact extraction selected by qc_source_id, even on the same body.
+
+    A join already pinned to that ID may reuse its column. Unary + drops the column's integer
+    affinity, matching the scalar MAX expression: a JSON string containing digits is not an ID.
+    """
     meta = json_or_null(f"{art}.meta")
+    source = qc_source_id(msg, version=version) if pinned_source is None else f"+{pinned_source}.artifact_id"
     return (current_extract_pred(art, msg)
             + f" AND json_extract({meta},'$.extract_version')={version}"
-              f" AND json_extract({meta},'$.source_artifact_id')="
-              f"{qc_source_id(msg, version=version)}")
+              f" AND json_extract({meta},'$.source_artifact_id')={source}")
 
 
 def _projection_pred(art: str, hash_ref: str, *,
