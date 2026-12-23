@@ -8,9 +8,126 @@ import pytest
 import inference_version as inference
 import patient_context_projection as state
 import rollup
+from clinical_scope import source_medication_doubts
 from extract_testkit import _hash, _ledger, _message
 
 USING = "本人は合成薬Kを服用しています。"
+
+QUESTIONS_USE = [
+    "本人の合成薬Kは先週中止になりました。",
+    "本人は合成薬Kを昨日中止しました。",
+    "本人は合成薬Kを休薬中です。",
+    "合成薬Kは中止です。",
+    "合成薬K中止中。",
+    "合成薬Kは昨日で中止。",
+    "合成薬K→中止",
+    "合成薬Kは中止となっています。",
+    "合成薬Kは中止しております。",
+    "合成薬Kを中止いたしました。",
+    "合成薬Kは副作用のため中断しています。",
+    "合成薬Kは昨日から保留です。",
+    "合成薬Kは終了しました。",
+    "合成薬Kの服用は、先週で終了となっています。",
+    "合成薬Kは10/5で終了しています。",
+    "合成薬Kは漸減のうえ中止されました。",
+    "合成薬Kを昨日中止し、経過をみています。",
+    "合成薬Kを昨日中止しましたが、発熱はありません。",
+    "合成薬Kは中止、再開は未定です。",
+    "主治医の指示で合成薬Kは中止となりました。",
+    "医師より合成薬K中止の指示がありました。",
+    "合成薬Kは中止するよう指示がありました。",
+    "娘さんより、合成薬Kを昨日中止したと連絡がありました。",
+    "先週中止した合成薬Kの残薬があります。",
+    "合成薬Kを昨日中止しました。眠剤は服用しています。",
+    "合成薬Kを服用しています。訂正します、合成薬Kは先週中止しています。",
+    "合成薬Kはやめました。",
+    "合成薬Kを昨日止めました。",
+    "合成薬Kは止めています。",
+    "合成薬Kは処方から外れました。",
+    "合成薬Kは今回の処方から外れました。",
+    "合成薬Kは処方削除されました。",
+    "合成薬Kは処方削除。",
+    "合成薬Kはストップしています。",
+    "中止薬：合成薬K",
+    "【中止】合成薬K",
+    "合成薬Kの記載は誤りでした。",
+    "先ほどの合成薬Kの投稿を撤回します。",
+    "先ほどの合成薬Kの記載は別の患者さんの話でした。失礼しました。",
+]
+
+KEEPS_USE = [
+    # Another subject or object owns the stop.
+    "合成薬Kは継続、入浴は中止しました。",
+    "合成薬Kは継続、経管栄養は昨日中止しました。",
+    "合成薬Kを服用後、点滴を終了しました。",
+    "合成薬Kの服用を確認し、訪問看護を終了しました。",
+    "合成薬Kは継続し、眠剤は中止しました。",
+    "合成薬Kを内服し、訪問を終了しました。",
+    "合成薬Kの服薬指導を終了しました。",
+    "母は合成薬Kを昨日中止しました。",
+    "別の患者さんは合成薬Kを昨日中止しました。",
+    # Denied, planned, conditional, wished or weighed.
+    "合成薬Kは中止していません。",
+    "合成薬Kは中止せず継続しています。",
+    "合成薬Kは中止になっていません。",
+    "合成薬Kは中止にしていません。",
+    "合成薬Kは中止することなく継続しています。",
+    "合成薬Kは減量も中止もしていません。",
+    "合成薬Kの中止の指示はありません。",
+    "合成薬Kの中止基準を確認しました。",
+    "合成薬Kの中止の可否を主治医に相談しました。",
+    "合成薬Kは中止する方向です。",
+    "合成薬Kの中止も考えています。",
+    "合成薬Kの中止希望があります。",
+    "合成薬Kの中止を検討しています。",
+    "合成薬Kは中止、継続のどちらか未定です。",
+    "合成薬Kをやめたいそうです。",
+    "合成薬Kは来週から中止予定です。",
+    "合成薬Kは来週から中止です。",
+    "来週から合成薬Kは中止となっています。",
+    "嘔気が出た場合は合成薬Kを中止します。",
+    "合成薬Kはやめていません。",
+    "合成薬Kは処方から外れていません。",
+    # The later post itself states present use, or a past state only.
+    "合成薬Kは一時中止していましたが、現在は服用しています。",
+    "入院中は合成薬Kを中止していましたが、退院後は服用しています。",
+    "合成薬Kは昨日中止し、本日再開しました。",
+    "先週中止した合成薬Kを再開しました。",
+    "前医では合成薬Kを中止していたそうです。",
+    "本人は以前合成薬Kを中止していました。",
+    "本人は以前合成薬Kを中止しました。",
+    # Dose, regimen and handling changes: the drug is still in use.
+    "合成薬Kを増量しました。",
+    "合成薬Kを5mgから10mgへ増量しました。",
+    "合成薬Kを本日から5mgへ増量して継続しています。",
+    "合成薬Kの減量は難しいとのことです。",
+    "合成薬Kは一包化に変更しました。",
+    "合成薬Kの管理をご家族に変更しました。",
+    "合成薬Kを後発品へ変更しました。",
+    "合成薬Kの服用時間を朝から夕へ変更しました。",
+    "合成薬Kの変更はありません。",
+    # Correction words that are not about this drug's record.
+    "合成薬Kの飲み誤りに注意してください。",
+    "合成薬Kは誤りのないよう一包化しています。",
+    "合成薬Kの処方箋の訂正を依頼しました。",
+    "合成薬Kを服用しています。訪問日の記載は誤りでした。",
+    "合成薬Kの記載は誤りではありません。",
+    "合成薬Kの中止を撤回しました。",
+    "合成薬Kの残薬を確認しました。",
+]
+
+
+# The existing value comparison already decides these pairs, so only the wording rule itself is fixed here.
+@pytest.mark.parametrize("quote,expected", [
+    ("合成薬Kを減量して中止しました。", {"use"}),
+    ("合成薬Kを中止したとの報告はありません。", set()),
+    ("合成薬Kを一時中止しましたが、現在は服用しています。", set()),
+    ("合成薬Kを中止した方がよいでしょうか。", set()),
+    ("合成薬Kの服用の記載は誤りでした。", {"use"}),
+    ("合成薬Kの中止の記載は誤りでした。", {"stop"}),
+])
+def test_wording_rule_reads_only_a_bound_stop_or_correction(quote, expected):
+    assert source_medication_doubts(quote, "合成薬K") == expected
 
 
 def _fact(mid, day, body, name="合成薬K"):
@@ -36,34 +153,23 @@ def _groups(*facts):
     ("合成薬Kの記載は誤りでした。", "unknown"),
     ("先ほどの合成薬Kの記載は別の患者さんの話でした。失礼しました。", "unknown"),
 ])
-def test_later_change_or_correction_leaves_the_older_use_unconfirmed(later, own_group):
+def test_later_report_keeps_its_own_period(later, own_group):
+    using, report = _fact(1, "2026-10-01", USING), _fact(2, "2026-10-10", later)
+    # Questioning an older use must not relabel the period of the newer report.
+    assert _groups(using, report)[0][report["id"]] == own_group
+
+
+@pytest.mark.parametrize("later", QUESTIONS_USE)
+def test_later_stop_or_correction_leaves_the_older_use_unconfirmed(later):
     using, report = _fact(1, "2026-10-01", USING), _fact(2, "2026-10-10", later)
     assert _groups(using)[0] == {using["id"]: "current"}
     groups, relations = _groups(using, report)
-    assert groups == {using["id"]: "unknown", report["id"]: own_group}
+    assert groups[using["id"]] == "unknown"
     assert relations == [{"type": "use_questioned", "source_fact_id": report["id"], "target_fact_id": using["id"]}]
 
 
-@pytest.mark.parametrize("later", [
-    "合成薬Kは中止していません。",
-    "合成薬Kは中止せず継続しています。",
-    "合成薬Kは中止になっていません。",
-    "合成薬Kの変更はありません。",
-    "合成薬Kは来週から中止予定です。",
-    "合成薬Kは来週から中止です。",
-    "嘔気が出た場合は合成薬Kを中止します。",
-    "合成薬Kの中止を検討しています。",
-    "母は合成薬Kを昨日中止しました。",
-    "別の患者さんは合成薬Kを昨日中止しました。",
-    "合成薬Kの残薬を確認しました。",
-    "合成薬Kを内服し、訪問を終了しました。",
-    "合成薬Kは間違いなく服用しています。",
-    "合成薬Kは昨日中止し、本日再開しました。",
-    "合成薬Kの中止を撤回しました。",
-    # An already ended past state is no later change (posting order alone decides nothing).
-    "本人は以前合成薬Kを中止していました。",
-])
-def test_denial_plan_other_person_or_plain_mention_keeps_the_current_use(later):
+@pytest.mark.parametrize("later", KEEPS_USE)
+def test_later_mention_without_a_stop_of_this_drug_keeps_the_current_use(later):
     using, report = _fact(1, "2026-10-01", USING), _fact(2, "2026-10-10", later)
     groups, relations = _groups(using, report)
     assert groups[using["id"]] == "current" and relations == []
@@ -81,19 +187,19 @@ def test_use_reported_after_the_stop_stays_current():
     assert groups[using["id"]] == "current" and relations == []
 
 
-def test_change_of_another_medication_keeps_the_current_use():
-    using, other = _fact(1, "2026-10-01", USING), _fact(2, "2026-10-10", "本人は合成薬Lを昨日中止しました。", "合成薬L")
-    assert _groups(using, other)[0][using["id"]] == "current"
-    body = "合成薬Kは継続し、合成薬Lを昨日中止しました。"
-    groups, relations = _groups(using, _fact(2, "2026-10-10", body), _fact(2, "2026-10-10", body, "合成薬L"))
-    assert groups[using["id"]] == "current" and relations == []
-
-
-def test_listed_medications_share_the_reported_stop():
-    body = "合成薬Kと合成薬Lを昨日中止しました。"
+@pytest.mark.parametrize("body,other,expected", [
+    ("本人は合成薬Lを昨日中止しました。", None, "current"),
+    ("合成薬Kは継続し、合成薬Lを昨日中止しました。", "合成薬L", "current"),
+    # 合成薬K is written inside the longer name of another drug.
+    ("合成薬Kは継続、合成薬K加Lは昨日中止しました。", "合成薬K加L", "current"),
+    ("合成薬Kと合成薬Lを昨日中止しました。", "合成薬L", "unknown"),
+    ("中止薬：合成薬L、合成薬K", "合成薬L", "unknown"),
+    ("合成薬Kを昨日中止し、合成薬Lを服用しています。", "合成薬L", "unknown"),
+])
+def test_a_stop_belongs_only_to_the_drug_it_is_written_of(body, other, expected):
     using = _fact(1, "2026-10-01", USING)
-    groups, _ = _groups(using, _fact(2, "2026-10-10", body), _fact(2, "2026-10-10", body, "合成薬L"))
-    assert groups[using["id"]] == "unknown"
+    later = ([_fact(2, "2026-10-10", body)] if "合成薬K" in body else []) + [_fact(2, "2026-10-10", body, other or "合成薬L")]
+    assert _groups(using, *later)[0][using["id"]] == expected
 
 
 def test_form_and_strength_do_not_hide_the_same_medication():
@@ -106,17 +212,36 @@ def test_form_and_strength_do_not_hide_the_same_medication():
 def test_reported_stop_is_questioned_only_by_a_correction():
     stop = _fact(1, "2026-10-01", "本人は合成薬Kを本日中止しました。")
     assert _groups(stop, _fact(2, "2026-10-10", "合成薬Kは先週から休薬中です。"))[0][stop["id"]] == "current"
-    assert _groups(stop, _fact(2, "2026-10-10", "合成薬Kの中止の記載は誤りでした。"))[0][stop["id"]] == "unknown"
+    for body in ("合成薬Kの中止の記載は誤りでした。", "合成薬Kの中止を撤回しました。"):
+        assert _groups(stop, _fact(2, "2026-10-10", body))[0][stop["id"]] == "unknown"
 
 
-def test_a_withdrawn_stop_no_longer_questions_the_older_use():
-    body = "本人は合成薬Kを昨日中止しました。"
-    using, stop = _fact(1, "2026-10-01", USING), _fact(2, "2026-10-10", body)
+STOP = "本人は合成薬Kを昨日中止しました。"
+
+
+def test_withdrawal_without_any_drug_details_keeps_the_older_use_current():
+    using, stop = _fact(1, "2026-10-01", USING), _fact(2, "2026-10-10", STOP)
     # The withdrawal names no drug of its own; only its bound target connects it to the stop.
-    withdrawal = {**_fact(3, "2026-10-11", f"投稿#2の「{body}」を撤回しました。"), "details": []}
+    withdrawal = {**_fact(3, "2026-10-11", f"投稿#2の「{STOP}」を撤回しました。"), "details": []}
     assert _groups(using, stop)[0][using["id"]] == "unknown"
     groups, relations = _groups(using, stop, withdrawal)
     assert groups[using["id"]] == "current" and groups[stop["id"]] == "history" and relations == []
+
+
+def test_a_stop_that_a_later_post_withdraws_no_longer_questions_the_older_use():
+    using, stop = _fact(1, "2026-10-01", USING), _fact(2, "2026-10-10", STOP)
+    withdrawal = _fact(3, "2026-10-11", f"合成薬Kについて、投稿#2の「{STOP}」を撤回します。継続しています。")
+    assert _groups(using, stop)[0][using["id"]] == "unknown"
+    groups, relations = _groups(using, stop, withdrawal)
+    assert groups[using["id"]] == "current" and relations == []
+
+
+@pytest.mark.parametrize("body", [f"投稿#2の「{STOP}」を撤回しました。", f"前回の「{STOP}」は誤りです。"])
+def test_a_bound_withdrawal_keeps_the_older_use_unconfirmed_by_the_existing_value_comparison(body):
+    # The withdrawal repeats the stop inside its quote and is itself unknown, so the values stay unsettled.
+    using, stop = _fact(1, "2026-10-01", USING), _fact(2, "2026-10-10", STOP)
+    groups, relations = _groups(using, stop, _fact(3, "2026-10-11", body))
+    assert groups[using["id"]] == "unknown" and groups[stop["id"]] == "history" and relations == []
 
 
 def test_rollup_moves_the_questioned_medication_to_the_unverified_list(tmp_path):

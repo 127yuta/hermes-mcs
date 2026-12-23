@@ -8,7 +8,7 @@ from mcs_util import locate_quote_span
 from clinical_medication_text import medication_dose_issue
 
 from clinical_scope import (CURRENT_MARK, FAMILY_PERSON, OTHER_PERSON, current_medication_continuation, source_axes,
-                            source_polarity, source_resolution, source_assertion_span)
+                            source_medication_doubts, source_polarity, source_resolution, source_assertion_span)
 from clinical_values import _is_unambiguous_bp_date_marker, written_day
 from site_time import JST as _JST
 
@@ -437,103 +437,45 @@ def _medication_surface(fact):
     return name, surface["base"] or name, surface["form"]
 
 
-def _same_medication(left, right):
-    """Match one base name; two different written forms are different medications."""
-    return left[1] == right[1] and (left[2] is None or right[2] is None or left[2] == right[2])
+def _contested_quotes(medications):
+    """Return the quoted reports that a later post says it corrects, even when no single target was bound."""
+    contested = {}
+    for fact in medications:
+        temporal, quote = fact.get("temporal") or {}, fact.get("evidence") or ""
+        offset = (fact.get("evidence_span") or [0])[0]
+        for ref in temporal.get("corrections", ()):
+            if ref.get("affirmed") is True or re.match(
+                    r"(?:いた|致)?し(?:ます|ました|た)(?!か)", quote[ref["span"][1] - offset:]):
+                key = (fact["project_id"], ref["message_id"], ref["quote"])
+                contested[key] = max(contested.get(key, temporal["posted_at_ts"]), temporal["posted_at_ts"])
+    return contested
 
 
-def _states_use_change(text, start, end, stop, period):
-    """Whether one change word reports a change that took effect, not a denial, plan or past state.
-
-    ``period`` is the report's own period, read from the whole post: a quote may omit its condition.
-    """
-    import extract_rx_actions as rx
-
-    after, sentence = text[end:stop], re.split(r"[。！？!?;；\n]", text[end:stop], maxsplit=1)[0]
-    before = re.split(r"[。！？!?;；\n]", text[:start])[-1]
-    if (re.match(rx._RX_NOUN_AFTER, after)
-            or re.search(r"(?:" + rx._RX_SERVICE + r"|訪問|往診|介助|ケア|リハビリ)(?:日|時間)?(?:を|は|が|も)?\s*$", before)
-            or re.match(r"(?:点|等)?" + rx._RX_NOT_CURRENT, sentence)
-            or re.match(r"(?:に|と)(?:は|も)?な(?:らない|らず|らなかった|りません|って(?:い)?(?:ない|ません))"
-                        r"|(?:では|じゃ)(?:ない|なく|ありません)", sentence)):
-        return False
-    # 以前…中止していました describes a state that had already ended, not a later change.
-    if (re.search(r"(?:以前|過去|昨年)(?!から|より)|既往", before)
-            and re.match(r"(?:し|され|(?:に|と)なっ)てい(?:た|ました)", sentence)):
-        return False
-    done = re.match(r"(?:を|は|が|も)?\s*(?:いた|致)?(?:し|され|(?:に|と)な(?:っ|り))(?:まし)?た(?!ら|い|場合|とき)", sentence)
-    if not done:
-        future = [m.start() for m in re.finditer(rx._RX_FUTURE, before)]
-        now = [m.start() for m in re.finditer(rx._RX_NOW, before)]
-        asked = re.match(rx._RX_PLANNED, sentence)
-        if (future and (not now or future[-1] > now[-1])
-                or asked and (not now or re.search(r"相談|提案|依頼|お願い|ほしい|欲しい", asked.group()))
-                or {period, source_axes(text, start, end)[1]} & {"planned", "conditional"}):
-            return False
-    # A stop followed by a completed restart leaves the drug in use; a dose change does not.
-    return not (re.fullmatch(rx._RX_WORDS["stop"] + "|保留", text[start:end])
-                and re.search(r"再開(?:を)?(?:いた|致)?(?:し|され|(?:に|と)な)(?:て|っ|り|まし|た)", after))
-
-
-def _use_doubt(fact, name, others, settled):
-    """Return which older reports, of use or of a stop, this report leaves unconfirmed.
-
-    A change questions reported use, a withdrawn change questions a reported stop,
-    and any other correction questions both.
-    ``others`` are the other drugs written in the same post and ``settled`` the quote
-    spans of corrections already bound to their own target.
-    """
-    from extract_rx_actions import _RX_SEP, _RX_WORDS
-    from extract_schema import RX_DOSE
-
-    quote, temporal = fact.get("evidence") or "", fact.get("temporal") or {}
-    period = temporal.get("period")
-    for left, right in settled:
+def _medication_doubts(fact, surface, others, contested):
+    """Read which older reports of its drug one report questions, outside any correction it quotes."""
+    temporal, quote = fact.get("temporal") or {}, fact.get("evidence") or ""
+    if temporal.get("subject") != "patient" or any(
+            contested.get((fact["project_id"], mid, quote), temporal["posted_at_ts"]) > temporal["posted_at_ts"]
+            for mid in (fact.get("message_id"), None)):
+        return frozenset()
+    offset = (fact.get("evidence_span") or [0])[0]
+    for ref in temporal.get("corrections", ()):
+        left, right = (at - offset for at in ref["span"])
         quote = quote[:left] + "。" * (right - left) + quote[right:]
-    rivals = sorted(m.span() for other in others for m in re.finditer(re.escape(other), quote))
-    change = "|".join(_RX_WORDS[key] for key in ("stop", "decrease", "increase", "change")) + "|保留"
-    record = (r"(?:記載|投稿|報告|内容|記録|連絡)(?:は|が|も)[^。！？!?\n]*?"
-              r"(?:(?:別|他)の(?:患者|利用者)|別患者|他患者|別人|人違い|間違い|誤記|取り?消)(?:さん|様)?")
-    denied = r"(?:の(?:話|こと|もの|記載|記録|分|内容))?(?:では|は|が|も)?(?:ない|なく|ありません|なし|しません|していません)"
-    withdrawn = rf"(?:{change})(?:の(?:記載|投稿|報告|内容|記録|連絡|指示))?(?:を|は|が|も)?\s*$"
-    doubted = set()
-    for found in re.finditer(re.escape(name), quote):
-        begin = max((right for _, right in rivals if right <= found.start()), default=0)
-        at, stop = found.end(), len(quote)
-        for left, right in rivals:
-            if left < at:
-                continue
-            if not re.fullmatch(RX_DOSE + rf"\s*(?:{_RX_SEP}|から|より|を)\s*", quote[at:left]):
-                stop = left  # the words after another drug are that drug's own
-                break
-            at = right
-        for pattern in (_CORRECTION_CUE.pattern, record):
-            for cue in re.finditer(pattern, quote[begin:stop]):
-                if not re.match(denied, quote[begin + cue.end():stop]):
-                    doubted |= {"stop"} if re.search(withdrawn, quote[begin:begin + cue.start()]) else {"use", "stop"}
-        sentence = re.search(r"[。！？!?;；\n]", quote[found.end():stop])
-        close = found.end() + sentence.start() if sentence else stop
-        changed = any(_states_use_change(quote, m.start(), m.end(), stop, period)
-                      for m in re.compile(change).finditer(quote, found.end(), close))
-        # 先週中止した合成薬K, 休薬中の合成薬K
-        lead = re.search(rf"({change})(?:(?:し|され|(?:に|と)なっ)た|中の|済みの)\s*$", quote[begin:found.start()])
-        if temporal.get("subject") == "patient" and (changed or lead and _states_use_change(
-                quote, begin + lead.start(1), begin + lead.end(1), stop, period)):
-            doubted.add("use")
-    return doubted
+    return source_medication_doubts(quote, surface[0], others=others, period=temporal.get("period"))
 
 
-def _questioned_medications(facts, buckets, relations):
-    """Yield (current report, later report) where the later one leaves the current use unconfirmed.
+def _questioned_medications(facts, buckets):
+    """Yield (current report, latest report questioning it) for each drug.
 
     Nothing is superseded: the later report's own bucket is not consulted, because
     a stop dated yesterday is history and still questions an older report of use.
     """
     def posted(fact):
-        stamp = (fact.get("temporal") or {}).get("posted_at_ts")
-        return stamp if type(stamp) in (int, float) else None
+        return fact["temporal"]["posted_at_ts"]
 
-    medications = [f for f in facts if f["category"] == "medications" and posted(f) is not None]
+    medications = [f for f in facts if f["category"] == "medications"
+                   and type((f.get("temporal") or {}).get("posted_at_ts")) in (int, float)]
     if not any(buckets[f["id"]] == "current" for f in medications):
         return
     named, posts = {}, {}
@@ -542,26 +484,28 @@ def _questioned_medications(facts, buckets, relations):
         if surface is not None:
             named.setdefault((fact["project_id"], surface[1]), []).append((fact, surface))
             posts.setdefault((fact["project_id"], fact.get("message_id")), set()).add(surface)
-    settled, corrected = {}, set()
-    for relation in relations:
-        if relation["type"] in ("corrects", "retracts"):
-            corrected.add(relation["target_fact_id"])
-            settled.setdefault(relation["source_fact_id"], []).append(relation["evidence_span"])
+    contested = _contested_quotes(medications)
     for rows in named.values():
-        waiting = [(f, surface) for f, surface in rows if buckets[f["id"]] == "current"]
-        for later, surface in sorted(rows, key=lambda row: posted(row[0]), reverse=True):
-            older = [(f, s) for f, s in waiting if posted(f) < posted(later) and _same_medication(s, surface)]
-            if (not older or later["id"] in corrected
-                    or (later.get("temporal") or {}).get("subject") in ("family", "other")):
+        current = [(f, surface) for f, surface in rows if buckets[f["id"]] == "current"]
+        if not current:
+            continue
+        since = min(posted(f) for f, _ in current)
+        latest = {}  # (what is questioned, written form) -> the newest report questioning it
+        for later, surface in rows:
+            if posted(later) <= since:
                 continue
-            offset = (later.get("evidence_span") or [0])[0]
-            doubted = _use_doubt(later, surface[0],
-                {s[0] for s in posts[later["project_id"], later.get("message_id")] if s[1] != surface[1]},
-                [(left - offset, right - offset) for left, right in settled.get(later["id"], ())])
-            for fact, own in older:
-                if ("stop" if fact["temporal"].get("use_state") in ("stopped", "held") else "use") in doubted:
-                    waiting.remove((fact, own))
-                    yield fact, later
+            others = {s[0] for s in posts[later["project_id"], later.get("message_id")] if s[1] != surface[1]}
+            for doubt in _medication_doubts(later, surface, others, contested):
+                held = latest.get((doubt, surface[2]))
+                if held is None or posted(held) < posted(later):
+                    latest[doubt, surface[2]] = later
+        for fact, surface in current:
+            doubt = "stop" if fact["temporal"].get("use_state") in ("stopped", "held") else "use"
+            # Two different written forms are different medications; an unwritten form matches any.
+            found = [later for (kind, form), later in latest.items() if kind == doubt and posted(later) > posted(fact)
+                     and (form is None or surface[2] is None or form == surface[2])]
+            if found:
+                yield fact, max(found, key=posted)
 
 
 def project(facts, *, dependency_losses=()):
@@ -569,7 +513,7 @@ def project(facts, *, dependency_losses=()):
 
     Event dates order observations. Posting order never establishes an event
     date, supersession, execution of a plan or reversal of a withdrawn source.
-    A later post that reports a changed or corrected medication only moves an
+    A later post that reports a stopped or corrected medication only moves an
     older current report to unknown; it never makes that report a stop.
     """
     by_id = {f["id"]: f for f in facts}
@@ -716,7 +660,7 @@ def project(facts, *, dependency_losses=()):
         elif buckets[fid] == "current" and _dependency_blocked(fact, dependency_barriers):
             buckets[fid] = "unknown"
             relations.append({"type": "source_withdrawn", "source_fact_id": fid, "target_fact_id": None})
-    for fact, later in list(_questioned_medications(facts, buckets, relations)):
+    for fact, later in list(_questioned_medications(facts, buckets)):
         buckets[fact["id"]] = "unknown"
         relations.append({"type": "use_questioned", "source_fact_id": later["id"], "target_fact_id": fact["id"]})
     return {"groups": {key: [fid for fid in by_id if buckets[fid] == key]
