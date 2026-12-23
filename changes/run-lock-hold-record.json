@@ -1,0 +1,21 @@
+{
+  "category": "added",
+  "title": "定期実行の記録に、書込みロックの保持時間と患者集計の時間を追加",
+  "summary": "定期実行の実行記録（JSON）で、書込みの順番（run.lock）を実際に持っていた時間と、途中で譲った回数を確認できるようになります。これまでの段ごとの時間には、ロックを放しているモデル呼出しの時間も含まれ、保存待ちの原因を実際の保持時間で確かめられませんでした。収集・解析・通知の動作は変わりません。",
+  "upgrade": "追加操作は不要です。既存の項目は消えず、意味も変わりません。",
+  "details": [
+    "run_lock に、保持時間の合計（hold_sum_s）・最長の連続保持時間（hold_max_s）・保持した区間の数（hold_count）・放していた時間（released_s）・派生処理の区切りで譲った回数（yields）・譲った後に取り直すまでの時間（yield_reacquire_s）を記録します。health.json には出しません。",
+    "定期実行の中の意味解析が始まる前から持っていた区間は、意味解析の開始時点でいったん区切ります。このため hold_max_s は、意味解析が最初にロックを放すまでの時間だけ短く出ることがあります。合計には影響しません。",
+    "stage_elapsed_s に derive_rollup（患者集計の走査から作り直しまで）を追加します。health.json の run.stage_elapsed_s にも出ます。",
+    "stage_total_s に、最上位の段だけの合計を記録します。stage_elapsed_s は親と内訳を並べて持つため、単純に足すと内訳が二重になります。",
+    "値は秒数と回数だけで、本文・患者・投稿の識別子は含みません。"
+  ],
+  "refs": [
+    "mcs/ingest/run_stage_budget.py",
+    "mcs/ingest/run_derive.py",
+    "mcs/ingest/run_check.py",
+    "mcs/ingest/run_snapshot_gate.py",
+    "mcs/extract/llm/extract_llm_runner.py"
+  ],
+  "meaning_contract": "unchanged"
+}

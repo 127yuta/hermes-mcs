@@ -1,15 +1,22 @@
 """収集実行の派生段（ルール抽出・リアルタイムLLM抽出・薬剤対応・rollup・signals）を作業期限の内側で進める。"""
+import functools
 import math
 import os
 import time
 
 import extract_validation
 import maintenance
+import writer_lock
 from mcs_util import CONF_PATH, HOME, load_config
-from run_stage_budget import _defer_stage, _require_closed_transaction, _run_stage, _stage_timer
+from run_stage_budget import (RUN_DEADLINE_S, _defer_stage, _lock_window, _require_closed_transaction,
+                              _run_stage, _stage_timer)
 
 REALTIME_CARRY_S = 86400      # notified arrivals stay on the realtime slot this long
 MED_DERIVE_STATE_KIND = "med_ref_derive_state_v1"
+lock_yield_s = 0.5            # one window; waiting writers try the lock every 0.2 s
+# A run_check started together with this one polls for the lock for run_check.LOCK_WAIT_S
+# (150 s, pinned by a test) after its startup; no window opens until it has given up.
+rival_start_s = 160.0
 
 
 def _read_med_derive_state(db):
@@ -102,7 +109,7 @@ def _optional_work_deadline(ledger, result, deadline: float,
     return work_deadline
 
 
-def _derive_realtime_llm(ledger, result, work_deadline, cfg, llm_budget_cap, run_lock_fd):
+def _derive_realtime_llm(ledger, result, deadline, work_deadline, cfg, llm_budget_cap, run_lock_fd):
     """Give this tick's realtime arrivals the bounded local LLM slice."""
     try:
         import extract_llm
@@ -141,7 +148,8 @@ def _derive_realtime_llm(ledger, result, work_deadline, cfg, llm_budget_cap, run
                     # Existing claim leases exclude in-flight work.
                     oldest_first=False, batch_k=extract_llm._BATCH_K, allow_cloud=False,
                     vital_policy=extract_validation.vital_threshold_policy(cfg), run_lock_fd=run_lock_fd,
-                    lock_deadline=work_deadline)
+                    lock_deadline=work_deadline,
+                    lock_window=functools.partial(_lock_window, result, deadline))
                 if result["extract_llm"].get("gc_error") == "extract_stale_gc_failed":
                     result["errors"].append("extract_llm: extract_stale_gc_failed")
     except Exception as e:
@@ -182,110 +190,8 @@ def _derive_homecare_cooperation(ledger, cfg, work_deadline, path, names):
             db.close()
 
 
-def stage_derive(ledger, result, deadline, cfg=None,
-                 llm_budget_cap: float = 90, run_lock_fd=None, finish_deadline=None):
-    """Run bounded rule/LLM extraction, medication mapping, rollups and signals.
-
-    The rule pass supplies pattern-based hints before LLM extraction.
-    Each phase leaves time for downstream clinical work. Medication
-    mapping walks the ledger by a resumable cursor before rollups and signals.
-    The LLM pass also mints extract_v1 when the rule pass has not."""
-    def transaction_pending():
-        _require_closed_transaction(ledger, result)
-
-    transaction_pending()
-    # Keep the existing run cap and verification policy. Derived work yields
-    # early enough for size-based snapshot validation (unless this run's
-    # publish is held by the interval) and the existing tail.
-    with _stage_timer(result, "derive_work_deadline", deadline):
-        work_deadline = _optional_work_deadline(ledger, result, deadline, finish_deadline)
-    try:
-        import extract
-        import upgrade_scope
-        # Leave a fair share for medication mapping, rollups and signals.
-        rule_deadline = time.monotonic() + max(0, work_deadline - time.monotonic()) / 2
-        # The host extract.upgrade_scope, read as the LLM selection reads it,
-        # keeps a closed scope's earlier rule versions; open passes "" (query unchanged).
-        with _stage_timer(result, "derive_rule_scope", work_deadline):
-            rule_scope = upgrade_scope.selection_sql(upgrade_scope.live(), "rule")
-        ex = _run_stage(result, "derive_rules", work_deadline,
-                        lambda: extract.run_pending(ledger, deadline=rule_deadline, scope_sql=rule_scope),
-                        required=True)
-        result["extracted"] = ex["done"]
-        result["extracted_pids"] = ex["pids"]
-        if ex.get("reconcile_error") is not None:
-            result["errors"].append("intervention_reconcile_failed")
-    except Exception as e:
-        result["errors"].append(f"extract: {type(e).__name__}")
-
-    transaction_pending()
-    with _stage_timer(result, "derive_llm", work_deadline):
-        _derive_realtime_llm(ledger, result, work_deadline, cfg, llm_budget_cap, run_lock_fd)
-
-    transaction_pending()
-    import derive_inputs
-    with _stage_timer(result, "derive_input_fingerprint", work_deadline):
-        input_fingerprint = derive_inputs.fingerprint(ledger.db)
-    try:
-        import drug_map
-        with _stage_timer(result, "derive_medication_setup", work_deadline):
-            dictionary, error = drug_map.configured(cfg)
-            invalid = error is not None
-            if invalid:
-                result["errors"].append(f"drug_map: {error}")
-            generation = _med_derive_generation(dictionary)
-            progress = drug_map.read_annotation_progress(ledger.db)
-            state_id, med_state = _read_med_derive_state(ledger.db)
-            progress_complete = progress is None or (
-                not progress.get("invalid") and progress.get("cursor") == 0
-                and progress.get("dictionary") == generation)
-            med_state_valid = (
-                med_state is not None and progress_complete
-                and med_state.get("generation") == generation
-                and med_state.get("input_fingerprint") == input_fingerprint)
-            # A resumed walk can only certify the input at the start of its cycle.
-            starts_cycle = drug_map.resume_cursor(progress, generation) == 0
-            cycle_fingerprint = (
-                input_fingerprint if starts_cycle else
-                med_state.get("cycle_fingerprint")
-                if med_state is not None and med_state.get("generation") == generation
-                else None)
-        map_start = time.monotonic()
-        map_budget = max(0, work_deadline - map_start) / 3
-
-        def derive_medications():
-            if med_state_valid:
-                return {"status": ("invalid" if invalid else
-                                   "ok" if generation is not None else "unavailable"),
-                        "done": 0, "pids": [], "skipped": "unchanged"}
-            derived = drug_map.derive(
-                ledger, dictionary, deadline=map_start + map_budget)
-            status = derived.get("status")
-            if generation is not None and (
-                    status == "ok" or (status == "partial" and starts_cycle)):
-                with ledger.db:
-                    _write_med_derive_state(
-                        ledger.db, state_id, generation,
-                        completed=cycle_fingerprint if status == "ok" else None,
-                        cycle=None if status == "ok" else cycle_fingerprint,
-                        now=time.time())
-            return derived
-
-        result["drug_map"] = _run_stage(
-            result, "derive_medications", work_deadline,
-            derive_medications, required=True)
-        if invalid:
-            result["drug_map"]["status"] = "invalid"
-        elif result["drug_map"]["status"] == "partial":
-            # A cursor stall requires time allocated to this scan.
-            if map_budget == 0 or result["drug_map"].get("progressed"):
-                _defer_stage(result, "derive_medications")
-            else:
-                result["errors"].append("drug_map: no_progress")
-    except Exception as e:
-        result["errors"].append(f"drug_map: {type(e).__name__}")
-
-    transaction_pending()
+def _derive_rollups(ledger, result, work_deadline, cfg):
+    """Scan for changed patients and rebuild their rollups within this substage's share."""
     # rebuild rollups for patients whose underlying data changed —
     # union of touched-this-run + dirty detection (Oracle B23)
     rollup_timing = {}
@@ -372,15 +278,147 @@ def stage_derive(ledger, result, deadline, cfg=None,
         if rollup_timing:
             result["rollup_timing"] = rollup_timing
 
+
+def _yield_run_lock(ledger, result, run_lock_fd, deadline, work_deadline) -> bool:
+    """Let waiting writers save between two derive substages; True when the lock was released.
+
+    Losing the lock ends the run without delivery or health, so a window opens only when
+    another holder is unlikely to cost it: a run_check started with this one has given up
+    waiting, and the whole bounded reacquire still fits before the work deadline.
+    RunLockLost passes to run_check unchanged. The caller reads anything that must
+    match the ledger after this returns."""
+    now = time.monotonic()
+    if (run_lock_fd is None or now - (deadline - RUN_DEADLINE_S) < rival_start_s
+            or work_deadline - now < lock_yield_s + writer_lock.RUN_LOCK_REACQUIRE_S):
+        return False
+    with _lock_window(result, deadline, ledger.db, run_lock_fd, deadline=work_deadline, voluntary=True):
+        time.sleep(lock_yield_s)
+    return True
+
+
+def stage_derive(ledger, result, deadline, cfg=None,
+                 llm_budget_cap: float = 90, run_lock_fd=None, finish_deadline=None):
+    """Run bounded rule/LLM extraction, medication mapping, rollups and signals.
+
+    The rule pass supplies pattern-based hints before LLM extraction.
+    Each phase leaves time for downstream clinical work. Medication
+    mapping walks the ledger by a resumable cursor before rollups and signals.
+    The LLM pass also mints extract_v1 when the rule pass has not.
+    With ``run_lock_fd`` the run lock is yielded briefly between substages,
+    never between an input fingerprint and the reads it certifies."""
+    def transaction_pending():
+        _require_closed_transaction(ledger, result)
+
     transaction_pending()
+    # Keep the existing run cap and verification policy. Derived work yields
+    # early enough for size-based snapshot validation (unless this run's
+    # publish is held by the interval) and the existing tail.
+    with _stage_timer(result, "derive_work_deadline", deadline):
+        work_deadline = _optional_work_deadline(ledger, result, deadline, finish_deadline)
+    try:
+        import extract
+        import upgrade_scope
+        # Leave a fair share for medication mapping, rollups and signals.
+        rule_deadline = time.monotonic() + max(0, work_deadline - time.monotonic()) / 2
+        # The host extract.upgrade_scope, read as the LLM selection reads it,
+        # keeps a closed scope's earlier rule versions; open passes "" (query unchanged).
+        with _stage_timer(result, "derive_rule_scope", work_deadline):
+            rule_scope = upgrade_scope.selection_sql(upgrade_scope.live(), "rule")
+        ex = _run_stage(result, "derive_rules", work_deadline,
+                        lambda: extract.run_pending(ledger, deadline=rule_deadline, scope_sql=rule_scope),
+                        required=True)
+        result["extracted"] = ex["done"]
+        result["extracted_pids"] = ex["pids"]
+        if ex.get("reconcile_error") is not None:
+            result["errors"].append("intervention_reconcile_failed")
+    except Exception as e:
+        result["errors"].append(f"extract: {type(e).__name__}")
+
+    transaction_pending()
+    _yield_run_lock(ledger, result, run_lock_fd, deadline, work_deadline)
+    with _stage_timer(result, "derive_llm", work_deadline):
+        _derive_realtime_llm(ledger, result, deadline, work_deadline, cfg, llm_budget_cap, run_lock_fd)
+
+    transaction_pending()
+    import derive_inputs
+    with _stage_timer(result, "derive_input_fingerprint", work_deadline):
+        input_fingerprint = derive_inputs.fingerprint(ledger.db)
+    try:
+        import drug_map
+        with _stage_timer(result, "derive_medication_setup", work_deadline):
+            dictionary, error = drug_map.configured(cfg)
+            invalid = error is not None
+            if invalid:
+                result["errors"].append(f"drug_map: {error}")
+            generation = _med_derive_generation(dictionary)
+            progress = drug_map.read_annotation_progress(ledger.db)
+            state_id, med_state = _read_med_derive_state(ledger.db)
+            progress_complete = progress is None or (
+                not progress.get("invalid") and progress.get("cursor") == 0
+                and progress.get("dictionary") == generation)
+            med_state_valid = (
+                med_state is not None and progress_complete
+                and med_state.get("generation") == generation
+                and med_state.get("input_fingerprint") == input_fingerprint)
+            # A resumed walk can only certify the input at the start of its cycle.
+            starts_cycle = drug_map.resume_cursor(progress, generation) == 0
+            cycle_fingerprint = (
+                input_fingerprint if starts_cycle else
+                med_state.get("cycle_fingerprint")
+                if med_state is not None and med_state.get("generation") == generation
+                else None)
+        map_start = time.monotonic()
+        map_budget = max(0, work_deadline - map_start) / 3
+
+        def derive_medications():
+            if med_state_valid:
+                return {"status": ("invalid" if invalid else
+                                   "ok" if generation is not None else "unavailable"),
+                        "done": 0, "pids": [], "skipped": "unchanged"}
+            derived = drug_map.derive(
+                ledger, dictionary, deadline=map_start + map_budget)
+            status = derived.get("status")
+            if generation is not None and (
+                    status == "ok" or (status == "partial" and starts_cycle)):
+                with ledger.db:
+                    _write_med_derive_state(
+                        ledger.db, state_id, generation,
+                        completed=cycle_fingerprint if status == "ok" else None,
+                        cycle=None if status == "ok" else cycle_fingerprint,
+                        now=time.time())
+            return derived
+
+        result["drug_map"] = _run_stage(
+            result, "derive_medications", work_deadline,
+            derive_medications, required=True)
+        if invalid:
+            result["drug_map"]["status"] = "invalid"
+        elif result["drug_map"]["status"] == "partial":
+            # A cursor stall requires time allocated to this scan.
+            if map_budget == 0 or result["drug_map"].get("progressed"):
+                _defer_stage(result, "derive_medications")
+            else:
+                result["errors"].append("drug_map: no_progress")
+    except Exception as e:
+        result["errors"].append(f"drug_map: {type(e).__name__}")
+
+    transaction_pending()
+    yielded = _yield_run_lock(ledger, result, run_lock_fd, deadline, work_deadline)
+    with _stage_timer(result, "derive_rollup", work_deadline):
+        _derive_rollups(ledger, result, work_deadline, cfg)
+
+    transaction_pending()
+    yielded = _yield_run_lock(ledger, result, run_lock_fd, deadline, work_deadline) or yielded
     # prospective review candidates — lifecycle-persisted signal_v1
     # artifacts; notify intents only when config signals.notify is set
     try:
         import mcs_signals
         with _stage_timer(result, "derive_signals", work_deadline):
+            # Other writers may have saved inputs in a window: without a fingerprint
+            # the scheduled evaluation takes its own, just before it reads them.
             result["signals"] = mcs_signals.evaluate(
                 ledger, cfg or load_config(CONF_PATH), deadline=work_deadline,
-                scheduled=True, input_fingerprint=input_fingerprint)
+                scheduled=True, input_fingerprint=None if yielded else input_fingerprint)
         result["errors"].extend(
             f"signals: {e}" for e in result["signals"].get("errors") or [])
         if result["signals"].get("detectors_deferred"):
@@ -388,6 +426,7 @@ def stage_derive(ledger, result, deadline, cfg=None,
     except Exception as e:
         result["errors"].append(f"signals: {type(e).__name__}")
     transaction_pending()
+    _yield_run_lock(ledger, result, run_lock_fd, deadline, work_deadline)
     try:
         import followup_items
         with _stage_timer(result, "derive_followup_items", work_deadline):
