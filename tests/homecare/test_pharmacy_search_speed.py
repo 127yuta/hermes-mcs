@@ -8,14 +8,14 @@ import pharmacy_drug_search as picker
 
 def test_warm_picker_rechecks_dictionary_and_ranks(monkeypatch):
     dictionary = SimpleNamespace(dict_id="test", sha256="a" * 64, source=SimpleNamespace(as_of="2026-01-01"))
-    rows = []
+    rows = {}
     for i in range(22):
         code = str(900000000 + i)
         product = drug_map.Product(code, "合成あ" if i == 21 else "合成ア", "錠", "1")
         name = drug_catalog._search_fold(product.name)
-        rows.append(drug_catalog._Row(product, None, name, "", name, frozenset(), (code,), False))
+        rows[code] = drug_catalog._Row(product, None, name, "", name, frozenset(), (code,), False)
     monkeypatch.setattr(drug_catalog, "_dictionary", lambda cfg: (dictionary, "active"))
-    monkeypatch.setattr(drug_catalog, "_rows", lambda d: rows)
+    monkeypatch.setattr(drug_catalog, "_index", lambda d: rows)
     adopted = set()
     monkeypatch.setattr(picker, "preferred", lambda *a, **kw: {"adopted": adopted, "recent": {"900000020": 2}})
     first = picker.search(None, {}, "合成")
@@ -28,7 +28,7 @@ def test_warm_picker_rechecks_dictionary_and_ranks(monkeypatch):
     assert page["more"] == 1 and page["items"][0]["ambiguous"]
     product = drug_map.Product("900000000", "合成イ", "錠", "1")
     name = drug_catalog._search_fold(product.name)
-    rows[0] = rows[0]._replace(product=product, name=name, text=name)
+    rows[product.medicine] = rows[product.medicine]._replace(product=product, name=name, text=name)
     updated = picker.search(None, {}, "合成")["items"]
     assert [item["code"] for item in updated[:2]] == ["900000021", "900000020"]
     by_code = {item["code"]: item for item in updated}
@@ -42,7 +42,7 @@ def test_single_text_matches_extra_unit_and_respects_exclusion(monkeypatch):
     product = drug_map.Product("900000001", "合成薬", "錠", "1")
     row = drug_catalog._Row(product, None, "合成薬", "", "合成薬", frozenset(), (), None)
     monkeypatch.setattr(drug_catalog, "_dictionary", lambda cfg: (object(), "active"))
-    monkeypatch.setattr(drug_catalog, "_rows", lambda d: (row,))
+    monkeypatch.setattr(drug_catalog, "_index", lambda d: {product.medicine: row})
 
     def unit(code, original):
         return "キット"
