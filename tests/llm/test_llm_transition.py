@@ -445,6 +445,51 @@ def test_children_of_a_server_that_ends_right_after_it_answered_count_as_loaded(
     back(mac, returns)
 
 
+@pytest.mark.parametrize("action", ["restore", "human", "advance"])
+def test_an_automatic_restart_during_the_probe_must_answer_for_itself(mac, monkeypatch, action):
+    record = begin(mac, "Q", "b")
+    serving, answers = sw.serving, []
+
+    def restart(*args):
+        answered = serving(*args)
+        if answered:
+            answers.append(mac.job[2].pid)
+            if len(answers) == 1:
+                plist = mac.job[1]
+                mac.crash()
+                mac._spawn(plist)
+        return answered
+
+    monkeypatch.setattr(sw, "serving", restart)
+    if action == "restore":
+        moves.restore(record)
+    elif action == "human":
+        moves.recover(**HUMAN)
+    else:
+        moves.advance(record, 0)
+    assert len(answers) == 2 and answers[0] != answers[1] == mac.listener().pid
+    if action == "advance":
+        assert mac.record()["group"]["pgid"] == answers[1]
+        moves.restore(record)
+    back(mac, "Q")
+
+
+def test_recovery_keeps_the_record_if_the_replacement_does_not_answer(mac, monkeypatch):
+    record, serving = begin(mac, "Q", "b"), sw.serving
+
+    def crash(*args):
+        answered = serving(*args)
+        if answered:
+            mac.crash()
+            mac.never_ready.add("Q")
+            mac._spawn(mac.qwen)
+        return answered
+
+    monkeypatch.setattr(sw, "serving", crash)
+    assert reason(moves.restore, record) == "llm_start_failed"
+    assert held(mac)
+
+
 def _killed_right_after_the_start(record, monkeypatch):
     """The run ends as soon as launchd started the next model, so the record has no group to wait for."""
     load = sw.load

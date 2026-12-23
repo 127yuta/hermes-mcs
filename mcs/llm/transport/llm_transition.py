@@ -145,10 +145,16 @@ def _before_a_stop():
 
 def _until(check, seconds):
     """The first true answer within the time, or None. Failed readings are repeated."""
-    found = []
+    found = None
+
+    def sample():
+        nonlocal found
+        found = check()
+        return found
+
     with suppress(sw.Refused):
-        sw.wait(lambda: found.append(check()) or found[-1], seconds)
-        return found[-1]
+        sw.wait(sample, seconds)
+        return found
     return None
 
 
@@ -482,6 +488,18 @@ def _unload(service, group):
     return sw.unload(service)
 
 
+def _serving_group(entity):
+    """Return the group only if the same process served the probe and is still registered."""
+    service = sw.current()
+    if not service or service[:2] != entity.place or not service[2]:
+        return None
+    group = _group(service[2])
+    if (sw.serving(*entity.place, entity.model) and sw.current() == service
+            and _group(service[2]) == group):
+        return group
+    return None
+
+
 def _load(record, entity, stamps, save):
     """Start one entity after ``_release`` and return the process that serves it."""
     if sw.current() is not None or not sw.vacant():
@@ -510,9 +528,7 @@ def _load(record, entity, stamps, save):
         raise TransitionRefused(START_FAILED)
     record["unnoted"] = None
     save(record)
-    if not _until(lambda: sw.serving(*entity.place, entity.model), sw.START_WAIT_S):
-        raise TransitionRefused(START_FAILED)
-    now = group()
+    now = _until(lambda: _serving_group(entity), sw.START_WAIT_S)
     if not now:                                     # it ended just now: its children may still be there
         raise TransitionRefused(START_FAILED)
     if now != record["group"]:                      # launchd started it a second time meanwhile
@@ -649,11 +665,11 @@ def restore(record):
             raise TransitionRefused(ORIGIN_CHANGED if refusal.code == ENTITY_CHANGED else refusal.code) from None
         service, pid = sw.current(), None
         if service and service[:2] == origin.place and service[2]:
-            if not _until(lambda: sw.serving(*origin.place, origin.model), sw.START_WAIT_S):
+            ready = _until(lambda: _serving_group(origin), sw.START_WAIT_S)
+            if not ready:
                 raise TransitionRefused(REQUESTS_ACTIVE if _generating() else START_FAILED)
-            service = sw.current()
-            pid = service[2] if service and service[:2] == origin.place and service[2] else None
-            if pid is not None and llm_candidates.running_matches(origin.item, pid)[0] == ENTITY_CHANGED:
+            pid = ready["pgid"]
+            if llm_candidates.running_matches(origin.item, pid)[0] == ENTITY_CHANGED:
                 pid = None                          # the same contents were put back; it still holds the old files
         if pid is None:
             stopped = time.monotonic()
@@ -737,9 +753,9 @@ def _resume_on_qwen(reason):
     state = {"version": None, "group": _recorded_group(record), "unnoted": _recorded_start(record), "entities": []}
     _started_since(state)
     service, pid = sw.current(), None
-    if service and service[:2] == qwen.place and service[2] \
-            and _until(lambda: sw.serving(*qwen.place, qwen.model), sw.START_WAIT_S):
-        pid = sw.current()[2]
+    if (service and service[:2] == qwen.place and service[2]
+            and (ready := _until(lambda: _serving_group(qwen), sw.START_WAIT_S))):
+        pid = ready["pgid"]
         if llm_candidates.running_matches(qwen.item, pid)[0] is not None:
             pid = None                              # still the definition or files from before a repair
     if pid is None:
