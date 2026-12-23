@@ -820,6 +820,22 @@ def test_approval_reevaluation_never_dispatches_or_reruns_ci():
     assert not any(call[0] in {"POST", "PUT", "PATCH"} for call in api.calls)
 
 
+def test_permissions_are_checked_at_the_decision_and_a_new_request_for_changes_blocks_it():
+    for enabled, changed in ((False, False), (True, False), (True, True)):
+        api, pr, _ = run_fixture(conclusion="success")
+        add_merge_evidence(api, pr)
+        second = review(state="CHANGES_REQUESTED" if changed else "APPROVED")
+        path = _repo_path(REPO, "pulls/1/reviews")
+        api.list_queues[path] = [[review()], [second]]
+        result = run_controller(api, REPO, DEFAULT_BRANCH, automation_enabled=True, auto_merge_enabled=enabled)
+        assert sum(call[1] == path for call in api.calls) == 1 + enabled
+        assert sum(call[1] == permission_route() for call in api.calls) == int(enabled and not changed)
+        assert any(call[0] == "PUT" for call in api.calls) == (enabled and not changed)
+        if changed:
+            assert result["results"][-1]["reason"] == "outstanding changes requested"
+            assert len(api.list_data[_repo_path(REPO, "issues/1/comments")]) == 1
+
+
 def test_reconcile_does_not_merge_without_latest_current_head_ci_success():
     for run_state in ("missing", "in_progress"):
         api, pr, run = run_fixture()

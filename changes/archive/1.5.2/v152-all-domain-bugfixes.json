@@ -10,6 +10,7 @@
     "意味解析では、再処理の開始前や別の判定設定で実施した事実監査の結果を使い回さないようにします。複数のサービスを使った修復の検証漏れ、不正なデータによる再試行枠の占有、category_presence の型と drug_alias の受付記録の読み取りも修正します。",
     "制限起動では、対象患者の処方元だけを表示し、統合候補は表示しません。施設全体の外部訪問を登録・変更できるのは、当日の入居者全員が対象のときです。投稿候補の対象範囲、日付とIDの入力検査（非ASCIIの数字・64ビットの上限超過）、エラーの表示（payload_too_large・already_provided・supply_adjustment_exists・already_cancelled）も修正します。",
     "服用終了日が未入力で用法を読み取れないときは、連日服用と仮定した見込み日を表示しません。「訪問前の1枚」には処方を比較できなかった理由を表示し、直近の確定記録は引き続き確認できます。",
+    "マージの判定中に同じ情報を再確認するときは、GitHub が変更なしと回答した場合に限り、同じ処理で取得した内容を使います。再確認に失敗したときは、前の承認を根拠にマージしません。",
     "LLM 切替・運用・アダプター・CI: 壁時計巻き戻し時の解放確認 fail-open、retiring の不正値、owns_port の ProcessLookupError、publish の NaN、拡張子大文字小文字差、error 未生成時の代入、開発者登録削除時の設定検証、update_reservation の古い行打ち切り、update_cli の承認読取失敗、バックアップ欠落件数重複計上、統計読取失敗のサイレント握りつぶし、local_chat_developer 例外捕捉、local_chat_model_runs スレッド起動失敗時の pipe close、followup_items・local_chat_view・read_model の境界修正、Slack 408 と LINE WORKS ステータス分類、root の ~ 展開、merge_gate の 404 以外のラベル削除失敗記録を修正します。"
   ],
   "refs": [
@@ -17,6 +18,7 @@
     "adapters/lineworks/__main__.py",
     "adapters/lineworks/delivery.py",
     "adapters/slack/wire.py",
+    "ci/auto_merge.py",
     "ci/merge_gate.py",
     "mcs/homecare/core/homecare_api.py",
     "mcs/homecare/core/homecare_notifications.py",
