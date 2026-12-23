@@ -149,7 +149,7 @@ _REASON_JA = {
     "semantic_jev_payment_required": ("TypeSafe Jev が支払い未了（HTTP 402）を返しています",
                                       "TypeSafe の契約・残高を確認。解消まで意味チェックは待機します。要約通知は遅れる場合があります"),
     "semantic_jev_no_api_key": ("TypeSafe Jev のAPIキーが設定されていません",
-                                "TYPESAFE_API_KEY を .env に設定"),
+                                "Jevでも確認する場合は TYPESAFE_API_KEY を .env に設定"),
     "semantic_jev_budget_exceeded": ("TypeSafe Jev の1日の利用上限に達しました",
                                      "翌日に自動で再開します。上限は semantic.daily_request_budget"),
     "semantic_jev_auth_error": ("TypeSafe Jev の認証に失敗しました",

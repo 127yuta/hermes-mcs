@@ -82,6 +82,11 @@ def jev_model_pin_ok(pin, jev_model) -> bool:
     """Whether a stored Jev ``model`` is valid: the default, a retired pin or a fixed version id."""
     return pin is not None and effective_jev_model(pin, jev_model) is not None
 
+def local_judge_selected(semantic) -> bool:
+    """Whether a ``semantic`` block, as configured or resolved, selects the local judge over external Jev."""
+    return isinstance(semantic, dict) and semantic.get("judge") == "local"
+
+
 def _jev_values(value, jev_model):
     # Deferred: provider_settings is imported by the upgrade reconciliation
     # launcher, whose reconstructed tree does not put llm/transport on the path.

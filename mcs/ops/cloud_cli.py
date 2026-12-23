@@ -207,7 +207,7 @@ def diagnostics(cfg, *, root=None, probe=False):
     """Return only effective modes, key presence, budgets and optional safe accounting."""
     cloud, errors, key, held = _selection(cfg, root)
     status_key = cloud["provider"] if cloud["provider"] in provider_registry.CLOUD_PROVIDERS else provider_registry.DEFAULT_PROVIDER
-    from semantic_policy import jev_lane_cap, runtime_config
+    from semantic_policy import jev_lane_cap, local_judge, runtime_config
     semantic, sem_errors = runtime_config(cfg, root=root)
     jev_key = bool(jev.api_key(root))
     out = {
@@ -260,7 +260,7 @@ def diagnostics(cfg, *, root=None, probe=False):
                         reason = "daily_budget_exhausted"
                     elif used >= backlog_limit:
                         reason = "backlog_budget_reserved"
-                if semantic["judge"] == "local":
+                if local_judge(semantic):
                     out["jev"]["backlog_budget"] = None
                 else:
                     out["jev"]["backlog_budget"] = {
