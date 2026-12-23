@@ -2837,7 +2837,10 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 .collab-inline-select select { min-height: 36px; font-size: var(--fs-sm); }
 
 /* 共通の一覧。広い画面では左を見比べながら右の1件を操作する。 */
-.collab-body:has(> .collab-list) { container: feed / inline-size; grid-template-columns: minmax(0, 1fr); }
+.collab-body:has(> .collab-list) {
+  container: feed / inline-size; grid-template-columns: minmax(0, 1fr);
+  --feed-index-width: clamp(20rem, 34%, 32rem);
+}
 .feed-controls {
   display: grid; grid-template-columns: auto minmax(0, 1fr);
   grid-template-areas: "create search" "filters filters"; align-items: center; gap: 6px;
@@ -2880,7 +2883,7 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 .feed-notice:empty, .collab-list:empty { display: none; }
 .collab-list {
   display: grid; gap: 10px; align-items: start; min-width: 0;
-  grid-template-columns: clamp(20rem, 34%, 32rem) minmax(0, 1fr);
+  grid-template-columns: var(--feed-index-width) minmax(0, 1fr);
 }
 .collab-list > :is(.empty, .skel-wrap), .collab-list:has(.feed-detail[hidden]) .feed-index { grid-column: 1 / -1; }
 .feed-index {
@@ -2920,6 +2923,13 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 .feed-bulk-pair :is(select, input) { flex: 1 1 8rem; width: 0; min-width: 0; }
 .feed-bulk-status:not(:empty) { grid-column: 1 / -1; color: var(--warn-ink); padding-bottom: 8px; }
 .feed-bulk-status:empty { display: none; }
+/* Short, two-column windows scroll the page. Keep the sticky paging controls
+   over the detail column clear even when the bulk options are expanded. */
+@media (max-height: 600px) {
+  @container feed (width > 54rem) {
+    .collab-bulk-bar:not([hidden]) { width: var(--feed-index-width); }
+  }
+}
 @container feed (max-width: 54rem) {
   .collab-bulk-bar:has(~ .feed-reading) { display: none; }
   .feed-bulk-options-body :is(button, input, select) { min-height: 44px; }
