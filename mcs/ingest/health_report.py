@@ -1452,6 +1452,10 @@ def build_health(db, result: dict, status: str,
     queue_rows = _queue_rows(db, remaining)
     checked = isinstance(cfg, dict) and cfg is not CONFIG_NOT_LOADED
     semantic_detail = semantic_stall_detail(db, now, seconds=remaining(), cfg=cfg if checked else None)
+    scan = semantic_detail["reprocess_scan"]
+    if not checked and scan is not None and scan["state"] in ("running", "no_progress"):
+        # the unread settings may have switched the lane off since the last pass
+        semantic_detail["reprocess_scan"] = None
     import semantic_unsent_defers
     semantic_detail.update(semantic_unsent_defers.health_detail(
         db, lambda read: bounded_health_read(db, read, seconds=remaining())))
