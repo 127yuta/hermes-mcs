@@ -5,8 +5,11 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+import cloud_inference
+import extract_llm_progress as progress
 import extract_llm_source_contract as contract
 import extract_llm_store as store
+import extraction_provenance
 import inference_baseline as baseline
 import inference_dependency_loss
 import inference_version as version
@@ -84,6 +87,40 @@ class InferenceContinuity(unittest.TestCase):
         self.assertTrue(self.replace("fresh"))
         self.assertFalse(self.rows(baseline.EXTRACTION))
         self.assertIn(old, [row["artifact_id"] for row in self.rows(contract.KIND)])
+
+    def test_cloud_check_uses_one_prior_and_keeps_the_exact_producer_and_source_proof(self):
+        def checked():
+            with patch.object(progress, "_prior_extract", wraps=progress._prior_extract) as read:
+                observed = progress.cloud_completion_any(self.db, self.source)
+                self.assertEqual(read.call_count, 1)
+                return observed
+
+        self.assertEqual(checked(), (None, None))
+        self.assertTrue(self.replace("local"))
+        self.assertEqual(checked(), (None, None))
+        contracts = cloud_inference.supported_cloud_contracts()
+        for provider in sorted({item["backend"] for item in contracts}):
+            selected = next(c for c in reversed(contracts) if c["backend"] == provider)
+            row = {**self.source, "_target": ("synthetic", selected["model"]), "_provider_contract": selected,
+                   "_provider_evidence": extraction_provenance.provider_evidence([provider], True)}
+            row.pop("_context")
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                integrity = {"completeness_chunks": 1, "completeness": {
+                    "0": {"state": "hint_gaps_resolved", "remaining_hint_candidates": 0}}}
+                self.assertEqual(store._replace_current_tx(self.ledger, row, '{"symptoms":[]}',
+                                                           integrity=integrity), "written")
+            self.assertEqual(checked(), ("complete", selected))
+            wrong = {**selected, "prompt": "unsupported"}
+            self.assertIsNone(progress.cloud_completion(self.db, self.source, wrong))
+            self.assertEqual(progress.cloud_completion(self.db, self.source, selected), "complete")
+        original, = self.rows(contract.KIND)
+        for changed in ("content='{}'", "model='other'", "meta=json_remove(meta,'$.provider_provenance')",
+                        "meta=json_set(meta,'$.source_binding','stale')", "meta=json_set(meta,'$.prompt',null)"):
+            with self.subTest(changed=changed):
+                self.db.execute(f"UPDATE artifacts SET {changed} WHERE artifact_id=?", (original["artifact_id"],))
+                self.assertEqual(checked(), (None, None))
+                self.db.rollback()
 
     def test_protected_loss_and_changed_source_do_not_move_prior(self):
         self.seed_extract(content=json.dumps({"symptoms": [{"text": "発熱", "negated": True,
