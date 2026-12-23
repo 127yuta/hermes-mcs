@@ -131,6 +131,7 @@ def test_local_judge_needs_no_external_jev_budget_warning(tmp_path):
 @pytest.mark.parametrize("semantic, continues", [
     ({"mode": "assist", "project_ids": None}, True),
     ({"mode": "assist", "project_ids": None, "summary_mode": "off", "loop_mode": "off"}, False),
+    ({"mode": "assist", "project_ids": []}, False),      # no patient is covered
     ({"mode": "assist"}, False),                         # no patient scope: resolved to off
     ({"mode": "enforce", "project_ids": [1]}, False),    # not calibrated: resolved to off
 ])

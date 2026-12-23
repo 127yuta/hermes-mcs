@@ -170,7 +170,8 @@ def _semantic_continues(cfg: dict, root) -> str:
     """The sentence that semantic jobs run without Jev, or "" when the resolved settings run none."""
     import semantic_policy
     scfg, _errors = semantic_policy.runtime_config(cfg, root=root)
-    return "意味解析はJevなしで続けます。" if semantic_policy.primary_verdicts_consumed(scfg) else ""
+    runs = semantic_policy.primary_verdicts_consumed(scfg) and scfg["project_ids"] != []
+    return "意味解析はJevなしで続けます。" if runs else ""
 
 
 def cloud_setting_warnings(cfg: dict, root) -> list[str]:
