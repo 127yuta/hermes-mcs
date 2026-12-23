@@ -277,6 +277,7 @@ function mountCollabFeed(container, section, patient = null) {
     el("div", null, "feed-paging", back, context, position, earlier, later), cardHost);
   const rows = new Map();
   let selection = null, before = null, nextButton = null, returnTop = 0;
+  let expanded = false;
   const staffName = collabStaffNames();
   let countRequest = 0;
   const sameTab = () => hc.actor === actor && collabState.tab === section;
@@ -743,6 +744,12 @@ function mountCollabFeed(container, section, patient = null) {
       {type: "button", onclick: retry}));
   }
 
+  function pageItems(data) {
+    if (!Array.isArray(data?.items)) throw new Error(label + "の一覧を取得できませんでした。");
+    if (!data.items.every(inScope)) throw new Error("一覧の患者を照合できませんでした。");
+    return data.items;
+  }
+
   async function load({append = false, background = false, reset = false, created = null, reviewSlot = null} = {}) {
     // A notification refresh must not clear a selection, including one made while the read was in flight.
     const canRefresh = () => (!background || !shouldDeferCollabBackgroundRefresh(container)) &&
@@ -774,9 +781,25 @@ function mountCollabFeed(container, section, patient = null) {
       if (append) params.before = before;
       const data = await api("hc/" + section, params, {signal});
       if (!current()) return;
-      if (!Array.isArray(data?.items)) throw new Error(label + "の一覧を取得できませんでした。");
-      const page = data.items;
-      if (!page.every(inScope)) throw new Error("一覧の患者を照合できませんでした。");
+      const page = [...pageItems(data)];
+      let cursor = data.next_before || null;
+      // Rebuild the loaded range from fresh, authorised pages. Keep the old list
+      // mounted until all reads succeed. A new first-page row displaces an older one.
+      if (background && !append && expanded) {
+        const needed = rows.size + page.filter(item => !rows.has(itemId(item))).length;
+        const seen = new Set();
+        while (cursor && page.length < needed) {
+          if (seen.has(cursor)) throw new Error(label + "の続きを照合できませんでした。");
+          seen.add(cursor);
+          const next = await api("hc/" + section,
+            {...params, before: cursor, limit: Math.min(100, needed - page.length)}, {signal});
+          if (!current()) return;
+          const items = pageItems(next);
+          if (!items.length && next.next_before) throw new Error(label + "の続きを照合できませんでした。");
+          page.push(...items);
+          cursor = next.next_before || null;
+        }
+      }
       const target = !append && focus && !page.some(item => itemId(item) === focus);
       let linked = null;
       if (target) {
@@ -789,11 +812,13 @@ function mountCollabFeed(container, section, patient = null) {
         if (linked && (itemId(linked) !== focus || !inScope(linked))) linked = null;
       }
       if (!canRefresh()) return;
+      spinner?.remove();
       const previous = selection;
       const indexTop = index.scrollTop;
       const reading = list.classList.contains("feed-reading");
       const focusedRow = previous && rows.get(previous)?.button === document.activeElement;
       const focusedCheck = isTask && background && [...rows].find(([, row]) => row.checkbox === document.activeElement)?.[0];
+      const anchorTop = background && expanded && rows.get(previous)?.button.getBoundingClientRect?.().top;
       if (!append) {
         pendingCollabListRefreshes.delete(list);
         rememberEntry();
@@ -808,7 +833,8 @@ function mountCollabFeed(container, section, patient = null) {
           rows.get(focus).outside = !matches(linked);
         }
       } else button?.remove();
-      before = data.next_before || null;
+      before = cursor;
+      expanded = append || (background && expanded);
       if (isTask) {
         countRequest++;
         controls.showCounts(data.counts, params);
@@ -851,6 +877,11 @@ function mountCollabFeed(container, section, patient = null) {
         showCard(selected, {restore: keep});
         index.scrollTop = keep ? indexTop : 0;
         list.classList.toggle("feed-reading", rows.has(selected) && (keep ? reading : selected === focus));
+        if (keep && Number.isFinite(anchorTop)) {
+          const shift = rows.get(previous).button.getBoundingClientRect().top - anchorTop;
+          const viewport = scroller(index, scroller());
+          if (viewport && shift) viewport.scrollTop += shift;
+        }
         if (focusedRow && keep) rows.get(selected)?.button.focus({preventScroll: true});
         if (focusedCheck) rows.get(focusedCheck)?.checkbox.focus({preventScroll: true});
         if (selected === focus && !keep) rows.get(selected)?.button.scrollIntoView?.({block: "nearest"});
@@ -859,7 +890,7 @@ function mountCollabFeed(container, section, patient = null) {
     } catch (err) {
       if (!current() || err.name === "AbortError") return;
       if (showLoading) list.replaceChildren();
-      showError(err.message || label + "を取得できませんでした。", () => load({append, reset}));
+      showError(err.message || label + "を取得できませんでした。", () => load({append, reset, background}));
     } finally {
       spinner?.remove();
       if (button) setButtonBusy(button, false);
