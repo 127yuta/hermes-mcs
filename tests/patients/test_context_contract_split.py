@@ -73,8 +73,9 @@ REVIEWED = {
              # Generations 2 to 5 are unreleased (the latest tag, v1.4.3, ships generation 1), so
              # fixes that change what a scan stores kept generation 5 and recorded its digest again.
              5: 'd4f6062e00b382263c031bca0643106cc909d1c37d972bd8238c943eaa834ca1'},
-    # Summary reports keep the same 12400-character budget as their own value.
-    'summary': {1: '0a72ca59acf2aef19d68ceacdfd066bc3010c46c3025e42f1b9893f1062bd79a'},
+    # The history reader batches the original fields and revision at one snapshot.
+    # The occurrence digest and the inputs selected for a patient summary are unchanged.
+    'summary': {1: 'f54b7de6a84816f997f7903c5034b1208589c779d34740872f8d62e9c96d3994'},
 }
 
 

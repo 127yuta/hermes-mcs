@@ -89,6 +89,19 @@ def test_selected_occurrence_binding_is_snapshot_bound_and_incomplete_row_reject
     assert loss.source_binding(ledger.db, 1, 1) != original
 
 
+def test_thread_reader_matches_the_stored_source_identity_and_rejects_a_partial_match(ledger):
+    db = ledger.db
+    with db:
+        db.execute('UPDATE messages SET parent_id=1 WHERE message_id IN (2,3)')
+    rows = db.execute('SELECT m.message_id,' + loss.SOURCE_BINDING_COLUMNS
+                      + ' FROM messages m WHERE m.project_id=1 ORDER BY m.message_id')
+    expected = [(row[0], loss.source_binding_from_row(row)) for row in rows]
+    assert [mid for mid, _ in expected] == [1, 2]
+    assert loss.thread_source_bindings(db, 1, 1) == expected
+    assert loss.thread_source_bindings(db, 1, 1, accept=lambda mid, value: mid == 1) == []
+    assert not db.in_transaction
+
+
 def test_uncommitted_change_is_seen_and_caller_rollback_remains_owned(ledger):
     before = loss.source_binding(ledger.db, 1, 1)
     ledger.db.execute("UPDATE messages SET body_text='変更された合成本文' WHERE message_id=1")
