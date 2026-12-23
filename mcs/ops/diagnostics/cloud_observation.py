@@ -58,9 +58,12 @@ def _record(meta, project_id, message_id, model, created, now):
                    "model": model, "created_at": created}
 
 
-def observe(db, *, now=None, full=False):
-    """Validate bounded retained reservations and return aggregate counts only."""
-    max_rows, max_proof_bytes = (FULL_ROWS, FULL_PROOF_BYTES) if full else (MAX_ROWS, MAX_PROOF_BYTES)
+def observe(db, *, now=None, full=False, limits=None):
+    """Validate bounded retained reservations and return aggregate counts only.
+
+    ``limits`` (rows, proof bytes) is a caller's own bound in place of the default or ``full`` one."""
+    max_rows, max_proof_bytes = limits or (
+        (FULL_ROWS, FULL_PROOF_BYTES) if full else (MAX_ROWS, MAX_PROOF_BYTES))
     now = time.time() if now is None else now
     if type(now) not in (int, float) or not math.isfinite(now):
         raise ValueError("observation_time_invalid")

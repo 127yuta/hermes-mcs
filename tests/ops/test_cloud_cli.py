@@ -949,6 +949,10 @@ def test_partial_report_marks_retained_records_verified_only_if_complete(world, 
     assert ('retained_records' in report['sections_verified']) is (state == 'complete')
     assert ('retained_records' in report['sections_unverified']) is (state != 'complete')
     assert report['routes'] is None and isinstance(report['history_days'], list)
+    # only the backlog half of the estimate is missing
+    assert report['reextract_backlog_once'] is None and report['recommended_daily_request_budget'] is None
+    assert report['estimate_components']['current_backlog'] is None
+    assert Decimal(report['patient_context_recurring_estimate']['daily']['estimated_cost_high_usd']) > 0
     json.dumps(report)
 
 
@@ -990,6 +994,12 @@ def _later_sections_are_read(report):
     assert report['section_reasons']['usage_calibration'] == 'accounting_unverified'
     assert report['section_reasons']['period_budget'] == 'not_configured'
     assert report['accounting']['monthly_cost_usd'] is None
+    # the cost range needs no accounting total: it keeps the character proxy
+    assert report['send_decision'] == 'observation_incomplete'
+    assert report['input_estimate_basis'] == 'character_proxy'
+    assert Decimal(report['routes']['patient_context']['estimated_cost_high_usd']) > 0
+    assert Decimal(report['patient_context_recurring_estimate']['daily']['estimated_cost_high_usd']) > 0
+    assert report['estimate_components']['current_backlog'] == report['routes']
 
 
 def test_an_exhausted_accounting_section_leaves_the_later_ones_readable(world, monkeypatch):
@@ -1056,6 +1066,28 @@ def test_full_reads_the_sections_the_default_limits_stop(world, monkeypatch, cap
         assert stopped['entries'] is None
         assert stopped['observation']['log_reason'] == 'observation_budget_exceeded'
         assert len(full['entries']) == 1 and 'observation' not in full
+
+
+@pytest.mark.parametrize('full', [False, True])
+def test_the_helpers_read_under_this_commands_own_limits(world, monkeypatch, full):
+    import cloud_observation
+    root, _path, config = world
+    seen = {}
+
+    def holds(db, *, now, scan_limit=None):
+        seen['holds'] = scan_limit
+        return {'unattributable_accounting_rows': None}   # unverified, so the retained records are read
+
+    def retained(db, *, now, full=False, limits=None):
+        seen['retained'] = (full, limits)
+        return {'state': 'complete'}
+
+    monkeypatch.setattr(cloud_usage_tally, 'evidence_hold_counts', holds)
+    monkeypatch.setattr(cloud_observation, 'observe', retained)
+    cli.observe(config, root=str(root), evidence_holds_wanted=True, full=full)
+    assert seen == ({'holds': cli.TALLY_READ_ROWS,
+                     'retained': (False, (cli.TALLY_READ_ROWS, cli.TALLY_READ_BYTES))}
+                    if full else {'holds': None, 'retained': (False, None)})
 
 
 def _one_dryrun_row(path):
@@ -1135,6 +1167,10 @@ def test_oversized_slot_is_unknown_and_keeps_the_estimate(world):
                    ("patient_context_source_quality_repair_candidate_v1", 1, "x" * (3 * 1024 * 1024), "{}", 1.0))
     report = cli.observe(config, root=str(root), evidence_holds_wanted=True)
     # The reader's 2 MiB value limit stops the scan; the estimate is still printed.
+    assert report["state"] == "partial"
+    assert report["interrupted_section"] == "source_repair_evidence_holds"
+    assert report["section_reasons"]["source_repair_evidence_holds"] == "value_too_large"
+    assert Decimal(report["routes"]["patient_context"]["estimated_cost_high_usd"]) > 0
     assert report["source_repair_evidence_holds"] == {"unknown": "value_too_large"}
     assert report["routes"]["reextract"]["targets"] == 0
     assert report["routes"]["patient_context"]["targets"] == 1

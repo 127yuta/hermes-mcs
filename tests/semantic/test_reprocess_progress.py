@@ -224,6 +224,26 @@ def test_health_reads_the_scan_state_from_the_stored_progress(store, fields, exp
     assert _scan(store) == expected
 
 
+@pytest.mark.parametrize('loaded,phase,expected', [
+    (True, 'seed', {'state': 'stopped', 'reason': 'off'}),
+    # settings that were not read cannot vouch that the walk still runs
+    (False, 'seed', None),
+    (False, 'complete', {'state': 'stopped', 'reason': 'complete'}),
+])
+def test_build_health_reads_the_scan_with_the_settings_it_loaded(store, tmp_path, monkeypatch,
+                                                                 loaded, phase, expected):
+    import health_report
+    monkeypatch.setattr(health_report, 'HEALTH_FILE', str(tmp_path / 'absent.json'))
+    monkeypatch.setattr(health_report, 'attachment_free_mb', lambda path=None: 10_000)
+    monkeypatch.setattr(health_report.local_backup, 'local_backup_status',
+                        lambda **_: {'state': 'verified', 'newest_age_s': 50, 'observed_at': time.time()})
+    with drain._sched_update(store) as sched:
+        sched['inference_reprocess'] = {'phase': phase}
+    cfg = _cfg(mode='off') if loaded else health_report.CONFIG_NOT_LOADED
+    report = health_report.build_health(store.db, {'errors': [], 'notify': {}}, 'ok', cfg=cfg)
+    assert report['semantic_jobs']['reprocess_scan'] == expected
+
+
 def _finish_round(store, cfg=UNCAPPED, limit=8, passes=16):
     report = {}
     for _ in range(passes):

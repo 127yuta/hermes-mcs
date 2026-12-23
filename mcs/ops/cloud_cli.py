@@ -711,11 +711,13 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
             if evidence_holds_wanted:
                 # A deadline or size stop leaves it unknown instead of failing the estimate it accompanies.
                 try:
-                    evidence_holds = cloud_usage_tally.evidence_hold_counts(db, now=now)
+                    evidence_holds = cloud_usage_tally.evidence_hold_counts(
+                        db, now=now, **({"scan_limit": TALLY_READ_ROWS} if full else {}))
                     _check_reader(db, deadline)
                 except ValueError:   # the reader's row/byte budget
                     _check_reader(db, deadline)
                     evidence_holds = {"unknown": "observation_budget_exceeded"}
+                    raise
                 except sqlite3.Error as error:
                     _raise_reader_interrupt(error)
                     _check_reader(db, deadline)
@@ -723,6 +725,7 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
                     evidence_holds = {"unknown": "deadline" if code == sqlite3.SQLITE_INTERRUPT
                                       else "value_too_large" if code == sqlite3.SQLITE_TOOBIG
                                       else "read_failed"}
+                    raise   # the section records the stop; its data keeps the item's own code
                 if "unknown" not in evidence_holds and evidence_holds.get("unattributable_accounting_rows") is not None:
                     completed.append("source_repair_evidence_holds")
         with section("retained_records") as deadline:
@@ -731,7 +734,8 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
                 # Same bounded snapshot: cause and prefix coverage, never a guessed total.
                 import cloud_observation
                 try:
-                    retained_observation = cloud_observation.observe(db, now=now, full=full)
+                    retained_observation = cloud_observation.observe(
+                        db, now=now, limits=(TALLY_READ_ROWS, TALLY_READ_BYTES) if full else None)
                 except (ValueError, sqlite3.Error) as error:
                     retained_observation = cloud_observation.unknown("observation_unavailable")
                     _raise_reader_interrupt(error)
@@ -742,41 +746,19 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
                     completed.append("retained_records")
     if stopped:
         # Verified sections keep their data; every other section is named with its reason.
-        return _incomplete_report(settings, cfg=cfg, key=key, stopped=stopped,
+        return _incomplete_report(settings, planning, cfg=cfg, key=key, stopped=stopped,
                                   completed=completed, accounting=accounting,
                                   evidence_holds=evidence_holds, log=log,
                                   holds_wanted=evidence_holds_wanted,
                                   retained=retained_observation, days=days, period=period,
                                   reason=reason, calibration=calibration, routes=routes, counts=counts)
-    calibrated = bool(calibration and calibration["tokens_per_char"] is not None)
-    ratio = calibration["tokens_per_char"] if calibrated else Decimal(1) / 3
-    output_mean = calibration["output_tokens_per_request"] if calibration else None
-    import extract_llm as extract
-    for route, item in routes.items():
-        _costs(item, ratio, settings["usd_jpy"], output_limit=(extract.MAX_TOKENS if route == "reextract"
-               else 8192 if route == "semantic_backlog" else policy.ORIGINAL_MAX_TOKENS),
-               output_per_request=output_mean, model=settings["model"])
-    total_chars = sum(row["chars"] for row in counts.values())
-    total_requests = sum(row["patients"] + row["scan_requests"] for row in counts.values())
-    total_basic = sum(row["patients"] + row["posts"] for row in counts.values())
-    if "patient_context" not in planning["routes"]:
-        total_chars, total_requests, total_basic = 0, 0, 0
-    recurring = {}
-    for label, multiplier in (("daily", Decimal(1) / days), ("monthly_30_days", Decimal(30) / days)):
-        recurring[label] = _costs({"input_chars": math.ceil(total_chars * multiplier),
-            "requests_estimate": math.ceil(total_requests * multiplier),
-            "basic_requests_estimate": math.ceil(total_basic * multiplier),
-            "chunk_extra_requests_estimate": math.ceil(total_requests * multiplier) - math.ceil(total_basic * multiplier)},
-            ratio, settings["usd_jpy"],
-            output_per_request=output_mean, model=settings["model"])
-    peak = max(max((row["patients"] + row["scan_requests"] for row in counts.values()), default=0),
-               routes["reextract"]["requests_estimate"])
+    estimate = _estimate_report(settings, planning, days, routes=routes, counts=counts, calibration=calibration)
+    calibrated = estimate["input_estimate_basis"] == "usage_calibrated_character_proxy"
     decision = ("cost_limit_required" if errors else "off" if settings["mode"] == "off" else "dry_run" if settings["mode"] == "dry_run"
                 else "no_api_key" if not key else reason or
                 ("eligible" if any(item["targets"] for item in routes.values()) else "no_targets"))
-    return {"mode": settings["mode"], "key_present": key, "send_decision": decision, "routes": routes,
+    return {"mode": settings["mode"], "key_present": key, "send_decision": decision, **estimate,
         "serving_provider": serving,
-        "patient_context_recurring_estimate": recurring, "reextract_backlog_once": routes["reextract"],
         "new_posts_daily_estimate": sum(row["posts"] for row in counts.values()) / days,
         "additional_runtime_checks": "source_claim_deadline_and_current_config",
         "daily_request_budget": settings["daily_request_budget"],
@@ -793,8 +775,6 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
         "new_posts": sum(row["posts"] for row in counts.values()),
         "daily_patient_context_requests_estimate": sum(row["patients"] for row in counts.values()) / days,
         "monthly_patient_context_requests_estimate": sum(row["patients"] for row in counts.values()) * 30 / days,
-        "recommended_daily_request_budget": math.ceil(peak * 1.2),
-        "input_estimate_basis": "usage_calibrated_character_proxy" if calibrated else "character_proxy",
         "patient_context_basis": "runtime_pending_source_contract",
         "recurring_basis": "stored_message_timestamp_proxy",
         "historical_collection_coverage": "unverified",
@@ -804,30 +784,75 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
             if key not in ("tokens_per_char", "output_tokens_per_request")},
             "status": "measured" if calibrated else "unmeasured",
             "scope": "pooled_routes_last_62_days",
-            "tokens_per_character": str(ratio) if calibrated else None,
-            "output_tokens_per_request": str(output_mean) if output_mean is not None else None},
+            "tokens_per_character": str(calibration["tokens_per_char"]) if calibrated else None,
+            "output_tokens_per_request": (str(calibration["output_tokens_per_request"])
+                if calibration and calibration["output_tokens_per_request"] is not None else None)},
         "shadow_comparison": _comparison_report(log),
-        "estimate_components": {
-            "current_backlog": routes,
-            "recurring": recurring,
-            "chunk_repair_retry_additions": {
-                "chunk_requests_current": sum(item["chunk_extra_requests_estimate"] for item in routes.values()),
-                "chunk_requests_recurring": {period: item["chunk_extra_requests_estimate"]
-                                             for period, item in recurring.items()},
-                "chunk_counts_included_in_current_and_recurring": True,
-                "repair_requests_estimate": None, "retry_requests_estimate": None,
-                "basis": "chunk_character_proxy_repair_retry_unmeasured"},
-            "shadow_additions": {"enabled": settings["mode"] == "shadow",
-                "cloud_work_current": routes if settings["mode"] == "shadow" else None,
-                "cloud_work_recurring": recurring if settings["mode"] == "shadow" else None,
-                "basis": "additional_to_local_execution" if settings["mode"] == "shadow" else "disabled"}},
-        "estimate_excludes": ["unmeasured_repair_retry", "prompt_overhead_and_added_context"],
-        "cost_basis": "reference_range_not_budget_reservation_or_invoice",
         "reservation_input_upper_bound_tokens": policy.INPUT_RESERVATION_BOUND,
         **cloud_profile_contract.earliest_price_info(cfg, settings, root),
         "provider": settings["provider"], "model": settings["model"],
         "provider_budgets": settings["provider_budgets"],
         "usd_jpy": settings["usd_jpy"], "log": log}
+
+
+def _estimate_report(settings, planning, days, *, routes, counts, calibration):
+    """Reference costs of the current backlog (``routes``) and of recurring work (``counts``).
+
+    Each half is None while its own section is unverified; without a usage calibration
+    both keep the character-proxy range."""
+    calibrated = bool(calibration and calibration["tokens_per_char"] is not None)
+    ratio = calibration["tokens_per_char"] if calibrated else Decimal(1) / 3
+    output_mean = calibration["output_tokens_per_request"] if calibration else None
+    recurring = None
+    if routes is not None:
+        import extract_llm as extract
+        for route, item in routes.items():
+            _costs(item, ratio, settings["usd_jpy"], output_limit=(extract.MAX_TOKENS if route == "reextract"
+                   else 8192 if route == "semantic_backlog" else policy.ORIGINAL_MAX_TOKENS),
+                   output_per_request=output_mean, model=settings["model"])
+    if counts is not None:
+        total_chars = sum(row["chars"] for row in counts.values())
+        total_requests = sum(row["patients"] + row["scan_requests"] for row in counts.values())
+        total_basic = sum(row["patients"] + row["posts"] for row in counts.values())
+        if "patient_context" not in planning["routes"]:
+            total_chars, total_requests, total_basic = 0, 0, 0
+        recurring = {}
+        for label, multiplier in (("daily", Decimal(1) / days), ("monthly_30_days", Decimal(30) / days)):
+            recurring[label] = _costs({"input_chars": math.ceil(total_chars * multiplier),
+                "requests_estimate": math.ceil(total_requests * multiplier),
+                "basic_requests_estimate": math.ceil(total_basic * multiplier),
+                "chunk_extra_requests_estimate": math.ceil(total_requests * multiplier) - math.ceil(total_basic * multiplier)},
+                ratio, settings["usd_jpy"],
+                output_per_request=output_mean, model=settings["model"])
+    recommended = None
+    if routes is not None and counts is not None:
+        peak = max(max((row["patients"] + row["scan_requests"] for row in counts.values()), default=0),
+                   routes["reextract"]["requests_estimate"])
+        recommended = math.ceil(peak * 1.2)
+    shadow = settings["mode"] == "shadow"
+    return {"routes": routes,
+        "patient_context_recurring_estimate": recurring,
+        "reextract_backlog_once": None if routes is None else routes["reextract"],
+        "recommended_daily_request_budget": recommended,
+        "input_estimate_basis": "usage_calibrated_character_proxy" if calibrated else "character_proxy",
+        "estimate_components": {
+            "current_backlog": routes,
+            "recurring": recurring,
+            "chunk_repair_retry_additions": {
+                "chunk_requests_current": (None if routes is None else
+                                           sum(item["chunk_extra_requests_estimate"] for item in routes.values())),
+                "chunk_requests_recurring": (None if recurring is None else
+                                             {period: item["chunk_extra_requests_estimate"]
+                                              for period, item in recurring.items()}),
+                "chunk_counts_included_in_current_and_recurring": True,
+                "repair_requests_estimate": None, "retry_requests_estimate": None,
+                "basis": "chunk_character_proxy_repair_retry_unmeasured"},
+            "shadow_additions": {"enabled": shadow,
+                "cloud_work_current": routes if shadow else None,
+                "cloud_work_recurring": recurring if shadow else None,
+                "basis": "additional_to_local_execution" if shadow else "disabled"}},
+        "estimate_excludes": ["unmeasured_repair_retry", "prompt_overhead_and_added_context"],
+        "cost_basis": "reference_range_not_budget_reservation_or_invoice"}
 
 
 _SECTION_ORDER = ("accounting", "period_budget", "block_reason", "usage_calibration", "routes",
@@ -863,7 +888,7 @@ def _unverified_reasons(stopped, completed, *, period, evidence_holds, retained)
     return {section: reasons[section] for section in _SECTION_ORDER if section not in completed}
 
 
-def _incomplete_report(settings, *, cfg, key, stopped, completed, accounting,
+def _incomplete_report(settings, planning, *, cfg, key, stopped, completed, accounting,
                        evidence_holds, log, holds_wanted, retained, days, period, reason, calibration, routes, counts):
     """Honest partial report once a section's bounded read stops: verified sections keep their
     data, every other section is named unknown with its reason, nothing is guessed."""
@@ -889,7 +914,11 @@ def _incomplete_report(settings, *, cfg, key, stopped, completed, accounting,
               "usage_calibration": ({key: str(value) if isinstance(value, Decimal) else value
                                      for key, value in calibration.items()}
                                     if 'usage_calibration' in completed else None),
-              "routes": routes if 'routes' in completed else None,
+              # estimates need no accounting total; each half needs only its own verified section
+              **_estimate_report(settings, planning, days,
+                                 routes=routes if 'routes' in completed else None,
+                                 counts=counts if 'history_days' in completed else None,
+                                 calibration=calibration if 'usage_calibration' in completed else None),
               "history_days": list(counts.values()) if 'history_days' in completed else None,
               "retained_records_observation": retained,
               "log": log if "artifact_log" in completed else [],

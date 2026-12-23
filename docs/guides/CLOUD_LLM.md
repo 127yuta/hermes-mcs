@@ -291,7 +291,9 @@ AnthropicとOpenAIを合わせた費用上限の既定値は、1日40ドル・1�
 会計履歴が増えて既定の読取り上限（5秒・10万件）では `unknown` になるときは、`cloud-llm outstanding --full` で上限を広げて全件を確認します。最長で5分かかります。検証の内容は同じで、読取り専用のため収集や解析は止まりません。
 
 `plan`・`estimate`・`log`・`compare` は、会計・送信可否・試算・利用履歴などの項目を1つずつ読みます。上限は項目ごとに10万件・16MiBで、時間は全体で最長45秒です。どの項目にも5秒以上を割り当て、余った時間は後の項目に回します。ある項目が上限に達しても、残りの項目は読み続けます。
-確認できなかった項目があると、`plan`・`estimate` の `state` は `partial` になります。`sections_unverified` に項目名、`section_reasons` に項目ごとの理由、`interrupted_section` に最初に上限または読取りの失敗で止まった項目を示します。理由が `read_deadline` なら時間、`observation_budget_exceeded` なら件数か量の上限です。`log` で履歴を確認できなかった場合は、`entries` を `null` とし、理由を `observation.log_reason` に示します。
+上限または読取りの失敗で止まった項目があると、`plan`・`estimate` の `state` は `partial` になります。`sections_unverified` に確認できなかった項目名、`section_reasons` に項目ごとの理由、`interrupted_section` に最初に止まった項目を示します。理由が `read_deadline` なら時間、`observation_budget_exceeded` なら件数か量の上限です。`log` で履歴を確認できなかった場合は、`entries` を `null` とし、理由を `observation.log_reason` に示します。
+会計の読取りが止まっても、未処理分の件数を確認できれば未処理分の費用の目安を、日別の履歴を確認できれば継続分の費用の目安を表示します。使用量の実績で補正できないときは、文字数に基づく参考幅を使います。会計の金額と送信可否は未確認のままです。
+読取りは最後まで進んでも、会計記録の内容を検証できないことがあります。その場合は `state` などの項目は付かず、`accounting.pricing_unverified` が `true` になります。
 月の後半などに会計を確認できないときは、`cloud-llm plan --full`・`estimate --full`・`log --full` で、すべての項目の上限を項目ごとに20万件・640MiBへ広げます。時間は全体で最長5分です。検証の内容は同じで、この上限でも足りない項目は未確認のままです。`compare` に `--full` はありません。
 
 `--since YYYY-MM-DD` は日本時間の日付で絞ります。`log` だけは `--project` でも絞れます。
