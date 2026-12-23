@@ -118,14 +118,14 @@ def _note_hold(result, deadline, until, released_s=0.0):
 
 
 @contextmanager
-def _lock_window(result, run_deadline, db, lock_fd, deadline=None, *, voluntary=False):
+def _lock_window(result, run_deadline, db, lock_fd, wait_s=None, deadline=None, *, voluntary=False):
     """``writer_lock.unlocked_transport`` with its window recorded in ``result["run_lock"]``.
 
     ``voluntary`` marks a yield to other writers, counted apart from model calls."""
     released = time.monotonic()
     ended = None
     try:
-        with writer_lock.unlocked_transport(db, lock_fd, deadline=deadline):
+        with writer_lock.unlocked_transport(db, lock_fd, wait_s=wait_s, deadline=deadline):
             try:
                 yield
             finally:
@@ -141,25 +141,23 @@ def _lock_window(result, run_deadline, db, lock_fd, deadline=None, *, voluntary=
                     record["yield_reacquire_s"] + max(0.0, retaken - ended), 3)
 
 
-def _note_semantic_holds(result, deadline, started):
-    """Add the segments a semantic drain measured itself; ``started`` is when it was called.
-
-    The segment open at the call is closed there, so the longest hold can miss the
-    drain's own work before its first model call; the sums are complete."""
-    drained = result.get("semantic") or {}
-    holds, transport = drained.get("lock_hold"), drained.get("transport")
-    released = sum(transport.values()) if transport else 0.0
-    if not holds or released <= 0:
-        return                      # never released: the open segment just goes on
-    _note_hold(result, deadline, started, released)
-    record = _lock_record(result)
-    record["hold_sum_s"] = round(record["hold_sum_s"] + holds["hold_sum_s"], 3)
-    record["hold_max_s"] = round(max(record["hold_max_s"], holds["hold_max_s"]), 3)
-    record["hold_count"] += holds["hold_count"]
-
-
 def _note_snapshot_window(result, deadline, gate_state):
     """Add the finish snapshot's unlocked verification window, when its gate opened one."""
     if gate_state and deadline is not None and {"released_at", "verify_window_s", "reacquire_s"} <= gate_state.keys():
         _note_hold(result, deadline, gate_state["released_at"],
                    gate_state["verify_window_s"] + gate_state["reacquire_s"])
+
+
+@contextmanager
+def _final_hold(result, deadline):
+    """Close the last held segment when the stages end; a lock never retaken leaves none."""
+    lost = False
+    try:
+        yield
+    except writer_lock.RunLockLost as error:
+        lost = not error.held
+        raise
+    finally:
+        gate = result.get("snapshot_gate") or {}
+        if not lost and gate.get("reason") not in ("run_lock_timeout", "run_lock_timeout_updated"):
+            _note_hold(result, deadline, time.monotonic())

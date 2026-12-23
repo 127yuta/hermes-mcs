@@ -14,8 +14,9 @@ from run_stage_budget import (RUN_DEADLINE_S, _defer_stage, _lock_window, _requi
 REALTIME_CARRY_S = 86400      # notified arrivals stay on the realtime slot this long
 MED_DERIVE_STATE_KIND = "med_ref_derive_state_v1"
 lock_yield_s = 0.5            # one window; waiting writers try the lock every 0.2 s
-# A run_check started together with this one polls for the lock for run_check.LOCK_WAIT_S
-# (150 s, pinned by a test) after its startup; no window opens until it has given up.
+# A run_check started by the durable drain's schedule polls for the lock for
+# run_check.LOCK_WAIT_S (150 s, pinned by a test) after its startup; no window opens
+# until this many seconds after that slot.
 rival_start_s = 160.0
 
 
@@ -279,17 +280,44 @@ def _derive_rollups(ledger, result, work_deadline, cfg):
             result["rollup_timing"] = rollup_timing
 
 
+def _drain_may_wait(now, localtime=time.localtime) -> bool:
+    """Whether wall-clock ``now`` is within ``rival_start_s`` of a durable drain slot.
+
+    The slots come from scheduled_jobs; a missing job or a schedule it cannot place
+    on the clock raises. A drain the standalone host starts late, after an overrun
+    slot, is not seen here."""
+    import scheduled_jobs
+    [schedule] = [cron for name, cron, _script in scheduled_jobs.CRON_JOBS if name == "MCS durable drain"]
+    entries = scheduled_jobs.calendar_entries(schedule)
+    if not entries or not all(0 <= entry.get("Hour", 0) < 24 and 0 <= entry.get("Minute", 0) < 60
+                              for entry in entries):
+        raise ValueError("drain_schedule_invalid")
+    slot = scheduled_jobs.latest_calendar_slots(
+        [("drain", entries)], int(now // 60), int(rival_start_s // 60), localtime).get("drain")
+    return slot is not None and now - slot <= rival_start_s
+
+
+def _rival_may_wait(deadline) -> bool:
+    """Whether a run_check started with this run may still be waiting for the lock."""
+    try:
+        return _drain_may_wait(time.time())
+    except Exception:
+        # Unknown slots: assume one started together with this run.
+        return time.monotonic() - (deadline - RUN_DEADLINE_S) < rival_start_s
+
+
 def _yield_run_lock(ledger, result, run_lock_fd, deadline, work_deadline) -> bool:
     """Let waiting writers save between two derive substages; True when the lock was released.
 
     Losing the lock ends the run without delivery or health, so a window opens only when
-    another holder is unlikely to cost it: a run_check started with this one has given up
-    waiting, and the whole bounded reacquire still fits before the work deadline.
+    another holder is unlikely to cost it: a jobs-only run_check started by its schedule
+    has given up waiting, and the whole bounded reacquire still fits before the work
+    deadline. A holder that keeps the lock past that bound (a drain started off its
+    schedule, say) still ends this run, as in the model-call and snapshot windows.
     RunLockLost passes to run_check unchanged. The caller reads anything that must
     match the ledger after this returns."""
-    now = time.monotonic()
-    if (run_lock_fd is None or now - (deadline - RUN_DEADLINE_S) < rival_start_s
-            or work_deadline - now < lock_yield_s + writer_lock.RUN_LOCK_REACQUIRE_S):
+    if (run_lock_fd is None or _rival_may_wait(deadline)
+            or work_deadline - time.monotonic() < lock_yield_s + writer_lock.RUN_LOCK_REACQUIRE_S):
         return False
     with _lock_window(result, deadline, ledger.db, run_lock_fd, deadline=work_deadline, voluntary=True):
         time.sleep(lock_yield_s)
@@ -414,8 +442,8 @@ def stage_derive(ledger, result, deadline, cfg=None,
     try:
         import mcs_signals
         with _stage_timer(result, "derive_signals", work_deadline):
-            # Other writers may have saved inputs in a window: without a fingerprint
-            # the scheduled evaluation takes its own, just before it reads them.
+            # After a window the evaluation takes its own fingerprint, of the inputs it
+            # reads: the older one would make the next run evaluate them all again.
             result["signals"] = mcs_signals.evaluate(
                 ledger, cfg or load_config(CONF_PATH), deadline=work_deadline,
                 scheduled=True, input_fingerprint=None if yielded else input_fingerprint)
