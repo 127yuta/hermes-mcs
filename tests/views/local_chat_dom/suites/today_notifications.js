@@ -1,7 +1,7 @@
 "use strict";
 // Direct targets, notification links, the summary, the patient scope and the today screen.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {Element, document, Option, sandbox, realApi, content, find, button, tick, settle, timers, pharmacyLoaded} = require("../runtime");
+const {Element, document, listeners, Option, sandbox, realApi, content, find, button, tick, settle, timers, pharmacyLoaded} = require("../runtime");
 const {residentSession, requestForm} = require("../resident_support");
 const {direct} = require("../registry");
 
@@ -502,9 +502,12 @@ async function checkCareSearch() {
     await choose("all");
     assert.equal(output.scrollTop, 0);
     const oldActorResult = output.querySelector(".search-hit");
-    let finish;
-    sandbox.api = () => new Promise(resolve => {finish = resolve;});
+    let finish, started = 0;
+    sandbox.api = () => new Promise(resolve => {++started; finish = resolve;});
     const stale = submit();
+    assert.equal(output.getAttribute("aria-busy"), "true");
+    submit();
+    assert.equal(started, 1);
     run("hc.actor = 10");
     box.checkScope();
     finish(broad); await stale;
@@ -601,6 +604,27 @@ async function checkCareSearch() {
     assert.deepEqual(conditions, [["受け取り", "tasks", "latest"]]);
     assert.equal(document.activeElement, output.querySelectorAll(".search-hit")[2]);
     assert.match(content(document.activeElement), /前回開いた結果[\s\S]*再取得後の内容/);
+    const hit = document.activeElement, originalQuery = document.querySelector;
+    try {
+      const shortcut = overrides => {
+        hit.focus();
+        const event = {key: "k", target: hit, preventDefault() {this.defaultPrevented = true;}, ...overrides};
+        for (const handler of listeners.keydown) handler(event);
+        return Boolean(event.defaultPrevented);
+      };
+      const dialog = new Element("dialog");
+      document.querySelector = () => dialog;
+      assert.equal(shortcut({ctrlKey: true}), false); // A different dialog has priority.
+      dialog.append(box);
+      assert.equal(shortcut({metaKey: true, keyCode: 229}), false);
+      assert.equal(shortcut({ctrlKey: true, isComposing: true}), false);
+      for (const modifiers of [{ctrlKey: true}, {metaKey: true}]) {
+        assert.ok(shortcut(modifiers));
+        assert.equal(document.activeElement, input);
+        assert.equal(input.value, "受け取り");
+      }
+      assert.equal(conditions.length, 1);
+    } finally {document.querySelector = originalQuery;}
     sandbox.api = async () => record(task, {...reply, comment_id: 44});
     await tool.resume(previousSearch);
     assert.doesNotMatch(content(output), /前回開いた結果/);

@@ -88,9 +88,10 @@ function installCareSearch() {
   button.onclick = () => openCareSearch(button);
   document.addEventListener("keydown", event => {
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || event.shiftKey ||
-        !(event.ctrlKey || event.metaKey) || event.key?.toLowerCase() !== "k" || button.hidden || closingSession ||
-        document.querySelector('dialog[open], [aria-modal="true"]')) return;
+        !(event.ctrlKey || event.metaKey) || event.key?.toLowerCase() !== "k" || button.hidden || closingSession) return;
     const inside = event.target?.closest?.(".care-search");
+    const modal = document.querySelector('dialog[open], [aria-modal="true"]');
+    if (modal && !modal.contains(inside)) return;
     if (!inside && event.target?.closest?.('textarea, input, select, [contenteditable="true"]')) return;
     event.preventDefault();
     if (inside) inside.querySelector("input").focus();
@@ -724,6 +725,8 @@ function careSearchSection(current, close = null) {
   };
   form.onsubmit = event => {
     event.preventDefault();
+    // Enter often follows the incremental read. Let it finish instead of restarting it.
+    if (body.getAttribute("aria-busy") === "true" && requested === input.value.trim()) return;
     if (!lookup.composing()) return search();
   };
   async function follow(action, key) {
