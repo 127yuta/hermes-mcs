@@ -104,7 +104,7 @@ REVIEWED = {
     'clinical_medication_text': '9d9d15e408bc47d12c3afe348a4fc1b58ec3b1a8f5604a8e071961b7b7c11463',
     # Medication evidence is bound only when projecting clinical records.
     # The page and post readers, their source axes and their holds are unchanged.
-    'clinical_scope': 'd90702af80e183dcf74c85b00671e9b60c526067b19fcf54c96fcfdd8deb0850',
+    'clinical_scope': '543e08f1fa791ca1f59c030a2983239a21c477eddf4b211c4a17e488513d5f9f',
     'clinical_urgency': '92c467dd6bd8045cee6511d94ab180db6a64e527b3a0ff3cab5633935bd18364',
     'clinical_values': 'c6b3e0b325f3742fdd2748a509aa03f3bba5472da69e4380ab519a80218116f0',
     # The dictionary binding is built by one helper. Mentions and their stored binding are unchanged.

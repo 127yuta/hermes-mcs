@@ -646,15 +646,10 @@ class MedicationEvidence(NamedTuple):
     corrected: frozenset = frozenset()
 
 
-_NO_CHANGE = MedicationEvidence()
-_STOPPED = MedicationEvidence(stopped=True)
-_RESTARTED = MedicationEvidence(restarted=True)
-
-
 def source_medication_evidence(text, name, *, others=(), period=None):
     """Bind one drug to the completed actions and corrections in its own quote."""
     if not name or not text or period in ("unknown", "planned", "conditional"):
-        return _NO_CHANGE
+        return MedicationEvidence()
     rules = _medication_stop_rules()
     # One mark per whole drug name. Marks supplied by the source are not names.
     text = re.sub(r"[\ue000\ue001]|「[^」\n]*」?|『[^』\n]*』?", "\ufffd", text)
@@ -683,11 +678,9 @@ def source_medication_evidence(text, name, *, others=(), period=None):
             checked = match.end()
             if undated or rules["use"].match(text, match.end()):
                 continue
-            return _STOPPED if not corrected else MedicationEvidence(True, False, frozenset(corrected))
+            return MedicationEvidence(stopped=True, corrected=frozenset(corrected))
     restart = bool(rules["restart"].search(text) and not rules["undated"].search(text))
-    if corrected:
-        return MedicationEvidence(False, restart, frozenset(corrected))
-    return _RESTARTED if restart else _NO_CHANGE
+    return MedicationEvidence(restarted=restart, corrected=frozenset(corrected))
 
 
 def source_medication_doubts(text, name, *, others=(), period=None):
