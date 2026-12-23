@@ -249,3 +249,49 @@ def test_lines_values_are_copied_not_shared():
                            {"patient_name": "合成", "issued_on": "2026-12-20", "medications": lines})
     lines.append("2行目")
     assert read["medications"] == ["1行目"], "the read result is detached from the caller's list"
+
+
+# ---- 項目ごとの生成方式・提供先の項目の組・下書きの読取り（#1104）----
+
+def letter(audiences=(), fields=None):
+    return Schema("nursing.letter", 1, "manual",
+                  (Field("visit_day", "date", generation="rule"), Field("memo", "multiline"),
+                   Field("count", "integer", required=False)) if fields is None else fields, audiences=audiences)
+
+
+def test_an_item_uses_its_own_generation_or_the_schemas():
+    schema = Contract([letter()]).schema("nursing.letter", 1)
+    assert (schema.method("visit_day"), schema.method("memo")) == ("rule", "manual")
+    reject(lambda: schema.method("unknown"), "unknown_item")
+    for method in ("magic", None):
+        reject(lambda: Contract([letter(fields=(Field("x", "text", generation=method),))]), "unknown_generation")
+
+
+def test_audiences_are_kept_as_ordered_pairs_detached_from_the_declaration():
+    declared = {"physician": ["visit_day", "memo"], "caremanager": ("memo",)}
+    schema = letter(declared)
+    declared["physician"].append("count")
+    assert schema.audiences == (("caremanager", ("memo",)), ("physician", ("visit_day", "memo")))
+    assert letter([["physician", ["memo"]]]).audiences == (("physician", ("memo",)),)
+    assert Contract([schema]).schema("nursing.letter", 1).provided_items("physician") == ("visit_day", "memo")
+    assert schema.provided_items("nursing") is None
+    assert letter().provided_items("physician") is None
+
+
+@pytest.mark.parametrize("audiences", [
+    None, "physician", iter(()), ("physician",), (("physician", "memo"),), (("physician", ("memo",), "x"),),
+    {"Physician": ("memo",)}, {1: ("memo",)}, {"physician\n": ("memo",)},
+    (("physician", ("memo",)), ("physician", ("count",))),
+    {"physician": ()}, {"physician": ("memo", "memo")}, {"physician": ("unknown",)}, {"physician": (["memo"],)},
+])
+def test_a_malformed_audience_is_refused(audiences):
+    reject(lambda: Contract([letter(audiences)]), "invalid_audience")
+
+
+def test_a_partial_reading_only_forgives_missing_items():
+    c = Contract([letter()])
+    assert c.read_instance("nursing.letter", 1, {"memo": "合成"}, partial=True) == {"memo": "合成"}
+    assert c.read_instance("nursing.letter", 1, {}, partial=True) == {}
+    reject(lambda: c.read_instance("nursing.letter", 1, {"count": "1"}, partial=True), "invalid_instance")
+    reject(lambda: c.read_instance("nursing.letter", 1, {"unknown": 1}, partial=True), "unknown_item")
+    reject(lambda: c.read_instance("nursing.letter", 1, {"memo": "合成"}), "invalid_instance")
