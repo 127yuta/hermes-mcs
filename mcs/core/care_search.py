@@ -1,40 +1,103 @@
 """Rank already-authorized care-board records and bound the excerpts kept for one search."""
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 import heapq
 import math
 import re
 
-from mcs_util import search_fold
+from mcs_util import fold_blocks, fold_map, search_fold
 from patient_name_search import patient_name_key
 
 QUERY_LIMIT = 500
 SEARCH_ALL_LIMIT = 100
 # One broad read keeps a small sample per area. The reader can expand a single area independently.
 GROUP_LIMIT = 6
+_BLOCK_SIZE = 512
+# Long OCR pages must not accumulate in a heap of up to 100 entries.
+_DEFER_EXCERPT_LIMIT = 8192
 JST = timezone(timedelta(hours=9))
+
+
+def _first_match(key, terms):
+    """Inclusive positions in the search key, preferring the shorter term on a tie."""
+    return min(((i, i + len(term) - 1) for term in terms if term and (i := key.find(term)) >= 0), default=None)
+
+
+def _excerpt_span(text, terms, *, exact=False):
+    """Map just the blocks at the edges of the first match back to source code points."""
+    if len(text) <= _BLOCK_SIZE:
+        folded, starts, ends = fold_map(text, casefold=True)
+        first = _first_match(folded, terms)
+        return (starts[first[0]], ends[first[1]]) if first else None
+
+    # Search the joined key: a word may straddle blocks or skip several blocks of whitespace.
+    chunks, offsets, keys = [], [], []
+    size = 0
+    for start, block in fold_blocks(text, _BLOCK_SIZE):
+        key = fold_map(block, casefold=True)[0] if exact else _body_key(block)
+        if key:
+            chunks.append(slice(start, start + len(block)))
+            offsets.append(size)
+            keys.append(key)
+            size += len(key)
+    first = _first_match("".join(keys), terms)
+    if not first:
+        return None
+    left, right = first
+    a, b = bisect_right(offsets, left) - 1, bisect_right(offsets, right) - 1
+    left_map = fold_map(text[chunks[a]], casefold=True)
+    right_map = left_map if a == b else fold_map(text[chunks[b]], casefold=True)
+    if left_map[0] != keys[a] or right_map[0] != keys[b]:
+        # A whole string can compose across two base characters (e.g. Hangul Jamo).
+        # Reindex such a page in the same bounded blocks using fold_map's exact spelling.
+        return _excerpt_span(text, terms, exact=True)
+    start = chunks[a].start + left_map[1][left - offsets[a]]
+    end = chunks[b].start + right_map[2][right - offsets[b]]
+    return start, end
+
+
+def _context(text, start, width):
+    """Collapse whitespace around the match, keeping one extra character for each ellipsis."""
+    if len(text) <= 2 * width:
+        clean = " ".join(text.split())
+        return clean, len(clean) - len(" ".join(text[start:].split()))
+
+    def side(indices, before=False):
+        chars = []
+        space = False
+        for i in indices:
+            char = text[i]
+            if char.isspace():
+                space = True
+                continue
+            if space and (before or chars):
+                chars.append(" ")
+            chars.append(char)
+            if len(chars) > width:
+                break
+            space = False
+        return "".join(reversed(chars) if before else chars)
+
+    left = side(range(start - 1, -1, -1), before=True)
+    return left + side(range(start, len(text))), len(left)
 
 
 def excerpt(text, terms, *, width=160):
     """Bound the display text and locate its first match in the original post or OCR page."""
-    from mcs_util import fold_map
-
-    folded, starts, ends = fold_map(text, casefold=True)
-    first = min(((i, len(term)) for term in terms if (i := folded.find(term)) >= 0), default=None)
-    clean = " ".join(text.split())
-    if first is None:
+    span = _excerpt_span(text, terms)
+    clean, offset = _context(text, span[0] if span else 0, width)
+    if span is None:
         return {"excerpt": clean[:width] + ("…" if len(clean) > width else "")}
-    i, size = first
-    start, end = starts[i], ends[i + size - 1]
+    start, end = span
     # searchMark checks both the source offset and the displayed spelling after opening a fresh snapshot.
     quote = " ".join(text[start:end].split())
     if len(quote) > QUERY_LIMIT:
         end = start + QUERY_LIMIT
         quote = " ".join(text[start:end].rstrip().split())
         end = start + len(text[start:end].rstrip())
-    offset = len(clean) - len(" ".join(text[start:].split()))
     left = 0 if len(clean) <= width else max(0, offset - min(width // 3, max(0, width - len(quote))))
     right = left + width
     return {"excerpt": ("…" if left else "") + clean[left:right] + ("…" if right < len(clean) else ""),
@@ -188,7 +251,12 @@ class Results:
         item = dict(fields, source=source, title=title or "", reason=reason)
         if at is not None:
             item["at"] = at
-        row = (key, -self._sequence, item, text if isinstance(text, str) else "")
+        if not isinstance(text, str):
+            text = ""
+        if len(text) > _DEFER_EXCERPT_LIMIT:
+            item.update(excerpt(text, self.query.terms))
+            text = ""
+        row = (key, -self._sequence, item, text)
         if len(heap) < self.limit:
             heapq.heappush(heap, row)
         else:

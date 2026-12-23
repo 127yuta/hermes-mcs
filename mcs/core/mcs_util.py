@@ -629,6 +629,19 @@ def _combines(ch: str) -> bool:
     return bool(norm) and all(unicodedata.combining(c) for c in norm)
 
 
+def fold_blocks(text: str, size: int):
+    """Yield (source offset, text) blocks without splitting a fold_map character cluster."""
+    if size < 1:
+        raise ValueError("block_size_must_be_positive")
+    start = 0
+    while start < len(text):
+        end = min(len(text), start + size)
+        while end < len(text) and _combines(text[end]):
+            end += 1
+        yield start, text[start:end]
+        start = end
+
+
 def fold_map(text: str, casefold: bool = False) -> tuple[str, list, list]:
     """``text`` NFKC-normalized (optionally casefolded) with whitespace
     removed, plus each output char's source span as parallel

@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from urllib.parse import quote
+import weakref
 
 import care_search
 import homecare_links
@@ -30,6 +31,44 @@ from rx_testkit import line
 
 
 class RankingTest(unittest.TestCase):
+    def test_long_excerpt_matches_original_spelling_across_blocks(self):
+        for target, query in (("ﾊﾟﾀｰﾝ", "パターン"), ("カ\u3099イト\u3099", "ガイド"),
+                              ("㍿Ａß", "会社ass"), ("朝" + " \t\n" * 500 + "夕", "朝夕")):
+            with self.subTest(query=query):
+                prefix = "𠮷" * (care_search._BLOCK_SIZE - 1)
+                text = prefix + target + "と予定表" * 5000
+                result = care_search.excerpt(text, care_search.Query(query).terms)
+                self.assertEqual(result["source_span"], [len(prefix), len(prefix + target)])
+                self.assertEqual(result["match_text"], " ".join(target.split()))
+                self.assertIn(result["match_text"], result["excerpt"])
+                self.assertLessEqual(len(result["excerpt"]), 162)
+        self.assertEqual(care_search.excerpt(" \t" * 1000 + "朝　 夕" * 1000, ("なし",), width=5),
+                         {"excerpt": "朝 夕朝 …"})
+        # A pair of composing letters before the match must not shift the highlighted word.
+        self.assertEqual(care_search.excerpt("가受け取り連絡" + "試" * 1000, ("連絡",))["source_span"], [6, 8])
+
+    def test_ranked_search_releases_large_pages_and_skips_lower_ranked_excerpts(self):
+        class Page(str):
+            pass
+
+        found = care_search.Results("訪問", group="attachment_ocr", limit=1)
+        text = Page("記録" * 20000 + "訪問")
+        ref = weakref.ref(text)
+        with patch.object(care_search, "fold_map", wraps=care_search.fold_map) as mapped:
+            found.add("attachment_ocr", text=text, at=5, page=2)
+            del text
+            self.assertIsNone(ref())
+            self.assertTrue(mapped.called)
+            self.assertLessEqual(max(len(call.args[0]) for call in mapped.call_args_list), care_search._BLOCK_SIZE)
+            mapped.reset_mock()
+            found.add("attachment_ocr", text="記録" * 20000 + "訪問", at=1, page=4)
+            result = found.response()
+            mapped.assert_not_called()
+        self.assertEqual(result["items"][0]["page"], 2)
+        self.assertEqual(result["items"][0]["source_span"], [40000, 40002])
+        self.assertEqual(result["groups"][0]["count"], 2)
+        self.assertEqual(found.response(), result)
+
     def test_score_then_date_then_input_order_or_explicit_latest(self):
         def order(newest):
             found = care_search.Results("Ａbc", limit=2, newest=newest)
