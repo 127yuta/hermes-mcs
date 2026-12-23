@@ -1,4 +1,5 @@
 """Only inert comparison copies are outside the row and byte budgets of live patient reads."""
+from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -9,6 +10,7 @@ import inference_baseline as baseline
 from ledger import Ledger
 import mcs_contract
 import measurement_reader as measurements
+import office_report
 from patient_artifact_scope import PATIENT_ARTIFACTS, POST_ARTIFACTS
 
 
@@ -61,3 +63,17 @@ class PatientHistoryBudget(unittest.TestCase):
             self.assertFalse(any(step in ("SCAN artifacts", "SCAN a") for step in plan), plan)
             self.assertTrue(any(step.startswith("SEARCH a USING") and "message_id=?" in step
                                 for step in plan), plan)
+
+    def test_an_archive_copy_is_not_a_generation_on_the_original_reporting_day(self):
+        def generated():
+            r = office_report.Report((date(2026, 1, 1), date(2026, 1, 1)), None, None)
+            office_report.system(r, self.db, r.hi)
+            return dict(r.sections["解析記録・作成日基準"])["全生成記録"]
+        with patch("inflow_stats._card_confirmation", return_value={}):
+            self.db.execute("INSERT INTO artifacts(kind,created_at) VALUES('extract_llm',1767225600)")
+            self.assertEqual(generated(), 1)
+            self.db.executemany("INSERT INTO artifacts(kind,created_at) VALUES(?,1767225600)",
+                                [(kind,) for kind in baseline.KINDS])
+            self.assertEqual(generated(), 1)
+            self.db.execute("INSERT INTO artifacts(kind,created_at) VALUES(NULL,1767225600)")
+            self.assertEqual(generated(), 2)
