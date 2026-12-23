@@ -354,10 +354,12 @@ def _repair_result_due(db, unit_id):
 def _repair_stop(provider, result_due):
     """The code of the stop that kept a begun repair from being sent, when time alone does not end it, else None.
 
-    A cloud header keeps its provider, so ``provider_failover`` (another provider takes new work)
-    is such a stop here. What a request met after it was sent is not: its outcome is still open.
-    Nor is a missing result while ``result_due()`` holds: the process that sent it may still
-    record it."""
+    Before a send the shared ``lasting_stop`` decides, so a stop that clears by itself (a rate
+    limit, a daily cap, a suspected account stop's cooldown) is not one. A cloud header keeps
+    its provider, so a ``provider_failover`` (another provider takes new work) never sends it:
+    the stop of its own provider behind that code (``provider_stop``) decides. What a request
+    met after it was sent is not one either: its outcome is still open. Nor is a missing
+    result while ``result_due()`` holds: the process that sent it may still record it."""
     import cloud_send_admission
     refusal = getattr(provider, 'refusal', None)
     if refusal is None or refusal[0] == 'after_send':
@@ -365,8 +367,11 @@ def _repair_stop(provider, result_due):
     stage, code = refusal
     if code in ('result_missing', 'cloud_result_missing') and result_due():
         return None
-    return code if (code == cloud_send_admission.PROVIDER_FAILOVER
-                    or cloud_send_admission.classify_refusal(stage, code, progress=True) == 'local') else None
+    if stage == 'pre_send':
+        lasting = cloud_send_admission.lasting_stop(refusal, provider_stop=getattr(provider, 'provider_stop', None))
+    else:
+        lasting = cloud_send_admission.classify_refusal(stage, code, progress=True) == 'local'
+    return code if lasting else None
 
 
 # Input-deterministic scan refusals inside a paid repair dispatch: the same
