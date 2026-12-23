@@ -445,7 +445,7 @@ function markPatient(patientId) {
 const OFFICE_SECTIONS = new Map([
   ["staff", ["職員", showStaff]], ["suggestions", ["候補", showSuggestions]], ["checks", ["予定チェック", showScheduleChecks]],
   ["urgent", ["急な訪問", showUrgentStaffing]], ["outputs", ["出力・実績", showOutputs]], ["stats", ["統計", showStats]],
-  ["closing", ["締めの履歴", showClosingHistory]], ["settings", ["設定", showOfficeSettings]], ["local-ai", ["ローカルAI", showLocalAI]], ["system", ["システムの状態", showOfficeSystem]],
+  ["closing", ["締めの履歴", showClosingHistory]], ["settings", ["設定", showOfficeSettings]], ["local-ai", ["LLM稼働状況", showLocalAI]], ["system", ["システムの状態", showOfficeSystem]],
 ]);
 function localAIAllowed() {
   if (!hc.enabled || hc.readOnly || hc.localAI !== true) return false;
@@ -459,10 +459,10 @@ async function showLocalAI() {
   const current = hcScreen();
   closeDetail();
   markPatient(null);
-  shell.heading("ローカルAI", "処理状況・モデルの切替と比較");
-  const models = el("div"), progress = modelProgressPanel(current);
-  hcMain(officePage("local-ai", progress.box, models));
-  await Promise.all([progress.load(), mountLocalAI(models, current)]);
+  shell.heading("LLM稼働状況", "ローカルAI・クラウドLLMと患者の処理状況");
+  const models = el("div"), progress = modelProgressPanel(current), activity = llmStatusPanel(current);
+  hcMain(officePage("local-ai", activity.box, progress.box, models));
+  await Promise.all([activity.load(), progress.load(), mountLocalAI(models, current)]);
 }
 
 function officeSection(key) {

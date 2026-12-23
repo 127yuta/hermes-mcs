@@ -266,8 +266,14 @@
 .system-notes > summary { cursor: pointer; padding: 12px 0; min-height: 44px; }
 .system-notes p { white-space: pre-wrap; overflow-wrap: anywhere; }
 /* ---------- Local AI ---------- */
-.card-ai-progress { margin-bottom: 16px; font-variant-numeric: tabular-nums; }
-.card-ai-progress .card-head { margin: 0; }
+.card-ai-progress, .card-llm-status { margin-bottom: 16px; font-variant-numeric: tabular-nums; }
+.card-ai-progress .card-head, .card-llm-status .card-head { margin: 0; }
+.card-llm-status .ai-progress-heading { margin-bottom: 3px; }
+.llm-provider, .card-llm-status .ai-progress-metric { font-size: var(--fs-sm); line-height: 1.55; }
+.card-llm-status .ai-progress-heading b { font-size: var(--fs); }
+.llm-limits { display: flex; flex-wrap: wrap; gap: 0 12px; }
+.llm-limits span { overflow-wrap: anywhere; }
+.llm-provider-details > p:last-child { margin-bottom: 0; }
 .ai-progress-content > p { margin: 5px 0; }
 .ai-progress-metrics {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr));

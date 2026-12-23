@@ -2025,6 +2025,7 @@
     "configSummaryCard",
     "fileRows",
     "loadModelPanel",
+    "modelObservationPanel",
     "modelPanelRequests",
     "modelProgressContents",
     "modelProgressPanel",
@@ -2083,6 +2084,35 @@
      "officeReadProblem",
      "shiftDay",
      "siteToday"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "llm_status.js",
+   "provides": [
+    "LLM_CLOUD_STATES",
+    "LLM_CLOUD_STOPS",
+    "LLM_PROVIDERS",
+    "llmActivityMetric",
+    "llmPolicySummary",
+    "llmProviderLine",
+    "llmStatusContents",
+    "llmStatusPanel"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "chip",
+     "el",
+     "kv",
+     "postTime",
+     "readProblem"
+    ],
+    "app.js": [
+     "acquisitionLabel"
+    ],
+    "office_status.js": [
+     "modelObservationPanel"
     ]
    },
    "needs_at_load": {}
@@ -3257,6 +3287,9 @@
      "modelProgressPanel",
      "showClosingHistory",
      "showOfficeSystem"
+    ],
+    "llm_status.js": [
+     "llmStatusPanel"
     ],
     "model_runs.js": [
      "mountLocalAI"

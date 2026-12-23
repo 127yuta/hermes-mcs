@@ -334,19 +334,19 @@ function modelProgressContents(data, open) {
   return [...nodes, extra];
 }
 
-function modelProgressPanel(current) {
-  const {actor, user} = hc, update = el("button", "進捗を更新", "text-button", {disabled: true});
-  const body = el("div", null, "ai-progress-content", {"aria-live": "polite"}, el("p", "処理状況を読み込んでいます…", "hc-quiet"));
-  const box = card("患者の処理状況", [body], {wide: true, tone: "ai-progress", actions: [update]});
+function modelObservationPanel(current, {path, title, action, loading, failed, tone, contents}) {
+  const {actor, user} = hc, update = el("button", action, "text-button", {disabled: true});
+  const body = el("div", null, "ai-progress-content", {"aria-live": "polite"}, el("p", loading, "hc-quiet"));
+  const box = card(title, [body], {wide: true, tone, actions: [update]});
   const selected = () => current() && !closingSession && actor === hc.actor && user === hc.user && localAIAllowed();
   const load = async () => {
     if (!selected()) return;
     body.setAttribute("aria-busy", "true");
     try {
-      const data = await api("ops/model.progress");
-      if (selected()) body.replaceChildren(...modelProgressContents(data, Boolean(body.querySelector("details")?.open)));
+      const data = await api(path);
+      if (selected()) body.replaceChildren(...contents(data, Boolean(body.querySelector("details")?.open)));
     } catch {
-      if (selected()) body.replaceChildren(readProblem("処理状況を取得できませんでした。「進捗を更新」で読み直せます。"));
+      if (selected()) body.replaceChildren(readProblem(failed));
     } finally {
       body.removeAttribute("aria-busy");
       update.disabled = false;
@@ -354,6 +354,12 @@ function modelProgressPanel(current) {
   };
   bindReadButton(update, load, selected);
   return {box, load};
+}
+
+function modelProgressPanel(current) {
+  return modelObservationPanel(current, {path: "ops/model.progress", title: "患者の処理状況", action: "進捗を更新",
+    loading: "処理状況を読み込んでいます…", failed: "処理状況を取得できませんでした。「進捗を更新」で読み直せます。",
+    tone: "ai-progress", contents: modelProgressContents});
 }
 
 // Why an operation did not start, or why the way back did not finish. The two unfinished records have their own state in data.

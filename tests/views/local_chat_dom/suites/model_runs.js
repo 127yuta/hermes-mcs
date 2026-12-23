@@ -383,6 +383,51 @@ const checkClosedToOthers = () => screen(async ({server, text}) => {
   assert.match(text(), /当てはまるかは、確認していません/);
 }, idle({enabled: false, result: RESULT}));
 
+async function checkLLMStatus() {
+  const savedAPI = sandbox.api, active = document.activeElement, hc = vm.runInContext("hc", sandbox), prior = {...hc};
+  const at = 1800000000, counts = {responded: 9, failed: 2, not_sent: 3, unknown: 1,
+    last_at: at - 10, last_response_at: at - 50};
+  let report = {at, local: {at, counts}, endpoint: {last_success: at - 300, down_since: at - 100},
+    cloud: {at: at - 7200, counts, providers: {}}, keys: {anthropic: "saved", openai: "missing"},
+    stops: {anthropic: "auth_error"}, policy: {state: "off", providers: [], daily_usd: 0, monthly_usd: 30}};
+  let reads = 0;
+  try {
+    residentSession();
+    Object.assign(hc, {enabled: true, readOnly: false, localAI: true, tenantAdmin: true});
+    sandbox.api = async path => {
+      assert.equal(path, "ops/llm.status");
+      reads++;
+      if (report instanceof Error) throw report;
+      return report;
+    };
+    const {box, load} = vm.runInContext("llmStatusPanel", sandbox)(() => true);
+    await load();
+    const text = () => content(box), update = button(box, "稼働状況を更新");
+    for (const label of ["応答 9件", "失敗 2件", "未送信 3件", "結果不明 1件", "古い集計", "接続障害の記録",
+      "登録済み", "未登録", "認証で停止", "設定で停止", "日 0 USD", "月 30 USD"]) assert.ok(text().includes(label), label);
+    assert.doesNotMatch(text(), /応答あり/);
+    box.querySelector("details").open = true;
+    report = {at, local: {at, counts, partial: true}, cloud: null, stops: null, keys: {}, policy: null};
+    await update.onclick();
+    assert.equal(box.querySelector("details").open, true);
+    assert.equal(document.activeElement, update);
+    assert.match(text(), /一部集計/);
+    assert.match(text(), /未取得/);
+    assert.doesNotMatch(text(), /応答 0件|認証で停止/);
+    report = new Error(MARKUP);
+    await update.onclick();
+    assert.match(text(), /稼働状況を取得できません/);
+    assert.doesNotMatch(text(), /onerror/);
+    hc.tenantAdmin = false;
+    await update.onclick();
+    assert.equal(reads, 3);
+  } finally {
+    sandbox.api = savedAPI;
+    Object.assign(hc, prior);
+    document.activeElement = active;
+  }
+}
+
 async function checkPatientProgress() {
   const savedAPI = sandbox.api, active = document.activeElement, hc = vm.runInContext("hc", sandbox);
   const prior = {...hc};
@@ -458,6 +503,7 @@ async function checkPatientProgress() {
 }
 
 module.exports = [
+  collected("LLM稼働状況: 通信と設定・集計失敗・停止を区別", checkLLMStatus),
   collected("ローカルAI: 患者単位の解析・公開と部屋単位の作業", checkPatientProgress),
   collected("ローカルAI: 選択から結果まで", checkChooseConfirmFollowRead),
   collected("ローカルAI: 使えない候補の理由", checkUnusableCandidates),
