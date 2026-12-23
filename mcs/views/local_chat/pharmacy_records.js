@@ -358,7 +358,7 @@ function pharmacyRecordEntry(record, limits, reload) {
     if (!draft) panels.set("revisions", ["訂正履歴", () => recordCorrections(record)]);
     recordTasks(body, `訪問記録 ${record.record_id}`, "pharmacy-note", panels, "read", reload);
   };
-  return entry;
+  return registerRecord(entry, record, "record_id");
 }
 
 function pharmacyVisitRecords(patientId, current, read, changed) {
@@ -374,5 +374,5 @@ function pharmacyVisitRecords(patientId, current, read, changed) {
     for (const record of data.records) list.append(pharmacyRecordEntry(record, data.limits, save));
     return el("div", null, "pharmacy-notes-wrap", add.button, add.area, list);
   });
-  return card(title, [part.box], {wide: true});
+  return registerCard(title, [part.box], part.ready);
 }

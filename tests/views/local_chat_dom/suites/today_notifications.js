@@ -580,6 +580,88 @@ async function checkCareThreadSearch() {
   }
 }
 
+async function checkRegisterSearch() {
+  const run = code => vm.runInContext(code, sandbox);
+  const hc = run("hc"), old = {mode: hc.mode, page: hc.page, actor: hc.actor, patient: hc.patient,
+    patientIdentity: hc.patientIdentity};
+  const open = sandbox.setScreen, focus = document.activeElement;
+  const top = document.getElementById("open-search-all");
+  const el = run("el"), register = run("registerRecord");
+  try {
+    run("installCareSearch()");
+    Object.assign(hc, {mode: "patients", actor: 8, patient: 3, patientIdentity: {patient_id: 3}});
+    const hit = {source: "prescriptions", patient_id: 3, prescription_id: 37};
+    const select = () => run("searchHitAction")(hit)();
+    const row = item => register(el("details", null, "demo", el("summary", "同じ処方元")), item, "prescription_id");
+    const page = (data, ready = undefined, read = undefined) => {
+      const list = el("div");
+      const more = run("historyPages")(list, {items: data, more: Boolean(read)}, row, read,
+        "以前の処方を表示", () => true, null, "prescription_id");
+      const section = run("registerCard")("処方", [list, more], ready);
+      section.dataset.registerSection = "prescriptions";
+      hc.page = el("div", null, "", section);
+      sandbox.setScreen = (screen, options) => {
+        assert.deepEqual([screen, options.patient, options.tab, options.section], ["patients", 3, "edit", "prescriptions"]);
+        section.querySelector("h3").focus();
+        return options.onShown("edit");
+      };
+      return {list, more, section};
+    };
+    const other = {...hit, patient_id: 4}, prior = {...hit, prescription_id: 38};
+    top.rememberSearch("合成", "all", "relevance", null);
+    const direct = page([other, prior, hit]);
+    await select();
+    assert.equal(document.activeElement, direct.list.children[2].firstElementChild);
+    assert.deepEqual(direct.list.children.map(node => !!node.open), [false, false, true]);
+    assert.match(content(direct.section), /検索結果に戻る/);
+    const key = run("searchHitKey");
+    assert.notEqual(key({...hit, source: "cooperation", incident_id: 37}),
+      key({...hit, source: "cooperation", contact_id: 37}));
+    for (const data of [[other], [hit, hit], [prior]]) {
+      const {section} = page(data);
+      await select();
+      assert.equal(section.querySelectorAll("details[open]").length, 0);
+      assert.match(content(section), /特定できませんでした/);
+    }
+    for (const change of ["actor", "patient", "focus", "abort"]) {
+      let finish;
+      const {section} = page([hit], new Promise(done => {finish = done;}));
+      const heading = section.querySelector("h3");
+      const signal = heading.registerFocus = {aborted: false};
+      const pending = select();
+      if (change === "actor") hc.actor++;
+      if (change === "patient") hc.patientIdentity = {patient_id: 5};
+      if (change === "focus") top.focus();
+      if (change === "abort") signal.aborted = true;
+      finish();
+      await pending;
+      assert.equal(section.querySelectorAll("details[open]").length, 0);
+      hc.actor = 8; hc.patientIdentity = {patient_id: 3};
+    }
+    const reads = [];
+    const {list, more} = page([prior], null, async (offset, id) => {
+      reads.push([offset, id]);
+      return {items: id ? [hit] : [hit, {...hit, prescription_id: 36}], more: false};
+    });
+    await select();
+    assert.equal(list.firstElementChild.open, true);
+    assert.match(content(list), /検索した処方（履歴）/);
+    await more.querySelector(".load-more").onclick();
+    assert.deepEqual(reads, [[0, 37], [1, undefined]]);
+    assert.equal(list.children.length, 3);
+    assert.equal(list.querySelectorAll('[data-register-record="3:prescription_id:37"]').length, 1);
+    const wrong = page([prior], null, async () => ({items: [other], more: false}));
+    await select();
+    assert.equal(wrong.list.children.length, 1);
+    assert.match(content(wrong.section), /特定できませんでした/);
+  } finally {
+    top.takeSearch?.();
+    document.activeElement = focus;
+    sandbox.setScreen = open;
+    Object.assign(hc, old);
+  }
+}
+
 async function checkPatientScope() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   const select = byId("hc-scope"), outside = byId("scope-outside");
@@ -1149,6 +1231,7 @@ module.exports = [
   direct(checkSummaryScreen),
   direct(checkCareSearch),
   direct(checkCareThreadSearch),
+  direct(checkRegisterSearch),
   direct(checkPatientScope),
   direct(checkTodayScreen),
   direct(checkTodayCountFromList),

@@ -118,6 +118,7 @@ function periodEditor(patientId, reload, data, {insurance, row = null, endOnly =
 
 function coveragePeriods(patientId, current, refreshRequirements, readPart = api) {
   const content = el("div", null, "coverage-periods");
+  let insuranceReady;
   for (const insurance of [true, false]) {
     const title = insurance ? "保険" : "回数の例外", read = insurance ? "coverages" : "count-exceptions";
     const part = pharmacyPart(title, current, () => readPart(`hc/pharmacy/${read}`, {patient: patientId}), (data, reload) => {
@@ -165,11 +166,12 @@ function coveragePeriods(patientId, current, refreshRequirements, readPart = api
         if (row.note) item.append(el("p", row.note, "hc-note"));
         const actions = el("div", null, "period-ops", button("修正する", row));
         if (!row.ended_on) actions.append(button("終了日を入れる", row, true));
-        item.append(actions); entries.append(item);
+        item.append(actions); entries.append(insurance ? registerRecord(item, row, "coverage_id") : item);
       }
       return entries;
     });
+    if (insurance) insuranceReady = part.ready;
     content.append(part.box);
   }
-  return card("保険・回数の例外", [content], {wide: true});
+  return registerCard("保険・回数の例外", [content], insuranceReady);
 }

@@ -356,8 +356,7 @@ function pharmacyPart(title, current, read, render) {
     }
   }
   const reload = () => load(true);
-  load(false);
-  return {box, refresh: () => load(false)};
+  return {box, ready: load(false), refresh: () => load(false)};
 }
 
 hc.modules.pharmacy = {

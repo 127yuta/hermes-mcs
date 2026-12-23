@@ -480,13 +480,22 @@ def _read_cooperation_profile(db, params, ctx):
             "patient_version": records_get(db, "patient", patient_id)["version"]}
 
 
-def _read_cooperation_cases(db, params, ctx):
-    patient, status, month = params.get("patient"), params.get("status"), params.get("month")
+def _cooperation_page(db, params, ctx, fetch, **filters):
+    patient = params.get("patient")
+    patient_id = None if patient in (None, "") else _id(patient)
+    if "id" in params:
+        # A link into an older register entry never widens a patient read into an office read.
+        if patient_id is None:
+            raise ValueError("bad_request")
+        filters["record_id"] = _id(params["id"])
     inside = homecare_links.in_scope_patient_ids(db, ctx.allowed)
-    return page(lambda limit, offset: cooperation.list_cases(
-        db, patient_id=None if patient in (None, "") else _id(patient),
-        status=status or None, month=month or None, limit=limit, offset=offset,
-        patient_ids=inside), params, size=50)
+    return page(lambda limit, offset: fetch(db, patient_id=patient_id, patient_ids=inside,
+                                            limit=limit, offset=offset, **filters), params, size=50)
+
+
+def _read_cooperation_cases(db, params, ctx):
+    return _cooperation_page(db, params, ctx, cooperation.list_cases,
+                             status=params.get("status") or None, month=params.get("month") or None)
 
 
 def _read_cooperation_case(db, params, ctx):
@@ -508,19 +517,11 @@ def _read_cooperation_events_unlinked(db, params, ctx):
 
 
 def _read_cooperation_contacts(db, params, ctx):
-    patient = params.get("patient")
-    inside = homecare_links.in_scope_patient_ids(db, ctx.allowed)
-    return page(lambda limit, offset: cooperation.list_contacts(
-        db, patient_id=None if patient in (None, "") else _id(patient), limit=limit, offset=offset,
-        patient_ids=inside), params, size=50)
+    return _cooperation_page(db, params, ctx, cooperation.list_contacts)
 
 
 def _read_cooperation_incidents(db, params, ctx):
-    patient = params.get("patient")
-    inside = homecare_links.in_scope_patient_ids(db, ctx.allowed)
-    return page(lambda limit, offset: cooperation.list_incidents(
-        db, patient_id=None if patient in (None, "") else _id(patient), limit=limit, offset=offset,
-        patient_ids=inside), params, size=50)
+    return _cooperation_page(db, params, ctx, cooperation.list_incidents)
 
 
 def _read_cooperation_amount_suggestion(db, params, ctx):

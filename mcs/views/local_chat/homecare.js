@@ -365,6 +365,25 @@ function sectionAdder(label, makeForm, reload) {
   });
   return add;
 }
+// A register link is valid only for the same patient, row type and record. A
+// repeated label, a row position, or another table's identical ID is not a match.
+function registerRecordKey(row, field) {
+  const id = row[field];
+  return Number.isSafeInteger(id) && id > 0 && Number.isSafeInteger(row.patient_id) && row.patient_id > 0
+    ? [row.patient_id, field, id].join(":") : null;
+}
+function registerRecord(node, row, field) {
+  const key = registerRecordKey(row, field);
+  // expandRow returns a fragment containing the summary row and its editor.
+  const entry = node.firstElementChild?.matches("tr") ? node.firstElementChild : node;
+  if (key && entry) entry.dataset.registerRecord = key;
+  return node;
+}
+function registerCard(title, nodes, ready, actions = []) {
+  const section = card(title, nodes, {wide: true, actions});
+  section.registerReady = ready;
+  return section;
+}
 // A register section: a wide card whose list redraws itself after a write; "＋ …" opens a new-record form above the list.
 // fill(body, reload, initial, addForm) can reuse data from the initial read; reload re-reads it after an existing record is saved and leaves the add form
 // (and any draft in it) alone. add.form(added) builds the new-record form; `added` re-reads and then discards that form.
@@ -377,14 +396,29 @@ function registerSection(title, fill, add = null) {
     // A section can mark its create entries (e.g. to keep new registration off narrow screens).
     if (add.cls) {addForm.button.className += " " + add.cls; addForm.area.className += " " + add.cls;}
   }
-  fill(body, reload, true, addForm);
-  return card(title, addForm ? [addForm.area, body] : [body], {wide: true, actions: addForm ? [addForm.button] : []});
+  const ready = fill(body, reload, true, addForm);
+  return registerCard(title, addForm ? [addForm.area, body] : [body], ready, addForm ? [addForm.button] : []);
 }
-function historyPages(list, first, render, fetchPage, label, current, reload = null) {
+function historyPages(list, first, render, fetchPage, label, current, reload = null, field = null) {
   const box = el("div", null, "hc-more");
   const feedback = el("div"), more = el("button", label, "load-more");
+  const start = list.children.length;
   list.append(...first.items.map(item => render(item)));
   if (!first.more) return box;
+  let pinned = null;
+  if (field) {
+    // Keep a single older hit above the regular history. It counts towards the
+    // server offset only when the reader reaches its page, with no second editor.
+    list.dataset.historyField = field;
+    list.showOlderRecord = async ({id, key}, active) => {
+      const page = await fetchPage(0, id);
+      if (!active() || !current() || !list.isConnected || page.more !== false ||
+          page.items?.length !== 1 || registerRecordKey(page.items[0], field) !== key) return false;
+      list.insertBefore(render(page.items[0]), list.children[start] || null);
+      pinned = key;
+      return true;
+    };
+  }
   let shown = first.items.length;
   box.append(feedback, more);
   listContinuation({more, feedback, valid: current}, () => fetchPage(shown), page => {
@@ -401,7 +435,8 @@ function historyPages(list, first, render, fetchPage, label, current, reload = n
     // A visit expands into two table rows. Count records for the API, but
     // locate the first new row in the list after its fragment has been inserted.
     const offset = list.children.length;
-    list.append(...page.items.map(item => render(item)));
+    const items = pinned ? page.items.filter(row => registerRecordKey(row, field) !== pinned) : page.items;
+    list.append(...items.map(item => render(item)));
     shown += page.items.length;
     if (!page.more) more.remove();
     const entry = list.children[offset];
@@ -1753,28 +1788,30 @@ async function sheetBrief(box, link, current, patientId, pending) {
 
 // ---------- 患者情報を編集 ----------
 // Keep every section mounted. Moving through the index must not discard a draft or request new data.
-function focusRegisterSection(section) {
-  const target = section?.querySelector("h3");
+function focusRegisterSection(section, target = section?.querySelector("h3")) {
   if (!target) return;
-  target.tabIndex = -1;
+  if (target.tabIndex < 0) target.tabIndex = -1;
   target.focus({preventScroll: true});
   target.scrollIntoView({block: "start"});
   // Sections above this one finish reading independently. Keep the chosen
-  // heading in view only until the reader interacts or leaves the register.
-  if (!globalThis.ResizeObserver) return;
+  // heading or record in view only until the reader interacts or leaves the register.
+  if (!globalThis.AbortController) return;
   const register = target.closest(".hc-register");
   if (!register) return;
   const top = target.getBoundingClientRect().top;
   const changes = new AbortController();
-  const stop = () => {observer.disconnect(); changes.abort();};
-  const observer = new ResizeObserver(() => {
+  target.registerFocus = changes.signal;
+  const stop = () => {observer?.disconnect(); changes.abort();};
+  const observer = globalThis.ResizeObserver && new ResizeObserver(() => {
     if (!target.isConnected || document.activeElement !== target) return stop();
     if (Math.abs(target.getBoundingClientRect().top - top) > 1) target.scrollIntoView({block: "start"});
   });
   const options = {signal: changes.signal, capture: true, passive: true};
-  for (const event of ["pointerdown", "touchstart", "wheel", "keydown"]) document.addEventListener(event, stop, options);
+  for (const event of ["pointerdown", "touchstart", "wheel", "keydown", "visibilitychange"]) {
+    document.addEventListener(event, stop, options);
+  }
   target.addEventListener("blur", stop, options);
-  observer.observe(register);
+  observer?.observe(register);
 }
 function registerIndex(groups) {
   const page = el("div", null, "hc-register");
@@ -3125,7 +3162,7 @@ async function showPatientsScreen(options = {}) {
   if (hc.patientSection === "board") return showPatientBoard();
   if (hc.patientSection === "links") return showLinkReview();
   if (options.newPatient) return showHcPatient(null);
-  if (options.patient != null) return showHcPatient(options.patient, options.tab, options.section);
+  if (options.patient != null) return showHcPatient(options.patient, options.tab, options.section, options.onShown);
   showDirectory();
 }
 function preparePatientScreen(options) {

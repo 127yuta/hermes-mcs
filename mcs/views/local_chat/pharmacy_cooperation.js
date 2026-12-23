@@ -421,42 +421,50 @@ function coopPatientSection(patientId, current, readPart = api) {
     }
     const profileDetail = `${profile?.management_no ? `管理番号 ${profile.management_no}` : "管理番号未登録"}${profileMissing.length ? `・不足${profileMissing.length}項目` : "・共有項目はそろっています"}`;
     nodes.push(coopDetails("患者情報", profileDetail, profileNodes, !profile || !profile.management_no || profileMissing.length > 0));
+    const history = (route, field, body, first, render, label) => historyPages(body, first, render,
+      (offset, id) => api("hc/pharmacy/cooperation/" + route, id ? {patient: patientId, id} : {patient: patientId, offset}),
+      label, current, null, field);
     const contactRows = rowTable(["受付", "連絡者", "用件", "対応"], {label: "直接連絡"});
-    const contactRow = row => expandRow([row.received_at || "—", COOP_CALLER[row.caller_kind] || row.caller_kind, clipped(row.subject), COOP_CONTACT_RESPONSE[row.response_kind] || row.response_kind],
+    const contactRow = row => registerRecord(expandRow([
+      row.received_at || "—", COOP_CALLER[row.caller_kind] || row.caller_kind,
+      clipped(row.subject), COOP_CONTACT_RESPONSE[row.response_kind] || row.response_kind],
       () => {
         const wrap = el("div"), line = el("div", null, "hc-inline");
         line.append(coopTemplateButton("直接連絡文を写す", {kind: "direct_contact", patient: patientId, contact: row.contact_id}));
         wrap.append(line, coopContactForm(patientId, row, reload));
         return wrap;
-      }, 4);
+      }, 4), row, "contact_id");
     if (!contactAnswer.items.length) contactRows.body.append(emptyRow("直接連絡の記録はまだありません。", 4));
     const contactAdd = sectionAdder("＋ 直接連絡を記録", added => coopContactForm(patientId, null, added), reload);
     nodes.push(coopDetails("直接連絡", `${contactAnswer.items.length}${contactAnswer.more ? "件以上" : "件"}`, [
       contactRows.table,
-      historyPages(contactRows.body, contactAnswer, contactRow, offset => api("hc/pharmacy/cooperation/contacts", {patient: patientId, offset}), "以前の直接連絡を表示", current),
+      history("contacts", "contact_id", contactRows.body, contactAnswer, contactRow, "以前の直接連絡を表示"),
       contactAdd.button, contactAdd.area]));
     const incidentRows = rowTable(["発生", "種別", "場面", "報告"], {label: "事故・ヒヤリハット・苦情"});
-    const incidentRow = row => expandRow([row.occurred_at || "—", COOP_INCIDENT_KIND[row.incident_kind] || row.incident_kind, COOP_INCIDENT_SCENE[row.scene] || row.scene, COOP_REPORT_STATE[row.report_state] || row.report_state],
+    const incidentRow = row => registerRecord(expandRow([
+      row.occurred_at || "—", COOP_INCIDENT_KIND[row.incident_kind] || row.incident_kind,
+      COOP_INCIDENT_SCENE[row.scene] || row.scene, COOP_REPORT_STATE[row.report_state] || row.report_state],
       () => {
         const wrap = el("div"), line = el("div", null, "hc-inline");
         line.append(coopTemplateButton("報告文を写す", {kind: "incident_report", incident: row.incident_id,
           patient: patientId, version: row.version}));
         wrap.append(line, coopIncidentForm(patientId, row, reload));
         return wrap;
-      }, 4);
+      }, 4), row, "incident_id");
     if (!incidentAnswer.items.length) incidentRows.body.append(emptyRow("事故・ヒヤリハット・苦情の記録はまだありません。", 4));
     const incidentAdd = sectionAdder("＋ 事故・苦情を記録", added => coopIncidentForm(patientId, null, added), reload);
     nodes.push(coopDetails("事故・ヒヤリハット・苦情", `${incidentAnswer.items.length}${incidentAnswer.more ? "件以上" : "件"}・報告文では管理番号を使います`, [
       el("p", "報告文には氏名・生年月日・住所を書かず、患者は管理番号で示します。", "hc-note"), incidentRows.table,
-      historyPages(incidentRows.body, incidentAnswer, incidentRow, offset => api("hc/pharmacy/cooperation/incidents", {patient: patientId, offset}), "以前の記録を表示", current),
+      history("incidents", "incident_id", incidentRows.body, incidentAnswer, incidentRow, "以前の記録を表示"),
       incidentAdd.button, incidentAdd.area]));
     if (caseAnswer.items.length)
       nodes.push(el("p", `過去の代行案件 ${caseAnswer.items.length}${caseAnswer.more ? "件以上" : "件"}。同一患者への頻回代行はできないため、今回も臨時の事情があるか確認してください。`, "hc-note"));
     const {table, body} = rowTable(["状態", "依頼日時", "内容", "精算"], {label: "代行案件"});
-    const caseRow = row => expandRow(coopCaseSummary(row), () => coopCaseEditor(patientId, row, reload), 4);
+    const caseRow = row => registerRecord(expandRow(coopCaseSummary(row),
+      () => coopCaseEditor(patientId, row, reload), 4), row, "case_id");
     if (!caseAnswer.items.length) body.append(emptyRow("代行案件はまだありません。", 4));
     box.replaceChildren(...nodes, table,
-      historyPages(body, caseAnswer, caseRow, offset => api("hc/pharmacy/cooperation/cases", {patient: patientId, offset}), "以前の代行案件を表示", current));
+      history("cases", "case_id", body, caseAnswer, caseRow, "以前の代行案件を表示"));
   }, {label: "＋ 代行案件を登録する", form: added => coopCaseForm(patientId, null, added, prepareCase)});
   section.dataset.registerSection = "cooperation";
   return section;

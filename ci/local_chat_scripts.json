@@ -2649,6 +2649,7 @@
      "readPatientRows",
      "recordActions",
      "refreshAfterWrite",
+     "registerRecord",
      "registerSection",
      "sameReader",
      "scopeAllowsPatient",
@@ -3189,8 +3190,11 @@
     "refreshAfterWrite",
     "refreshAssignments",
     "refreshNavBadges",
+    "registerCard",
     "registerIndex",
     "registerReader",
+    "registerRecord",
+    "registerRecordKey",
     "registerSection",
     "registerView",
     "renderHcPatients",
@@ -4038,6 +4042,7 @@
      "patientRef",
      "pickList",
      "recordActions",
+     "registerRecord",
      "registerSection",
      "scopeAllowsPatient",
      "setScreen",
@@ -4230,7 +4235,6 @@
    ],
    "needs": {
     "ui_kit.js": [
-     "card",
      "el",
      "fail"
     ],
@@ -4247,6 +4251,8 @@
     "homecare.js": [
      "dayOf",
      "recordActions",
+     "registerCard",
+     "registerRecord",
      "siteToday"
     ],
     "pharmacy_editor.js": [
@@ -4430,7 +4436,6 @@
    ],
    "needs": {
     "ui_kit.js": [
-     "card",
      "el",
      "fail",
      "kv",
@@ -4469,6 +4474,8 @@
      "kindLabel",
      "recordActions",
      "refreshAfterWrite",
+     "registerCard",
+     "registerRecord",
      "showNotice",
      "visitWhen"
     ],
@@ -4527,7 +4534,6 @@
    ],
    "needs": {
     "ui_kit.js": [
-     "card",
      "el",
      "kv",
      "postTime",
@@ -4551,6 +4557,8 @@
      "adder",
      "hc",
      "recordActions",
+     "registerCard",
+     "registerRecord",
      "visitWhen"
     ],
     "pharmacy_editor.js": [
@@ -4593,7 +4601,6 @@
    ],
    "needs": {
     "ui_kit.js": [
-     "card",
      "el",
      "kv",
      "postTime",
@@ -4622,6 +4629,8 @@
      "longDay",
      "recordActions",
      "refreshAfterWrite",
+     "registerCard",
+     "registerRecord",
      "showNotice",
      "siteToday",
      "visitWhen"
@@ -4745,6 +4754,7 @@
      "historyPages",
      "markPatient",
      "openMcs",
+     "registerRecord",
      "registerSection",
      "scopeAllowsPatient",
      "scopeAllowsProject",
@@ -4887,9 +4897,11 @@
     "careSearchScope",
     "careSearchSection",
     "checkCareSearchScope",
+    "focusRegisterHit",
     "installCareSearch",
     "openCareSearch",
     "openCollabSearchHit",
+    "openRegisterSearchHit",
     "searchBackButton",
     "searchCoverageText",
     "searchHitAction",
@@ -4899,6 +4911,7 @@
     "searchHitState",
     "searchLabelKey",
     "searchReadingNotes",
+    "searchRegisterField",
     "searchResultGroup",
     "searchResultSummary",
     "searchResultText",
@@ -4949,6 +4962,7 @@
      "OFFICE_SECTIONS",
      "PATIENT_STATUS",
      "VISIT_STATUS",
+     "focusRegisterSection",
      "hc",
      "hcScreens",
      "officeSection",
@@ -4956,6 +4970,7 @@
      "openLinkedPatient",
      "openPatient",
      "pickList",
+     "registerRecordKey",
      "scopeAllowsPatient",
      "scopeAllowsProject",
      "scopeLabel",

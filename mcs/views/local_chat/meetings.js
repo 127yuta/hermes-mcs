@@ -270,7 +270,7 @@ function meetingEntry(patient, meeting, refresh) {
     }));
   }
   entry.append(actions.box, edit.area);
-  return entry;
+  return registerRecord(entry, meeting, "meeting_id");
 }
 
 function meetingSection(patient, current, reloadAbsences, reloadVisits, readPart = api) {

@@ -197,7 +197,7 @@ function planEntry(plan, latest, limits, reload) {
     ]);
     recordTasks(body, `計画 ${plan.plan_id}`, "pharmacy-note", panels, "read", reload);
   };
-  return entry;
+  return registerRecord(entry, plan, "plan_id");
 }
 function pharmacyPlans(patientId, current, readPart = api) {
   const title = "薬学的管理指導計画";
@@ -218,5 +218,5 @@ function pharmacyPlans(patientId, current, readPart = api) {
     for (const plan of data.plans) list.append(planEntry(plan, plan.plan_id === latest?.plan_id, data.limits, reload));
     return region;
   });
-  return card(title, [part.box], {wide: true});
+  return registerCard(title, [part.box], part.ready);
 }

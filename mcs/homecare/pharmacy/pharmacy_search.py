@@ -25,12 +25,13 @@ def _adopted(search):
 
 
 def _coverage(search):
-    for row in search.patient_rows("pharmacy_patient_coverages", "x.kind,x.care_level,x.started_on,x.ended_on,"
+    for row in search.patient_rows("pharmacy_patient_coverages", "x.coverage_id,x.kind,x.care_level,x.started_on,x.ended_on,"
                                    "x.confirmed_on,x.cert_valid_until,x.confirmed_method,x.note"):
         search.patient_item("coverage", row, pharmacy_coverages.KINDS.get(row["kind"], "保険の記録"),
                             row["care_level"], row["started_on"], row["ended_on"], row["cert_valid_until"],
                             pharmacy_coverages.METHODS.get(row["confirmed_method"]), row["note"],
-                            at=row["confirmed_on"] or row["started_on"], ended_on=row["ended_on"])
+                            at=row["confirmed_on"] or row["started_on"], ended_on=row["ended_on"],
+                            coverage_id=row["coverage_id"])
 
 
 def _prescriptions(search):
@@ -115,11 +116,13 @@ def _cooperation(search):
         search.patient_item("cooperation", row, "連携依頼", row["reason"], row["request_details"], row["visitor_name"],
                             row["report_summary"], row["note"], at=row["requested_at"], case_id=row["case_id"],
                             project_id=project, status=row["status"])
-    for row in search.patient_rows("pharmacy_cooperation_direct_contacts", "x.subject,x.receiver_name,"
+    for row in search.patient_rows("pharmacy_cooperation_direct_contacts", "x.contact_id,x.subject,x.receiver_name,"
                                    "x.caller_detail,x.response_detail,x.note,x.received_at"):
         search.patient_item("cooperation", row, row["subject"] or "直接の連絡", row["receiver_name"],
-                            row["caller_detail"], row["response_detail"], row["note"], at=row["received_at"])
-    for row in search.patient_rows("pharmacy_cooperation_incidents", "x.occurred_at,x.scene,x.summary,x.response,"
+                            row["caller_detail"], row["response_detail"], row["note"], at=row["received_at"],
+                            contact_id=row["contact_id"])
+    for row in search.patient_rows("pharmacy_cooperation_incidents", "x.incident_id,x.occurred_at,x.scene,x.summary,x.response,"
                                    "x.patient_impact,x.cause,x.prevention"):
         search.patient_item("cooperation", row, "インシデント", row["scene"], row["summary"], row["patient_impact"],
-                            row["response"], row["cause"], row["prevention"], at=row["occurred_at"])
+                            row["response"], row["cause"], row["prevention"], at=row["occurred_at"],
+                            incident_id=row["incident_id"])

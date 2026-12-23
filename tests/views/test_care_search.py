@@ -25,6 +25,9 @@ import local_chat_view
 import mcs_local_chat as chat
 import patient_context_view
 import periodic_summary_view
+import pharmacy_api
+import pharmacy_cooperation
+import pharmacy_coverages
 import pharmacy_prescriptions
 from project_metadata_contract import ARTIFACT_KIND, normalize_rows
 from rx_testkit import line
@@ -176,6 +179,7 @@ class SearchReadTest(unittest.TestCase):
             cls.other = kit.staff(db, cls.actor, name="架空 第三者")["staff_id"]
             cls.left = kit.patient(db, cls.actor, name="架空 左", kana="カクウ ヒダリ", address="左見本町")["patient_id"]
             right = kit.patient(db, cls.actor, name="架空 右", kana="カクウ ミギ", address="右見本町")["patient_id"]
+            cls.right = right
             for patient, project in ((cls.left, 101), (right, 102)):
                 homecare_links.link(db, patient, project, actor=cls.actor, reason="合成試験")
             dm = homecare_messages.create(db, {"channel": "direct", "title": "個別の合成記録",
@@ -191,6 +195,21 @@ class SearchReadTest(unittest.TestCase):
                                                "institution": "架空処方元",
                                                "lines": [line("合成薬A", days=7), line("合成薬B", days=7)]},
                                           actor=cls.actor)
+            cls.coverage = pharmacy_coverages.create(db, {
+                "patient_id": cls.left, "kind": "medical", "started_on": "2026-10-01",
+                "confirmed_on": "2026-09-30", "confirmed_method": "card", "note": "照合用の保険",
+            }, actor=cls.actor)
+            cls.contact = pharmacy_cooperation.save_contact(db, {
+                "patient_id": cls.left, "received_at": "合成日時", "caller_kind": "patient",
+                "subject": "照合用の連絡", "response_kind": "advice",
+            }, actor=cls.actor)
+            cls.incident = pharmacy_cooperation.save_incident(db, {
+                "patient_id": cls.left, "occurred_at": "合成日時", "incident_kind": "near_miss",
+                "scene": "mcs", "summary": "照合用の報告",
+            }, actor=cls.actor)
+            pharmacy_cooperation.save_enrollment(db, {"patient_id": cls.left, "status": "preparing"}, actor=cls.actor)
+            cls.case = pharmacy_cooperation.create_case(db, {"patient_id": cls.left, "reason": "照合用の代行"},
+                                                       actor=cls.actor)
             with db:
                 db.execute("BEGIN")
                 for pid, mid, title in ((101, 111, "左見本"), (101, 210, "削除見本"), (103, 113, "退室見本")):
@@ -359,6 +378,38 @@ class SearchReadTest(unittest.TestCase):
         self.assertEqual(patients["items"][0]["source"], "patients")
         self.assertNotIn("左見本町", str(patients))
         self.assertIn("左見本町", str(self.read("見本町", "group=profiles")))
+
+    def test_register_links_identify_the_record_within_its_type_and_authorized_patient(self):
+        hits = self.read("照合用", f"group=all&scope=person:{self.left}")["items"]
+        self.assertEqual(len(hits), 4)
+        for field, saved, source in (("coverage_id", self.coverage, "coverage"),
+                                     ("contact_id", self.contact, "cooperation"),
+                                     ("case_id", self.case, "cooperation"),
+                                     ("incident_id", self.incident, "cooperation")):
+            hit, = [hit for hit in hits if field in hit]
+            self.assertEqual((hit["source"], hit["patient_id"], hit[field]), (source, self.left, saved[field]))
+            self.assertEqual({"case_id", "contact_id", "incident_id", "coverage_id"} & hit.keys(), {field})
+        self.server.allowed = {102}
+        self.assertEqual(self.read("照合用")["items"], [])
+
+    def test_one_older_record_keeps_the_patient_scope_and_list_filters(self):
+        with closing(kit.connect(self.database)) as db:
+            for route, field, row in (("cooperation/contacts", "contact_id", self.contact),
+                                      ("cooperation/cases", "case_id", self.case),
+                                      ("cooperation/incidents", "incident_id", self.incident)):
+                params = {"patient": str(self.left), "id": str(row[field])}
+                result = pharmacy_api.read(db, route, params, allowed={101})
+                self.assertFalse(result["more"])
+                self.assertEqual([(x["patient_id"], x[field]) for x in result["items"]], [(self.left, row[field])])
+                for invalid in ({"id": params["id"]}, dict(params, id="0"), dict(params, id="x")):
+                    with self.assertRaisesRegex(ValueError, "bad_request"):
+                        pharmacy_api.read(db, route, invalid)
+                with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+                    pharmacy_api.read(db, route, params, allowed={102})
+                for other in (dict(params, patient=str(self.right)), dict(params, id=str(row[field] + 1))):
+                    self.assertEqual(pharmacy_api.read(db, route, other)["items"], [])
+            filtered = {"patient": str(self.left), "id": str(self.case["case_id"]), "status": "declined"}
+            self.assertEqual(pharmacy_api.read(db, "cooperation/cases", filtered)["items"], [])
 
     def test_read_only_and_unselected_operator_never_obtain_restricted_groups(self):
         self.server.read_only = True

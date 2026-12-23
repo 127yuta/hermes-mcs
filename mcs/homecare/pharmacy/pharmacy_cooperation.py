@@ -366,7 +366,7 @@ def update_case(db, case_id, values, *, expected_version, actor):
         return update_case_tx(db, case_id, values, expected_version=expected_version, actor=actor)
 
 
-def list_cases(db, *, patient_id=None, status=None, month=None, limit=50, offset=0, patient_ids=None):
+def list_cases(db, *, patient_id=None, status=None, month=None, limit=50, offset=0, patient_ids=None, record_id=None):
     """Cases newest first; ``limit=None`` returns every matching case.
 
     ``patient_ids`` bounds the listing to a fixed set of patients (the launch scope of #1206);
@@ -376,6 +376,9 @@ def list_cases(db, *, patient_id=None, status=None, month=None, limit=50, offset
         get(db, "patient", patient_id)
         clauses.append("c.patient_id=?")
         values.append(patient_id)
+    if record_id is not None:
+        clauses.append("c.case_id=?")
+        values.append(record_id)
     if patient_ids is not None:
         fragment, scope_values = homecare_links.patients_clause(patient_ids, "c.patient_id")
         clauses.append("1" + fragment)
@@ -654,10 +657,14 @@ def import_contact_tx(db, values, audit_write):
     return after
 
 
-def _patient_filter(db, patient_id, patient_ids):
+def _patient_filter(db, patient_id, patient_ids, record_id):
     if patient_ids is not None and not patient_ids:
         return " WHERE 0", ()
     clauses, values = [], []
+    if record_id is not None:
+        # Both histories use their INTEGER PRIMARY KEY as the rowid.
+        clauses.append("rowid=?")
+        values.append(record_id)
     if patient_id is not None:
         get(db, "patient", patient_id)
         clauses.append("patient_id=?")
@@ -668,8 +675,8 @@ def _patient_filter(db, patient_id, patient_ids):
     return (" WHERE " + " AND ".join(clauses) if clauses else ""), values
 
 
-def list_contacts(db, *, patient_id=None, limit=50, offset=0, patient_ids=None):
-    where, values = _patient_filter(db, patient_id, patient_ids)
+def list_contacts(db, *, patient_id=None, limit=50, offset=0, patient_ids=None, record_id=None):
+    where, values = _patient_filter(db, patient_id, patient_ids, record_id)
     rows = db.execute("SELECT * FROM pharmacy_cooperation_direct_contacts" + where +
                       " ORDER BY contact_id DESC LIMIT ? OFFSET ?", (*values, limit, offset))
     return [dict(row) for row in rows]
@@ -744,9 +751,9 @@ def save_incident(db, values, *, actor, expected_version=None, incident_id=None)
         return after
 
 
-def list_incidents(db, *, patient_id=None, limit=50, offset=0, patient_ids=None):
+def list_incidents(db, *, patient_id=None, limit=50, offset=0, patient_ids=None, record_id=None):
     """Incidents newest first; ``patient_ids`` bounds the listing like in ``list_cases`` (#1206)."""
-    where, values = _patient_filter(db, patient_id, patient_ids)
+    where, values = _patient_filter(db, patient_id, patient_ids, record_id)
     rows = db.execute("SELECT * FROM pharmacy_cooperation_incidents" +
                       where +
                       " ORDER BY incident_id DESC LIMIT ? OFFSET ?", (*values, limit, offset))

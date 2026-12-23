@@ -214,6 +214,81 @@ function openCollabSearchHit(section, id, reply) {
     }
   }});
 }
+function searchRegisterField(item) {
+  if (item.source === "cooperation") {
+    const fields = ["case_id", "contact_id", "incident_id"].filter(field => item[field] != null);
+    return fields.length === 1 ? fields[0] : null;
+  }
+  return {prescriptions: "prescription_id", meetings: "meeting_id", records: "record_id",
+    reports: "report_id", plans: "plan_id", coverage: "coverage_id"}[item.source];
+}
+async function focusRegisterHit(section, record, current) {
+  const heading = section?.querySelector("h3");
+  if (!heading) return;
+  const {key, field, label} = record;
+  const signal = heading.registerFocus;
+  const active = () => current() && section.isConnected && !document.hidden && !signal?.aborted &&
+    signal === heading.registerFocus && document.activeElement === heading;
+  await section.registerReady;
+  if (!active()) return;
+  const selector = '[data-register-record="' + key + '"]';
+  let matches = section.querySelectorAll(selector);
+  let older = false, unavailable = false;
+  const history = !matches.length && section.querySelector('[data-history-field="' + field + '"]');
+  if (history) {
+    const pending = el("p", "以前の記録を確認しています…", "state-note", {role: "status"});
+    heading.parentNode.after(pending);
+    try {older = await history.showOlderRecord(record, active);}
+    catch {unavailable = true;}
+    finally {pending.remove();}
+    if (!active()) return;
+    matches = section.querySelectorAll(selector);
+  }
+  const hit = matches.length === 1 ? matches[0] : null;
+  const missing = unavailable ? "以前の記録を読み込めませんでした。" : "この一覧で検索した記録を特定できませんでした。";
+  const bar = el("div", null, "register-search-head", el("strong",
+    hit ? "検索した" + label + (older ? "（履歴）" : "") : missing, hit ? "hit-reason" : "state-note"));
+  const target = hit?.matches("details") ? hit.querySelector("summary") :
+    hit?.matches("tr") ? hit.querySelector(".hc-toggle") : hit || heading;
+  const back = searchBackButton(target);
+  if (back) bar.append(back);
+  if (!hit) {
+    bar.setAttribute("role", "status");
+    heading.parentNode.after(bar);
+    return;
+  }
+  hit.classList.add("register-search-hit");
+  // Open read views only. A table toggle opens an editor, so leave that up to the reader.
+  const outer = hit.parentNode.closest("details");
+  if (outer) outer.open = true;
+  if (hit.matches("details")) {
+    hit.open = true;
+    target.after(bar);
+  } else if (hit.matches("tr")) {
+    bar.onclick = event => event.stopPropagation();
+    target.parentNode.prepend(bar);
+  } else hit.prepend(bar);
+  focusRegisterSection(section, target);
+}
+function openRegisterSearchHit(item, section) {
+  const patient = item.patient_id, field = searchRegisterField(item);
+  const key = field && registerRecordKey(item, field);
+  const options = {patient, tab: "edit", section};
+  if (key) {
+    const current = careSearchScope();
+    const active = () => current() && hc.mode === "patients" && hc.patient === patient &&
+      hc.patientIdentity?.patient_id === patient;
+    const label = {case_id: "連携依頼", contact_id: "直接連絡", incident_id: "インシデント"}[field] ||
+      CARE_SEARCH_GROUPS[item.source];
+    const record = {key, field, label, id: item[field]};
+    options.onShown = tab => {
+      if (tab !== "edit" || !active()) return;
+      const card = hc.page?.querySelector('[data-register-section="' + section + '"]');
+      return focusRegisterHit(card, record, active).catch(error => {if (active()) fail(error);});
+    };
+  }
+  return setScreen("patients", options);
+}
 function searchHitAction(item) {
   const {source, patient_id: patient, project_id: project, message_id: message} = item;
   if (source === "screens") return () => setScreen(item.screen, {section: item.section});
@@ -248,7 +323,7 @@ function searchHitAction(item) {
       records: "records", reports: "reports", plans: "plans", cooperation: "cooperation",
       coverage: "coverage", prescriptions: "prescriptions", work: "visits"
     }[source];
-    if (section && /^[a-z_]+$/.test(section)) return () => setScreen("patients", {patient, tab: "edit", section});
+    if (section && /^[a-z_]+$/.test(section)) return () => openRegisterSearchHit(item, section);
     return () => openPatient(patient);
   }
   if (!project) return null;
@@ -306,10 +381,11 @@ function searchHitState(item) {
 }
 // Use only numeric record identifiers, never titles or text. Positions can change on a fresh read.
 function searchHitKey(item) {
+  const field = searchRegisterField(item);
+  if (field) return registerRecordKey(item, field);
   const id = {patients: "patient", rooms: "project", chat: "message", attachments: "attachment",
     attachment_ocr: "artifact", messages: "message", tasks: "task", notifications: "notification",
-    visits: "visit", meetings: "meeting", files: "file", prescriptions: "prescription", records: "record",
-    reports: "report", plans: "plan", work: "work_item", cooperation: "case", facilities: "facility",
+    visits: "visit", files: "file", work: "work_item", facilities: "facility",
     staff: "staff", organizations: "organization"}[item.source];
   const number = item[id + "_id"];
   if (!id || !Number.isSafeInteger(number)) return null;

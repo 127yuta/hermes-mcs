@@ -245,7 +245,7 @@ function reportEntry(report, data, reload) {
     }
   };
   entry.ontoggle = () => {if (entry.open && !body.childElementCount) read();};
-  return entry;
+  return registerRecord(entry, report, "report_id");
 }
 function pharmacyReports(patientId, current, readRecords, readPart = api) {
   const title = "医師・ケアマネジャーへの報告";
@@ -258,5 +258,5 @@ function pharmacyReports(patientId, current, readRecords, readPart = api) {
     return el("div", null, "pharmacy-notes-wrap", add.button, add.area,
       el("p", "確定した訪問記録から宛先別に作ります。報告を渡した後で、提供した方法と日付を記録してください。", "hc-quiet"), list);
   });
-  return {node: card(title, [part.box], {wide: true}), refresh: part.refresh};
+  return {node: registerCard(title, [part.box], part.ready), refresh: part.refresh};
 }
