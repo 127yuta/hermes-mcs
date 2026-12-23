@@ -314,6 +314,33 @@ def test_key_save_requires_the_same_verified_review(key_board, monkeypatch, chan
     assert env.read_text() == "# edited" if change == "file" else not env.exists()
 
 
+def test_key_save_rejects_env_edit_after_review_check_and_accepts_fresh_review(key_board):
+    h, root = key_board
+    env = root / ".env"
+    preview = _post(h, keys.PREVIEW, {"provider": "openai"})
+    concurrent_edit = "# edited during confirmation\n"
+
+    def audit(*args, outcome, **kwargs):
+        if outcome == "confirmed":
+            env.write_text(concurrent_edit)
+            env.chmod(0o600)
+        return True
+
+    h._audit.side_effect = audit
+    result = _post(h, keys.SAVE, _confirmation(preview))
+    assert result["state"] == "rejected"
+    receipt = {"provider": "openai", "ticket": preview["ticket"]}
+    assert _post(h, keys.RESULT, receipt) == result
+    assert env.read_text() == concurrent_edit
+    assert h._audit.call_args.kwargs["outcome"] == "rejected"
+    _post(h, keys.SAVE, _confirmation(preview), status=409)
+
+    h._audit.side_effect = None
+    fresh = _post(h, keys.PREVIEW, {"provider": "openai"})
+    assert _post(h, keys.SAVE, _confirmation(fresh))["state"] == "saved"
+    assert env.read_text().startswith(concurrent_edit)
+
+
 def test_refuse_before_reading_credentials_and_do_not_infer_registration_on_failure(key_board, monkeypatch):
     h, root = key_board
     for route in keys.ROUTES:

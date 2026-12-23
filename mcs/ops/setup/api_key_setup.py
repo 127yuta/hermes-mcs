@@ -68,6 +68,10 @@ class EnvLockError(ValueError):
     pass
 
 
+class EnvChangedBeforeReplace(ValueError):
+    """The reviewed .env changed before this save replaced it."""
+
+
 @contextmanager
 def _env_edit_lock(path):
     parent = path.parent.stat()
@@ -121,14 +125,14 @@ def _save(path, updates, expected, *, parent_identity=None, admission=None):
         check()
         raw, base = _snapshot(path)
         if base != expected:
-            raise ValueError('env_changed')
+            raise EnvChangedBeforeReplace('env_changed')
         body = _merge(raw, updates)
         def write_checked(stream):
             check()
             stream.write(body)
             check()
             if _snapshot(path)[1] != base:
-                raise ValueError('env_changed')
+                raise EnvChangedBeforeReplace('env_changed')
         safe_io.atomic_write(str(path), write_checked, 0o600, binary=True,
                              tmp_prefix='.env.stage-', makedirs=False)
         check()
