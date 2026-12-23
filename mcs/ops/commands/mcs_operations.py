@@ -1071,6 +1071,9 @@ def apply_tx(db, req: dict, now: float | None = None, *,
     if req["cmd"] == "ops.settings_apply":
         from settings_ops import apply_tx as settings_apply_tx
         return settings_apply_tx(db, req, filesystem_changes)
+    if req["cmd"] == "ops.log_review":
+        from log_review import apply_tx as log_review_tx
+        return log_review_tx(db, req, current)
     if req["cmd"] == "ops.patient_notify_level_set":
         return _apply_patient_notify_level_tx(db, req, current)
     if req["cmd"] == "ops.scan":

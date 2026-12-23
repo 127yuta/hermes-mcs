@@ -109,9 +109,10 @@
   範囲と件数を残す（検索と、1人の患者に絞った一覧は患者IDを残す）。検索語・本文・患者名は記録しない。
   記録できない閲覧は回答しない
 - 人承認操作（依頼登録・更新、シグナル却下、閾値変更、更新適用・ロールバック・
-  DB 復元同意、外部AI送信の施設確認）は `--confirm-human` + receipt 記録が必須で、依頼・却下・閾値変更・
-  外部AI送信の施設確認は `reason` も必須（core の validator が強制）。外部AI送信の施設確認
-  （`ops.external_transfer_acknowledge`）はチャットのボタンに出さず、端末の `mcs_compliance.py acknowledge` から実行する
+  DB 復元同意、外部AI送信の施設確認、閲覧・出力記録の点検）は `--confirm-human` + receipt 記録が必須で、依頼・却下・閾値変更・
+  外部AI送信の施設確認・閲覧と出力記録の点検は `reason` も必須（core の validator が強制）。外部AI送信の施設確認
+  （`ops.external_transfer_acknowledge`）はチャットのボタンに出さず、端末の `mcs_compliance.py acknowledge` から実行する。
+  閲覧・出力記録の点検（`ops.log_review`）も同じで、端末の `mcs_compliance.py log-review record` から実行する
 - なおクラウドの費用上限の変更は、意図した設計として人承認操作に含みません（docs/guides/CLOUD_LLM.md 参照）。
 - 保存済み投稿の再抽出と意味解析の未処理分のクラウド送信も、所有者の決定により人承認操作に含みません。費用上限があれば既定で送り、
   `cloud-llm resume --confirm-human` で履歴の範囲を記録する必要はありません。旧版で固定した範囲の記録がある導入先は、その範囲を維持します。

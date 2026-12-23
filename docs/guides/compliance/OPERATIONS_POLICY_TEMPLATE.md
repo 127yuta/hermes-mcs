@@ -82,13 +82,24 @@ hermes-mcs（以下「本システム」）で保存・整理・通知するに�
 `verify` が表示する `records`（件数）と `head` は点検記録に書き、次回の照合に使う。
 
 在宅台帳を使う場合は、出力記録も同じ日に次で点検する。`records`・`head`・`unchained` を点検記録に書く。
-この点検記録は端末の外の【保管場所】に保管する。`unchained` が前回より増え、旧版へ戻した記録がない場合は、
+この点検記録は端末の外の【保管場所】に保管する。`unchained` が前回と違い、旧版へ戻した記録や復元の記録がない場合は、
 第18条の事故として扱う。`verify` が失敗した場合も同じである。初回は `--checkpoint` を付けない。
 ケアボードを `--homecare-db` で起動している場合は、同じ指定をこのコマンドにも付ける。
 
 ```bash
 "$PY" mcs/ops/mcs_compliance.py output-log verify --checkpoint 【前回の件数】:【前回のhead】
 ```
+
+点検を終えたら、次で点検した人と結果を記録する。ケアボードを `--homecare-db` で起動している場合は、同じ指定をこのコマンドにも付ける。
+
+```bash
+"$PY" mcs/ops/mcs_compliance.py log-review record --by "【氏名・役職】" --reason "【確認の結果】" --confirm-human
+```
+
+次回の照合に使う値は、`--checkpoint` を付けた `verify` が成功したときの表示から書き写す（初回は付けない）。`log-review record` の表示は使わない。
+`verify` が失敗したときと、`unchained` が前回と違うときは、前回の値を残したまま原因を確かめる。
+台帳をバックアップから復元したなど、一致しない理由を確認できた場合は、日時と理由を点検記録に残し、`--checkpoint` を付けない `verify` の値を新しい照合値にする。
+このときは `log-review record` にも `--restart output_log`（アクセスログは `--restart access_log`）を付け、理由を `--reason` に書く。付けないと、復元前の値と比べて失敗し続ける。
 
 `many_patients`・`denied`・`off_hours` の印がある利用者は、業務上の理由を確認する。
 `verify` が失敗した場合は第18条の事故として扱う。
