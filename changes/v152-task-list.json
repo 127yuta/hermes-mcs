@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "連絡とタスクの一覧を読みやすくし、複数選択を保持",
+  "summary": "「連絡・タスク」の一覧では、狭い画面でも件名を2行まで読めます。複数のタスクを選ぶと、件数と「一括操作」「選択解除」が表示されます。",
+  "upgrade": "更新後にケアボードを開き直してください。新しい設定は不要です。",
+  "details": [
+    "選択中の自動更新でチェックが外れないようにしました。担当や期限の変更、完了の操作は必要なときだけ開けます。",
+    "従来の一括変更の上限である50件まで選べます。確認画面には、登録された患者と期限も表示します。変更できる対象や承認条件は変わりません。"
+  ],
+  "refs": ["mcs/views/local_chat/collab_feed.js", "mcs/views/local_chat/homecare.css", "mcs/homecare/core/homecare_tasks.py", "docs/guides/LOCAL_CHAT.md"]
+}

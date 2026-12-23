@@ -257,6 +257,7 @@ def test_patient_summary_limits_and_task_counters_respect_the_patient_and_scope(
         filtered = homecare_tasks.listing(db, actor=me, patient_id=pid, query="該当なし", allowed_projects=scope)
         assert filtered["items"] == [] and filtered["counts"] == counts["counts"]
     page = homecare_tasks.listing(db, actor=me, patient_id=pid, allowed_projects={101})
+    assert page["bulk_limit"] == homecare_tasks.MAX_BULK_ITEMS
     assert len(page["items"]) == 1 and page["items"][0]["comment_count"] == len(page["items"][0]["comments"]) == 1
     assert homecare_tasks.listing(db, actor=me)["counts"]["mine_open"] == 2
 

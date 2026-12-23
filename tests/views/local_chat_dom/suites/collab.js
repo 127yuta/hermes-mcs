@@ -1557,7 +1557,7 @@ async function checkTenantCollabAndNotifications() {
       const posted = [], reviews = [];
       const savedReview = sandbox.reviewAction, savedPost = sandbox.hcPost, savedApi = sandbox.api;
       sandbox.api = async kind => kind === "hc/tasks"
-        ? {items: bulkRows, next_before: null, counts: {mine_open: bulkRows.length, unassigned_open: 0, overdue: 0, due_today: 0}}
+        ? {items: bulkRows, bulk_limit: 2, next_before: null, counts: {mine_open: bulkRows.length, unassigned_open: 0, overdue: 0, due_today: 0}}
         : {items: []};
       sandbox.hcPost = async (op, body) => {posted.push([op, body]); return {ok: true};};
       try {
@@ -1568,6 +1568,18 @@ async function checkTenantCollabAndNotifications() {
           box.checked = true; box.onchange();
         };
         pick("合成の手順残りタスク"); pick("合成の手順なしタスク");
+        const choices = panelView.querySelectorAll(".feed-row-check");
+        const options = panelView.querySelector(".feed-bulk-options");
+        assert.ok(!options.open && choices[2].disabled);
+        assert.equal(findBtn(options, "読み込んだ3件を選択").hidden, true);
+        assert.match(content(options), /2件選択中.*上限/s);
+        panelView.querySelector(".feed-row").focus();
+        await run("collabState.reloadList({background: true})");
+        assert.equal(panelView.querySelector(".feed-row-check"), choices[0], "a background refresh must preserve the selection");
+        assert.ok(choices[0].checked && choices[1].checked);
+        choices[2].checked = true;
+        choices[2].onchange();
+        assert.equal(choices[2].checked, false);
         sandbox.reviewAction = async options => {reviews.push(options); return false;};
         await findBtn(panelView, "まとめて完了").onclick();
         let review = reviews.at(-1);

@@ -411,8 +411,9 @@ function mountCollabFeed(container, section, patient = null) {
   };
 
   const selectedIds = new Set();
-  const bulkCount = el("span", "", "feed-bulk-count");
-  const bulkStatus = el("span", "", "hc-quiet", {role: "status"});
+  let bulkLimit = 50; // Compatibility with servers predating the limit in the list response.
+  const bulkCount = el("span", "", "feed-bulk-count", {"aria-live": "polite", "aria-atomic": "true"});
+  const bulkStatus = el("span", "", "feed-bulk-status", {role: "status"});
   const bulkAssignee = el("select", null, "feed-status", {"aria-label": "選択したタスクの担当を一括変更"},
     new Option("担当を一括変更…", ""), new Option("未割当にする", "none"),
     ...collabStaff().map(({id, label}) => new Option(label + (id === hc.actor ? "（自分）" : ""), String(id))));
@@ -420,22 +421,43 @@ function mountCollabFeed(container, section, patient = null) {
   const bulkDue = el("input", null, "", {type: "date", "aria-label": "選択したタスクの期限日を一括変更"});
   const bulkDueBtn = el("button", "期限を変更", "button", {type: "button", disabled: true});
   const bulkDoneBtn = el("button", "まとめて完了", "button button-primary", {type: "button"});
-  const bulkSelectAll = el("button", "すべて選択", "text-button", {type: "button"});
+  const bulkSelectAll = el("button", "", "text-button", {type: "button"});
   const bulkClear = el("button", "選択解除", "text-button", {type: "button"});
-  const bulkBar = el("div", null, "card collab-bulk-bar", {
+  const bulkHint = el("span", "", "hc-quiet");
+  const bulkOptions = el("details", null, "feed-bulk-options",
+    el("summary", null, null, bulkCount, el("span", "一括操作")),
+    el("div", null, "feed-bulk-options-body",
+      el("div", null, "feed-bulk-scope", bulkSelectAll, bulkHint),
+      el("div", null, "feed-bulk-pair", bulkAssignee, bulkAssignBtn),
+      el("div", null, "feed-bulk-pair", bulkDue, bulkDueBtn), bulkDoneBtn));
+  const bulkBar = el("div", null, "collab-bulk-bar", {
     role: "region", "aria-label": "選択したタスクの一括操作", hidden: true,
-  }, bulkCount, bulkSelectAll, bulkClear, bulkAssignee, bulkAssignBtn, bulkDue, bulkDueBtn, bulkDoneBtn, bulkStatus);
+  }, bulkOptions, bulkClear, bulkStatus);
+  bindDisclosureEscape(bulkOptions, bulkBar);
 
   // One bulk operation at a time: while it is in flight the selection and every bulk
   // control are locked, because the success path replaces the selection wholesale.
   let bulkRunning = false;
+  function canSelectAll() {
+    return !bulkRunning && rows.size > selectedIds.size && rows.size <= bulkLimit;
+  }
   function syncBulkBar() {
     if (!isTask) return;
     for (const id of [...selectedIds]) if (!rows.has(id)) selectedIds.delete(id);
     const n = selectedIds.size;
     bulkBar.hidden = n === 0;
-    bulkCount.textContent = n ? `${n}件選択中` : "";
-    bulkSelectAll.disabled = bulkRunning;
+    if (!n) {
+      bulkOptions.open = false;
+      bulkAssignee.value = bulkDue.value = bulkStatus.textContent = "";
+    }
+    bulkCount.textContent = n ? `${n}件選択中` + (n >= bulkLimit ? "（上限）" : "") : "";
+    bulkSelectAll.textContent = `読み込んだ${rows.size}件を選択`;
+    bulkSelectAll.hidden = rows.size > bulkLimit;
+    bulkSelectAll.disabled = !canSelectAll();
+    bulkHint.textContent = `一度に${bulkLimit}件まで` + (rows.size > bulkLimit ? "。対象を選んでください。" : "");
+    for (const row of rows.values()) {
+      row.checkbox.disabled = bulkRunning || (!row.checkbox.checked && n >= bulkLimit);
+    }
     bulkClear.disabled = bulkRunning;
     bulkAssignee.disabled = bulkRunning;
     bulkDue.disabled = bulkRunning;
@@ -447,19 +469,22 @@ function mountCollabFeed(container, section, patient = null) {
   bulkDue.oninput = syncBulkBar;
   bulkDue.onchange = syncBulkBar;
   bulkSelectAll.onclick = () => {
-    if (bulkRunning) return;
+    if (!canSelectAll()) return;
     for (const [id, row] of rows) {
       selectedIds.add(id);
       if (row.checkbox) row.checkbox.checked = true;
     }
+    bulkStatus.textContent = "";
     syncBulkBar();
   };
   bulkClear.onclick = () => {
     if (bulkRunning) return;
+    const first = [...rows.values()].find(row => row.checkbox.checked);
     selectedIds.clear();
     for (const row of rows.values()) if (row.checkbox) row.checkbox.checked = false;
     bulkStatus.textContent = "";
     syncBulkBar();
+    first?.checkbox.focus();
   };
 
   // Every bulk change is confirmed on a list of the tasks it covers. The confirmed versions travel with the
@@ -474,7 +499,9 @@ function mountCollabFeed(container, section, patient = null) {
     const list = el("ul", null, "visit-review-list", {"aria-label": "対象のタスク"});
     for (const item of items) {
       const assignee = staffName(item.assignee_staff_id, item.assignee_name) || "未割当";
-      list.append(el("li", `${item.title || "件名なし"}　担当: ${assignee}`));
+      const subject = item.patient_name ? ledgerIdentity(item.patient_name, item.patient_id) : "";
+      const when = item.due_date ? dayLabel(item.due_date) + (item.due_time ? " " + item.due_time : "") : "";
+      list.append(el("li", [`${item.title || "件名なし"}　担当: ${assignee}`, subject, when].filter(Boolean).join("　")));
     }
     const fields = [["対象", `${items.length}件`], ...change];
     const controls = [list];
@@ -494,13 +521,13 @@ function mountCollabFeed(container, section, patient = null) {
   }
 
   async function runBulk(values, actionLabel, btn, snapshot) {
-    if (!isTask || !canChange() || bulkRunning) return;
+    if (!isTask || !active() || !canChange() || bulkRunning) return;
     const order = [...rows.keys()];
     const targets = bulkTargets().map(item => ({task_id: item.task_id, version: item.version}));
     // The operator confirmed the snapshot's contents; anything drifted since (including a list read again
     // while the review was open, which clears the selection) means the confirmation no longer covers it.
     const before = new Map(snapshot.map(t => [t.task_id, t.version]));
-    const drifted = !targets.length || targets.length !== snapshot.length
+    const drifted = !targets.length || targets.length > bulkLimit || targets.length !== snapshot.length
       || targets.some(t => before.get(t.task_id) !== t.version);
     if (drifted) {
       bulkStatus.textContent = "確認したあとで対象や内容が変わりました。もう一度確認してください。";
@@ -549,7 +576,7 @@ function mountCollabFeed(container, section, patient = null) {
     }
   }
   async function bulkConfirmed(values, actionLabel, btn, title, change, accept) {
-    if (!selectedIds.size || bulkRunning) return;
+    if (!active() || !selectedIds.size || selectedIds.size > bulkLimit || bulkRunning) return;
     const items = bulkTargets();
     const snapshot = items.map(item => ({task_id: item.task_id, version: item.version}));
     const ok = await confirmBulk(items, title, change, accept);
@@ -573,6 +600,10 @@ function mountCollabFeed(container, section, patient = null) {
   bulkDoneBtn.onclick = () => bulkConfirmed({status: "done"}, "完了", bulkDoneBtn,
     {text: `選択した ${selectedIds.size} 件のタスクをまとめて完了にしますか？`, done: true}, [], "まとめて完了にする");
 
+  function selectionLabel(item) {
+    const patient = item.patient_name ? ledgerIdentity(item.patient_name, item.patient_id) : "";
+    return "一括操作で選択: " + [item.title || "タスク", patient, item.due_date].filter(Boolean).join("　");
+  }
   function appendRow(item) {
     const id = itemId(item);
     if (rows.has(id)) return;
@@ -590,18 +621,19 @@ function mountCollabFeed(container, section, patient = null) {
     if (isTask) {
       const checkbox = el("input", null, "feed-row-check", {
         type: "checkbox", checked: selectedIds.has(id),
-        "aria-label": `一括操作で選択: ${item.title || "タスク"}`,
+        "aria-label": selectionLabel(item),
       });
       checkbox.onchange = () => {
-        if (bulkRunning) {
+        if (bulkRunning || (checkbox.checked && selectedIds.size >= bulkLimit)) {
           checkbox.checked = selectedIds.has(id);
           return;
         }
         if (checkbox.checked) selectedIds.add(id);
         else selectedIds.delete(id);
+        bulkStatus.textContent = "";
         syncBulkBar();
       };
-      const wrap = el("div", null, "feed-row-wrap", checkbox, button);
+      const wrap = el("div", null, "feed-row-wrap", el("label", null, "feed-row-select", checkbox), button);
       rows.set(id, {item, button, wrap, checkbox, revision: 0});
       index.append(wrap);
     } else {
@@ -674,6 +706,7 @@ function mountCollabFeed(container, section, patient = null) {
         return;
       }
       row.item = item;
+      if (row.checkbox) row.checkbox.setAttribute("aria-label", selectionLabel(item));
       row.button.replaceChildren(...feedRowContent(item, isTask, staffName));
       if (opts.forceCommentsOpen || opts.forceThreadOpen) openThreads.set(id, true);
       if (selection === id) showCard(id, {restore: true});
@@ -688,7 +721,10 @@ function mountCollabFeed(container, section, patient = null) {
   }
 
   async function load({append = false, background = false, reset = false, created = null, reviewSlot = null} = {}) {
-    if (!active() || (background && isUserEditingInsideList(container)) || (!append && !canChange())) return;
+    // A notification refresh must not clear a selection, including one made while the read was in flight.
+    const canRefresh = () => (!background || (!selectedIds.size && !isUserEditingInsideList(container))) &&
+      (append || canChange());
+    if (!active() || !canRefresh()) return;
     const slot = selection && reviewSlot === draftKey(selection) ? reviewSlot : null;
     const blocked = slot && collabState.pendingReplies.get(slot);
     const focus = collabState.focusId;
@@ -729,7 +765,7 @@ function mountCollabFeed(container, section, patient = null) {
         if (!current()) return;
         if (linked && (itemId(linked) !== focus || !inScope(linked))) linked = null;
       }
-      if ((background && isUserEditingInsideList(container)) || (!append && !canChange())) return;
+      if (!canRefresh()) return;
       const previous = selection;
       const indexTop = index.scrollTop;
       const reading = list.classList.contains("feed-reading");
@@ -750,9 +786,11 @@ function mountCollabFeed(container, section, patient = null) {
       if (isTask) {
         countRequest++;
         controls.showCounts(data.counts, params);
+        if (Number.isSafeInteger(data.bulk_limit) && data.bulk_limit > 0) bulkLimit = data.bulk_limit;
       }
       const start = rows.size;
       for (const item of page) appendRow(item);
+      if (isTask) syncBulkBar();
       nextButton = null;
       if (before) {
         nextButton = el("button", isTask ? "残りのタスクをさらに表示" : "過去の連絡をさらに表示",

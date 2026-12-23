@@ -5193,6 +5193,7 @@
      "$",
      "actionHelp",
      "bindDebouncedSearch",
+     "bindDisclosureEscape",
      "boardTools",
      "chip",
      "el",
