@@ -127,6 +127,10 @@ function rxTable(lines, prep = {}, copyFormat = "") {
     const details = [[], rxPrepDetails(line, position + 1, prep, copyFormat), doseDetails, rxUsageDetails(line)];
     const first = position === 0 || numbers[position - 1] !== numbers[position];
     const shared = [line.usage, rxLineCount(line), period, rxShownForm(line)];
+    if (line.unreadable_direction) {
+      shared[0] = "用法を読み取れません";
+      details[3] = [];
+    }
     // Keep the complete instruction in the DOM for mobile and assistive technology.
     const key = line.direction && JSON.stringify([line.direction, shared, details[3]]);
     const repeat = !first && key && key === previous;
@@ -236,7 +240,9 @@ function rxRestore(rx, reload) {
     body: note => ({...check, note}),
     review: {title: "処方の取消しを戻しますか？", fields: [...rxIdentity(rx),
       ["取消しの理由", RX_VOID_KINDS[rx.void_kind]], ["理由のメモ", rx.void_note]],
-    description: "見込み日やお知らせの計算に再び含めます。", controls: [rxTable(rx.lines, rx)],
+    description: rx.lines.some(line => line.unreadable_direction)
+      ? "処方を有効に戻します。用法を原本と照らし合わせて直してください。"
+      : "見込み日やお知らせの計算に再び含めます。", controls: [rxTable(rx.lines, rx)],
     reason: {label: "戻す理由（必須）", limit: 200}, accept: "取消しを戻す"},
     saved: "処方の取消しを戻しました。"}));
   actions.controls.append(go);
@@ -393,11 +399,13 @@ function rxDraftFrom(rx, reload) {
 }
 
 function rxHeadline(rx, reason) {
-  const state = rx.voided_at ? `取消し済み（${reason}）` : rx.period_confirmed_at ? "服用期間 確定済み" : "服用期間 確定待ち";
+  const unreadable = rx.lines.some(line => line.unreadable_direction);
+  const state = rx.voided_at ? `取消し済み（${reason}）` : unreadable ? "用法の確認が必要" :
+    rx.period_confirmed_at ? "服用期間 確定済み" : "服用期間 確定待ち";
   const from = [rx.institution, rx.department, rx.prescriber].filter(Boolean).join(" ・ ") || "処方元は未登録";
   return el("summary", null, "rx-headline",
     el("span", null, "rx-main-date", el("b", dayLabel(rx.issued_on))),
-    el("span", from, "rx-origin"), el("span", `薬剤 ${rx.lines.length}件`), el("span", state, rx.voided_at ? "hc-caution" : "hc-quiet"));
+    el("span", from, "rx-origin"), el("span", `薬剤 ${rx.lines.length}件`), el("span", state, rx.voided_at || unreadable ? "hc-caution" : "hc-quiet"));
 }
 function rxReadView(rx) {
   const view = el("div", null, "rx-read", rxEntryInfo(rx), rxTable(rx.lines, rx));
@@ -405,6 +413,9 @@ function rxReadView(rx) {
   // a note about the person changes how the lines are read.
   const person = ledgerPatient(rx.patient_id);
   if (person?.caution_note) view.prepend(el("p", `患者の注意事項　${person.caution_note}`, "rx-patient-caution"));
+  if (rx.lines.some(line => line.unreadable_direction)) view.prepend(el("p", rx.voided_at
+    ? "一部の用法を読み取れません。取消しを戻すときは、原本で用法を確認してください。"
+    : "一部の用法を読み取れません。「直す」で原本と照らし合わせて入力してください。", "hc-caution"));
   if (rx.note) view.append(el("p", rx.note, "hc-note"));
   return view;
 }
@@ -501,21 +512,22 @@ function rxEntry(rx, reload, initial = "read") {
     if (rx.voided_at && (rx.void_note || actor)) content.append(el("p", [
       rx.void_note && `取消しメモ　${rx.void_note}`, actor && `記録者　${staffRef(actor)[1]}`
     ].filter(Boolean).join(" ／ "), "hc-caution"));
+    const readable = !rx.lines.some(line => line.unreadable_direction);
     const panels = new Map([["read", ["内容", () => {
       const view = rxReadView(rx);
-      if (!rx.voided_at && !rx.period_confirmed_at) view.append(rxConfirmation(rx.patient_id, rx, reload, view, null, openLatest));
+      if (readable && !rx.voided_at && !rx.period_confirmed_at) view.append(rxConfirmation(rx.patient_id, rx, reload, view, null, openLatest));
       return view;
     }]]]);
     if (!rx.voided_at) panels.set("edit", ["直す", () => rxForm(rx.patient_id, rx, reload, {openLatest})]);
     // The draft is a create path, so it shares the create entries' CSS gate: hidden on narrow
     // screens and back when the tablet rotates — a one-time script decision could not do both.
-    if (rx.void_kind !== "wrong_patient") panels.set("draft", ["この処方から作る", () => {
+    if (readable && rx.void_kind !== "wrong_patient") panels.set("draft", ["この処方から作る", () => {
       const draft = rxDraftFrom(rx, reload);
       draft.className += " rx-create-entry";
       return el("div", null, "", el("p", "この処方から作る登録は、画面の広い端末で行えます。", "hc-quiet rx-mobile-note"), draft);
     }]);
-    panels.set("copy", ["写す", () => rxCopyButtons(rx, reload)]);
-    if (!rx.voided_at) panels.set("candidates", ["訪問候補", () => rxVisitCandidates(rx, reload)]);
+    if (readable) panels.set("copy", ["写す", () => rxCopyButtons(rx, reload)]);
+    if (readable && !rx.voided_at) panels.set("candidates", ["訪問候補", () => rxVisitCandidates(rx, reload)]);
     if (rx.voided_at) panels.set("restore", ["取消しを戻す", () => rxRestore(rx, reload)]);
     else panels.set("void", ["取り消す", () => rxVoidForm(rx, reload)]);
     recordTasks(content, `処方ID ${rx.prescription_id}`, "rx", panels, initial, reload);

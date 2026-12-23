@@ -143,12 +143,13 @@ def _clean_line(line, bad, where):
 _JSON_FIELDS = ("timings", "direction", "dosage")
 
 
-def _line(row):
+def _line(row, *, for_review=False):
     # Only rows predating Rp entry can contain an as-needed count in the days column.
     line = dict(row)
-    for field in _JSON_FIELDS:
+    directions.read_line(line, allow_unreadable=for_review)
+    for field in ("timings", "dosage"):
         if line[field] is not None:
-            line[field] = directions.read_stored(line[field]) if field == "direction" else json.loads(line[field])
+            line[field] = json.loads(line[field])
     for field in ("one_pack", "mixing"):
         line[field] = True if line[field] else None
     return rp.prn_times(line)
@@ -170,7 +171,7 @@ def period_end(started_on, days):
         return None
 
 
-def _with_lines(db, rows):
+def _with_lines(db, rows, *, for_review=False):
     """Prescription rows with their lines, groups and mixes, each read in one query for all of them.
 
     ``rp_numbers`` is the rp of each line as read (stored, or grouped for old data); it is never written back."""
@@ -183,8 +184,8 @@ def _with_lines(db, rows):
         where = f"WHERE prescription_id IN ({','.join('?' * len(ids))}) ORDER BY prescription_id"
         for line in db.execute(f"SELECT prescription_id,{','.join(LINE_FIELDS)} FROM pharmacy_prescription_lines "
                                f"{where}, position", ids):
-            lines[line["prescription_id"]].append({field: value for field, value in _line(line).items()
-                                                   if field != "prescription_id"})
+            decoded = _line(line, for_review=for_review)
+            lines[decoded.pop("prescription_id")].append(decoded)
         by_number = {}
         for group in db.execute("SELECT prescription_id,group_no,kind,label,timings,note "
                                 f"FROM pharmacy_prescription_prep_groups {where}, group_no", ids):
@@ -202,11 +203,12 @@ def _with_lines(db, rows):
              "rp_numbers": rp.rp_numbers(lines[key])} for row, key in zip(rows, ids)]
 
 
-def prescription(db, prescription_id):
+def prescription(db, prescription_id, *, for_review=False):
+    """Only history and correction may read an explicitly flagged, unusable direction."""
     row = db.execute("SELECT * FROM pharmacy_prescriptions WHERE prescription_id=?", (prescription_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")
-    return _with_lines(db, [row])[0]
+    return _with_lines(db, [row], for_review=for_review)[0]
 
 
 # Earlier clients omit the check. A supplied null must not bypass it.
@@ -258,7 +260,7 @@ def _review_patient(db, patient_id, expected_patient_version, expected_allergies
 def _reviewed_prescription(db, prescription_id, expected_version, expected_patient_id, expected_patient_version,
                            *, restoring=False, expected_allergies_digest=UNREVIEWED):
     """Check the prescription and the patient reviewed on screen under the same write lock."""
-    before = prescription(db, prescription_id)
+    before = prescription(db, prescription_id, for_review=True)
     state = "effective" if before["voided_at"] is None else "voided"
     if restoring and not homecare_states.allows(TRANSITIONS, state, "effective"):
         raise Conflict("not_voided")
@@ -372,7 +374,7 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
     _write_lines(db, prescription_id, lines, prep)
     # Reading an old as-needed count as times changes no period.
     # Counts, totals, groups, mixes, exclusions and routes never drop it (owner decision).
-    if not _same_periods(before["lines"], lines):
+    if any(line.get("unreadable_direction") for line in before["lines"]) or not _same_periods(before["lines"], lines):
         # A pharmacist's confirmation covers the periods they saw; changed periods need it again.
         db.execute("UPDATE pharmacy_prescriptions SET period_confirmed_by=NULL, period_confirmed_at=NULL "
                    "WHERE prescription_id=?", (prescription_id,))
@@ -572,12 +574,15 @@ def _check_carry_over(before, values, *, copying=False):
     lines = values.get("lines")
     if not isinstance(lines, list) or not lines or len(lines) > MAX_LINES:
         return  # _clean reports empty rows and the row limit before any previous instructions can be compared.
-    if any(line["direction"] for line in before["lines"]):
+    unreadable = any(line.get("unreadable_direction") for line in before["lines"])
+    if unreadable or any(line["direction"] for line in before["lines"]):
         # An older editor can echo a code or the daily amount while silently dropping the
         # subdivisions or a site. Only explicit blanks can clear a previously used field.
         for group, keys in (("direction", ("form_name", "supplements")),
                             ("dosage", ("portions", "single", "standard_unit", "conversion"))):
             required = {key for line in before["lines"] for key in keys if (line[group] or {}).get(key)}
+            if unreadable and group == "direction":
+                required.update(keys)
             for line in lines:
                 if not isinstance(line, dict):
                     continue  # the normal field check reports this row
@@ -606,7 +611,7 @@ def draft(db, values, *, prescription_id=None, expected_source_version=None, exp
     if prescription_id is not None:
         if "patient_id" in values or "copied_from" in values:
             raise InvalidFields(["values"])
-        before = prescription(db, prescription_id)
+        before = prescription(db, prescription_id, for_review=True)
         if before["voided_at"] is not None:
             raise ValueError("prescription_voided")
         if expected_version is not UNREVIEWED:
@@ -637,7 +642,7 @@ def for_patient(db, patient_id, *, limit=20, offset=0):
     get(db, "patient", patient_id)
     return _with_lines(db, db.execute(
         "SELECT * FROM pharmacy_prescriptions WHERE patient_id=? "
-        "ORDER BY issued_on DESC, prescription_id DESC LIMIT ? OFFSET ?", (patient_id, limit, offset)))
+        "ORDER BY issued_on DESC, prescription_id DESC LIMIT ? OFFSET ?", (patient_id, limit, offset)), for_review=True)
 
 
 def effective_for_patient(db, patient_id, *, limit=20, offset=0):
@@ -645,7 +650,7 @@ def effective_for_patient(db, patient_id, *, limit=20, offset=0):
     get(db, "patient", patient_id)
     return _with_lines(db, db.execute(
         f"SELECT * FROM pharmacy_prescriptions WHERE patient_id=? AND {EFFECTIVE} "
-        "ORDER BY issued_on DESC, prescription_id DESC LIMIT ? OFFSET ?", (patient_id, limit, offset)))
+        "ORDER BY issued_on DESC, prescription_id DESC LIMIT ? OFFSET ?", (patient_id, limit, offset)), for_review=True)
 
 
 def effective_history(db, patient_id, limit):
@@ -713,7 +718,7 @@ def void_tx(db, prescription_id, kind, note, *, superseded_by=None, expected_ver
     db.execute("UPDATE pharmacy_prescriptions SET voided_at=?,voided_by=?,void_kind=?,void_note=?,superseded_by=?,"
                "version=version+1,updated_at=? WHERE prescription_id=? AND version=?",
                (time.time(), actor, kind, note, superseded_by, time.time(), prescription_id, expected_version))
-    after = prescription(db, prescription_id)
+    after = prescription(db, prescription_id, for_review=True)
     audit(db, actor, "pharmacy.prescription.void", prescription_id, before, after)
     return after
 
@@ -746,7 +751,7 @@ def restore_tx(db, prescription_id, note, *, expected_version, actor,
     db.execute("UPDATE pharmacy_prescriptions SET voided_at=NULL,voided_by=NULL,void_kind=NULL,void_note='',"
                "superseded_by=NULL,version=version+1,updated_at=? WHERE prescription_id=? AND version=?",
                (time.time(), prescription_id, expected_version))
-    after = prescription(db, prescription_id)
+    after = prescription(db, prescription_id, for_review=True)
     audit(db, actor, "pharmacy.prescription.restore", prescription_id, before, {**after, "reason": note})
     return after
 
@@ -771,6 +776,8 @@ def confirm_periods_tx(db, prescription_id, *, expected_version, actor, registry
     pharmacy_staff.require_pharmacist(db, actor, registry)
     before = _reviewed_prescription(db, prescription_id, expected_version, expected_patient_id, expected_patient_version,
                                     expected_allergies_digest=expected_allergies_digest)
+    if any(line.get("unreadable_direction") for line in before["lines"]):
+        raise directions.UnreadableDirection("invalid_direction")
     missing = [f"lines.{index}.started_on" for index, line in enumerate(before["lines"], 1) if not line["started_on"]]
     if missing:
         raise InvalidFields(missing)

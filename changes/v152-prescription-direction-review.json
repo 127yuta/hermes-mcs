@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "用法を読み取れない処方も履歴で確認・訂正できるように修正",
+  "summary": "一部の用法を読み取れない場合も、ほかの処方を含めて履歴を開けます。該当する行と、原本を確認して入力し直す箇所を示します。処方の取消しや取消しの復元もできます。",
+  "upgrade": "「用法の確認が必要」と表示されたら、原本を確認して「直す」から剤形と用法、補足を入力してください。訂正後は服用期間をもう一度確認してください。",
+  "details": [
+    "読み取れない用法は前回処方からの転記や差分の計算に使いません。訂正するまで服用期間を確定できません。",
+    "取消しと復元では、保存した用法を書き換えません。服用終了日が入力されていない場合に、連日服用と仮定して次の見込み日を出すこともありません。"
+  ],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_prescriptions.py", "mcs/homecare/pharmacy/pharmacy_directions.py", "mcs/views/local_chat/pharmacy_history.js", "tests/homecare/test_pharmacy_interval_expected.py"]
+}

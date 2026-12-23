@@ -423,7 +423,7 @@ def _read_prescription_copy(db, params, ctx):
 def _read_prescriptions(db, params, ctx):
     patient_id = _id(params.get("patient"))
     if "id" in params:
-        record = prescriptions.prescription(db, _id(params["id"]))
+        record = prescriptions.prescription(db, _id(params["id"]), for_review=True)
         if record["patient_id"] != patient_id:
             raise ValueError("not_found")
         result = {"items": [record], "more": False}

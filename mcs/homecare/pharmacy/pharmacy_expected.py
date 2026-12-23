@@ -108,12 +108,7 @@ def _effective_many(db, patient_ids):
             "FROM pharmacy_prescription_lines l "
             f"JOIN pharmacy_prescriptions p USING(prescription_id) WHERE p.patient_id IN ({marks}) AND {_FORECAST}", ids):
         item = dict(line)
-        if item["direction"] is not None:
-            try:
-                item["direction"] = pharmacy_directions.read_stored(item["direction"])
-            except pharmacy_directions.UnreadableDirection:
-                item["direction"] = None
-                item["unreadable_direction"] = True
+        pharmacy_directions.read_line(item, allow_unreadable=True)
         lines[item["prescription_id"]].append(item)
     # Source merges resolve once for every patient: the grouping key follows one hop like key_of does.
     merges = {row["source_id"]: row["merged_into"] for row in db.execute(

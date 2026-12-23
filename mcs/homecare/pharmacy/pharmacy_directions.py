@@ -81,6 +81,18 @@ def read_stored(raw):
     return data
 
 
+def read_line(line, *, allow_unreadable=False):
+    """Keep a failed read distinct from a legacy line without a structured direction."""
+    if line["direction"] is not None:
+        try:
+            line["direction"] = read_stored(line["direction"])
+        except UnreadableDirection:
+            if not allow_unreadable:
+                raise
+            line["direction"] = None
+            line["unreadable_direction"] = True
+
+
 def _compact(text):
     return "".join(unicodedata.normalize("NFKC", text).split())
 

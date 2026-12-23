@@ -8,6 +8,7 @@ import homecare_facilities as facilities
 import homecare_records as records
 from homecare_testkit import REGISTRY, connect, first_staff, patient
 import pharmacy_api
+import pharmacy_directions
 import pharmacy_drug_search
 import pharmacy_expected as expected
 import pharmacy_holiday_prep as prep
@@ -70,6 +71,16 @@ def test_unreadable_directions_are_not_daily_courses(desk, stored):
         db.execute("UPDATE pharmacy_prescription_lines SET direction=? WHERE prescription_id=?", (stored, rid))
     finally:
         db.execute("PRAGMA ignore_check_constraints=OFF")
+    page = pharmacy_api._read_prescriptions(db, {"patient": str(pid), "previous": "1"}, None)
+    detail = pharmacy_api._read_prescriptions(db, {"patient": str(pid), "id": str(rid)}, None)
+    for item in (page["items"][0], detail["items"][0], rx.effective_for_patient(db, pid)[0]):
+        unreadable = item["lines"][0]
+        assert unreadable["direction"] is None and unreadable["unreadable_direction"] is True
+        assert unreadable["drug_name"] == record["lines"][0]["drug_name"]
+    with pytest.raises(pharmacy_directions.UnreadableDirection):
+        rx.confirm_periods(db, rid, expected_version=1, actor=actor, registry=REGISTRY)
+    with pytest.raises(pharmacy_directions.UnreadableDirection):
+        rx.create(db, {**_values(pid, line(days=2)), "copied_from": rid}, actor=actor)
     assert expected.expected_next(db, pid) is None
     days = expected.expected_with_width_many(db, [pid, other])
     assert days[pid] is None and days[other]["expected"] == "2026-12-04"
@@ -83,6 +94,30 @@ def test_unreadable_directions_are_not_daily_courses(desk, stored):
     db.execute("UPDATE pharmacy_prescription_lines SET ended_on='2026-12-05' WHERE prescription_id=?", (rid,))
     assert previsit.sheet(db, pid)["expected_next"] == "2026-12-06"
     assert expected.expected_with_width(db, pid)["basis"]["derivation"] == "entered_end"
+
+
+def test_unreadable_direction_survives_void_and_restore_until_explicit_correction(desk):
+    db, actor, pid = desk
+    values = _values(pid, line(days=3, started_on="2026-12-01"))
+    rid = rx.create(db, values, actor=actor)["prescription_id"]
+    rx.confirm_periods(db, rid, expected_version=1, actor=actor, registry=REGISTRY)
+    raw = '{"form":"1","form_name":"","supplements":null}'
+    db.execute("UPDATE pharmacy_prescription_lines SET direction=? WHERE prescription_id=?", (raw, rid))
+    with pytest.raises(rx.InvalidFields):
+        rx.update(db, rid, {"note": "合成"}, actor=actor, expected_version=2)
+    voided = rx.void(db, rid, "entry_error", "", expected_version=2, actor=actor)
+    restored = rx.restore(db, rid, "合成の理由", expected_version=voided["version"], actor=actor)
+    assert restored["lines"][0]["unreadable_direction"]
+    assert db.execute("SELECT direction FROM pharmacy_prescription_lines WHERE prescription_id=?", (rid,)).fetchone()[0] == raw
+    assert expected.expected_next(db, pid) is None
+    del values["patient_id"]
+    preview = rx.draft(db, values, prescription_id=rid, expected_version=restored["version"])
+    with rx.transaction(db):
+        fixed = rx.update_tx(db, rid, values, actor=actor, expected_version=restored["version"],
+                             expected_digest=preview["digest"])
+    assert "unreadable_direction" not in fixed["lines"][0]
+    assert fixed["period_confirmed_at"] is None
+    assert expected.expected_next(db, pid) == "2026-12-04"
 
 
 def test_existing_conflicting_intervals_never_produce_an_estimate():

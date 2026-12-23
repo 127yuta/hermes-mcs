@@ -389,7 +389,9 @@ function rxGrid(record, options = {}) {
   // from old records. Drug-master form codes and text-derived quantities are never used.
   function rpBody(lines, pending = false) {
     const rp = el("tbody", null, pending ? "rx-new-rp" : "rx-rp");
-    const first = lines[0] || {};
+    // One unreadable line invalidates the shared instruction for this Rp.
+    const first = lines.some(line => line.unreadable_direction)
+      ? {...lines[0], direction: null, line_kind: "", usage_read: "", usage: ""} : lines[0] || {};
     rp.originalSupplements = first.direction?.supplements || [];
     const legacy = {regular: "1", prn: "2", topical: "3", injection: "5"};
     // A saved guess from either the old text parser or the product dictionary must not

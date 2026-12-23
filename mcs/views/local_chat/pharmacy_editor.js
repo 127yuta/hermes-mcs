@@ -474,6 +474,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
   form.focusEntry = () => focusReadingStart(heading);
   form.prepend(heading);
   form.append(problems.summary, el("div", null, "rx-layout", main, rail));
+  const unreadable = record?.lines?.flatMap((line, i) => line.unreadable_direction ? [i + 1] : []);
+  if (unreadable?.length) form.prepend(el("p",
+    unreadable.join("・") + "行目の用法を読み取れません。原本で剤形と用法、補足を確認し、同じ剤の分も入力し直してください。", "hc-caution"));
 
   const reset = guardForm(form, "処方");
   // ---- Unsaved: a field changed, the rows changed (a drug taken out, moved or split: no field shows it), or a draft
@@ -739,6 +742,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (!latest || !previous || previous.prescription_id !== source.prescription_id || previous.patient_id !== patientId ||
           previous.version !== source.version || previous.voided_at) {
         message.textContent = "前回の処方が変わったため写していません。" + sourceAdvice(); return;
+      }
+      if (previous.lines.some(line => line.unreadable_direction)) {
+        message.textContent = "用法を読み取れないため写していません。処方の履歴で用法を直してください。";
+        return;
       }
       for (const [input, key] of [[institution, "institution"], [department, "department"], [prescriber, "prescriber"], [kind, "prescription_kind"]]) {
         input.value = previous[key] || "";
