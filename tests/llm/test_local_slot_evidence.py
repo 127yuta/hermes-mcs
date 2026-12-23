@@ -1,13 +1,17 @@
 """Use fake loopback replies and temporary physical locks to exercise local admission."""
 import json
 import os
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
 import extract_llm_provider
+import environment_diagnostics
+import llm_admission_opener as opener
 import llm_slot_schedule as schedule
+import llm_switch
 import local_llm
 
 
@@ -74,6 +78,48 @@ class LocalSlotEvidence(unittest.TestCase):
         self.assertEqual(local_llm.probe_status(local_llm.ENDPOINT, request=request),
                          {"health": "ok", "slots_total": 3, "slots_busy": 0})
         self.assertFalse(local_llm._slots_idle(local_llm.ENDPOINT, None, request))
+
+    def test_one_serial_slot_requires_the_active_profile_and_fresh_server(self):
+        broker = SimpleNamespace(fenced_until=lambda: 10)
+        models = {"data": [{"id": "synthetic-I"}]}
+        idle = {"is_processing": False, "n_ctx": 16384}
+        endpoint = local_llm.ENDPOINT
+        with TemporaryDirectory() as temp, patch.object(llm_switch, "ROOT", Path(temp)), \
+                patch.object(opener, "_listener_pids", return_value={42}), \
+                patch.object(environment_diagnostics, "process_started_at", return_value=11) as started, \
+                patch.object(llm_switch, "read_profile", return_value={"qwen": "synthetic-Q", "inkling": "synthetic-I"}), \
+                patch.object(local_llm, "bounded_request") as request:
+            active = Path(temp) / "active"
+            request.return_value = reply([idle])
+            self.assertEqual(opener._unproven(broker, endpoint), "server_busy")
+            active.write_text("synthetic-I")
+            for slots, expected in (([idle], None), ([dict(idle, id=0)], None),
+                                    ([dict(idle, id=True)], "server_busy"), ([dict(idle, id=1)], "server_busy"),
+                                    ([dict(idle, is_processing=True)], "server_busy"),
+                                    ([dict(idle, n_ctx=8192)], "server_busy"), ([slot(0)], "server_busy"),
+                                    ([idle, idle], "server_busy"), ([dict(idle, id=i) for i in range(3)], None)):
+                with self.subTest(slots=slots):
+                    request.reset_mock()
+                    request.side_effect = [reply(models), reply(slots)]
+                    self.assertEqual(opener._unproven(broker, endpoint), expected)
+                    self.assertEqual([call.args[0] for call in request.call_args_list],
+                                     list(local_llm.probe_urls(endpoint)))
+                    self.assertEqual(len({call.args[-1] for call in request.call_args_list}), 1)
+            for stale in ({"data": [{"id": "synthetic-Q"}]}, {"data": models["data"] * 2},
+                          b'{"data":[{"id":"other","id":"synthetic-I"}]}'):
+                request.side_effect = [reply(stale)]
+                self.assertEqual(opener._unproven(broker, endpoint), "server_busy")
+            request.reset_mock()
+            for marker in ("pending", "restore.json"):
+                path = Path(temp) / marker
+                path.touch()
+                self.assertEqual(opener._unproven(broker, endpoint), "server_busy")
+                path.unlink()
+            with llm_switch.guard(Path(temp) / "serial"):
+                self.assertEqual(opener._unproven(broker, endpoint), "server_busy")
+            started.return_value = 10
+            self.assertEqual(opener._unproven(broker, endpoint), "server_not_restarted")
+            request.assert_not_called()
 
     def test_probe_cannot_spend_the_next_requests_minimum_budget(self):
         request = Mock()
