@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "日付の末尾に数字が続くときの誤認を修正",
+  "summary": "「2026-01-123」のように日が3桁以上の記載から、先頭の2桁だけを使って出来事の日付や依頼の期限を確定していた問題を修正しました。日付を確定できないときは原文の表記を残します。",
+  "upgrade": "追加の操作は不要です。保存済みの推論結果と意味解析の承認は維持されます。過去の結果は自動で書き換えません。",
+  "details": [
+    "「2026年1月12日9時」のように日と時刻を区別できる記載は従来どおり読み取ります。添付と投稿の抽出時に使う期限の照合条件は変わりません。"
+  ],
+  "meaning_contract": "unchanged",
+  "refs": [
+    "mcs/extract/clinical/clinical_dates.py",
+    "tests/semantic/test_source_value_contract.py",
+    "tests/extract/test_attachment_contract_generation.py"
+  ]
+}

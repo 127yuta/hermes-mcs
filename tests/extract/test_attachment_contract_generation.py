@@ -93,7 +93,9 @@ REVIEWED = {
     'clinical_allergies': 'ad15fad18f19e153f607066f3634cd46b32e3597b3e5bccb70c1bba37df7f29b',
     'clinical_care_detail': '54c015cc26708059b452425121dced189fdac6bfb528d977f8d0fa080cb70d3a',
     'clinical_chunking': '2cbb005ec370c38fdd633f29c63d04d5686447bf3994e59b4d860dfc9b5b8a02',
-    'clinical_dates': 'f9ebb2830894df6de6dc00f914464417c78c880f9239380a531cee357b4946ed',
+    # absolute_date now rejects a third day digit. The post/page validator already supplies only
+    # complete dates with this same boundary (extract_field_validator), so its output is unchanged.
+    'clinical_dates': '5face94e930bd8324e09669764cfea5ff88d8de150a60e1ea34bb577fb4226f9',
     'clinical_events': 'bf64390131c787281f364a742dc7687168baa3dc1a71cca6dce7036bde31e1ca',
     # Same-length escaped literals have a stable order. They still match the same names and values.
     # A comment no longer names a removed document; the code and stored results are unchanged.
