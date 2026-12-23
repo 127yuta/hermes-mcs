@@ -73,6 +73,9 @@
 
 ### 改善
 
+- **検索で見つけた返信やコメントを開く**
+  連絡の返信やタスクのコメントを選ぶと、該当する行に印が付きます。別の候補を見たいときは「検索結果に戻る」を押します。画面上部の「再検索」では、直前の条件でもう一度探せます。条件は最長2分で消えます。タブを隠したときや操作者、患者の範囲を変えたときも消えます。
+
 - **投稿を読み終えたところで閉じ、次の検索結果へ移動**
   長い投稿は末尾でも閉じられます。本文・添付の一覧から開ける結果が2件以上あれば、詳細の「前へ」「次へ」で読み進められます。スマホでチャットを絞り込むときは、投稿に戻る前に一致した件数と判定できなかった件数が分かります。
 
@@ -135,8 +138,11 @@
 - **再処理や投稿の訂正で、元の推論結果が消える問題を修正**
   投稿の抽出、公開済みの患者要約、完了した原典の解析について、最初に置き換えた結果を端末内に保管します。保管に失敗した場合は置き換えを取り消します。保管した結果を次の推論や現行表示には使いません。
 
-- **薬の一日量や後日の訂正を扱うときの誤りを修正**
-  投稿の要約では、薬の一日分の量を「1日量 15mg」のように示します。後の投稿でその薬の中止や服用記録の訂正が分かったときに、前の記録を「確認待ち」に移します。増減量や中止の予定だけでは移しません。処方の用法を読み取れない場合も、履歴を開いて訂正できます。
+- **抽出方法を更新した直後も、患者の概況を確認できるように修正**
+  ローカルで作った概況は、参照した記録が公開時と一致する場合に「一部」と示して表示します。再抽出を待つ投稿は未反映に数えます。原文や意味解析の要約が変わった場合は古い概況を表示しません。
+
+- **薬の一日量と一回量を区別し、別の薬やサービスの中止による誤りを修正**
+  患者の記録まとめや書き出しに「1日量 15mg」のように表示します。同じ日の一日量と一回量は換算せずに両方を示します。後の投稿で薬の中止や服用記録の訂正が分かり、今も服用しているか判断できない場合は「確認待ち」に移します。中止を尋ねる質問や訪問の中止だけでは移しません。処方の用法を読み取れない場合も、履歴を開いて訂正できます。
 
 - **訪問の数え方を修正**
   薬局の週ごとの訪問回数は、通知と同じ日曜から土曜までで数えます。集金や契約だけの用件を訪問回数や次の訪問に含めません。
@@ -895,6 +901,14 @@
 - 2つの画面からの呼び出しを office_status.js の1か所にまとめ、model_runs.js と homecare.js、model_runs.js と office_status.js の相互依存をなくした。
 - 根拠: mcs/views/local_chat/model_runs.js、mcs/views/local_chat/office_status.js、mcs/views/local_chat/homecare.js、ci/local_chat_scripts.json
 
+#### 抽出方法の更新直後も、参照した記録が変わらない患者の概況を表示
+
+- 原本、抽出項目、補助要約を照合し、各投稿の入力と概況全体の署名が公開時と一致する場合だけ表示する。人からの報告、修正が必要な指摘、証明の破損がある場合や、公開時の入力を確認できない場合は表示を止める。
+- この扱いはクラウドで作った概況には適用しない。本文の編集・削除、患者のアーカイブ、権限の失効、概況の品質確認での不合格があれば表示を止める。
+- 再抽出で同じ入力が戻れば、通常の照合で保存済みの走査結果を再利用する。
+- 走査・監査・作り直しの条件、保存済みの結果、通知、既定値は変わらない。
+- 根拠: mcs/core/mcs_queries.py、mcs/extract/llm/extract_llm_progress.py、mcs/patients/patient_context_refresh_state.py、tests/patients/test_context_extraction_generation_display.py、mcs/patients/patient_context_refresh_sources.py、mcs/patients/patient_context_refresh_readiness.py、docs/specs/patient-context.md
+
 #### 推論結果を保管した後も測定値とケア履歴を表示
 
 - 比較用の複製は、事業所レポートでも新しい生成記録として数えません。
@@ -1202,6 +1216,17 @@
 - 追加で読み込んだ連絡やタスクも、自動更新時に表示済みの範囲を再取得します。最後の1件の直前に新しいタスクが入っても、元の行にキーボードのフォーカスが残ります。通知から開いた項目が後のページにあったときも、表示中の行から続きを読めます。
 - 根拠: mcs/views/local_chat/collab.js、mcs/views/local_chat/collab_feed.js、mcs/views/local_chat/ui_kit.js、mcs/views/local_chat/app.js、docs/guides/LOCAL_CHAT.md
 
+#### 同じ薬の報告が続くと、服用中の別の薬が一覧から隠れる問題を修正
+
+- 服用状態をすべての記録から判断した後、一覧の上限を適用する前に重複をまとめます。最終言及の日時と辞書の候補は同じ記録のものを使います。
+- 根拠: mcs/patients/rollup_builder.py
+
+#### 服用中の薬の一日量を患者の記録まとめと書き出しに表示
+
+- 同じ日の一日量どうし、一回量どうしで量が違う場合や、明記された服用回数が違う場合は確認待ちにします。後日、量が変わった場合は以前の記録を履歴に残します。
+- 新しい投稿が削除されて根拠を確かめられない場合、古い量を自動で現在の薬に戻しません。
+- 根拠: mcs/patients/patient_context_projection.py、mcs/views/clinical_display.py、mcs/notify/notify_patient_summary.py、mcs/ops/brain_export.py
+
 #### 訪問予定で出席者が未定の会議を確認できるように
 
 - 会議を後から読み込んで担当の候補が増えても、キーボードで操作中の担当欄にフォーカスが残ります。
@@ -1310,10 +1335,22 @@
 - 表示と更新には記録済みの情報だけを使います。APIキーの値、投稿、患者情報は返しません。外部への通信テストは行わず、取得範囲、解析モデル、費用上限、送信条件、既読化は変わりません。
 - 根拠: mcs/ops/local_chat/local_chat_llm.py、mcs/views/cloud_llm_status.py、mcs/views/local_chat/llm_status.js、mcs/ops/llm_call_report.py、docs/guides/INKLING_SWITCH.md
 
+#### 分割した解析結果の作成元を照合してからローカルに切り替える
+
+- クラウドの利用記録が見つからない場合や重複する場合も、その投稿の切り替えを保留します。ほかの投稿は引き続き処理できます。
+- 今のモデルで使えない旧モデルの分割結果は、作成元の記録に矛盾がなければ従来どおり引き継がずに処理を始められます。履歴は1件ずつ読みます。
+- 根拠: mcs/semantic/semantic_job_processor.py、mcs/semantic/semantic_chunk_cache.py、tests/semantic/test_local_model_change_drain.py、tests/semantic/test_semantic_history_memory.py、docs/specs/semantic-facts-v2-rollout.md
+
 #### 移動時間を手入力したときも、訪問を組めない理由を表示
 
 - 最後の訪問先から事業所までの移動時間を、途中の訪問先からの帰路には使いません。帰路を確かめられない場合は、途中までの時刻表や帰着時刻を表示しません。
 - 根拠: mcs/homecare/core/homecare_local_route.py、tests/homecare/test_homecare_visit_map.py
+
+#### 薬の中止を別のサービスの中止や質問と区別
+
+- 後から届いた中止報告の日付が服用の確認日より前であれば、確認済みの服用を現在の欄に残します。
+- 同じ薬の再開が明記された場合、中止だけを理由に確認待ちにしていた薬名を現在の欄に戻します。以前の量や回数を再開後の用法として補いません。訂正や撤回は別に扱います。
+- 根拠: mcs/extract/clinical/clinical_scope.py、mcs/patients/patient_context_projection.py、tests/patients/test_medication_later_mentions.py、tests/patients/test_context_contract_split.py、tests/extract/test_attachment_contract_generation.py
 
 #### メニューバーの「その他」を目的別に整理
 
@@ -1442,6 +1479,18 @@
 - 画面の幅が699px以下の場合は、これまでどおり新規登録の操作を隠します。登録時の確認や権限の条件は変わりません。
 - 根拠: mcs/views/local_chat/pharmacy_editor.js、mcs/views/local_chat/homecare.css、mcs/views/local_chat/homecare.js、docs/guides/LOCAL_CHAT.md
 
+#### 書き出し先の受理と拒否が食い違う場合は照合を保留
+
+- 一度に取り込む受領証同士が食い違う場合も、読み込む順番で結果が変わりません。矛盾のない送信分は個別に照合します。
+- 確定済みの拒否は受理に変更しません。照合による自動再送はありません。
+- 根拠: mcs/export/export_delivery.py、tests/ops/test_receipt_contract.py
+
+#### 報告の受領時刻や撤回を踏まえて原文と保存結果を照合する
+
+- 「先ほど届きました」「撤回済みです」といった表現を読み分け、未着、質問、撤回の否定も区別します。
+- 症状の記録に「変化があれば電話してください」と続くとき、後の訂正を古い記録にまで結び付けないようにしました。
+- 根拠: mcs/extract/eval/clinical_report.py、mcs/extract/eval/clinical_reconciliation.py、mcs/extract/eval/clinical_measurement_review.py、tests/extract/evaluation/test_clinical_reconciliation.py、tests/extract/evaluation/test_clinical_measurement_review.py
+
 #### 公開状態が不明な版の更新案内を保留
 
 - 先行版を含める設定でも、下書きと先行版を示す項目の両方を確認します。未公開のタグや下書きと確認できた場合は、従来どおり次の候補を調べます。
@@ -1457,6 +1506,12 @@
 - 日付の入力途中、年の範囲外、開始日と終了日の逆転、366日を超える期間を区別して案内し、修正する欄に移動します。指定できる期間は変わりません。
 - 集計ボタンの連打による重複した読み込みを防ぎます。集計後は月報の先頭に移動しますが、待っている間にほかの欄で操作を始めたときは、その位置を保ちます。
 - 根拠: mcs/views/local_chat/statistics.js、mcs/views/local_chat/homecare.css、mcs/views/office_report.py
+
+#### 全体検索で別の候補を確認するときの再入力を省略
+
+- 再検索では、閲覧できる範囲を改めて確認します。記録の順番が変わっても、同じ位置にある別の記録には印を付けません。
+- 再検索の条件は画面内で最長2分間だけ保持します。タブが非表示になったとき、操作者や患者の範囲を変えたとき、検索画面を閉じたときに消えます。検索語はURLや閲覧記録に残しません。
+- 根拠: docs/guides/LOCAL_CHAT.md、mcs/homecare/core/homecare_search.py、tests/views/test_care_search.py、mcs/views/local_chat/search_all.js、tests/views/local_chat_dom/suites/today_notifications.js
 
 #### 投稿の訂正後も、訂正前の抽出結果と原典の解析結果を保管
 
@@ -1488,11 +1543,34 @@
 - 移動の対象は、一覧に表示した本文と添付です。次の範囲は「続きを検索」を押したときに調べます。移動先の患者と投稿を照合できない場合は、読んでいた投稿を残します。
 - 根拠: mcs/views/local_chat/app.js、mcs/views/local_chat/boot.js、mcs/views/local_chat/index.html、mcs/views/local_chat/mcs.css、mcs/views/local_chat/panels.js、docs/guides/LOCAL_CHAT.md
 
+#### 長い投稿や添付の全体検索で使うメモリーを削減
+
+- 長文の候補は一致した箇所の前後を抜き出し、本文全体を候補に残しません。検索対象、件数の上限、結果の並び順は変わりません。
+- 半角カナの濁点や改行をまたぐ一致も、元の投稿や添付の文字起こしで確認できます。
+- 根拠: mcs/core/care_search.py、mcs/core/mcs_util.py、tests/views/test_care_search.py
+
+#### 全体検索が薬局の画面ファイルに直接依存しないように整理
+
+- search_all.js が pharmacy_cooperation.js の定数を直接読んでいたのをやめ、hc.modules に登録した職種ごとの searchStatus を読む。
+- 薬局機能がない画面では、これまでどおり連携依頼の状態を出さない。
+- 根拠: mcs/views/local_chat/search_all.js、mcs/views/local_chat/pharmacy.js、ci/local_chat_scripts.json
+
+#### 全体検索から一致した返信やコメントを直接表示
+
+- 検索後に該当する返信やコメントを確認できなくなった場合は、その旨を表示します。読み込み中に別の入力欄へ移ると、入力を続けられます。
+- 患者名や投稿者名だけで一致したMCSの投稿を開いたときに、投稿本文の照合に失敗したと表示される誤りを直しました。
+- 根拠: docs/guides/LOCAL_CHAT.md、mcs/views/local_chat/app.js、mcs/views/local_chat/collab.js、mcs/views/local_chat/search_all.js、tests/views/local_chat_dom/suites/today_notifications.js
+
 #### 職員の氏名とログイン名を登録前に確認
 
 - 形式が正しいログイン名を登録できないときは、ほかの職員への登録状況を確認するよう案内します。
 - 初回登録での管理者権限や、職員を登録・変更できる条件は変わりません。
 - 根拠: mcs/views/local_chat/staff.js、mcs/views/local_chat/record_forms.js、mcs/homecare/core/homecare_records.py、docs/guides/LOCAL_CHAT.md
+
+#### スタンプの送信設定を読めないときの案内を修正
+
+- 設定を読み取れないときもログイン状態は保たれ、スタンプ操作は受け付けません。送信を許可する条件と、受け付けた操作の結果を確認する方法は変わりません。
+- 根拠: mcs/ops/local_chat/local_chat_stamps.py、tests/homecare/test_homecare.py、docs/guides/LOCAL_CHAT.md、mcs/views/local_chat/ops.js、mcs/views/local_chat/office_status.js、tests/views/local_chat_dom/suites/stamps_requests.js、tests/views/local_chat_dom/suites/day_overview.js
 
 #### スタンプを押した人の名前を投稿の件数の横に表示
 
@@ -1556,6 +1634,11 @@
 
 - 週40件の確認結果が届いていないときは「未取得」と表示します。40件を超えた職員がいないと表示するのは、対象と期間を確認できた場合だけです。
 - 根拠: mcs/views/local_chat/statistics.js、mcs/homecare/core/homecare_stats.py、docs/guides/LOCAL_CHAT.md
+
+#### 日付の末尾に数字が続くときの誤認を修正
+
+- 「2026年1月12日9時」のように日と時刻を区別できる記載は従来どおり読み取ります。添付と投稿の抽出時に使う期限の照合条件は変わりません。
+- 根拠: mcs/extract/clinical/clinical_dates.py、tests/semantic/test_source_value_contract.py、tests/extract/test_attachment_contract_generation.py
 
 #### シグナルの最新状態を確かめられないときに古い候補が再表示される問題を修正
 
