@@ -134,6 +134,87 @@ const checks = {
     const shown = words(page.$("confirm-rows")).join("|");
     assert.match(shown, /v1\.6\.0/);
     assert.match(shown, /プログラムだけを戻せます/);
+    assert.equal(page.$("accept").disabled, true);
+    assert.match(page.$("confirm-warning").textContent, /戻って直す/);
+    await page.press("accept");
+    assert.equal(page.count(`${UPDATE}/confirm`), 0);
+    await page.press("back");
+    assert.equal(page.$("plan").hidden, false);
+    assert.equal(page.focused, page.$("review"));
+  },
+  async "space and a fresh check do not disturb the release the reader has open"() {
+    const page = await open();
+    const content = page.$("release").children;
+    const data = state({storage: {free_bytes: 20 * 1024 ** 3, need_bytes: 3 * 1024 ** 3}});
+    data.offer.checked_at = 55;
+    await page.answer([200, data], 60);
+    assert.equal(page.$("release").children, content);
+    assert.match(page.$("update-storage").textContent, /20\.0 GB.*3\.0 GB/);
+    data.offer.versions = [{version: "1.6.0", notes: "合成の注意", cut: []}];
+    await page.answer([200, data], 60);
+    assert.notEqual(page.$("release").children, content);
+  },
+  async "a newer loss count requires another look before an undo"() {
+    const undo = {...UNDO, reach: "homecare", lost: {events: 2, since: 1, until: 2}};
+    const page = await open({update: [200, state({undo})]});
+    page.answers[`${UPDATE}/undo`] = [200, {payload: {cmd: "ops.update_undo", tag: undo.tag, not_after: 1,
+      reason: "合成の確認"}, lost: undo.lost, payload_hash: "h"}];
+    await page.press("undo-form", "submit");
+    assert.equal(page.$("accept").disabled, false);
+    await page.answer([200, state({undo: {...undo, lost: {events: 4, since: 1, until: 4}}})], 60);
+    assert.equal(page.$("accept").disabled, true);
+    await page.press("accept");
+    assert.equal(page.count(`${UPDATE}/confirm`), 0);
+    await page.press("back");
+    assert.equal(page.focused, page.$("undo-review"));
+    assert.match(page.$("undo-loss-count").textContent, /4件/);
+  },
+  async "only one confirmation runs and a pending receipt survives a missed read"() {
+    const page = await open();
+    let preview, enqueue;
+    page.answers[`${UPDATE}/preview`] = new Promise(done => { preview = done; });
+    await page.press("plan", "submit");
+    await page.press("plan", "submit");
+    await page.press("undo-form", "submit");
+    assert.equal(page.count(`${UPDATE}/preview`), 1);
+    assert.equal(page.count(`${UPDATE}/undo`), 0);
+    preview([200, {payload: {cmd: "ops.update_schedule", tag: "v1.6.0", start: "now", not_after: 1,
+      reason: "導入先の了承: 合成"}, payload_hash: "h"}]);
+    await flush();
+    page.answers[`${UPDATE}/confirm`] = new Promise(done => { enqueue = done; });
+    await page.press("accept");
+    await page.press("back");
+    await page.press("accept");
+    assert.equal(page.$("back").disabled, true);
+    assert.equal(page.$("confirm").hidden, false);
+    page.answers[UPDATE] = [503, {error: "status_unavailable"}];
+    enqueue([200, {receipt: {command_id: "r", payload_hash: "h", outcome: "queued"}}]);
+    await flush();
+    assert.match(page.situation(), /受付結果を確認/);
+    assert.equal(page.$("confirm").hidden, true);
+    assert.equal(page.$("plan").hidden, true);
+    await page.press("accept");
+    await page.answer([200, state()]);  // reply interrupted before the receipt
+    assert.match(page.situation(), /受付結果を確認/);
+    await page.answer([200, {...state(), receipt: {outcome: "rejected", error: "reservation_window_passed"}}]);
+    assert.match(page.failed(), /時刻が過ぎました/);
+    assert.equal(page.$("plan").hidden, false);
+    assert.equal(page.$("review").disabled, false);
+    assert.equal(page.count(`${UPDATE}/confirm`), 1);
+    assert.deepEqual(page.paths.slice(-3), Array(3).fill(`${UPDATE}?command_id=r&payload_hash=h`));
+  },
+  async "a refusal cannot resubmit an expired preview when the same offer is read again"() {
+    const page = await open();
+    page.answers[`${UPDATE}/preview`] = [200, {payload: {cmd: "ops.update_schedule", tag: "v1.6.0",
+      start: "now", not_after: 1, reason: "導入先の了承: 合成"}, payload_hash: "h"}];
+    await page.press("plan", "submit");
+    page.answers[`${UPDATE}/confirm`] = [409, {error: "reservation_window_passed"}];
+    await page.press("accept");
+    assert.equal(page.$("accept").disabled, true);
+    assert.match(page.failed(), /時刻が過ぎました/);
+    await page.press("accept");
+    assert.equal(page.count(`${UPDATE}/confirm`), 1);
+    assert.equal(page.$("back").disabled, false);
   },
   async "a failed undo is still reported after the relay's 502"() {
     const page = await leave();

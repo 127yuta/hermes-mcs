@@ -74,7 +74,7 @@ const ROLLBACK = {
 const RESTARTS = {gateway: "チャットの窓口", lineworks_adapter: "LINE WORKS の接続", local_chat: "ケアボード"};
 let csrf = "", situation = null, draft = null, pending = null, timer = null, lost = false, leaving = null;
 // turn: only the newest read may change the page. reread: the session was asked again after a bare 403.
-let turn = 0, reread = false, sessionTurn = 0;
+let turn = 0, reread = false, sessionTurn = 0, changing = false;
 
 const canUndo = undo => ["program", "homecare"].includes(undo?.reach);
 // 患者名と内容は出さず、件数と期間だけを示す。
@@ -118,6 +118,8 @@ function clearWork() {
   csrf = "";
   $("work").hidden = true;
   situation = draft = pending = leaving = null;
+  changing = false;
+  updateControls();
   for (const id of ["situation", "release", "confirm-rows"]) $(id).replaceChildren();
   for (const id of ["version", "who", "undo-lead", "undo-loss-count"]) $(id).textContent = "";
   for (const id of ["agreed-with", "agreed-on", "undo-reason"]) $(id).value = "";
@@ -167,11 +169,45 @@ async function act(button, work) {
     if (started !== sessionTurn) return;
     closeIfRemoved(error);
     $("notice").hidden = true;
+    if (draft && error.status === 409) draft.stale = true;
     problem(explain(error));
     if (error.status === 409) await refresh();      // the page was showing an older state
   } finally {
     button.disabled = false;
   }
+}
+
+function updateControls() {
+  const busy = changing || Boolean(pending);
+  for (const id of ["review", "undo-review", "back"]) $(id).disabled = busy;
+  $("accept").disabled = busy || !draft || Boolean(draft.stale);
+  $("confirm-warning").hidden = !draft?.stale;
+  $("confirm-warning").textContent = draft?.stale
+    ? "確認した内容では実行できません。「戻って直す」で最新の内容を確認してください。" : "";
+}
+
+// A preview and its confirmation share a single form, including when an
+// undo is possible. A second operation must not overwrite the first reply.
+async function updateAction(button, work) {
+  if (changing || pending || button.disabled) return;
+  const started = sessionTurn;
+  changing = true;
+  updateControls();
+  try {await act(button, work);}
+  finally {
+    if (started === sessionTurn) changing = false;
+    updateControls();
+  }
+}
+
+const updateTarget = offer => JSON.stringify([offer.state, offer.tag, offer.impact, offer.rolled_back]);
+const undoTarget = undo => undo && JSON.stringify([undo.tag, undo.to_name, undo.reach, undo.gate,
+  undo.lost?.events, undo.lost?.since, undo.lost?.until]);
+function checkPreview(data) {
+  if (!draft) return;
+  const undoing = draft.payload.cmd === "ops.update_undo";
+  const target = undoing ? undoTarget(data.undo) : updateTarget(data.offer);
+  if (draft.target !== target || (undoing ? !canUndo(data.undo) : data.blocked)) draft.stale = true;
 }
 
 const clock = at => fmt(at, {month: "numeric", day: "numeric", weekday: "short", hour: "2-digit", minute: "2-digit"});
@@ -186,10 +222,11 @@ function stateBox(title, text, {warn = false, extra = []} = {}) {
 function reservationBox(row) {
   if (["waiting", "starting"].includes(row.status)) {
     const stop = el("button", row.undo ? "元に戻すのをやめる" : "この更新を取り消す", "secondary", {type: "button"});
-    stop.addEventListener("click", () => act(stop, async () => {
+    stop.addEventListener("click", () => updateAction(stop, async () => {
       await send("api/developer/update/cancel", {reservation_id: row.command_id});
     }));
-    const extra = [el("p", `${row.reason}　受付: ${by(row.actor)}`, "hc-quiet"), stop];
+    const extra = [el("p", `${row.reason}　受付: ${by(row.actor)}`, "hc-quiet")];
+    if (!pending) extra.push(stop);
     if (row.undo) return stateBox(`${row.tag} を元の版へ戻します`, "準備をしています。ケアボードが数分間使えなくなります。", {extra});
     return stateBox(row.status === "waiting" ? `${row.tag} への更新を予定しています` : `${row.tag} への更新を始めます`,
       row.status === "waiting" ? `${clock(row.not_before)}以降、7時までに始めます。始まるまでは取り消せます。`
@@ -214,18 +251,19 @@ function rows(target, pairs) {
   target.replaceChildren(...pairs.flatMap(([name, value]) => [el("dt", name), el("dd", value)]));
 }
 
-function impactRows({offer, storage}) {
+const spaceLabel = storage => `${size(storage.free_bytes)}（更新に必要な目安は${size(storage.need_bytes)}）`;
+function impactRows({offer}) {
   const restarts = (offer.impact.restarts || []).map(name => RESTARTS[name] || name);
   return [["更新中の停止", "ケアボードと収集が数分間止まります。"],
     ["再起動するもの", ["収集と通知", ...restarts].join("、")],
-    ["戻すとき", ROLLBACK[offer.impact.rollback]],
-    ["Macの空き容量", `${size(storage.free_bytes)}（更新に必要な目安は${size(storage.need_bytes)}）`]];
+    ["戻すとき", ROLLBACK[offer.impact.rollback]]];
 }
 
 function releaseNodes(data) {
   const {summaries, before, changes} = newsRelease(data.offer, "h3");
   const impact = el("dl");
   rows(impact, impactRows(data));
+  impact.append(el("dt", "Macの空き容量"), el("dd", spaceLabel(data.storage), null, {id: "update-storage"}));
   return [el("h2", `新しい版 ${data.offer.tag}`),
     ...summaries,
     data.offer.rolled_back ? stateBox("前回更新したあとに元へ戻した版です", "戻した原因が直っているか、変更点で確かめてください。", {warn: true}) : null,
@@ -242,14 +280,13 @@ function render(data) {
   const nodes = [];
   // An outcome belongs to its version: once another one is on offer it is history.
   if (row && (held || !known || row.undo || row.tag === data.offer.tag)) nodes.push(reservationBox(row));
-  if (pending) nodes.push(stateBox("受け付けています", "登録されると、この表示が変わります。"));
+  if (pending) nodes.push(stateBox("受付結果を確認しています", "もう一度押す必要はありません。結果が分かると表示が変わります。"));
   if (data.blocked && !held && !(row && data.blocked === "offer_moved" && ["applied", "rolled_back"].includes(row.status))) {
     const [title, text] = BLOCKED[data.blocked] || BLOCKED.blockers;
     nodes.push(stateBox(title, text, {warn: !["offer_current", "offer_none", "offer_moved"].includes(data.blocked),
       extra: data.blocked === "blockers" ? [el("p", "止めている検査: ", "hc-quiet", el("code", data.offer.impact.blockers.join(", ")))] : []}));
   }
   $("situation").replaceChildren(...nodes);
-  $("release").replaceChildren(...(known ? releaseNodes(data) : []));
   const open = !data.blocked && !pending, undo = pending ? null : data.undo;
   const undoing = draft?.payload.cmd === "ops.update_undo";
   if (undoing ? !canUndo(undo) : !open) draft = null;
@@ -268,6 +305,23 @@ function render(data) {
     $("undo-kept").hidden = loses;
     if (loses) $("undo-loss-count").textContent = lossText(undo.lost);
   }
+  checkPreview(data);
+  updateControls();
+}
+
+function present(data) {
+  const offer = data.offer;
+  // Neither a new check time nor available disk space should collapse the
+  // release notes or change the section the operator is reading.
+  const target = updateTarget(offer);
+  const release = offer.state === "available" ? JSON.stringify([target, offer.versions, offer.url]) : "";
+  if (release !== situation?.release) $("release").replaceChildren(...(release ? releaseNodes(data) : []));
+  else if (release && spaceLabel(data.storage) !== spaceLabel(situation.storage)) {
+    $("update-storage").textContent = spaceLabel(data.storage);
+  }
+  const shown = JSON.stringify([target, data.reservation, data.blocked, data.undo, Boolean(pending)]);
+  if (shown !== situation?.shown) render(data);
+  situation = {...data, shown, release};
 }
 
 // While the board restarts, the relay in front of it answers 502 or 504, or nothing does.
@@ -327,6 +381,7 @@ async function refresh() {
   let data;
   try {
     data = await call(`api/developer/update${query}`);
+    if (!data.offer?.state || !data.storage || (pending && !data.receipt?.outcome)) throw Error("incomplete status");
   } catch (error) {
     if (asked === turn) await unread(error, asked);
     return;
@@ -342,10 +397,7 @@ async function refresh() {
     }
     pending = null;
   }
-  // The same answer again must not rebuild the page under the reader's cursor.
-  const shown = JSON.stringify([data.offer, data.reservation, data.blocked, data.undo, Boolean(pending)]);
-  if (shown !== situation?.shown) render(data);
-  situation = {...data, shown};
+  present(data);
   if (!pending && data.reservation?.undo && !["waiting", "starting", "running"].includes(data.reservation.status)) leaving = null;
   const active = pending || data.blocked === "in_progress" || ["starting", "running"].includes(data.reservation?.status);
   timer = setTimeout(refresh, active ? 4000 : 60000);
@@ -353,14 +405,22 @@ async function refresh() {
 
 async function send(path, body) {
   const started = sessionTurn;
+  const returning = draft?.payload.cmd === "ops.update_undo" ? situation.undo : null;
   const {receipt} = await call(path, body).catch(error => {
     if (started === sessionTurn) leaving = null;
     throw error;
   });
+  if (!receipt?.command_id || !receipt.payload_hash) throw Error("incomplete receipt");
   pending = receipt;
+  if (returning) leaving = returning;
   draft = null;
+  // The acknowledgement can arrive just as the board restarts. Retire
+  // the submit button now, even if the first receipt read fails.
+  present(situation);
   await refresh();
-  if (started === sessionTurn) $("situation").focus();
+  if (started === sessionTurn && $("problem").hidden) {
+    (lost ? $("notice") : $("situation")).focus();
+  }
 }
 
 function askConfirmation(title, pairs, accept) {
@@ -369,15 +429,18 @@ function askConfirmation(title, pairs, accept) {
   $("accept").textContent = accept;
   for (const id of ["plan", "undo"]) $(id).hidden = true;
   $("confirm").hidden = false;
+  checkPreview(situation);
+  updateControls();
   $("confirm").focus();
 }
 
 $("plan").addEventListener("submit", event => {
   event.preventDefault();
-  act($("review"), async () => {
+  updateAction($("review"), async () => {
     const offer = situation.offer;      // a read during the preview can bring another one
     draft = await call("api/developer/update/preview", {tag: offer.tag,
       start: $("plan").elements.start.value, agreed_with: $("agreed-with").value, agreed_on: $("agreed-on").value});
+    draft.target = updateTarget(offer);
     const now = draft.payload.start === "now";
     askConfirmation("この内容で更新しますか", [["更新する版", `${$("version").textContent} → ${draft.payload.tag}`],
       ["始める時刻", now ? `今すぐ（${clock(draft.payload.not_after)}までに始められなければ、更新しません）`
@@ -388,21 +451,23 @@ $("plan").addEventListener("submit", event => {
 });
 $("undo-form").addEventListener("submit", event => {
   event.preventDefault();
-  act($("undo-review"), async () => {
+  updateAction($("undo-review"), async () => {
     const undo = situation.undo;
     draft = await call("api/developer/update/undo", {tag: undo.tag, reason: $("undo-reason").value,
       understood: $("undo-understood").checked, loss_understood: $("undo-loss-understood").checked});
+    draft.target = undoTarget(undo);
     askConfirmation("この内容で元に戻しますか", [["戻す版", `${undo.tag} → ${undo.to_name}`],
       ["始める時刻", `今すぐ（${clock(draft.payload.not_after)}までに始められなければ、戻しません）`],
       ...(undo.reach === "homecare" ? [["失われる記録", lossText(draft.lost)]] : []),
       ["理由", draft.payload.reason]], "今すぐ元に戻す");
   });
 });
-$("accept").addEventListener("click", () => act($("accept"), async () => {
-  leaving = draft.payload.cmd === "ops.update_undo" ? situation.undo : null;
+$("accept").addEventListener("click", () => updateAction($("accept"), async () => {
+  if (!draft || draft.stale) return;
   await send("api/developer/update/confirm", {payload: draft.payload, payload_hash: draft.payload_hash});
 }));
 $("back").addEventListener("click", () => {
+  if (changing || pending || !draft) return;
   const from = draft?.payload.cmd === "ops.update_undo" ? "undo-review" : "review";
   draft = null;
   problem("");
