@@ -1039,6 +1039,10 @@ _EMPTY = {'done': 0, 'deferred': 0, 'selected': 0}
     ([_HELD] * 6 + [_DAILY, _DAILY], [2, 4, 8, 16, 32, 64, 30, 30]),
     ([_HELD] * 6 + [_LASTING, _LASTING], [2, 4, 8, 16, 32, 64, 30, 30]),
     ([_HELD] * 6 + [{'done': 1}, _HELD], [2, 4, 8, 16, 32, 64, 2]),
+    # extract and semantic turns alternate: the wait stays long while the other turn still has held
+    # rows, and returns to the ordinary cap once neither has
+    ([_HELD] * 6 + [_EMPTY] * 3, [2, 4, 8, 16, 32, 64, 128, 30, 30]),
+    ([_EMPTY] * 7, [2, 4, 8, 16, 30, 30, 30]),
 ])
 def test_only_held_rows_left_lengthen_the_idle_wait(carry_worker, monkeypatch, capsys, results, expected):
     import extract_llm
@@ -1083,7 +1087,7 @@ def test_a_long_idle_wait_ends_with_the_parent(carry_worker, monkeypatch):
 
     monkeypatch.setattr(extract_llm, 'run_pending', lambda *a, **kw: dict(_LASTING))
     monkeypatch.setattr(extract_llm_resident, 'run_pending', extract_llm.run_pending)
-    monkeypatch.setattr(backlog, '_idle_step', lambda idle_s, result: (300.0, 300.0))
+    monkeypatch.setattr(backlog, '_idle_step', lambda *args: (300.0, 300.0))
     monkeypatch.setattr(backlog.time, 'sleep', sleep)
     with legacy_cloud_routes():
         backlog.worker(991)
