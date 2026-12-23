@@ -48,6 +48,7 @@
   "location",
   "navigator",
   "parseFloat",
+  "requestAnimationFrame",
   "requestIdleCallback",
   "setTimeout",
   "window"
