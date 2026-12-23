@@ -4,6 +4,7 @@
 MCS の変化の節は MCS 側の visit_brief が持つので、ここでは台帳の材料を束ねる。
 """
 import pharmacy_copy as copying
+import pharmacy_directions
 import pharmacy_expected as expected
 import pharmacy_records_reports as records_reports
 
@@ -12,11 +13,7 @@ def _rx_source(rx):
     return {key: rx[key] for key in ("prescription_id", "issued_on", "institution", "department", "version")}
 
 
-def sheet(db, patient_id):
-    """The deterministic one-pager before a visit: prescription difference, expected day, carryovers.
-
-    Every item carries its evidence (prescription id, record id) so the screen can open it. Sections with no
-    material say so plainly — 「該当なし」 — instead of guessing."""
+def _prescription_diff(db, patient_id):
     current = copying.newest_comparable(db, patient_id)
     diff_section = {"items": [], "state": "none", "evidence": [], "unchosen": None}
     if current is not None:
@@ -28,6 +25,18 @@ def sheet(db, patient_id):
             lines = copying.compare_course(previous, current)
             diff_section = {"items": lines, "state": "ok" if lines else "no_change",
                             "evidence": [_rx_source(current), _rx_source(previous)], "unchosen": None}
+    return diff_section
+
+
+def sheet(db, patient_id):
+    """The deterministic one-pager before a visit: prescription difference, expected day, carryovers.
+
+    Every item carries its evidence (prescription id, record id) so the screen can open it. Sections with no
+    material say so plainly — 「該当なし」 — instead of guessing."""
+    try:
+        diff_section = _prescription_diff(db, patient_id)
+    except pharmacy_directions.UnreadableDirection:
+        diff_section = {"items": [], "state": "unreadable_direction", "evidence": [], "unchosen": None}
     expected_day = expected.expected_next(db, patient_id)
     carryover = {"items": [], "state": "none", "evidence": []}
     for record in records_reports.of_patient(db, patient_id):

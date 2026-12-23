@@ -4,7 +4,6 @@
 差は過去の見込みと実際の処方日を患者ごとに数え、中央値を「幅」として添える。
 決まった計算だけで行い、推論は使わない。"""
 import datetime
-import json
 import statistics
 
 import pharmacy_directions
@@ -64,6 +63,9 @@ def _counted_ends(lines, issued_on):
     for line in lines:
         if (line["line_kind"] or "") not in _COUNTED_KINDS:
             continue
+        if line.get("unreadable_direction"):
+            # An alternate-day instruction may have been lost. A different, shorter line is not a fallback.
+            return None
         try:
             found = _line_end(line, issued_on)
         except (ValueError, OverflowError):
@@ -102,14 +104,16 @@ def _effective_many(db, patient_ids):
     lines = {row["prescription_id"]: [] for row in prescriptions}
     for line in db.execute(
             "SELECT l.prescription_id,l.position,l.drug_name,l.started_on,l.days,l.ended_on,l.line_kind,l.interval_days,"
-            "CASE WHEN l.ended_on IS NULL AND json_valid(l.direction) "
-            "AND json_array_length(l.direction,'$.supplements')>0 "
-            "THEN l.direction END AS direction "
+            "CASE WHEN l.ended_on IS NULL THEN l.direction END AS direction "
             "FROM pharmacy_prescription_lines l "
             f"JOIN pharmacy_prescriptions p USING(prescription_id) WHERE p.patient_id IN ({marks}) AND {_FORECAST}", ids):
         item = dict(line)
-        if item["direction"]:
-            item["direction"] = json.loads(item["direction"])
+        if item["direction"] is not None:
+            try:
+                item["direction"] = pharmacy_directions.read_stored(item["direction"])
+            except pharmacy_directions.UnreadableDirection:
+                item["direction"] = None
+                item["unreadable_direction"] = True
         lines[item["prescription_id"]].append(item)
     # Source merges resolve once for every patient: the grouping key follows one hop like key_of does.
     merges = {row["source_id"]: row["merged_into"] for row in db.execute(

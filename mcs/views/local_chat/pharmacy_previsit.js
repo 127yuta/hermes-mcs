@@ -46,6 +46,8 @@ function previsitReview(patientId, current, readPart = api) {
       unlinked: "処方元が記録されていないため、同じ処方元の前回の処方を確かめられません。",
       no_change: "比較した項目に違いはありません。"};
     if (diff.evidence.length === 2) change.append(el("p", "同じ処方元の前回の処方と比べています。処方元の違う処方とは比べていません。", "hc-quiet"));
+    const unreadable = diff.state === "unreadable_direction";
+    if (unreadable) change.append(readProblem("用法を読み取れない処方があり、比較できませんでした。処方の原本を確認してください。", null, reload));
     if (states[diff.state]) change.append(el("p", states[diff.state], "hc-quiet"));
     if (diff.items.length) {
       const list = el("ul");
@@ -77,7 +79,7 @@ function previsitReview(patientId, current, readPart = api) {
     const next = el("div", null, "previsit-next", el("h4", "次回処方の見込み"));
     const expected = expectedNextNodes(expectedFailed ? null : expectedWidth,
       expectedWidth && !expectedFailed ? expectedWidth.expected : sheet.expected_next);
-    next.append(...(expected.length ? expected : [el("strong", "計算できる服用期間なし")]),
+    next.append(...(expected.length ? expected : [el("strong", unreadable ? "見込み日を計算できません。" : "計算できる服用期間なし")]),
       el("p", "直近の処方の服用期間から計算します。予約日とは異なります。", "hc-quiet"));
     if (expectedFailed) next.append(readProblem("傾向による目安を読み込めませんでした。", expectedFailed, reload));
     const follow = el("div", null, "previsit-carry", el("h4", "直近の確定記録から"));
