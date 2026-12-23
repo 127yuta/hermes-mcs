@@ -584,8 +584,8 @@ def _mark_priority_reviewed(ledger, key, generation):
 def _reprocess_backlog(db, now, project_ids=None):
     """Due reprocess-only jobs the drain can select, counted up to the threshold.
 
-    A legacy notification-free job is never selected, so it is not counted:
-    only the bulk scan re-seeds it, and counting it would stop that scan."""
+    A legacy job that is not a notifiable arrival is never selected, so it is
+    not counted: this pass re-seeds it, and counting it would stop the bulk scan."""
     from semantic_due_selection import _REPROCESS_LAST_SQL, selectable_version_sql
     scope, params = _runnable_scope_sql(project_ids, 'fetch_jobs')
     return db.execute(
