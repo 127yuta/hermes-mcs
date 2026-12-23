@@ -2255,6 +2255,63 @@ async function checkTenantCollabAndNotifications() {
       await updating;
       assert.ok(panelView.querySelector(".load-more"));
     }
+    // Polling an expanded list must reload the range behind its new first page. Both
+    // surfaces keep their own cursor and reject a mismatched recipient on a later page.
+    {
+      const previousApi = sandbox.api;
+      const fresh = id => ({notification_id: id, recipient_staff_id: 2, category: "message",
+        severity: "normal", title: "合成の通知" + id, read: false});
+      for (const drawer of [false, true]) {
+        const notices = [85, 84, 83, 82, 81].map(fresh);
+        let invalid = false;
+        sandbox.api = async (path, params) => {
+          if (path !== "hc/notifications") return previousApi(path, params);
+          assert.equal(params.actor, 2);
+          const start = Number(params.before || 0), end = start + Math.min(params.limit, 2);
+          const page = notices.slice(start, end);
+          if (start && invalid) page[0] = {...page[0], recipient_staff_id: 1};
+          return {items: page, next_before: end < notices.length ? String(end) : null, unread_total: 5};
+        };
+        const root = drawer ? document.getElementById("notif-drawer") : panelView;
+        const reload = () => run(drawer ? "loadNotifDrawer()" : "collabState.reloadList()");
+        if (drawer) {
+          run("notifState.open = true; renderNotifDrawer()");
+          await tick();
+        } else await reload();
+        const cards = () => root.querySelectorAll(".notif-item");
+        await root.querySelector(".load-more").onclick();
+        assert.equal(cards().length, 4);
+        const original = cards()[3].querySelector(".notif-open");
+        original.focus();
+        notices.unshift(fresh(86));
+        await reload();
+        assert.deepEqual(cards().map(card => card.dataset.notificationId), ["86", "85", "84", "83", "82"]);
+        assert.equal(document.activeElement, cards()[4].querySelector(".notif-open"));
+        await root.querySelector(".load-more").onclick();
+        assert.equal(cards().length, 6);
+        assert.equal(cards()[5].dataset.notificationId, "81");
+        invalid = true;
+        await reload();
+        assert.equal(cards().length, 0);
+        assert.ok(root.querySelector(".read-problem"));
+        assert.ok(root.querySelector(".notif-bulk").disabled);
+        invalid = false;
+        await reload();
+        assert.equal(cards().length, 6);
+        if (drawer) run("closeNotifDrawer()");
+        else {
+          const modes = root.querySelector(".inbox-toolbar");
+          findBtn(modes, "未読のみ").onclick();
+          await tick();
+          assert.equal(cards().length, 2, "changing filters retires the expanded range");
+          findBtn(modes, "すべて").onclick();
+          await tick();
+          assert.equal(cards().length, 2);
+        }
+      }
+      sandbox.api = previousApi;
+      await run("collabState.reloadList()");
+    }
     // A list response started before marking a notice read cannot revive that notice's controls.
     {
       const previousPost = sandbox.hcPost;

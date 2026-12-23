@@ -1001,6 +1001,78 @@ function notificationRows(data, actor, {sort = "newest"} = {}) {
   return data.items;
 }
 
+function beginNotificationRefresh(list, compact) {
+  const more = list.querySelector(".load-more");
+  // Removing the last row of a long list would clamp its scroll position
+  // before a fresh page is ready. Retire its cursor but keep the space.
+  if (more && list.notificationExpanded) {
+    more.disabled = true;
+    more.onclick = null;
+  } else more?.remove();
+  if (!list.querySelector(".notif-item")) {
+    list.replaceChildren(buildLoadingSkeleton(3, {compact, label: "通知を読み込んでいます…"}));
+    return null;
+  }
+  const progress = buildRevalidateBar("通知一覧を更新しています…");
+  list.prepend(progress);
+  return progress;
+}
+
+async function notificationPage(list, {actor, mode, category, severity, query, sort, limit, before,
+  previous, current, signal}) {
+  const params = {actor, limit};
+  if (["unread", "snoozed", "bookmarked", "dismissed"].includes(mode)) params[mode] = "1";
+  if (category) params.category = category;
+  if (severity) params.severity = severity;
+  if (query.trim()) params.q = query.trim();
+  if (sort && sort !== "newest") params.sort = sort;
+  if (before) params.before = before;
+  const read = values => api("hc/notifications", values, {signal});
+  const data = await read(params);
+  if (!current()) return null;
+  const fetched = [...notificationRows(data, actor, {sort})];
+  let cursor = data.next_before || null;
+  const idOf = item => item.notification_id;
+  if (before) {
+    const seen = new Set(previous.map(idOf));
+    const newlyAdded = fetched.filter(item => !seen.has(idOf(item)));
+    return {data, items: previous.concat(newlyAdded), newlyAdded, cursor};
+  }
+  if (list.notificationExpanded && previous.length && cursor) {
+    cursor = await refillLoadedRange(fetched, cursor, previous.map(idOf), idOf, async (before, limit) => {
+      const next = await read({...params, before, limit});
+      return current() ? {items: notificationRows(next, actor, {sort}), next_before: next.next_before} : null;
+    });
+    if (!current()) return null;
+    notificationRows({items: fetched}, actor, {sort}); // Also check order and duplicates across page boundaries.
+  }
+  // Keep the read-all cutoff and counts bound to the first response, not a later page.
+  return {data, items: fetched, cursor};
+}
+
+function replaceNotifications(list, nodes) {
+  const cards = list.querySelectorAll(".notif-item");
+  const control = document.activeElement;
+  const focused = [...cards].find(card => card.contains(control));
+  const anchor = list.notificationExpanded && visibleListAnchor(list, cards, card => card);
+  list.replaceChildren(...nodes);
+  const replacement = card => nodes.find(node => node.dataset.notificationId === card.dataset.notificationId);
+  if (anchor) {
+    const drawer = list.closest(".notif-drawer");
+    anchor.restore(replacement(anchor.row), drawer ? scroller(list, drawer) : scroller());
+  }
+  if (focused) {
+    const card = replacement(focused);
+    // Button order can change (e.g. "既読" becomes "未読に戻す"). Never transfer
+    // focus to a different write just because it is at the same index.
+    const action = card && control.title && focused.querySelector(".notif-item-actions")?.contains(control) &&
+      [...card.querySelectorAll("button, select")].find(node => node.tagName === control.tagName &&
+        node.getAttribute("aria-label") === control.getAttribute("aria-label") &&
+        node.title === control.title && !node.disabled && !node.classList.contains("notif-open"));
+    (action || card?.querySelector(".notif-open"))?.focus({preventScroll: true});
+  }
+}
+
 function notificationReadProblem(retry) {
   return el("div", null, "read-problem", el("p", "通知を読み込めませんでした。"),
     el("button", "再読み込み", "text-button", {type: "button", onclick: retry}));
@@ -1552,6 +1624,7 @@ function notificationMoreButton(sort, load) {
     const focused = document.activeElement === button;
     setButtonBusy(button, true, "読み込み中…");
     const next = await load({append: true, moreBtn: button});
+    if (!button.onclick) return; // A newer refresh has retired this cursor.
     if (button.isConnected) setButtonBusy(button, false);
     if (!focused || (document.activeElement !== button && document.activeElement !== document.body)) return;
     const target = next || button;
@@ -1561,6 +1634,7 @@ function notificationMoreButton(sort, load) {
 }
 
 function appendNotifications(list, moreBtn, nodes, next) {
+  list.notificationExpanded = true;
   moreBtn.remove();
   list.append(...nodes, ...(next ? [next] : []));
   return nodes[0]?.querySelector(".notif-open") || next || list.lastElementChild?.querySelector(".notif-open");
@@ -1616,51 +1690,25 @@ async function loadNotifDrawer({append = false, moreBtn = null} = {}) {
   if (deferNotificationRefresh(list, loadNotifDrawer, revision)) return;
   const req = ++notifState.drawerRequest;
   const actor = hc.actor;
+  const current = () => notifState.open && req === notifState.drawerRequest && hc.actor === actor && list.isConnected;
   const bulk = drawer.querySelector(".notif-bulk");
   let progressBar = null;
   if (!append) {
     bulk?.bindPage(notifState.drawerFilter, notifState.category);
     // Only a successful first page may offer a continuation for its own filters.
     notifState.nextBefore = null;
-    list.querySelector(".load-more")?.remove();
-    const hasCards = list.querySelectorAll(".notif-item").length > 0;
-    if (hasCards) {
-      progressBar = buildRevalidateBar("通知を更新しています…");
-      list.prepend(progressBar);
-    } else {
-      list.replaceChildren(buildLoadingSkeleton(3, {compact: true, label: "通知を読み込んでいます…"}));
-    }
+    progressBar = beginNotificationRefresh(list, true);
   }
   try {
-    const params = {actor: hc.actor, limit: 30};
-    if (notifState.drawerFilter === "unread") params.unread = "1";
-    else if (notifState.drawerFilter === "snoozed") params.snoozed = "1";
-    else if (notifState.drawerFilter === "bookmarked") params.bookmarked = "1";
-    else if (notifState.drawerFilter === "dismissed") params.dismissed = "1";
-    if (notifState.category) params.category = notifState.category;
-    if (notifState.severity) params.severity = notifState.severity;
-    if (notifState.query.trim()) params.q = notifState.query.trim();
-    if (notifState.sort && notifState.sort !== "newest") params.sort = notifState.sort;
-    if (append && notifState.nextBefore) params.before = notifState.nextBefore;
-    const data = await api("hc/notifications", params);
-    if (!notifState.open || req !== notifState.drawerRequest || hc.actor !== actor || !list.isConnected) return;
+    const result = await notificationPage(list, {actor, mode: notifState.drawerFilter, limit: 30, current,
+      category: notifState.category, severity: notifState.severity, query: notifState.query, sort: notifState.sort,
+      before: append && notifState.nextBefore, previous: notifState.items});
     progressBar?.remove();
+    if (!result || !current()) return;
     if (deferNotificationRefresh(list, loadNotifDrawer, revision)) return;
-    const fetched = notificationRows(data, actor, {sort: notifState.sort});
-    const newlyAdded = [];
-    if (append) {
-      const seen = new Set(notifState.items.map(i => i.notification_id));
-      for (const item of fetched) {
-        if (!seen.has(item.notification_id)) {
-          seen.add(item.notification_id);
-          notifState.items.push(item);
-          newlyAdded.push(item);
-        }
-      }
-    } else {
-      notifState.items = fetched;
-    }
-    notifState.nextBefore = data.next_before || null;
+    const {data, items, newlyAdded, cursor} = result;
+    notifState.items = items;
+    notifState.nextBefore = cursor;
     notifState.unreadTotal = Number(data.unread_total || 0);
     notifState.unreadUrgent = Number(data.unread_urgent || 0);
     notifState.snoozedTotal = Number(data.snoozed_total || 0);
@@ -1710,10 +1758,10 @@ async function loadNotifDrawer({append = false, moreBtn = null} = {}) {
     }
     const cards = notifState.items.map(makeDrawerCard);
     if (nextBtn) cards.push(nextBtn);
-    list.replaceChildren(...cards);
+    replaceNotifications(list, cards);
   } catch {
     progressBar?.remove();
-    if (!notifState.open || req !== notifState.drawerRequest || hc.actor !== actor || !list.isConnected) return;
+    if (!current()) return;
     if (deferNotificationRefresh(list, loadNotifDrawer, revision)) return;
     if (append) {
       if (typeof showNotice === "function") showNotice("通知の続きを読み込めませんでした。もう一度お試しください。", "warn");
@@ -1783,6 +1831,7 @@ function renderNotifDrawer() {
   // Retire old cards and their read-all boundary immediately, even during the debounce.
   function resetPage() {
     ++notifState.drawerRequest;
+    list.notificationExpanded = false;
     notifState.items = [];
     notifState.nextBefore = null;
     readAllBtn.bindPage(notifState.drawerFilter, notifState.category);

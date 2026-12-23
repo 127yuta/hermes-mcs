@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "新着通知が届いても読んでいた位置を保持",
+  "summary": "ベルと「連絡・タスク」の通知一覧で、新着が届いたときに、追加で読み込んだ通知が消えてしまう問題を修正しました。",
+  "upgrade": "更新後にケアボードを開き直してください。設定の変更は不要です。",
+  "details": [
+    "同じ通知が残っていれば、更新前の位置で読み続けられます。検索や絞り込みの条件を変更した場合は、新しい結果の先頭から表示します。",
+    "追加で読み込むページでも宛先と並び順を確認します。閲覧範囲と一括既読の条件は変わりません。"
+  ],
+  "refs": ["mcs/views/local_chat/notifications.js", "mcs/views/local_chat/collab.js", "mcs/views/local_chat/collab_feed.js", "mcs/views/local_chat/ui_kit.js", "docs/guides/LOCAL_CHAT.md"]
+}

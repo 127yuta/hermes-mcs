@@ -432,6 +432,7 @@ function mountNotificationsTab(container) {
   function changeFilter() {
     collabState.notifItems = [];
     collabState.notifNextBefore = null;
+    listBox.notificationExpanded = false;
     listBox.replaceChildren();
     urgent.hidden = true;
     showFilters(false);
@@ -457,31 +458,16 @@ function mountNotificationsTab(container) {
       readAllBtn.bindPage(collabState.notifFilter, collabState.notifCategory);
       showFilters(false);
       collabState.notifNextBefore = null;
-      listBox.querySelector(".load-more")?.remove();
-      if (listBox.querySelectorAll(".notif-item").length > 0) {
-        progressBar = buildRevalidateBar("通知一覧を更新しています…");
-        listBox.prepend(progressBar);
-      } else {
-        listBox.replaceChildren(buildLoadingSkeleton(3, {label: "通知を読み込んでいます…"}));
-      }
+      progressBar = beginNotificationRefresh(listBox, false);
     }
     try {
-      const params = {actor: hc.actor, limit: 50};
-      if (collabState.notifFilter === "unread") params.unread = "1";
-      else if (collabState.notifFilter === "snoozed") params.snoozed = "1";
-      else if (collabState.notifFilter === "bookmarked") params.bookmarked = "1";
-      else if (collabState.notifFilter === "dismissed") params.dismissed = "1";
-      if (collabState.notifCategory) params.category = collabState.notifCategory;
-      if (collabState.notifSeverity) params.severity = collabState.notifSeverity;
-      if (collabState.notifQuery.trim()) params.q = collabState.notifQuery.trim();
-      if (collabState.notifSort && collabState.notifSort !== "newest") params.sort = collabState.notifSort;
-      if (append && collabState.notifNextBefore) params.before = collabState.notifNextBefore;
-      const data = await api("hc/notifications", params, {signal});
-      if (!current()) return;
+      const result = await notificationPage(listBox, {actor, mode: collabState.notifFilter, limit: 50, current, signal,
+        category: collabState.notifCategory, severity: collabState.notifSeverity, query: collabState.notifQuery,
+        sort: collabState.notifSort, before: append && collabState.notifNextBefore, previous: collabState.notifItems});
       progressBar?.remove();
-
+      if (!result || !current()) return;
       if (deferNotificationRefresh(listBox, loadList, revision)) return;
-      const fetched = notificationRows(data, actor, {sort: collabState.notifSort});
+      const {data, items, newlyAdded, cursor} = result;
       notifState.unreadTotal = Number(data.unread_total || 0);
       notifState.unreadUrgent = Number(data.unread_urgent || 0);
       notifState.snoozedTotal = Number(data.snoozed_total || 0);
@@ -497,20 +483,8 @@ function mountNotificationsTab(container) {
       updateBellBadge();
       syncToolbarState();
 
-      const newlyAdded = [];
-      if (append) {
-        const seen = new Set(collabState.notifItems.map(i => i.notification_id));
-        for (const item of fetched) {
-          if (!seen.has(item.notification_id)) {
-            seen.add(item.notification_id);
-            collabState.notifItems.push(item);
-            newlyAdded.push(item);
-          }
-        }
-      } else {
-        collabState.notifItems = fetched;
-      }
-      collabState.notifNextBefore = data.next_before || null;
+      collabState.notifItems = items;
+      collabState.notifNextBefore = cursor;
 
       showFilters(true);
 
@@ -554,7 +528,7 @@ function mountNotificationsTab(container) {
       }
       const nodes = collabState.notifItems.map(makeNotifNode);
       if (nextBtn) nodes.push(nextBtn);
-      listBox.replaceChildren(...nodes);
+      replaceNotifications(listBox, nodes);
     } catch (err) {
       progressBar?.remove();
       if (err?.name === "AbortError") return;

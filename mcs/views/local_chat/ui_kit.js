@@ -410,6 +410,49 @@ function sectionRuntime(owner, key) {
   }
   return {begin, cancel, follow};
 }
+// Extend a fresh first page through the previously loaded range. New rows may
+// sort into any page. Each reader validates its own scope and aborts stale work.
+async function refillLoadedRange(page, cursor, ids, idOf, readMore) {
+  const remaining = new Set(ids), size = remaining.size, tail = [...remaining].at(-1);
+  const cursors = new Set();
+  let chunk = page;
+  while (cursor) {
+    if (cursors.has(cursor) || !chunk.length) throw new Error("一覧の続きを照合できませんでした。");
+    const prior = remaining.size;
+    for (const item of chunk) remaining.delete(idOf(item));
+    // A removed tail must not turn a background refresh into a read of the entire history.
+    if (page.length >= size && (!remaining.has(tail) || remaining.size === prior)) break;
+    cursors.add(cursor);
+    const next = await readMore(cursor, Math.min(100, remaining.size));
+    if (!next) return null;
+    chunk = next.items;
+    page.push(...chunk);
+    cursor = next.next_before || null;
+  }
+  return cursor;
+}
+
+// Prefer a focused row only when it is on screen. Otherwise follow the first
+// visible row, never an off-screen selection that could have been reordered.
+function visibleListAnchor(list, rows, element) {
+  const area = list.getBoundingClientRect?.();
+  if (!area?.height) return null;
+  const top = Math.max(0, area.top), bottom = Math.min(globalThis.innerHeight, area.bottom);
+  if (bottom <= top) return null;
+  let first = null;
+  for (const row of rows) {
+    const node = element(row), rect = node.getBoundingClientRect();
+    if (rect.bottom <= top) continue;
+    if (rect.top >= bottom) break;
+    const anchor = {row, restore(replacement, viewport) {
+      if (replacement && viewport) viewport.scrollTop += replacement.getBoundingClientRect().top - rect.top;
+    }};
+    if (node.contains(document.activeElement)) return anchor;
+    first ??= anchor;
+  }
+  return first;
+}
+
 // A redraw discards the control that held keyboard focus. Capture whether focus is inside before the swap; the
 // returned function puts it on the replacement, and does nothing when the reader was elsewhere.
 function holdFocus(container) {

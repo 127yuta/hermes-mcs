@@ -757,44 +757,6 @@ function mountCollabFeed(container, section, patient = null) {
     return data.items;
   }
 
-  async function refill(page, cursor, params, {signal, current}) {
-    const remaining = new Set(pagedIds), tail = [...pagedIds].at(-1), cursors = new Set();
-    let chunk = page;
-    while (cursor) {
-      if (cursors.has(cursor) || !chunk.length) throw new Error(label + "の続きを照合できませんでした。");
-      const prior = remaining.size;
-      for (const item of chunk) remaining.delete(itemId(item));
-      // New tasks can sort into *any* page. Stop at the previous end, or after
-      // covering the old length if the tail has disappeared and pages no longer overlap.
-      if (page.length >= pagedIds.size && (!remaining.has(tail) || remaining.size === prior)) break;
-      cursors.add(cursor);
-      const limit = Math.min(100, remaining.size);
-      const next = await api("hc/" + section, {...params, before: cursor, limit}, {signal});
-      if (!current()) return null;
-      chunk = pageItems(next);
-      page.push(...chunk);
-      cursor = next.next_before || null;
-    }
-    return cursor;
-  }
-
-  function visibleAnchor() {
-    const area = index.getBoundingClientRect?.();
-    if (!area?.height) return null;
-    const top = Math.max(0, area.top), bottom = Math.min(globalThis.innerHeight, area.bottom);
-    if (bottom <= top) return null;
-    let first = null;
-    for (const [id, row] of rows) {
-      const rect = row.button.getBoundingClientRect();
-      if (rect.bottom <= top) continue;
-      if (rect.top >= bottom) break;
-      const anchor = {id, top: rect.top};
-      if (row.wrap.contains(document.activeElement)) return anchor;
-      first ??= anchor;
-    }
-    return first;
-  }
-
   async function load({append = false, background = false, reset = false, created = null, reviewSlot = null} = {}) {
     // A notification refresh must not clear a selection, including one made while the read was in flight.
     const canRefresh = () => (!background || !shouldDeferCollabBackgroundRefresh(container)) &&
@@ -830,7 +792,10 @@ function mountCollabFeed(container, section, patient = null) {
       const page = [...pageItems(data)];
       let cursor = data.next_before || null;
       if (background && !append && expanded) {
-        cursor = await refill(page, cursor, params, {signal, current});
+        cursor = await refillLoadedRange(page, cursor, pagedIds, itemId, async (before, limit) => {
+          const next = await api("hc/" + section, {...params, before, limit}, {signal});
+          return current() ? {items: pageItems(next), next_before: next.next_before} : null;
+        });
         if (!current()) return;
       }
       const target = !append && focus && !page.some(item => itemId(item) === focus);
@@ -851,7 +816,8 @@ function mountCollabFeed(container, section, patient = null) {
       const reading = list.classList.contains("feed-reading");
       const focused = !append && [...rows].find(([, row]) => row.wrap.contains(document.activeElement));
       const control = focused && focused[1].checkbox === document.activeElement ? "checkbox" : "button";
-      const anchor = background && expanded && visibleAnchor();
+      const anchor = background && expanded &&
+        visibleListAnchor(index, rows, ([, row]) => row.wrap);
       if (!append) {
         pendingCollabListRefreshes.delete(list);
         rememberEntry();
@@ -914,11 +880,7 @@ function mountCollabFeed(container, section, patient = null) {
         showCard(selected, {restore: keep});
         index.scrollTop = keep ? indexTop : 0;
         list.classList.toggle("feed-reading", rows.has(selected) && (keep ? reading : selected === focus));
-        if (anchor && rows.has(anchor.id)) {
-          const shift = rows.get(anchor.id).button.getBoundingClientRect().top - anchor.top;
-          const viewport = scroller(index, scroller());
-          if (viewport && shift) viewport.scrollTop += shift;
-        }
+        if (anchor) anchor.restore(rows.get(anchor.row[0])?.wrap, scroller(index, scroller()));
         if (focused) rows.get(focused[0])?.[control].focus({preventScroll: true});
         if (selected === focus && !keep) rows.get(selected)?.button.scrollIntoView?.({block: "nearest"});
         if (selection === focus && rows.has(focus)) return selection;
