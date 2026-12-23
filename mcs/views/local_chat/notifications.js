@@ -115,10 +115,6 @@ function getBaseDocTitle() {
   return "ケアボード";
 }
 
-function notifEnabled() {
-  return Boolean(hc.enabled && hc.actor && !hc.readOnly && (typeof closingSession === "undefined" || !closingSession));
-}
-
 function notifTime(ts) {
   if (ts == null) return "";
   const age = Math.max(0, Date.now() / 1000 - ts);

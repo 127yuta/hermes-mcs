@@ -1553,6 +1553,7 @@
      "kindLabel",
      "loadHcPatients",
      "longDay",
+     "notifEnabled",
      "patientRef",
      "plannedVisitKinds",
      "refreshAfterWrite",
@@ -1560,9 +1561,6 @@
      "siteToday",
      "visitChip",
      "visitWhen"
-    ],
-    "notifications.js": [
-     "notifEnabled"
     ],
     "collab_composer.js": [
      "visitQuickTaskButton"
@@ -2136,13 +2134,10 @@
   {
    "name": "llm_status.js",
    "provides": [
-    "LLM_CLOUD_STATES",
     "LLM_CLOUD_STOPS",
-    "LLM_PROVIDERS",
     "llmActivityBreakdown",
     "llmActivityMetric",
     "llmKeyLabel",
-    "llmPolicySummary",
     "llmProviderLine",
     "llmStatusContents",
     "llmStatusPanel",
@@ -2152,9 +2147,7 @@
     "ui_kit.js": [
      "chip",
      "el",
-     "kv",
-     "postTime",
-     "readProblem"
+     "postTime"
     ],
     "app.js": [
      "acquisitionLabel"
@@ -2163,7 +2156,10 @@
      "modelObservationPanel"
     ],
     "llm_keys.js": [
-     "llmKeyControls"
+     "LLM_CLOUD_STATES",
+     "LLM_PROVIDERS",
+     "llmKeyControls",
+     "llmPolicySummary"
     ]
    },
    "needs_at_load": {}
@@ -2171,25 +2167,26 @@
   {
    "name": "llm_keys.js",
    "provides": [
+    "LLM_CLOUD_STATES",
     "LLM_KEY_ERRORS",
+    "LLM_PROVIDERS",
     "llmKeyControls",
+    "llmPolicySummary",
     "reviewLLMKey"
    ],
    "needs": {
     "ui_kit.js": [
      "csrfPost",
      "el",
+     "kv",
+     "readProblem",
      "reviewAction",
      "reviewField",
      "watchActionFocus"
     ],
     "app.js": [
+     "acquisitionLabel",
      "focusReadingStart"
-    ],
-    "llm_status.js": [
-     "LLM_CLOUD_STATES",
-     "LLM_PROVIDERS",
-     "llmPolicySummary"
     ],
     "homecare.js": [
      "hc"
@@ -2904,6 +2901,7 @@
      "ledgerIdentity",
      "longDay",
      "markPatient",
+     "notifEnabled",
      "openPatient",
      "patientFilter",
      "pendingBadges",
@@ -2922,9 +2920,6 @@
      "visitWarning",
      "warningText",
      "writeScreenHash"
-    ],
-    "notifications.js": [
-     "notifEnabled"
     ],
     "collab_composer.js": [
      "visitQuickTaskButton"
@@ -3133,6 +3128,7 @@
     "navButton",
     "newPatient",
     "noticeBar",
+    "notifEnabled",
     "officeLoading",
     "officePage",
     "officeReadProblem",
@@ -3452,7 +3448,6 @@
      "watchResidentSession"
     ],
     "notifications.js": [
-     "notifEnabled",
      "notifState",
      "startNotificationCenter"
     ],
@@ -4985,7 +4980,6 @@
     "markNotificationUnread",
     "mentionQuickBar",
     "mentionStaff",
-    "notifEnabled",
     "notifState",
     "notifTime",
     "notificationBadge",
@@ -5074,6 +5068,7 @@
      "hc",
      "hcPost",
      "ledgerIdentity",
+     "notifEnabled",
      "openLinkedMessage",
      "openPatient",
      "scopeAllowsPatient",
@@ -5207,6 +5202,7 @@
      "hcPost",
      "hcScreens",
      "ledgerIdentity",
+     "notifEnabled",
      "openLinkedMessage",
      "openLinkedPatient",
      "openPatient",
@@ -5238,7 +5234,6 @@
      "deferNotificationRefresh",
      "emptyNotificationMessage",
      "mentionQuickBar",
-     "notifEnabled",
      "notifState",
      "notifTime",
      "notificationFilters",
@@ -5332,6 +5327,7 @@
      "kindLabel",
      "ledgerIdentity",
      "longDay",
+     "notifEnabled",
      "setScreen",
      "shiftDay",
      "showNotice",
@@ -5346,7 +5342,6 @@
      "broadcastNotifSync",
      "collabStaff",
      "insertAtCursor",
-     "notifEnabled",
      "notifState",
      "pollNotifications",
      "setButtonBusy",
@@ -5845,6 +5840,7 @@
      "ledgerIdentity",
      "linkedPatientHeader",
      "longDay",
+     "notifEnabled",
      "openPatient",
      "scopeAllowsPatient",
      "scopeAllowsProject",
@@ -5853,9 +5849,6 @@
      "siteToday",
      "visitWhen",
      "writeScreenHash"
-    ],
-    "notifications.js": [
-     "notifEnabled"
     ],
     "collab_composer.js": [
      "openQuickMessageDialog",
