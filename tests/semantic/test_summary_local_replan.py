@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import anthropic_client
 import cloud_inference
 import semantic_llm
 import semantic_runtime as runtime
@@ -14,6 +15,7 @@ import semantic_store
 import semantic_summary_chunks as chunks
 import semantic_transport as transport
 from semantic_cloud_testkit import cloud as cloud, direct, rows
+from semantic_testkit import wire_prompt_text
 from test_cloud_response_recovery import legacy_cloud_routes
 from test_summary_parts import _answer, _bundle, _facts, _full_slot as _full_slot, _numbers
 
@@ -261,3 +263,78 @@ def test_a_refused_facts_request_is_still_answered_in_place(refused):
         assert chat("synthetic facts prompt") == '{"facts": []}'
         assert transport.inference_provider() == "local"
     assert local == ["synthetic facts prompt"] and refused.attempts == 1
+
+
+def test_an_ended_paid_part_is_replaced_by_a_local_plan_across_passes(cloud, monkeypatch):
+    """The cloud answered and stored the first part; its period then expires before the second.
+
+    The real refusal and supersede_refused end the paid request with a superseded_local receipt."""
+    led, cfg, job, _ = cloud
+    monkeypatch.setattr(transport, "load_config", lambda *args: cfg)
+    bundle = semantic_store.thread_bundle(led.db, 1, 1, [1])
+    facts = _facts(80)
+    paid, log, signals = [], [], []
+
+    def request(self, method, body, timeout, **kwargs):
+        paid.append(_numbers(wire_prompt_text(body["messages"][0]["content"])))
+        return 200, {}, json.dumps({
+            "model": body["model"], "stop_reason": "end_turn",
+            "content": [{"type": "text", "text": _answer(paid[-1]).replace("合成の要約", "合成クラウド")}],
+            "usage": {"input_tokens": 10, "output_tokens": 10}}).encode()
+
+    monkeypatch.setattr(anthropic_client.AnthropicClient, "request", request)
+
+    def run(*, stop_after_paid=False):
+        sent = []
+
+        def local(prompt, max_tokens=None):
+            if len(sent) >= 10:
+                raise runtime.RuntimeBudgetShort("next_call")
+            sent.append(tuple(_numbers(prompt)))
+            transport._record_inference("local")
+            return _at_bound(list(sent[-1]))
+
+        with legacy_cloud_routes(), transport.inference_targets("synthetic"), transport.backlog_inference(
+                led, cfg, job, time.monotonic() + 120, lambda: True, direct, local_fallback=local) as chat:
+            transport.set_inference_target(1, "summary")
+
+            def ask(prompt, max_tokens=None):
+                if stop_after_paid and paid:
+                    raise runtime.RuntimeBudgetShort("next_call")
+                try:
+                    return chat(prompt, max_tokens=max_tokens)
+                except runtime.LLMNotSent as error:
+                    signals.append((error.stage, getattr(error, "restart_local", False),
+                                    len(rows(led, "cloud_usage_disposition"))))
+                    raise
+
+            store = chunks.PartStore(led, 1, 1, "paid", "synthetic-policy", bundle["members"][0]["revision"])
+            try:
+                with transport.trace_inference() as observed:
+                    return semantic_llm.summarize(ask, bundle, 1, facts, {}, part_store=store), observed
+            except runtime.RuntimeBudgetShort:
+                return None
+            finally:
+                log.append(sent)
+
+    kinds = ("cloud_usage_reserve", "cloud_usage_result", chunks.KIND_SUMMARY_CHUNK)
+    assert run(stop_after_paid=True) is None
+    before = {kind: [tuple(row) for row in rows(led, kind)] for kind in kinds}
+    assert paid == [list(range(67))] and log == [[]] and [len(before[kind]) for kind in kinds] == [1, 1, 1]
+    cfg["cloud_llm"]["until"] = "2000-01-01T00:00:00+00:00"
+    done = None
+    while done is None and len(log) < 40:
+        done = run()
+    assert done is not None and len(log) > 3
+    summary, observed = done
+    # the first refusal already ended the paid request, and the part went back to the planner
+    assert signals[0] == ("cloud_superseded_local", True, 1)
+    ended, = [json.loads(row["meta"]) for row in rows(led, "cloud_usage_disposition")]
+    reservation, = [json.loads(row["meta"]) for row in rows(led, "cloud_usage_reserve")]
+    assert (ended["reservation_id"], ended["disposition"]) == (reservation["reservation_id"], "superseded_local")
+    asked = [part for sent in log for part in sent]
+    assert max(map(len, asked)) == 14 and len(asked) == len(set(asked))
+    assert all(set(before[kind]) <= {tuple(row) for row in rows(led, kind)} for kind in kinds)
+    assert set(observed) == {"local"} and len(paid) == 1
+    assert all(claim["text"].startswith("合成の要約") for claim in summary["claims"])
+    assert {n for claim in summary["claims"] for n in claim["fact_refs"]} == set(range(80))
