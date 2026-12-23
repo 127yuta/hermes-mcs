@@ -31,6 +31,7 @@ import cloud_profile_contract  # noqa: F401  held from the start: an update on d
 import access_log
 import safe_io
 import local_chat_access
+import local_chat_search
 import local_chat_homecare as hc
 import local_chat_assets
 import local_chat_passkeys as passkeys
@@ -602,7 +603,7 @@ def read_subject(route, query, result=None):
     """``(project_id, patient ids, searched)`` of an MCS read, for its access record: the room the request
     names (or the patient list jumped to) and every room the answer showed, and whether it carried a search term."""
     params = parse_qs(query, max_num_fields=10)
-    searched = bool(params.get("q"))
+    searched = bool(params.get("q") or route == "search-all" and params.get("group"))
     if route == "summaries":
         return None, periodic_summary_view.listed_projects(result), searched
     if route == "digest":
@@ -1500,9 +1501,14 @@ class ChatHandler(BaseHTTPRequestHandler):
             if route in ROOM_ROUTES or route in SCOPED_VIEWS:
                 hc.refresh_import(self.server)
             allowed, patients = self._read_scope(route, query, self.server.allowed)
-            result = response(self.server.snapshot, allowed, route, query,
-                              homecare_path=None if getattr(self.server, "read_only", False) else self.server.homecare,
-                              patient_ids=patients, launch_scope=self.server.allowed)
+            terms = self.headers.get_all(local_chat_search.HEADER) if route == "search-all" else None
+            if terms is not None:
+                result = local_chat_search.grouped(self.server, query, terms, user=self.user,
+                                                   projects=allowed, patients=patients)
+            else:
+                result = response(self.server.snapshot, allowed, route, query,
+                                  homecare_path=None if getattr(self.server, "read_only", False) else self.server.homecare,
+                                  patient_ids=patients, launch_scope=self.server.allowed)
             if route == "people" and hasattr(self.server, "patient_import"):
                 result["patient_import"] = self.server.patient_import.state
         except ValueError as exc:

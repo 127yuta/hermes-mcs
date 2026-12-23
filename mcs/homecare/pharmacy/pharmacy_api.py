@@ -91,6 +91,12 @@ def run_importer(code, ledger_db, homecare_db, registry, *, limit):
 
 
 
+def search_providers(search):
+    """Offer pharmacy records only through the registry of enabled modules."""
+    import pharmacy_search
+    return pharmacy_search.providers(search)
+
+
 def read(db, route, params, *, registry=None, mcs_patients=None, allowed=None):
     """GET api/hc/pharmacy/<route>; one registry entry per route (#933).
 

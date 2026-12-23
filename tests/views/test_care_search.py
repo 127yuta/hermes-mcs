@@ -1,0 +1,216 @@
+"""Synthetic end-to-end checks of the grouped search read. No HTTP server or platform services."""
+from contextlib import closing
+from email.message import Message
+from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+from urllib.parse import quote
+
+import care_search
+import homecare_links
+import homecare_messages
+import homecare_notifications
+import homecare_tasks
+import homecare_testkit as kit
+import ledger
+import local_chat_search
+import local_chat_view
+import mcs_local_chat as chat
+import periodic_summary_view
+import pharmacy_prescriptions
+from rx_testkit import line
+
+
+class RankingTest(unittest.TestCase):
+    def test_score_then_date_then_input_order_or_explicit_latest(self):
+        def order(newest):
+            found = care_search.Results("Ａbc", limit=2, newest=newest)
+            for title, date in (("ABCの続き", "2026-12-21"), ("ABC", "2026-12-20"),
+                                ("先頭abc", "2026-12-23"), ("abc", "2026-12-20")):
+                found.add("tasks", title=title, at=date)
+            data = found.response()
+            self.assertEqual(data["groups"], [{"source": "tasks", "count": 4, "more": True}])
+            return [row["title"] for row in data["items"]]
+
+        self.assertEqual(order(False), ["ABC", "abc"])
+        self.assertEqual(order(True), ["先頭abc", "ABCの続き"])
+
+    def test_identity_readings_and_exact_ids_are_distinct_from_post_text(self):
+        self.assertIsNone(care_search.Query("２").match("架空", "", ids=(12,)))
+        self.assertEqual(care_search.Query("１２").match("架空", "", ids=(12,))[1], "id")
+        self.assertIsNone(care_search.Query("ひだり").match("", "ヒダリ"))
+        query = care_search.Query("ひだり  てすと ひだり")
+        self.assertIsNotNone(query.match("テスト　ヒダリ", "", identity=True))
+        self.assertIsNone(query.match("テスト", "", identity=True))
+        self.assertIsNotNone(care_search.Query("ﾊﾟﾀｰﾝ １２").match("", "資料１２とパターン"))
+
+
+def _snapshot(directory):
+    live = directory / "source.db"
+    with closing(ledger.Ledger(str(live))) as store, store.db as db:
+        for pid, mid, label in ((101, 111, "左"), (102, 112, "右"), (103, 113, "退室")):
+            db.execute("INSERT INTO patients(project_id,patient_name,fetch_state) VALUES(?,?,'complete')",
+                       (pid, "架空 " + label))
+            db.execute("INSERT INTO messages(message_id,project_id,sender_id,sender_name,posted_at_ts,"
+                       "body_text,body_state,content_hash,first_seen) VALUES(?,?,7,'見本職員',1000,?,'full',?,1000)",
+                       (mid, pid, label + "見本の投稿", "ab" * 32))
+            db.execute("INSERT INTO requests(project_id,source_message_id,source_hash,title,status,revision,"
+                       "created_at,updated_at) VALUES(?,?,?,?,'open',1,1000,1000)",
+                       (pid, mid, "ab" * 32, label + "見本の依頼"))
+            db.execute("INSERT INTO followup_items(item_id,source_key,kind,project_id,message_id,priority,"
+                       "first_seen_at,last_seen_at,opened_at) VALUES(?,?,?,?,?,3,1,1,1)",
+                       (f"{mid:032x}", f"urgent:{mid}", "urgent", pid, mid))
+            db.execute("INSERT INTO attachments(message_id,name,local_path) VALUES(?,?,?)",
+                       (mid, label + "見本資料.pdf", "非公開の保管先"))
+        db.execute("UPDATE patients SET fetch_reason='access_revoked' WHERE project_id=103")
+        db.execute("UPDATE patients SET project_type='medical', karte_id=21 WHERE project_id=101")
+        db.execute("INSERT INTO messages(message_id,project_id,sender_id,sender_name,posted_at_ts,body_text,"
+                   "body_state,content_hash,first_seen) VALUES(210,101,7,'見本職員',1011,'削除見本','deleted',?,1000)",
+                   ("bc" * 32,))
+        db.execute("INSERT INTO attachments(message_id,name) VALUES(210,'削除見本.pdf')")
+    return ledger.publish_snapshot(str(live), str(directory / "snapshots"))
+
+
+class SearchReadTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temp = TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        root = Path(temp.name)
+        cls.snapshot = _snapshot(root)
+        cls.database = root / "homecare.db"
+        with closing(kit.connect(cls.database)) as db:
+            cls.actor = kit.first_staff(db, name="架空 管理")["staff_id"]
+            sender = kit.staff(db, cls.actor, name="架空 担当")["staff_id"]
+            cls.other = kit.staff(db, cls.actor, name="架空 第三者")["staff_id"]
+            cls.left = kit.patient(db, cls.actor, name="架空 左", kana="カクウ ヒダリ", address="左見本町")["patient_id"]
+            right = kit.patient(db, cls.actor, name="架空 右", kana="カクウ ミギ", address="右見本町")["patient_id"]
+            for patient, project in ((cls.left, 101), (right, 102)):
+                homecare_links.link(db, patient, project, actor=cls.actor, reason="合成試験")
+            dm = homecare_messages.create(db, {"channel": "direct", "title": "個別の合成記録",
+                                              "body": "見本の共有", "mentions": [sender]}, actor=cls.actor)
+            cls.thread = dm["message_id"]
+            homecare_messages.create(db, {"parent_id": cls.thread, "body": "見本の返信"}, actor=sender)
+            homecare_messages.create(db, {"patient_id": cls.left, "channel": "patient",
+                                          "body": "見本の診療連絡"}, actor=sender)
+            task = homecare_tasks.create(db, {"patient_id": right, "title": "右見本", "checklist": ["右見本の手順"]},
+                                         actor=sender)
+            homecare_tasks.comment(db, task["task_id"], "右見本の追記", actor=cls.actor)
+            pharmacy_prescriptions.create(db, {"patient_id": cls.left, "issued_on": "2026-11-08",
+                                               "institution": "架空処方元",
+                                               "lines": [line("合成薬A", days=7), line("合成薬B", days=7)]},
+                                          actor=cls.actor)
+            with db:
+                db.execute("BEGIN")
+                for pid, mid, title in ((101, 111, "左見本"), (101, 210, "削除見本"), (103, 113, "退室見本")):
+                    homecare_notifications.emit_tx(
+                        db, recipients=[cls.actor], category="mcs_post", title=title + "通知",
+                        entity_type="mcs_message", entity_id=mid, project_id=pid, mcs_message_id=mid,
+                        dedupe_key=f"synthetic-{mid}")
+
+    def setUp(self):
+        self.server = SimpleNamespace(snapshot=self.snapshot, homecare=self.database, homecare_registry=kit.REGISTRY,
+                                      tailnet_host="synthetic.invalid", read_only=False, allowed=None)
+        self.enterContext(patch.object(local_chat_view, "_settings", return_value=({"attachment_ocr": {"enabled": False}}, "test")))
+        self.enterContext(patch.object(local_chat_view, "drug_search", return_value={"items": [], "source": "none"}))
+        self.enterContext(patch.object(periodic_summary_view, "enabled", return_value=True))
+
+    def read(self, text="見本", query="group=all", *, actor=None, headers=None, logged=True, status=200):
+        answers = []
+        self.audit = []
+        handler = chat.ChatHandler.__new__(chat.ChatHandler)
+        handler.server = self.server
+        handler.user = {"staff_id": actor or self.actor} if self.server.tailnet_host else None
+        handler._error = handler._json = lambda code, data: answers.append((code, data))
+        handler._audit = lambda *args, **kw: self.audit.append(kw) or logged
+        handler.headers = Message()
+        for value in [quote(text)] if headers is None else headers:
+            handler.headers[local_chat_search.HEADER] = value
+        handler._mcs("search-all", query)
+        self.assertEqual(len(answers), 1)
+        self.assertEqual(answers[0][0], status)
+        return answers[0][1]
+
+    def test_only_visible_sources_and_ids_are_returned_or_logged(self):
+        result = self.read()
+        self.assertEqual(result["missing"], [])
+        self.assertEqual({group["source"]: group["problem"] for group in result["groups"] if group.get("problem")},
+                         {"registered": "incomplete", "drugs": "unavailable"})
+        self.assertTrue({"chat", "profiles", "messages", "tasks", "notifications", "requests", "attachments"}
+                        <= {item["source"] for item in result["items"]})
+        self.assertIn("左見本通知", str(result))
+        for hidden in ("退室", "削除見本", "非公開の保管先", "login", "snapshot_json"):
+            self.assertNotIn(hidden, str(result))
+        self.assertNotIn("query", result)
+        self.assertEqual(len(self.audit), 1)
+        self.assertEqual(set(self.audit[0]["patients"]), {101, 102})
+        self.assertTrue(self.audit[0]["query"])
+        self.assertNotIn("見本", str(self.audit))
+        self.assertEqual(self.read(logged=False, status=503), "access_log_unavailable")
+
+    def test_scope_actor_and_channel_are_all_required(self):
+        thread = self.read("返信", "group=messages")["items"]
+        self.assertEqual([item["root_id"] for item in thread], [self.thread])
+        self.assertEqual(self.read("返信", actor=self.other)["items"], [])
+        self.assertNotIn("共有", str(self.read(actor=self.other)))
+        self.assertEqual(self.read(query=f"group=messages&actor={self.other}", status=400), "actor_required")
+        self.read(query=f"group=all&scope=mine&actor={self.other}", status=400)
+        scoped = self.read(query=f"group=all&scope=person:{self.left}")
+        self.assertIn("診療連絡", str(scoped))
+        for hidden in ("右見本", "見本の返信", "見本の共有"):
+            self.assertNotIn(hidden, str(scoped))
+        self.server.allowed = {102}
+        self.assertEqual(self.read("左")["items"], [])
+        self.assertEqual(self.read("合成薬")["items"], [])
+        self.assertEqual(self.read("手順", "group=tasks")["items"][0]["title"], "右見本")
+        self.assertEqual(self.read("追記", "group=tasks")["items"][0]["kind"], "comment")
+
+    def test_prescription_once_and_name_only_hides_private_profile_fields(self):
+        hits = self.read("ひだり 合成薬")["items"]
+        self.assertEqual([row["source"] for row in hits], ["prescriptions"])
+        self.assertTrue(all(drug in hits[0]["title"] for drug in ("合成薬A", "合成薬B")))
+        patients = self.read("かくう　ひだり")
+        self.assertEqual(patients["items"][0]["source"], "patients")
+        self.assertNotIn("左見本町", str(patients))
+        self.assertIn("左見本町", str(self.read("見本町", "group=profiles")))
+
+    def test_read_only_and_unselected_operator_never_obtain_restricted_groups(self):
+        self.server.read_only = True
+        with patch.object(local_chat_search.hc, "directory_snapshot", side_effect=AssertionError):
+            found = self.read()
+            self.assertIn("chat", {g["source"] for g in found["groups"]})
+            self.assertFalse({"patients", "requests", "tasks", "messages"} & {g["source"] for g in found["groups"]})
+            self.read(query="group=messages", status=400)
+        self.server.read_only = False
+        self.server.tailnet_host = None
+        found = self.read()
+        self.assertTrue(found["operator_required"])
+        self.assertFalse({"tasks", "messages", "notifications", "files"} & {g["source"] for g in found["groups"]})
+        self.assertIn("見本の返信", str(self.read(query=f"group=messages&actor={self.actor}")))
+        self.read(query=f"group=messages&scope=mine&actor={self.actor}", status=400)
+
+    def test_partial_reads_and_legacy_clients(self):
+        with patch.object(local_chat_search.hc, "directory_snapshot", side_effect=sqlite3.OperationalError):
+            result = self.read()
+            self.assertEqual(result["missing"], ["ledger"])
+            self.assertIn("見本の投稿", str(result))
+        legacy = self.read(headers=[], query="q=" + quote("見本の投稿"))
+        self.assertEqual([row["source"] for row in legacy["items"]], ["chat", "chat"])
+        self.server.snapshot = None
+        result = self.read()
+        self.assertEqual(result["missing"], ["snapshot"])
+        self.assertIn("見本の返信", str(result))
+        self.assertNotIn("左見本通知", str(result))
+        self.assertEqual(next(g["problem"] for g in result["groups"] if g["source"] == "notifications"), "incomplete")
+
+    def test_ambiguous_or_invalid_request_is_not_a_wider_read(self):
+        for params in ("", "group=unknown", "group=all&q=x", "group=all&group=messages", "group=all&scope=",
+                       "group=chat&order=unsafe", "group=messages&limit=101", "group=all&actor=1&actor=1"):
+            with self.subTest(params=params):
+                self.read(query=params, status=400)
+        for headers in (["%"], ["%FF"], [""], ["%00"], ["%20%20"], ["a", "b"], ["a" * 501]):
+            with self.subTest(headers=headers):
+                self.read(headers=headers, status=400)

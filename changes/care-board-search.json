@@ -1,0 +1,22 @@
+{
+  "category": "changed",
+  "title": "全患者MCS検索で台帳や連絡もまとめて検索",
+  "summary": "閲覧できる患者の範囲で、MCSの投稿・添付、患者台帳、連絡、タスク、訪問、処方などを一度に探せます。検索語との一致の強さで並べ、種類ごとに件数を返します。",
+  "upgrade": "更新後にケアボードを開き直してください。追加の設定や解析のやり直しは不要です。",
+  "details": [
+    "名前はひらがなとカタカナ、英数字は全角と半角を区別せずに探せます。空白で区切ると、すべての語に一致する記録に絞ります。",
+    "個別連絡は送信者と宛先の職員だけが検索できます。通知は本人宛てが対象です。閲覧専用の画面では台帳や連絡・タスクを検索しません。",
+    "検索できなかった情報と確認できた範囲の件数を分けます。新しい検索語はURLや閲覧記録に残しません。検索による既読化や再解析はありません。"
+  ],
+  "refs": [
+    "mcs/core/care_search.py",
+    "mcs/homecare/core/homecare_search.py",
+    "mcs/homecare/pharmacy/pharmacy_search.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/ops/local_chat/local_chat_access.py",
+    "mcs/ops/local_chat/local_chat_search.py",
+    "mcs/ops/mcs_local_chat.py",
+    "mcs/views/care_search_view.py",
+    "mcs/views/local_chat_view.py"
+  ]
+}

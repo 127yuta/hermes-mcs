@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 import attachment_ocr
+import care_search
 import local_chat_view
 import sql_deadline
 from mcs_util import search_fold
@@ -78,6 +79,34 @@ def test_a_term_written_only_in_an_ocr_attachment_is_found(view):
 def test_chat_body_hits_are_unaffected(view):
     result = local_chat_view.search_all(view, None, "合成の本文")
     assert [hit["source"] for hit in result["items"]] == ["chat"]
+
+
+def test_grouped_search_keeps_ocr_offsets_and_ranks_before_truncating(view):
+    _add_ocr_artifact(view.db, "添付だけの合成の本文")
+    view.db.executescript("""
+        INSERT INTO messages VALUES(1, 21, '', '', 202, '別の合成の本文もある', 'full', NULL);
+        INSERT INTO messages VALUES(1, 22, '', '', 203, '合成の本文', 'deleted', NULL);
+        INSERT INTO patients VALUES(2, '合成 失効', 0, 'complete', 'access_revoked', -1);
+        INSERT INTO messages VALUES(2, 30, '', '', 204, '合成の本文', 'full', NULL);
+    """)
+    results = care_search.Results("合成の本文", limit=1)
+    local_chat_view.search_all(view, {1, 2}, results.query.text, ranked=results)
+    data = results.response()
+    assert [(item["source"], item["message_id"]) for item in data["items"]] == [("chat", 10), ("attachment_ocr", 10)]
+    assert data["items"][1]["source_span"] == [5, 10]
+    assert data["items"][1]["match_text"] == "合成の本文"
+    assert data["items"][1]["artifact_id"] == 7 and data["items"][1]["page"] == 1
+    assert data["groups"] == [{"source": "chat", "count": 2, "more": True},
+                              {"source": "attachment_ocr", "count": 1, "more": False}]
+
+
+def test_grouped_search_never_resurrects_superseded_ocr(view):
+    _add_ocr_artifact(view.db, "古い合成記録")
+    _add_ocr_artifact(view.db, "", artifact_id=8, state="failed")
+    results = care_search.Results("古い合成記録", group="attachment_ocr")
+    read = local_chat_view.search_all(view, None, results.query.text, ranked=results)
+    assert results.response()["items"] == []
+    assert read["coverage"]["ocr_pending"] == 1
 
 
 def test_search_all_stops_after_one_extra_match_and_folds_only_visible_rows(view, monkeypatch):

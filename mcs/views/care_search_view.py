@@ -1,0 +1,209 @@
+"""Add visible room identities, validated records and reference material to the existing MCS search."""
+from __future__ import annotations
+
+import sqlite3
+import time
+
+import followup_items
+import local_chat_view
+import notify_views
+from patient_read_scope import patient_available_sql
+import periodic_summary_view
+import project_metadata_contract
+import registered_data
+import scope_temp
+from snapshot_access import table_exists
+import sql_deadline
+
+EXTRA_SECONDS = 0.9
+
+
+class SnapshotSearch:
+    """Hold only the authorized room directory and bounded search results during one read."""
+
+    def __init__(self, view, allowed, results, *, resident):
+        self.view = view
+        self.allowed = allowed
+        self.results = results
+        self.resident = resident
+        self.rooms = {}
+
+    def _check_time(self):
+        if time.monotonic() >= self.deadline:
+            raise sqlite3.OperationalError("interrupted")
+
+    def _rooms(self):
+        scope = "" if self.allowed is None else scope_temp.project_filter(self.view.db, self.allowed)
+        self.rooms = dict(self.view.db.execute(
+            "SELECT project_id, patient_name FROM patients WHERE " + patient_available_sql() + scope))
+        if self.results.wants("rooms"):
+            for pid, name in self.rooms.items():
+                self.results.add("rooms", title=name, ids=(pid,), identity=True, project_id=pid)
+
+    def visible_post(self, project_id, message_id):
+        """A saved preview does not confer access to a deleted post or a revoked room."""
+        if self.allowed is not None and project_id not in self.allowed:
+            return False
+        return self.view.db.execute(
+            "SELECT 1 FROM messages m JOIN patients p ON p.project_id=m.project_id "
+            "WHERE m.project_id=? AND m.message_id=? AND m.body_state IS NOT 'deleted' AND "
+            + patient_available_sql("p"), (project_id, message_id)).fetchone() is not None
+
+    def _attachments(self):
+        scope = scope_temp.project_filter(self.view.db, self.rooms, "m.project_id")
+        for row in self.view.db.execute(
+                "SELECT m.project_id, m.message_id, m.sender_name, m.posted_at_ts, a.name, a.attachment_id "
+                "FROM attachments a JOIN messages m USING(message_id) WHERE m.body_state IS NOT 'deleted' "
+                "AND a.name IS NOT NULL AND a.name!=''" + scope + " ORDER BY a.attachment_id DESC"):
+            self._check_time()
+            name = self.rooms[row["project_id"]]
+            match = self.results.query.match(row["name"], "", names=(name, row["sender_name"]))
+            if match and match[1] != "name":
+                self.results.keep("attachments", match, title=row["name"], at=row["posted_at_ts"],
+                                  patient_name=name, sender_name=row["sender_name"], project_id=row["project_id"],
+                                  message_id=row["message_id"], attachment_id=row["attachment_id"])
+
+    def _summaries(self):
+        cursor = None
+        while True:
+            self._check_time()
+            page = periodic_summary_view.summaries(self.view, self.rooms, cursor=cursor)
+            for summary in page["items"]:
+                for section in summary["sections"]:
+                    for item in section["entries"]:
+                        if not self.visible_post(item["project_id"], item["message_id"]):
+                            continue
+                        self.results.add("summaries", title=section["short"], text=item["summary"],
+                                         names=(item["name"],), at=item["posted_at"],
+                                         project_id=item["project_id"], message_id=item["message_id"],
+                                         patient_name=item["name"])
+                for item in (summary.get("morning_brief") or {}).get("rows", []):
+                    self.results.add("summaries", title="朝の確認事項", text=item.get("reason"),
+                                     names=(item["name"],), at=summary["slot"], project_id=item["project_id"],
+                                     message_id=item.get("message_id"), patient_name=item["name"])
+            cursor = page.get("next_cursor")
+            if not cursor:
+                break
+
+    def _followups(self):
+        cursor = None
+        while True:
+            self._check_time()
+            page = followup_items.page(self.view, self.rooms, cursor=cursor)
+            if not page["computed"]:
+                self.results.problem("followups", "unavailable")
+                return
+            for row in page["items"]:
+                if row.get("message_id") and not self.visible_post(row["project_id"], row["message_id"]):
+                    continue
+                self.results.add("followups", title=row["title"], text=row["reason"], at=row["last_seen_at"],
+                                 names=(row["patient_name"],), patient_name=row["patient_name"],
+                                 project_id=row["project_id"], item_id=row["item_id"])
+            cursor = page.get("next_cursor")
+            if not cursor:
+                break
+
+    def _requests(self):
+        scope = scope_temp.project_filter(self.view.db, self.rooms, "r.project_id")
+        for row in self.view.db.execute(
+                "SELECT r.request_id,r.title,r.assignee,r.due_date,r.updated_at,r.status,r.project_id,"
+                "CASE WHEN m.message_id IS NULL OR m.body_state='deleted' THEN 'source_missing' "
+                "WHEN m.content_hash IS NOT r.source_hash THEN 'stale' ELSE 'unchanged' END AS source_state "
+                "FROM requests r LEFT JOIN messages m ON m.message_id=r.source_message_id AND m.project_id=r.project_id "
+                "WHERE 1" + scope + " ORDER BY r.request_id DESC"):
+            self._check_time()
+            patient = self.rooms[row["project_id"]]
+            self.results.add("requests", title=row["title"], text=row["assignee"], names=(patient,),
+                             source_state=row["source_state"],
+                             at=row["updated_at"], status=row["status"], project_id=row["project_id"],
+                             patient_name=patient, request_id=row["request_id"], due_date=row["due_date"])
+
+    def _registered(self):
+        # Do not search artifact JSON: only the current registered-data reader can decide
+        # which acquisition supersedes an earlier value or is an explicitly historical one.
+        db = self.view.db
+        if not table_exists(db, "artifacts"):
+            self.results.problem("registered", "unavailable")
+            return
+        scope = scope_temp.project_filter(db, self.rooms)
+        targets = db.execute(
+            "SELECT p.project_id, EXISTS(SELECT 1 FROM artifacts a WHERE a.kind=? AND a.project_id=p.project_id) "
+            "FROM patients p WHERE p.project_type='medical' AND typeof(p.karte_id)='integer' AND p.karte_id>0"
+            + scope + " ORDER BY p.project_id", (project_metadata_contract.ARTIFACT_KIND,))
+        for pid, acquired in targets:
+            self._check_time()
+            if not acquired:
+                self.results.problem("registered", "incomplete")
+                continue
+            data = registered_data.registered_data(db, "detail", pid, None, unfetched_items=True)
+            if data is None:
+                self.results.problem("registered", "incomplete")
+                continue
+            for record in data["records"]:
+                if record["state"] not in ("complete", "empty") or record.get("historical"):
+                    self.results.problem("registered", "incomplete")
+                dataset = record["dataset"]
+                lab = (record.get("definition") or {}).get("lab_test_item") or {}
+                for source in record["rows"]:
+                    self._check_time()
+                    row = local_chat_view._registered_row(dataset, source)
+                    label = lab.get("name") or row.get("name") or notify_views.REGISTERED_NAMES[dataset]
+                    parts = [row.get(k) for k in ("begin_date", "end_date", "issued_at", "scalar", "unit")]
+                    for k, title in (("max", "最高"), ("min", "最低"), ("left", "左"), ("right", "右")):
+                        if row.get(k) is not None:
+                            parts.append(f"{title} {row[k]}")
+                    if lab.get("unit"):
+                        parts.append(lab["unit"])
+                    parts.extend(row.get("medicines") or ())
+                    self.results.add("registered", title=label, text="　".join(str(v) for v in parts if v is not None),
+                                     names=(self.rooms[pid],), patient_name=self.rooms[pid], project_id=pid,
+                                     at=row.get("issued_at") or row.get("begin_date") or record.get("last_complete_at"),
+                                     historical=bool(record.get("historical")), dataset=dataset)
+
+    def _drugs(self):
+        # The approved dictionary also matches aliases and codes not present in its display label.
+        data = local_chat_view.drug_search(self.view, self.results.query.text)
+        if data["source"] == "none" or data["source"] == "catalog" and data.get("status") != "active":
+            self.results.problem("drugs", "unavailable")
+            return
+        for row in data["items"]:
+            name = row.get("name") or row.get("text") or ""
+            text = "　".join(v for v in (row.get("generic_name"), row.get("unit")) if v)
+            match = self.results.query.match(name, text) or (55, "alias")
+            self.results.keep("drugs", match, title=name, text=text)
+        if data.get("more"):
+            self.results.problem("drugs", "limited")
+
+    def run(self):
+        """The MCS full-text scan owns its own deadline, independent of the other sections."""
+        coverage = None
+        if self.results.wants("chat") or self.results.wants("attachment_ocr"):
+            data = local_chat_view.search_all(self.view, self.allowed, self.results.query.text, ranked=self.results)
+            coverage = data["coverage"]
+            if data.get("scan_interrupted"):
+                for key in ("chat", "attachment_ocr"):
+                    self.results.problem(key, "interrupted")
+        sources = {"rooms": self._rooms, "attachments": self._attachments, "followups": self._followups}
+        if self.resident:
+            sources["requests"] = self._requests
+        if self.results.wants("summaries") and periodic_summary_view.enabled():
+            sources["summaries"] = self._summaries
+        sources.update(registered=self._registered, drugs=self._drugs)
+        self.deadline = time.monotonic() + EXTRA_SECONDS
+        sql_deadline.stop_at(self.view.db, self.deadline)
+        try:
+            for source, collect in sources.items():
+                needs_rooms = self.results.group != "drugs" and self.results.group in sources
+                if not self.results.wants(source) and not (source == "rooms" and needs_rooms):
+                    continue
+                self.results.include(source)
+                try:
+                    self._check_time()
+                    collect()
+                except sqlite3.Error as exc:
+                    self.results.problem(source, "interrupted" if "interrupted" in str(exc).lower() else "unavailable")
+                    if source == "rooms" or not self.view.db.in_transaction:
+                        self.deadline = 0
+        finally:
+            sql_deadline.release(self.view.db)
+        return coverage
