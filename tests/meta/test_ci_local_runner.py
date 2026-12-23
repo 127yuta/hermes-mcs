@@ -20,6 +20,7 @@ SETUP = re.compile(
     r"^(pip install|python3? -m pip install|python -m pip install|uv |cd hermes-agent$|#"
     r"|python3 ci/ci_scope\.py$|python3 ci/ci_gate\.py (lint-test|macos)$"
     r'|python3 ci/hygiene_base\.py >> "\$GITHUB_OUTPUT"$'
+    r'|python3 ci/published_release\.py >> "\$GITHUB_OUTPUT"$'
     r"|gh workflow run agent-control\.yml )")
 
 

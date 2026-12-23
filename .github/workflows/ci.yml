@@ -290,9 +290,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: |
-          tag=$(gh api "repos/$GH_REPO/releases/latest" --jq 'select(.draft == false and .prerelease == false) | .tag_name' 2>/dev/null || true)
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+        run: python3 ci/published_release.py >> "$GITHUB_OUTPUT"
       # Keep the existing Python version and commands, but do not wait for the
       # long Linux suite (or let its failure hide documentation drift).
       # full-ci and main-sync dispatch on the PR branch, without github.base_ref.
