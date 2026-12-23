@@ -749,15 +749,18 @@ def _next_cloud_waits(waits, key, now, *, refused):
 
     The first refusal sets no wait, so what the pass itself settled is taken up at once. From the
     second in a row the unit waits 60 seconds, doubled each time, up to
-    ``SUMMARY_QUALITY_WAIT_MAX_S``. A count is forgotten a day after its wait ended, and only the
-    128 latest are kept."""
-    waits = {name: entry for name, entry in _valid_cloud_waits(waits).items() if now < entry[1] + 86400}
+    ``SUMMARY_QUALITY_WAIT_MAX_S``. A count is forgotten a day after its wait ended, or when it ends
+    further ahead than any wait (the clock went back). At most 128 are kept: this unit's, whose
+    count could not grow otherwise, and the latest of the others."""
+    waits = {name: entry for name, entry in _valid_cloud_waits(waits).items()
+             if entry[1] - SUMMARY_QUALITY_WAIT_MAX_S <= now < entry[1] + 86400}
     previous = waits.pop(key, None)
+    kept = dict(sorted(waits.items(), key=lambda item: item[1][1], reverse=True)[:127 if refused else 128])
     if refused:
         repeats = previous[0] + 1 if previous is not None else 0
         wait = min(60 * 2 ** min(repeats - 1, 16), SUMMARY_QUALITY_WAIT_MAX_S) if repeats else 0
-        waits[key] = [repeats, now + wait]
-    return dict(sorted(waits.items(), key=lambda item: item[1][1], reverse=True)[:128])
+        kept[key] = [repeats, now + wait]
+    return kept
 
 
 def _source_quality_hold_key(db, pid, cfg, source, chunks_sig):

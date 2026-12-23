@@ -149,12 +149,45 @@ def test_waits_grow_to_their_limit_and_are_bounded():
     assert len(kept) == 128 and f'{199:064x}' in kept and f'{0:064x}' not in kept
 
 
+def test_a_refused_unit_keeps_its_count_when_the_waits_are_full():
+    key = 'a' * 64
+    waits = {f'{n:064x}': [1, 2000.0 + n] for n in range(128)}
+    for repeats in range(3):
+        waits = state._next_cloud_waits(waits, key, 1000.0, refused=True)
+        assert waits[key][0] == repeats and len(waits) == 128
+    # Only the one that would end first made room for it.
+    assert f'{0:064x}' not in waits and all(f'{n:064x}' in waits for n in range(1, 128))
+
+
+def test_waits_left_by_a_later_clock_take_no_room():
+    key, other, limit = 'a' * 64, 'b' * 64, state.SUMMARY_QUALITY_WAIT_MAX_S
+    late = {f'{n:064x}': [3, 1000.0 + limit + 1 + n] for n in range(128)}
+    waits = {**late, other: [2, 1000.0 + limit]}
+    assert state._next_cloud_waits(waits, key, 1000.0, refused=True) == {
+        other: [2, 1000.0 + limit], key: [0, 1000.0]}
+
+
+def test_the_stored_scans_are_read_for_an_overview_wait_only(runtime, refused, monkeypatch):
+    led, _, _ = _two_sources(runtime, refused)
+    snapshot, progress, _ = readiness._pending(led.db, 1, CFG, now=runtime[1].wall)
+    read = []
+    scan_sig = state._scan_sig
+    monkeypatch.setattr(state, '_scan_sig', lambda *args, **kwargs: read.append(1) or scan_sig(*args, **kwargs))
+    scans, rescans, left = readiness._cloud_waits(CFG, snapshot, progress, runtime[1].wall)
+    assert (len(scans), rescans, left) == (1, frozenset(), frozenset())
+    assert not readiness._overview_waits(led.db, 1, CFG, snapshot, left) and not read
+    unit_key = state._cloud_wait_key(state._cloud_wait_scope(CFG, snapshot), readiness._overview_wait_unit(
+        snapshot, scan_sig(led.db, 1, source_keys=snapshot.get('source_scope'))))
+    assert readiness._overview_waits(led.db, 1, CFG, snapshot, frozenset({unit_key})) and read
+
+
 @pytest.mark.parametrize('waits', [
-    None, [], {'short': [1, 1030.0]}, {'a' * 64: [True, 1030.0]}, {'a' * 64: [1, float('inf')]},
+    None, [], {'a' * 64: None}, {'a' * 64: {'until': 1030.0}}, {'a' * 64: [-1, 1030.0]}, {'a' * 64: [True, 1030.0]}, {'a' * 64: [1, float('inf')]},
     {'a' * 64: [1]}, {'a' * 64: [1, '1030']}, {'a' * 64: [1, 1000.0 + state.SUMMARY_QUALITY_WAIT_MAX_S + 1]}])
 def test_an_unreadable_wait_or_one_from_a_later_clock_holds_nothing(waits):
     assert not state._cloud_waiting(state._valid_cloud_waits(waits), 'a' * 64, 1000.0)
-    assert state._cloud_waiting({'a' * 64: [1, 1030.0]}, 'a' * 64, 1000.0)
+    assert state._cloud_waiting(state._valid_cloud_waits({'a' * 64: [1, 1030.0]}), 'a' * 64, 1000.0)
+    assert state._valid_cloud_waits({'short': [1, 1030.0]}) == {}
 
 
 def test_a_waiting_rescan_is_no_target_and_is_kept_apart_from_the_scan(monkeypatch):
