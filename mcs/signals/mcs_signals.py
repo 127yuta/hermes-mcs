@@ -235,13 +235,20 @@ def _resolution(db, old, now, th, sig_cfg):
 
 
 def _same_evidence(old, new):
-    """Evidence equality for reopen/supersede: message-id lists compare as
-    sets, so a reordered or repeated id is not a new situation."""
+    """Ignore message-id order and repeats. For independent actions or mentions
+    of one post, ignore only order: a changed value or count is new evidence."""
     def identity(evidence):
         if not isinstance(evidence, dict):
             return evidence
-        return {k: sorted(set(v)) if k.endswith("message_ids") and isinstance(v, list)
-                and all(type(x) is int for x in v) else v for k, v in evidence.items()}
+        result = {k: sorted(set(v)) if k.endswith("message_ids") and isinstance(v, list)
+                  and all(type(x) is int for x in v) else v for k, v in evidence.items()}
+        mids = result.get("message_ids")
+        if len(result) == 2 and isinstance(mids, list) and len(mids) == 1 and type(mids[0]) is int:
+            for key in ("request_actions", "mentions"):
+                values = result.get(key)
+                if isinstance(values, list) and all(isinstance(x, str) and x for x in values):
+                    result[key] = sorted(values)
+        return result
     return identity(old) == identity(new)
 
 
@@ -526,13 +533,13 @@ def evaluate(ledger, cfg: dict, now: float | None = None,
             if key in existing and existing[key] is None:
                 continue  # unknown latest state: never reopen/notify from history
             old = existing.get(key)
+            same = old is not None and _same_evidence(old.get("evidence"), sig["evidence"])
             if old is not None and old["state"] == "dismissed":
                 counts = suppression.setdefault((sig["project_id"], sig["type"]), [0, 0])
                 counts[0] += 1
-                counts[1] += _same_evidence(old.get("evidence"), sig["evidence"])
+                counts[1] += same
             if old is None or old["state"] == "resolved" or (
-                    old["state"] == "dismissed"
-                    and not _same_evidence(old.get("evidence"), sig["evidence"])):
+                    old["state"] == "dismissed" and not same):
                 # new signal, condition returned after resolution, or a
                 # human dismissed an earlier evidence set that has since
                 # changed — a genuinely new situation, open again
@@ -547,7 +554,7 @@ def evaluate(ledger, cfg: dict, now: float | None = None,
                 newly.append((key, sig))
             elif old["state"] == "dismissed":
                 pass   # human dismissed this exact evidence — stays down
-            elif not _same_evidence(old.get("evidence"), sig["evidence"]):
+            elif not same:
                 # identity-level evidence moved on — supersede with a
                 # fresh open row preserving the original detection time
                 # (volatile context stays frozen at each detection)
