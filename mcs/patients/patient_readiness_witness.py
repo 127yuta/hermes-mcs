@@ -18,6 +18,7 @@ _FUNCTIONS = frozenset({
     'ltrim', 'max', 'min', 'nullif', 'printf', 'replace', 'round', 'rtrim',
     'substr', 'substring', 'sum', 'total', 'trim', 'typeof', 'unicode', 'upper', 'octet_length',
     'mcs_thin_fact_count',
+    '->',  # SQLite reports the JSON read operator used by version_has_nul_pred as a function.
 })
 _PRAGMAS = frozenset({'data_version', 'table_info', 'table_xinfo', 'table_list',
                       'index_list', 'index_info', 'index_xinfo', 'encoding', 'database_list'})

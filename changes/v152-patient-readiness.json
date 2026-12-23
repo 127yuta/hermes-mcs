@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "患者別のまとめが途中で止まり、通知の進み具合が分からなくなる問題を修正",
+  "summary": "保存済みの解析結果の形式を確認するときに、必要な読み取りが拒まれる問題を直しました。確認を通った結果は再利用し、新しい入力の処理が一時的に止まっても、保存済みの結果を残します。",
+  "upgrade": "追加操作は不要です。解析の対象、通知先、既読にする条件、承認の手順は変わりません。",
+  "details": [
+    "読み取りの検査では、形式の確認に使うSQLiteのJSON演算子だけを追加で許可します。保存時に読み直して値が変わっていた場合や、版の値に不正な文字を含む場合は採用しません。"
+  ],
+  "refs": [
+    "mcs/patients/patient_readiness_witness.py",
+    "mcs/core/inference_version.py",
+    "tests/patients/test_patient_readiness_witness.py"
+  ]
+}

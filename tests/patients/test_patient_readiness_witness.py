@@ -484,6 +484,21 @@ def test_non_sqlite_rows_and_changed_factory_cannot_be_sealed(dbs):
     assert not matches(result, writer)
 
 
+def test_version_check_seals_and_rejects_a_later_truncated_version(dbs):
+    import json
+    from inference_version import valid_meta_pred, VERSION_KEY
+
+    reader, writer = dbs
+    writer.execute("INSERT INTO financial VALUES (1,1,?)", (json.dumps({VERSION_KEY: "1.5"}),))
+    writer.commit()
+    sql = "SELECT " + valid_meta_pred("meta", flat=True) + " FROM financial WHERE id=?"
+    result = record(reader, sql, (1,))
+    assert matches(result, writer)
+    writer.execute("UPDATE financial SET meta=? WHERE id=1", (json.dumps({VERSION_KEY: "1.5\x00"}),))
+    writer.commit()
+    assert not matches(result, writer)
+
+
 def test_ocr_patient_scope_builtin_is_recorded_without_allowing_arbitrary_functions(dbs):
     from types import SimpleNamespace
     import time
