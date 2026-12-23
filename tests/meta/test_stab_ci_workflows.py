@@ -350,3 +350,38 @@ def test_only_the_job_without_the_code_of_main_can_write_issues():
     jobs = _jobs((ROOT / '.github/workflows/main-check.yml').read_text())
     assert [name for name, block in jobs.items() if 'issues: write' in block] == ['report']
     assert 'uses:' not in jobs['report'] and 'git ' not in jobs['report']
+
+
+@pytest.mark.parametrize('tag,source,ancestor,gate,passes,compared', [
+    ('v9.9.9', 'local', 'b' * 40, 0, True, True),
+    ('v9.9.9', 'local', 'b' * 40, 1, False, True),  # an undeclared move since the release fails main
+    ('v9.9.9', 'late', 'b' * 40, 1, False, True),   # published after checkout
+    ('v9.9.9', 'missing', 'b' * 40, 1, True, False),
+    ('', 'none', 'b' * 40, 1, True, False),          # no release: warn without opening an issue
+    ('v9.9.9', 'local', '', 0, False, False),       # no common ancestor must fail
+])
+def test_main_check_compares_the_approval_fingerprint_with_the_release(
+        tmp_path, tag, source, ancestor, gate, passes, compared):
+    block = _jobs((ROOT / '.github/workflows/main-check.yml').read_text())['static']
+    assert 'fetch-depth: 0' in block
+    step = block.split('- name: approval fingerprint since the published release\n')[1]
+    script = textwrap.dedent(re.search(r'^        run: \|\n((?:          .*\n?|\n)+)', step, re.M)[1])
+    for name, body in {
+            'python3': 'case "$1" in ci/published_release.py) echo "tag=$TAG";; '
+                       'ci/meaning_contract_gate.py) echo "$2 $3" > "$CALLS"; exit "$GATE";; *) exit 9;; esac',
+            'git': 'case "$*" in "show-ref --verify --quiet refs/tags/$TAG") [ "$SOURCE" = local ];; '
+                   '"fetch --no-tags origin refs/tags/$TAG:refs/tags/$TAG") touch "$CALLS.fetch"; [ "$SOURCE" = late ];; '
+                   '"merge-base refs/tags/$TAG HEAD") [ -n "$ANCESTOR" ] && echo "$ANCESTOR";; *) exit 9;; esac'}.items():
+        (tmp_path / name).write_text(f'#!/bin/sh\n{body}\n')
+        (tmp_path / name).chmod(0o755)
+    calls = tmp_path / 'calls'
+    # GitHub runs a step without `shell:` as `bash -e`
+    result = subprocess.run(['bash', '-e', '-c', script], capture_output=True, text=True, env={
+        'PATH': f'{tmp_path}:{os.environ["PATH"]}', 'TAG': tag, 'ANCESTOR': ancestor, 'GATE': str(gate),
+        'CALLS': str(calls), 'SOURCE': source})
+    assert (result.returncode == 0) is passes
+    assert calls.exists() is compared
+    assert calls.with_suffix('.fetch').exists() is (source in ('late', 'missing'))
+    if compared:
+        assert calls.read_text().strip() == ancestor + ' --since-release'
+    assert ('::warning::' in result.stdout) is (not tag or source == 'missing')
