@@ -493,6 +493,8 @@ def _recorded_source_sigs(db, pid, meta, snapshot, *, cfg=None):
     signature: what the overview read cannot be told from them."""
     if meta.get("source_sig") == snapshot["source_sig"]:
         return {}
+    from extract_llm import retained_scan_input_matches
+
     by_key = {context_plan.source_key(source): source for source in snapshot["sources"]}
     found, scan_ids, current = {}, {}, set()
     with closing(db.execute("SELECT artifact_id,message_id,content,meta FROM artifacts WHERE kind=? AND project_id=? AND "
@@ -520,7 +522,8 @@ def _recorded_source_sigs(db, pid, meta, snapshot, *, cfg=None):
         if len(sigs) != 1 or key in current:
             continue
         _scan_check(db)
-        candidate = context_queries.retained_scan_signature(db, by_key[key], cfg, scan_id=scan_ids[key])
+        candidate = context_queries.retained_scan_signature(db, by_key[key], cfg, scan_id=scan_ids[key],
+                                                            input_matches=retained_scan_input_matches)
         if candidate in sigs:
             recorded[key] = candidate
     return recorded

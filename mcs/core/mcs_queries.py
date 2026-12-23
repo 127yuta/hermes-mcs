@@ -1457,13 +1457,14 @@ def _context_extractions(db, pid, mid):
     return extractions
 
 
-def retained_scan_signature(db, source, cfg, *, scan_id):
+def retained_scan_signature(db, source, cfg, *, scan_id, input_matches):
     """Check the original scan input with one retained extraction, for display only.
 
     Do not adopt the old row or return its contents. All other inputs, including
     the current semantic summary and any v4 context, must still reproduce the scan.
+    ``input_matches`` is the extraction area's check of that retained row; the caller
+    supplies it so this reader does not depend on the extraction pipeline.
     """
-    import extract_llm
     from patient_context_plan import source_signature
 
     mid = source["message_id"]
@@ -1475,8 +1476,8 @@ def retained_scan_signature(db, source, cfg, *, scan_id):
         content, meta = strict_json(retained["content"]), strict_json(retained["meta"])
     except (ValueError, TypeError, RecursionError):
         return None
-    if (not isinstance(content, dict) or not isinstance(meta, dict) or not extract_llm.retained_scan_input_matches(
-            db, source["project_id"], mid, retained, content, meta)):
+    if (not isinstance(content, dict) or not isinstance(meta, dict)
+            or not input_matches(db, source["project_id"], mid, retained, content, meta)):
         return None
     current = [r for r in rows if r["kind"] != "extract_llm"]
     by_kind = extraction_kind_map(current, source["content_hash"], db=db, material=True, allow_partial=True)

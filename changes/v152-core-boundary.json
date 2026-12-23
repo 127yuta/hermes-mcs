@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "患者記録の共通の読取りが抽出処理に直接依存しないように整理",
+  "summary": "患者の概況と全体検索の表示は変わりません。抽出方法を更新した直後に概況を表示し続けるための照合を、患者概況の側から渡す形にしました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "mcs_queries が extract_llm_progress を読むのをやめ、旧い抽出結果を照合する関数を patient_context_refresh_sources から渡す。照合の条件は変わらない。",
+    "全体検索が使うエラーコード block_size_must_be_positive を登録する。保存済みの解析結果とその承認は変わらない。"
+  ],
+  "refs": [
+    "mcs/core/mcs_queries.py",
+    "mcs/patients/patient_context_refresh_sources.py",
+    "mcs/core/error_codes.py"
+  ],
+  "meaning_contract": "unchanged"
+}
