@@ -1024,17 +1024,19 @@ _EMPTY = {'done': 0, 'deferred': 0, 'selected': 0}
 
 
 @pytest.mark.parametrize('results,expected', [
-    ([_LASTING] * 9, [2, 4, 8, 16, 32, 64, 128, 256, 300]),
-    ([_LASTING, _HELD] * 4 + [_HELD], [2, 4, 8, 16, 32, 64, 128, 256, 300]),
-    ([_FIXED, _HELD] * 4 + [_FIXED], [2, 4, 8, 16, 32, 64, 128, 256, 300]),
+    ([_HELD] * 9, [2, 4, 8, 16, 32, 64, 128, 256, 300]),
+    ([_LASTING] * 6, [2, 4, 8, 16, 30, 30]),                     # another row may still be served
+    ([_FIXED] * 6, [2, 4, 8, 16, 30, 30]),
+    ([_LASTING, _HELD] * 4 + [_HELD], [2, 4, 8, 16, 30, 30, 30, 30, 60]),
+    ([{**_HELD, 'cloud_selection_incomplete': True}] * 6, [2, 4, 8, 16, 30, 30]),
     ([_MOVES] * 6, [2, 4, 8, 16, 30, 30]),
     ([_DAILY] * 6, [2, 4, 8, 16, 30, 30]),                       # clears by itself: the ordinary cap
-    ([_LASTING] * 6 + [_EMPTY, _LASTING], [2, 4, 8, 16, 32, 64, 128, 128]),
-    ([_LASTING] * 6 + [_DAILY, _DAILY], [2, 4, 8, 16, 32, 64, 30, 30]),
-    ([_LASTING] * 6 + [{'done': 1}, _LASTING], [2, 4, 8, 16, 32, 64, 2]),
-    ([{**_LASTING, 'deferred': 2}] * 6, [2, 4, 8, 16, 30, 30]),  # another row waits on something else
+    ([_HELD] * 6 + [_EMPTY, _HELD], [2, 4, 8, 16, 32, 64, 128, 128]),
+    ([_HELD] * 6 + [_DAILY, _DAILY], [2, 4, 8, 16, 32, 64, 30, 30]),
+    ([_HELD] * 6 + [_LASTING, _LASTING], [2, 4, 8, 16, 32, 64, 30, 30]),
+    ([_HELD] * 6 + [{'done': 1}, _HELD], [2, 4, 8, 16, 32, 64, 2]),
 ])
-def test_only_lasting_send_stops_lengthen_the_idle_wait(carry_worker, monkeypatch, capsys, results, expected):
+def test_only_held_rows_left_lengthen_the_idle_wait(carry_worker, monkeypatch, capsys, results, expected):
     import extract_llm
     import semantic_drain
     state, _ = carry_worker
