@@ -1,0 +1,14 @@
+{
+  "category": "changed",
+  "title": "廃止した無人の自動更新を止める内部関数を削除",
+  "summary": "利用者の操作、画面、更新の動作は変わりません。v1.5.2 で廃止した無人の自動更新（update.mode=auto）を止めるためだけに残り、テスト以外から呼ばれていなかった legacy_auto_blocked と legacy_auto_blocked_at を削除しました。",
+  "upgrade": "追加操作は不要です。設定に update.mode=auto が残っていても、これまでどおり通知のみ（notify）として扱います。",
+  "details": [
+    "release_auto_status.py の legacy_auto_blocked・legacy_auto_blocked_at を削除し、説明文から旧記述を取り除いた。",
+    "破損した状態ファイルを正常扱いしない確認は status_dto のテストとして残した。"
+  ],
+  "refs": [
+    "#1392",
+    "mcs/ops/update/release_auto_status.py"
+  ]
+}
