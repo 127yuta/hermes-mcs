@@ -54,9 +54,11 @@ def scan_dirty_projects(ledger, *, now=None, cfg=None, deadline=None, start_id=N
     """Judge every patient once, all at one read snapshot.
 
     Clean is valid at the observed snapshot, not after its release: a commit made
-    meanwhile is judged by the next scan, except a rollup that was removed or expired,
-    which is dirty at once so no patient waits without one. Rebuild's
-    independent source validation remains mandatory before publishing results.
+    meanwhile is judged at the patient's next check. That is the next scan, or a later
+    one while the deadline cuts scans short and the cursor reaches other patients first.
+    A scan that completes also marks a rollup removed or expired meanwhile dirty at once,
+    so no patient waits without one. Rebuild's independent source validation remains
+    mandatory before publishing results.
     """
     db = ledger.db
     version = db.execute("PRAGMA data_version").fetchone()[0]
@@ -92,7 +94,7 @@ def scan_dirty_projects(ledger, *, now=None, cfg=None, deadline=None, start_id=N
         except sqlite3.OperationalError as error:
             if not rollup_builder._invalid_sqlite_text(error):
                 raise
-            return set()  # The full check isolates corrupt input per patient.
+            return set()  # Skip this batch; the per-patient check, now or next scan, isolates the row.
 
     def hold_moved_patients():
         """Hold patients added or removed since the snapshot; return every id seen."""
@@ -163,7 +165,9 @@ def scan_dirty_projects(ledger, *, now=None, cfg=None, deadline=None, start_id=N
 
     candidates = hold_moved_patients()
     clean = [pid for pid in ids if pid not in dirty and pid not in unknown]
-    dirty.update(expired(clean, rollup_source_pages.time.time() if now is None else now))
+    released_now = rollup_source_pages.time.time() if now is None else now
+    for offset in range(0, len(clean), _EXPIRY_BATCH):
+        dirty.update(expired(clean[offset:offset + _EXPIRY_BATCH], released_now))
     return result(candidates)
 
 
