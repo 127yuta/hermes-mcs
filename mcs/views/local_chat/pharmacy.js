@@ -356,7 +356,7 @@ hc.modules.pharmacy = {
       default: return "";
     }
   },
-  checkHelp(module) {return `${module.label}の回数と間隔は、期間内の予定・実施と期間初日の登録内容に基づく目安です。週は月曜日から数えます。`;},
+  checkHelp(module) {return `${module.label}の回数と間隔は、期間内の予定・実施と期間初日の登録内容に基づく目安です。職員の週の回数と、医療保険の患者の週の回数は日曜〜土曜で数えます。保険が医療以外か未登録の「回数の例外」の患者は、月曜〜日曜で数えます。期間の端にかかる週は、期間内の訪問だけを数えます。月をまたぐ週は、期間を広げて確かめてください。`;},
   // The register section: prescriptions as rows that open to their edit form, newest first.
   patient(patientId, current, readPart = api) {
     const previsit = previsitReview(patientId, current, readPart);

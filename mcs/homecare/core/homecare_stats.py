@@ -6,6 +6,7 @@
 import datetime
 
 import homecare_locations as locations
+import homecare_records as records
 import homecare_statistics
 import homecare_tasks
 import homecare_visits as visits
@@ -15,8 +16,9 @@ def _table_exists(db, name):
     return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
 
 
-def _week_start(day):
-    return (day - datetime.timedelta(days=day.weekday())).isoformat()
+def _week(day, first_day=0):
+    start = records.week_start(day, first_day)
+    return start, (datetime.date.fromisoformat(start) + datetime.timedelta(days=6)).isoformat()
 
 
 def _month_bounds(day):
@@ -33,8 +35,7 @@ def _scalar(db, sql, params=()):
 def _visit_stats(db, today):
     """今日・今週・今月の訪問の数。状態別・種類別・緊急と取消しの分。"""
     day = today.isoformat()
-    week_start = _week_start(today)
-    week_end = (datetime.date.fromisoformat(week_start) + datetime.timedelta(days=6)).isoformat()
+    week_start, week_end = _week(today)
     month_start, month_end = _month_bounds(today)
     # 週は月をまたぎ得るので、月と週の和の範囲で読んでからそれぞれに分ける
     rows = db.execute(
@@ -70,61 +71,51 @@ def _visit_stats(db, today):
     }
 
 
-def _weekly_counting_kinds(registry):
-    """モジュールの visit_counting 契約から週次計上の対象種類を集める。"""
-    kinds = set()
-    if registry is None:
-        return kinds
+def _weekly_guides(registry):
+    """モジュールの宣言から、週の始まりの曜日ごとに週次計上の対象種類を集める。"""
+    guides = {}
     for module in getattr(registry, "modules", ()):
-        counting = getattr(module, "visit_counting", None) or {}
-        for group, members in counting.items():
-            if "weekly" in group:
-                kinds.update(members)
-    return kinds
+        kinds = {kind for group, members in module.visit_counting.items() if "weekly" in group for kind in members}
+        if kinds:
+            guides.setdefault(module.week_first_day, set()).update(kinds)
+    return guides
+
+
+def _staff_counts(db, week, kinds=()):
+    """1週間の実施と予定の職員ごとの件数。同一 round_id（施設巡回）は1件にまとめる。"""
+    only = f"AND kind IN ({','.join('?' for _ in kinds)}) " if kinds else ""
+    return {row["staff_id"]: row["c"] for row in db.execute(
+        "SELECT staff_id, COUNT(DISTINCT CASE WHEN round_id IS NOT NULL "
+        "THEN 'r:' || round_id ELSE 'v:' || visit_id END) AS c "
+        f"FROM {visits.CARE_VISITS} WHERE visit_date>=? AND visit_date<=? AND status IN ('planned','done') "
+        f"{only}GROUP BY staff_id", (*week, *sorted(kinds)))}
 
 
 def _staff_load(db, registry, today):
     """職員ごとの今週の件数と稼働の目安。週40回の確認の目安は請求の判断ではない。
 
     件数は週の残りに入っている予定も数える — 負荷の確認は週の途中でこそ意味がある。
-    同一 round_id（施設巡回）は1件にまとめて集計する。
+    稼働の目安は月曜〜日曜、週40回の確認はモジュールが宣言した週で数える（#1342）。
     """
-    week_start = _week_start(today)
-    week_end = (datetime.date.fromisoformat(week_start) + datetime.timedelta(days=6)).isoformat()
+    counts = _staff_counts(db, _week(today))
+    guides = [(_week(today, first_day), kinds) for first_day, kinds in sorted(_weekly_guides(registry).items())]
+    guides = guides or [(_week(today), set())]
+    guide_counts = [_staff_counts(db, week, kinds) for week, kinds in guides]
     out = []
-    counts = {}
-    for row in db.execute(
-            "SELECT staff_id, COUNT(DISTINCT CASE WHEN round_id IS NOT NULL "
-            "THEN 'r:' || round_id ELSE 'v:' || visit_id END) AS c "
-            f"FROM {visits.CARE_VISITS} WHERE visit_date>=? AND visit_date<=? AND status IN ('planned','done') "
-            "GROUP BY staff_id",
-            (week_start, week_end)):
-        counts[row["staff_id"]] = row["c"]
-    weekly_kinds = _weekly_counting_kinds(registry)
-    guide_counts = counts
-    if weekly_kinds:
-        marks = ",".join("?" for _ in weekly_kinds)
-        guide_counts = {}
-        for row in db.execute(
-                "SELECT staff_id, COUNT(DISTINCT CASE WHEN round_id IS NOT NULL "
-                "THEN 'r:' || round_id ELSE 'v:' || visit_id END) AS c "
-                f"FROM {visits.CARE_VISITS} WHERE visit_date>=? AND visit_date<=? AND status IN ('planned','done') "
-                f"AND kind IN ({marks}) GROUP BY staff_id",
-                (week_start, week_end, *sorted(weekly_kinds))):
-            guide_counts[row["staff_id"]] = row["c"]
     over_weekly = []
     for staff in db.execute("SELECT staff_id,name FROM staff WHERE active=1 ORDER BY name"):
         availability = db.execute("SELECT weekdays,daily_target FROM staff_availability WHERE staff_id=?",
                                   (staff["staff_id"],)).fetchone()
         weekdays = len([d for d in (availability["weekdays"] if availability else "0,1,2,3,4").split(",") if d != ""])
         target_day = availability["daily_target"] if availability else 8
-        week_count = counts.get(staff["staff_id"], 0)
-        guide_count = guide_counts.get(staff["staff_id"], 0)
-        out.append({"staff_id": staff["staff_id"], "name": staff["name"], "week_count": week_count,
+        out.append({"staff_id": staff["staff_id"], "name": staff["name"], "week_count": counts.get(staff["staff_id"], 0),
                     "week_target": weekdays * target_day})
-        if guide_count > 40:
-            over_weekly.append({"staff_id": staff["staff_id"], "name": staff["name"], "week_count": guide_count})
-    return {"items": out, "weekly_guide_kinds": sorted(weekly_kinds), "over_weekly_guide": over_weekly,
+        for counted in guide_counts:
+            if counted.get(staff["staff_id"], 0) > 40:
+                over_weekly.append({"staff_id": staff["staff_id"], "name": staff["name"],
+                                    "week_count": counted[staff["staff_id"]]})
+    return {"items": out, "weekly_guide_kinds": sorted(kind for _, kinds in guides for kind in kinds),
+            "weekly_guide_periods": [list(week) for week, _ in guides], "over_weekly_guide": over_weekly,
             "note": "週40回は目安の確認で、請求や算定の判断ではありません"}
 
 

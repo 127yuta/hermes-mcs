@@ -58,6 +58,11 @@ def month_bounds(year_month):
     return first.isoformat(), (following - timedelta(days=1)).isoformat()
 
 
+def week_start(day, first_day=0):
+    """The first ``YYYY-MM-DD`` of the week holding ``day`` (a date); ``first_day`` is numbered as ``weekday()``."""
+    return date.fromordinal(max(1, day.toordinal() - (day.weekday() - first_day) % 7)).isoformat()
+
+
 def clock_time(value):
     """True for an ``HH:MM`` wall-clock time from 00:00 to 23:59."""
     return isinstance(value, str) and bool(_CLOCK.fullmatch(value))

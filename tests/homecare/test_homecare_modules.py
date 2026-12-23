@@ -178,6 +178,12 @@ def test_the_system_audit_writes_only_the_kinds_its_actor_declares(db):
         homecare_modules.Module("nursing", "合成職種", system_actors={"nursing.job": homecare_modules.SystemActor("合成", ())})
 
 
+@pytest.mark.parametrize("first_day", [-1, 7, "6", True])
+def test_a_module_week_starts_on_a_weekday(first_day):
+    with pytest.raises(ValueError, match="starts on no weekday"):
+        homecare_modules.Module("synthetic", "合成", week_first_day=first_day)
+
+
 def test_a_staff_audit_row_never_carries_a_system_code(db):
     me = first_staff(db)
     for actor in ("core.import", None, True, 1.0):

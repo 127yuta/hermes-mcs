@@ -98,6 +98,8 @@ class Module:
     statistics: object = None
     # These errands need an explicitly arranged destination. Do not assume the patient's usual address.
     manual_destinations: tuple[str, ...] = ()
+    # Keep all existing positional fields stable. The fee rules set the first weekday (date.weekday(), #1342).
+    week_first_day: int = 0
 
     def __post_init__(self):
         if not _NAME.match(self.name):
@@ -113,6 +115,8 @@ class Module:
         for code in self.unavailable_events:
             if not code.startswith(self.name + "."):
                 raise ValueError(f"{self.name} declares a code outside its namespace: {code}")
+        if type(self.week_first_day) is not int or not 0 <= self.week_first_day <= 6:
+            raise ValueError(f"{self.name} declares a week that starts on no weekday")
         if not set(self.manual_destinations) <= set(self.visit_kinds):
             raise ValueError("unknown manual destination kind")
         if not set(self.unavailable_events) <= set(self.event_kinds):

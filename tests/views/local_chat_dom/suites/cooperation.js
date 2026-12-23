@@ -221,6 +221,7 @@ async function checkModuleCheckRules() {
       return;
     }
     assert.equal(explain("pharmacy_weekly_limit"), `${run('dayLabel("2026-01-12")')}からの週に期間内で3件 ・ 目安 2件`);
+    assert.match(run('hc.modules.pharmacy.checkHelp({label: "薬局"})'), /医療保険の患者の週の回数は日曜〜土曜[\s\S]*期間内の訪問だけを数えます/);
     assert.equal(explain("pharmacy_no_coverage"), "期間の初日の保険の別が分からず、訪問間隔を判定できません。");
     assert.equal(explain("pharmacy_spacing_medical_weekly"), "週1回までが目安です。");
     assert.equal(explain("pharmacy_spacing_exception"), "週2回までが目安です。");

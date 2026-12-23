@@ -34,6 +34,7 @@ MODULE = Module(
                                          "pharmacy.multi_staff", "pharmacy.transition_initial", "pharmacy.online",
                                          "pharmacy.leftover_check"),
                     "pharmacy.weekly": ("pharmacy.home_visit",)},
+    week_first_day=6,  # 調剤報酬の「週」は日曜〜土曜（保医発0305第6号 別添3 通則9。令和8年度）
     event_kinds={"pharmacy.counter_shift": "店内の調剤当番", **TASKS, "pharmacy.task.collection": "集金"},
     unavailable_events=("pharmacy.counter_shift", *TASKS),
     importers={"pharmacy.cooperation_import": "在宅協力薬局のMCS取込"},
