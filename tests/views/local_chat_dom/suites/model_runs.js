@@ -411,8 +411,10 @@ async function checkLLMStatus() {
     assert.match(content(display(uncapped)), /費用上限がなく自動送信を停止.*日 上限なし.*月 上限なし/s);
     assert.match(content(display({...uncapped, state: "on", providers: ["openai"]})), /送信対象あり.*OpenAI.*月 上限なし/s);
     assert.match(content(display({state: "no_key", providers: []})), /利用可能なキーなし/);
-    assert.match(content(display({state: "unavailable", providers: [], continuing: ["openai"]})),
-      /新規送信先なし.*開始時の送信先を継続.*OpenAI/s);
+    assert.match(content(display({state: "on", providers: ["anthropic"], continuing: ["openai"]})),
+      /Anthropic.*開始時の送信先を継続.*OpenAI/s);
+    assert.match(content(display({state: "unavailable", providers: [], in_flight_only: ["openai"]})),
+      /新規送信先なし.*再開は停止.*実行中の処理に限り.*OpenAI/s);
     box.querySelector("details").open = true;
     report = {at, local: {at, counts, partial: true}, cloud: null, stops: null, keys: {}, policy: null};
     await update.onclick();

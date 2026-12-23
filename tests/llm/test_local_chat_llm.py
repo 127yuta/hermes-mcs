@@ -127,18 +127,21 @@ def test_semantic_route_requires_an_enabled_mode_and_shared_scope(semantic, coun
 
 
 @pytest.mark.parametrize("scope,expected", [({}, None), ({"project_ids": [41]}, 1)])
-def test_continuation_uses_its_own_provider_when_the_new_one_has_no_key(scope, expected):
+def test_missing_current_key_blocks_resume_but_allows_a_running_unit_to_check_its_pin(scope, expected):
     review = {"state": "not_required", "auto_enable": True}
     cfg = {"cloud_llm": {"provider": "anthropic", **scope}}
     result = cloud.destinations(cfg, {"openai"}, review, NOW)
-    assert result["providers"] == [] and result["continuing"] == ["openai"]
+    assert result["providers"] == result["continuing"] == []
+    assert result["in_flight_only"] == ["openai"]
     assert result["scope_count"] == expected
     denied = {"state": "acknowledged", "acknowledged": {"services": ["anthropic"]}}
-    assert cloud.destinations(cfg, {"openai"}, denied, NOW)["continuing"] == []
+    blocked = cloud.destinations(cfg, {"openai"}, denied, NOW)
+    assert blocked["continuing"] == blocked["in_flight_only"] == []
     for stop in ({"mode": "off"}, {"daily_cost_limit_usd": 0}, {"project_ids": []},
                  {"routes": ["reextract"]}, {"mode": "shadow", "project_ids": [41]}):
         stopped = {"cloud_llm": {**cfg["cloud_llm"], **stop}}
-        assert cloud.destinations(stopped, {"openai"}, review, NOW)["continuing"] == []
+        blocked = cloud.destinations(stopped, {"openai"}, review, NOW)
+        assert blocked["continuing"] == blocked["in_flight_only"] == []
 
 
 def test_missing_cost_limit_is_a_send_stop_and_not_an_unreadable_configuration():
@@ -166,6 +169,7 @@ def test_preview_respects_zero_limits_backlog_only_and_continuing_contexts():
     assert preview["providers"] == ["anthropic"] and preview["routes"] == ["reextract"]
     pinned = cloud.destinations({"cloud_llm": {"provider": "anthropic"}}, both, review, NOW)
     assert pinned["providers"] == ["anthropic"] and pinned["continuing"] == ["openai"]
+    assert pinned["in_flight_only"] == []
 
 
 @pytest.mark.parametrize("denied", ["room", "readonly", "viewer", "staff", "home", "snapshot", "log", "audit", "query"])

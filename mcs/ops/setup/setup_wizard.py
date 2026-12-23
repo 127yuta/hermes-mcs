@@ -1157,7 +1157,8 @@ def _preview_cloud_transfers(cfg, key_presence, transfer_status, semantic, shown
                "window_history_unverified": "期間予算の使用額を確認できません"}.get(plan["stop"])
     destinations = "・".join(provider_registry.display_name(name) for name in offered)
     context = plan["context"]
-    if (planned or plan["continuing"]) and period == "not_started":
+    previous_providers = plan["continuing"] or plan["in_flight_only"]
+    if (planned or previous_providers) and period == "not_started":
         _tell(f"  外部AIの送信期間は {shown(cloud['window_start'])} からです。それまでは送信しません。")
     if context and offered:
         _tell(f"  外部AI追加処理: {cloud['mode']} / 対象 {cloud_scope}。新しく始める患者コンテキストの作成・更新と同じコンテキストの品質修復で、"
@@ -1173,15 +1174,18 @@ def _preview_cloud_transfers(cfg, key_presence, transfer_status, semantic, shown
               + external_transfer.hold_message(provider_registry.display_name(
                                                    cloud_held, provider_registry.display_name(provider_registry.DEFAULT_PROVIDER)),
                                                transfer_status()))
-    elif plan["continuing"]:
+    elif plan["in_flight_only"]:
         _tell("  外部AI追加処理: 患者コンテキストの新規処理では送信しません。")
     else:
         reason = ("この設定では外部へ送りません" if cloud["mode"] in ("off", "dry_run")
                   else "選択したサービスのキーを確認できないため、現在は外部へ送りません")
         _tell(f"  外部AI追加処理: {cloud['mode']} / {reason}。")
-    if plan["continuing"]:
-        previous = "・".join(provider_registry.display_name(name) for name in plan["continuing"])
-        _tell(f"  処理途中の患者コンテキストは、開始時の提供元が{previous}なら、施設の許可と費用上限の範囲で、"
+    if previous_providers:
+        previous = "・".join(provider_registry.display_name(name) for name in previous_providers)
+        subject = "処理途中の患者コンテキストは"
+        if plan["in_flight_only"]:
+            subject = "次の処理回でクラウド送信は再開しません。すでに実行中の患者コンテキストに限り"
+        _tell(f"  {subject}、開始時の提供元が{previous}なら、施設の許可と費用上限の範囲で、"
               "引き続きその提供元に患者名を含む投稿本文・参考文脈を匿名化せず送信する場合があります。")
     open_windows = [f"{label} {cloud[key]} まで" if key in cloud else f"{label}（期限なし）"
                     for label, key, route in (("保存済み投稿の再抽出", "reextract_backlog_until", "reextract"),

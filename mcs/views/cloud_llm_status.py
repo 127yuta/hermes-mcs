@@ -37,16 +37,16 @@ def transfer_plan(cfg, settings, key_present, transfer_status, *, semantic, now=
     planned = active and not stop and count != 0
     offered = cloud_policy.offered_providers(cfg, funded, transfer_status) if planned else ()
     context = planned and "patient_context" in settings["routes"]
-    continuing = []
-    # A patient already in progress keeps its provider. The service for *new* work may
-    # have lost its key or approval since then. Evaluate each possible pin independently.
+    pinned_providers = []
+    # A running unit checks its pin in _UnitGuard. Starting another refresh unit
+    # (including a resume) must first pass cloud_route_mode for the current service.
     if not stop and "patient_context" in settings["routes"]:
         for name in PROVIDERS:
             if name in offered or not cloud_policy.provider_permitted(settings, name, funded, transfer_status()):
                 continue
             pinned, errors, _ = cloud_policy.select_settings(cfg, funded, transfer_status, pinned=name)
             if not errors and pinned["mode"] == "on" and _scope_count(pinned) != 0:
-                continuing.append(name)
+                pinned_providers.append(name)
                 # With an implicit scope the disabled new-work view has an empty project
                 # list, even if the enabled pinned view would cover all rooms.
                 if not planned:
@@ -64,7 +64,8 @@ def transfer_plan(cfg, settings, key_present, transfer_status, *, semantic, now=
                 and cloud_policy.semantic_backlog_window(cfg, now=now)):
             backlog.append("semantic_backlog")
     return {"period": period, "stop": stop, "active": active, "planned": planned, "context": context,
-            "offered": offered, "continuing": continuing, "backlog": backlog, "count": count,
+            "offered": offered, "continuing": pinned_providers if context else [],
+            "in_flight_only": [] if context else pinned_providers, "backlog": backlog, "count": count,
             "semantic_count": semantic_count if "semantic_backlog" in backlog else None}
 
 
@@ -104,7 +105,8 @@ def destinations(cfg, present, review, now):
     else:
         state = mode
     return {"state": state, "providers": list(plan["offered"]) if routes else [],
-            "continuing": plan["continuing"], "routes": routes, "provider_budgets": settings["provider_budgets"],
+            "continuing": plan["continuing"], "in_flight_only": plan["in_flight_only"],
+            "routes": routes, "provider_budgets": settings["provider_budgets"],
             "scope_count": plan["count"], "excluded_count": len(excluded),
             "semantic_count": plan["semantic_count"],
             "daily_usd": settings["daily_cost_limit_usd"], "monthly_usd": settings["monthly_cost_limit_usd"],
