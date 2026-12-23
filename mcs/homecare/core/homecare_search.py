@@ -111,8 +111,8 @@ class LedgerSearch:
         if not text:
             return
         query = self.results.query
-        match = query.match(title, text, names=(row["patient_name"], row["patient_kana"]))
-        if match and match[1] != "name":
+        match = query.match_detail(title, text, row["patient_name"], row["patient_kana"])
+        if match:
             self.results.keep("profiles", match, title=title, text=text, at=row["updated_at"], section=section,
                               patient_id=row["patient_id"], patient_name=row["patient_name"])
 

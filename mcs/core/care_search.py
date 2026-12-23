@@ -90,6 +90,14 @@ class Query:
         self.kana = tuple(map(patient_name_key, self.terms))
         self.name = "".join(self.kana)
 
+    def match_detail(self, title, text, *names):
+        """A full patient name is not a request for every chart detail, even when a name part
+        also happens to match a unit, condition or field label."""
+        if any(self.name == patient_name_key(name) for name in names):
+            return None
+        match = self.match(title, text, names=names)
+        return match if match and match[1] != "name" else None
+
     def match(self, title, text, *, names=(), ids=(), identity=False):
         """Return a score and its explanation, or None. Identity numbers are exact matches only."""
         numbers = {str(n) for n in ids if n is not None}

@@ -473,6 +473,10 @@ button.chip-urgent:hover { background: #82241d; }
 .table-wrap .rows thead th { background: var(--bg-soft); color: var(--ink-2); position: sticky; top: 0; z-index: 2; }
 .table-wrap .rows :is(td, th) { padding: 8px; font-size: var(--fs-sm); }
 .table-wrap .rows tbody :is(td, th) { color: var(--ink); }
+.registered .table-wrap .rows tbody .registered-match > :is(td, th) { background: var(--accent-soft); color: var(--accent-ink); font-weight: 650; }
+.registered-row-title { display: block; max-inline-size: 22rem; margin-top: 2px; font-size: var(--fs-xs); white-space: normal; overflow-wrap: anywhere; }
+.registered .registered-match > th { box-shadow: inset 3px 0 var(--accent); }
+.registered .registered-match:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
 .table-wrap .rows tbody th { border-bottom-color: var(--line); vertical-align: top; font-weight: 500; white-space: normal; overflow-wrap: anywhere; }
 .table-wrap .measurements td { font-size: var(--fs); }
 .table-wrap .measurements :is(td, th):not(:first-child) { text-align: right; white-space: nowrap; min-width: 3.4rem; }

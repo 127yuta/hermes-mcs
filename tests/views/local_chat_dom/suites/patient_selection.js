@@ -580,6 +580,29 @@ async function checkMcsData() {
   assert.ok(find(listed, node => node.tagName === "table"));
   assert.match(listedText, /理由: MCS がエラーを返しました/); assert.match(listedText, /理由: 理由を判別できません/);
   assert.doesNotMatch(listedText, /http_error|synthetic_new_reason|理由コード/);
+  const regTarget = {dataset: "observation_values", index: 4, row: 201, project: 101, generation: "fixture", match: 201};
+  const regData = {snapshot: {generation_id: "fixture"}, dataset_index: 4, row_start: 200, collection_enabled: true,
+    datasets: [{dataset: "observation_values", label: "合成の測定値", state: "stale", historical: true,
+      item: {name: "合成項目", unit: "単位"}, rows_total: 415, rows: [
+        {issued_at: "2026-10-02", scalar: 29}, {issued_at: "2026-10-01", scalar: 30}]}]};
+  const matches = run("sameRegisteredRow");
+  assert.ok(matches(regTarget, regData, 101));
+  for (const change of [{project: 102}, {generation: "old"}, {index: 2}, {row: 199}, {row: 202}, {dataset: "observation_items"}]) {
+    assert.ok(!matches({...regTarget, ...change}, regData, 101));
+  }
+  const turns = [];
+  const slice = run("renderRegistered")(regData, target => turns.push(target), regTarget);
+  const chosen = slice.querySelector("tbody").children[1];
+  assert.ok(chosen.classList.contains("registered-match"));
+  assert.equal(chosen.getAttribute("aria-current"), "true");
+  assert.ok(!slice.querySelector("tbody").children[0].classList.contains("registered-match"));
+  assert.match(content(chosen), /合成項目 · 単位 · 過去の記録[\s\S]*30/);
+  assert.doesNotMatch(content(chosen), /2026-10-02/);
+  const press = label => find(slice, node => node.tagName === "button" && node.textContent.includes(label)).onclick();
+  press("一致した行へ");
+  assert.equal(document.activeElement, chosen);
+  press("前のページ"); press("次のページ"); press("全項目に戻る");
+  assert.deepEqual(turns.map(t => t && [t.row, t.index, t.match]), [[199, 4, 201], [202, 4, 201], null]);
   // 10. The open patient is remembered by #project=N and found even off the first page.
   sandbox.location.hash = "#project=205";
   run("state.patients = [{project_id: 1}]");

@@ -136,9 +136,8 @@ def search(view, rooms, results, check, visible_post):
                 results.problem(source, problem)
             for row in records:
                 check()
-                match = results.query.match(row.title, row.text, names=(rooms[pid],))
-                # A name alone must not list every finding on a chart.
-                if not match or match[1] == "name":
+                match = results.query.match_detail(row.title, row.text, rooms[pid])
+                if not match:
                     continue
                 mid = row.message
                 if mid is not None and (type(mid) is not int or not 0 < mid < 2**63 or not visible_post(pid, mid)):

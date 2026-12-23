@@ -1,5 +1,6 @@
 """Synthetic end-to-end checks of the grouped search read. No HTTP server or platform services."""
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 from email.message import Message
 import json
 from pathlib import Path
@@ -24,6 +25,7 @@ import mcs_local_chat as chat
 import patient_context_view
 import periodic_summary_view
 import pharmacy_prescriptions
+from project_metadata_contract import ARTIFACT_KIND, normalize_rows
 from rx_testkit import line
 
 
@@ -49,6 +51,9 @@ class RankingTest(unittest.TestCase):
         self.assertIsNotNone(query.match("テスト　ヒダリ", "", identity=True))
         self.assertIsNone(query.match("テスト", "", identity=True))
         self.assertIsNotNone(care_search.Query("ﾊﾟﾀｰﾝ １２").match("", "資料１２とパターン"))
+        self.assertIsNone(care_search.Query("架空 左").match_detail("左", "架空単位", "架空 左"))
+        self.assertIsNone(care_search.Query("かくう ひだり").match_detail("かくう", "", "架空 左", "カクウヒダリ"))
+        self.assertIsNotNone(care_search.Query("架空 左 測定").match_detail("測定", "架空単位", "架空 左"))
 
 
 def _snapshot(directory):
@@ -87,6 +92,19 @@ def _snapshot(directory):
                 project_id=pid, message_id=mid,
                 meta={"hash": digest if mid != 215 else "ab" * 32, VERSION_KEY: CURRENT_VERSION})
         db.execute("UPDATE patients SET project_type='medical', karte_id=22 WHERE project_id=102")
+        definition = {"lab_test_item": {"id": 55, "name": "合成測定", "unit": "架空単位"}}
+        base = {"contract": "project-metadata/1", "scope": "karte", "entity_id": 21,
+                "complete": True, "reason": None, "http_status": None, "attempted_at": 1000}
+        pin = store.artifact_add_tx(ARTIFACT_KIND, json.dumps({
+            **base, "dataset": "observation_items", "item_id": None,
+            "rows": normalize_rows("observation_items", [definition]), "definition": None}), project_id=101)
+        day = datetime(2026, 10, 7, tzinfo=timezone(timedelta(hours=9)))
+        values = [{"observation_issued_at": (day - timedelta(hours=i)).isoformat(), "scalar": 70001 + i}
+                  for i in range(407)]
+        store.artifact_add_tx(ARTIFACT_KIND, json.dumps({
+            **base, "dataset": "observation_values", "item_id": 55,
+            "rows": normalize_rows("observation_values", values), "definition": definition,
+            "definition_source": "observation_items", "definition_source_artifact_id": pin}), project_id=101)
         db.execute("UPDATE patients SET karte_summary_failed_at=8011 WHERE project_id=101")
         for project, karte, text in ((101, 21, "初回の連携文"), (101, 21, "最後に取得した連携文"),
                                      (102, 22, "前の連携文"), (102, 23, "別カルテの連携文")):
@@ -244,6 +262,36 @@ class SearchReadTest(unittest.TestCase):
                 held = self.read("血圧", "group=measurements")
             self.assertFalse(held["items"])
             self.assertEqual(held["groups"][0]["problem"], "incomplete")
+
+    def test_registered_match_opens_the_authorized_page_only(self):
+        hit, = self.read("合成測定 70216", "group=registered")["items"]
+        self.assertEqual((hit["project_id"], hit["dataset"], hit["dataset_index"], hit["row_index"]),
+                         (101, "observation_values", 2, 215))
+        self.assertFalse(self.read("架空 左", "group=registered")["items"])
+        self.assertNotIn("lab_test_item", str(hit))
+
+        def page(target="", allowed=None, route="registered"):
+            with patch("mcs_util.config_read_state", return_value=({}, "missing")):
+                return chat.response(self.snapshot, allowed, route, "project=101" + target)
+
+        full = page()
+        self.assertNotIn("row_start", full)
+        self.assertEqual(len(full["datasets"][2]["rows"]), 200)
+        for row, start, length in ((0, 0, 200), (199, 0, 200), (200, 200, 200), (215, 200, 200),
+                                    (399, 200, 200), (400, 400, 7), (406, 400, 7)):
+            part = page("&registered_at=2." + str(row), {101})
+            self.assertEqual((part["dataset_index"], part["row_start"]), (2, start))
+            record, = part["datasets"]
+            self.assertEqual((record["rows_total"], len(record["rows"])), (407, length))
+            self.assertEqual(record["rows"][row - start]["scalar"], 70001 + row)
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            page("&registered_at=2.215", {102})
+        for invalid in ("", "0", "2.407", "9.0", "0.0.1", "-1.0", "0.-1", "0.２", "0.1000000000",
+                        "0.3&registered_at=2.8"):
+            with self.assertRaises(ValueError):
+                page("&registered_at=" + invalid)
+        with self.assertRaisesRegex(ValueError, "bad_arguments"):
+            page("&registered_at=2.2", route="counts")
 
     def test_scope_actor_and_channel_are_all_required(self):
         thread = self.read("返信", "group=messages")["items"]

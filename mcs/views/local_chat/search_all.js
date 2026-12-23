@@ -175,7 +175,11 @@ function searchHitAction(item) {
     const request = state.patientRequest;
     await opening;
     if (request !== state.patientRequest || !inCurrentChannel(project) || !scopeAllowsProject(project)) return;
-    if (source === "registered") return showView("registered");
+    if (source === "registered") {
+      const {dataset, dataset_index: index, row_index: row, generation} = item;
+      const located = generation && Number.isSafeInteger(index) && index >= 0 && Number.isSafeInteger(row) && row >= 0;
+      return showView("registered", {registeredAt: located ? {dataset, index, row, project, generation, match: row} : null});
+    }
     if (source === "signals" || source === "measurements") return showView(source);
     if (source === "handoffs" || source === "background") return togglePatientContext({expand: true});
     return openRequestsPanel(state.project, item.status || "open", true);
@@ -454,7 +458,7 @@ function careSearchSection(current, close = null) {
     const bySource = new Map();
     for (const item of data.items) {
       if (!bySource.has(item.source)) bySource.set(item.source, []);
-      bySource.get(item.source).push(item);
+      bySource.get(item.source).push(item.source === "registered" ? {...item, generation: data.snapshot?.generation_id} : item);
     }
     const count = data.groups.reduce((n, g) => n + g.count, 0);
     const pages = [searchResultSummary(data, count, () => shown() && search(), picked)];
@@ -485,7 +489,7 @@ function careSearchSection(current, close = null) {
     const group = data.groups.find(g => g.source === picked);
     if (!group || group.more || group.problem || data.missing?.length) return null;
     const coverage = picked === "chat" || picked === "attachment_ocr" ? data.coverage : null;
-    return {items: data.items.filter(item => item.source === picked), groups: [group], coverage};
+    return {items: data.items.filter(item => item.source === picked), groups: [group], coverage, snapshot: data.snapshot};
   }
   async function search(reuse = false) {
     if (!active() || lookup.composing()) return;

@@ -368,7 +368,7 @@ _ONLY_FOR = {
     "replies_cursor": ("chats",), "partial_id": ("patients", "people"), "messages": ("evidence",),
     "badge": ("followups",), "side": ("context",), "days": ("digest",), "limit": ("search-all",),
     "facility": ("facility-board",), "focus": ("patients",), "section": ("panel",), "since": ("brief", "panel"),
-    "id": ("item",)}
+    "id": ("item",), "registered_at": ("registered",)}
 # Which of the shared parameters (project, message, q, cursor) a view takes. The room views absent here are
 # checked by local_chat_view.read. Any other absent view is unknown.
 _TAKES = {
@@ -406,6 +406,12 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
     if any(name in params and route not in routes for name, routes in _ONLY_FOR.items()):
         raise ValueError("bad_arguments")
     cursor = hc.one_param(params, "cursor") or None
+    registered_at = hc.one_param(params, "registered_at")
+    if registered_at is not None:
+        parts = registered_at.split(".")
+        if len(parts) != 2 or any(len(part) > 9 for part in parts):
+            raise ValueError("bad_arguments")
+        registered_at = tuple(_whole(part, 0, 999_999_999) for part in parts)
     # Only the chats feed continues its replies separately; an empty value is never "the first page".
     replies_cursor = hc.one_param(params, "replies_cursor")
     if replies_cursor is not None and (not replies_cursor or cursor):
@@ -584,8 +590,10 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
             local_chat_view.require_project(row["project_id"], allowed)
             return {"snapshot": view.meta, "project_id": row["project_id"],
                     "message_id": row["message_id"], "item_id": item}
-        if route in ("counts", "registered"):
-            return getattr(local_chat_view, route)(view, allowed, project)
+        if route == "registered":
+            return local_chat_view.registered(view, allowed, project, position=registered_at)
+        if route == "counts":
+            return local_chat_view.counts(view, allowed, project)
         if route == "sources":
             return local_chat_view.source_search(view, allowed, project, text, cursor=cursor)
         if route == "brief":

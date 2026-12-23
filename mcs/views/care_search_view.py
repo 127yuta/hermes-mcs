@@ -184,12 +184,12 @@ class SnapshotSearch:
             if data is None:
                 self.results.problem("registered", "incomplete")
                 continue
-            for record in data["records"]:
+            for index, record in enumerate(data["records"]):
                 if record["state"] not in ("complete", "empty") or record.get("historical"):
                     self.results.problem("registered", "incomplete")
                 dataset = record["dataset"]
                 lab = (record.get("definition") or {}).get("lab_test_item") or {}
-                for source in record["rows"]:
+                for row_index, source in enumerate(record["rows"]):
                     self._check_time()
                     row = local_chat_view._registered_row(dataset, source)
                     label = lab.get("name") or row.get("name") or notify_views.REGISTERED_NAMES[dataset]
@@ -200,10 +200,14 @@ class SnapshotSearch:
                     if lab.get("unit"):
                         parts.append(lab["unit"])
                     parts.extend(row.get("medicines") or ())
-                    self.results.add("registered", title=label, text="　".join(str(v) for v in parts if v is not None),
-                                     names=(self.rooms[pid],), patient_name=self.rooms[pid], project_id=pid,
-                                     at=row.get("issued_at") or row.get("begin_date") or record.get("last_complete_at"),
-                                     historical=bool(record.get("historical")), dataset=dataset)
+                    text = "　".join(str(v) for v in parts if v is not None)
+                    match = self.results.query.match_detail(label, text, self.rooms[pid])
+                    if match:
+                        self.results.keep(
+                            "registered", match, title=label, text=text, patient_name=self.rooms[pid], project_id=pid,
+                            at=row.get("issued_at") or row.get("begin_date") or record.get("last_complete_at"),
+                            historical=bool(record.get("historical")), dataset=dataset,
+                            dataset_index=index, row_index=row_index)
 
     def _drugs(self):
         # The approved dictionary also matches aliases and codes not present in its display label.

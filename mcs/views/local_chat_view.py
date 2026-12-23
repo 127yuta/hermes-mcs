@@ -1548,7 +1548,7 @@ def _analysis_pending(view, project, cfg):
 REGISTERED_ROWS = 200
 
 
-def registered(view, allowed, project):
+def registered(view, allowed, project, *, position=None):
     """MCS registered clinical data (medication periods, observation items and values), a record kept
     apart from chat: every dataset with its acquisition state; the care team is not included."""
     from mcs_util import config_read_state
@@ -1569,8 +1569,20 @@ def registered(view, allowed, project):
     data = registered_data(view.db, "detail", projects[0], None, unfetched_items=True)
     if data is None:
         return {"snapshot": view.meta, "state": "unavailable", **config, "datasets": []}
+    records = data["records"]
+    start = 0
+    if position is not None:
+        # Ordinals only address the rows the authorized reader has already validated.
+        # Never fall back to a neighbouring item if the target has disappeared.
+        index, row = position
+        if (type(index) is not int or not 0 <= index < len(records) or type(row) is not int
+                or not 0 <= row < len(records[index].get("rows") or [])):
+            raise ValueError("cursor_scope_or_generation_changed")
+        records = [records[index]]
+        start = row // REGISTERED_ROWS * REGISTERED_ROWS
+        config.update(dataset_index=index, row_start=start)
     datasets = []
-    for record in data["records"]:
+    for record in records:
         definition = record.get("definition") or {}
         lab = definition.get("lab_test_item") or {}
         rows = record.get("rows") or []
@@ -1584,7 +1596,7 @@ def registered(view, allowed, project):
                                     if definition.get(key) is not None}}
                      if record["dataset"] == "observation_values" else None),
             "rows_total": len(rows), "rows": [_registered_row(record["dataset"], row)
-                                              for row in rows[:REGISTERED_ROWS]]})
+                                              for row in rows[start:start + REGISTERED_ROWS]]})
     return {"snapshot": view.meta, "state": "listed" if datasets else "not_linked", **config,
             "datasets": datasets}
 

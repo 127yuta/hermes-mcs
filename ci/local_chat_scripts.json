@@ -459,6 +459,7 @@
    "name": "panels.js",
    "provides": [
     "addSourceResults",
+    "bindRegisteredRows",
     "clearPostSearch",
     "disconnectRegisteredObservers",
     "isOcrHit",
@@ -476,6 +477,7 @@
     "registeredCard",
     "registeredDates",
     "registeredObservers",
+    "registeredPages",
     "registeredPeriod",
     "registeredReasons",
     "registeredTable",
@@ -485,6 +487,7 @@
     "renderRegistered",
     "requestsTab",
     "revealTab",
+    "sameRegisteredRow",
     "searchItem",
     "searchNotes",
     "searchResults",
