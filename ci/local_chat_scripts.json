@@ -3465,6 +3465,9 @@
      "readPatientCollab",
      "showCollab"
     ],
+    "collab_composer.js": [
+     "installQuickCreate"
+    ],
     "chat.js": [
      "chatCheckEpoch",
      "chatDropHiddenReads",
@@ -5290,6 +5293,7 @@
     "composerMenu",
     "composerPatient",
     "freshTaskDraft",
+    "installQuickCreate",
     "messageEditor",
     "openComposerPatients",
     "openQuickMessageDialog",
@@ -5303,6 +5307,7 @@
    ],
    "needs": {
     "ui_kit.js": [
+     "$",
      "actionHelp",
      "bindDebouncedSearch",
      "chip",
@@ -5330,6 +5335,7 @@
      "HC_ERRORS",
      "PATIENT_STATUS",
      "VISIT_STATUS",
+     "chooseOperator",
      "hc",
      "hcPost",
      "kindLabel",

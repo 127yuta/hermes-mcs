@@ -183,6 +183,24 @@ async function checkCollabComposer(run) {
       assert.equal(options.verify({record: {task_id: 91}}), true);
       throw Object.assign(new Error(), {code: "outcome_unknown"});
     };
+    run("installQuickCreate(); installQuickCreate(); updateAccountMenu()");
+    const create = document.getElementById("hc-create");
+    const quick = () => document.body.querySelectorAll("dialog").filter(node => node.open);
+    assert.equal(create.hidden, false);
+    for (const [id, field] of [["create-message", "body"], ["create-task", "title"]]) {
+      document.getElementById(id).click();
+      const dialogs = quick();
+      assert.equal(dialogs.length, 1, "one tap opens just one editor");
+      assert.equal(document.activeElement, input(dialogs[0], field));
+      assert.equal(input(dialogs[0], field).value, "");
+      dialogs[0].close();
+    }
+    assert.equal(sends.length, 0, "opening and closing blank editors does not post");
+    run("hc.readOnly = true; updateAccountMenu()");
+    assert.equal(create.hidden, true);
+    document.getElementById("create-message").click();
+    assert.equal(quick().length, 0);
+    run("hc.readOnly = false; updateAccountMenu()");
     run('collabState.taskDraftsByActor.set(hc.actor, {...freshTaskDraft(), dueDate: "2000-01-01"})');
     const message = build("message", {}), task = build("task", {});
     assert.equal(input(task, "due_date").value, run("siteToday()"));

@@ -2277,6 +2277,9 @@ function updateAccountMenu() {
   if (!account) return;
   const viewer = $("viewer-tools") && !$("viewer-tools").hidden;
   account.hidden = !hc.enabled || viewer;
+  const create = $("hc-create");
+  create.hidden = !create.dataset.bound || account.hidden || hc.readOnly ||
+    !(hc.actor || !hc.resident && hc.staff.some(person => person.active));
   const name = accountDisplayName();
   $("hc-account-name").textContent = name;
   account.querySelector("summary")?.setAttribute("aria-label", name === "操作者" ? "操作者と設定" : `${name}: 操作者と設定`);
@@ -3383,7 +3386,6 @@ async function initHomecare() {
     watchScreenLinks();
     $("hc-tools").hidden = false;
     installAccountMenu();
-    updateAccountMenu();
     $("hc-actor").onchange = () => {
       const next = $("hc-actor").value;
       if (String(hc.actor || "") === next) return;
@@ -3413,6 +3415,8 @@ async function initHomecare() {
       }
       change();
     };
+    installQuickCreate();
+    updateAccountMenu();
     if (typeof startNotificationCenter === "function") startNotificationCenter();
     state.onSelect = showLinkedPharmacyPatient;
     state.onSearch = () => {

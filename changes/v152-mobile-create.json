@@ -1,0 +1,11 @@
+{
+  "category": "added",
+  "title": "スマホの画面上部から連絡とタスクを作成",
+  "summary": "スマホでは「連絡」で本文欄、「タスク」でタスク名の欄をすぐに開けます。操作者をまだ選んでいないときは、先に自分の名前を選びます。",
+  "upgrade": "更新後にケアボードを開き直してください。追加の設定は不要です。",
+  "details": [
+    "患者の範囲と操作者は引き続き画面上部で確認できます。表示中の患者は自動で入力しません。連絡の共有先の初期値はこれまでどおり「事業所全体」です。",
+    "パソコンでは既存の作成ボタンを使います。送信や登録の手順と権限は変わりません。"
+  ],
+  "refs": ["mcs/views/local_chat/index.html", "mcs/views/local_chat/collab_composer.js", "mcs/views/local_chat/homecare.js", "mcs/views/local_chat/style.css", "docs/guides/LOCAL_CHAT.md"]
+}

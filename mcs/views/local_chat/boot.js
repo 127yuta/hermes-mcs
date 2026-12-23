@@ -38,6 +38,7 @@ $("board-expand").onclick = () => {
 };
 document.addEventListener("keydown", event => {
   if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+  if (event.target.closest("dialog[open]")) return;
   if (helpSequence && document.querySelector(".help-bubble:popover-open")) return;
   if ([closeOtherMenu(true), closeAccountMenu(true), closeViewerMenu(true)].some(Boolean)) return;
   if (compactHeader?.matches && $("message-form").contains(event.target)) {setSearchOpen(false); $("toggle-search").focus(); return;}
