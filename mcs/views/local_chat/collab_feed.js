@@ -719,15 +719,15 @@ function mountCollabFeed(container, section, patient = null) {
   }
 
   async function refill(page, cursor, params, {signal, current}) {
-    const remaining = new Set(pagedIds), tail = [...pagedIds].at(-1), cursors = new Set();
+    const remaining = new Set(pagedIds), cursors = new Set();
     let chunk = page;
     while (cursor) {
       if (cursors.has(cursor) || !chunk.length) throw new Error(label + "の続きを照合できませんでした。");
       const prior = remaining.size;
       for (const item of chunk) remaining.delete(itemId(item));
-      // New tasks can sort into *any* page. Stop at the previous end, or after
-      // covering the old length if the tail has disappeared and pages no longer overlap.
-      if (page.length >= pagedIds.size && (!remaining.has(tail) || remaining.size === prior)) break;
+      // Editing a deadline or pin can move the old tail ahead of other visible rows.
+      // Keep going while recovering old IDs, without scanning the history for a removed row.
+      if (!remaining.size || (page.length >= pagedIds.size && remaining.size === prior)) break;
       cursors.add(cursor);
       const limit = Math.min(100, remaining.size);
       const next = await api("hc/" + section, {...params, before: cursor, limit}, {signal});
