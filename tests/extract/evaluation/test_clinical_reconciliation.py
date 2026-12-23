@@ -78,6 +78,29 @@ class ClinicalReview(unittest.TestCase):
                 else:
                     self.assertEqual(review.assertions[0].decision, "supported")
 
+    def test_cropped_evidence_cannot_hide_a_later_correction_or_current_conflict(self):
+        drug = "本人は合成薬Aを1回5mg、1日2回内服しています。"
+        symptom = "本人は発熱があります。"
+        cases = [
+            ("meds", _drug(drug, dose="5mg", freq="1日2回"),
+             ("訂正、内服していません。", "先程の合成薬Aの用量は誤りです。", "合成薬Aは中止しました。",
+              "合成薬Aは内服していません。"),
+             ("血圧の訂正です。", "合成薬Aは明日から中止予定です。", "昨日は合成薬Aを中止。",
+              "母の合成薬Aを中止しました。", "母の合成薬Aは誤記です。", "合成薬Bを中止しました。")),
+            ("symptoms", dict(text="発熱", status="ongoing", subject="patient", negated=False, evidence=symptom),
+             ("訂正、発熱なしです。", "発熱の記載は誤りです。", "今は解熱しました。", "それは母の話です。",
+              "発熱は消失しました。", "今は発熱なし。"),
+             ("母の発熱は誤りです。", "母はいま解熱しました。", "昨日は発熱なし。", "解熱剤を服用。",
+              "発熱なしの場合は経過観察。", "解熱していません。", "咳は消失。", "血圧の訂正です。")),
+        ]
+        for section, item, contradictions, controls in cases:
+            for expected, tails in (("hold", contradictions), ("supported", controls)):
+                for tail in tails:
+                    with self.subTest(section=section, tail=tail):
+                        report = compare(item["evidence"] + tail, {section: [item]})
+                        finding = report.assertions[0]
+                        self.assertEqual((finding.index, finding.decision), (0, expected))
+
     def test_old_unverified_information_is_trackable_but_never_confirmed(self):
         body = "本人は合成薬Aにアレルギーがあります。"
         item = dict(kind="allergy", allergen="合成薬A", subject="patient", status="current",

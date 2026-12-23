@@ -27,6 +27,9 @@ _QUALIFIERS = ("subject", "status", "negated", "action", "dose", "route", "freq"
                "onset", "duration", "category", "details", "reaction", "certainty", "care_detail")
 _WITHDRAWN = re.compile(r"取り?消|取消|とりけ|撤回|白紙|見送|取り?やめ|とりやめ|誤記|訂正|誤り|間違|実際に?は")
 _SENTENCE = re.compile(r"[。!?！？;；\n]")
+_OTHER_OWNER = re.compile(rf"(?:これ|それ|上記|先ほどの記載|先程の記載)(?:は|が)\s*"
+                          rf"(?:{clinical_scope.FAMILY_PERSON}|{clinical_scope.OTHER_PERSON}|別人|別の人)"
+                          r"の(?:話|こと|記録|記載|情報|分)(?:です|でした)?\s*$")
 _LIMIT = 128
 
 
@@ -122,14 +125,55 @@ def _withdrawn(body, claim):
     stop = _SENTENCE.search(body, claim.anchor[1])
     if not stop:
         return False
-    for i, other in enumerate(_SENTENCE.split(body[stop.end():].strip())):
+    for i, other in enumerate(filter(None, map(str.strip, _SENTENCE.split(body[stop.end():])))):
+        if i == 0 and claim.item.get("subject") == "patient" and _OTHER_OWNER.fullmatch(other):
+            return True
         if not _WITHDRAWN.search(other):
             continue
         if claim.label in other:
+            at = other.index(claim.label)
+            owner, _ = clinical_scope.source_axes(other, at, at + len(claim.label), axis_version=12)
+            if claim.item.get("subject") == "patient" and owner in ("family", "other"):
+                continue
             return True
         if re.match(r"\s*(?:体温|血圧|血糖|脈拍|呼吸数|SpO2|検査値)(?:の|は|を|が)", other, re.I):
             continue
         if i == 0 or re.search(r"先ほど|先の|上記|直前|先程", other):
+            return True
+    return False
+
+
+def _later_conflict(body, claim, bindings):
+    """Check a present-tense assertion against subsequent mentions of the same target."""
+    item = claim.item
+    if item.get("status") not in ("current", "new", "ongoing"):
+        return False
+    medication = claim.section == "meds"
+    if medication and item.get("negated") is False and item.get("subject") == "patient":
+        for name, allowed, (_, _, planned, _, word) in bindings:
+            if (name == claim.label and word >= claim.span[1] and not planned and "stop" in allowed
+                    and clinical_scope.source_axes(body, word, word + 1, axis_version=12) == ("patient", "current")):
+                return True
+    target = re.escape(claim.label)
+    if not medication and claim.label == "発熱":
+        target += r"|解熱(?!剤|薬)"
+    for n, match in enumerate(re.compile(target).finditer(body, claim.anchor[1])):
+        if n >= 16:  # Repeated targets cannot be resolved reliably in this bounded review.
+            return True
+        start, end = match.span()
+        if clinical_scope.source_axes(body, start, end, axis_version=12) != (item.get("subject"), "current"):
+            continue
+        limit = clinical_scope.assertion_stop(body, end, len(body))
+        stop = _SENTENCE.search(body, end, limit)
+        limit = stop.start() if stop else limit
+        negative = clinical_scope.source_polarity(body, start, limit, target_end=end, medication=medication)
+        if match[0] != claim.label:
+            if negative is False and item.get("negated") is False:
+                return True
+        elif negative is not None and negative != item.get("negated"):
+            return True
+        elif (not medication and item.get("negated") is False and
+              clinical_scope.source_resolution(body, start, limit, target_end=end) is True):
             return True
     return False
 
@@ -140,7 +184,7 @@ def _med_check(body, claim, bindings):
     own = [(allowed, planned) for name, allowed, (left, right, planned, _, word) in bindings
            if name == claim.label and left <= claim.anchor[0] < right and start <= word < end]
     if action in rx._RX_CONFLICT:
-        if (_withdrawn(body, claim) or len(own) != 1 or action not in own[0][0]
+        if (len(own) != 1 or action not in own[0][0]
                 or item.get("negated") is not False or item.get("subject") != "patient"):
             yield "action"
         elif (item.get("status") == "planned") != bool(own[0][1]):
@@ -196,19 +240,21 @@ def _check(body, claim, bindings):
         yield "unverified"
     if section in ("meds", "symptoms", "labs", "requests"):
         subject, period = clinical_scope.source_axes(body, *claim.anchor, axis_version=12)
+        if section in ("meds", "symptoms", "requests") and _withdrawn(body, claim):
+            yield "action" if section == "meds" and item.get("action") in rx._RX_CONFLICT else "withdrawal"
         if section == "requests":
             if period == "conditional":
                 condition = checked.get("condition") or ""
                 if not _condition_supported(body, claim, condition):
                     yield "condition"
-            if _withdrawn(body, claim):
-                yield "withdrawal"
             return
         if subject == "unknown" or item.get("subject") != subject:
             yield "subject"
         status = item.get("status")
         if (period == "unknown" or status in (None, "unknown")
                 or period != "current" and status != period and not (period == "past" and status == "resolved")):
+            yield "status"
+        if section in ("meds", "symptoms") and _later_conflict(body, claim, bindings):
             yield "status"
         if section == "meds":
             yield from _med_check(body, claim, bindings)
