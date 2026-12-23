@@ -30,7 +30,12 @@ class LocalSlotEvidence(unittest.TestCase):
                 ([slot(0), slot(1)], False, True),
                 ([slot(0), slot(2)], False, False),
                 ([slot(0, True), slot(1), slot(2)], False, True),
-                ([slot(0), slot(1, True), slot(2)], False, False)):
+                ([slot(0), slot(1, True), slot(2)], False, False),
+                # A server with more slots than lanes: every lane and every extra slot counts.
+                ([slot(index) for index in range(4)], True, True),
+                ([slot(0), slot(1), slot(2), slot(3, True)], False, True),
+                ([slot(1), slot(2), slot(3)], False, True),
+                ([slot(3)], False, False)):
             with self.subTest(slots=slots):
                 request = Mock(return_value=reply(slots))
                 self.assertIs(local_llm._slots_idle(local_llm.ENDPOINT, None, request), empty)
@@ -38,7 +43,7 @@ class LocalSlotEvidence(unittest.TestCase):
                 self.assertFalse(local_llm._slots_idle(local_llm.ENDPOINT, None, request, True))
 
     def test_bad_observations_neither_release_a_slot_nor_count_as_congestion(self):
-        for sample in ([slot(True)], [slot(1.0)], [slot(-1)], [slot(3)], [slot(1, "false")],
+        for sample in ([slot(True)], [slot(1.0)], [slot(-1)], [slot(1, "false")],
                        [slot(1, 0)], [slot(1), slot(1, True)], [slot(1), slot(1)], [slot(1), None],
                        [{"is_processing": True}, slot(1)], [slot(1), {"id": 0}],
                        b'[{"id":1,"is_processing":true,"is_processing":false}]', [], b'invalid'):
@@ -68,9 +73,10 @@ class LocalSlotEvidence(unittest.TestCase):
             self.assertTrue(result)
             self.assertEqual(calls, 4)
             self.assertNotIn("congested", error)
-        confirmed, error, calls = self.wait([[slot(0, True), slot(1)], [slot(1)]])
-        self.assertTrue(confirmed)
-        self.assertEqual((calls, error["congested"]), (2, 1))
+        for busy_elsewhere in (0, 3):
+            confirmed, error, calls = self.wait([[slot(busy_elsewhere, True), slot(1)], [slot(1)]])
+            self.assertTrue(confirmed)
+            self.assertEqual((calls, error["congested"]), (2, 1))
 
     def test_anonymous_health_counts_cannot_prove_physical_slot_identity(self):
         anonymous = [{"is_processing": False}] * 3
