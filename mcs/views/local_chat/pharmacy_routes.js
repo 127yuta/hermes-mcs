@@ -9,12 +9,39 @@ function routeNeedText(row) {
     row.short_notice ? "目安より遅い候補" : ""].filter(Boolean).join(" ・ ");
 }
 
-function routeCandidatesList(data, selectDay, substitute) {
+function routeCandidatesList(data, selectDay, substitute, invalidate) {
   const box = el("div", null, "suggest-candidates"), checks = [];
+  const count = el("span", null, "suggest-tally", {role: "status", "aria-atomic": "true"});
+  const recap = el("span", null, "suggest-tally");
+  let last = null, toggle = null;
+  // Count only the boxes that will actually go into this request. An urgent visit is a separate field.
+  function selection() {
+    const patient_ids = [], unassigned_ids = [];
+    for (const {input, row} of checks) {
+      if (!input.checked || input.disabled) continue;
+      if (row.visit_id) unassigned_ids.push(row.visit_id);
+      else patient_ids.push(row.patient_id);
+    }
+    return {patient_ids, unassigned_ids};
+  }
+  const candidates = () => checks.filter(({input, row}) => !row.visit_id && !input.disabled);
+  function refresh() {
+    const {patient_ids, unassigned_ids} = selection();
+    const selected = ["新規 " + patient_ids.length + "件"];
+    if (data.unassigned.length) selected.push("担当未定 " + unassigned_ids.length + "件");
+    count.textContent = recap.textContent = selected.join(" ・ ");
+    if (toggle) {
+      const available = candidates().length;
+      toggle.disabled = !available;
+      toggle.textContent = available && patient_ids.length === available ? "新規をすべて外す" : "新規をすべて選ぶ";
+    }
+  }
   const check = (row, title, note, assigned) => {
     const input = el("input", null, "", {type: "checkbox", checked: !assigned});
-    checks.push({input, row});
-    box.append(el("label", null, "suggest-item", input, el("span", null, "", el("b", title), el("small", note))));
+    input.onchange = () => {last = input; refresh();};
+    const urgent = assigned ? null : el("small", "緊急訪問で指定中", "suggest-urgent-note", {hidden: true});
+    checks.push({input, row, urgent});
+    box.append(el("label", null, "suggest-item", input, el("span", null, "", el("b", title), urgent, el("small", note))));
   };
   const group = (title, rows, show) => {
     if (rows.length) box.append(el("details", null, "map-times", el("summary", title + "　" + rows.length + "件"), rows.map(show)));
@@ -27,7 +54,17 @@ function routeCandidatesList(data, selectDay, substitute) {
       line(row, mapAction("担当者の候補に戻る", () => selectDay(substitute.day, primary))));
   } else {
     const today = data.items.filter(row => row.day === data.date);
-    box.append(el("h4", dayLabel(data.date) + "の新規候補　" + today.length + "件"));
+    const heading = el("h4", dayLabel(data.date) + "の新規候補　" + today.length + "件");
+    if (today.length > 1) {
+      toggle = mapAction("", () => {
+        const available = candidates(), clear = available.every(({input}) => input.checked);
+        for (const {input} of available) input.checked = !clear;
+        last = toggle;
+        refresh();
+        invalidate();
+      }, "text-button");
+      box.append(el("div", null, "suggest-new", heading, toggle));
+    } else box.append(heading);
     if (!today.length) box.append(el("p", "新規候補がなくても、登録済みの予定でルートを作れます。", "hc-quiet"));
     for (const row of today) check(row, patientRef(row)[1], routeNeedText(row), false);
     if (data.unassigned.length) box.append(el("h4", "担当未定の予定　" + data.unassigned.length + "件"));
@@ -47,33 +84,58 @@ function routeCandidatesList(data, selectDay, substitute) {
     group("訪問の登録あり", data.items.filter(row => row.reason === "scheduled"),
       row => line(row, el("span", dayLabel(row.existing) + "に登録済み")));
   }
-  return {box, checks};
+  const conditions = el("h4", "計算条件", "", {tabIndex: -1});
+  const jump = (node, block = "center") => {
+    node.focus({preventScroll: true});
+    node.scrollIntoView?.({block});
+  };
+  let review = null;
+  if (checks.length) {
+    refresh();
+    const toConditions = mapAction("計算条件へ", () => jump(conditions, "start"));
+    const back = mapAction("候補に戻る", () => {
+      const target = last && !last.disabled ? last : checks.find(({input}) => !input.disabled)?.input;
+      jump(target || toConditions);
+    }, "text-button");
+    box.prepend(el("div", null, "suggest-selection",
+      el("div", null, "", el("b", "選択中"), count), toConditions));
+    review = el("div", null, "suggest-selection suggest-recap", el("div", null, "", conditions, recap), back);
+  }
+  return {box, review, selection, prioritize(patient, previous) {
+    prioritizeRouteVisit(checks, patient, previous);
+    refresh();
+  }};
 }
 
 function prioritizeRouteVisit(checks, patient, previous) {
-  for (const {input, row} of checks) {
-    if (patient && !previous) input.checked = false;
+  for (const {input, row, urgent} of checks) {
     const same = patient === row.patient_id;
     input.disabled = same && !row.visit_id;
-    if (row.can_prioritize && (same || previous === row.patient_id)) input.checked = same;
+    if (urgent) urgent.hidden = !input.disabled;
+    if (input.disabled || patient && !previous) input.checked = false;
+    if (row.visit_id && row.can_prioritize && (same || previous === row.patient_id)) input.checked = same;
   }
 }
 
 function routeUrgentPicker(changed) {
   const minutes = el("input", null, "", {type: "number", value: 60, min: 1, max: 600, disabled: true, required: true, inputMode: "numeric"});
   const summary = el("summary", "緊急訪問を追加");
+  const reminder = el("p", null, "suggest-urgent-name", {hidden: true});
   const patient = scheduledPatientPicker("緊急訪問の患者", {changed: id => {
     summary.textContent = id ? "緊急訪問　" + patientRef(patient.selected())[1] : "緊急訪問を追加";
+    reminder.textContent = id ? summary.textContent : "";
+    reminder.hidden = !id;
     minutes.disabled = !id;
     changed(id);
   }});
   const box = el("details", null, "map-times suggest-urgent", summary, el("div", null, "map-tools",
     ...patient.fields, mapField("新規の訪問時間（分）", minutes)), patient.note,
+    el("p", "緊急訪問の患者を選ぶと、ほかの候補の選択がいったん外れます。必要な候補は選び直してください。", "hc-quiet"),
     el("p", "同じ担当者に当日の定期・緊急訪問があれば、その訪問を優先します。連絡済みの時刻は固定します。", "hc-quiet"));
   box.ontoggle = () => {if (box.open) return patient.load();};
   // A closed section cannot show which of its fields needs attention.
   minutes.oninvalid = () => {box.open = true;};
-  return {box, values: () => patient.pick.value ? {urgent_patient_id: Number(patient.pick.value), urgent_minutes: minutes.valueAsNumber} : {}};
+  return {box, reminder, values: () => patient.pick.value ? {urgent_patient_id: Number(patient.pick.value), urgent_minutes: minutes.valueAsNumber} : {}};
 }
 
 function routeActivityPicker(data, invalidate) {
@@ -263,7 +325,7 @@ function routeDraftView(plan, {previous, request, substitute, live, reload, agai
   output.append(heading, el("p", [plan.from_previous ? "直前の訪問先から出発" : "薬局から出発",
     plan.mode === "estimate" ? "直線距離からの概算" : "地域の道路で試算"].join(" ・ "), "hc-quiet"),
     el("div", null, "map-split", map, el("div", null, "map-side", detail, result)), confirmation);
-  routeTable(result, plan, highlight, previous, rows);
+  routeTable(result, plan, highlight, previous, rows, editor);
   let drawing = visitDrawing(map, plan.map, highlight);
   drawing.draw("", null, plan);
   // Only the inputs stay in use while a place is checked: this plan is out of date once the place is saved.
@@ -381,7 +443,6 @@ function pharmacyRouteSuggestions(box, {date, staff, roads, current, restarted})
     } catch (error) {if (active()) status.textContent = routeFailure(error, SUGGEST_ERRORS);}
   }
   function present(data, params, active) {
-    const list = routeCandidatesList(data, selectDay, substitute);
     const flexible = el("input", null, "", {type: "checkbox"});
     const from = pickList([["", "薬局"]]);
     if (data.previous) from.append(el("option", "直前の訪問先 ・ " + patientRef(data.previous)[1], "", {value: String(data.previous.visit_id)}));
@@ -395,19 +456,20 @@ function pharmacyRouteSuggestions(box, {date, staff, roads, current, restarted})
     make = el("button", "ルートを提案", "button button-primary", {type: "submit"});
     let urgent = 0;
     const invalidate = () => {make.disabled = false; clearResult();};
+    const list = routeCandidatesList(data, selectDay, substitute, invalidate);
     const activities = routeActivityPicker(data, invalidate);
     const picker = !substitute && routeUrgentPicker(patient => {
-      prioritizeRouteVisit(list.checks, patient, urgent);
+      list.prioritize(patient, urgent);
       flexible.checked = Boolean(patient);
       urgent = patient;
       make.textContent = patient ? "緊急訪問を含めて再計算" : "ルートを提案";
       invalidate();
     });
-    const controls = el("form", null, "suggest-form", picker ? picker.box : null, activities.box, activities.rows, list.box,
+    const controls = el("form", null, "suggest-form", picker ? picker.box : null, activities.box, activities.rows, list.box, list.review,
       el("div", null, "map-tools", mapField("出発地", from), mapField("移動時間", mode)),
       travel, timing.timing, el("label", null, "hc-field hc-check", flexible, el("span", "未連絡の予定は時刻を組み直す")),
       el("p", "連絡済み・実施済み・開始時刻を過ぎた予定、巡回、訪問診療同行の時刻は固定します。", "hc-quiet"),
-      el("div", null, "map-buttons", make));
+      picker?.reminder, el("div", null, "map-buttons", make));
     const batches = routeHistory(data, reload);
     if (batches) history.append(batches);
     if (data.commitments.length) {
@@ -434,17 +496,12 @@ function pharmacyRouteSuggestions(box, {date, staff, roads, current, restarted})
     const say = text => {progress.textContent = text;};
     const screen = {output, editor, make, stale, retry, reset, say, restarted, clearResult};
     function draft() {
-      const request = {...params, flexible: flexible.checked, patient_ids: [], unassigned_ids: [],
+      const request = {...params, flexible: flexible.checked, ...list.selection(),
         options: {mode: mode.value, ...timing.values()}, ...(picker ? picker.values() : {})};
       if (substitute) {
         request.patient_ids.push(substitute.row.patient_id);
         request.substitute_for = substitute.primary;
         request.suggested_from = substitute.day;
-      }
-      for (const {input, row} of list.checks) {
-        if (!input.checked || input.disabled) continue;
-        if (row.visit_id) request.unassigned_ids.push(row.visit_id);
-        else request.patient_ids.push(row.patient_id);
       }
       if (from.value) request.from_visit = Number(from.value);
       request.activities = activities.values();

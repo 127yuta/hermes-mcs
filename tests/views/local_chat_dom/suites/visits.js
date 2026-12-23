@@ -188,6 +188,11 @@ async function checkRouteStaffRace() {
   depart.oninput();
   assert.deepEqual(fields().map(f => f.value), ["10", "11", "12", "13"]);
   const editor = route.card.querySelector(".route-order-box");
+  const firstPosition = editor.querySelector(".route-position");
+  firstPosition.value = "2"; firstPosition.onchange();
+  assert.deepEqual(fields().map(f => f.value), ["", "12", "", ""], "only the same ordered pair keeps its time");
+  button(editor, "1つ戻す").onclick();
+  assert.deepEqual(fields().map(f => f.value), ["10", "11", "12", "13"]);
   editor.querySelector(".map-order-row").querySelectorAll("button")[1].onclick();
   assert.deepEqual(fields().map(f => f.value), ["", "", "", "13"]);
   editor.querySelectorAll("button").find(b => content(b) === "1つ戻す").onclick();

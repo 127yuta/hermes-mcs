@@ -62,8 +62,9 @@ function travelLabel(seconds) {
   const minutes = Math.round(seconds / 60), hours = Math.floor(minutes / 60), rest = minutes % 60;
   return (seconds % 60 ? "約" : "") + (hours ? hours + "時間" : "") + (rest || !hours ? rest + "分" : "");
 }
-const routeLabel = stop => visitIdentity(stop) + (stop.visits > 1 ? `（${stop.visits}件）` : "") +
-  (stop.kinds?.length ? " ・ " + stop.kinds.map(kindLabel).join("、") : "");
+const routeName = stop => visitIdentity(stop) + (stop.visits > 1 ? `（${stop.visits}件）` : "");
+const routeKinds = stop => stop.kinds?.map(kindLabel).join("、") || "";
+const routeLabel = stop => [routeName(stop), routeKinds(stop)].filter(Boolean).join(" ・ ");
 
 function routeExclusion(row) {
   const [reason, next] = ROUTE_REASON[row.reason] || ["ルートに入れられません", "訪問予定を確認してください。"];
@@ -124,7 +125,7 @@ function routeStop(stop, choose) {
 }
 
 // ``fixes`` are the excluded visits that keep a draft from being saved. They lead, ahead of the timetable.
-function routeTable(result, plan, choose, previous, fixes = []) {
+function routeTable(result, plan, choose, previous, fixes = [], editor = null) {
   result.replaceChildren();
   if (fixes.length) result.append(el("h4", `次の${fixes.length}件を直すと反映できます`), routeExclusionList(fixes, choose));
   if (plan.stops.length) {
@@ -137,8 +138,16 @@ function routeTable(result, plan, choose, previous, fixes = []) {
         result.append(el("p", `前の案から順番が変わった地点 ${moved}か所　帰着 ${previous.return_at} → ${plan.return_at}　対象 ${previous.placed}件 → ${plan.placed}件`, "state-note"));
       }
     }
-    result.append(el("p", "番号の横は訪問開始の見込みです。", "hc-quiet"), el("ol", null, "route-list", plan.stops.map((stop, index) =>
-      el("li", null, "", el("span", String(index + 1), "route-num"), el("time", stop.arrival, "route-time"), routeStop(stop, choose)))));
+    const edit = editor && plan.choices?.length > 2;
+    const number = (stop, index) => {
+      const badge = el("span", String(index + 1), "route-num");
+      if (!edit) return badge;
+      return el("button", null, "route-jump", {type: "button", "aria-label": (index + 1) + "番 " + routeLabel(stop) + "の順番を編集",
+        onclick: () => editor.querySelector(".route-order-box")?.focusStop(stop.id)}, badge, icon("edit"));
+    };
+    result.append(el("p", "番号の横は訪問開始の見込みです。" + (edit ? "番号を押すと、その訪問の順番を変更できます。" : ""), "hc-quiet"),
+      el("ol", null, "route-list", plan.stops.map((stop, index) =>
+        el("li", null, "", number(stop, index), el("time", stop.arrival, "route-time"), routeStop(stop, choose)))));
     for (const leg of plan.legs || []) {
       if (leg.to === "office" || leg.to === "lunch") result.append(el("p",
         (leg.to === "office" ? "帰路" : "休憩のため事業所へ") + `　${leg.departure}発 → ${leg.arrival}着（${travelLabel(leg.travel_seconds)}）`, "route-return"));
@@ -194,32 +203,59 @@ function routeOrderEditor(plan, applied, recalculate, invalidate) {
     .sort((a, b) => (a.start_time || "99:99").localeCompare(b.start_time || "99:99"));
   const initial = applied.order || [...placed, ...later.map(job => job.id)];
   let order = [...initial], hold = new Set(applied.hold || []), history = [];
+  // Reuse one menu per slot. Its options are positions in this list, including held stops.
+  const positions = order.length > 2 ? order.map((_, i) => [i, (i + 1) + "番"]) : [];
+  const menus = positions.map(([i]) => {
+    const menu = pickList(positions);
+    menu.className = "route-position";
+    menu.onchange = () => {
+      const to = Number(menu.value);
+      if (menu.value && Number.isInteger(to) && to >= 0 && to < order.length && to !== i) change(i, to - i, true);
+    };
+    return menu;
+  });
   const times = new Map(), box = el("details", null, "route-order-box"), action = el("form");
+  // The timetable omits holds and stops which did not fit. Locate the job, never its displayed number.
+  box.focusStop = id => {
+    const index = order.indexOf(id);
+    if (!menus[index]) return;
+    box.open = true;
+    menus[index].focus({preventScroll: true});
+    rows.children[index].scrollIntoView?.({block: "center"});
+  };
   const state = el("p", null, "hc-quiet", {role: "status"});
   const submit = el("button", "この順で再計算", "button button-primary", {type: "submit"});
   const undo = mapAction("1つ戻す", () => {
     if (!history.length) return;
-    ({order, hold} = history.pop()); changed();
+    const previous = history.pop();
+    ({order, hold} = previous);
+    changed(previous.index, "直前の変更を戻しました。");
   });
   box.open = manual && !plan.stops.length || Boolean(applied.order) || Boolean(plan.review && jobs.size > 1);
-  box.append(el("summary", manual ? "順番と区間の移動時間" : "訪問順を変更"),
-    el("p", "左のつまみをドラッグするか、「上へ」「下へ」で入れ替えられます。", "hc-quiet"),
-    el("p", manual ? "事業所から最初の訪問先、各訪問先の間、最後の訪問先から事業所までの移動分数を入力してください。"
+  box.append(el("summary", manual ? "順番と区間の移動時間" : "訪問順を変更"));
+  if (order.length > 1) box.append(el("p", (menus.length ? "番号を選ぶと、その位置に移せます。保留中の候補も番号に含みます。" : "") +
+    "左のつまみをドラッグするか、「上へ」「下へ」で順番を変えられます。", "hc-quiet"));
+  box.append(el("p", manual ? "事業所から最初の訪問先、各訪問先の間、最後の訪問先から事業所までの移動分数を入力してください。"
       : "この順で再計算すると、指定した順番を固定します。元の訪問予定は変わりません。", "hc-quiet"), action);
-  action.append(rows, state, el("div", null, "map-buttons", submit, undo));
-  function changed(index = null) {
+  action.append(rows, state, el("div", null, "map-buttons route-order-actions", submit, undo));
+  function changed(index, message, focusMenu = false) {
     invalidate();
     draw();
-    state.textContent = "順番または対象を変更しました。再計算してください。";
-    if (index != null) rows.children[index]?.focus();
+    state.textContent = message + "再計算してください。";
+    const row = rows.children[index];
+    row.classList.add("route-edited");
+    (focusMenu ? menus[index] : row).focus({preventScroll: true});
+    row.scrollIntoView?.({block: "nearest"});
   }
-  function change(index, shift) {
-    history.push({order: [...order], hold: new Set(hold)});
+  function change(index, shift, focusMenu = false) {
+    history.push({order: [...order], hold: new Set(hold), index});
     if (history.length > 40) history.shift();
     const id = order[index];
     if (!shift) {if (hold.has(id)) hold.delete(id); else hold.add(id);}
     else {order.splice(index, 1); order.splice(index + shift, 0, id);}
-    changed(index + shift);
+    const message = shift ? (index + 1) + "番を" + (index + shift + 1) + "番に移しました。" :
+      (index + 1) + "番を" + (hold.has(id) ? "保留にしました。" : "対象に戻しました。");
+    changed(index + shift, message, focusMenu);
   }
   let fields, prefill = applied.travel_minutes;
   function draw() {
@@ -238,16 +274,21 @@ function routeOrderEditor(plan, applied, recalculate, invalidate) {
     }
     for (const [i, id] of order.entries()) {
       const job = jobs.get(id), skip = hold.has(id);
+      const menu = menus[i], label = routeLabel(job);
+      if (menu) {
+        menu.value = String(i);
+        menu.setAttribute("aria-label", label + "の順番");
+      }
       const up = mapAction("上へ", () => change(i, -1)), down = mapAction("下へ", () => change(i, 1));
       up.disabled = i === 0; down.disabled = i === order.length - 1;
       const toggle = mapAction(skip ? "対象に戻す" : "保留", () => change(i, 0));
-      for (const button of [up, down, toggle]) button.setAttribute("aria-label", routeLabel(job) + "を" + button.textContent);
+      for (const button of [up, down, toggle]) button.setAttribute("aria-label", label + "を" + button.textContent);
       rows.append(el("div", null, "map-order-row", {tabIndex: -1}, routeDrag(rows, i, change),
-        el("span", null, "", el("b", (i + 1) + ". " + routeLabel(job)), el("small", [
+        el("span", null, "route-identity", el("b", (i + 1) + ". " + routeName(job)), el("small", [
           job.urgent ? "緊急" : "", job.time_confirmed ? "連絡済み・固定" : job.locked ? "固定" : "",
-          job.start_time || "時刻未定", travelLabel(job.service_seconds),
+          job.start_time || "時刻未定", travelLabel(job.service_seconds), routeKinds(job),
           skip ? "保留中" : waiting || placed.has(id) ? "" : "前回は入らず"].filter(Boolean).join(" ・ "))),
-        manual && !skip ? leg(id) : null, el("div", null, "map-buttons", up, down,
+        manual && !skip ? leg(id) : null, el("div", null, "map-buttons", menu, up, down,
           plan.review && (!job.new || job.urgent || job.locked) ? null : toggle)));
     }
     if (manual && hold.size < jobs.size) rows.append(leg("office"));
@@ -489,7 +530,7 @@ function routeTrial({date, person, refusal, snapshot, places, reset, onward}) {
     result.replaceChildren(el("p", "変更した内容は再計算後に反映されます。", "state-note"));
   }
   function present(plan, options, previous) {
-    routeTable(result, plan, places.choose, previous);
+    routeTable(result, plan, places.choose, previous, [], order);
     const next = plan.stops.length ? onward() : null;
     if (next) result.append(el("div", null, "route-onward",
       el("p", "この結果は予定に反映されません。反映するには「自動提案・緊急訪問」で組み直します。", "hc-quiet"), next));

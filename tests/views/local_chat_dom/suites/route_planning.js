@@ -251,6 +251,96 @@ async function openRouteDraft({panel, find}) {
     mode: form.querySelectorAll("select").find(s => s.options.some(o => o.value === "estimate"))};
 }
 
+async function checkRouteSelection() {
+  const fresh = id => ({patient_id: id, name: "合成 " + id, runout: routeDay, day: routeDay, source: "entered_end"});
+  const data = {...routeCandidates({date: routeDay}), items: [fresh(1), fresh(2), fresh(3)],
+    unassigned: [routeVisit(4, {can_prioritize: true}), routeVisit(5, {can_prioritize: false})]};
+  await withRouteScreen(op => op === "route.map" ? routeMap() : op === "route.candidates" ? data : routePlan(), async view => {
+    const {panel, run, sent} = view, {form, propose} = await openRouteDraft(view);
+    const inputs = form.querySelector(".suggest-candidates").querySelectorAll("input");
+    const tally = (n, m) => assert.deepEqual(form.querySelectorAll(".suggest-tally").map(content),
+      Array(2).fill("新規 " + n + "件 ・ 担当未定 " + m + "件"));
+    tally(3, 0);
+    inputs[3].checked = true;
+    inputs[3].onchange();
+    tally(3, 1);
+    button(form, "計算条件へ").onclick();
+    assert.equal(document.activeElement.textContent, "計算条件");
+    button(form, "候補に戻る").onclick();
+    assert.equal(document.activeElement, inputs[3]);
+    button(form, "新規をすべて外す").onclick();
+    tally(0, 1);
+    assert.equal(sent("route.suggest").length, 0);
+    await propose();
+    assert.deepEqual(sent("route.suggest").at(-1).patient_ids, []);
+    assert.deepEqual(sent("route.suggest").at(-1).unassigned_ids, [4]);
+    assert.ok(panel.querySelector(".route-order-box"));
+    button(form, "新規をすべて選ぶ").onclick();
+    tally(3, 1);
+    assert.equal(panel.querySelector(".route-order-box"), null, "a bulk change invalidates the proposed order");
+    assert.equal(sent("route.suggest").length, 1);
+    assert.equal(sent("route.apply").length, 0);
+
+    // A different urgent patient may already be checked. Its new-visit box must not look selected.
+    const list = run("routeCandidatesList")(data, () => {}, null, () => {});
+    list.prioritize(4, 0);
+    const checks = list.box.querySelectorAll("input");
+    assert.deepEqual(checks.map(c => c.checked), [false, false, false, true, false]);
+    checks[1].checked = true;
+    list.prioritize(2, 4);
+    assert.equal(checks[1].disabled, true);
+    assert.equal(checks[1].checked, false);
+    assert.equal(list.box.querySelectorAll(".suggest-urgent-note").filter(n => !n.hidden).length, 1);
+    button(list.box, "新規をすべて選ぶ").onclick();
+    assert.deepEqual([...list.selection().patient_ids], [1, 3]);
+    assert.deepEqual([...list.selection().unassigned_ids], []);
+    list.prioritize(0, 2);
+    assert.equal(checks[1].disabled, false);
+    assert.equal(checks[1].checked, false);
+    assert.equal(run("routeCandidatesList")({...data, items: [], unassigned: []}, () => {}).review, null);
+  });
+}
+
+async function checkRoutePositions() {
+  await withRouteScreen(() => routeMap(), async ({run}) => {
+    const choices = [4, 7, -2, -5].map(id => routeStopRow(id, {new: id < 0, locked: id === 4, urgent: id === -2}));
+    const options = [], initial = {choices, stops: choices, review: true};
+    const editor = run("routeOrderEditor")(routePlan(initial), {}, data => options.push(data), () => {});
+    const rows = () => editor.querySelectorAll(".map-order-row"), menus = () => editor.querySelectorAll(".route-position");
+    const move = (from, to) => {const menu = menus()[from]; menu.value = String(to); menu.onchange();};
+    const submit = () => editor.querySelector("form").onsubmit({preventDefault() {}});
+    const result = new Element("div"), container = new Element("div");
+    container.append(editor);
+    editor.open = false;
+    run("routeTable")(result, routePlan({...initial, stops: choices.slice(2)}), () => {}, null, [], container);
+    const firstHit = result.querySelector(".route-jump");
+    assert.match(firstHit.getAttribute("aria-label"), /1番.*合成 -2/);
+    firstHit.onclick();
+    assert.equal(editor.open, true);
+    assert.equal(document.activeElement, menus()[2], "a visit missing from the timetable still has an editor slot");
+    assert.deepEqual(rows().map(row => Boolean(button(row, "保留"))), [false, false, false, true]);
+    move(0, 0);
+    assert.equal(button(editor, "1つ戻す").disabled, true, "reselecting a slot is not a hold");
+    move(3, 0);
+    assert.equal(document.activeElement, menus()[0]);
+    assert.match(menus()[0].getAttribute("aria-label"), /合成 -5.*の順番/);
+    assert.match(content(editor), /4番を1番に移しました/);
+    assert.deepEqual(menus().map(m => m.value), ["0", "1", "2", "3"]);
+    button(rows()[0], "保留").onclick();
+    assert.equal(options.length, 0, "edits wait for an explicit recalculation");
+    submit();
+    assert.deepEqual([...options[0].order], [-5, 4, 7, -2]);
+    assert.deepEqual([...options[0].hold], [-5]);
+    assert.equal(options[0].version, "v1");
+    button(editor, "1つ戻す").onclick();
+    button(editor, "1つ戻す").onclick();
+    submit();
+    assert.deepEqual([...options[1].order], [4, 7, -2, -5]);
+    assert.deepEqual([...options[1].hold], []);
+    assert.equal(document.activeElement, rows()[3]);
+  });
+}
+
 async function checkRouteDraftFailures() {
   let reply = () => routePlan(), map = () => routeMap();
   const answer = (op, params, turn) => op === "route.map" ? map() : op === "route.candidates" ? routeCandidates(params) : reply(turn);
@@ -713,6 +803,8 @@ module.exports = [
   collected("route trial failures", checkRouteTrialFailures),
   collected("route exclusions and labels", checkRouteExclusions),
   collected("route places", checkRoutePlaces),
+  collected("route positions and undo", checkRoutePositions),
+  whenPharmacy(collected("route candidate selection", checkRouteSelection)),
   whenPharmacy(collected("route draft failures", checkRouteDraftFailures)),
   whenPharmacy(collected("route draft apply", checkRouteDraftApply)),
   collected("visit map view", checkVisitMapView),

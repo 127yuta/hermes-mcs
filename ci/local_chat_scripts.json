@@ -2719,7 +2719,9 @@
     "routeExclusion",
     "routeExclusionList",
     "routeFailure",
+    "routeKinds",
     "routeLabel",
+    "routeName",
     "routeOrderEditor",
     "routeReady",
     "routeRevoked",
@@ -2736,7 +2738,8 @@
     "ui_kit.js": [
      "chip",
      "el",
-     "holdFocus"
+     "holdFocus",
+     "icon"
     ],
     "record_forms.js": [
      "editingControls",
@@ -2768,6 +2771,7 @@
      "kindLabel",
      "longDay",
      "patientFilter",
+     "pickList",
      "scopeLabel",
      "setScreen",
      "siteToday"
