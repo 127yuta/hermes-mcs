@@ -30,6 +30,17 @@ uv.lock
 .debug-journal.md
 .senpi/
 .claude/
+!/.claude/
+/.claude/*
+!/.claude/settings.json
+!/.claude/hooks/
+/.claude/hooks/*
+!/.claude/hooks/on-stop.sh
+!/.claude/skills/
+/.claude/skills/*
+!/.claude/skills/verify/
+/.claude/skills/verify/*
+!/.claude/skills/verify/SKILL.md
 venv/
 .venv
 .venv/

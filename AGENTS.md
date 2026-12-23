@@ -36,6 +36,7 @@ make lint  # ruff（CI と同じ範囲）
 python3 scripts/development/update_readme.py [--check]
 python3 ci/gates.py
 python3 ci/mine_gates.py --check
+bash scripts/check.sh  # 本番から隔離した環境専用。静的検査と pytest のスモークテストをまとめて実行する
 ```
 
 - worktree には `.venv` が無いので、pytest の入った Python を `MCS_TEST_PYTHON` に指定する。

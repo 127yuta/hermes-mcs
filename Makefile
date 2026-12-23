@@ -1,4 +1,4 @@
-.PHONY: test lint readme check setup-check gates
+.PHONY: test test-smoke lint readme check setup-check gates
 
 # uv is preferred when present (deps fetched ephemerally); otherwise the
 # commands are assumed to be installed on PATH / in the active venv.
@@ -15,6 +15,11 @@ LINT_PATHS = mcs/ tests/ hermes_plugin/ adapters/ lineworks_adapter/ mcs_standal
 
 test:           ## run the full test suite
 	$(PYTEST)
+
+test-smoke:     ## quick checks for an isolated clone
+	$(PYTEST) tests/core/test_numeric_predicate_boundaries.py tests/core/test_ledger_durability_order.py \
+		tests/core/test_bounded_http_late_result.py tests/core/test_maintenance_root.py \
+		tests/core/test_shared_text_contract.py -q -p no:cacheprovider
 
 lint:           ## ruff lint (same rule set as CI, via pyproject.toml)
 	$(RUFF) check $(LINT_PATHS)

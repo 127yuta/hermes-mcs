@@ -1,0 +1,25 @@
+# Owner for the whole repository. CI and the agent hooks treat these paths
+# as gate-deciding or irreversible, so they always need the owner's review.
+# Order matters: later rules win, so the catch-all comes first.
+* @yusuketakuma
+
+/.github/ @yusuketakuma
+/.claude/ @yusuketakuma
+/scripts/check.sh @yusuketakuma
+/REVIEW.md @yusuketakuma
+
+# What passes: lint/type/test configuration, dependency manifests, CI gates.
+/pyproject.toml @yusuketakuma
+/Makefile @yusuketakuma
+/ci/ @yusuketakuma
+/deployment/ @yusuketakuma
+/install.sh @yusuketakuma
+
+# Risky paths: write access to real chats (stamps/read-marking, human
+# approval), platform credentials, release machinery.
+/mcs/stamps/ @yusuketakuma
+/adapters/ @yusuketakuma
+/hermes_plugin/ @yusuketakuma
+/lineworks_adapter/ @yusuketakuma
+/mcs_standalone/ @yusuketakuma
+/SECURITY.md @yusuketakuma

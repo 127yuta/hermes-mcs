@@ -735,7 +735,7 @@ def gate_tick_no_ext() -> list[str]:
 # make in review, not a side effect: work plans and records belong in issues,
 # and the only archives are the ones code and the release procedure read.
 _TOP_LEVEL_DIRS = frozenset({
-    ".github", "adapters", "changes", "ci", "deployment", "docs", "evaluation",
+    ".claude", ".github", "adapters", "changes", "ci", "deployment", "docs", "evaluation",
     "hermes_plugin", "integration", "lineworks_adapter", "mcs", "mcs_standalone",
     "resources", "scripts", "tests"})
 _DOCS_DIRS = frozenset({
