@@ -694,7 +694,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
     grid-template-columns: auto minmax(0, 1fr);
   }
   .directory:has(.patient-filters[open]) .directory-filter { grid-column: 1 / -1; grid-row: auto; }
-  .directory .directory-count { grid-row: 2; }
+  .directory .directory-count { grid-row: 2; grid-column: -2; }
   .directory:has(.patient-filters[open]) .directory-count { grid-row: auto; }
   .directory #patient-form { grid-column: 1 / -1; }
   .directory-actions .button { flex: 1; padding-inline: 6px; }
@@ -714,22 +714,27 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
   .directory .patient-filters:not([open]) summary { padding-inline: 5px; }
 }
 @container patient-directory (min-width: 18.5rem) and (max-width: 42rem) {
-  /* Keep the search box sticky. A visible second selector or partial-ID
-     control needs the full row, so fall back to the stacked layout then. */
-  body:is([data-list-kind="unified"], [data-list-kind="mcs"]) .directory
-      #directory-tools:has(#partial-id-option[hidden]):has(.patient-filters:not([open])):has(.directory-filter:empty)
-      :is(#patient-form, .directory-actions) {
-    grid-column: 1;
+  /* Reserve the first row for the search and its optional ID match.
+     Typing a digit must not move the actions or the first result. */
+  .directory .patient-browser:has(.directory-filter:empty):has(.patient-filters:not([open])) {
+    grid-template-columns: auto minmax(0, 1fr) 3.25rem;
+    column-gap: 4px;
   }
-  .directory #directory-tools:has(.directory-filter:empty) .patient-filters:not([open]) { justify-self: end; }
+  .directory #directory-tools:has(.directory-filter:empty) .patient-filters:not([open]) + .directory-actions { grid-column: 2; }
   .directory .patient-filters:not([open]) .filter-label > span {
     position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
   }
   .directory .patient-filters:not([open]) + .directory-actions { gap: 4px; }
-  .directory-actions .button { min-width: 44px; padding-inline: 4px; }
-  .directory .directory-count { max-width: 8em; overflow-wrap: anywhere; }
+  .directory-actions .button { min-width: 44px; padding-inline: 4px; flex-basis: auto; }
+  .directory .directory-count { max-width: 8em; overflow-wrap: anywhere; word-break: keep-all; font-variant-numeric: tabular-nums; }
   .directory .hc-patient:has(.hc-side-chips > :only-child) .patient-numbers { grid-column: 1; }
   .directory .hc-patient .hc-side-chips:has(> :only-child) { grid-column: 2; justify-self: end; }
+}
+@container patient-directory (min-width: 18.5rem) and (max-width: 26rem) {
+  .directory #directory-tools:has(.directory-filter:empty) .patient-filters:not([open]) summary > .icon:first-child,
+  .directory .patient-filters:not([open]):has(#filter-state:not(:empty)) .chevron,
+  .directory .patient-filters:not([open]) + .directory-actions .icon { display: none; }
+  .directory .patient-filters:not([open]) summary { gap: 2px; }
 }
 @container patient-directory (max-width: 18.5rem) {
   .directory .patient-browser { grid-template-columns: minmax(0, 1fr); }

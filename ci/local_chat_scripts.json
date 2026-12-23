@@ -275,6 +275,7 @@
     "patientIdentity",
     "patientList",
     "patientListRead",
+    "patientNoResults",
     "patientReads",
     "patientRoomUnavailable",
     "patientTitle",
@@ -410,6 +411,7 @@
      "stampValue"
     ],
     "boot.js": [
+     "applyPatientFilters",
      "livePatientSearch",
      "setSearchOpen",
      "togglePatientContext"
@@ -3287,7 +3289,6 @@
      "fetchStateLabel",
      "focusPostStart",
      "followupKindFallback",
-     "hasIdTerm",
      "hashParams",
      "linkedId",
      "listContinuation",
@@ -3300,6 +3301,7 @@
      "partialPatientId",
      "patientApi",
      "patientFilters",
+     "patientNoResults",
      "patientTitle",
      "patientUnavailable",
      "pendingSnapshotGeneration",

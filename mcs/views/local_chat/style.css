@@ -479,6 +479,7 @@ body[data-list-kind="mcs"] .sidebar .directory-count:not(:empty) {
 /* Keep a paging error beside its retry button even when the drawer itself scrolls. */
 .sidebar .directory-count:has(~ .sidebar-more:not([hidden])) { order: 1; color: var(--danger); }
 #patients { flex: 1 0 9rem; overflow-y: auto; margin: 0 -8px; padding: 4px 8px; border-top: 1px solid var(--line); }
+#patients > .empty button { min-height: 44px; margin: 3px; }
 .patient { display: flex; align-items: start; width: 100%; gap: 8px; padding: 9px 10px; margin: 3px 0; border: 1px solid transparent; border-radius: 9px; text-align: left; line-height: 1.5; }
 .patient:hover { background: var(--bg-hover); }
 .patient.selected { color: var(--accent-ink); border-color: #91c9ba; background: #e1f5ef; }

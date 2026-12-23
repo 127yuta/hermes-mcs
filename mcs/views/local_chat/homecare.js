@@ -734,13 +734,7 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
           mounted[0]?.focus();
         };
         empty.replaceChildren(el("p", `「${DIRECTORY_STATES[which]}」に該当する患者はいません。`), include);
-      } else {
-        const ids = unified ? "患者ID・MCS ID" : "患者ID";
-        const hint = hasIdTerm(text) ? (partialId ? `${ids}を確認してください。` : "IDの一部で探すには「ID部分一致」を選んでください。")
-          : `氏名・フリガナの一部か、${ids}の全桁で検索してください。`;
-        empty.replaceChildren(el("p", text ? "条件に合う患者が見つかりません。" + hint
-          : "この範囲に該当する患者はいません。"));
-      }
+      } else empty.replaceChildren(...patientNoResults(text, unified ? "unified" : "hc", partialId));
       if (text) empty.append(reset);
     } else if (empty.firstChild) empty.replaceChildren();
     if (turn > 1 && document.body.dataset.directory && document.body.classList.contains("pin-directory") && scroller().scrollTop > 2) {

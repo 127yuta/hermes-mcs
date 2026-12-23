@@ -364,10 +364,12 @@ $("refresh").onclick = () => leaveEditors(document.body, () => {
 }, {reloading: true});
 function applyPatientFilters() {
   const kind = document.body.dataset.listKind;
-  if (kind === "unified") loadHcPatients({searchMode: "input"});
-  else if (kind === "mcs") loadPatients(false, {selection: "none"});
+  let read;
+  if (kind === "unified") read = loadHcPatients({searchMode: "input"});
+  else if (kind === "mcs") read = loadPatients(false, {selection: "none"});
   else return;
   writeScreenHash();
+  return read;
 }
 for (const id of ["patient-sort", "patient-filter", "patient-station"]) $(id).onchange = applyPatientFilters;
 $("reset-filters").onclick = () => {

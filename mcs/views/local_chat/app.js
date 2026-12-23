@@ -646,6 +646,46 @@ function clearPatientSearch(reload, reset = el("button", "検索を解除", "tex
   };
   return reset;
 }
+// Offer changes to the current search only. Neither action submits a name or opens a patient.
+function patientNoResults(query, kind, partial) {
+  const mcs = kind === "mcs", numeric = hasIdTerm(query);
+  const filter = $("patient-filter"), station = $("patient-station");
+  const conditions = kind === "hc" ? "" : [
+    filter.value && (filter.selectedOptions?.[0]?.textContent || "患者の条件"),
+    station.value.trim() && "ステーション",
+  ].filter(Boolean).join("・");
+  let label = mcs ? "該当する患者はいません。" : "この範囲に該当する患者はいません。";
+  if (conditions || (query && !mcs)) label = "条件に合う患者が見つかりません。";
+  if (conditions) label += `「${conditions}」で絞り込んでいます。`;
+  else if (query) {
+    const ids = mcs ? "MCS ID" : kind === "hc" ? "患者ID" : "患者ID・MCS ID";
+    label += numeric ? `${ids}を確認してください。` : mcs ? "氏名やMCS IDを確認してください。"
+      : `氏名・フリガナの一部か、${ids}の全桁で検索してください。`;
+  }
+  const parts = [el("p", label)];
+  function offer(text, change) {
+    const button = el("button", text, "button", {type: "button"});
+    button.onclick = () => {
+      const list = $("patients");
+      if (!list.contains(button) || list.getAttribute("aria-busy") || livePatientSearch.composing() ||
+          $("patient-search").value.trim() !== query || partialPatientId(query) !== partial) return;
+      return change();
+    };
+    parts.push(button);
+  }
+  if (numeric && !partial) offer("IDの一部で探す", () => {
+    const option = $("partial-id");
+    option.checked = true;
+    option.focus();
+    return option.onchange();
+  });
+  if (conditions) offer("絞り込みを解除", () => {
+    filter.value = station.value = "";
+    $("patient-filters").firstElementChild?.focus();
+    return applyPatientFilters();
+  });
+  return parts;
+}
 function markPatientRow(button, selected) {
   button.className = selected ? "patient selected" : "patient";
   button.setAttribute("aria-current", selected ? "page" : "false");
@@ -704,10 +744,7 @@ function patientList(added = null, follow = false) {
     if (error?.initialSnapshotPending) list.append(el("div", null, "empty", el("p", INITIAL_SNAPSHOT_NOTE)));
     else list.append(readProblem("患者一覧を取得できませんでした。", error, retry));
   } else if (!list.children.length) {
-    const empty = el("div", null, "empty");
-    const hint = hasIdTerm(q) && !state.patientPage.partial_id
-      ? "IDの一部で探すには「ID部分一致」を選んでください。" : "氏名やMCS IDを確認してください。";
-    empty.append(el("p", "該当する患者はいません。" + (q ? hint : "")));
+    const empty = el("div", null, "empty", patientNoResults(q, "mcs", !!state.patientPage.partial_id));
     if (q) empty.append(clearPatientSearch(loadPatients));
     list.append(empty);
   }

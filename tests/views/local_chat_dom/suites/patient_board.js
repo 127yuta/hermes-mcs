@@ -259,6 +259,20 @@ async function checkPatientDirectory() {
   assert.deepEqual(ids(), [], "an id fragment is not a patient match");
   const partial = byId("partial-id");
   assert.equal(byId("partial-id-option").hidden, false);
+  const fragment = button(list, "IDの一部で探す");
+  const kindBefore = document.body.dataset.listKind;
+  document.body.dataset.listKind = "unified";
+  search.value = "２０";
+  await fragment.onclick();
+  assert.equal(partial.checked, false, "a stale prompt must not broaden a new search");
+  search.value = "20";
+  await fragment.onclick();
+  assert.equal(document.activeElement, partial);
+  assert.equal(partial.checked, true);
+  assert.deepEqual(ids(), ["1"], "a partial search follows the same visible-ID rules as the checkbox");
+  document.body.dataset.listKind = kindBefore;
+  partial.checked = false;
+  preview("20");
   partial.checked = true;
   preview("20");
   assert.deepEqual(ids(), ["1"], "explicitly opt in to part of the second visible ID");
@@ -266,6 +280,7 @@ async function checkPatientDirectory() {
   assert.deepEqual(ids(), ["1"]);
   preview("99");
   assert.deepEqual(ids(), [], "even part of a hidden room number cannot be searched");
+  assert.equal(button(list, "IDの一部で探す"), null);
   preview("999");
   assert.deepEqual(ids(), [], "a hidden link is not a search key");
   preview("104");

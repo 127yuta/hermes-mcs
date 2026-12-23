@@ -1172,6 +1172,42 @@ async function checkIncrementalSearch() {
     edit(patient, "");
     assert.deepEqual(calls.splice(0), [["patients", ""]], "clearing restores the list immediately");
     await tick();
+    {
+      const api = sandbox.api, sort = byId("patient-sort"), initial = sort.value;
+      const station = byId("patient-station"), filter = byId("patient-filter"), attempted = [];
+      const hash = sandbox.location.hash;
+      sandbox.api = async (kind, params) => {
+        attempted.push([kind, params.q, params.partial_id, params.sort, params.filter, params.station]);
+        return {items: params.filter ? [] : [{project_id: 101, heading: "合成 候補", message_count: 1}], next_cursor: null};
+      };
+      try {
+        sort.value = "name"; filter.value = "waiting"; station.value = "合成";
+        edit(patient, "０１"); await tick();
+        assert.match(content(list), /ステーション.*絞り込んでいます/);
+        const action = button(list, "IDの一部で探す");
+        patient.listeners.compositionstart();
+        await action.onclick();
+        assert.equal(attempted.length, 1, "ignore a recovery action during composition");
+        patient.listeners.compositionend(); await tick();
+        await action.onclick();
+        assert.equal(byId("partial-id").checked, true);
+        assert.equal(document.activeElement, byId("partial-id"));
+        await button(list, "絞り込みを解除").onclick();
+        assert.deepEqual(attempted, [
+          ["patients", "０１", undefined, "name", "waiting", "合成"],
+          ["patients", "０１", 1, "name", "waiting", "合成"],
+          ["patients", "０１", 1, "name", undefined, undefined],
+        ]);
+        assert.equal(patient.value, "０１");
+        assert.equal(run("state.project"), null);
+        assert.match(content(list), /合成 候補/);
+        assert.equal(button(list, "絞り込みを解除"), null);
+        edit(patient, ""); await tick();
+      } finally {
+        sandbox.api = api; sandbox.location.hash = hash; sort.value = initial;
+        station.value = filter.value = "";
+      }
+    }
     edit(patient, "０１");
     byId("partial-id").checked = true;
     await byId("partial-id").onchange();
