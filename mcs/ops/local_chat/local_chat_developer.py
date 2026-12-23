@@ -9,6 +9,7 @@ import os
 import sqlite3
 
 import homecare_developers
+import homecare_staff_login
 import homecare_store
 import local_chat_update
 import local_chat_homecare as hc
@@ -43,7 +44,7 @@ def registration(handler):
     """None only for a known refusal. A failed read must not end the session."""
     return update_developers.registration(
         update_developers.require_approval_config(), f"tailscale:{handler.login}",
-        login_of=lambda staff_id: update_developers.verified_staff_login(staff_id, handler.server.homecare))
+        login_of=lambda staff_id: homecare_staff_login.verified_staff_login(staff_id, handler.server.homecare))
 
 
 def _session(handler, entry):

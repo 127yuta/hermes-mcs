@@ -18,6 +18,7 @@ import tempfile
 import time
 
 import update_developers
+from homecare_staff_login import staff_login
 from mcs_util import valid_text
 from mcs_util import canonical, payload_hash
 from update_policy import RELEASE_TAG_RE, update_mode
@@ -943,7 +944,7 @@ def _apply_update_op_tx(db, req, current) -> tuple[str | None, dict]:
         return "updater_not_deployed", {}
     if not deployed:
         return "updater_not_deployed", {}
-    refused = update_developers.refusal(req, cfg)
+    refused = update_developers.refusal(req, cfg, login_of=staff_login)
     if refused:
         return refused, {}
     if req["cmd"] == update_reservation.CANCEL:
@@ -1003,7 +1004,7 @@ def _apply_restore_op_tx(db, req, current) -> tuple[str | None, dict]:
     job_ops spawn the updater so a held rollback converges at once."""
     terminal = update_developers.terminal_restore(req)
     if not terminal:
-        refused = update_developers.refusal(req, update_developers.require_approval_config())
+        refused = update_developers.refusal(req, update_developers.require_approval_config(), login_of=staff_login)
         if refused:
             return refused, {}
     extra = {"cmd": req["cmd"], "scheduled": True,

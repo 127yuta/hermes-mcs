@@ -3,8 +3,6 @@ from __future__ import annotations
 
 import math
 import re
-import sqlite3
-from contextlib import closing
 
 import mcs_util
 
@@ -58,33 +56,8 @@ def entries(cfg) -> list[dict]:
     return [] if problems(value) else value
 
 
-def _read_login(staff_id, path=None) -> str | None:
-    """The Tailscale login an active staff member has now, or None. Raises when the ledger is unreadable."""
-    import homecare_store
-    import local_backup
-    with closing(homecare_store.connect_readonly(path or local_backup.HOMECARE_DB)) as db:
-        row = db.execute("SELECT tailscale_login FROM staff WHERE staff_id=? AND active=1", (staff_id,)).fetchone()
-    return row[0] if row else None
-
-
-def verified_staff_login(staff_id, path=None) -> str | None:
-    """Distinguish an unavailable ledger from a removed member or login."""
-    try:
-        return _read_login(staff_id, path)
-    except (OSError, sqlite3.Error, ValueError):
-        raise RegistrationUnverified(UNVERIFIED) from None
-
-
-def staff_login(staff_id, path=None) -> str | None:
-    """A new approval needs a known active member, including when the ledger is unreadable."""
-    try:
-        return verified_staff_login(staff_id, path)
-    except RegistrationUnverified:
-        return None
-
-
-def registration(cfg, actor, *, login_of=staff_login) -> dict | None:
-    """The entry that authorizes ``actor`` now.
+def registration(cfg, actor, *, login_of) -> dict | None:
+    """The entry that authorizes ``actor`` now. ``login_of(staff_id)`` answers the active member's login or None.
 
     An entry tied to a staff member holds only while that member is active and still has the
     registered login, so an edited staff record can neither keep nor move the permission."""
@@ -132,11 +105,12 @@ def require_approval_config() -> dict:
     return cfg
 
 
-def approval_refusal(receipt, cfg, approved_at) -> str | None:
+def approval_refusal(receipt, cfg, approved_at, *, login_of) -> str | None:
     """Why this stored approval may not run any more, or None.
 
     Registering somebody again never revives receipts committed before the removal.
-    ``UNVERIFIED`` is no removal: the settings or the staff ledger could not be read."""
+    ``UNVERIFIED`` is no removal: the settings or the staff ledger could not be read, so ``login_of``
+    must raise RegistrationUnverified for an unreadable ledger instead of answering None."""
     if receipt.get("cmd") == "ops.restore_approve":
         origin = restore_receipt_origin(receipt)
         if origin == TERMINAL:
@@ -144,7 +118,7 @@ def approval_refusal(receipt, cfg, approved_at) -> str | None:
         if origin != DEVELOPER or type(approved_at) not in (int, float) or not 0 <= approved_at < 1e12:
             return NOT_REGISTERED
     try:
-        refused = refusal(receipt, cfg, login_of=verified_staff_login)
+        refused = refusal(receipt, cfg, login_of=login_of)
     except RegistrationUnverified:
         return UNVERIFIED
     if refused or receipt.get("cmd") not in GATED_COMMANDS:
@@ -155,7 +129,7 @@ def approval_refusal(receipt, cfg, approved_at) -> str | None:
     return None if type(approved_at) in (int, float) and approved_at >= since else NOT_REGISTERED
 
 
-def refusal(req, cfg, **reading) -> str | None:
+def refusal(req, cfg, *, login_of) -> str | None:
     """Why this lifecycle command may not be approved now, or None.
 
     The terminal stays usable with nobody registered: it is the recovery entry of the install."""
@@ -166,10 +140,10 @@ def refusal(req, cfg, **reading) -> str | None:
         return None
     if isinstance(cfg, mcs_util.UnreadableConfig):
         return UNVERIFIED
-    return None if registration(cfg, actor, **reading) else NOT_REGISTERED
+    return None if registration(cfg, actor, login_of=login_of) else NOT_REGISTERED
 
 
 __all__ = ["DEVELOPER", "GATED_COMMANDS", "NOT_REGISTERED", "RegistrationUnverified", "SETTING", "TERMINAL", "UNVERIFIED",
            "approval_config", "approval_refusal", "require_approval_config",
-           "entries", "problems", "refusal", "registration", "restore_receipt_origin", "staff_login", "terminal_restore",
-           "valid_actor", "verified_staff_login"]
+           "entries", "problems", "refusal", "registration", "restore_receipt_origin", "terminal_restore",
+           "valid_actor"]

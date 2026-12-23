@@ -9,11 +9,13 @@ import pytest
 import command_drain
 import developer_cli
 import homecare_catalog
+import homecare_staff_login
 import homecare_store
 import mcs_config
 import mcs_requests
 import mcs_update
 import mcs_util
+import restore_evidence
 import settings_ops
 import update_developers
 import update_execution
@@ -137,7 +139,8 @@ def test_update_intake_waits_for_readable_settings_without_blocking_other_comman
 def test_an_unusable_list_registers_nobody():
     for bad in ("x", [{"actor": DEV}, {"actor": "bad"}], [{"actor": DEV}] * 2, [{"actor": DEV, "staff_id": 1}],
                 [{"actor": f"tailscale:{LOGIN}", "staff_id": True}], [{"actor": DEV, "extra": 1}]):
-        assert update_developers.registration({"update": {"developers": bad}}, DEV) is None
+        assert update_developers.registration({"update": {"developers": bad}}, DEV,
+                                              login_of=homecare_staff_login.staff_login) is None
         assert any("update.developers" in error for error in
                    validate_config({"runtime_mode": "standalone", "update": {"developers": bad}})[0])
 
@@ -250,7 +253,7 @@ def test_an_edited_staff_record_neither_keeps_nor_moves_the_permission(staff):
 
     def allowed(login):
         return update_developers.registration(
-            cfg, f"tailscale:{login}", login_of=lambda sid: update_developers.staff_login(sid, path)) is not None
+            cfg, f"tailscale:{login}", login_of=lambda sid: homecare_staff_login.staff_login(sid, path)) is not None
     assert allowed(LOGIN) and not allowed("other@example.invalid")
     db.execute("UPDATE staff SET tailscale_login='moved@example.invalid' WHERE staff_id=1")
     assert not allowed(LOGIN) and not allowed("moved@example.invalid")
@@ -267,12 +270,63 @@ def test_an_unreadable_staff_ledger_ends_no_approval_and_takes_no_new_one(staff,
     actor = f"tailscale:{LOGIN}"
     cfg, receipt = _cfg({"actor": actor, "staff_id": 1}), _req("ops.update_apply", actor)
     monkeypatch.setattr(local_backup, "HOMECARE_DB", str(path))
-    assert update_developers.approval_refusal(receipt, cfg, 1.0) is None
+    verified = homecare_staff_login.verified_staff_login
+    assert update_developers.approval_refusal(receipt, cfg, 1.0, login_of=verified) is None
     broken = tmp_path / "broken.db"
     broken.write_bytes(b"synthetic, not a database" * 100)
     monkeypatch.setattr(local_backup, "HOMECARE_DB", str(broken))
-    assert update_developers.approval_refusal(receipt, cfg, 1.0) == "developer_unverified"
-    assert update_developers.refusal(receipt, cfg) == "developer_not_registered"
+    assert update_developers.approval_refusal(receipt, cfg, 1.0, login_of=verified) == "developer_unverified"
+    assert update_developers.refusal(receipt, cfg, login_of=homecare_staff_login.staff_login) == "developer_not_registered"
+
+
+@pytest.mark.parametrize("state", ["retired", "moved", "broken", "missing"])
+def test_every_approval_path_tells_a_lost_staff_binding_from_an_unread_ledger(
+        intake, staff, tmp_path, monkeypatch, capsys, state):
+    db, _registry, path = staff
+    actor, receipts = f"tailscale:{LOGIN}", tmp_path / "receipts.db"
+    cfg = _cfg({"actor": actor, "staff_id": 1})
+    update, restore = _req("ops.update_apply", actor), _req("ops.restore_approve", actor)
+    cid = update["command_id"]
+    _receipts(receipts, (cid, update))
+    consent = json.dumps({**restore, "scheduled": True, "origin": "developer"})
+    monkeypatch.setattr(update_execution, "LEDGER", str(receipts))
+    monkeypatch.setattr(mcs_util, "load_config_marked", lambda *_a: cfg)
+    monkeypatch.setattr("local_backup.HOMECARE_DB", str(path))
+
+    def consented():
+        return restore_evidence.bound_restore_consent(consent, restore["command_id"], restore, approved_at=1.0)
+    assert update_execution.approval_refused(cid) is None and consented()
+    if state == "retired":
+        db.execute("UPDATE staff SET active=0 WHERE staff_id=1")
+    elif state == "moved":
+        db.execute("UPDATE staff SET tailscale_login='moved@example.invalid' WHERE staff_id=1")
+    else:
+        lost = tmp_path / f"{state}.db"
+        if state == "broken":
+            lost.write_bytes(b"synthetic, not a database" * 100)
+        monkeypatch.setattr("local_backup.HOMECARE_DB", str(lost))
+    # A stored approval ends only on a known change. An unread ledger keeps it for another check.
+    if state in ("retired", "moved"):
+        assert update_execution.approval_refused(cid) == "developer_not_registered"
+        assert update_execution.scan_pending_approvals({}) == ([], [(cid, "developer_not_registered")])
+        assert not consented()
+    else:
+        assert update_execution.approval_refused(cid) == "developer_unverified"
+        assert update_execution.scan_pending_approvals({}) == ([], [])
+        with pytest.raises(restore_evidence.RestoreApproverUnverified):
+            consented()
+    # A new approval is refused either way.
+    for req in (update, restore):
+        assert intake(req, cfg)["error"] == "developer_not_registered"
+    assert developer_cli._list(cfg) == 0 and "無効（職員ID 1" in capsys.readouterr().out
+
+
+def test_a_check_without_a_staff_lookup_is_an_error_not_an_answer():
+    cfg, req = _cfg({"actor": DEV}), _req()
+    for check in (lambda: update_developers.registration(cfg, DEV), lambda: update_developers.refusal(req, cfg),
+                  lambda: update_developers.approval_refusal(req, cfg, 1.0)):
+        with pytest.raises(TypeError, match="login_of"):
+            check()
 
 
 @pytest.mark.parametrize("changes", [
@@ -431,7 +485,8 @@ def test_only_a_board_that_opens_the_page_is_offered_and_gets_a_link(terminal, m
     issued = []
     monkeypatch.setattr(developer_cli, "_staff_with", lambda login: member)
     monkeypatch.setattr(developer_cli, "_ledger_call", lambda _action: issued.append(1) or ("synthetic", remote))
-    monkeypatch.setattr(update_developers, "registration", lambda _cfg, actor: {"actor": actor, **({"staff_id": 3} if member else {})})
+    monkeypatch.setattr(update_developers, "registration",
+                        lambda _cfg, actor, **_kw: {"actor": actor, **({"staff_id": 3} if member else {})})
     assert developer_cli.main(["add", "--login", LOGIN]) == 0
     assert ("mcs setup remote" in capsys.readouterr().out) is not writable
     assert developer_cli.main(["link", "--login", LOGIN]) == (0 if writable else 1)
