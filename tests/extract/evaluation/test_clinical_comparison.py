@@ -78,7 +78,7 @@ class OfflineComparison(unittest.TestCase):
             self.assertEqual(cli.main(["--snapshot", str(self.path)]), 0)
         self.assertEqual(error.getvalue(), "")
         result = json.loads(output.getvalue())
-        self.assertEqual(result["coverage"], {"eligible": 2, "reviewed": 2, "paired": 1,
+        self.assertEqual(result["coverage"], {"eligible": 2, "reviewed": 2, "paired": 1, "no_baseline": 1,
                          "messages_with_differences": 1, "no_assessable_claims": 0})
         self.assertEqual(result["routes"]["local"]["vitals.bt.correction"], 1)
         self.assertEqual(result["routes"][contract["backend"]]["vitals.bt.supported"], 1)
@@ -109,6 +109,16 @@ class OfflineComparison(unittest.TestCase):
         self.assertEqual(result["coverage"]["unverified_baseline"], 1)
         self.assertEqual(result["coverage"]["paired"], 0)
         self.assertEqual(result["routes"]["local"]["vitals.bt.correction"], 1)
+
+    def test_current_shape_failure_is_not_attributed_to_an_old_result(self):
+        self.archive()
+        self.extract(1, None, doc={"meds": "PRIVATE"})
+        self.extract(2, None, doc={})
+        self.publish()
+        result = cli.evaluate(self.path)
+        self.assertEqual(result["coverage"], {"eligible": 2, "unreadable": 1, "reviewed": 1, "paired": 0,
+                         "no_baseline": 1, "no_assessable_claims": 1})
+        self.assertEqual(result["routes"]["local"]["vitals.bt.missing"], 1)
 
     def test_omission_cue_is_visible_even_when_no_claim_was_extracted(self):
         with self.db:
