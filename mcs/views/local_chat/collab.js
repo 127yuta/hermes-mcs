@@ -1524,9 +1524,11 @@ function buildTaskCard(task, handlers) {
   const statusLine = el("span", "", "hc-quiet", {role: "status"});
   const checklist = buildChecklistSection(task, statusLine, patchCard);
   const stepsReadable = task.checklist_total !== null;
-  if (!stepsReadable) checklist.node.append(readProblem(
-    "手順を読み込めませんでした。手順を確認できるまで、手順の変更とタスクの完了はできません。", null,
-    () => leaveEditors(card, () => patchCard(null), {reloading: true})));
+  if (!stepsReadable) {
+    const problem = readProblem("手順を読み込めませんでした。手順を確認できるまで、手順の変更とタスクの完了はできません。", null,
+      () => patchCard(null, {retrySteps: problem}));
+    checklist.node.append(problem);
+  }
 
   const applyUpdate = async (patch, label, btn = null) => {
     if (btn) setButtonBusy(btn, true);

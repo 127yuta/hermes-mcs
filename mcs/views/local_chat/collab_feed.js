@@ -489,7 +489,7 @@ function mountCollabFeed(container, section, patient = null) {
   let bulkLimit = 50; // Compatibility with servers predating the limit in the list response.
   const bulkCount = el("span", "", "feed-bulk-count", {"aria-live": "polite", "aria-atomic": "true"});
   const bulkStatus = el("span", "", "feed-bulk-status", {role: "status"});
-  const bulkSteps = el("span", "", "feed-bulk-status", {role: "status"});
+  const bulkSteps = el("div", "", "feed-bulk-status", {role: "status"});
   const bulkAssignee = el("select", null, "feed-status", {"aria-label": "選択したタスクの担当を一括変更"},
     new Option("担当を一括変更…", ""), new Option("未割当にする", "none"),
     ...collabStaff().map(({id, label}) => new Option(label + (id === hc.actor ? "（自分）" : ""), String(id))));
@@ -502,13 +502,14 @@ function mountCollabFeed(container, section, patient = null) {
   const bulkHint = el("span", "", "hc-quiet");
   const bulkOptions = el("details", null, "feed-bulk-options",
     el("summary", null, null, bulkCount, el("span", "一括操作")),
+    bulkSteps,
     el("div", null, "feed-bulk-options-body",
       el("div", null, "feed-bulk-scope", bulkSelectAll, bulkHint),
       el("div", null, "feed-bulk-pair", bulkAssignee, bulkAssignBtn),
       el("div", null, "feed-bulk-pair", bulkDue, bulkDueBtn), bulkDoneBtn));
   const bulkBar = el("div", null, "collab-bulk-bar", {
     role: "region", "aria-label": "選択したタスクの一括操作", hidden: true,
-  }, bulkOptions, bulkClear, bulkStatus, bulkSteps);
+  }, bulkOptions, bulkClear, bulkStatus);
   bindDisclosureEscape(bulkOptions, bulkBar);
 
   // One bulk operation at a time: while it is in flight the selection and every bulk
@@ -766,6 +767,8 @@ function mountCollabFeed(container, section, patient = null) {
   }
 
   async function patch(id, record, opts = {}) {
+    const retry = opts.retrySteps;
+    if (retry && (!cardHost.contains(retry) || !canChange())) return;
     if (opts.sentStepText && stepDrafts.get(id)?.trim() === opts.sentStepText) stepDrafts.delete(id);
     if (!sameTab()) return;
     const row = rows.get(id);
@@ -780,6 +783,8 @@ function mountCollabFeed(container, section, patient = null) {
     try {
       const item = record || (await api("hc/" + kind, {actor, id})).record;
       if (!current()) return;
+      // The reader may have opened an editor or moved on while the steps were being fetched.
+      if (retry && (!cardHost.contains(retry) || !retry.contains(document.activeElement))) return;
       if (!item || itemId(item) !== id || !inScope(item)) throw new Error("更新後の内容を取得できませんでした。");
       if (selection === id) {
         const step = cardHost.querySelector(".collab-check-add")?.querySelector("input");
@@ -796,7 +801,22 @@ function mountCollabFeed(container, section, patient = null) {
       row.button.replaceChildren(...feedRowContent(item, isTask, staffName));
       if (opts.forceCommentsOpen || opts.forceThreadOpen) openThreads.set(id, true);
       if (selection === id) showCard(id, {restore: true});
+      if (retry && selection === id) {
+        const steps = cardHost.querySelector(".collab-checklist");
+        const problem = steps.querySelector(".read-problem");
+        const target = problem?.querySelector("button") || steps.querySelector(".collab-checklist-head")
+          || el("p", "手順は登録されていません。", "hc-quiet");
+        if (!target.isConnected) steps.prepend(target);
+        if (!problem) target.tabIndex = -1;
+        target.focus({preventScroll: true});
+        target.scrollIntoView({block: "nearest"});
+      }
     } catch {
+      if (retry) {
+        if (current() && cardHost.contains(retry)) retry.problemLabel.textContent =
+          "手順を再取得できませんでした。通信状況を確認して、もう一度読み込んでください。";
+        return;
+      }
       if (current()) showError("操作後の" + label + "を再取得できませんでした。", () => load());
     }
   }
