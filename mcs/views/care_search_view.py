@@ -210,18 +210,40 @@ class SnapshotSearch:
                             dataset_index=index, row_index=row_index)
 
     def _drugs(self):
-        # The approved dictionary also matches aliases and codes not present in its display label.
-        data = local_chat_view.drug_search(self.view, self.results.query.text)
-        if data["source"] == "none" or data["source"] == "catalog" and data.get("status") != "active":
+        # Search the same approved sources as the standalone drug lookup. Its formatted
+        # notification has already been cut to ten lines and cannot be used for ranking.
+        import drug_catalog
+        import drug_map
+        import notify_drug_views
+
+        cfg, _ = local_chat_view._settings()
+        if cfg is None:
             self.results.problem("drugs", "unavailable")
             return
-        for row in data["items"]:
-            name = row.get("name") or row.get("text") or ""
-            text = "　".join(v for v in (row.get("generic_name"), row.get("unit")) if v)
-            match = self.results.query.match(name, text) or (55, "alias")
-            self.results.keep("drugs", match, title=name, text=text)
-        if data.get("more"):
-            self.results.problem("drugs", "limited")
+        query = self.results.query
+        dictionary, _ = drug_map.active_dictionary(self.view.db, cfg)
+        try:
+            if dictionary is not None:
+                for entry, aliases in drug_catalog.reference_matches(dictionary, query.text, check=self._check_time):
+                    shown = notify_drug_views.visible_aliases(entry.display, aliases)
+                    kind = notify_drug_views.DRUG_KIND_JA[entry.kind]
+                    text = kind + ("　別名 " + "、".join(shown[:3]) if shown else "")
+                    ids = (entry.id, entry.id.rsplit(":", 1)[-1])
+                    match = query.match(entry.display, "", ids=ids) or (55, "alias")
+                    self.results.keep("drugs", match, title=entry.display, text=text)
+                return
+            products = drug_catalog.product_matches(cfg, query.text, check=self._check_time)
+            if products is None:
+                self.results.problem("drugs", "unavailable")
+                return
+            for row in products:
+                name = row.product.name
+                text = "　".join(part for part in (row.generic_name, row.product.unit) if part)
+                match = query.match(name, text, ids=(row.product.medicine,)) or (55, "alias")
+                self.results.keep("drugs", match, title=name, text=text)
+        except ValueError as exc:
+            if str(exc) != "drug_catalog_query":
+                raise
 
     def run(self):
         """The MCS full-text scan owns its own deadline, independent of the other sections."""

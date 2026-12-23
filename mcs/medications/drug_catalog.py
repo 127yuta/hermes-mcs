@@ -228,6 +228,70 @@ def _preferred(value) -> tuple[frozenset, dict] | None:
     return adopted, dict(recent)
 
 
+def reference_matches(dictionary, query, *, check):
+    """Match every word on a single reference identity, including its own names and ID.
+
+    The chat dictionary can have ingredients or classes without a catalog product.
+    Number boundaries apply to strengths, while long codes can be searched in parts.
+    """
+    words = [(word, _text_key(word), kind != "number" or len(word) >= _CODE_HEAD_DIGITS)
+             for kind, word, _ in _words(query)]
+    # Use the dictionary's existing folded index to eliminate unrelated identities.
+    # Numeric words need the full spelling (5.0mg, 5mg and 15mg are distinct keys there).
+    anchor = max((word for word, _, _ in words if not _NUMBER.search(word)), key=len, default="")
+    entries = dictionary.matching(anchor, check=check)[0] if anchor else dictionary.entries
+    for code in sorted(entries):
+        check()
+        entry = entries[code]
+        display = _text_key(_search_fold(entry.display))
+        missing = [term for term in words if term[1] not in display]
+        if missing:
+            identifier = entry.search_id
+            missing = [term for term in missing if not (term[2] and term[0] in identifier)]
+        matched = []
+        for alias in entry.aliases:
+            if not missing:
+                break
+            if alias == entry.display:
+                continue
+            name = _text_key(_search_fold(alias))
+            rest = [term for term in missing if term[1] not in name]
+            if len(rest) < len(missing):
+                matched.append(alias)
+                missing = rest
+        if not missing:
+            yield entry, matched
+
+
+def product_matches(cfg, query, *, check):
+    """Stream approved product matches before any display limit, or None if unavailable."""
+    dictionary, _ = _dictionary(cfg)
+    if dictionary is None:
+        return None
+    return _matching_rows(dictionary, _words(query), check=check)
+
+
+def _matching_rows(dictionary, words, exclude=frozenset(), display_unit=None, check=None):
+    """Share code, strength and unit handling between ranked search and product selection."""
+    for row in _index(dictionary).values():
+        if check:
+            check()
+        product = row.product
+        if product.medicine in exclude:
+            continue
+        if len(words) == 1 and words[0][0] == "text":
+            # A display unit only adds text. Most products retain their dictionary unit.
+            key = words[0][2]
+            if key in row.text:
+                yield row
+            elif display_unit:
+                unit = display_unit(product.medicine, product.unit)
+                if unit and unit != product.unit and key in _with_unit(row, unit).text:
+                    yield row
+        elif _matches(row, words, display_unit):
+            yield row
+
+
 def _search(cfg, query, limit, preferred, exclude=frozenset(), display_unit=None):
     """Return all eligible rows in rank order before pagination."""
     if type(limit) is not int or not 1 <= limit <= 200:
@@ -237,24 +301,7 @@ def _search(cfg, query, limit, preferred, exclude=frozenset(), display_unit=None
     dictionary, state = _dictionary(cfg)
     if dictionary is None:
         return None, [], ranks, state
-    rows = _index(dictionary).values()
-    if len(words) == 1 and words[0][0] == "text":
-        # A display unit only adds text. Most products retain their dictionary unit.
-        key = words[0][2]
-        hits = []
-        for row in rows:
-            product = row.product
-            if product.medicine in exclude:
-                continue
-            if key in row.text:
-                hits.append(row)
-            elif display_unit:
-                unit = display_unit(product.medicine, product.unit)
-                if unit and unit != product.unit and key in _with_unit(row, unit).text:
-                    hits.append(row)
-    else:
-        hits = [row for row in rows if row.product.medicine not in exclude
-                and _matches(row, words, display_unit)]
+    hits = list(_matching_rows(dictionary, words, exclude, display_unit))
     if ranks is not None:
         adopted, recent = ranks
         exact = _search_fold(query)

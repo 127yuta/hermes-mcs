@@ -61,6 +61,13 @@ class Entry:
     products: tuple[Product, ...] = ()
     source_codes: tuple[str, ...] = ()
 
+    @property
+    def search_id(self):
+        """Only the official schema guarantees a fixed prefix and ASCII letters/digits."""
+        if self.kind in ("product", "general_name") and self.id.startswith("mhlw:"):
+            return self.id.casefold()
+        return fold(self.id)
+
 
 class Candidate(TypedDict):
     system: str
@@ -189,17 +196,20 @@ class DrugMap:
                     "generic": "総称のため個別薬剤を確定できません。",
                     "unresolved": "一致する候補はありません。類似名から推定しません。"}[ref["status"]]}
 
-    def matching(self, needle: str) -> tuple[dict, set]:
+    def matching(self, needle: str, *, check=None) -> tuple[dict, set]:
         """Every entry whose folded alias or identifier contains needle, and the ids matched by identifier."""
-        matches, id_matched, seen = {}, set(), set()
+        matches, id_matched = {}, set()
         for alias, entries in self.aliases.items():
-            for entry in entries:
-                if entry.id not in seen:
-                    seen.add(entry.id)
-                    if needle in fold(entry.id):
-                        id_matched.add(entry.id)
-                if entry.id in id_matched or needle in alias:
-                    matches[entry.id] = entry
+            if check:
+                check()
+            if needle in alias:
+                matches.update((entry.id, entry) for entry in entries)
+        for code, entry in self.entries.items():
+            if check:
+                check()
+            if needle in entry.search_id:
+                id_matched.add(code)
+                matches[code] = entry
         return matches, id_matched
 
     def search(self, query: str, *, limit: int = 20) -> dict:

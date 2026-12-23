@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "meaning_contract": "unchanged",
+  "title": "全体検索で名前が一致する薬が候補から漏れる問題を修正",
+  "summary": "全体検索の「薬剤辞書」で、薬名や別名と規格を組み合わせて探せます。「5mg」で検索したときに規格が「15mg」や「2.5mg」だけの薬は出ません。",
+  "upgrade": "更新後にケアボードを開き直してください。辞書の承認や有効化の条件は変わりません。保存済みの推論結果はそのまま使えます。",
+  "details": [
+    "通知用の先頭10件や医薬品マスターの先頭20件で候補を区切らず、一致度を計算してから表示します。薬剤辞書に絞ると上位100件まで確認できます。",
+    "全体検索と通知の薬剤検索ではレセ電番号を別名として表示しません。"
+  ],
+  "refs": [
+    "mcs/medications/drug_catalog.py",
+    "mcs/medications/drug_map.py",
+    "mcs/notify/notify_drug_views.py",
+    "mcs/views/care_search_view.py",
+    "tests/views/test_care_search.py",
+    "docs/guides/LOCAL_CHAT.md"
+  ]
+}

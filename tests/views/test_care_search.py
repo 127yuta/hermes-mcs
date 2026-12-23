@@ -236,7 +236,6 @@ class SearchReadTest(unittest.TestCase):
         self.server = SimpleNamespace(snapshot=self.snapshot, homecare=self.database, homecare_registry=kit.REGISTRY,
                                       tailnet_host="synthetic.invalid", read_only=False, allowed=None)
         self.enterContext(patch.object(local_chat_view, "_settings", return_value=({"attachment_ocr": {"enabled": False}}, "test")))
-        self.enterContext(patch.object(local_chat_view, "drug_search", return_value={"items": [], "source": "none"}))
         self.enterContext(patch.object(periodic_summary_view, "enabled", return_value=True))
 
     def read(self, text="見本", query="group=all", *, actor=None, headers=None, logged=True, status=200):
@@ -408,6 +407,72 @@ class SearchReadTest(unittest.TestCase):
             self.assertIn("合成薬A", page["items"][0]["title"])
             self.assertNotIn("690000001", str(page))
         self.assertEqual(self.read("690", "group=prescriptions")["items"], [])
+
+    def test_dictionary_search_ranks_before_limit_and_keeps_alias_and_strength_on_one_entry(self):
+        from copy import deepcopy
+        import drug_map
+        from medications_testkit import DOCUMENT, _dictionary
+
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        document = deepcopy(DOCUMENT)
+        sample = document["entries"][0]
+        document["entries"] = [
+            {**sample, "id": f"fiction-{i:03d}", "display": f"架空薬錠{i}mg", "aliases": ["合成別名", f"別の名前{i}"]}
+            for i in range(1, 121)]
+        document["entries"].extend((
+            {**sample, "id": "fiction-121", "display": "架空薬", "aliases": ["見本名"]},
+            {**sample, "id": "fiction-122", "display": "架空薬錠2.5mg", "aliases": ["合成別名"]}))
+        dictionary = _dictionary(directory, document)
+        cfg = {"drug_map": {"path": str(directory / "fictional-drug-map.json"), "sha256": dictionary.sha256}}
+        progress = {"dictionary": [dictionary.dict_id, dictionary.sha256, False, drug_map.RESOLVER_VERSION]}
+        self.enterContext(patch.object(local_chat_view, "_settings", return_value=(cfg, "test")))
+        self.enterContext(patch.object(drug_map, "read_annotation_progress", return_value=progress))
+        for group in ("all", "drugs&limit=100"):
+            result = self.read("架空薬", "group=" + group)
+            hits = [item for item in result["items"] if item["source"] == "drugs"]
+            data = next(row for row in result["groups"] if row["source"] == "drugs")
+            self.assertEqual(data, {"source": "drugs", "count": 122, "more": True})
+            self.assertEqual(len(hits), 100 if group != "all" else care_search.GROUP_LIMIT)
+            self.assertEqual((hits[0]["title"], hits[0]["reason"]), ("架空薬", "exact"))
+        for query in ("合成別名 ５ｍｇ", "5.0mg 合成別名", "架空薬錠5", "5mg", "別の名前5 5mg", "fiction-005"):
+            result = self.read(query, "group=drugs")
+            self.assertEqual([item["title"] for item in result["items"]], ["架空薬錠5mg"], query)
+            self.assertFalse(result["truncated"])
+        self.assertIn("合成別名", self.read("合成別名 5mg", "group=drugs")["items"][0]["excerpt"])
+        self.assertEqual(self.read("見本名 5mg", "group=drugs")["items"], [])
+
+        import care_search_view
+        with patch.object(care_search_view.SnapshotSearch, "_check_time",
+                          side_effect=[None, None, sqlite3.OperationalError("interrupted")]):
+            group = self.read("架空薬", "group=drugs")["groups"][0]
+            self.assertEqual(group["problem"], "interrupted")
+
+    def test_dictionary_search_respects_approval_and_never_prints_receipt_codes(self):
+        import drug_map
+        from medications_testkit import _dictionary, _source_document
+
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        document = _source_document()
+        document["entries"][0]["aliases"].append("900000001")
+        dictionary = _dictionary(directory, document)
+        cfg = {"drug_map": {"path": str(directory / "fictional-drug-map.json"), "sha256": dictionary.sha256}}
+        self.enterContext(patch.object(local_chat_view, "_settings", return_value=(cfg, "test")))
+        self.enterContext(patch("drug_search_file.path", return_value=directory / "absent"))
+        progress = {"dictionary": [dictionary.dict_id, dictionary.sha256, False, drug_map.RESOLVER_VERSION]}
+        for state in (progress, None):
+            with patch.object(drug_map, "read_annotation_progress", return_value=state):
+                for query in ("900000001", "架空製品 ５ｍｇ"):
+                    result = self.read(query, "group=drugs")
+                    self.assertEqual([item["title"] for item in result["items"]], ["架空製品錠5mg"])
+                    self.assertNotIn("900000001", str(result))
+                expected = ["【般】架空5mg錠"] if state else []
+                result = self.read("架空ブランド", "group=drugs")
+                self.assertEqual([item["title"] for item in result["items"]], expected)
+        del document["source"]["approved_by"]
+        cfg["drug_map"]["sha256"] = _dictionary(directory, document).sha256
+        result = self.read("架空製品", "group=drugs")
+        self.assertEqual(result["items"], [])
+        self.assertEqual(result["groups"][0]["problem"], "unavailable")
 
     def test_adopted_search_tracks_the_approved_display_not_the_old_name_or_a_partial_dose(self):
         from medications_testkit import _dictionary, _source_document
