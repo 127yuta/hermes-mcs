@@ -45,6 +45,7 @@ import local_chat_stamp_operators as stamp_operators
 import local_chat_stamps
 import local_chat_news
 import local_chat_system
+import local_chat_llm
 import local_chat_model_runs
 import local_chat_models
 import local_chat_view
@@ -1380,6 +1381,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             local_chat_system.statistics(self, query)
         elif route == "api/ops/model.status":
             local_chat_models.status(self)
+        elif route == "api/ops/llm.status":
+            local_chat_llm.status(self, query)
         elif route == "api/ops/model.progress":
             local_chat_models.progress(self, query)
         elif route == "api/ops/model.runs":

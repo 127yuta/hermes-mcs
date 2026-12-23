@@ -257,6 +257,17 @@ def test_health_block_flags_high_length_share_and_slot_mismatch(tmp_path):
     assert block["slot_ctx_expected"] == 16384
 
 
+def test_health_block_keeps_only_request_counts_and_times_for_the_office(tmp_path):
+    now = 1_800_000_000
+    lines = [_call("extract", 1, 1, ts=now - seconds, status=status, error=error)
+             for seconds, status, error in ((5, 200, None), (2, None, "not_sent"), (6, 500, None),
+                                            (3, None, "transport"), (1, None, "unknown"), (90000, 200, None))]
+    _write_log(tmp_path / "mcs.log", lines)
+    block = llm_call_report.health_block(str(tmp_path), now)
+    assert block["activity"] == {"responded": 1, "failed": 2, "not_sent": 1, "unknown": 1,
+                                 "last_at": now - 1, "last_response_at": now - 5}
+
+
 def test_health_block_without_a_log_is_unknown(tmp_path):
     block = llm_call_report.health_block(str(tmp_path), 1000.0)
     assert block["status"] == "unknown" and block["reason"] == "log_missing"

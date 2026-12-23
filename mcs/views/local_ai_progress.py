@@ -1,24 +1,11 @@
 """Local AI screen counts from one published MCS snapshot. No patient data on the wire."""
 import json
-import sqlite3
-import time
 
 import generation_store
+from llm_activity import read_metric
 import patient_channels
 import patient_context_status
 from patient_read_scope import read_snapshot
-import sql_deadline
-
-
-def _read(db, seconds, measure):
-    """One slow section must not turn the others into zero or prevent their display."""
-    sql_deadline.stop_at(db, time.monotonic() + seconds, clock=time.monotonic)
-    try:
-        return measure()
-    except (sqlite3.Error, ValueError, TypeError, KeyError, RecursionError):
-        return None
-    finally:
-        sql_deadline.release(db)
 
 
 def _patients(db):
@@ -80,12 +67,12 @@ def _processing(view):
     if cached is not None:
         return cached
     db = view.db
-    scope = _read(db, 1, lambda: _patients(db))
+    scope = read_metric(db, 1, lambda: _patients(db))
     if scope is None:
         return None
     charts, unmatched = scope
-    context = _read(db, 3, lambda: patient_context_status.chart_state_counts(db, charts))
-    posts = _read(db, 6, lambda: _posts(db, charts))
+    context = read_metric(db, 3, lambda: patient_context_status.chart_state_counts(db, charts))
+    posts = read_metric(db, 6, lambda: _posts(db, charts))
     result = {"total": len(charts), "paired": sum(len(chart) > 1 for chart in charts),
               "unmatched_rooms": unmatched, "posts": posts, "context": context}
     if context is not None and posts is not None:
@@ -95,7 +82,7 @@ def _processing(view):
 
 def report(view, *, now):
     """Keep the refresh worker's overlapping, time-stamped room counts apart from chart outcomes."""
-    recorded = _read(view.db, 1, lambda: patient_context_status.recorded_work_counts(view.db, now))
+    recorded = read_metric(view.db, 1, lambda: patient_context_status.recorded_work_counts(view.db, now))
     work = None
     if recorded:
         work = {"state": recorded["state"]}
