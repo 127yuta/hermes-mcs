@@ -1,6 +1,7 @@
 """Synthetic medication amounts, people and plans retain their source meaning."""
 import pytest
 
+import clinical_medication_text
 import clinical_values
 import extract_quality
 import extract_validation
@@ -102,3 +103,45 @@ def test_explicit_self_suffix_does_not_switch_the_drug_owner(actor, expected):
     body = f"{actor}は架空薬Aを服用しています。"
     result = extract_validation.validate({"meds": [medication(body, subject=expected)]}, body)
     assert result["meds"][0]["subject"] == expected
+
+
+def dose_supported(dose, amount):
+    return clinical_medication_text.medication_attribute_supported(
+        "dose", dose, f"合成薬Kを{amount}", surface="合成薬K")
+
+
+@pytest.mark.parametrize("dose,amount", [
+    ("15mg", "15mg分3で内服中です"), ("15mg", "15mg 分2で内服中です"), ("15mg", "１５ｍｇ　分３で内服中です"),
+    ("15mg", "15mg、分3で内服中です"), ("15mg", "15mg(分3)で内服中です"), ("15mg", "15mg 分3 7日分です"),
+    ("15mg", "15mgを3分割で内服中です"), ("15mg", "15mgを3回に分けて内服中です"),
+    ("15mg", "15mgを1日3回に分けて内服中です"), ("3錠", "3錠を3回に分けて内服中です"),
+    ("30mL", "30mL 分3で内服中です"), ("15", "15mg分3で内服中です"),
+    ("15mg", "1日15mg内服中です"), ("15mg", "1日あたり15mg内服中です"), ("15mg", "一日あたり 15mg内服中です"),
+    ("15mg", "1日に15mg内服中です"), ("15mg", "1日量15mgで内服中です"), ("15mg", "1日量は15mgです"),
+    ("15mg", "1日合計15mg内服中です"), ("15mg", "日量15mgで内服中です"), ("3錠", "1日あたり3錠内服中です"),
+])
+def test_written_daily_total_is_not_a_single_dose(dose, amount):
+    assert dose_supported(dose, amount) is False
+
+
+@pytest.mark.parametrize("dose,amount", [
+    ("5mg", "1回5mg 1日3回内服中です"), ("5mg", "5mg 1日3回内服中です"), ("1錠", "1回1錠 1日3回内服中です"),
+    ("5mg", "1回5mg 分3で内服中です"), ("5mg", "1回量は5mg、分3で内服中です"), ("5mg", "5mg分1で内服中です"),
+    ("1錠", "1錠 分3で内服中です"), ("3錠", "3錠 分3で内服中です"),
+    ("5mg", "1日に5mgを3回内服中です"), ("5mg", "1日に5mgずつ3回内服中です"), ("5mg", "1日あたり1回5mg内服中です"),
+    ("5mg", "10月1日に5mgへ増量しました"), ("5mg", "11日に5mg内服しました"), ("5mg", "5mg分30錠を処方しました"),
+    ("5mg", "1日15mg、1回5mgで内服中です"),
+    ("15mg分3", "15mg分3で内服中です"), ("1日15mg", "1日15mg内服中です"), ("1日あたり15mg", "1日あたり15mg内服中です"),
+])
+def test_single_or_undecided_dose_wording_stays_supported(dose, amount):
+    assert dose_supported(dose, amount) is True
+
+
+def test_divided_daily_total_keeps_its_frequency_but_not_the_dose():
+    body = "本人は合成薬Kを15mg分3で内服中です。"
+    drops = {}
+    result = extract_validation.validate(
+        {"meds": [medication(body, name="合成薬K", dose="15mg", freq="1日3回")]}, body, drops=drops)
+    item = result["meds"][0]
+    assert item["dose"] is None and item["freq"] == "1日3回" and item["unverified"] is True
+    assert drops["attr"] == ["15mg"]
