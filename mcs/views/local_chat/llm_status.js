@@ -57,11 +57,12 @@ function llmActivityMetric(label, sample, now, endpoint) {
 function llmPolicySummary(policy) {
   const rows = [];
   if (!LLM_CLOUD_STATES.has(policy?.state)) return readProblem("クラウドLLMの送信設定を取得できませんでした。");
-  const targets = policy.providers.map(name => LLM_PROVIDERS.get(name)).filter(Boolean);
-  const continuing = (policy.continuing || []).map(name => LLM_PROVIDERS.get(name)).filter(Boolean);
+  const names = keys => (keys || []).map(name => LLM_PROVIDERS.get(name)).filter(Boolean);
+  const targets = names(policy.providers), continuing = names(policy.continuing), running = names(policy.in_flight_only);
   rows.push(["MCSの新規処理", [LLM_CLOUD_STATES.get(policy.state), ...targets].join(" ・ ")]);
   if (continuing.length) rows.push(["処理中の患者コンテキスト", "開始時の送信先を継続する場合あり ・ " + continuing.join(" ・ ")]);
-  if (targets.length || continuing.length) {
+  if (running.length) rows.push(["患者コンテキスト", "再開は停止。実行中の処理に限り送信の可能性あり ・ " + running.join(" ・ ")]);
+  if (targets.length || continuing.length || running.length) {
     const scope = policy.scope_count == null ? "全部屋" + (policy.excluded_count ? "から" + policy.excluded_count + "室を除外" : "")
       : policy.scope_count + "室を指定";
     rows.push(["設定上の範囲", scope]);
@@ -115,6 +116,7 @@ function llmStatusContents(data, open, controls) {
   if (stopped) summary.append(chip(stopped + "社で停止", "warn"));
   else summary.append(chip(state || acquisitionLabel("not_fetched"), state ? "" : "warn"));
   if (data.policy?.continuing?.length) summary.append(chip("継続先あり"));
+  if (data.policy?.in_flight_only?.length) summary.append(chip("再開は停止"));
   const details = el("details", null, "ai-progress-detail llm-provider-details", summary,
     el("div", null, "ai-progress-metrics", ...[...LLM_PROVIDERS.keys()].map(name => llmProviderLine(data, name, controls))),
     llmPolicySummary(data.policy),
