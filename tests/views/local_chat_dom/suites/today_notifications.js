@@ -322,6 +322,12 @@ async function checkSummaryScreen() {
       await link.onclick();
     }
     assert.deepEqual(opened.slice(-2), results);
+    const action = run("searchHitAction");
+    await action({source: "chat", project_id: 1, message_id: 10, reason: "name"})();
+    assert.equal(opened.at(-1), null, "a name alone cannot be marked in the body");
+    const textHit = {source: "chat", project_id: 1, message_id: 10, reason: "text", source_span: [1, 3]};
+    await action(textHit)();
+    assert.equal(opened.at(-1), textHit);
     const drugList = document.createElement("div");
     run("renderSummaryDrugSearch")(drugList, {items: [
       {name: "見本錠 5mg", generic_name: "架空成分", code_system: "mhlw_medicine", code: "900000002", unit: "錠"},
@@ -510,6 +516,67 @@ async function checkCareSearch() {
   } finally {
     Object.assign(sandbox, previous);
     Object.assign(run("hc"), before);
+  }
+}
+
+async function checkCareThreadSearch() {
+  const run = code => vm.runInContext(code, sandbox);
+  const hc = run("hc"), old = {mode: hc.mode, page: hc.page, actor: hc.actor};
+  const oldOpen = sandbox.setScreen, oldFocus = document.activeElement;
+  const bar = document.getElementById("open-search-all");
+  try {
+    run("installCareSearch()");
+    hc.actor = 8;
+    hc.mode = "collab";
+    const staffName = () => "合成職員";
+    const member = {body: "合成の折り返し予定", author_staff_id: 9, created_at: 1764910800};
+    const go = hit => run("searchHitAction")(hit)();
+    let loaded;
+    sandbox.setScreen = (screen, options) => {
+      assert.equal(screen, "collab");
+      loaded = options.onOpened;
+    };
+    for (const task of [false, true]) {
+      const hit = task ? {source: "tasks", task_id: 31, kind: "comment", comment_id: 52}
+        : {source: "messages", root_id: 31, message_id: 52};
+      const card = task ? run("buildTaskCard")({
+        title: "確認", task_id: 31, status: "open", priority: "normal", checklist: [],
+        comments: [51, 52, 53].map(comment_id => ({...member, comment_id})),
+      }, {staffName}) : run("buildMessageCard")({
+        ...member, channel: "general", message_id: 31, priority: "normal",
+        replies: [51, 52, 53].map(message_id => ({...member, message_id})),
+      }, {staffName});
+      const el = run("el");
+      hc.page = el("div", null, "", el("div", null, "feed-detail", el("div", null, "feed-card", card)));
+      const thread = card.querySelector(".collab-thread");
+      const entries = thread.querySelectorAll(".collab-reply-item");
+      thread.open = false;
+      bar.rememberSearch("予定", "all", "relevance", null);
+      await go(hit);
+      loaded(42);
+      assert.equal(thread.open, false);
+      hc.actor = 9;
+      loaded(31);
+      assert.equal(thread.open, false);
+      hc.actor = 8;
+      await go(hit);
+      loaded(31);
+      assert.equal(thread.open, true);
+      assert.equal(document.activeElement, entries[1]);
+      assert.match(content(entries[1]), task ? /検索したコメント/ : /検索した返信/);
+      assert.match(content(entries[1]), /検索結果に戻る/);
+      assert.doesNotMatch(content(entries[0]), /検索した/);
+      entries[1].remove();
+      await go(hit);
+      loaded(31);
+      assert.match(content(document.activeElement), /現在の内容で確認できませんでした/);
+      assert.doesNotMatch(content(entries[2]), /検索した/);
+    }
+  } finally {
+    bar.takeSearch?.();
+    document.activeElement = oldFocus;
+    sandbox.setScreen = oldOpen;
+    Object.assign(hc, old);
   }
 }
 
@@ -1081,6 +1148,7 @@ module.exports = [
   direct(checkNotificationLinks),
   direct(checkSummaryScreen),
   direct(checkCareSearch),
+  direct(checkCareThreadSearch),
   direct(checkPatientScope),
   direct(checkTodayScreen),
   direct(checkTodayCountFromList),

@@ -981,6 +981,7 @@ let detailReads = null;
 function resetDetail() {
   // Whatever closes or replaces the detail drops the way back; only the reader's own closing uses it.
   state.detailReturn = null;
+  $("detail").querySelector(".care-search-back")?.remove();
   state.detailProject = null;
   state.detailPatient = null;
   ++state.detailRequest;

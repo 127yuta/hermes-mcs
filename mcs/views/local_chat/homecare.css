@@ -3475,6 +3475,10 @@ button.is-loading > .icon { display: none; }
 .collab-thread > summary { min-height: 36px; display: inline-flex; align-items: center; color: var(--accent-ink); font-size: var(--fs-sm); font-weight: 600; }
 .collab-reply-list { display: grid; gap: 8px; margin: 8px 0; }
 .collab-reply-item { padding: 8px 10px; border-radius: var(--radius-sm); background: var(--bg-soft); border: 1px solid var(--line); }
+.collab-reply-item.thread-search-hit { background: var(--accent-soft); border-color: var(--accent); box-shadow: inset 3px 0 var(--accent); }
+.thread-search-head { display: flex; align-items: center; justify-content: space-between; gap: 4px 8px; flex-wrap: wrap; }
+.care-search-back.text-button { min-height: 44px; gap: 5px; font-size: var(--fs-sm); }
+.care-search-back .icon { width: 16px; height: 16px; }
 .collab-reply-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; font-size: var(--fs-xs); }
 .collab-reply-author { display: inline-flex; align-items: center; gap: 6px; }
 .collab-reply-author .hc-quiet { margin: 0; }

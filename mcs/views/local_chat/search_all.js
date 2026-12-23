@@ -57,6 +57,7 @@ function installCareSearch() {
     if (!recent) return;
     clearTimeout(expiry);
     recent = null;
+    for (const back of document.querySelectorAll(".care-search-back")) back.remove();
     delete button.dataset.resume;
     button.setAttribute("aria-label", "全体検索");
     button.title = title;
@@ -170,12 +171,56 @@ function searchResultText(value, terms, className, name = false) {
   return node;
 }
 
+function searchBackButton(opener) {
+  const top = $("open-search-all");
+  top.checkSearchScope?.();
+  if (!top.dataset.resume) return null;
+  return el("button", null, "text-button care-search-back", {type: "button",
+    onclick: () => openCareSearch(opener)}, icon("search"), "検索結果に戻る");
+}
+function openCollabSearchHit(section, id, reply) {
+  if (!Number.isSafeInteger(reply) || reply <= 0) return setScreen("collab", {section, id});
+  const current = careSearchScope(), focus = document.activeElement;
+  const task = section === "tasks", name = task ? "コメント" : "返信";
+  return setScreen("collab", {section, id, onOpened: opened => {
+    if (opened !== id || !current() || hc.mode !== "collab" || !hc.page?.isConnected) return;
+    const detail = hc.page.querySelector(".feed-detail");
+    const card = detail?.querySelector(".feed-card")?.firstElementChild;
+    if (card?.dataset[task ? "taskId" : "messageId"] !== String(id)) return;
+    const thread = card.querySelector(".collab-thread");
+    const list = thread?.querySelector(".collab-reply-list");
+    if (!list) return;
+    const entries = [...list.querySelectorAll(".collab-reply-item")].filter(node => node.dataset.replyId === String(reply));
+    let target;
+    if (entries.length === 1) {
+      target = entries[0];
+      target.classList.add("thread-search-hit");
+      target.prepend(el("div", null, "thread-search-head", el("strong", "検索した" + name, "hit-reason"),
+        searchBackButton(target)));
+    } else {
+      target = el("p", "検索した" + name + "を現在の内容で確認できませんでした。", "state-note", {role: "status"});
+      const back = searchBackButton(target);
+      if (back) target.append(back);
+      list.prepend(target);
+    }
+    // A slow read must not interrupt typing or pull the reader back after another action.
+    if (document.activeElement !== focus && document.activeElement !== document.body) return;
+    thread.open = true;
+    focusSearchTarget(target);
+    const bar = detail.querySelector(".feed-paging");
+    if (bar?.getBoundingClientRect) {
+      const gap = target.getBoundingClientRect().top - bar.getBoundingClientRect().bottom - 8;
+      if (gap < 0) scroller(detail, scroller()).scrollTop += gap;
+    }
+  }});
+}
 function searchHitAction(item) {
   const {source, patient_id: patient, project_id: project, message_id: message} = item;
   if (source === "screens") return () => setScreen(item.screen, {section: item.section});
   if (source === "messages" || source === "tasks" || source === "notifications") {
-    if (item.root_id) return () => setScreen("collab", {section: "messages", id: item.root_id});
-    if (item.task_id) return () => setScreen("collab", {section: "tasks", id: item.task_id});
+    if (item.root_id) return () => openCollabSearchHit("messages", item.root_id,
+      source === "messages" && message !== item.root_id ? message : null);
+    if (item.task_id) return () => openCollabSearchHit("tasks", item.task_id, item.comment_id);
     if (message && project) return () => openLinkedMessage(project, message);
     if (patient) return () => openPatient(patient);
     return () => setScreen("collab", {section: "notifications"});
@@ -222,8 +267,14 @@ function searchHitAction(item) {
     if (source === "handoffs" || source === "background") return togglePatientContext({expand: true});
     return openRequestsPanel(state.project, item.status || "open", true);
   };
-  if (message) return () => openLinkedMessage(project, message, null,
-    source === "attachment_ocr" || source === "chat" ? item : null);
+  if (message) return async () => {
+    // A patient or sender name alone has no match in the post body to verify.
+    const inText = source === "attachment_ocr" || source === "chat" && item.reason !== "name";
+    const opened = await openLinkedMessage(project, message, null, inText ? item : null);
+    if (!opened || state.detailProject !== project || !$("detail").classList.contains("open")) return;
+    const back = searchBackButton($("close-detail"));
+    if (back) $("detail").append(back);
+  };
   return () => openLinkedPatient(project);
 }
 function searchHitDate(item) {
@@ -245,6 +296,7 @@ function searchHitState(item) {
   if (item.source_state === "source_missing") return "元の投稿を確認できません";
   if (item.ended_on) return "終了日 " + item.ended_on;
   if (item.kind === "comment") return "コメント";
+  if (item.source === "messages" && item.message_id && item.root_id && item.message_id !== item.root_id) return "返信";
   if (item.source === "requests" && item.status) return requestStatusLabel(item.status);
   const labels = {patients: PATIENT_STATUS, visits: VISIT_STATUS, tasks: TASK_STATUSES};
   // The pharmacy module is absent on MCS-only and non-pharmacy boards.

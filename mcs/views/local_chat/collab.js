@@ -1125,6 +1125,7 @@ function buildMessageCard(msg, handlers) {
       repBodyWrap,
       buildReactionBar(rep, () => reloadCard({forceThreadOpen: true})),
     );
+    repBox.dataset.replyId = String(rep.message_id);
     replyList.append(repBox);
   }
 
@@ -1704,7 +1705,7 @@ function buildTaskCard(task, handlers) {
   for (const c of comments) {
     const cTime = el("span", notifTime(c.created_at), "hc-quiet");
     if (c.created_at) cTime.title = postTime(c.created_at);
-    commentList.append(el("div", null, "collab-reply-item",
+    const entry = el("div", null, "collab-reply-item",
       el("div", null, "collab-reply-meta",
         el("div", null, "collab-reply-author",
           buildStaffAvatar(c.author_staff_id, c.author_name, {small: true}),
@@ -1713,7 +1714,9 @@ function buildTaskCard(task, handlers) {
         ),
       ),
       renderRichMessageBody(c.body, {compact: true}),
-    ));
+    );
+    entry.dataset.replyId = String(c.comment_id);
+    commentList.append(entry);
   }
   const commentForm = el("form", null, "collab-reply-form");
   const commentInput = el("textarea", null, "", {rows: "2", maxlength: "1000", required: true, placeholder: "進捗や申し送りメモを追記（@で候補表示、Ctrl/Cmd+Enterで送信）"});

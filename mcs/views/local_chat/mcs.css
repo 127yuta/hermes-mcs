@@ -593,15 +593,16 @@ button.chip-urgent:hover { background: #82241d; }
 }
 
 .detail { container: thread / inline-size; scroll-padding-block: 6rem 1rem; }
-.detail.open:has(#detail-hits:not([hidden])) {
+.detail.open:has(#detail-hits:not([hidden]), > .care-search-back) {
   display: flex; flex-direction: column; scroll-padding-bottom: calc(5rem + env(safe-area-inset-bottom));
 }
 .detail > :is(.detail-heading, #detail-content) { flex: none; }
-#detail-hits {
+#detail-hits, .detail > .care-search-back {
   position: sticky; bottom: 0; z-index: 1; flex: none; margin-top: auto;
-  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center;
   border-top: 1px solid var(--line); background: var(--bg); padding: 3px 8px calc(3px + env(safe-area-inset-bottom));
 }
+#detail-hits { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; }
+.detail > .care-search-back { width: 100%; justify-content: center; border-radius: 0; }
 #detail-hits .text-button { min-height: 44px; min-width: 44px; gap: 2px; }
 #detail-hits [aria-disabled="true"] { color: var(--muted); background: transparent; text-decoration: none; cursor: default; }
 #hit-previous .icon { transform: rotate(90deg); }

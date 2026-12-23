@@ -4888,6 +4888,8 @@
     "checkCareSearchScope",
     "installCareSearch",
     "openCareSearch",
+    "openCollabSearchHit",
+    "searchBackButton",
     "searchCoverageText",
     "searchHitAction",
     "searchHitDate",
@@ -4920,6 +4922,7 @@
      "inCurrentChannel",
      "markBody",
      "scopeParams",
+     "scroller",
      "state",
      "subjectLabels"
     ],
