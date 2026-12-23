@@ -33,6 +33,7 @@ _LOCAL = {"model": "synthetic-local"}
 _CONFIGS = {
     "default": {},
     "production": {"semantic": _SEMANTIC, "cloud_llm": _CLOUD, "local_llm": _LOCAL},
+    "local_judge": {"semantic": {**_SEMANTIC, "judge": "local"}, "cloud_llm": _CLOUD, "local_llm": _LOCAL},
     "cloud_off": {"semantic": _SEMANTIC, "cloud_llm": {**_CLOUD, "mode": "off"}, "local_llm": _LOCAL},
     "openai": {"semantic": _SEMANTIC, "cloud_llm": {**_CLOUD, "provider": "openai"}, "local_llm": _LOCAL},
 }
@@ -108,12 +109,17 @@ record("semantic.bundle_fingerprint", lambda: module("semantic_store").bundle_fi
     [{**module("semantic_store")._member(ROW), "attachments": [], "role": "target"}]))
 record("semantic.input_generation", lambda: module("semantic_store").semantic_input_generation_from_members(
     bundle["members"]))
-for name in ("default", "production"):
+for name in ("default", "production", "local_judge"):
     record(f"semantic.policy_fingerprint.{name}",
            lambda name=name: module("semantic_policy").policy_fingerprint(semantic_settings(name)))
     record(f"semantic.execution_generation.{name}",
            lambda name=name: module("semantic_runtime").execution_generation(
                semantic_settings(name), local_model="synthetic-local"))
+# What a stored judgment of the local judge is matched by, besides the policy above.
+record("semantic.local_judge.model", lambda: module("semantic_jev").model_in_use(semantic_settings("local_judge")))
+record("semantic.local_judge.meta", lambda: module("semantic_policy").judge_meta(semantic_settings("local_judge")))
+record("semantic.local_judge.assessment_input", lambda: module("semantic_store").assessment_input(
+    bundle, 11, semantic_settings("local_judge")))
 record("semantic.v1_chunk_generation", lambda: module("semantic_extraction")._chunk_generation(
     "synthetic-local", module("semantic_llm")._FACT_PROMPT))
 record("semantic.v2_generation", lambda: module("semantic_extraction").v2_generation("synthetic-local"))
@@ -124,6 +130,7 @@ for name in ("_FACT_PROMPT", "_SUMMARY_PROMPT", "_REPAIR_SUFFIX", "_FACT_V2_PROM
 for owner, name in (
         ("semantic_policy", "SCHEMA_VERSION"), ("semantic_policy", "POLICY_VERSION"),
         ("semantic_jev", "JEV_MODEL"), ("semantic_jev", "REGISTRY_VERSION"),
+        ("semantic_local_jev", "PROMPT_VERSION"),
         ("semantic_jev", "MATCH_THRESHOLD"), ("semantic_jev", "NOMATCH_THRESHOLD"),
         ("semantic_store", "_LEGACY_FINGERPRINT_LOCAL_MODEL"),
         ("semantic_summary_chunks", "SUMMARY_MEANING_GENERATION"),
@@ -168,6 +175,11 @@ record("patient_context.quality.code", lambda: module("patient_context_quality_i
 record("patient_context.quality.assessment_code",
        lambda: module("patient_context_quality_identity").patient_quality_assessment_code(
            semantic_settings("production")))
+record("patient_context.quality.local_judge_code",
+       lambda: module("patient_context_quality_identity").local_judge_quality_code())
+record("patient_context.quality.assessment_code.local_judge",
+       lambda: module("patient_context_quality_identity").patient_quality_assessment_code(
+           semantic_settings("local_judge")))
 functions = []
 record("patient_context.quality.functions", lambda: functions.extend(sorted(
     ".".join(pair) for pair in module("patient_context_quality_identity").QUALITY_FUNCTIONS)) or functions)
