@@ -123,7 +123,11 @@ def backlog_routes(cfg, settings, *, worker=False):
     routes = []
     if cloud_policy.reextract_planned(settings):
         routes.append("reextract")
-    if ("semantic_backlog" in settings["routes"] and not cloud_policy.semantic_kept_local(cfg)
+    # An explicit off has no drain kinds; an omitted mode still defaults to assist.
+    # Leave generation and credential checks to the drain itself.
+    semantic = cfg.get("semantic", {})
+    if ("semantic_backlog" in settings["routes"] and isinstance(semantic, dict)
+            and semantic.get("mode") != "off" and not cloud_policy.semantic_kept_local(cfg)
             and cloud_policy.semantic_summary_route_open(settings)):
         routes.append("semantic_backlog")
     return tuple(route for route in routes if not worker or cloud_policy.route_open(route, settings))
@@ -165,10 +169,10 @@ def _backlog_open(root, cfg, settings, ledger):
 
 def capacity_reduced(index, limit, reserved=0):
     """Whether an indexed worker is past the pool's memory target less the ``reserved`` places
-    another pool keeps; one worker of hysteresis on the memory sample, because its own resident
-    memory is in it, and none on the exact reserved places."""
+    another pool keeps. When no places are reserved, tolerate one worker of sample noise.
+    Otherwise that worker could permanently occupy the other pool's last restart slot."""
     capacity = memory_workers(limit)
-    return index >= min(limit, capacity + (capacity > reserved)) - reserved
+    return index >= min(limit, capacity + (capacity > 0 and reserved == 0)) - reserved
 
 
 class CloudBacklogPool:
