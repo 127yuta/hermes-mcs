@@ -841,9 +841,10 @@ def test_unowned_lasting_stop_waits_only_in_the_cloud_lane(refused_unowned, monk
     assert semantic_due_selection._cloud_held_count() == 2
     assert [tuple(_row(led, job_id)) for job_id in heads] == before
     assert set(heads) <= local_view()
+    asked = len(seen)
     for _ in range(3):                             # an idle re-read ranks them, the hold keeps them out
         drain()
-    assert _asked(seen) == list(_CLOUD_HEADS)
+    assert len(seen) == asked
     # a row written again is asked again at once
     with led.db:
         led.db.execute("UPDATE fetch_jobs SET updated_at=updated_at+1 WHERE job_id=?", (heads[0],))
