@@ -918,6 +918,33 @@ def test_only_a_lasting_stop_of_the_same_provider_takes_the_long_wait(refused_un
         assert not seen and semantic_due_selection._cloud_held_count() == 1
 
 
+def test_an_unowned_lasting_stop_first_ends_a_counted_run_of_unsent_defers(refused_unowned, monkeypatch):
+    """The hold writes nothing, so a run left in the payload would go on counting after it."""
+    led, drain = refused_unowned
+    _refuse_heads(monkeypatch, "lasting_stop")
+    head = _job_id(led, _CLOUD_HEADS[0])
+
+    def only_head_due():
+        with led.db:
+            led.db.execute("UPDATE fetch_jobs SET next_try=CASE WHEN job_id=? THEN 0 ELSE ? END",
+                           (head, time.time() + 9000))
+    payload = runtime.parse_payload(_row(led, head))
+    payload[semantic_unsent_defers.PAYLOAD_KEY] = {"key": "synthetic-run", "count": 3}
+    with led.db:
+        led.db.execute("UPDATE fetch_jobs SET payload=? WHERE job_id=?",
+                       (json.dumps(payload, ensure_ascii=False, sort_keys=True), head))
+    only_head_due()
+    drain()
+    row = _row(led, head)
+    assert semantic_unsent_defers.PAYLOAD_KEY not in runtime.parse_payload(row)
+    assert row["state"] == "pending" and row["next_try"] == row["updated_at"] + 60
+    assert semantic_due_selection._cloud_held_count() == 0
+    only_head_due()
+    before = tuple(_row(led, head))
+    assert drain()["stops_held"] == 1
+    assert tuple(_row(led, head)) == before and semantic_due_selection._cloud_held_count() == 1
+
+
 @pytest.mark.parametrize("change", ["provider", "generation", "outcome"])
 def test_only_consecutive_refusals_of_one_input_by_one_provider_count(monkeypatch, change):
     monkeypatch.setattr(semantic_due_selection, "_cloud_selection_progress", {})
