@@ -95,6 +95,11 @@ def _parent_identity(path):
     return info.st_dev, info.st_ino, info.st_uid, info.st_mode
 
 
+def edit_base(path):
+    """Keep only the owner and file identities during a human review, never the old values."""
+    return _parent_identity(path), _snapshot(path)[1]
+
+
 def _check_admission(admission):
     if admission is not None:
         try:
@@ -169,8 +174,7 @@ def run(root=None, *, admission=None):
     saving = False
     try:
         _check_admission(admission)
-        parent_identity = _parent_identity(path)
-        _, base = _snapshot(path)
+        parent_identity, base = edit_base(path)
         print('外部解析のAPIキーを設定します。キーは表示されず、このMCSの本人専用 .env に保存します。')
         print('有効な場合、Jev・Anthropic・OpenAIへ投稿や患者の文脈が送られ、費用が発生することがあります。対象範囲と上限は設定で確認してください。')
         updates = {}

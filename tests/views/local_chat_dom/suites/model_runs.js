@@ -428,6 +428,76 @@ async function checkLLMStatus() {
   }
 }
 
+async function checkLLMRegistration() {
+  const hc = vm.runInContext("hc", sandbox), prior = {...hc}, active = document.activeElement;
+  const original = {reviewAction: sandbox.reviewAction, csrfPost: sandbox.csrfPost, api: sandbox.api};
+  let accept = false, key, changed = false, request = 0;
+  const calls = [], value = "sk-" + "synthetic";
+  const policy = {state: "on", providers: ["openai"], routes: ["patient_context"], daily_usd: 2};
+  try {
+    residentSession();
+    Object.assign(hc, {enabled: true, readOnly: false, localAI: true, tenantAdmin: true, csrf: "test-only"});
+    sandbox.api = async () => ({keys: {openai: changed ? "saved" : "missing"}, policy});
+    sandbox.reviewAction = async review => {
+      assert.match(review.title, /OpenAIのAPIキーを登録/);
+      assert.match(review.description, /在宅台帳/);
+      assert.match(content(review.controls[1]), /日 2 USD/);
+      const controls = review.controls.at(-1);
+      key = find(controls, item => item.type === "password");
+      assert.ok(key.required && !key.name && !key.value && key.autocomplete === "new-password");
+      key.value = value;
+      const confirm = find(controls, item => item.type === "checkbox");
+      assert.ok(confirm.required);
+      assert.equal(review.collect(), null);
+      if (!accept) return null;
+      confirm.checked = true;
+      return review.collect();
+    };
+    sandbox.csrfPost = async (path, body, token) => {
+      assert.equal(token, "test-only");
+      const step = path.split(".").pop();
+      calls.push(step);
+      const provider = "openai", ticket = "one-review";
+      assert.equal(body.provider, provider);
+      if (step === "preview") {
+        assert.deepEqual(Object.keys(body), ["provider"]);
+        return {ok: true, data: {ticket, provider, reason: "register", current: "missing", policy}};
+      }
+      assert.equal(body.ticket, ticket);
+      assert.equal(key.value, "");
+      if (step === "save") {
+        assert.ok(body.confirm_human === true && body.api_key === value && body.reason === "register");
+        return {ok: false, unknown: true, data: {}};
+      }
+      assert.deepEqual(Object.keys(body).sort(), ["provider", "ticket"]);
+      changed = ++request === 2;
+      return {ok: true, data: {provider, state: changed ? "saved" : "saving"}};
+    };
+    const {box, load} = vm.runInContext("llmStatusPanel", sandbox)(() => true);
+    await load();
+    const register = button(box, "APIキーを登録");
+    await register.onclick();
+    assert.equal(key.value, "");
+    assert.deepEqual(calls, ["preview"]);
+    accept = true;
+    await Promise.all([register.onclick(), register.onclick()]);
+    assert.match(content(box), /再送せず/);
+    await load();
+    await button(box, "今回の保存結果を確認").onclick();
+    assert.match(content(box), /まだ保存中/);
+    await button(box, "今回の保存結果を確認").onclick();
+    assert.match(content(box), /保存済み・接続未確認/);
+    assert.ok(!content(box).includes(value));
+    hc.tenantAdmin = false;
+    await button(box, "APIキーを変更").onclick();
+    assert.deepEqual(calls, ["preview", "preview", "save", "result", "result"]);
+  } finally {
+    Object.assign(sandbox, original);
+    Object.assign(hc, prior);
+    document.activeElement = active;
+  }
+}
+
 async function checkPatientProgress() {
   const savedAPI = sandbox.api, active = document.activeElement, hc = vm.runInContext("hc", sandbox);
   const prior = {...hc};
@@ -504,6 +574,7 @@ async function checkPatientProgress() {
 
 module.exports = [
   collected("LLM稼働状況: 通信と設定・集計失敗・停止を区別", checkLLMStatus),
+  collected("LLM稼働状況: APIキーの登録確認と応答不明時の結果照会", checkLLMRegistration),
   collected("ローカルAI: 患者単位の解析・公開と部屋単位の作業", checkPatientProgress),
   collected("ローカルAI: 選択から結果まで", checkChooseConfirmFollowRead),
   collected("ローカルAI: 使えない候補の理由", checkUnusableCandidates),

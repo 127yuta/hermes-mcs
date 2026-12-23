@@ -7,9 +7,11 @@ from unittest.mock import Mock
 
 import pytest
 
+import api_key_setup
 import cloud_llm_status as cloud
 import cloud_policy
 import local_chat_llm as screen
+import local_chat_llm_keys as keys
 import mcs_local_chat
 import mcs_util
 import operational_status
@@ -154,3 +156,123 @@ def test_office_gate_precedes_reads(office, denied, monkeypatch):
     h._view.assert_not_called()
     h._json.assert_not_called()
     assert not mcs_local_chat.reader_route("api/ops/llm.status", write=False)
+
+
+@pytest.fixture
+def key_board(office):
+    h, _, root = office
+    h.user["staff_id"] = 41
+    h.server.llm_key_reviews = keys.Reviews()
+    h._csrf_token = Mock(return_value="first-session")
+    h._csrf_ok = Mock(return_value=True)
+    h.read_json = Mock()
+    h._route = Mock()
+    return h, root
+
+
+def _post(h, route, body, *, status=200, query=""):
+    h._route.return_value = (route, query)
+    h.read_json.return_value = dict(body)
+    for reply in (h._json, h._error, h._send):
+        reply.reset_mock()
+    mcs_local_chat.ChatHandler.do_POST(h)
+    h._route.assert_called_with(write=True)
+    assert not mcs_local_chat.reader_route(route, write=True)
+    replies = [reply.call_args.args for reply in (h._json, h._error, h._send) if reply.called]
+    assert len(replies) == 1 and replies[0][0] == status
+    assert PRIVATE not in repr((replies, h._audit.call_args_list))
+    return replies[0][1] if len(replies[0]) > 1 else None
+
+
+def _confirmation(preview, value="sk-" + PRIVATE):
+    return {"provider": preview["provider"], "ticket": preview["ticket"],
+            "reason": preview["reason"], "confirm_human": True, "api_key": value}
+
+
+def test_review_save_and_read_one_receipt_without_replaying_or_exposing_keys(key_board):
+    h, root = key_board
+    env = root / ".env"
+    before = f"# keep\nUNRELATED={PRIVATE}\nMCS_ANTHROPIC_API_KEY=sk-ant-{PRIVATE}\n"
+    env.write_text(before)
+    env.chmod(0o600)
+    preview = _post(h, keys.PREVIEW, {"provider": "openai"})
+    assert preview["current"] == "missing" and preview["reason"] == "register"
+    assert preview["policy"]["providers"][0] == "anthropic" and env.read_text() == before
+    receipt = {"provider": "openai", "ticket": preview["ticket"]}
+    assert _post(h, keys.RESULT, receipt)["state"] == "pending"
+    assert _post(h, keys.SAVE, _confirmation(preview))["state"] == "saved"
+    assert _post(h, keys.RESULT, receipt)["state"] == "saved"
+    _post(h, keys.SAVE, _confirmation(preview, "sk-other"), status=409)
+    assert env.stat().st_mode & 0o777 == 0o600 and env.read_text().startswith(before)
+    assert mcs_util.private_env_value("MCS_OPENAI_API_KEY", root) == "sk-" + PRIVATE
+    change = _post(h, keys.PREVIEW, {"provider": "openai"})
+    assert change["current"] == "saved" and change["reason"] == "replace"
+    assert _post(h, keys.SAVE, _confirmation(change, "sk-next"))["state"] == "saved"
+    assert env.read_text() == before + "MCS_OPENAI_API_KEY=sk-next\n"
+    assert [call.kwargs["outcome"] for call in h._audit.call_args_list] == [
+        "ok", "confirmed", "saved", "ok", "confirmed", "saved"]
+
+
+@pytest.mark.parametrize("change", ["session", "actor", "config", "approval", "file", "expired", "reason",
+                                   "provider", "confirm", "format", "permission", "audit"])
+def test_key_save_requires_the_same_verified_review(key_board, monkeypatch, change):
+    h, root = key_board
+    env = root / ".env"
+    preview = _post(h, keys.PREVIEW, {"provider": "openai"})
+    body, status = _confirmation(preview), 409
+    if change == "session":
+        h._csrf_token.return_value = "another-session"
+        _post(h, keys.RESULT, {"provider": "openai", "ticket": preview["ticket"]}, status=409)
+    elif change == "actor":
+        h.user["staff_id"] += 1
+    elif change == "config":
+        (root / "config.json").write_text('{"cloud_llm":{"mode":"off"}}')
+    elif change == "approval":
+        monkeypatch.setattr(keys.external_transfer, "status", lambda root: {"state": "pending", "auto_enable": False})
+    elif change == "file":
+        env.write_text("# edited")
+        env.chmod(0o600)
+    elif change == "expired":
+        monkeypatch.setattr(keys.time, "monotonic", Mock(return_value=keys.time.monotonic() + keys.REVIEW_S + 1))
+    elif change == "reason":
+        body["reason"] = "replace"
+    elif change == "provider":
+        body.update(provider="anthropic", api_key="sk-ant-" + PRIVATE)
+    elif change == "confirm":
+        body["confirm_human"], status = 1, 400
+    elif change == "format":
+        body["api_key"], status = "sk-ant-" + PRIVATE, 400
+    elif change == "permission":
+        h.user["admin"], status = False, 403
+    elif change == "audit":
+        h._audit.return_value, status = False, 503
+    _post(h, keys.SAVE, body, status=status)
+    assert env.read_text() == "# edited" if change == "file" else not env.exists()
+
+
+def test_refuse_before_reading_credentials_and_do_not_infer_registration_on_failure(key_board, monkeypatch):
+    h, root = key_board
+    for route in keys.ROUTES:
+        h._csrf_ok.return_value = False
+        _post(h, route, {}, status=403)
+        h._csrf_ok.return_value = True
+        _post(h, route, {}, status=400, query="unwanted=1")
+    h.read_json.assert_not_called()
+    for provider in ("jev", [], None):
+        _post(h, keys.PREVIEW, {"provider": provider}, status=400)
+    preview = _post(h, keys.PREVIEW, {"provider": "anthropic"})
+    for invalid in ("sk-ant-", "sk-openai", "sk-ant-fake\nX=1", "sk-ant-x y", "sk-ant-" + "a" * 4096):
+        _post(h, keys.SAVE, _confirmation(preview, invalid), status=400)
+    save = api_key_setup._save
+
+    def fail_after_save(*args, **kwargs):
+        save(*args, **kwargs)
+        raise OSError(PRIVATE)
+
+    monkeypatch.setattr(api_key_setup, "_save", fail_after_save)
+    result = _post(h, keys.SAVE, _confirmation(preview, "sk-ant-" + PRIVATE))
+    assert result["state"] == "unverified"
+    receipt = {"provider": "anthropic", "ticket": preview["ticket"]}
+    assert _post(h, keys.RESULT, receipt) == result
+    _post(h, keys.SAVE, _confirmation(preview, "sk-ant-next"), status=409)
+    assert mcs_util.private_env_value("MCS_ANTHROPIC_API_KEY", root) == "sk-ant-" + PRIVATE

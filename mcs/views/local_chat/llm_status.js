@@ -81,7 +81,7 @@ function llmPolicySummary(policy) {
   return kv(rows);
 }
 
-function llmProviderLine(data, name) {
+function llmProviderLine(data, name, controls) {
   const key = data.keys?.[name], stop = data.stops?.[name], counts = data.cloud?.providers?.[name];
   const tags = el("div", null, "ai-progress-heading", el("b", LLM_PROVIDERS.get(name)),
     chip(key === "saved" ? "登録済み" : key === "missing" ? "未登録" : "要確認",
@@ -94,19 +94,20 @@ function llmProviderLine(data, name) {
     line.append(el("div", text + (counts.not_sent ? "・未送信 " + counts.not_sent + "件" : ""), "hc-note"));
     if (counts.last_response_at) line.append(el("div", "最終応答 " + postTime(counts.last_response_at), "hc-quiet"));
   }
+  if (["saved", "missing", "invalid"].includes(key)) line.append(controls(name, key));
   return line;
 }
 
-function llmStatusContents(data, open) {
+function llmStatusContents(data, open, controls) {
   const metrics = el("div", null, "ai-progress-metrics",
     llmActivityMetric("ローカルLLM", data.local, data.at, data.endpoint), llmActivityMetric("クラウドLLM", data.cloud, data.at));
-  const summary = el("summary", "クラウドのAPIキーと送信設定");
+  const summary = el("summary", "クラウドのAPIキー登録・送信設定");
   const state = LLM_CLOUD_STATES.get(data.policy?.state);
   const stopped = [...LLM_PROVIDERS.keys()].filter(name => data.stops?.[name]).length;
   if (stopped) summary.append(chip(stopped + "社で停止", "warn"));
   else summary.append(chip(state || acquisitionLabel("not_fetched"), state ? "" : "warn"));
   const details = el("details", null, "ai-progress-detail llm-provider-details", summary,
-    el("div", null, "ai-progress-metrics", ...[...LLM_PROVIDERS.keys()].map(name => llmProviderLine(data, name))),
+    el("div", null, "ai-progress-metrics", ...[...LLM_PROVIDERS.keys()].map(name => llmProviderLine(data, name, controls))),
     llmPolicySummary(data.policy),
     el("p", "応答は各集計時点までの24時間の通信記録です。現在のキーの有効性は示しません。送信時には対象範囲や費用の残額なども確認します。", "hc-quiet"));
   details.open = open;
@@ -114,7 +115,9 @@ function llmStatusContents(data, open) {
 }
 
 function llmStatusPanel(current) {
-  return modelObservationPanel(current, {path: "ops/llm.status", title: "24時間の通信", action: "稼働状況を更新",
+  const panel = modelObservationPanel(current, {path: "ops/llm.status", title: "24時間の通信", action: "稼働状況を更新",
     loading: "通信記録を読み込んでいます…", failed: "稼働状況を取得できませんでした。「稼働状況を更新」で読み直せます。",
-    tone: "llm-status", contents: llmStatusContents});
+    tone: "llm-status", contents: (data, open) => llmStatusContents(data, open, controls)});
+  const controls = llmKeyControls(panel);
+  return panel;
 }

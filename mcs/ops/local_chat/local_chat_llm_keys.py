@@ -1,0 +1,211 @@
+"""Review and save one cloud LLM credential on this installation, with no secret in a receipt."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import re
+import secrets
+import threading
+import time
+
+import access_log
+import api_key_setup
+import cloud_llm_status
+import cloud_policy
+import external_transfer
+import local_chat_llm
+import local_chat_models
+import mcs_util
+import provider_registry
+import setup_config_snapshot
+
+PREVIEW = "api/ops/llm.key.preview"
+SAVE = "api/ops/llm.key.save"
+RESULT = "api/ops/llm.key.result"
+ROUTES = frozenset((PREVIEW, SAVE, RESULT))
+REVIEW_S = 600
+_STORAGE_ERRORS = (OSError, ValueError, TypeError, OverflowError, RecursionError, KeyError)
+
+
+@dataclass(repr=False)
+class _Review:
+    owner: str
+    provider: str
+    reason: str
+    expires: float
+    present: frozenset[str]
+    settings: str
+    base: tuple
+    state: str = "pending"
+
+
+class Reviews:
+    """Single-use, session-bound confirmations. A lost response can be checked without another write."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._items = {}
+
+    def issue(self, review):
+        now = time.monotonic()
+        with self._lock:
+            self._items = {token: item for token, item in self._items.items() if item.expires > now}
+            if len(self._items) >= 64:
+                return None
+            token = secrets.token_urlsafe(32)
+            self._items[token] = review
+            return token
+
+    def lookup(self, token, owner, provider, *, claim=False):
+        with self._lock:
+            item = self._items.get(token) if isinstance(token, str) else None
+            if (item is None or item.expires <= time.monotonic()
+                    or item.owner != owner or item.provider != provider):
+                return None
+            if not claim:
+                return item.state
+            if item.state != "pending":
+                return None
+            item.state = "saving"
+            return item
+
+    def finish(self, item, state):
+        with self._lock:
+            item.state = state
+            item.base = ()
+            item.settings = ""
+
+
+def _owner(handler):
+    return mcs_util.payload_hash([local_chat_models.actor_of(handler), handler._csrf_token()])
+
+
+def _audit(handler, root, provider, action, outcome):
+    """Only actor, provider and fixed action/result codes. Refuse a write without the intent record."""
+    if handler.server.tailnet_host:
+        return handler._audit(action, "cloud_key", channel=provider, outcome=outcome)
+    try:
+        access_log.record(root / "data", via="local_chat", actor="local", op=action, kind="cloud_key",
+                          channel=provider, outcome=outcome)
+    except (access_log.AccessLogError, OSError, ValueError):
+        return False
+    return True
+
+
+def _configuration(root, present):
+    """Bind the same trusted config, facility review and proposed post-save routes at every check."""
+    path = root / "config.json"
+    common, stamp = setup_config_snapshot._credential_config_snapshot(path)
+    review = external_transfer.status(root)
+    # Adding a secondary credential need not make it the primary service. Compose split
+    # profiles for the provider that would actually be chosen after this change.
+    selected = cloud_policy.select_settings(common, present.__contains__, lambda: review)[0]
+    cfg = mcs_util.load_config_checked(path, provider=selected["provider"], wait=False)
+    policy = cloud_llm_status.destinations(cfg, present, review, time.time())
+    if policy is None or review.get("state") == "unreadable":
+        raise ValueError("configuration_unavailable")
+    # The digest and file identities stay in this process. Neither settings nor the key are echoed.
+    return policy, mcs_util.payload_hash([common, stamp[:4], cfg, review, policy])
+
+
+def _preview(handler, root, provider):
+    if not _audit(handler, root, provider, "view", "ok"):
+        return handler._error(503, "audit_unavailable")
+    try:
+        base = api_key_setup.edit_base(root / ".env")
+    except _STORAGE_ERRORS:
+        return handler._error(409, "key_storage_unavailable")
+    keys = local_chat_llm.key_states(root)
+    present = frozenset({provider} | {name for name, status in keys.items() if status == "saved"})
+    try:
+        policy, digest = _configuration(root, present)
+        if base != api_key_setup.edit_base(root / ".env"):
+            return handler._error(409, "review_changed")
+    except _STORAGE_ERRORS:
+        return handler._error(409, "key_config_unavailable")
+    reason = {"missing": "register", "saved": "replace", "invalid": "repair"}[keys[provider]]
+    token = handler.server.llm_key_reviews.issue(_Review(
+        _owner(handler), provider, reason, time.monotonic() + REVIEW_S, present, digest, base))
+    if token is None:
+        return handler._error(429, "review_busy")
+    return handler._json(200, {"provider": provider, "reason": reason, "ticket": token,
+                               "current": keys[provider], "policy": policy})
+
+
+def _entry_valid(key, value):
+    # Unlike the interactive terminal's override, the browser never accepts a key for a
+    # different provider, an unknown format, or a value that could introduce another line.
+    return (isinstance(value, str) and 0 < len(value) <= 4096
+            and re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", value) is not None
+            and not api_key_setup.malformed_key(value) and api_key_setup._format_warning(key, value) is None)
+
+
+def _result(handler, provider, state):
+    return handler._json(200, {"ok": True, "provider": provider, "state": state})
+
+
+def _save(handler, root, body, key):
+    provider, value = body["provider"], body.pop("api_key")
+    if body["confirm_human"] is not True or not _entry_valid(key, value):
+        return handler._error(400, "key_format" if body["confirm_human"] is True else "confirmation_required")
+    reviews = handler.server.llm_key_reviews
+    item = reviews.lookup(body["ticket"], _owner(handler), provider, claim=True)
+    if item is None:
+        return handler._error(409, "review_expired")
+    action = "cloud_key_" + item.reason
+
+    def admitted():
+        return (local_chat_llm.office(handler) == root and _owner(handler) == item.owner
+                and handler._csrf_ok() and time.monotonic() < item.expires
+                and _configuration(root, item.present)[1] == item.settings)
+
+    if body["reason"] != item.reason:
+        reviews.finish(item, "rejected")
+        return handler._error(409, "review_changed")
+    try:
+        current = admitted() and api_key_setup.edit_base(root / ".env") == item.base
+    except _STORAGE_ERRORS:
+        current = False
+    if not current:
+        reviews.finish(item, "rejected")
+        return handler._error(409, "review_changed")
+    if not _audit(handler, root, provider, action, "confirmed"):
+        reviews.finish(item, "rejected")
+        return handler._error(503, "audit_unavailable")
+    parent, base = item.base
+    try:
+        api_key_setup._save(root / ".env", {key: value}, base, parent_identity=parent, admission=admitted)
+    except _STORAGE_ERRORS:
+        # An error after atomic replacement is possible. Do not invite a second submission.
+        state = "unverified"
+    else:
+        state = "saved"
+    if not _audit(handler, root, provider, action, state) and state == "saved":
+        state = "saved_audit_missing"
+    reviews.finish(item, state)
+    return _result(handler, provider, state)
+
+
+def handle(handler, route, query):
+    """All three steps use same-origin JSON POST, including receipt lookup. Never put keys in URLs."""
+    root = local_chat_llm.office(handler)
+    if root is None or not handler._csrf_ok():
+        return handler._send(403)
+    if query:
+        return handler._error(400, "bad_request")
+    body = handler.read_json()
+    if body is None:
+        return
+    provider = body.get("provider") if isinstance(body, dict) else None
+    module = provider_registry.provider_module(provider)
+    if module is None:
+        return handler._error(400, "bad_request")
+    if route == PREVIEW and set(body) == {"provider"}:
+        return _preview(handler, root, provider)
+    if route == SAVE and set(body) == {"provider", "ticket", "api_key", "confirm_human", "reason"}:
+        return _save(handler, root, body, module.KEY_ENV)
+    if route == RESULT and set(body) == {"provider", "ticket"}:
+        state = handler.server.llm_key_reviews.lookup(body["ticket"], _owner(handler), provider)
+        if state is None:
+            return handler._error(409, "review_expired")
+        return _result(handler, provider, state)
+    return handler._error(400, "bad_request")

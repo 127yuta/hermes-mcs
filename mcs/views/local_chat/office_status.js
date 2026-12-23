@@ -353,7 +353,7 @@ function modelObservationPanel(current, {path, title, action, loading, failed, t
     }
   };
   bindReadButton(update, load, selected);
-  return {box, load};
+  return {box, load, selected, update};
 }
 
 function modelProgressPanel(current) {

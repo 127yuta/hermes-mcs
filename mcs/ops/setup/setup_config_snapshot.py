@@ -49,12 +49,12 @@ def _diagnostic_config():
     return cfg
 
 
-def _credential_config_snapshot():
+def _credential_config_snapshot(path=None):
     """Read the credential setup destination only from a trusted, unchanged config."""
     import provider_settings
     from safe_io import fdopen_owned
 
-    path = Path(CONF_PATH)
+    path = Path(CONF_PATH if path is None else path)
     root = provider_settings._RootHandle(path.parent)
     try:
         fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=root.fd)

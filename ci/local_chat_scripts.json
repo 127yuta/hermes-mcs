@@ -2113,6 +2113,34 @@
     ],
     "office_status.js": [
      "modelObservationPanel"
+    ],
+    "llm_keys.js": [
+     "llmKeyControls"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "llm_keys.js",
+   "provides": [
+    "LLM_KEY_ERRORS",
+    "llmKeyControls",
+    "reviewLLMKey"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "csrfPost",
+     "el",
+     "reviewAction",
+     "reviewField"
+    ],
+    "llm_status.js": [
+     "LLM_CLOUD_STATES",
+     "LLM_PROVIDERS",
+     "llmPolicySummary"
+    ],
+    "homecare.js": [
+     "hc"
     ]
    },
    "needs_at_load": {}
