@@ -103,7 +103,7 @@ def _tally(report, route, review):
     for change in review.differences or ():
         report["differences"][f"{change.section}.{change.decision}"] += 1
         # Keep unbound and ambiguous findings visible without inferring a change.
-        if change.decision not in ("changed", "missing", "weakened"):
+        if change.decision not in ("changed", "missing", "unretained", "weakened"):
             continue
         confirmed = True
         for code in change.reasons:

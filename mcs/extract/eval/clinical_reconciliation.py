@@ -523,21 +523,30 @@ def _coverage(body, claims, bindings):
 
 
 def _content(item):
-    """What an item states, by the fields retains_assertion compares, as one order-free key."""
+    """What an item states and whether it is verified, apart from its quote, as one order-free key."""
     return json.dumps({key: value for key, value in item.items() if value is not None
-                       and key not in ("evidence", "normalized", "unverified") and not key.startswith("_")},
-                      sort_keys=True)
+                       and key not in ("evidence", "normalized") and not key.startswith("_")
+                       and not (key == "unverified" and value is False)}, sort_keys=True)
 
 
 def _compare(prior, current, checks, body, bindings):
     """Maximum one-to-one retention before diagnosing changes. Depth is capped by _LIMIT.
 
-    A change is confirmed only when one distinct old item and one new item are left for each
-    other. No result depends on the order of either list."""
+    A change is attributed only when one distinct old item and one new item are left for each
+    other. An old item that no new one retains is still a confirmed loss without that pair.
+    No result depends on the order of either list."""
     def order(item):
         return _content(item), json.dumps(item, sort_keys=True)
 
-    matches, exact, owners = {}, {}, {}
+    def added(j, i):
+        """Problems of a new item that the old one it retains did not have."""
+        if not checks[i].reasons or prior[j].item == current[i].item:
+            return ()
+        if j not in before:
+            before[j] = set(_check(body, prior[j], bindings))
+        return tuple(reason for reason in checks[i].reasons if reason not in before[j])
+
+    matches, exact, owners, before = {}, {}, {}, {}
     for j, old in enumerate(prior):
         if not old.anchor or not old.label and old.section != "allergies":
             yield Finding(old.section, "unbound", ("evidence",), prior_index=old.index)
@@ -545,7 +554,7 @@ def _compare(prior, current, checks, body, bindings):
         matches[j] = [i for i, new in enumerate(current)
                       if (old.section, old.label, old.anchor) == (new.section, new.label, new.anchor)]
         exact[j] = sorted((i for i in matches[j] if not _qualifiers(old.item, current[i].item)),
-                          key=lambda i: (bool(checks[i].reasons), current[i].item != old.item, order(current[i].item)))
+                          key=lambda i: (len(added(j, i)), current[i].item != old.item, order(current[i].item)))
 
     def assign(j, seen):
         for i in exact[j]:
@@ -566,13 +575,8 @@ def _compare(prior, current, checks, body, bindings):
     for j in (*ranked.values(), *copies):
         assign(j, set())
     for i, j in owners.items():
-        old = prior[j]
-        if checks[i].reasons and old.item != current[i].item:
-            # Another old item this one also retains may already have had the same problem.
-            before = {reason for n in exact if i in exact[n] for reason in _check(body, prior[n], bindings)}
-            added = tuple(reason for reason in checks[i].reasons if reason not in before)
-            if added:
-                yield Finding(old.section, "weakened", added, current[i].index, old.span, old.index)
+        if reasons := added(j, i):
+            yield Finding(prior[j].section, "weakened", reasons, current[i].index, prior[j].span, prior[j].index)
     matched = set(owners.values())
     left = [j for j in ranked.values() if j not in matched]
     # A new item is free only if no old item it retains could take it in place of a different one.
@@ -589,7 +593,7 @@ def _compare(prior, current, checks, body, bindings):
             new = current[remaining[0]]
             yield Finding(old.section, "changed", _qualifiers(old.item, new.item), new.index, old.span, old.index)
         else:
-            yield Finding(old.section, "ambiguous" if remaining else "missing",
+            yield Finding(old.section, "missing" if not remaining else "ambiguous" if exact[j] else "unretained",
                           prior_index=old.index, span=old.span)
 
 

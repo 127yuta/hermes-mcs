@@ -147,13 +147,27 @@ class OfflineComparison(unittest.TestCase):
         with self.db:
             self.db.execute("UPDATE messages SET body_text='本人に咳があります。' WHERE message_id=1")
         claim = {"text": "咳", "evidence": "本人に咳があります。"}
-        self.archive(doc={"symptoms": [dict(claim, status="ongoing")]})
-        self.extract(1, None, doc={"symptoms": [claim, dict(claim, status="new")]})
+        # The combined new item may hold either old one, so which one is gone cannot be told.
+        self.archive(doc={"symptoms": [dict(claim, status="ongoing"), dict(claim, severity="軽度")]})
+        self.extract(1, None, doc={"symptoms": [dict(claim, status="ongoing", severity="軽度"),
+                                                dict(claim, status="new")]})
         self.publish()
         result = cli.evaluate(self.path)
         self.assertEqual(result["coverage"]["paired"], 1)
         self.assertNotIn("messages_with_differences", result["coverage"])
         self.assertEqual(result["differences"], {"symptoms.ambiguous": 1})
+
+    def test_item_that_no_candidate_retains_counts_as_a_changed_message(self):
+        with self.db:
+            self.db.execute("UPDATE messages SET body_text='本人に咳があります。' WHERE message_id=1")
+        claim = {"text": "咳", "evidence": "本人に咳があります。"}
+        self.archive(doc={"symptoms": [dict(claim, status="ongoing")]})
+        self.extract(1, None, doc={"symptoms": [claim, dict(claim, status="new")]})
+        self.publish()
+        result = cli.evaluate(self.path)
+        self.assertEqual(result["coverage"]["messages_with_differences"], 1)
+        self.assertEqual(result["differences"], {"symptoms.unretained": 1})
+        self.assertEqual(result["changed_attributes"], {})
 
     def test_merged_duplicate_is_not_a_changed_message_but_a_lost_item_is(self):
         body = "本人に咳があります。本人に発熱があります。"

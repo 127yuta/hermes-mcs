@@ -58,12 +58,18 @@ class ReconciliationProperties(unittest.TestCase):
         frequency = dict(_DRUG, freq="1日2回")
         route = dict(_DRUG, route="oral")
         both = dose | frequency
+        wrong = dict(_DRUG, dose="10mg")
+        unverified = dict(dose, unverified=True)
         for name, old, new, expected in (
-                ("two old items could be the one new item", (dose, frequency), (_DRUG,), {("ambiguous", ()): 2}),
+                ("two old items could be the one new item", (dose, frequency), (_DRUG,), {("unretained", ()): 2}),
                 ("either old item could be the one still held", (dose, frequency), (both, route),
                  {("ambiguous", ()): 1}),
-                ("one old item could be either new item", (dose, frequency), (dose | {"route": "oral"},
-                 dose | {"route": "経口"}), {("ambiguous", ()): 1, ("weakened", ("validation",)): 1}),
+                ("one old item could be either new item", (_DRUG, frequency), (dose, dose | {"route": "oral"}),
+                 {("unretained", ()): 1}),
+                ("a sound item is held only by a wrong one", (_DRUG, wrong), (wrong, wrong),
+                 {("weakened", ("dose",)): 1}),
+                ("a sound candidate is preferred to a wrong one", (_DRUG, _DRUG), (_DRUG, route, wrong), {}),
+                ("the verified copy is gone", (dose, unverified), (unverified,), {("missing", ()): 1}),
                 ("an unchanged item leaves one pair", (dose, frequency), (dose, dose | {"route": "oral"}),
                  {("changed", ("freq",)): 1}),
                 ("only one pair is left", (dose, frequency), (frequency, _DRUG), {("changed", ("dose",)): 1}),

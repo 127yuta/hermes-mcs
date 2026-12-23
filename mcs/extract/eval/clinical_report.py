@@ -35,6 +35,11 @@ def implicit_withdrawal(tail):
     return _DIRECT_WITHDRAWAL.fullmatch(tail.lstrip("、,：: ")) is not None
 
 
+def _object(text):
+    """The object before a marker, without its particle or an emphatic 間違いなく."""
+    return re.sub(r"(?:について|を|は|も|が|の|に)?(?:[、,\s]*間違いなく[、,\s]*)?$", "", text.rstrip()).rstrip()
+
+
 def withdrawal_targets(sentence):
     """Yield affirmed corrections with the object before the marker and the offset after it."""
     if sentence.endswith(("?", "？")):
@@ -47,11 +52,15 @@ def withdrawal_targets(sentence):
         report = _ATTRIBUTED_WITHDRAWAL.match(sentence, marker.end())
         if report and not _REPORT_RECEIVED.match(sentence, report.end()):
             continue
-        target = re.sub(r"(?:について|を|は|も|が|の|に)?(?:間違いなく)?$", "", sentence[:marker.start()].rstrip()).rstrip()
+        target = _object(sentence[:marker.start()])
         if (not report and _REPORT_BACK_REFERENCE.fullmatch(target.lstrip("「『"))
                 and not _DIRECT_WITHDRAWAL.match(sentence, marker.end())):
             continue
         yield target, marker.end()
+        # In 処方は訂正印のうえ訂正しました the object precedes the seal.
+        sealed = _object(target.partition("訂正印")[0]) if "訂正印" in target else ""
+        if sealed:
+            yield sealed, marker.end()
 
 
 def _report_withdrawn(text, start):
