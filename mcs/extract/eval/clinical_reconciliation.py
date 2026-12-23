@@ -1,5 +1,5 @@
 """Independently check assertions and compare two extractions bound to the same message."""
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 import re
 import unicodedata
@@ -18,6 +18,7 @@ import extract_validation
 from mcs_util import locate_quote_span
 import measurement_sources
 import patient_context_projection as projection
+import semantic_audit_rules
 from semantic_quantities import extract_quantities
 
 
@@ -35,17 +36,23 @@ _UNCONFIRMED = re.compile(
     r"(?:ない|ません|ありません|いない|いません|不要|予定|検討|未定|かどうか|かもしれ|(?:です|でした|ます|ました)か)")
 _RECORD = r"(?:記載|投稿|報告|内容|記録|情報|件|話|こと)"
 _BACK_REFERENCE = re.compile(rf"(?:それ|これ|上記|(?:先ほどの|先程の|上記の|直前の|先の|その|この){_RECORD})")
-_INLINE_REFERENCE = re.compile(rf"(?:が|けど|けれども)?[、,，]\s*{_BACK_REFERENCE.pattern}$")
+_REPORT_REFERENCE = re.compile(rf"(?:との|という){_RECORD}")
+_INLINE_REFERENCE = re.compile(rf"(?:が|けど|けれども)?[、,，]\s*(?:{_BACK_REFERENCE.pattern}|{_REPORT_REFERENCE.pattern})$")
 _MED_REFERENCE = re.compile(rf"(?:薬|内服|服用|投与|用量|処方|{rx._RX_ANY})(?:の{_RECORD})?")
 _STATED_RECORD = re.compile(rf"(?:(?:は|が|も)?(?:あり(?:ます)?|なし|ありません|ない|していま(?:す|した)))?"
                             rf"(?:(?:の|との|という){_RECORD})?")
 _IMPLICIT_CORRECTION = re.compile(r"(?:い|し|いたし)?(?:です|でした|ます|ました|た)?[。！!\s]*")
-_CONFIRMED_RESOLUTION = re.compile(r"\s*(?:を|が|は)?確認(?:しました|した|できました|できた|済み(?:です)?)\s*(?=$|[、,，])")
-_DOSE_BOUNDARY = re.compile(rf"(?<![\d.．\s]){extract_schema.RX_DOSE_ONE}", re.I)
+_CONFIRMED_RESOLUTION = re.compile(
+    rf"\s*(?:を|が|は)?確認(?:しました|した|できました|できた|済み(?:です)?)\s*"
+    rf"(?=$|(?:が|けど|けれども)?[、,，]|{_REPORT_REFERENCE.pattern})")
+_DIGIT_COMMA = re.compile(r"(?<=\d)\s*,\s*(?=\d)")
+_DOSE_BOUNDARY = re.compile(rf"(?<![\d.\s])(?<!\d,)(?:\s*\d+,)*{extract_schema.RX_DOSE_ONE}", re.I)
 _DOSE_MODIFIER = re.compile(rf"{_DOSE_BOUNDARY.pattern}\s*の\s*\Z", re.I)
 _OTHER_DOSE_CONTEXT = re.compile(r"(?:[A-Za-zァ-ヶー薬剤錠](?:の)?|[+\-−/]|(?:規格|含有量|[1一]日量?)(?:は|:)?)$")
 _DOSAGE_FORM = re.compile(rf"(?:錠剤|{clinical_medication_text.MED_FORMS})", re.I)
-_SENTENCE = re.compile(r"[。!?！？;；\n]")
+_STOPS = "。!?！？;；\n"
+_SENTENCE = re.compile(rf"[{_STOPS}]")
+_STATEMENT = re.compile(rf"[^{_STOPS}\s][^{_STOPS}]*[?？]?")
 _OTHER_OWNER = re.compile(rf"(?:これ|それ|上記|先ほどの記載|先程の記載)(?:は|が)\s*"
                           rf"(?:{clinical_scope.FAMILY_PERSON}|{clinical_scope.OTHER_PERSON}|別人|別の人)"
                           r"の(?:話|こと|記録|記載|情報|分)(?:です|でした)?\s*$")
@@ -118,8 +125,12 @@ def _dose_transition(text, item):
     if len(amounts) < 2:
         # The full evidence may include another drug, even if the model
         # extracted only this one. Require its dose within this region too.
-        if item.get("dose") and not clinical_medication_text.medication_attribute_supported(
-                "dose", item["dose"], text, surface=item["name"]):
+        dose = item.get("dose")
+        if dose and not clinical_medication_text.medication_attribute_supported("dose", dose, text, surface=item["name"]):
+            yield "dose"
+        elif dose and _DIGIT_COMMA.search(text) and not semantic_audit_rules._quantity_traced(dose, text):
+            # A grouped number requires a complete match. Never infer a value
+            # by discarding the separator or treating it as a clause break.
             yield "dose"
         return
     if len(amounts) != 2 or item.get("action") not in ("increase", "decrease", "change"):
@@ -140,38 +151,62 @@ def _dose_transition(text, item):
         yield "direction"
 
 
-def _named_target(text, claim):
-    """Bind a correction to its named object, respecting an explicit change of subject."""
+def _sentence_start(body, at):
+    return max(body.rfind(mark, 0, at) for mark in _STOPS) + 1
+
+
+def _named_target(body, claim, text, offset, *, inline=False):
+    """Resolve the target at its source position, retaining the owner and time before a comma."""
     at = text.rfind(claim.label)
     if at < 0:
         return False
     end = at + len(claim.label)
-    owner, _ = clinical_scope.source_axes(text, at, end, default="unknown", axis_version=12)
-    if owner != "unknown" and claim.item.get("subject") not in (None, "unknown", owner):
+    position = (offset + at, offset + end)
+    if inline and position != claim.anchor:
         return False
     suffix = text[end:]
-    return bool(_STATED_RECORD.fullmatch(suffix)
-                or claim.section == "meds" and _MED_REFERENCE.fullmatch(suffix.lstrip("のをは")))
-
-
-def _withdrawal_matches(sentence, claim, *, adjacent):
-    """A named object takes precedence over mere proximity to a cancellation."""
-    if sentence.endswith(("?", "？")):
+    if not (_STATED_RECORD.fullmatch(suffix)
+            or claim.section == "meds" and _MED_REFERENCE.fullmatch(suffix.lstrip("のをは"))):
         return False
+    if position == claim.anchor:
+        return True
+    owner, period = clinical_scope.source_axes(body, *position, default="unknown", axis_version=12)
+    if owner != "unknown" and claim.item.get("subject") not in (None, "unknown", owner):
+        return False
+    return (claim.section != "symptoms"
+            or period == clinical_scope.source_axes(body, *claim.anchor, axis_version=12)[1])
+
+
+def _withdrawal_targets(sentence):
+    """Yield affirmed corrections with the object before the marker and the offset after it."""
+    if sentence.endswith(("?", "？")):
+        return
     for marker in _WITHDRAWN.finditer(sentence):
         if _UNCONFIRMED.match(sentence, marker.end()):
             continue
-        target = re.sub(r"(?:について|を|は|も|が|の|に)$", "", sentence[:marker.start()].strip())
-        # In 「発熱がありますが、これは誤記」 resolve これ to the preceding
-        # clause only. Reuse the same named-object and subject checks as for 発熱は誤記.
+        target = re.sub(r"(?:について|を|は|も|が|の|に)$", "", sentence[:marker.start()].rstrip())
+        yield target.rstrip(), marker.end()
+
+
+def _withdrawal_matches(body, claim, match, *, adjacent):
+    """A named object takes precedence over mere proximity to a cancellation."""
+    sentence, offset = match[0].rstrip(), match.start()
+    if adjacent and (projection._FOLLOWING_RETRACTION.match(sentence)
+                     or claim.item.get("subject") == "patient" and _OTHER_OWNER.fullmatch(sentence)):
+        return True
+    for target, after in _withdrawal_targets(sentence):
         reference = _INLINE_REFERENCE.search(target)
         if reference:
-            target = re.split(r"[、,，]", target[:reference.start()])[-1].strip()
-        if _named_target(target, claim):
+            if _named_target(body, claim, target[:reference.start()].rstrip(), offset, inline=True):
+                return True
+            continue
+        if _named_target(body, claim, target, offset):
             return True
         if not target:
-            tail = sentence[marker.end():].lstrip("、,：: ")
-            if _named_target(tail.removesuffix("です"), claim) or adjacent and _IMPLICIT_CORRECTION.fullmatch(tail):
+            tail = sentence[after:].lstrip("、,：: ")
+            at = offset + len(sentence) - len(tail)
+            if (_named_target(body, claim, tail.removesuffix("です"), at)
+                    or adjacent and _IMPLICIT_CORRECTION.fullmatch(tail)):
                 return True
             if adjacent and claim.section == "meds" and re.match(r"内服|服用|投与|継続|中止|用量", tail):
                 return True
@@ -184,23 +219,32 @@ def _withdrawal_matches(sentence, claim, *, adjacent):
 
 def _withdrawn(body, claim):
     """A retraction in context cannot be hidden by cropping the quote."""
-    sentence = measurement_sources.measurement_sentence(body, claim.anchor)
-    if (_withdrawal_matches(sentence, claim, adjacent=False)
-            or projection._QUOTED_RETRACTION.match(body[claim.span[1]:])):
+    if projection._QUOTED_RETRACTION.match(body[claim.span[1]:]):
         return True
-    stop = _SENTENCE.search(body, claim.anchor[1])
-    if not stop:
+    statements = _STATEMENT.finditer(body, _sentence_start(body, claim.anchor[0]))
+    return any(_withdrawal_matches(body, claim, match, adjacent=i == 1)
+               for i, match in enumerate(statements))
+
+
+def _report_disclaimed(body, claim, mention, limit):
+    """Check only a report about this assertion, not a later unrelated report."""
+    tail = body[mention.end():limit]
+    boundary = re.search(r"[、,，]|(?=との|という)", tail)
+    if boundary:
+        report = tail[boundary.end():].lstrip()
+        if re.match(clinical_scope.REPORTED_ABSENCE, report):
+            return True
+        return any(_REPORT_REFERENCE.fullmatch(target) or _BACK_REFERENCE.fullmatch(target)
+                   for target, _ in _withdrawal_targets(report))
+    if limit >= len(body) or body[limit] not in _STOPS:
         return False
-    following = body[stop.end():].strip()
-    if projection._FOLLOWING_RETRACTION.match(following):
-        return True
-    for i, other in enumerate(re.finditer(r"[^。!?！？;；\n]+[?？]?", following)):
-        other = other[0].strip()
-        if i == 0 and claim.item.get("subject") == "patient" and _OTHER_OWNER.fullmatch(other):
-            return True
-        if _withdrawal_matches(other, claim, adjacent=i == 0):
-            return True
-    return False
+    following = _STATEMENT.search(body, limit + 1)
+    if not following:
+        return False
+    # The correction now refers to the later report (e.g. 解熱), not to the
+    # original symptom (発熱). Use the same checks for identity and scope.
+    report = replace(claim, label=mention[0], anchor=mention.span())
+    return _withdrawal_matches(body, report, following, adjacent=True)
 
 
 def _later_conflict(body, claim, bindings):
@@ -227,12 +271,12 @@ def _later_conflict(body, claim, bindings):
         negative = clinical_scope.source_polarity(body, start, limit, target_end=end, medication=medication)
         if match[0] != claim.label:
             # 解熱を確認した is affirmative only when the check was completed.
-            if (item.get("negated") is False and not re.search(clinical_scope.REPORTED_ABSENCE, body[end:limit])
-                    and (negative is False or _CONFIRMED_RESOLUTION.match(body, end, limit))):
-                return True
-        elif negative is not None and negative != item.get("negated"):
-            return True
-        elif not medication and item.get("negated") is False and _resolved(body, start, end, limit):
+            conflict = item.get("negated") is False and (
+                negative is False or _CONFIRMED_RESOLUTION.match(body, end, limit))
+        else:
+            conflict = (negative is not None and negative != item.get("negated")
+                        or not medication and item.get("negated") is False and _resolved(body, start, end, limit))
+        if conflict and not _report_disclaimed(body, claim, match, limit):
             return True
     return False
 
@@ -254,6 +298,11 @@ def _resolved(body, start, end, limit):
     return bool(re.fullmatch(r"(?:は|が|も)?(?:すでに|既に|現在は|今は)?"
                              r"(?:消失|解消|消え(?:た|ました|ています)|治ま(?:りました|った))\s*",
                              body[end:limit]))
+
+
+def _dose_text(text):
+    """Keep digits separated by a comma together, including full-width and spaced forms."""
+    return _DIGIT_COMMA.sub(",", unicodedata.normalize("NFKC", text))
 
 
 def _dose_modifier_start(text, end):
@@ -283,14 +332,16 @@ def _dose_region(body, claim):
     """Include this drug's dose modifier and stop before the next drug's modifier."""
     start, end = claim.anchor
     stop = _SENTENCE.search(body, end)
-    region = unicodedata.normalize("NFKC", body[end:stop.start() if stop else len(body)])
+    region = _dose_text(body[end:stop.start() if stop else len(body)])
     name = unicodedata.normalize("NFKC", body[start:end])
     region = region[:_next_drug_start(region, name)]
     # An explicit administration amount (5mgの薬を1錠) takes precedence over
     # the strength before the name. Never attach an earlier drug's trailing dose.
     if _DOSE_BOUNDARY.search(region):
         return region
-    before = unicodedata.normalize("NFKC", _SENTENCE.split(body[claim.span[0]:start])[-1])
+    # The quote can start inside a number. Recover the modifier from the
+    # source sentence, still requiring the extracted value in the quote.
+    before = _dose_text(body[_sentence_start(body, start):start])
     left = _dose_modifier_start(before, len(before))
     if left == len(before) or _OTHER_DOSE_CONTEXT.search(before[:left].rstrip()):
         return region
