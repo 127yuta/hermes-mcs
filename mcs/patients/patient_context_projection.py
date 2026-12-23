@@ -8,7 +8,7 @@ from mcs_util import locate_quote_span
 from clinical_medication_text import medication_dose_issue
 
 from clinical_scope import (CURRENT_MARK, FAMILY_PERSON, OTHER_PERSON, current_medication_continuation, source_axes,
-                            source_medication_doubts, source_polarity, source_resolution, source_assertion_span)
+                            source_polarity, source_resolution, source_assertion_span)
 from clinical_values import _is_unambiguous_bp_date_marker, written_day
 from site_time import JST as _JST
 
@@ -425,96 +425,11 @@ def _dependency_blocked(fact, barriers):
     return False
 
 
-def _medication_surface(fact):
-    """Return the one written drug name with its dictionary-free base and form."""
-    from drug_map import split_surface
-
-    names = {d["value"] for d in fact.get("details", []) if d["key"] == "drug_name"}
-    if len(names) != 1:
-        return None
-    name = next(iter(names))
-    surface = split_surface(name)
-    return name, surface["base"] or name, surface["form"]
-
-
-def _contested_quotes(medications):
-    """Return the quoted reports that a later post says it corrects, even when no single target was bound."""
-    contested = {}
-    for fact in medications:
-        temporal, quote = fact.get("temporal") or {}, fact.get("evidence") or ""
-        offset = (fact.get("evidence_span") or [0])[0]
-        for ref in temporal.get("corrections", ()):
-            if ref.get("affirmed") is True or re.match(
-                    r"(?:いた|致)?し(?:ます|ました|た)(?!か)", quote[ref["span"][1] - offset:]):
-                key = (fact["project_id"], ref["message_id"], ref["quote"])
-                contested[key] = max(contested.get(key, temporal["posted_at_ts"]), temporal["posted_at_ts"])
-    return contested
-
-
-def _medication_doubts(fact, surface, others, contested):
-    """Read which older reports of its drug one report questions, outside any correction it quotes."""
-    temporal, quote = fact.get("temporal") or {}, fact.get("evidence") or ""
-    if temporal.get("subject") != "patient" or any(
-            contested.get((fact["project_id"], mid, quote), temporal["posted_at_ts"]) > temporal["posted_at_ts"]
-            for mid in (fact.get("message_id"), None)):
-        return frozenset()
-    offset = (fact.get("evidence_span") or [0])[0]
-    for ref in temporal.get("corrections", ()):
-        left, right = (at - offset for at in ref["span"])
-        quote = quote[:left] + "。" * (right - left) + quote[right:]
-    return source_medication_doubts(quote, surface[0], others=others, period=temporal.get("period"))
-
-
-def _questioned_medications(facts, buckets):
-    """Yield (current report, latest report questioning it) for each drug.
-
-    Nothing is superseded: the later report's own bucket is not consulted, because
-    a stop dated yesterday is history and still questions an older report of use.
-    """
-    def posted(fact):
-        return fact["temporal"]["posted_at_ts"]
-
-    medications = [f for f in facts if f["category"] == "medications"
-                   and type((f.get("temporal") or {}).get("posted_at_ts")) in (int, float)]
-    if not any(buckets[f["id"]] == "current" for f in medications):
-        return
-    named, posts = {}, {}
-    for fact in medications:
-        surface = _medication_surface(fact)
-        if surface is not None:
-            named.setdefault((fact["project_id"], surface[1]), []).append((fact, surface))
-            posts.setdefault((fact["project_id"], fact.get("message_id")), set()).add(surface)
-    contested = _contested_quotes(medications)
-    for rows in named.values():
-        current = [(f, surface) for f, surface in rows if buckets[f["id"]] == "current"]
-        if not current:
-            continue
-        since = min(posted(f) for f, _ in current)
-        latest = {}  # (what is questioned, written form) -> the newest report questioning it
-        for later, surface in rows:
-            if posted(later) <= since:
-                continue
-            others = {s[0] for s in posts[later["project_id"], later.get("message_id")] if s[1] != surface[1]}
-            for doubt in _medication_doubts(later, surface, others, contested):
-                held = latest.get((doubt, surface[2]))
-                if held is None or posted(held) < posted(later):
-                    latest[doubt, surface[2]] = later
-        for fact, surface in current:
-            doubt = "stop" if fact["temporal"].get("use_state") in ("stopped", "held") else "use"
-            # Two different written forms are different medications; an unwritten form matches any.
-            found = [later for (kind, form), later in latest.items() if kind == doubt and posted(later) > posted(fact)
-                     and (form is None or surface[2] is None or form == surface[2])]
-            if found:
-                yield fact, max(found, key=posted)
-
-
 def project(facts, *, dependency_losses=()):
     """Return all facts with non-destructive buckets and narrowly bound relations.
 
     Event dates order observations. Posting order never establishes an event
     date, supersession, execution of a plan or reversal of a withdrawn source.
-    A later post that reports a stopped or corrected medication only moves an
-    older current report to unknown; it never makes that report a stop.
     """
     by_id = {f["id"]: f for f in facts}
     buckets, relations, replaced, disputed = {}, [], set(), set()
@@ -660,9 +575,6 @@ def project(facts, *, dependency_losses=()):
         elif buckets[fid] == "current" and _dependency_blocked(fact, dependency_barriers):
             buckets[fid] = "unknown"
             relations.append({"type": "source_withdrawn", "source_fact_id": fid, "target_fact_id": None})
-    for fact, later in list(_questioned_medications(facts, buckets)):
-        buckets[fact["id"]] = "unknown"
-        relations.append({"type": "use_questioned", "source_fact_id": later["id"], "target_fact_id": fact["id"]})
     return {"groups": {key: [fid for fid in by_id if buckets[fid] == key]
                        for key in ("current", "history", "plan", "conflict", "unknown")},
             "relations": relations}
