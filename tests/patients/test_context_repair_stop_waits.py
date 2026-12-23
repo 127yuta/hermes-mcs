@@ -29,6 +29,15 @@ def test_only_a_definitive_stop_of_a_begun_repair_is_named(refusal, expected):
     assert controller._repair_stop(SimpleNamespace(refusal=refusal), lambda: False) == expected
 
 
+@pytest.mark.parametrize('reason,lasting', [
+    ('provider_daily_cap', False), ('circuit_open', False), ('account_suspected', False),
+    ('provider_monthly_cap', True), ('auth_error', True), ('payment_required', True)])
+def test_the_original_stop_of_a_pinned_repair_decides_its_wait(reason, lasting):
+    for code in (reason, 'provider_failover'):
+        provider = SimpleNamespace(refusal=('pre_send', code), provider_stop=reason)
+        assert controller._repair_stop(provider, lambda: False) == (code if lasting else None)
+
+
 @pytest.mark.parametrize('code', ['result_missing', 'cloud_result_missing'])
 def test_a_missing_result_is_a_stop_only_once_it_can_no_longer_arrive(code):
     provider = SimpleNamespace(refusal=('history', code))

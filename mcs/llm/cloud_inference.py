@@ -992,7 +992,7 @@ class CloudInferenceUnit:
         answer["reused_response"] = True
         self.possibly_sent = True
         self._unresolved = False
-        self.refusal = None
+        self.refusal = self.provider_stop = None
         # Adoption and validation each use the last reservation of their list.
         reservation = evidence['reservation']
         for history in (self.completed_reservations, self.answered_reservations):
@@ -1053,7 +1053,7 @@ class CloudInferenceUnit:
         is sent as structured output when the selected profile sends schemas."""
         observation = ({'recovery_path': 'unknown'}
                        if self.route == 'reextract' and self.message_id is not None else None)
-        self.refusal = None
+        self.refusal = self.provider_stop = None
         try:
             http_deadline = min(self.deadline, deadline) - COMMIT_MARGIN
             if time.monotonic() >= http_deadline:

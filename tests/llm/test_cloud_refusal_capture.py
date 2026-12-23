@@ -252,9 +252,11 @@ def test_refusal_is_cleared_between_calls_and_after_success(priced, monkeypatch)
     _refused(unit, cloud_inference.CloudFallback, "cloud_unit_failed", prompt="synthetic first")
     assert unit.refusal == ("after_send", "http_429")
     # a later call that stops before any attempt does not keep the earlier code
+    unit.provider_stop = "provider_monthly_cap"
     monkeypatch.setattr(cloud_client, "time", SimpleNamespace(monotonic=lambda: 1e12, sleep=lambda delay: None))
     error = _refused(unit, cloud_client.CloudNotSent, "budget_exceeded", prompt="synthetic second")
     assert error.detail == "deadline" and unit.refusal is None and len(calls) == 1
+    assert unit.provider_stop is None
     monkeypatch.setattr(cloud_client, "time", time)
     # a clean 200 clears it
     unit.refusal = ("after_send", "http_429")
@@ -283,8 +285,10 @@ def test_a_recovered_answer_clears_the_refusal(priced):
     assert _ask(first)["text"] == '{"facts": []}'
     again = _unit(ledger, cfg, input_binding=binding)
     again.refusal = ("after_send", "http_429")
+    again.provider_stop = "provider_monthly_cap"
     answer = _ask(again)
     assert answer["reused_response"] and again.refusal is None and len(calls) == 1
+    assert again.provider_stop is None
 
 
 def test_a_refused_retry_keeps_the_outcome_of_the_attempt_sent_before_it(priced, monkeypatch):
