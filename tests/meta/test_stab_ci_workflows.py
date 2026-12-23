@@ -79,7 +79,7 @@ def test_parallel_test_lanes_keep_diagnostics_and_pinned_dependency_caches():
     setup_uv = "astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951"
     for name in ("lint", "pytest-linux", "pytest-macos", "standalone-sdk", "hermes-integration"):
         assert setup_uv in jobs[name]
-        assert 'version: "0.13.17"' in jobs[name]
+        assert 'version: "0.14.0"' in jobs[name]
         # Keep setup-uv's event-aware cache policy; never cache venvs or results.
         assert "enable-cache: true" not in jobs[name]
     for name in ("hygiene", "incident-gates", "scope", "lint-test", "macos"):
