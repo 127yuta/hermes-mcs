@@ -169,9 +169,10 @@ def drafter(**steps):
                                "compose": lambda materials, items: {}} | steps))
 
 
-def drafting(drafters, **kwargs):
+def drafting(made, /, **kwargs):
+    """作り手 made を api に持つモジュール。documents・drafters の宣言は kwargs で置きかえられる。"""
     values = {"documents": (care_plan(),), "drafters": {"pharmacy.care_plan": "計画書の下書き"}} | kwargs
-    return pharmacy_like(api=SimpleNamespace(DRAFTERS=drafters), **values)
+    return pharmacy_like(api=SimpleNamespace(DRAFTERS=made), **values)
 
 
 def test_an_enabled_modules_drafter_is_available_by_kind():
