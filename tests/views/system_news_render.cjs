@@ -50,6 +50,20 @@ const show = async data => {
   assert.match(text(more), /本文.*注意.*途中まで/s);
   assert.match(text(older), /以前のお知らせ（1件）/);
   assert.deepEqual([...new Set(all(box, "a").map(node => node.attrs.href))], ["https://example.invalid/r"]);
+  const repo = "https://github.com/fixture/demo", url = repo + "/releases/tag/v1.5.2";
+  const guide = "[更新の手引き](" + repo + "/blob/v1.5.2/docs/guides/UPGRADE_AGENT.md)";
+  const foreign = guide.replace("/demo/", "/other/"), earlier = guide.replace("v1.5.2", "v1.5.1");
+  const notice = await show({offer: "available", readable: true, items: [item({url, versions: [
+    version("1.5.1", {notes: guide}), version("1.5.2", {before: "- " + guide + "に沿って更新",
+      notes: [guide, foreign, earlier, "[外部](https://example.invalid/)"].join("\n")}),
+  ]})]});
+  assert.ok(text(notice).includes("変更履歴の「更新の手引き」に沿って更新"));
+  const release = all(notice, "details")[0];
+  release.open = true;
+  release.ontoggle();
+  assert.ok(text(release).includes("変更履歴の「更新の手引き」"));
+  for (const kept of [guide, foreign, earlier, "https://example.invalid/"]) assert.ok(text(release).includes(kept));
+  assert.deepEqual(all(notice, "a").map(node => node.attrs.href), [url]);
   assert.match(text(await show({offer: "current", checked_at: 5, readable: true, items: []})), /最新です（t5.*お知らせはありません/s);
   assert.match(text(await show({offer: "stale", readable: false, items: []})), /3日以上.*読み取れません/s);
   const bare = await show({offer: "available", readable: true, items: [item({})]});
