@@ -17,7 +17,8 @@ _REPORT_RECEIVED = re.compile(
 _REPORT_NOUN = re.compile(rf"(?P<same>{REFERENCE_PREFIX})?(?:報告|連絡)")
 STOPS = "。!?！？;；\n"
 STATEMENT = re.compile(rf"[^{STOPS}\s][^{STOPS}]*[?？]?")
-_WITHDRAWN = re.compile(r"取り?消|とりけ|撤回|白紙|見送|取り?やめ|とりやめ|誤記|訂正|誤り|間違|実際に?は")
+# 間違いなく asserts, and 訂正印 is a seal. Neither corrects anything by itself.
+_WITHDRAWN = re.compile(r"取り?消|とりけ|撤回|白紙|見送|取り?やめ|とりやめ|誤記|訂正(?!印)|誤り|間違(?!いなく)|実際に?は")
 _UNCONFIRMED = re.compile(
     r"\s*(?:し|する?|され|い|って)?(?:は|が|を)?(?:では|じゃ|して|て)?"
     r"(?:ない|ません|ありません|いない|いません|不要|予定|検討|未定|かどうか|かもしれ|(?:です|でした|ます|ました)か"
@@ -46,7 +47,7 @@ def withdrawal_targets(sentence):
         report = _ATTRIBUTED_WITHDRAWAL.match(sentence, marker.end())
         if report and not _REPORT_RECEIVED.match(sentence, report.end()):
             continue
-        target = re.sub(r"(?:について|を|は|も|が|の|に)$", "", sentence[:marker.start()].rstrip()).rstrip()
+        target = re.sub(r"(?:について|を|は|も|が|の|に)?(?:間違いなく)?$", "", sentence[:marker.start()].rstrip()).rstrip()
         if (not report and _REPORT_BACK_REFERENCE.fullmatch(target.lstrip("「『"))
                 and not _DIRECT_WITHDRAWAL.match(sentence, marker.end())):
             continue

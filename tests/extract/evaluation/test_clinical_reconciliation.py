@@ -294,6 +294,17 @@ class ClinicalReview(unittest.TestCase):
                 result = compare(request + other, {"requests": [_request(request)]})
                 self.assertEqual(result.assertions[0].decision, "supported")
 
+    def test_an_emphatic_adverb_or_a_seal_is_not_a_correction(self):
+        first = "本人は合成薬Aを内服しています。"
+        doc = {"meds": [_drug(first)]}
+        for tail, decision in (("内服は間違いなくできています。", "supported"), ("それは間違いなく本人の記録です。", "supported"),
+                               ("処方は間違いでした。", "hold"), ("処方は間違っていました。", "hold"),
+                               ("処方は間違いなく誤記です。", "hold"), ("それは間違いです。", "hold"),
+                               ("処方の訂正印をもらいました。", "supported"),
+                               ("処方の訂正をしました。", "hold"), ("処方を訂正しました。", "hold")):
+            with self.subTest(tail=tail):
+                self.assertEqual(compare(first + tail, doc).assertions[0].decision, decision)
+
     def test_denied_resolution_is_consistent_with_an_ongoing_symptom(self):
         for label, verbs in (("咳", (("治まりました", "治まっていません"), ("消失しました", "消失していません"),
                                   ("治まった", "治まりません"), ("消えました", "消えていません"))),
