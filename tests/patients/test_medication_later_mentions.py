@@ -59,6 +59,7 @@ def test_later_change_or_correction_leaves_the_older_use_unconfirmed(later, own_
     "合成薬Kを内服し、訪問を終了しました。",
     "合成薬Kは間違いなく服用しています。",
     "合成薬Kは昨日中止し、本日再開しました。",
+    "合成薬Kの中止を撤回しました。",
     # An already ended past state is no later change (posting order alone decides nothing).
     "本人は以前合成薬Kを中止していました。",
 ])
@@ -106,6 +107,16 @@ def test_reported_stop_is_questioned_only_by_a_correction():
     stop = _fact(1, "2026-10-01", "本人は合成薬Kを本日中止しました。")
     assert _groups(stop, _fact(2, "2026-10-10", "合成薬Kは先週から休薬中です。"))[0][stop["id"]] == "current"
     assert _groups(stop, _fact(2, "2026-10-10", "合成薬Kの中止の記載は誤りでした。"))[0][stop["id"]] == "unknown"
+
+
+def test_a_withdrawn_stop_no_longer_questions_the_older_use():
+    body = "本人は合成薬Kを昨日中止しました。"
+    using, stop = _fact(1, "2026-10-01", USING), _fact(2, "2026-10-10", body)
+    # The withdrawal names no drug of its own; only its bound target connects it to the stop.
+    withdrawal = {**_fact(3, "2026-10-11", f"投稿#2の「{body}」を撤回しました。"), "details": []}
+    assert _groups(using, stop)[0][using["id"]] == "unknown"
+    groups, relations = _groups(using, stop, withdrawal)
+    assert groups[using["id"]] == "current" and groups[stop["id"]] == "history" and relations == []
 
 
 def test_rollup_moves_the_questioned_medication_to_the_unverified_list(tmp_path):

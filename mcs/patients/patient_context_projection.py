@@ -475,8 +475,10 @@ def _states_use_change(text, start, end, stop, period):
 
 
 def _use_doubt(fact, name, others, settled):
-    """Read whether a report corrects its drug's record or states a change in its use.
+    """Return which older reports, of use or of a stop, this report leaves unconfirmed.
 
+    A change questions reported use, a withdrawn change questions a reported stop,
+    and any other correction questions both.
     ``others`` are the other drugs written in the same post and ``settled`` the quote
     spans of corrections already bound to their own target.
     """
@@ -492,7 +494,8 @@ def _use_doubt(fact, name, others, settled):
     record = (r"(?:記載|投稿|報告|内容|記録|連絡)(?:は|が|も)[^。！？!?\n]*?"
               r"(?:(?:別|他)の(?:患者|利用者)|別患者|他患者|別人|人違い|間違い|誤記|取り?消)(?:さん|様)?")
     denied = r"(?:の(?:話|こと|もの|記載|記録|分|内容))?(?:では|は|が|も)?(?:ない|なく|ありません|なし|しません|していません)"
-    changed = False
+    withdrawn = rf"(?:{change})(?:の(?:記載|投稿|報告|内容|記録|連絡|指示))?(?:を|は|が|も)?\s*$"
+    doubted = set()
     for found in re.finditer(re.escape(name), quote):
         begin = max((right for _, right in rivals if right <= found.start()), default=0)
         at, stop = found.end(), len(quote)
@@ -506,16 +509,17 @@ def _use_doubt(fact, name, others, settled):
         for pattern in (_CORRECTION_CUE.pattern, record):
             for cue in re.finditer(pattern, quote[begin:stop]):
                 if not re.match(denied, quote[begin + cue.end():stop]):
-                    return "correction"
+                    doubted |= {"stop"} if re.search(withdrawn, quote[begin:begin + cue.start()]) else {"use", "stop"}
         sentence = re.search(r"[。！？!?;；\n]", quote[found.end():stop])
         close = found.end() + sentence.start() if sentence else stop
-        changed = changed or any(_states_use_change(quote, m.start(), m.end(), stop, period)
-                                 for m in re.compile(change).finditer(quote, found.end(), close))
+        changed = any(_states_use_change(quote, m.start(), m.end(), stop, period)
+                      for m in re.compile(change).finditer(quote, found.end(), close))
         # 先週中止した合成薬K, 休薬中の合成薬K
         lead = re.search(rf"({change})(?:(?:し|され|(?:に|と)なっ)た|中の|済みの)\s*$", quote[begin:found.start()])
-        changed = changed or bool(lead) and _states_use_change(
-            quote, begin + lead.start(1), begin + lead.end(1), stop, period)
-    return "change" if changed and temporal.get("subject") == "patient" else None
+        if temporal.get("subject") == "patient" and (changed or lead and _states_use_change(
+                quote, begin + lead.start(1), begin + lead.end(1), stop, period)):
+            doubted.add("use")
+    return doubted
 
 
 def _questioned_medications(facts, buckets, relations):
@@ -537,23 +541,24 @@ def _questioned_medications(facts, buckets, relations):
         if surface is not None:
             named.setdefault((fact["project_id"], surface[1]), []).append((fact, surface))
             posts.setdefault((fact["project_id"], fact.get("message_id")), set()).add(surface)
-    settled = {}
+    settled, corrected = {}, set()
     for relation in relations:
         if relation["type"] in ("corrects", "retracts"):
+            corrected.add(relation["target_fact_id"])
             settled.setdefault(relation["source_fact_id"], []).append(relation["evidence_span"])
     for rows in named.values():
         waiting = [(f, surface) for f, surface in rows if buckets[f["id"]] == "current"]
         for later, surface in sorted(rows, key=lambda row: posted(row[0]), reverse=True):
             older = [(f, s) for f, s in waiting if posted(f) < posted(later) and _same_medication(s, surface)]
-            if not older or (later.get("temporal") or {}).get("subject") in ("family", "other"):
+            if (not older or later["id"] in corrected
+                    or (later.get("temporal") or {}).get("subject") in ("family", "other")):
                 continue
             offset = (later.get("evidence_span") or [0])[0]
-            doubt = _use_doubt(later, surface[0],
+            doubted = _use_doubt(later, surface[0],
                 {s[0] for s in posts[later["project_id"], later.get("message_id")] if s[1] != surface[1]},
                 [(left - offset, right - offset) for left, right in settled.get(later["id"], ())])
             for fact, own in older:
-                # A reported stop is already no current use; only a correction questions it.
-                if doubt == "correction" or doubt and fact["temporal"].get("use_state") not in ("stopped", "held"):
+                if ("stop" if fact["temporal"].get("use_state") in ("stopped", "held") else "use") in doubted:
                     waiting.remove((fact, own))
                     yield fact, later
 
