@@ -6,15 +6,18 @@ import unicodedata
 
 import clinical_allergies
 import clinical_events
+import clinical_medication_text
 from clinical_measurement_review import review_vitals
 import clinical_scope
 import clinical_values
 import extract_quality
 import extract_request_cues as requests
 import extract_rx_actions as rx
+import extract_schema
 import extract_validation
 from mcs_util import locate_quote_span
 import measurement_sources
+import patient_context_projection as projection
 from semantic_quantities import extract_quantities
 
 
@@ -22,10 +25,20 @@ from semantic_quantities import extract_quantities
 # spans are for a caller holding the original documents in the same process.
 _LABELS = {"meds": "name", "labs": "name", "symptoms": "text", "requests": "action",
            "allergies": "allergen", "event_records": "kind", "patient_context": "text", "reply": "kind"}
-_QUALIFIERS = ("subject", "status", "negated", "action", "dose", "route", "freq", "prn", "condition",
+_QUALIFIERS = ("subject", "status", "negated", "action", "dose", "route", "freq", "prn",
+               "form", "timing", "days", "period", "condition",
                "due", "due_text", "to", "from", "kind", "value", "unit", "measured_on", "flag", "severity",
                "onset", "duration", "category", "details", "reaction", "certainty", "care_detail")
-_WITHDRAWN = re.compile(r"取り?消|取消|とりけ|撤回|白紙|見送|取り?やめ|とりやめ|誤記|訂正|誤り|間違|実際に?は")
+_WITHDRAWN = re.compile(r"取り?消|とりけ|撤回|白紙|見送|取り?やめ|とりやめ|誤記|訂正|誤り|間違|実際に?は")
+_UNCONFIRMED = re.compile(
+    r"\s*(?:し|する?|され|い|って)?(?:は|が|を)?(?:では|じゃ|して|て)?"
+    r"(?:ない|ません|ありません|いない|いません|不要|予定|検討|未定|かどうか|(?:です|でした|ます|ました)か)")
+_RECORD = r"(?:記載|投稿|報告|内容|記録|情報|件|話|こと)"
+_BACK_REFERENCE = re.compile(rf"(?:それ|これ|上記|(?:先ほどの|先程の|上記の|直前の|先の|その|この){_RECORD})")
+_MED_REFERENCE = re.compile(rf"(?:薬|内服|服用|投与|用量|処方|{rx._RX_ANY})(?:の{_RECORD})?")
+_STATED_RECORD = re.compile(rf"(?:(?:は|が)?(?:あり(?:ます)?|なし|ありません|ない))?(?:(?:の|との|という){_RECORD})?")
+_IMPLICIT_CORRECTION = re.compile(r"(?:い|し|いたし)?(?:です|でした|ます|ました|た)?[。！!\s]*")
+_DOSE_BOUNDARY = re.compile(rf"(?<![\d.．\s]){extract_schema.RX_DOSE_ONE}", re.I)
 _SENTENCE = re.compile(r"[。!?！？;；\n]")
 _OTHER_OWNER = re.compile(rf"(?:これ|それ|上記|先ほどの記載|先程の記載)(?:は|が)\s*"
                           rf"(?:{clinical_scope.FAMILY_PERSON}|{clinical_scope.OTHER_PERSON}|別人|別の人)"
@@ -98,6 +111,11 @@ def _dose_transition(text, item):
     text = unicodedata.normalize("NFKC", text)
     amounts = [x for x in extract_quantities(text) if x["kind"] == "amount"]
     if len(amounts) < 2:
+        # The full evidence may include another drug, even if the model
+        # extracted only this one. Require its dose within this region too.
+        if item.get("dose") and not clinical_medication_text.medication_attribute_supported(
+                "dose", item["dose"], text, surface=item["name"]):
+            yield "dose"
         return
     if len(amounts) != 2 or item.get("action") not in ("increase", "decrease", "change"):
         yield "dose"
@@ -117,28 +135,60 @@ def _dose_transition(text, item):
         yield "direction"
 
 
+def _named_target(text, claim):
+    """Bind a correction to its named object, respecting an explicit change of subject."""
+    at = text.rfind(claim.label)
+    if at < 0:
+        return False
+    end = at + len(claim.label)
+    owner, _ = clinical_scope.source_axes(text, at, end, default="unknown", axis_version=12)
+    if owner != "unknown" and claim.item.get("subject") not in (None, "unknown", owner):
+        return False
+    suffix = text[end:]
+    return bool(_STATED_RECORD.fullmatch(suffix)
+                or claim.section == "meds" and _MED_REFERENCE.fullmatch(suffix.lstrip("のをは")))
+
+
+def _withdrawal_matches(sentence, claim, *, adjacent):
+    """A named object takes precedence over mere proximity to a cancellation."""
+    if sentence.endswith(("?", "？")):
+        return False
+    for marker in _WITHDRAWN.finditer(sentence):
+        if _UNCONFIRMED.match(sentence, marker.end()):
+            continue
+        target = re.sub(r"(?:について|を|は|も|が|の|に)$", "", sentence[:marker.start()].strip())
+        if _named_target(target, claim):
+            return True
+        if not target:
+            tail = sentence[marker.end():].lstrip("、,：: ")
+            if _named_target(tail.removesuffix("です"), claim) or adjacent and _IMPLICIT_CORRECTION.fullmatch(tail):
+                return True
+            if adjacent and claim.section == "meds" and re.match(r"内服|服用|投与|継続|中止|用量", tail):
+                return True
+        elif adjacent and (_BACK_REFERENCE.fullmatch(target)
+                           or claim.section == "meds" and _MED_REFERENCE.fullmatch(target)
+                           or claim.section == "requests" and target in ("その依頼", "そのお願い", "上記の依頼", "先ほどの依頼")):
+            return True
+    return False
+
+
 def _withdrawn(body, claim):
     """A retraction in context cannot be hidden by cropping the quote."""
     sentence = measurement_sources.measurement_sentence(body, claim.anchor)
-    if _WITHDRAWN.search(sentence):
+    if (_withdrawal_matches(sentence, claim, adjacent=False)
+            or projection._QUOTED_RETRACTION.match(body[claim.span[1]:])):
         return True
     stop = _SENTENCE.search(body, claim.anchor[1])
     if not stop:
         return False
-    for i, other in enumerate(filter(None, map(str.strip, _SENTENCE.split(body[stop.end():])))):
+    following = body[stop.end():].strip()
+    if projection._FOLLOWING_RETRACTION.match(following):
+        return True
+    for i, other in enumerate(re.finditer(r"[^。!?！？;；\n]+[?？]?", following)):
+        other = other[0].strip()
         if i == 0 and claim.item.get("subject") == "patient" and _OTHER_OWNER.fullmatch(other):
             return True
-        if not _WITHDRAWN.search(other):
-            continue
-        if claim.label in other:
-            at = other.index(claim.label)
-            owner, _ = clinical_scope.source_axes(other, at, at + len(claim.label), axis_version=12)
-            if claim.item.get("subject") == "patient" and owner in ("family", "other"):
-                continue
-            return True
-        if re.match(r"\s*(?:体温|血圧|血糖|脈拍|呼吸数|SpO2|検査値)(?:の|は|を|が)", other, re.I):
-            continue
-        if i == 0 or re.search(r"先ほど|先の|上記|直前|先程", other):
+        if _withdrawal_matches(other, claim, adjacent=i == 0):
             return True
     return False
 
@@ -163,19 +213,49 @@ def _later_conflict(body, claim, bindings):
         start, end = match.span()
         if clinical_scope.source_axes(body, start, end, axis_version=12) != (item.get("subject"), "current"):
             continue
-        limit = clinical_scope.assertion_stop(body, end, len(body))
-        stop = _SENTENCE.search(body, end, limit)
-        limit = stop.start() if stop else limit
+        limit = _assertion_end(body, end)
         negative = clinical_scope.source_polarity(body, start, limit, target_end=end, medication=medication)
         if match[0] != claim.label:
             if negative is False and item.get("negated") is False:
                 return True
         elif negative is not None and negative != item.get("negated"):
             return True
-        elif (not medication and item.get("negated") is False and
-              clinical_scope.source_resolution(body, start, limit, target_end=end) is True):
+        elif not medication and item.get("negated") is False and _resolved(body, start, end, limit):
             return True
     return False
+
+
+def _assertion_end(body, end):
+    limit = clinical_scope.assertion_stop(body, end, len(body))
+    stop = _SENTENCE.search(body, end, limit)
+    if not stop:
+        return limit
+    return stop.end() if stop[0] in "?？" else stop.start()
+
+
+def _resolved(body, start, end, limit):
+    """Respect explicit denial of resolution, including when evidence ends at the symptom."""
+    resolved = clinical_scope.source_resolution(body, start, limit, target_end=end)
+    if resolved is not None:
+        return resolved
+    # Only complete additional affirmative forms, never a stem like 治ま or 消失.
+    return bool(re.fullmatch(r"(?:は|が|も)?(?:すでに|既に|現在は|今は)?"
+                             r"(?:消失|解消|消え(?:た|ました|ています)|治ま(?:りました|った))\s*",
+                             body[end:limit]))
+
+
+def _dose_region(body, claim):
+    """Keep later changes to this drug, even beyond a cropped quote, up to the next drug."""
+    start = claim.anchor[1]
+    stop = _SENTENCE.search(body, start)
+    region = body[start:stop.start() if stop else len(body)]
+    # For name detection only, give 薬B 20mg the same boundary as 薬Bを. Masking
+    # prevents 20mgを itself looking like a Latin name and keeps offsets intact.
+    names = _DOSE_BOUNDARY.sub(lambda m: "を".ljust(len(m[0])), region)
+    siblings = clinical_medication_text.written_medication_mentions(names)
+    end = min((m.start() for m in siblings
+               if not m[0].endswith((claim.label, "同薬", "同剤", "当該薬"))), default=len(region))
+    return region[:end]
 
 
 def _med_check(body, claim, bindings):
@@ -195,8 +275,7 @@ def _med_check(body, claim, bindings):
     elif any(allowed & rx._RX_CONFLICT for allowed, _ in own):
         yield "action"
     if action in ("increase", "decrease", "change") or item.get("dose"):
-        sentence = measurement_sources.measurement_sentence(body, claim.anchor)
-        yield from _dose_transition(sentence, item)
+        yield from _dose_transition(_dose_region(body, claim), item)
 
 
 def _condition_supported(body, claim, condition):
@@ -259,10 +338,8 @@ def _check(body, claim, bindings):
         if section == "meds":
             yield from _med_check(body, claim, bindings)
         elif section == "symptoms" and status in ("new", "ongoing"):
-            end = claim.anchor[1]
-            tail = _SENTENCE.split(body[end:clinical_scope.assertion_stop(body, end, len(body))], maxsplit=1)[0]
-            if (re.match(r"(?:は|が|も)?(?:すでに|既に|現在は|今は)?(?:消失|治ま|消え|解消)", tail)
-                    or claim.label == "発熱" and re.search(r"解熱(?!剤|薬)", tail)):
+            start, end = claim.anchor
+            if _resolved(body, start, end, _assertion_end(body, end)):
                 yield "status"
         elif section == "labs":
             if not item.get("unit"):

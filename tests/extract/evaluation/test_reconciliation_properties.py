@@ -65,3 +65,25 @@ class ReconciliationProperties(unittest.TestCase):
                 change, = report.differences
                 self.assertEqual((change.decision, change.reasons), ("changed", (key,)))
                 self.assertEqual((change.index, change.prior_index), (0, 0))
+
+    def test_medication_schedule_and_form_loss_and_replacement_are_visible(self):
+        body = "本人は合成薬Aの錠剤を朝食後に内服しています。7日分、12月1日から12月7日までです。"
+        full = dict(_DRUG, evidence=body, form="錠剤", timing="朝食後", days="7日分",
+                    period="12月1日から12月7日まで")
+        prior = {"meds": [full]}
+        same = compare(body, prior, prior=prior)
+        self.assertEqual(same.assertions[0].decision, "supported")
+        self.assertEqual(same.differences, ())
+        for key, wrong in (("form", "散剤"), ("timing", "就寝前"), ("days", "14日分"), ("period", "2週間")):
+            for value in (None, wrong):
+                with self.subTest(key=key, value=value):
+                    new = full.copy()
+                    if value is None:
+                        del new[key]
+                    else:
+                        new[key] = value
+                    report = compare(body, {"meds": [new]}, prior=prior)
+                    change, = report.differences
+                    self.assertEqual((change.decision, change.reasons), ("changed", (key,)))
+                    if value is not None:
+                        self.assertIn(key, report.assertions[0].reasons)
