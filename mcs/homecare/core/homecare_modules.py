@@ -40,7 +40,8 @@ class Module:
     """One occupation module (or the core); every code it declares starts with ``<name>.``.
 
     ``api`` is the module's own routes under api/hc/<name>/: an object with ``read(db, route, params)``,
-    ``write(db, op, body, *, actor)`` and, when it has a part of the visit sheet, ``sheet(db, patient_id)``.
+    ``write(db, op, body, *, actor, registry, staff_id, allowed)`` and, when it has a part of the visit sheet,
+    ``sheet(db, patient_id)``.
     A module that declares ``importers`` also gives ``run_importer(code, ledger_db, homecare_db, registry, *, limit)``.
 
     ``statistics`` is the module's part of the statistics screens (#1025): an object with any of ``LABELS``
@@ -155,6 +156,17 @@ CORE = Module("core", "共通", Path(__file__).resolve().parent / "migrations",
               tables=CORE_TABLES, transitions=homecare_states.CORE, settings=CORE_SCHEMA)
 
 
+def _is_drafter(drafter):
+    """A document drafter's shape: a tuple of evidence readers (each has a code and can observe a row), the two
+    steps, and ``candidates`` only as a callable."""
+    sources, suggest = getattr(drafter, "sources", None), getattr(drafter, "candidates", None)
+    return (isinstance(sources, tuple)
+            and all(isinstance(getattr(source, "code", None), str) and callable(getattr(source, "observe", None))
+                    for source in sources)
+            and all(callable(getattr(drafter, step, None)) for step in ("collect", "compose"))
+            and (suggest is None or callable(suggest)))
+
+
 class Registry:
     """The core plus the modules enabled on this installation, core first.
 
@@ -212,10 +224,7 @@ class Registry:
             for kind, drafter in self._drafters_of(module).items():
                 if kind not in {schema.kind for schema in module.documents} or kind not in module.drafters:
                     raise ValueError(f"{module.name} drafts a kind it does not declare in documents and drafters")
-                suggest = getattr(drafter, "candidates", None)
-                if (not isinstance(getattr(drafter, "sources", None), tuple)
-                        or not all(callable(getattr(drafter, step, None)) for step in ("collect", "compose"))
-                        or not (suggest is None or callable(suggest))):
+                if not _is_drafter(drafter):
                     raise ValueError(f"{kind} has a malformed drafter: sources, collect and compose are required")
         self.document_drafters = {kind: drafter for module in self.modules
                                   for kind, drafter in self._drafters_of(module).items()}
