@@ -342,6 +342,10 @@ def test_low_memory_worker_exits_and_closes_its_ledger(tmp_path, monkeypatch):
       'llm_calls': {'calls': -1}}, {}),
     ({'disk_low': None, 'llm_calls': ['synthetic-private-detail']}, {}),
     ({'llm_calls': {'calls': 1.5}}, {}),
+    ({'llm_calls': {'calls': 0, 'checkpoint_reuses': 3}}, {'llm_calls': {'calls': 0, 'checkpoint_reuses': 3}}),
+    ({'llm_calls': {'calls': None, 'checkpoint_reuses': 2}}, {'llm_calls': {'checkpoint_reuses': 2}}),
+    ({'llm_calls': {'calls': 1, 'checkpoint_reuses': 'synthetic-private-detail'}}, {'llm_calls': {'calls': 1}}),
+    ({'llm_calls': {'calls': None, 'checkpoint_reuses': True}}, {}),
     ({'llm_calls': {'calls': 'synthetic-private-detail'}}, {}),
     ({'llm_calls': {'private': 'synthetic-private-detail'}}, {}),
     # same-pass replacement: a bounded count and a fixed stop class only

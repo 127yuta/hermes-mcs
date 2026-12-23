@@ -269,8 +269,12 @@ def _backlog_pass_observation(result, *, extract, exit_settle):
     if type(result.get("disk_low")) is bool:
         record["disk_low"] = result["disk_low"]
     calls = result.get("llm_calls")
-    if isinstance(calls, dict) and type(calls.get("calls")) is int and calls["calls"] >= 0:
-        record["llm_calls"] = {"calls": calls["calls"]}
+    if isinstance(calls, dict):
+        # a pass that only replayed saved chunks before its refusal reports no call count
+        counts = {key: calls[key] for key in ("calls", "checkpoint_reuses")
+                  if type(calls.get(key)) is int and calls[key] >= 0}
+        if counts:
+            record["llm_calls"] = counts
     if result.get("cloud_selection_incomplete") is True:
         record["cloud_selection_incomplete"] = True
         record["reason"] = {
