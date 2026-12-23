@@ -1504,16 +1504,21 @@ function post(row, detailed = false, room = null, {expandOriginal = false, sheet
   else content.append(original || body);
   if (detailed && row.urgency) content.append(...urgencyDetail(row.urgency));
   if (!detailed) {
+    const showDetail = (action, label, focusAttachments = false) => {
+      action.type = "button";
+      action.setAttribute("aria-label", `${label}（${name}、${postTime(row.posted_at_ts)}、投稿 ${row.message_id}）`);
+      action.setAttribute("aria-controls", "detail");
+      action.setAttribute("aria-expanded", "false");
+      action.onclick = () => openDetail(row, {sheet, opener: action, focusAttachments});
+      footer.append(action);
+    };
     const detailLabel = `詳細・返信${row.stored_replies ? ` ${row.stored_replies}件` : ""}`;
-    const button = el("button", inlineThread ? "詳細" : detailLabel, "reply-link");
-    button.type = "button";
-    button.setAttribute("aria-label", `${detailLabel}（${name}、${postTime(row.posted_at_ts)}、投稿 ${row.message_id}）`);
-    button.setAttribute("aria-controls", "detail");
-    button.setAttribute("aria-expanded", "false");
-    button.onclick = () => openDetail(row, {sheet, opener: button});
-    footer.append(button);
-    const files = attachmentChip(row.attachments, row.attachments_ocr);
-    if (files) {files.classList.add("post-primary"); footer.append(files);}
+    showDetail(el("button", inlineThread ? "詳細" : detailLabel, "reply-link"), detailLabel);
+    const files = row.body_state !== "deleted" && attachmentChip(row.attachments, row.attachments_ocr, true);
+    if (files) {
+      files.classList.add("post-primary");
+      showDetail(files, files.textContent + "の状態を開く", true);
+    }
     if (row.parent_id && !inlineThread) footer.append(chip(searchResult ? "返信の検索結果" : "返信", "info"));
     const latest = lastReplyChip(row.last_reply, row.reply_count, row.stored_replies);
     if (latest) footer.append(latest);
@@ -1812,15 +1817,19 @@ function summaryStateChip(row) {
   if (row.summary_state === "unknown") node.title = "設定ファイルを読み取れないため、要約の状況を判定できません。";
   return node;
 }
-function attachmentChip(groups = [], ocr = []) {
+function attachmentChip(groups = [], ocr = [], interactive = false) {
   // File states, then OCR states that left text unread; unreadable OCR settings (null) are said in the detail only.
   const sum = (list, states) => (list || []).filter(item => states.includes(item.state)).reduce((total, item) => total + item.count, 0);
-  const total = sum(groups, groups.map(item => item.state)), failed = sum(groups, ["failed"]), pending = sum(groups, ["pending"]);
+  const total = (groups || []).reduce((n, item) => n + item.count, 0);
   if (!total) return null;
+  const failed = sum(groups, ["failed"]), pending = sum(groups, ["pending"]);
   const ocrFailed = sum(ocr, ["failed"]), ocrPending = sum(ocr, ["unprocessed"]);
   const ocrTables = (ocr || []).reduce((total, item) => total + (item.tables_unrecovered || 0), 0);
   const missing = [failed && `${acquisitionLabel("fetch_failed")} ${failed}`, pending && `${acquisitionLabel("not_fetched")} ${pending}`, ocrFailed && `OCR失敗 ${ocrFailed}`, ocrPending && `OCR未作成 ${ocrPending}`, ocrTables && `読み取れなかった表 ${ocrTables}`].filter(Boolean);
-  return chip(`添付 ${total}件${missing.length ? `（${missing.join("・")}）` : ""}`, missing.length ? "warn" : "muted");
+  const label = `添付 ${total}件${missing.length ? `（${missing.join("・")}）` : ""}`;
+  const tone = missing.length ? "warn" : "muted";
+  return interactive ? el("button", label, "chip chip-" + tone + " post-attachments",
+    {title: "添付の状態を開く"}, icon("chevron")) : chip(label, tone);
 }
 const viewedReasons = {care_team_not_current: "ケアチーム情報が最新ではありません", reactors_not_current: "スタンプを押した人の情報が最新ではありません", care_team_profession_unknown: "職種の分からない担当者がいます"};
 function physicianChip(viewed, detailed) {
@@ -2157,7 +2166,8 @@ async function readEvidence(project, message, read = api) {
   }
   return row;
 }
-async function openDetail(row, {expandOriginal = false, fromEvidence = false, hit = null, sheet = null, opener = null, onReaderClose = null} = {}) {
+async function openDetail(row, {expandOriginal = false, fromEvidence = false, hit = null, sheet = null, opener = null,
+  onReaderClose = null, focusAttachments = false} = {}) {
   const project = row.project_id ?? state.project;
   // The chat deck has no selected patient: its cards carry their own verified project, so
   // scope membership is the guard there. The patient timeline keeps its channel check.
@@ -2218,12 +2228,13 @@ async function openDetail(row, {expandOriginal = false, fromEvidence = false, hi
       const position = mark || el("p", "検索した箇所を照合できませんでした。原文を確認してください。", "state-note");
       if (!mark) target.prepend(position);
       focusSearchTarget(position);
-    } else if (selected && !match) selected.scrollIntoView({block: "nearest"});
+    } else if (selected && !match && !focusAttachments) selected.scrollIntoView({block: "nearest"});
     await Promise.all([replies?.readReplies(null, opening),
-      showMessageInfo(selected ? row : source, request, true, isOcrHit(match) ? match : null, access)]);
+      showMessageInfo(selected ? row : source, request, true, isOcrHit(match) ? match : null, {...access, focusAttachments})]);
     return current();
   } catch (error) {
-    if (current()) content.replaceChildren(readProblem("投稿を取得できませんでした。", error, () => current() && openDetail(row, {expandOriginal, hit, sheet, opener, onReaderClose})));
+    if (current()) content.replaceChildren(readProblem("投稿を取得できませんでした。", error, () => current() &&
+      openDetail(row, {expandOriginal, hit, sheet, opener, onReaderClose, focusAttachments})));
   }
 }
 function detailPosition(row, source = "") {
@@ -2267,25 +2278,29 @@ async function showMessageInfo(row, request, withContext = true, hit = null, acc
     box.append(...flags);
     info.append(box);
   }
-  const readFiles = async (cursor = null) => {
+  const detail = $("detail");
+  const readFiles = async (cursor = null, fromCard = false) => {
     if (!current()) return;
+    const active = document.activeElement;
+    const continuing = active === more || feedback.contains(active);
     // Keep focus on a stable node before disabling the load-more button
     // or replacing the retry button. Some browsers blur a disabled button later.
-    if (hit && feedback.hasChildNodes()) {
+    if (continuing || (hit && feedback.firstChild)) {
       feedback.tabIndex = -1;
       feedback.focus({preventScroll: true});
     }
     more.disabled = true;
-    feedback.replaceChildren(el("p", hit ? "一致した添付を読み込んでいます…" : "添付を読み込んでいます…", "side-note"));
+    feedback.replaceChildren(el("p", hit ? "一致した添付を読み込んでいます…" : "添付を読み込んでいます…", "side-note", {role: "status"}));
+    if (fromCard) focusPostStart(files.firstElementChild);
     // A slow attachment must not pull the reader back after they have moved on.
-    const detail = $("detail");
     const focus = document.activeElement, top = detail.scrollTop;
-    const follow = () => hit && focus === document.activeElement && Math.abs(detail.scrollTop - top) < 2;
+    const follow = () => (hit || fromCard || continuing) && focus === document.activeElement && Math.abs(detail.scrollTop - top) < 2;
     try {
       const empty = !cursor && !hit && Array.isArray(row.attachments) && !row.attachments.length;
       const page = empty ? {items: []} : await read("attachments", {project: source, message: row.message_id, cursor});
       if (!current()) return;
       const move = follow();
+      const start = list.children.length;
       feedback.replaceChildren();
       let mark;
       for (const file of page.items) {
@@ -2313,15 +2328,27 @@ async function showMessageInfo(row, request, withContext = true, hit = null, acc
           : "検索した添付の箇所を照合できませんでした。添付の取得状況を確認してください。";
         feedback.append(el("p", message, "state-note"));
         if (move) focusSearchTarget(feedback);
-      } else if (!list.children.length && !page.next_cursor) {
-        feedback.append(el("p", row.body_state === "deleted" ? "削除された投稿の添付は表示できません。" : "保存済みの添付はありません。"));
+      } else {
+        if (!list.children.length && !page.next_cursor) {
+          feedback.append(el("p", row.body_state === "deleted" ? "削除された投稿の添付は表示できません。" : "保存済みの添付はありません。"));
+        }
+        if (move) {
+          const next = cursor && list.children[start]?.querySelector("summary");
+          if (next) next.focus();
+          else if (cursor && !more.hidden) {more.disabled = false; more.focus();}
+          else if (!fromCard) focusPostStart(files.firstElementChild);
+        }
       }
     } catch (error) {
       if (!current()) return;
       const move = follow();
       more.hidden = true;
       feedback.replaceChildren(readProblem(`${label}の${cursor ? "残りの" : ""}添付を取得できませんでした。`, error, () => readFiles(cursor)));
-      if (move) focusSearchTarget(feedback);
+      if (move) {
+        const retry = feedback.querySelector("button");
+        if (retry) retry.focus();
+        else focusSearchTarget(feedback);
+      }
     } finally {more.disabled = false;}
   };
   // The timeline, thread and evidence normally include the same scoped context.
@@ -2341,7 +2368,8 @@ async function showMessageInfo(row, request, withContext = true, hit = null, acc
       if (current()) target.replaceChildren(readProblem(`${label}の背景情報を取得できませんでした。`, error, () => {target.remove(); return readContext();}));
     }
   };
-  await Promise.all([readFiles(), readContext()]);
+  const jump = access?.focusAttachments && !hit && document.activeElement === $("close-detail") && detail.scrollTop < 2;
+  await Promise.all([readFiles(null, jump), readContext()]);
 }
 const fileStates = () => ({downloaded: "取得済み", pending: acquisitionLabel("not_fetched"), failed: acquisitionLabel("fetch_failed"), pruned: "原本保持期間終了"});
 const ocrStates = {complete: "作成済み", empty: "文字なし（読み取れる文字がありませんでした）", unprocessed: "未作成", failed: "作成に失敗", unsupported: "対応していない形式のため作成していません", unavailable: "原本を取得できていないため作成できません", rejected_by_policy: "表の読み取りが不確かなため除外しました", original_pruned: "原本の保持期間が過ぎたため作成できません"};

@@ -387,6 +387,11 @@ body:not([data-mode="chats"]) .chat-open-list { display: none; }
 .post-footer .post-original[open] { flex: 0 0 100%; }
 .post-footer { display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap; font-size: var(--fs-xs); color: var(--muted); }
 .post-footer .chip { white-space: normal; overflow-wrap: anywhere; }
+.post-footer .post-attachments {
+  min-height: var(--control); border-color: transparent; text-align: start;
+}
+.post-attachments .icon { width: 14px; height: 14px; transform: rotate(-90deg); }
+.post-attachments:hover { border-color: currentColor; text-decoration: underline; text-underline-offset: 3px; }
 .reply-link { padding: 0; color: var(--accent); font-size: var(--fs-sm); font-weight: 550; }
 .reply-link:hover { text-decoration: underline; }
 .avatar { width: max(28px, 1.4em); height: max(28px, 1.4em); flex-shrink: 0; display: grid; place-items: center; margin-top: 2px; border-radius: 7px; background: var(--accent-soft); color: var(--accent-ink); font-size: var(--fs-sm); font-weight: 600; }

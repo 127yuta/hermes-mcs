@@ -416,6 +416,88 @@ function checkStateChips() {
     assert.equal(Boolean(button(footer, "詳細・返信 1件")), !detailed);
   }
 }
+async function checkAttachmentNavigation() {
+  const run = code => vm.runInContext(code, sandbox), api = sandbox.api, prior = run("state.project");
+  const previousFocus = document.activeElement;
+  const source = {project_id: 101, message_id: 12, body_state: "full", body_complete: true, body_text: "合成の本文",
+    attachments: [{state: "failed", count: 2}], reply_count: 0, stored_replies: 0, patient_context: []};
+  const file = n => ({name: "合成の添付" + n, state: "failed", error: "download_failed", attachment_id: n});
+  const detail = document.getElementById("detail"), host = document.createElement("div");
+  const body = document.getElementById("detail-content"), parent = body.parentNode;
+  detail.append(body);
+  document.body.append(host);
+  const trigger = row => {
+    const post = run("post")(row);
+    host.append(post);
+    return post.querySelector(".post-attachments");
+  };
+  const reads = [];
+  try {
+    run("state.project = 101");
+    sandbox.api = async (kind, params) => {
+      assert.equal(params.project, 101);
+      reads.push([kind, params.message]);
+      if (kind === "evidence") return {message: source};
+      if (kind === "thread") return {items: []};
+      assert.equal(kind, "attachments");
+      return params.cursor ? {items: [file(2)]} : {items: [file(1)], next_cursor: "2"};
+    };
+    assert.equal(trigger({...source, body_state: "deleted"}), null);
+    assert.equal(trigger({...source, attachments: null}), null);
+    const opener = trigger({...source, parent_id: 12, message_id: 13});
+    assert.equal(opener.tagName, "button");
+    assert.match(opener.getAttribute("aria-label"), /添付 2件.*取得失敗 2.*13/);
+    await opener.onclick();
+    assert.ok(reads.some(([kind, id]) => kind === "attachments" && id === 13));
+    assert.ok(!reads.some(([kind, id]) => kind === "attachments" && id === 12));
+    const info = document.getElementById("message-info");
+    assert.equal(opener.getAttribute("aria-expanded"), "true");
+    assert.equal(document.activeElement.textContent, "添付 · 返信 13");
+    const more = button(info, "添付をさらに表示");
+    more.focus();
+    await more.onclick();
+    assert.equal(document.activeElement.textContent, "合成の添付2");
+    assert.equal(more.hidden, true);
+    run("closeDetailByReader()");
+    assert.ok(document.activeElement === opener);
+    assert.equal(opener.getAttribute("aria-expanded"), "false");
+    const direct = trigger(source), before = reads.length;
+    await trigger({...source, project_id: 999}).onclick();
+    assert.equal(reads.length, before, "a different room never enters the attachment reader");
+    let done;
+    sandbox.api = async kind => kind === "evidence" ? {message: source} : new Promise(resolve => {done = resolve;});
+    const loading = direct.onclick();
+    await tick();
+    assert.equal(document.activeElement.textContent, "添付 · 投稿 12");
+    document.getElementById("close-detail").focus();
+    detail.scrollTop = 124;
+    done({items: [file(3)]});
+    await loading;
+    assert.notEqual(document.activeElement.textContent, "添付 · 投稿 12", "a late read cannot interrupt scrolling");
+    let failing = true;
+    sandbox.api = async kind => {
+      if (kind === "evidence") return {message: source};
+      if (failing) throw new Error("合成の取得失敗");
+      return {items: [file(4)]};
+    };
+    await direct.onclick();
+    const retry = button(document.getElementById("message-info"), "もう一度読み込む");
+    assert.ok(retry && document.activeElement === retry);
+    failing = false;
+    await retry.onclick();
+    assert.equal(document.activeElement.textContent, "添付 · 投稿 12");
+    assert.match(content(document.getElementById("message-info")), /合成の添付4/);
+  } finally {
+    run("closeDetail()");
+    run("state").project = prior;
+    sandbox.api = api;
+    document.activeElement = previousFocus;
+    body.remove();
+    parent?.append(body);
+    host.remove();
+  }
+}
+
 async function checkPostNavigation() {
   // 投稿を開く keeps the open detail live until the new post has loaded; a failure leaves it usable.
   vm.runInContext("state.project = 101; document.getElementById('error').textContent = ''", sandbox);
@@ -1217,6 +1299,7 @@ module.exports = [
   direct(checkReplyRecords),
   direct(checkOrphanReply),
   direct(checkReplyDetailSelection),
+  direct(checkAttachmentNavigation),
   direct(checkDatePagination),
   direct(checkPatientContext),
   direct(checkSupersededReadsAbort),
