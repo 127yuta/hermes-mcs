@@ -116,20 +116,27 @@ def source_binding(db, pid, mid, *, source_key=None):
     return source_binding_from_columns(row) if row is not None else None
 
 
-def thread_source_bindings(db, project_id, root_id):
-    """Read a whole thread at one SQLite instant. Retain only ids and occurrence digests."""
+def thread_source_bindings(db, project_id, root_id, *, accept=None):
+    """Read one snapshot. On a rejected member stop immediately and discard the whole prefix."""
+    def collect(pairs):
+        members = []
+        for mid, binding in pairs:
+            if accept is not None and not accept(mid, binding):
+                return []
+            members.append((mid, binding))
+        members.sort()
+        return members
+
     params = (project_id, root_id, root_id)
     where = ' FROM messages m WHERE m.project_id=? AND (m.message_id=? OR m.parent_id=?)'
     try:
         with closing(db.execute('SELECT m.message_id,' + SOURCE_BINDING_COLUMNS + where, params)) as rows:
-            members = [(row[0], source_binding_from_columns(row[1:])) for row in rows]
+            return collect((row[0], source_binding_from_columns(row[1:])) for row in rows)
     except sqlite3.OperationalError as error:
         if not retryable_batch_read_error(error):
             raise
         with _message_snapshot(db), closing(db.execute('SELECT m.message_id' + where, params)) as rows:
-            members = [(row[0], source_binding(db, project_id, row[0])) for row in rows]
-    members.sort()
-    return members
+            return collect((row[0], source_binding(db, project_id, row[0])) for row in rows)
 
 
 @contextmanager

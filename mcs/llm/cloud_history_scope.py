@@ -170,12 +170,15 @@ def _history_thread_allowed(db, project_id, message_id, sources, bindings=None, 
     target = root if root is not None else _thread_root(db, project_id, message_id)
     if target is None or sources is not None and not sources:
         return False
+
+    def permitted(mid, binding):
+        return binding is not None and (sources is None or sources.get(f"{project_id}:{mid}") == binding)
+
     try:
-        members = thread_source_bindings(db, project_id, target[0])
+        members = thread_source_bindings(db, project_id, target[0], accept=permitted)
     except UnbindableSource:
         return False
-    if not members or any(binding is None or sources is not None and sources.get(f"{project_id}:{mid}") != binding
-                          for mid, binding in members):
+    if not members:
         return False
     if bindings is not None:
         bindings.extend(members)

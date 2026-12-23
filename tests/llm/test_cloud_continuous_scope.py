@@ -259,6 +259,23 @@ def test_no_recorded_scope_is_the_default_continuous_scope(history):
     assert cloud_policy.history_thread_snapshot(history.db, 1, 1) not in (None, snapshot)
 
 
+def test_a_fixed_scope_stops_at_the_first_excluded_member(history, monkeypatch):
+    import inference_dependency_loss as loss
+    history.save_messages([_message(mid, parent=1, body='synthetic reply') for mid in range(2, 32)])
+    _fixed(history, {'1:99': 'a' * 64})
+    calls = []
+    original = loss.source_binding_from_columns
+
+    def counted(columns):
+        calls.append(1)
+        return original(columns)
+
+    monkeypatch.setattr(loss, 'source_binding_from_columns', counted)
+    assert not cloud_policy.history_thread_allowed(history.db, 1, 1)
+    assert cloud_policy.history_thread_snapshot(history.db, 1, 1) is None
+    assert len(calls) == 2  # one row per check, regardless of SQLite's row order
+
+
 def test_a_recorded_fixed_scope_is_kept_over_the_default(history):
     import inference_dependency_loss as loss
     _fixed(history, {'1:1': loss.source_binding(history.db, 1, 1)})
