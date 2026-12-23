@@ -5766,6 +5766,7 @@
    "needs": {
     "ui_kit.js": [
      "$",
+     "bindDirectoryArrows",
      "bindPostDisclosure",
      "chip",
      "connection",
@@ -5778,7 +5779,9 @@
      "readProblem",
      "relativeDayHeading",
      "screenReadSucceeded",
-     "setModal"
+     "sectionRuntime",
+     "setModal",
+     "watchVisibleArea"
     ],
     "app.js": [
      "api",
@@ -5789,6 +5792,8 @@
      "closeDetail",
      "detailToolSlot",
      "fetchStateLabel",
+     "hasIdTerm",
+     "listContinuation",
      "mcsIds",
      "namedPost",
      "openDetail",

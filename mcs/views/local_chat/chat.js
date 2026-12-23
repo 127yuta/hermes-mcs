@@ -3561,7 +3561,7 @@ function syncChatRowMarks() {
 // patient search over the same patients read as the list. Rows carry the MCS ids and place
 // so same-named patients stay apart. Choosing moves focus to the chosen column's heading;
 // cancelling (閉じる, Esc, the backdrop) returns it to the button that opened the sheet.
-let chatSwitcherSheet = null, chatSwitcherSearch = 0;
+let chatSwitcherSheet = null;
 function chatSwitcherRow(label, sub, {current = false, note = null, iconName = "patients"} = {}) {
   const row = el("button", null, "chat-switcher-row" + (current ? " active" : ""), {type: "button"});
   const text = el("span", null, "chat-switcher-text", el("span", label, "chat-switcher-name"));
@@ -3571,12 +3571,111 @@ function chatSwitcherRow(label, sub, {current = false, note = null, iconName = "
   else if (note) row.append(el("span", note, "chat-switcher-stale"));
   return row;
 }
+// Search uses the directory's scoped pages, with a lifetime of its own:
+// neither selecting the chat nor asking for more should advance the sidebar.
+function chatSwitcherSearch(sheet) {
+  const actor = hc.actor, scope = hc.scope, reads = sectionRuntime({turn: 0}, "turn");
+  const active = () => chatSwitcherSheet === sheet && actor === hc.actor && scope === hc.scope && !closingSession;
+  const search = el("section", null, "chat-switcher-section", el("h3", "患者検索"));
+  const form = el("form", null, "chat-switcher-search", {role: "search"});
+  const input = el("input", null, "chat-switcher-input", {type: "search", autocomplete: "off", enterKeyHint: "search",
+    "aria-label": "患者の氏名・MCS IDで検索", placeholder: "氏名・MCS ID"});
+  const submit = el("button", "検索", "button", {type: "submit"});
+  const results = el("div", null, "chat-switcher-results");
+  const status = el("div", null, "chat-switcher-hint", {role: "status", tabIndex: -1});
+  form.append(input, submit);
+  search.append(form, status, results);
+  sheet.cancelSearch = reads.cancel;
+  let composing = false;
+  input.addEventListener("compositionstart", () => {composing = true;});
+  input.addEventListener("compositionend", () => {composing = false;});
+  input.addEventListener("input", () => {
+    reads.cancel();
+    submit.removeAttribute("aria-disabled");
+    results.replaceChildren();
+    status.textContent = "";
+  });
+  bindDirectoryArrows(search, (from, down) => {
+    if (composing) return;
+    const rows = [...results.querySelectorAll(".chat-switcher-row")];
+    if (from === status || from === input) return down ? rows[0] : from === status ? input : null;
+    const index = rows.indexOf(from);
+    if (index >= 0) return !index && !down ? input : rows[index + (down ? 1 : -1)];
+  });
+  async function load(partial = false) {
+    if (composing || !active() || submit.getAttribute("aria-disabled") === "true") return;
+    const q = input.value.trim();
+    const {signal, current} = reads.begin(() => active() && input.value.trim() === q);
+    results.replaceChildren();
+    if (!q) {status.textContent = "氏名かMCS IDを入れてください。"; input.focus(); return;}
+    const params = scopeParams(partial ? {q, partial_id: 1} : {q});
+    const matches = el("div", null, "chat-switcher-matches"), feedback = el("div");
+    const more = el("button", "患者をさらに表示", "load-more");
+    let cursor = null;
+    async function read() {
+      const page = await api("patients", {...params, cursor}, {signal});
+      if (!Array.isArray(page?.items)) throw new Error("患者一覧の応答を読み取れませんでした。");
+      return page;
+    }
+    function append(page) {
+      const added = page.items.filter(visibleChannel).map(row => {
+        const key = chatKey(row.project_id);
+        const button = chatSwitcherRow(patientTitle(row), chatSubIds(row),
+          {current: key === chatWorkspace.activeKey, note: chatWorkspace.columns.includes(key) ? "開いている" : null});
+        button.onclick = () => {
+          if (!current() || !visibleChannel(row) || !matches.contains(button)) return;
+          closeChatSwitcher();
+          return openOrFocusChatColumn(row.project_id, {name: patientTitle(row)});
+        };
+        return button;
+      });
+      matches.append(...added);
+      cursor = page.next_cursor;
+      more.hidden = !cursor;
+      const count = matches.children.length;
+      status.textContent = (partial ? "ID部分一致 · " : "") + (count || cursor
+        ? count + "件表示" + (cursor ? "（続きあり）" : "") : "該当する患者はいません。");
+      if (!count && !cursor && !partial && hasIdTerm(q)) {
+        const retry = el("button", "IDの一部で探す", "text-button", {type: "button"});
+        retry.onclick = () => current() && load(true);
+        status.append(retry);
+      }
+      return added[0] || (cursor ? more : status);
+    }
+    submit.setAttribute("aria-disabled", "true");
+    status.textContent = "検索しています…";
+    status.focus({preventScroll: true});
+    try {
+      const page = await read();
+      if (!current()) return;
+      append(page);
+      results.append(matches, feedback, more);
+      listContinuation({more, feedback, valid: current}, read, append, "続きの患者を検索できませんでした。");
+    } catch (error) {
+      if (!current()) return;
+      status.replaceChildren(readProblem("患者を検索できませんでした。", error, () => current() && load(partial)));
+    } finally {
+      if (current()) {
+        submit.removeAttribute("aria-disabled");
+        if (document.activeElement === status) search.scrollIntoView({block: "start", inline: "nearest"});
+      }
+    }
+  }
+  form.onsubmit = event => {event?.preventDefault?.(); return load();};
+  return search;
+}
 function openChatSwitcher() {
   if (chatSwitcherSheet) {closeChatSwitcher(); return;}
   const opener = document.activeElement;
   const sheet = el("div", null, "chat-switcher", {id: "chat-switcher"});
   const panel = el("div", null, "chat-switcher-panel", {role: "dialog", "aria-label": "患者を切り替える"});
-  panel.append(el("h2", "チャットの表示を切り替える", "chat-switcher-title"));
+  const search = chatSwitcherSearch(sheet), input = search.querySelector("input");
+  const jump = el("button", "患者検索", "text-button", {type: "button"}, icon("search"));
+  jump.onclick = () => {
+    input.focus({preventScroll: true});
+    search.scrollIntoView({block: "start", inline: "nearest"});
+  };
+  panel.append(el("div", null, "chat-switcher-head", el("h2", "チャットの切り替え", "chat-switcher-title"), jump));
   const body = el("div", null, "chat-switcher-list");
   const choose = key => {
     closeChatSwitcher();
@@ -3602,50 +3701,6 @@ function openChatSwitcher() {
     open.append(row);
   }
   body.append(open);
-  // Search: the patients route with the screen's scope, rows filtered to visible channels.
-  const search = el("section", null, "chat-switcher-section", el("h3", "患者検索"));
-  const form = el("form", null, "chat-switcher-search", {role: "search"});
-  const input = el("input", null, "chat-switcher-input", {type: "search", "aria-label": "患者の氏名・MCS IDで検索", placeholder: "氏名・MCS ID"});
-  const submit = el("button", "検索", "button", {type: "submit"});
-  form.append(input, submit);
-  const results = el("div", null, "chat-switcher-results");
-  const status = el("p", null, "chat-switcher-hint", {role: "status"});
-  // A different query must never leave the previous patient's button available, even
-  // when an earlier read finishes after the search field was cleared.
-  function resetSearch() {
-    chatSwitcherSearch++;
-    results.replaceChildren();
-    status.textContent = "";
-  }
-  input.addEventListener("input", resetSearch);
-  form.onsubmit = async event => {
-    event?.preventDefault?.();
-    resetSearch();
-    const q = input.value.trim();
-    if (!q) {status.textContent = "氏名かMCS IDを入れてください。"; return;}
-    const request = chatSwitcherSearch;
-    status.textContent = "検索しています…";
-    try {
-      const page = await api("patients", scopeParams({q}));
-      if (request !== chatSwitcherSearch || chatSwitcherSheet !== sheet) return;
-      const rows = (Array.isArray(page?.items) ? page.items : []).filter(visibleChannel);
-      results.replaceChildren(...rows.map(row => {
-        const key = chatKey(row.project_id);
-        const button = chatSwitcherRow(patientTitle(row), chatSubIds(row),
-          {current: key === chatWorkspace.activeKey, note: chatWorkspace.columns.includes(key) ? "開いている" : null});
-        button.onclick = () => {
-          closeChatSwitcher();
-          openOrFocusChatColumn(row.project_id, {name: patientTitle(row)});
-        };
-        return button;
-      }));
-      status.textContent = rows.length ? `${rows.length}${page.next_cursor ? "件以上" : "件"}見つかりました。` : "該当する患者はいません。";
-    } catch (error) {
-      if (request !== chatSwitcherSearch || chatSwitcherSheet !== sheet) return;
-      status.replaceChildren(readProblem("患者を検索できませんでした。", error, () => form.onsubmit()));
-    }
-  };
-  search.append(form, status, results);
   body.append(search);
   panel.append(body);
   const close = el("button", "閉じる", "button chat-switcher-close", {type: "button"});
@@ -3654,7 +3709,7 @@ function openChatSwitcher() {
   sheet.append(panel);
   sheet.addEventListener("click", event => {if (event.target === sheet) closeChatSwitcher();});
   sheet.addEventListener("keydown", event => {
-    if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+    if (event.key !== "Escape" || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
     event.preventDefault?.();
     closeChatSwitcher();
   });
@@ -3662,12 +3717,20 @@ function openChatSwitcher() {
   setModal(panel, true);
   sheet.opener = opener;
   chatSwitcherSheet = sheet;
-  body.querySelector(".active")?.focus({preventScroll: true});
+  sheet.viewport = watchVisibleArea(area => {
+    sheet.style.paddingBlock = area ? `${area.top}px ${area.bottom}px` : "";
+    if (area && document.activeElement === input) input.scrollIntoView({block: "nearest", inline: "nearest"});
+  });
+  const current = body.querySelector(".active") || all;
+  current.focus({preventScroll: true});
+  current.scrollIntoView({block: "nearest", inline: "nearest"});
 }
 function closeChatSwitcher() {
   const sheet = chatSwitcherSheet;
   if (!sheet) return;
   chatSwitcherSheet = null;
+  sheet.cancelSearch();
+  sheet.viewport?.abort();
   setModal(sheet.querySelector(".chat-switcher-panel"), false);
   const opener = sheet.opener;
   sheet.remove();

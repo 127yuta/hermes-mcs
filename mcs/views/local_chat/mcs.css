@@ -336,7 +336,7 @@ body:not([data-mode="chats"]) .chat-open-list { display: none; }
   cursor: pointer; text-align: left; min-height: 44px;
 }
 .chat-switcher-row .icon { width: 16px; height: 16px; flex-shrink: 0; color: var(--muted); }
-.chat-switcher-row span:first-of-type { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-switcher-row .chat-switcher-text { flex: 1; }
 .chat-switcher-row.active { border-color: var(--accent); background: var(--accent-soft); }
 .chat-switcher-current { flex-shrink: 0; font-size: var(--fs-xs); font-weight: 650; color: var(--accent-ink); }
 .chat-switcher-stale { flex-shrink: 0; font-size: var(--fs-xs); font-weight: 500; color: var(--muted); }
@@ -1182,15 +1182,29 @@ body.chat-reading:not(.retain-account) .chat-reading-scope:not(:empty) { display
   font-size: var(--fs-sm); color: var(--ink);
 }
 /* Switcher sheet sections: all, open, search. */
+#chat-switcher .chat-switcher-panel { max-height: min(100%, 94dvh - env(safe-area-inset-top)); padding: 8px 14px max(12px, env(safe-area-inset-bottom)); }
+.chat-switcher-head { display: flex; align-items: center; justify-content: space-between; gap: 5px; margin-bottom: 4px; }
+.chat-switcher-head .chat-switcher-title { margin: 0; }
+.chat-switcher-head button { flex: none; min-height: 44px; }
+#chat-switcher .chat-switcher-list { overscroll-behavior: contain; padding: 4px; margin-inline: -4px; }
+#chat-switcher .chat-switcher-close { margin-top: 8px; min-height: 44px; }
 .chat-switcher-section { display: flex; flex-direction: column; gap: 4px; }
 .chat-switcher-section + .chat-switcher-section { margin-block-start: 10px; }
 .chat-switcher-section > h3 { margin: 0 0 2px; font-size: var(--fs-xs); font-weight: 700; color: var(--muted); }
 .chat-switcher-text { display: flex; flex-direction: column; min-width: 0; }
-.chat-switcher-name, .chat-switcher-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-switcher-name, .chat-switcher-sub { overflow-wrap: anywhere; }
 .chat-switcher-sub { font-size: var(--fs-xs); font-weight: 500; color: var(--muted); }
 .chat-switcher-search { display: flex; gap: 6px; }
 .chat-switcher-input { flex: 1; min-width: 0; font-size: max(1rem, 16px); }
-.chat-switcher-results { display: flex; flex-direction: column; gap: 4px; }
+.chat-switcher-results, .chat-switcher-matches { display: flex; flex-direction: column; gap: 4px; }
+.chat-switcher-results > :empty, .chat-switcher-section .chat-switcher-hint:empty { display: none; }
+.chat-switcher-search button, .chat-switcher-results .load-more, .chat-switcher-hint button { min-height: 44px; }
+.chat-switcher-search [aria-disabled="true"] { cursor: progress; }
+.chat-switcher-section .chat-switcher-hint { margin: 4px 0; }
+@media (max-width: 360px) {
+  .chat-switcher-row { padding: 9px 8px; gap: 6px; }
+  .chat-switcher-stale, .chat-switcher-current { max-width: 5em; }
+}
 /* Saved references (#1071): the tray says how long they live; an unusable reference says why. */
 .chat-tray-note, .chat-tray-hint { margin: 0 0 8px; font-size: var(--fs-xs); color: var(--muted); }
 .chat-tray-hint:empty { display: none; }
