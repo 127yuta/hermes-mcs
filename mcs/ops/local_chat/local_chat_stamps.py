@@ -13,6 +13,7 @@ import operation_contract
 import stamp_contract
 import stamp_write
 from local_chat_requests import staff_actor
+from mcs_util import ProviderSettingsUnreadable
 from snapshot_access import snapshot_meta
 
 STAMP_FIELDS = frozenset({"project_id", "message_id", "op", "reaction_type", "reason", "generation_id"})
@@ -27,12 +28,10 @@ def available(handler):
     if cmd_int is None or not cmd_int.is_dir():
         return "intake_unavailable"
     try:
-        cfg, cfg_state = mcs_util.config_read_state(mcs_util.CONF_PATH)
+        cfg = mcs_util.load_config(mcs_util.CONF_PATH)
     except Exception:
         # An unreadable or inconsistent configuration must never cost the session answer
         # itself — the screen depends on it.  Stamps simply stay disabled.
-        return "intake_unavailable"
-    if cfg_state == "unreadable":
         return "intake_unavailable"
     problem = stamp_write.local_send_problem(cfg, staff_actor(handler))
     if problem == "unavailable":
@@ -180,10 +179,13 @@ def queue(handler, body):
     if not isinstance(body, dict) or body.keys() - STAMP_FIELDS:
         handler._error(400, "bad_request")
         return
-    cfg, cfg_state = mcs_util.config_read_state(mcs_util.CONF_PATH)
-    if cfg_state == "unreadable":
+    try:
+        cfg = mcs_util.load_config(mcs_util.CONF_PATH)
+    except ProviderSettingsUnreadable:
         handler._error(503, "config_unreadable")
         return
+    except (OSError, ValueError):
+        cfg = {}
     account = mcs_account.account_user_id(cfg) if isinstance(cfg, dict) else None
     if account is None or not stamp_write.enabled_local(cfg, staff_actor(handler)):
         handler._error(403, "stamp_not_allowed")

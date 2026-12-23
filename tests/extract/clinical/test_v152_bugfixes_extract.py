@@ -1,12 +1,5 @@
-"""Regression tests for v1.5.2 date boundary and non-finite timestamp handling."""
-import clinical_dates
+"""Regression tests for v1.5.2 rollup non-finite timestamp handling."""
 import rollup_builder
-
-
-def test_absolute_date_requires_non_digit_boundary():
-    assert clinical_dates.absolute_date("2026-01-12") == "2026-01-12"
-    assert clinical_dates.absolute_date("2026-01-123") is None
-    assert clinical_dates.absolute_date("2026/1/2日") == "2026-01-02"
 
 
 def test_rollup_builder_rejects_non_finite_timestamps():

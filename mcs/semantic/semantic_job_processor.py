@@ -101,8 +101,7 @@ def local_fallback_allowed(db, project_id, message_id, fingerprint) -> bool:
          semantic_extraction.KIND_CHUNK_V2, message_id, fingerprint)).fetchall()
     model = semantic_transport.scoped_local_model()
     return all(provider == 'local' or provider is None and (
-                   row['model'] != model and (meta := loads_dict(row['meta'])) is not None
-                   and not semantic_chunk_cache._claims_cloud(meta)
+                   row['model'] != model and loads_dict(row['meta']) is not None
                    or semantic_chunk_cache.ended_cloud_chunk(db, row))
                for row, provider in ((row, semantic_chunk_cache._cached_provider(db, row))
                                      for row in rows))
