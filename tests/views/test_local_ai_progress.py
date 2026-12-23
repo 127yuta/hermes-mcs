@@ -44,6 +44,7 @@ def test_one_chart_one_patient_and_no_completion_from_an_empty_or_incomplete_roo
         view = _view(ledger, tmp_path)
         ledger.db.execute("PRAGMA query_only=ON")
         result = progress.report(view, now=510)
+        assert (result["observed_at"], result["snapshot_at"]) == (510, 500)
         people = result["patients"]
         assert (people["total"], people["paired"], people["unmatched_rooms"]) == (6, 2, 1)
         assert people["posts"] == {"complete": 2, "pending": 2, "held": 0, "incomplete": 1, "empty": 1}
@@ -131,5 +132,7 @@ def test_incomplete_read_recovers_and_worker_counts_age_independently(tmp_path, 
         recovered = progress.report(view, now=560)
         assert recovered["patients"]["posts"]["incomplete"] == 2
         assert recovered["patients"]["posts"]["complete"] == 1
-        assert progress.report(view, now=9000)["work"]["state"] == "stale"
+        later = progress.report(view, now=9000)
+        assert later["work"]["state"] == "stale"
+        assert (later["observed_at"], later["snapshot_at"]) == (9000, 500)
         assert progress.report(view, now=50)["work"] == {"state": "invalid"}

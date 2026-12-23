@@ -424,6 +424,8 @@ async function checkLLMStatus() {
     assert.match(content(box.querySelector(".llm-key-overview")), /Anthropic 登録済み.*OpenAI 未登録/s);
     const [first, second] = box.querySelectorAll(".llm-provider");
     assert.match(content(first), /未送信 3件.*結果不明 1件/s);
+    assert.match(content(first), /古い集計（2時間前）/);
+    assert.doesNotMatch(content(first), /最終応答/, "a response after publication cannot belong to this sample");
     assert.match(content(second), /通信記録は未取得/);
     assert.doesNotMatch(content(second), /応答 0件/);
     const display = vm.runInContext("llmPolicySummary", sandbox);
@@ -448,6 +450,15 @@ async function checkLLMStatus() {
       /Anthropic.*開始時の送信先を継続.*OpenAI/s);
     assert.match(content(display({state: "unavailable", providers: [], in_flight_only: ["openai"]})),
       /新規送信先なし.*再開は停止.*実行中の処理に限り.*OpenAI/s);
+    report = {...report, policy: all, stops: null, endpoint: {down_since: at - 100, last_success: at + 60},
+      cloud: {at, counts, providers: {anthropic: counts}}};
+    await update.onclick();
+    assert.match(content(box.querySelector("summary")), /停止状況は未取得/);
+    assert.doesNotMatch(content(box.querySelector("summary")), /送信対象あり/);
+    assert.match(content(box.querySelector(".ai-progress-metric")), /接続障害の記録/);
+    assert.doesNotMatch(content(box.querySelector(".ai-progress-metric")), /最終成功|応答あり/);
+    assert.match(content(box.querySelector(".llm-provider")), /最終応答/);
+    assert.doesNotMatch(content(box.querySelector(".llm-provider")), /古い集計/);
     box.querySelector("details").open = true;
     report = {at, local: {at, counts, partial: true}, cloud: null, stops: null, keys: {}, policy: null};
     await update.onclick();
@@ -463,7 +474,7 @@ async function checkLLMStatus() {
     assert.doesNotMatch(text(), /onerror/);
     hc.tenantAdmin = false;
     await update.onclick();
-    assert.equal(reads, 3);
+    assert.equal(reads, 4);
   } finally {
     sandbox.api = savedAPI;
     Object.assign(hc, prior);
@@ -594,7 +605,7 @@ async function checkPatientProgress() {
       producers: {local: 1, cloud: 0, mixed: 1, unknown: 1}}};
   const work = {state: "stale", rooms: 11, computed_at: 1799980000, counts: {initial_pending: 6, delta_pending: 3,
     history_pending: 4, audit_pending: 7, failed: 0, complete: 3, invalid: 0}};
-  let data = {patients, work, snapshot_at: 1800000000}, reads = 0, wait, done;
+  let data = {patients, work, snapshot_at: 1800000000, observed_at: 1800007200}, reads = 0, wait, done;
   const paths = [];
   sandbox.api = async path => {
     paths.push(path);
@@ -612,13 +623,14 @@ async function checkPatientProgress() {
     const text = () => content(box);
     await load();
     const update = button(box, "進捗を更新");
+    assert.match(text(), /人数は2時間前のデータ/);
     assert.deepEqual(findAll(box, node => node.tagName === "progress").map(node => node.getAttribute("aria-valuetext")),
       ["2 / 7人", "3 / 7人"]);
     for (const label of ["一部公開 1人", "再解析保留 1人", "取得未完了 2人", "ローカル 1人", "両方 1人", "作成元不明 1人",
       "1室は人数に含めていません", "前回の集計が古い", "11室", "根拠の照合待ち", "7室"]) assert.ok(text().includes(label), label);
     box.querySelector("details").open = true;
     wait = new Promise(resolve => {done = resolve;});
-    data = {patients: {...patients, posts: null}, work: {state: "missing"}};
+    data = {patients: {...patients, posts: null}, work: {state: "missing"}, snapshot_at: 1800000000, observed_at: 1800004800};
     const reloading = update.onclick();
     await update.onclick();
     assert.equal(reads, 2);
@@ -628,6 +640,7 @@ async function checkPatientProgress() {
     assert.equal(document.activeElement, update);
     assert.equal(box.querySelector("details").open, true);
     assert.match(text(), /作業集計の記録なし/);
+    assert.doesNotMatch(text(), /人数は.*前のデータ/);
     assert.match(text(), /未取得/);
     assert.equal(findAll(box, node => node.tagName === "progress").length, 1);
     data = new Error(MARKUP);
@@ -687,7 +700,35 @@ async function checkModelPollVisibility() {
   } finally {document.hidden = hidden;}
 }
 
+async function checkModelScreenCancellation() {
+  const hc = vm.runInContext("hc", sandbox), prior = {...hc}, original = sandbox.api;
+  const controller = new AbortController(), current = Object.assign(() => !controller.signal.aborted, {signal: controller.signal});
+  const reads = new Map();
+  try {
+    residentSession();
+    Object.assign(hc, {enabled: true, readOnly: false, localAI: true, tenantAdmin: true});
+    sandbox.api = (path, args, options) => {
+      reads.set(path, options?.signal);
+      return new Promise((resolve, reject) => options.signal.addEventListener("abort", () => reject(new Error(MARKUP)), {once: true}));
+    };
+    const activity = vm.runInContext("llmStatusPanel", sandbox)(current);
+    const progress = vm.runInContext("modelProgressPanel", sandbox)(current);
+    const models = new Element("div");
+    const loading = Promise.all([activity.load(), progress.load(), vm.runInContext("showModelPanels", sandbox)(models, current)]);
+    assert.deepEqual([...reads.keys()].sort(), ["ops/llm.status", "ops/model.progress", "ops/model.runs", "ops/model.status"]);
+    for (const signal of reads.values()) assert.equal(signal, controller.signal);
+    controller.abort();
+    await loading;
+    for (const host of [activity.box, progress.box, models]) assert.doesNotMatch(content(host), /取得できません|onerror/);
+  } finally {
+    controller.abort();
+    sandbox.api = original;
+    Object.assign(hc, prior);
+  }
+}
+
 module.exports = [
+  collected("LLM稼働状況: 画面を離れたら4つの読み込みを中止", checkModelScreenCancellation),
   collected("LLM稼働状況: 非表示・再表示・手動更新と画面離脱で定期通信を重ねない", checkModelPollVisibility),
   collected("LLM稼働状況: 通信と設定・集計失敗・停止を区別", checkLLMStatus),
   collected("LLM稼働状況: APIキーの登録確認と応答不明時の結果照会", checkLLMRegistration),

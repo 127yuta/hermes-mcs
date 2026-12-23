@@ -104,7 +104,7 @@ async function refreshModelRuns(view, {focus = false} = {}) {
   modelPolls.cancel(view.runs);
   const turn = ++view.turn;
   let data;
-  try {data = await api("ops/model.runs");}
+  try {data = await api("ops/model.runs", {}, {signal: view.current.signal});}
   catch (error) {
     if (!view.current() || turn !== view.turn) return;
     // A running comparison goes on without this screen; keep what is shown and ask again.

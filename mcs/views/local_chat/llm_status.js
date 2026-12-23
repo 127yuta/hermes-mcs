@@ -23,7 +23,10 @@ function llmActivityBreakdown(sample, now, counts) {
       lines.append(el("span", text + " " + counts[key] + "件", key !== "responded" && counts[key] ? "ai-progress-warning" : ""));
     }
   }
-  return {lines, total};
+  const response = counts.last_response_at;
+  const last = counts.responded && llmTimestamp(response) && response <= sample.at && response >= sample.at - 86400
+    ? postTime(response) : null;
+  return {lines, total, last, stale: now - sample.at > 3600};
 }
 
 function llmActivityMetric(label, sample, now, endpoint) {
@@ -31,28 +34,26 @@ function llmActivityMetric(label, sample, now, endpoint) {
   const panel = el("div", null, "ai-progress-metric", heading);
   const counts = sample?.counts, breakdown = llmActivityBreakdown(sample, now, counts);
   const down = endpoint?.down_since, success = endpoint?.last_success;
-  const outage = llmTimestamp(down) && down <= now && (!llmTimestamp(success) || success <= down);
+  const observedSuccess = llmTimestamp(success) && success <= now;
+  const outage = llmTimestamp(down) && down <= now && (!observedSuccess || success <= down);
   if (outage) {
     heading.append(chip("接続障害の記録", "warn"));
     panel.append(el("div", postTime(down) + "以降の復旧記録なし", "ai-progress-warning"));
-  } else if (llmTimestamp(success) && success <= now) {
+  } else if (observedSuccess) {
     panel.append(el("div", "最終成功 " + postTime(success), "hc-note"));
   }
   if (!breakdown) {
     panel.append(el("div", "24時間の集計は" + acquisitionLabel("not_fetched") + "です。", "hc-quiet"));
     return panel;
   }
-  const {total} = breakdown;
-  const stale = now - sample.at > 3600;
+  const {total, stale, last} = breakdown;
   const verdict = stale ? "古い集計" : sample.partial ? "一部集計" :
     counts.responded ? "応答あり" : counts.failed ? "通信失敗" : total ? "応答記録なし" : "通信記録なし";
   if (!outage || stale || sample.partial) {
     heading.append(chip(verdict, stale || sample.partial || counts.failed && !counts.responded ? "warn" : counts.responded ? "done" : ""));
   }
   if (breakdown.lines.children.length) panel.append(breakdown.lines);
-  if ((!llmTimestamp(success) || success > now || outage) && llmTimestamp(counts.last_response_at)) {
-    panel.append(el("div", "最終応答 " + postTime(counts.last_response_at), "hc-note"));
-  }
+  if ((!observedSuccess || outage) && last) panel.append(el("div", "最終応答 " + last, "hc-note"));
   panel.append(el("div", postTime(sample.at) + " 集計" + (sample.partial ? "（一部のみ）" : ""), "hc-quiet"));
   return panel;
 }
@@ -71,8 +72,12 @@ function llmProviderLine(data, name, controls) {
   else if (stop) line.append(chip(LLM_CLOUD_STOPS.get(stop) || "停止を確認", "warn"));
   const breakdown = llmActivityBreakdown(data.cloud, data.at, counts);
   if (breakdown) {
+    if (breakdown.stale || data.cloud.partial) {
+      const age = breakdown.stale ? "古い集計（" + ageText(data.at - data.cloud.at) + "）" : "";
+      line.append(el("div", [age, data.cloud.partial && "一部集計"].filter(Boolean).join("・"), "ai-progress-warning"));
+    }
     if (breakdown.lines.children.length) line.append(breakdown.lines);
-    if (llmTimestamp(counts.last_response_at)) line.append(el("div", "最終応答 " + postTime(counts.last_response_at), "hc-quiet"));
+    if (breakdown.last) line.append(el("div", "最終応答 " + breakdown.last, "hc-quiet"));
   } else line.append(el("div", "通信記録は" + acquisitionLabel("not_fetched") + "です。", "hc-quiet"));
   const actions = controls.forProvider(name, key);
   if (actions) line.append(actions);
@@ -85,7 +90,8 @@ function llmStatusContents(data, open, controls) {
   const summary = el("summary", "クラウドのAPIキー登録・送信設定");
   const state = LLM_CLOUD_STATES.get(data.policy?.state);
   const stopped = [...LLM_PROVIDERS.keys()].filter(name => data.stops?.[name]).length;
-  if (stopped) summary.append(chip(stopped + "社で停止", "warn"));
+  if (!data.stops) summary.append(chip("停止状況は未取得", "warn"));
+  else if (stopped) summary.append(chip(stopped + "社で停止", "warn"));
   else summary.append(chip(state || acquisitionLabel("not_fetched"), state ? "" : "warn"));
   if (data.policy?.continuing?.length) summary.append(chip("継続先あり"));
   if (data.policy?.in_flight_only?.length) summary.append(chip("再開は停止"));

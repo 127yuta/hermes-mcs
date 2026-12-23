@@ -95,4 +95,4 @@ def report(view, *, now):
                 work = {"state": "invalid"}
             else:
                 work.update(computed_at=recorded["computed_at"], rooms=rooms, counts=counts)
-    return {"snapshot_at": view.meta["generated_at"], "patients": _processing(view), "work": work}
+    return {"observed_at": now, "snapshot_at": view.meta["generated_at"], "patients": _processing(view), "work": work}

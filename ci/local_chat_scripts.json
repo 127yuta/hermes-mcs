@@ -2100,6 +2100,7 @@
      "readProblem"
     ],
     "app.js": [
+     "STALE_BAND_S",
      "acquisitionLabel",
      "ageText",
      "api",
@@ -2159,7 +2160,8 @@
      "postTime"
     ],
     "app.js": [
-     "acquisitionLabel"
+     "acquisitionLabel",
+     "ageText"
     ],
     "office_status.js": [
      "modelObservationPanel"

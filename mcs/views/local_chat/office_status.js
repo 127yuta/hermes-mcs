@@ -288,9 +288,15 @@ async function showOfficeSystem() {
 // have different units and observation times, so the latter never fills a missing patient count.
 function modelProgressContents(data, open) {
   const count = n => Number.isSafeInteger(n) && n >= 0;
-  const stamp = n => Number.isFinite(n) && n > 0 && n < 253402300800 ? postTime(n) + "時点" : "時刻未取得";
+  const valid = n => Number.isFinite(n) && n > 0 && n < 253402300800;
+  const observed = valid(data.observed_at);
+  const stamp = n => valid(n) && (!observed || n <= data.observed_at) ? postTime(n) + "時点" : "時刻未取得";
   const {patients, work} = data, total = patients?.total;
-  const nodes = [el("p", `事業所全体（クラウド分を含む）　${stamp(data.snapshot_at)}`, "hc-quiet")];
+  const nodes = [el("p", null, "hc-quiet ai-progress-reasons",
+    el("span", "事業所全体（クラウド分を含む）"), el("span", stamp(data.snapshot_at)))];
+  if (observed && valid(data.snapshot_at) && data.observed_at - data.snapshot_at > STALE_BAND_S) {
+    nodes.push(el("p", `人数は${ageText(data.observed_at - data.snapshot_at)}のデータです。`, "ai-progress-warning"));
+  }
   function metric(label, values, main, rows) {
     const box = el("div", null, "ai-progress-metric"), heading = el("div", null, "ai-progress-heading", el("b", label));
     box.append(heading);
@@ -370,7 +376,7 @@ function modelObservationPanel(current, {path, title, action, loading, failed, t
     if (!selected()) return;
     body.setAttribute("aria-busy", "true");
     try {
-      const data = await api(path);
+      const data = await api(path, {}, {signal: current.signal});
       replace(() => contents(data, open));
     } catch {
       replace(() => [...(onFailure?.() || []), readProblem(failed)]);
@@ -423,7 +429,7 @@ async function loadModelPanel(panel, current) {
   const gib = value => fmt(value / 1073741824, " GiB");
   const reload = () => loadModelPanel(panel, current);
   let data;
-  try {data = await api("ops/model.status");}
+  try {data = await api("ops/model.status", {}, {signal: current.signal});}
   catch {
     if (latest()) panel.replaceChildren(el("p", "ローカルAIの状態を取得できません。", "hc-quiet"));
     return;
