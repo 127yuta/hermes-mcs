@@ -49,8 +49,9 @@ def test_pharmacy_sources_restricted_launch_hides_out_of_scope_sources_and_candi
     assert res["candidates"] == []
 
 
-def test_facility_wide_external_visit_requires_all_active_residents_in_scope(world):
+def test_facility_wide_external_visit_requires_all_active_residents_in_scope(world, monkeypatch):
     db, actor, inside, outside = world
+    monkeypatch.setattr(homecare_api.visits, "site_today", lambda: "2026-11-10")
     inside2 = records.create(db, "patient", {"name": "合成 内2", "phone": "0"},
                              actor=actor, registry=REGISTRY)["patient_id"]
     links.link(db, inside2, 13, actor=actor)
@@ -59,20 +60,34 @@ def test_facility_wide_external_visit_requires_all_active_residents_in_scope(wor
     fac_in = facilities.create_facility(db, {"name": "合成範囲内施設", "address": "合成市2"}, actor=actor)["facility_id"]
     db.execute("INSERT INTO patient_residencies(patient_id,facility_id,started_on) VALUES(?,?,?)",
                (inside, fac_mixed, "2026-01-01"))
+    db.execute("INSERT INTO patient_residencies(patient_id,facility_id,started_on,ended_on) VALUES(?,?,?,?)",
+               (outside, fac_mixed, "2026-01-01", "2026-11-10"))
+    db.execute("INSERT INTO patient_residencies(patient_id,facility_id,started_on,ended_on) VALUES(?,?,?,?)",
+               (inside2, fac_in, "2026-01-01", "2026-11-11"))
     db.execute("INSERT INTO patient_residencies(patient_id,facility_id,started_on) VALUES(?,?,?)",
-               (outside, fac_mixed, "2026-01-01"))
-    db.execute("INSERT INTO patient_residencies(patient_id,facility_id,started_on) VALUES(?,?,?)",
-               (inside2, fac_in, "2026-01-01"))
+               (outside, fac_in, "2026-11-11"))
     with homecare_store.transaction(db):
         ext_mixed = external.create_tx(db, {"facility_id": fac_mixed, "kind": "house_call",
                                             "start_date": "2026-11-10"}, actor=actor)
         ext_in = external.create_tx(db, {"facility_id": fac_in, "kind": "house_call",
                                          "start_date": "2026-11-10"}, actor=actor)
+    ctx = {"registry": REGISTRY, "allowed": {11, 13}, "mcs_patients": lambda: rooms}
+    shared = homecare_api.read(db, "external-visits", {"patient": str(inside)}, **ctx)["items"][0]
+    assert shared["from_facility"] and shared["facility_read_only"] is True
+    editable = homecare_api.read(db, "external-visits", {"patient": str(inside2)}, **ctx)["items"][0]
+    assert editable["from_facility"] and not editable.get("facility_read_only")
     with pytest.raises(ValueError, match="project_not_allowed"):
         homecare_api.read(db, "external-visit-occurrences", {"id": str(ext_mixed["external_id"])},
                           registry=REGISTRY, allowed={11, 13}, mcs_patients=lambda: rooms)
     assert homecare_api.read(db, "external-visit-occurrences", {"id": str(ext_in["external_id"])},
                              registry=REGISTRY, allowed={11, 13}, mcs_patients=lambda: rooms)["dates"] == ["2026-11-10"]
+    created = homecare_api.write(db, "external-visit.create",
+                                {"actor": actor, "values": {"facility_id": fac_in, "kind": "house_call",
+                                                            "start_date": "2026-11-12"}}, **ctx)["record"]
+    changed = homecare_api.write(db, "external-visit.update",
+                                {"actor": actor, "id": created["external_id"], "expected_version": 1,
+                                 "values": {"note": "更新"}}, **ctx)["record"]
+    assert changed["version"] == 2
     with pytest.raises(ValueError, match="project_not_allowed"):
         homecare_api.write(db, "external-visit.create",
                            {"actor": actor, "values": {"facility_id": fac_mixed, "kind": "house_call",
@@ -83,6 +98,16 @@ def test_facility_wide_external_visit_requires_all_active_residents_in_scope(wor
                            {"actor": actor, "id": ext_mixed["external_id"], "expected_version": 1,
                             "values": {"note": "変更"}},
                            registry=REGISTRY, allowed={11, 13}, mcs_patients=lambda: rooms)
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        homecare_api.write(db, "external-visit.update",
+                           {"actor": actor, "id": created["external_id"], "expected_version": 2,
+                            "values": {"facility_id": fac_mixed}}, **ctx)
+    # Once the other resident moves in, an older, editable screen is no longer authority to write.
+    monkeypatch.setattr(homecare_api.visits, "site_today", lambda: "2026-11-11")
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        homecare_api.write(db, "external-visit.update",
+                           {"actor": actor, "id": created["external_id"], "expected_version": 2,
+                            "values": {"active": 0}}, **ctx)
 
 
 def test_records_ascii_id_bounds_and_month_counts_validation(world):

@@ -263,21 +263,29 @@ def _read_visit_proposal(db, params, ctx):
 
 
 def _read_external_visits(db, params, ctx):
-    return {"items": external.of_patient(db, _id(params.get("patient"))),
-            "kinds": external.KINDS, "rules": external.RULES, "sources": external.SOURCES}
+    rows = external.of_patient(db, _id(params.get("patient")))
+    if ctx.allowed is not None:
+        # The patient's own schedule can include entries shared by their current facility.
+        shared = [row for row in rows if row.get("from_facility")]
+        if shared and not _facility_in_scope(db, shared[0]["facility_id"], ctx.allowed):
+            for row in shared:
+                row["facility_read_only"] = True
+    return {"items": rows, "kinds": external.KINDS, "rules": external.RULES, "sources": external.SOURCES}
+
+
+def _facility_in_scope(db, facility_id, allowed):
+    """Match the patient's schedule, including the last day of a stay and excluding future arrivals."""
+    if allowed is None:
+        return True
+    if not positive(facility_id):
+        return False
+    residents = homecare_facilities.residents(db, facility_id=facility_id, today=visits.site_today())
+    return bool(residents) and residents <= links.in_scope_patient_ids(db, allowed)
 
 
 def _require_facility_scope(db, facility_id, allowed):
     """Refuse facility-wide rows in a restricted launch unless every active resident is in scope (#1147)."""
-    if allowed is None:
-        return
-    if not positive(facility_id):
-        raise ValueError("project_not_allowed")
-    inside = links.in_scope_patient_ids(db, allowed)
-    residents = {row[0] for row in db.execute(
-        "SELECT DISTINCT patient_id FROM patient_residencies WHERE facility_id=? AND ended_on IS NULL",
-        (facility_id,))}
-    if not residents or not residents <= inside:
+    if not _facility_in_scope(db, facility_id, allowed):
         raise ValueError("project_not_allowed")
 
 
@@ -1792,7 +1800,9 @@ def _write_external_visit_update(db, body, op, ctx):
             if before["patient_id"] is None:
                 _require_facility_scope(db, before["facility_id"], ctx.allowed)
             if isinstance(values, dict) and values.get("patient_id", before["patient_id"]) is None:
-                _require_facility_scope(db, values.get("facility_id", before["facility_id"]), ctx.allowed)
+                target = values.get("facility_id", before["facility_id"])
+                if before["patient_id"] is not None or target != before["facility_id"]:
+                    _require_facility_scope(db, target, ctx.allowed)
         updated = external.update_tx(db, _id(body.get("id")), values,
                                      expected_version=body.get("expected_version"), actor=actor,
                                      context_patient=_id(body["patient"]) if "patient" in body else None)
