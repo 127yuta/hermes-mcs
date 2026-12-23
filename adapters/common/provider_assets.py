@@ -3,11 +3,12 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-PROVIDER_ASSETS = (
-    ("anthropic", "Anthropic", "https://www.anthropic.com/images/icons/apple-touch-icon.png"),
-    ("openai", "OpenAI", "https://avatars.githubusercontent.com/u/14957082?v=4"),
-    ("jev", "Jev", "https://framerusercontent.com/images/aNFzSFxM4fjICmnibw7npfZjcQ.png"),
-)
+# Names come from processing_route.PROVIDER_NAMES; this table holds only the logo URLs.
+PROVIDER_LOGO_URLS = {
+    "anthropic": "https://www.anthropic.com/images/icons/apple-touch-icon.png",
+    "openai": "https://avatars.githubusercontent.com/u/14957082?v=4",
+    "jev": "https://framerusercontent.com/images/aNFzSFxM4fjICmnibw7npfZjcQ.png",
+}
 
 
 class ProviderLogoDisplay(NamedTuple):
@@ -22,7 +23,7 @@ class ProviderLogoDisplay(NamedTuple):
 
 def provider_logo_url(key):
     """The catalogued public logo URL for a provider, or None for the local mark."""
-    return next((url for asset_key, _name, url in PROVIDER_ASSETS if asset_key == key), None)
+    return PROVIDER_LOGO_URLS.get(key)
 
 
 def with_provider_logos(entries):

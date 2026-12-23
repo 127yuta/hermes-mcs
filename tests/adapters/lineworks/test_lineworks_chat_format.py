@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from adapters.common.provider_assets import PROVIDER_ASSETS
+from adapters.common.provider_assets import PROVIDER_LOGO_URLS
 from adapters.common.text import notification_preview
 from adapters.lineworks import cards
 from adapters.lineworks.client import ClientError, _validate_content
@@ -41,8 +41,8 @@ def test_face_keeps_summary_original_per_post_and_catalog_icons():
     assert labels.index("📋 合成要約B") < labels.index("合成原文B")
     row = next(node for node in nodes if node["type"] == "box")
     assert row["layout"] == "baseline"
-    assert {child["url"] for child in row["contents"] if child["type"] == "icon"} == {
-        url for _key, _name, url in PROVIDER_ASSETS}
+    assert {child["url"] for child in row["contents"] if child["type"] == "icon"} == set(
+        PROVIDER_LOGO_URLS.values())
     assert any(child.get("text", "").startswith("💻") for child in row["contents"])
 
 
@@ -56,7 +56,7 @@ def test_face_budget_includes_original_and_stamps():
 @pytest.mark.parametrize("mutation", ["external_url", "url_list", "icon_top", "nested_box", "overlong", "json_overflow"])
 def test_closed_flex_rejects_unknown_assets_nesting_and_budgets(mutation):
     row = {"type": "box", "layout": "baseline", "spacing": "sm", "contents": [
-        {"type": "icon", "url": PROVIDER_ASSETS[0][2], "size": "sm"},
+        {"type": "icon", "url": PROVIDER_LOGO_URLS["anthropic"], "size": "sm"},
         {"type": "text", "text": "✓", "wrap": True}]}
     content = _wire([copy.deepcopy(row)])
     nodes = content["contents"]["body"]["contents"]

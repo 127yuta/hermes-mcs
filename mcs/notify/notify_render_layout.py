@@ -96,11 +96,13 @@ def render_text(parts: dict, head: str = "【{}】", lit=str,
         kind = item["type"]
         if kind == "meta":
             continue
-        if parts.get("processing_display_version") in (1, 2, 3, 4, 5) and item.get("provider_scope") == "header":
+        if item.get("provider_scope") == "header":
             import processing_route
-            item = {**item, "text": processing_route.compact_header(item, processing_route.quiet_header(parts), parts.get("processing_display_version"))}
-            if not item["text"]:
-                continue                 # a quiet header without its own prefix
+            view = processing_route.sealed_header_view(parts, item)
+            if view is not None:
+                if not view.text:
+                    continue             # a quiet header without its own prefix
+                item = {**item, "text": view.text}
         if item.get("rule") and lines:
             lines.append(SECTION_RULE)
         if kind == "heading":

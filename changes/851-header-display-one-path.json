@@ -1,0 +1,22 @@
+{
+  "category": "changed",
+  "title": "通知カード上部の解析状況の組み立てを1か所にまとめる",
+  "summary": "通知カードの見た目、文言、通知の届き方は変わりません。Slack・Discord・LINE WORKSの各カードと送信前の検査が別々に持っていた、解析状況の行の組み立て方、処理順の確かめ方、AIサービス名の表を1か所にまとめました。",
+  "upgrade": "追加操作は不要です。送信済み・送信待ちのカードも、作成時の表示の版のまま同じ文字列で表示します。",
+  "details": [
+    "処理順の文言を作る処理と取り除く処理を processing_route にまとめ、カードの作成、送信前の検査、患者コンテキストの進み具合の差し込みが同じ処理を使う。",
+    "解析状況の行を短く表示するかどうかの判定と、LINE WORKSで2か所にあった行の組み立てを、それぞれ1つにした。",
+    "ロゴの表からサービス名を外し、名前は processing_route.PROVIDER_NAMES だけから読む。"
+  ],
+  "refs": [
+    "mcs/notify/processing_route.py",
+    "mcs/notify/notify_render.py",
+    "mcs/notify/notify_render_layout.py",
+    "mcs/notify/notify_card_renders.py",
+    "adapters/common/provider_assets.py",
+    "adapters/common/provider_spec.py",
+    "adapters/slack/presentation.py",
+    "adapters/discord/cards.py",
+    "adapters/lineworks/cards.py"
+  ]
+}
