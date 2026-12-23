@@ -2280,6 +2280,7 @@ body:has(.care-search-dialog[open]) { overflow: hidden; }
 .hit-count { margin-left: 7px; color: var(--muted); font-size: var(--fs-sm); }
 .search-hits { margin: 0; padding: 0; list-style: none; }
 .search-hits li + li { border-top: 1px solid var(--line); }
+.search-hits .search-hit.last-opened { background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent); }
 .search-hit {
   width: calc(100% + 16px); min-height: 50px; text-align: left; padding: 12px 8px; margin-inline: -8px;
   gap: 10px; border-radius: 7px; color: var(--ink); overflow-wrap: anywhere; line-height: var(--lh);

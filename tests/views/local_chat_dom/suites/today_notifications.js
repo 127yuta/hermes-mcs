@@ -1,7 +1,7 @@
 "use strict";
 // Direct targets, notification links, the summary, the patient scope and the today screen.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {Element, document, Option, sandbox, realApi, content, find, button, tick, settle, pharmacyLoaded} = require("../runtime");
+const {Element, document, Option, sandbox, realApi, content, find, button, tick, settle, timers, pharmacyLoaded} = require("../runtime");
 const {residentSession, requestForm} = require("../resident_support");
 const {direct} = require("../registry");
 
@@ -471,6 +471,41 @@ async function checkCareSearch() {
     assert.deepEqual(opened.at(-1), ["office", {section: "staff", staff: undefined, organization: 5}]);
     await go({source: "facilities", facility_id: 10});
     assert.deepEqual(opened.at(-1), ["facilities", {facility: 10}]);
+    // A fresh read, not the earlier excerpt or its row position, drives the return.
+    run("installCareSearch()");
+    const top = document.getElementById("open-search-all");
+    const reply = {...task, kind: "comment", comment_id: 42, excerpt: "合成の初回コメント"};
+    const record = (...items) => ({items, groups: [{source: "tasks", count: items.length}]});
+    sandbox.api = async () => record(reply, task);
+    input.value = "受け取り"; filters[1].value = "latest";
+    await choose("tasks");
+    await output.querySelector(".search-hit").onclick();
+    assert.equal(top.dataset.resume, "1");
+    assert.doesNotMatch(top.title, /受け取り|合成/);
+    const previousSearch = top.takeSearch();
+    assert.equal(top.takeSearch(), null);
+    tool.reset();
+    const conditions = [];
+    sandbox.api = async (_kind, params) => {
+      conditions.push([params.q, params.group, params.order]);
+      return record(task, {...reply, comment_id: 44}, {...reply, excerpt: "再取得後の内容"});
+    };
+    await tool.resume(previousSearch);
+    assert.deepEqual(conditions, [["受け取り", "tasks", "latest"]]);
+    assert.equal(document.activeElement, output.querySelectorAll(".search-hit")[2]);
+    assert.match(content(document.activeElement), /前回開いた結果[\s\S]*再取得後の内容/);
+    sandbox.api = async () => record(task, {...reply, comment_id: 44});
+    await tool.resume(previousSearch);
+    assert.doesNotMatch(content(output), /前回開いた結果/);
+    await output.querySelector(".search-hit").onclick();
+    run("hc.actor = 11; checkCareSearchScope(); hc.actor = 10");
+    assert.equal(top.takeSearch(), null);
+    top.rememberSearch("合成", "all", "relevance", null);
+    run("hc.scopeResolved = {patients:[3],projects:[101]}");
+    assert.equal(top.takeSearch(), null);
+    top.rememberSearch("合成", "all", "relevance", null);
+    timers.at(-1)();
+    assert.equal(top.takeSearch(), null);
     tool.cancel();
   } finally {
     Object.assign(sandbox, previous);

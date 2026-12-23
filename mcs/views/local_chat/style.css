@@ -318,6 +318,7 @@ button.chip:hover { filter: brightness(.96); }
   font-size: var(--fs-sm); font-weight: 650; color: white; background: var(--nav-hover);
 }
 .bar-search .icon { color: var(--nav-light); }
+.bar-search[data-resume] { box-shadow: inset 0 0 0 2px var(--nav-light); }
 .bar-search:is(:hover, :active, :focus-visible) { background: var(--nav-light); color: #0c403a; }
 .bar-search:is(:hover, :active, :focus-visible) .icon { color: currentColor; }
 @media (min-width: 900px) and (max-width: 1199px) {

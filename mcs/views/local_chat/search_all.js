@@ -1,6 +1,6 @@
 "use strict";
 // One search surface for the top bar and まとめ配信. The server remains authoritative for
-// available groups, visibility, counts and ranking. A query never survives closing the surface.
+// available groups, visibility, counts and ranking. Never persist a search or reuse old rows on return.
 const CARE_SEARCH_GROUPS = {
   patients: "患者台帳", rooms: "MCSルーム", chat: "MCS投稿", attachments: "添付ファイル",
   attachment_ocr: "添付の文字起こし", messages: "連絡", tasks: "タスク", notifications: "通知",
@@ -41,6 +41,7 @@ function careSearchScope() {
     hc.assignmentRevision === assignmentRevision;
 }
 function checkCareSearchScope() {
+  $("open-search-all")?.checkSearchScope?.();
   for (const box of document.querySelectorAll?.(".care-search") || []) box.checkScope?.();
 }
 function installCareSearch() {
@@ -48,6 +49,41 @@ function installCareSearch() {
   if (button.dataset.bound) return;
   button.hidden = false;
   button.dataset.bound = "1";
+  // Only a deliberate navigation to a result offers a return. The closed dialog, excerpts
+  // and original response must be collectible immediately, even during the return window.
+  const label = button.querySelector("span"), title = button.title;
+  let recent = null, expiry;
+  function forget() {
+    if (!recent) return;
+    clearTimeout(expiry);
+    recent = null;
+    delete button.dataset.resume;
+    button.setAttribute("aria-label", "全体検索");
+    button.title = title;
+    if (label) label.textContent = "検索";
+  }
+  button.rememberSearch = (q, group, order, key) => {
+    forget();
+    if (closingSession || document.hidden || !q || group === "screens") return;
+    const lifetime = 120000;
+    recent = {q, group, order, key, current: careSearchScope(), until: Date.now() + lifetime};
+    expiry = setTimeout(forget, lifetime);
+    button.dataset.resume = "1";
+    button.title = "直前の条件で再検索（⌘K / Ctrl+K）";
+    button.setAttribute("aria-label", "全体検索・直前の条件で再検索");
+    if (label) label.textContent = "再検索";
+  };
+  button.checkSearchScope = () => {
+    if (recent && (!recent.current() || document.hidden || Date.now() >= recent.until)) forget();
+  };
+  button.takeSearch = () => {
+    button.checkSearchScope();
+    const conditions = recent;
+    forget();
+    return conditions;
+  };
+  globalThis.addEventListener?.("pagehide", forget);
+  document.addEventListener("visibilitychange", button.checkSearchScope);
   button.onclick = () => openCareSearch(button);
   document.addEventListener("keydown", event => {
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || event.shiftKey ||
@@ -82,7 +118,9 @@ function openCareSearch(opener) {
   document.body.append(dialog);
   dialog.showModal();
   viewport = fitReviewViewport(dialog);
-  tool.input.focus({preventScroll: true});
+  const previous = $("open-search-all").takeSearch?.();
+  if (previous) tool.resume(previous);
+  else tool.input.focus({preventScroll: true});
 }
 
 // Match against already visible navigation titles, never a configuration value or a hidden screen.
@@ -214,6 +252,18 @@ function searchHitState(item) {
   const states = labels[item.source] || {draft: "下書き", confirmed: "確定", cancelled: "取消", done: "完了"};
   return Object.hasOwn(states, item.status) ? states[item.status] : undefined;
 }
+// Use only numeric record identifiers, never titles or text. Positions can change on a fresh read.
+function searchHitKey(item) {
+  const id = {patients: "patient", rooms: "project", chat: "message", attachments: "attachment",
+    attachment_ocr: "artifact", messages: "message", tasks: "task", notifications: "notification",
+    visits: "visit", meetings: "meeting", files: "file", prescriptions: "prescription", records: "record",
+    reports: "report", plans: "plan", work: "work_item", cooperation: "case", facilities: "facility",
+    staff: "staff", organizations: "organization"}[item.source];
+  const number = item[id + "_id"];
+  if (!id || !Number.isSafeInteger(number)) return null;
+  if (item.kind === "comment" && !Number.isSafeInteger(item.comment_id)) return null;
+  return JSON.stringify([item.source, item.patient_id, item.project_id, number, item.message_id, item.page, item.comment_id]);
+}
 function searchHitRow(item, terms, follow) {
   const {source, patient_id: patient, project_id: project, title, patient_name: name} = item;
   const date = searchHitDate(item);
@@ -227,7 +277,8 @@ function searchHitRow(item, terms, follow) {
   const row = el(action ? "button" : "div", null, "search-hit");
   if (action) {
     row.type = "button";
-    row.onclick = () => follow(action);
+    row.searchKey = searchHitKey(item);
+    row.onclick = () => follow(action, row.searchKey);
     if (source === "attachment_ocr") {
       row.setAttribute("aria-label", [heading, label, date, item.excerpt, "添付の" + item.page + "ページを開く"].join("　"));
     }
@@ -439,15 +490,17 @@ function careSearchSection(current, close = null) {
     event.preventDefault();
     if (!lookup.composing()) return search();
   };
-  async function follow(action) {
+  async function follow(action, key) {
     if (!active()) return;
     const permitted = inScope;
+    const q = input.value.trim(), picked = group.value, sort = order.value;
     if (close) close(true);
     try {
       const open = () => {
         if (!permitted()) return;
         // Leave the opener only on confirmed navigation. A more specific target (post,
         // record heading or visit) can then take focus once its content is ready.
+        $("open-search-all")?.rememberSearch?.(q, picked, sort, key);
         if (close) $("patient-name").focus({preventScroll: true});
         return action();
       };
@@ -456,7 +509,7 @@ function careSearchSection(current, close = null) {
   }
   function draw(data, terms, picked) {
     const shown = reads.follow(active);
-    const open = action => shown() && follow(action);
+    const open = (action, key) => shown() && follow(action, key);
     const select = source => shown() && filter(source);
     const bySource = new Map();
     for (const item of data.items) {
@@ -494,7 +547,18 @@ function careSearchSection(current, close = null) {
     const coverage = picked === "chat" || picked === "attachment_ocr" ? data.coverage : null;
     return {items: data.items.filter(item => item.source === picked), groups: [group], coverage, snapshot: data.snapshot};
   }
-  async function search(reuse = false) {
+  async function resume({q, group: picked, order: sort, key}) {
+    if (!active() || picked !== "all" && !groups.has(picked)) {
+      input.focus({preventScroll: true});
+      return;
+    }
+    input.value = q;
+    group.value = picked;
+    order.value = sort;
+    const focus = document.activeElement;
+    await search(false, key, focus);
+  }
+  async function search(reuse = false, returnKey = null, priorFocus = null) {
     if (!active() || lookup.composing()) return;
     lookup.cancel();
     const q = input.value.trim(), picked = group.value, sort = order.value;
@@ -532,6 +596,15 @@ function careSearchSection(current, close = null) {
       }
       if (picked === "all") broad = {q, order: sort, data};
       draw(data, terms, picked);
+      if (returnKey && document.activeElement === priorFocus) {
+        const matches = [...body.querySelectorAll(".search-hit")].filter(row => row.searchKey === returnKey);
+        if (matches.length !== 1) return;
+        matches[0].classList.add("last-opened");
+        matches[0].setAttribute("aria-current", "true");
+        matches[0].querySelector(".hit-top").append(el("span", "前回開いた結果", "hit-reason"));
+        matches[0].focus({preventScroll: true});
+        matches[0].scrollIntoView({block: "center", inline: "nearest"});
+      }
     } catch (error) {
       if (valid()) body.replaceChildren(readProblem("全体検索に失敗しました。", error, () => valid() && search()));
     } finally {if (valid()) body.removeAttribute("aria-busy");}
@@ -550,5 +623,5 @@ function careSearchSection(current, close = null) {
     focus.scrollIntoView({block: "nearest", inline: "nearest"});
   });
   start();
-  return {box, input, cancel, reset: start};
+  return {box, input, cancel, reset: start, resume};
 }

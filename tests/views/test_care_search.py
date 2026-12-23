@@ -147,7 +147,7 @@ class SearchReadTest(unittest.TestCase):
                                           "body": "見本の診療連絡"}, actor=sender)
             task = homecare_tasks.create(db, {"patient_id": right, "title": "右見本", "checklist": ["右見本の手順"]},
                                          actor=sender)
-            homecare_tasks.comment(db, task["task_id"], "右見本の追記", actor=cls.actor)
+            cls.comment = homecare_tasks.comment(db, task["task_id"], "右見本の追記", actor=cls.actor)
             pharmacy_prescriptions.create(db, {"patient_id": cls.left, "issued_on": "2026-11-08",
                                                "institution": "架空処方元",
                                                "lines": [line("合成薬A", days=7), line("合成薬B", days=7)]},
@@ -308,7 +308,9 @@ class SearchReadTest(unittest.TestCase):
         self.assertEqual(self.read("左")["items"], [])
         self.assertEqual(self.read("合成薬")["items"], [])
         self.assertEqual(self.read("手順", "group=tasks")["items"][0]["title"], "右見本")
-        self.assertEqual(self.read("追記", "group=tasks")["items"][0]["kind"], "comment")
+        comment = self.read("追記", "group=tasks")["items"][0]
+        self.assertEqual(comment["kind"], "comment")
+        self.assertEqual(comment["comment_id"], self.comment["comment_id"])
 
     def test_prescription_once_and_name_only_hides_private_profile_fields(self):
         hits = self.read("ひだり 合成薬")["items"]

@@ -4891,6 +4891,7 @@
     "searchCoverageText",
     "searchHitAction",
     "searchHitDate",
+    "searchHitKey",
     "searchHitRow",
     "searchHitState",
     "searchLabelKey",

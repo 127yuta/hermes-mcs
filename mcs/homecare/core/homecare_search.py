@@ -232,7 +232,7 @@ class LedgerSearch:
                              task_id=row["task_id"], patient_name=row["patient_name"], patient_id=row["patient_id"],
                              project_id=row["project_id"], status=row["status"])
         for row in self.rows(
-                "SELECT t.task_id, t.title, t.patient_id, t.project_id, c.body, c.created_at, "
+                "SELECT t.task_id, t.title, t.patient_id, t.project_id, c.comment_id, c.body, c.created_at, "
                 "p.name AS patient_name, p.kana, s.name AS author "
                 "FROM tenant_task_comments c JOIN tenant_tasks t ON t.task_id=c.task_id "
                 "LEFT JOIN patients p ON p.patient_id=t.patient_id LEFT JOIN staff s ON s.staff_id=c.author_staff_id "
@@ -241,7 +241,8 @@ class LedgerSearch:
             if match and match[1] != "name":
                 self.results.keep("tasks", match, title=row["title"], text=row["body"], at=row["created_at"],
                                   task_id=row["task_id"], patient_name=row["patient_name"], patient_id=row["patient_id"],
-                                  project_id=row["project_id"], kind="comment", author=row["author"])
+                                  project_id=row["project_id"], kind="comment", comment_id=row["comment_id"],
+                                  author=row["author"])
 
     def inbox(self):
         visible, args = notifications.project_scope_sql(self.db, "n.project_id", self.allowed)
