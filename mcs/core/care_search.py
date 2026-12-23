@@ -142,11 +142,13 @@ def _timestamp(value):
 class Query:
     """Whitespace separates AND terms. Only names and readings equate hiragana with katakana."""
 
-    def __init__(self, query):
+    def __init__(self, query, *, prepare=None):
         if not isinstance(query, str) or len(query) > QUERY_LIMIT or "\x00" in query:
             raise ValueError("bad_query")
         self.text = query.strip()
-        self.terms = tuple(dict.fromkeys(filter(None, map(search_fold, self.text.split()))))
+        self.prepare = prepare
+        value = prepare(self.text) if prepare else self.text
+        self.terms = tuple(dict.fromkeys(filter(None, map(search_fold, value.split()))))
         if not self.terms:
             raise ValueError("search_query_empty")
         self.phrase = "".join(self.terms)
@@ -166,6 +168,9 @@ class Query:
         numbers = {str(n) for n in ids if n is not None}
         if len(self.terms) == 1 and self.phrase in numbers:
             return 110, "id"
+        if self.prepare:
+            # Keep source-specific comparison keys out of both excerpts and the public fields.
+            title, text = self.prepare(title), self.prepare(text)
         heading = (patient_name_key(title) if identity else search_fold(title)) or ""
         phrase = self.name if identity else self.phrase
         if phrase == heading:
@@ -230,11 +235,11 @@ class Results:
             self.include(source)
             self._problems[source] = state
 
-    def add(self, source, *, title="", text="", names=(), ids=(), identity=False, at=None, **fields):
+    def add(self, source, *, title="", text="", names=(), ids=(), identity=False, at=None, matcher=None, **fields):
         """Score before truncating. Never retain all matching bodies or pass raw rows into the response."""
         if not self.wants(source):
             return
-        match = self.query.match(title, text, names=names, ids=ids, identity=identity)
+        match = (matcher or self.query).match(title, text, names=names, ids=ids, identity=identity)
         if match:
             self.keep(source, match, title=title, text=text, at=at, **fields)
 

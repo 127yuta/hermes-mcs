@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "全体検索で処方の規格が一部だけ一致する問題を修正",
+  "summary": "処方を「5mg」で探すときに「15mg」「2.5mg」「0.5mg」が混ざる問題を修正しました。「5.0mg」「５ｍｇ」「5 mg」も同じ条件で探せます。",
+  "upgrade": "更新後にケアボードを開き直してください。保存済みの処方はそのまま検索できます。",
+  "details": [
+    "処方に複数の規格があるときは、一致した数字と単位を元の表記のまま強調します。単位は換算しません。",
+    "患者名や処方元、日付の一部も一緒に入力できます。"
+  ],
+  "refs": [
+    "mcs/core/care_search.py",
+    "mcs/homecare/pharmacy/pharmacy_search.py",
+    "mcs/medications/drug_catalog.py",
+    "tests/views/test_care_search.py",
+    "docs/guides/LOCAL_CHAT.md",
+    "mcs/views/local_chat/search_all.js",
+    "tests/views/local_chat_dom/suites/today_notifications.js"
+  ]
+}

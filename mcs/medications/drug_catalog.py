@@ -67,6 +67,7 @@ _INDEX: list = [None, {}]
 
 _NUMBER_BREAK = re.compile(r"(?<=[0-9])[()・\s]+(?=[0-9])")
 _GROUPED = re.compile(r"(?<![0-9.,])[0-9]{1,3}(?:,[0-9]{3})+(?![0-9,])")
+_STRENGTH = re.compile(r"(?<![0-9.])([0-9]+(?:\.[0-9]+)?|\.[0-9]+)[ \t]*(mcg|mg|μg|g|ml|%|錠|カプセル|包|滴|単位)")
 
 
 def _search_fold(text: str) -> str:
@@ -80,6 +81,24 @@ def _search_fold(text: str) -> str:
 def _decimal(number: str) -> str:
     """Ignore trailing fractional zeros without rounding or rewriting codes."""
     return number.rstrip("0").rstrip(".") if "." in number else number
+
+
+def contains_strength(value: str) -> bool:
+    """Only opt into numeric matching if the user has typed a dose and its unit."""
+    return _STRENGTH.search(unicodedata.normalize("NFKC", value).casefold()) is not None
+
+
+def prescription_text(value: str) -> str:
+    """Protect strengths in mixed prescription text without requiring complete dates or IDs."""
+    text = unicodedata.normalize("NFKC", value).casefold()
+    text = _GROUPED.sub(lambda match: match[0].replace(",", ""), text)
+
+    def mark(match):
+        number, unit = match.groups()
+        # NUL is not accepted from a search client. Never equate two different units.
+        return "\x00" + _decimal("0" + number if number.startswith(".") else number) + unit
+
+    return _STRENGTH.sub(mark, text)
 
 
 def _text_key(text: str) -> str:

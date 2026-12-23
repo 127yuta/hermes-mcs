@@ -293,6 +293,14 @@ async function checkSummaryScreen() {
     assert.equal(searchState({source: "background", subject: "family"}), "家族");
     assert.equal(searchState({source: "background", subject: "unspecified"}), "本人か家族か未判定");
     assert.equal(searchState({source: "background", subject: "constructor"}), "対象未確認");
+    // A prescription can contain more than one strength. Highlight complete numbers
+    // in their original spelling, even when the user typed a space or a trailing zero.
+    const prescription = {source: "prescriptions", title: "合成15mg・別の2.5mg・合成５．０ｍｇ・別の5mg/10mL",
+      excerpt: "9.5mg　５．０ｍｇ", prescription_id: 92, patient_id: 1};
+    for (const terms of [["5mg"], ["5", "mg"], ["5.00mg"]]) {
+      const row = run("searchHitRow")(prescription, terms, () => {});
+      assert.deepEqual(row.querySelectorAll("mark").map(mark => mark.textContent), ["５．０ｍｇ", "5mg", "５．０ｍｇ"]);
+    }
     sandbox.searchAnswer = searched({items: [], truncated: true, scan_interrupted: true,
       coverage: {range_complete: false, scan_interrupted: true}});
     await searchBox.querySelector("form").onsubmit({preventDefault() {}});

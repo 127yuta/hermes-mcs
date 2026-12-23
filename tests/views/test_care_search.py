@@ -400,6 +400,36 @@ class SearchReadTest(unittest.TestCase):
         self.assertNotIn("左見本町", str(patients))
         self.assertIn("左見本町", str(self.read("見本町", "group=profiles")))
 
+    def test_prescription_strengths_preserve_decimal_and_unit_boundaries(self):
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        self.server.homecare = directory / "strengths.db"
+        strengths = ("15mg", "2.5mg", "0.5mg", "5.0mg", "５ｍｇ", "5mg/10mL", "50mg", "5μg", "1005mg")
+        with closing(kit.connect(self.server.homecare)) as db:
+            self.actor = kit.first_staff(db)["staff_id"]
+            patient = kit.patient(db, self.actor, name="合成 左", kana="ゴウセイ ヒダリ")["patient_id"]
+            for strength in strengths:
+                pharmacy_prescriptions.create(db, {
+                    "patient_id": patient, "issued_on": "2026-11-08", "institution": "見本処方元",
+                    "note": "見本の別表記 1,005mg" if strength == "1005mg" else "",
+                    "lines": [line("合成錠" + strength, days=7)]}, actor=self.actor)
+
+        def titles(term):
+            result = self.read(term, "group=prescriptions&limit=100")
+            self.assertNotIn("\\u0000", json.dumps(result))
+            self.assertNotIn("690000001", str(result))
+            self.assertFalse(result["truncated"])
+            return {row["title"].removeprefix("合成錠") for row in result["items"]}
+
+        for term in ("5mg", "５ ｍｇ", "5.00mg", "ひだり 5mg", "見本処方元 5mg", "2026-11 5mg", "合成錠5mg"):
+            self.assertEqual(titles(term), {"5.0mg", "５ｍｇ", "5mg/10mL"}, term)
+        self.assertEqual(titles("0.5mg"), {"0.5mg"})
+        self.assertEqual(titles("5μg"), {"5μg"})
+        self.assertEqual(titles("5mg/10ml"), {"5mg/10mL"})
+        self.assertEqual(titles("1,005mg"), {"1005mg"})
+        self.assertEqual(titles("1005mg"), {"1005mg"})
+        self.assertEqual(titles("2026-11"), set(strengths))
+        self.assertEqual(titles("みぎ 5mg"), set())
+
     def test_prescription_codes_are_searchable_but_not_quoted_in_the_result(self):
         for query in ("合成薬", "690000001", "ひだり 690000001"):
             page = self.read(query, "group=prescriptions")

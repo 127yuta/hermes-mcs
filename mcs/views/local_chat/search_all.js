@@ -141,12 +141,25 @@ function searchLabelKey(value) {
 }
 // Only text nodes are inserted. Keep the original spelling and offsets through NFKC expansions,
 // half-width voiced kana and supplementary characters. Never interpret a search term as a regexp.
-function searchResultText(value, terms, className, name = false) {
+function searchResultText(value, terms, className, name = false, medicine = false) {
   const text = String(value || ""), node = el("span", text, className);
-  const key = raw => name ? searchLabelKey(raw).replace(/[ぁ-ゖ]/gu, c => String.fromCodePoint(c.codePointAt(0) + 96)) : searchLabelKey(raw);
+  const key = raw => {
+    let s = searchLabelKey(raw);
+    if (name) s = s.replace(/[ぁ-ゖ]/gu, c => String.fromCodePoint(c.codePointAt(0) + 96));
+    if (medicine) s = s.replace(/(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+/gu, token => {
+      const n = token.replaceAll(",", "").replace(/^\./u, "0.");
+      return "\0" + (n.includes(".") ? n.replace(/0+$/u, "").replace(/\.$/u, "") : n) + "\0";
+    });
+    return s;
+  };
   let folded = "";
   const offsets = [];
-  for (const {0: chunk, index} of text.matchAll(/.[\p{M}ﾞﾟ]*/gsu)) {
+  // Map the whole written strength to one number. The 5 in a separate 15mg line
+  // of the same prescription must never be highlighted for a 5mg search.
+  const chunks = medicine ?
+    /(?:[0-9０-９]{1,3}(?:[,，][0-9０-９]{3})+|[0-9０-９]+)(?:[.．][0-9０-９]+)?|[.．][0-9０-９]+|.[\p{M}ﾞﾟ]*/gsu :
+    /.[\p{M}ﾞﾟ]*/gsu;
+  for (const {0: chunk, index} of text.matchAll(chunks)) {
     const part = key(chunk);
     folded += part;
     for (let i = 0; i < part.length; ++i) offsets.push([index, index + chunk.length]);
@@ -453,14 +466,16 @@ function searchHitRow(item, terms, follow) {
       row.setAttribute("aria-label", [heading, label, date, item.excerpt, "添付の" + item.page + "ページを開く"].join("　"));
     }
   }
-  const headline = el("span", null, "hit-top", searchResultText(heading, terms, "hit-title", true));
+  const medicine = ["drugs", "adopted", "prescriptions"].includes(source) && terms.some(term => /\d/u.test(term));
+  const words = medicine ? terms.join(" ").replace(/(\d) (?=mcg|mg|μg|g|ml|%|錠|カプセル|包|滴|単位)/gu, "$1").split(" ") : terms;
+  const headline = el("span", null, "hit-top", searchResultText(heading, words, "hit-title", true, medicine));
   if (stateLabel) headline.append(el("span", stateLabel, "hit-state"));
   const reason = {exact: "完全一致", id: "ID一致", alias: "別名・コード", name: "名前で一致"}[item.reason];
   if (reason) headline.append(el("span", reason, "hit-reason"));
   if (date) headline.append(el("time", date, "hit-date"));
   const content = el("span", null, "hit-content", headline);
   if (label) content.append(searchResultText(label, terms, "hit-who", true));
-  if (item.excerpt && item.excerpt !== heading) content.append(searchResultText(item.excerpt, terms, "hit-excerpt"));
+  if (item.excerpt && item.excerpt !== heading) content.append(searchResultText(item.excerpt, words, "hit-excerpt", false, medicine));
   row.append(content);
   if (action) row.append(icon("chevron"));
   return el("li", null, "", row);
