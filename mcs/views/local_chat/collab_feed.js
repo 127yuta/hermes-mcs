@@ -685,7 +685,7 @@ function mountCollabFeed(container, section, patient = null) {
     (row.wrap || row.button).remove();
     rows.delete(id);
     pagedIds.delete(id);
-    selectedIds.delete(id);
+    const clearedSelection = selectedIds.delete(id) && !selectedIds.size;
     syncBulkBar();
     openThreads.delete(id);
     if (id === collabState.focusId) setTarget(null);
@@ -694,10 +694,9 @@ function mountCollabFeed(container, section, patient = null) {
       list.classList.remove("feed-reading");
       rows.get(selection)?.button.focus({preventScroll: true});
     } else updatePosition();
-    if (!rows.size) {
-      if (before) load({reset: true});
-      else showEmpty();
-    }
+    if (!rows.size && before) return load({reset: true});
+    if (!rows.size) showEmpty();
+    if (clearedSelection) resumeCollabListRefresh(list);
   }
 
   async function refreshCounts() {

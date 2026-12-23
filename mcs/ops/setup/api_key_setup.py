@@ -138,6 +138,9 @@ def _save(path, updates, expected, *, parent_identity=None, admission=None):
             check()
             if _snapshot(path)[1] != base:
                 raise EnvChangedBeforeReplace('env_changed')
+        # The edit lock serializes cooperating writers. An external edit after
+        # the final snapshot can still be overwritten: atomic_write flushes,
+        # fsyncs and chmods the staged file before an unconditional os.replace.
         safe_io.atomic_write(str(path), write_checked, 0o600, binary=True,
                              tmp_prefix='.env.stage-', makedirs=False)
         check(replaced=True)
