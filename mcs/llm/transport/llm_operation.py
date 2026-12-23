@@ -55,20 +55,35 @@ def leftover(root=None) -> str | None:
     return None
 
 
+def check_directory(root):
+    """Require a real directory owned by this user and not writable by others."""
+    info = os.stat(root, follow_symlinks=False)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+        raise ValueError("llm_operation_unverifiable")
+    return info
+
+
 def hold(root=None, wait_s=0) -> int | None:
     """Take the operation lock and return its descriptor, or None on a host without the directory.
 
     Raises OperationRefused. The mode becomes 0600 only once the lock is ours: earlier versions created
     the file with the umask, and a child that is handed the lock accepts exactly 0600."""
     root = Path(ROOT if root is None else root)
-    if not root.is_dir():
-        if os.path.lexists(root):
-            raise OperationRefused("llm_operation_unverifiable")
-        return None
     path = root / "operation"
     fd = None
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        try:
+            directory = check_directory(root)
+        except FileNotFoundError:
+            return None
+        parent = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            if not os.path.samestat(directory, os.fstat(parent)):
+                raise ValueError("llm_operation_unverifiable")
+            fd = os.open("operation", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+                         0o600, dir_fd=parent)
+        finally:
+            os.close(parent)
         _own_lock_file(fd, path)
         deadline = time.monotonic() + wait_s
         while True:
@@ -79,6 +94,8 @@ def hold(root=None, wait_s=0) -> int | None:
                 if time.monotonic() >= deadline:
                     raise OperationRefused("llm_operation_busy") from None
                 time.sleep(POLL_S)
+        if not os.path.samestat(directory, check_directory(root)):
+            raise ValueError("llm_operation_unverifiable")
         os.fchmod(fd, 0o600)
         _own_lock_file(fd, path)
         held, fd = fd, None

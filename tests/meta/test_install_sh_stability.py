@@ -60,7 +60,7 @@ def test_explicit_recovery_selection_checked_when_recovery_skipped(tmp_path, mod
     assert list(home.iterdir()) == []
 
 
-@pytest.mark.parametrize("trouble", ["held", "restore.json", "link"])
+@pytest.mark.parametrize("trouble", ["held", "restore.json", "link", "folder_link", "shared_folder"])
 def test_an_install_during_a_model_operation_changes_nothing(installed_world, trouble):
     """A comparison or switch owns the AI server; without --no-llm the install would stop it."""
     home, hermes_home, stub_root, env = installed_world
@@ -69,6 +69,11 @@ def test_an_install_during_a_model_operation_changes_nothing(installed_world, tr
     lock = root / "operation"
     if trouble == "link":
         lock.symlink_to(home / "elsewhere")
+    elif trouble == "folder_link":
+        root.rename(home / "other")
+        root.symlink_to(home / "other")
+    elif trouble == "shared_folder":
+        root.chmod(0o770)
     elif trouble != "held":
         (root / trouble).write_text("{}")
     config = home / ".mcs/config.json"
@@ -77,12 +82,14 @@ def test_an_install_during_a_model_operation_changes_nothing(installed_world, tr
     def state():
         return config.read_bytes(), {p.name: p.read_bytes() for p in agents.iterdir()}
     before, done = state(), len(_calls(stub_root))
-    with open(os.devnull if trouble == "link" else lock, "ab") as holder:
+    with open(os.devnull if trouble in ("link", "folder_link", "shared_folder") else lock, "ab") as holder:
         if trouble == "held":
             fcntl.flock(holder, fcntl.LOCK_EX)
         refused = _run(env, hermes_home)
         assert refused.returncode != 0 and "ローカルAI" in refused.stderr, refused.stdout + refused.stderr
         assert state() == before and not (home / "elsewhere").exists()
+        if trouble in ("folder_link", "shared_folder"):
+            assert not lock.exists()
         assert not [call for call in _calls(stub_root)[done:]
                     if call.startswith(("brew ", "uv ", "git clone", "launchctl boot", "launchctl kick"))]
         apart = _run_reinstall(env, hermes_home, "--no-llm", "--no-plugin", "--no-services")

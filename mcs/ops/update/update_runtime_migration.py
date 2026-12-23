@@ -156,6 +156,7 @@ def _model_operation(raw):
             if not raw.isascii() or not raw.isdecimal() or int(raw) < 3:
                 raise ValueError("model_lock_missing")
             fd = int(raw)
+            llm_operation.check_directory(llm_operation.ROOT)
             _verify_inherited_lock(fd, llm_operation.ROOT / "operation")
     except llm_operation.OperationRefused as refusal:
         raise UpdateError(f"install_failed: {refusal}") from None

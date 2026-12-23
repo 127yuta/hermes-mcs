@@ -171,7 +171,7 @@ def test_llama_restart_falls_back_to_loaded_repo_label(tmp_path):
 
 
 @pytest.mark.parametrize("pending", [False, True], ids=["restart", "not_loaded"])
-@pytest.mark.parametrize("trouble", ["held", "restore.json", "pending", "operation"])
+@pytest.mark.parametrize("trouble", ["held", "restore.json", "pending", "operation", "folder_link", "shared_folder"])
 def test_llama_restart_leaves_a_model_operation_alone(tmp_path, trouble, pending):
     """A comparison owns the server from its first check until the first model is back."""
     import fcntl
@@ -180,6 +180,11 @@ def test_llama_restart_leaves_a_model_operation_alone(tmp_path, trouble, pending
     lock = root / "operation"
     if trouble == "operation":                  # not a file this script may lock
         lock.symlink_to(tmp_path / "elsewhere")
+    elif trouble == "folder_link":
+        root.rename(tmp_path / "other")
+        root.symlink_to(tmp_path / "other")
+    elif trouble == "shared_folder":
+        root.chmod(0o770)
     elif trouble != "held":
         (root / trouble).write_text("{}")
     launchctl = "exit 0\n"
@@ -187,7 +192,7 @@ def test_llama_restart_leaves_a_model_operation_alone(tmp_path, trouble, pending
         _reload_marker(tmp_path).write_bytes(b"synthetic-model")
         _published_plist(tmp_path)
         launchctl = "exit 113\n"
-    with open(os.devnull if trouble == "operation" else lock, "ab") as holder:
+    with open(os.devnull if trouble in ("operation", "folder_link", "shared_folder") else lock, "ab") as holder:
         if trouble == "held":
             fcntl.flock(holder, fcntl.LOCK_EX)
         proc, log = _llama_restart(tmp_path, launchctl)
@@ -196,6 +201,8 @@ def test_llama_restart_leaves_a_model_operation_alone(tmp_path, trouble, pending
     arguments = (tmp_path / "stub/launchctl.args").read_text()
     assert not {"kickstart", "bootout", "bootstrap"} & set(arguments.split())
     assert not (tmp_path / "elsewhere").exists()
+    if trouble in ("folder_link", "shared_folder"):
+        assert not lock.exists()
 
 
 def test_llama_restart_takes_the_model_lock_and_leaves_it_free(tmp_path):

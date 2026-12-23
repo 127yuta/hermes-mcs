@@ -202,7 +202,7 @@ def test_the_model_lock_goes_to_the_installer(children, held_update_lock, monkey
     assert children == [(True, 2)]
 
 
-@pytest.mark.parametrize("handed", ["none", "text", "unlocked", "readable", "closed"])
+@pytest.mark.parametrize("handed", ["none", "text", "unlocked", "readable", "closed", "shared_folder"])
 def test_an_installer_without_a_proven_model_lock_is_not_started(children, held_update_lock, monkeypatch, handed):
     path = llm_operation.ROOT / "operation"
     fd = llm_operation.hold()
@@ -211,6 +211,8 @@ def test_an_installer_without_a_proven_model_lock_is_not_started(children, held_
         fd = os.open(path, os.O_WRONLY)
     elif handed == "readable":
         path.chmod(0o644)
+    elif handed == "shared_folder":
+        path.parent.chmod(0o770)
     values = {"text": "x", "closed": "987654"}
     if handed != "none":                                    # "none": someone else holds it
         monkeypatch.setenv(llm_operation.FD_ENV, values.get(handed, str(fd)))

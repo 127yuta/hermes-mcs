@@ -669,8 +669,10 @@ EOF
         if [ "$SKIP_LLM" -eq 1 ]; then return 0; fi
         if [ ! -e "$_model_dir" ] && [ ! -L "$_model_dir" ]; then
             [ "$REPAIR_LLM" -eq 0 ] || no_model_record
+            [ -z "${MCS_LLM_OPERATION_FD:-}" ] || die "ローカルAIの排他制御フォルダーを確認できません。更新ツールから再導入してください"
             return 0
         fi
+        [ ! -L "$_model_dir" ] && _safe_dir "$_model_dir" || _unsafe_dir "ローカルAIの切替フォルダー"
         _model_lock="$_model_dir/operation"
         _model_fd="${MCS_LLM_OPERATION_FD:-}"
         _model_borrowed=1
@@ -700,6 +702,9 @@ EOF
 # mcs-installer-model-operation
 import fcntl, os, stat, sys, time
 def mine(fd, path):
+    directory = os.stat(os.path.dirname(path), follow_symlinks=False)
+    if not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.getuid() or directory.st_mode & 0o022:
+        raise ValueError
     held, named = os.fstat(fd), os.stat(path, follow_symlinks=False)
     if (not stat.S_ISREG(held.st_mode) or held.st_uid != os.getuid() or held.st_nlink != 1
             or (held.st_dev, held.st_ino) != (named.st_dev, named.st_ino)):
@@ -741,7 +746,7 @@ if os.path.lexists(os.path.join(root, "pending")): raise SystemExit(77)
         case "$_model_status" in
             0) ;;
             75) die "ローカルAIの比較・切替が進行中です。終わってから再実行してください" ;;
-            76) die "ローカルAIの比較が途中で止まった記録があります。ケアボードの「ローカルAI」か python3 $(shell_quote "$REPO/mcs/llm/transport/llm_switch.py") recover で元のモデルに復旧してから再実行してください。Qwen のモデルや起動設定も壊れている場合は ./install.sh --repair-llm で直せます。復旧できない場合は、記録とモデルのファイルを消さずに担当者へ連絡してください" ;;
+            76) die "ローカルAIの比較が途中で止まった記録があります。ケアボードの「LLM稼働状況」で「元のモデルに復旧」を選ぶか、python3 $(shell_quote "$REPO/mcs/llm/transport/llm_switch.py") recover で元のモデルに復旧してから再実行してください。Qwen のモデルや起動設定も壊れている場合は ./install.sh --repair-llm で直せます。復旧できない場合は、記録とモデルのファイルを消さずに担当者へ連絡してください" ;;
             77)
                 # Repairing Qwen's launch definition is the way out when returning to Qwen itself fails.
                 # The lock is held and the record stays until llm_switch.py confirms Qwen.
