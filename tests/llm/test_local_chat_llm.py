@@ -111,6 +111,21 @@ def test_review_and_scope_follow_send_configuration():
     assert report["state"] == "no_scope" and report["providers"] == []
 
 
+def test_preview_respects_zero_limits_backlog_only_and_continuing_contexts():
+    review = {"state": "not_required", "auto_enable": True}
+    both = set(cloud.PROVIDERS)
+    stopped = cloud.destinations({"cloud_llm": {"daily_cost_limit_usd": 0}}, both, review, NOW)
+    assert stopped["state"] == "zero_cap" and not stopped["providers"]
+    budgets = {"anthropic": {"daily_cost_limit_usd": 1, "monthly_cost_limit_usd": 3},
+               "openai": {"daily_cost_limit_usd": 0, "monthly_cost_limit_usd": 1}}
+    cfg = {"cloud_llm": {"provider_budgets": budgets, "routes": ["reextract", "semantic_backlog"]},
+           "semantic": {"judge": "local"}}
+    preview = cloud.destinations(cfg, both, review, NOW)
+    assert preview["providers"] == ["anthropic"] and preview["routes"] == ["reextract"]
+    pinned = cloud.destinations({"cloud_llm": {"provider": "anthropic"}}, both, review, NOW)
+    assert pinned["providers"] == ["anthropic"] and pinned["continuing"] == ["openai"]
+
+
 @pytest.mark.parametrize("denied", ["room", "readonly", "viewer", "staff", "home", "snapshot", "log", "audit", "query"])
 def test_office_gate_precedes_reads(office, denied, monkeypatch):
     h, _, root = office

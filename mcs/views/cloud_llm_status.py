@@ -13,6 +13,36 @@ from stats_math import finite_number
 PROVIDERS = provider_registry.CLOUD_PROVIDERS
 
 
+def transfer_plan(cfg, settings, key_present, transfer_status, *, local_judge, now=None):
+    """The same scope, spending and route preview for terminal setup and the office screen."""
+    scopes = settings["project_ids"]
+    count = None if scopes is None else len(set(scopes) - set(settings["exclude_project_ids"]))
+    active = settings["mode"] in ("on", "shadow") and key_present(settings["provider"])
+    period = cloud_policy.setting_block_reason(settings, now=now)
+    stop = period if period in ("expired", "window_history_unverified") else None
+    if not stop and any(settings[key] == 0 for key in
+                        ("daily_cost_limit_usd", "monthly_cost_limit_usd", "daily_request_budget", "window_budget_usd")):
+        stop = "zero_cap"
+
+    def funded(name):
+        caps = settings["provider_budgets"].get(name, {})
+        return key_present(name) and all(limit > 0 for limit in caps.values())
+
+    planned = active and not stop and count != 0
+    offered = cloud_policy.offered_providers(cfg, funded, transfer_status) if planned else ()
+    context = planned and "patient_context" in settings["routes"]
+    continuing = []
+    if context and settings["mode"] == "on":
+        continuing = [name for name in PROVIDERS if name not in offered and
+                      cloud_policy.provider_permitted(settings, name, funded, transfer_status())]
+    backlog = [route for route, window, local in (
+        ("reextract", cloud_policy.reextract_backlog_window, False),
+        ("semantic_backlog", cloud_policy.semantic_backlog_window, local_judge))
+        if settings["mode"] == "on" and offered and not local and route in settings["routes"] and window(cfg, now=now)]
+    return {"period": period, "stop": stop, "active": active, "planned": planned, "context": context,
+            "offered": offered, "continuing": continuing, "backlog": backlog, "count": count}
+
+
 def destinations(cfg, present, review, now):
     """Describe configuration for new MCS work. This never overrides send-time admission."""
     if cfg is None:
@@ -21,13 +51,10 @@ def destinations(cfg, present, review, now):
     settings, errors, held = cloud_policy.select_settings(cfg, keyed, lambda: review)
     if errors or cfg.get("provider_unavailable"):
         return None
-    offered = cloud_policy.offered_providers(cfg, keyed, lambda: review)
+    plan = transfer_plan(cfg, settings, keyed, lambda: review, local_judge=cloud_policy.semantic_kept_local(cfg), now=now)
     mode = settings["mode"]
-    scope = settings["project_ids"]
     excluded = set(settings["exclude_project_ids"])
-    count = None if scope is None else len(set(scope) - excluded)
-    window = cloud_policy.setting_block_reason(settings, now=now)
-    active = mode in ("on", "shadow")
+    routes = (["patient_context"] if plan["context"] else []) + plan["backlog"]
     if held:
         state = "review"
     elif mode == "dry_run":
@@ -36,16 +63,21 @@ def destinations(cfg, present, review, now):
         state = "off"
     elif not present:
         state = "no_key"
-    elif not offered or not active:
+    elif not plan["active"]:
         state = "unavailable"
-    elif window:
-        state = window
-    elif count == 0 or not settings["routes"]:
+    elif plan["stop"]:
+        state = plan["stop"]
+    elif not routes:
         state = "no_scope"
+    elif not plan["offered"]:
+        state = "unavailable"
+    elif plan["period"] == "not_started":
+        state = "not_started"
     else:
         state = mode
-    return {"state": state, "providers": list(offered) if state in ("on", "shadow") else [],
-            "scope_count": count, "excluded_count": len(excluded),
+    return {"state": state, "providers": list(plan["offered"]) if routes else [],
+            "continuing": plan["continuing"], "routes": routes, "provider_budgets": settings["provider_budgets"],
+            "scope_count": plan["count"], "excluded_count": len(excluded),
             "daily_usd": settings["daily_cost_limit_usd"], "monthly_usd": settings["monthly_cost_limit_usd"],
             "window_usd": settings["window_budget_usd"], "daily_requests": settings["daily_request_budget"]}
 

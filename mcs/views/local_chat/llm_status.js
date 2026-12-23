@@ -5,6 +5,7 @@ const LLM_PROVIDERS = new Map([["anthropic", "Anthropic"], ["openai", "OpenAI"]]
 const LLM_CLOUD_STATES = new Map([
   ["on", "送信対象あり"], ["shadow", "並行評価"], ["off", "設定で停止"], ["dry_run", "試算のみ"],
   ["no_key", "キー未登録"], ["no_scope", "対象なし"], ["review", "施設確認が必要"],
+  ["zero_cap", "上限が0のため停止"],
   ["expired", "対象期間終了"], ["not_started", "対象期間前"], ["window_history_unverified", "費用履歴の確認が必要"],
   ["unavailable", "送信先なし"],
 ]);
@@ -56,11 +57,16 @@ function llmPolicySummary(policy) {
   const rows = [];
   if (!LLM_CLOUD_STATES.has(policy?.state)) return readProblem("クラウドLLMの送信設定を取得できませんでした。");
   const targets = policy.providers.map(name => LLM_PROVIDERS.get(name)).filter(Boolean);
+  const continuing = (policy.continuing || []).map(name => LLM_PROVIDERS.get(name)).filter(Boolean);
   rows.push(["MCSの新規処理", [LLM_CLOUD_STATES.get(policy.state), ...targets].join(" ・ ")]);
-  if (targets.length) {
+  if (continuing.length) rows.push(["継続中の患者文脈の送信先候補", continuing.join(" ・ ")]);
+  if (targets.length || continuing.length) {
     const scope = policy.scope_count == null ? "全部屋" + (policy.excluded_count ? "から" + policy.excluded_count + "室を除外" : "")
       : policy.scope_count + "室を指定";
     rows.push(["設定上の範囲", scope]);
+    const routeLabels = new Map([["patient_context", "患者コンテキスト"], ["reextract", "過去の投稿の再解析"],
+      ["semantic_backlog", "意味解析の未処理分"]]);
+    if (targets.length) rows.push(["新規処理の用途", (policy.routes || []).map(key => routeLabels.get(key)).filter(Boolean).join("・")]);
   }
   const caps = [];
   for (const [key, label] of [["daily_usd", "日"], ["monthly_usd", "月"], ["window_usd", "期間"]]) {
@@ -68,6 +74,10 @@ function llmPolicySummary(policy) {
   }
   if (Number.isSafeInteger(policy.daily_requests)) caps.push("日 " + policy.daily_requests + "件");
   if (caps.length) rows.push(["共通の上限", el("div", null, "llm-limits", ...caps.map(t => el("span", t)))]);
+  for (const [name, label] of LLM_PROVIDERS) {
+    const budget = policy.provider_budgets?.[name];
+    if (budget) rows.push([label + "の上限", "日 " + budget.daily_cost_limit_usd + " USD・月 " + budget.monthly_cost_limit_usd + " USD"]);
+  }
   return kv(rows);
 }
 
