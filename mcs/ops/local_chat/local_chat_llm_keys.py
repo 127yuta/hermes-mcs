@@ -174,7 +174,7 @@ def _save(handler, root, body, key):
     parent, base = item.base
     try:
         api_key_setup._save(root / ".env", {key: value}, base, parent_identity=parent, admission=admitted)
-    except api_key_setup.EnvChangedBeforeReplace:
+    except (api_key_setup.EnvChangedBeforeReplace, api_key_setup.EnvLockError):
         state = "rejected"
     except _STORAGE_ERRORS:
         # An error after atomic replacement is possible. Do not invite a second submission.
