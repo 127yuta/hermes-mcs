@@ -1,4 +1,4 @@
-"""v3 health報告・status DTO・legacy抑止 (M8/W14) を合成store+fake depsで検証。
+"""v3 health報告・status DTO (M8/W14) を合成store+fake depsで検証。
 
 実network/processは使わない。VERIFIED到達はruntime proof試験と同じfake面。
 """
@@ -157,7 +157,7 @@ def test_health_status_unreadable_on_corrupt(store):
     assert health.health_status(store)['state'] == 'unreadable'
 
 
-# --- status DTO / legacy抑止 ----------------------------------------------------
+# --- status DTO ----------------------------------------------------
 
 def test_status_dto_uninitialized_and_idle(store):
     # file不在 → uninitialized
@@ -182,15 +182,9 @@ def test_status_dto_never_renders_unknown_as_ok(store):
     assert status_mod._UNKNOWN_PHASES == frozenset({'UNKNOWN'})
 
 
-def test_legacy_auto_blocked(store):
-    # file不在 → False
-    assert status_mod.legacy_auto_blocked(store) is False
-    # v3 owner state存在 → True
-    ot.seed(store)
-    assert status_mod.legacy_auto_blocked(store) is True
-    # 破損 → True(fail-closed)
+def test_status_dto_unreadable_on_corrupt(store):
     store.write('release-owner.json', {'schema_version': 'bogus'})
-    assert status_mod.legacy_auto_blocked(store) is True
+    assert status_mod.status_dto(store)['state'] == 'unreadable'
 
 
 def test_status_dto_at_root_resolution(tmp_path):

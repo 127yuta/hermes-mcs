@@ -1,12 +1,9 @@
-"""v3 status/doctor表示とlegacy auto抑止 (M8/W14)。
+"""v3 status/doctor表示 (M8/W14)。
 
 update_cli/doctor/schedulerが使う固定DTOをowner正本から組み立てる。
 表示はallowlist構築のみ — 生exception・絶対path・hostname・原logを出さない
 (03_CONTRACTS: 外部用DTOはallowlistから新たに構築)。UNKNOWN/DEFERRED/
 HELD/unresolvedは正常表示へ変換しない。
-
-legacy_auto_blocked: v3 owner stateが存在する(または読めない)限り
-legacy auto更新経路を抑止する。file不在=未移行でのみFalse。
 """
 import os
 import time
@@ -103,31 +100,3 @@ def status_dto_at(state_root):
             return status_dto(store)
     except Exception:
         return base
-
-
-def legacy_auto_blocked_at(state_root) -> bool:
-    """legacy_auto_blocked for a control root path: an absent root is unmigrated, an unopenable one blocks."""
-    if state_root is None or not os.path.isdir(state_root):
-        return False
-    try:
-        from adapters.sdc.storage import Store
-        with Store(state_root) as store:
-            return legacy_auto_blocked(store)
-    except Exception:
-        return True
-
-
-def legacy_auto_blocked(store):
-    """legacy auto更新を抑止すべきか。v3 owner stateの存在=抑止。
-
-    - file不在 → False(未移行、legacy経路は従来どおり)
-    - parse可能なv3 owner state → True(v3 protocolが更新を所有)
-    - 読取/parse失敗 → True(fail-closed: 状態不明でlegacyを開かない)
-    """
-    try:
-        if store.read(OWNER_NAME) is None:
-            return False
-        auto_state.load(store)
-    except Exception:
-        return True
-    return True
