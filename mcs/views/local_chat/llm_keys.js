@@ -94,6 +94,7 @@ function llmKeyControls({selected, load, update}) {
           if (ticket) {
             show("今回の保存結果を確認しています…");
             reply = await post("result", {ticket});
+            if (current() && reply.status === 403) return refused(reply);
           } else {
             show("登録状況と送信先を確認しています…");
             const preview = await post("preview", {});

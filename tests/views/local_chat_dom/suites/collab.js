@@ -2227,6 +2227,21 @@ async function checkTenantCollabAndNotifications() {
     await tick();
     assert.match(content(filtersInUse), /古い順/);
     assert.match(content(panelView.querySelector(".load-more")), /続きの通知を表示/);
+    // The browser can return focus to body after either disabling the button or
+    // leaving a second control. Only the first case should focus the appended card.
+    for (const moved of [false, true]) {
+      const firstNew = new Element("button");
+      const more = run("notificationMoreButton")("oldest", async () => {
+        if (moved) listeners.focusin.at(-1)({type: "focusin", target: search});
+        document.activeElement = document.body;
+        return firstNew;
+      });
+      panelView.append(more, firstNew);
+      more.focus();
+      await more.onclick();
+      assert.equal(document.activeElement, moved ? document.body : firstNew);
+      more.remove(); firstNew.remove();
+    }
     findBtn(filtersInUse, "絞り込みを解除").onclick();
     await tick();
     assert.ok(filtersInUse.hidden && !readAll.hidden && !readAll.disabled);

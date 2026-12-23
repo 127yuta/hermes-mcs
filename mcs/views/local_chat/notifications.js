@@ -1549,11 +1549,16 @@ function notificationMoreButton(sort, load) {
   const button = el("button", null, "load-more", el("span", label), {type: "button"});
   button.onclick = async () => {
     if (button.disabled || !button.isConnected) return;
-    const focused = document.activeElement === button;
-    setButtonBusy(button, true, "読み込み中…");
-    const next = await load({append: true, moreBtn: button});
-    if (button.isConnected) setButtonBusy(button, false);
-    if (!focused || (document.activeElement !== button && document.activeElement !== document.body)) return;
+    const finishFocus = document.activeElement === button && watchActionFocus(button);
+    let next, follow;
+    try {
+      setButtonBusy(button, true, "読み込み中…");
+      next = await load({append: true, moreBtn: button});
+    } finally {
+      follow = finishFocus && finishFocus();
+      if (button.isConnected && button.onclick) setButtonBusy(button, false);
+    }
+    if (!follow || !button.onclick) return;
     const target = next || button;
     if (target.isConnected) target.focus();
   };
