@@ -735,6 +735,16 @@ async function checkReviewFixes() {
   panel.getBoundingClientRect = () => ({top: 380 - page.scrollTop});
   run("showPanelStart()");
   assert.equal(page.scrollTop, 224);
+  // A short panel must start below the site toolbar as well as the name and tabs.
+  const site = byId("site-header");
+  site.offsetHeight = 52;
+  document.body.classList.add("pin-site");
+  run("showPanelStart()");
+  assert.equal(page.scrollTop, 172);
+  run("showLatestPost()");
+  assert.equal(page.scrollTop, 352);
+  document.body.classList.remove("pin-site");
+  delete site.offsetHeight;
   controls.classList.remove("pinned");
   run("showPanelStart()");
   assert.equal(page.scrollTop, 280);

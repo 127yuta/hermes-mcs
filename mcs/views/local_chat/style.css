@@ -318,6 +318,8 @@ button.chip:hover { filter: brightness(.96); }
   font-size: var(--fs-sm); font-weight: 650; color: white; background: var(--nav-hover);
 }
 .bar-search .icon { color: var(--nav-light); }
+/* Toggling 検索 / 再検索 must not wrap the operator onto a new row. */
+.bar-search span { min-inline-size: 3em; }
 .bar-search[data-resume] { box-shadow: inset 0 0 0 2px var(--nav-light); }
 .bar-search:is(:hover, :active, :focus-visible) { background: var(--nav-light); color: #0c403a; }
 .bar-search:is(:hover, :active, :focus-visible) .icon { color: currentColor; }
@@ -329,7 +331,7 @@ button.chip:hover { filter: brightness(.96); }
   .bar-search { gap: 4px; padding-inline: 7px; }
 }
 @media (max-width: 699px) {
-  .bar-search { flex-direction: column; gap: 2px; padding: 3px 6px; font-size: var(--fs-xs); }
+  .bar-search { flex-direction: column; gap: 2px; padding: 3px 4px; font-size: var(--fs-xs); }
   .bar-search .icon { width: 18px; height: 18px; }
 }
 .hc-create {
@@ -628,6 +630,7 @@ body:has([aria-modal="true"]) { overflow: hidden; }
 }
 @media (max-width: 899px) {
   :root { --control: 44px; }
+  .app-bar { flex-wrap: wrap; container: app-bar / inline-size; }
   .app-bar .hc-scope { position: relative; }
   .app-bar .hc-scope > span:first-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .app-bar .scope-choice { flex: 0 1 auto; min-width: 6rem; max-width: 12rem; }
@@ -692,10 +695,10 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   .read-page[data-view="mcs"] :is(.page-sub, .patient-context) { max-height: none; overflow: visible; }
   :root:has(> .read-page[data-view="mcs"]) { scroll-padding-block-start: var(--patient-heading); }
   .read-page[data-view="mcs"] #detail * { scroll-margin-block: 10px; }
-  /* Touch tablets (boot.js): the navigation and bell stay above the name. */
-  .read-page[data-view="mcs"].pin-site #site-header { position: sticky; top: 0; z-index: 11; }
-  .read-page[data-view="mcs"].pin-site .page-head { top: var(--head-top); }
 }
+/* boot.js reserves room for the toolbar only while it fits above the name. */
+.read-page[data-view="mcs"].pin-site #site-header { position: sticky; top: 0; z-index: 11; }
+.read-page[data-view="mcs"].pin-site .page-head { top: var(--head-top); }
 @media (min-width: 900px) and (min-height: 601px) {
   .read-page[data-view="mcs"] :is(.side-status, .detail.open:not([aria-modal])) {
     max-height: calc(100dvh - var(--patient-heading)); position: sticky; top: var(--patient-heading);
@@ -748,7 +751,7 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   .app-bar:has(#hc-tools:not([hidden])) .brand span { display: none; }
   .brand-mark { width: 26px; height: 26px; }
   .brand { font-size: var(--fs); gap: 6px; }
-  .app-bar { justify-content: space-between; flex-wrap: wrap; padding-block: 2px; min-height: 48px; container: app-bar / inline-size; }
+  .app-bar { justify-content: space-between; padding-block: 2px; min-height: 48px; }
   .hc-account { margin-left: auto; }
   .hc-account-summary { max-width: min(11rem, 44vw); }
   .app-bar .hc-scope-bar { flex: 1 1 0; min-width: 5.5rem; }

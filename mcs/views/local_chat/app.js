@@ -1187,7 +1187,8 @@ const mcsRoomLink = url => {const link = externalLink(url, "MCSで開く ↗", "
 function patientHeadingHeight() {
   const bar = $("view-bar"), sub = $("page-sub");
   if (sub.classList.contains("pinned")) return parseFloat(getComputedStyle(sub).top) + sub.offsetHeight;
-  return $("page-head").getBoundingClientRect().height + (bar.classList.contains("pinned") ? bar.offsetHeight : 0);
+  const site = document.body.classList.contains("pin-site") ? $("site-header").offsetHeight : 0;
+  return site + $("page-head").getBoundingClientRect().height + (bar.classList.contains("pinned") ? bar.offsetHeight : 0);
 }
 function readingEdge(scroll) {
   if (scroll !== $("timeline-panel")) return patientHeadingHeight();

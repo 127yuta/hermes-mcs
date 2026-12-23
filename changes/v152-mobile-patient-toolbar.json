@@ -1,0 +1,20 @@
+{
+  "category": "changed",
+  "title": "スマホで患者の記録を読みながら全体検索や連絡・タスクを開けます",
+  "summary": "スマホで患者のMCS画面をスクロールしても、本文を読む広さが十分なときは上部の「検索」「連絡」「タスク」が残ります。選んだ患者だけを調べるボタンは「投稿検索」に変わります。",
+  "upgrade": "更新後にケアボードを開き直してください。追加の設定は不要です。",
+  "details": [
+    "画面が低いときや文字を大きくしたときは、本文の広さに応じて上部のボタンも一緒にスクロールします。",
+    "「検索」が「再検索」に変わったときに操作者の欄が次の行に移る問題と、タブレットで開いた記録の先頭が隠れる問題を修正しました。",
+    "連絡・タスクの作成ボタンはスマホだけに追加しています。パソコンの作成方法や、利用できる人の範囲は変わりません。"
+  ],
+  "refs": [
+    "docs/guides/LOCAL_CHAT.md",
+    "mcs/views/local_chat/app.js",
+    "mcs/views/local_chat/boot.js",
+    "mcs/views/local_chat/index.html",
+    "mcs/views/local_chat/style.css",
+    "mcs/views/local_chat/mcs.css",
+    "tests/views/local_chat_dom/suites/timeline_detail.js"
+  ]
+}

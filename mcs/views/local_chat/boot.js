@@ -191,11 +191,15 @@ if (globalThis.ResizeObserver) {
     const measured = blocks.map(node => node === blocks[1] ? Math.max(node.offsetHeight, node.scrollHeight || 0) : node.offsetHeight);
     const room = innerHeight - measured.reduce((sum, height) => sum + height, 0);
     const flow = reading && (compact || innerHeight <= 600 || touchTablet?.matches || room < 16 * font);
-    // A tablet's navigation and bell sit above the name, so they stay too. On a
-    // touch screen, the record tabs and search stay below the name.
-    const site = $("site-header").offsetHeight, stuck = flow && touchTablet?.matches ? site : 0;
-    const controls = reading && (compact || stuck) ? bar : tabs && (compact || innerHeight <= 600) ? sub : null;
+    // On phones keep search and compose within reach only if at least half the
+    // visible screen is left for the record. Count both rows of a wrapped header.
+    const site = $("site-header").offsetHeight, tablet = touchTablet?.matches;
+    const controls = reading && (compact || tablet) ? bar : tabs && (compact || innerHeight <= 600) ? sub : null;
     const height = controls ? controls.offsetHeight - prefix : 0;
+    const viewport = globalThis.visualViewport;
+    const visible = viewport?.scale === 1 ? Math.min(innerHeight, viewport.height) : innerHeight;
+    const fits = compact && visible - site - heading - height - navHeight >= Math.max(16 * font, visible / 2);
+    const stuck = flow && (tablet || fits) ? site : 0;
     const pinned = height && innerHeight - Math.max(navHeight, stuck) - heading - height >= Math.max(144, 6 * font) ? controls : null;
     const rootStyle = document.documentElement.style;
     const setHeight = (name, value) => {
@@ -207,7 +211,9 @@ if (globalThis.ResizeObserver) {
     setHeight("--head-top", stuck);
     setHeight("--name-height", stuck + heading);
     setHeight("--patient-heading", stuck + heading + (pinned ? height : 0));
-    body.classList.toggle("pin-site", Boolean(stuck));
+    if (body.classList.contains("pin-site") !== Boolean(stuck)) {
+      keepReadingPosition(() => body.classList.toggle("pin-site", Boolean(stuck)));
+    }
     setHeight("--patient-tabs-prefix", prefix);
     const toolsHeight = body.dataset.directory && (directoryTools.offsetHeight || patientForm.offsetHeight);
     const pinTools = toolsHeight && innerHeight - navHeight - heading - toolsHeight >= Math.max(160, 8 * font);
@@ -265,6 +271,8 @@ if (globalThis.ResizeObserver) {
     headingText.observe($(id), {childList: true});
   }
   window.addEventListener("resize", () => {resizing = true; scheduleFit();});
+  // An on-screen keyboard can shrink only the visual viewport.
+  globalThis.visualViewport?.addEventListener("resize", scheduleFit);
 }
 function clearSearchError(input = $("message-search")) {
   if (input.getAttribute("aria-invalid") === "true") {
