@@ -56,7 +56,8 @@ function settingControl(key, meta, disabled) {
 }
 
 function readSettingControl(control, meta) {
-  if (meta.invalid && control.value === "" && !control.validity?.badInput) return {ok: true, unchanged: true};
+  if (control.validity?.badInput) return {ok: false, message: meta.format === "date" ? "日付を最後まで入力してください。" : "数値を最後まで入力してください。"};
+  if (meta.invalid && control.value === "") return {ok: true, unchanged: true};
   if (meta.type === "bool") return {ok: true, value: meta.invalid ? control.value === "true" : Boolean(control.checked)};
   if (meta.type === "int" || meta.type === "number") {
     const raw = control.value.trim();
@@ -191,7 +192,7 @@ function settingsHistoryCard(initial, settings, current) {
   return card("設定の変更履歴", [box], {wide: true});
 }
 
-async function showOfficeSettings() {
+async function showOfficeSettings(savedKey = null) {
   const current = hcScreen(); closeDetail(); markPatient(null);
   shell.heading("事業所の設定", "事業所全体で使う設定の確認・変更と変更履歴");
   officeLoading("settings");
@@ -207,9 +208,12 @@ async function showOfficeSettings() {
   const isAdmin = hc.resident ? hc.staffAdmin === true : staffCanManage();
   const history = isAdmin ? null : {admin_required: true};
   const settings = data.settings;
-  const reload = () => leaveEditors(form, () => showOfficeSettings());
+  let written = null;
+  const reload = () => leaveEditors(form, () => showOfficeSettings(written));
   const actions = recordActions("事業所の設定", reload);
-  const form = el("form", null, "settings-form", actions.box);
+  const form = el("form", null, "settings-form", actions.box, {noValidate: true});
+  const jump = el("button", null, "text-button form-problem-jump", {type: "button", hidden: true});
+  const problems = formProblems(form, jump);
   const controls = new Map();
 
   const intro = el("div", null, "settings-intro");
@@ -249,6 +253,7 @@ async function showOfficeSettings() {
         unset.oninput = () => {
           if (unset.checked) {
             control.value = "";
+            problems.unmark(control);
             control.setCustomValidity?.("");
           }
         };
@@ -274,7 +279,9 @@ async function showOfficeSettings() {
       if (meta.description) notes.push(meta.description);
       if (residentBlocked && isAdmin) notes.push(HC_ERRORS.resident_required);
       notes.push(key === TASK_DUE_SETTING ? "未設定の場合は作成日が期限です。" : `既定値: ${formatSettingValue(meta.default, meta)}`);
-      row.append(el("p", notes.join(" / "), "hc-quiet"));
+      const hint = el("p", notes.join(" / "), "hc-quiet", {id: `${control.id}-hint`});
+      control.setAttribute("aria-describedby", hint.id);
+      row.append(hint);
       list.append(row);
     }
     cards.push(card(SETTING_MODULE_LABELS[mod] || mod, [list], {wide: true}));
@@ -282,15 +289,19 @@ async function showOfficeSettings() {
 
   const saveBtn = el("button", "変更を確認して保存", "button button-primary", {type: "submit", disabled: true});
   const resetBtn = el("button", "入力を元に戻す", "button", {type: "button", disabled: true});
-  const formBar = el("div", null, "hc-actions settings-actions", saveBtn, resetBtn);
-  actions.controls.append(intro, ...cards, ...(isAdmin ? [formBar] : []));
+  const feedback = el("p", null, "state-note", {role: "status", tabIndex: -1});
+  const formBar = el("div", null, "hc-actions settings-actions", feedback, jump, saveBtn, resetBtn);
+  actions.controls.append(intro, problems.summary, ...cards, ...(isAdmin ? [formBar] : []));
 
   const resetGuard = guardForm(form, "事業所の設定", dirty => {
+    feedback.textContent = "";
     saveBtn.disabled = !dirty;
     resetBtn.disabled = !dirty;
   });
 
   resetBtn.onclick = () => {
+    const first = changedField.get(form);
+    problems.clear();
     for (const {control, meta, unset} of controls.values()) {
       if (unset) unset.checked = false;
       if (meta.invalid) control.value = "";
@@ -301,34 +312,41 @@ async function showOfficeSettings() {
     resetGuard.compare();
     mapSettings?.sync();
     actions.message.textContent = "";
+    if (first?.isConnected) {
+      first.focus({preventScroll: true});
+      first.scrollIntoView({block: "center", inline: "nearest"});
+    }
   };
 
-  form.onsubmit = event => {
+  form.onsubmit = async event => {
     event.preventDefault();
-    if (!isAdmin) return;
+    if (!isAdmin || actions.controls.disabled) return;
+    feedback.textContent = "";
     const changes = [];
     const diffFields = [];
+    const errors = [];
     for (const [key, {control, meta, editable, unset}] of controls) {
       if (!editable) continue;
       control.setCustomValidity?.("");
       const clearing = unset?.checked && control.value === "";
       const parsed = clearing ? {ok: true, value: meta.nullable ? null : ""} : readSettingControl(control, meta);
-      if (!parsed.ok) {
-        control.setCustomValidity?.(parsed.message);
-        control.reportValidity?.();
-        control.focus();
-        return;
+      if (!parsed.ok || control.checkValidity?.() === false) {
+        if (!parsed.ok) control.setCustomValidity?.(parsed.message);
+        errors.push({input: control, prefix: meta.label + "\n", text: parsed.message || control.validationMessage || "入力を確認してください。"});
+        continue;
       }
       if (clearing || (!parsed.unchanged && parsed.value !== meta.value)) {
         changes.push({key, value: parsed.value, expected_version: meta.version});
         diffFields.push([meta.label, `${meta.invalid ? "無効な設定" : formatSettingValue(meta.value, meta)} → ${formatSettingValue(parsed.value, meta)}`]);
       }
     }
+    if (problems.show(errors)) return;
     if (!changes.length) {
-      actions.message.textContent = "変更された設定はありません。";
+      feedback.textContent = "変更された設定はありません。";
+      feedback.focus();
       return;
     }
-    actions.submit({
+    await actions.submit({
       op: "settings.update",
       body: reason => ({changes, reason}),
       verify: result => Array.isArray(result?.updated) && result.updated.length === changes.length &&
@@ -342,8 +360,15 @@ async function showOfficeSettings() {
         accept: `${changes.length}件の設定を保存`,
       },
       saved: `${changes.length}件の事業所設定を保存しました。`,
-      clearDraft: () => resetGuard(),
+      // Keep recoverable errors by the editing controls. An unknown outcome uses the locked read-back action.
+      failure: error => {
+        if (error.code === "outcome_unknown") return error.message;
+        feedback.textContent = error.message;
+        return "";
+      },
+      clearDraft: () => {written = changes[0].key; resetGuard();},
     });
+    if (current() && feedback.textContent && document.activeElement === document.body) feedback.focus();
   };
 
   const sections = [form, settingsHistoryCard(history, settings, current)];
@@ -358,6 +383,21 @@ async function showOfficeSettings() {
     controls.has("core.office.lat") && controls.has("core.office.lon") ? mapDownloadSettings(current, controls) : null;
   if (mapSettings) sections.unshift(mapSettings.box);
   hcMain(officePage("settings", ...sections));
+  const notice = savedKey && hc.page?.querySelector(".hc-notice");
+  if (notice && hc.notice?.tone === "done") {
+    const item = controls.get(savedKey);
+    if (item?.editable) {
+      const back = el("button", "保存した項目へ", "text-button", {type: "button",
+        "aria-label": `保存した項目へ　${item.meta.label}`, onclick: () => {
+          item.control.focus({preventScroll: true});
+          item.control.scrollIntoView({block: "center", inline: "nearest"});
+        }});
+      notice.classList.add("settings-saved");
+      notice.querySelector("button").before(back);
+    }
+    notice.tabIndex = -1;
+    if (document.activeElement === document.body) notice.focus();
+  }
   return reload;
 }
 

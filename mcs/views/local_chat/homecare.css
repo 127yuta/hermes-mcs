@@ -398,6 +398,30 @@
 .settings-input :is(input[type="text"], textarea) { width: 100%; }
 .settings-input input[type="checkbox"] { width: 24px; height: 24px; }
 .settings-input input[type="number"] { width: 9em; }
+.settings-input .field-problem { display: block; margin-block-start: 4px; color: var(--danger); }
+.settings-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; justify-content: flex-end;
+  padding: 8px; margin-block: 10px; background: var(--bg); border-block-start: 1px solid var(--line); }
+.settings-actions button { min-height: 44px; white-space: normal; }
+.settings-actions .state-note { margin: 0; flex-basis: 100%; color: var(--danger); }
+.settings-actions .state-note:empty { display: none; }
+.settings-actions .form-problem-jump { margin-inline-end: auto; }
+.settings-saved.hc-notice { flex-wrap: wrap; gap: 0 10px; padding-block: 4px; }
+.settings-saved.hc-notice > span { flex: 1 0 min(100%, 18rem); }
+.settings-saved.hc-notice .text-button { min-height: 44px; }
+.settings-form .form-problems .text-button { min-height: 44px; }
+@media (min-height: 531px) {
+  .settings-form :is(input, select, textarea, .form-problems) { scroll-margin-block-end: 7.5rem; }
+  .settings-form[data-unsaved] :is(.record-actions:enabled .settings-actions, .record-actions:disabled + .record-result) {
+    position: sticky; bottom: var(--settings-bottom, 0); z-index: 3;
+  }
+}
+@media (max-width: 460px) {
+  .settings-saved.hc-notice > span { flex-basis: 100%; padding-top: 6px; }
+  .settings-form .form-problems .text-button { white-space: pre-line; }
+  .settings-actions { justify-content: center; padding-inline: 4px; }
+  .settings-actions .form-problem-jump { flex-basis: 100%; justify-content: flex-start; }
+  .settings-actions .button { flex: 1 1 auto; padding-inline: 8px; }
+}
 @container (min-width: 620px) {
   .settings-row { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); column-gap: 20px; }
   .settings-input { grid-column: 2; grid-row: 1 / 3; align-self: center; }
@@ -1288,7 +1312,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .hc-check span { order: 1; }
 .hc-field input[type="checkbox"] { width: 24px; height: 24px; }
 .hc-checks label, .hc-check { min-height: var(--control); cursor: pointer; }
-.hc-field.invalid input, .hc-field.invalid select, .hc-field.invalid textarea { border-color: #c4554a; background: #fff6f5; }
+:is(.hc-field, .settings-input).invalid :is(input, select, textarea) { border-color: #c4554a; background: #fff6f5; }
 .hc-field.invalid span, .hc-field.invalid legend { color: var(--danger); }
 .hc-form > .button { justify-self: start; grid-column: 1 / -1; padding: 7px 22px; }
 .hc-form > .state-note { grid-column: 1 / -1; margin: 0; color: var(--danger); }
@@ -1343,7 +1367,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
   position: sticky; bottom: 0; z-index: 3; border-top: 1px solid var(--line); background: var(--bg);
 }
 .patient-create-actions .button { padding-inline: 22px; }
-.patient-create-actions .form-problem-jump {
+:is(.patient-create-actions, .settings-actions) .form-problem-jump {
   color: var(--danger); text-decoration: underline; text-underline-offset: .2em; overflow-wrap: anywhere;
 }
 .patient-create-actions .state-note { margin: 0; flex: 1 1 10em; color: var(--danger); }
@@ -1353,6 +1377,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .patient-create :is(input, textarea, select, summary) { scroll-margin-block-end: 70px; }
 @media (max-width: 699px), (max-width: 899px) and (max-height: 600px) {
   .patient-create-actions { bottom: var(--mobile-nav-height); }
+  .settings-form { --settings-bottom: var(--mobile-nav-height); }
 }
 @media (max-height: 530px) {
   .patient-create-actions { position: static; }

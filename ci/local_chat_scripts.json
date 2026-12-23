@@ -2337,6 +2337,8 @@
      "syncStampControls"
     ],
     "record_forms.js": [
+     "changedField",
+     "formProblems",
      "guardForm",
      "leaveEditors",
      "newRequestKey",

@@ -103,7 +103,9 @@ function guardForm(form, label, onChange = null) {
     delete form.dataset.unsaved;
   };
   const compare = () => {
-    const changed = inputs().filter(input => initial.has(input) ? initial.get(input) !== value(input) : value(input));
+    // Partial numbers and dates can have visible input while the DOM still reports an empty value.
+    const changed = inputs().filter(input => input.validity?.badInput ||
+      (initial.has(input) ? initial.get(input) !== value(input) : value(input)));
     const first = changed.find(input => !input.disabled && !input.closest("[hidden]")) || changed[0];
     trackEditor(form, Boolean(first), label);
     onChange?.(Boolean(first));
