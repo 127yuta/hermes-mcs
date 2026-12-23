@@ -93,9 +93,12 @@ def test_promote_rescan_tx_invalidates_only_matching_source_key(monkeypatch, led
     assert meta_a.get("invalidated") is True
     assert meta_b.get("invalidated") is False
     saved, = db.execute("SELECT * FROM artifacts WHERE kind=?", (inference_baseline.SCAN,))
-    assert json.loads(saved["meta"])["artifact_id"] == active_id
-    assert json.loads(saved["meta"])["meta"] == original["meta"]
-    for field in ("project_id", "message_id", "created_at", "content", "model"):
+    envelope = json.loads(saved["meta"])
+    assert envelope["artifact_id"] == active_id
+    assert envelope["meta"] == original["meta"]
+    # The column dates the copy itself; the first result's time stays with its identity.
+    assert envelope["created_at"] == original["created_at"]
+    for field in ("project_id", "message_id", "content", "model"):
         assert saved[field] == original[field]
 
 
