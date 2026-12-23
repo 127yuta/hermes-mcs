@@ -388,6 +388,9 @@ hc.modules.pharmacy = {
     coverage.dataset.registerSection = "coverage";
     const notes = pharmacyFollowup(patientId, current, previsit.refresh, readPart);
     const carePlans = pharmacyPlans(patientId, current, readPart);
+    notes[0].dataset.registerSection = "records";
+    notes[1].dataset.registerSection = "reports";
+    carePlans.dataset.registerSection = "plans";
     const cooperation = coopPatientSection(patientId, current, readPart);
     return [previsit.node, prescriptions, cooperation, coverage, requirements.node, ...notes, carePlans];
   },

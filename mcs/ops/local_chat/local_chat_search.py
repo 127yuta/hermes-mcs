@@ -78,7 +78,7 @@ def grouped(server, query, headers, *, user, projects, patients):
                         visible_post=snapshot.visible_post if snapshot else None).run()
             except (OSError, sqlite3.Error):
                 missing.append("ledger")
-            if actor is None:
+            if actor is None and results.group == "all":
                 meta["operator_required"] = True
         if snapshot and read_snapshot:
             try:

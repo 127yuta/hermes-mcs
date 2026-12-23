@@ -174,6 +174,12 @@ async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null, signal =
     if (ifNoneMatch) fetchOpts.headers = {"If-None-Match": ifNoneMatch};
     if (signal) fetchOpts.signal = signal;
   }
+  if (kind === "search-all" && params.has("group")) {
+    // Never place a care-board query in the URL, the service's access record or a referrer.
+    params.delete("q");
+    fetchOpts ||= {};
+    fetchOpts.headers = {...fetchOpts.headers, "X-MCS-Search": encodeURIComponent(values.q)};
+  }
   try {reply = await workspaceFetch(`api/${kind}?${params}`, fetchOpts);}
   catch (err) {
     if (err?.name === "AbortError" || err?.name === "TimeoutError") throw err;

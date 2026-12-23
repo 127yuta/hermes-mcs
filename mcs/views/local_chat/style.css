@@ -312,6 +312,25 @@ button.chip:hover { filter: brightness(.96); }
 .local-badge::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: #65e3be; }
 .hc-tools[hidden] ~ .local-badge { margin-left: auto; }
 .hc-tools { display: contents; }
+.bar-search {
+  display: inline-flex; align-items: center; justify-content: center; flex: none; gap: 7px;
+  min-width: 44px; min-height: 44px; padding: 5px 12px; border-radius: 8px;
+  font-size: var(--fs-sm); font-weight: 650; color: white; background: var(--nav-hover);
+}
+.bar-search .icon { color: var(--nav-light); }
+.bar-search:is(:hover, :active, :focus-visible) { background: var(--nav-light); color: #0c403a; }
+.bar-search:is(:hover, :active, :focus-visible) .icon { color: currentColor; }
+@media (min-width: 900px) and (max-width: 1199px) {
+  .bar-search { padding: 5px; }
+  .bar-search span { display: none; }
+}
+@media (max-width: 899px) {
+  .bar-search { gap: 4px; padding-inline: 7px; }
+}
+@media (max-width: 699px) {
+  .bar-search { flex-direction: column; gap: 2px; padding: 3px 6px; font-size: var(--fs-xs); }
+  .bar-search .icon { width: 18px; height: 18px; }
+}
 .hc-create {
   display: none; align-items: stretch; flex: none; border-radius: 8px;
   background: var(--nav-hover); color: white; box-shadow: inset 0 0 0 1px #75b9ad;
@@ -822,13 +841,21 @@ body:has([aria-modal="true"]) { overflow: hidden; }
 @media (max-width: 479px) {
   .app-bar .hc-create button { padding-inline: 5px; }
   .app-bar .scope-icon, .app-bar .account-chevron { display: none; }
-  .app-bar #hc-account-name { display: block; }
+  .app-bar #hc-account-name {
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+    white-space: normal; word-break: keep-all; overflow-wrap: anywhere; line-height: 1.2; text-wrap: balance;
+  }
   .app-bar .hc-account-summary { max-width: min(30vw, 100%); }
 }
-@container app-bar (max-width: 19rem) {
+@container app-bar (min-width: 21.51rem) and (max-width: 24rem) {
+  .app-bar:has(.hc-create:not([hidden])) .hc-account-summary { justify-content: center; text-align: center; }
+  .app-bar:has(.hc-create:not([hidden])) .hc-account-summary .icon { display: none; }
+}
+@container app-bar (max-width: 21.5rem) {
   .app-bar .hc-create { flex-basis: 50%; }
   .app-bar .hc-create button { flex: 1; }
   .app-bar #hc-scope-bar, .app-bar #hc-account { flex: 1 1 47%; min-width: 0; max-width: none; }
+  .app-bar #hc-scope-bar, .app-bar #hc-scope-bar .scope-choice { align-self: stretch; }
   .app-bar #hc-scope-bar .scope-choice, .app-bar #hc-account .hc-account-summary { width: 100%; max-width: none; }
   .app-bar #hc-account-name { margin-right: auto; }
 }

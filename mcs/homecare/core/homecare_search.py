@@ -82,12 +82,12 @@ class LedgerSearch:
             self._profile(row, "注意事項", row["caution_note"])
         for row in self.patient_rows("patient_keypersons", "x.name, x.relation, x.phone, x.note, x.updated_at",
                                      where="x.active=1"):
-            self._profile(row, "キーパーソン", row["name"], row["relation"], row["phone"], row["note"])
+            self._profile(row, "キーパーソン", row["name"], row["relation"], row["phone"], row["note"], section="keypersons")
         for row in self.patient_rows("patient_allergies", "x.cause,x.symptom,x.timing,x.note,x.updated_at",
                                      where="x.active=1"):
-            self._profile(row, "アレルギー・副作用", row["cause"], row["symptom"], row["timing"], row["note"])
+            self._profile(row, "アレルギー・副作用", row["cause"], row["symptom"], row["timing"], row["note"], section="allergies")
         for row in self.patient_rows("patient_conditions", "x.name,x.note,x.ended_on,x.updated_at"):
-            self._profile(row, "病名の記録" if not row["ended_on"] else "病名の記録（終了）", row["name"], row["note"])
+            self._profile(row, "病名の記録" if not row["ended_on"] else "病名の記録（終了）", row["name"], row["note"], section="conditions")
         for row in self.patient_rows("patient_profiles", "x.values_json, p.updated_at"):
             try:
                 answers = json.loads(row["values_json"])
@@ -103,9 +103,9 @@ class LedgerSearch:
                 choices = field.get("options")
                 values = value if isinstance(value, list) else [value]
                 self._profile(row, field["label"], *(choices.get(v) if choices else v for v in values
-                                                     if isinstance(v, str)))
+                                                     if isinstance(v, str)), section="profile")
 
-    def _profile(self, row, title, *parts):
+    def _profile(self, row, title, *parts, section="basic"):
         # A name lookup alone must not spill every contact, address and questionnaire response.
         text = _text(*parts)
         if not text:
@@ -113,7 +113,7 @@ class LedgerSearch:
         query = self.results.query
         match = query.match(title, text, names=(row["patient_name"], row["patient_kana"]))
         if match and match[1] != "name":
-            self.results.keep("profiles", match, title=title, text=text, at=row["updated_at"],
+            self.results.keep("profiles", match, title=title, text=text, at=row["updated_at"], section=section,
                               patient_id=row["patient_id"], patient_name=row["patient_name"])
 
     def contacts(self):
@@ -132,7 +132,7 @@ class LedgerSearch:
             if self.projects is not None and row["project_id"] not in self.projects:
                 continue
             self.patient_item("contacts", row, row["name"], row["profession"], row["organization"],
-                              at=row["linked_at"], project_id=row["project_id"], section="team")
+                              at=row["linked_at"], project_id=row["project_id"], section="organizations")
         for row in self.patient_rows(
                 "patient_residencies", "x.room_label,x.started_on,x.ended_on,x.note,f.name,u.name AS unit_name",
                 join="JOIN facilities f ON f.facility_id=x.facility_id "

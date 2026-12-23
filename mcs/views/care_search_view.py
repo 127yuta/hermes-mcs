@@ -78,6 +78,8 @@ class SnapshotSearch:
                                          project_id=item["project_id"], message_id=item["message_id"],
                                          patient_name=item["name"])
                 for item in (summary.get("morning_brief") or {}).get("rows", []):
+                    if item.get("message_id") and not self.visible_post(item["project_id"], item["message_id"]):
+                        continue
                     self.results.add("summaries", title="朝の確認事項", text=item.get("reason"),
                                      names=(item["name"],), at=summary["slot"], project_id=item["project_id"],
                                      message_id=item.get("message_id"), patient_name=item["name"])
@@ -98,7 +100,7 @@ class SnapshotSearch:
                     continue
                 self.results.add("followups", title=row["title"], text=row["reason"], at=row["last_seen_at"],
                                  names=(row["patient_name"],), patient_name=row["patient_name"],
-                                 project_id=row["project_id"], item_id=row["item_id"])
+                                 project_id=row["project_id"], item_id=row["item_id"], message_id=row["message_id"])
             cursor = page.get("next_cursor")
             if not cursor:
                 break

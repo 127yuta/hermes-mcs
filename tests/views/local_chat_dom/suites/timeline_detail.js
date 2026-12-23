@@ -827,6 +827,9 @@ async function checkReviewFixes() {
   assert.equal(byId("sidebar")["aria-modal"], undefined);
   assert.equal(byId("patients-toggle")["aria-expanded"], "false");
   assert.equal(document.activeElement, byId("close-detail"), "the sheet hands focus back to its opener");
+  const insideDialog = {key: "Escape", target: {closest: selector => selector === "dialog[open]"}};
+  listeners.keydown.forEach(handler => handler(insideDialog));
+  assert.equal(byId("detail").classList.contains("open"), true, "Escape closes only the dialog above a detail");
   listeners.keydown.forEach(handler => handler({key: "Escape"}));
   assert.equal(byId("detail").classList.contains("open"), false);
   assert.equal(document.activeElement, opener, "the detail hands focus back to its opener");

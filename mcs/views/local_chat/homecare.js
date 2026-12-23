@@ -530,6 +530,9 @@ function officeReadProblem(key) {
 
 function showOffice(options = {}) {
   hc.officeSection = officeSection(options.section);
+  if (hc.officeSection === "staff" && (options.organization || options.staff)) {
+    return showStaff(options.organization ? "organizations" : "staff", options.organization || options.staff);
+  }
   return OFFICE_SECTIONS.get(hc.officeSection)[1]();
 }
 
@@ -1944,6 +1947,14 @@ function registerView(patientId, data, current) {
   basic.dataset.registerSection = "basic";
   team.dataset.registerSection = "team";
   organizations.dataset.registerSection = "organizations";
+  keypersonBody.dataset.registerSection = "keypersons";
+  conditionBody.dataset.registerSection = "conditions";
+  allergyBody.dataset.registerSection = "allergies";
+  absences.dataset.registerSection = "absence";
+  preferences.dataset.registerSection = "preference";
+  externalVisits.dataset.registerSection = "external";
+  meetings.dataset.registerSection = "meetings";
+  visits.card.dataset.registerSection = "visits";
   return registerIndex([
     ["本人・連携", [basic, keypersonBody, team, organizations, link]],
     ["療養・生活", [conditionBody, allergyBody, absences, preferences]],
@@ -2073,7 +2084,7 @@ const pickList = pairs => {const select = el("select"); for (const [value, text]
 
 hcScreens.register("patients", {label: "患者", order: 40, show: options => showPatientsScreen(options), available: () => true,
   listKind: () => hc.enabled ? "unified" : "mcs"});
-hcScreens.register("facilities", {label: "施設", order: 60, navGroup: "care", show: () => showFacilities(), available: () => hc.enabled, listKind: "hc"});
+hcScreens.register("facilities", {label: "施設", order: 60, navGroup: "care", show: ({facility} = {}) => showFacilities(facility), available: () => hc.enabled, listKind: "hc"});
 hcScreens.register("visits", {label: "訪問", order: 50, show: options => showDay(options.date || hc.day || siteToday()),
   available: () => hc.enabled, listKind: "hc"});
 hcScreens.register("office", {label: "事業所", order: 80, navGroup: "office", show: showOffice, available: () => hc.enabled});
@@ -2273,6 +2284,7 @@ function accountDisplayName() {
 }
 
 function updateAccountMenu() {
+  checkCareSearchScope();
   const account = $("hc-account");
   if (!account) return;
   const viewer = $("viewer-tools") && !$("viewer-tools").hidden;
@@ -2537,6 +2549,7 @@ function installScope(scope, resolved) {
     hc.assignmentRevision = (hc.assignmentRevision || 0) + 1;
   }
   hc.scope = scope; hc.scopeResolved = resolved;
+  checkCareSearchScope();
   // The chat deck drops every patient's reading state, closed columns and saved posts.
   if (typeof chatCheckEpoch === "function") chatCheckEpoch();
   select.value = scope;
@@ -3227,6 +3240,7 @@ async function loadNotification(item) {
 // A notification opened in the current tab, or Back to its previous screen, only
 // changes the fragment. Our own replaceState calls never emit hashchange.
 function watchScreenLinks() {
+  installCareSearch();
   globalThis.addEventListener?.("hashchange", event => {
     if (event.newURL === location.href) restoreScreenFromHash({sameTab: true}).catch(fail);
   });

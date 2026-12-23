@@ -71,6 +71,7 @@
   <script src="pharmacy_reports.js" defer></script>
   <script src="pharmacy_cooperation.js" defer></script>
   <script src="pharmacy.js" defer></script>
+  <script src="search_all.js" defer></script>
   <script src="summary.js" defer></script>
   <script src="notifications.js" defer></script>
   <script src="collab.js" defer></script>
@@ -124,6 +125,10 @@
         </svg>
         <span>ケアボード</span>
       </a>
+      <button type="button" id="open-search-all" class="bar-search" hidden aria-label="全体検索" aria-haspopup="dialog"
+              aria-keyshortcuts="Control+k Meta+k" title="全体検索（⌘K / Ctrl+K）">
+        <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span>検索</span>
+      </button>
       <div id="hc-tools" class="hc-tools" hidden>
         <nav id="hc-modes" class="hc-modes" aria-label="主な画面"></nav>
         <div id="hc-create" class="hc-create" role="group" aria-label="事業所内の新規作成" hidden>

@@ -116,12 +116,14 @@ function staffForm(person, refresh, first = false) {
   return box;
 }
 
-function showStaff(initialView = "staff") {
+function showStaff(initialView = "staff", revealId = null) {
   const current = hcScreen(); closeDetail(); markPatient(null);
   const first = !hc.staff.length;
   shell.heading(first ? "職員の初回登録" : "職員", first ? "事業所の管理者を登録します" : "職員の資格・権限・当番・関係機関");
   const root = el("section", null, "staff-directory");
   const directory = {query: "", status: "all", view: "staff", organizations: {}};
+  if (initialView === "organizations") directory.organizations.revealId = revealId;
+  else if (revealId) hc.openStaffId = directory.revealId = revealId;
   let request = 0;
   const refresh = async (id, task = "profile") => {
     const turn = ++request;
@@ -158,6 +160,11 @@ function showStaff(initialView = "staff") {
   if (first) root.append(staffForm(null, saved => refresh(saved.staff_id), true));
   else renderStaffWorkspace(root, initialView, "profile", refresh, current, directory);
   hcMain(officePage("staff", root));
+  if (revealId && initialView === "staff") {
+    const heading = root.querySelector(".staff-entry[open] > summary");
+    heading?.focus({preventScroll: true});
+    heading?.scrollIntoView({block: "center"});
+  }
 }
 
 function renderStaffWorkspace(root, view, task, refresh, current, directory) {
@@ -175,7 +182,9 @@ function renderStaffWorkspace(root, view, task, refresh, current, directory) {
   root.replaceChildren(strip, content);
   restoreTabs(strip);
   if (activeView === "organizations") {
-    renderOrganizationDirectory(content, current, directory.organizations);
+    const reveal = directory.organizations.revealId;
+    delete directory.organizations.revealId;
+    renderOrganizationDirectory(content, current, directory.organizations, reveal, Boolean(reveal));
   } else if (activeView === "audit") {
     renderAuditLog(content, current);
   } else {

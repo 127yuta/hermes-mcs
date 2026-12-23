@@ -38,7 +38,7 @@ $("board-expand").onclick = () => {
 };
 document.addEventListener("keydown", event => {
   if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
-  if (event.target.closest("dialog[open]")) return;
+  if (event.target?.closest?.("dialog[open]")) return;
   if (helpSequence && document.querySelector(".help-bubble:popover-open")) return;
   if ([closeOtherMenu(true), closeAccountMenu(true), closeViewerMenu(true)].some(Boolean)) return;
   if (compactHeader?.matches && $("message-form").contains(event.target)) {setSearchOpen(false); $("toggle-search").focus(); return;}
@@ -49,7 +49,7 @@ document.addEventListener("keydown", event => {
   } else if ($("detail").classList.contains("open")) closeDetailByReader();
   else if (typeof chatEscape === "function" && chatEscape(event)) return;
   else if (document.body.classList.contains("board-reading") && !document.querySelector('dialog[open], [aria-modal="true"]')
-      && !event.target.closest("input, textarea, select, [contenteditable], [role=listbox]")) $("board-expand").click();
+      && !event.target?.closest?.("input, textarea, select, [contenteditable], [role=listbox]")) $("board-expand").click();
 });
 for (const type of ["pointerdown", "focusin"]) document.addEventListener(type, event => {
   if (!event.target.closest(".nav-other")) closeOtherMenu();

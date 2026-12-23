@@ -3013,6 +3013,9 @@
      "hcPost",
      "updateAccountMenu"
     ],
+    "search_all.js": [
+     "checkCareSearchScope"
+    ],
     "collab.js": [
      "collabState"
     ]
@@ -3453,6 +3456,10 @@
      "isSharedPC",
      "signOut",
      "watchResidentSession"
+    ],
+    "search_all.js": [
+     "checkCareSearchScope",
+     "installCareSearch"
     ],
     "notifications.js": [
      "notifState",
@@ -4865,14 +4872,96 @@
    }
   },
   {
+   "name": "search_all.js",
+   "provides": [
+    "CARE_SEARCH_GROUPS",
+    "careSearchGroups",
+    "careSearchScope",
+    "careSearchSection",
+    "checkCareSearchScope",
+    "installCareSearch",
+    "openCareSearch",
+    "searchCoverageText",
+    "searchHitAction",
+    "searchHitDate",
+    "searchHitRow",
+    "searchHitState",
+    "searchLabelKey",
+    "searchReadingNotes",
+    "searchResultGroup",
+    "searchResultSummary",
+    "searchResultText",
+    "searchScreenLinks",
+    "validSearchPage"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "$",
+     "bindDebouncedSearch",
+     "el",
+     "fail",
+     "fitReviewViewport",
+     "icon",
+     "postTime",
+     "readProblem",
+     "sectionRuntime"
+    ],
+    "app.js": [
+     "api",
+     "channelIds",
+     "currentChannel",
+     "focusSearchTarget",
+     "markBody",
+     "scopeParams",
+     "state"
+    ],
+    "panels.js": [
+     "showView"
+    ],
+    "ops.js": [
+     "openRequestsPanel",
+     "opsAvailable",
+     "requestStatusLabel"
+    ],
+    "record_forms.js": [
+     "hasEditors",
+     "leaveEditors"
+    ],
+    "resident_session.js": [
+     "closingSession"
+    ],
+    "homecare.js": [
+     "OFFICE_SECTIONS",
+     "PATIENT_STATUS",
+     "VISIT_STATUS",
+     "hc",
+     "hcScreens",
+     "officeSection",
+     "openLinkedMessage",
+     "openLinkedPatient",
+     "openPatient",
+     "pickList",
+     "scopeAllowsPatient",
+     "scopeAllowsProject",
+     "scopeLabel",
+     "setScreen"
+    ],
+    "pharmacy_cooperation.js": [
+     "COOP_CASE_STATUS"
+    ],
+    "collab.js": [
+     "TASK_STATUSES"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "summary.js",
    "provides": [
     "SUMMARY_TONES",
     "appendSummarySlots",
     "morningBrief",
     "renderSummaryDrugSearch",
-    "renderSummarySearchAll",
-    "searchCoverageText",
     "showSummaries",
     "summaryBadge",
     "summaryClock",
@@ -4886,7 +4975,6 @@
     "summaryOpen",
     "summaryPane",
     "summaryRow",
-    "summarySearchAllSection",
     "summarySearchSection",
     "summarySlot",
     "summaryWhen"
@@ -4924,6 +5012,9 @@
      "markPatient",
      "openLinkedMessage",
      "openMcs"
+    ],
+    "search_all.js": [
+     "careSearchSection"
     ]
    },
    "needs_at_load": {
