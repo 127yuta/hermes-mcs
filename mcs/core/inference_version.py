@@ -39,8 +39,15 @@ def is_current(meta: object, *, target: str = CURRENT_VERSION) -> bool:
     return read_version(meta) == _target_version(target)
 
 
-def valid_meta_pred(meta_column: str = 'a.meta') -> str:
-    """Accept canonical public-version syntax, with only an absent key meaning legacy."""
+def valid_meta_pred(meta_column: str = 'a.meta', *, flat: bool = False) -> str:
+    """Accept canonical public-version syntax, with only an absent key meaning legacy.
+
+    ``flat`` keeps the lazy JSON guards in a single CASE for predicates that run inside
+    nested QC probes, where repeated CASE levels exhaust the stack of older SQLite parsers.
+    Both forms accept the same metadata. The default text is part of the semantic candidate
+    fingerprint (semantic_job_audit embeds it in a constant), so changing it stops approved
+    installations; fold the two together when MEANING_CONTRACT_VERSION next changes.
+    """
     if not isinstance(meta_column, str) or _COLUMN.fullmatch(meta_column) is None:
         raise ValueError('invalid inference metadata column')
     path = f"'$.{VERSION_KEY}'"
@@ -53,13 +60,14 @@ def valid_meta_pred(meta_column: str = 'a.meta') -> str:
         f"AND {dot}>1 AND {dot}<length({value}) "
         f"AND ({major}='0' OR substr({major},1,1) BETWEEN '1' AND '9') "
         f"AND ({minor}='0' OR substr({minor},1,1) BETWEEN '1' AND '9')")
-    # Keep lazy JSON guards in a single CASE. This predicate also runs inside nested
-    # QC probes, where repeated CASE levels exhaust the stack of older SQLite parsers.
-    return (f'(CASE WHEN json_valid({meta_column}) IS NOT 1 THEN 0 '
-            f"WHEN json_type({meta_column}) IS NOT 'object' THEN 0 "
-            f'WHEN json_type({meta_column},{path}) IS NULL THEN 1 '
-            f"WHEN json_type({meta_column},{path})='text' THEN ({canonical}) "
-            'ELSE 0 END)')
+    version_check = (f'WHEN json_type({meta_column},{path}) IS NULL THEN 1 '
+                     f"WHEN json_type({meta_column},{path})='text' THEN ({canonical}) ELSE 0 END")
+    if flat:
+        return (f'(CASE WHEN json_valid({meta_column}) IS NOT 1 THEN 0 '
+                f"WHEN json_type({meta_column}) IS NOT 'object' THEN 0 {version_check})")
+    return (f'(CASE WHEN json_valid({meta_column}) THEN '
+            f"CASE WHEN json_type({meta_column})='object' THEN "
+            f'CASE {version_check} ELSE 0 END ELSE 0 END)')
 
 
 def current_meta_pred(meta_column: str = 'a.meta', *, target: str = CURRENT_VERSION) -> str:

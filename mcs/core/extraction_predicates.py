@@ -61,7 +61,7 @@ def _source_extract_pred(art: str = "a", msg: str = "m", *,
             f" AND {msg}.body_state IS NOT 'deleted'"
             " AND CASE WHEN " + " AND ".join(guards)
             + " THEN " + " AND ".join(parts) + " ELSE 0 END"
-            + ("" if current_implies_valid else " AND " + valid_meta_pred(f"{art}.meta")))
+            + ("" if current_implies_valid else " AND " + valid_meta_pred(f"{art}.meta", flat=True)))
 
 
 def source_extract_pred(art: str = "a", msg: str = "m", *,
@@ -95,7 +95,7 @@ def _newer_marked_extract(art, msg, inference_target):
         f"THEN json_extract(proof_hold.meta,'$.hash')={msg}.content_hash ELSE 1 END "
         "AND COALESCE(json_extract(proof_hold.meta,'$.invalidated'),0)=0 "
         f"AND ({current_meta_pred('proof_hold.meta', target=inference_target)} "
-        f"OR NOT {valid_meta_pred('proof_hold.meta')}) ELSE "
+        f"OR NOT {valid_meta_pred('proof_hold.meta', flat=True)}) ELSE "
         "(instr(proof_hold.meta,'\"internal_proof_version\"')>0 "
         "OR instr(proof_hold.meta,'\"internal_proof_hash\"')>0 "
         f"OR ({content_marker})) END")

@@ -171,8 +171,9 @@ def test_python_kind_map_rejects_version_drift_without_losing_pending_state():
 def test_valid_version_sql_agrees_with_python_without_promoting_any_version_to_current(db, raw, expected):
     aid = _add(db,'extract_llm')
     db.execute('UPDATE artifacts SET meta=? WHERE artifact_id=?',(raw,aid))
-    value = db.execute('SELECT '+valid_meta_pred()+' FROM artifacts a').fetchone()[0]
-    assert type(value) is int and value==int(expected is not None)
+    for flat in (False, True):
+        value = db.execute('SELECT '+valid_meta_pred(flat=flat)+' FROM artifacts a').fetchone()[0]
+        assert type(value) is int and value==int(expected is not None)
     assert read_version(_decode(raw))==expected
 
 
