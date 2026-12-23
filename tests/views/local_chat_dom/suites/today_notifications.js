@@ -572,7 +572,30 @@ async function checkTodayScreen() {
   const selectedTools = byId("panel-view").querySelector(".today-toolbar").querySelector(".board-options");
   assert.equal(selectedTools.open, true);
   assert.equal(selectedTools.querySelector(".board-tools-state").hidden, false);
-  run('hc.todayKind = ""');
+  const quick = () => byId("panel-view").querySelector(".today-quick");
+  const showKinds = [];
+  sandbox.api = async (kind, params) => {
+    if (kind !== "followups") return {items: []};
+    showKinds.push(params.kinds || "");
+    const urgent = {...item, kind: "urgent", item_id: "e".repeat(32), age_s: 50};
+    return {items: params.kinds ? [urgent] : [urgent, item], counts: {urgent: 1, task: 1}, next_cursor: null};
+  };
+  assert.match(quick().textContent, /緊急の絞り込みを解除/);
+  await quick().onclick();
+  assert.equal(quick().getAttribute("aria-label"), "緊急 1件に絞り込む");
+  assert.equal(byId("panel-view").querySelectorAll(".work-item-head").length, 2);
+  await quick().onclick();
+  assert.equal(document.activeElement, byId("panel-view").querySelector(".today-toolbar").querySelector("h3"));
+  assert.equal(byId("followup-filter").value, "urgent");
+  const only = byId("panel-view").querySelectorAll(".work-item-line");
+  assert.equal(only.length, 1);
+  assert.equal(only[0].querySelector(".chip-urgent").textContent, "緊急");
+  assert.match(content(only[0]), /経過: 1分未満/);
+  await quick().onclick();
+  assert.deepEqual(showKinds, ["", "urgent", ""]);
+  sandbox.api = async () => ({computed: false, counts: {urgent: 1}, items: []});
+  await run("showToday()");
+  assert.ok(quick().hidden, "a missing aggregation never supplies a quick count");
   sandbox.api = async () => ({items: [], next_cursor: null, not_counted: []});
   await run("showToday()");
   assert.match(content(byId("panel-view")), /この条件に合う確認項目は見つかりませんでした。/);
@@ -619,6 +642,14 @@ async function checkTodayScreen() {
   assert.equal(byId("panel-view").querySelector(".today-items").querySelector(".card-actions"), null);
   assert.ok(button(byId("panel-view"), "巡回をはじめる").disabled);
   marksFail = false;
+  const warnings = byId("panel-view").querySelector(".today-read-warnings");
+  assert.match(content(warnings), /確認操作の記録を取得できませんでした/);
+  await button(warnings, "もう一度読み込む").onclick();
+  await tick();
+  const reread = byId("panel-view").querySelector(".today-items");
+  assert.match(content(reread.querySelector(".work-item-state")), /確認済み/);
+  assert.equal(reread.querySelector(".card-actions").querySelector("button").getAttribute("aria-describedby"),
+    reread.querySelector(".work-item-line").id);
   const markedApi = sandbox.api;
   let releaseMarks;
   sandbox.api = async kind => {

@@ -1121,8 +1121,9 @@ def feature_summary(cfg: dict) -> list[str]:
     return lines
 
 
-def _preview_cloud_transfers(cfg, key_presence, transfer_status, local_judge, shown):
+def _preview_cloud_transfers(cfg, key_presence, transfer_status, semantic, shown):
     """Show each new destination and any separate continuation under a patient contract."""
+    import cloud_llm_status
     import cloud_policy
     import cloud_profile_contract
     import external_transfer
@@ -1150,23 +1151,14 @@ def _preview_cloud_transfers(cfg, key_presence, transfer_status, local_judge, sh
     cloud_scope = "全対象" if projects is None else shown(projects)
     if cloud["exclude_project_ids"]:
         cloud_scope += f"（除外 {shown(cloud['exclude_project_ids'])}）"
-    has_targets = projects is None or bool(set(projects) - set(cloud["exclude_project_ids"]))
-    active = cloud["mode"] in ("on", "shadow") and key_present(provider)
-    period = cloud_policy.setting_block_reason(cloud)
-    stopped = {"expired": "送信期間が終了しました",
-               "window_history_unverified": "期間予算の使用額を確認できません"}.get(period)
-    if not stopped and any(cloud[key] == 0 for key in
-                           ("daily_cost_limit_usd", "monthly_cost_limit_usd", "daily_request_budget", "window_budget_usd")):
-        stopped = "費用または要求件数の上限が0です"
-
-    def funded(name):
-        return key_present(name) and all(limit > 0 for limit in budgets.get(name, {}).values())
-
-    planned = active and not stopped and has_targets
-    offered = cloud_policy.offered_providers(cfg, funded, transfer_status) if planned else ()
+    plan = cloud_llm_status.transfer_plan(cfg, cloud, key_present, transfer_status, semantic=semantic)
+    active, period, planned, offered = plan["active"], plan["period"], plan["planned"], plan["offered"]
+    stopped = {"expired": "送信期間が終了しました", "zero_cap": "費用または要求件数の上限が0です",
+               "window_history_unverified": "期間予算の使用額を確認できません"}.get(plan["stop"])
     destinations = "・".join(provider_registry.display_name(name) for name in offered)
-    context = planned and "patient_context" in cloud["routes"]
-    if planned and period == "not_started":
+    context = plan["context"]
+    previous_providers = plan["continuing"] or plan["in_flight_only"]
+    if (planned or previous_providers) and period == "not_started":
         _tell(f"  外部AIの送信期間は {shown(cloud['window_start'])} からです。それまでは送信しません。")
     if context and offered:
         _tell(f"  外部AI追加処理: {cloud['mode']} / 対象 {cloud_scope}。新しく始める患者コンテキストの作成・更新と同じコンテキストの品質修復で、"
@@ -1182,26 +1174,26 @@ def _preview_cloud_transfers(cfg, key_presence, transfer_status, local_judge, sh
               + external_transfer.hold_message(provider_registry.display_name(
                                                    cloud_held, provider_registry.display_name(provider_registry.DEFAULT_PROVIDER)),
                                                transfer_status()))
+    elif plan["in_flight_only"]:
+        _tell(f"  外部AI追加処理: {cloud['mode']} / 選択したサービスのキーを確認できません。"
+              "患者コンテキストの新規処理では送信しません。")
     else:
         reason = ("この設定では外部へ送りません" if cloud["mode"] in ("off", "dry_run")
                   else "選択したサービスのキーを確認できないため、現在は外部へ送りません")
         _tell(f"  外部AI追加処理: {cloud['mode']} / {reason}。")
-    if context and cloud["mode"] == "on":
-        previous = "・".join(provider_registry.display_name(name) for name in provider_registry.CLOUD_PROVIDERS
-                            if name not in offered and cloud_policy.provider_permitted(cloud, name, funded, transfer_status()))
-        if previous:
+    if previous_providers:
+        previous = "・".join(provider_registry.display_name(name) for name in previous_providers)
+        if plan["in_flight_only"]:
+            _tell("  次の処理回でクラウド送信は再開しません。すでに実行中の患者コンテキストに限り、"
+                  f"開始時の提供元が{previous}なら、施設の許可と費用上限の範囲で送信が続く場合があります。"
+                  "送信対象は患者名を含む投稿本文と参考文脈です。匿名化は行いません。")
+        else:
             _tell(f"  処理途中の患者コンテキストは、開始時の提供元が{previous}なら、施設の許可と費用上限の範囲で、"
                   "引き続きその提供元に患者名を含む投稿本文・参考文脈を匿名化せず送信する場合があります。")
-    # A window sends only while cloud sending is on with a key; judge=local keeps semantic work local.
-    # Like the sending path, a route left out of routes or an empty project scope plans nothing.
-    # An expired cloud_llm.until stops every new send at runtime, so no window can be open.
     open_windows = [f"{label} {cloud[key]} まで" if key in cloud else f"{label}（期限なし）"
-                    for label, key, route, window, kept_local in (
-        ("保存済み投稿の再抽出", "reextract_backlog_until", "reextract",
-         cloud_policy.reextract_backlog_window, False),
-        ("意味解析の滞留分", "semantic_backlog_until", "semantic_backlog",
-         cloud_policy.semantic_backlog_window, local_judge))
-                    if cloud["mode"] == "on" and offered and not kept_local and window(cfg) and route in cloud["routes"]]
+                    for label, key, route in (("保存済み投稿の再抽出", "reextract_backlog_until", "reextract"),
+                                              ("意味解析の滞留分", "semantic_backlog_until", "semantic_backlog"))
+                    if route in plan["backlog"]]
     if open_windows:
         _tell(f"  {destinations}への個別の投稿・意味解析の送信期間: " + "、".join(open_windows)
               + f"。対象 {cloud_scope}。送信条件と費用上限を満たす場合に限り、患者名を含む投稿本文を匿名化せず送ります。"
@@ -1332,7 +1324,7 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
     _tell("  意味解析判定器: " + shown(semantic["judge"]) + " / Jev設定: "
           + ", ".join(f"{key}={shown(semantic[key])}" for key in features)
           + f" / 1日の外部Jev要求上限 {semantic['daily_request_budget']} / 対象 {project_scope}")
-    _preview_cloud_transfers(cfg, key_presence, transfer_status, local_judge, shown)
+    _preview_cloud_transfers(cfg, key_presence, transfer_status, semantic, shown)
     _tell("  公開薬情報の照会: 同梱公開マスターで照合した薬品名・一般疾患名・公式URLを"
           "\n    このMacのTinyFishゲートウェイへ送ります。患者本文は送りません。"
           "\n    トークンがない場合は照会を止め、ほかへは送りません。"

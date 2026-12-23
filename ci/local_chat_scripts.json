@@ -35,6 +35,7 @@
   "URL",
   "URLSearchParams",
   "WeakMap",
+  "WeakSet",
   "clearInterval",
   "clearTimeout",
   "document",
@@ -66,6 +67,8 @@
     "batchStep",
     "batchTimes",
     "bindDebouncedSearch",
+    "bindDirectoryArrows",
+    "bindDisclosureEscape",
     "bindReadButton",
     "boardTools",
     "captureTabStripFocus",
@@ -106,6 +109,7 @@
     "reachServer",
     "readProblem",
     "reconnect",
+    "refillLoadedRange",
     "refreshDayHeadings",
     "relativeDayHeading",
     "rereadScreen",
@@ -128,7 +132,9 @@
     "tabbedPanels",
     "tabs",
     "timeFormats",
+    "visibleListAnchor",
     "waitingBand",
+    "watchActionFocus",
     "watchVisibleArea",
     "workspaceFetch",
     "workspaceRequest"
@@ -219,6 +225,7 @@
     "flagLines",
     "flagStates",
     "focusPostStart",
+    "focusReadingStart",
     "focusSearchTarget",
     "followupKindFallback",
     "followupKindLabel",
@@ -323,6 +330,7 @@
     "staleBand",
     "stampDetail",
     "stampIncomplete",
+    "stampPeoplePreview",
     "startPatientReads",
     "startupHashParams",
     "state",
@@ -699,6 +707,8 @@
     "ui_kit.js": [
      "$",
      "bindDebouncedSearch",
+     "bindDirectoryArrows",
+     "bindDisclosureEscape",
      "el",
      "helpSequence",
      "icon"
@@ -751,7 +761,9 @@
    "needs_at_load": {
     "ui_kit.js": [
      "$",
-     "bindDebouncedSearch"
+     "bindDebouncedSearch",
+     "bindDirectoryArrows",
+     "bindDisclosureEscape"
     ],
     "app.js": [
      "closeDetailByReader",
@@ -773,6 +785,7 @@
     "closingHistory",
     "closingReceipt",
     "elapsedLabel",
+    "focusNoticeTitle",
     "itemFields",
     "itemKindLabel",
     "loadNotices",
@@ -824,6 +837,7 @@
      "chip",
      "el",
      "fail",
+     "icon",
      "postTime",
      "readProblem",
      "reviewAction",
@@ -833,10 +847,12 @@
     ],
     "app.js": [
      "INITIAL_SNAPSHOT_NOTE",
+     "acquisitionLabel",
      "api",
      "channelIds",
      "currentChannel",
      "fetchChips",
+     "focusReadingStart",
      "initialSnapshotPending",
      "listContinuation",
      "listEnd",
@@ -1594,6 +1610,7 @@
     "facilityInfo",
     "facilityOpenKinds",
     "facilityPlace",
+    "facilityReader",
     "facilityRef",
     "facilityResidentCount",
     "facilityReturnAction",
@@ -1618,6 +1635,7 @@
    "needs": {
     "ui_kit.js": [
      "$",
+     "bindDirectoryArrows",
      "boardTools",
      "chip",
      "el",
@@ -1658,6 +1676,9 @@
     "schedule.js": [
      "absentLabel",
      "residentNamer"
+    ],
+    "resident_session.js": [
+     "closingSession"
     ],
     "homecare.js": [
      "adder",
@@ -2009,7 +2030,10 @@
     "configSummaryCard",
     "fileRows",
     "loadModelPanel",
+    "modelObservationPanel",
     "modelPanelRequests",
+    "modelProgressContents",
+    "modelProgressPanel",
     "observedCount",
     "previousClosings",
     "showClosingHistory",
@@ -2020,6 +2044,7 @@
    ],
    "needs": {
     "ui_kit.js": [
+     "bindReadButton",
      "card",
      "chip",
      "csrfPost",
@@ -2049,6 +2074,9 @@
     "system_news.js": [
      "loadSystemNews"
     ],
+    "resident_session.js": [
+     "closingSession"
+    ],
     "homecare.js": [
      "dayLabel",
      "hc",
@@ -2061,6 +2089,70 @@
      "officeReadProblem",
      "shiftDay",
      "siteToday"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "llm_status.js",
+   "provides": [
+    "LLM_CLOUD_STATES",
+    "LLM_CLOUD_STOPS",
+    "LLM_PROVIDERS",
+    "llmActivityBreakdown",
+    "llmActivityMetric",
+    "llmKeyLabel",
+    "llmPolicySummary",
+    "llmProviderLine",
+    "llmStatusContents",
+    "llmStatusPanel",
+    "llmTimestamp"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "chip",
+     "el",
+     "kv",
+     "postTime",
+     "readProblem"
+    ],
+    "app.js": [
+     "acquisitionLabel"
+    ],
+    "office_status.js": [
+     "modelObservationPanel"
+    ],
+    "llm_keys.js": [
+     "llmKeyControls"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "llm_keys.js",
+   "provides": [
+    "LLM_KEY_ERRORS",
+    "llmKeyControls",
+    "reviewLLMKey"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "csrfPost",
+     "el",
+     "reviewAction",
+     "reviewField",
+     "watchActionFocus"
+    ],
+    "app.js": [
+     "focusReadingStart"
+    ],
+    "llm_status.js": [
+     "LLM_CLOUD_STATES",
+     "LLM_PROVIDERS",
+     "llmPolicySummary"
+    ],
+    "homecare.js": [
+     "hc"
     ]
    },
    "needs_at_load": {}
@@ -2673,6 +2765,8 @@
      "acquisitionLabel",
      "api",
      "closeDetail",
+     "focusReadingStart",
+     "preserveFollowing",
      "scopeParams",
      "scroller",
      "shell",
@@ -2898,6 +2992,7 @@
     "emptyRow",
     "endedPatientVisits",
     "expandRow",
+    "extraScreenMenu",
     "facilityOptionsRevision",
     "facilityScopeChoices",
     "focusOperator",
@@ -3066,6 +3161,7 @@
      "batchNow",
      "batchStep",
      "batchTimes",
+     "bindDisclosureEscape",
      "bindReadButton",
      "boardTools",
      "card",
@@ -3228,8 +3324,12 @@
      "showScheduleChecks"
     ],
     "office_status.js": [
+     "modelProgressPanel",
      "showClosingHistory",
      "showOfficeSystem"
+    ],
+    "llm_status.js": [
+     "llmStatusPanel"
     ],
     "model_runs.js": [
      "mountLocalAI"
@@ -4705,14 +4805,19 @@
     "NOTIF_IDLE_5M_MS",
     "NOTIF_MAX_BACKOFF_MS",
     "NOTIF_POLL_MS",
+    "NOTIF_SEVERITIES",
+    "NOTIF_SEVERITY_RANK",
+    "NOTIF_SORTS",
     "NOTIF_TAB_DEDUP_MS",
     "TASK_TEMPLATES",
     "activeStaffOptions",
     "animateRemoveNode",
+    "appendNotifications",
     "applyPollSummary",
     "attachCharCounter",
     "attachMentionAutocomplete",
     "baseDocTitle",
+    "beginNotificationRefresh",
     "bindActivityWatchers",
     "bindCtrlEnterSubmit",
     "broadcastNotifSync",
@@ -4726,10 +4831,12 @@
     "closeNotifDrawer",
     "collabStaff",
     "collabStaffNames",
+    "compareNotifications",
     "computeNotifPollDelayMs",
     "computeSnoozeTarget",
     "deferNotificationRefresh",
     "emptyDrawerMessage",
+    "emptyNotificationMessage",
     "eveningSnoozeUtcSec",
     "feedbackSelect",
     "getBaseDocTitle",
@@ -4744,8 +4851,12 @@
     "notifEnabled",
     "notifState",
     "notifTime",
+    "notificationBadge",
     "notificationFeedback",
+    "notificationFilters",
     "notificationHeading",
+    "notificationMoreButton",
+    "notificationPage",
     "notificationReadAllButton",
     "notificationReadProblem",
     "notificationReadResult",
@@ -4758,6 +4869,7 @@
     "refreshVisibleNotifViews",
     "renderNotifDrawer",
     "replaceNodeInPlace",
+    "replaceNotifications",
     "scheduleNextNotifPoll",
     "setButtonBusy",
     "setFormControlsLocked",
@@ -4782,15 +4894,19 @@
      "fail",
      "icon",
      "postTime",
+     "refillLoadedRange",
      "reviewAction",
      "reviewField",
-     "setModal"
+     "setModal",
+     "visibleListAnchor",
+     "watchActionFocus"
     ],
     "app.js": [
      "api",
      "postBody",
      "postOriginal",
      "postPatient",
+     "scroller",
      "state"
     ],
     "ops.js": [
@@ -4866,6 +4982,7 @@
     "buildTaskEditForm",
     "collabChanged",
     "collabListReads",
+    "collabReactionPeople",
     "collabRecordLinks",
     "collabSearchMatches",
     "collabState",
@@ -4874,7 +4991,6 @@
     "focusBriefItem",
     "freshMessageDraft",
     "getActorMessageDraft",
-    "isUserEditingInsideList",
     "messageMatchesActiveFilters",
     "mountHandoverTab",
     "mountNotificationsTab",
@@ -4882,6 +4998,7 @@
     "openTaskView",
     "patientCollabCard",
     "patientComposeAction",
+    "pendingCollabListRefreshes",
     "reactionMatches",
     "readPatientCollab",
     "refreshActiveCollabTab",
@@ -4890,6 +5007,8 @@
     "resetCollabActor",
     "resetMessageFilters",
     "resetTaskFilters",
+    "resumeCollabListRefresh",
+    "shouldDeferCollabBackgroundRefresh",
     "showCollab",
     "staffInitial",
     "taskMatchesActiveFilters",
@@ -4906,6 +5025,7 @@
      "chip",
      "el",
      "icon",
+     "kv",
      "postTime",
      "readProblem",
      "reviewAction",
@@ -4915,9 +5035,11 @@
      "tabs"
     ],
     "app.js": [
+     "acquisitionLabel",
      "api",
      "patientApi",
-     "shell"
+     "shell",
+     "stampPeoplePreview"
     ],
     "record_forms.js": [
      "RESEND_WINDOW_MS",
@@ -4952,7 +5074,9 @@
      "NOTIF_CATEGORIES",
      "activeStaffOptions",
      "animateRemoveNode",
+     "appendNotifications",
      "attachMentionAutocomplete",
+     "beginNotificationRefresh",
      "bindCtrlEnterSubmit",
      "broadcastNotifSync",
      "buildLoadingSkeleton",
@@ -4962,15 +5086,19 @@
      "collabStaff",
      "collabStaffNames",
      "deferNotificationRefresh",
+     "emptyNotificationMessage",
      "mentionQuickBar",
      "notifEnabled",
      "notifState",
      "notifTime",
+     "notificationFilters",
+     "notificationMoreButton",
+     "notificationPage",
      "notificationReadAllButton",
      "notificationReadProblem",
-     "notificationRows",
      "pollNotifications",
      "replaceNodeInPlace",
+     "replaceNotifications",
      "setButtonBusy",
      "syncUrgentPin",
      "toggleItemBookmark",
@@ -5100,12 +5228,15 @@
      "$",
      "actionHelp",
      "bindDebouncedSearch",
+     "bindDisclosureEscape",
      "boardTools",
      "chip",
      "el",
      "icon",
+     "refillLoadedRange",
      "reviewAction",
-     "setBoardToolsActive"
+     "setBoardToolsActive",
+     "visibleListAnchor"
     ],
     "app.js": [
      "api",
@@ -5140,11 +5271,13 @@
      "collabListReads",
      "collabRecordLinks",
      "collabState",
-     "isUserEditingInsideList",
      "messageMatchesActiveFilters",
      "patientComposeAction",
+     "pendingCollabListRefreshes",
      "resetMessageFilters",
      "resetTaskFilters",
+     "resumeCollabListRefresh",
+     "shouldDeferCollabBackgroundRefresh",
      "taskMatchesActiveFilters"
     ],
     "collab_composer.js": [

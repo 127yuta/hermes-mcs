@@ -230,6 +230,24 @@ def test_future_public_version_changes_all_binding_contracts(source, monkeypatch
     assert len(llm._LOADED_SOURCE_DIGESTS["inference_version"]) == 64
 
 
+def test_latest_qc_requires_numeric_source_and_clears_an_earlier_flag(source):
+    led, row = source
+    current = add(led, row, version=inference.CURRENT_VERSION)
+    query = "SELECT (" + llm._qc_flagged_sql() + ") FROM messages m"
+    flagged = {"qc": "done", "items": [{"section": "symptoms", "verdict": "NO_MATCH", "item": {"text": "合成"}}]}
+    clean = {"qc": "done", "items": []}
+
+    def audit(ref, content):
+        add(led, row, kind="extract_qc", version=inference.CURRENT_VERSION, source_artifact_id=ref, content=content)
+        return led.db.execute(query).fetchone()[0]
+
+    assert audit(str(current), flagged) is None
+    assert audit(current, flagged) == current
+    assert audit(None, clean) == current
+    assert audit(current + 1, clean) == current
+    assert audit(current, clean) is None
+
+
 def test_qc_and_feedback_pin_only_exact_current_public_generation(source):
     led, row = source
     legacy = add(led, row)

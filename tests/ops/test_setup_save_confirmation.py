@@ -318,6 +318,20 @@ def test_preview_reports_an_explicit_mode_the_review_holds(monkeypatch, capsys, 
     output = capsys.readouterr().out
     assert "外部AI追加処理: off" in output
     assert external_transfer.hold_message("Anthropic", external_transfer.status(tmp_path)) in output
+    assert "開始時の提供元がOpenAI" in output
+    assert "次の処理回でクラウド送信は再開しません" in output
+
+
+def test_save_names_a_continuing_provider_even_without_the_configured_key(monkeypatch, capsys):
+    monkeypatch.setattr("builtins.input", lambda prompt: "2")
+    cfg = {"notify_target": "slack:C123", "cloud_llm": {"provider": "anthropic"}}
+    setup_wizard.confirm_save(cfg, plugin_profile=None,
+                              key_presence={"anthropic": False, "openai": True, "jev": False})
+    output = capsys.readouterr().out
+    assert "新規処理では送信しません" in output
+    assert "開始時の提供元がOpenAI" in output
+    assert "次の処理回でクラウド送信は再開しません" in output
+    assert "外部へ送りません" not in output
 
 
 def test_public_drug_lookup_names_only_the_gateway_that_exists(monkeypatch, capsys):
@@ -368,6 +382,7 @@ def test_omitted_backlog_ends_are_shown_open_without_an_end_under_spending_caps(
 
 @pytest.mark.parametrize("change,reextract,semantic", [
     ("mode_off", False, False), ("no_key", False, False), ("local_judge", True, False),
+    ("semantic_off", True, False), ("semantic_elsewhere", True, False),
     ("context_route_only", False, False), ("no_projects", False, False)])
 def test_backlog_display_follows_mode_key_and_local_judge(monkeypatch, capsys, change, reextract, semantic):
     block = {"mode": "off" if change == "mode_off" else "on", "project_ids": [1], "provider": "anthropic",
@@ -376,6 +391,10 @@ def test_backlog_display_follows_mode_key_and_local_judge(monkeypatch, capsys, c
     cfg = {"notify_target": "slack:C123", "notify": {"interactive": "slack"}, "cloud_llm": block}
     if change == "local_judge":
         cfg["semantic"] = {"judge": "local"}
+    if change == "semantic_off":
+        cfg["semantic"] = {"mode": "off"}
+    if change == "semantic_elsewhere":
+        cfg["semantic"] = {"project_ids": [2]}
     if change == "context_route_only":
         block["routes"] = ["patient_context"]
     if change == "no_projects":

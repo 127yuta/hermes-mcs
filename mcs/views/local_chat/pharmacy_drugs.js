@@ -354,7 +354,7 @@ function showAdoptedDrugsScreen() {
   hcMain(adoptedDrugsPanel(current));
 }
 hcScreens.register("pharmacy.adopted", {
-  label: "採用薬", order: 68, nav: true,
+  label: "採用薬", order: 68, navGroup: "medicine",
   available: () => hc.enabled && Boolean(hc.meta?.modules?.some(m => m.name === "pharmacy")),
   listKind: "none", show: () => showAdoptedDrugsScreen()
 });

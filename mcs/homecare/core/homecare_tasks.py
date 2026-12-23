@@ -1151,6 +1151,7 @@ def listing(
     return {
         "today": today,
         "counts": counts,
+        "bulk_limit": MAX_BULK_ITEMS,
         "next_before": next_cursor,
         "items": _hydrate(
             db, clean_rows, actor=actor, today=today, now_hhmm=now_hhmm, allowed_projects=allowed_projects),

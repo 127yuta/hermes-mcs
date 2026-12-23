@@ -445,7 +445,7 @@ function markPatient(patientId) {
 const OFFICE_SECTIONS = new Map([
   ["staff", ["職員", showStaff]], ["suggestions", ["候補", showSuggestions]], ["checks", ["予定チェック", showScheduleChecks]],
   ["urgent", ["急な訪問", showUrgentStaffing]], ["outputs", ["出力・実績", showOutputs]], ["stats", ["統計", showStats]],
-  ["closing", ["締めの履歴", showClosingHistory]], ["settings", ["設定", showOfficeSettings]], ["local-ai", ["ローカルAI", showLocalAI]], ["system", ["システムの状態", showOfficeSystem]],
+  ["closing", ["締めの履歴", showClosingHistory]], ["settings", ["設定", showOfficeSettings]], ["local-ai", ["LLM稼働状況", showLocalAI]], ["system", ["システムの状態", showOfficeSystem]],
 ]);
 function localAIAllowed() {
   if (!hc.enabled || hc.readOnly || hc.localAI !== true) return false;
@@ -459,10 +459,10 @@ async function showLocalAI() {
   const current = hcScreen();
   closeDetail();
   markPatient(null);
-  shell.heading("ローカルAI", "稼働状況・モデルの切替と比較");
-  const models = el("div");
-  hcMain(officePage("local-ai", models));
-  await mountLocalAI(models, current);
+  shell.heading("LLM稼働状況", "ローカルAI・クラウドLLMと患者の処理状況");
+  const models = el("div"), progress = modelProgressPanel(current), activity = llmStatusPanel(current);
+  hcMain(officePage("local-ai", activity.box, progress.box, models));
+  await Promise.all([activity.load(), progress.load(), mountLocalAI(models, current)]);
 }
 
 function officeSection(key) {
@@ -552,9 +552,9 @@ function patientChoice(person, unified) {
   if (person.status && person.status !== "active" && PATIENT_STATUS[person.status]) notes.append(chip(PATIENT_STATUS[person.status], "muted"));
   if (person.activity) {
     const {latest_at, message_count, waiting} = person.activity;
+    if (waiting !== undefined && waiting !== 0) notes.append(chip(waiting == null ? "確認件数不明" : `確認 ${waiting}件`, "warn"));
     if (latest_at != null) notes.append(chip(`最終投稿 ${shortDate(latest_at)}`, "muted"));
     else if (message_count) notes.append(chip("投稿日時不明", "muted"));
-    if (waiting !== undefined) notes.append(chip(waiting == null ? "確認件数不明" : `確認 ${waiting}件`, waiting ? "warn" : "muted"));
   }
   const action = el("span", hc.mode.includes(".") ? hcScreens.definition(hc.mode)?.label : "患者情報",
     "patient-go", icon("chevron"));
@@ -1943,6 +1943,10 @@ function scopeLabel() {
 // ---------- Screen registry and hash navigation ----------
 const hcScreens = {
   items: {},
+  navGroups: new Map([
+    ["care", ["訪問・在宅連携", "visits"]],
+    ["office", ["事業所・配信・運用", "office"]],
+  ]),
   register(key, definition) {
     if (this.items[key]) throw new Error(`duplicate screen: ${key}`);
     this.items[key] = {nav: true, available: () => true, listKind: "none", ...definition, key};
@@ -1980,10 +1984,10 @@ const pickList = pairs => {const select = el("select"); for (const [value, text]
 
 hcScreens.register("patients", {label: "患者", order: 40, show: options => showPatientsScreen(options), available: () => true,
   listKind: () => hc.enabled ? "unified" : "mcs"});
-hcScreens.register("facilities", {label: "施設", order: 60, show: () => showFacilities(), available: () => hc.enabled, listKind: "hc"});
+hcScreens.register("facilities", {label: "施設", order: 60, navGroup: "care", show: () => showFacilities(), available: () => hc.enabled, listKind: "hc"});
 hcScreens.register("visits", {label: "訪問", order: 50, show: options => showDay(options.date || hc.day || siteToday()),
   available: () => hc.enabled, listKind: "hc"});
-hcScreens.register("office", {label: "事業所", order: 80, show: showOffice, available: () => hc.enabled});
+hcScreens.register("office", {label: "事業所", order: 80, navGroup: "office", show: showOffice, available: () => hc.enabled});
 
 const LEGACY_MODE_MAP = {
   mcs: {screen: "patients", view: "mcs"}, pharmacy: {screen: "patients", view: "register"},
@@ -2117,6 +2121,49 @@ function navButton(definition) {
   };
   return button;
 }
+// Group only the screens that passed the registry's visibility checks. A single choice stays one tap away.
+function extraScreenMenu(extras) {
+  const labels = hcScreens.navGroups;
+  const groups = new Map();
+  for (const screen of extras) {
+    const key = labels.has(screen.navGroup) ? screen.navGroup : screen;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(screen);
+  }
+  const other = el("details", null, "nav-other"), summary = el("summary", "その他");
+  summary.prepend(icon("more"));
+  const list = el("div", null, "nav-other-list");
+  let currentGroup = null;
+  for (const [key, screens] of groups) {
+    const current = screens.some(screen => screen.key === hc.mode);
+    if (current) summary.setAttribute("aria-current", "page");
+    if (screens.length === 1) {
+      list.append(navButton(screens[0]));
+      continue;
+    }
+    const [label, symbol] = labels.get(key);
+    const toggle = el("summary", null, "", icon(symbol), el("span", label), icon("chevron"));
+    const group = el("details", null, "nav-group", {name: "hc-nav-group", open: current}, toggle,
+      el("div", null, "nav-group-items", screens.map(navButton)));
+    if (current) currentGroup = group;
+    bindDisclosureEscape(group);
+    list.append(group);
+  }
+  other.append(summary, list);
+  other.addEventListener("toggle", event => {
+    if (!other.open) return;
+    if (event.target === other) {
+      // Browsing another group without navigating must not hide the current page on re-open.
+      for (const group of list.querySelectorAll(".nav-group")) group.open = group === currentGroup;
+      list.scrollTop = 0;
+    }
+    // On a short screen the previous group's collapse can leave the new title above the menu.
+    if (list.scrollHeight <= list.clientHeight) return;
+    const group = list.querySelector(".nav-group[open]");
+    if (group) list.scrollTop = group.offsetTop - list.firstElementChild.offsetTop;
+  }, true);
+  return other;
+}
 function renderScreenNav() {
   const box = $("hc-modes");
   box.replaceChildren();
@@ -2126,15 +2173,7 @@ function renderScreenNav() {
   const primary = visible.length <= 5 ? visible : primaryKeys.map(key => visible.find(definition => definition.key === key)).filter(Boolean);
   const extras = visible.filter(definition => !primary.includes(definition));
   for (const definition of primary) box.append(navButton(definition));
-  if (extras.length) {
-    const other = el("details", null, "nav-other"), summary = el("summary", "その他");
-    summary.prepend(icon("more"));
-    const list = el("div", null, "nav-other-list");
-    if (extras.some(definition => definition.key === hc.mode)) summary.setAttribute("aria-current", "page");
-    for (const definition of extras) list.append(navButton(definition));
-    other.append(summary, list);
-    box.append(other);
-  }
+  if (extras.length) box.append(extraScreenMenu(extras));
   markMode(hc.mode);
   if (!hc.navLoaded) refreshNavBadges();
 }

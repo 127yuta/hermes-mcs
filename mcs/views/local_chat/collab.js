@@ -78,6 +78,7 @@ const collabState = {
 };
 // Every tab of this screen draws into one list, so they share one generation.
 const collabListReads = sectionRuntime(collabState, "request");
+const pendingCollabListRefreshes = new WeakSet();
 
 // Searches, filters and selected records must not follow an operator change.
 // Drafts remain keyed by operator so the original author can resume editing.
@@ -107,9 +108,18 @@ function getActorMessageDraft(actor = hc.actor) {
   return draft;
 }
 
-function isUserEditingInsideList(container) {
+function shouldDeferCollabBackgroundRefresh(container) {
   const listHost = container?.querySelector?.(".collab-list");
   if (!listHost) return false;
+  const selection = container.querySelector(".collab-bulk-bar");
+  const reading = [...listHost.querySelectorAll(".collab-reaction-people[open]")].some(people => {
+    const thread = people.closest(".collab-thread");
+    return (!thread || thread.open) && people.getClientRects?.().length !== 0;
+  });
+  if (reading || (selection && !selection.hidden)) {
+    pendingCollabListRefreshes.add(listHost);
+    return true;
+  }
   if (listHost.querySelector(".collab-edit-form")) return true;
   for (const box of listHost.querySelectorAll?.("textarea") || []) {
     if (box.value?.trim()) return true;
@@ -119,16 +129,24 @@ function isUserEditingInsideList(container) {
   }
   const active = document.activeElement;
   if (active && listHost.contains(active) && (active.tagName === "TEXTAREA" || active.tagName === "INPUT")) {
-    return Boolean(active.value?.trim());
+    if (active.type !== "checkbox" && active.value?.trim()) return true;
   }
+  pendingCollabListRefreshes.delete(listHost);
   return false;
+}
+
+function resumeCollabListRefresh(node) {
+  const list = hc.page?.querySelector(".collab-body")?.querySelector(".collab-list");
+  if (pendingCollabListRefreshes.has(list) && list.contains(node)) {
+    refreshActiveCollabTab({background: true});
+  }
 }
 
 function refreshActiveCollabTab({background = false} = {}) {
   if (hc.mode !== "collab" || !hc.page?.isConnected) return;
   const container = hc.page.querySelector(".collab-body");
   if (!container) return;
-  if (background && isUserEditingInsideList(container)) return;
+  if (background && shouldDeferCollabBackgroundRefresh(container)) return;
   if (typeof collabState.reloadList === "function") {
     collabState.reloadList({preserveComposer: true, background});
     return;
@@ -300,6 +318,7 @@ function mountNotificationsTab(container) {
     || collabState.notifSort !== "newest";
   const syncToolbarState = () => {
     setBoardToolsActive(tools, hasFilter());
+    filters.hint.hidden = !["all", "unread"].includes(collabState.notifFilter) || !filters.labels(collabState.notifQuery).length;
     for (const [mode, btn] of modeBtns.entries()) {
       const active = collabState.notifFilter === mode;
       btn.className = active ? "chip chip-info" : "chip chip-muted";
@@ -337,29 +356,12 @@ function mountNotificationsTab(container) {
     changeFilter();
   };
 
-  const sevSelect = el("select", null, "",
-    new Option("全重要度", ""),
-    new Option("緊急", "urgent"),
-    new Option("重要", "important"),
-    new Option("通常", "normal"),
-    new Option("情報", "info"),
-  );
-  sevSelect.value = collabState.notifSeverity;
-  sevSelect.onchange = () => {
-    collabState.notifSeverity = sevSelect.value;
+  const filters = notificationFilters(collabState.notifSeverity, collabState.notifSort, (severity, sort) => {
+    collabState.notifSeverity = severity;
+    collabState.notifSort = sort;
     changeFilter();
-  };
-
-  const sortSelect = el("select", null, "", {"aria-label": "通知の並び替え"},
-    new Option("新しい順", "newest"),
-    new Option("古い順", "oldest"),
-    new Option("重要度順", "severity"),
-  );
-  sortSelect.value = collabState.notifSort;
-  sortSelect.onchange = () => {
-    collabState.notifSort = sortSelect.value;
-    changeFilter();
-  };
+  });
+  const {sevSelect, sortSelect} = filters;
 
   const search = feedSearch("通知の件名・内容・患者名", "notifQuery", changeFilter, () => true);
 
@@ -386,11 +388,30 @@ function mountNotificationsTab(container) {
   const tools = boardTools("絞込み", modeWrap,
     el("label", null, "collab-inline-select", el("span", "種別", "sr-only"), catSelect),
     el("label", null, "collab-inline-select", el("span", "重要度", "sr-only"), sevSelect),
-    el("label", null, "collab-inline-select", sortSelect));
+    el("label", null, "collab-inline-select", sortSelect), filters.hint);
   filterBar.append(tools, readAllBtn, prefsToggle);
   syncToolbarState();
 
-  const filterMeta = el("div", null, "collab-active-filters", {hidden: true});
+  const condition = el("span", "", "hc-quiet", {role: "status"});
+  const clearFilters = el("button", "絞り込みを解除", "text-button", {type: "button", onclick: () => {
+    const searched = Boolean(search.input.value);
+    collabState.notifFilter = "all";
+    collabState.notifCategory = catSelect.value = "";
+    collabState.notifQuery = search.input.value = "";
+    collabState.notifSeverity = sevSelect.value = "";
+    collabState.notifSort = sortSelect.value = "newest";
+    changeFilter();
+    (searched ? search.input : tools.querySelector("summary")).focus();
+  }});
+  const filterMeta = el("div", null, "collab-active-filters", {hidden: true}, condition, clearFilters);
+  function showFilters(fetched) {
+    filterMeta.hidden = !hasFilter();
+    const mode = collabState.notifFilter;
+    const labels = [mode !== "all" && modeBtns.get(mode)?.textContent,
+      NOTIF_CATEGORIES[collabState.notifCategory]?.label, ...filters.labels(collabState.notifQuery)];
+    if (fetched) labels.push(collabState.notifItems.length + "件" + (collabState.notifNextBefore ? "以上" : ""));
+    condition.textContent = labels.filter(Boolean).join(" ・ ");
+  }
   filterBar.append(actionHelp("通知の操作", "件名を押すと詳細が開きます。「確認」は送信者に伝わり、「既読」は自分の通知だけに反映されます。「後で」は再通知、しおりは保存、×は一覧から非表示です。「非表示」には隠した通知が並び、そこから一覧へ戻せます。"));
   const listBox = el("div", null, "inbox-list");
   const urgent = urgentPin(() => {
@@ -401,13 +422,9 @@ function mountNotificationsTab(container) {
   });
   container.replaceChildren(filterBar, prefsSlot, search.form, filterMeta, urgent, listBox);
 
-  const emptyMessage = () => ({
-    unread: "未読の通知はありません。",
-    snoozed: "スヌーズ（後で再通知）中の通知はありません。",
-    bookmarked: "しおりを付けた通知はありません。",
-    dismissed: "非表示にした通知はありません。",
-    all: "通知はまだありません。MCSの新着や事業所内の連絡・タスク割り当てがあるとここに届きます。",
-  }[collabState.notifFilter]);
+  const emptyMessage = () => emptyNotificationMessage(collabState.notifFilter,
+    collabState.notifCategory || collabState.notifSeverity || collabState.notifQuery.trim(),
+    "MCSの新着や事業所内の連絡・タスク割り当てがあるとここに届きます。");
 
   // While the search is being composed or debounced, retire the old page and prevent
   // a background refresh from re-enabling its read-all button. Undoing the edit reloads it.
@@ -415,8 +432,10 @@ function mountNotificationsTab(container) {
   function changeFilter() {
     collabState.notifItems = [];
     collabState.notifNextBefore = null;
+    listBox.notificationExpanded = false;
     listBox.replaceChildren();
-    filterMeta.hidden = urgent.hidden = true;
+    urgent.hidden = true;
+    showFilters(false);
     syncToolbarState();
     waitingForQuery = search.input.value.trim() !== collabState.notifQuery;
     if (!waitingForQuery) return loadList();
@@ -437,32 +456,18 @@ function mountNotificationsTab(container) {
     let progressBar = null;
     if (!append) {
       readAllBtn.bindPage(collabState.notifFilter, collabState.notifCategory);
+      showFilters(false);
       collabState.notifNextBefore = null;
-      listBox.querySelector(".load-more")?.remove();
-      if (listBox.querySelectorAll(".notif-item").length > 0) {
-        progressBar = buildRevalidateBar("通知一覧を更新しています…");
-        listBox.prepend(progressBar);
-      } else {
-        listBox.replaceChildren(buildLoadingSkeleton(3, {label: "通知を読み込んでいます…"}));
-      }
+      progressBar = beginNotificationRefresh(listBox, false);
     }
     try {
-      const params = {actor: hc.actor, limit: 50};
-      if (collabState.notifFilter === "unread") params.unread = "1";
-      else if (collabState.notifFilter === "snoozed") params.snoozed = "1";
-      else if (collabState.notifFilter === "bookmarked") params.bookmarked = "1";
-      else if (collabState.notifFilter === "dismissed") params.dismissed = "1";
-      if (collabState.notifCategory) params.category = collabState.notifCategory;
-      if (collabState.notifSeverity) params.severity = collabState.notifSeverity;
-      if (collabState.notifQuery.trim()) params.q = collabState.notifQuery.trim();
-      if (collabState.notifSort && collabState.notifSort !== "newest") params.sort = collabState.notifSort;
-      if (append && collabState.notifNextBefore) params.before = collabState.notifNextBefore;
-      const data = await api("hc/notifications", params, {signal});
-      if (!current()) return;
+      const result = await notificationPage(listBox, {actor, mode: collabState.notifFilter, limit: 50, current, signal,
+        category: collabState.notifCategory, severity: collabState.notifSeverity, query: collabState.notifQuery,
+        sort: collabState.notifSort, before: append && collabState.notifNextBefore, previous: collabState.notifItems});
       progressBar?.remove();
-
+      if (!result || !current()) return;
       if (deferNotificationRefresh(listBox, loadList, revision)) return;
-      const fetched = notificationRows(data, actor, {sort: collabState.notifSort});
+      const {data, items, newlyAdded, cursor} = result;
       notifState.unreadTotal = Number(data.unread_total || 0);
       notifState.unreadUrgent = Number(data.unread_urgent || 0);
       notifState.snoozedTotal = Number(data.snoozed_total || 0);
@@ -478,46 +483,10 @@ function mountNotificationsTab(container) {
       updateBellBadge();
       syncToolbarState();
 
-      const newlyAdded = [];
-      if (append) {
-        const seen = new Set(collabState.notifItems.map(i => i.notification_id));
-        for (const item of fetched) {
-          if (!seen.has(item.notification_id)) {
-            seen.add(item.notification_id);
-            collabState.notifItems.push(item);
-            newlyAdded.push(item);
-          }
-        }
-      } else {
-        collabState.notifItems = fetched;
-      }
-      collabState.notifNextBefore = data.next_before || null;
+      collabState.notifItems = items;
+      collabState.notifNextBefore = cursor;
 
-      const filteredCount = () => `絞り込み表示中（${collabState.notifItems.length}${collabState.notifNextBefore ? "+" : ""}件）`;
-      if (hasFilter()) {
-        filterMeta.hidden = false;
-        filterMeta.replaceChildren(
-          el("span", filteredCount(), "hc-quiet"),
-          el("button", "絞り込みを解除", "text-button", {
-            type: "button",
-            onclick: () => {
-              collabState.notifFilter = "all";
-              collabState.notifCategory = "";
-              collabState.notifSeverity = "";
-              collabState.notifQuery = "";
-              collabState.notifSort = sortSelect.value = "newest";
-              catSelect.value = "";
-              sevSelect.value = "";
-              search.input.value = "";
-              changeFilter();
-              search.input.focus({preventScroll: true});
-            },
-          }),
-        );
-      } else {
-        filterMeta.hidden = true;
-        filterMeta.replaceChildren();
-      }
+      showFilters(true);
 
       if (!collabState.notifItems.length) {
         listBox.replaceChildren(el("p", emptyMessage(), "empty"));
@@ -528,7 +497,7 @@ function mountNotificationsTab(container) {
         if (!listBox.isConnected || actor !== hc.actor || !collabState.notifItems.includes(removedItem)) return;
         collabState.notifItems = collabState.notifItems.filter(i => i !== removedItem);
         readAllBtn.restrictTo(collabState.notifItems[0]);
-        if (filterMeta.firstChild) filterMeta.firstChild.textContent = filteredCount();
+        showFilters(true);
         syncToolbarState();
         if (!listBox.querySelectorAll(".notif-item").length) {
           if (collabState.notifNextBefore) {
@@ -553,33 +522,19 @@ function mountNotificationsTab(container) {
           loadList();
         },
       });
-      let nextBtn = null;
-      if (collabState.notifNextBefore) {
-        nextBtn = el("button", null, "load-more", el("span", "過去の通知をさらに表示"), {
-          type: "button",
-          onclick: () => {
-            setButtonBusy(nextBtn, true, "読み込み中…");
-            loadList({append: true, moreBtn: nextBtn});
-          },
-        });
-      }
+      const nextBtn = collabState.notifNextBefore ? notificationMoreButton(collabState.notifSort, loadList) : null;
       if (append && listBox.querySelector(".notif-item")) {
-        const newNodes = newlyAdded.map(makeNotifNode);
-        if (moreBtn && moreBtn.parentNode === listBox) moreBtn.remove();
-        else listBox.querySelector(".load-more")?.remove();
-        listBox.append(...newNodes, ...(nextBtn ? [nextBtn] : []));
-        return;
+        return appendNotifications(listBox, moreBtn, newlyAdded.map(makeNotifNode), nextBtn);
       }
       const nodes = collabState.notifItems.map(makeNotifNode);
       if (nextBtn) nodes.push(nextBtn);
-      listBox.replaceChildren(...nodes);
+      replaceNotifications(listBox, nodes);
     } catch (err) {
       progressBar?.remove();
       if (err?.name === "AbortError") return;
       if (!current()) return;
       if (deferNotificationRefresh(listBox, loadList, revision)) return;
       if (append) {
-        setButtonBusy(moreBtn, false);
         if (typeof showNotice === "function") showNotice("通知の続きを読み込めませんでした。もう一度お試しください。", "warn");
       } else {
         listBox.replaceChildren(notificationReadProblem(() => loadList()));
@@ -609,19 +564,38 @@ function reactionMatches(data, request, actor) {
   return mine === request.active;
 }
 
-function buildReactionBar(message, reload) {
+function collabReactionPeople(groups, open) {
+  const summary = el("summary", null, null, el("span", "押した人", "stamp-people-label"));
+  const complete = groups.every(entry => entry.people);
+  if (complete) {
+    const count = groups.reduce((sum, entry) => sum + entry.count, 0);
+    summary.append(stampPeoplePreview(groups[0].people[0], count));
+  } else summary.append(chip("一部の名前は" + acquisitionLabel("not_fetched"), "warn"));
+  const lines = groups.map(({label, count, people}) =>
+    [label + " " + count, people ? people.join("、") : "名前は" + acquisitionLabel("not_fetched")]);
+  const people = el("details", null, "stamp-actors collab-reaction-people", {open}, summary, kv(lines));
+  people.addEventListener("toggle", () => {
+    if (!people.open) resumeCollabListRefresh(people);
+  });
+  return people;
+}
+
+function buildReactionBar(message, reload, peopleOpen = false) {
   const actor = hc.actor;
-  const byKind = new Map((message.reactions || []).map(r => [r.kind, r]));
+  const byKind = new Map((message.reactions || []).map(r => [r?.kind, r]));
   const bar = el("div", null, "collab-reactions", {role: "group", "aria-label": "リアクションスタンプ"});
   const feedback = el("span", "", "reaction-feedback", {role: "status"});
   const live = () => bar.isConnected && actor === hc.actor;
-  const summary = [];
+  const summary = [], groups = [];
   const buttons = [];
   for (const [kind, label] of REACTION_CATALOG) {
     const entry = byKind.get(kind);
-    const count = entry?.count || 0;
+    const count = Number.isSafeInteger(entry?.count) && entry.count > 0 ? entry.count : 0;
     const mine = Boolean(entry?.mine);
-    const names = count ? label + "　" + entry.actors.join("、") : "";
+    const people = count && Array.isArray(entry.actors) && entry.actors.length === count &&
+      entry.actors.every(name => typeof name === "string" && name.trim()) ? entry.actors : null;
+    if (count) groups.push({label, count, people});
+    const names = people ? label + "　" + people.join("、") : "";
     if (names) summary.push(names);
     const btn = el("button", null, "collab-reaction-btn" + (mine ? " is-mine" : "") + (count ? " has-count" : ""),
       mine ? icon("check") : null, el("span", count ? label + " " + count : label), {
@@ -641,10 +615,11 @@ function buildReactionBar(message, reload) {
               return;
             }
             message.reactions = res.reactions;
-            const next = buildReactionBar(message, reload);
+            const next = buildReactionBar(message, reload, Boolean(bar.querySelector(".collab-reaction-people")?.open));
             const focus = buttons.indexOf(document.activeElement);
             replaceNodeInPlace(bar, next);
             if (focus >= 0) next.children[focus]?.focus({preventScroll: true});
+            resumeCollabListRefresh(next);
           } catch (err) {
             if (!live()) return;
             if (!["outcome_unknown", "version_conflict", "not_found"].includes(err.code)) {
@@ -652,6 +627,11 @@ function buildReactionBar(message, reload) {
               return;
             }
             for (const other of buttons) other.disabled = true;
+            const old = bar.querySelector(".collab-reaction-people");
+            if (old) {
+              old.querySelector(".stamp-people-label").textContent = "押した人（更新前）";
+              old.querySelector(".stamp-people-preview")?.remove();
+            }
             const retry = el("button", null, "text-button", icon("refresh"), el("span", "再読み込み"), {
               type: "button", onclick: async () => {
                 if (!live() || retry.disabled) return;
@@ -680,7 +660,13 @@ function buildReactionBar(message, reload) {
   if (!message.parent_id && message.author_staff_id !== actor && !message.acked_by_me) {
     summary.push("確認の記録は「確認しました」から。");
   }
-  bar.append(actionHelp("リアクションと確認", summary.join("\n")), feedback);
+  bar.append(actionHelp("リアクションと確認", summary.join("\n")));
+  if (groups.length) {
+    const people = collabReactionPeople(groups, peopleOpen);
+    people.dataset.forMessage = String(message.message_id);
+    bar.append(people);
+  }
+  bar.append(feedback);
   return bar;
 }
 
@@ -892,6 +878,9 @@ function buildMessageCard(msg, handlers) {
   const defaultOpen = Boolean(focused || (replies.length > 0 && replies.length <= 4));
   const thread = el("details", null, "collab-thread", {
     open: preserveThreadOpen != null ? Boolean(preserveThreadOpen) : defaultOpen,
+  });
+  thread.addEventListener("toggle", () => {
+    if (!thread.open) resumeCollabListRefresh(thread);
   });
   thread.append(el("summary", replies.length ? `返信 ${replies.length}件` : "返信する"));
   const replyList = el("div", null, "collab-reply-list");

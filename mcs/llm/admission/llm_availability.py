@@ -80,8 +80,11 @@ def _circuit_lock(path):
 _HEALTH_SUCCESS_REFRESH_S = 60.0
 
 
+HEALTH_FILE = "llm_health.json"
+
+
 def llm_health_path(db):
-    return circuit_state_path(db).with_name("llm_health.json")
+    return circuit_state_path(db).with_name(HEALTH_FILE)
 
 
 def _finite_ts(value) -> float | None:
@@ -97,7 +100,12 @@ def _finite_ts(value) -> float | None:
 def llm_health(db) -> dict:
     """{"last_success": ts|None, "down_since": ts|None} in wall-clock
     seconds. Missing/corrupt state reads as unknown, never as an outage."""
-    state = load_config(llm_health_path(db))
+    return recorded_health(llm_health_path(db))
+
+
+def recorded_health(path) -> dict:
+    """Read the endpoint's saved observations without needing a live ledger."""
+    state = load_config(path)
     return {"last_success": _finite_ts(state.get("last_success")),
             "down_since": _finite_ts(state.get("down_since"))}
 

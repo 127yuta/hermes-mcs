@@ -68,6 +68,14 @@ class EnvLockError(ValueError):
     pass
 
 
+class EnvLockBusy(BlockingIOError, EnvLockError):
+    """Another writer holds the edit lock; no replacement was attempted."""
+
+
+class EnvChangedBeforeReplace(ValueError):
+    """The reviewed file or its admission conditions changed before replacement."""
+
+
 @contextmanager
 def _env_edit_lock(path):
     parent = path.parent.stat()
@@ -80,7 +88,10 @@ def _env_edit_lock(path):
                 or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1 or info.st_size
                 or _identity(os.stat(str(path) + '.edit.lock', follow_symlinks=False)) != _identity(info)):
             raise EnvLockError('env_lock_invalid')
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise EnvLockBusy(exc.errno, 'env_lock_busy') from exc
         if _identity(os.stat(str(path) + '.edit.lock', follow_symlinks=False)) != _identity(info):
             raise EnvLockError('env_lock_changed')
         yield
@@ -95,6 +106,11 @@ def _parent_identity(path):
     return info.st_dev, info.st_ino, info.st_uid, info.st_mode
 
 
+def edit_base(path):
+    """Keep only the owner and file identities during a human review, never the old values."""
+    return _parent_identity(path), _snapshot(path)[1]
+
+
 def _check_admission(admission):
     if admission is not None:
         try:
@@ -106,27 +122,35 @@ def _check_admission(admission):
 
 
 def _save(path, updates, expected, *, parent_identity=None, admission=None):
-    def check():
-        if parent_identity is not None and _parent_identity(path) != parent_identity:
-            raise ValueError('env_parent_changed')
-        _check_admission(admission)
+    def check(*, replaced=False):
+        try:
+            if parent_identity is not None and _parent_identity(path) != parent_identity:
+                raise ValueError('env_parent_changed')
+            _check_admission(admission)
+        except ValueError as exc:
+            if replaced:
+                raise
+            raise EnvChangedBeforeReplace(*exc.args) from exc
 
     check()
     with _env_edit_lock(path):
         check()
         raw, base = _snapshot(path)
         if base != expected:
-            raise ValueError('env_changed')
+            raise EnvChangedBeforeReplace('env_changed')
         body = _merge(raw, updates)
         def write_checked(stream):
             check()
             stream.write(body)
             check()
             if _snapshot(path)[1] != base:
-                raise ValueError('env_changed')
+                raise EnvChangedBeforeReplace('env_changed')
+        # The edit lock serializes cooperating writers. An external edit after
+        # the final snapshot can still be overwritten: atomic_write flushes,
+        # fsyncs and chmods the staged file before an unconditional os.replace.
         safe_io.atomic_write(str(path), write_checked, 0o600, binary=True,
                              tmp_prefix='.env.stage-', makedirs=False)
-        check()
+        check(replaced=True)
         saved, _ = _snapshot(path)
         if saved != body or any(mcs_util.private_env_value(key, path.parent) != value
                                 for key, value in updates.items() if key in dict(KEYS)):
@@ -169,8 +193,7 @@ def run(root=None, *, admission=None):
     saving = False
     try:
         _check_admission(admission)
-        parent_identity = _parent_identity(path)
-        _, base = _snapshot(path)
+        parent_identity, base = edit_base(path)
         print('外部解析のAPIキーを設定します。キーは表示されず、このMCSの本人専用 .env に保存します。')
         print('有効な場合、Jev・Anthropic・OpenAIへ投稿や患者の文脈が送られ、費用が発生することがあります。対象範囲と上限は設定で確認してください。')
         updates = {}

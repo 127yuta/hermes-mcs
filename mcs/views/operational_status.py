@@ -99,7 +99,21 @@ def interrupted_runs(db, *, now):
             "occurred_at": None}
 
 
-def stored_status(home, cfg, *, now=None):
+def _local_activity(raw, now):
+    """Keep incomplete local-call logs and old observations visibly distinct from zero."""
+    import llm_activity
+    block = _object(raw)
+    at = _number(block.get("counted_at"))
+    if (block.get("status") not in ("recorded", "partial") or block.get("window_s") != llm_activity.WINDOW
+            or at is None or at > now or at <= 0):
+        return None
+    counts = llm_activity.observed(block.get("activity"), at=at)
+    if counts is None:
+        return None
+    return {"at": at, "partial": block["status"] == "partial", "counts": counts}
+
+
+def stored_status(home, cfg, *, now=None, include_local_llm=False):
     """Read one bounded health file; return allowlisted facts, never paths or errors."""
     now = time.time() if now is None else now
     if _number(now) is None:
@@ -142,6 +156,7 @@ def stored_status(home, cfg, *, now=None):
         "coverage_lagging": {"count": _count(gaps.get("count")),
                              "max_lag_s": _number(gaps.get("max_lag_s"))},
         "extraction_coverage": coverage,
+        **({"local_activity": _local_activity(record.get("llm_calls_24h"), now)} if include_local_llm else {}),
         "queues": {key: _queue(record.get(key))
                    for key in ("notify", "semantic_jobs", "extract_qc_jobs")},
         "backup": _backup(record.get("backup")),

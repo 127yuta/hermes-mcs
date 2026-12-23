@@ -933,6 +933,17 @@ async function checkDayScheduleAndOutput() {
     assert.equal(board([moved, two], [two]).querySelectorAll(".visit-card").length, 2);
     assert.ok(board([done, cancelled], [cancelled, done]).querySelector(".round-card"));
     assert.ok(board([one], [one, {...cancelled, visit_date: "2026-06-15"}]).querySelector(".round-card"));
+    const priorDay = {...visit(3, "23:00", 5), visit_date: "2026-06-15"};
+    const mixed = board([done, two], [priorDay, done, two]);
+    const jump = mixed.querySelector(".day-planned-jump");
+    assert.match(jump.getAttribute("aria-label"), /^予定 1件/);
+    jump.onclick();
+    assert.equal(document.activeElement, mixed.querySelectorAll(".round-patient")[2],
+      "a different day's member and a visit already made are never the first planned visit");
+    const sameName = {...two, patient_name: done.patient_name};
+    const people = board([done, sameName], [done, sameName]).querySelectorAll(".round-patient");
+    assert.deepEqual(people.map(button => content(button).match(/患者ID \d+/g)), [["患者ID 1"], ["患者ID 2"]]);
+    assert.equal(board([done, cancelled], [cancelled, done]).querySelector(".day-planned-jump"), null);
     let refreshed = false;
     sandbox.api = async (kind, params) => {
       if (kind === "hc/schedule") return {visits: [refreshed ? done : one, two], events: []};
@@ -1015,6 +1026,30 @@ async function checkDayScheduleAndOutput() {
     assert.equal(document.activeElement, prev);
     assert.equal(meetings.hidden, !fail);
     assert.equal(Boolean(meetings.querySelector(".read-problem")), fail);
+    const meetingsJump = page().querySelector(".day-meeting-jump");
+    assert.equal(meetingsJump.hidden, !fail);
+    if (fail) {
+      const title = page().querySelector(".event-add").querySelector('[name="title"]');
+      title.value = "合成の入力中";
+      const loaded = [];
+      sandbox.api = async kind => {
+        loaded.push(kind);
+        return {items: [{patient_id: 1, patient_name: "合成の会議", kind: "core.care_team_meeting", start_time: "12:00"}]};
+      };
+      meetingsJump.onclick();
+      assert.equal(document.activeElement, meetings.querySelector("button"));
+      await document.activeElement.onclick();
+      assert.deepEqual(loaded, ["hc/meetings-on"]);
+      assert.equal(page().querySelector(".visit-card"), day);
+      assert.equal(page().querySelector(".event-add").querySelector('[name="title"]'), title);
+      assert.equal(title.value, "合成の入力中");
+      assert.equal(meetingsJump.textContent, "会議 1件");
+      assert.equal(document.activeElement, meetings.querySelector("h3"));
+      page().querySelector(".day-planned-jump").onclick();
+      assert.equal(document.activeElement, day);
+      meetingsJump.onclick();
+      assert.equal(document.activeElement, meetings.querySelector("h3"));
+    }
   }
   // The day is usable even while its week is pending. Keep keyboard focus on the week
   // across this earlier paint unless the reader has already moved into the day.
@@ -1110,6 +1145,7 @@ async function checkDayScheduleAndOutput() {
   assert.equal(page().querySelector(".event-add").querySelector("form"), formBefore);
   assert.equal(page().querySelector(".day-grid").hidden, false);
   assert.equal(page().querySelectorAll(".time-grid-visit").length, 0);
+  assert.equal(page().querySelector(".day-planned-jump"), null, "no jump to another staff member's visits");
   assert.match(content(page()), /担当　合成 二/);
   assert.doesNotMatch(content(page().querySelector(".day-visits")), /合成 患者1/);
   const grid = run("timeGrid")("2026-06-16", [visit(3, "05:58"), visit(4, "20:26"), visit(5, null)], [],

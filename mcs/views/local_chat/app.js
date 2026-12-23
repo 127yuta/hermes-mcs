@@ -1143,6 +1143,19 @@ function postStart(panel, article) {
   if (!article?.getBoundingClientRect) return null;
   return article.getBoundingClientRect().top - readingEdge(panel);
 }
+function focusReadingStart(target, block = target) {
+  if (!target) return;
+  target.focus({preventScroll: true});
+  const area = scroller();
+  // Include the heading above a short group if the focused row still fits above the bottom bar.
+  if (target !== block && target.getBoundingClientRect && block.getBoundingClientRect) {
+    const bottom = area === $("timeline-panel") ? area.getBoundingClientRect().bottom : area.clientHeight;
+    const available = bottom - readingEdge(area) - (parseFloat(getComputedStyle(area).scrollPaddingBottom) || 0);
+    if (target.getBoundingClientRect().bottom - block.getBoundingClientRect().top > available) block = target;
+  }
+  const offset = postStart(area, block);
+  if (offset != null) area.scrollTop += offset;
+}
 function showLatestPost() {
   const panel = scroller();
   panel.scrollTop = panel.scrollHeight;
@@ -1641,7 +1654,7 @@ function postStampNotes(row, detailed, footer, readProblemShown) {
   const when = stamps.observed_at != null ? `${postTime(stamps.observed_at)} 時点` : "取得時刻不明";
   const list = actors && (actors.state === "complete" || actors.state === "stale" || actors.observed_at != null);
   const heading = !list ? "スタンプの取得時刻" : mismatch ? "別に取得した記録" : "押した人";
-  const summary = el("summary", null, null, el("span", heading, "sr-only"), ...counts);
+  const summary = el("summary", null, null, el("span", heading, list ? "stamp-people-label" : "sr-only"), ...counts);
   summary.title = heading;
   if (!counts.length) summary.append(el("span", "（スタンプなし）"));
   const at = el("p", `件数の取得　${when}`, "post-note");
@@ -1651,10 +1664,28 @@ function postStampNotes(row, detailed, footer, readProblemShown) {
     footer.append(notes);
     return [];
   }
-  notes.append(...stampDetail(stamps, {detailed, own: row.sender_self}));
+  // A person may press several kinds. The remaining number counts stamps, not distinct people.
+  const items = (actors.items || []).filter(actor => !row.sender_self || !actor.self);
+  if (actors.state === "complete" && actors.observed_at != null && !mismatch && !stamps.refresh_failed && items.length) {
+    const first = items.find(actor => !actor.self && actor.name?.trim()) || items[0];
+    const name = first.self ? "自分" : first.name?.trim() || "氏名不明";
+    summary.append(stampPeoplePreview(name, items.length));
+  }
+  // Keep long lists off the unopened cards without asking readers to open a different screen.
+  if (detailed || items.length <= 12) notes.append(...stampDetail(stamps, items));
+  else notes.ontoggle = () => {
+    if (!notes.open) return;
+    notes.ontoggle = null;
+    notes.append(...stampDetail(stamps, items));
+  };
   return [notes];
 }
-function stampDetail(stamps, {detailed = true, own = false} = {}) {
+function stampPeoplePreview(name, count) {
+  const preview = el("span", null, "stamp-people-preview", el("span", name));
+  if (count > 1) preview.append(el("span", `ほか${count - 1}件`));
+  return preview;
+}
+function stampDetail(stamps, items = stamps.actors?.items || []) {
   if (stamps.state === "invalid") return [el("p", "スタンプの記録を読み取れませんでした。", "post-note state-note")];
   const actors = stamps.actors || {};
   if (stamps.state !== "observed" || !(stamps.counts?.length || actors.count_mismatch)) return [];
@@ -1664,15 +1695,12 @@ function stampDetail(stamps, {detailed = true, own = false} = {}) {
   const warning = actorStates()[actors.state];
   const when = actors.observed_at != null ? `　${postTime(actors.observed_at)} 時点` : "";
   const head = el("p", `押した人${warning ? `（${warning}）` : ""}${when}`, "post-note");
-  const items = (actors.items || []).filter(actor => !own || !actor.self);
-  const shown = detailed ? items : items.slice(0, 12);
   const names = el("div", null, "stamp-names");
-  for (const actor of shown) {
+  for (const actor of items) {
     const label = (actor.name || "氏名不明") + (actor.profession ? `（${actor.profession}）` : "") + (actor.self ? "（自分）" : "");
     names.append(el("span", null, "stamp-person", stampValue(actor.emoji), el("span", label)));
   }
-  if (!shown.length) names.append(el("span", "氏名の記録なし"));
-  if (shown.length < items.length) names.append(el("span", `ほか${items.length - shown.length}人は「詳細・返信」で確認できます。`));
+  if (!items.length) names.append(el("span", "氏名の記録なし"));
   return [head, names];
 }
 // Every non-complete wording of stamp_format.thread_stamp_line / actor_line (not actor names such as 氏名不明).

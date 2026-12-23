@@ -348,10 +348,10 @@ async function showOfficeSettings() {
 
   const sections = [form, settingsHistoryCard(history, settings, current)];
   if (localAIAllowed()) {
-    const models = el("button", "ローカルAIを開く", "text-button");
+    const models = el("button", "LLM稼働状況を開く", "text-button");
     models.type = "button";
     models.onclick = () => setScreen("office", {section: "local-ai"});
-    sections.unshift(card("ローカルAI", [el("p", "稼働状況の確認・モデル切替・性能比較", "hc-quiet"), models]));
+    sections.unshift(card("LLM稼働状況", [el("p", "ローカルAI・クラウドLLMの稼働状況、患者の処理状況、モデル切替と比較", "hc-quiet"), models]));
   }
   if (canManageStampOperators()) sections.unshift(stampOperatorSettings(current));
   const mapSettings = isAdmin && hc.actor && hc.officeWide && hc.visitMap && !hc.readOnly &&

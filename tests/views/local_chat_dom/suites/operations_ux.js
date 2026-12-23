@@ -48,6 +48,7 @@ async function checkDailyWorkUx() {
     // Notices needing action are named above the list and lead to the notices.
     const band = page.querySelector(".today-notice-band");
     assert.equal(band.hidden, false);
+    assert.equal(page.querySelector(".today-jump").hidden, true, "one visible way to the notice list");
     const toNotices = button(band, "要対応のお知らせ 1件");
     toNotices.onclick();
     assert.equal(document.activeElement.textContent, "台帳のお知らせ 2件");
@@ -113,6 +114,36 @@ async function checkDailyWorkUx() {
     await button(problem, "もう一度読み込む").onclick(); await tick();
     assert.equal(byId("panel-view").querySelector(".read-problem")?.problemLabel?.textContent?.includes("前の締め") ?? false, false);
     assert.equal(byId("panel-view").querySelector(".today-notice-band").hidden, true);
+    assert.equal(byId("panel-view").querySelector(".today-jump").hidden, false);
+    // A jump while loading stays on the notice heading when it is replaced.
+    let finishNotices;
+    notices = new Promise(resolve => {finishNotices = resolve;});
+    await run("showToday()");
+    byId("panel-view").querySelector(".today-jump").onclick();
+    const pendingHeading = document.activeElement;
+    finishNotices({items: [{priority: "high", patient_id: 7, label: "合成のお知らせ"}], acked_items: []});
+    await tick();
+    assert.notEqual(document.activeElement, pendingHeading);
+    assert.equal(document.activeElement, byId("panel-view").querySelector(".hc-notices").querySelector("h3"));
+    assert.equal(document.activeElement.textContent, "台帳のお知らせ 1件");
+    const noticeList = byId("panel-view").querySelector(".hc-notices");
+    const area = run("scroller()"), before = area.scrollTop, measure = sandbox.postStart;
+    try {
+      area.scrollTop = 1500;
+      sandbox.postStart = (panel, node) => {
+        assert.equal(panel, area); assert.equal(node, noticeList);
+        return -1400;
+      };
+      noticeList.querySelector(".notice-action").focus();
+      await run("loadNotices")(noticeList, {message: "確認を記録しました。"});
+      assert.equal(document.activeElement, noticeList.querySelector("h3"));
+      assert.equal(area.scrollTop, 100, "the result above a long list is in view");
+      const otherControl = byId("panel-view").querySelector(".work-item-head");
+      otherControl.focus();
+      await run("loadNotices")(noticeList, {message: "確認を記録しました。"});
+      assert.equal(document.activeElement, otherControl);
+      assert.equal(area.scrollTop, 100, "a later action outside the list wins");
+    } finally {area.scrollTop = before; sandbox.postStart = measure;}
     // One name per recorded state, in the list, the round and the closing review.
     assert.equal(run('workItemState({a: {action: "deferred", marked_at: 2}, b: {action: "confirmed", marked_at: 1}})'), "まとめへ移動済み");
     assert.equal(run('workItemState({a: {action: "external_done", marked_at: 1}})'), "MCSの外で対応済み");
