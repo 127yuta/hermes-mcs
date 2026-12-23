@@ -19,7 +19,7 @@ def test_held_and_released_seconds_cover_the_run_across_every_kind_of_window(clo
     def two_second_retake(db, lock_fd, wait_s=None, deadline=None):
         try:
             yield
-        finally:
+        finally:                             # the real window retakes the lock on a failed call too
             clock[0] += 2
 
     monkeypatch.setattr(writer_lock, "unlocked_transport", two_second_retake)
