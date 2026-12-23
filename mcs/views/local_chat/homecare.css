@@ -2276,6 +2276,10 @@ body:has(.care-search-dialog[open]) { overflow: hidden; }
   scroll-padding-inline: var(--search-inset); scrollbar-width: thin; overscroll-behavior-inline: contain;
 }
 .search-filters .search-filter { flex: none; }
+.search-filters.is-expanded { flex-wrap: wrap; overflow: visible; }
+.search-filters.is-expanded .search-filter { max-width: 100%; overflow-wrap: anywhere; }
+.search-types .icon { width: 14px; height: 14px; }
+.search-types[aria-expanded="true"] .icon { transform: rotate(180deg); }
 .search-filter {
   min-height: 36px; gap: 6px; min-width: 0; background: var(--bg); color: var(--accent-ink);
   border: 1px solid var(--info-line); padding: 5px 11px; border-radius: 18px;
@@ -2329,6 +2333,7 @@ button.search-hit:is(:hover, :focus-visible) { background: var(--bg-hover); }
   .search-entry .search-input { padding-inline-start: 10px; }
   .search-output { padding-top: 7px; }
   .search-filters { scrollbar-width: none; }
+  .search-filters .search-filter { padding-inline: 8px; }
   .search-summary { margin-bottom: 5px; }
   .search-group { margin-top: 10px; }
   .hit-date { margin-left: 0; }
@@ -2352,7 +2357,7 @@ button.search-hit:is(:hover, :focus-visible) { background: var(--bg-hover); }
   .search-controls { grid-area: 3 / 1 / 4 / 3; flex-wrap: nowrap; }
   .search-controls select:first-child { flex: 1 1 0; }
   .search-controls select:last-child { flex: 0 0 auto; max-width: 44%; }
-  .search-filters { display: none; }
+  .search-filters:not(.is-expanded) { display: none; }
   .search-line .button { padding-inline: 10px; }
   .search-entry .search-input { min-height: 44px; }
   .search-output { padding-top: 2px; }

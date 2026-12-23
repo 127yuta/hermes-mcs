@@ -592,6 +592,33 @@ function validSearchPage(data, picked, groups) {
   });
 }
 
+// Keep the best match in view by default. Only offer a second layout when
+// the row overflows, without measuring every chip or fetching the page again.
+function searchFilterLayout(chips, summary, expanded) {
+  const text = el("span");
+  const toggle = el("button", null, "text-button search-types", {type: "button"}, text, icon("chevron"));
+  summary.append(toggle);
+  const observer = globalThis.ResizeObserver && new ResizeObserver(fit);
+  function fit() {
+    if (!chips.isConnected) {observer?.disconnect(); return;}
+    // A short window (e.g. the on-screen keyboard) starts with no row at all.
+    const fits = chips.clientWidth > 0 && chips.scrollWidth <= chips.clientWidth + 1;
+    if (!expanded && fits && document.activeElement === toggle) chips.children[0].focus({preventScroll: true});
+    toggle.hidden = !expanded && fits;
+  }
+  function show(open) {
+    expanded = open;
+    chips.classList.toggle("is-expanded", open);
+    toggle.setAttribute("aria-expanded", String(open));
+    text.textContent = open ? "折りたたむ" : chips.children.length + "種類を展開";
+    fit();
+  }
+  toggle.onclick = () => show(!expanded);
+  show(Boolean(expanded));
+  observer?.observe(chips);
+  return observer;
+}
+
 function careSearchSection(current, close = null) {
   const box = el("section", null, "care-search", {"aria-label": "全体検索"});
   const input = el("input", null, "search-input", {type: "search", "aria-label": "全体検索のキーワード",
@@ -611,16 +638,21 @@ function careSearchSection(current, close = null) {
   const body = el("div", null, "search-output");
   box.append(el("div", null, "search-toolbar", head, form, controls), body);
 
-  let inScope, groups, requested, broad = null;
+  let inScope, groups, requested, filterLayout, broad = null;
   const reads = sectionRuntime({index: 0}, "index");
   const active = () => box.isConnected && !box.hidden && current() && inScope();
   const lookup = bindDebouncedSearch(input, () => requested, () => search(), {delay: 300, enabled: active});
+  function stopRead() {
+    reads.cancel();
+    filterLayout?.disconnect();
+    filterLayout = null;
+    body.removeAttribute("aria-busy");
+  }
   function cancel() {
     lookup.cancel();
-    reads.cancel();
+    stopRead();
     broad = null;
     requested = "";
-    body.removeAttribute("aria-busy");
   }
   function start() {
     cancel();
@@ -660,8 +692,7 @@ function careSearchSection(current, close = null) {
     clear.hidden = !input.value;
     submit.disabled = !value;
     if (value && value === requested) return;
-    reads.cancel(); broad = null; requested = "";
-    body.removeAttribute("aria-busy");
+    stopRead(); broad = null; requested = "";
     if (!value) prompt();
     else body.replaceChildren();
   }
@@ -725,6 +756,7 @@ function careSearchSection(current, close = null) {
       // query, order, operator or patient scope discards them with the response.
       if (all && broad?.data === data) {
         broad.position = {source, chip, top: body.scrollTop, left: chips?.scrollLeft,
+          typesOpen: chips?.classList.contains("is-expanded"),
           expanded: body.querySelector(".search-coverage")?.open};
       }
       group.focus({preventScroll: true});
@@ -737,7 +769,8 @@ function careSearchSection(current, close = null) {
       bySource.get(item.source).push(item.source === "registered" ? {...item, generation: data.snapshot?.generation_id} : item);
     }
     const count = data.groups.reduce((n, g) => n + g.count, 0);
-    const pages = [searchResultSummary(data, count, () => shown() && search(), picked)];
+    const info = searchResultSummary(data, count, () => shown() && search(), picked);
+    const pages = [info];
     if (all && bySource.size > 1) {
       chips = el("div", null, "search-filters", {role: "group", "aria-label": "結果の種類で絞り込む"});
       for (const source of bySource.keys()) {
@@ -761,7 +794,10 @@ function careSearchSection(current, close = null) {
     body.replaceChildren(...pages);
     const coverage = body.querySelector(".search-coverage");
     if (coverage && restore?.expanded) coverage.open = true;
-    if (chips && restore) chips.scrollLeft = restore.left;
+    if (chips) {
+      filterLayout = searchFilterLayout(chips, info, restore?.typesOpen);
+      if (restore) chips.scrollLeft = restore.left;
+    }
     body.scrollTop = restore?.top || 0;
     if (opener) {
       opener.focus({preventScroll: true});
@@ -792,12 +828,11 @@ function careSearchSection(current, close = null) {
     if (!active() || lookup.composing()) return;
     lookup.cancel();
     const q = input.value.trim(), picked = group.value, sort = order.value;
-    reads.cancel();
+    stopRead();
     if (!reuse) broad = null;
     requested = q;
     clear.hidden = !input.value;
     submit.disabled = !q;
-    body.removeAttribute("aria-busy");
     if (!q) {prompt(); return;}
     if (Array.from(q).length > 500) {
       body.replaceChildren(el("p", "検索語は500文字以内で入力してください。", "state-note", {role: "status"}));

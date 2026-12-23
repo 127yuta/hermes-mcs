@@ -382,7 +382,8 @@ async function checkSummaryScreen() {
 }
 async function checkCareSearch() {
   const run = code => vm.runInContext(code, sandbox);
-  const previous = {api: sandbox.api, workspaceFetch: sandbox.workspaceFetch, setScreen: sandbox.setScreen};
+  const previous = {api: sandbox.api, workspaceFetch: sandbox.workspaceFetch, setScreen: sandbox.setScreen,
+    ResizeObserver: sandbox.ResizeObserver};
   const before = run("({actor: hc.actor, scope: hc.scope, scopeResolved: hc.scopeResolved, enabled: hc.enabled, readOnly: hc.readOnly, resident: hc.resident})");
   const reads = [], opened = [];
   const task = {source: "tasks", title: "受け取りの確認", excerpt: "合成連絡", task_id: 87, patient_id: 3};
@@ -436,8 +437,39 @@ async function checkCareSearch() {
     await choose("screens");
     assert.equal(reads.length, 3);
     assert.equal(filters[1].disabled, true);
+    const watching = new Map();
+    sandbox.ResizeObserver = class {
+      constructor(fit) {this.fit = fit;}
+      observe(row) {watching.set(this, row);}
+      disconnect() {watching.delete(this);}
+    };
     await choose("all");
     assert.equal(filters[1].disabled, false);
+    // Show all matching types without another search. A resize can make the
+    // control redundant; if it held focus the first type must take it over.
+    const strip = output.querySelector(".search-filters"), toggle = output.querySelector(".search-types");
+    const [[layout, observed]] = watching;
+    assert.equal(observed, strip);
+    Object.assign(strip, {scrollWidth: 390, clientWidth: 320});
+    layout.fit();
+    assert.equal(toggle.hidden, false);
+    assert.match(content(toggle), /2種類を展開/);
+    toggle.onclick();
+    assert.equal(toggle.getAttribute("aria-expanded"), "true");
+    assert.ok(strip.classList.contains("is-expanded"));
+    await strip.children[0].onclick();
+    assert.equal(watching.size, 0);
+    await output.querySelector(".search-reset").onclick();
+    assert.equal(watching.size, 1);
+    assert.equal(reads.length, 3);
+    const restored = output.querySelector(".search-types");
+    assert.equal(restored.getAttribute("aria-expanded"), "true");
+    const restoredStrip = output.querySelector(".search-filters");
+    Object.assign(restoredStrip, {scrollWidth: 420, clientWidth: 420});
+    restored.focus();
+    restored.onclick();
+    assert.equal(restored.hidden, true);
+    assert.equal(document.activeElement, restoredStrip.children[0]);
     // Expanding a group, then returning to this same response, restores its
     // position and the particular control that opened the group.
     output.scrollTop = 80;
@@ -462,6 +494,7 @@ async function checkCareSearch() {
     // A failed refresh must not bring back old matches through a filter.
     sandbox.api = async () => {throw new Error("合成の失敗");};
     await submit();
+    assert.equal(watching.size, 0);
     assert.ok(output.querySelector(".read-problem"));
     await choose("tasks");
     assert.ok(output.querySelector(".read-problem"));
@@ -504,7 +537,9 @@ async function checkCareSearch() {
     input.value = "再検索";
     sandbox.api = async () => broad;
     await submit();
+    assert.equal(output.querySelector(".search-types").getAttribute("aria-expanded"), "false");
     tool.reset();
+    assert.equal(watching.size, 0);
     assert.equal(input.value, "");
     assert.doesNotMatch(content(output), /合成連絡|受け取り/);
     const go = row => run("searchHitAction")(row)();
