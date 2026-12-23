@@ -7,7 +7,7 @@
   "details": [
     "通知: 添付アップロードID確認の確定処理が取り消し済み・結果不明のカードを配信済みに戻さないようにし、アーカイブ時の未送信判定で途中まで送った複数チャンク通知を結果不明で保留します。private_previsit 由来の skipped 件数上書きと、取り消し済み render への遅延 not_sent による現行カードの破壊を防ぎます。",
     "シグナル・患者コンテキスト: 非有限の時刻・有効期限値による例外や永久 fresh 判定、SAVEPOINT 自動ロールバック後の RELEASE 例外上書きを防ぎます。",
-    "意味解析・薬剤: 再開始前の事実監査の再利用と混在プロバイダ修復の検証漏れを塞ぎます。破損 payload による再試行枠占有、category_presence の型異常、drug_alias 受付記録の非オブジェクト JSON を修正します。",
+    "意味解析では、再処理の開始前や別の判定設定で実施した事実監査の結果を使い回さないようにします。複数のサービスを使った修復の検証漏れ、不正なデータによる再試行枠の占有、category_presence の型と drug_alias の受付記録の読み取りも修正します。",
     "在宅ケア・薬局: 制限起動時に pharmacy/sources を範囲内患者の処方元のみ（統合候補は空）に絞り、patient_id が空の施設全体外部訪問の読取り・作成・更新で全入居者が範囲内であることを検査します。投稿候補生成へ allowed を渡し、破損 JSON の json_array_length クラッシュ、日付・ID の非 ASCII・64bit 超過、未登録のエラーコード（payload_too_large・already_provided・supply_adjustment_exists・already_cancelled）を修正します。",
     "LLM 切替・運用・アダプター・CI: 壁時計巻き戻し時の解放確認 fail-open、retiring の不正値、owns_port の ProcessLookupError、publish の NaN、拡張子大文字小文字差、error 未生成時の代入、開発者登録削除時の設定検証、update_reservation の古い行打ち切り、update_cli の承認読取失敗、バックアップ欠落件数重複計上、統計読取失敗のサイレント握りつぶし、local_chat_developer 例外捕捉、local_chat_model_runs スレッド起動失敗時の pipe close、followup_items・local_chat_view・read_model の境界修正、Slack 408 と LINE WORKS ステータス分類、root の ~ 展開、merge_gate の 404 以外のラベル削除失敗記録を修正します。"
   ],
@@ -51,6 +51,7 @@
     "mcs/semantic/semantic_extraction.py",
     "mcs/semantic/semantic_fact_stages.py",
     "mcs/semantic/semantic_job_audit.py",
+    "mcs/semantic/semantic_store.py",
     "mcs/signals/mcs_signals.py",
     "mcs/views/followup_items.py",
     "mcs/views/local_chat_view.py",
