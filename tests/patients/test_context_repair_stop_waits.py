@@ -89,6 +89,37 @@ def test_a_begun_repair_that_cannot_be_sent_waits_for_the_next_day(runtime, sour
     assert len(source_repair['sent']) == 1 and _slots(led) == rows
 
 
+@pytest.mark.parametrize('code,held', [('provider_monthly_cap', True), ('cloud_capacity', False)])
+def test_repair_between_paid_parts_stops_only_for_a_definitive_refusal(
+        runtime, source_repair, monkeypatch, code, held):
+    """The previous child is complete, and the next one does not yet have a reservation."""
+    import json
+
+    led, clock, _ = runtime
+    source_repair['fault'] = 'length_once'
+    _run(runtime, lambda: len(source_repair['sent']) == 2)
+    rows = _slots(led)
+    assert [json.loads(row[2])['phase'] for row in rows[1]] == ['split', 'complete']
+    reserved = len(led.artifacts('cloud_usage_reserve'))
+    asked = _stop_repairs(monkeypatch, code)
+    outcome = _run(runtime, lambda: asked)[-1]
+    if held:
+        assert outcome['reason'] == 'source_quality_unknown' and outcome['cloud_refusal'] == code
+        assert _scan(led)['quality_reask_at'] == state.workday_window(clock.wall)[1]
+        for _ in range(3):
+            clock.wall += 600
+            step(runtime)
+        assert len(asked) == 1
+        clock.wall = _scan(led)['quality_reask_at'] + 1
+        _run(runtime, lambda: len(asked) == 2)
+    else:
+        assert outcome['reason'] == 'source_quality_deferred' and not _scan(led).get('_quality_held')
+        _run(runtime, lambda: len(asked) == 2, wall=600)
+    assert asked[0] == asked[1]
+    assert len(source_repair['sent']) == 2 and _slots(led) == rows
+    assert len(led.artifacts('cloud_usage_reserve')) == reserved
+
+
 def test_a_begun_repair_whose_slot_is_spent_waits_without_a_named_stop(runtime, source_repair):
     """Nothing stops the send here: the reservation hook finds the unit's slot already used."""
     led, rows = _begun(runtime, source_repair)
