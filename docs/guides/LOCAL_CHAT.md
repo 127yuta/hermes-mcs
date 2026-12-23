@@ -1217,6 +1217,7 @@ python3 scripts/development/local_chat_demo.py --output /path/to/new-synthetic-d
 
 - **共有アカウントが未設定**の場合は、導入先のMacの初期設定で `mcs_account_user_id` を確認します。移行期は `stamps.account_user_id` も使えます。
 - **送信が停止中**の場合は `stamps.enabled` を確認します。省略時は有効です。送信者の登録だけで停止は解除されません。
+- **設定を読めません**と表示された場合は、管理者が事業所のMacで設定ファイルを確認します。設定を読み取れるようになったら、画面を更新してください。
 - **コマンドを取り込めない**場合は、管理者が remote-access の設定と cmd_int ディレクトリを確認します。
 
 登録先は `stamps.operators` で、ケアボードの職員は `homecare:<職員ID>` として記録されます。ほかの経路を含めて最大20人です。従来の1人用の `stamps.operator` は、画面で変更を確定すると複数人用の設定に移ります。

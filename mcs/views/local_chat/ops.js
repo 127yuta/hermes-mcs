@@ -7,6 +7,7 @@
 const stampKinds = {viewed: ["見ました", "👀"], accepted: ["承知", "🙆"], thanked: ["感謝", "🙏"], good: ["いいね", "👍"], completed: ["完了", "✅"]};
 const stampOutcomes = {rejected: "拒否", queued: "受理（送信待ち）"};
 const stampErrors = {screen_changed: screenChanged, stamp_not_allowed: "スタンプの送信が許可されていません（操作者またはアカウントの設定を確認）",
+  config_unreadable: "送信設定を読み取れません。管理者に設定の確認を依頼してください",
   stamp_snapshot_changed: "表示後にデータが更新されました",
   stamp_account_mismatch: "MCSのログイン先と設定を照合できませんでした",
   stamp_intent_expired: "操作の有効期限が切れました。必要なら最新の投稿から操作してください",
@@ -86,6 +87,8 @@ function stampRestriction() {
   if (hc.readOnly) return {cause: "閲覧専用", message: "閲覧専用のため、スタンプは書き込み可能なケアボードで送信してください。"};
   if (!hc.user) return {cause: "ログインが必要", message: "スタンプ送信には職員のログインが必要です。"};
   if (hc.stamps === true) return null;
+  if (hc.stamps === "config_unreadable") return {cause: "設定を読めません", message: canManageStampOperators() ?
+    "事業所のMacで送信設定を読み取れるか確認してください。" : stampErrors.config_unreadable + "。"};
   if (hc.stamps === "intake_unavailable") return {cause: "取込設定を確認", message: "スタンプの送信準備ができていません。管理者に取込設定の確認を依頼してください。"};
   if (hc.stamps === "not_operator") return {cause: "操作者未登録", message: canManageStampOperators() ?
     "事業所の設定でスタンプ送信者に登録できます。" :

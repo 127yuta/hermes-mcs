@@ -174,6 +174,10 @@ async function checkLocalStampControls() {
     assert.equal(disabled.querySelector(".stamp-controls"), null);
     run("hc.stamps = 'intake_unavailable'");
     unavailable(observed, /取込設定/);
+    run("hc.stamps = 'config_unreadable'");
+    unavailable(observed, /事業所のMacで送信設定/);
+    run("hc.staffAdmin = false");
+    unavailable(observed, /送信設定を読み取れません。管理者/);
     assert.equal(run("localStampControls")({...post, body_state: "deleted"}), null);
   } finally {
     Object.assign(run("hc"), {readOnly: reader, staffAdmin: admin, officeWide, stamps: true});
@@ -320,6 +324,16 @@ async function checkLocalStampSend() {
     assert.ok(!statusOf(box)[0].textContent.includes(error));
     run("stampAttempts.clear()");
   }
+  // The configuration may become unreadable after login, before admission.
+  box = run("localStampControls")(row);
+  sandbox.fetch = async route => {
+    assert.equal(route, "api/hc/stamp");
+    return reply({error: "config_unreadable"}, false, 503);
+  };
+  await button(box, "承知").onclick(); await settle();
+  assert.match(statusOf(box)[0].textContent, /送信設定を読み取れません/);
+  assert.doesNotMatch(statusOf(box)[0].textContent, /結果不明|送信待ち|操作者未登録/);
+  run("stampAttempts.clear()");
   // Switch directly. A fast second press while admission is pending must not queue another operation.
   box = run("localStampControls")({...row, stamps: {state: "observed", self: "🙆"}});
   const sent = [];

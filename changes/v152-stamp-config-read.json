@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "スタンプの送信設定を読めないときの案内を修正",
+  "summary": "ケアボードでスタンプの送信設定を読み取れないときは、設定を確認するよう案内します。送信停止や操作者の未登録とは区別して表示します。",
+  "upgrade": "更新後にケアボードを開き直してください。追加の設定は不要です。",
+  "details": [
+    "設定を読み取れないときもログイン状態は保たれ、スタンプ操作は受け付けません。送信を許可する条件と、受け付けた操作の結果を確認する方法は変わりません。"
+  ],
+  "refs": [
+    "mcs/ops/local_chat/local_chat_stamps.py",
+    "tests/homecare/test_homecare.py",
+    "docs/guides/LOCAL_CHAT.md",
+    "mcs/views/local_chat/ops.js",
+    "mcs/views/local_chat/office_status.js",
+    "tests/views/local_chat_dom/suites/stamps_requests.js",
+    "tests/views/local_chat_dom/suites/day_overview.js"
+  ]
+}

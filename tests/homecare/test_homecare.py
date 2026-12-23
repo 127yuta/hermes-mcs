@@ -2091,12 +2091,6 @@ def test_resident_stamp_endpoint_queues_only_server_verified_operations(server, 
     conf = tmp_path / "config.json"
     conf.write_text(json.dumps(cfg))
     monkeypatch.setattr(mcs_util, "CONF_PATH", conf)
-
-    def load_config(path):
-        assert path == conf
-        return json.loads(conf.read_text())
-
-    monkeypatch.setattr(mcs_util, "load_config", load_config)
     body = {"project_id": 1, "message_id": 100, "op": "add", "reaction_type": "accepted", "reason": "確認しました",
             "generation_id": "published-1"}
     # No session, bad CSRF, or an operator outside stamps.operators never queues anything.
@@ -2186,7 +2180,9 @@ def test_resident_stamp_after_rename_error_keeps_one_checkable_command(server, t
     cookie, staff = enroll_session(server)
     actor = f"homecare:{staff['staff_id']}"
     cfg = {"mcs_account_user_id": 77, "stamps": {"enabled": True, "operators": [actor]}}
-    monkeypatch.setattr(mcs_util, "load_config", lambda *a, **k: cfg)
+    conf = tmp_path / "config.json"
+    conf.write_text(json.dumps(cfg))
+    monkeypatch.setattr(mcs_util, "CONF_PATH", conf)
     results = tmp_path / "cmd_results"
     results.mkdir()
     sync = safe_io.fsync_dir
@@ -2238,8 +2234,16 @@ def test_resident_stamp_cancel_binds_to_displayed_post_and_own_stamp(tmp_path):
         db.close()
 
 
-def test_resident_stamp_reports_unreadable_provider_settings(server, tmp_path, monkeypatch):
-    """A config write in progress is a temporary 503, not a dropped connection or a permission denial."""
+@pytest.mark.parametrize("raw, reason, code, error", [
+    ('{"provider_settings":{}}', "config_unreadable", 503, "config_unreadable"),
+    ("{", "config_unreadable", 503, "config_unreadable"),
+    ("[]", "config_unreadable", 503, "config_unreadable"),
+    ("", "config_unreadable", 503, "config_unreadable"),
+    ("{}", "sending_disabled", 403, "stamp_not_allowed"),
+    (None, "sending_disabled", 403, "stamp_not_allowed"),
+])
+def test_resident_stamp_reports_unreadable_provider_settings(server, tmp_path, monkeypatch, raw, reason, code, error):
+    """Unreadable settings leave the session intact and cause a 503 before admission."""
     import mcs_util
     snapshot = tmp_path / "ledger-snapshot.db"
     _stamp_snapshot(snapshot)
@@ -2249,13 +2253,17 @@ def test_resident_stamp_reports_unreadable_provider_settings(server, tmp_path, m
     server.cmd_int = intake
     server.access_log_dir = tmp_path
     server.tailnet_host = TAILNET
-    cookie, staff = enroll_session(server)
-    monkeypatch.setattr(mcs_util, "load_config",
-                        lambda *a, **k: (_ for _ in ()).throw(mcs_util.ProviderSettingsUnreadable("synthetic")))
+    cookie, _ = enroll_session(server)
+    conf = tmp_path / "config.json"
+    monkeypatch.setattr(mcs_util, "CONF_PATH", conf)
+    if raw is not None:
+        conf.write_text(raw)
+    status, data = resident_request(server, "GET", "/api/session", cookie=cookie)
+    assert status == 200 and json.loads(data)["stamps"] == reason
     body = {"project_id": 1, "message_id": 100, "op": "add", "reaction_type": "accepted", "reason": "確認しました",
             "generation_id": "published-1"}
     status, data = resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)
-    assert status == 503 and json.loads(data)["error"] == "config_unreadable"
+    assert status == code and json.loads(data)["error"] == error
     assert list(intake.iterdir()) == []
 
 

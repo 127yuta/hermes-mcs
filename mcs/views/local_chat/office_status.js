@@ -191,7 +191,8 @@ function stampSystemStatus() {
   if (!problem) return "利用可";
   const cause = canManageStampOperators() && {
     sending_disabled: "スタンプの送信が停止中か、送信に使うMCSアカウントが未設定です。",
-    intake_unavailable: "スタンプの送信に必要な設定を読み込めないか、送信の受付先が見つかりません。",
+    config_unreadable: "スタンプの送信設定を読み取れません。",
+    intake_unavailable: "スタンプの受付先が見つかりません。",
   }[hc.stamps];
   return cause ? `利用不可。${cause}事業所のMacで運用構成を確認すると、直す項目が分かります（コマンドは「運用構成のサマリ」にあります）。` : problem;
 }

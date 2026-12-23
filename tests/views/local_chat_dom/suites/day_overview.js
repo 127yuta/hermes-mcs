@@ -239,11 +239,12 @@ function checkSystemStatusWording() {
     // Internal setting names are not something the reader can act on.
     Object.assign(home, {resident: true, readOnly: false, user: {staff_id: 1}, staffAdmin: true, officeWide: true, enabled: true,
       meta: {...home.meta, modules: [{name: "synthetic", label: "合成の機能"}]}});
-    for (const state of ["sending_disabled", "intake_unavailable"]) {
+    for (const state of ["sending_disabled", "intake_unavailable", "config_unreadable"]) {
       home.stamps = state;
       const text = run("stampSystemStatus()");
       assert.doesNotMatch(text, /[a-z]+_[a-z_]+|stamps\./);
       assert.match(text, /事業所のMac/);
+      if (state === "config_unreadable") assert.match(text, /送信設定を読み取れません/);
     }
     const config = content(run("configSummaryCard")({available: true, homecare_modules: ["synthetic", "internal_name"]}, []));
     assert.match(config, /合成の機能、名称を確認できない機能/);
