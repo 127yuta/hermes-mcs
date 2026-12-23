@@ -57,6 +57,7 @@ push・ブランチ・PR・ラベルの変更はしません。使うトーク�
 
 `agent-control.yml` は4つの job（`gate`・`full-ci`・`lock`・`ready`）で動き、実行名に対象の head SHA を入れます（`issue-status.yml` が、その実行に関わる Issue だけを作り直せるようにするため）。
 起動のきっかけは、CI（`ci`）と `PR review signal` の完了（`workflow_run`）、`ci.yml` からの `workflow_dispatch`、PR の作成・更新・ラベル・下書き解除（`pull_request_target`）、Issue への `担当:` ラベル付与（`issues`）、15分おきの定期実行（`schedule`）です。
+例外として、新しい push で取り消された CI の完了では `gate` も `ready` も動きません。判定の対象になる新しい head は、その push と CI の完了で判定します。
 どの job も main 側の定義と `ci/` だけを使い、PR のコードは checkout も実行もしません。
 
 - `gate`: `merge-gate` の判定と公開、人が付けた自動マージ予約の整理、`AUTO_MERGE_ENABLED` が `true` のときの直接マージ、古くなったブランチ起動 CI の取り消しを行います。`issues`・`schedule` では動きません。`workflow_dispatch` は既定ブランチの定義からの起動だけを受け付けます。

@@ -830,7 +830,8 @@ def test_merge_ready_runs_only_on_default_branch_events_and_dots_may_assign():
     control = (ROOT / ".github/workflows/agent-control.yml").read_text()
     ready = _jobs(control)["ready"]
     assert "schedule:" in control.split("jobs:")[0] and "pull_request_target" not in ready
-    assert "github.event_name == 'schedule' || github.event_name == 'workflow_run'" in ready
+    assert ("github.event_name == 'schedule' ||"
+            " (github.event_name == 'workflow_run' && needs.gate.result != 'skipped') ||") in ready
     # after gate (its merge-gate is what the precheck reads), and still when gate is skipped on a schedule
     assert "\n    needs: gate\n" in ready and "${{ !cancelled() && (" in ready
     # one group per head for a ci run or dispatch; the schedule's sweeps share one

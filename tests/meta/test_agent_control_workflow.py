@@ -64,6 +64,16 @@ def test_ci_completion_is_head_bound_and_retry_is_not_review_triggered():
     assert "for listed in pulls:" in controller
 
 
+def test_only_a_cancelled_ci_of_a_superseded_head_skips_the_controller():
+    control = (ROOT / ".github/workflows/agent-control.yml").read_text()
+    condition = " ".join(control.split("\n  gate:\n", 1)[1].split("if: >-", 1)[1].split("runs-on:", 1)[0].split())
+    # The retry reads failed runs, so only cancelled ones may be skipped; an empty PR list or a current head is judged.
+    assert ("!(github.event.workflow_run.conclusion == 'cancelled' && github.event.workflow_run.pull_requests[0] &&"
+            " !contains(github.event.workflow_run.pull_requests.*.head.sha, github.event.workflow_run.head_sha)) &&"
+            ) in condition
+    assert condition.count("workflow_run.conclusion") == 1
+
+
 def test_gate_errors_are_reported_only_after_controller_reconciliation():
     control = (ROOT / ".github/workflows/agent-control.yml").read_text()
     plan = control.split("      - name: Decide and publish merge-gate\n", 1)[1].split(
