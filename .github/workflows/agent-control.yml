@@ -56,7 +56,9 @@ jobs:
     concurrency:
       # A CI completion owns its retry, so it gets its own group and is never displaced by a
       # queued label/review/PR wake; those only re-evaluate and may replace one another.
-      group: agent-control-${{ github.repository }}-${{ github.event.workflow_run.id || inputs.source_run_id || 'signal' }}
+      # Reviews replace one another only on the same head: a displaced run ends cancelled, and
+      # agent-review.yml follows a successful run of the head it names.
+      group: agent-control-${{ github.repository }}-${{ (github.event.workflow.name == 'ci' && github.event.workflow_run.id) || inputs.source_run_id || github.event.workflow_run.head_sha || 'signal' }}
       cancel-in-progress: false
     permissions:
       contents: write
@@ -66,6 +68,12 @@ jobs:
       issues: write
       actions: write   # CI retry, and main-sync / main-check workflow_dispatch after a merge
     steps:
+      # Every workflow here shares one hourly limit; these lines show which job spends it (#1358).
+      - name: GitHub API usage at the start
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api rate_limit --jq '.resources.core | "used \(.used) of \(.limit), resets at \(.reset | todate)"'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           # the default branch only: never the PR's code, never a tag or another branch named like it
@@ -78,6 +86,9 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: python3 ci/auto_merge.py --withdraw-inherited-only
       - name: Cancel obsolete branch-dispatched CI
+        # Only tidying: a failure here must not keep the merge-gate decision and the CI retry from running.
+        id: cleanup
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -111,8 +122,14 @@ jobs:
           SOURCE_RUN_ID: ${{ github.event.workflow_run.id || inputs.source_run_id }}
           SOURCE_HEAD: ${{ github.event.workflow_run.head_sha || inputs.sha }}
         run: python3 ci/auto_merge.py --withdraw-inherited
-      - name: Report gate publication errors
-        if: ${{ !cancelled() && steps.plan.outcome == 'failure' }}
+      - name: GitHub API usage at the end
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api rate_limit --jq '.resources.core | "used \(.used) of \(.limit), resets at \(.reset | todate)"'
+      - name: Report gate publication and cleanup errors
+        if: ${{ !cancelled() && (steps.plan.outcome == 'failure' || steps.cleanup.outcome == 'failure') }}
         run: exit 1
 
   full-ci:
@@ -197,6 +214,11 @@ jobs:
       pull-requests: read
       issues: read
     steps:
+      - name: GitHub API usage at the start
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api rate_limit --jq '.resources.core | "used \(.used) of \(.limit), resets at \(.reset | todate)"'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           # The default branch's ci/ only; a schedule run has no repository payload, and its github.ref is the default branch.
@@ -267,3 +289,9 @@ jobs:
               publish_ready "$pr" "$sha" pending "判定できなかった（次の実行で判定し直す）" || true
             }
           done < "$work/prs.jsonl"
+      - name: GitHub API usage at the end
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api rate_limit --jq '.resources.core | "used \(.used) of \(.limit), resets at \(.reset | todate)"'

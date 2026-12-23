@@ -575,13 +575,85 @@ def unacquired_runner_fixture():
     ], {301: [UNACQUIRED, QUEUE_NOTICE], 303: []}
 
 
-def test_a_job_no_runner_picked_up_is_retried_once():
+def retry_unacquired(api):
+    return run_controller(api, REPO, DEFAULT_BRANCH, automation_enabled=True, auto_merge_enabled=False,
+                          allow_retry=True, source_run_id=RUN_ID, source_head=HEAD)["results"][0]
+
+
+@pytest.mark.parametrize("attempt", [1, 2, 5])
+def test_a_job_no_runner_picked_up_is_retried_once_per_attempt(attempt):
     jobs, annotations = unacquired_runner_fixture()
-    api, _, _ = run_fixture(jobs=jobs, annotations=annotations)
-    result = run_controller(api, REPO, DEFAULT_BRANCH, automation_enabled=True, auto_merge_enabled=False,
-                            allow_retry=True, source_run_id=RUN_ID, source_head=HEAD)
-    assert result["results"][0]["action"] == "retried"
+    api, _, _ = run_fixture(run_attempt=attempt, jobs=jobs, annotations=annotations)
+    # The claim of the attempt before must not block this one; a bot rerun ends with two events, not two reruns.
+    api.list_data[_repo_path(REPO, f"commits/{HEAD}/statuses")] = [{
+        "context": f"ci-infra-retry/{RUN_ID}", "state": "success",
+        "description": f"Runner retry reserved after attempt {attempt - 1}",
+        "target_url": f"https://github.com/{REPO}/actions/runs/{RUN_ID}", "creator": {"login": BOT_LOGIN},
+    }]
+    assert retry_unacquired(api)["action"] == "retried"
+    assert retry_unacquired(api)["reason"] == "retry decision already recorded"
     assert len(retry_mutations(api)) == 1
+
+
+def test_a_runner_shortage_stops_with_a_comment_at_the_retry_limit():
+    jobs, annotations = unacquired_runner_fixture()
+    api, _, _ = run_fixture(run_attempt=6, jobs=jobs, annotations=annotations)
+    assert retry_unacquired(api)["reason"] == "retry limit reached"
+    assert not retry_mutations(api)
+    assert "上限（5回）" in api.list_data[_repo_path(REPO, "issues/1/comments")][0]["body"]
+
+
+@pytest.mark.parametrize("branch", ["agent/claude-1", "copilot/x", "codex/x"])
+def test_an_agent_branch_keeps_one_retry_because_each_failure_uses_an_issue_attempt(branch):
+    jobs, annotations = unacquired_runner_fixture()
+    pr = make_pr()
+    pr["head"]["ref"] = branch
+    for attempt, reason in ((1, None), (2, "retry limit reached")):
+        api, _, _ = run_fixture(pr=pr, run_attempt=attempt, jobs=jobs, annotations=annotations)
+        assert retry_unacquired(api).get("reason") == reason
+
+
+def test_a_gate_no_runner_picked_up_gets_the_same_retries_as_a_slice():
+    jobs, annotations = unacquired_runner_fixture()
+    jobs[0].update(conclusion="success")
+    jobs[2].update(conclusion="cancelled", steps=[])
+    annotations[303] = [UNACQUIRED]
+    api, _, _ = run_fixture(run_attempt=2, jobs=jobs, annotations=annotations)
+    assert retry_unacquired(api)["action"] == "retried"
+
+
+def test_an_unknown_run_attempt_stops_with_a_comment():
+    jobs, annotations = unacquired_runner_fixture()
+    api, _, _ = run_fixture(run_attempt=None, jobs=jobs, annotations=annotations)
+    assert retry_unacquired(api)["reason"] == "run attempt is unavailable"
+    assert not retry_mutations(api)
+    assert len(api.list_data[_repo_path(REPO, "issues/1/comments")]) == 1
+
+
+@pytest.mark.parametrize("change", ["setup_failure", "gate_setup_failure", "test_failure"])
+def test_a_later_attempt_with_any_other_failure_is_not_retried(change):
+    jobs, annotations = unacquired_runner_fixture()
+    if change == "gate_setup_failure":
+        jobs[2]["steps"] = [{"name": "Set up job", "conclusion": "failure"}]
+        annotations[303] = [{"annotation_level": "failure", "path": "", "message": INFRA_MESSAGE}]
+    elif change == "setup_failure":
+        jobs[1].update(conclusion="failure", steps=[{"name": "Set up job", "conclusion": "failure"}])
+        annotations[302] = [{"annotation_level": "failure", "path": "", "message": INFRA_MESSAGE}]
+    else:
+        jobs[1].update(conclusion="failure", steps=[{"name": "Run pytest", "conclusion": "failure"}])
+        annotations[302] = []
+    api, _, _ = run_fixture(run_attempt=2, jobs=jobs, annotations=annotations)
+    assert retry_unacquired(api)["action"] == "stop"
+    assert not retry_mutations(api)
+    assert len(api.list_data[_repo_path(REPO, "issues/1/comments")]) == 1
+
+
+def test_a_head_that_moved_during_a_later_attempt_is_not_retried():
+    jobs, annotations = unacquired_runner_fixture()
+    api, pr, _ = run_fixture(run_attempt=3, jobs=jobs, annotations=annotations)
+    api.get_queues[_repo_path(REPO, "pulls/1")] = [pr, pr, pr, make_pr(sha="b" * 40)]
+    assert retry_unacquired(api)["action"] == "skip"
+    assert not retry_mutations(api)
 
 
 @pytest.mark.parametrize("change", [
@@ -669,7 +741,7 @@ def test_replayed_event_ignores_spoofed_status_and_uses_bot_claim_once():
     status_path = _repo_path(REPO, f"commits/{HEAD}/statuses")
     api.list_data[status_path] = [{
         "context": f"ci-infra-retry/{RUN_ID}", "state": "success",
-        "description": "Runner retry reserved once",
+        "description": "Runner retry reserved after attempt 1",
         "target_url": f"https://github.com/{REPO}/actions/runs/{RUN_ID}",
         "creator": {"login": "another-user"},
     }]
@@ -927,7 +999,9 @@ def test_label_events_never_retry_and_ci_completions_are_not_displaced():
     text = (Path(__file__).resolve().parents[2] / ".github/workflows/agent-control.yml").read_text()
     assert "converted_to_draft, labeled, unlabeled]" in text
     assert "Clear owner approval label" not in text
-    assert ("group: agent-control-${{ github.repository }}-${{ github.event.workflow_run.id"
-            " || inputs.source_run_id || 'signal' }}") in text
+    # A CI completion or its dispatch is alone in its group; reviews share the group of their head.
+    assert ("group: agent-control-${{ github.repository }}-${{ (github.event.workflow.name == 'ci'"
+            " && github.event.workflow_run.id) || inputs.source_run_id || github.event.workflow_run.head_sha"
+            " || 'signal' }}") in text
     retry = next(line for line in text.splitlines() if "ALLOW_INFRA_RETRY:" in line)
     assert "pull_request_target" not in retry

@@ -63,6 +63,7 @@ CI とレビュー通知の完了（`workflow_run`）に関わる PR が、す�
 どの job も main 側の定義と `ci/` だけを使い、PR のコードは checkout も実行もしません。
 
 - `gate`: `merge-gate` の判定と公開、人が付けた自動マージ予約の整理、`AUTO_MERGE_ENABLED` が `true` のときの直接マージ、古くなったブランチ起動 CI の取り消しを行います。`issues`・`schedule` では動きません。`workflow_dispatch` は既定ブランチの定義からの起動だけを受け付けます。
+  同じ head へのレビューが続いたときは、先の判定が終わるのを待っている判定を最新の1件に置き換えます。CI の完了による判定は自動再実行も受け持つため、置き換えの対象にしません。
 - `full-ci`: 開いた PR に `full-ci` ラベルが付いたとき、そのブランチで full mode の CI を `workflow_dispatch` で起動します（`ci.yml` はラベルのイベントでは起動しないため）。fork のブランチは起動できないので、ラベルを付けてから PR を開き直すか push し直します。
 - `lock`: `担当:` ラベルが付いたとき、担当が1件だけであることと、付けたのが所有者か Dots（`DOTS_ACTOR`）であることを確かめ、条件を外れたラベルを外して理由をコメントします。
 - `ready`: `gate` のあとに、開いた PR の現在の head へ `merge-ready/<PR番号>` を出します。定期実行（15分おき）では開いた PR をすべて調べます（下記「`merge-ready`」）。
@@ -71,6 +72,7 @@ CI とレビュー通知の完了（`workflow_run`）に関わる PR が、す�
 ## マージ判定ゲート（`merge-gate`）
 
 `agent-control.yml` の `gate` job が CI 完了のたびに、PR の現在の head に `merge-gate` の commit status を出します。
+古い CI の整理に失敗しても判定と自動再実行は続け、失敗は最後の手順で job の失敗として残します。
 判定は `ci/agent_control.py` が行い、main 側の定義だけを使います。
 
 - `lint-test`・`hygiene`・`standalone-sdk`・`incident-gates`・`macos`・`hermes-integration` が、現在の head で、GitHub Actions によって実行され `success` であること。
@@ -208,14 +210,18 @@ AI ブランチ（`agent/`・`copilot/`・`codex/`）の CI が失敗すると�
 
 ### 実行機の障害による CI 失敗の自動再実行
 
-`AUTOMATION_ENABLED` が `true` のとき、`gate` job は、失敗の原因が GitHub の実行機だけだと確かめられた CI を1回だけ再実行します（`ci/auto_merge.py` の `retry_classification`）。再実行するのは、失敗した job とその後続の job だけです。
+`AUTOMATION_ENABLED` が `true` のとき、`gate` job は、失敗の原因が GitHub の実行機だけだと確かめられた CI を再実行します（`ci/auto_merge.py` の `retry_classification` と `retry_limit`）。再実行するのは、失敗した job とその後続の job だけです。
 
-対象は次の2つです。
+対象と、1つの CI で再実行する上限は次のとおりです。人が手で再実行した回数も数えます。
 
-- 準備の手順（Set up job）で、実行機の停止か通信の切断が記録された job
-- 実行機が割り当てられず、手順を1つも実行しないまま GitHub が取り消した job（macOS で起きています）
+| 対象の job | 上限 |
+|---|---|
+| 準備の手順（Set up job）で、実行機の停止か通信の切断が記録された | 1回 |
+| 実行機が割り当てられず、手順を1つも実行しないまま GitHub が取り消した（macOS で起きています） | 5回 |
 
-どちらも、GitHub が付けた注記の文面が決まった文と一致するときだけ対象にします。新しい push や人の操作による取消し、テストの失敗が1件でも混ざる CI は再実行しません。CI 全体の結果が failure 以外のときも再実行しません。再実行しても失敗したときは、PR にコメントして止まります。
+両方が混ざった CI の上限は1回です。AI ブランチの CI は失敗のたびに Issue の試行回数が進むので、どちらの場合も1回にします。
+
+どちらも、GitHub が付けた注記の文面が決まった文と一致するときだけ対象にします。新しい push や人の操作による取消し、テストの失敗が1件でも混ざる CI は再実行しません。CI 全体の結果が failure 以外のときも再実行しません。上限まで再実行しても失敗したときは、PR にコメントして止まります。
 
 ### CI 失敗の自動修正（Claude 担当だけ）
 
