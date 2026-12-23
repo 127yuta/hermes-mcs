@@ -11,6 +11,7 @@ import pytest
 import cloud_inference
 import cloud_policy
 import extract_llm_prepare
+import inference_baseline
 import mcs_util
 import patient_context_plan as context_plan
 import patient_context_refresh_save as refresh_save
@@ -37,7 +38,7 @@ def test_promote_rescan_tx_invalidates_only_matching_source_key(monkeypatch):
         CREATE TABLE artifacts (
             artifact_id INTEGER PRIMARY KEY AUTOINCREMENT,
             kind TEXT, project_id INTEGER, message_id INTEGER,
-            model TEXT, content TEXT, meta TEXT
+            model TEXT, content TEXT, meta TEXT, created_at REAL NOT NULL DEFAULT 1234.5
         )
     """)
 
@@ -102,6 +103,10 @@ def test_promote_rescan_tx_invalidates_only_matching_source_key(monkeypatch):
         _, _, _, _, promoted = refresh_save._promote_rescan_tx(unit, checkpoint, None)
 
     assert promoted is True
+    saved, = db.execute("SELECT * FROM artifacts WHERE kind=?", (inference_baseline.SCAN,)).fetchall()
+    assert saved["message_id"] == 10 and saved["created_at"] == 1234.5
+    assert json.loads(saved["meta"])["artifact_id"] == active_id
+    assert json.loads(saved["content"]) == active_doc
     meta_a = json.loads(db.execute("SELECT meta FROM artifacts WHERE artifact_id=?", (chunk_a_id,)).fetchone()[0])
     meta_b = json.loads(db.execute("SELECT meta FROM artifacts WHERE artifact_id=?", (chunk_b_id,)).fetchone()[0])
     assert meta_a.get("invalidated") is True

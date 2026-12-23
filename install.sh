@@ -672,7 +672,9 @@ EOF
             [ -z "${MCS_LLM_OPERATION_FD:-}" ] || die "ローカルAIの排他制御フォルダーを確認できません。更新ツールから再導入してください"
             return 0
         fi
-        [ ! -L "$_model_dir" ] && _safe_dir "$_model_dir" || _unsafe_dir "ローカルAIの切替フォルダー"
+        if [ -L "$_model_dir" ] || ! _safe_dir "$_model_dir"; then
+            _unsafe_dir "ローカルAIの切替フォルダー"
+        fi
         _model_lock="$_model_dir/operation"
         _model_fd="${MCS_LLM_OPERATION_FD:-}"
         _model_borrowed=1
