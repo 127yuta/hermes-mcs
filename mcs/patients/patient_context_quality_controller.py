@@ -614,10 +614,13 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
         purpose='quality_repair', selection=selection, pin=unit_pin,
         input_binding=patient_context_refresh_state._digest(origin))
     def not_sent():
-        """A repair without a slot is deferred. One with a slot is unknown, and names the stop
-        that no retry of it passes: its slot is spent, or ``_repair_stop``."""
+        """A unit without a slot is deferred: nothing of it was sent. One with a slot is unknown. A
+        begun repair (one with a header or a slot) also names the stop that no retry of it
+        passes: its slot is spent, or ``_repair_stop``."""
         if slot[0] is None:
-            return 'deferred', None
+            # Without a reservation no result can still arrive.
+            code = _repair_stop(provider, lambda: False) if header is not None else None
+            return 'deferred', ({'repair_stopped': code} if code is not None else None)
         code = _repair_stop(provider, lambda: _repair_result_due(ledger.db, slot[0]))
         return 'unknown', ({'repair_stopped': code} if slot_spent or code is not None else None)
     try:
