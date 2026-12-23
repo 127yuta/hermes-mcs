@@ -102,7 +102,7 @@ def _configuration(root, present):
     cfg = mcs_util.load_config_checked(path, provider=selected["provider"], wait=False)
     policy = cloud_llm_status.destinations(cfg, present, review, time.time())
     if policy is None or review.get("state") == "unreadable":
-        raise ValueError("configuration_unavailable")
+        raise ValueError("config_unreadable")
     # The digest and file identities stay in this process. Neither settings nor the key are echoed.
     return policy, mcs_util.payload_hash([common, stamp[:4], cfg, review, policy])
 
