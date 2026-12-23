@@ -54,7 +54,8 @@
   「全患者MCS検索」を「全体検索」に広げました。スマホでもパソコンでも、入力を止めると閲覧できる記録が種類ごとに並びます。一致度の高い候補から確認でき、語句を追加したり種類を選んだりして絞れます。未取得の記録や時間内に探せなかった範囲は「検索範囲の詳細」で確認できます。
 
 - **検索で見つけた記録や返信を直接開く**
-  患者の登録内容や連絡の返信、タスクのコメントを選ぶと、該当する箇所に印が付きます。処方や連携の古い履歴は、選んだ1件だけを追加で読み込みます。
+  患者の登録内容、連絡の返信、タスクのコメント、職員の予定、採用薬を選ぶと、該当する箇所に印が付きます。処方や連携の古い履歴は、選んだ1件だけを追加で読み込みます。
+  「訪問業務」では、担当と期限を確認してから「この訪問を開く」を押すと、同じ日に複数ある訪問の中から該当する1件を開けます。
   「検索結果に戻る」でほかの候補を確認できます。画面上部の「再検索」では、直前の条件でもう一度探せます。条件は最長2分で消えます。タブを隠したときや操作者、患者の範囲を変えたときも消えます。
 
 - **スマホで連絡やタスクの入力をすぐに始める**
@@ -73,7 +74,8 @@
   戻せるのは直前の更新1回分だけで、理由の入力が必要です。画面から戻せない更新では、理由と端末での手順を表示します。MCSへ送った投稿・スタンプと送信済みの通知は、戻しても取り消せません。
 
 - **更新の予定と結果を「システムのお知らせ」で確認**
-  「事業所」の「システムの状態」に表示します。更新の予定、完了、元の版へ戻したことは全職員に、新しい版の公開と更新の失敗は管理者と開発者に知らせます。ベルの通知は1回だけです。チャットに届く「新しいバージョンがあります」は、版と1行の要約、確認する場所だけの短い通知になりました。
+  「事業所」の「システムの状態」に表示します。「変更点と注意を読む」で新機能、改善、修正、更新時の注意を選べます。
+  更新の予定、完了、元の版へ戻したことは全職員に、新しい版の公開と更新の失敗は管理者と開発者に知らせます。ベルの通知は1回だけです。チャットに届く「新しいバージョンがあります」は、版と1行の要約、確認する場所だけの短い通知になりました。
 
 - **巡回の実施で、入居者ごとの実際の時刻をまとめて入力**
   巡回を実施にする確認画面で、入居者ごとに開始と終了の時刻を入れられます。空欄のままでも実施にできます。時刻に誤りが1件でもあれば、どの訪問も実施にせず、該当する入居者の名前を表示します。
@@ -107,6 +109,9 @@
 
 - **患者の一覧と統計で、未取得と0件を区別**
   確認すべき件数を取得できないときは、その旨を表示します。台帳の集計に失敗しても、取得できたMCSの統計を確認できます。
+
+- **更新の確認で通信量とメモリ使用量を削減**
+  開発者画面では、更新先と案内の内容が同じときは本文の再送を省きます。予約や空き容量、復元の影響は毎回確認します。更新の状態や設定を読み込むときは、ファイルの大きさに合わせてメモリを確保します。
 
 - **在宅台帳も更新前の状態に戻せるように変更**
   台帳の形式が変わる更新も、元の版へ戻せます。更新後に入力した記録は台帳から失われるため、件数と期間を示し、了承を得てから始めます。戻す直前の台帳は別に残ります。更新後に無効にしたログイン、パスキー、端末は、戻した後も無効のままです。更新前から登録されている職員の在籍と管理者の権限も、更新後の状態を保ちます。更新後に登録した職員は、退職した扱いで氏名だけが残ります。もう一度職員として登録してください。更新中は、更新が確定するまで常駐のケアボードが止まります。
@@ -160,6 +165,9 @@
 
 - **開いていない画面からの定期通信を停止**
   「LLM稼働状況」を閉じると自動更新を終了します。モデル比較画面の閲覧に使う一時メモリにも上限を設けました。
+
+- **更新の確認中に内容が変わったときは再確認を案内**
+  更新先や、元の版に戻すと失われる記録の件数が変わったときは、「戻って直す」から最新の内容を確認できます。申請の受付後に通信が途切れても、同じ申請を重ねて送らずに結果を確認します。
 
 - **更新先の公開状態やモデルの切替中に起きる問題を修正**
   版が公開済みか判断できなければ更新を案内しません。モデル切替用のフォルダーがリンクの場合や、別の利用者も書き込める場合は、導入や更新を中断します。
@@ -1227,6 +1235,12 @@
 - 追加で読み込んだ連絡やタスクも、自動更新時に表示済みの範囲を再取得します。最後の1件の直前に新しいタスクが入っても、元の行にキーボードのフォーカスが残ります。通知から開いた項目が後のページにあったときも、表示中の行から続きを読めます。
 - 根拠: mcs/views/local_chat/collab.js、mcs/views/local_chat/collab_feed.js、mcs/views/local_chat/ui_kit.js、mcs/views/local_chat/app.js、docs/guides/LOCAL_CHAT.md
 
+#### 患者記録の共通の読取りが抽出処理に直接依存しないように整理
+
+- mcs_queries が extract_llm_progress を読むのをやめ、旧い抽出結果を照合する関数を patient_context_refresh_sources から渡す。照合の条件は変わらない。
+- 全体検索が使うエラーコード block_size_must_be_positive を登録する。保存済みの解析結果とその承認は変わらない。
+- 根拠: mcs/core/mcs_queries.py、mcs/patients/patient_context_refresh_sources.py、mcs/core/error_codes.py
+
 #### 同じ薬の報告が続くと、服用中の別の薬が一覧から隠れる問題を修正
 
 - 服用状態をすべての記録から判断した後、一覧の上限を適用する前に重複をまとめます。最終言及の日時と辞書の候補は同じ記録のものを使います。
@@ -1548,6 +1562,12 @@
 - 職員だけの予定に個人情報を入れないようにする案内を予定名の直前に移しました。予定名とメモのどちらでも読み上げられます。
 - 根拠: mcs/views/local_chat/schedule.js、mcs/views/local_chat/homecare.css、docs/guides/LOCAL_CHAT.md
 
+#### 全体検索で選んだ職員の予定や採用薬に印を表示
+
+- 職員の予定を開くときは日付と番号、作成時刻を照合します。担当の絞り込みで隠れているときは、その日だけ該当する職員に切り替えます。
+- 削除した予定や採用から外した薬など、一覧で確認できないときはその旨を表示します。予定の編集や薬の変更は行いません。
+- 根拠: mcs/homecare/core/homecare_search.py、tests/views/test_care_search.py、docs/guides/LOCAL_CHAT.md、mcs/views/local_chat/homecare.js、mcs/views/local_chat/search_all.js、mcs/views/local_chat/homecare.css、mcs/views/local_chat/schedule.js、mcs/views/local_chat/pharmacy_drugs.js、tests/views/local_chat_dom/suites/rx_reception.js、tests/views/local_chat_dom/suites/today_notifications.js、tests/views/local_chat_dom/suites/visits.js
+
 #### 投稿や添付の検索結果を詳細画面で続けて確認
 
 - 一覧で開いている箇所に色を付け、詳細の下に何件目かを表示します。検索語と一致した箇所では、← → キーでも移動できます。
@@ -1585,6 +1605,12 @@
 - 患者名や投稿者名だけで一致したMCSの投稿を開いたときに、投稿本文の照合に失敗したと表示される誤りを直しました。
 - 根拠: docs/guides/LOCAL_CHAT.md、mcs/views/local_chat/app.js、mcs/views/local_chat/collab.js、mcs/views/local_chat/search_all.js、tests/views/local_chat_dom/suites/today_notifications.js
 
+#### 全体検索で訪問業務の担当と期限を確認
+
+- 選んだ業務だけを読み直し、患者と訪問日、訪問の番号、業務の番号を照合します。訪問日の変更などで照合できないときは、ほかの訪問を開きません。
+- 検索しただけでは、業務の状態や訪問記録は変わりません。
+- 根拠: mcs/homecare/pharmacy/pharmacy_api.py、mcs/homecare/pharmacy/pharmacy_episodes.py、mcs/homecare/pharmacy/pharmacy_search.py、tests/views/test_care_search.py、docs/guides/LOCAL_CHAT.md、mcs/views/local_chat/homecare.css、mcs/views/local_chat/patient_visits.js、mcs/views/local_chat/pharmacy.js、mcs/views/local_chat/pharmacy_visit_tasks.js、mcs/views/local_chat/search_all.js、tests/views/local_chat_dom/suites/today_notifications.js、tests/views/local_chat_dom/suites/visit_task_reviews.js
+
 #### 職員の氏名とログイン名を登録前に確認
 
 - 形式が正しいログイン名を登録できないときは、ほかの職員への登録状況を確認するよう案内します。
@@ -1600,6 +1626,12 @@
 
 - 古い情報や再取得に失敗した記録、件数と一覧が一致しない記録は、件数の横に名前を出さず、開いたときに取得時刻とともに表示します。自分の投稿では自分の分を除きます。氏名を取得する条件や範囲、保存期間、通知、既読化、スタンプの送信条件は変わりません。
 - 根拠: mcs/views/local_chat/app.js、mcs/views/local_chat/mcs.css
+
+#### 更新の状態や設定を読み込むときのメモリ使用量を削減
+
+- 読み込みの途中でファイルが大きくなった場合は、上限を超えたかどうかを確かめながら続きを読みます。
+- ファイルのサイズ上限や権限の確認、シンボリックリンクを拒否する条件は変わりません。
+- 根拠: mcs/core/safe_io.py、tests/core/test_safe_io_fd_cleanup.py
 
 #### 台帳の集計に失敗してもMCSの取得済みの統計を表示
 
@@ -1636,6 +1668,24 @@
 - スマートフォンでは件数を項目名のそばに置き、桁数が多いときは件数をまとめて改行します。件数や申し送りの種類を選ぶボタンも押しやすくしました。
 - 通知一覧を開いたときや、患者による絞り込みを解除したときも、選択中のタブから操作できます。集計や絞り込みの条件は変わりません。
 - 根拠: mcs/views/local_chat/collab.js、mcs/views/local_chat/collab_feed.js、mcs/views/local_chat/notifications.js、mcs/views/local_chat/homecare.css
+
+#### 更新の確認中に内容が変わったときに再確認を案内します
+
+- 受付番号が返った時点で確定ボタンを隠します。結果の確認中は、同じ受付番号で問い合わせます。
+- 定期確認で空き容量が変わると表示が更新されます。確認時刻や空き容量だけが変わっても、読んでいた変更点は閉じません。
+- 根拠: tests/ops/developer_page_checks.cjs、mcs/views/local_chat/developer.html、mcs/views/local_chat/developer.js
+
+#### 更新のお知らせで読みたい変更点を選べます
+
+- 「変更点と注意を読む」で新機能、改善、修正、更新時の注意を絞り込めます。更新前の確認事項は折りたたまず、途中の版の注意も残します。長い説明を省略したときは、変更履歴の全文を案内します。
+- 複数の更新履歴を表示するときは、変更履歴を一度だけ読みます。ファイルを入れ替えた後は、前の内容を表示しません。
+- 根拠: docs/guides/LOCAL_CHAT.md、docs/specs/lifecycle-spec.md、mcs/ops/local_chat/local_chat_news.py、mcs/ops/update/update_offer.py、mcs/ops/update/update_policy.py、mcs/views/local_chat/developer.css、mcs/views/local_chat/developer.js、mcs/views/local_chat/homecare.css、mcs/views/local_chat/system_news.js、tests/homecare/test_system_news.py、tests/ops/developer_page_checks.cjs、tests/ops/test_local_chat_update.py、tests/ops/test_update_offer.py、tests/views/system_news_render.cjs
+
+#### 更新の状態を確認する通信量を削減
+
+- 更新先や本文が変わった場合は案内の全文を取得します。案内は端末に保存しません。
+- 認証の確認、予約の受付結果、更新や復元の承認手順は変わりません。
+- 根拠: mcs/ops/local_chat/local_chat_update.py、tests/ops/test_local_chat_developer.py、tests/ops/test_local_chat_update.py、tests/ops/developer_page_checks.cjs、mcs/views/local_chat/developer.js
 
 #### 解析の版を読み取れない記録を監査から誤って除外する問題を修正
 
