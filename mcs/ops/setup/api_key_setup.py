@@ -68,6 +68,10 @@ class EnvLockError(ValueError):
     pass
 
 
+class EnvChangedBeforeReplace(ValueError):
+    """The reviewed file or its admission conditions changed before replacement."""
+
+
 @contextmanager
 def _env_edit_lock(path):
     parent = path.parent.stat()
@@ -111,27 +115,32 @@ def _check_admission(admission):
 
 
 def _save(path, updates, expected, *, parent_identity=None, admission=None):
-    def check():
-        if parent_identity is not None and _parent_identity(path) != parent_identity:
-            raise ValueError('env_parent_changed')
-        _check_admission(admission)
+    def check(*, replaced=False):
+        try:
+            if parent_identity is not None and _parent_identity(path) != parent_identity:
+                raise ValueError('env_parent_changed')
+            _check_admission(admission)
+        except ValueError as exc:
+            if replaced:
+                raise
+            raise EnvChangedBeforeReplace(*exc.args) from exc
 
     check()
     with _env_edit_lock(path):
         check()
         raw, base = _snapshot(path)
         if base != expected:
-            raise ValueError('env_changed')
+            raise EnvChangedBeforeReplace('env_changed')
         body = _merge(raw, updates)
         def write_checked(stream):
             check()
             stream.write(body)
             check()
             if _snapshot(path)[1] != base:
-                raise ValueError('env_changed')
+                raise EnvChangedBeforeReplace('env_changed')
         safe_io.atomic_write(str(path), write_checked, 0o600, binary=True,
                              tmp_prefix='.env.stage-', makedirs=False)
-        check()
+        check(replaced=True)
         saved, _ = _snapshot(path)
         if saved != body or any(mcs_util.private_env_value(key, path.parent) != value
                                 for key, value in updates.items() if key in dict(KEYS)):

@@ -314,6 +314,66 @@ def test_key_save_requires_the_same_verified_review(key_board, monkeypatch, chan
     assert env.read_text() == "# edited" if change == "file" else not env.exists()
 
 
+def test_key_save_rejects_env_edit_after_review_check_and_accepts_fresh_review(key_board):
+    h, root = key_board
+    env = root / ".env"
+    preview = _post(h, keys.PREVIEW, {"provider": "openai"})
+    concurrent_edit = "# edited during confirmation\n"
+
+    def audit(*args, outcome, **kwargs):
+        if outcome == "confirmed":
+            env.write_text(concurrent_edit)
+            env.chmod(0o600)
+        return True
+
+    h._audit.side_effect = audit
+    result = _post(h, keys.SAVE, _confirmation(preview))
+    assert result["state"] == "rejected"
+    receipt = {"provider": "openai", "ticket": preview["ticket"]}
+    assert _post(h, keys.RESULT, receipt) == result
+    assert env.read_text() == concurrent_edit
+    assert h._audit.call_args.kwargs["outcome"] == "rejected"
+    _post(h, keys.SAVE, _confirmation(preview), status=409)
+
+    h._audit.side_effect = None
+    fresh = _post(h, keys.PREVIEW, {"provider": "openai"})
+    assert _post(h, keys.SAVE, _confirmation(fresh))["state"] == "saved"
+    assert env.read_text().startswith(concurrent_edit)
+
+
+@pytest.mark.parametrize("stage", ["file_during_write", "config_during_write", "config_after_replace"])
+def test_key_save_distinguishes_pre_and_post_replacement_conflicts(key_board, monkeypatch, stage):
+    h, root = key_board
+    env = root / ".env"
+    preview = _post(h, keys.PREVIEW, {"provider": "openai"})
+    atomic_write = api_key_setup.safe_io.atomic_write
+
+    def change_config():
+        (root / "config.json").write_text('{"cloud_llm":{"mode":"off"}}')
+
+    def write(path, writer, *args, **kwargs):
+        if stage == "file_during_write":
+            env.write_text("# competing edit\n")
+            env.chmod(0o600)
+        elif stage == "config_during_write":
+            change_config()
+        atomic_write(path, writer, *args, **kwargs)
+        if stage == "config_after_replace":
+            change_config()
+
+    monkeypatch.setattr(api_key_setup.safe_io, "atomic_write", write)
+    result = _post(h, keys.SAVE, _confirmation(preview))
+    assert result["state"] == ("unverified" if stage == "config_after_replace" else "rejected")
+    assert _post(h, keys.RESULT, {"provider": "openai", "ticket": preview["ticket"]}) == result
+    _post(h, keys.SAVE, _confirmation(preview), status=409)
+    if stage == "config_after_replace":
+        assert mcs_util.private_env_value("MCS_OPENAI_API_KEY", root) == "sk-" + PRIVATE
+    elif stage == "file_during_write":
+        assert env.read_text() == "# competing edit\n"
+    else:
+        assert not env.exists()
+
+
 def test_refuse_before_reading_credentials_and_do_not_infer_registration_on_failure(key_board, monkeypatch):
     h, root = key_board
     for route in keys.ROUTES:
