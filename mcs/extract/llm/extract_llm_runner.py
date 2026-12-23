@@ -245,7 +245,7 @@ def run_pending(ledger, limit: int = 20, budget_s: float = 180,
                 prioritize_patients: bool = False, run_lock_fd: int | None = None,
                 approved_first: bool = False, approved_fill: bool = False,
                 approved_adm_ids=_INHERIT_ADM,
-                lock_deadline: float | None = None) -> dict:
+                lock_deadline: float | None = None, lock_window=None) -> dict:
     """Extract up to `limit` pending/stale messages with bounded inference.
     Returns the pass report: at least 'done', 'failed', 'left' (None when
     unknown), 'deferred' and 'carry', plus the counters, defer reasons and
@@ -270,6 +270,8 @@ def run_pending(ledger, limit: int = 20, budget_s: float = 180,
 
     ``lock_deadline`` bounds only reacquiring a borrowed run lock after a
     transport; omitted, it is the inference deadline as before.
+    ``lock_window`` replaces ``writer_lock.unlocked_transport`` around each call
+    with a caller's wrapper of it that also measures the window.
 
     `batch_k` groups context-free single-chunk rows K-to-a-call — the
     fixed per-call cost (queue wait, spec eval, decode ramp) amortizes
@@ -310,7 +312,7 @@ def run_pending(ledger, limit: int = 20, budget_s: float = 180,
         terminal_cloud_loss=terminal_cloud_loss,
         run_lock_fd=run_lock_fd, approved_first=approved_first,
         approved_fill=approved_fill, approved_adm_ids=approved_adm_ids,
-        lock_deadline=lock_deadline).run()
+        lock_deadline=lock_deadline, lock_window=lock_window).run()
 
 
 def _settle_retained_pass(ledger, carry, *, per_write_lock, write_wait_s, deadline) -> dict:
@@ -373,10 +375,12 @@ class _ExtractPass:
     def __init__(self, ledger, deadline, *, limit, admitted_ids, per_write_lock, workers, shard,
                  oldest_first, batch_k, vital_policy, write_wait_s, carry, archived_first,
                  fair_oldest, allow_cloud, background, cloud_only, prioritize_patients,
-                 terminal_cloud_loss, run_lock_fd, approved_first, approved_fill, approved_adm_ids, lock_deadline):
+                 terminal_cloud_loss, run_lock_fd, approved_first, approved_fill, approved_adm_ids, lock_deadline,
+                 lock_window=None):
         self.ledger = ledger
         self.deadline = deadline
         self.lock_deadline = lock_deadline
+        self.lock_window = lock_window
         self.limit = limit
         self.admitted_ids = admitted_ids
         self.per_write_lock = per_write_lock
@@ -1599,7 +1603,7 @@ class _ExtractPass:
         try:
             if self.run_lock_fd is not None:
                 _CALL_NOTES.transport_context = functools.partial(
-                    writer_lock.unlocked_transport, self.ledger.db, self.run_lock_fd,
+                    self.lock_window or writer_lock.unlocked_transport, self.ledger.db, self.run_lock_fd,
                     deadline=self.lock_deadline)
             # Work units preserve selection order: context-bearing, multi-
             # chunk, or checkpointed rows run single; context-free single-

@@ -116,6 +116,8 @@ class _VerificationGate:
         except BaseException as error:
             raise self._unverified("unlock_failed") from error
         self._released = self._now()
+        if self._released is not None:
+            self._state["released_at"] = self._released
         return self
 
     @staticmethod

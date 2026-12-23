@@ -373,6 +373,10 @@ def test_overdue_tick_defers_later_stages_but_records_run_and_health(
     assert result["deferred_stages"] == [
         "jobs", "derive", "deliver", "karte_summary", "semantic",
         "metadata_shadow", "housekeeping"]
+    # One segment: this run never released the lock, and its stages do not overlap.
+    assert result["run_lock"]["hold_count"] == 1 and result["run_lock"]["released_s"] == 0
+    assert result["run_lock"]["hold_sum_s"] == result["run_lock"]["hold_max_s"] >= 481
+    assert result["stage_total_s"] >= 481
     health = json.loads((data / "health.json").read_text())
     # New read-only interruption evidence is separate from this run's timing.
     interruption = health["run"].pop("last_interrupt")

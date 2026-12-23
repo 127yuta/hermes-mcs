@@ -31,7 +31,7 @@ def timing_case(tmp_path, monkeypatch):
         yield ledger, clock
 
 
-def test_derive_rollup_timing_has_remaining_budget_and_no_stage_double_count(timing_case, monkeypatch):
+def test_derive_rollup_timing_has_remaining_budget_and_its_own_stage(timing_case, monkeypatch):
     ledger, clock = timing_case
     deadlines = []
 
@@ -60,9 +60,11 @@ def test_derive_rollup_timing_has_remaining_budget_and_no_stage_double_count(tim
     assert set(result["stage_elapsed_s"]) == {
         "derive_work_deadline", "derive_rule_scope", "derive_rules", "derive_llm",
         "derive_input_fingerprint", "derive_medication_setup", "derive_medications",
-        "derive_signals", "derive_followup_items", "derive_rollup_selection",
+        "derive_signals", "derive_followup_items", "derive_rollup", "derive_rollup_selection",
         "derive_patient_day_marks"}
-    assert result["run"]["slowest_stage"] == "derive_work_deadline"
+    # The substage covers the scan, the selection and the rebuild.
+    assert result["stage_elapsed_s"]["derive_rollup"] == 5.37
+    assert result["run"]["slowest_stage"] == "derive_rollup"
 
 
 @pytest.mark.parametrize("fail_scan", [False, True])

@@ -181,3 +181,14 @@ def test_the_lock_is_kept_when_a_window_could_cost_the_run(derive, case):
 def test_the_rival_bound_covers_the_wait_of_a_run_started_together():
     """run_derive cannot import run_check; the bound restated there must outlast its lock wait."""
     assert run_derive.rival_start_s > run_check.LOCK_WAIT_S
+
+
+def test_the_run_record_counts_the_windows_and_names_the_rollup_time(derive):
+    result = derive.run()
+    lock = result["run_lock"]
+    assert (lock["yields"], lock["hold_count"]) == (4, 4)
+    assert 200 <= lock["hold_max_s"] <= lock["hold_sum_s"]
+    assert 0 <= lock["yield_reacquire_s"] <= lock["released_s"]
+    assert {"derive_rules", "derive_llm", "derive_medications", "derive_rollup_selection",
+            "derive_rollup", "derive_signals"} <= set(result["stage_elapsed_s"])
+    assert "run_lock" not in derive.run(lock_fd=None)
