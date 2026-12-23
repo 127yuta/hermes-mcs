@@ -106,8 +106,6 @@ def _current(text, span):
 
 def _report_context(match):
     """Resolve the outer report before treating any quoted comma as a sentence break."""
-    if not _RETRACTION.search(match[0]):
-        return match[0]
     text = match.string
     reference = REPORT_REFERENCE.match(text, match.start("ref"))
     if not received_report(text, reference, match.end("tail")):
@@ -236,13 +234,14 @@ def review_vitals(body, vitals):
         return [VitalReview("unknown", "hold", "shape")]
     text = values.fold_width(body)
     explicit = _explicit(text)
+    # Unconfirmed quotations cannot supply a reading or compete with a
+    # reading outside the quote. Preserve offsets for units, owner and time.
+    if vitals and ("との" in text or "という" in text):
+        text = _REPORTED_CLAUSES.sub(_report_context, text)
     context = text
     if vitals:
         # Split independent predicates (体温は誤り、脈拍は正しい) before
         # masking negated lists (訂正、追記はありません) in either clause.
-        # Keep offsets and the original text for grounding, owner and time.
-        if "との" in text or "という" in text:
-            context = _REPORTED_CLAUSES.sub(_report_context, text)
         context = _NEW_MEASUREMENT_CLAUSE.sub(r"\1。", context)
         context = _NO_CHANGE.sub(lambda m: " " * len(m[0]), context)
     result = []
