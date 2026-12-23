@@ -706,7 +706,8 @@
 - 不等号や符号を伴う数値、次の文で本人の測定値であることが否定された記載は保留します。本人と家族が同じ数値でも、それぞれの記載で誰の値かが明示されていれば区別して照合します。
 - 間に別の文があっても、後から測定項目を名指しで取り消した場合はその項目を保留します。「この値」などの指示語だけでは、離れた文の値を取り消しません。
 - 「体温は誤り、脈拍は正しいです」とあれば、体温だけを保留します。「訂正、追記はありません」のように訂正がないと明記されている場合は、その記載を理由に測定値を保留しません。
-- 根拠: mcs/extract/eval/clinical_measurement_review.py
+- 訂正を引用している場合は、引用全体について報告が届いたかを確かめます。報告が届いていない場合や撤回された場合は、引用中の訂正を理由に測定値を保留しません。
+- 根拠: mcs/extract/eval/clinical_measurement_review.py、mcs/extract/eval/clinical_report.py
 
 #### 薬の変更や依頼の条件を原文と照合
 
@@ -714,8 +715,9 @@
 - 服薬時刻、日数、期間、剤形の欠落や変更も比較します。同じ文に別の薬の用量があっても、対象の薬に結び付く変更前後の用量を照合します。
 - 薬名の直前にある用量や、錠剤などの剤形に続く服用量も確認します。次の薬にかかる用量や、桁区切りの後ろだけを切り取った数値は根拠にしません。
 - 症状の訂正は、対象者と明記された時点に合う直近の記録に結び付けます。時点の指定がなければ過去の記録も対象にします。途中に「発熱したら連絡してください」とあっても、連絡の条件を新しい発熱の記録として扱いません。
-- 経過観察などの理由として解熱の報告を受けたと書かれている場合も、発熱が続いているという判定と照合します。報告待ちや撤回済みの報告は解熱の根拠にしません。
-- 根拠: mcs/extract/eval/clinical_reconciliation.py
+- 発熱が続いていると明記した後に訪問できるかを尋ねていても、訂正先を探す際は発熱の記録として扱います。
+- 経過観察などの理由として解熱の報告を受けたと書かれている場合も、発熱が続いているという判定と照合します。報告待ちや撤回済みの報告は解熱の根拠にしません。途中に連絡の依頼があっても、別の報告が届くまでは元の報告を撤回の対象にします。
+- 根拠: mcs/extract/eval/clinical_reconciliation.py、mcs/extract/eval/clinical_report.py
 
 #### 患者要約を再開するときの処理枠を確保
 
@@ -1041,8 +1043,9 @@
 - 意味解析では、再処理の開始前や別の判定設定で実施した事実監査の結果を使い回さないようにします。複数のサービスを使った修復の検証漏れ、不正なデータによる再試行枠の占有、category_presence の型と drug_alias の受付記録の読み取りも修正します。
 - 制限起動では、対象患者の処方元だけを表示し、統合候補は表示しません。施設全体の外部訪問を登録・変更できるのは、当日の入居者全員が対象のときです。投稿候補の対象範囲、日付とIDの入力検査（非ASCIIの数字・64ビットの上限超過）、エラーの表示（payload_too_large・already_provided・supply_adjustment_exists・already_cancelled）も修正します。
 - 服用終了日が未入力で用法を読み取れないときは、連日服用と仮定した見込み日を表示しません。「訪問前の1枚」には処方を比較できなかった理由を表示し、直近の確定記録は引き続き確認できます。
+- マージの判定中に同じ情報を再確認するときは、GitHub が変更なしと回答した場合に限り、同じ処理で取得した内容を使います。再確認に失敗したときは、前の承認を根拠にマージしません。
 - LLM 切替・運用・アダプター・CI: 壁時計巻き戻し時の解放確認 fail-open、retiring の不正値、owns_port の ProcessLookupError、publish の NaN、拡張子大文字小文字差、error 未生成時の代入、開発者登録削除時の設定検証、update_reservation の古い行打ち切り、update_cli の承認読取失敗、バックアップ欠落件数重複計上、統計読取失敗のサイレント握りつぶし、local_chat_developer 例外捕捉、local_chat_model_runs スレッド起動失敗時の pipe close、followup_items・local_chat_view・read_model の境界修正、Slack 408 と LINE WORKS ステータス分類、root の ~ 展開、merge_gate の 404 以外のラベル削除失敗記録を修正します。
-- 根拠: adapters/discord/standalone.py、adapters/lineworks/__main__.py、adapters/lineworks/delivery.py、adapters/slack/wire.py、ci/merge_gate.py、mcs/homecare/core/homecare_api.py、mcs/homecare/core/homecare_notifications.py、mcs/homecare/core/homecare_post_suggestions.py、mcs/homecare/core/homecare_records.py、mcs/homecare/pharmacy/pharmacy_api.py、mcs/homecare/pharmacy/pharmacy_counting.py、mcs/homecare/pharmacy/pharmacy_directions.py、mcs/homecare/pharmacy/pharmacy_expected.py、mcs/homecare/pharmacy/pharmacy_module.py、mcs/homecare/pharmacy/pharmacy_prescriptions.py、mcs/homecare/pharmacy/pharmacy_previsit.py、mcs/homecare/pharmacy/pharmacy_sources.py、mcs/llm/cloud_usage_record.py、mcs/llm/transport/llm_candidates.py、mcs/llm/transport/llm_runs.py、mcs/llm/transport/llm_switch.py、mcs/llm/transport/llm_transition.py、mcs/medications/drug_alias.py、mcs/notify/notify_attachment_confirm.py、mcs/notify/notify_flush.py、mcs/notify/notify_transport_settle.py、mcs/ops/backup/restore_evidence.py、mcs/ops/local_chat/local_chat_developer.py、mcs/ops/local_chat/local_chat_model_runs.py、mcs/ops/local_chat/local_chat_system.py、mcs/ops/mcs_local_backup.py、mcs/ops/update/developer_cli.py、mcs/ops/update/update_cli.py、mcs/ops/update/update_reservation.py、mcs/patients/patient_context_quality_receipts.py、mcs/patients/patient_context_refresh_sources.py、mcs/patients/patient_context_refresh_work.py、mcs/patients/rollup_builder.py、mcs/semantic/semantic_drain.py、mcs/semantic/semantic_extraction.py、mcs/semantic/semantic_fact_stages.py、mcs/semantic/semantic_job_audit.py、mcs/semantic/semantic_store.py、mcs/signals/mcs_signals.py、mcs/views/followup_items.py、mcs/views/local_chat/coordination.js、mcs/views/local_chat/pharmacy_previsit.js、mcs/views/local_chat_view.py、mcs/views/read_model.py
+- 根拠: adapters/discord/standalone.py、adapters/lineworks/__main__.py、adapters/lineworks/delivery.py、adapters/slack/wire.py、ci/auto_merge.py、ci/merge_gate.py、mcs/homecare/core/homecare_api.py、mcs/homecare/core/homecare_notifications.py、mcs/homecare/core/homecare_post_suggestions.py、mcs/homecare/core/homecare_records.py、mcs/homecare/pharmacy/pharmacy_api.py、mcs/homecare/pharmacy/pharmacy_counting.py、mcs/homecare/pharmacy/pharmacy_directions.py、mcs/homecare/pharmacy/pharmacy_expected.py、mcs/homecare/pharmacy/pharmacy_module.py、mcs/homecare/pharmacy/pharmacy_prescriptions.py、mcs/homecare/pharmacy/pharmacy_previsit.py、mcs/homecare/pharmacy/pharmacy_sources.py、mcs/llm/cloud_usage_record.py、mcs/llm/transport/llm_candidates.py、mcs/llm/transport/llm_runs.py、mcs/llm/transport/llm_switch.py、mcs/llm/transport/llm_transition.py、mcs/medications/drug_alias.py、mcs/notify/notify_attachment_confirm.py、mcs/notify/notify_flush.py、mcs/notify/notify_transport_settle.py、mcs/ops/backup/restore_evidence.py、mcs/ops/local_chat/local_chat_developer.py、mcs/ops/local_chat/local_chat_model_runs.py、mcs/ops/local_chat/local_chat_system.py、mcs/ops/mcs_local_backup.py、mcs/ops/update/developer_cli.py、mcs/ops/update/update_cli.py、mcs/ops/update/update_reservation.py、mcs/patients/patient_context_quality_receipts.py、mcs/patients/patient_context_refresh_sources.py、mcs/patients/patient_context_refresh_work.py、mcs/patients/rollup_builder.py、mcs/semantic/semantic_drain.py、mcs/semantic/semantic_extraction.py、mcs/semantic/semantic_fact_stages.py、mcs/semantic/semantic_job_audit.py、mcs/semantic/semantic_store.py、mcs/signals/mcs_signals.py、mcs/views/followup_items.py、mcs/views/local_chat/coordination.js、mcs/views/local_chat/pharmacy_previsit.js、mcs/views/local_chat_view.py、mcs/views/read_model.py
 
 #### 監査ログでCSVに出力する範囲を確認しやすく
 
