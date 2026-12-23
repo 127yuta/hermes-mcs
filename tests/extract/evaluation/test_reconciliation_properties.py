@@ -1,4 +1,5 @@
 """Paired synthetic controls for replay order, qualifier loss and false acceptance."""
+from collections import Counter
 from itertools import permutations
 import unittest
 
@@ -51,6 +52,43 @@ class ReconciliationProperties(unittest.TestCase):
                 with self.subTest(first_old_has_dose="dose" in old[0], first_new_has_freq="freq" in new[0]):
                     report = compare(_BODY, {"meds": list(new)}, prior={"meds": list(old)})
                     self.assertEqual(report.differences, ())
+
+    def test_confirmed_changes_do_not_depend_on_either_list_order(self):
+        dose = dict(_DRUG, dose="5mg")
+        frequency = dict(_DRUG, freq="1日2回")
+        route = dict(_DRUG, route="oral")
+        both = dose | frequency
+        for name, old, new, expected in (
+                ("two old items could be the one new item", (dose, frequency), (_DRUG,), {("ambiguous", ()): 2}),
+                ("either old item could be the one still held", (dose, frequency), (both, route),
+                 {("ambiguous", ()): 1}),
+                ("one old item could be either new item", (dose, frequency), (dose | {"route": "oral"},
+                 dose | {"route": "経口"}), {("ambiguous", ()): 1, ("weakened", ("validation",)): 1}),
+                ("an unchanged item leaves one pair", (dose, frequency), (dose, dose | {"route": "oral"}),
+                 {("changed", ("freq",)): 1}),
+                ("only one pair is left", (dose, frequency), (frequency, _DRUG), {("changed", ("dose",)): 1}),
+                ("one distinct item is gone", (dose, frequency), (dose,), {("missing", ()): 1})):
+            for prior in permutations(old):
+                for current in permutations(new):
+                    with self.subTest(name, prior=prior, current=current):
+                        found = compare(_BODY, {"meds": list(current)}, prior={"meds": list(prior)}).differences
+                        self.assertEqual(Counter((x.decision, x.reasons) for x in found), expected)
+
+    def test_a_repeated_item_is_lost_only_with_its_last_copy(self):
+        dose = dict(_DRUG, dose="5mg")
+        frequency = dict(_DRUG, freq="1日2回")
+        requoted = dict(dose, evidence="合成薬Aを1回5mg")
+        for name, old, new, expected in (
+                ("merged", (dose, dose), (dose,), {("duplicate", ()): 1}),
+                ("merged under another quote", (dose, requoted), (dose,), {("duplicate", ()): 1}),
+                ("both kept", (dose, dose), (dose, dose), {}),
+                ("both gone", (dose, dose), (), {("missing", ()): 1, ("duplicate", ()): 1}),
+                ("dose lost while merging", (dose, dose), (_DRUG,), {("changed", ("dose",)): 1, ("duplicate", ()): 1}),
+                ("another item gone", (dose, dose, frequency), (dose,), {("missing", ()): 1, ("duplicate", ()): 1})):
+            for prior in permutations(old):
+                with self.subTest(name, prior=prior):
+                    found = compare(_BODY, {"meds": list(new)}, prior={"meds": list(prior)}).differences
+                    self.assertEqual(Counter((x.decision, x.reasons) for x in found), expected)
 
     def test_single_attribute_removal_reports_exactly_the_removed_qualifier(self):
         full = dict(_DRUG, dose="5mg", freq="1日2回", route="oral")

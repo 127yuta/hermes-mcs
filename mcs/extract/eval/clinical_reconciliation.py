@@ -1,6 +1,7 @@
 """Independently check assertions and compare two extractions bound to the same message."""
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
+import json
 import re
 import unicodedata
 
@@ -521,8 +522,21 @@ def _coverage(body, claims, bindings):
             yield Finding("allergies", "gap", ("allergy_cue",), span=(start, end))
 
 
+def _content(item):
+    """What an item states, by the fields retains_assertion compares, as one order-free key."""
+    return json.dumps({key: value for key, value in item.items() if value is not None
+                       and key not in ("evidence", "normalized", "unverified") and not key.startswith("_")},
+                      sort_keys=True)
+
+
 def _compare(prior, current, checks, body, bindings):
-    """Maximum one-to-one retention before diagnosing changes. Depth is capped by _LIMIT."""
+    """Maximum one-to-one retention before diagnosing changes. Depth is capped by _LIMIT.
+
+    A change is confirmed only when one distinct old item and one new item are left for each
+    other. No result depends on the order of either list."""
+    def order(item):
+        return _content(item), json.dumps(item, sort_keys=True)
+
     matches, exact, owners = {}, {}, {}
     for j, old in enumerate(prior):
         if not old.anchor or not old.label and old.section != "allergies":
@@ -531,7 +545,7 @@ def _compare(prior, current, checks, body, bindings):
         matches[j] = [i for i, new in enumerate(current)
                       if (old.section, old.label, old.anchor) == (new.section, new.label, new.anchor)]
         exact[j] = sorted((i for i in matches[j] if not _qualifiers(old.item, current[i].item)),
-                          key=lambda i: (bool(checks[i].reasons), current[i].item != old.item))
+                          key=lambda i: (bool(checks[i].reasons), current[i].item != old.item, order(current[i].item)))
 
     def assign(j, seen):
         for i in exact[j]:
@@ -543,23 +557,36 @@ def _compare(prior, current, checks, body, bindings):
                 return True
         return False
 
-    for j in sorted(exact, key=lambda n: (len(exact[n]), -len(_qualifiers(prior[n].item, {})))):
+    # Match every distinct statement before a repeated one, so a copy never displaces another.
+    content = {j: (prior[j].section, prior[j].anchor, _content(prior[j].item)) for j in matches}
+    ranked, copies = {}, []
+    for j in sorted(exact, key=lambda n: (len(exact[n]), -len(_qualifiers(prior[n].item, {})), order(prior[n].item))):
+        if ranked.setdefault(content[j], j) != j:
+            copies.append(j)
+    for j in (*ranked.values(), *copies):
         assign(j, set())
     for i, j in owners.items():
         old = prior[j]
         if checks[i].reasons and old.item != current[i].item:
-            before = set(_check(body, old, bindings))
+            # Another old item this one also retains may already have had the same problem.
+            before = {reason for n in exact if i in exact[n] for reason in _check(body, prior[n], bindings)}
             added = tuple(reason for reason in checks[i].reasons if reason not in before)
             if added:
                 yield Finding(old.section, "weakened", added, current[i].index, old.span, old.index)
-    available = set(range(len(current))) - owners.keys()
-    for j in sorted(matches.keys() - set(owners.values())):
+    matched = set(owners.values())
+    left = [j for j in ranked.values() if j not in matched]
+    # A new item is free only if no old item it retains could take it in place of a different one.
+    contested = {i for own, j in owners.items() for i in exact[j]
+                 if i not in owners and _content(current[own].item) != _content(prior[j].item)}
+    for j in sorted(matches.keys() - matched):
         old = prior[j]
-        remaining = [i for i in matches[j] if i in available]
-        if len(remaining) == 1:
-            i, = remaining
-            available.remove(i)
-            new = current[i]
+        if j not in left:
+            yield Finding(old.section, "duplicate", prior_index=old.index, span=old.span)
+            continue
+        remaining = [i for i in matches[j] if i not in owners]
+        rivals = [n for n in left if remaining and remaining[0] in matches[n]]
+        if len(remaining) == 1 and rivals == [j] and not exact[j] and remaining[0] not in contested:
+            new = current[remaining[0]]
             yield Finding(old.section, "changed", _qualifiers(old.item, new.item), new.index, old.span, old.index)
         else:
             yield Finding(old.section, "ambiguous" if remaining else "missing",

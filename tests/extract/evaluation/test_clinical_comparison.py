@@ -155,6 +155,25 @@ class OfflineComparison(unittest.TestCase):
         self.assertNotIn("messages_with_differences", result["coverage"])
         self.assertEqual(result["differences"], {"symptoms.ambiguous": 1})
 
+    def test_merged_duplicate_is_not_a_changed_message_but_a_lost_item_is(self):
+        body = "本人に咳があります。本人に発熱があります。"
+        with self.db:
+            self.db.execute("UPDATE messages SET body_text=? WHERE message_id=1", (body,))
+        cough = {"text": "咳", "evidence": "本人に咳があります。", "status": "ongoing"}
+        fever = {"text": "発熱", "evidence": "本人に発熱があります。", "status": "ongoing"}
+        self.archive(doc={"symptoms": [cough, cough, fever]})
+        for kept, changed, expected in (
+                ([cough, fever], 0, {"symptoms.duplicate": 1}),
+                ([cough], 1, {"symptoms.duplicate": 1, "symptoms.missing": 1})):
+            with self.subTest(expected=expected):
+                self.extract(1, None, doc={"symptoms": kept})
+                self.path.unlink(missing_ok=True)
+                self.publish()
+                result = cli.evaluate(self.path)
+                self.assertEqual(result["coverage"]["paired"], 1)
+                self.assertEqual(result["coverage"].get("messages_with_differences", 0), changed)
+                self.assertEqual(result["differences"], expected)
+
     def test_unbound_claim_and_several_confirmed_changes_count_one_message(self):
         doc = {"symptoms": [{"text": "発熱"}]}
         self.archive(doc={**doc, "vitals": {"bt": 38.5, "hr": 80}})
