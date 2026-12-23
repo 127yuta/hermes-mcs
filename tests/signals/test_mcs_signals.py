@@ -819,7 +819,7 @@ def test_partial_deadline_reports_only_unrun_types_and_keeps_their_state(led, mo
     _ev(led)
     clock = [0]
 
-    def finished(db, now, th, sig_cfg):
+    def finished(db, now, th, sig_cfg, reads):
         clock[0] = 2
         return []
 
@@ -844,11 +844,11 @@ def test_evaluation_reports_seconds_per_attempted_detector(led, monkeypatch):
     was started (a failed one too), never one the deadline held back."""
     clock = [0.0]
 
-    def slow(db, now, th, sig_cfg):
+    def slow(db, now, th, sig_cfg, reads):
         clock[0] += 2.5
         return []
 
-    def failing(db, now, th, sig_cfg):
+    def failing(db, now, th, sig_cfg, reads):
         clock[0] += 1.25
         raise RuntimeError("detector exploded")
 
@@ -869,7 +869,7 @@ def test_evaluation_reports_seconds_per_attempted_detector(led, monkeypatch):
 def test_crashed_detector_type_is_not_resolved(led, monkeypatch):
     _req(led.db, "open", due="2026-09-10")
     _ev(led)
-    def boom(db, now, th, sig_cfg):
+    def boom(db, now, th, sig_cfg, reads):
         raise RuntimeError("detector exploded")
         yield
     monkeypatch.setattr(mcs_signals, "DETECTORS", (

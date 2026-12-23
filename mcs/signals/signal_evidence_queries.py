@@ -11,8 +11,17 @@ from clinical_values import patient_item_scope
 from extraction_predicates import FACT_KINDS_SQL, current_fact_pred, json_or_null
 from medication_queries import (
     CHANGE_ACTIONS, ITEM_CONFIRMED_SQL, JSON_OBJECT_SQL,
-    med_capability_evidence, med_is_patient_current,
+    iter_period_ends, med_capability_evidence, med_is_patient_current,
+    med_period_artifacts, transition_cooccurrences,
 )
+from mcs_queries import DAY_S
+
+
+# FROM fragment of the reads bounded by posting time: the window's messages
+# first, then their artifacts. CROSS JOIN fixes that order, because an open
+# upper bound can make the planner walk every stored extraction instead.
+FACTS_BY_MESSAGE_SQL = ("FROM messages m JOIN patients p ON p.project_id=m.project_id "
+                        "CROSS JOIN artifacts a ON a.message_id=m.message_id")
 
 
 # A poster's own plan needs no reply. A question addressed to the
@@ -31,10 +40,8 @@ def _request_rows(db, since, *, fields, where, params, until=None):
     window = (since,) if until is None else (since, until)
     return db.execute(
         f"""SELECT m.project_id, m.message_id, m.posted_at_ts, {fields}
-            FROM artifacts a
-            JOIN messages m ON m.message_id=a.message_id
-            JOIN patients p ON p.project_id=m.project_id
-            JOIN json_each({json_or_null('a.content')},'$.requests') je
+            {FACTS_BY_MESSAGE_SQL}
+            CROSS JOIN json_each({json_or_null('a.content')},'$.requests') je
             WHERE a.kind IN ({FACT_KINDS_SQL})
               {current_fact_pred()}
               AND m.posted_at_ts IS NOT NULL
@@ -53,9 +60,8 @@ def _patient_fact_keys(db, key, horizon):
     valid = []
     for aid, index, raw, body, name in db.execute(
             f"SELECT a.artifact_id,je.key,je.value,m.body_text,p.patient_name "
-            "FROM artifacts a JOIN messages m ON m.message_id=a.message_id "
-            "JOIN patients p ON p.project_id=m.project_id "
-            f"JOIN json_each({json_or_null('a.content')},?) je "
+            f"{FACTS_BY_MESSAGE_SQL} "
+            f"CROSS JOIN json_each({json_or_null('a.content')},?) je "
             f"WHERE a.kind IN ({FACT_KINDS_SQL}) {current_fact_pred()} "
             "AND m.posted_at_ts>=? AND je.type='object'", ("$." + key, horizon)):
         item = json.loads(raw)
@@ -64,12 +70,10 @@ def _patient_fact_keys(db, key, horizon):
     return json.dumps(valid)
 
 
-def _patient_med_source(db, horizon):
+def _patient_med_source(reads, horizon):
     """FROM/WHERE and bindings for named medication items tied to the patient's text."""
-    return (f"""FROM artifacts a
-            JOIN messages m ON m.message_id=a.message_id
-            JOIN patients p ON p.project_id=m.project_id
-            JOIN json_each({json_or_null('a.content')},'$.meds') je
+    return (f"""{FACTS_BY_MESSAGE_SQL}
+            CROSS JOIN json_each({json_or_null('a.content')},'$.meds') je
             WHERE a.kind IN ({FACT_KINDS_SQL})
               {current_fact_pred()}
               AND (a.artifact_id || ':' || je.key) IN (SELECT value FROM json_each(?))
@@ -78,7 +82,7 @@ def _patient_med_source(db, horizon):
               AND COALESCE(p.is_archived,0)=0
               AND json_type({JSON_OBJECT_SQL},'$.name')='text'
               AND TRIM(json_extract({JSON_OBJECT_SQL},'$.name'))!=''""",
-            (_patient_fact_keys(db, "meds", horizon), horizon))
+            (reads.med_keys(), horizon))
 
 
 def _member_sql(col):
@@ -245,3 +249,63 @@ def _patient_change_message(db, pid, mid):
                 and patient_item_scope(item, body, patient_name=name, surface=item.get("name")) == "patient"):
             return True
     return False
+
+
+
+def _patient_period_ends(db):
+    """(pid, mid, period, end date) of the patient's own period expressions in
+    unarchived rooms, read lazily in the artifact order."""
+    archived = _archived_pids(db)
+    for pid, mid, content in med_period_artifacts(db):
+        if pid in archived:
+            continue
+        for p, end_d in iter_period_ends(content):
+            if _patient_period(db, pid, mid, p):
+                yield pid, mid, p, end_d
+
+
+
+class SharedReads:
+    """Reads that several detectors repeat, kept for one evaluation.
+
+    A kept result is dropped once this or another connection has written, so
+    a detector always gets what its own read would have returned. Callers
+    must not modify the results."""
+
+    def __init__(self, db, now, th):
+        self._db = db
+        # the widest medication window: each detector still applies its own
+        self._med_horizon = now - max(th["followup_max_age_d"], th["fyi_max_age_d"]) * DAY_S
+        self._transition_window = (now - th["transition_lookback_d"] * DAY_S, now)
+        self._transition_win_s = th["transition_med_window_d"] * DAY_S
+        self._version, self._kept = None, {}
+
+    def _once(self, key, read, *args):
+        version = (self._db.total_changes,
+                   self._db.execute("PRAGMA data_version").fetchone()[0])
+        if version != self._version:
+            self._version, self._kept = version, {}
+        if key not in self._kept:
+            self._kept[key] = read(self._db, *args)
+        return self._kept[key]
+
+    def med_keys(self):
+        """Patient-bound medication items of the widest detector window."""
+        return self._once("med_keys", _patient_fact_keys, "meds", self._med_horizon)
+
+    def period_ends(self):
+        """Every _patient_period_ends row, in its order."""
+        return self._once("period_ends", lambda db: list(_patient_period_ends(db)))
+
+    def transitions(self):
+        """transition_cooccurrences of unarchived rooms in the lookback, by any author."""
+        return self._once("transitions", lambda db: transition_cooccurrences(
+            db, win_s=self._transition_win_s,
+            extra_where="AND d.posted_at_ts >= ? AND d.posted_at_ts <= ?",
+            params=self._transition_window, exclude_archived=True))
+
+    def patient_transition(self, pid, mid):
+        return self._once(("transition", pid, mid), _patient_transition, pid, mid)
+
+    def patient_change_message(self, pid, mid):
+        return self._once(("change", pid, mid), _patient_change_message, pid, mid)
