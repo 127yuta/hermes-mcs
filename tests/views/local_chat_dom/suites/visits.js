@@ -411,6 +411,62 @@ function checkPatientLabels() {
   assert.equal(sandbox.patientIdentity(101, {project_id: 101}), "MCS ID 101");
 }
 
+async function checkVisitSlots() {
+  const home = vm.runInContext("hc", sandbox), previous = {staff: home.staff, api: sandbox.api};
+  const visit = {visit_id: 8, patient_id: 3, patient_name: "合成 三", visit_date: "2026-12-04",
+    staff_id: 1, staff_name: "合成 一", start_time: "13:00", planned_minutes: 3, time_confirmed: true, status: "planned", kind: "visit"};
+  const window = {date: visit.visit_date, start: "08:00", end: "09:00"};
+  const reply = {slots: {day: visit.visit_date, minutes: 5, staff: {1: [window], 2: [window]}}};
+  try {
+    home.staff = [1, 2].map(staff_id => ({staff_id, name: visit.staff_name, active: true}));
+    const {box, collect} = sandbox.moveEditor(visit);
+    const date = box.querySelector('[name="visit_date"]'), time = box.querySelector('[name="start_time"]');
+    const search = button(box, "空き時間を探す"), choices = box.querySelector(".visit-move-slots");
+    date.reportValidity = () => true;
+    assert.match(content(box), /5分以上/);
+    assert.match(content(sandbox.visitCard(visit)), /合成 一（職員ID 1）/);
+    assert.match(content(sandbox.timeGrid(visit.visit_date, [visit], [], [])), /合成 一（職員ID 1）/);
+    let finish, reads = 0;
+    sandbox.api = (path, query) => {
+      assert.equal(path, "hc/free-slots"); assert.equal(query.minutes, 5); reads++;
+      return new Promise(resolve => {finish = resolve;});
+    };
+    search.focus();
+    const pending = search.onclick();
+    assert.equal(search.getAttribute("aria-disabled"), "true");
+    await search.onclick();
+    assert.equal(reads, 1);
+    finish(reply); await pending;
+    assert.equal(document.activeElement, choices.firstChild);
+    assert.match(content(choices.firstChild), /職員ID 1/);
+    assert.match(content(choices.lastChild), /職員ID 2/);
+    choices.lastChild.onclick();
+    assert.equal(document.activeElement, time);
+    assert.equal(time.value, "08:00");
+    assert.equal(box.querySelector("select").value, "2");
+    assert.equal(box.querySelector('[name="time_confirmed"]').checked, false);
+    assert.match(content(box), /職員ID 2.*開始時刻を08:00/);
+    time.value = "10:00"; box.listeners.input({target: time});
+    assert.doesNotMatch(content(box), /開始時刻を08:00/);
+    const delayed = search.onclick();
+    time.focus(); finish(reply); await delayed;
+    assert.equal(document.activeElement, time, "a late lookup does not interrupt typing");
+    const unknown = search.onclick();
+    finish({slots: {...reply.slots, staff: {7: [window]}}}); await unknown;
+    assert.match(content(box), /職員情報を確認できない/);
+    assert.doesNotMatch(content(box), /空きは見つかりません/);
+    assert.equal(choices.children.length, 0);
+    const stale = search.onclick();
+    date.value = "2026-12-05"; date.oninput(); finish(reply); await stale;
+    assert.equal(choices.children.length, 0);
+    assert.equal(search.getAttribute("aria-disabled"), null);
+    assert.equal(collect().staff_id, 2);
+    assert.equal(vm.runInContext("assignedName(2)", sandbox), "合成 一（職員ID 2）");
+  } finally {
+    home.staff = previous.staff; sandbox.api = previous.api;
+  }
+}
+
 async function checkVisitMove() {
   const run = code => vm.runInContext(code, sandbox);
   const previous = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
@@ -1790,6 +1846,7 @@ module.exports = [
   direct(checkHistoryPages),
   direct(checkPatientVisitReview),
   direct(checkPatientLabels),
+  direct(checkVisitSlots),
   direct(checkVisitMove),
   collected("V-3 checkVisitActualTimesForm", checkVisitActualTimesForm),
   collected("V-3p checkPharmacyVisitActualTimes", checkPharmacyVisitActualTimes),

@@ -281,7 +281,7 @@ button.chip:hover { filter: brightness(.96); }
 .review-reason .field-problem { color: var(--danger); }
 .review-actions { display: flex; justify-content: end; gap: 10px; flex-wrap: wrap; }
 .review-actions button { min-height: 44px; white-space: normal; text-wrap: balance; }
-@container review (max-width: 16rem) {
+@container review (max-width: 18rem) {
   .action-review .kv { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .action-review .kv > div { display: grid; gap: 2px; }
   .action-review .kv dt { max-width: none; }

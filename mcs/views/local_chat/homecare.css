@@ -2466,13 +2466,16 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 .visit-move .hc-field { min-width: 0; font-size: var(--fs-sm); font-weight: 600; color: var(--ink); }
 .visit-move .hc-field :is(input, select) { width: 100%; font-size: 1rem; font-weight: 400; min-height: 44px; }
 .visit-move .hc-field select { height: 44px; }
-.visit-move > :not(:nth-child(-n+2)) { grid-column: 1 / -1; }
+.visit-move > :not(.hc-field:has(input:is([type="date"], [type="time"]))) { grid-column: 1 / -1; }
+.visit-move .visit-move-feedback { color: var(--accent-ink); font-weight: 600; }
+.visit-slot-tools [aria-disabled="true"] { cursor: progress; color: var(--muted-ink); background: var(--muted-bg); }
 .visit-slot-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
 .visit-slot-tools p { flex: 1 1 13rem; margin: 0; }
 .visit-move [role="status"] { margin: 0; }
 .visit-move-slots { display: grid; gap: 6px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); }
 .visit-move-slots:empty, .visit-move [role="status"]:empty { display: none; }
-.visit-move-slots .button { white-space: normal; }
+.visit-move-slots .button { flex-wrap: wrap; gap: 0 10px; white-space: normal; }
+.visit-move-slots .slot-range { color: var(--accent-ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .move-warnings { padding: 12px 16px 12px 32px; margin: 0; background: var(--warn-bg); color: var(--warn-ink); overflow-wrap: anywhere; }
 @media (max-width: 699px) {
   .visit-wrap { --move-button: max(60px, 3rem); }
