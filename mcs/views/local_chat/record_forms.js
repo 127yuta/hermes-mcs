@@ -322,6 +322,12 @@ function sameVisitActual(visit, values) {
 }
 
 // Use the field definitions for labels and links. Server field names never become selectors.
+// Match the staff register: empty is optional, whitespace alone is not an identifier.
+function staffLoginIssue(value) {
+  const login = value.trim(), length = [...login].length;
+  return value && (length < 3 || length > 254 || login.includes(" ")) ?
+    "Tailscale のログイン名は空白を入れずに3〜254文字で入力してください。" : "";
+}
 function recordIssueText(error, key, input, label) {
   if (error.code === "event_crosses_midnight") return error.message;
   if (error.code !== "invalid_fields") return error.message || "入力を確認してください。";
@@ -339,7 +345,8 @@ function recordIssueText(error, key, input, label) {
   if (key === "name" && input.id?.startsWith("hc-condition-") && registered) {
     return "同じ病名が登録済みか、既往歴にあります。既往歴の病名は「現在の病名に戻す」で戻せます。";
   }
-  if (key === "tailscale_login") return "空白を入れずに3〜254文字で入力してください。";
+  if (key === "tailscale_login") return staffLoginIssue(input.value) ||
+    "Tailscale のログイン名がほかの職員に登録されていないか確認してください。";
   if (key === "staff_id") return "担当する職員を選んでください。";
   if (key === "facility_id" && input.id?.startsWith("hc-organization-")) return "この施設は登録済みか、参照できません。機関の一覧を読み直してください。";
   if (key === "staff_ids") return "出席する職員が現在も選べるか確かめてください。";

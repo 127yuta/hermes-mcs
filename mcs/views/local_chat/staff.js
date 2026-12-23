@@ -35,12 +35,15 @@ function staffForm(person, refresh, first = false) {
     box.append(el("p", "自分の管理権限や在籍状態、登録済みのログイン名を変更するには、別の管理者に依頼してください。", "hc-quiet"));
   }
   const review = async (values, before, form) => {
+    const invalid = ["name", "kana", "tailscale_login"].filter(key => input(key).checkValidity?.() === false ||
+      key === "name" && !values.name.trim() || key === "tailscale_login" && staffLoginIssue(values.tailscale_login));
+    if (invalid.length) throw Object.assign(new Error(HC_ERRORS.invalid_fields), {code: "invalid_fields", fields: invalid});
     const fields = before ? [staffRef(before)] : [];
     const changes = [];
     const controls = [];
     const login = values.tailscale_login.trim().toLowerCase();
     const previous = before?.tailscale_login || "";
-    fields.push([before ? "保存後の氏名" : "氏名", values.name], ["フリガナ", values.kana || "未登録"],
+    fields.push([before ? "保存後の氏名" : "氏名", values.name.trim()], ["フリガナ", values.kana.trim() || "未登録"],
       ["資格", staffQualifications(values.qualifications)], ["権限", values.admin ? "管理者" : "一般職員"],
       ["在籍", values.active ? "在籍中" : "退職扱い"], ["Tailscale", login || "未登録"]);
     if (first) changes.push("登録後は、この職員が操作者になります。");
@@ -91,6 +94,7 @@ function staffForm(person, refresh, first = false) {
     if (first && !hc.actor) hc.actor = saved.staff_id;
     await refresh(saved);
   }, {fixed, review, createLabel: first ? "登録内容を確認" : "職員の登録を確認"});
+  form.noValidate = true;
   const input = key => form.querySelector(`[name="${key}"]`);
   input("name").maxLength = 60; input("kana").maxLength = 60;
   input("name").required = true;
@@ -101,7 +105,12 @@ function staffForm(person, refresh, first = false) {
     login.readOnly = Boolean(person.tailscale_login);
   }
   if (fixed.tailscale_login) {login.value = fixed.tailscale_login; login.readOnly = true;}
-  if (!login.readOnly) login.closest(".hc-field").append(el("small", "ケアボードで職員を識別するログイン名です。後から登録できます。"));
+  if (!login.readOnly) {
+    const hint = el("small", "職員を識別するログイン名です。後から登録できます。入力する場合は空白を入れずに3〜254文字にしてください。",
+      "", {id: `${login.id}-hint`});
+    login.setAttribute("aria-describedby", hint.id);
+    login.closest(".hc-field").append(hint);
+  }
   box.append(form);
   return box;
 }

@@ -958,6 +958,7 @@
     "saveRecord",
     "setFormRequirements",
     "staffLabel",
+    "staffLoginIssue",
     "staffOptionLabel",
     "syncUnloadGuard",
     "trackEditor",
@@ -1833,6 +1834,7 @@
      "preserveEditors",
      "recordForm",
      "recordTasks",
+     "staffLoginIssue",
      "staffOptionLabel"
     ],
     "organizations.js": [
@@ -1844,6 +1846,7 @@
      "signOut"
     ],
     "homecare.js": [
+     "HC_ERRORS",
      "adder",
      "downloadBlob",
      "hc",
