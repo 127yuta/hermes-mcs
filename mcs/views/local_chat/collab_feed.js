@@ -276,6 +276,9 @@ function mountCollabFeed(container, section, patient = null) {
     {"aria-label": label + "の詳細", tabIndex: -1},
     el("div", null, "feed-paging", back, context, position, earlier, later), cardHost);
   const rows = new Map();
+  // Display order may start with a notification target. Track the paged order
+  // independently, including that target once it appears in a regular page.
+  const pagedIds = new Set();
   let selection = null, before = null, nextButton = null, returnTop = 0;
   let expanded = false;
   const staffName = collabStaffNames();
@@ -643,6 +646,7 @@ function mountCollabFeed(container, section, patient = null) {
     const at = [...rows.keys()].indexOf(id);
     (row.wrap || row.button).remove();
     rows.delete(id);
+    pagedIds.delete(id);
     selectedIds.delete(id);
     syncBulkBar();
     openThreads.delete(id);
@@ -715,9 +719,7 @@ function mountCollabFeed(container, section, patient = null) {
   }
 
   async function refill(page, cursor, params, {signal, current}) {
-    // A notification target fetched separately isn't part of the paged range.
-    const ids = [...rows].filter(([, row]) => !row.linked).map(([id]) => id);
-    const remaining = new Set(ids), tail = ids.at(-1), cursors = new Set();
+    const remaining = new Set(pagedIds), tail = [...pagedIds].at(-1), cursors = new Set();
     let chunk = page;
     while (cursor) {
       if (cursors.has(cursor) || !chunk.length) throw new Error(label + "の続きを照合できませんでした。");
@@ -725,7 +727,7 @@ function mountCollabFeed(container, section, patient = null) {
       for (const item of chunk) remaining.delete(itemId(item));
       // New tasks can sort into *any* page. Stop at the previous end, or after
       // covering the old length if the tail has disappeared and pages no longer overlap.
-      if (page.length >= ids.length && (!remaining.has(tail) || remaining.size === prior)) break;
+      if (page.length >= pagedIds.size && (!remaining.has(tail) || remaining.size === prior)) break;
       cursors.add(cursor);
       const limit = Math.min(100, remaining.size);
       const next = await api("hc/" + section, {...params, before: cursor, limit}, {signal});
@@ -768,6 +770,7 @@ function mountCollabFeed(container, section, patient = null) {
     if (showLoading) {
       rememberEntry();
       rows.clear();
+      pagedIds.clear();
       if (isTask) {
         countRequest++;
         controls.showCounts(null);
@@ -809,6 +812,7 @@ function mountCollabFeed(container, section, patient = null) {
       if (!append) {
         rememberEntry();
         rows.clear();
+        pagedIds.clear();
         selectedIds.clear();
         syncBulkBar();
         index.replaceChildren();
@@ -816,7 +820,6 @@ function mountCollabFeed(container, section, patient = null) {
         if (list.firstElementChild !== index) list.replaceChildren(index, detail);
         if (linked) {
           appendRow(linked);
-          rows.get(focus).linked = true;
           rows.get(focus).outside = !matches(linked);
         }
       } else button?.remove();
@@ -827,7 +830,10 @@ function mountCollabFeed(container, section, patient = null) {
         controls.showCounts(data.counts, params);
       }
       const start = rows.size;
-      for (const item of page) appendRow(item);
+      for (const item of page) {
+        pagedIds.add(itemId(item));
+        appendRow(item);
+      }
       nextButton = null;
       if (before) {
         nextButton = el("button", isTask ? "残りのタスクをさらに表示" : "過去の連絡をさらに表示",
