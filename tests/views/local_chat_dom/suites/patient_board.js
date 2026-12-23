@@ -12,7 +12,9 @@ async function checkOfficeSystem() {
   assert.doesNotMatch(content(run('officePage("outputs")')), /統計/);
   run('hc.officeWide = true');
   // The ledger, MCS and period report remain independently accessible from the office statistics screen.
+  let mcsState = "module", ledgerReads = 0;
   sandbox.api = async kind => {
+    if (kind === "hc/stats") ledgerReads++;
     if (kind === "hc/stats") return {
       date: "2026-11-03",
       visits: {today: {done: 2, planned: 3, cancelled: 1, timeless: 1, unassigned: 1, total: 6},
@@ -23,9 +25,13 @@ async function checkOfficeSystem() {
       records: {month_done: 9, memo_written: 8, memo_missing: 1},
       outputs: {schedules_issued_month: 2, handovers_month: 1, issued_without_handover: 0},
       notices: {open: 4, high: 1, acked: 2}};
-    if (kind === "ops/statistics")
-      return {snapshot: {generated_at: 1793491200}, counts: {open: 12, overdue: 0, median: null, p90: 150, concentrated: 0.325, capture_median: 17, stamp_received: 23},
+    if (kind === "ops/statistics") {
+      if (mcsState === "failure") throw new Error("合成の読取失敗");
+      const partial = mcsState === "module" ? {unavailable_modules: [{module: "synthetic", label: "合成事業所"}]} : {};
+      return {snapshot: {generated_at: 1793491200}, counts: {...partial, open: 12, overdue: 0, median: null, p90: 150, concentrated: 0.325, capture_median: 17, stamp_received: 23},
+              homecare_stats_unavailable: mcsState === "ledger",
               coop_labels: {enrollment: "在宅協力薬局の登録", settlement: "協力薬局への依頼と精算", unavailable: "協力薬局の台帳を参照できません。"}};
+    }
     throw new Error(`unexpected ${kind}`);
   };
   await vm.runInContext('showOffice({section: "stats"})', sandbox);
@@ -66,6 +72,25 @@ async function checkOfficeSystem() {
     assert.ok(document.activeElement === select);
     assert.equal(select.value, String(sections.length - 1));
   }
+  const chatStats = statsPage.querySelector(".chat-statistics");
+  const reload = () => chatStats.querySelector(".read-problem").querySelector("button").onclick();
+  const chosen = chatStats.querySelector(".stats-lookup").querySelector("select").value;
+  const firstTable = chatStats.querySelector("table");
+  assert.match(content(chatStats), /合成事業所の集計を読み込めません/);
+  mcsState = "failure";
+  await reload();
+  assert.ok(firstTable === chatStats.querySelector("table"));
+  assert.match(content(chatStats), /前回の集計を表示しています[\s\S]*12件/);
+  mcsState = "ledger";
+  await reload();
+  assert.match(content(chatStats), /台帳から取得する集計を読み込めません/);
+  assert.ok(chatStats.querySelector(".read-problem").contains(document.activeElement));
+  mcsState = "ok";
+  await reload();
+  assert.ok(!chatStats.querySelector(".read-problem"));
+  assert.ok(document.activeElement === chatStats.querySelector(".stats-lookup").querySelector("select"));
+  assert.equal(document.activeElement.value, chosen);
+  assert.equal(ledgerReads, 1);
   statsPage.querySelector(".stats-nav").querySelectorAll("button")[0].onclick();
   const blank = content(vm.runInContext("el('div', null, '', ...overviewCards({}))", sandbox));
   assert.match(blank, /未取得/);

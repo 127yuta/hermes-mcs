@@ -199,25 +199,55 @@ async function showStats() {
     root.append(panel);
   }
   hcMain(officePage("stats", root));
-  const load = async (panel, route, label, fill) => {
-    panel.replaceChildren(el("p", `${label}を読み込んでいます…`, "hc-quiet", {role: "status"}));
-    try {
-      const data = await api(route, {});
-      if (current()) fill(data);
-    } catch (error) {
-      if (current()) panel.replaceChildren(readProblem(`${label}を読み込めませんでした。閲覧範囲と公開状況を確認してください。`, error,
-        () => load(panel, route, label, fill)));
-    }
+  const load = (panel, route, label, build) => {
+    panel.replaceChildren(el("p", `${label}の統計を読み込んでいます…`, "hc-quiet", {role: "status"}));
+    let problem = null, partial = "";
+    const read = async () => {
+      try {
+        const data = await api(route, {});
+        if (!current()) return;
+        const {caption, grid, missing = ""} = build(data);
+        // A partial-read warning belongs above the index. Only actual tables are destinations.
+        const lookup = statsLookup(label + "の分類", grid.querySelectorAll(".card"));
+        const before = panel.querySelector(".stats-lookup")?.querySelector("select");
+        const selected = before && [...before.options].find(option => option.value === before.value)?.textContent;
+        const select = lookup.querySelector("select");
+        const match = [...select.options].find(option => option.textContent === selected);
+        if (match) select.value = match.value;
+        const focus = document.activeElement;
+        const onRetry = problem?.contains(focus);
+        partial = missing;
+        problem = missing ? readProblem(missing, null, read) : null;
+        panel.replaceChildren(el("p", caption, "hc-quiet"), ...[problem, lookup, grid].filter(Boolean));
+        if (!panel.hidden && (onRetry || before === focus)) {
+          const target = onRetry && problem ? problem.querySelector("button") : select;
+          target.focus({preventScroll: true});
+          target.scrollIntoView?.({block: "nearest"});
+        }
+      } catch (error) {
+        if (!current()) return;
+        if (partial && problem) {
+          problem.problemLabel.textContent = partial + " 再取得に失敗したため、前回の集計を表示しています。";
+          return;
+        }
+        const restore = problem?.contains(document.activeElement);
+        problem = readProblem(`${label}の統計を読み込めませんでした。閲覧範囲と公開状況を確認してください。`, error, read);
+        panel.replaceChildren(problem);
+        if (restore && !panel.hidden) problem.querySelector("button").focus();
+      }
+    };
+    return read();
   };
   activate(hc.statsView || 0);
-  await Promise.all([load(ledger, "hc/stats", "台帳の統計", data => {
-    const grid = el("div", null, "stats-grid", ...overviewCards(data));
-    ledger.replaceChildren(el("p", `事業所全体 ・ ${data.date ? longDay(data.date) : "集計日未取得"}`, "hc-quiet"),
-      statsLookup("台帳の分類", grid.children), grid);
-  }), load(chat, "ops/statistics", "MCSの統計", data => {
-    const grid = mcsStatsCards(data);
-    chat.replaceChildren(el("p", "MCS集計時点　" + postTime(data.snapshot.generated_at) + "（日本時間）。記録の有無だけでは対応状況を判断できません。", "hc-quiet"),
-      statsLookup("MCSの分類", grid.children), grid);
+  await Promise.all([load(ledger, "hc/stats", "台帳", data => ({
+    caption: `事業所全体 ・ ${data.date ? longDay(data.date) : "集計日未取得"}`,
+    grid: el("div", null, "stats-grid", ...overviewCards(data)),
+  })), load(chat, "ops/statistics", "MCS", data => {
+    const unreadable = Array.isArray(data.counts.unavailable_modules) ? data.counts.unavailable_modules : [];
+    const missing = data.homecare_stats_unavailable ? "台帳から取得する集計を読み込めませんでした。"
+      : unreadable.length ? `${unreadable.map(row => row.label || row.module).join("、")}の集計を読み込めませんでした。` : "";
+    return {caption: "MCS集計時点　" + postTime(data.snapshot.generated_at) + "（日本時間）。記録の有無だけでは対応状況を判断できません。",
+      grid: mcsStatsCards(data), missing};
   })]);
 }
 
@@ -298,11 +328,6 @@ function mcsStatsCards(data) {
       ["締めた日", "days", "日"], ["確認済み", "confirmed"], ["担当あり", "assigned"], ["保留", "deferred"],
       ["外部で対応", "external_done"], ["未確認", "unconfirmed"], ["集計対象外の部屋がある日", "excluded_days", "日"],
       ["読取不能な記録", "malformed"]]));
-  // A failed module read names itself in the counts; its missing numbers must not read as zeros or absent tables.
-  const unreadable = Array.isArray(c.unavailable_modules) ? c.unavailable_modules : [];
-  if (unreadable.length) {
-    grid.prepend(el("p", `取得できなかった集計があります: ${unreadable.map(row => row.label || row.module).join("、")}。そのモジュールの項目は集計できていません。`, "state-note card-wide", {role: "status"}));
-  }
   return grid;
 }
 
