@@ -1,5 +1,62 @@
 "use strict";
 
+// The providers and the sending settings, shown both before a key is saved and in the LLM status panel.
+const LLM_PROVIDERS = new Map([["anthropic", "Anthropic"], ["openai", "OpenAI"]]);
+const LLM_CLOUD_STATES = new Map([
+  ["on", "送信対象あり"], ["shadow", "並行評価"], ["off", "設定で停止"], ["dry_run", "試算のみ"],
+  ["no_key", "利用可能なキーなし"], ["no_scope", "対象なし"], ["review", "施設確認が必要"],
+  ["zero_cap", "上限が0のため停止"],
+  ["cost_limit_required", "費用上限がなく自動送信を停止"],
+  ["expired", "対象期間終了"], ["not_started", "対象期間前"], ["window_history_unverified", "費用履歴の確認が必要"],
+  ["unavailable", "新規送信先なし"],
+]);
+
+function llmPolicySummary(policy) {
+  const rows = [];
+  if (!LLM_CLOUD_STATES.has(policy?.state)) return readProblem("クラウドLLMの送信設定を取得できませんでした。");
+  const names = keys => (keys || []).map(name => LLM_PROVIDERS.get(name)).filter(Boolean);
+  const targets = names(policy.providers), continuing = names(policy.continuing), running = names(policy.in_flight_only);
+  rows.push(["MCSの新規処理", [LLM_CLOUD_STATES.get(policy.state), ...targets].join(" ・ ")]);
+  if (continuing.length) rows.push(["処理中の患者コンテキスト", "開始時の送信先を継続する場合あり ・ " + continuing.join(" ・ ")]);
+  if (running.length) rows.push(["患者コンテキスト", "再開は停止。実行中の処理に限り送信の可能性あり ・ " + running.join(" ・ ")]);
+  const {scope_count: included, excluded_count: excluded} = policy;
+  const count = n => Number.isSafeInteger(n) && n >= 0;
+  const scopeKnown = count(excluded) && (included === null || count(included));
+  const hasDestination = targets.length || continuing.length || running.length;
+  if (hasDestination) {
+    if (scopeKnown) {
+      const scope = included === null ? (excluded ? "除外設定のない全チャットルーム" : "すべてのチャットルーム")
+        : (excluded ? "除外後の" : "指定した") + included + "室";
+      rows.push(["MCSの送信範囲", scope]);
+    } else rows.push(["MCSの送信範囲", acquisitionLabel("not_fetched")]);
+  }
+  // A configured exclusion remains meaningful even if it removed the last destination.
+  if (count(excluded) && excluded) rows.push(["除外指定", "部屋ID " + excluded + "件"]);
+  if (hasDestination) {
+    const routeLabels = new Map([["patient_context", "患者コンテキスト"], ["reextract", "過去の投稿の再解析"],
+      ["semantic_backlog", "意味解析の未処理分"]]);
+    if (targets.length) rows.push(["新規処理の用途", (policy.routes || []).map(key => routeLabels.get(key)).filter(Boolean).join("・")]);
+    if (scopeKnown && count(policy.semantic_count) && (included === null || policy.semantic_count < included)) {
+      rows.push(["意味解析の範囲", "うち" + policy.semantic_count + "室"]);
+    }
+  }
+  const caps = [];
+  for (const [key, label] of [["daily_usd", "日"], ["monthly_usd", "月"]]) {
+    if (Number.isFinite(policy[key])) caps.push(label + " " + policy[key] + " USD");
+    else if (policy[key] === null) caps.push(label + " 上限なし");
+  }
+  if (Number.isFinite(policy.window_usd)) caps.push("期間 " + policy.window_usd + " USD");
+  if (Number.isSafeInteger(policy.daily_requests)) caps.push("日 " + policy.daily_requests + "件");
+  const unlimited = policy.daily_usd === null && policy.monthly_usd === null && policy.window_usd === null;
+  if (caps.length) rows.push(["共通の上限", el("div", null, unlimited ? "llm-limits ai-progress-warning" : "llm-limits",
+    ...caps.map(t => el("span", t)))]);
+  for (const [name, label] of LLM_PROVIDERS) {
+    const budget = policy.provider_budgets?.[name];
+    if (budget) rows.push([label + "の上限", "日 " + budget.daily_cost_limit_usd + " USD・月 " + budget.monthly_cost_limit_usd + " USD"]);
+  }
+  return kv(rows);
+}
+
 // Only the one-time confirmation and its result stay with a panel. The value lives in an
 // unnamed password field until explicit confirmation, and is sent once in a same-origin POST.
 const LLM_KEY_ERRORS = new Map([

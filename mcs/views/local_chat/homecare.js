@@ -2556,6 +2556,10 @@ function showOutsideUrgent(data) {
   if (!urgent && incomplete) return scopeNote("範囲外の緊急は未確定" + note);
   scopeNote(`範囲外の緊急 ${urgent}件` + note, !urgent);
 }
+// Whether the acting staff member may use this office's notices, messages and tasks now.
+function notifEnabled() {
+  return Boolean(hc.enabled && hc.actor && !hc.readOnly && (typeof closingSession === "undefined" || !closingSession));
+}
 function scopeAllowsProject(project) {
   return !hc.enabled || hc.scope === "all" || Boolean(hc.scopeResolved?.projects.includes(Number(project)));
 }
