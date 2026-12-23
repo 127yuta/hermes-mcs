@@ -2847,7 +2847,32 @@ async function checkNotificationPaginationFocus() {
   }
 }
 
+function checkBriefReadingPlace() {
+  const earlier = document.activeElement, root = new Element("div");
+  const section = ids => sandbox.briefSection("tasks", {tasks: ids.map(task_id => ({
+    task_id, status: "open", title: "合成タスク " + task_id, checklist_total: 0, version: 1,
+  }))}, {staffName: () => "合成 担当"});
+  const row = id => root.querySelectorAll(".brief-row").find(item => Number(item.dataset.itemId) === id);
+  try {
+    root.append(section([1, 2, 3, 4]));
+    assert.equal(row(2).querySelector(".brief-action").getAttribute("aria-label"), "完了にする　合成タスク 2");
+    row(2).focus();
+    sandbox.replaceBrief(root, section([9, 1, 3, 4]));
+    assert.equal(document.activeElement, row(3).querySelector(".feed-row"), "resume at a title, not at the write beside it");
+    sandbox.replaceBrief(root, section([9, 3, 1, 4]));
+    assert.equal(document.activeElement, row(3).querySelector(".feed-row"), "another refresh keeps the same item");
+    row(4).focus();
+    sandbox.replaceBrief(root, section([9, 3, 1]));
+    assert.equal(document.activeElement, row(1).querySelector(".feed-row"), "the last task returns to its predecessor");
+    const elsewhere = new Element("button");
+    elsewhere.focus();
+    sandbox.replaceBrief(root, section([9]));
+    assert.equal(document.activeElement, elsewhere, "a later move outside the panel wins");
+  } finally {document.activeElement = earlier;}
+}
+
 module.exports = [
+  direct(checkBriefReadingPlace),
   direct(checkNotificationPaginationFocus),
   direct(checkTenantCollabAndNotifications),
 ];

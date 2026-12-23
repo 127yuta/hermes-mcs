@@ -3287,7 +3287,7 @@ button.is-loading > .icon { display: none; }
 .brief-row .feed-subject { flex: none; white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .brief-row .feed-snippet { min-width: 0; }
 .brief-row .brief-action, .brief-confirmed { margin: 0 8px 0 4px; }
-.brief-row .brief-action { padding: 4px 8px; min-height: 40px; }
+.brief-row .brief-action { padding: 4px 8px; min-height: max(40px, var(--control)); }
 .brief-confirmed { font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; }
 .brief-confirmed .icon { width: 15px; }
 .brief-status { grid-column: 1 / -1; padding: 0 8px 4px; font-size: var(--fs-sm); color: var(--warn-ink); flex-wrap: wrap; }

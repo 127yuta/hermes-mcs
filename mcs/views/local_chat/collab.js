@@ -1768,22 +1768,25 @@ function collabChanged() {
 function briefRow(item, section, {patient, actor, staffName, refresh}) {
   const isTask = section === "tasks";
   const id = isTask ? item.task_id : item.message_id;
-  const row = el("div", null, "brief-row", {role: "group", "aria-labelledby": "brief-" + section + "-" + id});
+  const row = el("div", null, "brief-row", {role: "group", tabIndex: -1, "aria-labelledby": "brief-" + section + "-" + id});
   const live = () => row.isConnected && hc.actor === actor;
   const open = () => live() && openBriefFeed(section, patient, id);
   const body = el("button", null, "feed-row", {type: "button", onclick: open},
     feedRowContent(item, isTask, staffName), el("span", "を開く", "sr-only"));
-  body.querySelector(".feed-subject").id = "brief-" + section + "-" + id;
+  const subject = body.querySelector(".feed-subject");
+  subject.id = "brief-" + section + "-" + id;
   row.append(body);
   const status = el("div", null, "brief-status", {role: "status"});
   const pending = isTask ? item.checklist_total === 0 && Number.isSafeInteger(item.version)
     : item.acked_by_me === false && item.author_staff_id && item.author_staff_id !== actor;
   if (pending) {
     const label = isTask ? "完了" : "確認";
-    const action = el("button", null, "button brief-action", {type: "button",
-      title: isTask ? "完了にする" : "確認済みにする"}, icon("check"), el("span", label));
+    const title = isTask ? "完了にする" : "確認済みにする";
+    const action = el("button", null, "button brief-action", {type: "button", title,
+      "aria-label": title + "　" + subject.textContent}, icon("check"), el("span", label));
     action.onclick = async () => {
       if (!live() || action.disabled) return;
+      if (document.activeElement === action || document.activeElement === document.body) row.focus({preventScroll: true});
       setButtonBusy(action, true);
       status.replaceChildren();
       try {
@@ -1793,12 +1796,13 @@ function briefRow(item, section, {patient, actor, staffName, refresh}) {
         if (!live()) return;
         setButtonBusy(action, false);
         action.disabled = ["outcome_unknown", "version_conflict", "not_found"].includes(err.code);
-        status.replaceChildren(el("span", err.message || "記録できませんでした。"),
-          el("button", "再読み込み", "text-button", {type: "button", onclick: () => refresh()}));
+        const retry = el("button", "再読み込み", "text-button", {type: "button", onclick: () => refresh()});
+        status.replaceChildren(el("span", err.message || "記録できませんでした。"), retry);
+        if (document.activeElement === row) retry.focus();
         return;
       }
       if (hc.actor === actor) collabChanged();
-      if (live()) refresh({section, id});
+      if (live()) refresh();
     };
     row.append(action, status);
   } else if (isTask || !item.acked_by_me) {
@@ -1838,12 +1842,30 @@ function briefSection(section, data, context) {
   return body;
 }
 
-function focusBriefItem(root, action) {
-  if (!action || document.activeElement !== document.body) return;
-  const section = root.querySelector('[data-section="' + action.section + '"]');
-  const target = section?.querySelector('[data-item-id="' + action.id + '"] .feed-row') ||
-    section?.querySelector(".feed-row") || section?.querySelector(".text-button") || root.querySelector("button");
-  target?.focus({preventScroll: true});
+// The notification poll can supersede the read started by a write. Capture the reader's
+// current place at the swap, including a later choice of a different section.
+function replaceBrief(root, ...nodes) {
+  const active = document.activeElement;
+  if (!root.contains(active)) return root.replaceChildren(...nodes);
+  const key = active.closest(".brief-section")?.dataset.section;
+  const choice = active.closest(".brief-choices") && active.dataset.key;
+  const selector = key === "mcs" ? ".notif-item" : ".brief-row";
+  const row = active.closest(selector);
+  const rows = row ? [...row.parentNode.querySelectorAll(selector)] : [];
+  const area = scroller(), top = postStart(area, row);
+  root.replaceChildren(...nodes);
+  const selected = key || root.querySelector(".brief-columns")?.dataset.selected;
+  const section = selected && root.querySelector('[data-section="' + selected + '"]');
+  const next = row && section && survivingListRow(rows, row, section.querySelectorAll(selector),
+    item => item.dataset.itemId ?? item.dataset.notificationId);
+  const target = (choice && root.querySelector('[data-key="' + choice + '"]')) ||
+    next?.querySelector(key === "mcs" ? ".notif-open" : ".feed-row") ||
+    (key && section?.querySelector(".text-button")) || section?.querySelector("h3") ||
+    root.querySelector(".read-problem")?.querySelector("button") || root.querySelector("h3") || root;
+  if (target.tagName.toLowerCase() !== "button") target.tabIndex = -1;
+  target.focus({preventScroll: true});
+  if (next && top != null) area.scrollTop += postStart(area, next) - top;
+  else target.scrollIntoView?.({block: "nearest"});
 }
 
 // ---------- Shift handover ----------
@@ -1868,11 +1890,12 @@ function mountHandoverTab(container) {
   const content = el("div", null, "shift-board");
   container.replaceChildren(toolbar, content);
 
-  async function loadHandover(action) {
+  async function loadHandover() {
     if (!content.isConnected || actor !== hc.actor) return;
     const {signal, current} = collabListReads.begin(() => content.isConnected && hc.actor === actor);
     const duration = collabState.handoverHours;
-    const keep = content.dataset.hours === String(duration) && content.querySelector(".brief-section");
+    const keep = content.querySelector(".read-problem") ||
+      content.dataset.hours === String(duration) && content.querySelector(".brief-section");
     const progress = keep ? buildRevalidateBar("シフト申し送りを更新しています…") : null;
     if (progress) content.prepend(progress);
     else {
@@ -1917,12 +1940,11 @@ function mountHandoverTab(container) {
         el("div", null, "brief-side", briefSection("tasks", data, context), mcs));
       switchSection(selected);
       content.dataset.hours = duration;
-      content.replaceChildren(choose, grid);
-      focusBriefItem(content, action);
+      replaceBrief(content, choose, grid);
     } catch (err) {
       if (!current() || err?.name === "AbortError") return;
       duty.textContent = "";
-      content.replaceChildren(readProblem("シフト申し送りを読み込めませんでした。", null, () => loadHandover()));
+      replaceBrief(content, readProblem("シフト申し送りを読み込めませんでした。", null, () => loadHandover()));
     } finally {
       progress?.remove();
     }
@@ -1946,7 +1968,7 @@ function patientCollabCard(patient, current, initialRead = null) {
   if (!hc.enabled || hc.readOnly || !patient?.patient_id) return null;
   const body = el("div", null, "sheet-collab-body");
   let loadSeq = 0;
-  const load = async action => {
+  const load = async (keep = false) => {
     const seq = ++loadSeq;
     const actor = hc.actor;
     if (!notifEnabled()) {
@@ -1955,7 +1977,7 @@ function patientCollabCard(patient, current, initialRead = null) {
     }
     const active = () => seq === loadSeq && hc.actor === actor && current() && body.isConnected &&
       notifEnabled() && scopeAllowsPatient(patient.patient_id);
-    body.replaceChildren(buildLoadingSkeleton(2, {compact: true, label: "連絡とタスクを読み込んでいます…"}));
+    if (!keep) body.replaceChildren(buildLoadingSkeleton(2, {compact: true, label: "連絡とタスクを読み込んでいます…"}));
     try {
       const read = seq === 1 && initialRead?.actor === actor ? initialRead : readPatientCollab(patient.patient_id);
       initialRead = null;
@@ -1966,13 +1988,12 @@ function patientCollabCard(patient, current, initialRead = null) {
           ![data.messages, data.tasks].every(items => Array.isArray(items) && items.every(item => item.patient_id === patient.patient_id))) {
         throw new Error("患者を照合できませんでした。");
       }
-      const context = {patient, actor, staffName: collabStaffNames(), refresh: load};
+      const context = {patient, actor, staffName: collabStaffNames(), refresh: () => load(true)};
       const sections = ["messages", "tasks"].filter(key => data[key].length);
-      if (sections.length) body.replaceChildren(...sections.map(key => briefSection(key, data, context)));
-      else body.replaceChildren(el("p", "メッセージ・未完了タスクなし", "hc-quiet"));
-      focusBriefItem(widget, action);
+      if (sections.length) replaceBrief(body, ...sections.map(key => briefSection(key, data, context)));
+      else replaceBrief(body, el("p", "メッセージ・未完了タスクなし", "hc-quiet"));
     } catch (err) {
-      if (active()) body.replaceChildren(readProblem("連絡とタスクを読み込めませんでした。", err, () => load()));
+      if (active()) replaceBrief(body, readProblem("連絡とタスクを読み込めませんでした。", err, () => load(true)));
     }
   };
   const actions = [false, true].map(task => patientComposeAction(task, patient, () => load()));

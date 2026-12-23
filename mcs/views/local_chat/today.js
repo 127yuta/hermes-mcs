@@ -721,18 +721,14 @@ function noticePlace(card, active) {
   if (!line || !card.contains(line)) return null;
   const acked = Boolean(line.closest(".hc-acked-notices"));
   const rows = [...line.parentNode.querySelectorAll(".notice-row")];
-  const index = rows.indexOf(line);
   // Replace an adjacent receipt in place rather than walking down the screen on every confirmation.
   const receipt = line.previousElementSibling?.querySelector(".notice-result");
   const area = scroller(), top = postStart(area, line), receiptTop = postStart(area, receipt);
-  const order = [...rows.slice(index), ...rows.slice(0, index).reverse()];
   return (from, result) => {
-    const current = new Map([...card.querySelectorAll(".notice-row")]
-      .filter(row => Boolean(row.closest(".hc-acked-notices")) === acked)
-      .map(row => [row.noticeId, row]));
-    const match = order.find(row => row.noticeId != null && current.has(row.noticeId));
-    if (!match) return false;
-    const next = current.get(match.noticeId);
+    const current = [...card.querySelectorAll(".notice-row")]
+      .filter(row => Boolean(row.closest(".hc-acked-notices")) === acked);
+    const next = survivingListRow(rows, line, current, row => row.noticeId);
+    if (!next) return false;
     let target = next.querySelector(".notice-patient");
     if (line === from && result) {
       // Keep the receipt separate from the next patient's information. Tab moves to the name, never a write.

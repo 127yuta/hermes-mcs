@@ -453,6 +453,17 @@ async function refillLoadedRange(page, cursor, ids, idOf, readMore, pastTail) {
   return cursor;
 }
 
+// When an update removes the selected row, continue in the previous reading order.
+// A new arrival at the same index is not necessarily the next item.
+function survivingListRow(before, selected, after, key) {
+  const index = before.indexOf(selected);
+  if (index < 0) return null;
+  const current = new Map([...after].map(row => [key(row), row]));
+  const order = [...before.slice(index), ...before.slice(0, index).reverse()];
+  const match = order.find(row => key(row) != null && current.has(key(row)));
+  return match ? current.get(key(match)) : null;
+}
+
 // Prefer a focused row only when it is on screen. Otherwise follow the first
 // visible row, never an off-screen selection that could have been reordered.
 function visibleListAnchor(list, rows, element) {

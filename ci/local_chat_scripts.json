@@ -131,6 +131,7 @@
     "setBoardToolsActive",
     "setModal",
     "shortDate",
+    "survivingListRow",
     "tabbedPanels",
     "tabs",
     "timeFormats",
@@ -850,7 +851,8 @@
      "reviewAction",
      "reviewField",
      "setBoardToolsActive",
-     "setModal"
+     "setModal",
+     "survivingListRow"
     ],
     "app.js": [
      "INITIAL_SNAPSHOT_NOTE",
@@ -4997,7 +4999,6 @@
     "collabState",
     "confirmIncompleteTaskComplete",
     "escapeRegExp",
-    "focusBriefItem",
     "freshMessageDraft",
     "getActorMessageDraft",
     "messageMatchesActiveFilters",
@@ -5013,6 +5014,7 @@
     "refreshActiveCollabTab",
     "renderCollabBody",
     "renderRichMessageBody",
+    "replaceBrief",
     "resetCollabActor",
     "resetMessageFilters",
     "resetTaskFilters",
@@ -5041,12 +5043,15 @@
      "reviewField",
      "sectionRuntime",
      "setBoardToolsActive",
+     "survivingListRow",
      "tabs"
     ],
     "app.js": [
      "acquisitionLabel",
      "api",
      "patientApi",
+     "postStart",
+     "scroller",
      "shell",
      "stampPeoplePreview"
     ],
