@@ -2,6 +2,7 @@
 import bisect
 import functools
 import re
+from typing import NamedTuple
 
 from mcs_util import locate_quote_span
 
@@ -585,78 +586,114 @@ def _medication_stop_rules():
     listed = rf"(?:(?:と|や|・|、|，|,|及び|および)[\ue000\ue001]{form})*"
     day = (r"(?:(?:本日|今日|昨日|昨夜|昨晩|今朝|一昨日|先日|先週|先月|今週|今月|"
            r"(?:\d{4}[-/年])?\d{1,2}[/月]\d{1,2}日?(?:[（(][月火水木金土日][）)])?)"
-           r"(?:から|より|まで|付(?:け)?で|をもって|で|に)?|(?:現在|今)は?|(?:既|すで)に|いったん|一旦|一時(?:的に)?|完全に)")
-    reason = (r"(?:[^。、，,はを\n]{1,15}?(?:のため|ため|ので|により|につき)|(?:[^。、，,はを\n]{1,8}の)?(?:指示|判断)(?:で|により)"
+           r"(?:から|より|まで|付(?:け)?で|をもって|で|に)?(?:は|も)?|(?:現在|今)は?|(?:既|すで)に|いったん|一旦|一時(?:的に)?|完全に|急遽)")
+    # A free causal phrase after the name can describe why a different
+    # activity stopped. Only allow it after an explicit drug particle.
+    instruction = r"(?:(?:主治医|担当医|医師|先生)(?:から)?の)?(?:指示|判断)(?:で|により)"
+    reason = (r"(?:[^。、，,はをの\n\ue000\ue001]{1,12}(?:の?ため|ので|により|につき)|副作用で"
               r"|(?:漸減|減量)(?:のうえ|の上|し(?:て)?))")
-    link = (rf"{form}{listed}(?:の?(?:服用|内服|使用|投与|処方))?(?:を|は|も|が|→|[:：]|について(?:は)?)?"
-            rf"[、，,]?(?:(?:{day}|{reason})(?:[、，,])?){{0,4}}")
+    when = rf"(?:(?:{day}|{instruction})[、，,]?){{0,4}}"
+    link = (rf"{form}{listed}(?:の?(?:服用|内服|使用|投与|処方))?"
+            rf"(?:(?:を|は|も|が|→|[:：]|について(?:は)?)[、，,]?(?:{reason})?|[、，,]?){when}")
     noun = r"(?:中止|停止|終了|中断|休薬|保留|ストップ)"
     past = r"(?:(?:いた|致)?し|され|(?:に|と)(?:し|な[りっ]|され))(?:まし)?た"
     state = r"(?:(?:いた|致)?し|され|(?:に|と)(?:し|なっ))て(?:いま?す|いる|おります|おり|ます|る)"
     order = (r"(?:(?:する|とする)よう(?:に)?(?:との)?|の)?指示(?:が)?"
              r"(?:ありました|あった|あり|出(?:まし)?た|出ています|です|を受け(?:まし)?た)")
-    told = r"と(?:の(?:こと|連絡|報告|お?話)|連絡|報告|お?話|聞|伺)"
-    end = rf"(?=$|[。．！!、，,;；\n」』）)]|が[、，,]|ため|ので|そう|{told})"
+    # Finish reported speech, including its predicate. In particular, そう
+    # and との報告 on their own do not say whether the report was affirmed.
+    told = (r"(?:そう(?:です|だ)|とのこと(?:です|でした)?|と(?:の)?(?:連絡|報告|お?話)(?:が?ありました|が?あった|です|を受けました)"
+            r"|と(?:聞き|伺い)ました)")
+    end = rf"(?:(?:{told})?(?=$|[。．！!;；\n](?!(?:という|との)))|(?=が[、，,]))"
+    consequence = r"(?=(?:(?:ため|ので|[、，,])[、，,]?(?:様子|経過|残薬)|が(?:明日|来週|再開)))"
     done = rf"(?:{noun}{past}|(?:や|止|辞)めました|(?:や|止|辞)めた|(?:今回の?)?処方から(?:外れ|外され|削除され)(?:まし)?た|処方削除(?:し|され|となり)(?:まし)?た)"
-    stands = (rf"(?:{noun}(?:{state}|{order}|中(?:です|だ)?|済み?(?:です)?|です|だ)?|(?:や|止|辞)めてい(?:ます|る)"
+    stands = (rf"(?:{noun}(?:{state}|{order}|中(?:です|だ)?|済み?(?:です)?|薬?(?:です|だ))?|(?:や|止|辞)めてい(?:ます|る)"
               r"|(?:今回の?)?処方から(?:外れて|外されて|削除されて)い(?:ます|る)|処方削除(?:です|となっています)?)")
-    joined = rf"{noun}し(?:て)?[、，,](?=[^。！？!?\n]*(?:た|中|中です|ています|ております)(?:$|[。！!\n]))"
-    use = (rf"(?:が|けど|けれども?|ものの)?[、，,。\s]*(?:\ue001{form}(?:を|は|も)?)?"
-           r"(?:(?:現在|今|本日|今日|昨日|今朝|翌日|その後|[一-龯]{1,4}後|\d{1,2}[/月]\d{1,2}日?)(?:から|より|に)?(?:は|も)?[、，,]?)*"
-           r"(?:(?:服用|内服|使用|投与|継続|再開)(?:を)?){1,2}"
-           rf"(?:(?:いた|致)?(?:し|され)(?:て(?:いま?す|いる|おります|おり|ます)|(?:まし)?た)|中(?:です)?|です|と(?:なり|なっ)(?:まし)?た)?{end}")
-    after = rf"(?={form}(?:$|[。．、，,・\n\ue000\ue001]|と|や|及び|および))"
+    joined = (rf"{noun}し(?:て)?[、，,](?=(?:[^。！？!?\n]*(?:た|ます|せん|中|です|いる)(?:$|[。！!\n])"
+              rf"|{when}再開(?:は|しますか)))")
+    using = rf"(?:(?:服用|内服|使用|投与|継続|再開)(?:を)?){{1,2}}(?:{past}|{state}|中(?:です)?|です){end}"
+    use = (rf"(?:が|けど|けれども?|ものの)?[、，,。]*"
+           rf"(?:(?:翌日|その後|[一-龯]{{1,4}}後)(?:から|より|に)?(?:は|も)?[、，,]?)?{when}"
+           rf"(?:\ue001{form}(?:を|は|も)?)?{using}")
+    # A list heading must cover the entire list, not the start of a subject line.
+    after = rf"(?={form}{listed}(?:$|[。．\n]))"
     record = r"(?:記載|投稿|報告|記録|連絡|内容)"
     wrong = (rf"(?:(?:は|が|も)(?:誤り|誤記|間違い)(?:でした|です|だった)?|を(?:訂正|撤回|取り?消し?)(?:し|いたし|致し)(?:ます|ました|た)"
              rf"|(?:は|が)(?:訂正|撤回|取り?消)(?:し)?されました"
              rf"|(?:は|が)(?:(?:別|他)の(?:患者|利用者)|別患者|他患者|別人)(?:さん|様)?(?:の(?:話|こと|もの|{record}|分))?(?:でした|です)){end}")
     return {key: re.compile(rule) for key, rule in {
-        "done": rf"\ue001{link}{done}{end}", "stands": rf"\ue001{link}{stands}{end}",
+        "done": rf"\ue001{link}{done}(?:{end}|{consequence})",
+        "stands": rf"\ue001{link}{stands}(?:{end}|(?=[、，,]再開は未定))",
         "joined": rf"\ue001{link}{joined}",
         # 先週中止した合成薬K, 休薬中の合成薬K
-        "before": rf"{noun}(?:{past}|中の|済みの)(?=\ue001)",
+        "before": rf"(?:^|(?<=[。；\n、])|{day}){noun}(?:{past}|中の|済みの)(?=\ue001)",
         # 中止薬：合成薬K, 【中止】合成薬K
         "headed": rf"(?:^|(?<=[\n。・■●◆※]))(?:{noun}薬?[:：]|[【［\[]{noun}薬?[】］\]])"
                   rf"(?:\ue000{form}(?:と|や|・|、|，|,|及び|および))*\ue001{after}",
-        "use": use, "absent": r"と(?:の|いう)?(?:連絡|報告|お?話|記録|記載|指示)(?:は|が|も)?(?:受けていません|ない|ありません|なし|未確認)",
-        "choice": r"[、，,](?:または|もしくは|あるいは|継続|減量|増量|変更)", "undated": r"以前|過去|既往|昨年|一昨年",
+        "use": use, "restart": rf"\ue001{link}再開(?:{past}|{state}|し(?:て)?{using}){end}",
+        "undated": r"以前|過去|既往|昨年|一昨年",
         # 合成薬Kの記載は誤りでした; 合成薬Kの中止を撤回しました
         "misreported": rf"\ue001{form}の(?:(?P<of>服用|内服|使用|投与|継続|{noun})の)?{record}{wrong}",
         "withdrawn": rf"\ue001{form}の{noun}{wrong}",
     }.items()}
 
 
-def source_medication_doubts(text, name, *, others=(), period=None):
-    """Return which older reports of one drug this later quote leaves unconfirmed: its "use", its "stop", or neither.
+class MedicationEvidence(NamedTuple):
+    """A literal action and any correction, without inferring the patient's state."""
 
-    Only a completed or standing stop written of ``name`` itself, or a correction of the
-    record of ``name``, counts. A quote that goes on to state present use questions
-    nothing. ``others`` are the other drugs written in the same post; ``period`` is the
-    report's own period, because the quote may omit the plan or condition before it.
-    """
+    stopped: bool = False
+    restarted: bool = False
+    corrected: frozenset = frozenset()
+
+
+_NO_CHANGE = MedicationEvidence()
+_STOPPED = MedicationEvidence(stopped=True)
+_RESTARTED = MedicationEvidence(restarted=True)
+
+
+def source_medication_evidence(text, name, *, others=(), period=None):
+    """Bind one drug to the completed actions and corrections in its own quote."""
+    if not name or not text or period in ("unknown", "planned", "conditional"):
+        return _NO_CHANGE
     rules = _medication_stop_rules()
-    written = "|".join(re.escape(value) for value in sorted({name, *others}, key=len, reverse=True) if value)
-    if not name or not written:
-        return frozenset()
-    # One mark per whole drug name, so 合成薬K inside 合成薬K加L is never read as 合成薬K.
-    text = re.sub(r"[ \t　]+", "", re.sub(written, lambda m: "\ue001" if m.group() == name else "\ue000", text))
-    doubts = set()
+    # One mark per whole drug name. Marks supplied by the source are not names.
+    text = re.sub(r"[\ue000\ue001]|「[^」\n]*」?|『[^』\n]*』?", "\ufffd", text)
+    if others:
+        written = "|".join(re.escape(value) for value in sorted({name, *others}, key=len, reverse=True) if value)
+        text = re.sub(written, lambda m: "\ue001" if m.group() == name else "\ue000", text)
+    else:
+        text = text.replace(name, "\ue001")
+    text = re.sub(r"[ \t　]+", "", text)
+    corrected = set()
     for match in rules["misreported"].finditer(text):
         kind = match["of"]
-        doubts |= {"use", "stop"} if kind is None else (
+        corrected |= {"use", "stop"} if kind is None else (
             {"use"} if kind in ("服用", "内服", "使用", "投与", "継続") else {"stop"})
     if rules["withdrawn"].search(text):
-        doubts.add("stop")
-    settled = period not in ("planned", "conditional")
+        corrected.add("stop")
     for key in ("done", "joined", "stands", "before", "headed"):
-        for match in rules[key].finditer(text) if settled or key == "done" else ():
-            sentence = re.split(r"[。！？!?\n]", text[:match.start()])[-1]
-            rest = re.split(r"[。！？!?\n]", text[match.end():], maxsplit=1)[0]
-            if (rules["undated"].search(sentence + match.group()) or rules["absent"].match(rest)
-                    or key == "stands" and rules["choice"].match(rest) or rules["use"].match(text, match.end())):
+        # Carry the period within each sentence, without rescanning the
+        # complete prefix on every repeated mention.
+        checked, undated = 0, False
+        for match in rules[key].finditer(text):
+            boundary = max(text.rfind(mark, checked, match.start()) for mark in "。！？!?\n")
+            if boundary >= 0:
+                checked, undated = boundary + 1, False
+            undated = undated or rules["undated"].search(text, checked, match.end()) is not None
+            checked = match.end()
+            if undated or rules["use"].match(text, match.end()):
                 continue
-            doubts.add("use")
-    return frozenset(doubts)
+            return _STOPPED if not corrected else MedicationEvidence(True, False, frozenset(corrected))
+    restart = bool(rules["restart"].search(text) and not rules["undated"].search(text))
+    if corrected:
+        return MedicationEvidence(False, restart, frozenset(corrected))
+    return _RESTARTED if restart else _NO_CHANGE
+
+
+def source_medication_doubts(text, name, *, others=(), period=None):
+    """Return the kinds of older reports questioned by one literal statement."""
+    evidence = source_medication_evidence(text, name, others=others, period=period)
+    return evidence.corrected.union({"use"}) if evidence.stopped else evidence.corrected
 
 
 def patient_urgency_quotes(body, quotes, *, patient_name=None, default="patient"):

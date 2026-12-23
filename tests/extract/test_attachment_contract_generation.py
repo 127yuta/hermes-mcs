@@ -102,9 +102,9 @@ REVIEWED = {
     'clinical_labs': 'f31e3d018472fec56337a859d5531e60aafd06b7a3cced4af8125084fd1d673a',
     # Only readers check divided daily totals. The post/page validator is unchanged from v1.5.1.
     'clinical_medication_text': '9d9d15e408bc47d12c3afe348a4fc1b58ec3b1a8f5604a8e071961b7b7c11463',
-    # Adds source_medication_doubts for the read-time medication projection only. No existing
-    # function changed, and neither page nor post extraction calls it: stored results are unchanged.
-    'clinical_scope': '985e954f12e7fc028ea3f2d15b3abb0bbb632accd46a485e0eb8781f5e4bd0cc',
+    # Medication evidence is bound only when projecting clinical records.
+    # The page and post readers, their source axes and their holds are unchanged.
+    'clinical_scope': 'd90702af80e183dcf74c85b00671e9b60c526067b19fcf54c96fcfdd8deb0850',
     'clinical_urgency': '92c467dd6bd8045cee6511d94ab180db6a64e527b3a0ff3cab5633935bd18364',
     'clinical_values': 'c6b3e0b325f3742fdd2748a509aa03f3bba5472da69e4380ab519a80218116f0',
     # The dictionary binding is built by one helper. Mentions and their stored binding are unchanged.

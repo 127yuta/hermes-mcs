@@ -79,7 +79,9 @@ REVIEWED = {
     # No patient overview category supplies those facts (see the disjointness test below).
     # The dose scope is compared for medication reports only. The quoted OCR
     # scan input stays unchanged (test_daily_amount_preserves_the_published_ocr_scan_input).
-    'summary': {1: '1ae4d907780aec8a8be5c3c0dcf3ea1a5cdeb776b800f7b8c0bddae5baf6a4e9'},
+    # Medication action binding also runs only on clinical rows. The shared
+    # state-day order and the overview selection inputs have not changed.
+    'summary': {1: '149b41cc5c5f85b11198fbd03bf4802efb6ae996b89ef15b5e466c26633725c7'},
 }
 
 

@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "薬の中止を別のサービスの中止や質問と区別",
+  "summary": "訪問やリハビリの中止、薬の中止を尋ねる質問、否定した指示などで、服用中の薬が現在の欄から消えるのを防ぎます。後の投稿でその薬の中止や服用記録の訂正が分かった場合は、以前の服用を確認待ちにします。",
+  "upgrade": "追加操作は不要です。保存済みの推論結果を使い、表示の際に判定します。モデル、取得範囲、通知、既読化、承認条件、既定値は変わりません。",
+  "details": [
+    "後から届いた中止報告の日付が服用の確認日より前であれば、確認済みの服用を現在の欄に残します。",
+    "同じ薬の再開が明記された場合、中止だけを理由に確認待ちにしていた薬名を現在の欄に戻します。以前の量や回数を再開後の用法として補いません。訂正や撤回は別に扱います。"
+  ],
+  "meaning_contract": "unchanged",
+  "refs": [
+    "mcs/extract/clinical/clinical_scope.py",
+    "mcs/patients/patient_context_projection.py",
+    "tests/patients/test_medication_later_mentions.py",
+    "tests/patients/test_context_contract_split.py",
+    "tests/extract/test_attachment_contract_generation.py"
+  ]
+}

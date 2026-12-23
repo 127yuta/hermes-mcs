@@ -1,6 +1,7 @@
 """Later posts that question an older current medication, on fully synthetic reports."""
 from contextlib import closing
 from datetime import datetime
+from itertools import permutations
 import json
 
 import pytest
@@ -114,10 +115,26 @@ KEEPS_USE = [
     "合成薬Kの記載は誤りではありません。",
     "合成薬Kの中止を撤回しました。",
     "合成薬Kの残薬を確認しました。",
+    # The stop must be affirmed and must refer to this medication.
+    "「合成薬K中止」の指示は出ていません。",
+    "合成薬Kは中止、という理解でよいでしょうか。",
+    "合成薬Kは中止したそうですか？",
+    "合成薬Kを昨日中止しましたが、主治医の指示で本日再開しました。",
+    "デイサービスは合成薬Kの副作用が疑われたため中止となりました。",
+    "【保留】合成薬K、増量の件",
+    "合成薬Kを中止したとの報告はありません。",
+    "合成薬Kを中止したとの報告がありましたか？",
+    "合成薬Kを昨日中止したそうですが、本当ですか？",
+    "合成薬Kを本日中止したのではありません。",
+    "合成薬Kの影響でリハビリを中止しました。",
+    "合成薬Kの副作用が疑われたため入浴を本日保留しました。",
+    "「合成薬Kを本日中止しました。」との記載は誤りです。",
+    "合成薬Kは昨日中止となりましたが、今朝は服用しています。",
+    "合成薬Kを本日中止しましたが、医師からの指示で服用を再開しています。",
 ]
 
 
-# The existing value comparison already decides these pairs, so only the wording rule itself is fixed here.
+# The text-only API and the projection share the same reading of the evidence.
 @pytest.mark.parametrize("quote,expected", [
     ("合成薬Kを減量して中止しました。", {"use"}),
     ("合成薬Kを中止したとの報告はありません。", set()),
@@ -181,6 +198,11 @@ def test_stop_reported_from_today_still_replaces_the_older_use():
     assert groups == {using["id"]: "history", stop["id"]: "current"} and relations == []
 
 
+def test_use_and_stop_of_the_same_day_are_a_conflict():
+    using, stop = _fact(1, "2026-10-01", USING), _fact(2, "2026-10-01", "本人は合成薬Kを本日から中止しました。")
+    assert _groups(using, stop) == ({using["id"]: "conflict", stop["id"]: "conflict"}, [])
+
+
 def test_use_reported_after_the_stop_stays_current():
     stop, using = _fact(1, "2026-10-01", "本人の合成薬Kは中止になりました。"), _fact(2, "2026-10-10", USING)
     groups, relations = _groups(stop, using)
@@ -217,6 +239,82 @@ def test_reported_stop_is_questioned_only_by_a_correction():
 
 
 STOP = "本人は合成薬Kを昨日中止しました。"
+
+
+def test_a_late_report_of_an_earlier_stop_does_not_displace_a_more_recent_event():
+    using = _fact(1, "2026-10-01", USING)
+    old = _fact(3, "2026-10-11", "本人は2026年9月1日に合成薬Kを中止しました。")
+    future = _fact(4, "2026-10-11", "本人は2026年11月1日に合成薬Kを中止しました。")
+    assert _groups(using, old, future)[0][using["id"]] == "current"
+    stop = _fact(2, "2026-10-10", STOP)
+    for facts in permutations([using, stop, old]):
+        groups, relations = _groups(*facts)
+        assert groups[using["id"]] == "unknown" and relations[0]["source_fact_id"] == stop["id"]
+
+
+@pytest.mark.parametrize("quote,body", [
+    ("合成薬Kは中止", "合成薬Kは中止、という理解でよいでしょうか。"),
+    ("合成薬Kを中止した", "合成薬Kを中止したとの報告はありません。"),
+    ("合成薬Kを本日中止しました。", "「合成薬Kを本日中止しました。」の記載は誤りです。"),
+    ("合成薬Kを昨日中止しました", "合成薬Kを昨日中止しましたが、本日再開しました。"),
+])
+def test_clipped_evidence_cannot_turn_the_start_of_a_sentence_into_a_stop(quote, body):
+    using = _fact(1, "2026-10-01", USING)
+    message = {"project_id": 1, "message_id": 2, "body_text": body, "body_state": "full",
+               "posted_at_ts": datetime.fromisoformat("2026-10-10T10:00:00+09:00").timestamp()}
+    report = state.clinical_state_fact(message, {"name": "合成薬K", "evidence": quote}, "medications")
+    assert report["evidence"] == quote
+    assert _groups(using, report)[0][using["id"]] == "current"
+
+
+@pytest.mark.parametrize("text", [
+    "合成薬Kを昨日中止しましたが、再開時期は未定です。",
+    "合成薬Kを昨日中止し、再開予定です。",
+    "合成薬Kを昨日中止し、本日再開しますか？",
+    "合成薬Kを昨日中止したため残薬があります。",
+    "合成薬Kを中止しましたので経過を見ています。",
+    "合成薬Kを中止したと連絡を受けました。",
+    "合成薬Kを昨日中止しましたが、訪問を再開しました。",
+])
+def test_a_separate_action_or_a_restart_question_does_not_undo_a_stop(text):
+    using = _fact(1, "2026-10-01", USING)
+    assert _groups(using, _fact(2, "2026-10-10", text))[0][using["id"]] == "unknown"
+
+
+@pytest.mark.parametrize("restart", ["合成薬Kを再開しました。", "本人は本日合成薬Kの服用を再開しました。"])
+def test_an_explicit_restart_cancels_only_the_extra_doubt_on_an_earlier_name_only_report(restart):
+    using, stop = _fact(1, "2026-10-01", USING), _fact(2, "2026-10-10", STOP)
+    later = _fact(3, "2026-10-11", restart)
+    for facts in permutations([using, stop, later]):
+        groups, relations = _groups(*facts)
+        assert groups[using["id"]] == "current" and groups[stop["id"]] == "history" and relations == []
+    corrected = _fact(4, "2026-10-02", "合成薬Kの服用の記載は誤りでした。")
+    assert _groups(using, corrected, stop, later)[0][using["id"]] == "unknown"
+    again = _fact(5, "2026-10-12", STOP)
+    assert _groups(using, stop, later, again)[0][using["id"]] == "unknown"
+
+
+@pytest.mark.parametrize("restart", [
+    "合成薬Kを再開していません。", "合成薬Kは明日から再開予定です。", "合成薬Kを10/8に再開しました。",
+    "合成薬Kを再開しましたか？", "合成薬Kの服薬指導を再開しました。", "母は合成薬Kを再開しました。",
+    "合成薬Kを再開したとの連絡はありません。",
+])
+def test_a_restart_must_belong_to_this_drug_and_postdate_the_stop(restart):
+    using, stop = _fact(1, "2026-10-01", USING), _fact(2, "2026-10-10", STOP)
+    assert _groups(using, stop, _fact(3, "2026-10-11", restart))[0][using["id"]] == "unknown"
+
+
+def test_a_restart_cannot_revive_the_pre_stop_dose_or_survive_its_own_withdrawal():
+    text = "本人は合成薬Kを5mg服用中です。"
+    message = {"project_id": 1, "message_id": 1, "body_text": text, "body_state": "full",
+               "posted_at_ts": datetime.fromisoformat("2026-10-01T10:00:00+09:00").timestamp()}
+    dose = state.clinical_state_fact(message, {"name": "合成薬K", "dose": "5mg", "evidence": text}, "medications")
+    stop, restart = _fact(2, "2026-10-10", STOP), _fact(3, "2026-10-11", "合成薬Kを再開しました。")
+    assert _groups(dose)[0][dose["id"]] == "current"
+    assert _groups(dose, stop, restart)[0][dose["id"]] == "unknown"
+    using = _fact(1, "2026-10-01", USING)
+    withdrawal = _fact(4, "2026-10-12", "投稿#3の「合成薬Kを再開しました。」を撤回しました。")
+    assert _groups(using, stop, restart, withdrawal)[0][using["id"]] == "unknown"
 
 
 def test_withdrawal_without_any_drug_details_keeps_the_older_use_current():
