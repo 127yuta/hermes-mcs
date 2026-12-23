@@ -4,6 +4,7 @@ begin が台帳を読んで根拠を固定し、transaction の外で職種の�
 入れる。台帳の書込みロックを持ったまま、職種の計算や推論を待たない。推論の候補は応答で返すだけで保存しない。
 規則の正本は docs/specs/homecare-document-pipeline.md。
 """
+import sqlite3
 import time
 from dataclasses import dataclass
 
@@ -93,10 +94,11 @@ def begin(db, registry, document_id, *, actor, allowed=None, now=None, today=Non
         links.require_patient_scope(db, row["patient_id"], allowed)
         if row["status"] not in documents.EDITABLE:
             raise Conflict("document_not_editable")
-        schema = registry.document_schema(row["kind"], row["schema_version"])
+        # 作り手の有無を先に見る。モジュールが無効な文書も、終了のときと同じ drafter_unavailable で拒む。
         drafter = registry.document_drafters.get(row["kind"])
         if drafter is None:
             raise ContextError("drafter_unavailable")
+        schema = registry.document_schema(row["kind"], row["schema_version"])
         _require_idle(db, document_id, now)
         request = documents.request_of(row)
         session = context.open_session(db, registry.document_contract, request, actor=actor, allowed=allowed, now=now,
@@ -153,9 +155,9 @@ def _accept(db, registry, held, values, *, actor, allowed, now, today):
         return row, {}, ContextError("drafter_unavailable"), "stale"
     if row["status"] not in documents.EDITABLE:
         return row, {}, Conflict("document_not_editable"), "stale"
-    schema = registry.document_schema(row["kind"], row["schema_version"])
-    items = documents.allowed_items(schema, documents.request_of(row).recipient)
     try:
+        schema = registry.document_schema(row["kind"], row["schema_version"])
+        items = documents.allowed_items(schema, documents.request_of(row).recipient)
         values = _rule_values(registry, row, schema, items, values)
         session, evidence = documents.load_binding(held["binding_json"])
         closed = context.close_session(db, session, drafter.sources, values, now=now, allowed=allowed, today=today)
@@ -238,26 +240,37 @@ def cancel(db, session_id, *, actor, now=None):
 
 def _candidates(drafter, job):
     """(候補, 状態)。作る先が止まっている・壊れた値を返したときは、候補なしと理由にする。"""
-    if drafter.candidates is None:
+    suggest = getattr(drafter, "candidates", None)
+    if suggest is None:
         return None, None
     try:
-        return drafter.candidates(job.materials, job.items), None
+        return suggest(job.materials, job.items), None
     except (CandidateUnavailable, OSError):
         return None, "unavailable"
     except ValueError:
         return None, "invalid"
 
 
+def _abandon(db, session_id, now):
+    """まだ動いている束縛を failed にする。印を付けられなくても元の例外を隠さない（期限が過ぎれば failed になる）。"""
+    try:
+        with homecare_store.transaction(db):
+            _end(db, session_id, "failed", now)
+    except sqlite3.Error:
+        pass
+
+
 def generate(db, registry, document_id, *, actor, allowed=None, now=None, today=None, timeout=JOB_TIMEOUT):
-    """開始から終了までを続けて行う。作り手が例外を出したら束縛を failed にして、その例外をそのまま返す。"""
+    """開始から終了までを続けて行う。例外で終わるときは、束縛を動いたまま残さず、その例外をそのまま返す。
+
+    終了が拒んだときは、終了が印を付けている。作り手の例外や台帳の待ち切れで終わったときは failed にする。"""
     job = begin(db, registry, document_id, actor=actor, allowed=allowed, now=now, today=today, timeout=timeout)
     drafter = registry.document_drafters[job.kind]
     try:
         values = drafter.compose(job.materials, job.items)
         candidates, candidate_state = _candidates(drafter, job)
+        return finish(db, registry, job.session_id, values, candidates=candidates, candidate_state=candidate_state,
+                      actor=actor, allowed=allowed, now=now, today=today)
     except BaseException:
-        with homecare_store.transaction(db):
-            _end(db, job.session_id, "failed", time.time() if now is None else now)
+        _abandon(db, job.session_id, time.time() if now is None else now)
         raise
-    return finish(db, registry, job.session_id, values, candidates=candidates, candidate_state=candidate_state,
-                  actor=actor, allowed=allowed, now=now, today=today)

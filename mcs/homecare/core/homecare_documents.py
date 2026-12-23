@@ -47,7 +47,8 @@ def _is_evidence_map(stored):
 
 
 def load_binding(text):
-    """保存した束縛を読む。壊れているもの、入力 digest を計算し直して合わないものは使わない。"""
+    """保存した束縛を読む。壊れているもの、固定していない行を根拠に挙げるもの、入力 digest を計算し直して
+    合わないものは使わない。"""
     try:
         stored = json.loads(text)
         evidence = stored["evidence"]
@@ -57,7 +58,10 @@ def load_binding(text):
             values["recipient"] = Recipient(**_known(Recipient, values["recipient"]))
         values["pins"] = tuple(EvidencePin(**_known(EvidencePin, pin)) for pin in values["pins"])
         session = GenerationSession(**values)
-        intact = _is_evidence_map(evidence) and context.input_digest(session) == session.input_digest
+        pinned = {(pin.source, pin.row_id) for pin in session.pins}
+        intact = (_is_evidence_map(evidence)
+                  and all((code, row_id) in pinned for refs in evidence.values() for code, row_id in refs)
+                  and context.input_digest(session) == session.input_digest)
     except (AttributeError, KeyError, TypeError, ValueError):
         intact = False
     if not intact:

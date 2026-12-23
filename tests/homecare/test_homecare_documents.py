@@ -1,5 +1,6 @@
 """文書の下書きの保存（documents B02, #1104）。合成の職種モジュールと一時台帳だけを使う。"""
 import json
+import sqlite3
 
 import pytest
 
@@ -125,6 +126,27 @@ def test_a_document_without_visit_or_period_has_one_draft_at_a_time(world):
     set_status(db, first, "confirmed")
     second = open_draft(db, actor, pid)
     assert second["document_id"] != first["document_id"] and count(db) == 2
+
+
+def test_the_ledger_itself_refuses_a_second_document_for_one_purpose(world):
+    """開く処理を通らずに行を足しても、同じ用途の2件目は一意索引が拒む。"""
+    db, actor, pid = world
+    columns = "patient_id,kind,schema_version,visit_id,period_start,period_end,draft_json,created_by,created_at,updated_at"
+
+    def add_draft_like(document):
+        """同じ用途の下書きをもう1件。状態は既定の draft になる。"""
+        db.execute(f"INSERT INTO documents({columns}) SELECT {columns} FROM documents WHERE document_id=?",
+                   (document["document_id"],))
+
+    bound = open_draft(db, actor, pid, visit_id=new_visit(db, actor, pid))
+    unbound = open_draft(db, actor, pid)
+    for document in (bound, unbound):
+        with pytest.raises(sqlite3.IntegrityError):
+            add_draft_like(document)
+    assert count(db) == 2
+    set_status(db, bound, "discarded")
+    add_draft_like(bound)  # 取り下げた文書は場所を空ける
+    assert count(db) == 3
 
 
 def test_a_refused_context_keeps_its_own_code_and_writes_nothing(world):

@@ -60,7 +60,7 @@
 - `Module.drafters` に、種別と同じ符号で表示名を挙げる。
 - モジュールの `api` に `DRAFTERS`（種別 → 作り手）を持つ。
 
-`Registry` は、`api.DRAFTERS` の種別がそのモジュールの `documents` と `drafters` の両方にあることと、作り手が `collect` と `compose` を持つことを、同梱の全モジュールで確かめる。生成に使うのは有効なモジュールの作り手だけである。
+`Registry` は、`api.DRAFTERS` の種別がそのモジュールの `documents` と `drafters` の両方にあることと、作り手の形を、同梱の全モジュールで確かめる。作り手の形とは、`sources` が読み手の組であること、`collect` と `compose` を呼べること、`candidates` があれば呼べることである。生成に使うのは有効なモジュールの作り手だけである。
 
 作り手（`homecare_document_pipeline.Drafter`）は次を持つ。
 
@@ -96,11 +96,13 @@
 | 作り手の値を入れると下書きが上限を超える | `document_too_large` | 結果は捨て、束縛は `failed` になる |
 | 生成の間に文書が確定・取り下げになった | `document_not_editable` | 結果は捨て、束縛は `stale` になる |
 | 種別に作り手が無い（モジュールが無効になった） | `drafter_unavailable` | 開始は何も残さない。終了は結果を捨て、束縛は `stale` になる |
-| 閉じた束縛・知らない束縛 | `session_closed`・`unknown_session` | — |
+| 終わった束縛・知らない束縛 | `session_closed`・`unknown_session` | —。期限を過ぎた束縛を、ほかの開始の後始末が先に `failed` にしていれば、遅れて届いた結果の符号は `session_expired` でなく `session_closed` になる |
 
 どの場合も下書きは変わらず、人の保存はそのまま通る。期限は開始から15分（`JOB_TIMEOUT`）で、B01 の上限（8時間）を超える値は取れない。
 
-`generation_running` と `document_not_editable` は状態の衝突（`Conflict`）の例外になり、ほかは契約の拒否（`ContractError` と `ContextError`）の例外になる。開始・終了・人の保存で、同じ符号は同じ型になる。
+`generation_running` と `document_not_editable` は状態の衝突（`Conflict`）の例外になり、ほかは契約の拒否（`ContractError` と `ContextError`）の例外になる。開始・終了・人の保存で、同じ符号は同じ型になる（次の段落の `project_not_allowed` を除く）。
+
+台帳のほかの操作と共通の符号は、符号だけを持つ `ValueError` で返る。文書が無い（`not_found`）、無効なモジュールの文書を開く・保存する（`module_disabled`）、起動の範囲の外の患者（`project_not_allowed`）の3つである。このうち `project_not_allowed` は、終了の点検で見つかったときだけ B01 の `ContextError` になり、束縛は `stale` になる。
 
 期限を過ぎたまま終わらなかった束縛は、次にどれかの文書で生成を始めたときに `failed` になる。終わった束縛は開始から30日を過ぎると、次にどれかの文書で生成を始めたときに消える。下書きに写した束縛は消えない。
 
@@ -109,7 +111,7 @@
 - `manual`・`llm_candidate` でない項目、組にない項目、型の合わない値
 - `llm_candidate` の項目で、`collect` がその項目の根拠を1行も固定していないもの
 
-候補を作る先が止まっている・混んでいるとき（`candidates` が `CandidateUnavailable` か `OSError` を出す）と、`candidates` が壊れた値を返したとき（`ValueError` を出す、または辞書でない値を返す）は、候補なしで `rule` の値だけを入れる。`candidates` と `compose` がそれ以外の例外を出したときは、束縛を `failed` にして、その例外をそのまま返す。
+候補を作る先が止まっている・混んでいるとき（`candidates` が `CandidateUnavailable` か `OSError` を出す）と、`candidates` が壊れた値を返したとき（`ValueError` を出す、または辞書でない値を返す）は、候補なしで `rule` の値だけを入れる。`candidates` と `compose` がそれ以外の例外を出したときは、束縛を `failed` にして、その例外をそのまま返す。`generate` の中で、終了が拒否でない例外（台帳の待ち切れなど）で終わったときも同じにする。
 
 終了（`finish`・`generate`）は次を返す。
 
@@ -134,7 +136,7 @@
 - 生成の束縛（`document_sessions`）の期限は、開始から終了までに掛かる。B01 が定める上限はこの幅の上限である。
 - 終了した束縛は下書きに写る。下書きの束縛は期限を持たない。
 - 下書きを読むときと確定するときは、下書きの束縛を台帳と照合する。翌日でも、根拠が変わっていなければ問題は出ない。根拠の版か確認状態が変わっていれば `evidence_corrected`、行が無ければ `evidence_missing` になり、`session_expired` にはならない。直すには生成をやり直す（人が書いた項目は残る）。
-- 下書きの束縛は開いたときに入力 digest を計算し直して確かめる。合わない束縛は使わない（`invalid_binding`）。
+- 下書きの束縛は開いたときに入力 digest を計算し直して確かめる。合わない束縛と、固定していない行を項目の根拠に挙げる束縛は使わない（`invalid_binding`）。入力 digest の計算（B01）が変わると、前の形の束縛は `invalid_binding` になる。生成をやり直すと直る。
 - 作り手の無い種別（モジュールが無効）の下書きは、根拠を読めないので照合しない。読むことはでき、問題として `drafter_unavailable` を返す。
 
 ## 非目標

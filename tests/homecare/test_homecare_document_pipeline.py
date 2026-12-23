@@ -1,6 +1,7 @@
 """文書の生成の流れ（documents B02, #1104）。合成の職種の作り手と一時台帳だけを使い、時刻は固定する。"""
 import dataclasses
 import json
+import sqlite3
 from types import SimpleNamespace
 
 import pytest
@@ -8,6 +9,7 @@ import pytest
 import homecare_document_context as context
 import homecare_document_pipeline as pipeline
 import homecare_documents as documents
+import homecare_links as links
 import homecare_organizations as organizations
 import homecare_records as records
 import homecare_store
@@ -313,6 +315,74 @@ def test_a_document_closed_during_generation_discards_the_result(world):
     assert states(db) == ["stale"] and get(db, document_id)["values"] == {}
 
 
+def test_a_person_may_save_while_a_generation_runs(world):
+    """生成を待つ間も手で書ける。終了は、その間に保存された値を残す。"""
+    db, actor, _visit, document_id = world
+    job = begin(db, actor, document_id)
+    save(db, actor, document_id, {"memo": "生成の間の追記"})
+    document = finish(db, actor, job)["document"]
+    assert document["values"] == {"visit_day": "2026-06-10", "memo": "生成の間の追記"}
+    assert states(db) == ["closed"]
+
+
+def test_a_staff_member_who_left_during_generation_cannot_finish(world):
+    db, actor, _visit, document_id = world
+    before = get(db, document_id)
+    job = begin(db, actor, document_id)
+    db.execute("UPDATE staff SET active=0 WHERE staff_id=?", (actor,))
+    reject(lambda: finish(db, actor, job), "unknown_actor")
+    assert states(db) == ["stale"] and get(db, document_id) == before
+
+
+def test_a_link_changed_during_generation_discards_the_result(world):
+    db, actor, visit, document_id = world
+    before = get(db, document_id)
+    job = begin(db, actor, document_id)
+    links.link(db, visit["patient_id"], 11, actor=actor, reason="合成")
+    reject(lambda: finish(db, actor, job), "link_changed")
+    assert states(db) == ["stale"] and get(db, document_id) == before
+
+
+def test_a_recipient_unlinked_during_generation_discards_the_result(world):
+    db, actor, visit, _document_id = world
+    letter = manager_letter(db, actor, visit)
+    registry = registry_with(compose=lambda materials, items: {})
+    job = pipeline.begin(db, registry, letter, actor=actor, now=NOW, today=TODAY)
+    link = db.execute("SELECT link_id,version FROM patient_organizations WHERE patient_id=?",
+                      (visit["patient_id"],)).fetchone()
+    with homecare_store.transaction(db):
+        organizations.end_link_tx(db, link["link_id"], "2026-06-20", expected_version=link["version"], actor=actor)
+    reject(lambda: pipeline.finish(db, registry, job.session_id, {}, actor=actor, now=NOW + 60, today="2026-06-21"),
+           "unlinked_recipient")
+    assert states(db) == ["stale"]
+
+
+def test_a_restricted_launch_generates_only_for_its_patients(world):
+    db, actor, visit, document_id = world
+    links.link(db, visit["patient_id"], 11, actor=actor, reason="合成")
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        begin(db, actor, document_id, allowed={12})
+    assert states(db) == []
+    job = begin(db, actor, document_id, allowed={11})
+    reject(lambda: finish(db, actor, job, allowed={12}), "project_not_allowed")
+    assert states(db) == ["stale"]
+    document = pipeline.generate(db, REGISTRY, document_id, actor=actor, allowed={11}, now=NOW)["document"]
+    assert document["values"] == {"visit_day": "2026-06-10"} and document["problems"] == []
+
+
+def test_a_document_under_correction_is_written_like_a_draft(world):
+    db, actor, visit, document_id = world
+    db.execute("UPDATE documents SET status='correcting',confirmed_version=1 WHERE document_id=?", (document_id,))
+    save(db, actor, document_id, {"memo": "訂正の追記"})
+    document = generate(db, actor, document_id)["document"]
+    assert document["status"] == "correcting"
+    assert document["values"] == {"visit_day": "2026-06-10", "memo": "訂正の追記"}
+    with homecare_store.transaction(db):
+        again = documents.open_draft_tx(
+            db, REGISTRY, ContextRequest(visit["patient_id"], "nursing.note", 1, visit_id=visit["visit_id"]), actor=actor)
+    assert again["document_id"] == document_id
+
+
 def test_a_kind_without_a_drafter_is_refused(world):
     db, actor, _visit, document_id = world
     without = Registry([Module("nursing", "合成職種", documents=(NOTE, LETTER))])
@@ -323,6 +393,17 @@ def test_a_kind_without_a_drafter_is_refused(world):
     generate(db, actor, document_id)
     assert get(db, document_id)["problems"] == []
     assert documents.get(db, without, document_id)["problems"] == ["drafter_unavailable"]
+
+
+def test_a_disabled_modules_document_is_not_generated(world):
+    """モジュールを無効にした後は、開始も終了も drafter_unavailable で拒み、読取りは残る。"""
+    db, actor, _visit, document_id = world
+    disabled = Registry([Module("clinic", "合成の別職種")], bundled=REGISTRY.modules[1:])
+    reject(lambda: begin(db, actor, document_id, registry=disabled), "drafter_unavailable")
+    job = begin(db, actor, document_id)
+    reject(lambda: finish(db, actor, job, registry=disabled), "drafter_unavailable")
+    assert states(db) == ["stale"]
+    assert documents.get(db, disabled, document_id)["values"] == {}
 
 
 # ---- 作り手の失敗 ----
@@ -387,7 +468,33 @@ def test_composing_runs_outside_a_transaction(world):
     assert seen == [(False, ("visit_day", "tasks", "memo", "count", "assessment"))]
 
 
+def test_a_generation_that_cannot_finish_does_not_stay_running(world, monkeypatch):
+    """終了が台帳の待ち切れなどで落ちても、束縛を動いたまま残さない。次の開始が通る。"""
+    db, actor, _visit, document_id = world
+
+    def locked(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(pipeline, "finish", locked)
+    with pytest.raises(sqlite3.OperationalError):
+        generate(db, actor, document_id)
+    monkeypatch.undo()
+    assert states(db) == ["failed"] and get(db, document_id)["values"] == {}
+    assert generate(db, actor, document_id)["document"]["generated"]
+
+
 # ---- 候補 ----
+
+def test_an_unexpected_candidate_error_fails_the_session_and_is_raised(world):
+    db, actor, _visit, document_id = world
+
+    def broken(materials, items):
+        raise TypeError("合成の失敗")
+
+    with pytest.raises(TypeError):
+        generate(db, actor, document_id, candidates=broken)
+    assert states(db) == ["failed"] and get(db, document_id)["values"] == {}
+
 
 @pytest.mark.parametrize("error,state", [
     (pipeline.CandidateUnavailable(), "unavailable"), (OSError(), "unavailable"), (ValueError(), "invalid")])
@@ -525,9 +632,13 @@ def test_a_binding_whose_evidence_is_malformed_is_not_used(world):
     db, actor, _visit, document_id = world
     stored = stored_binding(db, actor, document_id)
     # 束縛そのものは合っていても、項目ごとの根拠が決まった形でなければ使わない。
+    pinned = stored["session"]["pins"][0]["row_id"]
     for evidence in ([], {"visit_day": "core.visit"}, {"visit_day": [["core.visit"]]},
-                     {"visit_day": [["core.visit", 0]]}, {"visit_day": [[1, 1]]}):
+                     {"visit_day": [["core.visit", 0]]}, {"visit_day": [[1, 1]]},
+                     {"visit_day": [["core.visit", pinned + 1]]}, {"visit_day": [["nursing.other", pinned]]}):
         reject(lambda: documents.load_binding(json.dumps(stored | {"evidence": evidence})), "invalid_binding")
+    assert documents.load_binding(json.dumps(stored | {"evidence": {"visit_day": [["core.visit", pinned]]}}))[1] == {
+        "visit_day": [["core.visit", pinned]]}
 
 
 def test_generation_does_not_join_the_callers_transaction(world):
