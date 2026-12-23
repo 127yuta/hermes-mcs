@@ -1076,36 +1076,49 @@ def test_only_held_rows_left_lengthen_the_idle_wait(carry_worker, monkeypatch, c
     assert [item.get('cloud_held') for item in passes] == [item.get('cloud_held') for item in results]
 
 
-def test_disabling_the_only_held_route_restores_the_normal_wait(carry_worker, monkeypatch):
+@pytest.mark.parametrize("blocked,expected_tail", [
+    ("disabled", [30, 30, 30]),
+    ("lock", [128, 30, 30]),
+    ("admission", [128, 30, 30]),
+])
+def test_a_turn_that_stops_running_cannot_extend_the_wait_indefinitely(
+        carry_worker, monkeypatch, blocked, expected_tail):
+    """Disabling a route clears its hold immediately. Skipping it cannot renew the hold."""
     import extract_llm
     import semantic_drain
+    import writer_lock
     state, _ = carry_worker
-    routes = ("reextract", "semantic_backlog")
-    seen, pauses = [], []
+    left, pauses = [_HELD] * 6 + [_EMPTY] * 3, []
     step = backlog._idle_step
 
     def run(*args, **kwargs):
-        seen.append(True)
-        if len(seen) == 7:
+        if len(left) == 1:
             state.alive = False
-            return dict(_EMPTY)
-        return dict(_HELD)
+        return dict(left.pop(0))
 
     def observe(*args):
         pause, next_wait = step(*args)
         pauses.append(pause)
         return pause, next_wait
 
-    # Both turns go idle, then only extraction stays enabled and finds no held work.
-    monkeypatch.setattr(cloud_backlog_pool, "backlog_routes",
-                        lambda *a, **kw: routes if len(seen) < 6 else ("reextract",))
+    # Both turns initially run. Then semantic no longer runs and extraction has nothing to do.
+    if blocked == "disabled":
+        monkeypatch.setattr(cloud_backlog_pool, "backlog_routes",
+                            lambda *a, **kw: ("reextract", "semantic_backlog") if len(left) > 3 else ("reextract",))
+    elif blocked == "lock":
+        lock = writer_lock.acquire_run_lock
+        monkeypatch.setattr(writer_lock, "acquire_run_lock", lambda: lock() if len(left) > 3 else None)
+    else:
+        admit = cloud_backlog_pool._backlog_admission
+        monkeypatch.setattr(cloud_backlog_pool, "_backlog_admission", lambda *args: (
+            (None, "monthly_cap") if len(left) <= 3 and args[-1] == "semantic_backlog" else admit(*args)))
     monkeypatch.setattr(extract_llm, "run_pending", run)
     monkeypatch.setattr(extract_llm_resident, "run_pending", run)
     monkeypatch.setattr(semantic_drain, "run_due", run)
     monkeypatch.setattr(backlog, "_idle_step", observe)
     with legacy_cloud_routes():
         backlog.worker(991)
-    assert pauses == [2, 4, 8, 16, 32, 64, 30]
+    assert not left and pauses == [2, 4, 8, 16, 32, 64, *expected_tail]
 
 
 def test_a_long_idle_wait_ends_with_the_parent(carry_worker, monkeypatch):
