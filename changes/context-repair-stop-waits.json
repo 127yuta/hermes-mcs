@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "送れない原文の修復を繰り返し試さず、翌日まで待つ",
+  "summary": "クラウドで始めた原文の修復が、月額上限や支払い済み要求の再送禁止などで送れないとき、結果不明のまま最短1分、最長3時間おきに試し続けていました。この状態を理由つきの保留にし、設定か原文が変わるか、日本時間の翌日0時を過ぎるまで再試行しません。修復をローカルへ引き継がない動作、再送の禁止、費用上限は変わりません。",
+  "upgrade": "追加操作は不要です。停止を手動で解除した場合も、保留中の修復の再確認は翌日0時以降になることがあります。",
+  "details": [
+    "その日の上限や一時的な混雑など、時間がたてば解ける理由では、これまでどおりの間隔で再試行する。",
+    "保留を始めた周回の記録に、止まった理由を cloud_refusal として残す。"
+  ],
+  "refs": [
+    "mcs/patients/patient_context_quality_controller.py",
+    "mcs/patients/patient_context_refresh_work.py",
+    "docs/specs/patient-context.md"
+  ],
+  "meaning_contract": "unchanged"
+}
