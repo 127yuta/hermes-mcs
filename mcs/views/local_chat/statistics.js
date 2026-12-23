@@ -148,18 +148,30 @@ function overviewCards(data) {
     collabOverview(data.collaboration)];
 }
 
-function statsLookup(title, cards) {
+function statsLookup(title, sections) {
   // Choosing only selects: arrow keys walk the list without the focus jumping away. The button moves.
-  const select = pickList([["", "見たい分類を選ぶ"], ...cards.map(([name], i) => [String(i), name])]);
+  const cards = [...sections].map(section => ({section, heading: section.querySelector("h3")}));
+  const select = pickList([["", "見たい分類を選ぶ"], ...cards.map(({heading}, i) => [String(i), heading.textContent])]);
   select.id = `stats-lookup-${++recordControlId}`;
   const go = el("button", "移動", "button", {type: "button", onclick: () => {
-    if (!select.value) {select.focus(); return;}
-    const [, section] = cards[Number(select.value)];
-    const heading = section.querySelector("h3") || section;
-    heading.tabIndex = -1; heading.focus();
+    const item = select.value && cards[Number(select.value)];
+    if (!item) {select.focus(); return;}
+    const {section, heading} = item;
+    heading.tabIndex = -1;
+    heading.focus({preventScroll: true});
     section.scrollIntoView?.({block: "start"});
   }});
-  return el("div", null, "stats-lookup", el("label", title, "", {htmlFor: select.id}), select, go);
+  const menu = el("div", null, "stats-lookup", el("label", title, "", {htmlFor: select.id}), select, go);
+  cards.forEach(({section, heading}, index) => {
+    const back = el("button", null, "text-button stats-back no-print", {type: "button",
+      "aria-label": `${heading.textContent}から${title}へ戻る`, onclick: () => {
+        select.value = String(index);
+        select.focus({preventScroll: true});
+        menu.scrollIntoView?.({block: "start"});
+      }}, icon("list"), el("span", "分類へ"));
+    section.querySelector(".card-head").append(back);
+  });
+  return menu;
 }
 
 async function showStats() {
@@ -199,13 +211,13 @@ async function showStats() {
   };
   activate(hc.statsView || 0);
   await Promise.all([load(ledger, "hc/stats", "台帳の統計", data => {
+    const grid = el("div", null, "stats-grid", ...overviewCards(data));
     ledger.replaceChildren(el("p", `事業所全体 ・ ${data.date ? longDay(data.date) : "集計日未取得"}`, "hc-quiet"),
-      el("div", null, "stats-grid", ...overviewCards(data)));
+      statsLookup("台帳の分類", grid.children), grid);
   }), load(chat, "ops/statistics", "MCSの統計", data => {
     const grid = mcsStatsCards(data);
-    const cards = [...grid.children].map(node => [node.querySelector("h3").textContent, node]);
     chat.replaceChildren(el("p", "MCS集計時点　" + postTime(data.snapshot.generated_at) + "（日本時間）。記録の有無だけでは対応状況を判断できません。", "hc-quiet"),
-      statsLookup("MCSの分類", cards), grid);
+      statsLookup("MCSの分類", grid.children), grid);
   })]);
 }
 
@@ -551,7 +563,8 @@ function renderPeriod(output, data, filter, detail = "") {
     staffBox.classList.add("no-print");
     tables.append(staffBox);
   }
-  const cards = groups.flatMap(group => group.cards);
+  // Use the rendered order (including pinned sections) and keep links bound to the same cards after reordering.
+  const cards = tables.querySelectorAll(".card");
   if (cards.length) output.append(statsLookup("月報の分類", cards));
   output.append(periodTrends(selected.series || {}, current.series || {}, {start: selected.start, end: selected.end}, selected.series_coverage || {}), tables,
     el("p", "「対象なし」は数える対象がない値（割合の分母が0件など）、「取得できない」は記録を読めなかった値です。差はどちらかが数値でないときは「計算できない」です。服薬拒否・飲み忘れ・副作用の発生、スタンプの初回送信時刻、削減時間は記録から確定できません。", "hc-quiet"));

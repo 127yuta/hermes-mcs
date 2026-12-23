@@ -918,6 +918,10 @@ async function checkPeriodReport() {
   assert.deepEqual(visitTds, ["10", "8", "+2"]);
   // A pinned section leads its group, ahead of the unpinned ones; the current sections render after their heading.
   const titles = () => output.querySelectorAll(".card").map(node => node.querySelector("h3").textContent);
+  const lookup = output.querySelector(".stats-lookup");
+  const selector = lookup.querySelector("select"), jump = lookup.querySelector("button");
+  assert.deepEqual(selector.options.slice(1).map(option => option.textContent), titles());
+  const visitOption = selector.options.find(option => option.textContent === "訪問日別の実績");
   assert.ok(titles().indexOf("投稿・削除済みを除く") < titles().indexOf("訪問日別の実績"), `favorites first: ${titles()}`);
   assert.ok(titles().includes("利用中の患者・現在") && titles().includes("訪問予定・今日を除く"), "current sections render");
   assert.match(text, /現在の状況と今後の予定　2026-12-14/);
@@ -930,6 +934,12 @@ async function checkPeriodReport() {
   assert.deepEqual(posted[0][1], {section: "訪問日別の実績", favorite: true, actor: 1});
   assert.equal(star.textContent, "★ 登録済み");
   assert.ok(titles().indexOf("訪問日別の実績") < titles().indexOf("患者の増減"), "new favorite pinned without a reload");
+  selector.value = visitOption.value;
+  jump.onclick();
+  assert.ok(document.activeElement === cardOf("訪問日別の実績").querySelector("h3"));
+  cardOf("患者の増減").querySelector(".stats-back").onclick();
+  assert.ok(document.activeElement === selector);
+  assert.equal(selector.options.find(option => option.value === selector.value).textContent, "患者の増減");
   // The monthly report prints from an in-page sheet: the app hides behind the body class, no buttons on paper.
   output.querySelectorAll("button").find(node => node.textContent === "月報を印刷").onclick();
   assert.equal(printed, 1);
@@ -949,7 +959,7 @@ async function checkPeriodReport() {
   assert.match(csvText, /^\uFEFF"集計期間","比較期間","分類","項目","単位","対象","比較","差"/);
   assert.match(csvText, /"訪問日別の実績","訪問","件","10","8","2"/);
   assert.match(csvText, /\r\n/);
-  assert.doesNotMatch(csvText, /合成 患者|合成 薬剤師/);
+  assert.doesNotMatch(csvText, /合成 患者|合成 薬剤師|分類へ/);
   // Small monetary differences are significant when the source reports six decimal places.
   const precision = run('el("div")');
   run("renderPeriod")(precision, {...payload,

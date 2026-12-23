@@ -53,6 +53,19 @@ async function checkOfficeSystem() {
   statsPage.querySelector(".stats-nav").querySelectorAll("button")[1].onclick();
   assert.equal(statsPage.querySelector(".chat-statistics").hidden, false);
   assert.equal(statsPage.querySelector(".ledger-statistics").hidden, true);
+  for (const area of [".ledger-statistics", ".chat-statistics"]) {
+    const panel = statsPage.querySelector(area);
+    const lookup = panel.querySelector(".stats-lookup"), select = lookup.querySelector("select");
+    const sections = panel.querySelectorAll(".card");
+    assert.equal(select.options.length, sections.length + 1);
+    assert.ok(sections.every(section => section.querySelector(".stats-back")));
+    select.value = "0";
+    lookup.querySelector("button").onclick();
+    assert.ok(document.activeElement === sections[0].querySelector("h3"));
+    sections.at(-1).querySelector(".stats-back").onclick();
+    assert.ok(document.activeElement === select);
+    assert.equal(select.value, String(sections.length - 1));
+  }
   statsPage.querySelector(".stats-nav").querySelectorAll("button")[0].onclick();
   const blank = content(vm.runInContext("el('div', null, '', ...overviewCards({}))", sandbox));
   assert.match(blank, /未取得/);

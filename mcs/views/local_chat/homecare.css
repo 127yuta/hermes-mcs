@@ -2556,8 +2556,22 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 .stats-office summary { cursor: pointer; font-size: var(--fs-sm); font-weight: 600; min-height: 44px; padding-block: 12px; color: var(--accent-ink); }
 .stats-notes { display: flex; gap: 8px 14px; flex-wrap: wrap; margin-block: 6px; }
 .stats-notes p { font-size: var(--fs-sm); margin: 0; }
-.stats-lookup { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; margin: 12px 0; font-size: var(--fs-sm); font-weight: 600; }
-.stats-lookup select { min-width: 0; width: min(100%, 360px); min-height: 44px; font-size: var(--fs-field); }
+.stats-lookup {
+  display: grid; grid-template-columns: auto minmax(0, 360px) auto; justify-content: start;
+  gap: 4px 8px; align-items: center; margin: 12px 0; font-size: var(--fs-sm); font-weight: 600;
+  scroll-margin-top: 8px;
+}
+.stats-lookup select { min-width: 0; width: 100%; min-height: 44px; font-size: var(--fs-field); }
+.stats-lookup button, .stats-office .stats-back { min-height: 44px; }
+.stats-office .stats-back { margin-inline-start: auto; gap: 4px; font-size: var(--fs-sm); white-space: nowrap; }
+.stats-back .icon { width: 16px; height: 16px; }
+.stats-office .card-head h3 { flex: 1 1 8em; min-width: 0; overflow-wrap: anywhere; }
+.stats-office .period-group .card-head h3 { flex-basis: 6em; text-wrap: balance; }
+.stats-office .period-group .card-actions { display: contents; }
+.stats-office .period-group .card-actions button { min-height: 44px; font-size: var(--fs-sm); }
+.stats-office .period-group .card-actions .hc-quiet {
+  order: 1; flex-basis: 100%; overflow-wrap: anywhere; text-align: end;
+}
 .stats-office .hc-statistics .rows :is(th, td):last-child { width: 35%; }
 .hc-period { margin-block: 12px; }
 .hc-period h2 { font-size: var(--fs-lg); }
@@ -2583,7 +2597,8 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
   .period-inputs { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
   .period-inputs .button, .period-inputs .review-reason:nth-of-type(n + 5) { grid-column: 1 / -1; width: 100%; }
   .period-inputs :is(select, input) { padding-inline: 6px; }
-  .stats-lookup, .stats-lookup select { width: 100%; }
+  .stats-lookup { grid-template-columns: minmax(0, 1fr) auto; }
+  .stats-lookup label { grid-column: 1 / -1; }
   .stats-office .hc-period .card-head { flex-wrap: wrap; }
   .hc-period .period-table :is(td, th):not(:first-child) { white-space: nowrap; }
   .hc-period .period-table thead th:not(:first-child) { min-width: 2.8em; }
