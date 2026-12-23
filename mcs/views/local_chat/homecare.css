@@ -1982,6 +1982,19 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .day-tools > .button::after { content: ""; width: 7px; height: 7px; border: solid currentColor; border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(45deg); }
 .day-tools > .button[aria-expanded="true"]::after { transform: translateY(2px) rotate(225deg); }
 .day-grid, .event-add { min-width: 0; }
+.day-panel-content { min-width: 0; }
+.day-panel-return { display: flex; align-items: center; gap: 4px; min-height: 44px; margin: 4px 0 0 auto; }
+.day-panel-return .icon { transform: rotate(180deg); width: 16px; height: 16px; }
+.day-visits > [role="region"]:focus-visible { outline-offset: -2px; }
+@container visit-day (max-width: 23rem) {
+  .day-tools:has([aria-controls="day-collection"]) {
+    grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px;
+  }
+  .day-tools:has([aria-controls="day-collection"]) > .button {
+    padding-inline: 3px; font-size: var(--fs-sm); text-wrap: balance;
+  }
+  .day-tools > .button:not(:first-child)::after { display: none; }
+}
 .day-staff .chip-filter { min-height: 44px; min-width: 44px; justify-content: center; overflow-wrap: anywhere; }
 .day-staff:empty, .day-filters:empty { display: none; }
 .day-staff label { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: var(--fs-sm); }

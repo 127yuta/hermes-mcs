@@ -617,8 +617,9 @@ function staffEventForm(date, record, saved) {
                 ["all_day", "終日", "checkbox"], ["start_time", "開始", "time"], ["end_time", "終了", "time"],
                 ["title", "予定名（必須）", "text"], ["note", "メモ", "textarea"]];
   const form = recordForm("staff-event", spec, record, saved, {idField: "event_id", defaults: {event_date: date}});
+  const title = form.querySelector('[name="title"]'), note = form.querySelector('[name="note"]');
   if (!record) {
-    const kind = form.querySelector('[name="kind"]'), title = form.querySelector('[name="title"]');
+    const kind = form.querySelector('[name="kind"]');
     let suggested = "";
     kind.addEventListener("change", () => {
       if (title.value.trim() && title.value !== suggested) return;
@@ -639,7 +640,10 @@ function staffEventForm(date, record, saved) {
     }
   };
   allDay.onchange = sync; sync();
-  form.append(el("p", "職員だけの予定です。予定名とメモに患者の氏名や個人情報を入れないでください。", "hc-quiet"));
+  const privacy = el("p", "職員だけの予定です。予定名とメモに患者の氏名や個人情報を入れないでください。",
+    "hc-quiet form-wide", {id: title.id + "-privacy"});
+  title.closest(".hc-field").before(privacy);
+  for (const input of [title, note]) input.setAttribute("aria-describedby", privacy.id);
   return form;
 }
 function eventCard(event, date) {
@@ -928,33 +932,54 @@ function timeGrid(date, visits, rounds, events) {
 }
 
 function dayTools(date) {
-  const box = el("div", null, "day-tools");
+  const box = el("div", null, "day-tools"), panels = [];
   const addPanel = (label, id, cls, open = null) => {
     const button = el("button", label, "button", {type: "button", "aria-controls": id, "aria-expanded": "false"});
-    const panel = el("div", null, cls, {id, hidden: true});
+    const contents = el("div", null, "day-panel-content");
+    const back = el("button", null, "text-button day-panel-return", {type: "button"},
+      icon("chevron"), el("span", "予定の操作に戻る"));
+    const panel = el("div", null, cls, {id, hidden: true, role: "region", tabIndex: -1,
+      "aria-label": label.replace(/^＋ /, "")}, contents, back);
+    const show = visible => {
+      panel.hidden = !visible;
+      button.setAttribute("aria-expanded", String(visible));
+    };
+    // Cancelling a day change must uncover the edited field without reloading the picker.
+    panel.revealField = () => show(true);
     button.onclick = () => {
-      panel.hidden = !panel.hidden;
-      button.setAttribute("aria-expanded", String(!panel.hidden));
-      if (!panel.hidden) open?.();
+      show(panel.hidden);
+      if (panel.hidden) return;
+      open?.();
+      focusReadingStart(panel.querySelector(".time-grid-scroll") || panel, box);
+    };
+    back.onclick = () => {
+      const menu = box.closest(".board-options");
+      if (menu) menu.open = true;
+      button.focus({preventScroll: true});
+      button.scrollIntoView({block: "nearest"});
+    };
+    panel.onkeydown = event => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+          event.target.closest("input, select, textarea, details")) return;
+      event.preventDefault(); event.stopPropagation();
+      back.click();
     };
     box.append(button);
-    return panel;
+    panels.push(panel);
+    return contents;
   };
   const grid = addPanel("時間表", "day-grid", "day-grid");
   const form = addPanel("＋ 会議・研修・休み", "day-event", "card event-add");
   if (Object.keys(hc.meta.meeting_kinds || {}).length) form.append(scheduleConference(date, null, () => changeScheduleDay(date)));
   form.append(el("h4", "職員だけの予定"), staffEventForm(date, null, () => changeScheduleDay(date)));
-  const extra = [];
   if (visitWork() && !hc.readOnly) {
     const entry = visitWork().collection(date, saved => {
       hc.dayStaff = {actor: hc.actor, key: saved.staff_id ?? "none"};
       return changeScheduleDay(saved.visit_date);
     });
-    const panel = addPanel("＋ 集金のみ", "day-collection", "card collection-add", entry.load);
-    panel.append(entry.box);
-    extra.push(panel);
+    addPanel("＋ 集金のみ", "day-collection", "card collection-add", entry.load).append(entry.box);
   }
-  return {box, grid, form, extra};
+  return {box, grid, panels};
 }
 
 function dayMeetingsSection(items) {
@@ -1067,10 +1092,10 @@ function dayBoard(date, data, roundsData, meetingJump) {
   bar.append(overview);
   bar.append(controls);
   // Closing the filters must not conceal an active form, a pending save or its result.
-  list.append(bar, ...roundNote, tools.grid, tools.form, ...tools.extra, entriesBox);
+  list.append(bar, ...roundNote, ...tools.panels, entriesBox);
   const draw = () => {
     const shown = data.items.filter(visit => who === "all" || (visit.staff_id ?? "none") === who);
-    setBoardToolsActive(controls, who !== "all");
+    setBoardToolsActive(controls, people.children.length > 0 && who !== "all");
     output.pick(who, staff.get(who) || "全員", shown);
     outstanding?.pick(who, staff.get(who) || "全員");
     const staffSelect = people.querySelector("select");

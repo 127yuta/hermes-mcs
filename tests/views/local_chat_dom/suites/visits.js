@@ -1132,8 +1132,27 @@ async function checkDayScheduleAndOutput() {
   axis.onclick();
   assert.equal(axis.getAttribute("aria-expanded"), "true");
   assert.equal(page().querySelector(".day-grid").hidden, false);
+  assert.equal(document.activeElement, page().querySelector(".time-grid-scroll"));
   const formBefore = page().querySelector(".event-add").querySelector("form");
-  page().querySelector(".day-tools").querySelectorAll("button")[1].onclick();
+  const eventButton = page().querySelector(".day-tools").querySelectorAll("button")[1];
+  const eventPanel = page().querySelector(".event-add");
+  eventButton.onclick();
+  assert.equal(document.activeElement, eventPanel, "opening a second panel goes past the long time grid");
+  eventButton.onclick();
+  assert.equal(eventPanel.hidden, true);
+  const eventTitle = formBefore.querySelector('[name="title"]'), eventNote = formBefore.querySelector('[name="note"]');
+  const privacy = eventTitle.closest(".hc-field").previousElementSibling;
+  assert.match(content(privacy), /個人情報/);
+  assert.equal(eventTitle.getAttribute("aria-describedby"), privacy.id);
+  assert.equal(eventNote.getAttribute("aria-describedby"), privacy.id);
+  run("revealEditorField")(eventTitle);
+  assert.equal(eventPanel.hidden, false);
+  assert.equal(eventButton.getAttribute("aria-expanded"), "true");
+  dayOptions.open = false;
+  eventPanel.querySelector(".day-panel-return").click();
+  assert.equal(document.activeElement, eventButton);
+  assert.equal(dayOptions.open, true);
+  assert.equal(eventPanel.hidden, false);
   pick.focus(); pick.onclick();
   assert.equal(document.activeElement, pick);
   assert.equal(pick.getAttribute("aria-pressed"), "true");
@@ -1165,6 +1184,10 @@ async function checkDayScheduleAndOutput() {
   assert.match(content(many.querySelector(".output-target")), /担当　合成職員3/);
   assert.equal(many.querySelectorAll(".time-grid-visit").length, 1);
   assert.equal(many.querySelectorAll(".visit-card").length, 1);
+  const single = run("dayBoard")("2026-06-16", {items: [{...visit(1, "10:00"), staff_id: 3}]}, {items: []});
+  assert.equal(single.querySelector(".day-staff"), null);
+  assert.equal(single.querySelector(".day-filters").querySelector(".board-tools-state").hidden, true,
+    "the schedule tools must not advertise an applied filter without a staff picker");
   // The event form: date editable, 終日 clears and locks the times, a switched-off kind stays selectable as held.
   const form = run('staffEventForm("2026-06-16", {event_id: 3, version: 1, staff_id: 1, kind: "pharmacy.counter_shift", event_date: "2026-06-16", all_day: 0, start_time: "09:00", end_time: "10:00", title: "合成", note: ""}, () => {})');
   const kind = form.querySelector('[name="kind"]'), held = kind.options.find(option => option.value === "pharmacy.counter_shift");

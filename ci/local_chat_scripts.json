@@ -2767,6 +2767,7 @@
      "card",
      "chip",
      "el",
+     "icon",
      "readProblem",
      "reviewAction",
      "setBoardToolsActive"
