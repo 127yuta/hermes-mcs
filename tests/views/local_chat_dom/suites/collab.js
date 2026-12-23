@@ -2227,21 +2227,6 @@ async function checkTenantCollabAndNotifications() {
     await tick();
     assert.match(content(filtersInUse), /古い順/);
     assert.match(content(panelView.querySelector(".load-more")), /続きの通知を表示/);
-    // The browser can return focus to body after either disabling the button or
-    // leaving a second control. Only the first case should focus the appended card.
-    for (const moved of [false, true]) {
-      const firstNew = new Element("button");
-      const more = run("notificationMoreButton")("oldest", async () => {
-        if (moved) listeners.focusin.at(-1)({type: "focusin", target: search});
-        document.activeElement = document.body;
-        return firstNew;
-      });
-      panelView.append(more, firstNew);
-      more.focus();
-      await more.onclick();
-      assert.equal(document.activeElement, moved ? document.body : firstNew);
-      more.remove(); firstNew.remove();
-    }
     findBtn(filtersInUse, "絞り込みを解除").onclick();
     await tick();
     assert.ok(filtersInUse.hidden && !readAll.hidden && !readAll.disabled);
@@ -2394,6 +2379,37 @@ async function checkTenantCollabAndNotifications() {
 }
 function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
 
+async function checkNotificationPaginationFocus() {
+  const makeMoreButton = vm.runInContext("notificationMoreButton", sandbox);
+  const previousFocus = document.activeElement;
+  const other = document.createElement("button");
+  try {
+    for (const moved of [null, "focusin", "pointerdown"]) {
+      const watched = () => ["focusin", "pointerdown"].map(type => listeners[type]?.length || 0);
+      const prior = watched();
+      const next = document.createElement("button");
+      let finish;
+      const more = makeMoreButton("newest", () => new Promise(resolve => {finish = resolve;}));
+      more.focus();
+      const loading = more.onclick();
+      if (moved) {
+        if (moved === "focusin") other.focus();
+        for (const listener of listeners[moved] || []) listener({type: moved, target: other});
+      }
+      // The browser falls back to body when the focused control disappears.
+      document.activeElement = document.body;
+      finish(next);
+      await loading;
+      assert.deepEqual(watched(), prior, "listeners are released after each request");
+      assert.ok(document.activeElement === (moved ? document.body : next),
+        moved ? "a transient focus move cancels the handoff" : "focus moves to the first added item");
+    }
+  } finally {
+    document.activeElement = previousFocus;
+  }
+}
+
 module.exports = [
+  direct(checkNotificationPaginationFocus),
   direct(checkTenantCollabAndNotifications),
 ];
