@@ -74,7 +74,7 @@ def test_only_a_cancelled_ci_of_a_superseded_head_skips_the_controller():
     assert condition.count("workflow_run.conclusion") == 1
 
 
-def test_a_completed_run_of_only_stacked_pull_requests_skips_the_controller():
+def test_a_completed_run_of_only_stacked_pull_requests_skips_the_gate():
     control = (ROOT / ".github/workflows/agent-control.yml").read_text()
     condition = " ".join(control.split("\n  gate:\n", 1)[1].split("if: >-", 1)[1].split("runs-on:", 1)[0].split())
     # An empty list is judged, and so is a head that any pull request takes into the default branch.
