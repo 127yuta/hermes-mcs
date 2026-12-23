@@ -113,6 +113,21 @@ def test_review_and_scope_follow_send_configuration():
     assert report["state"] == "no_scope" and report["providers"] == []
 
 
+@pytest.mark.parametrize("semantic,count", [
+    ({"mode": "off"}, 0), ({"mode": "assist"}, 0), ({"judge": "local"}, 0),
+    ({"project_ids": [2, 4]}, 0), ({"project_ids": [1, 2, 4]}, 1), ({}, 2)])
+def test_semantic_route_requires_an_enabled_mode_and_shared_scope(semantic, count):
+    review = {"state": "not_required", "auto_enable": True}
+    budget = {"daily_cost_limit_usd": 3, "monthly_cost_limit_usd": 22}
+    cfg = {"cloud_llm": {"provider": "anthropic", "provider_budgets": {"anthropic": budget},
+                         "routes": ["semantic_backlog"], "project_ids": [1, 2, 3], "exclude_project_ids": [2]},
+           "semantic": semantic}
+    result = cloud.destinations(cfg, {"anthropic"}, review, NOW)
+    assert result["routes"] == (["semantic_backlog"] if count else [])
+    assert result["providers"] == (["anthropic"] if count else [])
+    assert result["semantic_count"] == (count or None)
+
+
 def test_preview_respects_zero_limits_backlog_only_and_continuing_contexts():
     review = {"state": "not_required", "auto_enable": True}
     both = set(cloud.PROVIDERS)

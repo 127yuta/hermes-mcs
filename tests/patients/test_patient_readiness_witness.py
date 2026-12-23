@@ -5,6 +5,7 @@ import sqlite3
 import pytest
 
 import patient_readiness_witness as witness
+import initial_import_state
 import drug_map
 
 
@@ -41,6 +42,19 @@ def dbs(tmp_path):
     reader.close()
     writer.close()
     setup.close()
+
+
+def test_acquisition_status_needs_no_schema_probe_inside_witness(dbs):
+    reader, writer = dbs
+    writer.executescript("""
+        CREATE TABLE patients(project_id PRIMARY KEY,fetch_state,fetch_reason,history_floor,initial_import);
+        CREATE TABLE fetch_jobs(kind,job_id,project_id,state);
+        INSERT INTO patients VALUES(1,'complete',NULL,-1,NULL),(2,'complete',NULL,-1,'{}');
+        PRAGMA user_version=10;
+    """)
+    with witness.Recording(reader):
+        assert initial_import_state.acquisition_status(reader, 1)["complete"]
+        assert not initial_import_state.acquisition_status(reader, 2)["complete"]
 
 
 def collect(recording, db, sql, params=(), *, count=None):

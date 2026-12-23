@@ -1121,7 +1121,7 @@ def feature_summary(cfg: dict) -> list[str]:
     return lines
 
 
-def _preview_cloud_transfers(cfg, key_presence, transfer_status, local_judge, shown):
+def _preview_cloud_transfers(cfg, key_presence, transfer_status, semantic, shown):
     """Show each new destination and any separate continuation under a patient contract."""
     import cloud_llm_status
     import cloud_policy
@@ -1151,7 +1151,7 @@ def _preview_cloud_transfers(cfg, key_presence, transfer_status, local_judge, sh
     cloud_scope = "全対象" if projects is None else shown(projects)
     if cloud["exclude_project_ids"]:
         cloud_scope += f"（除外 {shown(cloud['exclude_project_ids'])}）"
-    plan = cloud_llm_status.transfer_plan(cfg, cloud, key_present, transfer_status, local_judge=local_judge)
+    plan = cloud_llm_status.transfer_plan(cfg, cloud, key_present, transfer_status, semantic=semantic)
     active, period, planned, offered = plan["active"], plan["period"], plan["planned"], plan["offered"]
     stopped = {"expired": "送信期間が終了しました", "zero_cap": "費用または要求件数の上限が0です",
                "window_history_unverified": "期間予算の使用額を確認できません"}.get(plan["stop"])
@@ -1316,7 +1316,7 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
     _tell("  意味解析判定器: " + shown(semantic["judge"]) + " / Jev設定: "
           + ", ".join(f"{key}={shown(semantic[key])}" for key in features)
           + f" / 1日の外部Jev要求上限 {semantic['daily_request_budget']} / 対象 {project_scope}")
-    _preview_cloud_transfers(cfg, key_presence, transfer_status, local_judge, shown)
+    _preview_cloud_transfers(cfg, key_presence, transfer_status, semantic, shown)
     _tell("  公開薬情報の照会: 同梱公開マスターで照合した薬品名・一般疾患名・公式URLを"
           "\n    このMacのTinyFishゲートウェイへ送ります。患者本文は送りません。"
           "\n    トークンがない場合は照会を止め、ほかへは送りません。"

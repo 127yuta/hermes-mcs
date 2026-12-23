@@ -67,6 +67,9 @@ function llmPolicySummary(policy) {
     const routeLabels = new Map([["patient_context", "患者コンテキスト"], ["reextract", "過去の投稿の再解析"],
       ["semantic_backlog", "意味解析の未処理分"]]);
     if (targets.length) rows.push(["新規処理の用途", (policy.routes || []).map(key => routeLabels.get(key)).filter(Boolean).join("・")]);
+    if (Number.isSafeInteger(policy.semantic_count) && policy.semantic_count !== policy.scope_count) {
+      rows.push(["意味解析の範囲", "うち" + policy.semantic_count + "室"]);
+    }
   }
   const caps = [];
   for (const [key, label] of [["daily_usd", "日"], ["monthly_usd", "月"], ["window_usd", "期間"]]) {
