@@ -208,8 +208,11 @@ function searchHitState(item) {
   if (item.ended_on) return "終了日 " + item.ended_on;
   if (item.kind === "comment") return "コメント";
   if (item.source === "requests" && item.status) return requestStatusLabel(item.status);
-  const labels = {patients: PATIENT_STATUS, visits: VISIT_STATUS, tasks: TASK_STATUSES, cooperation: COOP_CASE_STATUS};
-  return labels[item.source]?.[item.status] || {draft: "下書き", confirmed: "確定", cancelled: "取消", done: "完了"}[item.status];
+  const labels = {patients: PATIENT_STATUS, visits: VISIT_STATUS, tasks: TASK_STATUSES};
+  // The pharmacy module is absent on MCS-only and non-pharmacy boards.
+  if (item.source === "cooperation" && typeof COOP_CASE_STATUS !== "undefined") labels.cooperation = COOP_CASE_STATUS;
+  const states = labels[item.source] || {draft: "下書き", confirmed: "確定", cancelled: "取消", done: "完了"};
+  return Object.hasOwn(states, item.status) ? states[item.status] : undefined;
 }
 function searchHitRow(item, terms, follow) {
   const {source, patient_id: patient, project_id: project, title, patient_name: name} = item;

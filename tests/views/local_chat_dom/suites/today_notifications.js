@@ -1,7 +1,7 @@
 "use strict";
 // Direct targets, notification links, the summary, the patient scope and the today screen.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {Element, document, Option, sandbox, realApi, content, find, button, tick, settle} = require("../runtime");
+const {Element, document, Option, sandbox, realApi, content, find, button, tick, settle, pharmacyLoaded} = require("../runtime");
 const {residentSession, requestForm} = require("../resident_support");
 const {direct} = require("../registry");
 
@@ -284,6 +284,10 @@ async function checkSummaryScreen() {
     assert.match(scopedCoverage(gaps, "chat"), /本文を取得できていない投稿3件/);
     assert.doesNotMatch(scopedCoverage(gaps, "chat"), /OCR/);
     const searchState = run("searchHitState");
+    assert.equal(searchState({source: "chat"}), undefined);
+    assert.equal(searchState({source: "tasks", status: "in_progress"}), "進行中");
+    assert.equal(searchState({source: "cooperation", status: "accepted"}), pharmacyLoaded ? "引受け" : undefined);
+    assert.equal(searchState({source: "chat", status: "constructor"}), undefined);
     assert.equal(searchState({source: "handoffs", last_obtained: true}), "最新の取得に失敗・前回取得分");
     assert.equal(searchState({source: "measurements", historical: true}), "過去の記録");
     assert.equal(searchState({source: "background", subject: "family"}), "家族");
