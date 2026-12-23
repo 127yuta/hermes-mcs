@@ -162,6 +162,7 @@ def test_documentation_drift_is_checked_in_independent_fast_lane():
     ("check generated docs on PR", "scripts/development/update_readme.py", ["--check", "--base"]),
     ("require runtime change records on PR", "scripts/development/release_notes.py", ["check", "--base"]),
     ("meaning-contract gate on PR", "ci/meaning_contract_gate.py", []),
+    ("stored-result gate on PR", "ci/stored_result_identity.py", []),
 ])
 @pytest.mark.parametrize("generator_exit", [0, 1])
 def test_fast_hygiene_step_checks_against_the_merge_base(tmp_path, generator_exit, step_name, script, arguments):
