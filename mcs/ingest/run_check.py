@@ -46,6 +46,7 @@ snapshot timestamp returned by list_unread(). A response that fails to
 parse records status='unknown', never 'confirmed'.
 """
 import argparse
+import functools
 import hashlib
 import json
 import math
@@ -95,7 +96,7 @@ import run_check_housekeeping
 import run_snapshot_gate
 import session_recovery
 from run_stage_budget import (
-    RUN_DEADLINE_S, TickTransactionOpen, _defer_stage, _note_hold, _note_semantic_holds,
+    RUN_DEADLINE_S, TickTransactionOpen, _defer_stage, _final_hold, _lock_window,
     _note_snapshot_window, _require_closed_transaction, _run_stage, _stage_timer)
 
 # canonical run-lock path lives in writer_lock; the local alias keeps the
@@ -780,12 +781,10 @@ def _run_semantic(ledger, args, cfg, result, deadline, sem_on,
             if time.monotonic() >= work_deadline:
                 result["semantic"] = _semantic_skipped(cfg, "no_budget")
                 return
-            started = time.monotonic()
             result["semantic"] = semantic_drain.run_due(
                 ledger, cfg, result, work_deadline,
                 cfg_path=CONF_PATH, max_jobs=4, run_lock_fd=run_lock_fd,
-                lane="realtime")
-            _note_semantic_holds(result, deadline, started)
+                lane="realtime", lock_window=functools.partial(_lock_window, result, deadline))
     except Exception as e:
         result["errors"].append(f"semantic: {type(e).__name__}")
         return
@@ -1416,11 +1415,9 @@ def _main() -> int:
         _bind_evidence(ledger, evidence, run_id, interrupt)
         cfg = _config()
         ledger.suppress_arrival_notifications = chat_destination.patient_delivery_off(cfg)
-        try:
+        with _final_hold(result, deadline):
             _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,
                              lock_fd, db_baseline)
-        finally:
-            _note_hold(result, deadline, time.monotonic())
     except RunLockLost as e:
         if not e.held and e.updated and evidence is not None:
             # only this process's private evidence file, never the DB
