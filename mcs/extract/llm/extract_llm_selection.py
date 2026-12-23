@@ -1,5 +1,6 @@
 """Select pending extraction work and collect stale artifacts within scan budgets."""
 import contextlib
+import functools
 import json
 import math
 import os
@@ -18,6 +19,7 @@ import fetch_job_kinds
 import mcs_util
 import patient_priority
 import semantic_qc
+import semantic_store
 import upgrade_scope
 from mcs_queries import (ELIGIBLE_MESSAGE, current_extract_pred,
                          current_v4_id, json_or_null)
@@ -965,17 +967,24 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
             raise _CloudSelectionIncomplete('reader_unavailable') from None
         rebuilds = {}   # unreadable approvals grant nothing; prepare decides the rest
 
+    # A cloud priority walk probes one message at a time, often thousands in
+    # the same phase. Reuse only the SQL text on this connection and pass.
+    # The completeness retry cap embeds JST midnight directly in the SQL.
+    @functools.lru_cache(maxsize=1)
+    def _statement(sql, fresh, archived, rehold, include_projection, include_protected_holds, _retry_day):
+        return _selection_sql(ledger.db, order, sql, fresh, archived, rehold, bounded=not cloud_only,
+                              prioritize_patients=prioritize_patients, cloud_followup=cloud_only,
+                              terminal_cloud_loss=terminal_cloud_loss, include_projection=include_projection,
+                              include_protected_holds=include_protected_holds)
+
     def _select(fresh, n, archived, rehold=None, scope="", scope_params=(), adm=None,
                 include_projection=True, include_protected_holds=True):
         if deadline is not None and time.monotonic() >= deadline:
             raise _CloudSelectionIncomplete('deadline')
         sql, params = adm if adm is not None else (adm_sql, adm_params)
-        cursor = ledger.db.execute(_selection_sql(ledger.db, order, sql + scope,
-                                               fresh, archived, rehold, bounded=not cloud_only,
-                                               prioritize_patients=prioritize_patients, cloud_followup=cloud_only,
-                                               terminal_cloud_loss=terminal_cloud_loss,
-                                               include_projection=include_projection,
-                                               include_protected_holds=include_protected_holds), (
+        statement = _statement(sql + scope, fresh, archived, rehold, include_projection,
+                               include_protected_holds, semantic_store._jst_day_start(time.time()))
+        cursor = ledger.db.execute(statement, (
             *params, *scope_params,
             *_shard_params(shard),
             now,

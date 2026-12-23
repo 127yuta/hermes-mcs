@@ -63,7 +63,9 @@ def classify_unit_stop(stop, *, progress, history, cloud_requested=True):
     never asked for the unit is a hold, not a promise that anything can come back."""
     import cloud_send_admission
     stage, code = stop if type(stop) is tuple and len(stop) == 2 else ("pre_send", "unknown")
-    code = code if code in cloud_send_admission.REFUSAL_CODES else "unknown"
+    if type(stage) is not str or stage not in cloud_send_admission.STAGES:
+        return "hold", "unknown", False
+    code = code if type(code) is str and code in cloud_send_admission.REFUSAL_CODES else "unknown"
     verdict = cloud_send_admission.classify_refusal(stage, code, progress=progress)
     if verdict == "defer" and not cloud_requested:
         verdict = "hold"

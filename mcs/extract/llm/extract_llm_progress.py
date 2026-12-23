@@ -59,36 +59,38 @@ def cloud_completion_any(db, row):
     result satisfies the check under its own contract no matter which provider
     is selected now. Returns ``(state, contract)`` so callers that need the
     producing backend can still record it."""
-    best_state, best_contract = None, None
-    for contract in cloud_inference.supported_cloud_contracts():
-        state = cloud_completion(db, row, contract)
-        if state == "complete":
-            return state, contract
-        if state is not None and best_state is None:
-            best_state, best_contract = state, contract
-    return best_state, best_contract
+    return _cloud_completion(db, row, required=None)
 
 
 def cloud_completion(db, row, contract):
     """Read a source-bound cloud execution separately from clinical completeness."""
     if not isinstance(contract, dict) or set(contract) != {"backend", "model", "prompt"}:
         return None
-    source = {**dict(row), "_provider_contract": dict(contract)}
-    binding = inference_dependency_loss.source_binding(db, source["project_id"], source["message_id"])
+    return _cloud_completion(db, row, required=contract)[0]
+
+
+def _cloud_completion(db, row, *, required):
+    """One prior can carry only one contract. Check that exact triple once, without
+    searching older results or trusting the provider currently configured for new work."""
+    binding = inference_dependency_loss.source_binding(db, row["project_id"], row["message_id"])
     if not mcs_util.valid_hash(binding):
-        return None
-    prior = _prior_extract(db, source)
+        return None, None
+    prior = _prior_extract(db, row)
     meta = _provider_strict_dict(prior["meta"]) if prior is not None else None
-    if (meta is None or meta.get("source_binding") != binding
-            or any(meta.get(key) != value for key, value in contract.items())
-            or prior["model"] != contract["model"]):
-        return None
+    if meta is None or meta.get("source_binding") != binding:
+        return None, None
+    contract = {key: meta.get(key) for key in ("backend", "model", "prompt")}
+    if (any(type(v) is not str for v in contract.values())
+            or (required is not None and contract != required) or prior["model"] != contract["model"]
+            or not cloud_inference.is_supported_cloud_contract(contract)):
+        return None, None
     evidence = _prior_provider_evidence(prior, prior["content"], binding)
     if not evidence["complete"] or evidence["providers"] != [contract["backend"]]:
-        return None
+        return None, None
+    source = {**dict(row), "_provider_contract": contract}
     result = _finish_progress(db, _progress_steps(db, source, model=contract["model"],
         expected_artifact_id=prior["artifact_id"], required_contract=contract))
-    return result["state"] if result.get("execution_verified") is True else None
+    return (result["state"], contract) if result.get("execution_verified") is True else (None, None)
 
 
 def stored_provider_contract(meta):

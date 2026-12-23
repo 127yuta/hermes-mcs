@@ -84,6 +84,15 @@ def _elapsed_ms(since):
     return int((patient_context_refresh_state.time.monotonic() - since) * 1000)
 
 
+def _restart_checkpoint(saved, *, rescan):
+    """Switch producers without carrying their cursor, facts or failures across the boundary.
+
+    The active scan a hidden rescan compares against is independent of the new producer.
+    Both the success and failure writers need that binding to recognize the next checkpoint.
+    """
+    return {key: saved[key] for key in ("base_chunks_sig", "base_dropped") if key in saved} if rescan else {}
+
+
 class _Unit:
     """One claimed unit: its frozen inputs, the cloud mode it runs under and the state its stages share."""
 
@@ -705,7 +714,7 @@ class _Unit:
         # A checked local fallback keeps its own cursor; a cloud attempt starts from the original.
         pinned = bool(saved and saved.get("_source_meta", {}).get("local_fallback") is True)
         use_cloud = mode == "on" and not pinned
-        local_saved = dict(saved) if saved and not saved.get("_provider_contract") else None
+        local_saved = saved if saved and not saved.get("_provider_contract") else None
         # Cloud work the unit held before this attempt; its own new reservation must not count.
         progress = self.cloud_progress(unit_key, mid, saved)
         history = progress or self.cloud_history(unit_key, mid, saved)
@@ -725,9 +734,9 @@ class _Unit:
         if use_cloud:
             self.provider = provider = self.cloud_for(unit_key, mid)
             try:
-                reset = bool(saved and not saved.get("_provider_contract"))
+                reset = bool(local_saved)
                 if reset:
-                    saved.clear()
+                    self.saved = _restart_checkpoint(saved, rescan=self.rescan)
                 value = fn(provider, reset)
                 self.guard_provider(provider)
                 self.cloud_route(provider)
@@ -801,7 +810,7 @@ class _Unit:
             if verdict == "defer":
                 raise patient_context_refresh_state.Deferred("patient_context_cloud_deferred:" + code)
         if local_saved:
-            saved.update(local_saved)
+            self.saved = local_saved
             if saved.get("complete"):
                 raise patient_context_refresh_state.Deferred("patient_context_cloud_pending")
         if self.rescan and not ((pinned or mode == "off") and verdict == "local"):
@@ -814,6 +823,10 @@ class _Unit:
             self.guard_local_input(unit_key, mid, prompt, allow=allow)
             self.local_route()
         reset = bool(saved and saved.get("_provider_contract"))
+        if reset:
+            # A failed local attempt is also saved from self.saved. It must not resume a
+            # partial cloud answer under the local producer after a guarded fallback.
+            self.saved = _restart_checkpoint(saved, rescan=self.rescan)
         value = fn(None, reset, local_guard=guard_local)
         self.local_route()
         self.estimated_unit = mode == "dry_run"

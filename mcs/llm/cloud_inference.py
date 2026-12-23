@@ -203,15 +203,21 @@ def _after_send_code(metadata):
 
 def _save_result(save):
     """Wait out a busy writer: until this write lands, the answer already paid
-    for exists only in memory, and giving up loses it for good. Each try already
-    waits the connection's busy timeout; saving is idempotent, and the writer's
-    own bounded hold is what bounds this loop."""
+    for exists only in memory, and giving up loses it for good. Some lock
+    conflicts return immediately despite SQLite's busy timeout. Space only
+    those attempts out. The retry is an idempotent save, never another send."""
+    delay = 0.01
     while True:
+        started = time.monotonic()
         try:
             return save()
         except sqlite3.OperationalError as error:
             if not _sqlite_busy(error):
                 raise
+            remaining = delay - (time.monotonic() - started)
+            if remaining > 0:
+                time.sleep(remaining)
+            delay = min(0.25, delay * 2)
 
 
 def reservation_may_hold_paid_work(db, row):
@@ -765,7 +771,7 @@ class CloudInferenceUnit:
         # call (a retry refused at reservation) does not replace it.
         if stage != "after_send" and self.refusal is not None and self.refusal[0] == "after_send":
             return
-        self.refusal = (stage, code if code in cloud_send_admission.REFUSAL_CODES else "unknown")
+        self.refusal = (stage, code if type(code) is str and code in cloud_send_admission.REFUSAL_CODES else "unknown")
         self.provider_stop = stop
 
     def _observe_attempt(self, metadata):

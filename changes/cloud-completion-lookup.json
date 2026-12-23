@@ -1,0 +1,9 @@
+{
+  "category": "fixed",
+  "title": "保存済みのクラウド推論を送信先の切り替え後も一度で照合",
+  "summary": "完了判定では保存された送信先、モデル、プロンプトの組み合わせを読み、原文と応答の一致を確認します。書き込みが競合したときは、支払い済みの応答を再送せず、保存だけを間隔を空けてやり直します。",
+  "upgrade": "追加操作は不要です。既存の推論結果、送信の対象と予算、モデル、通知、既読化、承認条件は変わりません。",
+  "details": ["停止理由を判別できないときは保留し、ローカル処理への自動切り替えや再送の根拠にしません。"],
+  "refs": ["mcs/extract/llm/extract_llm_progress.py", "mcs/llm/cloud_inference.py", "mcs/llm/cloud_request_guard.py"],
+  "meaning_contract": "unchanged"
+}

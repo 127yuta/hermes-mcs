@@ -72,9 +72,8 @@ def context_workers(limit, backlog_open):
 def _backlog_admission(root, cfg, settings, ledger, route):
     """Return an optional message restriction and the reason work must wait.
 
-    A primary stopped for its account or key already yields to a usable alternate
-    in ``resolve_profile``; only a primary held by a cap or other shared wait keeps
-    new work waiting, while open QC attempts on another provider resume."""
+    Profile selection already handles provider-specific stops. Only extraction
+    may next look for an open QC attempt that owns a usable provider contract."""
     import cloud_policy
     import cloud_profile_contract
     selection, errors = cloud_profile_contract.resolve_profile(
@@ -82,7 +81,8 @@ def _backlog_admission(root, cfg, settings, ledger, route):
     if selection is not None and not errors:
         return None, None
     reason = errors[0] if errors else "cloud_profile_unavailable"
-    if (ledger is None or selection is None or cloud_policy.cloud_config(cfg)[0]["provider"] != "auto"
+    if (route != "reextract" or ledger is None or selection is None
+            or cloud_policy.cloud_config(cfg)[0]["provider"] != "auto"
             or not cloud_policy.reextract_planned(settings)
             or not any(name != selection["provider"] and cloud_policy.provider_key(name, root)
                        for name in settings["provider_order"])):
@@ -115,20 +115,47 @@ def _resumable_qc_ids(root, cfg, settings, ledger):
     return allowed
 
 
-def backlog_admits(root, cfg, settings, ledger):
-    """Whether a reopened stored-message window, its key and its profile let backlog workers run."""
+def backlog_routes(cfg, settings, *, worker=False):
+    """List the routes this pool may serve, checking the process gate again in the child."""
     import cloud_policy
     if settings["mode"] != "on":
+        return ()
+    routes = []
+    if cloud_policy.reextract_planned(settings):
+        routes.append("reextract")
+    # An explicit off has no drain kinds; an omitted mode still defaults to assist.
+    # Leave generation and credential checks to the drain itself.
+    semantic = cfg.get("semantic", {})
+    if ("semantic_backlog" in settings["routes"] and isinstance(semantic, dict)
+            and semantic.get("mode") != "off" and not cloud_policy.semantic_kept_local(cfg)
+            and cloud_policy.semantic_summary_route_open(settings)):
+        routes.append("semantic_backlog")
+    return tuple(route for route in routes if not worker or cloud_policy.route_open(route, settings))
+
+
+def backlog_turn(root, cfg, settings, ledger, routes, *, semantic_first=False):
+    """Pick the first admitted turn, keeping a QC resume set on its extraction route only.
+
+    An unavailable route must not strand the other one. Each candidate needs its own
+    admission. If both wait, keep the first refusal for the worker's heartbeat.
+    """
+    first_stop = None
+    for route in reversed(routes) if semantic_first else routes:
+        allowed, reason = _backlog_admission(root, cfg, settings, ledger, route)
+        if reason is None and (allowed is None or route == "reextract" and allowed):
+            return route, allowed, None
+        first_stop = first_stop or reason or "cloud_blocked"
+    return None, None, first_stop or "cloud_route_closed"
+
+
+def backlog_admits(root, cfg, settings, ledger):
+    """Whether at least one enabled route may run under its own profile and spending limits."""
+    import cloud_policy
+    routes = backlog_routes(cfg, settings)
+    if not routes or not cloud_policy.selected_key(root, cfg):
         return False
-    extract_open = cloud_policy.reextract_planned(settings)
-    semantic_open = ("semantic_backlog" in settings["routes"] and not cloud_policy.semantic_kept_local(cfg)
-                     and cloud_policy.semantic_backlog_window(settings))
-    if not (extract_open or semantic_open) or not cloud_policy.selected_key(root, cfg):
-        # Existing workers settle paid carry before retiring.
-        return False
-    _, reason = _backlog_admission(root, cfg, settings, ledger,
-                                   "reextract" if extract_open else "semantic_backlog")
-    return reason is None
+    route, _, _ = backlog_turn(root, cfg, settings, ledger, routes)
+    return route is not None
 
 
 def _backlog_open(root, cfg, settings, ledger):
@@ -142,10 +169,10 @@ def _backlog_open(root, cfg, settings, ledger):
 
 def capacity_reduced(index, limit, reserved=0):
     """Whether an indexed worker is past the pool's memory target less the ``reserved`` places
-    another pool keeps; one worker of hysteresis on the memory sample, because its own resident
-    memory is in it, and none on the exact reserved places."""
+    another pool keeps. When no places are reserved, tolerate one worker of sample noise.
+    Otherwise that worker could permanently occupy the other pool's last restart slot."""
     capacity = memory_workers(limit)
-    return index >= min(limit, capacity + bool(capacity)) - reserved
+    return index >= min(limit, capacity + (capacity > 0 and reserved == 0)) - reserved
 
 
 class CloudBacklogPool:
@@ -237,9 +264,9 @@ class CloudBacklogPool:
             backlog_open = _backlog_open(self.root, cfg, settings, ledger)
             self.share = context_workers(settings["max_concurrency"], backlog_open)
             target = min(target, self.share)
-            if not backlog_open and self.backlog is not None:
-                # Stored-message workers left over from a closed window (settling paid carry,
-                # or waiting out a spend hold) keep their places until they retire.
+            if self.backlog is not None:
+                # A window can close or context can be re-enabled while the other pool
+                # is still full. Those children keep their places until they settle and exit.
                 target = min(target, max(0, memory - _live_children(self.backlog)))
         elif (self.children and target > 0 and abs(target - len(self.children)) <= 1 and not ramping
               and not freed and memory < settings["max_concurrency"]):
