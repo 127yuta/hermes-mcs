@@ -1252,6 +1252,17 @@ async function checkTenantCollabAndNotifications() {
         await more();
         assert.match(content(panelView.querySelectorAll(".feed-row")[4]), /合成の新着/);
         linked[0].onclick();
+        // The old tail moves to the front while an insertion pushes the third row
+        // beyond the previous length. Seeing the old tail no longer completes the range.
+        await run("collabState.reloadList({reset:true})");
+        await more();
+        assert.equal(panelView.querySelectorAll(".feed-row").length, 4);
+        history.splice(0, history.length, older[1], previews[0], newest, previews[1], older[0], {...newest, message_id: 516});
+        await run("collabState.reloadList({background:true})");
+        const reordered = panelView.querySelectorAll(".feed-row");
+        assert.equal(reordered.length, 5);
+        assert.match(content(reordered[0]), /合成の過去の連絡513/);
+        assert.match(content(reordered[4]), /合成の過去の連絡512/);
         sandbox.api = savedApi;
         await run("collabState.reloadList()");
       } finally {
@@ -2326,7 +2337,7 @@ async function checkTenantCollabAndNotifications() {
         await assert.rejects(load([previous[1], previous[0], previous[2]]), /並び順/);
       }
       for (const drawer of [false, true]) {
-        const notices = [85, 84, 83, 82, 81].map(fresh);
+        const notices = [85, 84, 83, 82, 81, 80, 79].map(fresh);
         let invalid = false;
         sandbox.api = async (path, params) => {
           if (path !== "hc/notifications") return previousApi(path, params);
@@ -2347,13 +2358,16 @@ async function checkTenantCollabAndNotifications() {
         assert.equal(cards().length, 4);
         const original = cards()[3].querySelector(".notif-open");
         original.focus();
-        notices.unshift(fresh(86));
+        notices.unshift(...[91, 90, 89, 88, 87, 86].map(fresh));
         await reload();
-        assert.deepEqual(cards().map(card => card.dataset.notificationId), ["86", "85", "84", "83", "82"]);
-        assert.equal(document.activeElement, cards()[4].querySelector(".notif-open"));
+        assert.deepEqual(cards().map(card => card.dataset.notificationId), notices.slice(0, 10).map(item => String(item.notification_id)));
+        assert.equal(document.activeElement, cards()[9].querySelector(".notif-open"));
+        notices.splice(9, 1); // Delete the old tail (82) while older history is still available.
+        await reload();
+        assert.deepEqual(cards().map(card => card.dataset.notificationId), notices.slice(0, 10).map(item => String(item.notification_id)));
         await root.querySelector(".load-more").onclick();
-        assert.equal(cards().length, 6);
-        assert.equal(cards()[5].dataset.notificationId, "81");
+        assert.equal(cards().length, 12);
+        assert.equal(cards()[11].dataset.notificationId, "79");
         invalid = true;
         await reload();
         assert.equal(cards().length, 0);
@@ -2361,7 +2375,7 @@ async function checkTenantCollabAndNotifications() {
         assert.ok(root.querySelector(".notif-bulk").disabled);
         invalid = false;
         await reload();
-        assert.equal(cards().length, 6);
+        assert.equal(cards().length, 12);
         if (drawer) run("closeNotifDrawer()");
         else {
           const modes = root.querySelector(".inbox-toolbar");
@@ -2372,6 +2386,30 @@ async function checkTenantCollabAndNotifications() {
           await tick();
           assert.equal(cards().length, 2);
         }
+      }
+      // The refill boundary follows the active sort, which is not always descending by ID.
+      const page = run("notificationPage");
+      for (const [sort, rows] of [
+        ["oldest", [1, 2, 3, 4, 5, 7, 8, 9, 10, 11].map(fresh)],
+        ["severity", [4, 3, 2, 1].map(id => ({...fresh(id), severity: "urgent"}))
+          .concat([13, 12, 11, 10, 9, 8].map(fresh))],
+      ]) {
+        const previous = sort === "oldest" ? [5, 6].map(fresh) : [13, 12].map(fresh);
+        let reads = 0;
+        sandbox.api = async (path, params) => {
+          assert.equal(path, "hc/notifications");
+          assert.equal(params.sort, sort);
+          reads++;
+          const start = Number(params.before || 0), end = start + params.limit;
+          return {items: rows.slice(start, end), next_before: end < rows.length ? String(end) : null};
+        };
+        const result = await page({notificationExpanded: true}, {
+          actor: 2, query: "", sort, limit: 2, previous, current: () => true,
+        });
+        assert.deepEqual(Array.from(result.items.slice(0, 6), item => item.notification_id),
+          rows.slice(0, 6).map(item => item.notification_id), "refresh reaches the prior range");
+        assert.equal(reads, 3, "refresh stops on the page that reaches or passes the prior tail");
+        assert.equal(result.cursor, String(result.items.length), "older history remains available");
       }
       sandbox.api = previousApi;
       await run("collabState.reloadList()");
