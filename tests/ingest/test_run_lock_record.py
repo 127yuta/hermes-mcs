@@ -17,8 +17,10 @@ def clock(monkeypatch):
 def test_held_and_released_seconds_cover_the_run_across_every_kind_of_window(clock, monkeypatch):
     @contextmanager
     def two_second_retake(db, lock_fd, wait_s=None, deadline=None):
-        yield
-        clock[0] += 2
+        try:
+            yield
+        finally:                             # the real window retakes the lock on a failed call too
+            clock[0] += 2
 
     monkeypatch.setattr(writer_lock, "unlocked_transport", two_second_retake)
     deadline = clock[0] + run_stage_budget.RUN_DEADLINE_S
