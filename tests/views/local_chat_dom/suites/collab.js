@@ -1729,12 +1729,15 @@ async function checkTenantCollabAndNotifications() {
         return Promise.resolve({ok: true});
       };
       let unreadPageCalls = 0;
+      const stampedReply = id => ({...baseMsg, message_id: id, parent_id: 701,
+        reactions: [{kind: "thanks", count: 1, mine: false, actors: ["合成花子"]}]});
+      const replies = [stampedReply(703)];
       sandbox.api = async (kind) => {
         if (kind === "hc/messages") {
           return {
             items: [{
               ...baseMsg, message_id: 701, pinned: pinnedFlag,
-              title: "ピン留め並び替え対象連絡", body: "本文",
+              title: "ピン留め並び替え対象連絡", body: "本文", replies,
             }],
             next_before: null, active_staff_count: 2,
           };
@@ -1775,6 +1778,13 @@ async function checkTenantCollabAndNotifications() {
       assert.equal(msgCompBody.value, "送信待ち中に書き始めた次の連絡", "newer composer draft typed during pending POST is preserved");
       assert.equal(collabState_draftBody(run), "送信待ち中に書き始めた次の連絡");
 
+      const stampLists = () => panelView.querySelectorAll(".collab-reaction-people");
+      stampLists()[0].open = true;
+      stampLists()[0].querySelector("summary").focus();
+      replies.unshift(stampedReply(704));
+      await run("collabState.reloadList({background: true})");
+      assert.deepEqual(stampLists().map(people => people.open), [false, true]);
+      assert.equal(document.activeElement, stampLists()[1].querySelector("summary"));
       const msgCardForPin = panelView.querySelector(".collab-msg-card");
       msgCardForPin.querySelector(".collab-reply-textarea").value = "ピン留め前後で保持される返信下書き";
       const pinBtn = findBtn(msgCardForPin, "ピン留め");

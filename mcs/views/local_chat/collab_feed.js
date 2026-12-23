@@ -341,6 +341,22 @@ function mountCollabFeed(container, section, patient = null) {
     if (detail.getBoundingClientRect?.().top < 0) detail.scrollIntoView?.({block: "start"});
   }
 
+  // Reading a reaction list must not pause incoming messages. Match by message,
+  // including replies which may move when the thread is updated.
+  function restoreReactionLists(card) {
+    const selector = ".collab-reaction-people";
+    const previous = new Map();
+    for (const people of cardHost.querySelectorAll(selector)) previous.set(people.dataset.forMessage, people);
+    let focus = null;
+    for (const people of card.querySelectorAll(selector)) {
+      const old = previous.get(people.dataset.forMessage);
+      if (!old) continue;
+      people.open = old.open;
+      if (old.contains(document.activeElement)) focus = people.querySelector("summary");
+    }
+    return focus;
+  }
+
   function showCard(id, {restore = false} = {}) {
     const row = rows.get(id);
     if (selection !== id) rows.get(selection)?.button.removeAttribute("aria-current");
@@ -372,7 +388,9 @@ function mountCollabFeed(container, section, patient = null) {
     field?.addEventListener("input", rememberEntry);
     const step = card.querySelector(".collab-check-add")?.querySelector("input");
     if (step) step.value = stepDrafts.get(id) || "";
+    const reactionFocus = restore && !isTask ? restoreReactionLists(card) : null;
     cardHost.replaceChildren(card);
+    reactionFocus?.focus({preventScroll: true});
     updatePosition();
     detail.scrollTop = top;
   }
@@ -740,7 +758,8 @@ function mountCollabFeed(container, section, patient = null) {
         selectedIds.clear();
         syncBulkBar();
         index.replaceChildren();
-        list.replaceChildren(index, detail);
+        // Keep the mounted detail and its keyboard focus until showCard restores the record.
+        if (list.firstElementChild !== index) list.replaceChildren(index, detail);
         if (linked) {
           appendRow(linked);
           rows.get(focus).outside = !matches(linked);

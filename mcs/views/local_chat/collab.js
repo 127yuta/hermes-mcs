@@ -110,7 +110,6 @@ function getActorMessageDraft(actor = hc.actor) {
 function isUserEditingInsideList(container) {
   const listHost = container?.querySelector?.(".collab-list");
   if (!listHost) return false;
-  if (listHost.querySelector(".collab-reaction-people[open]")) return true;
   if (listHost.querySelector(".collab-edit-form")) return true;
   for (const box of listHost.querySelectorAll?.("textarea") || []) {
     if (box.value?.trim()) return true;
@@ -702,7 +701,11 @@ function buildReactionBar(message, reload, peopleOpen = false) {
     summary.push("確認の記録は「確認しました」から。");
   }
   bar.append(actionHelp("リアクションと確認", summary.join("\n")));
-  if (groups.length) bar.append(collabReactionPeople(groups, peopleOpen));
+  if (groups.length) {
+    const people = collabReactionPeople(groups, peopleOpen);
+    people.dataset.forMessage = String(message.message_id);
+    bar.append(people);
+  }
   bar.append(feedback);
   return bar;
 }
