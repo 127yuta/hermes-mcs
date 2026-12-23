@@ -575,9 +575,10 @@ def _save_audit_hold(u):
     refused = patient_context_refresh_sources._current_scans(
         ledger.db, pid, [source], u.snapshot["route"], cfg=cfg).get(
             context_plan.source_key(source), {}).get("_quality_block") == "rejected"
+    # An unknown, or a deferral of a begun repair, that no plain retry changes.
+    waits = quality in ("unknown", "deferred") and u.source_quality_unknown_held
     key = patient_context_refresh_sources._source_quality_state_key(
-        ledger.db, pid, cfg, source, saved["_chunks_sig"],
-        unknown=quality == "unknown" and u.source_quality_unknown_held)
+        ledger.db, pid, cfg, source, saved["_chunks_sig"], unknown=waits)
     prior = saved.get("quality_repeats")
     repeats = (0 if quality == "pending" else
                prior + 1 if saved.get("quality_hold_key") == key and saved.get("quality_state") == quality
@@ -589,8 +590,7 @@ def _save_audit_hold(u):
                                  or patient_context_refresh_state.quality_refused(quality) else None),
          "quality_hold_key": key,
          "quality_repeats": repeats,
-         "quality_reask_at": (u.source_quality_reask_at
-                              if quality == "unknown" and u.source_quality_unknown_held else None),
+         "quality_reask_at": u.source_quality_reask_at if waits else None,
          "next_try": u.now + (0 if quality == "pending" else wait)}
     if u.rescan:
         content["rescan_state"] = "held" if patient_context_refresh_state.quality_refused(quality) else "complete"
