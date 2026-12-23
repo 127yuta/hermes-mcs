@@ -7,16 +7,83 @@
     {
       "path": "docs/releases/v1.5.2/update-page-v152.png",
       "sha256": "12b8452033e0d2054a61daad1a1222d7c55dc7b7a426273e89209ae01a0e472d"
+    },
+    {
+      "path": "docs/releases/v1.5.2/kitakyushu-route-v152.png",
+      "sha256": "418708a403e05a97fdf3be17a319d7d165d64243a8f61c59d31d5e64ce391dc5"
     }
   ],
   "kind": "synthetic application screenshot",
-  "source": "「更新の管理」は、実際のHTML・CSS・JavaScriptに架空の版・件数の応答を与えた画面。「システムのお知らせ」は、使い捨ての在宅台帳に架空の職員とお知らせを登録して起動したケアボードの画面",
+  "source": "「更新の管理」は、実際のHTML・CSS・JavaScriptに架空の版・件数の応答を与えた画面。「システムのお知らせ」は、使い捨ての在宅台帳に架空の職員とお知らせを登録して起動したケアボードの画面。「訪問ルートの自動提案」は、北九州市役所を出発地に見立て、北九州市が公表している公共施設の住所だけを一時台帳に入れ、ケアボードで実際に計算した画面。訪問予定、担当者とIDは架空。",
   "code": [
     "mcs/views/local_chat/developer.js",
     "mcs/views/local_chat/homecare.css",
-    "changes/archive/1.5.2/"
+    "changes/archive/1.5.2/",
+    "mcs/views/local_chat/pharmacy_routes.js",
+    "mcs/views/local_chat/visit_map.js",
+    "mcs/homecare/core/homecare_map_builder.py",
+    "mcs/homecare/core/homecare_map_graph.py"
   ],
   "renderer": "Chrome headless",
-  "visual_check": "2枚を開き、文字の欠けと重なりがないことを確認した。「システムのお知らせ」は390px幅の表示も確認した。「更新の管理」の390px幅は確認していない。",
-  "publication": "リポジトリに保管し、GitHub Releaseに添付した画像をリリースノートから参照する。"
+  "visual_check": "3枚を開いて文字の欠けと重なりを確認した。自動提案は幅1300pxと390pxで、同じ4件の訪問順、地図の番号、帰着時刻と地図の出典を確認した。システムのお知らせは幅390pxでも確認した。更新の管理の幅390pxは未確認。",
+  "publication": "リポジトリに保管し、GitHub Releaseに添付した画像をリリースノートから参照する。",
+  "route_example": {
+    "map": "© OpenStreetMap contributors, ODbL 1.0",
+    "copyright": "https://www.openstreetmap.org/copyright/ja",
+    "download": "https://download.geofabrik.de/asia/japan/kyushu.html",
+    "edition": "2026-12-22",
+    "location": "北九州市小倉北区",
+    "visit_date": "2026-12-24",
+    "departure": "09:00",
+    "return": "10:40",
+    "road_km": 2.9,
+    "note": "地図上の点は公共施設の建物付近に置いた例で、実際の車両入口や駐車場を示すものではありません。出発地は画面上の「発」です。到着順に1〜4と表示します。",
+    "places": [
+      {
+        "order": 0,
+        "name": "北九州市役所",
+        "address": "北九州市小倉北区城内1番1号",
+        "source": "https://ssl.city.kitakyushu.lg.jp/category/file_0013.html",
+        "osm_way": 1124059162,
+        "lon": 130.87521,
+        "lat": 33.88341
+      },
+      {
+        "order": 1,
+        "name": "西小倉市民センター",
+        "address": "北九州市小倉北区大門1丁目5番2号",
+        "source": "https://ssl.city.kitakyushu.lg.jp/kokurakita/w2200076.html",
+        "osm_way": 559062108,
+        "lon": 130.87137,
+        "lat": 33.88618
+      },
+      {
+        "order": 2,
+        "name": "男女共同参画センター・ムーブ",
+        "address": "北九州市小倉北区大手町11番4号",
+        "source": "https://www.city.kitakyushu.lg.jp/contents/074_00011.html",
+        "osm_way": 1124147755,
+        "lon": 130.8704992,
+        "lat": 33.8788195
+      },
+      {
+        "order": 3,
+        "name": "小倉北区役所",
+        "address": "北九州市小倉北区大手町1番1号",
+        "source": "https://www.city.kitakyushu.lg.jp/contents/924_01742.html",
+        "osm_way": 1124884182,
+        "lon": 130.8734901,
+        "lat": 33.8811005
+      },
+      {
+        "order": 4,
+        "name": "北九州市立中央図書館",
+        "address": "北九州市小倉北区城内4番1号",
+        "source": "https://www.city.kitakyushu.lg.jp/kyouiku/file_0385.html",
+        "osm_way": 295800784,
+        "lon": 130.8734348,
+        "lat": 33.8823015
+      }
+    ]
+  }
 }
