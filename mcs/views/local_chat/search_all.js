@@ -299,8 +299,8 @@ function searchHitState(item) {
   if (item.source === "messages" && item.message_id && item.root_id && item.message_id !== item.root_id) return "返信";
   if (item.source === "requests" && item.status) return requestStatusLabel(item.status);
   const labels = {patients: PATIENT_STATUS, visits: VISIT_STATUS, tasks: TASK_STATUSES};
-  // The pharmacy module is absent on MCS-only and non-pharmacy boards.
-  if (item.source === "cooperation" && typeof COOP_CASE_STATUS !== "undefined") labels.cooperation = COOP_CASE_STATUS;
+  // An occupation's module words the statuses of its own records. It is absent on MCS-only boards.
+  for (const module of Object.values(hc.modules)) Object.assign(labels, module.searchStatus);
   const states = labels[item.source] || {draft: "下書き", confirmed: "確定", cancelled: "取消", done: "完了"};
   return Object.hasOwn(states, item.status) ? states[item.status] : undefined;
 }
