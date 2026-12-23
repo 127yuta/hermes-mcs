@@ -22,7 +22,6 @@ Honesty rules carried from the spec:
 from __future__ import annotations
 
 import json
-import math
 import sqlite3
 import time
 from datetime import datetime
@@ -331,7 +330,7 @@ def _due_detectors(state, now):
     due = []
     for name, _detector in DETECTORS:
         last = ran.get(name)
-        if (type(last) not in (int, float) or not math.isfinite(last) or not 0 <= last < 1e12
+        if (type(last) not in (int, float) or not 0 <= last <= now
                 or now - last >= SCHEDULED_INTERVAL_S
                 or datetime.fromtimestamp(last, JST).date() != today):
             due.append(name)

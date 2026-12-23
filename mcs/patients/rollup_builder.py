@@ -2,7 +2,6 @@
 import contextlib
 from datetime import date, datetime, timedelta
 import json
-import math
 import re
 import sqlite3
 import sys
@@ -151,7 +150,7 @@ def _cancelled_visit_dates(body, patient_name=None, reference_ts=None):
     no longer hides a plan dated the same month-day of every later year."""
     from rules_message import _NEXT_CANCELLED  # shortcut: reuses the rule extractor's cancel cue without a RULE_VERSION bump
     reference = None
-    if type(reference_ts) in (int, float) and math.isfinite(reference_ts):
+    if type(reference_ts) in (int, float):
         try:
             reference = datetime.fromtimestamp(reference_ts, JST).date()
         except (ValueError, OverflowError, OSError):
@@ -218,10 +217,9 @@ def materialized_time_fresh(payload) -> bool:
     if not isinstance(payload, dict):
         return False
     generated, until = payload.get("generated_at"), payload.get("valid_until")
-    if (type(generated) not in (int, float) or type(until) not in (int, float)
-            or not math.isfinite(generated) or not math.isfinite(until)):
-        return False
-    return 0 < generated <= rollup_source_pages.time.time() < until
+    # Compare before any float conversion. Never accept a stored expiry beyond the next JST day.
+    return (type(generated) in (int, float) and type(until) in (int, float)
+            and 0 < generated <= rollup_source_pages.time.time() < until <= request_valid_until(generated, ()))
 
 
 def build_request_rollup(db, project_id: int, *, cfg=None, deadline=None) -> dict:
