@@ -1457,7 +1457,11 @@ def test_main_navigation_prioritizes_daily_work_and_keeps_module_screens_in_menu
     css = (root / "mcs/views/local_chat/style.css").read_text(encoding="utf-8")
     assert 'const primaryKeys = ["chats", "today", "patients", "collab", "visits"]' in js
     assert "nav-extra" not in js
-    assert "for (const definition of extras) list.append(navButton(definition));" in js
+    assert "const extras = visible.filter(definition => !primary.includes(definition));" in js
+    assert "if (extras.length) box.append(extraScreenMenu(extras));" in js
+    assert "for (const screen of extras)" in js
+    assert "list.append(navButton(screens[0]))" in js
+    assert 'el("div", null, "nav-group-items", screens.map(navButton))' in js
     narrow = re.search(r"@media \(max-width: 899px\) {\s*body:has\(#hc-tools[\s\S]+?\.hc-modes \{ position: fixed", css)
     assert narrow, "small tablets use the same bottom navigation as phones instead of squeezing the patient header"
 
