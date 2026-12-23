@@ -10,6 +10,7 @@ import pytest
 
 import cloud_inference
 import cloud_policy
+from common_testkit import ledger_fixture
 import extract_llm_prepare
 import inference_baseline
 import mcs_util
@@ -23,6 +24,10 @@ import semantic_job_audit
 import semantic_llm
 import semantic_summary_chunks
 import semantic_summary_stages
+from semantic_testkit import _message
+
+
+ledger = ledger_fixture(name="ledger")
 
 
 def test_patient_context_reset_erases_rescan_and_work_counts():
@@ -31,30 +36,9 @@ def test_patient_context_reset_erases_rescan_and_work_counts():
     assert refresh_state.WORK_COUNTS in context_reset.ERASED_KINDS
 
 
-def test_promote_rescan_tx_invalidates_only_matching_source_key(monkeypatch):
-    db = sqlite3.connect(":memory:")
-    db.row_factory = sqlite3.Row
-    db.execute("""
-        CREATE TABLE artifacts (
-            artifact_id INTEGER PRIMARY KEY AUTOINCREMENT,
-            kind TEXT, project_id INTEGER, message_id INTEGER,
-            model TEXT, content TEXT, meta TEXT, created_at REAL NOT NULL DEFAULT 1234.5
-        )
-    """)
-
-    class FakeLedger:
-        def __init__(self, conn):
-            self.db = conn
-
-        def artifact_add_tx(self, kind, content, *, project_id=None, message_id=None, model="", meta=None):
-            cur = self.db.execute(
-                "INSERT INTO artifacts (kind, project_id, message_id, model, content, meta) "
-                "VALUES (?,?,?,?,?,?)",
-                (kind, project_id, message_id, model, content, json.dumps(meta or {})),
-            )
-            return cur.lastrowid
-
-    ledger = FakeLedger(db)
+def test_promote_rescan_tx_invalidates_only_matching_source_key(monkeypatch, ledger):
+    ledger.save_messages([_message(mid=mid, body="合成の記録", unread=False) for mid in (10, 20)])
+    db = ledger.db
     sig = "sig-shared"
     src_a = {"source": "chat", "message_id": 10, "content_hash": "a" * 64, "body_length": 5}
     src_b = {"source": "chat", "message_id": 20, "content_hash": "b" * 64, "body_length": 5}
@@ -99,19 +83,21 @@ def test_promote_rescan_tx_invalidates_only_matching_source_key(monkeypatch):
         result={"source_occurrence": {"v": 1}, "dropped": 0, "base_chunks_sig": empty_chunks_sig},
     )
     checkpoint = {"source_key": key_a, "audited": True, "rescan_state": "audited", "chunks": []}
+    original = db.execute("SELECT * FROM artifacts WHERE artifact_id=?", (active_id,)).fetchone()
     with db:
         _, _, _, _, promoted = refresh_save._promote_rescan_tx(unit, checkpoint, None)
 
     assert promoted is True
-    saved, = db.execute("SELECT * FROM artifacts WHERE kind=?", (inference_baseline.SCAN,)).fetchall()
-    assert saved["message_id"] == 10 and saved["created_at"] == 1234.5
-    assert json.loads(saved["meta"])["artifact_id"] == active_id
-    assert json.loads(saved["content"]) == active_doc
     meta_a = json.loads(db.execute("SELECT meta FROM artifacts WHERE artifact_id=?", (chunk_a_id,)).fetchone()[0])
     meta_b = json.loads(db.execute("SELECT meta FROM artifacts WHERE artifact_id=?", (chunk_b_id,)).fetchone()[0])
     assert meta_a.get("invalidated") is True
     assert meta_b.get("invalidated") is False
-    db.close()
+    saved, = db.execute("SELECT * FROM artifacts WHERE kind=?", (inference_baseline.SCAN,))
+    assert json.loads(saved["meta"])["artifact_id"] == active_id
+    assert json.loads(saved["meta"])["meta"] == original["meta"]
+    assert saved["message_id"] == 10 and json.loads(saved["content"]) == active_doc
+    for field in ("project_id", "message_id", "created_at", "content", "model"):
+        assert saved[field] == original[field]
 
 
 def test_judge_scope_keeps_rescan_offered_when_lane_a_waits_for_quota(monkeypatch):
