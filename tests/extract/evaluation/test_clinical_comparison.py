@@ -88,6 +88,19 @@ class OfflineComparison(unittest.TestCase):
         self.assertEqual(cli.evaluate(self.path, since="2026-01-02")["coverage"]["eligible"], 0)
         self.assertEqual(self.path.read_bytes(), before)
 
+    def test_late_retraction_excludes_only_that_vital_from_both_backends_supported_counts(self):
+        body = "体温36.5℃。脈拍72回/分。先ほどの体温は誤りです。"
+        with self.db:
+            self.db.execute("UPDATE messages SET body_text=? WHERE message_id IN (1,2)", (body,))
+        contract = cloud_inference.supported_cloud_contracts()[0]
+        for n, route in ((1, None), (2, contract)):
+            self.extract(n, None, route, doc={"vitals": {"bt": 36.5, "hr": 72}})
+        self.publish()
+        report = cli.evaluate(self.path)
+        for route in ("local", contract["backend"]):
+            self.assertEqual(report["routes"][route], {"messages": 1, "vitals.bt.hold": 1, "vitals.hr.supported": 1})
+        self.assertEqual(report["reasons"]["vitals.possible_correction"], 2)
+
     def test_missing_stale_or_modified_results_are_never_successfully_paired(self):
         archived = self.archive()
         self.extract(1, 38.5)

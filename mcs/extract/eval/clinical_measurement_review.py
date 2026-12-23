@@ -42,8 +42,9 @@ _QUALIFIED = re.compile(r"約|およそ|前後|程度|以上|以下|未満|超�
 _SIGNED_OR_BOUND = re.compile(r"(?:[<>](?:[ \t]*=)?|[≤≥≦≧±+−\-≈≒])\s*$")
 _REFERENCE = re.compile(r"(?:これ|それ|(?:この|その|先ほどの|先程の|上記の|直前の|先の|前の)?"
                         r"(?:測定値|数値|値|結果|記録|記載|投稿))(?:は|を|が)?\s*")
-_RETRACTION = re.compile(r"(?:(?:訂正|撤回|取り?消)(?:し(?:ます|ました))?|"
-                         r"(?:誤り|誤記|間違い)(?:です|でした)?)[。!;\s]*")
+_RETRACTED = (r"(?:(?:訂正|撤回|取り?消)(?:し(?:ます|ました))?|"
+              r"(?:誤り|誤記|間違い)(?:です|でした)?)")
+_RETRACTION = re.compile(_RETRACTED + r"[。!;\s]*")
 _KEYS = {"bt": ("bt",), "bp": ("sbp", "dbp"), "hr": ("hr",), "rr": ("rr",),
          "spo2": ("spo2",), "bs": ("bs",)}
 
@@ -68,6 +69,12 @@ def _grammar(label, number, unit):
 
 
 _GRAMMAR = {key: _grammar(*form) for key, form in _FORM.items()}
+_NAMED_RETRACTION = {
+    key: re.compile(rf"(?<![A-Za-z])(?P<label>{values._outside_words(label)})[ \t]*"
+                    rf"(?:の(?:測定値|実測値|数値|値|結果|記録|記載|報告))?(?:は|を|が|も|の|について)?[ \t]*"
+                    rf"{_RETRACTED}[ \t]*(?=[。!;；、,\n]|$)", re.I)
+    for key, (label, _, _) in _FORM.items()
+}
 _END_UNIT = {key: re.compile(rf"[ \t]*(?:{unit})[ \t]*(?:でした|です)?(?:[。!、,;\n]|$)", re.I)
              for key, (_, _, unit) in _FORM.items()}
 
@@ -122,13 +129,17 @@ def _unique_match(text, matches):
 
 
 def _followup_denies(text, end, key):
-    """Catch a next-sentence disavowal, not a separate family member's measurement."""
+    """A named retraction can refer back across sentences. A bare reference cannot."""
     boundary = sources._SENTENCE.search(text, end)
     if boundary is None:
         return False
     following = text[boundary.end():].lstrip()
     if not following:
         return False
+    for match in _NAMED_RETRACTION[key].finditer(text, boundary.end()):
+        owner, period = clinical_scope.source_axes(text, *match.span("label"), default="unknown", axis_version=12)
+        if owner in ("patient", "unknown") and period == "current":
+            return True
     sentence = measurement_sentence(following, (0, 1))
     if _RETRACTION.fullmatch(sentence):
         return True
