@@ -23,6 +23,7 @@ import mcs_signals
 import mcs_view
 import inference_version
 import read_model
+from clinical_display import rollup_dose_text
 from export_schema import project_record
 from mcs_queries import JST
 from medication_queries import item_unverified
@@ -269,7 +270,7 @@ def _patient_md(pid: int, name: str, info: dict, roll: dict, *, measurement_conf
     if roll.get("medications"):
         lines.append("\n## current medications\n\n| name | dose | last | 成分候補（未確認） |\n"
                      "| --- | --- | --- | --- |\n")
-        lines.extend(f"| {_cell(m.get('name'))} | {_cell(m.get('dose') or '')} "
+        lines.extend(f"| {_cell(m.get('name'))} | {_cell(rollup_dose_text(m) or '')} "
                      f"| {m.get('last') or ''} | {_cell(candidate_note(m.get('ref')))} |\n"
                      for m in roll["medications"])
     if roll.get("recent_symptoms"):

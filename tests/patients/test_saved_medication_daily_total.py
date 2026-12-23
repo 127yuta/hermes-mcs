@@ -8,9 +8,10 @@ import pytest
 import extract_validation
 import inference_version as inference
 import rollup
-from clinical_display import medication_display_name
+from clinical_display import medication_display_name, rollup_dose_text
 from clinical_medication_text import medication_attribute_supported, medication_dose_issue
 from extract_testkit import _hash, _ledger, _message
+from notify_patient_summary import patient_summary_text
 from patient_context_projection import clinical_state_fact
 
 NAME = "合成薬K"
@@ -40,7 +41,7 @@ def test_stored_daily_total_is_labelled_without_changing_the_item(dose, amount):
     fact = _fact(body, item)
     assert fact["dose_scope"] == "daily"
     assert not any(detail["key"] == "actual_dose" for detail in fact["details"])
-    assert fact["reported"]["dose"] == dose and fact["temporal"]["unknown"]
+    assert fact["reported"]["dose"] == dose and not fact["temporal"]["unknown"]
     assert medication_display_name(item, body=body) == f"{NAME}（1日量 {dose}）"
     assert fact["reported"] == original == item
 
@@ -94,3 +95,41 @@ def test_rollup_row_carries_the_label_only_for_a_daily_total(tmp_path):
     assert rows["合成薬K"]["daily_dose"] == "15mg" and rows["合成薬K"]["dose_scope"] == "daily"
     assert rows["合成薬L"]["dose"] == "5mg" and "dose_scope" not in rows["合成薬L"]
     assert medication_display_name(rows["合成薬K"]) == "合成薬K（1日量 15mg）"
+
+
+DAILY = f"本人は現在{NAME}を服用しています（15mg分3）。"
+MORE = f"本人は現在{NAME}を服用しています（20mg分3）。"
+SINGLE = f"本人は現在{NAME}を服用しています（1回5mg、1日3回）。"
+STOP = f"本人は{NAME}を本日から中止しました。"
+
+
+@pytest.mark.parametrize("posts,current,unverified", [
+    ([("2026-10-01", DAILY, "15mg", "分3")], ["1日量 15mg"], []),
+    # A later amount or wording replaces the older one; it never leaves both in use.
+    ([("2026-10-01", DAILY, "15mg", "分3"), ("2026-10-10", MORE, "20mg", "分3")], ["1日量 20mg"], []),
+    ([("2026-10-01", DAILY, "15mg", "分3"), ("2026-10-10", SINGLE, "5mg", "1日3回")], ["5mg"], []),
+    ([("2026-10-01", SINGLE, "5mg", "1日3回"), ("2026-10-10", DAILY, "15mg", "分3")], ["1日量 15mg"], []),
+    ([("2026-10-01", DAILY, "15mg", "分3"), ("2026-10-10", STOP, None, None)], [], []),
+    ([("2026-10-01", DAILY, "15mg", "分3"), ("2026-10-01", MORE, "20mg", "分3")], [], ["1日量 20mg", "1日量 15mg"]),
+])
+def test_a_daily_total_does_not_decide_whether_the_drug_is_in_use(tmp_path, posts, current, unverified):
+    with closing(_ledger(tmp_path)) as ledger:
+        for mid, (day, body, dose, freq) in enumerate(posts, 1):
+            ledger.save_messages([_message(mid=mid, body=body, posted_at=day + "T09:00:00+09:00")])
+            item = _item(body, dose, freq=freq, **({} if dose else {"status": "stopped", "action": "stop"}))
+            ledger.artifact_add("extract_llm", json.dumps({"meds": [item]}, ensure_ascii=False), project_id=1,
+                message_id=mid, meta={"hash": _hash(ledger, mid), inference.VERSION_KEY: inference.CURRENT_VERSION})
+        view = rollup.build_rollup(ledger.db, 1)
+    shown = {key: [rollup_dose_text(row) for row in view.get(key, [])] for key in ("medications", "unverified_medications")}
+    assert shown == {"medications": current, "unverified_medications": unverified}
+
+
+def test_patient_summary_names_the_daily_total(tmp_path, monkeypatch):
+    row = {"name": NAME, "dose": None, "dose_scope": "daily", "daily_dose": "15mg", "freq": "分3"}
+    monkeypatch.setattr("notify_patient_summary.current_cached_refs",
+                        lambda *args, **kwargs: {"medications": [row], "unverified_medications": [row]})
+    with closing(_ledger(tmp_path)) as ledger:
+        ledger.save_messages([_message(mid=1, body=DAILY, posted_at="2026-10-01T09:00:00+09:00")])
+        ledger.artifact_add("patient_rollup", "{}", project_id=1)
+        _, text = patient_summary_text(ledger.db, 1)
+    assert f"・{NAME} 1日量 15mg 分3" in text and f"確認待ち: {NAME} 1日量 15mg 分3" in text

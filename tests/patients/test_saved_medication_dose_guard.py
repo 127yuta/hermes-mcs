@@ -106,7 +106,7 @@ def test_daily_amount_does_not_enter_the_single_dose_field(legacy, amount):
     if not legacy:
         assert row.fields["freq"] == "1日3回"
     fact = clinical_state_fact({"body_text": body}, item, "medications")
-    assert fact["temporal"]["unknown"] is True
+    assert fact["temporal"]["unknown"] is False  # the amount's scope says nothing about whether it is taken
     assert all(d["key"] != "actual_dose" for d in fact["details"])
     assert fact["reported"] == item == original
 

@@ -807,6 +807,13 @@
 - 患者ごとの集計では、一日量と判定した場合だけ dose_scope を daily にして daily_dose に一日量を残す。回数（freq）の判定は変えない。
 - 根拠: mcs/extract/clinical/clinical_medication_text.py、mcs/patients/rollup_builder.py、mcs/views/clinical_display.py、mcs/extract/eval/clinical_reconciliation.py
 
+#### 量を一日分で書いた服用中の薬も、現在の薬に出す
+
+- 開発中の版では、量が一日分だと分かっただけで、その薬と、同じ薬を1回量で書いた別の投稿も確認待ちへ移していた。
+- 量が変わったかどうかは一日分の量どうしでも比べ、後の日付の記載を現在の薬とする。同じ日に違う量が書かれていれば、これまでどおり確認待ちにする。
+- 外部へ書き出す患者ページの薬の表でも、一日分の量を「1日量 15mg」と示す。
+- 根拠: mcs/patients/patient_context_projection.py、mcs/views/clinical_display.py、mcs/notify/notify_patient_summary.py、mcs/ops/brain_export.py
+
 #### クラウド再抽出の対象選びで同じ検索文を再利用
 
 - 同じ選択処理の中でも、日本時間の日付や選択条件が変われば検索文を作り直します。

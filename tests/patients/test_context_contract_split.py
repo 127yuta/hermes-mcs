@@ -77,7 +77,7 @@ REVIEWED = {
     # The occurrence digest and the inputs selected for a patient summary are unchanged.
     # The new daily-dose check touches only clinical medication facts.
     # No patient overview category supplies those facts (see the disjointness test below).
-    'summary': {1: 'd76778a1f9b6b4a83dd909c5c3e9db848232b3269e988e272cabbfee78941372'},
+    'summary': {1: '656d4d0bd12020373302e7c5f6fca1f300d5f27adbb366bc2c2c41fefc406993'},
 }
 
 

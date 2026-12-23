@@ -288,6 +288,9 @@ def _entity(fact):
 
 def _values(fact):
     values = [(d["key"], d["value"]) for d in fact.get("details", []) if d["key"] in _VALUE_KEYS]
+    if fact.get("dose_scope") == "daily":
+        # The daily amount is no single dose, but a different amount is still a different regimen.
+        values.append(("actual_dose", "1日量 " + fact["reported"]["dose"]))
     temporal = fact.get("temporal") or {}
     if temporal.get("use_state"):
         values.append(("use_state", temporal["use_state"]))
@@ -631,8 +634,8 @@ def clinical_state_fact(message, item, category, source="extract_llm"):
             "posted_at": message.get("posted_at"), "source": source, "reported": dict(item)}
     temporal = (annotate(fact, body) if span else
                 {"subject": item.get("subject", "unknown"), "period": "unknown", "unknown": True})
-    if (source == "extract_v1" and category == "medications" or item_unverified(item) or not span or dose_issue
-            or message.get("body_state") not in (None, "full")
+    if (source == "extract_v1" and category == "medications" or item_unverified(item) or not span
+            or dose_issue == "unrecorded" or message.get("body_state") not in (None, "full")
             or span and name_span is None):
         temporal["unknown"] = True
     if dose_issue == "daily_total":
