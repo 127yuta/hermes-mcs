@@ -189,29 +189,26 @@ _SEMANTIC_LOCK_TRY_S = 30.0
 # A pass that saved nothing waits before the next one, doubling from the first
 # wait up to the cap (the resident lane's idle cap), so an idle or all-deferred
 # worker stops re-running selection every few seconds; any saved work or carried
-# result resets it. The worker holds no lock while it waits. Passes that meet only
-# lasting send stops wait longer (_idle_step).
+# result resets it. The worker holds no lock while it waits. Passes that find
+# only rows already waiting out a send stop wait longer (_idle_step).
 _IDLE_FIRST_S = 2.0
 _IDLE_MAX_S = 30.0
 
 
-def _only_lasting_stops(result):
-    """Whether only send stops that waiting does not lift kept a pass from saving work:
-    every row it served took the long wait for one, or every row left for it already waits."""
-    if result.get("done") or result.get("failed"):
-        return False
-    deferred = result.get("deferred")
-    if deferred:
-        return deferred == result.get("stops_held")
-    return result.get("selected") == 0 and bool(result.get("cloud_held"))
+def _only_held_left(result):
+    """Whether a completed selection found nothing to serve but rows this lane holds for a
+    send stop that waiting does not lift. A refused row alone proves nothing about the rest."""
+    return (result.get("selected") == 0 and bool(result.get("cloud_held"))
+            and not any(result.get(key) for key in
+                        ("done", "failed", "deferred", "cloud_selection_incomplete")))
 
 
 def _idle_step(idle_s, result):
     """This wait after a pass that saved nothing, and the next one.
 
-    Only lasting stops raise the cap to five minutes. A pass that waited on anything else
-    returns to the ordinary cap, and one that found no work keeps the wait it was given."""
-    if _only_lasting_stops(result):
+    Only a pass left with nothing but held rows raises the cap to five minutes. One that
+    deferred a row returns to the ordinary cap; one that found no work keeps its wait."""
+    if _only_held_left(result):
         cap = 300.0
     elif result.get("deferred") or result.get("failed") or result.get("cloud_selection_incomplete"):
         cap = _IDLE_MAX_S
