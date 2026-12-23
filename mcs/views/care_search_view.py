@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import sqlite3
-import sys
 import time
 
 import care_search_records
@@ -111,28 +110,29 @@ class SnapshotSearch:
     def _signals(self):
         """Use the latest state once for the whole snapshot, not a fresh scan for each room."""
         import mcs_signals
-        from notify_render import signal_evidence, signal_label
-        from signal_store import signal_message_ids
+        from notify_signal_text import signal_evidence_id, signal_label
+        from signal_store import iter_latest_signal_states, signal_message_ids
 
         if not self.rooms:
             return
-        found = mcs_signals.current_open(self.view.db, limit=sys.maxsize)
-        if found["pipeline_last_run_at"] is None or found["errors"]:
+        if mcs_signals.complete_eval_at(self.view.db) is None:
             self.results.problem("signals", "incomplete")
-        for signal in found["items"]:
+        for _, signal in iter_latest_signal_states(self.view.db, project_ids=self.rooms):
             self._check_time()
-            pid = signal["project_id"]
-            if pid not in self.rooms:
+            if signal is None:
+                self.results.problem("signals", "incomplete")
                 continue
+            if signal["state"] != "open":
+                continue
+            pid = signal["project_id"]
             # An older candidate can still refer to a since-withdrawn post. Check every citation,
             # including ones that the single link on a card does not open.
             if any(mid >= 2**63 or not self.visible_post(pid, mid) for mid in signal_message_ids(signal)):
                 self.results.problem("signals", "incomplete")
                 continue
-            mid, _ = signal_evidence(self.view.db, signal)
             self.results.add("signals", title=signal_label(signal)[1:-1], text=signal.get("note") or "",
                              names=(self.rooms[pid],), patient_name=self.rooms[pid], project_id=pid,
-                             message_id=mid, at=signal.get("detected_at"))
+                             message_id=signal_evidence_id(signal), at=signal.get("detected_at"))
 
     def _handoffs(self):
         """Read only the comment the current patient's background card can display."""

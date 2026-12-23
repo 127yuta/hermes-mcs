@@ -134,3 +134,25 @@ class SignalHistoryTest(unittest.TestCase):
         self.assertNotIn("left", local_chat_notifications._open_signals(self.db, 1, 111))
         self.assertEqual(signal_store.pinned_signal(self.db, "left", 1, 1), ("project_mismatch", None, None))
         self.assertFalse(signal_store.open_signal_rows(self.db, ["left"]))
+
+    def test_scoped_read_resolves_the_last_project_before_filtering_and_checks_legacy_rows(self):
+        self.transition("moved")
+        self.transition("unchanged")
+        self.transition("moved", pid=2)
+        self.transition("outside", pid=2, meta="{invalid", state="dismissed")
+        self.transition("outside", pid=2)
+        for pid in (1, 2):
+            aid = self.transition(f"legacy-{pid}", pid=pid)
+            with self.db:
+                self.db.execute("UPDATE artifacts SET project_id=NULL WHERE artifact_id=?", (aid,))
+        visible = dict(signal_store.iter_latest_signal_states(self.db, project_ids={1}))
+        self.assertEqual(list(visible), ["unchanged", "legacy-1"])
+        self.assertTrue(all(row["project_id"] == 1 for row in visible.values()))
+        self.transition("unchanged", state="dismissed", meta="{}")
+        self.transition("fresh")
+        visible = dict(signal_store.iter_latest_signal_states(self.db, project_ids={1}))
+        self.assertEqual(list(visible), ["unchanged", "legacy-1", "fresh"])
+        self.assertIsNone(visible["unchanged"])
+        self.assertIsNone(visible["legacy-1"])
+        self.assertEqual(visible["fresh"]["state"], "open")
+        self.assertEqual(list(signal_store.iter_latest_signal_states(self.db, project_ids=set())), [])

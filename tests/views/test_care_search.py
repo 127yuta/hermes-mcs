@@ -304,6 +304,30 @@ class SearchReadTest(unittest.TestCase):
         for term in ("連携文", "シグナル文"):
             self.assertEqual(self.read(term)["items"], [])
 
+    def test_scoped_signal_search_does_not_decode_other_rooms_or_keep_all_states(self):
+        import signal_store
+
+        class State(dict):
+            pass
+
+        self.server.allowed = {101}
+        decode = signal_store.signal_content
+        refs = []
+
+        def tracked(raw, pid):
+            self.assertEqual(pid, 101)
+            if len(refs) >= 2:
+                self.assertIsNone(refs[-2]())  # Only the immediately preceding loop variable can still be live.
+            state = State(decode(raw, pid))
+            refs.append(weakref.ref(state))
+            return state
+
+        with patch.object(signal_store, "signal_content", tracked):
+            result = self.read("シグナル文", "group=signals")
+        self.assertEqual([item["message_id"] for item in result["items"]], [111])
+        self.assertEqual(len(refs), 3)
+        self.assertTrue(all(ref() is None for ref in refs))
+
     def test_background_reuse_never_skips_scope_post_or_settings_checks(self):
         def hits(term="合成疾患"):
             return [(r["project_id"], r["message_id"]) for r in self.read(term, "group=background")["items"]]

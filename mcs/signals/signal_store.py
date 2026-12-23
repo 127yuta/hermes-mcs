@@ -57,27 +57,25 @@ def _transition_scope(raw, stored_pid):
     return pid, kind if isinstance(kind, str) and kind else None
 
 
-def _hold_ambiguous(latest, uncertain):
-    for row in latest.values():
-        pid, raw = row["project_id"], row["content"]
-        if pid is not None and pid not in uncertain:
+def _ambiguous(aid, pid, raw, uncertain):
+    if pid is not None and pid not in uncertain:
+        return False
+    pid, kind = _transition_scope(raw, pid)
+    room = uncertain.get(pid)
+    if not room:
+        return False
+    for detector in (None, kind) if kind else room:
+        if detector not in room:
             continue
-        pid, kind = _transition_scope(raw, pid)
-        room = uncertain.get(pid)
-        if not room:
-            continue
-        for detector in (None, kind) if kind else room:
-            if detector not in room:
-                continue
-            last, content, distinct = room[detector]
-            # Identical unkeyed replays do not change a state. A different transition
-            # in between still blocks it, including a dismissal followed by a replay.
-            if row["artifact_id"] < (distinct if raw == content else last):
-                row["content"] = None
-                break
+        last, content, distinct = room[detector]
+        # Identical unkeyed replays do not change a state. A different transition
+        # in between still blocks it, including a dismissal followed by a replay.
+        if aid < (distinct if raw == content else last):
+            return True
+    return False
 
 
-def latest_signal_rows(db, keys=None, *, project_id=None):
+def _iter_latest_rows(db, keys=None, *, project_id=None, project_ids=None):
     """Keep the last stored transition for each requested key, including unreadable states.
 
     A transition without a usable key makes *older* states in the same room uncertain.
@@ -90,13 +88,13 @@ def latest_signal_rows(db, keys=None, *, project_id=None):
     if keys is not None:
         selected = [key for key in keys if isinstance(key, str) and key]
         if not selected:
-            return {}
+            return
         # Keep unkeyed rows in the scan without evaluating the JSON expression twice.
         # Only this predicate uses the fallback; a missing key never becomes a stored key.
         selection = " WHERE COALESCE(signal_key, ?) IN (SELECT value FROM json_each(?))"
         args.extend((selected[0], json.dumps(selected)))
 
-    latest, uncertain = {}, {}
+    uncertain = {}
     # Read the content only after grouping. Preserve original key order, and do not
     # merge the unkeyed transitions: each can mark a different room or detector.
     # Snapshot exports accept only SELECT and read-only PRAGMA statements.
@@ -111,9 +109,17 @@ def latest_signal_rows(db, keys=None, *, project_id=None):
         # to fall back to an older matching room on the notification screen.
         rows += " WHERE a.project_id=?"
         args.append(project_id)
-    for aid, pid, raw, key in db.execute(rows + " ORDER BY latest.first_id", args):
+    elif project_ids is not None:
+        # Legacy rows may name their room only inside the document. Check those after decoding.
+        rows += " WHERE a.project_id IS NULL OR a.project_id IN (SELECT value FROM json_each(?))"
+        args.append(json.dumps(list(project_ids)))
+    # Resolve all unkeyed transitions first, in storage order. Then each keyed row
+    # is final as it arrives, even when its first occurrence predates a dismissal.
+    for aid, pid, raw, key in db.execute(rows + " ORDER BY latest.signal_key IS NOT NULL, latest.first_id", args):
         if key is not None:
-            latest[key] = {"artifact_id": aid, "project_id": pid, "content": raw}
+            if uncertain and _ambiguous(aid, pid, raw, uncertain):
+                raw = None
+            yield key, {"artifact_id": aid, "project_id": pid, "content": raw}
             continue
         pid, kind = _transition_scope(raw, pid)
         if pid is not None:
@@ -121,9 +127,10 @@ def latest_signal_rows(db, keys=None, *, project_id=None):
             previous, content, distinct = room.get(kind, (0, None, 0))
             room[kind] = (aid, raw, distinct if content == raw else previous)
 
-    if uncertain:
-        _hold_ambiguous(latest, uncertain)
-    return latest
+
+def latest_signal_rows(db, keys=None, *, project_id=None):
+    """Resolve each requested key to its latest row, including unreadable states."""
+    return dict(_iter_latest_rows(db, keys, project_id=project_id))
 
 
 def pinned_signal(db, key, project_id, expected, *, require_pin=True):
@@ -143,13 +150,21 @@ def pinned_signal(db, key, project_id, expected, *, require_pin=True):
     return None, row, content
 
 
+def iter_latest_signal_states(db, *, project_ids=None):
+    """Read one current state at a time, optionally scoped to the visible rooms."""
+    if project_ids is not None:
+        project_ids = frozenset(project_ids)
+        if not project_ids:
+            return
+    for key, row in _iter_latest_rows(db, project_ids=project_ids):
+        state = signal_content(row["content"], row["project_id"])
+        if project_ids is None or state is None or state["project_id"] in project_ids:
+            yield key, state
+
+
 def latest_signal_states(db):
-    latest = latest_signal_rows(db)
-    # Replace each raw document in place. A None value keeps an unreadable latest key
-    # from being reopened or notified on the next evaluation.
-    for key, row in latest.items():
-        latest[key] = signal_content(row["content"], row["project_id"])
-    return latest
+    """Keep unreadable keys as None so later evaluation cannot reopen or notify them."""
+    return dict(iter_latest_signal_states(db))
 
 
 def signal_message_ids(sig):

@@ -76,16 +76,22 @@ def patient_heading(db, pid) -> str:
     return out
 
 
-def signal_evidence(db, sig) -> tuple[int | None, sqlite3.Row | None]:
-    """Select and fetch the message cited by a signal's latest evidence."""
+def signal_evidence_id(sig) -> int | None:
+    """Select the latest citation without reading the underlying message body."""
     ev = sig.get("evidence") or {}
     if not isinstance(ev, dict) or not positive(sig.get("project_id")):
-        return None, None
+        return None
     mids = ev.get("message_ids")
     mids = mids if isinstance(mids, list) else []
     mid = (mids[-1] if mids and type(mids[-1]) is int else None) \
         or ev.get("discharge_message_id") or ev.get("message_id")
-    if not positive(mid):
+    return mid if positive(mid) else None
+
+
+def signal_evidence(db, sig) -> tuple[int | None, sqlite3.Row | None]:
+    """Select and fetch the message cited by a signal's latest evidence."""
+    mid = signal_evidence_id(sig)
+    if mid is None:
         return None, None
     message = db.execute(
         "SELECT sender_id,sender_name,profession,organization,posted_at,"
