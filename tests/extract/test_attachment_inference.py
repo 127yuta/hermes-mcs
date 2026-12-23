@@ -157,12 +157,13 @@ def test_identical_failed_repairs_pause_one_page_without_consuming_the_next_slot
     with monkeypatch.context() as scope:
         scope.setattr(worker.upgrade_scope, 'attachment_admitted',
                       lambda db, scope, pid, k, *a: k == key)
-        for _ in range(3):
+        for visit in range(1, 4):
             assert _visit_local(ledger, cfg) == {
                 'done': 0, 'deferred': 1, 'defer_reasons': {'quality_unresolved': 1}}
-        assert len(local_calls) == 4  # one first pass plus three repairs of the same checkpoint
+            assert len(local_calls) == 2  # the first pass and its one repair; later visits replay them
+            assert len(ledger.artifacts(cp.REPAIR_KIND)) == visit
         assert _visit_local(ledger, cfg)['defer_reasons'] == {'quality_paused': 1}
-        assert len(local_calls) == 4 and not ledger.artifacts(worker.KIND)
+        assert len(local_calls) == 2 and not ledger.artifacts(worker.KIND)
     records = [json.loads(row[0]) for row in ledger.db.execute(
         'SELECT content FROM artifacts WHERE kind=?', (cp.REPAIR_KIND,))]
     assert len(records) == 3 and records[0] == records[1] == records[2]
@@ -170,11 +171,11 @@ def test_identical_failed_repairs_pause_one_page_without_consuming_the_next_slot
     # Both pages are now admitted. Start this bounded scan at the first page.
     (attachment_ocr._data_root(ledger) / 'attachment_inference_local_cursor.json').unlink()
     assert _visit_local(ledger, cfg) == {'done': 1, 'deferred': 1, 'defer_reasons': {'quality_paused': 1}}
-    assert len(local_calls) == 5 and worker.current(ledger.db, 1, key[:-1] + '2', cfg=cfg)
+    assert len(local_calls) == 3 and worker.current(ledger.db, 1, key[:-1] + '2', cfg=cfg)
     assert not worker.current(ledger.db, 1, key, cfg=cfg)
     answers['local'] = {'symptoms': [], 'vitals': {'bt': 38.5}}
     assert _visit_local(ledger, cfg, retry_failed_before=time.time()+1)['done'] == 1
-    assert len(local_calls) == 6 and not cloud_calls
+    assert len(local_calls) == 4 and not cloud_calls
     assert worker.current(ledger.db, 1, key, cfg=cfg)['ready']
     assert attachment_ocr.current(ledger.db, 1, project_id=1)
 
@@ -192,13 +193,22 @@ def test_only_completed_local_repairs_with_identical_evidence_count(page_store, 
         return cp.record_unresolved(ledger, source, cfg, result or {'symptoms': []}, {**meta, **kw},
                                     write=lambda fn: fn())
 
-    assert not record(repair_calls=0) and not record(repair_calls=True)
+    assert not cp.record_unresolved(ledger, source, cfg, {'meds': []}, meta, write=lambda fn: fn())
     assert not record(_quality_hold=True) and not record(completeness_chunks=2)
     assert not record(_provider_evidence={'complete': True, 'providers': ['cloud']})
     assert not record(_provider_evidence={'complete': 1, 'providers': ['local']})
     for state in ('pending', 'dispatch_unknown', 'skipped_budget', 'hint_gaps_resolved'):
         assert not record(completeness={'0': {'state': state, 'remaining_hint_candidates': 1}})
+        # One finished chunk does not make a visit count while another chunk is still open.
+        if state != 'hint_gaps_resolved':
+            assert not record(completeness_chunks=2, completeness={
+                **meta['completeness'], '1': {'state': state, 'remaining_hint_candidates': 1}})
+    resolved = {'state': 'hint_gaps_resolved', 'remaining_hint_candidates': 0}
+    assert not record(completeness={'0': resolved})  # a page that can be saved is never counted
     assert not ledger.artifacts(cp.REPAIR_KIND)
+    # The repairs sent in this visit do not matter: a replayed unresolved result counts as well.
+    assert record(repair_calls=0) and record(completeness_chunks=2, completeness={
+        **meta['completeness'], '1': meta['completeness']['0']})
     assert record() and record() and record({'symptoms': [], 'vitals': {'bt': 37.5}})
     assert not cp.repair_paused(ledger.db, source, cfg)
     assert record() and record() and not cp.repair_paused(ledger.db, source, cfg)

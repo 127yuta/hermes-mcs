@@ -89,7 +89,9 @@ REVIEWED = {
     'attachment_extraction': '53786540461b956eedfa3364d873d4fe8554d1ecc9ed77eac26999a97d322c6c',
     'attachment_feedback': 'ad9c9e4ca07834c0c8eff2e9ceb76e9fce15a2c2205a99a3ce8019b44a6b5f91',
     # Local admission and hold accounting only. Stored results and extraction rules are unchanged.
-    'attachment_inference': '37e405ed00f89f8a5e060595ad0bbbc6309cb62d77b542e7b1b49a5ef81798de',
+    # The operator's retry time also reaches the local checkpoints, to send a finished repair again.
+    # What a page must satisfy to be stored, and what is stored, stay the same.
+    'attachment_inference': '81057f594930f9b9b03c4529b1730d450735b436a5c6d6c33e98f3926a1f922d',
     'clinical_allergies': 'ad15fad18f19e153f607066f3634cd46b32e3597b3e5bccb70c1bba37df7f29b',
     'clinical_care_detail': '54c015cc26708059b452425121dced189fdac6bfb528d977f8d0fa080cb70d3a',
     'clinical_chunking': '2cbb005ec370c38fdd633f29c63d04d5686447bf3994e59b4d860dfc9b5b8a02',

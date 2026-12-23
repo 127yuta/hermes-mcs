@@ -20,8 +20,10 @@ REPAIR_KIND = 'attachment_local_repair_v1'
 REPAIR_LIMIT = 3
 
 
-def validated_leaf(value, source, piece):
-    """Validate retained local candidates and preserve pending quality as pending."""
+def validated_leaf(value, source, piece, *, reopen=False):
+    """Validate a retained local candidate and keep the record of its finished repair decision.
+
+    ``reopen`` returns a finished but unresolved candidate as pending, so its repair is sent again."""
     proof = extract_llm._leaf_evidence(value)
     if proof != {'providers': ['local'], 'complete': True}:
         return None
@@ -44,8 +46,10 @@ def validated_leaf(value, source, piece):
         if not isinstance(quality, dict) or not extract_llm._quality_record_consistent(quality, expected):
             return None
     leaf = extract_llm._EvidenceLeaf(candidate, proof)
-    if state is not None or quality.get('state') != 'hint_gaps_resolved':
-        # A local interrupted repair can be retried; it has no paid-send uncertainty.
+    finished = ('hint_gaps_resolved',) if reopen else ('hint_gaps_resolved', 'unresolved')
+    if state is not None or quality.get('state') not in finished:
+        # An interrupted local repair can be retried; it has no paid-send uncertainty.
+        # A finished one is replayed: the same page is not asked again on every visit.
         leaf['_quality_status'] = 'pending'
     else:
         leaf['_quality_result'] = quality
@@ -64,18 +68,29 @@ def _repair_basis(source, cfg):
     return payload_hash([_identity(source, cfg), source['_feedback_revision']])
 
 
-def repair_paused(db, source, cfg, *, retry_failed_before=None):
-    """Pause only three identical completed local repairs of this exact page."""
-    rows = db.execute(
+def _repair_rows(db, source):
+    """The newest unresolved-visit records of this page since its last correction."""
+    return db.execute(
         "SELECT created_at, CASE WHEN typeof(content)='text' AND length(content)<=512 THEN content END "
         "FROM artifacts WHERE kind=? AND project_id=? AND message_id=? AND artifact_id>? "
         "AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key') END=? "
         "ORDER BY artifact_id DESC LIMIT ?",
         (REPAIR_KIND, source['project_id'], source['parent_message_id'], source['_feedback_revision'],
          source['source_key'], REPAIR_LIMIT)).fetchall()
+
+
+def _retry_requested(rows, retry_failed_before):
+    """The operator asked for failed work again after the newest record was written."""
+    return (retry_failed_before is not None and bool(rows) and finite_number(rows[0][0])
+            and rows[0][0] < retry_failed_before)
+
+
+def repair_paused(db, source, cfg, *, retry_failed_before=None):
+    """Pause when the last three recorded visits left the same finished, unresolved result for this exact page."""
+    rows = _repair_rows(db, source)
     if len(rows) != REPAIR_LIMIT or not all(finite_number(row[0]) and row[0] >= 0 for row in rows):
         return False
-    if retry_failed_before is not None and rows[0][0] < retry_failed_before:
+    if _retry_requested(rows, retry_failed_before):
         return False
     record = loads_dict(rows[0][1])
     return (record is not None and valid_hash(record.get('outcome'))
@@ -84,16 +99,16 @@ def repair_paused(db, source, cfg, *, retry_failed_before=None):
 
 
 def record_unresolved(ledger, source, cfg, document, meta, *, write):
-    """Keep only fingerprints. Interrupted, unknown and paid calls never count."""
+    """Record a visit that ended with every unresolved chunk finished, whether or not it sent a repair.
+
+    Only fingerprints are kept. Interrupted, unknown and paid calls never count."""
     proof = meta.get('_provider_evidence')
-    repairs = meta.get('repair_calls')
     if (not isinstance(proof, dict) or proof.get('complete') is not True or proof.get('providers') != ['local']
-            or type(repairs) is not int or repairs < 1 or meta.get('_quality_hold')
+            or meta.get('_quality_hold')
             or not extract_llm._response_has_required_fields(document)):
         return False
-    exhausted = extract_quality.completeness_repair_exhausted(
-        {inference_version.VERSION_KEY: inference_version.CURRENT_VERSION, 'integrity': meta})
-    if not exhausted or exhausted['chunks'] > repairs:
+    if not extract_quality.completeness_repair_exhausted(
+            {inference_version.VERSION_KEY: inference_version.CURRENT_VERSION, 'integrity': meta}):
         return False
     record = {'basis': _repair_basis(source, cfg),
               'outcome': payload_hash([document, meta['completeness']])}
@@ -107,8 +122,10 @@ def record_unresolved(ledger, source, cfg, document, meta, *, write):
     return write(save)
 
 
-def local_checkpoints(ledger, source, cfg, *, write):
-    """Bind resumable local leaves and split paths to one exact OCR occurrence."""
+def local_checkpoints(ledger, source, cfg, *, write, retry_failed_before=None):
+    """Bind resumable local leaves and split paths to one exact OCR occurrence.
+
+    An operator retry newer than the page's last unresolved record reopens its unresolved leaves."""
     size = extract_llm._CHUNK_SIZE
     identity = _identity(source, cfg)
     records = {}
@@ -136,6 +153,8 @@ def local_checkpoints(ledger, source, cfg, *, write):
         if anchor is None:
             anchor = (row[1], loads_dict(row[2]) or {})
         records[key] = raw
+    reopen = (retry_failed_before is not None
+              and _retry_requested(_repair_rows(ledger.db, source), retry_failed_before))
     splits, chunks = {}, {}
     for key in sorted(records, key=lambda k: (str(k).count(':'), str(k))):
         raw = records[key]
@@ -151,12 +170,13 @@ def local_checkpoints(ledger, source, cfg, *, write):
         elif raw.get('kind') == 'leaf' and isinstance(raw.get('value'), dict):
             if raw.get('value_hash') != payload_hash(raw['value']):
                 continue
-            leaf = validated_leaf(extract_llm._EvidenceLeaf(raw['value'], raw.get('evidence')), source, piece)
+            leaf = validated_leaf(extract_llm._EvidenceLeaf(raw['value'], raw.get('evidence')), source, piece,
+                                  reopen=reopen)
             if leaf is not None:
                 chunks[key] = leaf
 
     # The first checkpoint after feedback owns a scheduling hint for this page only.
-    # No failed-attempt count or quality proof is carried across passes.
+    # It carries no failed-attempt count or quality proof.
     pending = sorted((key for key, leaf in chunks.items() if leaf.get('_quality_status') == 'pending'),
                      key=lambda key: tuple(map(int, str(key).split(':'))))
     preferred = {}

@@ -45,8 +45,9 @@ def _save(ledger, source, cfg, generation, stage, document, meta, unit=None, loc
         write=lambda fn: _write(ledger, source, cfg, generation, fn, deadline=deadline))
 
 
-def _local_checkpoints(ledger, source, cfg, generation, deadline=None):
+def _local_checkpoints(ledger, source, cfg, generation, deadline=None, retry_failed_before=None):
     return attachment_inference_checkpoints.local_checkpoints(ledger, source, cfg,
+        retry_failed_before=retry_failed_before,
         write=lambda fn: _write(ledger, source, cfg, generation, fn, deadline=deadline))
 
 
@@ -360,7 +361,8 @@ def run_pending(ledger, cfg, *, stage='local', deadline=None, limit=1, retry_fai
                                    'local_artifact_id': local['artifact_id']})
                         _journal_unit(unit, source, cfg)
                     meta = {}
-                    checkpoints = (_local_checkpoints(ledger, source, cfg, generation, deadline=deadline)
+                    checkpoints = (_local_checkpoints(ledger, source, cfg, generation, deadline=deadline,
+                                                      retry_failed_before=retry_failed_before)
                                    if stage == 'local' else {})
                     routing = local_llm.background_scope(root) if stage == 'local' else nullcontext()
                     # Only the reason this page call leaves behind may explain its own deferral.

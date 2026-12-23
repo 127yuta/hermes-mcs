@@ -1,12 +1,13 @@
 """Synthetic bounded local passes resume exact OCR chunks without publishing partial work."""
 import json
+import time
 
 import pytest
 
 import attachment_inference as worker
 import attachment_ocr as ocr
 import original_source_keys
-from test_attachment_inference import page_store
+from test_attachment_inference import _visit_local, page_store
 
 __all__ = ["page_store"]
 from test_cloud_after_local import local_then_cloud  # noqa: F401
@@ -248,32 +249,37 @@ def test_local_repair_reaches_second_chunk_after_unresolved_first(page_store, mo
 
     monkeypatch.setattr(worker.extract_llm.local_llm, 'chat', slow)
     monkeypatch.setattr(worker.extract_llm.local_llm, 'admitted_chat', lambda client, prompt, **kw: slow(prompt, **kw))
-    # Cursor scans can return idle between bounded passes.
-    for _ in range(12):
-        index = len(calls)
-        result = worker.run_pending(ledger, cfg, stage='local')
-        if not result['done'] and not result['deferred']:
-            assert len(calls) == index
-            continue
-        assert len(calls) == index + 1
-        assert result['deferred'] == 1
-        assert worker.current(ledger.db, 1, key, cfg=cfg) is None
-        if index == 4:
-            break
+    def visit(**options):
+        # Cursor scans can return idle between bounded passes.
+        for _ in range(4):
+            result = worker.run_pending(ledger, cfg, stage='local', **options)
+            if result['done'] or result['deferred']:
+                return result
+        raise AssertionError('no eligible page')
 
-    assert not cloud_calls
-    assert attempts == [(False, 0), (False, 1), (True, 0), (True, 1), (True, 0)]
-    assert not ledger.db.execute("SELECT 1 FROM artifacts WHERE kind=?",
-                                 (worker.attachment_inference_checkpoints.REPAIR_KIND,)).fetchone()
+    def records():
+        return len(ledger.artifacts(worker.attachment_inference_checkpoints.REPAIR_KIND))
 
-    # A larger slot now admits both repairs in reverse order. Keep the last reading in source order.
+    # One call fits a pass. The page counts only after the repair of every chunk has finished.
+    each_once = [(False, 0), (False, 1), (True, 0), (True, 1)]
+    for sent in range(1, 5):
+        assert visit()['deferred'] == 1
+        assert attempts == each_once[:sent]
+        assert records() == (1 if sent == 4 else 0)
+    # Both repairs are finished. Later visits replay them without a call and then stop.
+    for count in (2, 3):
+        assert visit()['defer_reasons'] == {'quality_unresolved': 1}
+        assert records() == count
+    assert visit()['defer_reasons'] == {'quality_paused': 1}
+    assert attempts == each_once and records() == 3
+    assert worker.current(ledger.db, 1, key, cfg=cfg) is None and not cloud_calls
+
+    # An operator retry with a larger slot sends both repairs, the second chunk first.
+    # Keep the last reading in source order.
     resolve = True
-    for _ in range(4):
-        result = worker.run_pending(ledger, cfg, stage='local', deadline=clock[0] + 300)
-        if result['done'] or result['deferred']:
-            break
-    assert result['done'] == 1 and not cloud_calls
-    assert attempts[5:] == [(True, 1), (True, 0)]
+    assert visit(deadline=clock[0] + 300, retry_failed_before=time.time())['done'] == 1
+    assert not cloud_calls
+    assert attempts[4:] == [(True, 1), (True, 0)]
     current = worker.current(ledger.db, 1, key, cfg=cfg)
     assert current['ready'] and current['document']['vitals'] == {'sbp': 131, 'dbp': 81}
 
@@ -318,3 +324,83 @@ def test_repair_position_is_independent_for_each_page(page_store, monkeypatch):
     assert load(1)['local_repair_first'] == 0
     assert len(ledger.artifacts(worker._CHECKPOINT_KIND)) == before
     assert not cloud_calls
+
+
+_GAP_PAGE = '体温は38.5℃。発熱あり。'
+
+
+def _leaf(ledger, cfg, key):
+    source = original_source_keys.source(ledger.db, 1, key)
+    checkpoint = worker._local_checkpoints(ledger, source, cfg, worker.writer_lock.updater_state())
+    return checkpoint, checkpoint['chunks_in'][0]
+
+
+@pytest.mark.parametrize('page_store', [(_GAP_PAGE,)], indirect=True)
+def test_finished_unresolved_repair_is_replayed_without_a_call(page_store):
+    ledger, cfg, key, calls, cloud_calls, _ = page_store
+    assert _visit_local(ledger, cfg)['defer_reasons'] == {'quality_unresolved': 1}
+    assert len(calls) == 2  # the first pass and its one repair
+    _, leaf = _leaf(ledger, cfg, key)
+    assert '_quality_status' not in leaf
+    assert leaf['_quality_result']['state'] == 'unresolved'
+    assert leaf['_quality_result']['remaining_hint_candidates'] > 0
+    saved = len(ledger.artifacts(worker._CHECKPOINT_KIND))
+    assert _visit_local(ledger, cfg)['defer_reasons'] == {'quality_unresolved': 1}
+    assert len(calls) == 2 and not cloud_calls
+    assert len(ledger.artifacts(worker._CHECKPOINT_KIND)) == saved
+    assert not ledger.artifacts(worker.KIND) and worker.current(ledger.db, 1, key, cfg=cfg) is None
+
+
+# An earlier version saved a finished unresolved leaf as 'pending' too.
+@pytest.mark.parametrize('state', ['pending', 'started', 'skipped_budget', 'dispatch_unknown'])
+@pytest.mark.parametrize('page_store', [(_GAP_PAGE,)], indirect=True)
+def test_unfinished_or_earlier_saved_leaf_is_repaired_once_more(page_store, state):
+    ledger, cfg, key, calls, cloud_calls, _ = page_store
+    assert _visit_local(ledger, cfg)['deferred'] == 1
+    checkpoint, finished = _leaf(ledger, cfg, key)
+    leaf = worker.extract_llm._EvidenceLeaf(
+        {name: value for name, value in finished.items() if name != '_quality_result'}, finished.provider_evidence)
+    if state in ('pending', 'started'):
+        leaf['_quality_status'] = state
+    else:
+        leaf['_quality_result'] = {**finished['_quality_result'], 'state': state}
+    assert checkpoint['on_chunk'](0, leaf)
+    _, restored = _leaf(ledger, cfg, key)
+    assert restored['_quality_status'] == 'pending' and '_quality_result' not in restored
+    before = len(calls)
+    for _ in range(2):
+        assert _visit_local(ledger, cfg)['defer_reasons'] == {'quality_unresolved': 1}
+        assert len(calls) == before + 1
+    assert _leaf(ledger, cfg, key)[1]['_quality_result']['state'] == 'unresolved'
+    assert not cloud_calls
+
+
+@pytest.mark.parametrize('page_store', [('倦怠感あり。',)], indirect=True)
+def test_attribute_only_loss_pauses_after_three_visits_without_a_repair(page_store):
+    ledger, cfg, key, calls, cloud_calls, answers = page_store
+    # The quote leaves the state open: the value is lost and a repair cannot be asked to fix it.
+    answers['local'] = {'symptoms': [{'text': '倦怠感', 'negated': False, 'subject': 'patient',
+                                      'status': 'resolved', 'evidence': '倦怠感あり。'}]}
+    for _ in range(3):
+        assert _visit_local(ledger, cfg)['defer_reasons'] == {'quality_unresolved': 1}
+        assert len(calls) == 1
+    assert _leaf(ledger, cfg, key)[1]['_quality_result'] == {'state': 'unresolved', 'remaining_hint_candidates': 0}
+    assert _visit_local(ledger, cfg)['defer_reasons'] == {'quality_paused': 1}
+    assert len(calls) == 1 and not cloud_calls and not ledger.artifacts(worker.KIND)
+
+
+@pytest.mark.parametrize('page_store', [(_GAP_PAGE,)], indirect=True)
+def test_operator_retry_sends_the_repair_of_a_paused_page_once(page_store):
+    ledger, cfg, key, calls, cloud_calls, _ = page_store
+    for _ in range(3):
+        _visit_local(ledger, cfg)
+    assert _visit_local(ledger, cfg)['defer_reasons'] == {'quality_paused': 1}
+    assert len(calls) == 2
+    # The cutoff stays the same for one whole run, however often it comes back to the page.
+    cutoff = time.time()
+    assert _visit_local(ledger, cfg, retry_failed_before=cutoff)['defer_reasons'] == {'quality_unresolved': 1}
+    assert len(calls) == 3
+    assert _leaf(ledger, cfg, key)[1]['_quality_result']['state'] == 'unresolved'
+    for options in ({'retry_failed_before': cutoff}, {}):
+        assert _visit_local(ledger, cfg, **options)['defer_reasons'] == {'quality_paused': 1}
+    assert len(calls) == 3 and not cloud_calls and not ledger.artifacts(worker.KIND)
