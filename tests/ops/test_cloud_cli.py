@@ -949,6 +949,10 @@ def test_partial_report_marks_retained_records_verified_only_if_complete(world, 
     assert ('retained_records' in report['sections_verified']) is (state == 'complete')
     assert ('retained_records' in report['sections_unverified']) is (state != 'complete')
     assert report['routes'] is None and isinstance(report['history_days'], list)
+    # only the backlog half of the estimate is missing
+    assert report['reextract_backlog_once'] is None and report['recommended_daily_request_budget'] is None
+    assert report['estimate_components']['current_backlog'] is None
+    assert Decimal(report['patient_context_recurring_estimate']['daily']['estimated_cost_high_usd']) > 0
     json.dumps(report)
 
 
@@ -990,6 +994,12 @@ def _later_sections_are_read(report):
     assert report['section_reasons']['usage_calibration'] == 'accounting_unverified'
     assert report['section_reasons']['period_budget'] == 'not_configured'
     assert report['accounting']['monthly_cost_usd'] is None
+    # the cost range needs no accounting total: it keeps the character proxy
+    assert report['send_decision'] == 'observation_incomplete'
+    assert report['input_estimate_basis'] == 'character_proxy'
+    assert Decimal(report['routes']['patient_context']['estimated_cost_high_usd']) > 0
+    assert Decimal(report['patient_context_recurring_estimate']['daily']['estimated_cost_high_usd']) > 0
+    assert report['estimate_components']['current_backlog'] == report['routes']
 
 
 def test_an_exhausted_accounting_section_leaves_the_later_ones_readable(world, monkeypatch):
