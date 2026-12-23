@@ -1,7 +1,7 @@
 "use strict";
 // The chat screen: cards, identity, new posts, the read window, the loader, replies, the tray and column navigation.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {Element, document, ioFire, sandbox, content, find, tick} = require("../runtime");
+const {Element, document, ioFire, sandbox, content, find, button, tick} = require("../runtime");
 const {a1Run} = require("../chat_support");
 const {direct} = require("../registry");
 
@@ -213,6 +213,13 @@ async function checkChatChannelIdentity() {
   // to the channel's primary key — the same chart can never appear as two columns.
   const chips = feedCol.querySelectorAll(".chat-patient");
   assert.equal(chips.length, 4, "every feed card names its origin");
+  assert.deepEqual(chips.map(chip => chip.querySelector("small").textContent),
+    ["MCS ID 11", "MCS ID 22", "MCS ID 33", "MCS ID 44"], "same names and paired rooms retain the exact source ID");
+  assert.match(chips[1].getAttribute("aria-label"), /合成 あお、MCS ID 22/);
+  assert.match(content(run("chatPatientChip")({project_id: 55})), /MCS ID 55/);
+  const text = "合成の長い投稿。".repeat(40);
+  const card = run("chatPost")({...post(5, 22, "合成 あお"), body_text: text}, run('chatColumn("feed")'), {feed: true});
+  assert.match(content(card.querySelector(".post-end")), /合成 あお[\s\S]*MCS ID 22[\s\S]*原文を閉じる/);
   await chips[1].onclick();
   assert.ok(timeline.querySelector('.chat-col[data-project="22"]'), "before the chart row is known, the column keys by the post's room");
   sandbox.pairRows = [pair, other];
@@ -1143,6 +1150,7 @@ async function checkChatColumnNavigation() {
       await delayed;
       assert.equal(sheet().querySelector(".chat-switcher-results").children.length, 0, "ignore stale patient matches");
     }
+    await checkSwitcherPages(sheet, rows, head("p101"));
     sheet().querySelector(".chat-switcher-input").value = "三郎";
     await sheet().querySelector(".chat-switcher-search").onsubmit({preventDefault() {}});
     assert.deepEqual(searched.slice(-1), ["三郎"], "the search reuses the patients read");
@@ -1318,6 +1326,74 @@ async function checkChatColumnNavigation() {
   }
 }
 
+async function checkSwitcherPages(sheet, rows, opener) {
+  const previous = {api: sandbox.api, AbortController: sandbox.AbortController};
+  const reads = [];
+  const query = sheet().querySelector(".chat-switcher-input");
+  const form = sheet().querySelector(".chat-switcher-search");
+  const results = sheet().querySelector(".chat-switcher-results");
+  const choices = () => results.querySelectorAll(".chat-switcher-row");
+  const active = vm.runInContext("hc", sandbox), actor = active.actor;
+  try {
+    sandbox.AbortController = AbortController;
+    sandbox.api = (kind, params, {signal}) => new Promise((resolve, reject) => {
+      assert.equal(kind, "patients");
+      reads.push({params, signal, resolve, reject});
+    });
+    query.value = "合成";
+    query.listeners.compositionstart();
+    await form.onsubmit();
+    assert.equal(reads.length, 0);
+    query.listeners.compositionend();
+    const first = form.onsubmit();
+    await form.onsubmit();
+    assert.equal(reads.length, 1, "a repeated submit shares the in-flight search");
+    reads[0].resolve({items: [rows[101], {project_id: -1}], next_cursor: "page2"});
+    await first;
+    assert.equal(choices().length, 1);
+    const more = results.querySelector(".load-more"), kept = choices()[0];
+    const second = more.onclick();
+    await more.onclick();
+    assert.equal(reads.length, 2);
+    assert.equal(reads[1].params.cursor, "page2");
+    reads[1].reject(new Error("合成の一時エラー"));
+    await second;
+    assert.match(content(results), /続きの患者を検索できませんでした/);
+    assert.equal(choices()[0], kept);
+    const retry = more.onclick();
+    assert.equal(reads[2].params.q, "合成");
+    assert.equal(reads[2].params.cursor, "page2");
+    reads[2].resolve({items: [rows[102]], next_cursor: null});
+    await retry;
+    assert.equal(choices().length, 2);
+    assert.equal(document.activeElement, choices()[1]);
+    assert.equal(more.hidden, true);
+    active.actor = 919;
+    kept.onclick();
+    assert.ok(sheet(), "an old choice cannot open a column under another operator");
+    active.actor = actor;
+    query.value = "０１";
+    query.listeners.input();
+    assert.equal(reads[2].signal.aborted, true);
+    kept.onclick();
+    assert.ok(sheet(), "a changed query invalidates the old rows, even if their click arrives late");
+    const exact = form.onsubmit();
+    assert.equal(reads[3].params.partial_id, undefined);
+    reads[3].resolve({items: [], next_cursor: null});
+    await exact;
+    const partial = button(sheet(), "IDの一部で探す").onclick();
+    assert.equal(reads[4].params.partial_id, 1);
+    sheet().querySelector(".chat-switcher-close").onclick();
+    assert.equal(reads[4].signal.aborted, true);
+    opener.onclick();
+    reads[4].resolve({items: [rows[103]]});
+    await partial;
+    assert.equal(sheet().querySelector(".chat-switcher-results").children.length, 0);
+  } finally {
+    active.actor = actor;
+    Object.assign(sandbox, previous);
+  }
+}
 async function checkChatCardTiers() {
   const run = code => vm.runInContext(code, sandbox);
   run('hc.enabled = true; hc.mode = "chats"; state.project = null');

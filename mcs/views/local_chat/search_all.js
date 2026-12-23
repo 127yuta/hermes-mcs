@@ -1,0 +1,554 @@
+"use strict";
+// One search surface for the top bar and まとめ配信. The server remains authoritative for
+// available groups, visibility, counts and ranking. A query never survives closing the surface.
+const CARE_SEARCH_GROUPS = {
+  patients: "患者台帳", rooms: "MCSルーム", chat: "MCS投稿", attachments: "添付ファイル",
+  attachment_ocr: "添付の文字起こし", messages: "連絡", tasks: "タスク", notifications: "通知",
+  visits: "訪問・予定", meetings: "会議", profiles: "患者情報", contacts: "患者の関係先", files: "写真・書類",
+  prescriptions: "処方", records: "訪問記録", reports: "報告書", plans: "指導計画", work: "訪問業務",
+  cooperation: "連携", coverage: "保険", adopted: "採用薬", requests: "MCSの依頼", followups: "確認事項",
+  summaries: "まとめ配信", handoffs: "連携サマリー", background: "患者の背景", measurements: "MCSの測定値",
+  signals: "未解消のシグナル", registered: "MCS登録データ",
+  facilities: "施設", organizations: "関係機関",
+  staff: "職員", events: "職員の予定", drugs: "薬剤辞書", screens: "画面・設定"
+};
+function careSearchGroups() {
+  const groups = ["chat", "rooms", "attachments", "attachment_ocr", "followups", "registered", "drugs",
+    "handoffs", "signals", "background", "measurements", "screens"];
+  if (hc.summary) groups.push("summaries");
+  if (opsAvailable()) groups.push("requests");
+  if (!hc.enabled || hc.readOnly) return groups;
+  groups.push("patients", "profiles", "contacts", "visits", "meetings");
+  if (hc.actor) {
+    groups.push("messages", "tasks", "notifications");
+    if (hc.resident) groups.push("files");
+  }
+  if (hc.scope === "all") {
+    groups.push("staff", "organizations", "facilities");
+    if (hc.officeWide) groups.push("events");
+  }
+  if (hc.meta?.modules?.some(module => module.name === "pharmacy")) {
+    groups.push("prescriptions", "records", "reports", "plans", "work", "cooperation", "coverage");
+    if (hc.scope === "all") groups.push("adopted");
+  }
+  return groups;
+}
+
+function careSearchScope() {
+  const {scope, scopeResolved, actor, user, enabled, readOnly, assignmentRevision} = hc;
+  return () => !closingSession && hc.actor === actor && hc.user === user && hc.scope === scope &&
+    hc.scopeResolved === scopeResolved && hc.enabled === enabled && hc.readOnly === readOnly &&
+    hc.assignmentRevision === assignmentRevision;
+}
+function checkCareSearchScope() {
+  for (const box of document.querySelectorAll?.(".care-search") || []) box.checkScope?.();
+}
+function installCareSearch() {
+  const button = $("open-search-all");
+  if (button.dataset.bound) return;
+  button.hidden = false;
+  button.dataset.bound = "1";
+  button.onclick = () => openCareSearch(button);
+  document.addEventListener("keydown", event => {
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || event.shiftKey ||
+        !(event.ctrlKey || event.metaKey) || event.key?.toLowerCase() !== "k" || button.hidden || closingSession ||
+        document.querySelector('dialog[open], [aria-modal="true"]')) return;
+    const inside = event.target?.closest?.(".care-search");
+    if (!inside && event.target?.closest?.('textarea, input, select, [contenteditable="true"]')) return;
+    event.preventDefault();
+    if (inside) inside.querySelector("input").focus();
+    else openCareSearch(document.activeElement);
+  });
+}
+function openCareSearch(opener) {
+  if (closingSession || $("open-search-all").hidden || document.querySelector("dialog[open]")) return;
+  const dialog = el("dialog", null, "care-search-dialog", {"aria-label": "全体検索"});
+  dialog.dataset.keepSnapshot = "1";
+  let viewport, openedResult = false;
+  const close = (follow = false) => {
+    if (!dialog.open) return;
+    openedResult = follow;
+    tool.cancel();
+    dialog.close();
+  };
+  const tool = careSearchSection(() => dialog.open, close);
+  dialog.onclose = () => {
+    viewport?.abort();
+    tool.cancel();
+    dialog.remove();
+    if (!openedResult && !closingSession && opener?.isConnected) opener.focus({preventScroll: true});
+  };
+  dialog.append(tool.box);
+  document.body.append(dialog);
+  dialog.showModal();
+  viewport = fitReviewViewport(dialog);
+  tool.input.focus({preventScroll: true});
+}
+
+// Match against already visible navigation titles, never a configuration value or a hidden screen.
+function searchScreenLinks(terms) {
+  const visible = hcScreens.visible();
+  const choices = visible.map(({key, label}) => [key, label]);
+  if (hcScreens.definition("office")) {
+    for (const [key, [name]] of OFFICE_SECTIONS) {
+      if (officeSection(key) === key) choices.push(["office", name, key]);
+    }
+  }
+  return choices.filter(([, label]) => terms.every(term => searchLabelKey(label).includes(term)))
+    .map(([screen, title, section]) => ({source: "screens", screen, title, section}));
+}
+function searchLabelKey(value) {
+  return String(value).normalize("NFKC").toLowerCase().replace(/\s+/gu, "");
+}
+// Only text nodes are inserted. Keep the original spelling and offsets through NFKC expansions,
+// half-width voiced kana and supplementary characters. Never interpret a search term as a regexp.
+function searchResultText(value, terms, className, name = false) {
+  const text = String(value || ""), node = el("span", text, className);
+  const key = raw => name ? searchLabelKey(raw).replace(/[ぁ-ゖ]/gu, c => String.fromCodePoint(c.codePointAt(0) + 96)) : searchLabelKey(raw);
+  let folded = "";
+  const offsets = [];
+  for (const {0: chunk, index} of text.matchAll(/.[\p{M}ﾞﾟ]*/gsu)) {
+    const part = key(chunk);
+    folded += part;
+    for (let i = 0; i < part.length; ++i) offsets.push([index, index + chunk.length]);
+  }
+  const spans = [];
+  for (const term of terms) {
+    const word = key(term);
+    if (!word) continue;
+    for (let at = folded.indexOf(word); at >= 0; at = folded.indexOf(word, at + word.length)) {
+      spans.push([offsets[at][0], offsets[at + word.length - 1][1]]);
+    }
+  }
+  if (!spans.length) return node;
+  const merged = [];
+  for (const span of spans.sort((a, b) => a[0] - b[0])) {
+    const last = merged.at(-1);
+    if (last && last[1] >= span[0]) last[1] = Math.max(last[1], span[1]);
+    else merged.push(span);
+  }
+  node.textContent = "";
+  markBody(node, text, merged);
+  return node;
+}
+
+function searchHitAction(item) {
+  const {source, patient_id: patient, project_id: project, message_id: message} = item;
+  if (source === "screens") return () => setScreen(item.screen, {section: item.section});
+  if (source === "messages" || source === "tasks" || source === "notifications") {
+    if (item.root_id) return () => setScreen("collab", {section: "messages", id: item.root_id});
+    if (item.task_id) return () => setScreen("collab", {section: "tasks", id: item.task_id});
+    if (message && project) return () => openLinkedMessage(project, message);
+    if (patient) return () => openPatient(patient);
+    return () => setScreen("collab", {section: "notifications"});
+  }
+  if (source === "facilities" && item.facility_id) return () => setScreen("facilities", {facility: item.facility_id});
+  if (source === "staff" || source === "organizations") {
+    return () => setScreen("office", {section: "staff", staff: item.staff_id, organization: item.organization_id});
+  }
+  if (source === "events" && item.date) return () => setScreen("visits", {date: item.date});
+  if (source === "adopted") return () => setScreen("pharmacy.adopted");
+  if (patient) {
+    if (source === "visits" && item.visit_id && item.date) {
+      return () => setScreen("patients", {patient, tab: "visits", section: {visit: item.visit_id, date: item.date}});
+    }
+    if (source === "files") return async () => {
+      await setScreen("patients", {patient, tab: "sheet"});
+      if (hc.patient === patient && hc.patientIdentity?.patient_id === patient && Number.isSafeInteger(item.file_id)) {
+        const file = hc.page?.querySelector('[data-file-id="' + item.file_id + '"] h4');
+        if (file) focusSearchTarget(file);
+      }
+    };
+    if (source === "profiles" && item.section === "profile") return () => setScreen("patients", {patient, tab: "profile"});
+    const section = {
+      profiles: item.section, contacts: item.section, visits: item.kind, meetings: "meetings",
+      records: "records", reports: "reports", plans: "plans", cooperation: "cooperation",
+      coverage: "coverage", prescriptions: "prescriptions", work: "visits"
+    }[source];
+    if (section && /^[a-z_]+$/.test(section)) return () => setScreen("patients", {patient, tab: "edit", section});
+    return () => openPatient(patient);
+  }
+  if (!project) return null;
+  if (["registered", "requests", "handoffs"].includes(source) ||
+      !message && ["signals", "background", "measurements"].includes(source)) return async () => {
+    const opening = openLinkedPatient(project);
+    const request = state.patientRequest;
+    await opening;
+    if (request !== state.patientRequest || !inCurrentChannel(project) || !scopeAllowsProject(project)) return;
+    if (source === "registered") {
+      const {dataset, dataset_index: index, row_index: row, generation} = item;
+      const located = generation && Number.isSafeInteger(index) && index >= 0 && Number.isSafeInteger(row) && row >= 0;
+      return showView("registered", {registeredAt: located ? {dataset, index, row, project, generation, match: row} : null});
+    }
+    if (source === "signals" || source === "measurements") return showView(source);
+    if (source === "handoffs" || source === "background") return togglePatientContext({expand: true});
+    return openRequestsPanel(state.project, item.status || "open", true);
+  };
+  if (message) return () => openLinkedMessage(project, message, null,
+    source === "attachment_ocr" || source === "chat" ? item : null);
+  return () => openLinkedPatient(project);
+}
+function searchHitDate(item) {
+  const date = item.at ?? item.posted_at_ts;
+  if (Number.isFinite(date) && date > 0) return postTime(date);
+  if (typeof date !== "string" || !date) return "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(date)) return date.replaceAll("-", "/");
+  const instant = Date.parse(date);
+  return Number.isFinite(instant) ? postTime(instant / 1000) : "";
+}
+function searchHitState(item) {
+  if (item.source === "background" && item.subject) {
+    return Object.hasOwn(subjectLabels, item.subject) ? subjectLabels[item.subject] : "対象未確認";
+  }
+  if (item.last_obtained) return "最新の取得に失敗・前回取得分";
+  if (item.voided) return "取消済み";
+  if (item.historical) return "過去の記録";
+  if (item.source_state === "stale") return "元の投稿に変更あり";
+  if (item.source_state === "source_missing") return "元の投稿を確認できません";
+  if (item.ended_on) return "終了日 " + item.ended_on;
+  if (item.kind === "comment") return "コメント";
+  if (item.source === "requests" && item.status) return requestStatusLabel(item.status);
+  const labels = {patients: PATIENT_STATUS, visits: VISIT_STATUS, tasks: TASK_STATUSES};
+  // The pharmacy module is absent on MCS-only and non-pharmacy boards.
+  if (item.source === "cooperation" && typeof COOP_CASE_STATUS !== "undefined") labels.cooperation = COOP_CASE_STATUS;
+  const states = labels[item.source] || {draft: "下書き", confirmed: "確定", cancelled: "取消", done: "完了"};
+  return Object.hasOwn(states, item.status) ? states[item.status] : undefined;
+}
+function searchHitRow(item, terms, follow) {
+  const {source, patient_id: patient, project_id: project, title, patient_name: name} = item;
+  const date = searchHitDate(item);
+  const heading = title || name || item.author || CARE_SEARCH_GROUPS[source];
+  const subject = name && name !== heading ? name : "";
+  const who = [item.sender_name, item.author, item.assignee, item.kana].filter(value => value && value !== heading);
+  const numbers = [patient && "患者ID " + patient, project && "MCS ID " + project, item.staff_id && "職員ID " + item.staff_id];
+  const label = [subject, ...who, ...numbers, item.page && "添付 " + item.page + "ページ"].filter(Boolean).join(" · ");
+  const stateLabel = searchHitState(item);
+  const action = searchHitAction(item);
+  const row = el(action ? "button" : "div", null, "search-hit");
+  if (action) {
+    row.type = "button";
+    row.onclick = () => follow(action);
+    if (source === "attachment_ocr") {
+      row.setAttribute("aria-label", [heading, label, date, item.excerpt, "添付の" + item.page + "ページを開く"].join("　"));
+    }
+  }
+  const headline = el("span", null, "hit-top", searchResultText(heading, terms, "hit-title", true));
+  if (stateLabel) headline.append(el("span", stateLabel, "hit-state"));
+  const reason = {exact: "完全一致", id: "ID一致", alias: "別名・コード", name: "名前で一致"}[item.reason];
+  if (reason) headline.append(el("span", reason, "hit-reason"));
+  if (date) headline.append(el("time", date, "hit-date"));
+  const content = el("span", null, "hit-content", headline);
+  if (label) content.append(searchResultText(label, terms, "hit-who", true));
+  if (item.excerpt && item.excerpt !== heading) content.append(searchResultText(item.excerpt, terms, "hit-excerpt"));
+  row.append(content);
+  if (action) row.append(icon("chevron"));
+  return el("li", null, "", row);
+}
+
+function searchCoverageText(coverage, picked) {
+  if (!coverage || coverage.range_complete) return "";
+  const parts = [];
+  if (coverage.scan_interrupted) parts.push("時間内に終わらなかった範囲");
+  if (coverage.rooms_incomplete) parts.push(`取得が完了していない部屋${coverage.rooms_incomplete}件`);
+  if (coverage.body_unavailable && picked !== "attachment_ocr") {
+    parts.push(`本文を取得できていない投稿${coverage.body_unavailable}件`);
+  }
+  if (picked !== "chat") {
+    if (coverage.ocr_skipped === "disabled") parts.push("添付OCRは設定で無効");
+    else if (coverage.ocr_skipped === "settings") parts.push("添付OCRの設定を確認できません");
+    else if (coverage.ocr_skipped) parts.push("添付OCRの記録を参照できません");
+    else if (coverage.ocr_pending) parts.push(`OCRで検索できない添付${coverage.ocr_pending}件`);
+  }
+  return parts.length ? `検索できていない部分があります（${parts.join("、")}）。` : "";
+}
+
+function searchReadingNotes(data, picked) {
+  const notes = [];
+  if (data.missing?.includes("ledger")) notes.push("患者台帳や連絡・タスクを読み込めませんでした。");
+  if (data.missing?.includes("snapshot")) notes.push("MCSの公開データを読み込めませんでした。");
+  if (data.operator_required) notes.push("操作者を選ぶと、連絡・タスクや自分宛ての通知も探せます。");
+  const coverage = searchCoverageText(data.coverage, picked);
+  if (coverage) notes.push(coverage);
+  for (const [key, description] of Object.entries({
+    unavailable: "利用できません", interrupted: "時間内に検索を完了できませんでした",
+    incomplete: "未取得または確認できない情報があります", limited: "候補の一部を表示しています"
+  })) {
+    const labels = data.groups.filter(g => g.problem === key).map(g => CARE_SEARCH_GROUPS[g.source]);
+    if (labels.length) notes.push(labels.join("・") + "は" + description + "。");
+  }
+  return notes;
+}
+function searchResultSummary(data, count, retry, picked) {
+  const notes = searchReadingNotes(data, picked);
+  const interrupted = data.coverage?.scan_interrupted || data.groups.some(g => g.problem === "interrupted");
+  const unavailable = data.groups.every(g => g.source === "screens" || g.problem === "unavailable") && notes.length;
+  const total = count.toLocaleString("ja-JP") + "件";
+  const message = count ? (notes.length ? "確認できた範囲で" : "") + total + "一致" :
+    interrupted ? "時間内に検索を完了できませんでした。患者の範囲を絞るか、種類を選んでください。" :
+    unavailable ? "対象の記録を検索できませんでした。" :
+    notes.length ? "検索できた範囲では一致する記録がありません。" : "一致する記録はありません。";
+  const info = el("div", null, "search-summary", el("span", message, "search-count", {role: "status"}));
+  if (notes.length) {
+    const details = el("details", null, "search-coverage", el("summary", "検索範囲の詳細"), notes.map(note => el("p", note)));
+    details.open = !count;
+    if (interrupted || data.missing?.length || data.groups.some(g => g.problem === "unavailable" && g.source !== "drugs")) {
+      details.append(el("button", "検索し直す", "text-button", {type: "button", onclick: retry}));
+    }
+    info.append(details);
+  }
+  return info;
+}
+function searchResultGroup(group, rows, {terms, follow, filter, all}) {
+  const {source, count, more} = group;
+  const label = CARE_SEARCH_GROUPS[source];
+  const shown = all ? rows.slice(0, 3) : rows;
+  const heading = el("h3", label, "", el("span", count.toLocaleString("ja-JP"), "hit-count"));
+  const bar = el("div", null, "search-group-head", heading);
+  if (all && (more || rows.length > shown.length)) {
+    bar.append(el("button", count > 100 ? "上位100件を見る" : "すべて見る", "text-button", {type: "button", "aria-label": label + "の一致をさらに表示",
+      onclick: () => filter(source)}));
+  }
+  const items = el("ul", null, "search-hits", shown.map(row => searchHitRow(row, terms, follow)));
+  const box = el("section", null, "search-group", {"aria-label": label}, bar, items);
+  if (!all && more) box.append(el("p", "上位" + rows.length + "件を表示しています。検索語を足すと絞り込めます。", "hc-quiet"));
+  return box;
+}
+
+// Only the page can create navigation entries. Check the server's counts against its rows
+// so an incomplete or stale reply cannot look like a successful search with no matches.
+function validSearchPage(data, picked, groups) {
+  if (!Array.isArray(data?.items) || !Array.isArray(data.groups) ||
+      data.missing != null && (!Array.isArray(data.missing) || data.missing.some(key => !["snapshot", "ledger"].includes(key))) ||
+      !data.groups.length && !data.missing?.length) return false;
+  const counts = new Map();
+  for (const group of data.groups) {
+    if (!group || group.source === "screens" || !Object.hasOwn(CARE_SEARCH_GROUPS, group.source) ||
+        counts.has(group.source) || picked !== "all" && picked !== group.source ||
+        !Number.isSafeInteger(group.count) || group.count < 0 ||
+        group.problem && !["unavailable", "incomplete", "interrupted", "limited"].includes(group.problem)) return false;
+    counts.set(group.source, 0);
+  }
+  for (const item of data.items) {
+    if (!item || !counts.has(item.source) || !groups.has(item.source) ||
+        item.project_id && !scopeAllowsProject(item.project_id) || item.patient_id && !scopeAllowsPatient(item.patient_id)) return false;
+    counts.set(item.source, counts.get(item.source) + 1);
+  }
+  return data.groups.every(({source, count, more}) => {
+    const received = counts.get(source);
+    return more ? received > 0 && received < count : received === count;
+  });
+}
+
+function careSearchSection(current, close = null) {
+  const box = el("section", null, "care-search", {"aria-label": "全体検索"});
+  const input = el("input", null, "search-input", {type: "search", "aria-label": "全体検索のキーワード",
+    placeholder: "患者名、薬名、投稿の言葉など", autocomplete: "off", spellcheck: false, enterKeyHint: "search"});
+  const clear = el("button", null, "search-clear", {type: "button", "aria-label": "検索語を消す"}, icon("close"));
+  const field = el("div", null, "search-entry", icon("search"), input, clear);
+  const submit = el("button", "検索", "button button-primary", {type: "submit"});
+  const form = el("form", null, "search-line", {role: "search", autocomplete: "off"}, field, submit);
+  const scope = el("span", null, "search-scope");
+  const head = el("div", null, "search-top", el("h2", "全体検索"), scope);
+  if (close) head.append(el("button", null, "search-exit", {type: "button", "aria-label": "全体検索を閉じる",
+    onclick: () => close()}, icon("close")));
+  const group = el("select", null, "", {"aria-label": "検索する種類"});
+  const order = pickList([["relevance", "一致度順"], ["latest", "新しい順"]]);
+  order.setAttribute("aria-label", "検索結果の並び順");
+  const controls = el("div", null, "search-controls", group, order);
+  const body = el("div", null, "search-output");
+  box.append(el("div", null, "search-toolbar", head, form, controls), body);
+
+  let inScope, groups, requested, broad = null;
+  const reads = sectionRuntime({index: 0}, "index");
+  const active = () => box.isConnected && !box.hidden && current() && inScope();
+  const lookup = bindDebouncedSearch(input, () => requested, () => search(), {delay: 300, enabled: active});
+  function cancel() {
+    lookup.cancel();
+    reads.cancel();
+    broad = null;
+    requested = "";
+    body.removeAttribute("aria-busy");
+  }
+  function start() {
+    cancel();
+    inScope = careSearchScope();
+    scope.textContent = "対象　" + scopeLabel();
+    scope.title = scope.textContent;
+    groups = new Set(careSearchGroups());
+    group.replaceChildren(new Option("すべての種類", "all"),
+      ...Object.entries(CARE_SEARCH_GROUPS).filter(([source]) => groups.has(source))
+        .map(([source, label]) => new Option(label, source)));
+    group.value = "all"; order.value = "relevance"; order.disabled = false; input.value = "";
+    prompt();
+  }
+  function prompt() {
+    clear.hidden = !input.value;
+    submit.disabled = !input.value.trim();
+    const links = el("div", null, "search-shortcuts");
+    if (group.value === "all") {
+      for (const source of ["patients", "chat", "messages", "tasks", "visits", "prescriptions", "attachment_ocr", "screens"]) {
+        if (groups.has(source)) links.append(el("button", CARE_SEARCH_GROUPS[source], "search-filter",
+          {type: "button", onclick: () => filter(source)}));
+      }
+    }
+    const help = el("div", null, "search-guide", el("p", "空白で区切ると、すべての語を含む記録に絞れます。"),
+      group.value === "all" ? el("h3", "種類を選んで探す") : el("button", "すべての種類に戻る", "text-button",
+        {type: "button", onclick: () => filter("all")}), links);
+    if (!close) help.append(el("p", "画面上部の「検索」からも開けます。", "hc-quiet"));
+    body.replaceChildren(help);
+  }
+  box.checkScope = () => {
+    if (inScope()) return;
+    cancel();
+    if (close) close(); else start();
+  };
+  function changed() {
+    const value = input.value.trim();
+    clear.hidden = !input.value;
+    submit.disabled = !value;
+    if (value && value === requested) return;
+    reads.cancel(); broad = null; requested = "";
+    body.removeAttribute("aria-busy");
+    if (!value) prompt();
+    else body.replaceChildren();
+  }
+  input.oninput = changed;
+  clear.onclick = () => {
+    cancel(); input.value = ""; prompt(); input.focus();
+  };
+  function filter(source) {
+    group.value = source;
+    return chooseGroup();
+  }
+  function chooseGroup() {
+    if (!active()) return;
+    order.disabled = group.value === "screens";
+    if (!input.value.trim()) {
+      prompt();
+      input.focus();
+      return;
+    }
+    return search(true);
+  }
+  group.onchange = chooseGroup;
+  order.onchange = () => {
+    broad = null;
+    if (input.value.trim()) return search();
+  };
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (!lookup.composing()) return search();
+  };
+  async function follow(action) {
+    if (!active()) return;
+    const permitted = inScope;
+    if (close) close(true);
+    try {
+      const open = () => {
+        if (!permitted()) return;
+        // Leave the opener only on confirmed navigation. A more specific target (post,
+        // record heading or visit) can then take focus once its content is ready.
+        if (close) $("patient-name").focus({preventScroll: true});
+        return action();
+      };
+      return await (hasEditors(hc.page) ? leaveEditors(hc.page, open, {current: permitted}) : open());
+    } catch (error) {if (permitted()) fail(error);}
+  }
+  function draw(data, terms, picked) {
+    const shown = reads.follow(active);
+    const open = action => shown() && follow(action);
+    const select = source => shown() && filter(source);
+    const bySource = new Map();
+    for (const item of data.items) {
+      if (!bySource.has(item.source)) bySource.set(item.source, []);
+      bySource.get(item.source).push(item.source === "registered" ? {...item, generation: data.snapshot?.generation_id} : item);
+    }
+    const count = data.groups.reduce((n, g) => n + g.count, 0);
+    const pages = [searchResultSummary(data, count, () => shown() && search(), picked)];
+    const all = picked === "all";
+    if (all && bySource.size > 1) {
+      const chips = el("div", null, "search-filters", {role: "group", "aria-label": "結果の種類で絞り込む"});
+      for (const source of bySource.keys()) {
+        const {count} = data.groups.find(g => g.source === source);
+        chips.append(el("button", CARE_SEARCH_GROUPS[source], "search-filter", {type: "button", onclick: () => select(source)},
+          el("span", count.toLocaleString("ja-JP"))));
+      }
+      pages.push(chips);
+    } else if (!all) {
+      pages.push(el("button", "すべての種類に戻る", "text-button search-reset", {type: "button", onclick: () => select("all")}));
+    }
+    for (const [source, rows] of bySource) {
+      const group = data.groups.find(g => g.source === source);
+      pages.push(searchResultGroup(group, rows, {terms, follow: open, filter: select, all}));
+    }
+    if (!count && data.groups.some(g => !g.problem)) pages.push(el("p", "検索語を短くするか、別の表記を試してください。", "hc-quiet search-zero"));
+    body.replaceChildren(...pages);
+    body.scrollTop = 0;
+  }
+  function cached(q, picked) {
+    if (broad?.q !== q || broad.order !== order.value) return null;
+    const data = broad.data;
+    if (picked === "all") return data;
+    const group = data.groups.find(g => g.source === picked);
+    if (!group || group.more || group.problem || data.missing?.length) return null;
+    const coverage = picked === "chat" || picked === "attachment_ocr" ? data.coverage : null;
+    return {items: data.items.filter(item => item.source === picked), groups: [group], coverage, snapshot: data.snapshot};
+  }
+  async function search(reuse = false) {
+    if (!active() || lookup.composing()) return;
+    lookup.cancel();
+    const q = input.value.trim(), picked = group.value, sort = order.value;
+    reads.cancel();
+    requested = q;
+    clear.hidden = !input.value;
+    submit.disabled = !q;
+    body.removeAttribute("aria-busy");
+    if (!q) {prompt(); return;}
+    if (Array.from(q).length > 500) {
+      body.replaceChildren(el("p", "検索語は500文字以内で入力してください。", "state-note", {role: "status"}));
+      return;
+    }
+    const terms = [...new Set(q.split(/\s+/u).map(searchLabelKey).filter(Boolean))];
+    const held = reuse && cached(q, picked);
+    if (held) return draw(held, terms, picked);
+    const {signal, current: valid} = reads.begin(() => active() && input.value.trim() === q &&
+      group.value === picked && order.value === sort);
+    body.setAttribute("aria-busy", "true");
+    body.replaceChildren(el("p", "検索しています…", "search-wait is-loading", {role: "status"}));
+    try {
+      const params = scopeParams({q, group: picked, order: sort, actor: hc.enabled ? hc.actor : null,
+        limit: picked === "all" ? null : 100});
+      let data = picked === "screens" ? {items: [], groups: []} : await api("search-all", params, {signal});
+      if (!valid()) return;
+      if (picked !== "screens" && !validSearchPage(data, picked, groups)) {
+        throw new Error("検索結果を確認できませんでした。画面を更新してください。");
+      }
+      if (picked === "all" || picked === "screens") {
+        const screens = searchScreenLinks(terms);
+        if (screens.length) {
+          const links = {source: "screens", count: screens.length};
+          data = {...data, groups: [...data.groups, links], items: [...data.items, ...screens]};
+        }
+      }
+      if (picked === "all") broad = {q, order: sort, data};
+      draw(data, terms, picked);
+    } catch (error) {
+      if (valid()) body.replaceChildren(readProblem("全体検索に失敗しました。", error, () => valid() && search()));
+    } finally {if (valid()) body.removeAttribute("aria-busy");}
+  }
+  box.addEventListener("keydown", event => {
+    if (!active() || event.isComposing || event.keyCode === 229 || event.defaultPrevented ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !["ArrowDown", "ArrowUp"].includes(event.key)) return;
+    const choices = [...body.querySelectorAll("button.search-hit")];
+    const index = choices.indexOf(event.target);
+    if (index < 0 && event.target !== input || !choices.length) return;
+    const next = index + (event.key === "ArrowDown" ? 1 : -1);
+    if (next < -1 || next >= choices.length) return;
+    event.preventDefault();
+    const focus = choices[next] || input;
+    focus.focus({preventScroll: true});
+    focus.scrollIntoView({block: "nearest", inline: "nearest"});
+  });
+  start();
+  return {box, input, cancel, reset: start};
+}

@@ -76,6 +76,7 @@ const shell = {
       // The list's own status (which chat column it showed) goes with the list.
       const status = $("chat-list-status");
       if (status) status.textContent = "";
+      $("patient-moved").hidden = true;
     }
   },
 };
@@ -172,6 +173,12 @@ async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null, signal =
     fetchOpts = {};
     if (ifNoneMatch) fetchOpts.headers = {"If-None-Match": ifNoneMatch};
     if (signal) fetchOpts.signal = signal;
+  }
+  if (kind === "search-all" && params.has("group")) {
+    // Never place a care-board query in the URL, the service's access record or a referrer.
+    params.delete("q");
+    fetchOpts ||= {};
+    fetchOpts.headers = {...fetchOpts.headers, "X-MCS-Search": encodeURIComponent(values.q)};
   }
   try {reply = await workspaceFetch(`api/${kind}?${params}`, fetchOpts);}
   catch (err) {
@@ -634,6 +641,7 @@ function partialPatientId(value) {
 }
 function syncPatientIdOption() {
   const value = $("patient-search").value, available = hasIdTerm(value);
+  $("patient-moved").hidden = true;
   $("clear-patient-search").hidden = !value;
   $("partial-id-option").hidden = !available;
   if (!available) $("partial-id").checked = false;
@@ -645,6 +653,46 @@ function clearPatientSearch(reload, reset = el("button", "検索を解除", "tex
     return reload();
   };
   return reset;
+}
+// Offer changes to the current search only. Neither action submits a name or opens a patient.
+function patientNoResults(query, kind, partial) {
+  const mcs = kind === "mcs", numeric = hasIdTerm(query);
+  const filter = $("patient-filter"), station = $("patient-station");
+  const conditions = kind === "hc" ? "" : [
+    filter.value && (filter.selectedOptions?.[0]?.textContent || "患者の条件"),
+    station.value.trim() && "ステーション",
+  ].filter(Boolean).join("・");
+  let label = mcs ? "該当する患者はいません。" : "この範囲に該当する患者はいません。";
+  if (conditions || (query && !mcs)) label = "条件に合う患者が見つかりません。";
+  if (conditions) label += `「${conditions}」で絞り込んでいます。`;
+  else if (query) {
+    const ids = mcs ? "MCS ID" : kind === "hc" ? "患者ID" : "患者ID・MCS ID";
+    label += numeric ? `${ids}を確認してください。` : mcs ? "氏名やMCS IDを確認してください。"
+      : `氏名・フリガナの一部か、${ids}の全桁で検索してください。`;
+  }
+  const parts = [el("p", label)];
+  function offer(text, change) {
+    const button = el("button", text, "button", {type: "button"});
+    button.onclick = () => {
+      const list = $("patients");
+      if (!list.contains(button) || list.getAttribute("aria-busy") || livePatientSearch.composing() ||
+          $("patient-search").value.trim() !== query || partialPatientId(query) !== partial) return;
+      return change();
+    };
+    parts.push(button);
+  }
+  if (numeric && !partial) offer("IDの一部で探す", () => {
+    const option = $("partial-id");
+    option.checked = true;
+    option.focus();
+    return option.onchange();
+  });
+  if (conditions) offer("絞り込みを解除", () => {
+    filter.value = station.value = "";
+    $("patient-filters").firstElementChild?.focus();
+    return applyPatientFilters();
+  });
+  return parts;
 }
 function markPatientRow(button, selected) {
   button.className = selected ? "patient selected" : "patient";
@@ -704,10 +752,7 @@ function patientList(added = null, follow = false) {
     if (error?.initialSnapshotPending) list.append(el("div", null, "empty", el("p", INITIAL_SNAPSHOT_NOTE)));
     else list.append(readProblem("患者一覧を取得できませんでした。", error, retry));
   } else if (!list.children.length) {
-    const empty = el("div", null, "empty");
-    const hint = hasIdTerm(q) && !state.patientPage.partial_id
-      ? "IDの一部で探すには「ID部分一致」を選んでください。" : "氏名やMCS IDを確認してください。";
-    empty.append(el("p", "該当する患者はいません。" + (q ? hint : "")));
+    const empty = el("div", null, "empty", patientNoResults(q, "mcs", !!state.patientPage.partial_id));
     if (q) empty.append(clearPatientSearch(loadPatients));
     list.append(empty);
   }
@@ -957,13 +1002,15 @@ function closeDetail() {
   $("detail-content").replaceChildren();
   if (hadFocus) restoreFocus(state.detailOpener, $("timeline-panel"));
   state.detailOpener = null;
+  syncSearchSteps();
 }
 // The reader closing the detail (its close button, Esc), as opposed to the program closing it (a screen
 // change, a scope change): a screen that opened the detail from a place it can return to left the way
 // back in state.detailReturn when it opened it, and it is taken once.
 function closeDetailByReader() {
-  const back = state.detailReturn;
+  const back = state.detailReturn, opener = state.detailOpener;
   closeDetail();
+  if (opener && state.search?.list.contains(opener)) opener.scrollIntoView({block: "nearest", inline: "nearest"});
   back?.();
 }
 function openItemPanel(node, opener = null) {
@@ -975,6 +1022,7 @@ function openItemPanel(node, opener = null) {
   $("detail-content").replaceChildren(node);
   detail.scrollTop = 0;
   syncDetail();
+  syncSearchSteps();
   $("close-detail").focus({preventScroll: true});
   return state.detailRequest;
 }
@@ -1465,18 +1513,40 @@ function postPreview(row) {
   // original disclosure still holds the full text; nothing here is a classification.
   const progress = chip("要約準備中", "info");
   progress.title = "要約ができるまで原文の冒頭を表示します";
+  // Keep blank lines from using up the three-line preview. Only the
+  // disclosure carries the complete multiline text, including its spacing.
+  const lines = row.body_text.trim().split(/[\r\n]\s*/u, 4);
+  const excerpt = lines.slice(0, 3).join("\n") + (lines.length > 3 ? "…" : "");
   return el("span", null, "post-preview", progress, el("span", "原文の冒頭", "sr-only"),
-    el("span", row.body_text.trim(), "post-preview-text"));
+    el("span", excerpt, "post-preview-text"));
 }
 function postOriginal(row, body, summarized, expandOriginal = false) {
   // Missing and deleted bodies have no text to disclose. Keep their explanation visible.
-  const original = row.body_state !== "deleted" && row.body_text ?
-    el("details", null, "post-original", el("summary", `${summarized || row.summary_state_label ? "" : "要約なし・"}原文`, null, {title: `原文（${Array.from(row.body_text).length}字）`}), body) : null;
-  if (original) {
-    original.open = expandOriginal;
-    bindPostDisclosure(original);
+  if (row.body_state === "deleted" || !row.body_text) return null;
+  let length = 0, lines = 1;
+  for (const point of row.body_text) {
+    length++;
+    if (point === "\n") lines++;
   }
-  return original;
+  const label = summarized || row.summary_state_label ? "原文" : "要約なし・原文";
+  const summary = el("summary", label, null, {title: `原文（${length}字）`});
+  const original = el("details", null, "post-original", summary, body);
+  original.open = expandOriginal;
+  // Long paragraphs and short lines can both push the disclosure off a phone screen.
+  if (length >= 200 || lines >= 8) {
+    summary.append(el("span", `${length}字`, "post-length"));
+    const fold = el("button", "原文を閉じる", "text-button post-fold", {type: "button"}, icon("chevron"));
+    fold.onclick = () => {
+      original.open = false;
+      summary.focus({preventScroll: true});
+      // Show the sender again if the collapsed post fits. A long summary
+      // may still fill the screen, in which case the focused control wins.
+      original.closest(".post")?.querySelector(".post-heading")?.scrollIntoView({block: "nearest", inline: "nearest"});
+      original.scrollIntoView({block: "nearest", inline: "nearest"});
+    };
+    original.append(el("div", null, "post-end", fold));
+  }
+  return bindPostDisclosure(original);
 }
 function post(row, detailed = false, room = null, {expandOriginal = false, sheet = null, searchResult = false, inlineThread = false, chatCard = false} = {}) {
   const article = el("article", null, "post");
@@ -1805,7 +1875,8 @@ function searchMark(node, hit) {
 function focusSearchTarget(target) {
   target.tabIndex = -1;
   target.focus({preventScroll: true});
-  target.scrollIntoView({block: "center"});
+  // Keep the result in the left column in view when the page itself scrolls.
+  target.scrollIntoView({block: "center", inline: "nearest", container: "nearest"});
 }
 function postBody(row) {
   // A complete post with no text (a file-only post) has no body; only an incomplete one is 未取得.

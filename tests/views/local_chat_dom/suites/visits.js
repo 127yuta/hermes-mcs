@@ -1139,7 +1139,11 @@ async function checkDayScheduleAndOutput() {
       return scheduleApi(kind);
     };
     await run('showDay("2026-06-16")');
-    const button = page().querySelector(".day-week-content").querySelector("button");
+    const weekContent = page().querySelector(".day-week-content");
+    const button = weekContent.querySelector(".read-problem").querySelector("button");
+    const dateButtons = weekContent.querySelectorAll(".week-day");
+    assert.equal(dateButtons.length, 7, "a count failure does not take away the dates");
+    assert.match(dateButtons[0].getAttribute("aria-label"), /予定未取得 実施未取得/);
     const previous = page().querySelector(".day-prev"), card = page().querySelector(".visit-card");
     const pending = button.onclick();
     assert.equal(document.activeElement, button);
@@ -1151,13 +1155,55 @@ async function checkDayScheduleAndOutput() {
     if (move === "focus") previous.focus();
     if (move === "scroll") run("scroller()").scrollTop += 300;
     finish(); await pending;
+    assert.equal(weekContent.querySelector(".read-problem"), null);
+    assert.equal(weekContent.querySelector(".week-selected"), dateButtons[0]);
     if (move === "scroll") assert.notEqual(document.activeElement, page().querySelector(".week-selected"));
     else assert.equal(document.activeElement, move === "focus" ? previous : page().querySelector(".week-selected"));
     assert.equal(page().querySelector(".visit-card"), card);
     assert.equal(button.getAttribute("aria-busy"), null);
     assert.equal(button.getAttribute("aria-disabled"), null);
   }
-  sandbox.api = scheduleApi;
+  // Compare several dates while counts are still on the wire. Replacing the
+  // whole strip used to put unrelated actions under the next tap.
+  const controller = sandbox.AbortController;
+  try {
+    sandbox.AbortController = AbortController;
+    let countReads = 0, finish;
+    const earlier = [], waiting = new Promise(resolve => {finish = resolve;});
+    sandbox.api = async (kind, values, options) => {
+      if (kind === "hc/days") {countReads++; await waiting;}
+      if (["hc/schedule", "hc/rounds", "hc/meetings-on"].includes(kind)) earlier.push(options.signal);
+      return scheduleApi(kind);
+    };
+    const comparing = run('showDay("2026-06-16", {weekOpen: true})');
+    const targets = () => page().querySelectorAll(".week-day");
+    assert.equal(targets().length, 7);
+    assert.match(targets()[0].getAttribute("aria-label"), /件数を読込中/);
+    const next = targets()[2].onclick();
+    assert.equal(earlier.length, 6);
+    assert.ok(earlier.slice(0, 3).every(signal => signal.aborted));
+    assert.ok(earlier.slice(3).every(signal => !signal.aborted));
+    assert.equal(countReads, 1, "one in-flight week read serves both days");
+    const third = targets()[2], fourth = targets()[3];
+    assert.equal(document.activeElement, third);
+    third.onkeydown({key: "ArrowRight", preventDefault() {}});
+    finish();
+    await Promise.all([comparing, next]);
+    assert.equal(targets()[3], fourth, "the selected targets survive the update");
+    assert.equal(document.activeElement, fourth, "counts do not pull focus back from the next date");
+    assert.match(fourth.getAttribute("aria-label"), /予定2件 実施0件 中止1件/);
+    assert.equal(run("hc.day"), "2026-06-18");
+    await fourth.onclick();
+    assert.equal(countReads, 2, "a settled count is never reused as today's data");
+    assert.equal(run("hc.day"), "2026-06-19");
+    sandbox.api = async kind => kind === "hc/days" ? {days: [{date: "2026-06-10", planned: 99}]} : scheduleApi(kind);
+    await run('showDay("2026-06-16")');
+    assert.match(content(page().querySelector(".day-week-content")), /読み込めませんでした/);
+    assert.doesNotMatch(content(page().querySelector(".day-week-content")), /99/);
+  } finally {
+    sandbox.AbortController = controller;
+    sandbox.api = scheduleApi;
+  }
   // The order is checked across everyone: the operator chose 全員 (by default the filter starts on the operator).
   run('hc.dayStaff = {actor: hc.actor, key: "all"}');
   await run('showDay("2026-06-16")');

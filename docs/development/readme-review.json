@@ -2,12 +2,14 @@
   "version": "1.5.2",
   "sections": {
     "features": {
-      "notes": "訪問順の提案と更新予約の操作を手引きと照合しました。機能表に「LLM稼働状況」で確認できる人数や通信結果と、APIキーを登録したときの影響を加えました。",
+      "notes": "訪問順の提案と更新予約の操作を手引きと照合しました。機能表に「LLM稼働状況」で確認できる人数や通信結果と、APIキーを登録したときの影響を加えました。全体検索の範囲と絞り込み、スマホとパソコンでの連絡とタスクの作成手順を画面と照合しました。",
       "sources": [
         "README.md",
         "CHANGELOG.md",
         "docs/guides/LOCAL_CHAT.md",
         "mcs/views/local_chat/developer.js",
+        "mcs/views/local_chat/search_all.js",
+        "mcs/views/local_chat/homecare.js",
         "mcs/views/local_chat/pharmacy_routes.js",
         "docs/guides/CLOUD_LLM.md"
       ]

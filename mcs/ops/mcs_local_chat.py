@@ -31,6 +31,7 @@ import cloud_profile_contract  # noqa: F401  held from the start: an update on d
 import access_log
 import safe_io
 import local_chat_access
+import local_chat_search
 import local_chat_homecare as hc
 import local_chat_assets
 import local_chat_passkeys as passkeys
@@ -367,7 +368,7 @@ _ONLY_FOR = {
     "replies_cursor": ("chats",), "partial_id": ("patients", "people"), "messages": ("evidence",),
     "badge": ("followups",), "side": ("context",), "days": ("digest",), "limit": ("search-all",),
     "facility": ("facility-board",), "focus": ("patients",), "section": ("panel",), "since": ("brief", "panel"),
-    "id": ("item",)}
+    "id": ("item",), "registered_at": ("registered",)}
 # Which of the shared parameters (project, message, q, cursor) a view takes. The room views absent here are
 # checked by local_chat_view.read. Any other absent view is unknown.
 _TAKES = {
@@ -405,6 +406,12 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
     if any(name in params and route not in routes for name, routes in _ONLY_FOR.items()):
         raise ValueError("bad_arguments")
     cursor = hc.one_param(params, "cursor") or None
+    registered_at = hc.one_param(params, "registered_at")
+    if registered_at is not None:
+        parts = registered_at.split(".")
+        if len(parts) != 2 or any(len(part) > 9 for part in parts):
+            raise ValueError("bad_arguments")
+        registered_at = tuple(_whole(part, 0, 999_999_999) for part in parts)
     # Only the chats feed continues its replies separately; an empty value is never "the first page".
     replies_cursor = hc.one_param(params, "replies_cursor")
     if replies_cursor is not None and (not replies_cursor or cursor):
@@ -583,8 +590,10 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
             local_chat_view.require_project(row["project_id"], allowed)
             return {"snapshot": view.meta, "project_id": row["project_id"],
                     "message_id": row["message_id"], "item_id": item}
-        if route in ("counts", "registered"):
-            return getattr(local_chat_view, route)(view, allowed, project)
+        if route == "registered":
+            return local_chat_view.registered(view, allowed, project, position=registered_at)
+        if route == "counts":
+            return local_chat_view.counts(view, allowed, project)
         if route == "sources":
             return local_chat_view.source_search(view, allowed, project, text, cursor=cursor)
         if route == "brief":
@@ -602,7 +611,7 @@ def read_subject(route, query, result=None):
     """``(project_id, patient ids, searched)`` of an MCS read, for its access record: the room the request
     names (or the patient list jumped to) and every room the answer showed, and whether it carried a search term."""
     params = parse_qs(query, max_num_fields=10)
-    searched = bool(params.get("q"))
+    searched = bool(params.get("q") or route == "search-all" and params.get("group"))
     if route == "summaries":
         return None, periodic_summary_view.listed_projects(result), searched
     if route == "digest":
@@ -1500,9 +1509,14 @@ class ChatHandler(BaseHTTPRequestHandler):
             if route in ROOM_ROUTES or route in SCOPED_VIEWS:
                 hc.refresh_import(self.server)
             allowed, patients = self._read_scope(route, query, self.server.allowed)
-            result = response(self.server.snapshot, allowed, route, query,
-                              homecare_path=None if getattr(self.server, "read_only", False) else self.server.homecare,
-                              patient_ids=patients, launch_scope=self.server.allowed)
+            terms = self.headers.get_all(local_chat_search.HEADER) if route == "search-all" else None
+            if terms is not None:
+                result = local_chat_search.grouped(self.server, query, terms, user=self.user,
+                                                   projects=allowed, patients=patients)
+            else:
+                result = response(self.server.snapshot, allowed, route, query,
+                                  homecare_path=None if getattr(self.server, "read_only", False) else self.server.homecare,
+                                  patient_ids=patients, launch_scope=self.server.allowed)
             if route == "people" and hasattr(self.server, "patient_import"):
                 result["patient_import"] = self.server.patient_import.state
         except ValueError as exc:

@@ -38,6 +38,7 @@ $("board-expand").onclick = () => {
 };
 document.addEventListener("keydown", event => {
   if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+  if (event.target?.closest?.("dialog[open]")) return;
   if (helpSequence && document.querySelector(".help-bubble:popover-open")) return;
   if ([closeOtherMenu(true), closeAccountMenu(true), closeViewerMenu(true)].some(Boolean)) return;
   if (compactHeader?.matches && $("message-form").contains(event.target)) {setSearchOpen(false); $("toggle-search").focus(); return;}
@@ -48,7 +49,7 @@ document.addEventListener("keydown", event => {
   } else if ($("detail").classList.contains("open")) closeDetailByReader();
   else if (typeof chatEscape === "function" && chatEscape(event)) return;
   else if (document.body.classList.contains("board-reading") && !document.querySelector('dialog[open], [aria-modal="true"]')
-      && !event.target.closest("input, textarea, select, [contenteditable], [role=listbox]")) $("board-expand").click();
+      && !event.target?.closest?.("input, textarea, select, [contenteditable], [role=listbox]")) $("board-expand").click();
 });
 for (const type of ["pointerdown", "focusin"]) document.addEventListener(type, event => {
   if (!event.target.closest(".nav-other")) closeOtherMenu();
@@ -60,11 +61,11 @@ $("timeline-panel").addEventListener("focusin", ({target}) => {
   if (target.matches("textarea, .summary-rail button")) target.scrollIntoView({block: "nearest", inline: "nearest"});
 });
 $("skip-main").onclick = () => $("timeline-panel").focus();
-function togglePatientContext() {
+function togglePatientContext({expand = false} = {}) {
   const context = $("patient-context");
   const details = context.querySelector(".context-records");
-  if (details?.dataset.compact) {
-    details.open = !details.open;
+  if (details && (expand || details.dataset.compact)) {
+    details.open = expand || !details.open;
     if (!details.open) return;
   }
   const target = context.querySelector(".context-brief, summary, button") || context;
@@ -319,6 +320,29 @@ const livePatientSearch = bindDebouncedSearch($("patient-search"),
 // never open a patient merely because one row remains.
 clearPatientSearch(() => previewPatientSearch() ?? livePatientSearch(), $("clear-patient-search"));
 bindDisclosureEscape($("patient-filters"), $("patient-browser"));
+// A late refresh or a reflow can put a different row under a finger. Match the
+// exact control, without retaining a detached row or any of its patient data.
+{
+  const list = $("patients"), notice = $("patient-moved");
+  let pressed = null;
+  list.addEventListener("pointerdown", event => {
+    if (event.isPrimary === false) return;
+    pressed = new WeakSet([event.target.closest("button") || list]);
+  }, true);
+  list.addEventListener("pointercancel", event => {if (event.isPrimary !== false) pressed = null;}, true);
+  list.addEventListener("click", event => {
+    const start = pressed, button = event.target.closest("button");
+    pressed = null;
+    if (!button) return;
+    // Keyboard and assistive activation have no pointer sequence.
+    if (!start || start.has(button) || (!event.detail && !event.pointerType)) {notice.hidden = true; return;}
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    notice.hidden = false;
+    notice.focus({preventScroll: true});
+    notice.scrollIntoView({block: "nearest"});
+  }, true);
+}
 bindDirectoryArrows($("patient-browser"), (current, down) => {
   const list = $("patients"), search = $("patient-search");
   if (livePatientSearch.composing() || list.getAttribute("aria-busy") || (document.body.dataset.listKind === "mcs" &&
@@ -357,6 +381,15 @@ $("clear-search").onclick = () => leaveRequestPage(() => {
 });
 $("jump-latest").onclick = () => focusPostStart($("timeline").lastElementChild);
 $("close-detail").onclick = closeDetailByReader;
+$("detail").addEventListener("keydown", event => {
+  if (!["ArrowLeft", "ArrowRight"].includes(event.key) || event.defaultPrevented || event.repeat ||
+      event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+      $("detail-hits").hidden || !event.target.matches("mark, #close-detail, #hit-previous, #hit-next")) return;
+  const button = $(event.key === "ArrowLeft" ? "hit-previous" : "hit-next");
+  if (button.getAttribute("aria-disabled") !== "false") return;
+  event.preventDefault();
+  button.click();
+});
 $("refresh").onclick = () => leaveEditors(document.body, () => {
   // The chat deck keeps its columns, positions and reading state across a refresh.
   if (hc.mode === "chats" && typeof refreshChatDeck === "function") {refreshChatDeck(); return;}
@@ -364,10 +397,12 @@ $("refresh").onclick = () => leaveEditors(document.body, () => {
 }, {reloading: true});
 function applyPatientFilters() {
   const kind = document.body.dataset.listKind;
-  if (kind === "unified") loadHcPatients({searchMode: "input"});
-  else if (kind === "mcs") loadPatients(false, {selection: "none"});
+  let read;
+  if (kind === "unified") read = loadHcPatients({searchMode: "input"});
+  else if (kind === "mcs") read = loadPatients(false, {selection: "none"});
   else return;
   writeScreenHash();
+  return read;
 }
 for (const id of ["patient-sort", "patient-filter", "patient-station"]) $(id).onchange = applyPatientFilters;
 $("reset-filters").onclick = () => {

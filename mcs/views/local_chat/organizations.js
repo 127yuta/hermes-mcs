@@ -654,15 +654,17 @@ function organizationDirectoryEntry(org, directory, reload) {
   return entry;
 }
 
-async function renderOrganizationDirectory(root, current, state = {}, revealId = null) {
-  const restore = revealId && (document.activeElement === document.body || root.contains(document.activeElement));
+async function renderOrganizationDirectory(root, current, state = {}, revealId = null, linked = false) {
+  const origin = document.activeElement;
+  const restore = () => revealId && (linked ? document.activeElement === origin :
+    (origin === document.body || !origin?.isConnected) && document.activeElement === document.body);
   root.replaceChildren(el("p", "関係機関を読み込んでいます…", "hc-quiet", {role: "status"}));
   const data = await api("hc/organizations", {picker: 1, inactive: 1}).catch(() => null);
   if (!current() || !root.isConnected) return;
   if (!Array.isArray(data?.items) || !data.kinds || !Array.isArray(data.facilities)) {
-    const problem = readProblem("関係機関の一覧を読み込めませんでした。", null, () => renderOrganizationDirectory(root, current, state, revealId));
+    const problem = readProblem("関係機関の一覧を読み込めませんでした。", null, () => renderOrganizationDirectory(root, current, state, revealId, linked));
     root.replaceChildren(problem);
-    if (restore && document.activeElement === document.body) problem.querySelector("button")?.focus();
+    if (restore()) problem.querySelector("button")?.focus();
     return;
   }
   const reload = id => {
@@ -696,8 +698,9 @@ async function renderOrganizationDirectory(root, current, state = {}, revealId =
     },
   });
   root.replaceChildren(tools, add.area, results, list);
-  if (restore && document.activeElement === document.body) {
+  if (linked && reveal) reveal.open = true;
+  if (restore()) {
     const target = reveal?.querySelector("summary") || search;
-    target.focus({preventScroll: true}); target.scrollIntoView({block: "nearest"});
+    target.focus({preventScroll: true}); target.scrollIntoView({block: linked ? "center" : "nearest"});
   }
 }

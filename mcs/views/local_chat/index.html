@@ -71,6 +71,7 @@
   <script src="pharmacy_reports.js" defer></script>
   <script src="pharmacy_cooperation.js" defer></script>
   <script src="pharmacy.js" defer></script>
+  <script src="search_all.js" defer></script>
   <script src="summary.js" defer></script>
   <script src="notifications.js" defer></script>
   <script src="collab.js" defer></script>
@@ -124,8 +125,20 @@
         </svg>
         <span>ケアボード</span>
       </a>
+      <button type="button" id="open-search-all" class="bar-search" hidden aria-label="全体検索" aria-haspopup="dialog"
+              aria-keyshortcuts="Control+k Meta+k" title="全体検索（⌘K / Ctrl+K）">
+        <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span>検索</span>
+      </button>
       <div id="hc-tools" class="hc-tools" hidden>
         <nav id="hc-modes" class="hc-modes" aria-label="主な画面"></nav>
+        <div id="hc-create" class="hc-create" role="group" aria-label="事業所内の新規作成" hidden>
+          <button id="create-message" type="button" aria-label="連絡を書く" aria-haspopup="dialog" title="連絡を書く">
+            <svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg><span>連絡</span>
+          </button>
+          <button id="create-task" type="button" aria-label="タスクを作成" aria-haspopup="dialog" title="タスクを作成">
+            <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span>タスク</span>
+          </button>
+        </div>
         <button id="notif-bell" class="notif-bell" type="button" hidden aria-label="通知を開く" aria-haspopup="dialog" aria-expanded="false" aria-controls="notif-drawer">
           <svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg>
           <span id="notif-badge" class="notif-badge" hidden>0</span>
@@ -186,6 +199,7 @@
             <button class="search-submit" aria-label="患者を検索" type="submit"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
           </div>
           <label id="partial-id-option" hidden><input type="checkbox" id="partial-id">ID部分一致</label>
+          <p id="patient-moved" class="state-note" role="alert" tabindex="-1" hidden>一覧が変わりました。氏名とIDを確認し、もう一度選んでください。</p>
         </form>
         <details id="patient-filters" class="patient-filters">
           <summary><svg class="icon" aria-hidden="true"><use href="#i-filter"/></svg><span class="filter-label"><span>並べ替え・</span>絞込み</span><span id="filter-state"></span><svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
@@ -258,6 +272,11 @@
           <button id="close-detail" class="text-button" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>閉じる</button>
         </div>
         <div id="detail-content"></div>
+        <div id="detail-hits" role="group" aria-label="表示中の検索結果を移動（本文・添付）" hidden>
+          <button id="hit-previous" type="button" class="text-button" aria-label="前の検索結果へ" aria-keyshortcuts="ArrowLeft" title="前の検索結果へ（←）"><svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>前へ</button>
+          <span id="hit-position" role="status"></span>
+          <button id="hit-next" type="button" class="text-button" aria-label="次の検索結果へ" aria-keyshortcuts="ArrowRight" title="次の検索結果へ（→）">次へ<svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg></button>
+        </div>
       </aside>
     </div>
   </div>

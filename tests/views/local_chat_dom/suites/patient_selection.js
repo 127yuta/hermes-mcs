@@ -580,6 +580,29 @@ async function checkMcsData() {
   assert.ok(find(listed, node => node.tagName === "table"));
   assert.match(listedText, /理由: MCS がエラーを返しました/); assert.match(listedText, /理由: 理由を判別できません/);
   assert.doesNotMatch(listedText, /http_error|synthetic_new_reason|理由コード/);
+  const regTarget = {dataset: "observation_values", index: 4, row: 201, project: 101, generation: "fixture", match: 201};
+  const regData = {snapshot: {generation_id: "fixture"}, dataset_index: 4, row_start: 200, collection_enabled: true,
+    datasets: [{dataset: "observation_values", label: "合成の測定値", state: "stale", historical: true,
+      item: {name: "合成項目", unit: "単位"}, rows_total: 415, rows: [
+        {issued_at: "2026-10-02", scalar: 29}, {issued_at: "2026-10-01", scalar: 30}]}]};
+  const matches = run("sameRegisteredRow");
+  assert.ok(matches(regTarget, regData, 101));
+  for (const change of [{project: 102}, {generation: "old"}, {index: 2}, {row: 199}, {row: 202}, {dataset: "observation_items"}]) {
+    assert.ok(!matches({...regTarget, ...change}, regData, 101));
+  }
+  const turns = [];
+  const slice = run("renderRegistered")(regData, target => turns.push(target), regTarget);
+  const chosen = slice.querySelector("tbody").children[1];
+  assert.ok(chosen.classList.contains("registered-match"));
+  assert.equal(chosen.getAttribute("aria-current"), "true");
+  assert.ok(!slice.querySelector("tbody").children[0].classList.contains("registered-match"));
+  assert.match(content(chosen), /合成項目 · 単位 · 過去の記録[\s\S]*30/);
+  assert.doesNotMatch(content(chosen), /2026-10-02/);
+  const press = label => find(slice, node => node.tagName === "button" && node.textContent.includes(label)).onclick();
+  press("一致した行へ");
+  assert.equal(document.activeElement, chosen);
+  press("前のページ"); press("次のページ"); press("全項目に戻る");
+  assert.deepEqual(turns.map(t => t && [t.row, t.index, t.match]), [[199, 4, 201], [202, 4, 201], null]);
   // 10. The open patient is remembered by #project=N and found even off the first page.
   sandbox.location.hash = "#project=205";
   run("state.patients = [{project_id: 1}]");
@@ -777,6 +800,9 @@ async function checkOpenMcsPatientSelection() {
   await run('setMode("pharmacy")');
   assert.equal(byId("patient-name").textContent, "患者一覧");
   assert.equal(document.body.dataset.listKind, "unified");
+  const sort = byId("patient-sort"), previousSort = sort.value;
+  sort.value = "activity";
+  await sort.onchange();
   const firstChoice = byId("patients").querySelector(".hc-patient");
   const checking = inside(card);
   await inside(secondCard);
@@ -784,6 +810,9 @@ async function checkOpenMcsPatientSelection() {
   resolveRoom({items: [p22]}); await checking;
   assert.equal(run("state.project"), 33);
   assert.equal(byId("patients").querySelector(".hc-patient"), firstChoice, "keep one scoped directory in the room");
+  assert.equal(sort.value, "activity", "a kept list and its sort control must agree");
+  assert.equal(byId("filter-state").textContent, "1");
+  sort.value = previousSort;
   assert.equal(search.value, "合成");
   assert.equal(run("hc.patient"), 133);
   assert.ok(button(byId("heading-actions"), "患者情報へ戻る"));
@@ -1172,6 +1201,42 @@ async function checkIncrementalSearch() {
     edit(patient, "");
     assert.deepEqual(calls.splice(0), [["patients", ""]], "clearing restores the list immediately");
     await tick();
+    {
+      const api = sandbox.api, sort = byId("patient-sort"), initial = sort.value;
+      const station = byId("patient-station"), filter = byId("patient-filter"), attempted = [];
+      const hash = sandbox.location.hash;
+      sandbox.api = async (kind, params) => {
+        attempted.push([kind, params.q, params.partial_id, params.sort, params.filter, params.station]);
+        return {items: params.filter ? [] : [{project_id: 101, heading: "合成 候補", message_count: 1}], next_cursor: null};
+      };
+      try {
+        sort.value = "name"; filter.value = "waiting"; station.value = "合成";
+        edit(patient, "０１"); await tick();
+        assert.match(content(list), /ステーション.*絞り込んでいます/);
+        const action = button(list, "IDの一部で探す");
+        patient.listeners.compositionstart();
+        await action.onclick();
+        assert.equal(attempted.length, 1, "ignore a recovery action during composition");
+        patient.listeners.compositionend(); await tick();
+        await action.onclick();
+        assert.equal(byId("partial-id").checked, true);
+        assert.equal(document.activeElement, byId("partial-id"));
+        await button(list, "絞り込みを解除").onclick();
+        assert.deepEqual(attempted, [
+          ["patients", "０１", undefined, "name", "waiting", "合成"],
+          ["patients", "０１", 1, "name", "waiting", "合成"],
+          ["patients", "０１", 1, "name", undefined, undefined],
+        ]);
+        assert.equal(patient.value, "０１");
+        assert.equal(run("state.project"), null);
+        assert.match(content(list), /合成 候補/);
+        assert.equal(button(list, "絞り込みを解除"), null);
+        edit(patient, ""); await tick();
+      } finally {
+        sandbox.api = api; sandbox.location.hash = hash; sort.value = initial;
+        station.value = filter.value = "";
+      }
+    }
     edit(patient, "０１");
     byId("partial-id").checked = true;
     await byId("partial-id").onchange();

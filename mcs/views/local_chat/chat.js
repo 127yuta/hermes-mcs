@@ -290,11 +290,16 @@ function chatSetStale(cs, on) {
 
 // ---------- rendering ----------
 function chatPatientChip(row) {
-  if (!row.patient_name) return null;
+  // The mixed feed can arrive before the directory. Use the post's own
+  // room, even if a paired chart opens a column under a different ID.
+  const room = chatSubIds(null, row.project_id, row.patient_name);
+  if (!row.patient_name && !room) return null;
+  const name = el("span", row.patient_name || room, "chat-source");
+  if (row.patient_name && room) name.append(el("small", room));
   const jump = el("button", null, "chat-patient", {type: "button"});
-  jump.append(icon("patients"), el("span", row.patient_name));
+  jump.append(icon("patients"), name);
   jump.title = "この患者の列を表示";
-  jump.setAttribute("aria-label", `${row.patient_name} の列を表示`);
+  jump.setAttribute("aria-label", [row.patient_name, room].filter(Boolean).join("、") + " の列を表示");
   jump.onclick = () => openOrFocusChatColumn(row.project_id, {name: row.patient_name});
   return jump;
 }
@@ -549,7 +554,10 @@ function chatPost(row, cs, {feed = false, cont = false} = {}) {
   }
   if (feed) {
     const patient = chatPatientChip(row);
-    if (patient) content.querySelector(".post-heading").prepend(patient);
+    if (patient) {
+      content.querySelector(".post-heading").prepend(patient);
+      content.querySelector(".post-end")?.prepend(patient.querySelector(".chat-source").cloneNode(true));
+    }
   }
   // A root with stored replies opens them in place; the toggle sits beside the detail link.
   const key = card.dataset.message;
@@ -652,6 +660,7 @@ function chatFilterLabel(key) {return CHAT_FILTERS.find(([name]) => name === key
 // The loaded window split by the selected conditions: matched (any true), undecidable (none
 // true, some null), and the deleted posts no condition covers.
 function chatFilterSplit(cs) {
+  if (!cs.filters.size) return null;
   const tests = [...cs.filters].map(chatFilterTest);
   const matched = [], undecided = [], excluded = [];
   for (const row of cs.items) {
@@ -662,9 +671,9 @@ function chatFilterSplit(cs) {
   }
   return {matched, undecided, excluded};
 }
-function chatFilteredItems(cs) {
-  if (!cs.filters.size) return cs.items;
-  const {matched, undecided} = chatFilterSplit(cs);
+function chatFilteredItems(cs, split = chatFilterSplit(cs)) {
+  if (!split) return cs.items;
+  const {matched, undecided} = split;
   if (!cs.showUndecided) return matched;
   const keep = new Set([...matched, ...undecided]);
   return cs.items.filter(row => keep.has(row));
@@ -753,11 +762,16 @@ function syncChatFilterLayout(cs, mobile) {
   els.toggle.setAttribute("aria-expanded", String(!els.bar.hidden));
   syncChatFilterBar(cs);
 }
+// An unavailable window is not an observed zero. A failed extension keeps the loaded rows.
+function chatWindowCountable(cs) {
+  return cs.loaded && (cs.items.length > 0 || (!cs.error && cs.columnState !== "no_access"));
+}
 // The bar's state and counts follow the loaded window; a condition no loaded post can decide is
 // disabled with the reason. The head shows what is applied, with a one-tap 解除.
 function syncChatFilterBar(cs) {
   const els = cs.filterEls;
   if (!els) return;
+  const countable = chatWindowCountable(cs);
   const live = cs.items.filter(row => row.body_state !== "deleted");
   const undecidable = [];
   for (const button of els.bar.querySelectorAll(".chat-filter")) {
@@ -776,16 +790,18 @@ function syncChatFilterBar(cs) {
     const on = cs.filters.has(key);
     button.setAttribute("aria-pressed", String(on));
     button.classList.toggle("active", on);
-    button.querySelector(".chat-filter-count").textContent = cs.loaded ? String(count) : "";
+    const figure = !countable ? "" : decidable ? String(count) : "—";
+    button.querySelector(".chat-filter-count").textContent = figure;
     const label = chatFilterLabel(key);
-    button.setAttribute("aria-label", cs.loaded ? `${label}　読込み済みの投稿${count}件` : label);
+    button.setAttribute("aria-label", !countable ? label : decidable
+      ? `${label}　読込み済みの投稿${count}件` : `${label}　判定できる情報がありません`);
     const shortcut = els.shortcuts.get(key);
     if (shortcut) {
       shortcut.hidden = !cs.loaded || !count && !on;
       shortcut.setAttribute("aria-pressed", String(on));
       shortcut.classList.toggle("active", on);
       shortcut.title = CHAT_FILTERS.find(([name]) => name === key)?.[4] || chatFilterLabel(key);
-      shortcut.querySelector(".chat-filter-count").textContent = String(count);
+      shortcut.querySelector(".chat-filter-count").textContent = figure;
       shortcut.setAttribute("aria-label", button.getAttribute("aria-label"));
     }
     button.disabled = !decidable && !on;
@@ -890,14 +906,13 @@ function chatGroupSub(group) {
 }
 // What the grouping summed and how to read further (#1068): the loaded window, the conditions
 // applied with what they left, and the continuations, parents and replies apart.
-function chatPatientRangeNote(cs) {
+function chatPatientRangeNote(cs, split) {
   const count = rows => {
     const roots = rows.filter(row => !row.parent_id).length;
     return `投稿${roots}件・返信${rows.length - roots}件`;
   };
   const labels = [...cs.filters].map(chatFilterLabel).join("・");
   // The matches and, when 「判定できない投稿も表示」 shows them too, the undecidable posts, counted apart.
-  const split = cs.filters.size ? chatFilterSplit(cs) : null;
   const undecided = split && cs.showUndecided && split.undecided.length ? `と、判定できない${count(split.undecided)}` : "";
   const parts = [`読込み済みの範囲（${count(cs.items)}）` +
     (split ? `のうち、絞込み「${labels}」に当たる${count(split.matched)}${undecided}` : "") + "を患者ごとにまとめています。"];
@@ -932,7 +947,7 @@ function chatPendingSource(row) {
   jump.onclick = () => openDetail(row, {opener: jump, expandOriginal: true});
   return jump;
 }
-function renderChatPatientView(cs, fragment, items) {
+function renderChatPatientView(cs, fragment, items, split) {
   // While news waits in the pill, the patients keep the order the reader last accepted: a
   // refresh never moves a card under the reader's eyes. Accepting (the pill, or the top) re-sorts.
   let groups = chatPatientGroups(items);
@@ -945,7 +960,7 @@ function renderChatPatientView(cs, fragment, items) {
   } else cs.groupOrder = groups.map(group => group.project);
   const scope = el("div", null, "chat-group-scope");
   const reading = el("details", null, "chat-group-range",
-    el("summary", `読込み済み ${cs.items.length}件　表示 ${items.length}件`), el("p", chatPatientRangeNote(cs)));
+    el("summary", `読込み済み ${cs.items.length}件　表示 ${items.length}件`), el("p", chatPatientRangeNote(cs, split)));
   scope.append(reading);
   if (held) scope.append(el("span", "並びは更新前のままです。上の帯で並べ直せます。"));
   fragment.append(scope);
@@ -1161,8 +1176,9 @@ function renderChatPosts(cs, {switched = false, top = false, extend = false} = {
   // density change builds a fresh card including its current action permissions.
   const incremental = extend && (!cs.feed || cs.feedView === "time");
   const fragment = incremental ? [] : document.createDocumentFragment();
-  const items = chatFilteredItems(cs);
-  if (cs.feed && cs.feedView === "patient") renderChatPatientView(cs, fragment, items);
+  // Grouping, counts and posts reflect a single pass over this window.
+  const split = chatFilterSplit(cs), items = chatFilteredItems(cs, split);
+  if (cs.feed && cs.feedView === "patient") renderChatPatientView(cs, fragment, items, split);
   else if (cs.feed && cs.feedView === "change") renderChatChangeView(cs, fragment, items);
   else {
     const previousCards = new Map();
@@ -1202,7 +1218,7 @@ function renderChatPosts(cs, {switched = false, top = false, extend = false} = {
   else posts.replaceChildren(fragment, status, more);
   const next = replacement?.thread;
   if (next && next !== inline && height && posts.contains(next)) next.style.minHeight = height + "px";
-  syncChatColumnTail(cs);
+  syncChatColumnTail(cs, split);
   syncChatFilterBar(cs);
   syncChatNewPill(cs);
   if (top) {cs.scrollTop = 0; cs.anchor = null; cs.seek = null;}
@@ -1258,7 +1274,7 @@ function chatPreviousWindow(cs) {
   return notice;
 }
 // Status line, the paging button and the new-posts pill reflect the column state.
-function syncChatColumnTail(cs) {
+function syncChatColumnTail(cs, split = chatFilterSplit(cs)) {
   const posts = cs.postsEl;
   if (!posts) return;
   const previous = chatPreviousWindow(cs);
@@ -1274,7 +1290,7 @@ function syncChatColumnTail(cs) {
     status.textContent = cs.feed
       ? "表示できる投稿はまだありません。収集が進むとここに並びます。"
       : cs.columnState === "no_access" ? chatNoAccessText(cs) : "この患者の保存済みの投稿はありません。";
-  } else if (cs.loaded && cs.filters.size && !chatFilteredItems(cs).length && !cs.error) {
+  } else if (cs.loaded && split && !split.matched.length && (!cs.showUndecided || !split.undecided.length) && !cs.error) {
     status.hidden = false;
     status.textContent = "この範囲で一致なし（読込み済みの投稿に、選んだ条件に当たるものはありません）。";
   } else if (!cs.error) {
@@ -1305,13 +1321,23 @@ function syncChatColumnTail(cs) {
     }
     limitNote.querySelector(".chat-post-limit-reset").disabled = busy;
   } else limitNote?.remove();
+  const tally = cs.filterEls?.tally;
+  const countable = chatWindowCountable(cs);
+  if (tally) {
+    let count = "";
+    if (countable) {
+      count = split ? `${cs.filters.size > 1 ? "いずれかに" : ""}一致 ${split.matched.length}件` : `読込み済み ${cs.items.length}件`;
+      if (split?.undecided.length) count += `\n判定できず ${split.undecided.length}件${cs.showUndecided ? "も表示" : ""}`;
+    }
+    if (tally.textContent !== count) tally.textContent = count;
+  }
   let filterNote = posts.querySelector(".chat-filter-note");
-  if (cs.filters.size && cs.loaded) {
+  if (split && countable) {
     if (!filterNote) {
       filterNote = el("div", null, "chat-filter-note", {role: "status"});
       posts.prepend(filterNote);
     }
-    const {matched, undecided, excluded} = chatFilterSplit(cs);
+    const {matched, undecided, excluded} = split;
     const labels = [...cs.filters].map(chatFilterLabel).join("・");
     const lines = [el("p", `「${labels}」${cs.filters.size > 1 ? "のいずれか" : ""}に当たる投稿${matched.length}件を、読込み済みの範囲から表示しています。`)];
     if (undecided.length) {
@@ -3020,9 +3046,10 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
   const reasons = el("p", null, "chat-filter-reasons state-note");
   reasons.hidden = true;
   const tools = el("div", null, "chat-display-options", {role: "group", "aria-label": "表示と保存"});
-  const done = el("button", "投稿に戻る", "button chat-filter-done", {type: "button"});
+  const tally = el("span", null, "chat-filter-tally", {id: "chat-tally-" + cs.key});
+  const done = el("button", "投稿に戻る", "button button-primary chat-filter-done", {type: "button", "aria-describedby": tally.id});
   filters.id = "chat-filters-" + cs.key;
-  filters.append(mainRow, moreRow, tools, reasons, done);
+  filters.append(mainRow, moreRow, tools, reasons, el("div", null, "chat-filter-actions", tally, done));
   filters.hidden = !cs.filters.size;  // opened from the header button; closed by default to keep posts dense
   const toggle = el("button", "絞込み", "chip chip-link chat-filter-toggle", {type: "button"});
   toggle.setAttribute("aria-controls", filters.id);
@@ -3082,7 +3109,7 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
       moves.push({node, next: node.nextElementSibling, patientAction});
     }
   }
-  cs.filterEls = {bar: filters, more: moreFilters, moreRow, active, activeText, reasons, quick, shortcuts, head, tools, toggle, expand, refresh, moves};
+  cs.filterEls = {bar: filters, more: moreFilters, moreRow, active, activeText, reasons, tally, quick, shortcuts, head, tools, toggle, expand, refresh, moves};
   syncChatFilterLayout(cs, mobileColumns());
   // 「前回の訪問からの変化」: the visit sheet's own read, reused inside the column. The
   // evidence posts open in the detail reader; a shared facility room never attributes
@@ -3553,7 +3580,7 @@ function syncChatRowMarks() {
 // patient search over the same patients read as the list. Rows carry the MCS ids and place
 // so same-named patients stay apart. Choosing moves focus to the chosen column's heading;
 // cancelling (閉じる, Esc, the backdrop) returns it to the button that opened the sheet.
-let chatSwitcherSheet = null, chatSwitcherSearch = 0;
+let chatSwitcherSheet = null;
 function chatSwitcherRow(label, sub, {current = false, note = null, iconName = "patients"} = {}) {
   const row = el("button", null, "chat-switcher-row" + (current ? " active" : ""), {type: "button"});
   const text = el("span", null, "chat-switcher-text", el("span", label, "chat-switcher-name"));
@@ -3563,12 +3590,111 @@ function chatSwitcherRow(label, sub, {current = false, note = null, iconName = "
   else if (note) row.append(el("span", note, "chat-switcher-stale"));
   return row;
 }
+// Search uses the directory's scoped pages, with a lifetime of its own:
+// neither selecting the chat nor asking for more should advance the sidebar.
+function chatSwitcherSearch(sheet) {
+  const actor = hc.actor, scope = hc.scope, reads = sectionRuntime({turn: 0}, "turn");
+  const active = () => chatSwitcherSheet === sheet && actor === hc.actor && scope === hc.scope && !closingSession;
+  const search = el("section", null, "chat-switcher-section", el("h3", "患者検索"));
+  const form = el("form", null, "chat-switcher-search", {role: "search"});
+  const input = el("input", null, "chat-switcher-input", {type: "search", autocomplete: "off", enterKeyHint: "search",
+    "aria-label": "患者の氏名・MCS IDで検索", placeholder: "氏名・MCS ID"});
+  const submit = el("button", "検索", "button", {type: "submit"});
+  const results = el("div", null, "chat-switcher-results");
+  const status = el("div", null, "chat-switcher-hint", {role: "status", tabIndex: -1});
+  form.append(input, submit);
+  search.append(form, status, results);
+  sheet.cancelSearch = reads.cancel;
+  let composing = false;
+  input.addEventListener("compositionstart", () => {composing = true;});
+  input.addEventListener("compositionend", () => {composing = false;});
+  input.addEventListener("input", () => {
+    reads.cancel();
+    submit.removeAttribute("aria-disabled");
+    results.replaceChildren();
+    status.textContent = "";
+  });
+  bindDirectoryArrows(search, (from, down) => {
+    if (composing) return;
+    const rows = [...results.querySelectorAll(".chat-switcher-row")];
+    if (from === status || from === input) return down ? rows[0] : from === status ? input : null;
+    const index = rows.indexOf(from);
+    if (index >= 0) return !index && !down ? input : rows[index + (down ? 1 : -1)];
+  });
+  async function load(partial = false) {
+    if (composing || !active() || submit.getAttribute("aria-disabled") === "true") return;
+    const q = input.value.trim();
+    const {signal, current} = reads.begin(() => active() && input.value.trim() === q);
+    results.replaceChildren();
+    if (!q) {status.textContent = "氏名かMCS IDを入れてください。"; input.focus(); return;}
+    const params = scopeParams(partial ? {q, partial_id: 1} : {q});
+    const matches = el("div", null, "chat-switcher-matches"), feedback = el("div");
+    const more = el("button", "患者をさらに表示", "load-more");
+    let cursor = null;
+    async function read() {
+      const page = await api("patients", {...params, cursor}, {signal});
+      if (!Array.isArray(page?.items)) throw new Error("患者一覧の応答を読み取れませんでした。");
+      return page;
+    }
+    function append(page) {
+      const added = page.items.filter(visibleChannel).map(row => {
+        const key = chatKey(row.project_id);
+        const button = chatSwitcherRow(patientTitle(row), chatSubIds(row),
+          {current: key === chatWorkspace.activeKey, note: chatWorkspace.columns.includes(key) ? "開いている" : null});
+        button.onclick = () => {
+          if (!current() || !visibleChannel(row) || !matches.contains(button)) return;
+          closeChatSwitcher();
+          return openOrFocusChatColumn(row.project_id, {name: patientTitle(row)});
+        };
+        return button;
+      });
+      matches.append(...added);
+      cursor = page.next_cursor;
+      more.hidden = !cursor;
+      const count = matches.children.length;
+      status.textContent = (partial ? "ID部分一致 · " : "") + (count || cursor
+        ? count + "件表示" + (cursor ? "（続きあり）" : "") : "該当する患者はいません。");
+      if (!count && !cursor && !partial && hasIdTerm(q)) {
+        const retry = el("button", "IDの一部で探す", "text-button", {type: "button"});
+        retry.onclick = () => current() && load(true);
+        status.append(retry);
+      }
+      return added[0] || (cursor ? more : status);
+    }
+    submit.setAttribute("aria-disabled", "true");
+    status.textContent = "検索しています…";
+    status.focus({preventScroll: true});
+    try {
+      const page = await read();
+      if (!current()) return;
+      append(page);
+      results.append(matches, feedback, more);
+      listContinuation({more, feedback, valid: current}, read, append, "続きの患者を検索できませんでした。");
+    } catch (error) {
+      if (!current()) return;
+      status.replaceChildren(readProblem("患者を検索できませんでした。", error, () => current() && load(partial)));
+    } finally {
+      if (current()) {
+        submit.removeAttribute("aria-disabled");
+        if (document.activeElement === status) search.scrollIntoView({block: "start", inline: "nearest"});
+      }
+    }
+  }
+  form.onsubmit = event => {event?.preventDefault?.(); return load();};
+  return search;
+}
 function openChatSwitcher() {
   if (chatSwitcherSheet) {closeChatSwitcher(); return;}
   const opener = document.activeElement;
   const sheet = el("div", null, "chat-switcher", {id: "chat-switcher"});
   const panel = el("div", null, "chat-switcher-panel", {role: "dialog", "aria-label": "患者を切り替える"});
-  panel.append(el("h2", "チャットの表示を切り替える", "chat-switcher-title"));
+  const search = chatSwitcherSearch(sheet), input = search.querySelector("input");
+  const jump = el("button", "患者検索", "text-button", {type: "button"}, icon("search"));
+  jump.onclick = () => {
+    input.focus({preventScroll: true});
+    search.scrollIntoView({block: "start", inline: "nearest"});
+  };
+  panel.append(el("div", null, "chat-switcher-head", el("h2", "チャットの切り替え", "chat-switcher-title"), jump));
   const body = el("div", null, "chat-switcher-list");
   const choose = key => {
     closeChatSwitcher();
@@ -3594,50 +3720,6 @@ function openChatSwitcher() {
     open.append(row);
   }
   body.append(open);
-  // Search: the patients route with the screen's scope, rows filtered to visible channels.
-  const search = el("section", null, "chat-switcher-section", el("h3", "患者検索"));
-  const form = el("form", null, "chat-switcher-search", {role: "search"});
-  const input = el("input", null, "chat-switcher-input", {type: "search", "aria-label": "患者の氏名・MCS IDで検索", placeholder: "氏名・MCS ID"});
-  const submit = el("button", "検索", "button", {type: "submit"});
-  form.append(input, submit);
-  const results = el("div", null, "chat-switcher-results");
-  const status = el("p", null, "chat-switcher-hint", {role: "status"});
-  // A different query must never leave the previous patient's button available, even
-  // when an earlier read finishes after the search field was cleared.
-  function resetSearch() {
-    chatSwitcherSearch++;
-    results.replaceChildren();
-    status.textContent = "";
-  }
-  input.addEventListener("input", resetSearch);
-  form.onsubmit = async event => {
-    event?.preventDefault?.();
-    resetSearch();
-    const q = input.value.trim();
-    if (!q) {status.textContent = "氏名かMCS IDを入れてください。"; return;}
-    const request = chatSwitcherSearch;
-    status.textContent = "検索しています…";
-    try {
-      const page = await api("patients", scopeParams({q}));
-      if (request !== chatSwitcherSearch || chatSwitcherSheet !== sheet) return;
-      const rows = (Array.isArray(page?.items) ? page.items : []).filter(visibleChannel);
-      results.replaceChildren(...rows.map(row => {
-        const key = chatKey(row.project_id);
-        const button = chatSwitcherRow(patientTitle(row), chatSubIds(row),
-          {current: key === chatWorkspace.activeKey, note: chatWorkspace.columns.includes(key) ? "開いている" : null});
-        button.onclick = () => {
-          closeChatSwitcher();
-          openOrFocusChatColumn(row.project_id, {name: patientTitle(row)});
-        };
-        return button;
-      }));
-      status.textContent = rows.length ? `${rows.length}${page.next_cursor ? "件以上" : "件"}見つかりました。` : "該当する患者はいません。";
-    } catch (error) {
-      if (request !== chatSwitcherSearch || chatSwitcherSheet !== sheet) return;
-      status.replaceChildren(readProblem("患者を検索できませんでした。", error, () => form.onsubmit()));
-    }
-  };
-  search.append(form, status, results);
   body.append(search);
   panel.append(body);
   const close = el("button", "閉じる", "button chat-switcher-close", {type: "button"});
@@ -3646,7 +3728,7 @@ function openChatSwitcher() {
   sheet.append(panel);
   sheet.addEventListener("click", event => {if (event.target === sheet) closeChatSwitcher();});
   sheet.addEventListener("keydown", event => {
-    if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+    if (event.key !== "Escape" || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
     event.preventDefault?.();
     closeChatSwitcher();
   });
@@ -3654,12 +3736,20 @@ function openChatSwitcher() {
   setModal(panel, true);
   sheet.opener = opener;
   chatSwitcherSheet = sheet;
-  body.querySelector(".active")?.focus({preventScroll: true});
+  sheet.viewport = watchVisibleArea(area => {
+    sheet.style.paddingBlock = area ? `${area.top}px ${area.bottom}px` : "";
+    if (area && document.activeElement === input) input.scrollIntoView({block: "nearest", inline: "nearest"});
+  });
+  const current = body.querySelector(".active") || all;
+  current.focus({preventScroll: true});
+  current.scrollIntoView({block: "nearest", inline: "nearest"});
 }
 function closeChatSwitcher() {
   const sheet = chatSwitcherSheet;
   if (!sheet) return;
   chatSwitcherSheet = null;
+  sheet.cancelSearch();
+  sheet.viewport?.abort();
   setModal(sheet.querySelector(".chat-switcher-panel"), false);
   const opener = sheet.opener;
   sheet.remove();

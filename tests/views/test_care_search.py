@@ -1,0 +1,358 @@
+"""Synthetic end-to-end checks of the grouped search read. No HTTP server or platform services."""
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
+from email.message import Message
+import json
+from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+from urllib.parse import quote
+
+import care_search
+import homecare_links
+import homecare_messages
+import homecare_notifications
+import homecare_tasks
+import homecare_testkit as kit
+from inference_version import CURRENT_VERSION, VERSION_KEY
+import ledger
+import local_chat_search
+import local_chat_view
+import mcs_local_chat as chat
+import patient_context_view
+import periodic_summary_view
+import pharmacy_prescriptions
+from project_metadata_contract import ARTIFACT_KIND, normalize_rows
+from rx_testkit import line
+
+
+class RankingTest(unittest.TestCase):
+    def test_score_then_date_then_input_order_or_explicit_latest(self):
+        def order(newest):
+            found = care_search.Results("Ａbc", limit=2, newest=newest)
+            for title, date in (("ABCの続き", "2026-12-21"), ("ABC", "2026-12-20"),
+                                ("先頭abc", "2026-12-23"), ("abc", "2026-12-20")):
+                found.add("tasks", title=title, at=date)
+            data = found.response()
+            self.assertEqual(data["groups"], [{"source": "tasks", "count": 4, "more": True}])
+            return [row["title"] for row in data["items"]]
+
+        self.assertEqual(order(False), ["ABC", "abc"])
+        self.assertEqual(order(True), ["先頭abc", "ABCの続き"])
+
+    def test_identity_readings_and_exact_ids_are_distinct_from_post_text(self):
+        self.assertIsNone(care_search.Query("２").match("架空", "", ids=(12,)))
+        self.assertEqual(care_search.Query("１２").match("架空", "", ids=(12,))[1], "id")
+        self.assertIsNone(care_search.Query("ひだり").match("", "ヒダリ"))
+        query = care_search.Query("ひだり  てすと ひだり")
+        self.assertIsNotNone(query.match("テスト　ヒダリ", "", identity=True))
+        self.assertIsNone(query.match("テスト", "", identity=True))
+        self.assertIsNotNone(care_search.Query("ﾊﾟﾀｰﾝ １２").match("", "資料１２とパターン"))
+        self.assertIsNone(care_search.Query("架空 左").match_detail("左", "架空単位", "架空 左"))
+        self.assertIsNone(care_search.Query("かくう ひだり").match_detail("かくう", "", "架空 左", "カクウヒダリ"))
+        self.assertIsNotNone(care_search.Query("架空 左 測定").match_detail("測定", "架空単位", "架空 左"))
+
+
+def _snapshot(directory):
+    live = directory / "source.db"
+    with closing(ledger.Ledger(str(live))) as store, store.db as db:
+        for pid, mid, label in ((101, 111, "左"), (102, 112, "右"), (103, 113, "退室")):
+            db.execute("INSERT INTO patients(project_id,patient_name,fetch_state) VALUES(?,?,'complete')",
+                       (pid, "架空 " + label))
+            db.execute("INSERT INTO messages(message_id,project_id,sender_id,sender_name,posted_at_ts,"
+                       "body_text,body_state,content_hash,first_seen) VALUES(?,?,7,'見本職員',1000,?,'full',?,1000)",
+                       (mid, pid, label + "見本の投稿", "ab" * 32))
+            db.execute("INSERT INTO requests(project_id,source_message_id,source_hash,title,status,revision,"
+                       "created_at,updated_at) VALUES(?,?,?,?,'open',1,1000,1000)",
+                       (pid, mid, "ab" * 32, label + "見本の依頼"))
+            db.execute("INSERT INTO followup_items(item_id,source_key,kind,project_id,message_id,priority,"
+                       "first_seen_at,last_seen_at,opened_at) VALUES(?,?,?,?,?,3,1,1,1)",
+                       (f"{mid:032x}", f"urgent:{mid}", "urgent", pid, mid))
+            db.execute("INSERT INTO attachments(message_id,name,local_path) VALUES(?,?,?)",
+                       (mid, label + "見本資料.pdf", "非公開の保管先"))
+        db.execute("UPDATE patients SET fetch_reason='access_revoked' WHERE project_id=103")
+        db.execute("UPDATE patients SET project_type='medical', karte_id=21 WHERE project_id=101")
+        db.execute("INSERT INTO messages(message_id,project_id,sender_id,sender_name,posted_at_ts,body_text,"
+                   "body_state,content_hash,first_seen) VALUES(210,101,7,'見本職員',1011,'削除見本','deleted',?,1000)",
+                   ("bc" * 32,))
+        db.execute("INSERT INTO attachments(message_id,name) VALUES(210,'削除見本.pdf')")
+        for mid, pid, state, label in ((211, 101, "full", "合成疾患甲"), (212, 102, "full", "合成疾患乙"),
+                                        (213, 103, "full", "合成疾患丙"), (214, 101, "deleted", "合成疾患丁"),
+                                        (215, 101, "full", "合成疾患戊")):
+            body = "病名: " + label
+            digest = f"{mid:064x}"
+            db.execute("INSERT INTO messages(message_id,project_id,sender_id,sender_name,posted_at_ts,body_text,"
+                       "body_state,content_hash,first_seen) VALUES(?,?,7,'架空',1020,?,?,?,1000)",
+                       (mid, pid, body, state, digest))
+            store.artifact_add_tx(
+                "extract_v1", json.dumps({"patient_context": local_chat_view.extract_context(body)}),
+                project_id=pid, message_id=mid,
+                meta={"hash": digest if mid != 215 else "ab" * 32, VERSION_KEY: CURRENT_VERSION})
+        db.execute("UPDATE patients SET project_type='medical', karte_id=22 WHERE project_id=102")
+        definition = {"lab_test_item": {"id": 55, "name": "合成測定", "unit": "架空単位"}}
+        base = {"contract": "project-metadata/1", "scope": "karte", "entity_id": 21,
+                "complete": True, "reason": None, "http_status": None, "attempted_at": 1000}
+        pin = store.artifact_add_tx(ARTIFACT_KIND, json.dumps({
+            **base, "dataset": "observation_items", "item_id": None,
+            "rows": normalize_rows("observation_items", [definition]), "definition": None}), project_id=101)
+        day = datetime(2026, 10, 7, tzinfo=timezone(timedelta(hours=9)))
+        values = [{"observation_issued_at": (day - timedelta(hours=i)).isoformat(), "scalar": 70001 + i}
+                  for i in range(407)]
+        store.artifact_add_tx(ARTIFACT_KIND, json.dumps({
+            **base, "dataset": "observation_values", "item_id": 55,
+            "rows": normalize_rows("observation_values", values), "definition": definition,
+            "definition_source": "observation_items", "definition_source_artifact_id": pin}), project_id=101)
+        db.execute("UPDATE patients SET karte_summary_failed_at=8011 WHERE project_id=101")
+        for project, karte, text in ((101, 21, "初回の連携文"), (101, 21, "最後に取得した連携文"),
+                                     (102, 22, "前の連携文"), (102, 23, "別カルテの連携文")):
+            store.artifact_add_tx("karte_summary", json.dumps({"comment": text, "empty": False}),
+                                  project_id=project, meta={"karte_id": karte})
+        for key, pid, mids, note, state in (
+                ("shown", 101, [111], "有効なシグナル文", "open"),
+                ("deleted", 101, [210, 111], "削除したシグナル文", "open"),
+                ("foreign", 101, [112], "別ルームのシグナル文", "open"),
+                ("revoked", 103, [113], "退室したシグナル文", "open"),
+                ("closed", 102, [112], "旧シグナル文", "open"),
+                ("closed", 102, [112], "解消済みシグナル文", "resolved")):
+            store.artifact_add_tx("signal_v1", json.dumps({
+                "project_id": pid, "state": state, "type": "request_overdue", "evidence": {"message_ids": mids},
+                "detected_at": 1050, "note": note}), project_id=pid, meta={"key": key})
+    return ledger.publish_snapshot(str(live), str(directory / "snapshots"))
+
+
+class SearchReadTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temp = TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        root = Path(temp.name)
+        cls.snapshot = _snapshot(root)
+        cls.database = root / "homecare.db"
+        with closing(kit.connect(cls.database)) as db:
+            cls.actor = kit.first_staff(db, name="架空 管理")["staff_id"]
+            sender = kit.staff(db, cls.actor, name="架空 担当")["staff_id"]
+            cls.other = kit.staff(db, cls.actor, name="架空 第三者")["staff_id"]
+            cls.left = kit.patient(db, cls.actor, name="架空 左", kana="カクウ ヒダリ", address="左見本町")["patient_id"]
+            right = kit.patient(db, cls.actor, name="架空 右", kana="カクウ ミギ", address="右見本町")["patient_id"]
+            for patient, project in ((cls.left, 101), (right, 102)):
+                homecare_links.link(db, patient, project, actor=cls.actor, reason="合成試験")
+            dm = homecare_messages.create(db, {"channel": "direct", "title": "個別の合成記録",
+                                              "body": "見本の共有", "mentions": [sender]}, actor=cls.actor)
+            cls.thread = dm["message_id"]
+            homecare_messages.create(db, {"parent_id": cls.thread, "body": "見本の返信"}, actor=sender)
+            homecare_messages.create(db, {"patient_id": cls.left, "channel": "patient",
+                                          "body": "見本の診療連絡"}, actor=sender)
+            task = homecare_tasks.create(db, {"patient_id": right, "title": "右見本", "checklist": ["右見本の手順"]},
+                                         actor=sender)
+            homecare_tasks.comment(db, task["task_id"], "右見本の追記", actor=cls.actor)
+            pharmacy_prescriptions.create(db, {"patient_id": cls.left, "issued_on": "2026-11-08",
+                                               "institution": "架空処方元",
+                                               "lines": [line("合成薬A", days=7), line("合成薬B", days=7)]},
+                                          actor=cls.actor)
+            with db:
+                db.execute("BEGIN")
+                for pid, mid, title in ((101, 111, "左見本"), (101, 210, "削除見本"), (103, 113, "退室見本")):
+                    homecare_notifications.emit_tx(
+                        db, recipients=[cls.actor], category="mcs_post", title=title + "通知",
+                        entity_type="mcs_message", entity_id=mid, project_id=pid, mcs_message_id=mid,
+                        dedupe_key=f"synthetic-{mid}")
+
+    def setUp(self):
+        self.server = SimpleNamespace(snapshot=self.snapshot, homecare=self.database, homecare_registry=kit.REGISTRY,
+                                      tailnet_host="synthetic.invalid", read_only=False, allowed=None)
+        self.enterContext(patch.object(local_chat_view, "_settings", return_value=({"attachment_ocr": {"enabled": False}}, "test")))
+        self.enterContext(patch.object(local_chat_view, "drug_search", return_value={"items": [], "source": "none"}))
+        self.enterContext(patch.object(periodic_summary_view, "enabled", return_value=True))
+
+    def read(self, text="見本", query="group=all", *, actor=None, headers=None, logged=True, status=200):
+        answers = []
+        self.audit = []
+        handler = chat.ChatHandler.__new__(chat.ChatHandler)
+        handler.server = self.server
+        handler.user = {"staff_id": actor or self.actor} if self.server.tailnet_host else None
+        handler._error = handler._json = lambda code, data: answers.append((code, data))
+        handler._audit = lambda *args, **kw: self.audit.append(kw) or logged
+        handler.headers = Message()
+        for value in [quote(text)] if headers is None else headers:
+            handler.headers[local_chat_search.HEADER] = value
+        handler._mcs("search-all", query)
+        self.assertEqual(len(answers), 1)
+        self.assertEqual(answers[0][0], status)
+        return answers[0][1]
+
+    def test_only_visible_sources_and_ids_are_returned_or_logged(self):
+        result = self.read()
+        self.assertEqual(result["missing"], [])
+        self.assertEqual({group["source"]: group["problem"] for group in result["groups"] if group.get("problem")},
+                         {"registered": "incomplete", "drugs": "unavailable", "background": "incomplete",
+                          "measurements": "incomplete",
+                          "handoffs": "incomplete", "signals": "incomplete"})
+        self.assertTrue({"chat", "profiles", "messages", "tasks", "notifications", "requests", "attachments"}
+                        <= {item["source"] for item in result["items"]})
+        self.assertIn("左見本通知", str(result))
+        for hidden in ("退室", "削除見本", "非公開の保管先", "login", "snapshot_json"):
+            self.assertNotIn(hidden, str(result))
+        self.assertNotIn("query", result)
+        self.assertEqual(len(self.audit), 1)
+        self.assertEqual(set(self.audit[0]["patients"]), {101, 102})
+        self.assertTrue(self.audit[0]["query"])
+        self.assertNotIn("見本", str(self.audit))
+        self.assertEqual(self.read(logged=False, status=503), "access_log_unavailable")
+
+    def test_current_handoffs_and_open_signals_recheck_all_references(self):
+        for source, term, text in (("handoffs", "連携文", "最後に取得した連携文"),
+                                   ("signals", "シグナル文", "有効なシグナル文")):
+            for group in ("all", source):
+                result = self.read(term, "group=" + group)
+                self.assertEqual([(r["project_id"], r["excerpt"]) for r in result["items"]], [(101, text)])
+                row = result["items"][0]
+                self.assertEqual(row["source"], source)
+                if source == "signals":
+                    self.assertEqual(row["message_id"], 111)
+                else:
+                    self.assertTrue(row["last_obtained"])
+        self.server.allowed = {102}
+        for term in ("連携文", "シグナル文"):
+            self.assertEqual(self.read(term)["items"], [])
+
+    def test_background_reuse_never_skips_scope_post_or_settings_checks(self):
+        def hits(term="合成疾患"):
+            return [(r["project_id"], r["message_id"]) for r in self.read(term, "group=background")["items"]]
+
+        with patch.object(local_chat_view, "_settings", return_value=({"search_fixture": 1}, "test")), \
+                patch.object(patient_context_view, "evidence", wraps=patient_context_view.evidence) as read:
+            self.assertEqual(hits(), [(101, 211), (102, 212)])
+            self.assertEqual(read.call_count, 2)
+            self.assertEqual(hits("架空 左"), [])
+            self.assertEqual(hits("左 合成疾患甲"), [(101, 211)])
+            self.server.allowed = {102}
+            self.assertEqual(hits(), [(102, 212)])
+            with patch("care_search_view.SnapshotSearch.visible_post", return_value=False):
+                self.assertEqual(hits(), [])
+            self.assertEqual(read.call_count, 2)
+            with patch.object(local_chat_view, "_settings", return_value=({"search_fixture": 2}, "test")):
+                self.assertEqual(hits(), [(102, 212)])
+            self.assertEqual(read.call_count, 3)
+        with patch.object(local_chat_view, "_settings", return_value=(None, "missing")):
+            result = self.read("合成疾患", "group=background")
+        self.assertFalse(result["items"])
+        self.assertEqual(result["groups"][0]["problem"], "unavailable")
+
+    def test_measurements_require_supported_patient_source_and_unambiguous_correction(self):
+        self.server.allowed = {101}
+        row = {"project_id": 101, "message_id": 111, "state": "observed", "subject": "patient",
+               "verification": "quote_supported", "kind": "vital", "key": "sbp", "unit": "mmHg",
+               "measured_on": "2026-10-02", "posted_at": "2026-10-03T06:32:00+09:00", "value": 132}
+        rows = [row, {**row, "value": 118, "state": "history"}, {**row, "subject": "family"},
+                {**row, "message_id": 210}, {**row, "verification": "unsupported"}, {**row, "project_id": 102}]
+        raw = {"coverage": {"reader_state": "bounded", "scope_state": "observed"}, "records": rows}
+        with patch("measurement_reader.patient_scope_valid", return_value=True), \
+                patch("measurement_reader.read_measurements", return_value=raw), \
+                patch.object(local_chat_view, "_settings", return_value=({"search_fixture": 3}, "test")):
+            result = self.read("収縮期血圧")
+            self.assertEqual([(r["message_id"], r["excerpt"], r["historical"]) for r in result["items"]], [
+                (111, "132 mmHg 2026-10-02", False), (111, "118 mmHg 2026-10-02", True)])
+            self.assertEqual(self.read("架空 左", "group=measurements")["items"], [])
+            self.assertEqual(len(self.read("血圧 118", "group=measurements")["items"]), 1)
+            raw["coverage"]["correction_candidates"] = 1
+            with patch.object(local_chat_view, "_settings", return_value=({"search_fixture": 4}, "test")):
+                held = self.read("血圧", "group=measurements")
+            self.assertFalse(held["items"])
+            self.assertEqual(held["groups"][0]["problem"], "incomplete")
+
+    def test_registered_match_opens_the_authorized_page_only(self):
+        hit, = self.read("合成測定 70216", "group=registered")["items"]
+        self.assertEqual((hit["project_id"], hit["dataset"], hit["dataset_index"], hit["row_index"]),
+                         (101, "observation_values", 2, 215))
+        self.assertFalse(self.read("架空 左", "group=registered")["items"])
+        self.assertNotIn("lab_test_item", str(hit))
+
+        def page(target="", allowed=None, route="registered"):
+            with patch("mcs_util.config_read_state", return_value=({}, "missing")):
+                return chat.response(self.snapshot, allowed, route, "project=101" + target)
+
+        full = page()
+        self.assertNotIn("row_start", full)
+        self.assertEqual(len(full["datasets"][2]["rows"]), 200)
+        for row, start, length in ((0, 0, 200), (199, 0, 200), (200, 200, 200), (215, 200, 200),
+                                    (399, 200, 200), (400, 400, 7), (406, 400, 7)):
+            part = page("&registered_at=2." + str(row), {101})
+            self.assertEqual((part["dataset_index"], part["row_start"]), (2, start))
+            record, = part["datasets"]
+            self.assertEqual((record["rows_total"], len(record["rows"])), (407, length))
+            self.assertEqual(record["rows"][row - start]["scalar"], 70001 + row)
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            page("&registered_at=2.215", {102})
+        for invalid in ("", "0", "2.407", "9.0", "0.0.1", "-1.0", "0.-1", "0.２", "0.1000000000",
+                        "0.3&registered_at=2.8"):
+            with self.assertRaises(ValueError):
+                page("&registered_at=" + invalid)
+        with self.assertRaisesRegex(ValueError, "bad_arguments"):
+            page("&registered_at=2.2", route="counts")
+
+    def test_scope_actor_and_channel_are_all_required(self):
+        thread = self.read("返信", "group=messages")["items"]
+        self.assertEqual([item["root_id"] for item in thread], [self.thread])
+        self.assertEqual(self.read("返信", actor=self.other)["items"], [])
+        self.assertNotIn("共有", str(self.read(actor=self.other)))
+        self.assertEqual(self.read(query=f"group=messages&actor={self.other}", status=400), "actor_required")
+        self.read(query=f"group=all&scope=mine&actor={self.other}", status=400)
+        scoped = self.read(query=f"group=all&scope=person:{self.left}")
+        self.assertIn("診療連絡", str(scoped))
+        for hidden in ("右見本", "見本の返信", "見本の共有"):
+            self.assertNotIn(hidden, str(scoped))
+        self.server.allowed = {102}
+        self.assertEqual(self.read("左")["items"], [])
+        self.assertEqual(self.read("合成薬")["items"], [])
+        self.assertEqual(self.read("手順", "group=tasks")["items"][0]["title"], "右見本")
+        self.assertEqual(self.read("追記", "group=tasks")["items"][0]["kind"], "comment")
+
+    def test_prescription_once_and_name_only_hides_private_profile_fields(self):
+        hits = self.read("ひだり 合成薬")["items"]
+        self.assertEqual([row["source"] for row in hits], ["prescriptions"])
+        self.assertTrue(all(drug in hits[0]["title"] for drug in ("合成薬A", "合成薬B")))
+        patients = self.read("かくう　ひだり")
+        self.assertEqual(patients["items"][0]["source"], "patients")
+        self.assertNotIn("左見本町", str(patients))
+        self.assertIn("左見本町", str(self.read("見本町", "group=profiles")))
+
+    def test_read_only_and_unselected_operator_never_obtain_restricted_groups(self):
+        self.server.read_only = True
+        with patch.object(local_chat_search.hc, "directory_snapshot", side_effect=AssertionError):
+            found = self.read()
+            self.assertIn("chat", {g["source"] for g in found["groups"]})
+            self.assertFalse({"patients", "requests", "tasks", "messages"} & {g["source"] for g in found["groups"]})
+            self.read(query="group=messages", status=400)
+        self.server.read_only = False
+        self.server.tailnet_host = None
+        found = self.read()
+        self.assertTrue(found["operator_required"])
+        self.assertFalse({"tasks", "messages", "notifications", "files"} & {g["source"] for g in found["groups"]})
+        self.assertIn("見本の返信", str(self.read(query=f"group=messages&actor={self.actor}")))
+        self.read(query=f"group=messages&scope=mine&actor={self.actor}", status=400)
+
+    def test_partial_reads_and_legacy_clients(self):
+        with patch.object(local_chat_search.hc, "directory_snapshot", side_effect=sqlite3.OperationalError):
+            result = self.read()
+            self.assertEqual(result["missing"], ["ledger"])
+            self.assertIn("見本の投稿", str(result))
+        legacy = self.read(headers=[], query="q=" + quote("見本の投稿"))
+        self.assertEqual([row["source"] for row in legacy["items"]], ["chat", "chat"])
+        self.server.snapshot = None
+        result = self.read()
+        self.assertEqual(result["missing"], ["snapshot"])
+        self.assertIn("見本の返信", str(result))
+        self.assertNotIn("左見本通知", str(result))
+        self.assertEqual(next(g["problem"] for g in result["groups"] if g["source"] == "notifications"), "incomplete")
+
+    def test_ambiguous_or_invalid_request_is_not_a_wider_read(self):
+        for params in ("", "group=unknown", "group=all&q=x", "group=all&group=messages", "group=all&scope=",
+                       "group=chat&order=unsafe", "group=messages&limit=101", "group=all&actor=1&actor=1"):
+            with self.subTest(params=params):
+                self.read(query=params, status=400)
+        for headers in (["%"], ["%FF"], [""], ["%00"], ["%20%20"], ["a", "b"], ["a" * 501]):
+            with self.subTest(headers=headers):
+                self.read(headers=headers, status=400)

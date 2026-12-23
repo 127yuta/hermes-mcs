@@ -1,0 +1,125 @@
+"""Read displayable pharmacy records for the care-board search, within the supplied patient scope."""
+from functools import partial
+from itertools import groupby
+import json
+
+import pharmacy_coverages
+import pharmacy_records_reports as reports
+
+
+def providers(search):
+    """Bind only the record collections of an enabled pharmacy module."""
+    sources = {name: partial(producer, search) for name, producer in (
+        ("prescriptions", _prescriptions), ("records", _records), ("plans", _plans),
+        ("reports", _reports), ("cooperation", _cooperation), ("work", _work), ("coverage", _coverage))}
+    if not search.filtered:
+        sources["adopted"] = partial(_adopted, search)
+    return sources
+
+
+def _adopted(search):
+    for row in search.rows("SELECT adopted_id,name,drug_code,adopted_at FROM pharmacy_adopted_drugs "
+                           "WHERE removed_at IS NULL ORDER BY adopted_id"):
+        search.results.add("adopted", title=row["name"], text=row["drug_code"], at=row["adopted_at"],
+                           adopted_id=row["adopted_id"])
+
+
+def _coverage(search):
+    for row in search.patient_rows("pharmacy_patient_coverages", "x.kind,x.care_level,x.started_on,x.ended_on,"
+                                   "x.confirmed_on,x.cert_valid_until,x.confirmed_method,x.note"):
+        search.patient_item("coverage", row, pharmacy_coverages.KINDS.get(row["kind"], "保険の記録"),
+                            row["care_level"], row["started_on"], row["ended_on"], row["cert_valid_until"],
+                            pharmacy_coverages.METHODS.get(row["confirmed_method"]), row["note"],
+                            at=row["confirmed_on"] or row["started_on"], ended_on=row["ended_on"])
+
+
+def _prescriptions(search):
+    # A prescription is one result even when two drugs or multiple lines match. Never emit the
+    # stored instructions or dosage JSON as a user-facing direction.
+    rows = search.patient_rows(
+        "pharmacy_prescriptions", "x.prescription_id, x.issued_on, x.institution, x.department, x.prescriber, "
+        "x.note, x.voided_at, l.drug_name, l.drug_code, l.usage, l.comment, l.started_on, l.ended_on",
+        join="LEFT JOIN pharmacy_prescription_lines l USING(prescription_id)",
+        order="x.prescription_id DESC,l.position")
+    for key, lines in groupby(rows, key=lambda row: row["prescription_id"]):
+        entries = list(lines)
+        first = entries[0]
+        parts = [first[k] for k in ("issued_on", "institution", "department", "prescriber", "note")]
+        for line in entries:
+            parts.extend(line[k] for k in ("drug_name", "drug_code", "usage", "comment", "started_on", "ended_on"))
+        title = "・".join(dict.fromkeys(row["drug_name"] for row in entries if row["drug_name"]))
+        voided = first["voided_at"] is not None
+        search.patient_item("prescriptions", first, (title[:78] + "…" if len(title) > 78 else title) or "処方",
+                            *parts, at=first["issued_on"], prescription_id=key, voided=voided)
+
+
+def _records(search):
+    columns = ", ".join(f"x.{key}" for key in reports.RECORD_FIELDS)
+    for row in search.patient_rows("pharmacy_visit_records", "x.record_id,x.visit_id,x.status,v.visit_date," + columns,
+                                   join="JOIN visits v ON v.visit_id=x.visit_id AND v.patient_id=x.patient_id"):
+        search.patient_item("records", row, "訪問記録", row["visit_date"], *(row[k] for k in reports.RECORD_FIELDS),
+                            at=row["visit_date"], visit_id=row["visit_id"], record_id=row["record_id"],
+                            status=row["status"])
+
+
+def _reports(search):
+    for row in search.patient_rows("pharmacy_reports", "x.report_id,x.recipient,x.status,x.provided_note,"
+                                   "x.snapshot_json,x.created_at",
+                                   join="JOIN pharmacy_visit_records r ON r.record_id=x.record_id "
+                                        "AND r.patient_id=x.patient_id"):
+        try:
+            saved = json.loads(row["snapshot_json"])
+            if not isinstance(saved, dict):
+                raise ValueError
+        except (TypeError, ValueError, RecursionError):
+            search.results.problem("reports", "incomplete")
+            continue
+        search.patient_item("reports", row, "訪問結果の報告", row["recipient"], row["provided_note"],
+                            *(saved.get(k) for k in reports.RECORD_FIELDS), at=row["created_at"],
+                            status=row["status"], report_id=row["report_id"])
+
+
+def _plans(search):
+    for row in search.patient_rows("pharmacy_care_plans", "x.plan_id,x.disease,x.policy,x.instructed_by,"
+                                   "x.instruction_note,x.consent_note,x.management,x.guidance,x.frequency,"
+                                   "x.valid_from,x.status,x.created_at"):
+        search.patient_item("plans", row, "薬学的管理指導計画", row["disease"], row["policy"], row["instructed_by"],
+                            row["instruction_note"], row["consent_note"], row["management"], row["guidance"],
+                            row["frequency"], at=row["valid_from"] or row["created_at"],
+                            plan_id=row["plan_id"], status=row["status"])
+
+
+def _work(search):
+    for row in search.patient_rows("pharmacy_work_items", "x.work_item_id,x.title,x.blocked_reason,x.due_date,"
+                                   "x.status,x.updated_at", join="JOIN pharmacy_visit_episodes e "
+                                   "ON e.episode_id=x.episode_id AND e.patient_id=x.patient_id"):
+        search.patient_item("work", row, row["title"], row["blocked_reason"], row["due_date"],
+                            at=row["updated_at"], work_item_id=row["work_item_id"], status=row["status"])
+
+
+def _cooperation(search):
+    # Use the reviewed ledger entries, never raw imported bodies, pending matches or settlement details.
+    for row in search.patient_rows("pharmacy_cooperation_patient_profiles", "x.primary_doctor_name,"
+                                   "x.primary_doctor_institution,x.visit_frequency,x.plan_summary,"
+                                   "x.medication_history_summary,x.medication_management_note,x.visit_caution,"
+                                   "x.updated_at"):
+        search.patient_item("cooperation", row, "連携先との共有事項", row["primary_doctor_name"],
+                            row["primary_doctor_institution"], row["visit_frequency"], row["plan_summary"],
+                            row["medication_history_summary"], row["medication_management_note"],
+                            row["visit_caution"], at=row["updated_at"])
+    for row in search.patient_rows("pharmacy_cooperation_cases", "x.case_id,x.status,x.reason,x.request_details,"
+                                   "x.visitor_name,x.report_summary,x.note,x.requested_at,x.mcs_project_id"):
+        project = row["mcs_project_id"]
+        if project is not None and search.projects is not None and project not in search.projects:
+            continue
+        search.patient_item("cooperation", row, "連携依頼", row["reason"], row["request_details"], row["visitor_name"],
+                            row["report_summary"], row["note"], at=row["requested_at"], case_id=row["case_id"],
+                            project_id=project, status=row["status"])
+    for row in search.patient_rows("pharmacy_cooperation_direct_contacts", "x.subject,x.receiver_name,"
+                                   "x.caller_detail,x.response_detail,x.note,x.received_at"):
+        search.patient_item("cooperation", row, row["subject"] or "直接の連絡", row["receiver_name"],
+                            row["caller_detail"], row["response_detail"], row["note"], at=row["received_at"])
+    for row in search.patient_rows("pharmacy_cooperation_incidents", "x.occurred_at,x.scene,x.summary,x.response,"
+                                   "x.patient_impact,x.cause,x.prevention"):
+        search.patient_item("cooperation", row, "インシデント", row["scene"], row["summary"], row["patient_impact"],
+                            row["response"], row["cause"], row["prevention"], at=row["occurred_at"])

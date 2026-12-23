@@ -166,6 +166,33 @@ async function checkPatientDirectory() {
   assert.match(content(visible()[3]), /MCS ID 104[\s\S]*患者情報/);
   assert.equal(list.querySelectorAll(".patient-room").length, 0, "no room shortcut on a directory row");
   assert.ok(visible().every(button => content(button).includes("患者情報")));
+  {
+    const [first, second] = visible(), notice = byId("patient-moved");
+    const down = row => list.listeners.pointerdown({target: row.firstElementChild});
+    const click = (row, detail = 1) => {
+      let prevented = false, stopped = false;
+      list.listeners.click({target: row.lastElementChild, detail,
+        preventDefault() {prevented = true;}, stopImmediatePropagation() {stopped = true;}});
+      assert.equal(prevented, stopped);
+      return stopped;
+    };
+    down(first);
+    list.listeners.pointerdown({target: second, isPrimary: false});
+    list.listeners.pointercancel({isPrimary: false});
+    assert.equal(click(second), true, "a touch must never open a different patient after a layout shift");
+    assert.equal(notice.hidden, false);
+    assert.equal(document.activeElement, notice);
+    down(second);
+    assert.equal(click(second), false, "a new press on the same row may reach another part of that button");
+    assert.equal(notice.hidden, true);
+    down(first);
+    assert.equal(click(first.cloneNode(true)), true, "a replaced row must be checked again even with identical text");
+    down(first);
+    assert.equal(click(second, 0), false, "a keyboard action does not inherit a previous touch");
+    down(first);
+    list.listeners.pointercancel({});
+    assert.equal(click(second), false, "cancelled scrolling leaves no pending press");
+  }
   const activity = waiting => content(sandbox.patientChoice({...rows[0], activity: {latest_at: 1793664600, waiting}}, true));
   assert.doesNotMatch(activity(0), /確認 0件/);
   assert.match(activity(null), /確認件数不明[\s\S]*最終投稿/);
@@ -259,6 +286,20 @@ async function checkPatientDirectory() {
   assert.deepEqual(ids(), [], "an id fragment is not a patient match");
   const partial = byId("partial-id");
   assert.equal(byId("partial-id-option").hidden, false);
+  const fragment = button(list, "IDの一部で探す");
+  const kindBefore = document.body.dataset.listKind;
+  document.body.dataset.listKind = "unified";
+  search.value = "２０";
+  await fragment.onclick();
+  assert.equal(partial.checked, false, "a stale prompt must not broaden a new search");
+  search.value = "20";
+  await fragment.onclick();
+  assert.equal(document.activeElement, partial);
+  assert.equal(partial.checked, true);
+  assert.deepEqual(ids(), ["1"], "a partial search follows the same visible-ID rules as the checkbox");
+  document.body.dataset.listKind = kindBefore;
+  partial.checked = false;
+  preview("20");
   partial.checked = true;
   preview("20");
   assert.deepEqual(ids(), ["1"], "explicitly opt in to part of the second visible ID");
@@ -266,6 +307,7 @@ async function checkPatientDirectory() {
   assert.deepEqual(ids(), ["1"]);
   preview("99");
   assert.deepEqual(ids(), [], "even part of a hidden room number cannot be searched");
+  assert.equal(button(list, "IDの一部で探す"), null);
   preview("999");
   assert.deepEqual(ids(), [], "a hidden link is not a search key");
   preview("104");

@@ -13,6 +13,7 @@ function stopPostSearch() {
   livePostSearch.cancel();
   state.search?.controller?.abort();
   state.search = null;
+  syncSearchSteps();
 }
 function setPostQuery(query) {
   state.query = query;
@@ -25,7 +26,7 @@ function clearPostSearch() {
   $("message-search").value = "";
   setSearchOpen(false);
 }
-function showView(key) {
+function showView(key, {registeredAt = null} = {}) {
   return leaveRequestPage(() => {
     clearSearchError();
     if (key === "" && (state.query || $("message-search").value)) clearPostSearch();
@@ -35,7 +36,7 @@ function showView(key) {
       setSearchOpen(key === searchTab);
     }
     state.panel = key === searchTab ? "" : key;
-    state.panelPage = 0; closeDetail(); loadMain();
+    state.panelPage = 0; closeDetail(); return loadMain(null, {registeredAt});
   });
 }
 function viewTabs() {
@@ -111,7 +112,7 @@ function showPanelStart() {
   if (scroll === panel || !panel.getBoundingClientRect) {scroll.scrollTop = 0; return;}
   scroll.scrollTop += panel.getBoundingClientRect().top - patientHeadingHeight();
 }
-function loadMain(firstPage = null, {live = false} = {}) {
+function loadMain(firstPage = null, {live = false, registeredAt = null} = {}) {
   // A chosen tab wins; without one, a post search shows its results instead of the timeline.
   const timeline = !state.panel && !state.query;
   stopPostSearch();
@@ -124,7 +125,7 @@ function loadMain(firstPage = null, {live = false} = {}) {
     return loadTimeline({firstPage});
   }
   else if (state.panel === requestsTab) openRequestsPanel(state.project);
-  else if (state.panel) loadPanel();
+  else if (state.panel) return loadPanel(Boolean(registeredAt), registeredAt);
   else return loadSearch(live);
 }
 function panelNotes(notes) {
@@ -205,7 +206,7 @@ function panelItem(item) {
 }
 // The current detail remains usable until a requested post is verified.
 // Cancelling this lookup must not disable an already open thread.
-function stopPostLookup() {
+function stopPostLookup(problem = "") {
   const pending = state.postLookup;
   if (!pending) return;
   state.postLookup = null;
@@ -216,14 +217,16 @@ function stopPostLookup() {
     opener.removeAttribute("aria-busy");
     opener.removeAttribute("aria-disabled");
   }
+  if (pending.step) syncSearchSteps(problem);
 }
-async function openPost(project, message, hit = null, opener = null) {
+async function openPost(project, message, hit = null, opener = null, step = false) {
   const sourceId = hit?.project_id ?? project;
   if (!project || !inCurrentChannel(project) || !inCurrentChannel(sourceId)) return;
   if (opener && state.postLookup?.opener === opener) return;
   stopPostLookup();
   const controller = globalThis.AbortController ? new AbortController() : null;
-  const lookup = state.postLookup = {controller, opener, label: opener?.textContent};
+  const lookup = state.postLookup = {controller, opener, label: opener?.textContent, step};
+  if (step) syncSearchSteps();
   const current = () => lookup === state.postLookup && inCurrentChannel(sourceId) && (!opener || opener.isConnected);
   if (opener) {
     opener.setAttribute("aria-busy", "true");
@@ -232,8 +235,14 @@ async function openPost(project, message, hit = null, opener = null) {
   }
   try {
     const source = await readEvidence(sourceId, message, (kind, values) => patientApi(kind, values, controller?.signal));
-    if (current()) return openDetail(source, {fromEvidence: true, hit, opener});
-  } catch (error) {if (current()) fail(error);}
+    if (!current()) return;
+    if (step && !$("detail").getAttribute("aria-modal")) opener.scrollIntoView({block: "nearest", inline: "nearest"});
+    return openDetail(source, {fromEvidence: true, hit, opener});
+  } catch (error) {
+    if (!current()) return;
+    if (step) stopPostLookup(error.code === "item_not_found" ? "患者・投稿を照合できません" : "読み込めませんでした");
+    else fail(error);
+  }
   finally {if (state.postLookup === lookup) stopPostLookup();}
 }
 function openPostButton(message, hit = null, room = "") {
@@ -310,18 +319,21 @@ function startRecordPage(target, label, follow) {
     loading.focus({preventScroll: true});
     if (!main) loading.scrollIntoView({block: "nearest"});
   }
-  const start = scroll.scrollTop;
+  // A phone can adjust page scroll to keep this exact line in place as the header fills in.
+  const start = scroll.scrollTop, top = follow && loading.getBoundingClientRect?.().top;
   return view => {
-    const waiting = follow && document.activeElement === loading && Math.abs(scroll.scrollTop - start) < 2;
+    const waiting = follow && document.activeElement === loading && (Math.abs(scroll.scrollTop - start) < 2 ||
+      Number.isFinite(top) && Math.abs(loading.getBoundingClientRect().top - top) < 2);
     target.replaceChildren(view);
     if (!waiting) return;
-    const heading = view.querySelector("h2"), entry = heading || view.querySelector("button");
+    const match = view.querySelector(".registered-match");
+    const heading = match || view.querySelector("h2"), entry = heading || view.querySelector("button");
     if (heading) heading.tabIndex = -1;
     entry.focus({preventScroll: true});
-    entry.scrollIntoView({block: heading ? "start" : "nearest", inline: "nearest"});
+    entry.scrollIntoView({block: match ? "center" : heading ? "start" : "nearest", inline: "nearest"});
   };
 }
-async function loadPanel(follow = false) {
+async function loadPanel(follow = false, registeredAt = null) {
   if (!state.project) return;
   const project = state.project, section = state.panel;
   const registered = section === "registered";
@@ -329,20 +341,32 @@ async function loadPanel(follow = false) {
   clearPageError();
   const show = startRecordPage($("panel-view"), "読込中…", follow);
   try {
-    const data = registered ? await patientApi("registered", {project}, signal)
+    const params = {project};
+    if (registered && registeredAt) params.registered_at = registeredAt.index + "." + registeredAt.row;
+    const data = registered ? await patientApi("registered", params, signal)
       : await patientApi("panel", {project, section, page: state.panelPage || null}, signal);
     if (!current()) return;
-    if (!registered) checkPatientRead(project, data);
+    if (registered) {
+      if (registeredAt && !sameRegisteredRow(registeredAt, data, project)) {
+        show(readProblem("登録データが変わったため、指定した行を表示できません。", null, () => loadPanel(true)));
+        return;
+      }
+      const turn = position => current() && loadPanel(true, position);
+      show(renderRegistered(data, turn, registeredAt));
+      return;
+    }
+    checkPatientRead(project, data);
     // What a partial count in the heading covers, for readers who cannot hover over the chip.
     const covers = state.countNotes?.project === project ? state.countNotes[section] : null;
     const view = covers ? {...data.panel, head: [covers, ...(data.panel.head || [])]} : data.panel;
-    show(registered ? renderRegistered(data) : renderPanel(view, page => {
+    show(renderPanel(view, page => {
       state.panelPage = page;
       return loadPanel(true);
     }));
   } catch (error) {
     const label = registered ? "MCS登録データを取得できませんでした。" : "記録を表示できませんでした。";
-    if (current()) show(readProblem(label, error, () => loadPanel(true)));
+    if (current()) show(readProblem(label, error, () => loadPanel(true,
+      error?.code === "cursor_scope_or_generation_changed" ? null : registeredAt)));
   }
 }
 function searchResults(query) {
@@ -359,7 +383,32 @@ function searchResults(query) {
   box.append(heading, senderError, sourceError, empty, scope, list, feedback, next);
   $("panel-view").replaceChildren(box);
   return {box, title, total, authors, sourceError, senderError, list, empty, notes, scope, scopeLabel,
-    feedback, more: next, ranges: [], senders: null};
+    feedback, more: next, ranges: [], senders: null, hits: [], project: state.project};
+}
+// Step through the actual buttons on this page. Two matches in the same
+// message can point to different places, including different pages of a file.
+function syncSearchSteps(problem = "") {
+  const bar = $("detail-hits"), prev = $("hit-previous"), next = $("hit-next"), status = $("hit-position");
+  const search = state.search, origin = state.detailOpener;
+  const index = origin && search?.project === state.project && search?.list.contains(origin)
+    ? search.hits.findIndex(entry => entry.opener === origin) : -1;
+  bar.hidden = index < 0 || search.hits.length < 2;
+  if (bar.hidden) {
+    prev.onclick = next.onclick = null;
+    status.textContent = "";
+    return;
+  }
+  const busy = Boolean(state.postLookup?.step);
+  status.textContent = problem || (busy ? "読み込み中…" : `検索結果 ${index + 1} / ${search.hits.length}`);
+  for (const [button, target] of [[prev, search.hits[index - 1]], [next, search.hits[index + 1]]]) {
+    button.disabled = !target;
+    button.setAttribute("aria-disabled", String(!target || busy));
+    button.onclick = () => {
+      if (!target || state.postLookup?.step || state.search !== search || state.detailOpener !== origin ||
+          search.project !== state.project || !target.opener.isConnected || !search.list.contains(target.opener)) return;
+      return openPost(search.project, target.item.message_id, target.item, target.opener, true);
+    };
+  }
 }
 function showSenderMatches(search, senders) {
   search.authors.textContent = "";
@@ -386,7 +435,8 @@ function syncSearchEmpty(search) {
 function addSourceResults(search, data) {
   const {list, empty, notes, scope, scopeLabel, total, more: next, ranges} = search;
   const offset = list.children.length;
-  list.append(...data.items.map(searchItem));
+  list.append(...data.items.map(item => searchItem(item, search.hits)));
+  if (state.detailOpener) syncSearchSteps();
   total.textContent = data.state === "unavailable" ? "原資料は検索対象外です"
     : `本文・添付　${list.children.length}件表示${data.next_cursor ? "（続きあり）" : ""}`;
   empty.textContent = list.children.length ? "" : data.next_cursor ? "ここまでに検索した範囲では見つかりませんでした。「続きを検索」で残りを検索できます。"
@@ -548,12 +598,16 @@ async function senderMatches(load, current) {
 function isOcrHit(item) {
   return item?.source === "attachment_ocr" || item?.source === "ocr";
 }
-function searchItem(item) {
+function searchItem(item, hits = null) {
   const row = el("div", null, "panel-item search-item"), meta = el("div", null, "panel-item-meta");
   const ocr = isOcrHit(item);
   if (roomSource(item)) meta.append(chip(roomSource(item), "muted"));
   meta.append(chip(ocr ? `添付OCR${item.page != null ? ` ${item.page}ページ` : ""}` : "本文", ocr ? "info" : "muted"));
-  if (item.message_id != null) meta.append(openPostButton(item.message_id, item));
+  if (item.message_id != null) {
+    const opener = openPostButton(item.message_id, item);
+    hits?.push({item, opener});
+    meta.append(opener);
+  }
   if (Array.isArray(item.excerpt)) {
     const [before, match, after] = item.excerpt;
     const body = el("p", before);
@@ -566,7 +620,14 @@ function searchItem(item) {
   return row;
 }
 const registeredTones = {complete: "muted", empty: "muted", unknown: "warn", failed: "warn", stale: "warn"};
-function renderRegistered(data) {
+function sameRegisteredRow(position, data, project) {
+  const dataset = data.datasets?.[0], start = data.row_start;
+  return position.generation && position.generation === data.snapshot?.generation_id &&
+    position.project === (data.project_id ?? project) && position.index === data.dataset_index &&
+    data.datasets?.length === 1 && position.dataset === dataset?.dataset &&
+    Number.isSafeInteger(start) && start >= 0 && position.row >= start && position.row - start < dataset.rows?.length;
+}
+function renderRegistered(data, turn = null, position = null) {
   // MCS registered data is its own record, apart from chat: every dataset says whether it was obtained.
   // Sweep orphaned table observers before the batch: cards are built detached, so a sweep once
   // construction has begun would disconnect observers of siblings not yet inserted.
@@ -584,10 +645,15 @@ function renderRegistered(data) {
   const cards = el("div", null, "cards");
   // Observation items whose values were never fetched are one table of 未取得 rows, not a card each.
   const unfetched = [];
-  for (const dataset of data.datasets) {
+  if (position) box.append(el("button", "登録データの全項目に戻る", "text-button", {type: "button", onclick: () => turn(null)}));
+  for (const [index, dataset] of data.datasets.entries()) {
     if (dataset.dataset === "observation_values" && dataset.state === "unknown" &&
         dataset.reason === "not_fetched" && !dataset.rows?.length && dataset.item) unfetched.push(dataset);
-    else cards.append(registeredCard(dataset));
+    else {
+      const record = registeredCard(dataset, !turn);
+      if (turn && dataset.rows?.length) bindRegisteredRows(record, dataset, data, index, position, turn);
+      cards.append(record);
+    }
   }
   if (unfetched.length) cards.append(unfetchedValues(unfetched));
   if (cards.children.length >= 3) {
@@ -731,7 +797,38 @@ function registeredDates(rows) {
   });
   return {zone, dates};
 }
-function registeredCard(dataset) {
+function bindRegisteredRows(record, dataset, data, index, position, turn) {
+  const start = data.row_start || 0, match = position?.match;
+  const move = row => turn({dataset: dataset.dataset, index: position?.index ?? index,
+    project: data.project_id ?? state.project, generation: data.snapshot?.generation_id, row, match});
+  if (dataset.rows_total > dataset.rows.length) record.append(registeredPages(dataset, start, move));
+  if (!Number.isSafeInteger(match)) return;
+  const row = record.querySelector("tbody")?.children[match - start];
+  if (row) {
+    row.classList.add("registered-match");
+    row.setAttribute("aria-current", "true");
+    // The item heading and units can be above the viewport when a result opens mid-table.
+    const note = [dataset.item?.name || dataset.label, dataset.item?.unit, dataset.historical && "過去の記録"];
+    row.firstElementChild.append(el("span", note.filter(Boolean).join(" · "), "registered-row-title"));
+  }
+  const again = el("button", "一致した行へ · " + (match + 1) + "件目", "text-button", {type: "button"});
+  again.onclick = () => {
+    if (!row) return move(match);
+    row.tabIndex = -1;
+    row.focus({preventScroll: true});
+    row.scrollIntoView({block: "center", inline: "nearest"});
+  };
+  record.querySelector(".card-actions").append(again);
+}
+function registeredPages(dataset, start, move) {
+  const end = start + dataset.rows.length, total = dataset.rows_total;
+  const pager = el("nav", null, "panel-pager", {"aria-label": (dataset.item?.name || dataset.label) + "のページ"});
+  if (start) pager.append(el("button", "前のページ", "text-button", {type: "button", onclick: () => move(start - 1)}));
+  pager.append(el("span", `${start + 1}〜${end}件 / 全${total}件`));
+  if (end < total) pager.append(el("button", "次のページ", "text-button", {type: "button", onclick: () => move(end)}));
+  return pager;
+}
+function registeredCard(dataset, showRemainder = true) {
   const stateLabel = dataset.reason === "artifact_invalid" ? "記録の読み取り失敗" : dataset.state_label;
   const actions = [chip(stateLabel || "未確認", registeredTones[dataset.state] || "warn"), ...(dataset.historical ? [chip("過去の記録", "muted")] : [])];
   const title = dataset.item ? `${dataset.label}　${dataset.item.name || "項目名未記録"}` : dataset.label;
@@ -765,7 +862,7 @@ function registeredCard(dataset) {
     box.append(registeredTable(label, headings, rows.map((row, i) =>
       [dates[i], ...keys.map(key => row[key])]), "measurements", hint));
   }
-  if (dataset.rows_total > rows.length) box.append(el("p", `他${dataset.rows_total - rows.length}件（先頭 ${rows.length} 件を表示）`, "panel-head"));
+  if (showRemainder && dataset.rows_total > rows.length) box.append(el("p", `他${dataset.rows_total - rows.length}件（先頭 ${rows.length} 件を表示）`, "panel-head"));
   return box;
 }
 async function showMeds(target, message, request, page = 0, access = null) {

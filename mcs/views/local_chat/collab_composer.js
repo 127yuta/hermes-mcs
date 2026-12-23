@@ -668,6 +668,34 @@ function openQuickTaskDialog(preset = {}) {
   if (notifEnabled()) buildComposer("task", {preset, onCreated: preset.onCreated});
 }
 
+// Use the same blank drafts as the notification drawer. On a local screen the
+// first operator choice must go through the account menu and its normal guards.
+function installQuickCreate() {
+  const controls = $("hc-create"), account = $("hc-account"), actor = $("hc-actor");
+  if (controls.dataset.bound) return;
+  controls.dataset.bound = "1";
+  let afterChoice = null;
+  function begin(button, compose) {
+    if (notifEnabled()) return compose();
+    if (hc.actor || hc.resident || hc.readOnly || controls.hidden) return;
+    afterChoice = () => {
+      account.open = false;
+      button.focus({preventScroll: true});
+      compose();
+    };
+    chooseOperator();
+  }
+  account.addEventListener("toggle", () => {if (!account.open) afterChoice = null;});
+  actor.addEventListener("change", () => {
+    const start = afterChoice;
+    afterChoice = null;
+    if (account.open && notifEnabled() && String(hc.actor) === actor.value) start?.();
+  });
+  const message = $("create-message"), task = $("create-task");
+  message.onclick = () => begin(message, openQuickMessageDialog);
+  task.onclick = () => begin(task, openQuickTaskDialog);
+}
+
 function taskVisitLabel(visit, compact = false) {
   const parts = [visit.visit_id && `訪問番号 ${visit.visit_id}`, VISIT_STATUS[visit.status]];
   if (!compact && visit.visit_date) parts.push([longDay(visit.visit_date), visit.start_time].filter(Boolean).join(" "));

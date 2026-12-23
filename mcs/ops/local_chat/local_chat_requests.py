@@ -133,14 +133,10 @@ def _external_payload(handler, view, body):
                 or body.get("signal_key") != row["signal_key"] \
                 or not positive(body.get("expected_signal_artifact_id")):
             raise ValueError("bad_target")
-        latest = view.db.execute(
-            "SELECT artifact_id,content FROM artifacts WHERE kind='signal_v1' AND json_valid(meta) "
-            "AND json_extract(meta,'$.key')=? ORDER BY artifact_id DESC LIMIT 1",
-            (row["signal_key"],)).fetchone()
-        if latest is None:
-            raise ValueError("signal_not_found")
-        if latest["artifact_id"] != body["expected_signal_artifact_id"]:
-            raise ValueError("signal_changed")
+        from signal_store import pinned_signal
+        error, _, _ = pinned_signal(view.db, row["signal_key"], row["project_id"], body["expected_signal_artifact_id"])
+        if error:
+            raise ValueError(error)
         fields.update(target_kind="signal", signal_key=row["signal_key"],
                       expected_signal_artifact_id=body["expected_signal_artifact_id"])
     elif row["kind"] == "task":
@@ -213,23 +209,11 @@ def external_preview(handler, body):
 
 def verify_external_state(payload, view) -> str | None:
     """Confirm-time target state check with the same fixed errors as command application."""
-    import json
     target = payload.get("target_kind")
     project_id = payload.get("project_id")
     if target == "signal":
-        row = view.db.execute(
-            "SELECT artifact_id,content FROM artifacts WHERE kind='signal_v1' AND json_valid(meta) "
-            "AND json_extract(meta,'$.key')=? ORDER BY artifact_id DESC LIMIT 1",
-            (payload["signal_key"],)).fetchone()
-        if row is None:
-            return "signal_not_found"
-        if row["artifact_id"] != payload["expected_signal_artifact_id"]:
-            return "signal_changed"
-        try:
-            content = json.loads(row["content"])
-        except (ValueError, TypeError, RecursionError):
-            return "signal_corrupt"
-        return None if isinstance(content, dict) and content.get("state") == "open" else "signal_not_open"
+        from signal_store import pinned_signal
+        return pinned_signal(view.db, payload["signal_key"], project_id, payload["expected_signal_artifact_id"])[0]
     if target == "task":
         row = view.db.execute("SELECT status,revision FROM requests WHERE request_id=? AND project_id=?",
                               (payload["request_id"], project_id)).fetchone()

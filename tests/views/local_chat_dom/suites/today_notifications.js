@@ -1,7 +1,7 @@
 "use strict";
 // Direct targets, notification links, the summary, the patient scope and the today screen.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {Element, document, Option, sandbox, content, find, button, tick, settle} = require("../runtime");
+const {Element, document, Option, sandbox, realApi, content, find, button, tick, settle, pharmacyLoaded} = require("../runtime");
 const {residentSession, requestForm} = require("../resident_support");
 const {direct} = require("../registry");
 
@@ -157,7 +157,11 @@ async function checkSummaryScreen() {
     {kind: "action", project_id: 2, name: "見本 太郎", reason: "自分宛返信記録なし"}],
     counts: {ocr_unacknowledged: 2}, ocr_partial: true}};
   const asked = [], opened = [], realOpen = sandbox.openMcs, realMessage = sandbox.openLinkedMessage;
-  sandbox.searchAnswer = {items: [], truncated: false, coverage: {range_complete: false, rooms_incomplete: 2, body_unavailable: 3, ocr_pending: 4}};
+  const searched = (answer, source = "chat") => ({
+    ...answer, groups: [{source, count: answer.items.length, more: false,
+      ...(answer.scan_interrupted ? {problem: "interrupted"} : {})}]
+  });
+  sandbox.searchAnswer = searched({items: [], truncated: false, coverage: {range_complete: false, rooms_incomplete: 2, body_unavailable: 3, ocr_pending: 4}});
   sandbox.api = async (kind, values) => {
     if (kind === "search-all") return sandbox.searchAnswer;
     asked.push([kind, values.cursor]);
@@ -266,38 +270,54 @@ async function checkSummaryScreen() {
     assert.equal(held(), true);
     mode("まとめ配信");
     assert.equal(held(), false);
-    find(panel, node => node.className.split(" ").includes("tab") && node.textContent === "全患者MCS検索").onclick();
-    const searchBox = find(panel, cls("summary-search-all"));
+    find(panel, node => node.className.split(" ").includes("tab") && node.textContent === "全体検索").onclick();
+    const searchBox = find(panel, cls("care-search"));
     searchBox.querySelector("input").value = "合成";
     searchBox.querySelector("form").onsubmit({preventDefault() {}});
     await tick(); await tick();
-    assert.match(content(searchBox), /一致する投稿・OCR記録は見つかりませんでした/);
+    assert.match(content(searchBox), /検索できた範囲では一致する記録がありません/);
     assert.match(content(searchBox), /検索できていない部分があります（取得が完了していない部屋2件、本文を取得できていない投稿3件、OCRで検索できない添付4件）。/);
-    sandbox.searchAnswer = {items: [], truncated: true, scan_interrupted: true,
-      coverage: {range_complete: false, scan_interrupted: true}};
+    const scopedCoverage = run("searchCoverageText");
+    const gaps = sandbox.searchAnswer.coverage;
+    assert.match(scopedCoverage(gaps, "attachment_ocr"), /OCRで検索できない添付4件/);
+    assert.doesNotMatch(scopedCoverage(gaps, "attachment_ocr"), /本文/);
+    assert.match(scopedCoverage(gaps, "chat"), /本文を取得できていない投稿3件/);
+    assert.doesNotMatch(scopedCoverage(gaps, "chat"), /OCR/);
+    const searchState = run("searchHitState");
+    assert.equal(searchState({source: "chat"}), undefined);
+    assert.equal(searchState({source: "tasks", status: "in_progress"}), "進行中");
+    assert.equal(searchState({source: "cooperation", status: "accepted"}), pharmacyLoaded ? "引受け" : undefined);
+    assert.equal(searchState({source: "chat", status: "constructor"}), undefined);
+    assert.equal(searchState({source: "handoffs", last_obtained: true}), "最新の取得に失敗・前回取得分");
+    assert.equal(searchState({source: "measurements", historical: true}), "過去の記録");
+    assert.equal(searchState({source: "background", subject: "family"}), "家族");
+    assert.equal(searchState({source: "background", subject: "unspecified"}), "本人か家族か未判定");
+    assert.equal(searchState({source: "background", subject: "constructor"}), "対象未確認");
+    sandbox.searchAnswer = searched({items: [], truncated: true, scan_interrupted: true,
+      coverage: {range_complete: false, scan_interrupted: true}});
     await searchBox.querySelector("form").onsubmit({preventDefault() {}});
     assert.match(content(searchBox), /時間内に検索を完了できませんでした[\s\S]*範囲を絞る/);
-    assert.doesNotMatch(content(searchBox), /一致する投稿・OCR記録は見つかりません|上限に達した/);
+    assert.doesNotMatch(content(searchBox), /一致する記録がありません|上限に達した/);
     for (const [why, note] of [["disabled", "添付OCRは設定で無効"], ["settings", "添付OCRの設定を確認できません"], ["unavailable", "添付OCRの記録を参照できません"]]) {
-      sandbox.searchAnswer = {items: [], coverage: {range_complete: false, ocr_pending: null, ocr_skipped: why}};
+      sandbox.searchAnswer = searched({items: [], coverage: {range_complete: false, ocr_pending: null, ocr_skipped: why}});
       searchBox.querySelector("form").onsubmit({preventDefault() {}});
       await tick(); await tick();
       assert.match(content(searchBox), /検索できた範囲では/);
       assert.ok(content(searchBox).includes(note));
     }
-    sandbox.searchAnswer = {items: [{source: "chat", project_id: 1, patient_name: "合成 花子", message_id: 10, sender_name: "合成 職員",
+    sandbox.searchAnswer = searched({items: [{source: "chat", project_id: 1, patient_name: "合成 花子", message_id: 10, sender_name: "合成 職員",
       posted_at_ts: 1764910800, excerpt: "合成の一致"}], truncated: false,
-      coverage: {range_complete: false, rooms_incomplete: 0, body_unavailable: 1, ocr_pending: 0}};
+      coverage: {range_complete: false, rooms_incomplete: 0, body_unavailable: 1, ocr_pending: 0}});
     searchBox.querySelector("form").onsubmit({preventDefault() {}});
     await tick(); await tick();
-    assert.match(content(searchBox), /1件表示[\s\S]*本文を取得できていない投稿1件/);
+    assert.match(content(searchBox), /1件一致[\s\S]*本文を取得できていない投稿1件/);
     const results = [77, 78].map(artifact_id => ({...sandbox.searchAnswer.items[0], source: "attachment_ocr",
       page: 1, artifact_id, source_span: [0, 2], match_text: "合成"}));
-    sandbox.searchAnswer = {items: results};
+    sandbox.searchAnswer = searched({items: results}, "attachment_ocr");
     sandbox.openLinkedMessage = async (_id, _mid, _from, hit) => {opened.push(hit);};
     searchBox.querySelector("form").onsubmit({preventDefault() {}});
     await tick(); await tick();
-    for (const link of searchBox.querySelectorAll(".summary-who")) {
+    for (const link of searchBox.querySelectorAll(".search-hit")) {
       assert.match(link.getAttribute("aria-label"), /添付の1ページを開く/);
       await link.onclick();
     }
@@ -317,23 +337,147 @@ async function checkSummaryScreen() {
       sandbox.api = (kind, {q}) => new Promise(resolve => pending.push({q, resolve}));
       input.value = "変更前"; submit();
       input.value = "変更後"; input.oninput?.({});
-      pending[0].resolve({items: [{text: "変更前の結果", excerpt: "変更前の結果"}]});
+      pending[0].resolve(searched({items: [{source: "chat", project_id: 1, message_id: 10, text: "変更前の結果", excerpt: "変更前の結果"}]}));
       await tick();
-      assert.doesNotMatch(content(tool), /変更前の結果|検索しています/);
+      assert.doesNotMatch(content(tool).replaceAll("\n", ""), /変更前の結果|検索しています/);
       input.listeners.compositionstart();
       submit();
       assert.equal(pending.length, 1);
       input.listeners.compositionend();
       submit();
       assert.equal(pending[1].q, "変更後");
-      pending[1].resolve({items: [{text: "変更後の結果", excerpt: "変更後の結果"}]});
+      pending[1].resolve(searched({items: [{source: "chat", project_id: 1, message_id: 10, text: "変更後の結果", excerpt: "変更後の結果"}]}));
       await tick();
-      assert.match(content(tool), /変更後の結果/);
+      // Highlight marks split the visible phrase across text nodes.
+      assert.match(content(tool).replaceAll("\n", ""), /変更後の結果/);
+      if (tool === searchBox) assert.equal(tool.querySelector("mark").textContent, "変更後");
       input.value = ""; input.oninput({});
-      assert.doesNotMatch(content(tool), /変更後の結果/);
+      assert.doesNotMatch(content(tool).replaceAll("\n", ""), /変更後の結果/);
     }
+    searchBox.querySelector("input").value = "タブを閉じたら残さない";
+    mode("まとめ配信");
+    assert.equal(searchBox.querySelector("input").value, "");
+    assert.equal(searchBox.querySelectorAll(".search-hit").length, 0);
   } finally {sandbox.openMcs = realOpen; sandbox.openLinkedMessage = realMessage; delete sandbox.searchAnswer;}
 }
+async function checkCareSearch() {
+  const run = code => vm.runInContext(code, sandbox);
+  const previous = {api: sandbox.api, workspaceFetch: sandbox.workspaceFetch, setScreen: sandbox.setScreen};
+  const before = run("({actor: hc.actor, scope: hc.scope, scopeResolved: hc.scopeResolved, enabled: hc.enabled, readOnly: hc.readOnly, resident: hc.resident})");
+  const reads = [], opened = [];
+  const task = {source: "tasks", title: "受け取りの確認", excerpt: "合成連絡", task_id: 87, patient_id: 3};
+  const chat = {source: "chat", patient_name: "合成 患者", project_id: 101, message_id: 100, excerpt: "受け取り連絡"};
+  const broad = {items: [task, chat], groups: [{source: "tasks", count: 1, more: false}, {source: "chat", count: 9, more: true}]};
+  try {
+    let sent;
+    sandbox.workspaceFetch = async (url, options) => {
+      sent = {url, options};
+      return {ok: true, status: 200, json: async () => broad};
+    };
+    const query = "合成 相談&A+% / 📝";
+    await realApi("search-all", {q: query, group: "all", scope: "home", actor: 8});
+    assert.equal(sent.url, "api/search-all?group=all&scope=home&actor=8");
+    assert.equal(decodeURIComponent(sent.options.headers["X-MCS-Search"]), query);
+    sandbox.workspaceFetch = previous.workspaceFetch;
+    run('hc.actor = 8; hc.enabled = true; hc.readOnly = false; hc.resident = false; hc.scope = "home"; hc.scopeResolved = {patients: [3], projects: [101]}');
+    const tool = run("careSearchSection(() => true)");
+    const {box, input} = tool;
+    const submit = () => box.querySelector("form").onsubmit({preventDefault() {}});
+    const filters = box.querySelectorAll("select"), output = box.querySelector(".search-output");
+    const choose = value => {filters[0].value = value; return filters[0].onchange();};
+    sandbox.api = async (kind, options) => {
+      assert.equal(kind, "search-all");
+      reads.push({...options});
+      if (options.group === "all") return broad;
+      return {items: [chat], groups: [{source: "chat", count: 1, more: false}]};
+    };
+    sandbox.setScreen = (key, opts) => {opened.push([key, {...opts}]);};
+    input.value = "受け取り"; await submit();
+    assert.equal(reads.length, 1);
+    assert.equal(reads[0].scope, "home");
+    assert.equal(reads[0].actor, 8);
+    assert.equal(reads[0].order, "relevance");
+    assert.deepEqual(output.querySelectorAll(".search-group").map(g => g.getAttribute("aria-label")), ["タスク", "MCS投稿"]);
+    assert.match(content(output), /10件一致/);
+    const oldRow = output.querySelector(".search-hit");
+    await choose("tasks");
+    await oldRow.onclick();
+    assert.equal(opened.length, 0);
+    assert.equal(reads.length, 1); // A complete group needs no second request.
+    assert.equal(output.querySelectorAll(".search-hit").length, 1);
+    await output.querySelector(".search-hit").onclick();
+    assert.deepEqual(opened, [["collab", {id: 87, section: "tasks"}]]);
+    await choose("chat");
+    assert.equal(reads[1].limit, 100);
+    await choose("all");
+    assert.equal(reads.length, 2);
+    filters[1].value = "latest"; await filters[1].onchange();
+    assert.equal(reads[2].order, "latest");
+    await choose("screens");
+    assert.equal(reads.length, 3);
+    assert.equal(filters[1].disabled, true);
+    await choose("all");
+    assert.equal(filters[1].disabled, false);
+    const oldActorResult = output.querySelector(".search-hit");
+    let finish;
+    sandbox.api = () => new Promise(resolve => {finish = resolve;});
+    const stale = submit();
+    run("hc.actor = 10");
+    box.checkScope();
+    finish(broad); await stale;
+    assert.equal(input.value, "");
+    assert.equal(output.querySelectorAll(".search-hit").length, 0);
+    await oldActorResult.onclick();
+    assert.equal(opened.length, 1);
+    sandbox.api = async () => ({...broad, items: [{...task, title: "別の範囲", patient_id: 4}]});
+    input.value = "範囲"; await submit();
+    assert.ok(output.querySelector(".read-problem"));
+    assert.doesNotMatch(content(output), /別の範囲/);
+    for (const data of [
+      {items: [], groups: []},
+      {items: [], groups: [{source: "tasks", count: 1}]},
+      {items: [{source: "screens", title: "サーバーが作った画面"}], groups: [{source: "screens", count: 1}]},
+      {items: [{source: "files", title: "使えない機能"}], groups: [{source: "files", count: 1}]},
+      {items: [], groups: [{source: "chat", count: 0, problem: "unexpected"}]},
+    ]) {
+      sandbox.api = async () => data;
+      await submit();
+      assert.ok(output.querySelector(".read-problem"), JSON.stringify(data));
+      assert.equal(output.querySelectorAll(".search-hit").length, 0);
+    }
+    sandbox.api = async () => ({items: [], groups: [], missing: ["snapshot", "ledger"]});
+    await submit();
+    assert.match(content(output), /対象の記録を検索できませんでした/);
+    assert.doesNotMatch(content(output), /一致する記録|別の表記/);
+    input.value = "編集中"; input.oninput(); input.value = ""; input.oninput();
+    assert.ok(output.querySelector(".search-guide"));
+    input.value = "再検索";
+    sandbox.api = async () => broad;
+    await submit();
+    tool.reset();
+    assert.equal(input.value, "");
+    assert.doesNotMatch(content(output), /合成連絡|受け取り/);
+    const go = row => run("searchHitAction")(row)();
+    await go({source: "visits", visit_id: 17, patient_id: 3, date: "2026-12-13"});
+    assert.deepEqual(JSON.parse(JSON.stringify(opened.at(-1))),
+      ["patients", {patient: 3, tab: "visits", section: {visit: 17, date: "2026-12-13"}}]);
+    await go({source: "prescriptions", patient_id: 3});
+    assert.deepEqual(opened.at(-1), ["patients", {patient: 3, tab: "edit", section: "prescriptions"}]);
+    await go({source: "notifications", task_id: 30});
+    assert.deepEqual(opened.at(-1), ["collab", {section: "tasks", id: 30}]);
+    await go({source: "staff", staff_id: 9});
+    assert.deepEqual(opened.at(-1), ["office", {section: "staff", staff: 9, organization: undefined}]);
+    await go({source: "organizations", organization_id: 5});
+    assert.deepEqual(opened.at(-1), ["office", {section: "staff", staff: undefined, organization: 5}]);
+    await go({source: "facilities", facility_id: 10});
+    assert.deepEqual(opened.at(-1), ["facilities", {facility: 10}]);
+    tool.cancel();
+  } finally {
+    Object.assign(sandbox, previous);
+    Object.assign(run("hc"), before);
+  }
+}
+
 async function checkPatientScope() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   const select = byId("hc-scope"), outside = byId("scope-outside");
@@ -901,6 +1045,7 @@ module.exports = [
   direct(checkDirectPatientTargets),
   direct(checkNotificationLinks),
   direct(checkSummaryScreen),
+  direct(checkCareSearch),
   direct(checkPatientScope),
   direct(checkTodayScreen),
   direct(checkTodayCountFromList),

@@ -7,8 +7,9 @@
 function changeScheduleDay(date, options) {
   return leaveEditors(hc.page, () => showDay(typeof date === "function" ? date() : date, options));
 }
-async function showDay(date, {from = date, focus = "", weekOpen = false} = {}) {
+async function showDay(date, {from = date, focus = "", weekOpen = false, range = null} = {}) {
   const current = hcScreen();
+  const {signal} = current;
   closeDetail(); markPatient(null);
   // Calendar days only. Invalid deep links must not silently show another day's patients.
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < "0001-01-01" ||
@@ -22,35 +23,61 @@ async function showDay(date, {from = date, focus = "", weekOpen = false} = {}) {
   shell.heading("訪問予定", "", [], [], longDay(date) + (date === siteToday() ? "・今日" : ""));
   // Keep all seven targets in place while comparing dates inside the same strip.
   if (from > "9999-12-25" || date < from || date > shiftDay(from, 6)) from = date > "9999-12-25" ? "9999-12-25" : date;
+  // A sequence of date selections may share an unfinished count, never a settled result.
+  // Opening a new screen, changing scope or reloading after a write starts a new range.
+  const comparing = focus === "week-day" && range?.from === from;
+  if (range?.from !== from || range.actor !== hc.actor || range.user !== hc.user ||
+      range.scope !== hc.scope || range.resolved !== hc.scopeResolved || range.revision !== hc.navRequest) {
+    range = {from, actor: hc.actor, user: hc.user, scope: hc.scope, resolved: hc.scopeResolved,
+      revision: hc.navRequest, pending: null, hasCancelled: false};
+  }
   const toggle = el("button", "7日分", "button day-week", {type: "button", "aria-controls": "day-week", "aria-expanded": String(weekOpen)});
   toggle.onclick = () => toggle.setAttribute("aria-expanded", String(toggle.getAttribute("aria-expanded") !== "true"));
-  const navigate = (next, key) => changeScheduleDay(next, {from, focus: key, weekOpen: key === "week-day" || toggle.getAttribute("aria-expanded") === "true"});
+  const navigate = (next, key) => current() && changeScheduleDay(next, {from, range, focus: key,
+    weekOpen: key === "week-day" || toggle.getAttribute("aria-expanded") === "true"});
   const nav = dayNav(date, navigate), week = el("div", null, "day-week-content", {id: "day-week"}), body = el("div");
   nav.append(toggle);
   const loading = el("p", `${longDay(date)}の予定を読み込んでいます。`, "empty is-loading", {role: "status"});
   body.append(loading);
-  week.append(el("p", "7日分の件数を読み込んでいます。", "hc-quiet is-loading", {role: "status"}));
+  const dates = Array.from({length: 7}, (_, i) => ({date: shiftDay(from, i)}));
+  const strip = weekStrip(date, dates, navigate, {loading: true, hasCancelled: range.hasCancelled});
+  const counting = el("p", "7日分の件数を読み込んでいます。", "sr-only", {role: "status"});
+  week.append(counting, strip);
   hcMain(nav, week, body);
   const target = focus ? nav.querySelector(`.${focus}`) : null;
   if (target && !target.disabled) target.focus();
   if (focus === "week-day" || (target && target.disabled)) {
     toggle.setAttribute("aria-expanded", "true");
-    week.tabIndex = -1; week.focus();
+    if (comparing) strip.querySelector(".week-selected").focus({preventScroll: true});
+    else {week.tabIndex = -1; week.focus();}
   }
   const readWeek = async () => {
-    // The visits below the strip may already be readable, even on the first request.
-    const retry = week.querySelector("button");
-    const reader = trackEarlierPage(scroller(), retry || week, body);
-    const shared = !retry && pendingBadges?.current() && from === pendingBadges.from && pendingBadges.visits;
-    const result = await (shared || api("hc/days", scopeParams({from}))).catch(() => null);
     if (!current()) return;
+    // The visits below the strip may already be readable, even on the first request.
+    const problem = week.querySelector(".read-problem"), retry = problem?.querySelector("button");
+    const selected = strip.querySelector(".week-selected");
+    const reader = trackEarlierPage(scroller(), retry || (comparing ? selected : week), body);
+    const shared = !retry && pendingBadges?.current() && from === pendingBadges.from && pendingBadges.visits;
+    const pending = range.pending ||= shared || api("hc/days", scopeParams({from}));
+    const result = await pending.catch(() => null);
+    if (range.pending === pending) range.pending = null;
+    if (!current()) return;
+    const ok = Array.isArray(result?.days) && result.days.length === dates.length &&
+      dates.every((day, index) => day.date === result.days[index]?.date);
     const reading = reader();
     const restore = !reading && week.contains(document.activeElement);
-    if (!result?.days?.length || restore) toggle.setAttribute("aria-expanded", "true");
-    week.replaceChildren(result?.days?.length ? weekStrip(date, result.days, navigate) :
-      readProblem("7日分の件数を読み込めませんでした。", null, readWeek));
+    if (!ok || restore) toggle.setAttribute("aria-expanded", "true");
+    counting.remove();
+    if (ok) {
+      range.hasCancelled = result.days.some(day => day.cancelled);
+      strip.showCounts(result.days);
+      problem?.remove();
+    } else if (!problem) {
+      strip.showCounts(dates);
+      week.append(readProblem("7日分の件数を読み込めませんでした。日付は選べます。", null, readWeek));
+    }
     if (reading) reading();
-    else if (restore) (week.querySelector(".week-selected") || week.querySelector("button"))?.focus();
+    else if (restore && (ok || !retry)) selected.focus();
   };
   const meetings = el("div", null, "day-meetings",
     el("p", "会議を読込中…", "hc-quiet is-loading", {role: "status"}));
@@ -71,8 +98,8 @@ async function showDay(date, {from = date, focus = "", weekOpen = false} = {}) {
   };
   const readDay = async () => {
     const [schedule, rounds] = await Promise.all([
-      api("hc/schedule", {date}).catch(() => null),
-      api("hc/rounds", {date}).catch(() => null),
+      api("hc/schedule", {date}, {signal}).catch(() => null),
+      api("hc/rounds", {date}, {signal}).catch(() => null),
     ]);
     if (!current()) return;
     const data = schedule?.visits ? {items: schedule.visits, events: schedule.events} : null;
@@ -83,7 +110,7 @@ async function showDay(date, {from = date, focus = "", weekOpen = false} = {}) {
   };
   const readMeetings = async () => {
     const retry = meetings.querySelector("button");
-    const result = await api("hc/meetings-on", {day: date}).catch(() => null);
+    const result = await api("hc/meetings-on", {day: date}, {signal}).catch(() => null);
     if (!current()) return;
     const restore = retry && document.activeElement === retry;
     dayMeetings = Array.isArray(result?.items) ? scopedRows(result.items, "patient") : null;
@@ -135,12 +162,9 @@ function dayNav(date, navigate = next => changeScheduleDay(next)) {
     step("今日", siteToday, "day-today"), step("翌日", date && date < input.max ? shiftDay(date, 1) : "", "day-next"), input);
   return bar;
 }
-function weekStrip(date, days, navigate) {
+function weekStrip(date, days, navigate, {loading = false, hasCancelled = false} = {}) {
   const strip = el("div", null, "week-strip", {role: "group", "aria-label": "全職員の訪問件数・7日間"}), today = siteToday();
   const labels = el("span", null, "week-key", {"aria-hidden": "true"});
-  const counts = [["planned", "予定"], ["done", "実施"]];
-  if (days.some(day => day.cancelled)) counts.push(["cancelled", "中止"]);
-  labels.append(el("span", "全員"), ...counts.map(([, word]) => el("span", word)));
   strip.append(labels);
   const buttons = days.map((day, index) => {
     const selected = day.date === date, when = dayOf(day.date), month = when.getUTCMonth() + 1;
@@ -150,13 +174,6 @@ function weekStrip(date, days, navigate) {
     const prefix = el("span", `${month}/`, when.getUTCDate() === 1 ? "" : "week-month");
     compact.append(el("span", null, "week-md", prefix, String(when.getUTCDate())), el("span", WEEKDAYS[when.getUTCDay()], "week-wd"));
     button.append(el("span", dayLabel(day.date), "week-date"), compact);
-    const totals = [];
-    for (const [key, label] of counts) {
-      const value = day[key];
-      button.append(el("span", value ?? acquisitionLabel("not_fetched"), value ? `week-${key}` : "week-zero"));
-      totals.push(label + (value == null ? acquisitionLabel("not_fetched") : `${value}件`));
-    }
-    button.setAttribute("aria-label", `${longDay(day.date)}${day.date === today ? "（今日）" : ""} ${totals.join(" ")}`);
     button.onclick = () => {if (!selected) return navigate(day.date, "week-day");};
     button.onkeydown = event => {
       const next = {ArrowRight: index + 1, ArrowDown: index + 1, ArrowLeft: index - 1,
@@ -167,6 +184,29 @@ function weekStrip(date, days, navigate) {
     return button;
   });
   strip.append(...buttons);
+  // Change only the count cells. Replacing a focused or pressed day would
+  // drop a keyboard selection or turn a tap into a click on the row below.
+  const cells = days.map(() => []);
+  strip.showCounts = (rows, busy = false) => {
+    const counts = [["planned", "予定"], ["done", "実施"]];
+    if (busy ? hasCancelled : rows.some(day => day.cancelled)) counts.push(["cancelled", "中止"]);
+    labels.replaceChildren(el("span", "全員"), ...counts.map(([, word]) => el("span", word)));
+    rows.forEach((day, index) => {
+      const button = buttons[index], totals = [];
+      for (const [i, [key, label]] of counts.entries()) {
+        const value = day[key], cell = cells[index][i] ||= el("span");
+        cell.textContent = busy ? "…" : String(value ?? "—");
+        cell.className = value ? `week-${key}` : "week-zero";
+        if (!cell.parentNode) button.append(cell);
+        totals.push(label + (value == null ? acquisitionLabel("not_fetched") : `${value}件`));
+      }
+      cells[index][counts.length]?.remove();
+      const when = longDay(day.date) + (day.date === today ? "（今日）" : "");
+      button.setAttribute("aria-label", `${when} ${busy ? "件数を読込中" : totals.join(" ")}`);
+    });
+    strip.setAttribute("aria-busy", String(busy));
+  };
+  strip.showCounts(days, loading);
   return strip;
 }
 function visitReviewList(rows, label) {
@@ -932,6 +972,10 @@ function visitMoveWrap(visit, reload, {allowMove = true} = {}) {
   if (tools.children.length) wrap.append(tools);
   return wrap;
 }
+// A meeting without any attendees belongs to 未定 in the staff picker, list and time grid.
+function meetingStaffSlots(row) {
+  return row.staff_ids?.length ? row.staff_ids : [null];
+}
 // Preserve the actual start time within each half-hour row, including early and late appointments.
 // A meeting takes the time of everyone attending, so it appears once in each attendee's column. Null meetings are unread.
 function timeGrid(date, visits, rounds, events, meetings = []) {
@@ -939,7 +983,7 @@ function timeGrid(date, visits, rounds, events, meetings = []) {
     ...visits.map(v => ({...v, label: `${visitIdentity(v)}　${VISIT_STATUS[v.status] || v.status}`})),
     ...rounds.map(r => ({...r, label: `巡回 ${r.facility_name || ""}（${VISIT_STATUS[r.status] || acquisitionLabel("not_fetched")}）`})),
     ...events.map(e => ({...e, label: e.title})),
-    ...(meetings || []).flatMap(m => (m.staff_ids?.length ? m.staff_ids : [null]).map(id => ({...m, staff_id: id,
+    ...(meetings || []).flatMap(m => meetingStaffSlots(m).map(id => ({...m, staff_id: id,
       staff_name: id && assignedName(id), label: [meetingKindName(m.kind), ledgerIdentity(m.patient_name, m.patient_id),
         meetingTravelTotal(m)].filter(Boolean).join("　")})))];
   if (!entries.length) return el("p", meetings ? "この日の予定はありません。" : "この日の訪問と職員の予定はありません。", "hc-quiet");
@@ -1133,19 +1177,28 @@ function dayBoard(date, data, roundsData, meetingJump) {
   const controls = boardTools("時間表・予定追加", people, tools.box);
   const drawPeople = () => {
     const options = [["all", "全員"], ...staff];
-    people.replaceChildren(); filters.clear();
+    // The late meeting read can only add staff. Keep the reader's button or
+    // select mounted while they choose, even when an attendee arrives.
     if (staff.size > 3) {
-      const select = el("select", null, null, {"aria-label": "この日の担当"});
-      for (const [key, name] of options) select.append(new Option(name, String(key)));
+      const existing = people.querySelector("select");
+      const select = existing || el("select", null, null, {"aria-label": "この日の担当"});
+      for (const [key, name] of options.slice(select.options.length)) select.append(new Option(name, String(key)));
       select.onchange = () => {
         const prev = String(who);
         Promise.resolve(selectStaff(options[select.selectedIndex][0])).then(moved => {
           if (moved === false) select.value = prev;
         });
       };
-      people.append(el("label", "担当", null, select));
+      if (!existing) {
+        const refocus = people.contains(document.activeElement);
+        filters.clear();
+        select.value = String(who);
+        people.replaceChildren(el("label", "担当", null, select));
+        if (refocus) select.focus({preventScroll: true});
+      }
     } else if (staff.size > 1 || who === "none") {
       for (const [key, name] of options) {
+        if (filters.has(key)) continue;
         const pick = el("button", name, "chip chip-filter", {type: "button"});
         pick.onclick = () => selectStaff(key);
         people.append(pick);
@@ -1163,8 +1216,8 @@ function dayBoard(date, data, roundsData, meetingJump) {
   const orderOf = entry => entry.time ?? "99:99";
   let meetings = null, placed = [], gridRows = [];
   const meetingCount = meetingJump || el("span", null, "chip");
-  const shownMeetings = () => (meetings || []).filter(row => who === "all" || row.staff_ids?.includes(who) ||
-    (who === "none" && !row.staff_ids?.length));
+  const shownMeetings = () => (meetings || []).filter(row => who === "all" ||
+    meetingStaffSlots(row).some(id => (id ?? "none") === who));
   const meetingEntries = () => shownMeetings().map(row => ({time: row.start_time || null, card: meetingCard(row)}));
   const drawMeetingTotals = () => {
     const rows = shownMeetings();
@@ -1181,9 +1234,9 @@ function dayBoard(date, data, roundsData, meetingJump) {
   board.showMeetings = rows => {
     meetings = rows;
     // Someone may have nothing but a meeting that day. They can be chosen too, and an earlier choice of them applies.
-    const joining = new Set(rows.flatMap(row => row.staff_ids || []).filter(id => !staff.has(id)));
+    const joining = new Set(rows.flatMap(meetingStaffSlots).filter(id => !staff.has(id ?? "none")));
     if (joining.size) {
-      for (const id of joining) staff.set(id, assignedName(id));
+      for (const id of joining) staff.set(id ?? "none", assignedName(id));
       drawPeople();
       const chosen = hc.dayStaff ? dayStaffStart(staff) : who;
       // Redrawing the day would throw away a form being typed in, so the choice then waits.
@@ -1203,13 +1256,23 @@ function dayBoard(date, data, roundsData, meetingJump) {
   const markStaff = () => {
     setBoardToolsActive(controls, !people.hidden && who !== "all");
     const staffSelect = people.querySelector("select");
-    if (staffSelect) staffSelect.value = String(who);
+    if (staffSelect && staffSelect.value !== String(who)) staffSelect.value = String(who);
     for (const [key, pick] of filters) pick.setAttribute("aria-pressed", String(who === key));
   };
   const drawEntries = () => {
     const shown = shownVisits();
     counts.replaceChildren(el("span", `${longDay(date)}、${staff.get(who) || "全員"}の訪問`, "sr-only"));
-    if (who !== "all") counts.append(chip(staff.get(who)));
+    if (who !== "all") {
+      const name = staff.get(who);
+      const clear = el("button", null, "button day-staff-clear", {type: "button", "aria-label": `担当 ${name} の絞り込みを解除して全員に戻す`},
+        el("span", name), el("span", "全員に戻す"));
+      clear.onclick = async () => {
+        const focused = document.activeElement === clear;
+        if (await selectStaff("all") === false || !focused || !controls.isConnected) return;
+        controls.querySelector("summary").focus();
+      };
+      counts.append(clear);
+    }
     for (const status of Object.keys(VISIT_STATUS)) {
       const count = shown.filter(visit => visit.status === status).length;
       const label = `${VISIT_STATUS[status]} ${count}`;

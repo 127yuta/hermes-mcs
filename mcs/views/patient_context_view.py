@@ -226,7 +226,13 @@ def evidence(db, project_id, *, cfg=None) -> dict:
 
 
 def _evidence_key(db, project_id, cfg):
-    """The reuse key of a published read-only snapshot, or None (live ledger, recorded read, unkeyable settings)."""
+    generation = projection_generation(db, cfg)
+    if generation is not None:
+        return (generation[0], "patient_context_evidence", project_id, *generation[1:])
+
+
+def projection_generation(db, cfg):
+    """The shared reuse boundary for published projections. Never reuse a live or witnessed read."""
     if getattr(db, "read_witness", None) is not None:
         return None
     meta = snapshot_meta(db)
@@ -243,8 +249,7 @@ def _evidence_key(db, project_id, cfg):
         return None
     if stat is None:
         return None
-    return (meta["generation_id"], "patient_context_evidence", project_id, settings,
-            path, stat.st_mtime_ns, stat.st_size)
+    return (meta["generation_id"], settings, path, stat.st_mtime_ns, stat.st_size)
 
 
 def _revision_state(fact):

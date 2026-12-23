@@ -275,6 +275,7 @@
     "patientIdentity",
     "patientList",
     "patientListRead",
+    "patientNoResults",
     "patientReads",
     "patientRoomUnavailable",
     "patientTitle",
@@ -401,6 +402,7 @@
      "showPanelStart",
      "showView",
      "stopPostLookup",
+     "syncSearchSteps",
      "wideRail"
     ],
     "ops.js": [
@@ -410,6 +412,7 @@
      "stampValue"
     ],
     "boot.js": [
+     "applyPatientFilters",
      "livePatientSearch",
      "setSearchOpen",
      "togglePatientContext"
@@ -456,6 +459,7 @@
    "name": "panels.js",
    "provides": [
     "addSourceResults",
+    "bindRegisteredRows",
     "clearPostSearch",
     "disconnectRegisteredObservers",
     "isOcrHit",
@@ -473,6 +477,7 @@
     "registeredCard",
     "registeredDates",
     "registeredObservers",
+    "registeredPages",
     "registeredPeriod",
     "registeredReasons",
     "registeredTable",
@@ -482,6 +487,7 @@
     "renderRegistered",
     "requestsTab",
     "revealTab",
+    "sameRegisteredRow",
     "searchItem",
     "searchNotes",
     "searchResults",
@@ -501,6 +507,7 @@
     "stopPostLookup",
     "stopPostSearch",
     "syncSearchEmpty",
+    "syncSearchSteps",
     "tabFadeWidth",
     "tabFades",
     "unfetchedValues",
@@ -2793,6 +2800,7 @@
     "keepRoundActuals",
     "meetingCard",
     "meetingKindName",
+    "meetingStaffSlots",
     "moveEditor",
     "moveFields",
     "moveSummary",
@@ -3008,6 +3016,9 @@
      "hcPost",
      "updateAccountMenu"
     ],
+    "search_all.js": [
+     "checkCareSearchScope"
+    ],
     "collab.js": [
      "collabState"
     ]
@@ -3090,6 +3101,7 @@
     "hcScreen",
     "hcScreens",
     "hcTurn",
+    "hcViewReads",
     "historyCard",
     "historyPages",
     "initHomecare",
@@ -3271,6 +3283,7 @@
      "reviewAction",
      "rowTable",
      "screenChanged",
+     "sectionRuntime",
      "setModal",
      "shortDate",
      "tabs"
@@ -3287,7 +3300,6 @@
      "fetchStateLabel",
      "focusPostStart",
      "followupKindFallback",
-     "hasIdTerm",
      "hashParams",
      "linkedId",
      "listContinuation",
@@ -3300,6 +3312,7 @@
      "partialPatientId",
      "patientApi",
      "patientFilters",
+     "patientNoResults",
      "patientTitle",
      "patientUnavailable",
      "pendingSnapshotGeneration",
@@ -3447,6 +3460,10 @@
      "signOut",
      "watchResidentSession"
     ],
+    "search_all.js": [
+     "checkCareSearchScope",
+     "installCareSearch"
+    ],
     "notifications.js": [
      "notifState",
      "startNotificationCenter"
@@ -3458,6 +3475,9 @@
      "readPatientCollab",
      "showCollab"
     ],
+    "collab_composer.js": [
+     "installQuickCreate"
+    ],
     "chat.js": [
      "chatCheckEpoch",
      "chatDropHiddenReads",
@@ -3466,7 +3486,8 @@
    },
    "needs_at_load": {
     "ui_kit.js": [
-     "screenChanged"
+     "screenChanged",
+     "sectionRuntime"
     ],
     "staff.js": [
      "showStaff"
@@ -4854,14 +4875,99 @@
    }
   },
   {
+   "name": "search_all.js",
+   "provides": [
+    "CARE_SEARCH_GROUPS",
+    "careSearchGroups",
+    "careSearchScope",
+    "careSearchSection",
+    "checkCareSearchScope",
+    "installCareSearch",
+    "openCareSearch",
+    "searchCoverageText",
+    "searchHitAction",
+    "searchHitDate",
+    "searchHitRow",
+    "searchHitState",
+    "searchLabelKey",
+    "searchReadingNotes",
+    "searchResultGroup",
+    "searchResultSummary",
+    "searchResultText",
+    "searchScreenLinks",
+    "validSearchPage"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "$",
+     "bindDebouncedSearch",
+     "el",
+     "fail",
+     "fitReviewViewport",
+     "icon",
+     "postTime",
+     "readProblem",
+     "sectionRuntime"
+    ],
+    "app.js": [
+     "api",
+     "focusSearchTarget",
+     "inCurrentChannel",
+     "markBody",
+     "scopeParams",
+     "state",
+     "subjectLabels"
+    ],
+    "panels.js": [
+     "showView"
+    ],
+    "ops.js": [
+     "openRequestsPanel",
+     "opsAvailable",
+     "requestStatusLabel"
+    ],
+    "boot.js": [
+     "togglePatientContext"
+    ],
+    "record_forms.js": [
+     "hasEditors",
+     "leaveEditors"
+    ],
+    "resident_session.js": [
+     "closingSession"
+    ],
+    "homecare.js": [
+     "OFFICE_SECTIONS",
+     "PATIENT_STATUS",
+     "VISIT_STATUS",
+     "hc",
+     "hcScreens",
+     "officeSection",
+     "openLinkedMessage",
+     "openLinkedPatient",
+     "openPatient",
+     "pickList",
+     "scopeAllowsPatient",
+     "scopeAllowsProject",
+     "scopeLabel",
+     "setScreen"
+    ],
+    "pharmacy_cooperation.js": [
+     "COOP_CASE_STATUS"
+    ],
+    "collab.js": [
+     "TASK_STATUSES"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "summary.js",
    "provides": [
     "SUMMARY_TONES",
     "appendSummarySlots",
     "morningBrief",
     "renderSummaryDrugSearch",
-    "renderSummarySearchAll",
-    "searchCoverageText",
     "showSummaries",
     "summaryBadge",
     "summaryClock",
@@ -4875,7 +4981,6 @@
     "summaryOpen",
     "summaryPane",
     "summaryRow",
-    "summarySearchAllSection",
     "summarySearchSection",
     "summarySlot",
     "summaryWhen"
@@ -4913,6 +5018,9 @@
      "markPatient",
      "openLinkedMessage",
      "openMcs"
+    ],
+    "search_all.js": [
+     "careSearchSection"
     ]
    },
    "needs_at_load": {
@@ -5282,6 +5390,7 @@
     "composerMenu",
     "composerPatient",
     "freshTaskDraft",
+    "installQuickCreate",
     "messageEditor",
     "openComposerPatients",
     "openQuickMessageDialog",
@@ -5295,6 +5404,7 @@
    ],
    "needs": {
     "ui_kit.js": [
+     "$",
      "actionHelp",
      "bindDebouncedSearch",
      "chip",
@@ -5322,6 +5432,7 @@
      "HC_ERRORS",
      "PATIENT_STATUS",
      "VISIT_STATUS",
+     "chooseOperator",
      "hc",
      "hcPost",
      "kindLabel",
@@ -5702,6 +5813,7 @@
     "chatVisitTitle",
     "chatWatchers",
     "chatWidthGrip",
+    "chatWindowCountable",
     "chatWireArrangement",
     "chatWorkspace",
     "chatZoneItems",
@@ -5762,6 +5874,7 @@
    "needs": {
     "ui_kit.js": [
      "$",
+     "bindDirectoryArrows",
      "bindPostDisclosure",
      "chip",
      "connection",
@@ -5774,7 +5887,9 @@
      "readProblem",
      "relativeDayHeading",
      "screenReadSucceeded",
-     "setModal"
+     "sectionRuntime",
+     "setModal",
+     "watchVisibleArea"
     ],
     "app.js": [
      "api",
@@ -5785,6 +5900,8 @@
      "closeDetail",
      "detailToolSlot",
      "fetchStateLabel",
+     "hasIdTerm",
+     "listContinuation",
      "mcsIds",
      "namedPost",
      "openDetail",

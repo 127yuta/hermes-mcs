@@ -15,6 +15,8 @@ import secrets
 import sqlite3
 import time
 
+from care_search import (QUERY_LIMIT, SEARCH_ALL_LIMIT, contains_terms as _contains_search_terms,
+                         excerpt as _excerpt)
 from mcs_contract import project_url, valid_id
 import generation_store
 from mcs_queries import UNKNOWN_TIME, message_extraction_candidates, register_search_fold
@@ -1546,7 +1548,7 @@ def _analysis_pending(view, project, cfg):
 REGISTERED_ROWS = 200
 
 
-def registered(view, allowed, project):
+def registered(view, allowed, project, *, position=None):
     """MCS registered clinical data (medication periods, observation items and values), a record kept
     apart from chat: every dataset with its acquisition state; the care team is not included."""
     from mcs_util import config_read_state
@@ -1567,8 +1569,20 @@ def registered(view, allowed, project):
     data = registered_data(view.db, "detail", projects[0], None, unfetched_items=True)
     if data is None:
         return {"snapshot": view.meta, "state": "unavailable", **config, "datasets": []}
+    records = data["records"]
+    start = 0
+    if position is not None:
+        # Ordinals only address the rows the authorized reader has already validated.
+        # Never fall back to a neighbouring item if the target has disappeared.
+        index, row = position
+        if (type(index) is not int or not 0 <= index < len(records) or type(row) is not int
+                or not 0 <= row < len(records[index].get("rows") or [])):
+            raise ValueError("cursor_scope_or_generation_changed")
+        records = [records[index]]
+        start = row // REGISTERED_ROWS * REGISTERED_ROWS
+        config.update(dataset_index=index, row_start=start)
     datasets = []
-    for record in data["records"]:
+    for record in records:
         definition = record.get("definition") or {}
         lab = definition.get("lab_test_item") or {}
         rows = record.get("rows") or []
@@ -1582,7 +1596,7 @@ def registered(view, allowed, project):
                                     if definition.get(key) is not None}}
                      if record["dataset"] == "observation_values" else None),
             "rows_total": len(rows), "rows": [_registered_row(record["dataset"], row)
-                                              for row in rows[:REGISTERED_ROWS]]})
+                                              for row in rows[start:start + REGISTERED_ROWS]]})
     return {"snapshot": view.meta, "state": "listed" if datasets else "not_linked", **config,
             "datasets": datasets}
 
@@ -1602,8 +1616,6 @@ def _registered_row(dataset, row):
             **{key: row.get(key) for key in ("scalar", "max", "min", "left", "right")}}
 
 
-# The longest query the search views read (patient_search.parse_query and the server's own check).
-QUERY_LIMIT = 500
 # What one search range leaves unsearched: attachments without finished OCR, sources without a readable body,
 # and matches whose category cannot be judged before analysis.
 SKIPPED_KEYS = ("ocr_pending", "body_unavailable", "unclassified")
@@ -1669,20 +1681,17 @@ def source_search(view, allowed, project, query, *, cursor=None):
 
 
 _MEASUREMENT_PAGE_SIZE = 20
-SEARCH_ALL_LIMIT = 100
 SEARCH_ALL_SECONDS = 2.0
 SEARCH_ALL_COVERAGE_SECONDS = 0.5
 
 
-def _measurements_panel(view, project, page, cfg):
-    """Source-bound measurement view for one authorized patient."""
+def verified_measurements(view, project, cfg, *, checkpoint=None):
+    """The measurement card and search use the same source, subject and correction checks."""
     import measurement_reader
 
-    now = view.meta["generated_at"]
     if not measurement_reader.patient_scope_valid(view.db, project):
-        return notify_views.patient_context_list(
-            view.db, project, "measurements", cfg=cfg or {}, since=None, now=now, measurement={})
-    raw = measurement_reader.read_measurements(view.db, project, cfg=cfg or {})
+        return {}
+    raw = measurement_reader.read_measurements(view.db, project, cfg=cfg or {}, checkpoint=checkpoint)
     coverage = raw.get("coverage") or {}
     proj_cov = raw.get("projection_coverage") or {}
     if coverage.get("reader_state") != "bounded" or coverage.get("scope_state") != "observed":
@@ -1698,14 +1707,23 @@ def _measurements_panel(view, project, page, cfg):
                 "project_id", "message_id", "state", "kind", "key", "name", "value", "unit", "condition",
                 "measured_on", "posted_at")}
             for item in raw.get("records") or []
-            if (item.get("state") in ("observed", "history")
+            if (item.get("project_id") == project and item.get("state") in ("observed", "history")
                 and item.get("subject") == "patient"
                 and item.get("verification") == "quote_supported")
         ]
         measurement = ({"project_id": project, "items": verified}
                        if verified else {"project_id": project, "items": [], "reason": "observations_unavailable"})
+    return measurement
+
+
+def _measurements_panel(view, project, page, cfg):
+    """Source-bound measurement view for one authorized patient."""
+    measurement = verified_measurements(view, project, cfg)
     rendered = notify_views.patient_context_list(
-        view.db, project, "measurements", cfg=cfg or {}, since=None, now=now, measurement=measurement)
+        view.db, project, "measurements", cfg=cfg or {}, since=None, now=view.meta["generated_at"],
+        measurement=measurement)
+    if not measurement:
+        return rendered
     all_items = rendered.get("items") or []
     src_items = measurement.get("items") or []
     for rendered_row, src_row in zip(all_items, src_items):
@@ -1721,47 +1739,6 @@ def _measurements_panel(view, project, page, cfg):
             "page": cur, "pages": pages, "more": max(0, total - end)}
 
 
-def _excerpt(text, terms, *, width=160):
-    """Bound the display text and locate its first match in the original post or OCR page."""
-    from mcs_util import fold_map
-
-    folded, starts, ends = fold_map(text, casefold=True)
-    first = min(((i, len(term)) for term in terms if (i := folded.find(term)) >= 0), default=None)
-    clean = " ".join(text.split())
-    if first is None:
-        return {"excerpt": clean[:width] + ("…" if len(clean) > width else "")}
-    i, size = first
-    start, end = starts[i], ends[i + size - 1]
-    # searchMark checks both the source offset and the displayed spelling after opening a fresh snapshot.
-    quote = " ".join(text[start:end].split())
-    if len(quote) > QUERY_LIMIT:
-        end = start + QUERY_LIMIT
-        quote = " ".join(text[start:end].rstrip().split())
-        end = start + len(text[start:end].rstrip())
-    offset = len(clean) - len(" ".join(text[start:].split()))
-    left = 0 if len(clean) <= width else max(0, offset - min(width // 3, max(0, width - len(quote))))
-    right = left + width
-    return {"excerpt": ("…" if left else "") + clean[left:right] + ("…" if right < len(clean) else ""),
-            "source_span": [start, end], "match_text": quote.replace("<", "＜").replace(">", "＞")}
-
-
-# NFKC's full-string composition path is costly even for a single full-width
-# space in an otherwise normalized Japanese post. Apply just these one-to-one
-# compatibility mappings first. The usual fold still handles kana, combining
-# marks, expansions and whitespace; the displayed text and offsets stay original.
-_WIDE_ASCII = re.compile("[\u3000\uff01-\uff5e]")
-_ASCII_MAP = {0x3000: 0x20, **{cp: cp - 0xFEE0 for cp in range(0xFF01, 0xFF5F)}}
-
-
-def _contains_search_terms(text, terms):
-    if not isinstance(text, str):
-        return False
-    if _WIDE_ASCII.search(text):
-        text = text.translate(_ASCII_MAP)
-    folded = search_fold(text)
-    return all(term in folded for term in terms)
-
-
 def _ocr_match_page(pages, terms):
     """Return (page_number, text) of the first validated OCR page holding every term."""
 
@@ -1771,16 +1748,48 @@ def _ocr_match_page(pages, terms):
     return None, ""
 
 
-def search_all(view, allowed, query, *, limit=50):
+def _search_hit_fields(row):
+    return {field: row[field] for field in (
+        "project_id", "patient_name", "message_id", "sender_name", "posted_at", "posted_at_ts")}
+
+
+def _rank_post(results, row, pages=None):
+    """One result per authorized source. Only original post text or a validated page supplies its offsets."""
+    names = (row["patient_name"], row["sender_name"])
+    if pages is None:
+        text = row["body_text"]
+        match = results.query.match("", text, names=names)
+        if match:
+            results.keep("chat", match, text=text, at=row["posted_at_ts"], page=None, artifact_id=None,
+                         **_search_hit_fields(row))
+        return
+    best = None
+    for entry in pages:
+        if not entry["text"]:
+            continue
+        match = results.query.match("", entry["text"], names=names)
+        # A room or sender name alone does not identify a particular OCR page.
+        if match and match[1] != "name" and (best is None or match[0] > best[0][0]):
+            best = match, entry
+    if best:
+        match, entry = best
+        results.keep("attachment_ocr", match, text=entry["text"], at=row["posted_at_ts"],
+                     page=entry["page"], artifact_id=row["artifact_id"], **_search_hit_fields(row))
+
+
+def search_all(view, allowed, query, *, limit=50, ranked=None):
     """Search across the authorized scope within one bounded statement time.
 
     A scan that reaches its deadline is not a zero-match answer: it returns no unverified
-    rows and marks the scan interrupted so the screen can say the search did not finish."""
+    rows and marks the scan interrupted so the screen can say the search did not finish.
+    The grouped search retains its already verified hits. Older readers still get one newest-first page."""
+    if ranked is not None:
+        ranked.include("chat", "attachment_ocr")
     deadline = time.monotonic() + SEARCH_ALL_SECONDS
     import sql_deadline
     sql_deadline.stop_at(view.db, deadline, steps=1000, clock=time.monotonic)
     try:
-        return _search_all(view, allowed, query, limit=limit, deadline=deadline)
+        return _search_all(view, allowed, query, limit=limit, deadline=deadline, ranked=ranked)
     except sqlite3.OperationalError as error:
         if "interrupted" not in str(error).lower() or time.monotonic() < deadline:
             raise
@@ -1812,7 +1821,7 @@ def _search_all_coverage(view, patient_sql, scope_sql, ocr_pending):
             "ocr_pending": ocr_pending}
 
 
-def _search_all(view, allowed, query, *, limit=50, deadline=None):
+def _search_all(view, allowed, query, *, limit=50, deadline=None, ranked=None):
     """Uncapped cross-patient search body; ``search_all`` owns its statement deadline."""
     from mcs_view import needs_time_tiebreak
 
@@ -1821,7 +1830,7 @@ def _search_all(view, allowed, query, *, limit=50, deadline=None):
     if type(limit) is not int or not 1 <= limit <= SEARCH_ALL_LIMIT:
         raise ValueError("bad_arguments")
     trimmed = query.strip()
-    terms = list(dict.fromkeys(filter(None, map(search_fold, trimmed.split()))))
+    terms = ranked.query.terms if ranked is not None else list(dict.fromkeys(filter(None, map(search_fold, trimmed.split()))))
     if not terms:
         raise ValueError("search_query_empty")
     empty_coverage = {"range_complete": True, "rooms_incomplete": 0, "body_unavailable": 0, "ocr_pending": 0}
@@ -1861,9 +1870,18 @@ def _search_all(view, allowed, query, *, limit=50, deadline=None):
         with closing(view.db.execute(body_sql + f"ORDER BY {order} DESC, m.message_id DESC")) as cursor:
             return list(islice((row for row in cursor if _contains_search_terms(row["body_text"], terms)), limit + 1))
 
-    chat_rows = matches("m.posted_at_ts")
-    if needs_time_tiebreak(chat_rows, limit):
-        chat_rows = matches(f"COALESCE(m.posted_at_ts, {UNKNOWN_TIME})")
+    chat_rows = []
+    if ranked is None:
+        chat_rows = matches("m.posted_at_ts")
+        if needs_time_tiebreak(chat_rows, limit):
+            chat_rows = matches(f"COALESCE(m.posted_at_ts, {UNKNOWN_TIME})")
+    elif ranked.wants("chat"):
+        # A recent substring must not hide a stronger match older than the first page.
+        with closing(view.db.execute(body_sql + "ORDER BY m.posted_at_ts DESC, m.message_id DESC")) as cursor:
+            for row in cursor:
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise sqlite3.OperationalError("interrupted")
+                _rank_post(ranked, row)
     if deadline is not None and time.monotonic() >= deadline:
         raise sqlite3.OperationalError("interrupted")
     chat_truncated = len(chat_rows) > limit
@@ -1871,19 +1889,15 @@ def _search_all(view, allowed, query, *, limit=50, deadline=None):
     for row in chat_rows[:limit]:
         hits.append({
             "source": "chat",
-            "project_id": row["project_id"],
-            "patient_name": row["patient_name"],
-            "message_id": row["message_id"],
-            "sender_name": row["sender_name"],
-            "posted_at": row["posted_at"],
-            "posted_at_ts": row["posted_at_ts"],
+            **_search_hit_fields(row),
             **_excerpt(row["body_text"], terms),
             "page": None,
             "artifact_id": None,
         })
     ocr_truncated = False
     ocr_pending = 0
-    if not ocr_skipped:
+    include_ocr = ranked is None or ranked.wants("attachment_ocr")
+    if include_ocr and not ocr_skipped:
         # Sort by the newest artifact's id without reading its untrusted content in SQL.
         # Even a failed or malformed result supersedes all earlier text for that attachment.
         ocr_rows = view.db.execute(
@@ -1915,6 +1929,9 @@ def _search_all(view, allowed, query, *, limit=50, deadline=None):
             if document is None or document["artifact_id"] != row["artifact_id"]:
                 ocr_pending += 1
                 continue
+            if ranked is not None:
+                _rank_post(ranked, row, document["pages"])
+                continue
             if ocr_truncated:
                 continue
             page_num, page_text = _ocr_match_page(document["pages"], terms)
@@ -1926,12 +1943,7 @@ def _search_all(view, allowed, query, *, limit=50, deadline=None):
             ocr_hits += 1
             hits.append({
                 "source": "attachment_ocr",
-                "project_id": row["project_id"],
-                "patient_name": row["patient_name"],
-                "message_id": row["message_id"],
-                "sender_name": row["sender_name"],
-                "posted_at": row["posted_at"],
-                "posted_at_ts": row["posted_at_ts"],
+                **_search_hit_fields(row),
                 **_excerpt(page_text, terms),
                 "page": page_num,
                 "artifact_id": row["artifact_id"],
@@ -1954,7 +1966,7 @@ def _search_all(view, allowed, query, *, limit=50, deadline=None):
             raise
         coverage = {"range_complete": False, "rooms_incomplete": 0, "body_unavailable": 0,
                     "ocr_pending": ocr_pending, "scan_interrupted": True}
-    if ocr_skipped:
+    if include_ocr and ocr_skipped:
         coverage.update(range_complete=False, ocr_pending=None, ocr_skipped=ocr_skipped)
     return {"snapshot": view.meta, "query": trimmed, "limit": limit, "truncated": truncated,
             "items": hits[:limit], "coverage": coverage}

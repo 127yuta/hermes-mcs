@@ -414,6 +414,7 @@ function historyPages(list, first, render, fetchPage, label, current, reload = n
 // ---------- Screens ----------
 // Each screen takes a turn when it starts; a screen whose answer comes back after another one started draws nothing,
 // and a save made on a screen refreshes or moves on only while that screen is still the one shown.
+const hcViewReads = sectionRuntime(hc, "view");
 function hcScreen() {
   // Navigation closes the drawer. A later paint of this screen must not
   // interrupt a search that the reader has opened in the meantime.
@@ -421,9 +422,10 @@ function hcScreen() {
   return hcTurn();
 }
 function hcTurn() {
-  const turn = ++hc.view;
+  const {current, signal} = hcViewReads.begin();
   hc.patientIdentity = null;
-  return () => turn === hc.view;
+  // Only reads tied to this view opt into cancellation. Writes keep their receipts.
+  return Object.assign(current, {signal});
 }
 function hcMain(...nodes) {const page = el("div", null, "hc-page"); hc.page = page; page.append(...(hc.notice ? [noticeBar()] : []), ...nodes); shell.main(page);}
 function focusOperator() {
@@ -528,6 +530,9 @@ function officeReadProblem(key) {
 
 function showOffice(options = {}) {
   hc.officeSection = officeSection(options.section);
+  if (hc.officeSection === "staff" && (options.organization || options.staff)) {
+    return showStaff(options.organization ? "organizations" : "staff", options.organization || options.staff);
+  }
   return OFFICE_SECTIONS.get(hc.officeSection)[1]();
 }
 
@@ -604,9 +609,12 @@ const DIRECTORY_CHUNK = 48;
 function continuePatientRows(next) {
   function resume(deadline) {
     const until = batchNow() + 6;
+    // The browser measures variable-height rows after this callback. Bound
+    // that work too, even when building the elements themselves is fast.
+    let batches = 0;
     do {
       if (!next()) return;
-    } while (batchNow() < until && (!deadline || deadline.timeRemaining() > 2));
+    } while (++batches < 4 && batchNow() < until && (!deadline || deadline.timeRemaining() > 2));
     continuePatientRows(next);
   }
   if (typeof requestIdleCallback === "function") requestIdleCallback(resume, {timeout: 150});
@@ -734,13 +742,7 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
           mounted[0]?.focus();
         };
         empty.replaceChildren(el("p", `「${DIRECTORY_STATES[which]}」に該当する患者はいません。`), include);
-      } else {
-        const ids = unified ? "患者ID・MCS ID" : "患者ID";
-        const hint = hasIdTerm(text) ? (partialId ? `${ids}を確認してください。` : "IDの一部で探すには「ID部分一致」を選んでください。")
-          : `氏名・フリガナの一部か、${ids}の全桁で検索してください。`;
-        empty.replaceChildren(el("p", text ? "条件に合う患者が見つかりません。" + hint
-          : "この範囲に該当する患者はいません。"));
-      }
+      } else empty.replaceChildren(...patientNoResults(text, unified ? "unified" : "hc", partialId));
       if (text) empty.append(reset);
     } else if (empty.firstChild) empty.replaceChildren();
     if (turn > 1 && document.body.dataset.directory && document.body.classList.contains("pin-directory") && scroller().scrollTop > 2) {
@@ -903,7 +905,7 @@ function patientScopeDenied(error) {
   return ["bad_scope", "project_not_allowed"].includes(error?.code);
 }
 function invalidatePatient() {
-  ++hc.view;
+  hcViewReads.cancel();
   hc.patientIdentity = hc.patientSection = hc.infoProject = hc.notice = null;
   stopPatientReads();
   hc.patient = null; closeDetail(); markPatient(null);
@@ -1945,6 +1947,14 @@ function registerView(patientId, data, current) {
   basic.dataset.registerSection = "basic";
   team.dataset.registerSection = "team";
   organizations.dataset.registerSection = "organizations";
+  keypersonBody.dataset.registerSection = "keypersons";
+  conditionBody.dataset.registerSection = "conditions";
+  allergyBody.dataset.registerSection = "allergies";
+  absences.dataset.registerSection = "absence";
+  preferences.dataset.registerSection = "preference";
+  externalVisits.dataset.registerSection = "external";
+  meetings.dataset.registerSection = "meetings";
+  visits.card.dataset.registerSection = "visits";
   return registerIndex([
     ["本人・連携", [basic, keypersonBody, team, organizations, link]],
     ["療養・生活", [conditionBody, allergyBody, absences, preferences]],
@@ -2074,7 +2084,7 @@ const pickList = pairs => {const select = el("select"); for (const [value, text]
 
 hcScreens.register("patients", {label: "患者", order: 40, show: options => showPatientsScreen(options), available: () => true,
   listKind: () => hc.enabled ? "unified" : "mcs"});
-hcScreens.register("facilities", {label: "施設", order: 60, navGroup: "care", show: () => showFacilities(), available: () => hc.enabled, listKind: "hc"});
+hcScreens.register("facilities", {label: "施設", order: 60, navGroup: "care", show: ({facility} = {}) => showFacilities(facility), available: () => hc.enabled, listKind: "hc"});
 hcScreens.register("visits", {label: "訪問", order: 50, show: options => showDay(options.date || hc.day || siteToday()),
   available: () => hc.enabled, listKind: "hc"});
 hcScreens.register("office", {label: "事業所", order: 80, navGroup: "office", show: showOffice, available: () => hc.enabled});
@@ -2274,10 +2284,14 @@ function accountDisplayName() {
 }
 
 function updateAccountMenu() {
+  checkCareSearchScope();
   const account = $("hc-account");
   if (!account) return;
   const viewer = $("viewer-tools") && !$("viewer-tools").hidden;
   account.hidden = !hc.enabled || viewer;
+  const create = $("hc-create");
+  create.hidden = !create.dataset.bound || account.hidden || hc.readOnly ||
+    !(hc.actor || !hc.resident && hc.staff.some(person => person.active));
   const name = accountDisplayName();
   $("hc-account-name").textContent = name;
   account.querySelector("summary")?.setAttribute("aria-label", name === "操作者" ? "操作者と設定" : `${name}: 操作者と設定`);
@@ -2521,7 +2535,7 @@ async function refreshAssignments() {
   if (!resolved) scopeNote("担当範囲を確認できませんでした。「更新」で読み直してください。");
   const redraw = () => setScreen(hc.mode, hc.mode === "patients" && hc.patient != null ? {patient: hc.patient} : {});
   if (preserveEditors(hc.page, redraw, "担当範囲")) {
-    ++hc.view;
+    hcViewReads.cancel();
     stopPatientReads();
     if (hc.mode === "patients") await loadHcPatients();
   } else await redraw();
@@ -2535,6 +2549,7 @@ function installScope(scope, resolved) {
     hc.assignmentRevision = (hc.assignmentRevision || 0) + 1;
   }
   hc.scope = scope; hc.scopeResolved = resolved;
+  checkCareSearchScope();
   // The chat deck drops every patient's reading state, closed columns and saved posts.
   if (typeof chatCheckEpoch === "function") chatCheckEpoch();
   select.value = scope;
@@ -3166,9 +3181,11 @@ function setScreen(key, options = {}) {
     $("directory-filter").replaceChildren(); $("directory-count").textContent = "";
     $("patients").removeAttribute("aria-busy");
   } else markPatient(hc.patient);
-  document.body.dataset.listKind = kind;
   const sortPick = $("patient-sort");
-  if (["activity", "name"].includes(sortPick.value)) sortPick.value = kind === "unified" ? "name" : "activity";
+  if (document.body.dataset.listKind !== kind && ["activity", "name"].includes(sortPick.value)) {
+    sortPick.value = kind === "unified" ? "name" : "activity";
+  }
+  document.body.dataset.listKind = kind;
   const search = $("patient-search");
   clearSearchError(search);
   if (options.openRoom && !hc.enabled) search.value = "";
@@ -3223,6 +3240,7 @@ async function loadNotification(item) {
 // A notification opened in the current tab, or Back to its previous screen, only
 // changes the fragment. Our own replaceState calls never emit hashchange.
 function watchScreenLinks() {
+  installCareSearch();
   globalThis.addEventListener?.("hashchange", event => {
     if (event.newURL === location.href) restoreScreenFromHash({sameTab: true}).catch(fail);
   });
@@ -3382,7 +3400,6 @@ async function initHomecare() {
     watchScreenLinks();
     $("hc-tools").hidden = false;
     installAccountMenu();
-    updateAccountMenu();
     $("hc-actor").onchange = () => {
       const next = $("hc-actor").value;
       if (String(hc.actor || "") === next) return;
@@ -3412,6 +3429,8 @@ async function initHomecare() {
       }
       change();
     };
+    installQuickCreate();
+    updateAccountMenu();
     if (typeof startNotificationCenter === "function") startNotificationCenter();
     state.onSelect = showLinkedPharmacyPatient;
     state.onSearch = () => {

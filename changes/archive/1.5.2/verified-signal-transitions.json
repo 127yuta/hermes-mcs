@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "シグナルの最新状態を確かめられないときに古い候補が再表示される問題を修正",
+  "summary": "最新の記録からシグナルを識別できず、以前の記録と内容が異なる場合は、古い候補を検索結果や通知に出さず、却下や対応済みの操作を保留します。",
+  "upgrade": "追加の設定や再解析は不要です。通知の送信条件、既読化、人による承認の条件は変わりません。",
+  "details": [
+    "患者と種類が分かる場合はその範囲だけを保留します。種類が分からない場合は同じ患者の古い候補を保留します。内容が同一の重複だけで候補が消えることはありません。",
+    "破損した記録の後に正常な記録を取得した場合は、その記録に従います。以前の画面から別の患者や更新後の候補に操作を適用することはできません。"
+  ],
+  "refs": [
+    "mcs/signals/signal_store.py",
+    "mcs/notify/notify_scope.py",
+    "mcs/views/followup_items.py",
+    "mcs/ops/commands/mcs_operations.py",
+    "mcs/ops/local_chat/local_chat_notifications.py",
+    "mcs/ops/local_chat/local_chat_requests.py"
+  ]
+}
