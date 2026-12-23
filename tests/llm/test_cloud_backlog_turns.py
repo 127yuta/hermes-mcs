@@ -69,6 +69,17 @@ class CloudTurns(unittest.TestCase):
                              ("reextract", {17}, None))
             resume.assert_called_once_with(*args)
 
+    def test_disabled_semantics_cannot_reopen_a_blocked_pool(self):
+        off = {**self.cfg, "semantic": {"mode": "off"}}
+        with patch.dict(os.environ, {cloud_policy.BACKLOG_WORKER_ENV: "1"}), \
+                patch.object(cloud_policy, "selected_key", return_value=True), \
+                patch.object(pool, "_backlog_admission", side_effect=lambda *args:
+                             (None, "daily_cap") if args[-1] == "reextract" else (None, None)) as check:
+            self.assertEqual(pool.backlog_routes(off, self.settings, worker=True), ("reextract",))
+            self.assertFalse(pool.backlog_admits(self.root, off, self.settings, None))
+            check.assert_called_once_with(self.root, off, self.settings, None, "reextract")
+            self.assertTrue(pool.backlog_admits(self.root, self.cfg, self.settings, None))
+
     def test_both_held_return_the_preferred_refusal_and_no_work(self):
         with patch.object(pool, "_backlog_admission", side_effect=[(None, "paused"), (None, "daily_cap")]):
             self.assertEqual(pool.backlog_turn(self.root, self.cfg, self.settings, None, self.routes),
@@ -96,3 +107,11 @@ class CloudTurns(unittest.TestCase):
         with patch.object(pool, "memory_workers", return_value=1):
             self.assertTrue(pool.capacity_reduced(0, 2, reserved=1))
             self.assertFalse(pool.capacity_reduced(0, 2))
+
+    def test_memory_hysteresis_does_not_take_a_context_restart_slot(self):
+        for limit, memory in ((2, 1), (4, 2), (4, 3), (8, 6)):
+            with self.subTest(limit=limit, memory=memory), patch.object(pool, "memory_workers", return_value=memory):
+                reserved = pool.context_workers(limit, True)
+                retained = [i for i in range(limit) if not pool.capacity_reduced(i, limit, reserved)]
+                self.assertEqual(retained, list(range(max(0, memory - reserved))))
+                self.assertFalse(pool.capacity_reduced(memory, limit))

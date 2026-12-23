@@ -1,0 +1,127 @@
+"""Source-grounded, synthetic counterexamples to independent and paired review."""
+from copy import deepcopy
+import unittest
+
+from clinical_reconciliation import compare
+import extract_quality
+
+
+def _drug(body, **values):
+    return {"name": "合成薬A", "subject": "patient", "status": "current", "negated": False,
+            "action": "none", "evidence": body, **values}
+
+
+def _request(body, **values):
+    return {"to": "看護師", "action": "連絡", "condition": "発熱した場合", "kind": "request",
+            "evidence": body, **values}
+
+
+class ClinicalReview(unittest.TestCase):
+    def test_dose_must_be_the_target_with_consistent_units_and_direction(self):
+        for old, new, word, dose, expected in (
+                ("5mg", "10mg", "増量", "10mg", ()), ("5mg", "10mg", "増量", "5mg", ("dose",)),
+                ("10mg", "5mg", "減量", "5mg", ()), ("10mg", "5mg", "増量", "5mg", ("direction",)),
+                ("10μg", "5mg", "減量", "5mg", ("dose",)), ("5mg", "10mg", "減量", "10mg", ("direction",))):
+            body = f"本人は合成薬Aを{old}から{new}に{word}しました。"
+            with self.subTest(body=body, dose=dose):
+                item = _drug(body, action="increase" if word == "増量" else "decrease", dose=dose)
+                result, = compare(body, {"meds": [item]}).assertions
+                self.assertEqual(result.reasons, expected)
+
+    def test_denial_withdrawal_future_and_active_medication_are_different(self):
+        for phrase, status, expected in (
+                ("中止しました。", "past", "supported"), ("中止しました。", "current", "hold"),
+                ("中止しません。", "past", "hold"), ("中止を撤回しました。", "past", "hold"),
+                ("中止しました。中止を撤回します。", "past", "hold"), ("継続しています。", "past", "hold"),
+                ("明日から中止予定です。", "planned", "supported"), ("明日から中止予定です。", "current", "hold")):
+            body = "本人は合成薬Aを" + phrase
+            item = _drug(body, action="stop", status=status)
+            with self.subTest(body=body, status=status):
+                self.assertEqual(compare(body, {"meds": [item]}).assertions[0].decision, expected)
+        body = "合成薬Aを継続。合成薬Bを中止しました。"
+        item = _drug("合成薬Aを継続。", action="stop", status="past")
+        self.assertIn("action", compare(body, {"meds": [item]}).assertions[0].reasons)
+        for correction, decision in (("実際には継続しています。", "hold"), ("血圧の訂正です。", "supported")):
+            statement = "本人は合成薬Aを中止しました。"
+            item = _drug(statement, action="stop", status="past")
+            self.assertEqual(compare(statement + correction, {"meds": [item]}).assertions[0].decision, decision)
+        malformed = _drug(statement, action=["stop"], status="past")
+        self.assertEqual(compare(statement, {"meds": [malformed]}).assertions[0].decision, "hold")
+
+    def test_conditional_request_never_becomes_an_unconditional_request(self):
+        body = "発熱した場合は、看護師に連絡してください。"
+        old = {"requests": [_request(body)]}
+        self.assertEqual(extract_quality.protected_lost(old, {}, body), {})
+        self.assertEqual(compare(body, old).assertions[0].decision, "supported")
+        for condition in (None, "発熱", "痛む場合"):
+            new = {"requests": [_request(body, condition=condition)]}
+            result = compare(body, new, prior=old)
+            self.assertIn("condition", result.assertions[0].reasons)
+            self.assertEqual(result.differences[0].reasons, ("condition",))
+        result = compare(body, {}, prior=old)
+        self.assertEqual(result.differences[0].decision, "missing")
+        self.assertEqual(result.assertions[0].decision, "gap")
+        self.assertIn("withdrawal", compare(body + "連絡を取り消します。", old).assertions[0].reasons)
+
+    def test_symptom_axes_do_not_leak_between_people_or_episodes(self):
+        for body, expected in (
+                ("家族に発熱があります。", "subject"), ("昨日は発熱がありました。", "status"),
+                ("本人に発熱はありません。", "negated"), ("本人は発熱していましたが、解熱しました。", "status"),
+                ("本人に発熱があります。咳は消失。", None), ("本人は発熱し解熱剤を内服。", None)):
+            with self.subTest(body=body):
+                item = dict(text="発熱", subject="patient", status="ongoing", negated=False, evidence=body)
+                doc = {"symptoms": [item]}
+                review = compare(body, doc, prior=doc)
+                self.assertEqual(review.differences, ())
+                if expected:
+                    self.assertIn(expected, review.assertions[0].reasons)
+                else:
+                    self.assertEqual(review.assertions[0].decision, "supported")
+
+    def test_old_unverified_information_is_trackable_but_never_confirmed(self):
+        body = "本人は合成薬Aにアレルギーがあります。"
+        item = dict(kind="allergy", allergen="合成薬A", subject="patient", status="current",
+                    negated=False, certainty="confirmed", evidence=body, unverified=True)
+        doc = {"allergies": [item]}
+        self.assertIn("unverified", compare(body, doc).assertions[0].reasons)
+        self.assertEqual(compare(body, {}, prior=doc).differences[0].decision, "missing")
+        self.assertEqual(compare(body * 2, {}, prior=doc).differences[0].decision, "unbound")
+        self.assertNotIn("合成薬", repr(compare(body, doc)))
+
+    def test_plans_and_lab_details_remain_bound_to_their_own_quote(self):
+        lab = "本人の昨日のCRP 3.5 mg/dL。"
+        event = "本人は明日入院予定です。"
+        old = {"labs": [dict(name="CRP", value="3.5", unit="mg/dL", subject="patient",
+                             status="past", evidence=lab)],
+               "event_records": [dict(kind="admission", subject="patient", negated=False, status="planned",
+                                      evidence=event)]}
+        new = deepcopy(old)
+        new["labs"][0].update(unit="mg/L", status="current")
+        new["event_records"][0].update(status="current")
+        before = deepcopy([old, new])
+        result = compare(lab + event, new, prior=old)
+        self.assertEqual([x.decision for x in result.assertions], ["hold", "hold"])
+        self.assertEqual({x.section: set(x.reasons) for x in result.differences},
+                         {"labs": {"status", "unit"}, "event_records": {"status"}})
+        self.assertEqual([old, new], before)
+
+    def test_pairing_preserves_distinct_occurrences_and_dose_qualifiers(self):
+        first = "本人は合成薬Aを1回5mg、1日2回内服しています。"
+        second = "本日合成薬Aを中止しました。"
+        old = {"meds": [_drug(first, dose="5mg", freq="1日2回"), _drug(second, action="stop", status="past")]}
+        changed = {"meds": [_drug(first, dose="5mg")]}
+        result = compare(first + second, changed, prior=old)
+        self.assertEqual({x.prior_index: (x.decision, x.reasons) for x in result.differences},
+                         {0: ("changed", ("freq",)), 1: ("missing", ())})
+        self.assertIn("gap", [x.decision for x in result.assertions])
+        self.assertEqual(compare(first + second, {"meds": old["meds"][::-1]}, prior=old).differences, ())
+        duplicate = {"meds": [old["meds"][0], _drug(first, dose="5mg")]}
+        diff, = compare(first, {"meds": old["meds"][:1]}, prior=duplicate).differences
+        self.assertEqual((diff.prior_index, diff.decision), (1, "missing"))
+
+    def test_missing_scope_is_not_an_empty_success(self):
+        self.assertIsNone(compare("合成文。", {}).differences)
+        for body, bad in (("", {}), ("合成文。", {"meds": "bad"}), ("合成文。", {"labs": [None]}),
+                          ("合成文。", {"requests": [{}] * 129}), ("合成文。" * 2000, {})):
+            with self.assertRaises(ValueError):
+                compare(body, bad)

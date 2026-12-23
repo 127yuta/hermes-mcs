@@ -669,6 +669,27 @@ def _select_due(ledger, lane, kinds: tuple, qc_active: bool,
     return select(None) if held_after and not result[0] else result
 
 
+def _partition_due(rows, *, realtime_limit=None, long_defers=None):
+    """Keep dispatch order and classify each selected semantic payload in one pass."""
+    due, qc, arrivals, backfill = [], [], [], []
+    for row in rows:
+        if row['kind'] == JOB_KIND:
+            payload = runtime.parse_payload(row)
+            if realtime_limit is not None and long_defers:
+                # SQL handles explicit generations. A legacy payload needs its
+                # digest only when this job has a long-output hold to compare.
+                hold = long_defers.get(str(row['job_id']))
+                if hold is not None and hold.get('g') == runtime.payload_generation(payload):
+                    continue
+            (arrivals if payload.get('eligible') else backfill).append(row)
+        elif row['kind'] == QC_JOB_KIND:
+            qc.append(row)
+        due.append(row)
+        if realtime_limit is not None and len(due) >= realtime_limit:
+            break
+    return due, qc, arrivals, backfill
+
+
 def _select_due_class(ledger, lane, kinds: tuple, qc_active: bool,
                       max_jobs: int, long_defers: dict | None,
                       archived: bool, *, excluded=(), turns=None, held_after=None,
@@ -730,12 +751,6 @@ def _select_due_class(ledger, lane, kinds: tuple, qc_active: bool,
                 f"ORDER BY {_REPROCESS_LAST_SQL}, {_REALTIME_ORDER} LIMIT ?",
                 (time.time(), JOB_KIND, excluded_json, json.dumps(long_defers or {}),
                  max_jobs + 8 + len(long_defers or {}))).fetchall()
-            # a payload from before the generation field: its generation
-            # is the payload digest, which SQL cannot compute
-            rows = [r for r in rows
-                    if (long_defers or {}).get(str(r["job_id"]), {}).get("g")
-                    != runtime.payload_generation(runtime.parse_payload(r))
-                    ][:max_jobs + 8]
         else:
             # Re-extraction re-pends QC rows under their old (low) job_id;
             # one job_id order let them win every pass and no semantic job
@@ -753,14 +768,9 @@ def _select_due_class(ledger, lane, kinds: tuple, qc_active: bool,
             rows = _fair_backlog_order(by_kind.get(JOB_KIND, ()), by_kind.get(QC_JOB_KIND, ()))
         # Include extra candidates so another worker's current job cannot
         # hide the next runnable item. Work remains bounded by max_jobs.
-        qc_jobs = [j for j in rows if j['kind'] == QC_JOB_KIND]
-        arrivals = [j for j in rows if j['kind'] == JOB_KIND
-                    and runtime.parse_payload(j).get('eligible')]
-        backfill = [j for j in rows if j['kind'] == JOB_KIND
-                    and not runtime.parse_payload(j).get('eligible')]
-        sched_mut = {"turn": None}
-    due = (list(rows) if lane is not None else
-           qc_jobs + list(arrivals) + list(backfill))
+        return (*_partition_due(rows, realtime_limit=max_jobs + 8 if lane == "realtime" else None,
+                                long_defers=long_defers), {"turn": None})
+    due = qc_jobs + list(arrivals) + list(backfill)
     return due, qc_jobs, arrivals, backfill, sched_mut
 
 
@@ -1175,11 +1185,7 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
         # the TTL starts once every collected row has been ranked for
         # eligibility, so a long traversal is never discarded half-way
         progress['scanned'] = time.monotonic()
-    semantic = [r for r in selected if r['kind'] == JOB_KIND]
-    arrivals = [r for r in semantic if runtime.parse_payload(r).get('eligible')]
-    backfill = [r for r in semantic if not runtime.parse_payload(r).get('eligible')]
-    return (selected, [r for r in selected if r['kind'] == QC_JOB_KIND], arrivals, backfill,
-            {'turn': None, 'cloud_snapshots': snapshots})
+    return (*_partition_due(selected), {'turn': None, 'cloud_snapshots': snapshots})
 
 
 # A pass scans at most this many times its window when free holds fill it,

@@ -267,6 +267,15 @@ def _binding(meta):
     return context_artifacts.backend_binding(meta)
 
 
+def _scan_checkpoint(doc, meta):
+    """Recover the cursor's producer from the accepted header for both active and hidden scans."""
+    scan = {**doc, "_source_meta": meta, "_binding": _binding(meta)}
+    scan.pop("_provider_contract", None)
+    if meta.get("provider"):
+        scan["_provider_contract"] = meta["provider"]
+    return scan
+
+
 def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=True):
     changes = db.total_changes
     stored = {}
@@ -295,9 +304,7 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
         if active is None:
             continue
         _, doc, meta = active
-        result[key] = {**doc, "_source_meta":meta,
-                       "_binding": _binding(meta),
-                       **({"_provider_contract": meta["provider"]} if meta.get("provider") else {})}
+        result[key] = _scan_checkpoint(doc, meta)
     if not result:
         # No header matched this generation, so no chunk or receipt can contribute.
         return result
@@ -537,7 +544,8 @@ def _current_rescan(db, pid, source, active, route, *, signal=None):
     if selected is None:
         return None
     artifact_id, doc, meta = selected
-    scan = {**doc, "_artifact_id": artifact_id, "_source_meta": meta, "_binding": _binding(meta)}
+    scan = _scan_checkpoint(doc, meta)
+    scan["_artifact_id"] = artifact_id
     proofs, units, ranges = [], {}, []
     for chunk_id, content, row_meta in _rescan_chunk_entries(db, pid, source, scan):
         proofs.append(patient_context_refresh_state._digest([row_meta.get("chunk_key"), content]))

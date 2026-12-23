@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "Strata の1枠構成でも推論の受付を再開",
+  "summary": "管理対象の Strata を1枠で使う場合は、サーバーの再起動、選択モデルと稼働モデルの一致、文脈長と空きを確認して受付を再開します。切替中や比較中、確認できない場合は保留します。",
+  "upgrade": "追加操作は不要です。通常モデルの3枠構成、モデル選択、送信条件、承認、既読化、通知は変わりません。",
+  "refs": ["mcs/llm/admission/llm_admission_opener.py", "mcs/llm/transport/local_llm.py"],
+  "meaning_contract": "unchanged"
+}

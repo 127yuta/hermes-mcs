@@ -39,6 +39,11 @@ _LINK = (r"(?:"
 _END = r"\s*(?(from)(?:に|へ|と)訂正(?:しました|します)?|(?:(?:に|へ|と)訂正(?:しました|します)?|です|でした)?)[。!\s]*"
 _REVIEW_MARK = re.compile(r"(?:では|で|じゃ)なく|正しくは|実際は|訂正|撤回|誤記|誤り|取り消|取消")
 _QUALIFIED = re.compile(r"約|およそ|前後|程度|以上|以下|未満|超え|推定|目標|基準|見込|予定|[〜~]|(?:℃|°C|度|%)台")
+_SIGNED_OR_BOUND = re.compile(r"(?:[<>](?:[ \t]*=)?|[≤≥≦≧±+−\-≈≒])\s*$")
+_REFERENCE = re.compile(r"(?:これ|それ|(?:この|その|先ほどの|先程の|上記の|直前の|先の|前の)?"
+                        r"(?:測定値|数値|値|結果|記録|記載|投稿))(?:は|を|が)?\s*")
+_RETRACTION = re.compile(r"(?:(?:訂正|撤回|取り?消)(?:し(?:ます|ました))?|"
+                         r"(?:誤り|誤記|間違い)(?:です|でした)?)[。!;\s]*")
 _KEYS = {"bt": ("bt",), "bp": ("sbp", "dbp"), "hr": ("hr",), "rr": ("rr",),
          "spo2": ("spo2",), "bs": ("bs",)}
 
@@ -99,6 +104,51 @@ def _explicit(text):
     return None
 
 
+def _unique_match(text, matches):
+    """Ignore explicitly historical or other-person readings before counting present owners."""
+    if len(matches) == 1:
+        return matches[0]
+    found = None
+    for match in matches:
+        left = clinical_scope.assertion_start(text, match.start())
+        owner, period = clinical_scope.source_axes(text[left:match.end()], match.start() - left, match.end() - left,
+                                                   default="unknown", axis_version=12)
+        if owner in ("family", "other") or period == "past":
+            continue
+        if owner != "patient" or found is not None:
+            return None
+        found = match
+    return found
+
+
+def _followup_denies(text, end, key):
+    """Catch a next-sentence disavowal, not a separate family member's measurement."""
+    boundary = sources._SENTENCE.search(text, end)
+    if boundary is None:
+        return False
+    following = text[boundary.end():].lstrip()
+    if not following:
+        return False
+    sentence = measurement_sentence(following, (0, 1))
+    if _RETRACTION.fullmatch(sentence):
+        return True
+    sentence = re.sub(r"^(?:但し|ただし|実際には|実際は|訂正)[、,: \t]*", "", sentence)
+    label = _FORM[key][0]
+    reference = _REFERENCE.match(sentence) or re.match(
+        rf"(?:この|その|先ほどの|先程の|上記の|直前の|先の|前の)?(?:{label})(?:は|を|が)\s*", sentence, re.I)
+    if reference:
+        if (sources._correction_candidate(sentence, measurement_context=True)
+                or re.match(r"誤|訂正|撤回|(?:では|じゃ)(?:ない|ありません|なく)", sentence[reference.end():])):
+            return True
+        sentence = sentence[reference.end():]
+    reading = rf"(?:測定値|実測値|数値|値|結果|記録|測定(?:結果)?|もの|{label})"
+    return bool(re.match(rf"(?:(?:本人|患者|利用者)(?:の{reading})?|実測値?)(?:では|じゃ)(?:ない|ありません|なく)"
+                         r"|(?:(?:本人|患者|利用者)は)?(?:測定|実測)(?:は|を)?(?:していない|していません|せず|なし)",
+                         sentence, re.I)
+                or re.fullmatch(rf"(?:{clinical_scope.FAMILY_PERSON}|{clinical_scope.OTHER_PERSON}|別人|別の人)"
+                                rf"(?:の{reading})?(?:です|でした|の間違いです)[。!;\s]*", sentence, re.I))
+
+
 def _support(text, key, raw):
     """A contextual check may support an existing result, never supply a new number."""
     if values._possible(raw) != raw or values.grounded_vitals(text, raw) != raw:
@@ -107,9 +157,9 @@ def _support(text, key, raw):
     for side, value in raw.items():
         matches = [m for m in sources._vital_matches(text, side, value)
                    if values._written_as(text, *m.span(), side)]
-        if len(matches) != 1:
+        match = _unique_match(text, matches)
+        if match is None:
             return "ambiguous"
-        match, = matches
         span = match.span()
         if not _current(text, span):
             return "subject_or_time"
@@ -126,7 +176,9 @@ def _support(text, key, raw):
     start, end = spans[0]
     if not _END_UNIT[key].match(text, end) or not re.fullmatch(_FORM[key][1], text[start:end]):
         return "value_or_label"
-    if re.match(r"[^。;\n]*[。;\n]\s*(?:この|先ほどの|上記の)?(?:測定値|数値|値|結果|記録)(?:は|を)?(?:誤|訂正|撤回)", text[end:]):
+    if _SIGNED_OR_BOUND.search(text, 0, start):
+        return "uncertain"
+    if _followup_denies(text, end, key):
         return "possible_correction"
     for other in values._vital_numbers(text):
         if (not start <= other.start() < end and values._nearest_vital_label(text, *other.span()) == key

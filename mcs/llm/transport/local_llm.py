@@ -495,7 +495,10 @@ def slot_activity(endpoint: str, deadline: float | None, request=None) -> dict[i
     Health counters can use anonymous rows. An admission or a retry decision
     needs an integer id per row, with no aliases, duplicates or coerced flags.
     """
-    slots = _slots_snapshot(endpoint, deadline, request)
+    return _slot_activity(_slots_snapshot(endpoint, deadline, request))
+
+
+def _slot_activity(slots):
     if slots is None:
         return None
     activity = {}
@@ -511,8 +514,19 @@ def slot_activity(endpoint: str, deadline: float | None, request=None) -> dict[i
 
 
 def _slots_idle(endpoint: str, deadline: float | None, request=None,
-                slot: int | None = None) -> bool:
-    activity = slot_activity(endpoint, deadline, request)
+                slot: int | None = None, *, managed_serial=False) -> bool:
+    slots = _slots_snapshot(endpoint, deadline, request)
+    if managed_serial:
+        # Only the admission opener, under the switch and serial locks, can
+        # attest the selected Strata server. It receives no physical id_slot.
+        import llm_switch
+        if slot is not None or not slots or not all(
+                isinstance(s, dict) and llm_switch.sufficient_context(s.get("n_ctx")) for s in slots):
+            return False
+        if len(slots) == 1:
+            index = slots[0].get("id", 0)
+            return type(index) is int and index == 0 and slots[0].get("is_processing") is False
+    activity = _slot_activity(slots)
     if activity is None:
         return False
     if slot is not None:
@@ -1461,7 +1475,7 @@ FORMAT_REJECT_STATUSES = (400, 404, 422)
 NEXT_FORMAT = {"schema": "object", "object": "plain"}
 # A probe is small but unforgiving: fired into a busy GPU it dies at its
 # short timeout and the caller defers anyway, so firing it never buys
-# anything under congestion. Defer unprobed while any slot is decoding —
+# anything under congestion. Defer unprobed while every observed slot is decoding —
 # but not forever: past the starvation horizon the probe goes out even
 # into a busy server rather than never learning the format again.
 PROBE_DEFER_STARVATION_S = 300.0
