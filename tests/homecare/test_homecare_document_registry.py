@@ -2,6 +2,8 @@
 
 A02 の契約語彙を職種モジュールが宣言し、Registry が登録と解決を統一する検証:
 未登録・無効・重複・権限外の拒否と、無効化したモジュールの文書の読み方が残ること。"""
+from types import SimpleNamespace
+
 import pytest
 
 import homecare_modules
@@ -158,3 +160,56 @@ def test_a_disabled_modules_confirmation_still_validates_against_bundled_declara
     pharmacy = pharmacy_like(documents=(care_plan(),))
     registry = homecare_modules.Registry([nursing_module()], bundled=[pharmacy, nursing_module()])
     assert registry.document_contract.schema("pharmacy.care_plan", 1).confirmation.qualification == "pharmacy.pharmacist"
+
+
+# ---- 下書きの作り手（#1104）----
+
+def drafter(**steps):
+    return SimpleNamespace(**({"sources": (), "collect": lambda db, reading: None,
+                               "compose": lambda materials, items: {}} | steps))
+
+
+def drafting(drafters, **kwargs):
+    values = {"documents": (care_plan(),), "drafters": {"pharmacy.care_plan": "計画書の下書き"}} | kwargs
+    return pharmacy_like(api=SimpleNamespace(DRAFTERS=drafters), **values)
+
+
+def test_an_enabled_modules_drafter_is_available_by_kind():
+    plan = drafter()
+    registry = homecare_modules.Registry([drafting({"pharmacy.care_plan": plan})])
+    assert registry.document_drafters == {"pharmacy.care_plan": plan}
+    assert homecare_modules.Registry([pharmacy_like()]).document_drafters == {}
+
+
+def test_a_drafter_for_an_undeclared_document_is_refused():
+    with pytest.raises(ValueError, match="does not declare"):
+        homecare_modules.Registry([drafting({"pharmacy.care_plan": drafter()}, documents=())])
+
+
+def test_a_drafter_missing_from_the_drafters_declaration_is_refused():
+    with pytest.raises(ValueError, match="does not declare"):
+        homecare_modules.Registry([drafting({"pharmacy.care_plan": drafter()}, drafters={})])
+
+
+@pytest.mark.parametrize("step", ["collect", "compose"])
+def test_a_drafter_without_its_steps_is_refused_even_in_a_disabled_module(step):
+    broken = drafting({"pharmacy.care_plan": drafter(**{step: None})})
+    with pytest.raises(ValueError, match="without collect and compose"):
+        homecare_modules.Registry([nursing_module()], bundled=[broken])
+
+
+def test_a_disabled_modules_drafter_is_not_used():
+    registry = homecare_modules.Registry([nursing_module()], bundled=[drafting({"pharmacy.care_plan": drafter()})])
+    assert registry.document_drafters == {}
+
+
+def test_a_schema_for_writing_needs_an_enabled_module():
+    pharmacy = pharmacy_like(documents=(care_plan(),))
+    enabled = homecare_modules.Registry([pharmacy])
+    assert enabled.document_schema("pharmacy.care_plan", 1) is pharmacy.documents[0]
+    with pytest.raises(ContractError) as err:
+        enabled.document_schema("pharmacy.care_plan", 2)
+    assert err.value.code == "unknown_version"
+    disabled = homecare_modules.Registry([nursing_module()], bundled=[pharmacy])
+    with pytest.raises(ValueError, match="module_disabled"):
+        disabled.document_schema("pharmacy.care_plan", 1)

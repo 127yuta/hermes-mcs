@@ -207,6 +207,26 @@ class Registry:
                     raise ValueError(f"{schema.kind} confirms with an unknown qualification")
                 if schema.confirmation.role and schema.confirmation.role not in known_roles:
                     raise ValueError(f"{schema.kind} confirms with an unknown role")
+        # The drafters behind those kinds (#1104): checked for every bundled module, used only while it is enabled.
+        for module in self.bundled:
+            for kind, drafter in self._drafters_of(module).items():
+                if kind not in {schema.kind for schema in module.documents} or kind not in module.drafters:
+                    raise ValueError(f"{module.name} drafts a kind it does not declare in documents and drafters")
+                if not all(callable(getattr(drafter, step, None)) for step in ("collect", "compose")):
+                    raise ValueError(f"{kind} has a drafter without collect and compose")
+        self.document_drafters = {kind: drafter for module in self.modules
+                                  for kind, drafter in self._drafters_of(module).items()}
+
+    @staticmethod
+    def _drafters_of(module):
+        return getattr(module.api, "DRAFTERS", None) or {}
+
+    def document_schema(self, kind, version):
+        """The schema for writing a document: known to the contract and declared by an enabled module."""
+        schema = self.document_contract.schema(kind, version)
+        if not any(schema is declared for module in self.modules for declared in module.documents):
+            raise ValueError("module_disabled")
+        return schema
 
     def describe(self):
         """The browser's view of the enabled modules, their qualifications and roles."""
