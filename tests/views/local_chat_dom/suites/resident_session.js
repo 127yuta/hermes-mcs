@@ -1,7 +1,7 @@
 "use strict";
 // The resident screen's session: expiry, renewal, the shared workstation, sign-out and the connection band.
 const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
-const {Element, document, timers, sandbox, content, runTimers, buttonTexts} = require("../runtime");
+const {Element, document, timers, sandbox, realApi, content, runTimers, buttonTexts} = require("../runtime");
 const {residentSession} = require("../resident_support");
 const {direct} = require("../registry");
 
@@ -10,6 +10,8 @@ async function checkResidentExpiry() {
   const {fetch, location, window} = sandbox, {title, documentElement} = document;
   const paths = [];
   residentSession();
+  // These checks stub fetch below api(). A partial run may arrive directly from the chat stub.
+  sandbox.api = realApi;
   const saved = run("state.generation");
   try {
     document.documentElement = {hidden: false};
