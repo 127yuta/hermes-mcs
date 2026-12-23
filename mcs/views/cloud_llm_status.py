@@ -6,6 +6,7 @@ import re
 from types import SimpleNamespace
 
 import cloud_policy
+import generation_store
 import llm_activity
 import provider_registry
 import semantic_policy
@@ -133,6 +134,14 @@ def activity(view, now):
     at = view.meta["generated_at"]
     if not finite_number(at) or not 0 < at <= now:
         return None
+    # The end of this window is fixed by the published copy. Never reuse live
+    # policy, provider stops or key state along with these anonymous counts.
+    generation = view.meta.get("generation_id")
+    if generation:
+        key = ("cloud-activity", view.path, at)
+        cached = generation_store.get(generation, key)
+        if cached is not None:
+            return cached
     totals = llm_activity.empty()
     providers = {name: llm_activity.empty() for name in PROVIDERS}
     sql = """SELECT model, meta, created_at FROM artifacts
@@ -145,7 +154,10 @@ def activity(view, now):
         name = cloud_policy.model_provider(model)
         if name in providers:
             llm_activity.record(providers[name], outcome, when)
-    return {"at": at, "counts": totals, "providers": providers}
+    result = {"at": at, "counts": totals, "providers": providers}
+    if generation:
+        generation_store.set_bounded(generation, key, result, group=key[0], limit=2)
+    return result
 
 
 def stops(db):

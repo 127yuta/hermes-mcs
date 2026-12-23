@@ -84,6 +84,45 @@ def test_status_distinguishes_response_current_key_and_provider_stop(office):
     assert PRIVATE not in str(handler._audit.call_args_list)
 
 
+def test_activity_reuses_only_counts_for_the_same_publication(office, monkeypatch):
+    handler, view, root = office
+    view.path = str(handler.server.snapshot)
+    view.meta["generation_id"] = "synthetic-generation"
+    view.db.execute("INSERT INTO artifacts(kind,model,meta,created_at) VALUES('cloud_usage_result',?,?,?)",
+                    (cloud_policy.PROVIDERS["openai"], json.dumps({"http_class": "http_200", "raw": PRIVATE}), NOW - 30))
+    stops = Mock(side_effect=[{}, {"openai": "paused"}])
+    monkeypatch.setattr(cloud, "stops", stops)
+    queries = []
+    view.db.set_trace_callback(queries.append)
+    first = _read(handler)
+    assert first["cloud"]["counts"]["responded"] == 1 and first["stops"] == {}
+    assert first["keys"]["openai"] == "missing"
+    env = root / ".env"
+    env.write_text("MCS_OPENAI_API_KEY=" + PRIVATE + "\n")
+    env.chmod(0o600)
+    second = _read(handler)
+    assert second["cloud"] == first["cloud"] and second["stops"] == {"openai": "paused"}
+    assert second["keys"]["openai"] == "saved"
+    assert handler._audit.call_count == 2
+    assert len([sql for sql in queries if "cloud_usage_result" in sql]) == 1
+    assert cloud.activity(view, NOW - 20) is None  # Recheck the clock even on a cache hit.
+    view.path = str(root / "other-publication.db")
+    cloud.activity(view, NOW)
+    view.meta["generation_id"] = "next-generation"
+    cloud.activity(view, NOW)
+    assert len([sql for sql in queries if "cloud_usage_result" in sql]) == 3
+
+
+def test_interrupted_activity_is_not_cached_as_an_empty_day(office):
+    handler, view, _ = office
+    view.path = str(handler.server.snapshot)
+    view.meta["generation_id"] = "retry-generation"
+    view.db.execute("ALTER TABLE artifacts RENAME TO missing")
+    assert _read(handler)["cloud"] is None
+    view.db.execute("ALTER TABLE missing RENAME TO artifacts")
+    assert _read(handler)["cloud"]["counts"]["responded"] == 0
+
+
 def test_unknown_counts_must_not_look_like_zero_or_turn_off_key_reporting(office):
     handler, view, root = office
     view.db.execute("DROP TABLE artifacts")
