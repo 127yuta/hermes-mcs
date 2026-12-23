@@ -57,9 +57,10 @@ async function requestRoute(op, body, live, progress) {
   }
 }
 
-function travelLabel(seconds) {
+function travelLabel(seconds, {roundUp = false} = {}) {
   if (seconds > 0 && seconds < 60) return "1分未満";
-  const minutes = Math.round(seconds / 60), hours = Math.floor(minutes / 60), rest = minutes % 60;
+  const minutes = roundUp ? Math.ceil(seconds / 60) : Math.round(seconds / 60);
+  const hours = Math.floor(minutes / 60), rest = minutes % 60;
   return (seconds % 60 ? "約" : "") + (hours ? hours + "時間" : "") + (rest || !hours ? rest + "分" : "");
 }
 const routeName = stop => visitIdentity(stop) + (stop.visits > 1 ? `（${stop.visits}件）` : "");
@@ -98,14 +99,15 @@ function routeTotals(plan) {
   const t = plan.totals, rows = items => el("dl", null, "route-totals",
     items.filter(([, value]) => value).map(([name, value]) => el("div", null, "", el("dt", name), el("dd", value))));
   const time = items => rows(items.map(([name, seconds]) => [name, seconds && travelLabel(seconds)]));
-  return [rows([["出発から帰着まで", travelLabel(t.elapsed_seconds)], ["車移動", travelLabel(t.travel_seconds)],
+  return [rows([["出発から帰着まで", travelLabel(t.elapsed_seconds, {roundUp: true})], ["車移動", travelLabel(t.travel_seconds)],
     [plan.mode === "estimate" ? "直線距離" : "道路距離", t.distance_m == null ? "" : (t.distance_m / 1000).toFixed(1) + " km"]]),
   el("details", null, "route-more", el("summary", "時間の内訳"), time([["徒歩", t.walk_seconds], ["訪問", t.service_seconds],
     ["予備", t.buffer_seconds], ["待機", t.wait_seconds], ["休憩", t.break_seconds], ["他の予定", t.blocked_seconds]]))];
 }
 
-function routeStop(stop, choose) {
-  const who = el("span", null, "route-stop"), label = el("b", routeLabel(stop));
+function routeStop(stop, choose, number) {
+  const who = el("div", null, "route-destination"), label = el("b", routeLabel(stop));
+  const row = el("div", null, "route-stop", who);
   who.append(stop.key ? el("button", null, "map-link", {type: "button", onclick: () => choose(stop.key)}, label) : label);
   if (stop.urgent) who.append(chip("緊急", "warn"));
   if (stop.new) who.append(chip("新規", "muted"));
@@ -118,10 +120,32 @@ function routeStop(stop, choose) {
     if (stop.walk_seconds) parts.unshift("片道徒歩 " + travelLabel(stop.walk_seconds));
     if (stop.wait_seconds) parts.unshift("待機 " + travelLabel(stop.wait_seconds));
     if (stop.buffer_seconds) parts.push("予備 " + travelLabel(stop.buffer_seconds));
-    who.append(el("span", `移動 ${travelLabel(stop.travel_seconds)}　到着 ${stop.car_arrival}　出発 ${stop.leave}`, "route-leg"),
-      el("details", null, "route-more", el("summary", "内訳"), el("span", parts.join("　"), "route-leg")));
+    const travel = "移動 " + travelLabel(stop.travel_seconds);
+    row.append(el("details", null, "route-journey",
+      el("summary", travel, "", {"aria-label": `${number}番　${travel}　到着・出発と訪問の内訳`}),
+      el("span", `到着 ${stop.car_arrival}　出発 ${stop.leave}`, "route-leg"),
+      el("span", parts.join("　"), "route-leg")));
   }
-  return who;
+  return row;
+}
+
+function routeJourneyToggle(list) {
+  const times = [...list.querySelectorAll(".route-journey")];
+  if (!times.length) return null;
+  if (times.length === 1) {times[0].open = true; return null;}
+  const allOpen = () => times.every(time => time.open);
+  const button = el("button", null, "text-button", {type: "button", onclick: () => {
+    const open = !allOpen();
+    for (const time of times) time.open = open;
+    sync();
+  }});
+  function sync() {
+    const label = allOpen() ? "全件の内訳を閉じる" : "全件の内訳を開く";
+    if (button.textContent !== label) button.textContent = label;
+  }
+  for (const time of times) time.ontoggle = sync;
+  sync();
+  return button;
 }
 
 // ``fixes`` are the excluded visits that keep a draft from being saved. They lead, ahead of the timetable.
@@ -145,9 +169,11 @@ function routeTable(result, plan, choose, previous, fixes = [], editor = null) {
       return el("button", null, "route-jump", {type: "button", "aria-label": (index + 1) + "番 " + routeLabel(stop) + "の順番を編集",
         onclick: () => editor.querySelector(".route-order-box")?.focusStop(stop.id)}, badge, icon("edit"));
     };
-    result.append(el("p", "番号の横は訪問開始の見込みです。" + (edit ? "番号を押すと、その訪問の順番を変更できます。" : ""), "hc-quiet"),
-      el("ol", null, "route-list", plan.stops.map((stop, index) =>
-        el("li", null, "", number(stop, index), el("time", stop.arrival, "route-time"), routeStop(stop, choose)))));
+    const list = el("ol", null, "route-list", plan.stops.map((stop, index) =>
+      el("li", null, "", number(stop, index), el("time", stop.arrival, "route-time"), routeStop(stop, choose, index + 1))));
+    result.append(el("div", null, "route-list-tools",
+      el("p", "時刻は訪問開始の目安です。" + (edit ? "番号を押すと順番を変えられます。" : ""), "hc-quiet"),
+      routeJourneyToggle(list)), list);
     for (const leg of plan.legs || []) {
       if (leg.to === "office" || leg.to === "lunch") result.append(el("p",
         (leg.to === "office" ? "帰路" : "休憩のため事業所へ") + `　${leg.departure}発 → ${leg.arrival}着（${travelLabel(leg.travel_seconds)}）`, "route-return"));

@@ -2185,12 +2185,7 @@ button.visit-card:hover { background: var(--bg-soft); border-color: var(--line-s
 .route-list li { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr); align-items: baseline; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); }
 .route-num { display: grid; place-items: center; width: 2em; height: 2em; white-space: nowrap; border-radius: 50%; background: var(--accent); color: #fff; font-size: var(--fs-xs); font-weight: 650; align-self: center; }
 .route-time { font-size: var(--fs-lg); font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
-@container route-list (max-width: 15rem) {
-  .route-list li { grid-template-columns: max-content minmax(0, 1fr); row-gap: 2px; }
-  .route-time { align-self: center; }
-  .route-stop { grid-column: 2; }
-}
-.route-stop small { display: inline; margin-left: 8px; font-size: var(--fs-xs); color: var(--muted); }
+.route-stop small { font-size: var(--fs-xs); color: var(--muted); }
 
 /* ---------- Narrower screens ---------- */
 @media (max-width: 1199px) {

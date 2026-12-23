@@ -153,8 +153,15 @@ function routeExclusionRows(run) {
   assert.equal(shared.children.length, 1);
   assert.match(content(shared), /合成 1（患者ID 1）、合成 2（患者ID 2）[\s\S]*（2件）/);
   assert.match(content(result.querySelector(".route-stop")), /希望の時間帯の外/);
-  assert.match(content(result.querySelector(".route-stop").querySelector(".route-leg")), /移動 約3分　到着 09:55　出発 10:35/);
+  const journey = result.querySelector(".route-stop").querySelector(".route-journey");
+  assert.equal(journey.open, true, "keep the times visible when there is only one stop");
+  assert.equal(content(journey.querySelector("summary")), "移動 約3分");
+  assert.equal(content(journey.querySelector(".route-leg")), "到着 09:55　出発 10:35");
+  assert.match(content(journey), /待機 5分　訪問 30分　終了 10:30/);
+  assert.equal(button(result, "全件の内訳を開く"), null);
   assert.match(content(result.querySelector(".route-more")), /時間の内訳/);
+  const [totals] = run("routeTotals")({totals: {elapsed_seconds: 2221, travel_seconds: 1321}});
+  assert.match(content(totals), /出発から帰着まで\s+約38分[\s\S]*車移動\s+約22分/);
   // The next attempt starts from this plan, followed by what did not fit, by time.
   const jobs = [routeStopRow(1, {start_time: "15:00"}), routeStopRow(2, {start_time: null}), routeStopRow(3), routeStopRow(4, {start_time: "09:00"})];
   const editor = run("routeOrderEditor")(routePlan({choices: jobs, stops: [jobs[2]]}), {}, () => {}, () => {});
@@ -313,6 +320,18 @@ async function checkRoutePositions() {
     container.append(editor);
     editor.open = false;
     run("routeTable")(result, routePlan({...initial, stops: choices.slice(2)}), () => {}, null, [], container);
+    const journeys = result.querySelectorAll(".route-journey");
+    assert.equal(journeys.length, 2);
+    assert.ok(journeys.every(item => !item.open));
+    assert.match(journeys[1].querySelector("summary").getAttribute("aria-label"), /2番.*移動 約3分.*到着・出発/);
+    assert.match(content(result.querySelector(".route-destination")), /緊急/);
+    journeys[0].open = true;
+    journeys[0].ontoggle();
+    button(result, "全件の内訳を開く").onclick();
+    assert.ok(journeys.every(item => item.open));
+    button(result, "全件の内訳を閉じる").onclick();
+    assert.ok(journeys.every(item => !item.open));
+    assert.equal(options.length, 0, "showing travel details never recalculates the draft");
     const firstHit = result.querySelector(".route-jump");
     assert.match(firstHit.getAttribute("aria-label"), /1番.*合成 -2/);
     firstHit.onclick();

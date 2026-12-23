@@ -264,6 +264,10 @@ def _leave(cursor, seconds, unavailable):
     return cursor
 
 
+def _ceil_minute(seconds):
+    return (seconds + 59) // 60 * 60
+
+
 def _fit(cursor, job, travel, busy):
     """Fit driving, arrival, waiting, walking in both directions and the entire visit, in seconds."""
     walk = job["walk_seconds"]
@@ -275,7 +279,7 @@ def _fit(cursor, job, travel, busy):
         begin = max(arrived + walk, job["lower"])
         if "buffer_seconds" in job:
             # A stored appointment has minute precision. Never round a late arrival down into its window.
-            begin = (begin + 59) // 60 * 60
+            begin = _ceil_minute(begin)
         finish = max([begin + job["service_seconds"], *(b for _, b in job["worked"])])
         depart_site = finish + walk + job.get("buffer_seconds", 0)
         if begin > job["upper"]:
@@ -510,8 +514,12 @@ def _report(data, options, matrix, trip, busy, excluded):
     for index, leg in enumerate(trip.legs, 1):
         line = matrix.geometry(leg.origin, leg.target, shape_left) if mode == "roads" else None
         shape_left -= len(line or ())
+        arrival = leg.depart + leg.seconds
+        if leg.to in ("office", "lunch"):
+            # The displayed return must also work as the minute-precision deadline on a new trial.
+            arrival = _ceil_minute(arrival)
         legs.append({"index": index, "to": leg.to, "travel_seconds": leg.seconds, "distance_m": leg.metres,
-                     "departure": _clock(leg.depart), "arrival": _clock(leg.depart + leg.seconds), "line": line})
+                     "departure": _clock(leg.depart), "arrival": _clock(arrival), "line": line})
     stops = [{**_public(s.job), "car_arrival": _clock(s.arrived), "arrival": _clock(s.begin),
               "finish": _clock(s.finish), "leave": _clock(s.leave), "travel_seconds": s.seconds,
               "distance_m": s.metres,
@@ -527,7 +535,7 @@ def _report(data, options, matrix, trip, busy, excluded):
     untimely = _LOCATION_REASONS | {"invalid_round", "manual_destination"}
     return {"date": data["day"], "staff_id": data["staff"], "version": data["version"], "mode": mode,
             "ready": bool(stops) and not excluded, "targets": data["total"], "placed": len(placed),
-            "departure": _clock(start), "return_at": _clock(trip.finish) if stops else None,
+            "departure": _clock(start), "return_at": legs[-1]["arrival"] if stops else None,
             "stops": stops, "legs": legs, "choices": [_public(job) for job in data["jobs"]],
             "unlocated": [r["visit_id"] for r in excluded if r["reason"] in _LOCATION_REASONS],
             "unscheduled": [r["visit_id"] for r in excluded if r["reason"] not in untimely],

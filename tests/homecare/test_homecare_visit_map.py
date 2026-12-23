@@ -130,6 +130,26 @@ class VisitMapCase(unittest.TestCase):
 
 
 class VisitMapTest(VisitMapCase):
+    def test_return_display_is_a_usable_deadline_even_with_fractional_minutes(self):
+        self.visit(self.a, minutes=15)
+        self.save(self.a, EAST)
+        # The last two edges take 17 minutes plus a fraction. Start at 09:00 and
+        # spend 5 minutes driving out and 15 at the visit.
+        for extra, shown in ((1, "09:38"), (59, "09:38"), (0, "09:37")):
+            with self.subTest(extra=extra):
+                region = synthetic_region()
+                region["edges"][2][2] += extra
+                self.region_file.write_text(json.dumps(region), encoding="utf-8")
+                digest = hashlib.sha256(self.region_file.read_bytes()).hexdigest()
+                self.settings = self.configure({"mode": "local", "origin": BASE, "region_sha256": digest})
+                result = self.plan(depart_time="09:00")
+                self.assertEqual(result["totals"]["elapsed_seconds"], 37 * 60 + extra)
+                self.assertEqual(result["return_at"], shown)
+                self.assertEqual(result["legs"][-1]["arrival"], shown)
+                self.assertTrue(self.plan(depart_time="09:00", return_by=shown)["ready"])
+                if extra:
+                    self.assertFalse(self.plan(depart_time="09:00", return_by="09:37")["ready"])
+
     def test_directed_legs_service_walk_wait_return_and_audit(self):
         a = self.visit(self.a, "09:40", minutes=25)
         b = self.visit(self.b)
