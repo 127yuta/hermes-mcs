@@ -4,6 +4,7 @@ from itertools import groupby
 import json
 
 import pharmacy_coverages
+import pharmacy_episodes as episodes
 import pharmacy_records_reports as reports
 
 
@@ -92,10 +93,11 @@ def _plans(search):
 
 def _work(search):
     for row in search.patient_rows("pharmacy_work_items", "x.work_item_id,x.title,x.blocked_reason,x.due_date,"
-                                   "x.status,x.updated_at", join="JOIN pharmacy_visit_episodes e "
-                                   "ON e.episode_id=x.episode_id AND e.patient_id=x.patient_id"):
+                                   "x.status,x.updated_at,e.visit_id,v.visit_date,s.name AS assignee",
+                                   join=episodes.WORK_VISIT_JOIN + "LEFT JOIN staff s ON s.staff_id=x.assignee_staff_id"):
         search.patient_item("work", row, row["title"], row["blocked_reason"], row["due_date"],
-                            at=row["updated_at"], work_item_id=row["work_item_id"], status=row["status"])
+                            row["assignee"], row["visit_date"], at=row["updated_at"], work_item_id=row["work_item_id"],
+                            status=row["status"], visit_id=row["visit_id"], date=row["visit_date"])
 
 
 def _cooperation(search):

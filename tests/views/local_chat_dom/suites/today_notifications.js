@@ -467,6 +467,10 @@ async function checkCareSearch() {
     await go({source: "visits", visit_id: 17, patient_id: 3, date: "2026-12-13"});
     assert.deepEqual(JSON.parse(JSON.stringify(opened.at(-1))),
       ["patients", {patient: 3, tab: "visits", section: {visit: 17, date: "2026-12-13"}}]);
+    await go({source: "work", patient_id: 3, visit_id: 17, work_item_id: 48, date: "2026-12-13"});
+    const work = opened.at(-1)[1];
+    assert.deepEqual([work.patient, work.tab, work.section.visit, work.section.date, work.section.searchWork.id],
+      [3, "visits", 17, "2026-12-13", 48]);
     await go({source: "prescriptions", patient_id: 3});
     assert.deepEqual(opened.at(-1), ["patients", {patient: 3, tab: "edit", section: "prescriptions"}]);
     await go({source: "notifications", task_id: 30});

@@ -238,7 +238,7 @@ function searchListTarget(source, id, created) {
   const current = careSearchScope();
   const active = () => current() && !document.hidden &&
     (document.activeElement === document.body || document.activeElement === $("patient-name"));
-  return {id, created, active, show(list, row, heading) {
+  return {id, created, active, current, show(list, row, heading) {
     if (!active() || !list?.isConnected) return;
     const label = "検索した" + CARE_SEARCH_GROUPS[source];
     if (!row || !heading) {
@@ -334,8 +334,15 @@ function searchHitAction(item) {
   if (source === "adopted") return () => setScreen("pharmacy.adopted",
     {searchTarget: searchListTarget(source, item.adopted_id)});
   if (patient) {
-    if (source === "visits" && item.visit_id && item.date) {
-      return () => setScreen("patients", {patient, tab: "visits", section: {visit: item.visit_id, date: item.date}});
+    if ((source === "visits" || source === "work") && item.visit_id && item.date) {
+      return () => {
+        const section = {visit: item.visit_id, date: item.date};
+        if (source === "work") {
+          section.searchWork = searchListTarget(source, item.work_item_id);
+          if (!section.searchWork) return setScreen("patients", {patient, tab: "visits"});
+        }
+        return setScreen("patients", {patient, tab: "visits", section});
+      };
     }
     if (source === "files") return async () => {
       await setScreen("patients", {patient, tab: "sheet"});

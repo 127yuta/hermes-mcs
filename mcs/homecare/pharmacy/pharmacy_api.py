@@ -480,16 +480,20 @@ def _read_cooperation_profile(db, params, ctx):
             "patient_version": records_get(db, "patient", patient_id)["version"]}
 
 
-def _cooperation_page(db, params, ctx, fetch, **filters):
-    patient = params.get("patient")
-    patient_id = None if patient in (None, "") else _id(patient)
+def _patient_record_filter(params):
+    """A link to one record must never turn a patient's history into an office-wide read."""
+    patient_id = _optional_id(params.get("patient"))
     if "id" in params:
-        # A link into an older register entry never widens a patient read into an office read.
         if patient_id is None:
             raise ValueError("bad_request")
-        filters["record_id"] = _id(params["id"])
+        return {"patient_id": patient_id, "record_id": _id(params["id"])}
+    return {"patient_id": patient_id}
+
+
+def _cooperation_page(db, params, ctx, fetch, **filters):
+    filters.update(_patient_record_filter(params))
     inside = homecare_links.in_scope_patient_ids(db, ctx.allowed)
-    return page(lambda limit, offset: fetch(db, patient_id=patient_id, patient_ids=inside,
+    return page(lambda limit, offset: fetch(db, patient_ids=inside,
                                             limit=limit, offset=offset, **filters), params, size=50)
 
 
@@ -600,14 +604,17 @@ def _read_work_items(db, params, ctx):
     if "before" in params and "offset" in params:
         raise ValueError("bad_request")
     before = _id(params["before"]) if "before" in params else None
-    patient_id = _optional_id(params.get("patient"))
-
+    filters = _patient_record_filter(params)
+    if "on" in params:
+        if "record_id" not in filters or not calendar_date(params["on"]):
+            raise ValueError("bad_request")
+        filters["visit_date"] = params["on"]
     inside = homecare_links.in_scope_patient_ids(db, ctx.allowed)
 
     def fetch(limit, offset):
         return episodes.work_items(
             db,
-            patient_id=patient_id, patient_ids=inside,
+            patient_ids=inside, **filters,
             episode_id=_optional_id(params.get("episode")),
             status=params.get("status") or None,
             assignee=_optional_id(params.get("assignee")), before=before, limit=limit, offset=offset)

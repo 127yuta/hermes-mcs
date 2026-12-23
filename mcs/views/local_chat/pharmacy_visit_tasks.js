@@ -417,5 +417,46 @@ function outstandingVisitTasks(date) {
   }};
 }
 
-const pharmacyVisitWork = {marks: visit => visitTaskMarks(visit), control: visitTaskControl, create: newVisitTasks, review: paymentReview,
+function visitWorkStatuses() {return {...TASK_STATUSES, blocked: "中断"};}
+
+// A work item belongs to an episode, separately from payment and pickup. Read the
+// selection in its current patient/day, without opening a memo or a change form.
+function selectedVisitWork(visit, id, current, openVisit) {
+  const detail = el("div", null, "visit-work-detail", {role: "status"});
+  const box = el("section", null, "visit-work-selection", {"aria-label": "訪問業務"}, detail);
+  const valid = () => current() && box.isConnected;
+  const show = async () => {
+    detail.replaceChildren(el("p", "訪問業務を確認しています…", "is-loading"));
+    const data = await api("hc/pharmacy/work-items", {patient: visit.patient_id, on: visit.visit_date, id}).catch(() => null);
+    if (!valid()) return;
+    if (!Array.isArray(data?.items)) {
+      detail.replaceChildren(readProblem("訪問業務を読み込めませんでした。", null, show));
+      return;
+    }
+    const item = data.items.length === 1 && !data.more ? data.items[0] : null;
+    if (item?.work_item_id !== id || item.patient_id !== visit.patient_id || item.visit_id !== visit.visit_id ||
+        item.visit_status !== visit.status || item.visit_kind !== visit.kind) {
+      detail.replaceChildren(el("p", "この訪問に該当する業務を確認できませんでした。もう一度検索してください。", "state-note"));
+      return;
+    }
+    const owner = scheduledStaffName({staff_id: item.assignee_staff_id, staff_name: item.assignee_name});
+    const status = visitWorkStatuses()[item.status] || "状態未確認";
+    const priority = TASK_PRIORITIES[item.priority] || "未確認";
+    const urgency = ["urgent", "high"].includes(item.priority);
+    const picks = el("div", null, "chips", chip(status, item.status === "blocked" ? "warn" : ""),
+      chip("優先度 " + priority, urgency ? "warn" : ""));
+    if (visit.status === "cancelled") picks.append(chip("訪問は中止", "warn"));
+    const meta = el("div", null, "visit-work-meta", el("span", "担当　" + owner),
+      el("span", "期限　" + (item.due_date ? longDay(item.due_date) : "なし")));
+    const open = el("button", "この訪問を開く", "text-button", {type: "button", onclick: () => valid() && openVisit()});
+    detail.replaceChildren(el("h4", item.title), picks, meta,
+      ...(item.status === "blocked" && item.blocked_reason ? [el("p", "中断の理由　" + item.blocked_reason, "state-note")] : []),
+      el("div", null, "visit-list-tools", el("span", "訪問 " + visitWhen(visit)), open));
+  };
+  show();
+  return box;
+}
+
+const pharmacyVisitWork = {marks: visit => visitTaskMarks(visit), control: visitTaskControl, create: newVisitTasks,
+  searchItem: selectedVisitWork, review: paymentReview,
   summary: dayWorkSummary, collection: collectionVisitForm, outstanding: outstandingVisitTasks};

@@ -1237,6 +1237,12 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .visit-records .hc-key { white-space: normal; min-width: 9.5rem; }
 .visit-records .memo-key > span:first-child { font-variant-numeric: tabular-nums; }
 .visit-records .memo-key > * { max-width: 100%; overflow-wrap: anywhere; }
+.visit-work-selection { margin-block: 6px 14px; border: 1px solid var(--line); overflow-wrap: anywhere; }
+.visit-work-detail { display: grid; gap: 8px; min-width: 0; padding: 10px 12px 4px; }
+.visit-work-detail :is(p, h4) { margin: 0; white-space: pre-wrap; }
+.card .visit-work-detail h4 { color: var(--ink); font-size: var(--fs); }
+.visit-work-meta { display: flex; flex-wrap: wrap; gap: 4px 18px; }
+.visit-work-detail .visit-list-tools { border-top: 1px solid var(--line); }
 @media (max-width: 359px) {
   #heading-actions .tabs:has(.tab:nth-child(4)) .tab { padding-inline: 4px; }
 }

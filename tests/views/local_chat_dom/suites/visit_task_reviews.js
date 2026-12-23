@@ -24,6 +24,65 @@ async function checkVisitTaskSummaryAndCancellation() {
   assert.equal(await review(3, cancelled, undefined), null);
   assert.equal(await review(3, cancelled, visitTasksOf({collection: "waiting", method: "debit"})), null, "the server refuses this cancellation");
 }
+async function checkSelectedVisitWork() {
+  const run = code => vm.runInContext(code, sandbox), hc = run("hc");
+  const saved = {api: sandbox.api, meta: hc.meta, focus: document.activeElement};
+  const visit = {visit_id: 15, patient_id: 3, visit_date: "2026-12-22", start_time: "15:00", status: "planned",
+    kind: "pharmacy.home_visit", staff_id: 1};
+  const item = {work_item_id: 21, title: "合成の作業", visit_id: 15, patient_id: 3, visit_status: "planned",
+    visit_kind: visit.kind, priority: "urgent", status: "blocked", blocked_reason: "合成の理由", due_date: "2026-12-23"};
+  const asks = [];
+  try {
+    hc.meta = {...hc.meta, modules: [{name: "pharmacy"}]};
+    let answer = () => ({items: [item]});
+    sandbox.api = async (route, params) => {asks.push([route, {...params}]); return answer();};
+    const draw = async (rows = [visit], current = () => true) => {
+      const box = document.createElement("div");
+      document.body.focus();
+      const target = {visit: 15, date: visit.visit_date, searchWork: run("searchListTarget")("work", 21)};
+      await run("patientVisits")(box, {patient_id: 3}, () => {}, current, true,
+        visit.visit_date, () => {}, async () => ({items: rows}), target);
+      await settle();
+      return box;
+    };
+    const box = await draw([{...visit, visit_id: 14}, visit]);
+    assert.deepEqual(asks, [["hc/pharmacy/work-items", {patient: 3, on: "2026-12-22", id: 21}]]);
+    assert.ok(document.activeElement === box.querySelector(".visit-work-selection"));
+    assert.ok(box.querySelectorAll(".hc-toggle").every(el => el.getAttribute("aria-expanded") === "false"));
+    assert.match(content(box), /合成の作業[\s\S]*中断[\s\S]*緊急[\s\S]*12月23日[\s\S]*合成の理由/);
+    for (const rows of [[], [visit, visit], [{...visit, patient_id: 4}], [{...visit, visit_date: "2026-12-23"}]]) {
+      const invalid = await draw(rows);
+      assert.match(content(invalid), /この日に該当する訪問を確認できません/);
+      assert.equal(invalid.querySelector(".visit-work-selection"), null);
+    }
+    assert.equal(asks.length, 1);
+    for (const change of [{patient_id: 4}, {visit_id: 19}, {work_item_id: 22}, {visit_status: "cancelled"},
+      {visit_kind: "other"}]) {
+      answer = () => ({items: [{...item, ...change}]});
+      const stale = await draw();
+      assert.match(content(stale), /この訪問に該当する業務を確認できません/);
+      assert.doesNotMatch(content(stale), /合成の作業|合成の理由|この訪問を開く/);
+    }
+    answer = () => {throw Error("offline");};
+    const failed = await draw();
+    assert.match(content(failed), /訪問業務を読み込めません/);
+    answer = () => ({items: [item]});
+    await failed.querySelector(".read-problem").querySelector("button").onclick();
+    await settle();
+    assert.match(content(failed), /合成の理由/);
+    let release, live = true;
+    answer = () => new Promise(done => {release = done;});
+    const delayed = await draw([visit], () => live);
+    live = false;
+    release({items: [item]}); await settle();
+    assert.doesNotMatch(content(delayed), /合成の作業|合成の理由/);
+  } finally {
+    hc.meta = saved.meta;
+    document.activeElement = saved.focus;
+    sandbox.api = saved.api;
+  }
+}
+
 async function checkOutstandingVisitList() {
   const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home};
   const saved = {api: sandbox.api, setScreen: sandbox.setScreen};
@@ -243,6 +302,7 @@ async function checkCareHoldsCard() {
 
 module.exports = [
   whenPharmacy(collected("visit task summary and cancellation", checkVisitTaskSummaryAndCancellation)),
+  whenPharmacy(collected("selected work must belong to this visit", checkSelectedVisitWork)),
   whenPharmacy(collected("outstanding visit list", checkOutstandingVisitList)),
   whenPharmacy(collected("next steps after a collection receipt", checkCollectionReceiptNextSteps)),
   whenPharmacy(collected("care certification dates", checkCareCertification)),

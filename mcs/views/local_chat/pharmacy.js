@@ -364,7 +364,7 @@ hc.modules.pharmacy = {
   reviewEvents: rxReviewEvents,
   get patientTab() {return hc.mode === EPISODE_TAB.key ? EPISODE_TAB : null;},
   accompany: "pharmacy/external-visit.accompany",
-  get searchStatus() {return {cooperation: COOP_CASE_STATUS};},
+  get searchStatus() {return {cooperation: COOP_CASE_STATUS, work: visitWorkStatuses()};},
   // The wording of this module's schedule-check findings; their labels come from the declaration (meta.check_rules).
   checkExplanation(item) {
     const d = item.detail;

@@ -19,6 +19,7 @@ import homecare_notifications
 import homecare_schedule
 import homecare_tasks
 import homecare_testkit as kit
+import homecare_visits
 from inference_version import CURRENT_VERSION, VERSION_KEY
 import ledger
 import local_chat_search
@@ -29,6 +30,7 @@ import periodic_summary_view
 import pharmacy_api
 import pharmacy_cooperation
 import pharmacy_coverages
+import pharmacy_episodes
 import pharmacy_prescriptions
 from project_metadata_contract import ARTIFACT_KIND, normalize_rows
 from rx_testkit import line
@@ -184,6 +186,14 @@ class SearchReadTest(unittest.TestCase):
             cls.left = kit.patient(db, cls.actor, name="架空 左", kana="カクウ ヒダリ", address="左見本町")["patient_id"]
             right = kit.patient(db, cls.actor, name="架空 右", kana="カクウ ミギ", address="右見本町")["patient_id"]
             cls.right = right
+            visit = homecare_visits.create(db, kit.REGISTRY, {
+                "patient_id": cls.left, "kind": "pharmacy.home_visit", "visit_date": "2026-12-24",
+                "staff_id": cls.actor}, actor=cls.actor)
+            episode = pharmacy_episodes.create_episode(db, {"visit_id": visit["visit_id"], "accompanying": "unknown"},
+                                                        actor=cls.actor)
+            cls.work = pharmacy_episodes.create_work_item(db, {
+                "episode_id": episode["episode_id"], "kind": "entry", "title": "合成の薬歴入力",
+                "due_date": "2026-12-25", "assignee_staff_id": sender}, actor=cls.actor)
             for patient, project in ((cls.left, 101), (right, 102)):
                 homecare_links.link(db, patient, project, actor=cls.actor, reason="合成試験")
             dm = homecare_messages.create(db, {"channel": "direct", "title": "個別の合成記録",
@@ -408,7 +418,8 @@ class SearchReadTest(unittest.TestCase):
         with closing(kit.connect(self.database)) as db:
             for route, field, row in (("cooperation/contacts", "contact_id", self.contact),
                                       ("cooperation/cases", "case_id", self.case),
-                                      ("cooperation/incidents", "incident_id", self.incident)):
+                                      ("cooperation/incidents", "incident_id", self.incident),
+                                      ("work-items", "work_item_id", self.work)):
                 params = {"patient": str(self.left), "id": str(row[field])}
                 result = pharmacy_api.read(db, route, params, allowed={101})
                 self.assertFalse(result["more"])
@@ -422,6 +433,26 @@ class SearchReadTest(unittest.TestCase):
                     self.assertEqual(pharmacy_api.read(db, route, other)["items"], [])
             filtered = {"patient": str(self.left), "id": str(self.case["case_id"]), "status": "declined"}
             self.assertEqual(pharmacy_api.read(db, "cooperation/cases", filtered)["items"], [])
+
+    def test_visit_work_search_uses_the_visit_date_and_checks_the_patient_again(self):
+        result, = self.read("薬歴入力 担当 2026-12-24", f"group=work&scope=person:{self.left}")["items"]
+        self.assertEqual(result["date"], "2026-12-24")
+        for field in ("patient_id", "visit_id", "work_item_id", "status"):
+            self.assertEqual(result[field], self.work[field])
+        self.assertEqual(self.read("薬歴入力", f"group=work&scope=person:{self.right}")["items"], [])
+        self.server.allowed = {102}
+        self.assertEqual(self.read("薬歴入力", "group=work")["items"], [])
+        params = {"patient": str(self.left), "id": str(self.work["work_item_id"]), "on": result["date"]}
+        with closing(kit.connect(self.database)) as db:
+            def read(**changes):
+                return pharmacy_api.read(db, "work-items", {**params, **changes}, allowed={101})["items"]
+
+            self.assertEqual(read(), [self.work])
+            for other in ({"on": "2026-12-25"}, {"status": "done"}, {"assignee": str(self.other)}):
+                self.assertEqual(read(**other), [])
+            for invalid in ({"on": "2026-12-32"}, {"on": ""}, {"patient": ""}):
+                with self.assertRaisesRegex(ValueError, "bad_request"):
+                    read(**invalid)
 
     def test_read_only_and_unselected_operator_never_obtain_restricted_groups(self):
         self.server.read_only = True

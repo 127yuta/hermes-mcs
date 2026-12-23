@@ -1,7 +1,7 @@
 "use strict";
 // 訪問・業務 and 台帳 share the same history, editor, preview and directory refresh.
-// target ({visit, date}) names one visit to land on, as the chat's visit flow does: the history first
-// opens on that day with that visit's row open. Anything else is ignored.
+// target ({visit, date}) opens one visit on that day. A work-item search shows its
+// current details first, leaving the visit editor closed until the reader opens it.
 function patientVisitSection(patient, current, title, readPart = api, target = null) {
   const aim = Number.isSafeInteger(target?.visit) && /^\d{4}-\d{2}-\d{2}$/.test(target?.date || "") ? target : null;
   let generation = 0, read, date = aim?.date || "", pending = aim;
@@ -213,10 +213,29 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
   box.replaceChildren(nextVisitLine(data, patient.status), visitHistoryFilter(date, day => filter(box, day).catch(fail)), tools, table,
     historyPages(body, data, visitRow, offset => api("hc/visits", {...params, offset}), "以前の訪問を表示", current, reload));
   if (target) {
-    if (landing?.toggle) {
+    const openVisit = () => {
       landing.open();
       landing.toggle.focus({preventScroll: true});
       landing.toggle.scrollIntoView({block: "center"});
+    };
+    if (target.searchWork) {
+      const selected = target.searchWork, show = visitWork()?.searchItem;
+      const active = () => current() && selected.current();
+      if (!active()) return true;
+      const rows = data.items.filter(row => row.visit_id === target.visit);
+      if (show && landing?.toggle && rows.length === 1 && rows[0].patient_id === patientId && rows[0].visit_date === date) {
+        const detail = show(rows[0], selected.id, active, openVisit);
+        tools.after(detail);
+        selected.show(box, detail, detail);
+      } else {
+        const changed = searchHitHeading(tools, "この日に該当する訪問を確認できませんでした。", false);
+        tools.after(changed);
+        if (selected.active()) focusSearchTarget(changed);
+      }
+      return true;
+    }
+    if (landing?.toggle) {
+      openVisit();
       return true;
     }
     // Not in the day's records (moved or cancelled since): no other row stands in for it.

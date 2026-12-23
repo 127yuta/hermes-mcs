@@ -1,0 +1,24 @@
+{
+  "category": "changed",
+  "title": "全体検索で訪問業務の担当と期限を確認",
+  "summary": "「訪問業務」を担当者の名前や訪問日、業務の期限でも探せます。検索結果から、担当や期限、進み具合を確認して、その業務に対応する訪問を開けます。",
+  "upgrade": "ケアボードを開き直してください。追加の設定は不要です。",
+  "details": [
+    "選んだ業務だけを読み直し、患者と訪問日、訪問の番号、業務の番号を照合します。訪問日の変更などで照合できないときは、ほかの訪問を開きません。",
+    "検索しただけでは、業務の状態や訪問記録は変わりません。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/homecare/pharmacy/pharmacy_episodes.py",
+    "mcs/homecare/pharmacy/pharmacy_search.py",
+    "tests/views/test_care_search.py",
+    "docs/guides/LOCAL_CHAT.md",
+    "mcs/views/local_chat/homecare.css",
+    "mcs/views/local_chat/patient_visits.js",
+    "mcs/views/local_chat/pharmacy.js",
+    "mcs/views/local_chat/pharmacy_visit_tasks.js",
+    "mcs/views/local_chat/search_all.js",
+    "tests/views/local_chat_dom/suites/today_notifications.js",
+    "tests/views/local_chat_dom/suites/visit_task_reviews.js"
+  ]
+}

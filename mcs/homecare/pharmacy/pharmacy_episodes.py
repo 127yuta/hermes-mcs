@@ -59,12 +59,12 @@ _VISIT_FIELDS = "v.status AS visit_status,v.kind AS visit_kind"
 _EPISODE_READ = (
     f"SELECT e.*,p.name AS patient_name,{_VISIT_FIELDS} FROM pharmacy_visit_episodes e "
     "JOIN patients p ON p.patient_id=e.patient_id " + _VISIT_JOIN)
-_WORK_PARENT = (
-    "FROM pharmacy_work_items w "
-    "JOIN pharmacy_visit_episodes e ON e.episode_id=w.episode_id AND e.patient_id=w.patient_id " + _VISIT_JOIN)
+WORK_VISIT_JOIN = (
+    "JOIN pharmacy_visit_episodes e ON e.episode_id=x.episode_id AND e.patient_id=x.patient_id " + _VISIT_JOIN)
+_WORK_PARENT = "FROM pharmacy_work_items x " + WORK_VISIT_JOIN
 _WORK_READ = (
-    f"SELECT w.*,p.name AS patient_name,a.name AS assignee_name,e.visit_id,{_VISIT_FIELDS} " + _WORK_PARENT +
-    "JOIN patients p ON p.patient_id=w.patient_id LEFT JOIN staff a ON a.staff_id=w.assignee_staff_id ")
+    f"SELECT x.*,p.name AS patient_name,a.name AS assignee_name,e.visit_id,{_VISIT_FIELDS} " + _WORK_PARENT +
+    "JOIN patients p ON p.patient_id=x.patient_id LEFT JOIN staff a ON a.staff_id=x.assignee_staff_id ")
 
 
 def episode(db, episode_id):
@@ -95,42 +95,48 @@ def episode_of_visit(db, visit_id, *, patient_id=None):
 
 
 def work_item(db, work_item_id):
-    row = db.execute(_WORK_READ + "WHERE w.work_item_id=?", (work_item_id,)).fetchone()
+    row = db.execute(_WORK_READ + "WHERE x.work_item_id=?", (work_item_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")
     return dict(row)
 
 
 def work_items(db, *, patient_id=None, episode_id=None, status=None, assignee=None, before=None,
-               limit=PAGE_SIZE, offset=0, patient_ids=None):
+               record_id=None, visit_date=None, limit=PAGE_SIZE, offset=0, patient_ids=None):
     clauses, args = [], []
     if patient_ids is not None:
-        clauses.append("w.patient_id IN (" + ",".join("?" for _ in patient_ids) + ")" if patient_ids else "0")
+        clauses.append("x.patient_id IN (" + ",".join("?" for _ in patient_ids) + ")" if patient_ids else "0")
         args.extend(sorted(patient_ids))
     if patient_id is not None:
-        clauses.append("w.patient_id=?")
+        clauses.append("x.patient_id=?")
         args.append(patient_id)
+    if record_id is not None:
+        clauses.append("x.work_item_id=?")
+        args.append(record_id)
+    if visit_date is not None:
+        clauses.append("v.visit_date=?")
+        args.append(visit_date)
     if episode_id is not None:
-        clauses.append("w.episode_id=?")
+        clauses.append("x.episode_id=?")
         args.append(episode_id)
     if status is not None:
         if status not in WORK_ITEM_STATUSES:
             raise ValueError("bad_request")
-        clauses.append("w.status=?")
+        clauses.append("x.status=?")
         args.append(status)
     if assignee is not None:
-        clauses.append("w.assignee_staff_id=?")
+        clauses.append("x.assignee_staff_id=?")
         args.append(assignee)
     if before is not None:
         # The previous page's last row may no longer belong to the assignee.
         if offset or not positive(before):
             raise ValueError("bad_request")
-        clauses.append("w.work_item_id<?")
+        clauses.append("x.work_item_id<?")
         args.append(before)
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     rows = db.execute(
         _WORK_READ + where +
-        " ORDER BY w.work_item_id DESC LIMIT ? OFFSET ?", (*args, limit, offset)).fetchall()
+        " ORDER BY x.work_item_id DESC LIMIT ? OFFSET ?", (*args, limit, offset)).fetchall()
     return [dict(row) for row in rows]
 
 
@@ -140,7 +146,7 @@ def offboarding_work_items(db, staff_id):
         return None
     total, editable = db.execute(
         "SELECT count(*),count(CASE WHEN v.kind=? AND v.status!='cancelled' THEN 1 END) " + _WORK_PARENT +
-        "WHERE w.assignee_staff_id=? AND w.status IN ('open','in_progress','blocked')",
+        "WHERE x.assignee_staff_id=? AND x.status IN ('open','in_progress','blocked')",
         (EPISODE_KIND, staff_id)).fetchone()
     return {"open": editable, "unavailable": total - editable}
 
