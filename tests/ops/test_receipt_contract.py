@@ -104,6 +104,31 @@ def test_versioned_accepted_receipt_requires_per_type_counts(tmp_path):
         export_contract.parse_receipt(receipt)
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("stored", [False, True])
+def test_conflicting_pending_receipts_hold_both_orders_without_overwriting(tmp_path, reverse, stored):
+    envelope, exporter, sink, auth_path = _setup(tmp_path)
+    eid = envelope["envelope_id"]
+    assert exporter.deliver(envelope, sink, auth_path=auth_path)["status"] == "held"
+    receiver = export_delivery.LocalSink(tmp_path / "receiver")
+    receiver.receive(envelope)
+    receipts = [receiver.ack(eid), _rejected(envelope)]
+    if reverse:
+        receipts.reverse()
+    if stored:
+        export_delivery._write_json(sink.root / "acks" / f"{eid}.json", receipts.pop(0))
+    before = sink.ack(eid)
+    journal = exporter._journal(eid)
+    bundle = tmp_path / "decisions.ndjson"
+    bundle.write_text("\n".join(json.dumps(row) for row in receipts))
+    assert exporter.import_receipts(bundle, sink) == [
+        {"status": "held", "reason": "receipt_conflict", "envelope_id": eid} for _ in receipts]
+    assert sink.ack(eid) == before and sink.has(eid)
+    assert exporter._journal(eid) == journal
+    assert exporter.deliver(envelope, sink, auth_path=auth_path)["status"] == "held"
+    assert exporter._journal(eid)["attempts"] == journal["attempts"]
+
+
 @pytest.mark.parametrize("with_hash", [True, False])
 def test_rejected_is_terminal_and_cannot_be_changed_to_accepted(tmp_path, with_hash):
     envelope, exporter, sink, auth_path = _setup(tmp_path)
