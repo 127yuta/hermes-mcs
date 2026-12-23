@@ -56,12 +56,10 @@ def _provider_context(states, prefix=None, visible=None, sequence=None, *, compa
     return {"type": "context", "elements": elements}
 
 
-def _compact_header_context(header, quiet=False, display_version=None):
+def _compact_header_context(header, view, display_version):
     """The sealed compact header as context blocks: the Jev logo image
     plus the local 💻 mark. The sealed 💬/👤 progress stays inside the text
     prefix, split into plain context blocks when it overflows."""
-    from processing_route import compact_header_view
-    view = compact_header_view(header, quiet, display_version)
     prefix = view.prefix
     blocks = []
     if len(prefix) > CONTEXT_MAX:
@@ -288,13 +286,11 @@ def render_parts(parts, names=None, silent=False, card_kind=None, stamp_control=
             blocks.append(dict(_DIVIDER))
         if (card_kind == "thread" and version in (2, 3, 4) and item.get("provider_scope") == "header"
                 and kind == "text"):
-            display = parts.get('processing_display_version')
-            if display in (3, 4, 5) or (version == 4 and display in (1, 2)):
-                # One compact path for every transport (processing_route).
-                from processing_route import quiet_header
-                blocks.extend(_compact_header_context(item, quiet_header(parts), display))
+            from processing_route import provider_text_prefix, sealed_header_view, validate_visible_providers
+            view = sealed_header_view(parts, item)
+            if view is not None:
+                blocks.extend(_compact_header_context(item, view, parts["processing_display_version"]))
                 continue
-            from processing_route import provider_text_prefix, validate_visible_providers
             states = item["provider_states"]
             text = item["text"]
             visible = validate_visible_providers(item.get("visible_providers")) if version in (3, 4) else None
