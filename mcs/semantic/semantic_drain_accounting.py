@@ -172,6 +172,10 @@ def _record_job_defer(out, status, diagnostics):
         import cloud_backlog_codes
         reason = diagnostics.get("not_sent") or diagnostics.get("code")
         _defer_reason(out, reason if reason in cloud_backlog_codes._DEFER_REASONS else "unclassified")
+        stop = diagnostics.get("send_stop")
+        if stop is not None:
+            stops = out.setdefault("send_stops", {})
+            stops[stop] = stops.get(stop, 0) + 1
 
 
 # Holds that consumed nothing and do not wait on an unavailable LLM. A cloud
@@ -225,9 +229,9 @@ def _hold_waits_for_input(job, diagnostics: dict) -> bool:
     an input change, or on a send only another process may make.
 
     A pre-send cloud refusal qualifies only when every one of the pass was
-    proven a settled repeat, a parked hand-over or such a send
-    (``unsent_settled``): a history read failure or an owner's send wait may
-    clear without any input change.
+    proven a settled repeat, a parked hand-over, such a send or a send stop
+    that lasts for now (``unsent_settled``): a history read failure or an
+    owner's daily cap may clear without any input change.
 
     ``code`` keeps just the first cause, so for a multi-target job a later
     target might wait on a resource without a code. Such a job qualifies

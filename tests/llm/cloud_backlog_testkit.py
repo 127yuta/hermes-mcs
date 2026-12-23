@@ -97,6 +97,8 @@ def carry_worker(tmp_path, monkeypatch):
     for _module in (semantic_job_processor, semantic_job_run):
         monkeypatch.setattr(_module, 'runtime_config', semantic_drain.runtime_config)
     monkeypatch.setattr(semantic_reprocess, 'runtime_config', semantic_drain.runtime_config)
+    # A job waits for every semantic turn unless a test says otherwise.
+    monkeypatch.setattr(semantic_drain, "idle_cloud_pass", lambda *a: None)
     monkeypatch.setattr(semantic_drain, "run_due",
                         lambda *a, **kw: state.events.append("semantic") or {"done": 1})
     monkeypatch.setattr(backlog.time, "sleep", lambda _: None)

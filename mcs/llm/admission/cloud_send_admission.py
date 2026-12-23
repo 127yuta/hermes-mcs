@@ -1,6 +1,7 @@
 """Own the cloud-send refusal types, the stop-reason classifier and the shared spending-cap comparison."""
 from __future__ import annotations
 
+import cloud_circuit
 import mcs_util
 from cloud_circuit import ACCOUNT_STOPS as ACCOUNT_STOPS
 
@@ -136,3 +137,18 @@ def classify_refusal(stage, code, *, progress):
             return "defer" if progress else "local"
         return "local" if code in AFTER_SEND_LOCAL else "hold"
     return "local" if code in HISTORY_CODES else "hold"
+
+
+def lasting_stop(refusal, *, provider_stop=None):
+    """Whether a unit's ``(stage, code)`` refusal is a pre-send stop that waiting alone does not lift.
+
+    These are the stops the table sends local even with paid progress, except a suspected
+    account stop, which ends with its cooldown. ``provider_stop`` is the stop behind a
+    ``provider_failover``, given for a unit that the next pass gives the same provider again:
+    the takeover never reaches that unit, so its own provider's stop decides. The caller
+    decides only how long to wait before asking again, never whether local work may replace
+    the unit."""
+    if not (type(refusal) is tuple and len(refusal) == 2 and refusal[0] == "pre_send"):
+        return False
+    code = provider_stop if refusal[1] == PROVIDER_FAILOVER else refusal[1]
+    return code != cloud_circuit.SUSPECT_CLASS and classify_refusal("pre_send", code, progress=True) == "local"

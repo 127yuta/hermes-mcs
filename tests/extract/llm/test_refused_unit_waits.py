@@ -311,3 +311,147 @@ def test_only_a_bindable_superseded_row_is_local_only(routed):
     assert extract_llm_context._superseded_local_only(ledger.db, long_stored) is True
     # An unbindable value is left to preparation.
     assert extract_llm_context._superseded_local_only(ledger.db, {**dict(stored), "posted_at_ts": float("inf")}) is False
+
+
+def _block_send(monkeypatch, mid, code):
+    """The shared send check refuses ``mid`` before any reservation with a fixed stop code."""
+    real, seen = cloud_policy.request_send_block_reason, []
+
+    def guard(ledger, cfg, body, **kwargs):
+        if kwargs.get("message_id") == mid:
+            seen.append(mid)
+            return code
+        return real(ledger, cfg, body, **kwargs)
+    monkeypatch.setattr(cloud_policy, "request_send_block_reason", guard)
+    return seen
+
+
+@pytest.mark.parametrize("code,lasting", [("monthly_cap", True), ("paused", True),
+                                          ("daily_cap", False), ("circuit_open", False)])
+def test_cloud_lane_holds_only_a_stop_that_waiting_does_not_lift(cloud_candidates, monkeypatch, code, lasting):
+    """Before the hold every restarted walk selected the refused head again, whatever stopped it.
+    A stop that clears by itself still does; no stop writes a claim, so the local view is unchanged."""
+    led, _, calls, *_ = cloud_candidates
+    # The fixture leaves ``provider: auto``: no other provider takes over here.
+    monkeypatch.setattr(cloud_policy, "_failover_judge", lambda *args, **kwargs: False)
+    head = _select(led, "extract")[0]["message_id"]
+
+    def local_view():
+        return [r["message_id"] for r in worker._select_pending(led, 64, None, None, False)[0]]
+    before = local_view()
+    seen = _block_send(monkeypatch, head, code)
+    first = _cloud_pass(led)
+    assert seen == [head] and not calls and first["done"] == 0
+    assert first["defer_reasons"] == {"cloud_fallback": 1}
+    assert first["fallback_codes"] == {"cloud_send_blocked": 1} and first["send_stops"] == {code: 1}
+    assert first["cloud_held"] == (1 if lasting else 0)
+    assert not claim_rows(led) and local_view() == before and head in before
+    led._cloud_priority_progress = None            # a restarted walk
+    second = _cloud_pass(led)
+    if lasting:
+        assert seen == [head] and second["done"] == 1 and len(calls) == 1
+        led._cloud_priority_holds["until"][head] = 0.0      # the hold ends
+        led._cloud_priority_progress = None
+        _cloud_pass(led)
+    assert seen == [head, head]
+
+
+def test_a_changed_setting_ends_the_cloud_lane_hold(cloud_candidates, monkeypatch):
+    led, cfg, *_ = cloud_candidates
+    head = _select(led, "extract")[0]["message_id"]
+    seen = _block_send(monkeypatch, head, "monthly_cap")
+    _cloud_pass(led)
+    cfg["cloud_llm"]["max_concurrency"] = 31
+    _cloud_pass(led)
+    assert seen == [head, head]
+
+
+def _fix_provider(monkeypatch, mid):
+    """``mid`` is bound to its paid history, and another provider takes new work over."""
+    real = cloud_inference._history_shape
+    monkeypatch.setattr(cloud_inference, "_history_shape", lambda *args, **kwargs: (
+        ("unpinned",) if kwargs["message_id"] == mid else real(*args, **kwargs)))
+    monkeypatch.setattr(cloud_policy, "_failover_judge", lambda *args, **kwargs: True)
+
+
+@pytest.mark.parametrize("fixed", [True, False])
+def test_a_provider_takeover_passes_over_only_a_unit_that_stays_with_its_provider(
+        cloud_candidates, monkeypatch, fixed):
+    """Another provider takes new work over, never a unit bound to its paid history: the same
+    pass serves the next candidate, and a restarted walk does not meet the refused unit again."""
+    led, _, calls, *_ = cloud_candidates
+    head = _select(led, "extract")[0]["message_id"]
+    _fix_provider(monkeypatch, head if fixed else None)
+    seen = _block_send(monkeypatch, head, "provider_monthly_cap")
+    first = _cloud_pass(led)
+    assert seen == [head] and first["send_stops"] == {"provider_failover": 1}
+    assert first["stops_held"] == first["cloud_held"] == int(fixed)
+    assert first["refilled"] == first["done"] == len(calls) == int(fixed)
+    assert head in [r["message_id"] for r in worker._select_pending(led, 64, None, None, False)[0]]
+    led._cloud_priority_progress = None            # a restarted walk
+    second = _cloud_pass(led)
+    assert seen == ([head] if fixed else [head, head]) and second["done"] == int(fixed)
+
+
+@pytest.mark.parametrize("stop", ["circuit_open", "http_429", "provider_daily_cap"])
+def test_a_takeover_from_a_passing_stop_refills_but_holds_nothing(cloud_candidates, monkeypatch, stop):
+    """The bound unit's provider may answer again in minutes: the next walk asks for it again."""
+    led, _, calls, *_ = cloud_candidates
+    head = _select(led, "extract")[0]["message_id"]
+    _fix_provider(monkeypatch, head)
+    seen = _block_send(monkeypatch, head, stop)
+    for asked in (1, 2):
+        report = _cloud_pass(led)
+        assert seen == [head] * asked and report["send_stops"] == {"provider_failover": 1}
+        assert report["refilled"] == report["done"] == 1 and len(calls) == asked
+        assert report["stops_held"] == report["cloud_held"] == 0
+        led._cloud_priority_progress = None        # a restarted walk
+
+
+def test_a_parallel_pass_gives_the_slot_of_a_provider_stop_away(cloud_candidates, monkeypatch):
+    led, _, calls, *_ = cloud_candidates
+    head = _select(led, "extract")[0]["message_id"]
+    _fix_provider(monkeypatch, head)
+    _block_send(monkeypatch, head, "provider_monthly_cap")
+    parallel, runs = extract_llm_runner._ExtractPass._run_parallel, []
+
+    def run_parallel(self, units):
+        runs.append(len(units))
+        return parallel(self, units)
+    monkeypatch.setattr(extract_llm_runner._ExtractPass, "_run_parallel", run_parallel)
+    report = _cloud_pass(led, limit=2)
+    assert runs == [2]                             # both claims went to the pool, not the serial path
+    assert report["refilled"] == 1 and report["done"] == len(calls) == 2
+
+
+@pytest.mark.parametrize("code", ["monthly_cap", "paused", "route_closed", "daily_cap"])
+def test_a_stop_of_the_whole_lane_gives_no_slot_away(cloud_candidates, monkeypatch, code):
+    led, _, calls, *_ = cloud_candidates
+    head = _select(led, "extract")[0]["message_id"]
+    _fix_provider(monkeypatch, head)
+    seen = _block_send(monkeypatch, head, code)
+    report = _cloud_pass(led)
+    assert seen == [head] and report["send_stops"] == {code: 1}
+    assert report["refilled"] == report["done"] == 0 and not calls
+
+
+@pytest.mark.parametrize("work", ["effect", "checkpoint"])
+def test_a_provider_stop_after_work_began_gives_no_slot_away(cloud_candidates, monkeypatch, work):
+    """A send, reservation or recovered answer of the unit, or a checkpoint of the row, keeps it."""
+    led, _, calls, *_ = cloud_candidates
+    head = _select(led, "extract")[0]["message_id"]
+    _fix_provider(monkeypatch, head)
+    seen = _block_send(monkeypatch, head, "provider_monthly_cap")
+    if work == "effect":
+        monkeypatch.setattr(cloud_inference.CloudInferenceUnit, "effect_started", property(lambda unit: True))
+    else:
+        owns = extract_llm_runner._owns_current_source
+
+        def late_work(ledger, r, lease):
+            if seen and r["message_id"] == head:
+                r["_work_seen"] = True
+            return owns(ledger, r, lease)
+        monkeypatch.setattr(extract_llm_runner, "_owns_current_source", late_work)
+    report = _cloud_pass(led)
+    assert seen == [head] and report["send_stops"] == {"provider_failover": 1}
+    assert report["refilled"] == report["done"] == 0 and not calls

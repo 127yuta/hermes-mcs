@@ -196,6 +196,7 @@ def test_worker_alternates_cloud_only_units_without_local_calls(
 
     monkeypatch.setattr(extract_llm, "run_pending", extract)
     monkeypatch.setattr(extract_llm_resident, 'run_pending', extract_llm.run_pending)
+    monkeypatch.setattr(semantic_drain, "idle_cloud_pass", lambda *a: None)
     monkeypatch.setattr(semantic_drain, "run_due", semantic)
     monkeypatch.setattr(backlog, "_parent", None)
     with legacy_cloud_routes():
@@ -276,6 +277,7 @@ def test_semantic_recheck_after_lock_wait_skips_stale_work(tmp_path, monkeypatch
     monkeypatch.setattr(extract_llm, "run_pending",
                         lambda *a, **kw: (seen.append("extract"), {"done": 1})[1])
     monkeypatch.setattr(extract_llm_resident, 'run_pending', extract_llm.run_pending)
+    monkeypatch.setattr(semantic_drain, "idle_cloud_pass", lambda *a: None)
     monkeypatch.setattr(semantic_drain, "run_due",
                         lambda *a, **kw: (seen.append("semantic"), {"done": 1})[1])
     monkeypatch.setattr(backlog, "_parent", None)
@@ -340,6 +342,10 @@ def test_low_memory_worker_exits_and_closes_its_ledger(tmp_path, monkeypatch):
       'llm_calls': {'calls': -1}}, {}),
     ({'disk_low': None, 'llm_calls': ['synthetic-private-detail']}, {}),
     ({'llm_calls': {'calls': 1.5}}, {}),
+    ({'llm_calls': {'calls': 0, 'checkpoint_reuses': 3}}, {'llm_calls': {'calls': 0, 'checkpoint_reuses': 3}}),
+    ({'llm_calls': {'calls': None, 'checkpoint_reuses': 2}}, {'llm_calls': {'checkpoint_reuses': 2}}),
+    ({'llm_calls': {'calls': 1, 'checkpoint_reuses': 'synthetic-private-detail'}}, {'llm_calls': {'calls': 1}}),
+    ({'llm_calls': {'calls': None, 'checkpoint_reuses': True}}, {}),
     ({'llm_calls': {'calls': 'synthetic-private-detail'}}, {}),
     ({'llm_calls': {'private': 'synthetic-private-detail'}}, {}),
     # same-pass replacement: a bounded count and a fixed stop class only
@@ -974,3 +980,118 @@ def test_empty_passes_back_off_to_a_bounded_idle_wait(carry_worker, monkeypatch,
     assert max(waits) <= backlog._IDLE_MAX_S
     # the semantic turn's lock wait keeps the shared fence cadence (no source walk per poll)
     assert polls and all(cadence >= 1.0 for cadence in polls)
+
+
+@pytest.mark.parametrize('waiting', [False, True])
+def test_semantic_turn_takes_the_run_lock_only_for_a_waiting_job(carry_worker, tmp_path, monkeypatch, capsys, waiting):
+    """Before the check every idle semantic turn queued for the run lock and only then found no job."""
+    import extract_llm
+    import semantic_drain
+    import writer_lock
+    state, _ = carry_worker
+    acquisitions = []
+
+    def acquire():
+        acquisitions.append(True)
+        return os.open(tmp_path / 'lock', os.O_CREAT | os.O_RDWR, 0o600)
+
+    def sleep(_):
+        state.alive = False
+
+    def semantic(*args, **kwargs):
+        state.events.append('semantic')
+        state.alive = False
+        return {'done': 1}
+
+    monkeypatch.setattr(writer_lock, 'acquire_run_lock', acquire)
+    monkeypatch.setattr(extract_llm, 'run_pending', lambda *a, **kw: {'done': 1})
+    monkeypatch.setattr(extract_llm_resident, 'run_pending', extract_llm.run_pending)
+    monkeypatch.setattr(semantic_drain, 'idle_cloud_pass',
+                        lambda *a: None if waiting else {'done': 0, 'deferred': 0, 'selected': 0})
+    monkeypatch.setattr(semantic_drain, 'run_due', semantic)
+    monkeypatch.setattr(backlog.time, 'sleep', sleep)
+    with legacy_cloud_routes():
+        backlog.worker(991)
+    assert len(acquisitions) == (2 if waiting else 1)      # the first one opens the ledger
+    assert state.events == (['semantic'] if waiting else [])
+    passes = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    passes = [item for item in passes if item['event'] == 'cloud_backlog_pass']
+    assert [item['phase'] for item in passes] == ['extract', 'semantic'] and state.closed
+
+
+_LASTING = {'done': 0, 'deferred': 1, 'selected': 1, 'send_stops': {'monthly_cap': 1}, 'stops_held': 1}
+_FIXED = {**_LASTING, 'send_stops': {'provider_failover': 1}}        # a unit that stays with its provider
+_MOVES = {**_FIXED, 'stops_held': 0}                                 # new work another provider may take
+_HELD = {'done': 0, 'deferred': 0, 'selected': 0, 'cloud_held': 2}
+_DAILY = {'done': 0, 'deferred': 1, 'selected': 1, 'send_stops': {'daily_cap': 1}}
+_EMPTY = {'done': 0, 'deferred': 0, 'selected': 0}
+
+
+@pytest.mark.parametrize('results,expected', [
+    ([_HELD] * 9, [2, 4, 8, 16, 32, 64, 128, 256, 300]),
+    ([_LASTING] * 6, [2, 4, 8, 16, 30, 30]),                     # another row may still be served
+    ([_FIXED] * 6, [2, 4, 8, 16, 30, 30]),
+    ([_LASTING, _HELD] * 4 + [_HELD], [2, 4, 8, 16, 30, 30, 30, 30, 60]),
+    ([{**_HELD, 'cloud_selection_incomplete': True}] * 6, [2, 4, 8, 16, 30, 30]),
+    ([_MOVES] * 6, [2, 4, 8, 16, 30, 30]),
+    ([_DAILY] * 6, [2, 4, 8, 16, 30, 30]),                       # clears by itself: the ordinary cap
+    ([_HELD] * 6 + [_EMPTY, _HELD], [2, 4, 8, 16, 32, 64, 128, 128]),
+    ([_HELD] * 6 + [_DAILY, _DAILY], [2, 4, 8, 16, 32, 64, 30, 30]),
+    ([_HELD] * 6 + [_LASTING, _LASTING], [2, 4, 8, 16, 32, 64, 30, 30]),
+    ([_HELD] * 6 + [{'done': 1}, _HELD], [2, 4, 8, 16, 32, 64, 2]),
+])
+def test_only_held_rows_left_lengthen_the_idle_wait(carry_worker, monkeypatch, capsys, results, expected):
+    import extract_llm
+    import semantic_drain
+    state, _ = carry_worker
+    left, waits = list(results), []
+
+    def run(*args, **kwargs):
+        if len(left) == 1:
+            state.alive = False
+        return dict(left.pop(0))
+
+    monkeypatch.setattr(extract_llm, 'run_pending', run)
+    monkeypatch.setattr(extract_llm_resident, 'run_pending', extract_llm.run_pending)
+    monkeypatch.setattr(semantic_drain, 'run_due', run)
+    real, steps = backlog._idle_step, []
+
+    def step(*args):
+        steps.append(real(*args))
+        return steps[-1]
+
+    monkeypatch.setattr(backlog, '_idle_step', step)
+    monkeypatch.setattr(backlog.time, 'sleep', waits.append)
+    with legacy_cloud_routes():
+        backlog.worker(991)
+    assert [wait for wait, _next in steps] == expected
+    assert max(waits) <= backlog._IDLE_MAX_S                     # the parent and the update are checked between
+    passes = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    passes = [item for item in passes if item['event'] == 'cloud_backlog_pass']
+    assert [item.get('send_stops') for item in passes] == [item.get('send_stops') for item in results]
+    assert [item.get('cloud_held') for item in passes] == [item.get('cloud_held') for item in results]
+
+
+def test_a_long_idle_wait_ends_with_the_parent(carry_worker, monkeypatch):
+    import extract_llm
+    state, _ = carry_worker
+    waits = []
+
+    def sleep(seconds):
+        waits.append(seconds)
+        state.alive = False
+
+    monkeypatch.setattr(extract_llm, 'run_pending', lambda *a, **kw: dict(_LASTING))
+    monkeypatch.setattr(extract_llm_resident, 'run_pending', extract_llm.run_pending)
+    monkeypatch.setattr(backlog, '_idle_step', lambda idle_s, result: (300.0, 300.0))
+    monkeypatch.setattr(backlog.time, 'sleep', sleep)
+    with legacy_cloud_routes():
+        backlog.worker(991)
+    assert waits == [30] and state.closed
+
+
+def test_pass_record_reports_only_fixed_send_stop_codes():
+    record = backlog._backlog_pass_observation(
+        {'send_stops': {'monthly_cap': 2, 'synthetic-private-detail': 1}, 'cloud_held': 0},
+        extract=True, exit_settle=True)
+    assert record['send_stops'] == {'monthly_cap': 2} and 'cloud_held' not in record

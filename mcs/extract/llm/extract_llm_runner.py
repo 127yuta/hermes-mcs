@@ -14,6 +14,7 @@ import cloud_client
 import cloud_backlog_codes
 import cloud_inference
 import cloud_request_guard
+import cloud_send_admission
 import extract_schema
 import extract_validation
 import extract_quality
@@ -110,6 +111,7 @@ from extract_llm_selection import (
     _INHERIT_ADM,
     _batch_need_s,
     _cloud_priority_discard,
+    _cloud_priority_hold,
     _gc_stale_artifacts,
     _select_pending,
     _validate_run_args,
@@ -152,7 +154,8 @@ _CLOUD_LANE_SHORT_HOLDS = frozenset({"cloud_budget_blocked", "cloud_pricing_unve
 # The guard's refusals of a same request whose earlier result is settled (as
 # semantic_transport._SETTLED_REPEAT_REFUSALS); ``repeat_unsettled`` may settle by itself.
 _SETTLED_REPEAT_REFUSALS = frozenset({"repeat_success", "repeat_failed"})
-# How long a local lane holds such a settled repeat.
+# How long a local lane holds such a settled repeat, and the cloud-only lane passes over a row
+# whose send meets a stop that waiting does not lift.
 _SETTLED_REPEAT_HOLD_S = 3600
 # Prepare refusals whose head keeps a bounded claim, so the next pass reaches the rows behind it.
 # The cloud lookahead holds only the hold set and a superseded load (a frame's retired records
@@ -416,6 +419,9 @@ class _ExtractPass:
         # The fixed CloudFallback code behind each cloud_fallback defer, apart from the main
         # classification (an observation only: never a not-sent proof or a resend permission).
         self.fallback_codes: dict = {}
+        # The send-check code behind each cloud_send_blocked of them (observation only).
+        self.send_stops: dict = {}
+        self.stops_held = 0   # how many of those rows this lane now passes over for the long wait
         self.last_seen = [float("-inf")]
         # finished results whose per-write lock wait timed out (the tick
         # holds the run lock for minutes) — written before returning, or
@@ -817,6 +823,19 @@ class _ExtractPass:
                             if isinstance(res, dict)
                         ]
                 r["_failure_observation"] = observation
+                # A fallback is never the guard's verified refusal of a repeated request.
+                r["_replacement_eligible"] = False
+                provider_fixed = getattr(provider, "provider_fixed", False) is True
+                r["_provider_stop"] = getattr(provider, "provider_stop", None) if provider_fixed else None
+                # The stop of this unit's own provider while another serves the lane: with no
+                # work begun, the next candidate may take the slot. A stop of the whole lane
+                # (a total cap, a pause, a closed route) would only refuse that one too.
+                r["_provider_stop_eligible"] = (
+                    self.cloud_only and str(error) == "cloud_send_blocked" and provider_fixed
+                    and refusal == ("pre_send", cloud_send_admission.PROVIDER_FAILOVER)
+                    and getattr(provider, "effect_started", True) is False
+                    and not saved and not chunks_out and not r.get("_splits")
+                    and not r.get("_work_seen"))
                 if str(error) == "cloud_unit_changed":
                     provider.discard()
                 # An unknown send keeps its source/backend claim; only a known outcome can fall back.
@@ -1081,6 +1100,7 @@ class _ExtractPass:
         # The terminal outcome decides a freed slot: only the plain deferral below may set it.
         eligible = r.pop("_replacement_eligible", False) is True
         settled = r.pop("_settled_repeat", False) is True
+        provider_stop_eligible = r.pop("_provider_stop_eligible", False) is True
         r["_replacement_freed"] = False
         try:
             if not _owns_current_source(self.ledger, r, lease):
@@ -1152,11 +1172,15 @@ class _ExtractPass:
                 # A refused local switch defers for its recorded local refusal;
                 # the cloud reason and code stay on the row for the attempt close.
                 hold_reason = r.get("_local_reason") or r.get("_defer_reason")
-                # The guard's verified refusal of a repeated same request, in a unit that
-                # began no work: it alone frees the slot (``_replacement_freed`` below).
-                verified_repeat = (eligible and r.get("_defer_reason") == "cloud_unit_unresolved"
-                                   and not r.get("_cloud_failed") and transport is None
-                                   and not r.get("_work_seen"))
+                # Only the guard's verified refusal of a repeated same request, or the stop of
+                # a provider the unit cannot leave, in a unit that began no work, frees the
+                # slot (``_replacement_freed`` below).
+                untouched = (not r.get("_cloud_failed") and transport is None
+                             and not r.get("_work_seen"))
+                verified_repeat = (eligible and untouched
+                                   and r.get("_defer_reason") == "cloud_unit_unresolved")
+                provider_stop = (provider_stop_eligible and untouched
+                                 and r.get("_defer_reason") == "cloud_fallback")
                 if r.pop("_quality_hold", False) is True:
                     # Reuse the exact source/owner/lease CAS wait in _release;
                     # an unverified resident unit must also yield to later rows.
@@ -1203,10 +1227,20 @@ class _ExtractPass:
                     code = r.get("_fallback_code")
                     code = code if code in cloud_backlog_codes._FALLBACK_CODES else "other"
                     self.fallback_codes[code] = self.fallback_codes.get(code, 0) + 1
+                    seen = r.get("_failure_observation") or {}
+                    refusal = (seen.get("refusal_stage"), seen.get("refusal_code"))
+                    if code == "cloud_send_blocked" and refusal[0] == "pre_send":
+                        self.send_stops[refusal[1]] = self.send_stops.get(refusal[1], 0) + 1
                     if self.cloud_only and self.prioritize_patients:
-                        # It keeps no claim and frees no replacement, so the next priority pass
-                        # would select the same head again: move past it (in-memory ready only).
+                        # It keeps no claim, so the next priority pass would select the same
+                        # head again: move past it (in-memory ready only).
                         _cloud_priority_discard(self.ledger, r["message_id"])
+                        if code == "cloud_send_blocked" and cloud_send_admission.lasting_stop(
+                                refusal, provider_stop=r.get("_provider_stop")):
+                            # A restarted walk would select it again at once: this lane waits
+                            # out the stop, while its released claim leaves it to a local lane.
+                            _cloud_priority_hold(self.ledger, r["message_id"], _SETTLED_REPEAT_HOLD_S)
+                            self.stops_held += 1
                 if r.get("_cloud_failed"):
                     cloud_retry()
                 # answered then deferred (no time left to repair) is still
@@ -1215,7 +1249,7 @@ class _ExtractPass:
                 # the health marker the stall alert reads
                 if transport in ("answered", "unreachable", "unavailable"):
                     self._observe(transport, at)
-                r["_replacement_freed"] = verified_repeat
+                r["_replacement_freed"] = verified_repeat or provider_stop
                 return  # budget ran out mid-message — stays pending
             if d is None:
                 self.failed += 1
@@ -1739,8 +1773,8 @@ class _ExtractPass:
                         (index, (r, ctx, saved, hints, qc)))
                     self._handle(r, ctx, d, self.metas[index], lease, chunks_out,
                                  qc)
-                    # Handler and cleanup are done: a verified refusal of an already
-                    # settled same request that began no work frees its slot.
+                    # Handler and cleanup are done: a unit refused before it began any
+                    # work may have freed its slot (``_handle``).
                     if self.cloud_only and d is _DEFERRED and r.get("_replacement_freed") is True:
                         freed += 1
                     continue
@@ -1854,6 +1888,7 @@ class _ExtractPass:
             self.ledger, self.selected_count, self.limit, self.done + self.skipped + self.held_prior)
         now_ts = time.time()
         llm_calls = _llm_call_stats([*self.metas, *self.batch_metas])
+        held = getattr(self.ledger, "_cloud_priority_holds", None) if self.cloud_only else None
         if self.pre_probes:
             # the resident's real probe site is the pre-fanout one
             llm_calls = llm_calls or {"probe_runs": 0}
@@ -1868,6 +1903,8 @@ class _ExtractPass:
                 "selected": self.selected_count, "deferred": self.deferred, "refilled": self.refilled,
                 **({"refill_stopped": True, "refill_stop_error": self.refill_stop_error} if self.refill_stopped else {}),
                 "defer_reasons": dict(self.defer_reasons), "fallback_codes": dict(self.fallback_codes),
+                "send_stops": dict(self.send_stops), "stops_held": self.stops_held,
+                "cloud_held": len(held["until"]) if held else 0,
                 "context_blocked": self.context_blocked,
                 "skipped": self.skipped, "lock_lost": self.lock_lost, "unwritten": self.unwritten,
                 "slow_deferred": self.slow_deferred,
