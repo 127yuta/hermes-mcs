@@ -32,7 +32,9 @@ import update_reservation
 _START = threading.Lock()       # one start at a time, from the check of the plan until the process exists
 _CHILD = {}                     # the comparison this server started last: run, process, and code once it was refused
 _SCORING = {}                   # the current way of scoring. It changes only with the program, so with a restart
-_VIEWS = {}                     # who saw which state last, and when
+_VIEWS = {}                     # most recent successful views, oldest first
+_VIEWS_LOCK = threading.Lock()
+_VIEWS_LIMIT = 256
 VIEW_GAP_S = 120                # a later read is a new look, not the same open screen asking again
 SETTLE_S = 60                   # between the end of a measurement and its report nobody holds the lock for a moment
 _OPAQUE = re.compile(r"c-[0-9a-f]{20}")
@@ -375,12 +377,23 @@ def _recorded(handler, now):
         return True
     run = now["run"] or {}
     seen = (now["state"], *(run.get(name) for name in ("run", "phase", "position", "transition", "outcome")))
-    who, at = handler.user["staff_id"], time.monotonic()
-    last = _VIEWS.get(who)
-    if ((last is None or last[0] != seen or at - last[1] > VIEW_GAP_S)
-            and not handler._audit("view", "system_status", outcome="ok")):
-        return False
-    _VIEWS[who] = seen, at
+    who = handler.user["staff_id"]
+    # Concurrent polls must not refresh a failed audit or drop another viewer's entry.
+    with _VIEWS_LOCK:
+        at = time.monotonic()
+        while _VIEWS:
+            oldest = next(iter(_VIEWS))
+            if at - _VIEWS[oldest][1] <= VIEW_GAP_S:
+                break
+            del _VIEWS[oldest]
+        last = _VIEWS.get(who)
+        if (last is None or last[0] != seen) and not handler._audit("view", "system_status", outcome="ok"):
+            return False
+        # Eviction can only cause an additional audit, never exempt a new read.
+        _VIEWS.pop(who, None)
+        if len(_VIEWS) >= _VIEWS_LIMIT:
+            del _VIEWS[next(iter(_VIEWS))]
+        _VIEWS[who] = seen, at
     return True
 
 

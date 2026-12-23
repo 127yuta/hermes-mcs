@@ -611,6 +611,31 @@ def test_an_open_screen_is_logged_once_for_each_state(mac, monkeypatch):
     assert get(mac, h)[0] == 503
 
 
+def test_view_deduplication_expires_and_only_retains_recent_successes(mac, monkeypatch):
+    h, clock = handler(mac), [0.0]
+    monkeypatch.setattr(screen, "_VIEWS_LIMIT", 2)
+    monkeypatch.setattr(screen, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    state = {"state": "idle", "run": None}
+
+    def view(who):
+        h.user["staff_id"] = who
+        return screen._recorded(h, state)
+
+    assert view(1) and view(2)
+    clock[0] = screen.VIEW_GAP_S
+    assert view(1) and view(3)
+    assert list(screen._VIEWS) == [1, 3]
+    assert h._audit.call_count == 3
+    h._audit.return_value = False
+    assert not view(2) and not view(2)
+    assert list(screen._VIEWS) == [1, 3]
+    assert h._audit.call_count == 5
+    h._audit.return_value = True
+    clock[0] += screen.VIEW_GAP_S + 1
+    assert view(1) and list(screen._VIEWS) == [1]
+    assert h._audit.call_count == 6
+
+
 def test_another_process_that_holds_the_lock_is_not_disturbed(mac):
     """Asking for the state takes no operation lock, so it cannot make a start or an update fail."""
     fd = llm_operation.hold(mac.root)
