@@ -196,6 +196,7 @@ def test_worker_alternates_cloud_only_units_without_local_calls(
 
     monkeypatch.setattr(extract_llm, "run_pending", extract)
     monkeypatch.setattr(extract_llm_resident, 'run_pending', extract_llm.run_pending)
+    monkeypatch.setattr(semantic_drain, "idle_cloud_pass", lambda *a: None)
     monkeypatch.setattr(semantic_drain, "run_due", semantic)
     monkeypatch.setattr(backlog, "_parent", None)
     with legacy_cloud_routes():
@@ -276,6 +277,7 @@ def test_semantic_recheck_after_lock_wait_skips_stale_work(tmp_path, monkeypatch
     monkeypatch.setattr(extract_llm, "run_pending",
                         lambda *a, **kw: (seen.append("extract"), {"done": 1})[1])
     monkeypatch.setattr(extract_llm_resident, 'run_pending', extract_llm.run_pending)
+    monkeypatch.setattr(semantic_drain, "idle_cloud_pass", lambda *a: None)
     monkeypatch.setattr(semantic_drain, "run_due",
                         lambda *a, **kw: (seen.append("semantic"), {"done": 1})[1])
     monkeypatch.setattr(backlog, "_parent", None)
@@ -974,3 +976,40 @@ def test_empty_passes_back_off_to_a_bounded_idle_wait(carry_worker, monkeypatch,
     assert max(waits) <= backlog._IDLE_MAX_S
     # the semantic turn's lock wait keeps the shared fence cadence (no source walk per poll)
     assert polls and all(cadence >= 1.0 for cadence in polls)
+
+
+@pytest.mark.parametrize('waiting', [False, True])
+def test_semantic_turn_takes_the_run_lock_only_for_a_waiting_job(carry_worker, tmp_path, monkeypatch, capsys, waiting):
+    """Before the check every idle semantic turn queued for the run lock and only then found no job."""
+    import extract_llm
+    import semantic_drain
+    import writer_lock
+    state, _ = carry_worker
+    acquisitions = []
+
+    def acquire():
+        acquisitions.append(True)
+        return os.open(tmp_path / 'lock', os.O_CREAT | os.O_RDWR, 0o600)
+
+    def sleep(_):
+        state.alive = False
+
+    def semantic(*args, **kwargs):
+        state.events.append('semantic')
+        state.alive = False
+        return {'done': 1}
+
+    monkeypatch.setattr(writer_lock, 'acquire_run_lock', acquire)
+    monkeypatch.setattr(extract_llm, 'run_pending', lambda *a, **kw: {'done': 1})
+    monkeypatch.setattr(extract_llm_resident, 'run_pending', extract_llm.run_pending)
+    monkeypatch.setattr(semantic_drain, 'idle_cloud_pass',
+                        lambda *a: None if waiting else {'done': 0, 'deferred': 0, 'selected': 0})
+    monkeypatch.setattr(semantic_drain, 'run_due', semantic)
+    monkeypatch.setattr(backlog.time, 'sleep', sleep)
+    with legacy_cloud_routes():
+        backlog.worker(991)
+    assert len(acquisitions) == (2 if waiting else 1)      # the first one opens the ledger
+    assert state.events == (['semantic'] if waiting else [])
+    passes = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    passes = [item for item in passes if item['event'] == 'cloud_backlog_pass']
+    assert [item['phase'] for item in passes] == ['extract', 'semantic'] and state.closed
