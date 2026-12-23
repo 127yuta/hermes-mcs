@@ -10,11 +10,11 @@
     },
     {
       "path": "docs/releases/v1.5.2/kitakyushu-route-v152.png",
-      "sha256": "418708a403e05a97fdf3be17a319d7d165d64243a8f61c59d31d5e64ce391dc5"
+      "sha256": "90e1d7ee1c162c83212c9da351325c4ae6f604d44ab408e9ff9b8850abfdacda"
     }
   ],
   "kind": "synthetic application screenshot",
-  "source": "「更新の管理」は、実際のHTML・CSS・JavaScriptに架空の版・件数の応答を与えた画面。「システムのお知らせ」は、使い捨ての在宅台帳に架空の職員とお知らせを登録して起動したケアボードの画面。「訪問ルートの自動提案」は、北九州市役所を出発地に見立て、北九州市が公表している公共施設の住所だけを一時台帳に入れ、ケアボードで実際に計算した画面。訪問予定、担当者とIDは架空。",
+  "source": "「更新の管理」は、実際のHTML・CSS・JavaScriptに架空の版・件数の応答を与えた画面。「システムのお知らせ」は、使い捨ての在宅台帳に架空の職員とお知らせを登録して起動したケアボードの画面。「訪問ルートの自動提案」は、北九州市が公開している公共施設の住所と座標を一時台帳で使い、実際の道路で試算した画面。患者の住所は使わず、訪問先の表示名、予定、担当者とIDは架空。",
   "code": [
     "mcs/views/local_chat/developer.js",
     "mcs/views/local_chat/homecare.css",
@@ -22,27 +22,30 @@
     "mcs/views/local_chat/pharmacy_routes.js",
     "mcs/views/local_chat/visit_map.js",
     "mcs/homecare/core/homecare_map_builder.py",
-    "mcs/homecare/core/homecare_map_graph.py"
+    "mcs/homecare/core/homecare_map_graph.py",
+    "mcs/views/local_chat/visit_route.js",
+    "mcs/views/local_chat/visit_map.css",
+    "mcs/homecare/core/homecare_local_route.py",
+    "mcs/homecare/core/homecare_route_suggestions.py"
   ],
   "renderer": "Chrome headless",
-  "visual_check": "3枚を開いて文字の欠けと重なりを確認した。自動提案は幅1300pxと390pxで、同じ4件の訪問順、地図の番号、帰着時刻と地図の出典を確認した。システムのお知らせは幅390pxでも確認した。更新の管理の幅390pxは未確認。",
+  "visual_check": "自動提案を幅1360pxで撮影。320、390、768、1024、1360、1440pxで10件の訪問順、帰着時刻、内訳の開閉、地図の拡大と全体表示、順番の編集への移動を確認した。地図に施設名や住所は載せていない。システムのお知らせは幅390pxでも確認した。更新の管理の幅390pxは未確認。",
   "publication": "リポジトリに保管し、GitHub Releaseに添付した画像をリリースノートから参照する。",
   "route_example": {
     "map": "© OpenStreetMap contributors, ODbL 1.0",
     "copyright": "https://www.openstreetmap.org/copyright/ja",
     "download": "https://download.geofabrik.de/asia/japan/kyushu.html",
     "edition": "2026-12-22",
-    "location": "北九州市小倉北区",
+    "location": "北九州市内の5区",
     "visit_date": "2026-12-24",
     "departure": "09:00",
-    "return": "10:40",
-    "road_km": 2.9,
-    "note": "地図上の点は公共施設の建物付近に置いた例で、実際の車両入口や駐車場を示すものではありません。出発地は画面上の「発」です。到着順に1〜4と表示します。",
+    "return": "14:01",
+    "road_km": 43.5,
+    "note": "出発地は「発」、訪問先は地図に1〜10、一覧に訪問先A〜Jと表示しています。公開住所に基づく例で、実際の車両入口や駐車場は示していません。",
     "places": [
       {
         "order": 0,
-        "name": "北九州市役所",
-        "address": "北九州市小倉北区城内1番1号",
+        "name": "出発地",
         "source": "https://ssl.city.kitakyushu.lg.jp/category/file_0013.html",
         "osm_way": 1124059162,
         "lon": 130.87521,
@@ -50,40 +53,95 @@
       },
       {
         "order": 1,
-        "name": "西小倉市民センター",
-        "address": "北九州市小倉北区大門1丁目5番2号",
-        "source": "https://ssl.city.kitakyushu.lg.jp/kokurakita/w2200076.html",
-        "osm_way": 559062108,
-        "lon": 130.87137,
-        "lat": 33.88618
+        "name": "訪問先A",
+        "csv_row": 11,
+        "lon": 130.929443,
+        "lat": 33.897369,
+        "visit_start": "09:12"
       },
       {
         "order": 2,
-        "name": "男女共同参画センター・ムーブ",
-        "address": "北九州市小倉北区大手町11番4号",
-        "source": "https://www.city.kitakyushu.lg.jp/contents/074_00011.html",
-        "osm_way": 1124147755,
-        "lon": 130.8704992,
-        "lat": 33.8788195
+        "name": "訪問先B",
+        "csv_row": 187,
+        "lon": 130.906006,
+        "lat": 33.883907,
+        "visit_start": "09:39"
       },
       {
         "order": 3,
-        "name": "小倉北区役所",
-        "address": "北九州市小倉北区大手町1番1号",
-        "source": "https://www.city.kitakyushu.lg.jp/contents/924_01742.html",
-        "osm_way": 1124884182,
-        "lon": 130.8734901,
-        "lat": 33.8811005
+        "name": "訪問先C",
+        "csv_row": 214,
+        "lon": 130.898727,
+        "lat": 33.860695,
+        "visit_start": "10:07"
       },
       {
         "order": 4,
-        "name": "北九州市立中央図書館",
-        "address": "北九州市小倉北区城内4番1号",
-        "source": "https://www.city.kitakyushu.lg.jp/kyouiku/file_0385.html",
-        "osm_way": 295800784,
-        "lon": 130.8734348,
-        "lat": 33.8823015
+        "name": "訪問先D",
+        "csv_row": 324,
+        "lon": 130.921356,
+        "lat": 33.842991,
+        "visit_start": "10:37"
+      },
+      {
+        "order": 5,
+        "name": "訪問先E",
+        "csv_row": 316,
+        "lon": 130.896744,
+        "lat": 33.831184,
+        "visit_start": "11:06"
+      },
+      {
+        "order": 6,
+        "name": "訪問先F",
+        "csv_row": 307,
+        "lon": 130.864578,
+        "lat": 33.834702,
+        "visit_start": "11:37"
+      },
+      {
+        "order": 7,
+        "name": "訪問先G",
+        "csv_row": 411,
+        "lon": 130.843491,
+        "lat": 33.86375,
+        "visit_start": "12:08"
+      },
+      {
+        "order": 8,
+        "name": "訪問先H",
+        "csv_row": 430,
+        "lon": 130.817978,
+        "lat": 33.874092,
+        "visit_start": "12:38"
+      },
+      {
+        "order": 9,
+        "name": "訪問先I",
+        "csv_row": 147,
+        "lon": 130.821579,
+        "lat": 33.899837,
+        "visit_start": "13:07"
+      },
+      {
+        "order": 10,
+        "name": "訪問先J",
+        "csv_row": 233,
+        "lon": 130.8526,
+        "lat": 33.894127,
+        "visit_start": "13:34"
       }
-    ]
+    ],
+    "visit_count": 10,
+    "visit_minutes": 15,
+    "buffer_minutes": 5,
+    "radius_km": 14,
+    "visit_source": {
+      "title": "北九州市　避難場所・避難所（共通フォーマット）",
+      "as_of": "2026-05-01",
+      "url": "https://data.bodik.jp/dataset/401005_hinanbasyo/resource/6f74fc5e-b986-460c-ac21-82889dc2450d",
+      "license": "CC BY",
+      "use": "公開された住所と座標から10件を選び、表示名を仮名に変更。csv_row は見出しを1行目とした行番号。"
+    }
   }
 }

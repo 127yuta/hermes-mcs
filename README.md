@@ -113,11 +113,13 @@ MacやiPhoneで事業所の固定URLを開き、職員ごとのパスキーで�
 
 「訪問マップ・ルート」で「自動提案・緊急訪問」を開き、担当薬剤師と日付を選んで「ルートを提案」を押します。地図の番号と訪問先の一覧で、訪問順や帰着の見込みを確認できます。予定が変わるのは、[提案の内容を確認して反映したとき](docs/guides/LOCAL_CHAT.md#担当薬剤師の訪問日とルートを提案する)です。
 
-![北九州市小倉北区の地図と自動提案の画面。市役所を出発し、西小倉市民センター、ムーブ、小倉北区役所、中央図書館の順で回る仮のルート](docs/releases/v1.5.2/kitakyushu-route-v152.png)
+![北九州市の地図に自動提案のルートを表示。青い番号1〜10が訪問先A〜Jの順番を示し、右の一覧で訪問開始の目安を確認できます。](docs/releases/v1.5.2/kitakyushu-route-v152.png)
 
-この例では、北九州市役所を薬局に見立て、公共施設4か所を回る予定を作りました。9時に出発し、訪問と予備時間を含めて10時40分に戻る試算です。地図には北九州市小倉北区の実際の道路を表示しています。予定と画面のIDは架空です。患者の住所は使っていません。
+北九州市の5区にまたがる10か所を回る仮のルートです。実際の道路で試算すると、走行距離は43.5km。9時に出発し、各訪問に15分、予備に5分ずつ取ると、帰着は14時01分の見込みです。
 
-地図は [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright/ja)（ODbL 1.0）。[Geofabrikの九州版](https://download.geofabrik.de/asia/japan/kyushu.html)（2026年12月22日配布）を使いました。
+出発地と訪問先には公共施設の公開住所だけを使いました。患者の住所は使っていません。訪問先A〜J、担当者、IDと予定は架空です。
+
+地図は [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright/ja)（ODbL 1.0）。[Geofabrikの九州版](https://download.geofabrik.de/asia/japan/kyushu.html)（2026年12月22日配布）を使いました。訪問先の位置は、北九州市の[公開データ（2026年5月1日時点）](https://data.bodik.jp/dataset/401005_hinanbasyo/resource/6f74fc5e-b986-460c-ac21-82889dc2450d)（CC BY）から10地点を選んで使いました。
 
 #### 訪問後にメモと実施記録を残す
 

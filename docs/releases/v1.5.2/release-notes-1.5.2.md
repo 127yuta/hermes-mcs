@@ -12,11 +12,13 @@
 | 巡回を実施にした後、訪問を1件ずつ開いて実際の時刻を入れる | 実施の確認画面で、入居者ごとの時刻をまとめて入力 | 施設の巡回の記録を1つの画面で終えられます |
 | 同じ投稿を抽出し直すと、元の結果が残らないことがある | 最初に置き換える結果を比較用に保管 | 再処理前の記録を後から確認できます |
 
-![北九州市小倉北区の地図と自動提案の画面。市役所を出発し、西小倉市民センター、ムーブ、小倉北区役所、中央図書館の順で回る仮のルート](https://github.com/yusuketakuma/hermes-mcs/releases/download/v1.5.2/kitakyushu-route-v152.png)
+![北九州市の地図に自動提案のルートを表示。青い番号1〜10が訪問先A〜Jの順番を示し、右の一覧で訪問開始の目安を確認できます。](https://github.com/yusuketakuma/hermes-mcs/releases/download/v1.5.2/kitakyushu-route-v152.png)
 
-北九州市小倉北区の実際の道路で試した例です。北九州市役所を出発地に見立て、9時に出て公共施設4か所を回り、10時40分に戻る予定です。訪問予定、担当者、画面のIDは架空です。患者の住所は使っていません。予定に反映する前に、地図と一覧で順番を確かめられます。
+北九州市の5区にまたがる10か所を回る仮のルートです。実際の道路で試算すると、走行距離は43.5km。9時に出発し、各訪問に15分、予備に5分ずつ取ると、帰着は14時01分の見込みです。
 
-地図は [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright/ja)（ODbL 1.0）。[Geofabrikの九州版](https://download.geofabrik.de/asia/japan/kyushu.html)（2026年12月22日配布）を使いました。
+出発地と訪問先には公共施設の公開住所だけを使いました。患者の住所は使っていません。訪問先A〜J、担当者、IDと予定は架空です。
+
+地図は [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright/ja)（ODbL 1.0）。[Geofabrikの九州版](https://download.geofabrik.de/asia/japan/kyushu.html)（2026年12月22日配布）を使いました。訪問先の位置は、北九州市の[公開データ（2026年5月1日時点）](https://data.bodik.jp/dataset/401005_hinanbasyo/resource/6f74fc5e-b986-460c-ac21-82889dc2450d)（CC BY）から10地点を選んで使いました。
 
 ![更新の管理の画面。現在の版v1.5.2と新しい版v1.6.0、更新前の確認事項、更新中の停止や戻すときの影響、更新する時刻の選択、了承した方と了承した日の入力欄が並ぶ](https://github.com/yusuketakuma/hermes-mcs/releases/download/v1.5.2/update-page-v152.png)
 
@@ -1649,6 +1651,12 @@
 
 - 小さな画面では日付と担当者を分けて折り返します。
 - 根拠: mcs/views/local_chat/pharmacy_routes.js
+
+#### 訪問ルートの帰着時刻を直し、各訪問の移動時間と内訳を見やすく
+
+- 帰路と休憩で事業所に戻る時刻、出発から帰着までの表示を分単位で切り上げた。訪問順、予定の登録、期限の判定、秒単位の集計は変えていない。
+- 自動提案と通常の試算で一覧の表示をそろえた。移動時間と注意事項は常に表示し、内訳の開閉では再計算や通信をしない。
+- 根拠: mcs/homecare/core/homecare_local_route.py、mcs/views/local_chat/visit_route.js、mcs/views/local_chat/visit_map.css、mcs/views/local_chat/homecare.css、ci/local_chat_scripts.json、tests/homecare/test_homecare_visit_map.py、tests/views/local_chat_dom/suites/route_planning.js、docs/guides/LOCAL_CHAT.md
 
 #### 訪問予定で開いた入力欄が画面外に隠れる問題を修正
 
