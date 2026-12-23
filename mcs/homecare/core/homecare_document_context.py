@@ -138,7 +138,8 @@ class GenerationSession:
     読んだものを明示しなければ束縛できない形にすることで強制する）。
 
     link_generation は開始時点の患者の結びつき履歴の先頭（links.history_heads、初期の自動登録を
-    含む最大 link_id）。履歴は追記だけなので、確定のときに先頭が変わっていればリンク変更と分かる。"""
+    含む最大 link_id）。履歴は追記だけなので、確定のときに先頭が変わっていればリンク変更と分かる。
+    visit_version は開始時点の対象の訪問の版で、訪問の文書でなければ None。"""
     session_id: str
     actor_staff_id: int
     patient_id: int
@@ -154,6 +155,7 @@ class GenerationSession:
     expires_at: float
     output_digest: str = ""
     closed_at: float = 0.0
+    visit_version: int = None
 
 
 def _check_source(source):
@@ -278,6 +280,11 @@ def _link_generation(db, patient_id):
     return links.history_heads(db, patient_id=patient_id).get(patient_id, 0)
 
 
+def _visit_version(db, visit_id):
+    row = db.execute("SELECT version FROM visits WHERE visit_id=?", (visit_id,)).fetchone()
+    return None if row is None else row["version"]
+
+
 def open_session(db, contract, request, *, actor, allowed=None, now=None, ttl=SESSION_TTL, session_id=None,
                  today=None):
     """生成セッションを開く。用途の検証をすべて通したうえで、actor・対象・目的・期限と
@@ -293,7 +300,7 @@ def open_session(db, contract, request, *, actor, allowed=None, now=None, ttl=SE
         kind=request.kind, version=request.version, visit_id=request.visit_id,
         period=tuple(request.period) if request.period else None, recipient=request.recipient,
         pins=(), input_digest="", link_generation=_link_generation(db, request.patient_id),
-        opened_at=now, expires_at=now + ttl)
+        opened_at=now, expires_at=now + ttl, visit_version=_visit_version(db, request.visit_id))
     return replace(session, input_digest=input_digest(session))
 
 
@@ -341,7 +348,7 @@ def _pin_state(seen, pin):
 def inspect_session(db, session, sources, *, now=None, allowed=None, today=None):
     """確定の前の点検: 問題の符号の並びを返す（空なら束縛は保たれている）。
 
-    期限切れ・閉じ済み・リンク変更・範囲外・根拠の訂正と消失を区別し、actor の失効と提供先の
+    期限切れ・閉じ済み・リンク変更・対象の訪問の変更（中止や日付の変更）・範囲外・根拠の訂正と消失を区別し、actor の失効と提供先の
     結びつきの変化も拾う。sources は根拠の符号から記述子への写像で、ピンに現れた未知の符号は
     unknown_evidence_source として明示する。
     """
@@ -353,6 +360,8 @@ def inspect_session(db, session, sources, *, now=None, allowed=None, today=None)
         problems.append("session_expired")
     if _link_generation(db, session.patient_id) != session.link_generation:
         problems.append("link_changed")
+    if _visit_version(db, session.visit_id) != session.visit_version:
+        problems.append("visit_changed")
     if not links.patient_in_scope(db, session.patient_id, allowed):
         problems.append("project_not_allowed")
     if not db.execute("SELECT 1 FROM staff WHERE staff_id=? AND active=1", (session.actor_staff_id,)).fetchone():

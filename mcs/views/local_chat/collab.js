@@ -499,6 +499,7 @@ function mountNotificationsTab(container) {
         readAllBtn.restrictTo(collabState.notifItems[0]);
         showFilters(true);
         syncToolbarState();
+        settleNotificationGroups(listBox);
         if (!listBox.querySelectorAll(".notif-item").length) {
           if (collabState.notifNextBefore) {
             collabState.notifNextBefore = null;
@@ -524,9 +525,9 @@ function mountNotificationsTab(container) {
       });
       const nextBtn = collabState.notifNextBefore ? notificationMoreButton(collabState.notifSort, loadList) : null;
       if (append && listBox.querySelector(".notif-item")) {
-        return appendNotifications(listBox, moreBtn, newlyAdded.map(makeNotifNode), nextBtn);
+        return appendNotifications(listBox, moreBtn, newlyAdded, makeNotifNode, collabState.notifSort, nextBtn);
       }
-      const nodes = collabState.notifItems.map(makeNotifNode);
+      const nodes = [notificationNodes(listBox, collabState.notifItems, makeNotifNode, {sort: collabState.notifSort})];
       if (nextBtn) nodes.push(nextBtn);
       replaceNotifications(listBox, nodes);
     } catch (err) {

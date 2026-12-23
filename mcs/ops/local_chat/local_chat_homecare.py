@@ -947,7 +947,7 @@ def sync_notifications(db, snapshot, allowed, *, homecare_path=None, server=None
 def background_sync(server, *, force=False):
     """Run periodic notification, urgent re-alert, system alert, and pruning sync without any browser open.
 
-    Intended to be called from the server's ``service_actions()`` loop; throttled and non-blocking."""
+    ``ChatServer.run_service_pass`` calls it on the service thread, never on the accept loop. Throttled."""
     if server is None or getattr(server, "homecare", None) is None or getattr(server, "read_only", False):
         return False
     key = str(Path(server.homecare).resolve())

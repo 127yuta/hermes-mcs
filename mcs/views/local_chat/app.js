@@ -220,18 +220,14 @@ async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null, signal =
   // collection publishes no new generation, and the probe then answers 304 until the state moves):
   // never let it set the collection state back. ``run_at`` is the server's own ordering of collection
   // observations, so an answer without a finite one carries no newer collection observation either.
-  if (data.pipeline && typeof data.pipeline === "object") {
-    const current = state.pipeline;
-    const currentAt = current && Number.isFinite(current.run_at) ? current.run_at : null;
-    const incomingAt = Number.isFinite(data.pipeline.run_at) ? data.pipeline.run_at : null;
-    if (current && currentAt !== null && (incomingAt === null || incomingAt < currentAt)) {
-      state.pipeline = withCollection(data.pipeline, current);
-    } else {
-      state.pipeline = data.pipeline;
-    }
-  }
+  if (data.pipeline && typeof data.pipeline === "object") state.pipeline = latestPipeline(data.pipeline);
   snapshotNote();
   return data;
+}
+function latestPipeline(incoming) {
+  const current = state.pipeline, older = Number.isFinite(current?.run_at) &&
+    !(Number.isFinite(incoming.run_at) && incoming.run_at >= current.run_at);
+  return older ? withCollection(incoming, current) : incoming;
 }
 const errorTexts = {
   snapshot_unavailable: "保存データを読み込めません。少し待ってからもう一度お試しください。",
@@ -264,32 +260,36 @@ function staleBand() {
 }
 // Where a new arrival is stuck: the collection (MCS取得), the analysis (要約などの処理) or the
 // screen's own data (表示データ). Only trouble raises a line; a healthy pipeline shows nothing.
-function pipelineWarnings() {
+// Each line says what happened, what the shown posts may lack, and what to do.
+function pipelineTroubles() {
   const p = state.pipeline;
   if (!p || typeof p !== "object") return [];
   const out = [];
   const at = time => Number.isFinite(time) ?
     fmt(time, {month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"}) : "";
+  const add = (kind, text) => out.push({kind, text});
   const review = Number.isInteger(p.review_rooms) && p.review_rooms > 0;
+  const last = p.collected_at ? `（最終取得 ${at(p.collected_at)}）` : "";
   if (p.collection_state === "failed") {
-    out.push(`MCSの取得に失敗しています${p.collected_at ? `（最終取得 ${at(p.collected_at)}）` : ""}。新着は届き次第反映されます。`);
+    add("failed", `MCSの取得に失敗しています${last}。${last ? "それより後の" : "新しい"}投稿は、表示されていない場合があります。急ぎの内容はMCSで確認してください。`);
   } else if (p.collection_state === "rechecking") {
     const n = Number.isInteger(p.missing_rooms) && p.missing_rooms > 0 ? `${p.missing_rooms}件` : "";
-    out.push(`MCSの一覧から外れた部屋が${n}あり、再確認しています。${review ? "" : "ほかの部屋は取得できています。"}`);
+    add("rechecking", `MCSの一覧から外れた部屋が${n}あり、再確認しています。${review ? "" : "ほかの部屋は取得できています。"}外れた部屋の新しい投稿は、MCSで確認してください。`);
   } else if (p.collection_state === "partial") {
-    out.push(`MCSの一部の部屋を取得できていません${p.collected_at ? `（最終取得 ${at(p.collected_at)}）` : ""}。`);
+    add("partial", `MCSの一部の部屋を取得できていません${last}。その部屋の新しい投稿は、表示されていない場合があります。急ぎの内容はMCSで確認してください。`);
   }
   if (review) {
-    out.push(`再確認後も未取得の部屋が${p.review_rooms}件あります。MCSで参加状況を確認してください。`);
+    add("review", `再確認後も未取得の部屋が${p.review_rooms}件あります。この部屋の新しい投稿は、自動では取得されません。MCSで参加状況を確認してください。`);
   }
   if (p.analysis_state === "attention") {
-    out.push("要約などの処理で失敗または状態不明のものがあります。本文は投稿から開けます。");
+    add("analysis-attention", "要約などの処理で失敗または状態不明のものがあります。本文は投稿から開けます。");
   } else if (p.analysis_state === "busy" && p.analysis_pending > 0 && Number.isFinite(p.analysis_oldest_age_s) && p.analysis_oldest_age_s > 2 * 3600) {
     // A disabled analysis still reports what waited before it stopped; that is no stall.
-    out.push(`要約などの処理が滞留しています（最長${ageText(p.analysis_oldest_age_s)}）。本文は投稿から開けます。`);
+    add("analysis-stalled", `要約などの処理が滞留しています（最長${ageText(p.analysis_oldest_age_s)}）。本文は投稿から開けます。`);
   }
   return out;
 }
+const pipelineWarnings = () => pipelineTroubles().map(trouble => trouble.text);
 function syncStaleBands(ageSeconds) {
   // The list's band leads its controls, which move with the list between the sidebar and the directory.
   const list = $("directory-tools");
@@ -302,24 +302,22 @@ function syncStaleBands(ageSeconds) {
     band.hidden = !text;
   }
 }
-// A reader may close the band. It stays closed for the same kinds of trouble (times and counts in
-// brackets aside) and comes back when another kind appears or after a day, so a lasting fault is not
+// A reader may close the band. It stays closed for the same kinds of trouble (whatever their times and
+// counts) and comes back when another kind appears or after a day, so a lasting fault is not
 // forgotten. The close lives in this page only: the care board keeps nothing in browser storage, so a
 // reload (or the next person on a shared PC opening the page) shows the band again.
 const PIPELINE_DISMISS_MS = 24 * 3600 * 1000;
 let pipelineDismissed = null;
-function pipelineTroubleKey(lines) {
-  return lines.map(line => line.replace(/（[^）]*）|[0-9]+件/g, "")).join("|");
-}
+const pipelineTroubleKey = () => pipelineTroubles().map(trouble => trouble.kind).join("|");
 function dismissPipelineBand() {
-  const lines = pipelineWarnings();
-  if (!lines.length) return;
-  pipelineDismissed = {key: pipelineTroubleKey(lines), at: Date.now()};
+  const key = pipelineTroubleKey();
+  if (!key) return;
+  pipelineDismissed = {key, at: Date.now()};
   syncPipelineBand();
 }
-function pipelineBandClosed(lines) {
+function pipelineBandClosed() {
   if (!pipelineDismissed) return false;
-  if (pipelineDismissed.key === pipelineTroubleKey(lines) && Date.now() - pipelineDismissed.at < PIPELINE_DISMISS_MS) return true;
+  if (pipelineDismissed.key === pipelineTroubleKey() && Date.now() - pipelineDismissed.at < PIPELINE_DISMISS_MS) return true;
   // The trouble changed (or the day passed): the close is spent, so a later return to the same
   // combination shows the band until the reader closes it again.
   pipelineDismissed = null;
@@ -331,18 +329,24 @@ function syncPipelineBand() {
   const band = $("pipeline-band");
   if (!band) return;
   const text$ = $("pipeline-band-text") || band;
-  const lines = pipelineWarnings();
   // A confirmed recovery ends the dismissal. An in-flight generation change
   // briefly has no status at all and must not be mistaken for recovery.
-  const closed = state.pipeline && pipelineBandClosed(lines);
-  const text = !closed ? lines.join("\n") : "";
+  const closed = state.pipeline && pipelineBandClosed();
+  const text = !closed ? pipelineWarnings().join("\n") : "";
   if (text$.textContent !== text) text$.textContent = text;
   const close = $("pipeline-band-close");
   if (close && !close.onclick) close.onclick = dismissPipelineBand;
-  const wasShown = !band.hidden;
+  const rooms = $("pipeline-band-rooms"), system = $("pipeline-band-system");
+  if (rooms && system) {
+    rooms.onclick ||= () => setScreen("today", {focusUncounted: true}).catch(fail);
+    system.onclick ||= () => openMenuScreen("office", {section: "system"});
+    rooms.hidden = !["incomplete_rooms", "missing_rooms", "review_rooms"].some(key => state.pipeline?.[key] > 0);
+    system.hidden = typeof hcScreens === "undefined" || !hcScreens.definition("office");
+  }
+  const wasShown = !band.hidden, focused = [close, rooms, system].find(node => node && node === document.activeElement);
   band.hidden = !text;
-  // Closing moves focus off the removed button to the workspace heading rather than to the page top.
-  if (wasShown && band.hidden && document.activeElement === close) $("patient-name")?.focus?.();
+  // Hiding a focused control moves focus to the workspace heading rather than to the page top.
+  if (wasShown && focused && (band.hidden || focused.hidden)) $("patient-name")?.focus?.();
 }
 // Keep freshness warnings on the refresh control. Format the full timestamp and
 // coverage notes only for a reader who has opened the patient background.
@@ -456,8 +460,10 @@ function usePendingSnapshot() {
   state.generation = pendingSnapshotGeneration.generation_id;
   state.snapshotAt = pendingSnapshotGeneration.generated_at;
   state.snapshotWarnings = [];
-  // The freshness facts belonged to the read that carried them; the next read names them again.
-  state.pipeline = null;
+  // The freshness facts belong to a generation. The probe that found this one brought its own; without them
+  // (an older server) the next read names them again.
+  const {pipeline} = pendingSnapshotGeneration;
+  state.pipeline = pipeline && typeof pipeline === "object" ? latestPipeline(pipeline) : null;
   pendingSnapshot(null);
   snapshotNote();
   // The chat deck forgets the previous generation's cursors and closed columns; saved posts stay as references.

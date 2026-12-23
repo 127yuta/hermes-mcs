@@ -424,7 +424,12 @@ function formProblems(form, jump = null) {
     for (const input of marked.keys()) unmark(input);
   }
   form.addEventListener("input", event => {
+    const {type, name} = event.target;
     unmark(event.target);
+    // A radio group is one answer: the mark sits on whichever button was refused, not on the one chosen now.
+    if (type === "radio") {
+      for (const input of marked.keys()) if (input.type === "radio" && input.name === name) unmark(input);
+    }
     // A corrected start or next-day mark may resolve an error shown on the end field.
     const group = event.target.closest?.(".visit-actual");
     if (group || (event.target.name === "status" && event.target.value !== "done")) {
@@ -550,7 +555,9 @@ function field([key, label, type, option], value, form) {
     input.value = value == null ? "" : String(value);
   } else if (type === "select" || type === "organization") {
     input = el("select");
-    for (const [choice, text] of Object.entries(option)) {const node = el("option", text); node.value = choice; input.append(node);}
+    // An object lists number-like keys first, whatever order it was written in. The blank choice still leads the record ids.
+    const choices = Object.entries(option).sort(([a], [b]) => Boolean(a) - Boolean(b));
+    for (const [choice, text] of choices) {const node = el("option", text); node.value = choice; input.append(node);}
     if (value != null) input.value = String(value);
   } else if (type === "textarea") {input = el("textarea"); input.value = value ?? "";}
   else if (type === "checkbox") {input = el("input"); input.type = "checkbox"; input.checked = value == null ? option : Boolean(value); wrap.classList.add("hc-check");}

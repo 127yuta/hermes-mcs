@@ -402,7 +402,7 @@ async function checkMapDownloadSettings() {
     accept = true;
     await submit();
     assert.equal(JSON.stringify(posts), JSON.stringify([["map.download", {confirmed: true, revision: "v1", radius: 8.75}]]));
-    assert.match(content(box.querySelector(".map-history")), /更新完了.*8.75 km.*2026-12-18/s);
+    assert.match(content(box.querySelector(".map-history")), /更新完了.*8.75 km.*2026年12月18日/s);
     sandbox.reviewAction = async () => {live = false; return true;};
     await submit();
     assert.equal(posts.length, 1, "approval after changing screens must not submit the previous request");

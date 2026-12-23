@@ -1,0 +1,24 @@
+{
+  "category": "fixed",
+  "title": "集金や契約などの用件を、次回訪問と月の訪問件数に数えないように修正",
+  "summary": "集金、契約、過誤対応、不足薬対応の予定だけがある患者に「次回訪問」の日付が出たり、「期間内に訪問予定なし」の確認から漏れたりする問題を直しました。月の実績では訪問と用件の件数を分けて表示します。",
+  "upgrade": "追加操作は不要です。登録済みの予定と月の確認記録は変わりません。過去の月も、用件を除いた訪問件数で表示します。",
+  "details": [
+    "患者一覧と施設の一覧の「次回訪問」は、用件を除いた次の訪問を表示します。日ごとの「訪」の印は、用件で立ち寄る日にも付きます。",
+    "月の実績では、患者ごとの件数、種類別、週別、個人宅と施設の別から用件を除き、用件の件数を1行で表示します。用件がない月には表示しません。明細、確認項目、CSVには用件も載ります。この版で月を確認した後に用件だけを変更しても、確認済みは外れません。",
+    "MCSの訪問報告の投稿から、同じ日の集金などを「実施」や「中止」にする候補を作りません。",
+    "予定チェックは、開始時刻が未定の訪問でも、担当職員の終日の休み・予定や、時刻が決まっていない会議と同じ日なら知らせます。",
+    "患者に紐付かない事業所内の連絡の通知は、件名の先頭が「【事業所内の連絡】」になります。保存済みの通知の件名は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/patient_board.py",
+    "mcs/views/local_chat/monthly_outputs.js",
+    "mcs/homecare/core/homecare_checks.py",
+    "mcs/homecare/core/homecare_monthly.py",
+    "mcs/homecare/core/homecare_post_suggestions.py",
+    "mcs/homecare/core/homecare_notifications.py",
+    "tests/homecare/test_homecare_checks.py",
+    "tests/homecare/test_homecare_monthly.py"
+  ],
+  "meaning_contract": "unchanged"
+}

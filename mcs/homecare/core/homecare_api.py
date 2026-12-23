@@ -80,6 +80,7 @@ import homecare_urgent
 ERRORS = frozenset({"version_conflict", "offboarding_changed", "already_linked", "not_linked", "already_assigned", "actor_required",
                     "admin_required", "not_qualified", "role_not_allowed", "still_assigned", "team_changed", "visit_not_qualified", "invalid_fields", "not_found", "visit_cancelled",
                     "project_not_allowed", "patient_not_linked", "patient_link_ambiguous", "route_unavailable", "route_failed",
+                    "route_busy", "route_timeout", "route_plan_expired", "urgent_already_booked", "payload_too_large",
                     "too_many_stops", "bad_request", "bad_scope", "already_resident", "already_absent", "round_not_planned", "round_has_done_visits",
                     "round_already_planned", "round_has_no_visits", "unit_in_use", "facility_in_use",
                     "output_unknown", "output_unencodable", "keyperson_required", "too_many_keypersons", "allergy_rows_exist",
@@ -235,14 +236,21 @@ def _current_visit_source(patient_id, evidence, current):
             and type(evidence.get("post_id")) is int and evidence["post_id"] > 0)
 
 
+def _require_patients_in_scope(db, ids, allowed):
+    """``links.require_patient_scope`` for a list, from one read of the scope's patients. A write calls it
+    inside its own transaction."""
+    inside = links.in_scope_patient_ids(db, allowed) if ids else None
+    if inside is not None and any(positive(patient_id) and patient_id not in inside for patient_id in ids):
+        raise ValueError("project_not_allowed")
+
+
 def _check_proposal_scope(db, params, ids, allowed):
     """Refuse proposed patients the launch scope does not reach, then the display filter's own check.
 
     The central scan cannot see the ``patients`` list key, so the launch scope is enforced here:
     every proposed patient must be in scope, exactly as a direct ``patient`` key would be (#1206).
     The display filter (all/mine/facility) is the screen's own narrowing and stays a ``bad_scope``."""
-    for patient_id in ids:
-        links.require_patient_scope(db, patient_id, allowed)
+    _require_patients_in_scope(db, ids, allowed)
     scope, actor = _ledger_scope(params)
     target_day = params.get("day")
     if target_day is not None and not records.calendar_date(target_day):
@@ -398,8 +406,7 @@ def _visit_day(db, row):
     return {"same_day": others, "absence_kind": kind, "day_token": hashlib.sha256(snapshot).hexdigest()}
 
 
-def _check_saved_visit(db, body, record, allowed):
-    links.require_patient_scope(db, record["patient_id"], allowed)
+def _check_day_token(db, body, record):
     # Older clients and edits without a preview omit the token.
     if "expected_day_token" in body and body["expected_day_token"] != _visit_day(db, record)["day_token"]:
         raise homecare_store.Conflict("version_conflict")
@@ -558,7 +565,7 @@ def _read_visits(db, params, ctx):
     if params.get("date"):
         if visit_id is not None or "on" in params:
             raise ValueError("bad_request")
-        items = homecare_absences.mark_visits(db, params["date"], visits.for_day(db, params["date"]))
+        items = homecare_schedule.visits_for_day(db, params["date"])
         return {"items": _day_cards(db, items, params["date"], ctx, schedule=False)}
     patient_id = _id(params.get("patient"))
     conditions = homecare_conditions.primary_of(db, [patient_id])
@@ -921,8 +928,6 @@ def _read_patients(db, params, ctx):
     else:
         try:
             rooms = ctx.mcs_patients()
-            if rooms is None:
-                raise ValueError("mcs rooms unavailable")
         except (OSError, sqlite3.Error, ValueError):
             # Before the first publication ``mcs_patients`` returns an empty list, so landing here means
             # the rooms could not be read at all. An empty list would mark every channel inactive and show
@@ -1586,9 +1591,9 @@ def _require_answer_scope(db, answer, allowed):
         return
     links.require_patient_scope(db, record.get("patient_id"), allowed)
     children = record.get("visits")
-    for visit in children if isinstance(children, list) else ():
-        if isinstance(visit, dict):
-            links.require_patient_scope(db, visit.get("patient_id"), allowed)
+    if isinstance(children, list):
+        _require_patients_in_scope(db, [visit.get("patient_id") for visit in children if isinstance(visit, dict)],
+                                   allowed)
 
 
 # ---- write op handlers: one function per op, gathered in WRITES below (#933) ----
@@ -2264,11 +2269,9 @@ def _write_notice_unack(db, body, op, ctx):
 def _write_visit_create(db, body, op, ctx):
     actor = body.get("actor")
     with transaction(db):
-        values = body.get("values")
-        if isinstance(values, dict):
-            links.require_patient_scope(db, values.get("patient_id"), ctx.allowed)
-        created = visits.create(db, ctx.registry, values, actor=actor)
-        _check_saved_visit(db, body, created, ctx.allowed)
+        # ``write`` checks the scope of the request and of the saved record in this same transaction.
+        created = visits.create(db, ctx.registry, body.get("values"), actor=actor)
+        _check_day_token(db, body, created)
         if "visit_tasks" in body:
             request = body["visit_tasks"]
             if not isinstance(request, dict) or not isinstance(request.get("module"), str):
@@ -2283,13 +2286,10 @@ def _write_visit_create(db, body, op, ctx):
 def _write_visit_update(db, body, op, ctx):
     actor = body.get("actor")
     with transaction(db):
-        visit_id = _id(body.get("id"))
-        if ctx.allowed is not None:
-            links.require_patient_scope(db, visits.visit(db, visit_id)["patient_id"], ctx.allowed)
-        updated = visits.update(db, ctx.registry, visit_id, body.get("values"),
+        updated = visits.update(db, ctx.registry, _id(body.get("id")), body.get("values"),
                                 expected_version=body.get("expected_version"), actor=actor,
                                 expected_leaves_round=body.get("expected_leaves_round"))
-        _check_saved_visit(db, body, updated, ctx.allowed)
+        _check_day_token(db, body, updated)
     return {"record": updated, "warnings": homecare_schedule.planned_visit_warnings(db, ctx.registry, updated)}
 
 
@@ -2680,12 +2680,12 @@ WRITES = {
     "map.cancel": homecare_registry.write(_write_map_update, level="nonclinical_write"),
     "map.restore": homecare_registry.write(_write_map_update, transactional=False, level="nonclinical_write"),
     "route.background": homecare_registry.write(homecare_visit_map.background, transactional=False, level="nonclinical_write"),
-    # Sends addresses out after recording the request, so the network work stays outside any transaction.
+    # Heavy local route calculations run outside the write transaction. Check their inputs again before saving.
     "route.plan": homecare_registry.write(_write_route_plan, transactional=False, level="nonclinical_write"),
-    "route.candidates": homecare_registry.write(homecare_route_candidates.handle, level="nonclinical_write"),
+    "route.candidates": homecare_registry.write(homecare_route_candidates.handle, transactional=False, level="nonclinical_write"),
     "route.suggest": homecare_registry.write(homecare_route_suggestions.handle, transactional=False, level="nonclinical_write"),
     "route.apply": homecare_registry.write(homecare_route_suggestions.handle, transactional=False, level="nonclinical_write"),
-    "route.map": homecare_registry.write(homecare_visit_map.handle, level="nonclinical_write"),
+    "route.map": homecare_registry.write(homecare_visit_map.handle, transactional=False, level="nonclinical_write"),
     "route.location": homecare_registry.write(homecare_visit_map.handle, level="nonclinical_write"),
     "route.location.save": homecare_registry.write(homecare_visit_map.handle, level="nonclinical_write"),
     "facility.create": homecare_registry.write(_write_facility_create, level="nonclinical_write"),

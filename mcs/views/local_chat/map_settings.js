@@ -20,6 +20,8 @@ function mapResultText(row) {
   return MAP_RESULTS[row.status] || "結果を確認できません";
 }
 
+const usableMap = entry => Boolean(entry?.available && !entry.moved);
+
 function mapDownloadSettings(current, controls) {
   const actor = hc.actor, user = hc.user;
   const valid = () => current() && hc.actor === actor && user === hc.user && !closingSession;
@@ -51,8 +53,7 @@ function mapDownloadSettings(current, controls) {
   const box = card("訪問地図", [el("div", null, "map-download", intro, form,
     el("div", null, "map-center", centerHint, location), meter, amount,
     el("div", null, "map-download-state", status, retry, cancel), image, history)], {wide: true, actions: [preview]});
-  let data = null, drawing = null, busy = false, sequence = 0, timer = null, last = null, custom = false;
-  let shownHistory = "", drawn = 0;
+  let data = null, drawing = null, busy = false, sequence = 0, timer = null, failures = 0, shown = [], custom = false;
   form.noValidate = true;
   for (const control of [reset, location, retry, cancel, restore, preview, meter, amount, history, more]) control.hidden = true;
 
@@ -63,13 +64,13 @@ function mapDownloadSettings(current, controls) {
     });
   }
   function sync() {
-    const job = data?.job, entry = data?.current, usable = entry?.available && !entry.moved;
+    const job = data?.job, locked = busy || !data || !!job;
     const changed = !!data?.center && !matchesOffice();
-    download.disabled = busy || !data || !!job || !matchesOffice();
-    radius.disabled = busy || !data || !!job;
+    download.disabled = locked || !matchesOffice();
+    radius.disabled = locked;
     reset.hidden = radius.disabled || Number(radius.value) === data.default_radius;
     cancel.hidden = !job; cancel.disabled = busy || job?.status !== "running";
-    preview.hidden = !usable;
+    preview.hidden = !usableMap(data?.current);
     restore.hidden = !data?.previous || !!job; restore.disabled = busy || changed;
     location.hidden = !data || (!!data.center && !changed);
     centerHint.textContent = !data ? "" : !data.center ? "先に事業所の緯度と経度を登録し、設定を保存してください。"
@@ -97,47 +98,54 @@ function mapDownloadSettings(current, controls) {
   function togglePreview() {
     if (drawing) {hidePreview(); return;}
     const entry = data.current;
-    if (!entry?.available || entry.moved) return;
+    if (!usableMap(entry)) return;
     preview.textContent = "地図を閉じる"; preview.setAttribute("aria-expanded", "true");
     drawing = visitDrawing(image, {origin: data.center, items: [], roads: [], preview: true,
       background: {generation: entry.update_id, center: data.center, radius: entry.radius, edition: entry.edition}}, () => {});
   }
 
-  function showHistory(page, append = false) {
-    if (!append) {
-      // An unchanged first page keeps the older rows, their place and the focus inside them.
-      const next = JSON.stringify([page.history, page.more]);
-      if (next === shownHistory) return;
-      shownHistory = next; drawn++;
-      rows.replaceChildren();
-    }
-    const start = rows.children.length;
-    for (const row of page.history) {
-      last = row.update_id;
-      const details = [postTime(row.finished || row.started), row.radius + " km", row.edition ? row.edition + " 版" : "",
-        row.bytes ? fileSize(row.bytes) : ""].filter(Boolean).map(text => el("span", text));
-      rows.append(el("li", null, "", el("strong", MAP_RESULTS[row.status] || "不明"),
-        el("div", null, "", ...details), row.status === "failed" ? el("small", mapResultText(row)) : null));
-    }
-    history.hidden = false; more.hidden = !page.more;
-    historyStatus.textContent = rows.children.length ? "" : "まだ更新履歴はありません。";
-    if (append && rows.children[start]) {rows.children[start].tabIndex = -1; rows.children[start].focus();}
+  function historyRow(row) {
+    const details = [postTime(row.finished || row.started), row.radius + " km", row.edition ? mapEdition(row.edition) + " 配布" : "",
+      row.bytes ? fileSize(row.bytes) : ""].filter(Boolean).map(text => el("span", text));
+    return el("li", null, "", el("strong", MAP_RESULTS[row.status] || "不明"),
+      el("div", null, "", ...details), row.status === "failed" ? el("small", mapResultText(row)) : null);
+  }
+  // Polling re-reads the newest page. Only rows that differ are replaced: an older one may hold the focus.
+  function showNewest(page) {
+    const joint = shown.findIndex(row => row.update_id === page.history.at(-1)?.update_id);
+    // A restore changes the active revision. Only a continuous history can keep its older pages.
+    const restored = page.history.some(row => row.status === "restored" &&
+      shown.some(old => old.update_id === row.update_id && old.status !== row.status));
+    const kept = joint < 0 || restored || !page.more ? [] : shown.slice(joint + 1), next = [...page.history, ...kept];
+    let same = 0;
+    while (same < next.length && same < shown.length &&
+      JSON.stringify(next.at(-1 - same)) === JSON.stringify(shown.at(-1 - same))) same++;
+    for (const node of [...rows.children].slice(0, shown.length - same)) node.remove();
+    rows.prepend(...next.slice(0, next.length - same).map(historyRow));
+    shown = next;
+    history.hidden = false;
+    if (!kept.length) more.hidden = !page.more;
+    if (same < shown.length || !shown.length) historyStatus.textContent = shown.length ? "" : "まだ更新履歴はありません。";
   }
   async function older() {
-    if (!valid() || more.disabled) return;
-    const turn = drawn;
+    if (!valid() || more.disabled || !shown.length) return;
+    const before = shown.at(-1).update_id;
     more.disabled = true;
     try {
-      const page = await api("hc/map-status", {actor, before: last});
-      if (valid() && turn === drawn) showHistory(page, true);
+      const page = await api("hc/map-status", {actor, before});
+      if (!valid() || shown.at(-1)?.update_id !== before) return;
+      const added = page.history.map(historyRow);
+      rows.append(...added); shown = [...shown, ...page.history]; more.hidden = !page.more;
+      historyStatus.textContent = "";
+      if (added.length) {added[0].tabIndex = -1; added[0].focus();}
     } catch {
-      if (valid() && turn === drawn) historyStatus.textContent = "履歴を取得できません。もう一度お試しください。";
+      if (valid() && shown.at(-1)?.update_id === before) historyStatus.textContent = "履歴を取得できません。もう一度お試しください。";
     } finally {more.disabled = false;}
   }
 
   function render(page, note) {
     const entry = page.current, job = page.job, latest = page.history[0];
-    if (data?.current?.update_id !== entry?.update_id || !entry?.available || entry.moved) hidePreview();
+    if (data?.current?.update_id !== entry?.update_id || !usableMap(entry)) hidePreview();
     data = page;
     if (!custom) radius.value = String(job?.radius ?? entry?.radius ?? page.default_radius);
     if (entry) {
@@ -148,7 +156,9 @@ function mapDownloadSettings(current, controls) {
         : hc.routeState === "invalid_region" ? "指定された道路ファイルを確認してください。"
         : hc.routeState === "ready" ? "ルート試算は指定された道路ファイルを使います。" : "ルート試算に利用できます。";
       intro.replaceChildren(el("div", null, "", el("strong", "半径 " + entry.radius + " km"),
-        el("span", entry.edition + " 版　" + fileSize(entry.bytes))), el("p", installed, "hc-quiet"), restore);
+        el("span", mapEdition(entry.edition) + " 配布　" + fileSize(entry.bytes))), el("p", installed, "hc-quiet"),
+        ...(usableMap(entry) && entry.outdated ? [el("p", "地図の作り方が新しくなりました。もう一度ダウンロードすると、訪問先と道路のつながりが改善します。", "state-note")] : []),
+        restore);
     } else {
       intro.replaceChildren(el("p", "薬局周辺の道路・鉄道・水路を保存すると、訪問先の確認やルートの試算に使えます。"));
     }
@@ -170,27 +180,34 @@ function mapDownloadSettings(current, controls) {
     } else if (note) status.textContent = note;
     else if (latest?.status === "failed" || latest?.status === "cancelled") {
       status.textContent = (latest.status === "cancelled" ? "ダウンロードを中止しました。" : mapResultText(latest)) +
-        (entry?.available && !entry.moved ? " 現在の地図を引き続き使えます。" : "");
+        (usableMap(entry) ? " 現在の地図を引き続き使えます。" : "");
     } else status.textContent = latest ? postTime(latest.finished) + "　" + mapResultText(latest) : "";
-    showHistory(page);
+    showNewest(page);
     sync();
   }
   async function load(note = "") {
     if (!valid()) return;
     const turn = ++sequence;
     if (timer) clearTimeout(timer);
-    retry.hidden = true;
     try {
       const page = await api("hc/map-status", {actor});
       if (!valid() || turn !== sequence) return;
       if (typeof page?.revision !== "string" || !Array.isArray(page.history)) throw new Error();
+      failures = 0; retry.hidden = true;
       render(page, note);
       if (page.job) timer = setTimeout(() => load(), 1600);
-    } catch {
+    } catch (error) {
       if (!valid() || turn !== sequence) return;
+      retry.hidden = false;
+      // The download goes on without this page. A refusal (4xx) is an answer, though, and ends the display.
+      if (data?.job && !(error.status >= 400 && error.status < 500)) {
+        status.textContent = "状態を確認できません。自動で確認し直しています。";
+        sync();
+        timer = setTimeout(() => load(note), Math.min(30000, 1600 * 2 ** ++failures));
+        return;
+      }
       data = null; hidePreview(); sync(); meter.hidden = amount.hidden = true;
       status.textContent = "取得状況を確認できません。再読み込みしてから操作してください。";
-      retry.hidden = false;
     }
   }
   async function submit(op, value) {
@@ -202,7 +219,7 @@ function mapDownloadSettings(current, controls) {
     try {
       if (!stopping) {
         const choice = await reviewAction(restoring ? {
-          title: "前の地図に戻す", fields: [["復元する地図", prior.edition + " 版・半径 " + prior.radius + " km"]],
+          title: "前の地図に戻す", fields: [["復元する地図", mapEdition(prior.edition) + " 配布・半径 " + prior.radius + " km"]],
           description: "この事業所で使う地図を切り替えます。患者の位置や訪問予定は変わりません。", accept: "この地図に戻す",
         } : {
           title: "地図をダウンロード", fields: [["範囲", "薬局から半径 " + value + " km"],

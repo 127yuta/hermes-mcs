@@ -184,8 +184,12 @@ function monthReview(month, reload) {
         };
         heading.append(csvBtn);
       }
+      const tasks = review.tallies.tasks;
+      const errands = tasks.done + tasks.planned + tasks.cancelled ?
+        `実施 ${tasks.done}件・予定 ${tasks.planned}件・中止 ${tasks.cancelled}件` : "";
       const facts = el("p", total, "output-totals");
       box.replaceChildren(heading, facts);
+      if (errands) box.append(el("p", `集金・契約などの用件　${errands}（訪問の件数には含みません）`, "hc-quiet"));
       if (review.last_review_at) box.append(el("p", `前回の確認　${postTime(review.last_review_at)}`, "hc-quiet"));
       if (!review.patients.length) {
         box.append(el("p", "この月に訪問の登録はありません。", "state-note"));
@@ -201,7 +205,7 @@ function monthReview(month, reload) {
       const mark = el("button", "月全体の内容を確認", "button", {type: "button"});
       mark.onclick = () => action.submit({op: "monthly-review.mark", body: {month, hash: review.hash, expected_preview: review.revision},
         review: {title: "この月の確認を記録しますか", fields: [["対象月", monthLabel(month)], ["対象", `事業所全体・${review.patients.length}人`],
-          ["訪問", total], ["確認項目", observedCount(review.anomalies.length)]],
+          ["訪問", total], ...(errands ? [["集金・契約などの用件", errands]] : []), ["確認項目", observedCount(review.anomalies.length)]],
         description: "絞り込みにかかわらず、この月の訪問全体に確認記録が残ります。予定や請求の内容は変わりません。", accept: "確認を記録"},
         saved: `${monthLabel(month)}の実績を確認した記録を残しました。`});
       action.controls.append(mark);

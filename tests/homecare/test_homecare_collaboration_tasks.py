@@ -14,7 +14,7 @@ import homecare_store
 import homecare_tasks
 import homecare_visits
 import local_chat_homecare as hc
-from homecare_notification_testkit import REGISTRY, _setup_tenant, _sqlite_work, patient
+from homecare_notification_testkit import REGISTRY, _saved, _setup_tenant, _sqlite_work, patient
 from homecare_notification_testkit import db as db  # noqa: F401
 
 
@@ -99,7 +99,7 @@ def test_unreadable_steps_are_not_an_empty_task(db, stored):
         with pytest.raises(homecare_records.InvalidFields):
             homecare_tasks.update(db, task, {"version": 1, **values}, actor=me)
     with pytest.raises(homecare_records.InvalidFields):
-        homecare_tasks.toggle_check(db, task, 1, True, actor=me, version=1)
+        _saved(homecare_tasks.toggle_check_tx, db, task, 1, True, actor=me, version=1)
     with pytest.raises(homecare_records.InvalidFields):
         homecare_tasks.bulk_update(db, [{"task_id": tid, "version": 1} for tid in (ready, task)],
                                    {"status": "done"}, actor=me)
@@ -242,7 +242,7 @@ def test_task_checklists_bidirectional_message_link_comment_mentions_and_patient
     assert [t["task_id"] for t in msg_detail["linked_tasks"]] == [task["task_id"]]
 
     # Toggle checklist item 1 done
-    toggled = homecare_tasks.toggle_check(
+    toggled = _saved(homecare_tasks.toggle_check_tx,
         db, task["task_id"], task["checklist"][0]["id"], True, actor=s2, version=task["version"])
     assert toggled["checklist_done"] == 1
 

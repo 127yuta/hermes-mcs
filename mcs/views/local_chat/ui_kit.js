@@ -107,7 +107,7 @@ function icon(name) {
 
 // Keep optional controls in place. Reopening must preserve input, focus targets and listeners.
 function boardTools(label, ...controls) {
-  const toggle = el("summary", null, "button", icon("filter"), el("span", label),
+  const toggle = el("summary", null, "button", icon("filter"), el("span", label, "board-tools-label"),
     el("span", "適用中", "board-tools-state", {hidden: true}), icon("chevron"));
   const tools = el("details", null, "board-options", toggle, el("div", null, "board-tools-content", controls));
   bindDisclosureEscape(tools);
@@ -319,7 +319,24 @@ async function batchStep(status, label, task) {
 // A native dialog keeps focus on the decision even when opened above another panel.
 // Return the entered reason or true only on an explicit submit. Esc always cancels.
 let reviewSequence = 0;
-function reviewAction({title, fields, description = "", estimate = "", accept, reason = null, controls = [], collect = null}) {
+// A review decides about the content it was opened from. Opened from the header, a drawer or another dialog, it
+// does not depend on the page behind it.
+function reviewOwner() {
+  const page = typeof hc === "undefined" ? null : hc.page, focus = document.activeElement;
+  return focus && focus !== document.body && !page?.contains(focus) ? null : page;
+}
+// Once that content is gone, accepting could change nothing: close the review and say so.
+function watchReviewOwner(owner, dialog) {
+  if (!owner?.isConnected || typeof MutationObserver === "undefined") return null;
+  const observer = new MutationObserver(() => {
+    if (owner.isConnected || !dialog.open) return;
+    dialog.close();
+    if (!closingSession && hc.page?.isConnected) showNotice("画面を閉じたため、保存を中止しました。");
+  });
+  observer.observe(document.body, {childList: true, subtree: true});
+  return observer;
+}
+function reviewAction({title, fields, description = "", estimate = "", accept, reason = null, controls = [], collect = null, owner = reviewOwner()}) {
   const seq = ++reviewSequence;
   const dialog = el("dialog", null, "action-review"), form = el("form");
   // The dialog names refused fields in its own summary, never in the browser's bubble.
@@ -388,8 +405,9 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
     };
     dialog.showModal();
     const viewport = fitReviewViewport(dialog);
-    const observer = fitReview(details, header, evidence);
+    const observer = fitReview(details, header, evidence), watch = watchReviewOwner(owner, dialog);
     dialog.onclose = () => {
+      watch?.disconnect();
       viewport?.abort();
       observer.disconnect();
       dialog.remove();

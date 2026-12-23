@@ -447,3 +447,47 @@ def test_errands_do_not_stand_in_for_a_planned_visit_but_still_occupy_the_staff(
     assert {errand["visit_id"], visit["visit_id"]} <= set(overlap["visits"])
     # Beyond the generated appointments only the series itself remains, and it is an errand too.
     assert errand_series in missing("2032-02-02", "2032-02-02")[1]
+
+
+def test_an_errand_is_not_the_visit_of_the_period(db, world):
+    """集金の予定や集金の定期だけの患者は「期間内に訪問予定なし」に出る。職員の重なりには用件も入る。"""
+    actor, pid = world
+    params = {"start": "2027-01-11", "end": "2027-01-17"}
+    errand = {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.task.collection"}
+    homecare_visits.create(db, REGISTRY, {**errand, "visit_date": "2027-01-13", "start_time": "10:00",
+                                          "status": "planned"}, actor=actor)
+    homecare_series.create(db, REGISTRY, {**errand, "rule": "weekly", "weekday": 4, "start_date": "2027-01-01"},
+                           actor=actor)
+
+    def rules():
+        return [f["rule"] for f in _checks(db, params)["check"]["findings"]]
+
+    assert "no_visits_in_period" in rules()
+    _visit(db, actor, pid, "2027-01-13", "10:15")
+    after = rules()
+    assert "no_visits_in_period" not in after and "staff_time_overlap" in after
+
+
+def test_an_untimed_visit_is_reported_only_against_a_whole_day_commitment(db, world):
+    import homecare_meetings
+    import homecare_schedule
+    actor, pid = world
+    leave, busy, talk = "2027-01-13", "2027-01-14", "2027-01-15"
+    made = {day: _visit(db, actor, pid, day, None)["visit_id"] for day in (leave, busy, talk)}
+    homecare_schedule.create(db, REGISTRY, {"staff_id": actor, "kind": "core.leave", "event_date": leave,
+                                            "all_day": True, "title": "合成の休み"}, actor=actor)
+    homecare_schedule.create(db, REGISTRY, {"staff_id": actor, "kind": "core.meeting", "event_date": busy,
+                                            "start_time": "10:00", "end_time": "11:00", "title": "合成の会議"}, actor=actor)
+    with homecare_store.transaction(db):
+        for day, times in ((busy, {"start_time": "13:00", "end_time": "14:00"}), (talk, {})):
+            homecare_meetings.create_tx(db, REGISTRY, pid, {"kind": "core.care_team_meeting", "meeting_date": day,
+                                                            "staff_ids": [actor], **times}, actor=actor)
+    check = _checks(db, {"start": leave, "end": talk})["check"]
+    found = {f["rule"]: f for f in check["findings"] if f["rule"] in ("staff_event_overlap", "staff_meeting_overlap")}
+    assert len(found) == sum(f["rule"] in found for f in check["findings"]) == 2
+    event, meeting = found["staff_event_overlap"], found["staff_meeting_overlap"]
+    assert event["visits"] == [made[leave]] and event["detail"]["times"] == [[None, None]]
+    assert meeting["visits"] == [made[talk]]
+    assert "stop_window" not in event["detail"] and "stop_window" not in meeting["detail"]
+    # The visits still count as undecidable: other overlaps on the day remain unknown.
+    assert set(check["undecidable"]["visits"]) == set(made.values())

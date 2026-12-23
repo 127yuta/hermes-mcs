@@ -70,7 +70,7 @@ async function checkRouteStaffRace() {
     const marks = run("visitTaskMarks"), task = run("taskText");
     const row = {visit_id:12, patient_id:3, patient_name:"合成 患者", status:"planned", visit_tasks:tasks};
     assert.match(task(tasks), /集金保留 ・ 振込 ・ 1,234円/);
-    assert.match(content(marks(row)), /区分変更中.*処方せん回収.*書類回収済み/s);
+    assert.match(content(marks(row)), /区分変更中.*処方せん 未回収.*書類 回収済み/s);
     assert.doesNotMatch(content(marks(row)), /未集金|未請求|1,234/);
     assert.equal(marks({...row, status:"cancelled"}), null);
     const summary = run("dayWorkSummary")([row, {...row,status:"cancelled",visit_id:13}]);
@@ -157,17 +157,21 @@ async function checkRouteStaffRace() {
   let sent;
   sandbox.fetch = async (url, options) => {
     sent = JSON.parse(options.body);
-    return {ok: true, json: async () => ({stops: [], unscheduled: [], unlocated: [31, 32], invalid_round_visits: [41]})};
+    return {ok: true, json: async () => ({stops: [], excluded: [
+      {visit_id: 31, key: null, reason: "missing", patient_id: 31, patient_name: "合成 31", start_time: null},
+      {visit_id: 32, key: null, reason: "stale", patient_id: 32, patient_name: "合成 32", start_time: null},
+      {visit_id: 41, key: null, reason: "invalid_round", patient_id: 41, patient_name: "合成 41", start_time: null}]})};
   };
   await form.onsubmit({preventDefault() {}});
-  assert.match(content(result), /訪問が1件あり、ルートから外しました/);
-  assert.match(content(result), /訪問が2件あり、ルートに入れていません。施設や患者の住所/);
+  assert.match(content(result), /試算に含めていない訪問　3件/);
+  assert.match(content(result), /合成 31[\s\S]*位置が未確認[\s\S]*合成 32[\s\S]*住所が変わり[\s\S]*合成 41[\s\S]*巡回と入居先が一致しない/);
   assert.doesNotMatch(content(result), /前後15分/);
   assert.deepEqual(sent, {date: "2026-11-27", staff: 1, patient_scope: "facility:5", actor: 1, options: {mode: "roads"}});
-  sandbox.fetch = async () => ({ok: true, json: async () => ({stops: [], unscheduled: [13], unlocated: []})});
+  sandbox.fetch = async () => ({ok: true, json: async () => ({stops: [], excluded: [
+    {visit_id: 13, key: null, reason: "window", patient_id: 13, patient_name: "合成 13", start_time: null}]})});
   await form.onsubmit({preventDefault() {}});
-  assert.match(content(result), /組み込めなかった訪問が1件/);
-  assert.match(content(result), /時刻指定がある場合は、予定の前後15分以内/);
+  assert.match(content(result), /試算に含めていない訪問　1件[\s\S]*合成 13[\s\S]*予約の時刻に間に合いません/);
+  assert.match(content(form), /連絡済みの時刻は固定し、ほかの時刻は前後15分以内/);
   assert.doesNotMatch(content(result), /着けない/);
   // Editing the departure keeps travel estimates for the same legs. A new pair needs new input.
   const mode = form.querySelector("select"), depart = form.querySelector("input");
@@ -201,7 +205,7 @@ async function checkRouteStaffRace() {
   await editor.querySelector("form").onsubmit({preventDefault() {}});
   assert.equal(route.card.querySelector(".route-order-box"), null);
   assert.match(content(result), /閲覧範囲が変わりました。訪問一覧を読み直して/);
-  assert.doesNotMatch(content(result), /合成二の患者|組み込めなかった/);
+  assert.doesNotMatch(content(result), /合成二の患者|含めていない/);
   assert.equal(form.querySelector("button").disabled, false);
   run('hc.scope = "all"');
   if (pharmacyLoaded) await checkSuggestedLocation();
@@ -1090,7 +1094,7 @@ async function checkDayScheduleAndOutput() {
       const loaded = [];
       sandbox.api = async kind => {
         loaded.push(kind);
-        return {items: [{patient_id: 1, patient_name: "合成の会議", kind: "core.care_team_meeting", start_time: "12:00"}]};
+        return {items: [{patient_id: 1, patient_name: "合成の会議", kind: "core.care_team_meeting", start_time: "12:00", staff_ids: [1]}]};
       };
       meetingsJump.onclick();
       assert.equal(document.activeElement, meetings.querySelector("button"));
@@ -1100,11 +1104,11 @@ async function checkDayScheduleAndOutput() {
       assert.equal(page().querySelector(".event-add").querySelector('[name="title"]'), title);
       assert.equal(title.value, "合成の入力中");
       assert.equal(meetingsJump.textContent, "会議 1件");
-      assert.equal(document.activeElement, meetings.querySelector("h3"));
+      assert.ok(document.activeElement === page().querySelector(".meeting-card"));
       page().querySelector(".day-planned-jump").onclick();
       assert.equal(document.activeElement, day);
       meetingsJump.onclick();
-      assert.equal(document.activeElement, meetings.querySelector("h3"));
+      assert.ok(document.activeElement === page().querySelector(".meeting-card"));
     }
   }
   // The day is usable even while its week is pending. Keep keyboard focus on the week
@@ -1241,7 +1245,8 @@ async function checkDayScheduleAndOutput() {
   assert.equal(many.querySelectorAll(".time-grid-visit").length, 1);
   assert.equal(many.querySelectorAll(".visit-card").length, 1);
   const single = run("dayBoard")("2026-06-16", {items: [{...visit(1, "10:00"), staff_id: 3}]}, {items: []});
-  assert.equal(single.querySelector(".day-staff"), null);
+  assert.equal(single.querySelector(".day-staff").hidden, true);
+  assert.equal(single.querySelector(".day-staff").children.length, 0);
   assert.equal(single.querySelector(".day-filters").querySelector(".board-tools-state").hidden, true,
     "the schedule tools must not advertise an applied filter without a staff picker");
   // The event form: date editable, 終日 clears and locks the times, a switched-off kind stays selectable as held.
@@ -1373,7 +1378,7 @@ async function checkDayScheduleAndOutput() {
     assert.match(content(output.box), /訪問一覧が変わった/);
     assert.equal(reload.hidden, false);
     assert.equal(document.activeElement, reload);
-    assert.equal(output.box.querySelector("form").hidden, true);
+    assert.equal(output.box.querySelector(".day-output").hidden, true);
     await action.onclick();
     assert.equal(posted.length, 1);
     assert.equal(printed, 1);
@@ -1553,7 +1558,7 @@ async function checkRouteKeepsInputsWhileAway() {
       assert.ok(times().length && times().every((input, i) => input === typed[i] && input.valueAsNumber === 7));
       assert.equal(pens.open, 1);
       assert.equal(form.querySelector(".button-primary").disabled, false);
-      assert.match(content(result), code === "outcome_unknown" ? /計算結果を受け取れませんでした。もう一度計算してください/ : /合成の失敗/);
+      assert.match(content(result), code === "outcome_unknown" ? /計算結果を受け取れませんでした。もう一度計算してください/ : /読み込めませんでした。もう一度お試しください/);
     }
     assert.equal(maps(), reads);
     refusePlan = "version_conflict";
@@ -1815,13 +1820,15 @@ async function checkFirstOperatorKeepsInput() {
     const [staff, add] = plan.querySelectorAll("select");
     staff.value = "1"; fresh.querySelector(".urgent-fields").querySelector("select").value = "synthetic";
     add.value = "7"; add.onchange();
-    assert.ok(run("hasEditors")(home.page), "patients picked before an operator are protected from leaving");
+    assert.ok(run("pageDrafts.has(urgentDraft)"), "patients picked before an operator are protected from leaving");
     const button = plan.querySelector(".button-primary");
     assert.equal(button.disabled, true);
     asked = 0;
     await choose("1");
     assert.equal(asked, 0);
     assert.equal(home.page.contains(fresh) && plan.querySelector(".urgent-chosen").children.length, 1);
+    assert.ok(run("hasEditors")(home.page), "an attributed selection is protected as an edit");
+    assert.ok(run("urgentDraft === null"));
     assert.equal(button.disabled, false);
     assert.doesNotMatch(content(plan.querySelector(".urgent-status")), /操作者|条件を変更/);
     await button.onclick();

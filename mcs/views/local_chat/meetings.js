@@ -1,6 +1,7 @@
 "use strict";
 // The schedule can be open before a patient is selected. Load the directory only on demand.
-function scheduledPatientPicker(label, {activeOnly = true, changed = () => {}} = {}) {
+// exclude hides rows the caller already holds; refresh applies it again.
+function scheduledPatientPicker(label, {activeOnly = true, exclude = () => false, changed = () => {}} = {}) {
   const search = el("input", null, "", {type: "search", autocomplete: "off", placeholder: "氏名・フリガナ・患者ID"});
   const pick = pickList([["", "患者を選択"]]), message = el("span", null, "hc-quiet", {role: "status"});
   const retry = el("button", "もう一度読み込む", "text-button", {hidden: true}), note = el("span", null, "", message, " ", retry);
@@ -14,13 +15,14 @@ function scheduledPatientPicker(label, {activeOnly = true, changed = () => {}} =
   function filter() {
     if (!people) return;  // Unread is not "no match".
     const key = directoryKey(search.value);
-    const available = people.filter(p => p.in_launch_scope !== false && scopeAllowsPatient(p.patient_id) &&
+    const available = people.filter(p => p.in_launch_scope !== false && scopeAllowsPatient(p.patient_id) && !exclude(p) &&
       (!activeOnly || p.status === "active") && directoryKey([p.name, p.kana, p.patient_id].join(" ")).includes(key));
-    const placeholder = !activeOnly ? "患者を選択" : available.length ? "選択なし" : "該当する患者がいません";
+    const none = key ? "該当する患者がいません" : "選べる患者がいません";
+    const placeholder = !available.length ? none : activeOnly ? "選択なし" : `患者を選択（${available.length}人）`;
     pick.replaceChildren(el("option", placeholder, "", {value: ""}),
       ...available.map(row => el("option", patientRef(row)[1] + (row.status === "ended" ? "・終了" : ""), "", {value: String(row.patient_id)})));
     pick.disabled = !available.length;
-    message.textContent = !available.length ? "該当する患者がいません。" : "";
+    message.textContent = available.length ? "" : none + "。";
   }
   async function load() {
     if (loading || people || !pick.isConnected) return;
@@ -28,21 +30,28 @@ function scheduledPatientPicker(label, {activeOnly = true, changed = () => {}} =
     const actor = hc.actor, scope = hc.scope, view = hc.view;
     try {
       const rows = await readPatientRows();
-      if (pick.isConnected && sameReader(actor) && scope === hc.scope && view === hc.view && !closingSession) {
-        people = rows; retry.hidden = true; filter();
-      }
+      if (!pick.isConnected || closingSession) return;
+      if (!sameReader(actor) || scope !== hc.scope || view !== hc.view) throw new Error("表示の条件が変わりました。");
+      people = rows; retry.hidden = true; filter();
     } catch {if (pick.isConnected) {message.textContent = "患者を読み込めませんでした。"; retry.hidden = false;}}
     finally {loading = false;}
   }
   search.oninput = () => {const selected = pick.value; filter(); if (selected) changed(0);};
+  // Enter moves on to the matches instead of submitting the form around the picker.
+  search.onkeydown = event => {if (event.key === "Enter" && !event.isComposing) {event.preventDefault(); pick.focus();}};
   pick.onchange = () => changed(Number(pick.value));
-  return {pick, fields, note, load, selected: () => people?.find(row => row.patient_id === Number(pick.value)),
+  return {search, pick, fields, note, load, refresh: filter,
+    selected: () => people?.find(row => row.patient_id === Number(pick.value)),
     reset() {search.value = ""; filter();}};
 }
 
 const MEETING_TRAVEL = [["travel_before", "会場へ移動（分）", "number"], ["travel_after", "会場から移動（分）", "number"]];
 function meetingTravelText(row) {
   return row.travel_before || row.travel_after ? "会議前 " + (row.travel_before || 0) + "分・会議後 " + (row.travel_after || 0) + "分" : "";
+}
+function meetingTravelTotal(row) {
+  const minutes = (row.travel_before || 0) + (row.travel_after || 0);
+  return minutes ? `移動 ${minutes}分` : "";
 }
 function meetingTravelValues(values) {
   for (const [name] of MEETING_TRAVEL) values[name] = Number(values[name] || 0);

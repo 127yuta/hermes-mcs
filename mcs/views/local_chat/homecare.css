@@ -500,7 +500,6 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
 .review-batch-check input { margin: 2px 0; }
 .hc-today .today-items > .empty { text-align: left; background: var(--bg); padding: 20px; border: 1px solid var(--line); border-radius: var(--radius); }
 .hc-today .today-uncounted { gap: 0; padding: 8px 12px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); }
-.today-uncounted h3 { padding: 2px 0 8px; font-size: var(--fs); }
 .uncounted-patient { display: flex; align-items: center; flex-wrap: wrap; gap: 0 10px; border-top: 1px solid var(--line); padding-block: 3px; }
 .uncounted-patient .text-button { padding-block: 4px; }
 .today-items .card:has(.work-item-head .chip-urgent) { border-inline-start: 3px solid var(--danger); }
@@ -792,6 +791,11 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .brief-grid { display: grid; align-items: start; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; margin-top: 6px; }
 .brief-item { min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg-soft); }
 .brief-item .panel h2 { margin: 0 0 6px; font-size: var(--fs); }
+.sheet-posts { margin-bottom: 8px; }
+.sheet-posts > summary { min-height: var(--control); align-content: center; color: var(--accent-ink); font-size: var(--fs-sm); font-weight: 600; }
+.sheet-post { display: block; width: 100%; padding: 8px 0; border-top: 1px solid var(--line); text-align: start; }
+.sheet-post:hover .post-body { text-decoration: underline; text-underline-offset: .2em; }
+.sheet-post .post-body { display: -webkit-box; margin: 2px 0 0; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 
 /* ---------- Pharmacy on the sheet ---------- */
 .hc-inline.requirement-month { align-items: end; margin-bottom: 16px; }
@@ -1324,6 +1328,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .hc-field:has(textarea), .hc-checks { grid-column: 1 / -1; }
 .hc-check { grid-template-columns: auto 1fr; align-items: center; gap: 8px; font-size: var(--fs); color: var(--ink); }
 .hc-check span { order: 1; }
+.hc-check > .field-problem, .hc-checks > .field-problem { grid-column: 1 / -1; flex-basis: 100%; }
 .hc-field input[type="checkbox"] { width: 24px; height: 24px; }
 .hc-checks label, .hc-check { min-height: var(--control); cursor: pointer; }
 :is(.hc-field, .settings-input).invalid :is(input, select, textarea) { border-color: #c4554a; background: #fff6f5; }
@@ -3460,7 +3465,7 @@ button.is-loading > .icon { display: none; }
 .collab-check-item.is-done span { color: var(--muted); text-decoration: line-through; }
 .collab-check-add { display: flex; gap: 6px; align-items: center; margin-top: 2px; }
 .collab-check-add input { flex: 1 1 auto; min-height: 34px; font-size: var(--fs-sm); }
-.today-collab-slot { grid-column: 1 / -1; min-width: 0; }
+.today-collab-slot, .today-visit-line { grid-column: 1 / -1; min-width: 0; }
 .today-collab-slot:empty { display: none; }
 .today-collab-banner {
   display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px;

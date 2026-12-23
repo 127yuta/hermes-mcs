@@ -13,7 +13,7 @@ import homecare_notifications
 import homecare_store
 import homecare_tasks
 import local_chat_homecare as hc
-from homecare_notification_testkit import REGISTRY, _setup_tenant
+from homecare_notification_testkit import REGISTRY, _saved, _setup_tenant
 from homecare_notification_testkit import db as db  # noqa: F401
 
 
@@ -23,7 +23,7 @@ def test_overdue_poll_without_new_recipients_does_not_wait_for_writer(db, tmp_pa
     task = homecare_tasks.create(db, {
         "title": "合成の期限超過", "assignee_staff_id": assignee, "due_date": "2026-12-16",
     }, actor=creator)
-    homecare_notifications.update_prefs(db, {"task_overdue": False}, actor=assignee)
+    _saved(homecare_notifications.update_prefs_tx, db, {"task_overdue": False}, actor=assignee)
     assert homecare_notifications.sync_overdue_tasks(db, today=today) == 1
     nid = db.execute("SELECT notification_id FROM staff_notifications WHERE category='task_overdue'").fetchone()[0]
     homecare_notifications.dismiss(db, nid, actor=creator)
@@ -36,7 +36,7 @@ def test_overdue_poll_without_new_recipients_does_not_wait_for_writer(db, tmp_pa
     finally:
         writer.close()
 
-    homecare_notifications.update_prefs(db, {"task_overdue": True}, actor=assignee)
+    _saved(homecare_notifications.update_prefs_tx, db, {"task_overdue": True}, actor=assignee)
     assert homecare_notifications.sync_overdue_tasks(db, today=today) == 1
     homecare_tasks.update(db, task["task_id"], {
         "assignee_staff_id": replacement, "version": task["version"],
@@ -99,7 +99,7 @@ def test_urgent_followup_can_arrive_before_its_post_page_only_once(db, tmp_path,
 
     sender, recipient, muted, _ = _setup_tenant(db)
     homecare_identities.create(db, sender, "mcs_sender", "77", actor=sender)
-    homecare_notifications.update_prefs(db, {"mcs_urgent": False}, actor=muted)
+    _saved(homecare_notifications.update_prefs_tx, db, {"mcs_urgent": False}, actor=muted)
     base = 1_800_000_000.0
     homecare_notifications.sync_mcs_posts(db, [], generation_id="baseline", max_message_id=0, now=base)
     path = tmp_path / "synthetic.db"
@@ -130,7 +130,7 @@ def test_urgent_followup_can_arrive_before_its_post_page_only_once(db, tmp_path,
     assert first["unread_urgent"] == 1
     assert [item["mcs_message_id"] for item in first["items"]] == [count]
     # The muted member has no alert yet. If enabled before that page, only they should get one.
-    homecare_notifications.update_prefs(db, {"mcs_urgent": True}, actor=muted)
+    _saved(homecare_notifications.update_prefs_tx, db, {"mcs_urgent": True}, actor=muted)
     for _ in range((count + 99) // 100):
         current = alerts(recipient)
         assert current["unread_urgent"] == 1

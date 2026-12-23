@@ -1,0 +1,404 @@
+"use strict";
+// Today, assignment, meetings and notifications.
+const vm = require("node:vm"), assert = require("node:assert/strict");
+const {Element, document, sandbox, content, button, tick} = require("../runtime");
+const {collected} = require("../registry");
+
+async function checkTodayVisitLine() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const visit = (id, start, attrs = {}) => ({visit_id: id, patient_id: id, patient_name: "合成 患者" + id, start_time: start,
+    status: "planned", kind: "pharmacy.visit", ...attrs});
+  const text = (rows, now = "10:00") => run("visitsLeftText")(rows, now);
+  assert.equal(text([]), "今日の訪問予定はありません");
+  assert.equal(text([visit(1, "09:30"), visit(2, "13:30"), visit(3, "11:30"), visit(4, null),
+    visit(5, "10:10", {status: "done"}), visit(6, "10:20", {status: "cancelled"}), visit(7, "10:30", {kind: "pharmacy.task.collection"})]),
+  "今日の訪問 残り 4件・次は 11:30 合成 患者3さん", "done, cancelled and errands are not visits left");
+  assert.equal(text([visit(7, "10:30", {kind: "pharmacy.task.collection"})]), "今日の訪問予定はありません");
+  assert.equal(text([visit(1, "09:30", {status: "done"})]), "今日の訪問 残り 0件（実施 1件）");
+  assert.equal(text([visit(1, "09:30"), visit(2, null)]), "今日の訪問 残り 2件", "no later time is not shown as a next visit");
+  assert.match(text([visit(1, "11:00", {patient_name: "合成 同名"}), visit(2, "12:00", {patient_name: "合成 同名"})]), /患者ID 1/);
+
+  const saved = {api: sandbox.api, setScreen: sandbox.setScreen}, home = run("hc"), before = {...home};
+  const reads = [], moves = [];
+  let schedule = {visits: [visit(1, "23:59"), visit(2, "23:58")], events: []};
+  try {
+    Object.assign(home, {enabled: true, actor: 1, scope: "mine", scopeResolved: {patients: [1], projects: []}, todayKind: "", user: null,
+      resident: false, todayPlaces: new Map()});
+    sandbox.setScreen = (key, options) => moves.push([key, options.date]);
+    sandbox.api = async (kind, params) => {
+      reads.push([kind, params?.date]);
+      if (kind === "hc/schedule") {if (schedule instanceof Error) throw schedule; return schedule;}
+      return {items: [], acked_items: [], next_cursor: null, not_counted: []};
+    };
+    await run("showToday()"); await tick(); await tick();
+    const line = () => byId("panel-view").querySelector(".today-visit-line");
+    assert.match(content(line()), /今日の訪問 残り 1件・次は 23:59 合成 患者1さん/, "only the current scope is counted");
+    assert.doesNotMatch(content(line()), /患者2/);
+    assert.deepEqual(reads.filter(([kind]) => kind === "hc/schedule"), [["hc/schedule", run("siteToday()")]], "one read for the day");
+    line().querySelector("button").onclick();
+    assert.deepEqual(moves, [["visits", run("siteToday()")]]);
+    for (const failure of [new Error("合成の失敗"), {items: []}]) {
+      schedule = failure;
+      await run("showToday()"); await tick(); await tick();
+      assert.match(content(line()), /今日の訪問予定を読み込めませんでした/);
+      assert.doesNotMatch(content(line()), /ありません|残り/, "a failed read is not a day without visits");
+    }
+    schedule = {visits: [], events: []};
+    await button(line(), "訪問予定を読み直す").onclick(); await tick();
+    assert.match(content(line()), /今日の訪問予定はありません/);
+  } finally {Object.assign(sandbox, saved); Object.assign(home, before);}
+}
+
+async function checkTodayUncounted() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const api = sandbox.api, home = run("hc"), before = {...home}, focused = document.activeElement;
+  let rooms = [{project_id: 21, patient_name: "合成 未取得", fetch_state: "incomplete"}];
+  try {
+    Object.assign(home, {enabled: false, todayKind: "", resident: false, user: null, todayPlaces: new Map()});
+    sandbox.api = async () => ({items: [], next_cursor: null, not_counted: rooms});
+    document.activeElement = document.body;
+    await run("showToday()");
+    const box = byId("panel-view").querySelector(".today-uncounted"), fold = box.querySelector("details");
+    assert.match(content(fold.querySelector("summary")), /未取得がある部屋 1件/, "the count is read without opening");
+    assert.ok(!fold.open);
+    assert.equal(box.querySelectorAll(".uncounted-patient").length, 0, "rooms are drawn when it opens");
+    fold.open = true; fold.ontoggle(); fold.ontoggle();
+    assert.equal(box.querySelectorAll(".uncounted-patient").length, 1);
+    document.activeElement = document.body;
+    await run("showToday({focusUncounted: true})");
+    const opened = byId("panel-view").querySelector(".today-uncounted").querySelector("details");
+    assert.equal(opened.open, true);
+    assert.equal(opened.querySelectorAll(".uncounted-patient").length, 1);
+    assert.equal(document.activeElement, opened.querySelector("summary"));
+    rooms = [];
+    document.activeElement = document.body;
+    await run("showToday({focusUncounted: true})");
+    assert.match(content(byId("panel-view").querySelector(".today-uncounted")), /見つかりませんでした/);
+    sandbox.api = async () => {throw new Error("合成の失敗");};
+    document.activeElement = document.body;
+    await run("showToday({focusUncounted: true})");
+    assert.doesNotMatch(content(byId("panel-view").querySelector(".today-uncounted")), /見つかりません/, "a failed read is not an absence");
+  } finally {sandbox.api = api; Object.assign(home, before); document.activeElement = focused;}
+}
+
+async function checkNoticeGroups() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home};
+  const saved = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction, setScreen: sandbox.setScreen};
+  const row = (id, rule, priority, label) => ({notice_id: "n" + id, patient_id: id, patient: "合成 患者" + id, rule, priority, label});
+  let items = [row(1, "core.no_next_visit", "high", "次の訪問が決まっていない"), row(2, "core.overdue_visit", "normal", "予定日を過ぎた訪問が残っている"),
+    row(3, "core.no_next_visit", "high", "次の訪問が決まっていない"), row(4, "core.no_next_visit", "high", "次の訪問が決まっていない")];
+  const moves = [];
+  try {
+    Object.assign(home, {enabled: true, actor: 1, scope: "all", readOnly: false});
+    sandbox.api = async () => ({items, acked_items: []});
+    sandbox.setScreen = (key, options) => moves.push([key, options.patient, options.tab]);
+    const card = new Element("section");
+    await run("loadNotices")(card);
+    const groups = card.querySelectorAll(".notice-group");
+    assert.equal(groups.length, 1, "a single notice needs no heading of its own");
+    assert.match(content(groups[0].querySelector("summary")), /要対応[\s\S]*次の訪問が決まっていない 3件/);
+    assert.ok(!groups[0].open);
+    assert.equal(groups[0].querySelectorAll(".notice-row").length, 3);
+    assert.equal(card.querySelectorAll(".notice-row").length, 4, "folding drops no notice");
+    assert.equal(card.querySelectorAll(".notice-plan").length, 3, "only a missing next visit leads to planning one");
+    groups[0].querySelector(".notice-plan").onclick();
+    assert.deepEqual(moves, [["patients", 1, "visits"]]);
+    // Recording one leaves the group open with the rest.
+    groups[0].open = true; groups[0].ontoggle();
+    sandbox.reviewAction = async () => ({notice_id: "n1", note: "合成の理由"});
+    const written = [];
+    sandbox.hcPost = async (op, body) => {written.push([op, body.values.notice_id]); items = items.slice(1); return {};};
+    const record = groups[0].querySelector(".notice-action");
+    assert.equal(record.textContent, "確認を記録…", "the button says it opens a form first");
+    await record.onclick(); await tick();
+    assert.deepEqual(written, [["notice.ack", "n1"]], "one press records one notice");
+    const after = card.querySelector(".notice-group");
+    assert.match(content(after.querySelector("summary")), /2件/);
+    assert.equal(after.open, true);
+    home.readOnly = true;
+    await run("loadNotices")(card);
+    assert.equal(card.querySelector(".notice-plan"), null);
+  } finally {Object.assign(sandbox, saved); Object.assign(home, before);}
+}
+
+function checkPostPatientSuggestion() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home};
+  const cache = run("chatPeopleCache"), suggest = id => run("postLedgerPatient")(id);
+  const person = (id, project, attrs = {}) => ({patient_id: id, project_id: project, name: "合成 同名", link_kind: "patient_room", mcs_state: "in_scope", ...attrs});
+  try {
+    run("chatPeopleCache = null");
+    Object.assign(home, {enabled: true, scope: "all", people: [person(1, 101), person(2, 102, {project_ids: [102, 103]}),
+      person(3, 104, {link_kind: "facility_group"}), person(4, 105, {mcs_state: "on_hold"}), person(5, 106), person(6, 106), person(null, 107)]});
+    assert.equal(suggest(101), 1);
+    assert.equal(suggest(103), 2, "the second room of a pair is the same patient");
+    for (const [room, why] of [[104, "a facility's shared room"], [105, "a link on hold"], [106, "two patients"], [107, "a room without a ledger patient"],
+      [999, "an unknown room"]]) assert.equal(suggest(room), null, why);
+    Object.assign(home, {scope: "mine", scopeResolved: {patients: [2], projects: [101, 102]}});
+    assert.equal(suggest(101), null, "a patient outside the scope");
+    assert.equal(suggest(102), 2);
+    const {notifEnabled, openQuickTaskDialog} = sandbox, presets = [];
+    try {
+      sandbox.notifEnabled = () => true;
+      sandbox.openQuickTaskDialog = data => presets.push(data);
+      sandbox.postCollabButtons({project_id: 102, message_id: 9, body_text: "合成本文"}, null).querySelectorAll("button").at(-1).onclick();
+      assert.equal(presets[0].suggestedPatientId, 2);
+      assert.equal(presets[0].patientId, undefined, "a suggestion is not fixed context");
+    } finally {Object.assign(sandbox, {notifEnabled, openQuickTaskDialog});}
+  } finally {Object.assign(home, before); sandbox.__cache = cache; run("chatPeopleCache = __cache; delete globalThis.__cache");}
+}
+
+async function checkUnassignedTaskFollowUp() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home};
+  const saved = {api: sandbox.api, hcPost: sandbox.hcPost, setScreen: sandbox.setScreen, notifEnabled: sandbox.notifEnabled,
+    pollNotifications: sandbox.pollNotifications};
+  const oldShow = Element.prototype.showModal, oldClose = Element.prototype.close;
+  const stack = document.getElementById("notif-toasts"), writes = [], moves = [];
+  let dialog;
+  try {
+    Element.prototype.showModal = function() {this.open = true;};
+    Element.prototype.close = function() {this.open = false; this.onclose?.();};
+    Object.assign(home, {enabled: true, actor: 1, scope: "all", readOnly: false, staff: [{staff_id: 1, name: "合成職員", active: true}]});
+    Object.assign(sandbox, {notifEnabled: () => true, pollNotifications: async () => {}, setScreen: (key, options) => moves.push([key, options.section, options.id])});
+    let assignee = null;
+    sandbox.api = async (kind, params) => kind === "hc/patients" ? {items: [{patient_id: params.id, name: "合成 花子", kana: "", status: "active"}]} : {settings: {}};
+    sandbox.hcPost = async (op, body) => {writes.push(body.values); return {record: {task_id: 77, assignee_staff_id: assignee}};};
+    const create = async () => {
+      stack.replaceChildren();
+      sandbox.openQuickTaskDialog({projectId: 101, mcsMessageId: 9, suggestedPatientId: 7, dueDate: "2027-01-05", defaultTitle: "合成の依頼"});
+      dialog = document.body.querySelector(".compose-dialog"); await tick();
+      assert.match(content(dialog.querySelector(".compose-patient")), /合成 花子/, "the suggested patient is read and shown");
+      await dialog.querySelector("form").onsubmit({preventDefault() {}}); await tick();
+    };
+    await create();
+    assert.deepEqual([writes[0].patient_id, writes[0].project_id, writes[0].assignee_staff_id], [7, 101, null]);
+    assert.match(content(stack), /未割当で作成しました/);
+    await button(stack, "担当を決める").onclick();
+    assert.deepEqual(moves, [["collab", "tasks", 77]]);
+    assignee = 1;
+    await create();
+    assert.doesNotMatch(content(stack), /未割当/, "an assigned task needs no follow-up");
+  } finally {
+    dialog?.remove(); stack.replaceChildren(); run("hc.notice = null");
+    Object.assign(sandbox, saved); Object.assign(home, before);
+    Element.prototype.showModal = oldShow; Element.prototype.close = oldClose;
+  }
+}
+
+function checkNotificationGroups() {
+  const run = code => vm.runInContext(code, sandbox);
+  const item = (id, task, attrs = {}) => ({notification_id: id, entity_type: "tenant_task", entity_id: task, read: false, severity: "normal", ...attrs});
+  const make = row => {const card = new Element("article"); card.className = "notif-item"; return card;};
+  const list = new Element("div");
+  const draw = (items, options = {}) => {
+    const drawn = run("notificationNodes")(list, items, make, {sort: "newest", ...options});
+    if (options.append) list.append(drawn); else list.replaceChildren(drawn);
+  };
+  const ids = node => node.children.filter(child => child.className === "notif-item").map(child => child.notice.notification_id);
+  const items = [item(9, 1), item(8, 2), item(7, 1, {severity: "urgent"}), item(6, 1, {read: true}),
+    item(5, 1, {entity_type: "tenant_message"}), item(4, 1, {entity_type: "mcs_message"})];
+  draw(items);
+  let box = list.querySelector(".notif-group");
+  assert.deepEqual(ids(list), [9, 8, 5, 4], "only notices of one task fold");
+  assert.deepEqual(ids(box), [7, 6]);
+  assert.equal(list.children.indexOf(box), 1, "the rest follow the latest one");
+  assert.ok(!box.open);
+  assert.equal(box.querySelector("summary").textContent, "同じタスクの通知 ほか 2件（未読 1件・うち緊急 1件）");
+  // A later page joins the group on screen, or makes one behind a card already drawn.
+  draw([item(3, 1), item(2, 2)], {append: true});
+  assert.deepEqual(ids(box), [7, 6, 3]);
+  assert.equal(list.querySelectorAll(".notif-group").length, 2);
+  assert.equal(list.querySelectorAll(".notif-item").length, 8, "folding drops no notice");
+  // The latest one leaving brings the next one forward; the last one leaving takes the heading with it.
+  list.children[0].remove(); run("settleNotificationGroups")(list);
+  assert.deepEqual(ids(list), [7, 8, 5, 4]);
+  assert.match(box.querySelector("summary").textContent, /ほか 2件/);
+  for (const card of box.querySelectorAll(".notif-item")) card.remove();
+  run("settleNotificationGroups")(list);
+  assert.equal(list.querySelectorAll(".notif-group").length, 1);
+  // A re-read keeps what was opened; another order stays flat.
+  draw(items); box = list.querySelector(".notif-group"); box.open = true;
+  draw(items);
+  assert.equal(list.querySelector(".notif-group").open, true);
+  draw(items, {sort: "severity"});
+  assert.equal(list.querySelector(".notif-group"), null);
+  assert.equal(list.querySelectorAll(".notif-item").length, items.length);
+}
+
+function checkSystemStatusWording() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home};
+  const rows = info => Object.fromEntries(run("fileRows")(info));
+  try {
+    assert.match(rows(undefined)["台帳と添付ファイルの照合"], /未取得/);
+    assert.match(rows({available: false})["台帳と添付ファイルの照合"], /取得失敗/);
+    const none = rows({available: true, last_backup: null, days_with_content: 0, copy_state: "missing", missing_content: 0, size_mismatch: null, orphan_content: 2});
+    assert.equal(none["在宅台帳の日次の写し"], "写しが見つかりません");
+    assert.equal(Object.hasOwn(none, "ファイル一覧のある日数"), false, "without a copy there is no count of days");
+    assert.equal(none["実体がないファイル"], "0件", "a counted zero stays a zero");
+    assert.match(none["サイズが合わないファイル"], /未取得/);
+    assert.equal(none["台帳に記載がないファイル"], "2件");
+    // Internal setting names are not something the reader can act on.
+    Object.assign(home, {resident: true, readOnly: false, user: {staff_id: 1}, staffAdmin: true, officeWide: true, enabled: true,
+      meta: {...home.meta, modules: [{name: "synthetic", label: "合成の機能"}]}});
+    for (const state of ["sending_disabled", "intake_unavailable"]) {
+      home.stamps = state;
+      const text = run("stampSystemStatus()");
+      assert.doesNotMatch(text, /[a-z]+_[a-z_]+|stamps\./);
+      assert.match(text, /事業所のMac/);
+    }
+    const config = content(run("configSummaryCard")({available: true, homecare_modules: ["synthetic", "internal_name"]}, []));
+    assert.match(config, /合成の機能、名称を確認できない機能/);
+    assert.doesNotMatch(config, /internal_name/);
+    // Every state the server reports has its own line, and an unknown one is not called manual entry.
+    home.visitMap = true;
+    const route = state => {home.routeState = state; return content(run("el('div', null, '', ...systemDetails({}))")).match(/訪問ルートの計算\n(.+)/)[1];};
+    assert.match(route("ready"), /道路データ/);
+    assert.match(route("addresses"), /住所の検索/);
+    for (const state of ["manual", "unconfigured"]) assert.match(route(state), /手入力/);
+    assert.match(route("invalid_region"), /読み取れない/);
+    assert.match(route("legacy"), /停止中/);
+    for (const state of [null, "later_state"]) assert.match(route(state), /確認できません/);
+  } finally {for (const key of Object.keys(home)) if (!Object.hasOwn(before, key)) delete home[key]; Object.assign(home, before);}
+}
+
+async function checkPatientPickerFailure() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home}, api = sandbox.api;
+  const focused = document.activeElement;
+  try {
+    Object.assign(home, {enabled: true, scope: "all", actor: 1});
+    let answer = async () => {throw new Error("合成の取得失敗");};
+    sandbox.api = () => answer();
+    const picker = run("scheduledPatientPicker")("合成の患者", {activeOnly: false, exclude: row => row.patient_id === 33});
+    const type = text => {picker.search.value = text; picker.search.oninput();};
+    // Typing before the answer keeps the loading note, and after a failure keeps the failure and its retry.
+    let release;
+    answer = () => new Promise((_, reject) => {release = () => reject(new Error("合成の取得失敗"));});
+    const first = picker.load();
+    type("合成");
+    assert.match(content(picker.note), /読み込んでいます/);
+    release(); await first;
+    type("合成 い"); picker.reset();
+    assert.match(content(picker.note), /患者を読み込めませんでした/);
+    assert.doesNotMatch(content(picker.note), /該当する患者がいません/);
+    assert.equal(picker.pick.disabled, true);
+    answer = async () => ({items: [{patient_id: 31, name: "合成 いち", status: "active"}, {patient_id: 32, name: "合成 に", status: "ended"},
+      {patient_id: 33, name: "合成 除外", status: "active"}]});
+    await picker.note.querySelector("button").onclick();
+    assert.equal(document.activeElement, picker.search, "the keyboard position survives the retry button");
+    assert.equal(picker.note.querySelector("button").hidden, true);
+    assert.doesNotMatch(content(picker.note), /読み込めません|該当する患者がいません/);
+    assert.equal(picker.pick.disabled, false);
+    assert.deepEqual(picker.pick.options.map(option => option.value), ["", "31", "32"]);
+    assert.match(picker.pick.options[2].textContent, /・終了$/);
+    type("いない");
+    assert.match(content(picker.note), /該当する患者がいません/);
+  } finally {
+    sandbox.api = api; Object.assign(home, before); document.activeElement = focused;
+  }
+}
+
+async function checkUrgentSelectionKept() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home}, api = sandbox.api;
+  const focused = document.activeElement;
+  const open = () => {
+    const form = new Element("form"), fields = {day: {value: "2026-11-27"}, time: {value: "09:00"}, kind: {value: ""},
+      minutes: {value: "60", validity: {valid: true}}};
+    const planner = run("visitPlanner")({...fields, save: {}, form, current: () => true, reload() {}});
+    return {form, fields, planner, chosen: () => content(planner.box.querySelector(".urgent-chosen"))};
+  };
+  try {
+    Object.assign(home, {enabled: true, scope: "all", actor: null, staff: [{staff_id: 1, name: "合成 一", active: true}],
+      meta: {qualifications: {}, roles: {}, visit_kinds: {}}});
+    sandbox.api = async () => ({items: [{patient_id: 31, name: "合成 いち", status: "active"}, {patient_id: 32, name: "合成 に", status: "active"}]});
+    const drafts = run("pageDrafts"), others = drafts.size, first = open();
+    first.planner.box.open = true;
+    await first.planner.box.ontoggle();
+    const pick = first.planner.box.querySelectorAll("select")[1];
+    for (const id of ["32", "31"]) {pick.value = id; pick.onchange();}
+    first.fields.day.value = "2026-11-28"; first.planner.reset();
+    assert.equal(run("hasEditors")(first.form), false, "choosing the operator is not held up by a discard question");
+    assert.equal(drafts.size, others + 1, "leaving the page still warns");
+    home.scope = "facility:5";
+    const elsewhere = open();
+    elsewhere.planner.restore();
+    assert.equal(elsewhere.chosen(), "", "patients chosen in one scope do not appear in another");
+    home.scope = "all"; home.actor = 1;
+    const second = open();
+    second.planner.restore();
+    assert.match(second.chosen(), /1\. 合成 に[\s\S]*2\. 合成 いち/);
+    assert.equal(second.fields.day.value, "2026-11-28");
+    assert.equal(run("hasEditors")(second.form), true, "with an operator it is an ordinary unsaved form");
+    assert.equal(drafts.size, others);
+    run("trackEditor")(second.form, false);
+    const third = open();
+    third.planner.restore();
+    assert.equal(third.chosen(), "", "a discarded selection does not come back");
+  } finally {
+    run("holdUrgentDraft(null)");
+    sandbox.api = api; Object.assign(home, before); document.activeElement = focused;
+  }
+}
+
+function checkDayMeetings() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home};
+  const visit = (id, staff, time) => ({visit_id: id, patient_id: id, patient_name: "合成患者" + id, staff_id: staff,
+    staff_name: "合成 " + staff, status: "planned", kind: "visit", start_time: time});
+  const meeting = {meeting_id: 5, patient_id: 9, patient_name: "合成患者9", kind: "core.care_team_meeting", start_time: "14:00",
+    end_time: "14:45", staff_ids: [1, 2], place: "合成会議室", travel_before: 20, travel_after: 10};
+  try {
+    Object.assign(home, {enabled: true, scope: "all", actor: 7, dayStaff: undefined,
+      staff: [1, 2].map(id => ({staff_id: id, name: "合成 " + id, active: true})),
+      meta: {qualifications: {}, roles: {}, visit_kinds: {}, event_kinds: {}, meeting_kinds: {"core.care_team_meeting": "サービス担当者会議"}}});
+    const board = run("dayBoard")("2026-06-16", {items: [visit(1, 1, "10:00"), visit(2, 2, "15:00"), visit(3, 1, null)], events: []}, {items: []});
+    const entries = board.querySelector(".day-entries"), kept = entries.querySelectorAll(".visit-card");
+    board.showMeetings([meeting, {...meeting, meeting_id: 6, patient_name: "合成患者8", patient_id: 8, start_time: "", end_time: ""}]);
+    assert.ok(kept.every(card => entries.contains(card)), "cards already on screen are not rebuilt when the meetings arrive");
+    assert.match(content(entries), /合成患者1[\s\S]*合成患者9[\s\S]*合成患者2[\s\S]*合成患者3[\s\S]*時刻未定[\s\S]*合成患者8/);
+    assert.match(content(entries.querySelector(".meeting-card")), /サービス担当者会議[\s\S]*14:00〜14:45[\s\S]*移動 30分/);
+    const row = () => board.querySelector(".day-grid").querySelector("tbody").querySelectorAll("tr").find(tr => /^14:00/.test(content(tr).trim()));
+    assert.equal(row().querySelectorAll(".time-grid-visit").length, 2, "each attendee's column holds the meeting");
+    assert.match(content(row()), /移動 30分/);
+    assert.match(content(board.querySelector(".day-filters").querySelector(".chips")), /予定 3[\s\S]*会議 2/);
+    board.querySelector(".day-staff").querySelectorAll("button").find(node => node.textContent === "合成 2").onclick();
+    assert.match(content(entries), /合成患者9[\s\S]*合成患者2/);
+    assert.equal(row().querySelectorAll(".time-grid-visit").length, 1, "only the chosen person's column is drawn");
+    // The visits could not be read: the meetings that were read are still listed.
+    const failed = run("dayBoard")("2026-06-16", null, null);
+    failed.showMeetings([meeting]);
+    assert.match(content(failed), /読み込めませんでした[\s\S]*合成患者9/);
+    assert.match(content(run("timeGrid")("2026-06-16", [], [], [], null)), /訪問と職員の予定はありません/);
+  } finally {Object.assign(home, before);}
+}
+
+function checkDayEntryForms() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home};
+  try {
+    Object.assign(home, {enabled: true, scope: "all", actor: 1, staff: [{staff_id: 1, name: "合成 一", active: true}],
+      meta: {qualifications: {}, roles: {}, visit_kinds: {}, meeting_kinds: {"core.care_team_meeting": "サービス担当者会議"},
+        event_kinds: {"core.leave": "休み", "synthetic.errand": "合成の用事"}, unavailable_events: ["core.leave"]}});
+    const box = new Element("div");
+    box.append(...run("dayEntryForms")("2026-06-16", () => {}));
+    const conference = box.querySelector(".day-conference"), own = box.querySelector(".day-staff-event");
+    assert.match(content(box), /出席する職員の訪問可能な時間から除きます[\s\S]*この職員の訪問可能な時間から除きます（種類が「合成の用事」のときは除きません）/);
+    conference.open = true; conference.listeners.toggle({});
+    own.open = true; own.listeners.toggle({});
+    assert.equal(conference.open, false, "one form is open at a time");
+    assert.equal(own.open, true);
+    home.meta.meeting_kinds = {};
+    assert.equal(run("dayEntryForms")("2026-06-16", () => {}).find(node => node.tagName === "details").open, true,
+      "the only form needs no extra press");
+  } finally {Object.assign(home, before);}
+}
+
+module.exports = [
+  collected("today visit line", checkTodayVisitLine),
+  collected("today uncounted rooms", checkTodayUncounted),
+  collected("ledger notice groups", checkNoticeGroups),
+  collected("post patient suggestion", checkPostPatientSuggestion),
+  collected("unassigned task follow-up", checkUnassignedTaskFollowUp),
+  collected("notification groups", checkNotificationGroups),
+  collected("system status wording", checkSystemStatusWording),
+  collected("patient picker read failure", checkPatientPickerFailure),
+  collected("urgent selection without operator", checkUrgentSelectionKept),
+  collected("meetings in day order", checkDayMeetings),
+  collected("day entry forms", checkDayEntryForms),
+];

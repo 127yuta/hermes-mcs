@@ -214,13 +214,13 @@ def test_ocr_progressing_deferral_promotes_a_stopped_original_warning(tmp_path, 
     assert ocr_health.degrades_overall(report)
 
 
-RETAINED = {"retained_originals": {"count": 1, "lower_bound": False, "oldest_days": 9, "warn_days": 7}}
+STOPPED_ORIGINAL = {"retained_originals": {"count": 1, "lower_bound": False, "oldest_days": 9, "warn_days": 7}}
 
 
 @pytest.mark.parametrize("status,observed,degrades", [
     # already degrading: the publish failure and the missing progress keep their own reason
-    ({"reason": "attachment_ocr_processing_deferred", "complete": 1, "snapshot_publish": "failed"}, RETAINED, True),
-    ({"reason": "attachment_ocr_local_inference_deferred"}, RETAINED, True),
+    ({"reason": "attachment_ocr_processing_deferred", "complete": 1, "snapshot_publish": "failed"}, STOPPED_ORIGINAL, True),
+    ({"reason": "attachment_ocr_local_inference_deferred"}, STOPPED_ORIGINAL, True),
     # one walk cut short does not turn a progressing deferral into a warning
     ({"reason": "attachment_ocr_processing_deferred", "complete": 1}, ocr_health.OCR_RETAINED_UNVERIFIED, False),
 ])
@@ -231,6 +231,51 @@ def test_ocr_deferral_keeps_its_reason_when_nothing_would_be_hidden(
     report = ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1000)
     assert (report["state"], report["reason"]) == ("deferred", status["reason"])
     assert report["retained_originals"]
+    assert ocr_health.degrades_overall(report) is degrades
+
+
+@pytest.mark.parametrize("counted,looked_up", [
+    ({"queue_status": "known"}, False),
+    ({"queue_status": "known", "acknowledged_exhausted": 1}, True),
+    ({"queue_status": "known", "policy_rejected_failed": 1}, True),
+    # a count that stopped early cannot say there was no accepted failure
+    ({"queue_status": "partial"}, True),
+    ({}, True),
+])
+def test_accepted_failures_are_looked_up_unless_a_finished_count_found_none(tmp_path, monkeypatch, counted, looked_up):
+    asked = []
+    monkeypatch.setattr(ocr_health, "_attachment_ocr_status", lambda *args: {
+        "state": "deferred", "reason": "attachment_ocr_processing_deferred", "complete": 1,
+        "acknowledged_exhausted": 0, "policy_rejected_failed": 0, **counted})
+    monkeypatch.setattr(ocr_health, "_ocr_originals", lambda *args: asked.append(args[-1]))
+    ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1000)
+    assert asked == [looked_up]
+
+
+RETAINED = {"count": 1, "lower_bound": False, "oldest_days": 40, "warn_days": 30}
+REFETCH_FAILING = {"count": 1, "persistent": 1, "failed_in_row": 0, "warn_retries": 3}
+
+
+@pytest.mark.parametrize("deferral,observed,reason,degrades", [
+    # an unconfirmed walk cannot tell whether an original is stopped: the progress still stands
+    ({"local_done": 1}, ocr_health.OCR_RETAINED_UNVERIFIED, "attachment_ocr_local_inference_deferred", False),
+    ({"local_done": 1}, {"retained_originals": {**RETAINED, "accepted": 1}},
+     "attachment_ocr_local_inference_deferred", False),
+    # an accepted original hides neither a failing refetch nor originals past the count limit
+    ({"local_done": 1}, {"retained_originals": {**RETAINED, "accepted": 1}, "refetch_failing": REFETCH_FAILING},
+     "attachment_ocr_original_refetch_failing", True),
+    ({"local_done": 1}, {"retained_originals": {**RETAINED, "accepted": 1, "lower_bound": True}},
+     "attachment_ocr_original_retained", True),
+    # a deferral without progress already degrades and keeps the reason a person can act on
+    ({}, {"retained_originals": RETAINED}, "attachment_ocr_local_inference_deferred", True),
+])
+def test_only_a_stopped_original_hidden_by_progress_replaces_the_deferral_reason(
+        tmp_path, monkeypatch, deferral, observed, reason, degrades):
+    monkeypatch.setattr(ocr_health, "_attachment_ocr_status", lambda *args: {
+        "state": "deferred", "reason": "attachment_ocr_local_inference_deferred", **deferral})
+    monkeypatch.setattr(ocr_health, "_ocr_originals", lambda *args: observed)
+    report = ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1000)
+    assert (report["state"], report["reason"]) == ("deferred", reason)
     assert ocr_health.degrades_overall(report) is degrades
 
 

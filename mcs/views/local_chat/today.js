@@ -169,7 +169,7 @@ async function submitRoundAction(item, action, button, status, frame = null) {
     if (!button.isConnected) return false;
     checkRoundSource(row, payload);
     if (action !== "confirmed" || (frame && (!frame.original || frame.original.open))) return true;
-    return reviewAction({title: "投稿の確認を記録", fields: itemFields(item), controls: [reviewPost(row)], accept: "確認した"});
+    return reviewAction({title: "投稿の確認を記録", fields: itemFields(item), controls: [reviewPost(row)], accept: "確認を記録"});
   };
   return recordToday({kind: "round", body, button, status, approve, applied: recordedLabels[action],
     failure: "記録できませんでした", leave: frame?.close});
@@ -639,6 +639,8 @@ function noticeReview(row, patient, undo) {
     }});
 }
 
+const NO_NEXT_VISIT = "core.no_next_visit";
+
 function noticeRow(card, row, undo) {
   const patient = ledgerIdentity(row.patient || row.patient_name, row.patient_id);
   const line = el("li", null, "notice-row");
@@ -655,9 +657,15 @@ function noticeRow(card, row, undo) {
     const ack = row.ack;
     info.append(el("p", [ack.until && `${dayLabel(ack.until)}まで`, ack.note].filter(Boolean).join("　"), "hc-quiet"));
   }
-  const act = el("button", undo ? "確認を取り消す" : "確認した", "button notice-action");
+  // An acknowledgement does not settle this one: the row leads to where the visit is planned.
+  if (!undo && row.rule === NO_NEXT_VISIT && row.patient_id && !hc.readOnly) {
+    info.append(el("button", "訪問を予定する", "text-button notice-plan", {type: "button",
+      "aria-label": `訪問を予定する　${patient}`,
+      onclick: () => setScreen("patients", {patient: row.patient_id, tab: "visits"})}));
+  }
+  const act = el("button", undo ? "確認を取り消す…" : "確認を記録…", "button notice-action");
   act.type = "button";
-  act.setAttribute("aria-label", `${act.textContent}　${patient}　${description || ""}`);
+  act.setAttribute("aria-label", `${undo ? "確認を取り消す" : "確認を記録"}　${patient}　${description || ""}`);
   const outcome = el("div", null, "notice-outcome", {role: "status"});
   line.append(info, act, outcome);
   act.onclick = async () => {
@@ -741,6 +749,30 @@ function noticePlace(card, active) {
     return true;
   };
 }
+// Notices of one kind and priority share a closed heading with their count; each keeps its own row and record.
+// What was opened stays open when a record redraws the card.
+function noticeGroups(card, rows) {
+  const groups = new Map(), opened = card.openNoticeGroups ||= new Set();
+  for (const row of rows) {
+    const key = row.rule && row.label ? `${row.priority}:${row.rule}:${row.label}` : row;
+    if (groups.has(key)) groups.get(key).push(row); else groups.set(key, [row]);
+  }
+  const nodes = [];
+  let singles = [];
+  const flush = () => {if (singles.length) nodes.push(noticeList(card, singles, false)); singles = [];};
+  for (const [key, members] of groups) {
+    if (members.length === 1) {singles.push(members[0]); continue;}
+    flush();
+    const group = el("details", null, "hc-details notice-group", {open: opened.has(key)},
+      el("summary", null, "", members[0].priority === "high" ? chip("要対応", "warn") : chip("要確認"),
+        el("span", `${members[0].label} ${members.length}件`)), noticeList(card, members, false));
+    group.ontoggle = () => {if (group.open) opened.add(key); else opened.delete(key);};
+    nodes.push(group);
+  }
+  flush();
+  return nodes;
+}
+
 async function loadNotices(card, {showAcked = false, message = "", from = null} = {}) {
   const request = Symbol();
   card.request = request;
@@ -792,7 +824,7 @@ async function loadNotices(card, {showAcked = false, message = "", from = null} 
       tools.append(toggle);
       card.append(saved);
     }
-    if (total) card.append(noticeList(card, rows, false));
+    if (total) card.append(...noticeGroups(card, rows));
     else if (!partial) card.append(el("p", "未確認のお知らせはありません。", "hc-quiet"));
     if (!partial && card.isConnected && resume?.(from, result)) keepFocus = false;
     return total;
@@ -853,7 +885,40 @@ async function adoptLoopCandidate(item, button, status, selected) {
   }
 }
 
-async function showToday({focusRound = false, focusFilter = false, focusNotices = false, focusQueue = false} = {}) {
+// The day at a glance, from the visits screen's own read. Errands (集金 and the like) are not visits, and a failed
+// read says so: it must not look like a day without visits.
+function visitsLeftText(visits, now) {
+  const today = visits.filter(visit => visit.status !== "cancelled" && !visit.kind?.includes(".task."));
+  const left = today.filter(visit => visit.status !== "done");
+  if (!today.length) return "今日の訪問予定はありません";
+  if (!left.length) return `今日の訪問 残り 0件（実施 ${today.length}件）`;
+  const next = left.filter(visit => visit.start_time >= now).sort((a, b) => a.start_time < b.start_time ? -1 : 1)[0];
+  if (!next) return `今日の訪問 残り ${left.length}件`;
+  const name = sameNameLabels(left, visit => visit.patient_name || "")(next);
+  return `今日の訪問 残り ${left.length}件・次は ${next.start_time} ${name}${next.patient_name ? "さん" : ""}`;
+}
+function todayVisitLine() {
+  const line = el("section", null, "today-collab-banner today-visit-line", {"aria-label": "今日の訪問", role: "status"});
+  async function read() {
+    line.replaceChildren(el("span", "今日の訪問予定を読み込んでいます…", "hc-quiet"));
+    try {
+      const data = await api("hc/schedule", {date: siteToday()});
+      if (!line.isConnected) return;
+      if (!Array.isArray(data?.visits)) throw new Error("invalid_schedule");
+      const now = fmt(Date.now() / 1000, {hour: "2-digit", minute: "2-digit"});
+      line.replaceChildren(el("button", null, "today-metric",
+        {type: "button", onclick: () => setScreen("visits", {date: siteToday()})},
+        el("span", visitsLeftText(scopedRows(data.visits, "patient"), now)), icon("chevron")));
+    } catch {
+      if (!line.isConnected) return;
+      line.replaceChildren(el("span", "今日の訪問予定を読み込めませんでした。", "state-note"),
+        el("button", "訪問予定を読み直す", "text-button", {type: "button", onclick: read}));
+    }
+  }
+  return {line, read};
+}
+
+async function showToday({focusRound = false, focusFilter = false, focusNotices = false, focusQueue = false, focusUncounted = false} = {}) {
   shell.heading("今日の対応");
   todayNames.clear(); todayLabels.clear();
   const place = todayPlace();
@@ -873,13 +938,20 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   host.append(queue);
   queue.append(toolbar, controls);
   if (typeof attachTodayCollabStrip === "function") attachTodayCollabStrip(host);
+  const visits = hc.enabled ? todayVisitLine() : null;
+  if (visits) host.prepend(visits.line);
   host.prepend(staleBand());
   hcMain(host);
+  visits?.read();
   const initialFocus = document.activeElement;
+  // Focus a person moved while the screen was loading is left where they put it.
+  const focusUntouched = () => host.isConnected && (document.activeElement === initialFocus ||
+    !document.activeElement || document.activeElement === document.body);
   snapshotNote();
   const labels = Object.fromEntries(["mention", "signal", "urgent", "task", "rx_period", "own_unreacted", "loop", "notify_review"]
     .map(kind => [kind, itemKindLabel(kind)]));
-  const actionLabels = {confirmed: "確認した", assigned: "自分が担当する", deferred: "まとめへ回す", external_done: "MCSの外で対応済み"};
+  // 「…」 marks a button that opens a confirmation first. The round shows the post itself, so there it records at once.
+  const actionLabels = {confirmed: "確認を記録…", assigned: "自分が担当する", deferred: "まとめへ回す", external_done: "MCSの外で対応済み"};
   const filter = el("select");
   filter.append(new Option("すべて", ""));
   for (const [kind, label] of Object.entries(labels)) filter.append(new Option(label, kind));
@@ -1166,7 +1238,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   }
   roundStart.onclick = () => {
     cancelAdoption();
-    return showRoundScreen(pendingRound(), labels, actionLabels);
+    return showRoundScreen(pendingRound(), labels, {...actionLabels, confirmed: "確認を記録"});
   };
 
   function showOverview(data) {
@@ -1223,33 +1295,50 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   }
 
   // Each source has its own fetch state. Two rooms belonging to one patient are not two patients.
+  // The rooms stay folded under their count and are drawn when it is first opened.
   const uncounted = el("section", null, "hc-card-list today-uncounted");
+  let openUncounted = null;
   function showUncounted(rows) {
     uncounted.replaceChildren();
+    openUncounted = null;
     if (!rows.length) return;
     noteTodayNames(rows);
-    uncounted.append(el("h3", `MCSの投稿に未取得がある部屋 ${rows.length}件`),
+    const title = el("summary", null, "", el("strong", `MCSの投稿に未取得がある部屋 ${rows.length}件`));
+    const rooms = el("details", null, "", title,
       el("p", "確認項目の集計に含まれていない投稿がある可能性があります。", "hc-quiet"));
-    let drawn = 0;
+    uncounted.append(rooms);
+    let drawn = 0, started = false;
+    function draw() {
+      if (started) return;
+      started = true;
+      uncounted.setAttribute("aria-busy", "true");
+      next();
+    }
+    rooms.ontoggle = () => {if (rooms.open) draw();};
+    openUncounted = () => {
+      rooms.open = true;
+      draw();
+      title.focus({preventScroll: true});
+      title.scrollIntoView?.({block: "start"});
+    };
     function next() {
       if (!host.isConnected) return;
       const fragment = document.createDocumentFragment();
       for (const row of rows.slice(drawn, drawn + 48)) {
-        const title = nameTodayLine(el("button", null, "text-button"), () => todayPatient(row));
-        title.onclick = () => openLinkedPatient(row.project_id);
-        fragment.append(el("article", null, "uncounted-patient", title, el("div", null, "chips", ...fetchChips(row))));
+        const patient = nameTodayLine(el("button", null, "text-button"), () => todayPatient(row));
+        patient.onclick = () => openLinkedPatient(row.project_id);
+        fragment.append(el("article", null, "uncounted-patient", patient, el("div", null, "chips", ...fetchChips(row))));
         drawn++;
       }
-      uncounted.append(fragment);
+      rooms.append(fragment);
       if (drawn < rows.length) continuePatientRows(next);
       else uncounted.removeAttribute("aria-busy");
     }
-    uncounted.setAttribute("aria-busy", "true");
-    next();
   }
   queue.append(uncounted);
 
-  try {await load();}
+  let loaded = false;
+  try {await load(); loaded = true;}
   catch (error) {
     if (error?.initialSnapshotPending || (initialSnapshotPending() && error?.code === "snapshot_unavailable")) {
       list.replaceChildren(el("p", INITIAL_SNAPSHOT_NOTE, "empty", {role: "status"}));
@@ -1261,8 +1350,16 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   // Opened from the statistics' unread notices: once they have drawn, the same move as 「お知らせへ」.
   if (focusNotices && jump) {
     await notices.loaded;
-    if (host.isConnected && notices.isConnected && (document.activeElement === initialFocus ||
-        !document.activeElement || document.activeElement === document.body)) jump.onclick();
+    if (notices.isConnected && focusUntouched()) jump.onclick();
+    return;
+  }
+  // Opened from a count of rooms with posts not yet collected. A failed read already says so in the list.
+  if (focusUncounted) {
+    if (!loaded || !focusUntouched()) return;
+    if (openUncounted) {openUncounted(); return;}
+    const none = el("p", "MCSの投稿に未取得がある部屋は、いまの一覧には見つかりませんでした。", "hc-quiet", {role: "status", tabIndex: -1});
+    uncounted.append(none);
+    none.focus();
     return;
   }
   if (focusRound && host.isConnected && (!document.activeElement || document.activeElement === document.body)) {

@@ -297,12 +297,33 @@ function usageReviewCard(current) {
     });
   return card(title, [part.box], {wide: true});
 }
+// Unlike its siblings this list is already limited to the chosen patient range, so it names the range it speaks for.
+function careHoldsCard(current) {
+  const title = "介護保険の確認待ちで保留中の患者";
+  const part = pharmacyPart(title, current,
+    () => api("hc/pharmacy/care-holds", scopeParams()),
+    (data, reload) => {
+      if (!Array.isArray(data?.items) || !isDayValue(data.today)) return readProblem(`${title}を読み込めませんでした。`, null, reload);
+      const range = hc.scope === "all" ? "" : `「${scopeLabel()}」の患者のうち、`;
+      if (!data.items.length) return el("p", `${range}介護保険の確認待ちで保留している患者はいません。`, "hc-quiet");
+      const rows = rowTable(["患者", "保留の理由", "申請日・対象日"], {label: title});
+      for (const row of data.items) {
+        const name = pharmacyPatientCell(row, "coverage");
+        if (row.status !== "active") name.append(" ", chip(PATIENT_STATUS[row.status] || row.status, "muted"));
+        rows.body.append(el("tr", null, "", name, el("td", careHoldReason(row)),
+          el("td", row.applied_on ? `申請日 ${longDay(row.applied_on)}` : `対象日 ${longDay(data.today)}`)));
+      }
+      return el("div", null, "", el("p", `${range}今日の時点で保険請求と自己負担金の回収を保留している患者です。氏名を押すと保険の記録を開けます。`, "hc-note"),
+        rows.table);
+    });
+  return card(title, [part.box], {wide: true});
+}
 function showPharmacyOfficeScreen(options = {}) {
   const current = hcScreen(); markPatient(null);
   shell.heading("薬局の確認", "事業所全体");
   const page = el("div");
   if (hc.scope !== "all") page.append(el("p", "この画面は事業所全体の記録です。選んだ患者の範囲の外の行は「全体に切り替えて開く」から開けます。", "hc-note"));
-  page.append(overdueCard(current), holidayPrepCard(current, options), missingStartsCard(current), usageReviewCard(current));
+  page.append(overdueCard(current), holidayPrepCard(current, options), careHoldsCard(current), missingStartsCard(current), usageReviewCard(current));
   hcMain(page);
 }
 hcScreens.navGroups.set("medicine", ["薬局・処方", "notes"]);
@@ -364,6 +385,7 @@ hc.modules.pharmacy = {
     prescriptions.dataset.registerSection = "prescriptions";
     const requirements = pharmacyRequirements(patientId, current, readPart);
     const coverage = coveragePeriods(patientId, current, requirements.refresh, readPart);
+    coverage.dataset.registerSection = "coverage";
     const notes = pharmacyFollowup(patientId, current, previsit.refresh, readPart);
     const carePlans = pharmacyPlans(patientId, current, readPart);
     const cooperation = coopPatientSection(patientId, current, readPart);
@@ -377,7 +399,9 @@ hc.modules.pharmacy = {
       const coverage = part.coverage;
       const level = coverage && coverage.care_level ? `（${coverage.care_level}）` : "";
       nodes.push(el("p", coverage ? `保険: ${kindNames[coverage.kind] || coverage.kind}${level}` : "保険: 未登録", "hc-quiet"));
-      if (part.billing?.no_claim) nodes.push(el("p", careHoldReason(part.billing) + " ・ 保険請求と自己負担金の回収は保留", "visit-caution"));
+      const cert = coverage && certificationNote(coverage, part.coverage_on);
+      if (cert) nodes.push(el("p", cert.text, cert.cls));
+      if (part.billing?.no_claim) nodes.push(careHoldNote(part.billing));
       if (part.count_exception) nodes.push(el("p", "回数の例外: あり", "hc-caution"));
     }
     nodes.push(...coopSheetNodes(part));

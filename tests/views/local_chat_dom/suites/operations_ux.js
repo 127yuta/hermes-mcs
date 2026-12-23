@@ -28,6 +28,7 @@ async function checkDailyWorkUx() {
     reads.push([kind, params.cursor || null]);
     if (kind === "ops/closing.carryover") {if (carry instanceof Error) throw carry; return carry;}
     if (kind === "hc/notices") {if (notices instanceof Error) throw notices; return notices;}
+    if (kind === "hc/schedule") return {visits: [], events: []};
     if (kind === "followups" && failSecondPage && params.cursor === "p2") throw new Error("合成の失敗");
     if (kind === "followups") return params.cursor === "p2" ? {items: [item("b")], next_cursor: "p3", not_counted: []}
       : params.cursor === "p3" ? {items: [item("c")], next_cursor: null, not_counted: []}
@@ -195,11 +196,11 @@ async function checkDailyWorkUx() {
     const board = run("dayBoard")("2026-06-19", {items}, {items: []});
     const chooser = board.querySelector(".day-staff"), output = board.querySelector(".output-form");
     assert.ok(board.querySelector(".day-output").hidden);
-    assert.ok(output.hidden, "a remembered unassigned filter must not silently broaden output");
+    assert.ok(output.closest(".day-output").hidden, "a remembered unassigned filter must not silently broaden output");
     assert.ok(chooser.querySelector("select") || button(chooser, "全員"));
     await button(board, "担当を全員に切り替える").onclick();
     assert.equal(board.querySelector(".day-output").hidden, false);
-    assert.equal(output.hidden, false);
+    assert.equal(output.closest(".day-output").hidden, false);
     assert.equal(run("hc.dayStaff.key"), "all");
     assert.equal(board.querySelectorAll(".visit-card").length, items.length);
     if (chooser.querySelector("select")) assert.equal(chooser.querySelector("select").value, "all");
@@ -1204,7 +1205,7 @@ async function checkAdminUx() {
   try {
     await run('showOffice({section: "settings"})');
     const settingsText = text(document.getElementById("panel-view"));
-    assert.match(settingsText, /事業所の画面でのみ変更/);
+    assert.match(settingsText, /この画面では変更不可/);
     assert.match(settingsText, /既定値: 非臨床の記録まで/);
     assert.doesNotMatch(settingsText, /キー:|read_only|nonclinical_write|常駐必須/);
   } finally {sandbox.api = priorApi;}

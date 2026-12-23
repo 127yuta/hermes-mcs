@@ -92,9 +92,10 @@ function validComposerPatient(row) {
     && typeof row.kana === "string" && Object.hasOwn(PATIENT_STATUS, row.status);
 }
 
-function composerPatient(value, changed) {
+// A suggested patient was not the reader's choice, so one that cannot be read is taken out instead of blocking the send.
+function composerPatient(value, changed, {suggested = false} = {}) {
   const actor = hc.actor, scope = hc.scope;
-  let id = value ? Number(value) : null, verified = !id, request = 0, restoring = false;
+  let id = value ? Number(value) : null, verified = !id, request = 0, restoring = null, takenOut = false;
   const label = el("span", "関連患者"), text = el("span");
   const pick = el("button", null, "button compose-pick", {type: "button", "aria-haspopup": "dialog"}, icon("search"), text);
   const clear = el("button", null, "text-button", {type: "button", "aria-label": "関連患者を外す"}, icon("close"));
@@ -108,13 +109,15 @@ function composerPatient(value, changed) {
   }
   function update(row) {
     if (!active()) return;
-    ++request; display(row); changed(id); pick.focus();
+    takenOut = false; ++request; display(row); changed(id); pick.focus();
   }
   pick.onclick = () => openComposerPatients(node, id, update);
   clear.onclick = () => update(null);
-  async function restore() {
-    if (!id || verified || restoring) return;
-    restoring = true;
+  function restore() {
+    if (!id || verified) return;
+    return restoring ||= verify().finally(() => {restoring = null;});
+  }
+  async function verify() {
     const number = ++request;
     const current = () => active() && number === request;
     try {
@@ -123,12 +126,17 @@ function composerPatient(value, changed) {
       const row = page?.items?.[0];
       if (validComposerPatient(row) && row.patient_id === id) {display(row); return;}
     } catch {if (!current()) return;}
-    finally {restoring = false;}
+    if (suggested) {
+      takenOut = true; display(null); text.textContent = "患者を選ぶ（候補を確認できませんでした）"; changed(null, true);
+      return;
+    }
     text.textContent = "患者ID " + id + " を確認できません。選び直す";
   }
   if (id) text.textContent = "患者ID " + id + " を確認中…";
   else display(null);
-  return {node, pick, restore, reset() {++request; display(null);},
+  // True once after a suggestion was taken out, so the reader hears of it before anything is sent.
+  const unannounced = () => {const was = takenOut; takenOut = false; return was;};
+  return {node, pick, restore, suggested, unannounced, reset() {takenOut = false; ++request; display(null);},
     get value() {return id;}, get ready() {return verified && (!id || active());},
     require(required) {
       const heading = required ? "関連患者（必須）" : "関連患者";
@@ -350,6 +358,8 @@ function buildComposer(kind, {onCreated, preset = null}) {
   const related = preset?.patientId || preset?.projectId;
   if (quick) {
     initial.title = preset.defaultTitle || "";
+    // A suggestion stays in the field to be changed or cleared; preset.patientId is fixed context instead.
+    initial.patientId = preset.suggestedPatientId || null;
     if (task) {
       initial.detail = preset.defaultDetail || "";
       initial.dueDate = preset.dueDate || siteToday();
@@ -373,7 +383,10 @@ function buildComposer(kind, {onCreated, preset = null}) {
   const resend = el("button", "同じ内容で再送", "button", {type: "button", hidden: true});
   const badge = chip("下書きあり", "info");
   const discard = el("button", quick ? "キャンセル" : "下書きを破棄", quick ? "button" : "text-button", {type: "button"});
-  const patient = preset?.patientId ? null : composerPatient(draft.patientId, id => {editor.assign?.(id); changed();});
+  const patient = preset?.patientId ? null : composerPatient(draft.patientId, (id, dropped = false) => {
+    if (dropped) initial.patientId = null;
+    editor.assign?.(id); changed();
+  }, {suggested: Boolean(initial.patientId)});
   const editor = (task ? taskEditor : messageEditor)(draft, patient, changed);
   let dueRead = null, reviewingDue = false;
   const raw = () => ({...editor.read(), patientId: patient?.value || null});
@@ -502,7 +515,10 @@ function buildComposer(kind, {onCreated, preset = null}) {
       else {owner.open = false; owner.firstChild.focus({preventScroll: true});}
     }
     refresh();
-    if (quick) showNotice(notice, "info");
+    if (quick && task && result.record?.assignee_staff_id === null) {
+      const id = result.record.task_id;
+      showActionToast("未割当で作成しました", "担当を決める", () => setScreen("collab", {section: "tasks", id}), {expires: 0});
+    } else if (quick) showNotice(notice, "info");
     notifState.pollEtag = "";
     broadcastNotifSync();
     pollNotifications({force: true});
@@ -526,9 +542,24 @@ function buildComposer(kind, {onCreated, preset = null}) {
     return observe(draft.pending);
   };
 
+  // A second press while the suggestion is being checked would otherwise send before its notice is read.
+  let checkingPatient = false;
   form.onsubmit = async event => {
     event.preventDefault();
-    if (!active() || draft.pending || submit.disabled || !notifEnabled()) return;
+    if (!active() || draft.pending || submit.disabled || !notifEnabled() || checkingPatient) return;
+    if (patient?.suggested) {
+      if (!patient.ready) {
+        status.textContent = "関連患者を確認しています…";
+        checkingPatient = true;
+        try {await patient.restore();} finally {checkingPatient = false;}
+        if (!active()) return;
+      }
+      if (patient.unannounced()) {
+        status.textContent = "関連患者の候補を確認できなかったため、外しました。" +
+          (raw().channel === "patient" ? "関連患者を選び直すか、共有先を変えてください。" : "患者を付けずに進めるには、もう一度押してください。");
+        status.focus(); return;
+      }
+    }
     const displayed = raw();
     if (task && !dueRead && !draft.dueState) loadDueDate();
     const waiting = !draft.dueState && dueRead;
@@ -601,6 +632,7 @@ function buildComposer(kind, {onCreated, preset = null}) {
     owner.onclose = () => {trackEditor(form, false); owner.remove();};
     owner.append(form); document.body.append(owner);
     owner.showModal(); editor.first.focus();
+    patient?.restore();
   } else {
     const summary = el("summary", null, "collab-composer-summary", icon("plus"), el("span", caption), badge);
     form.append(editor.fields, el("div", null, "collab-form-actions", submit, resend, help, discard, status));

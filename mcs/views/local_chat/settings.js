@@ -268,7 +268,7 @@ async function showOfficeSettings(savedKey = null) {
       }
       if (meta.implemented === false) badges.append(chip("保存可・今後の版で動作連携予定", "muted"));
       if (meta.security_sensitive) badges.append(chip("安全設定", "warn"));
-      if (residentBlocked) badges.append(chip("事業所の画面でのみ変更", "muted"));
+      if (residentBlocked) badges.append(chip("この画面では変更不可", "muted"));
       if (meta.clinical) badges.append(chip("薬学設定", "info"));
 
       const label = el("label", meta.label, "settings-label", {htmlFor: control.id});

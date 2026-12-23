@@ -26,6 +26,7 @@ import backlog_health
 import ocr_health
 from health_observation import _observation_failure
 import health_heartbeat
+import semantic_reprocess_limits
 import semantic_intake_unstored   # top-level: keep first-import compile out of the deadline-bound tail
 
 HEALTH_FILE = os.path.join(HOME, HEALTH_REL)
@@ -175,10 +176,11 @@ def command_intake_backlog(directory: str, now: float, seconds: float) -> dict:
             "count": count if complete else None}
 
 
-def early_warnings(db, result: dict, free_mb: float | None) -> dict:
+def early_warnings(db, result: dict, free_mb: float | None, *, command_intake: dict | None = None) -> dict:
     """Fixed warning codes plus counts and byte sizes only — no paths,
     names or message text. Informational: overall and state_reasons keep
-    their own rules, so a warning never pages by itself."""
+    their own rules, so a warning never pages by itself. ``command_intake``
+    is the build's command_intake_backlog block; it is not scanned again."""
     data = os.path.join(HOME, "data")
     out: dict = {"warnings": []}
     out["cmd_quarantined"] = quarantined_commands(data)
@@ -186,6 +188,8 @@ def early_warnings(db, result: dict, free_mb: float | None) -> dict:
         out["warnings"].append("cmd_quarantined_unknown")
     elif out["cmd_quarantined"]:
         out["warnings"].append("cmd_quarantined")
+    if command_intake is not None and command_intake["state"] == "unknown":
+        out["warnings"].append("cmd_int_backlog_unknown")
     wal = None
     with suppress(sqlite3.Error, OSError, TypeError, IndexError):
         main = next(r for r in db.execute("PRAGMA database_list") if r[1] == "main")[2]
@@ -520,10 +524,10 @@ def semantic_stall_detail(db, now: float, *, seconds=None) -> dict:
         turns = None
     try:
         idle = bounded_health_read(db, lambda _check: db.execute(
-            # semantic_reprocess_limits.IDLE_KEY; CASE keeps json_extract off a malformed payload
+            # CASE keeps json_extract off a malformed payload
             "SELECT " + ", ".join(
                 "CASE WHEN json_valid(payload) THEN "
-                f"json_extract(payload,'$.inference_reprocess_idle.{field}') END"
+                f"json_extract(payload,'$.{semantic_reprocess_limits.IDLE_KEY}.{field}') END"
                 for field in ("passes", "since", "status")) +
             " FROM fetch_jobs WHERE kind='semantic_sched' AND project_id=0 AND message_id=0").fetchone(),
             seconds=end - time.monotonic())
@@ -1552,7 +1556,7 @@ def build_health(db, result: dict, status: str,
         # file again has by that act disproved its own stall
         "health_watch": watch,
         "llm_calls_24h": llm_calls_health(notify_spool.data_root(db), now, source, remaining()),
-        **early_warnings(db, result, free_mb),
+        **early_warnings(db, result, free_mb, command_intake=command_intake),
         "errors": list(result.get("errors") or []),
     }
     _recovery_breakdown(db, incomplete_parts, notify["active_part_rows"], cfg, now, remaining)

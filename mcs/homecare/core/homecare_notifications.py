@@ -99,7 +99,7 @@ def _clip(text, limit):
 
 def message_preview(heading, body, *, author_name, patient_name, channel, needs_resolution):
     """Build the full text before the notification limits are applied."""
-    prefix = f"【{patient_name}】" if patient_name else ("【個別】" if channel == "direct" else "【テナント内連絡】")
+    prefix = f"【{patient_name}】" if patient_name else ("【個別】" if channel == "direct" else "【事業所内の連絡】")
     if needs_resolution:
         prefix = f"【要返答】{prefix}"
     title = f"{prefix}{heading}" if heading else f"{prefix}{author_name}からの連絡"
@@ -427,12 +427,6 @@ def update_prefs_tx(db, values, *, actor):
     return {"staff_id": actor, **next_vals, "on_duty": current["on_duty"], "updated_at": now}
 
 
-def update_prefs(db, values, *, actor):
-    """Save one staff member's notification preferences."""
-    with transaction(db):
-        return update_prefs_tx(db, values, actor=actor)
-
-
 def emit_tx(
     db,
     *,
@@ -573,13 +567,6 @@ def toggle_bookmark_tx(db, item_type, item_id, *, actor, note="", allowed_projec
     )
     audit(db, actor, "bookmark.add", item_id, None, {"item_type": item_type, "note": clean_note})
     return {"item_type": item_type, "item_id": item_id, "bookmarked": True, "created_at": now}
-
-
-def toggle_bookmark(db, item_type, item_id, *, actor, note="", allowed_projects=None):
-    """Toggle a staff bookmark inside a transaction."""
-    with transaction(db):
-        return toggle_bookmark_tx(
-            db, item_type, item_id, actor=actor, note=note, allowed_projects=allowed_projects)
 
 
 def snooze_tx(db, notification_id, *, actor, until_ts=None, minutes=None, allowed_projects=None, now=None):
@@ -1003,13 +990,6 @@ def ack_snoozes_tx(db, notification_ids, *, actor, allowed_projects=None, now=No
     return {"acknowledged": acknowledged}
 
 
-def ack_snoozes(db, notification_ids, *, actor, allowed_projects=None, now=None, generations=None):
-    """Confirm client delivery of due snoozed notifications inside a transaction."""
-    with transaction(db):
-        return ack_snoozes_tx(db, notification_ids, actor=actor, allowed_projects=allowed_projects, now=now,
-                              generations=generations)
-
-
 def poll(db, *, actor, after_id=0, initial=False, allowed_projects=None, due_snoozes=None, now=None):
     """Lightweight poll payload: counts, new notifications, due snoozed reminders, on-duty and quiet flags."""
     records.require_actor(db, actor)
@@ -1158,13 +1138,6 @@ def mark_all_read_tx(db, *, actor, category=None, up_to_id=None, allowed_project
         (now, *args),
     )
     return {"updated": cursor.rowcount, "read_at": now}
-
-
-def mark_all_read(db, *, actor, category=None, up_to_id=None, allowed_projects=None):
-    """Mark all unread notifications inside ``allowed_projects`` for ``actor`` as read."""
-    with transaction(db):
-        return mark_all_read_tx(
-            db, actor=actor, category=category, up_to_id=up_to_id, allowed_projects=allowed_projects)
 
 
 def dismiss_tx(db, notification_id, *, actor, allowed_projects=None):

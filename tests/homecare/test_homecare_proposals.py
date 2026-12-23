@@ -267,3 +267,16 @@ def test_invalid_origin_is_not_used_for_a_proposal(world, lat, lon):
               "origin_lat": lat, "origin_lon": lon}
     with pytest.raises(ValueError, match="bad_request"):
         homecare_api.read(db, "visit-proposal", params, registry=REGISTRY)
+
+
+@pytest.mark.parametrize("held, wanted, blocked", [
+    ("pharmacy.home_visit", "pharmacy.emergency_visit", True), ("pharmacy.task.collection", "pharmacy.home_visit", False),
+    ("pharmacy.home_visit", "pharmacy.task.collection", False), ("pharmacy.task.contract", "pharmacy.task.collection", False),
+    ("pharmacy.task.collection", "pharmacy.task.collection", True)])
+def test_an_errand_takes_the_day_only_from_the_same_errand(world, held, wanted, blocked):
+    import homecare_visits
+    db, actor, _ = world
+    pid = _patient(db, actor, "合成 あり", 34.01, 135.01)
+    homecare_visits.create(db, REGISTRY, {"patient_id": pid, "kind": held, "visit_date": "2026-01-12"}, actor=actor)
+    reasons = proposals.check_conditions(db, REGISTRY, pid, "2026-01-12", actor, wanted)
+    assert reasons == (["already_planned"] if blocked else [])

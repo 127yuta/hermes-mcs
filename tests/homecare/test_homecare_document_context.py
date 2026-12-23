@@ -438,3 +438,16 @@ def test_output_values_must_be_digestible(world):
     db, actor, pid = world
     visit, session, pin = pinned_visit(db, actor, pid)
     reject(lambda: context.close_session(db, session, [context.CORE_VISIT], object(), now=NOW + 1), "invalid_output")
+
+
+@pytest.mark.parametrize("change", ["status='cancelled'", "visit_date='2026-06-12'"])
+def test_a_changed_subject_visit_is_detected_without_a_pin(world, change):
+    """対象の訪問が中止・日付変更されたら、根拠として固定していなくても確定できない。"""
+    db, actor, pid = world
+    visit = make_visit(db, actor, pid)
+    session = context.open_session(db, CONTRACT, request(pid, kind="pharmacy.visit_report",
+                                                         visit_id=visit["visit_id"]), actor=actor, now=NOW)
+    assert context.inspect_session(db, session, [], now=NOW) == ()
+    db.execute(f"UPDATE visits SET {change},version=version+1 WHERE visit_id=?", (visit["visit_id"],))
+    assert context.inspect_session(db, session, [], now=NOW) == ("visit_changed",)
+    reject(lambda: context.close_session(db, session, [], "合成", now=NOW), "visit_changed")

@@ -160,11 +160,14 @@ body:not([data-mode="chats"], [data-view="mcs"]) #reader-age,
 body:is([data-mode="chats"], [data-view="mcs"]):not(.list-open) .sidebar .stale-band { display: none; }
 /* Collection/analysis trouble is snapshot-wide. It stays visible above whichever workspace the reader is in,
    including a phone chat column whose sidebar is closed. */
-.pipeline-band { margin: 6px var(--gutter) 0; display: flex; align-items: flex-start; gap: 8px; padding-right: 4px; }
+.pipeline-band { margin: 6px var(--gutter) 0; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: start; gap: 0 12px; padding-right: 4px; }
 .pipeline-band[hidden] { display: none; }
-.pipeline-band > p { margin: 0; flex: 1 1 auto; min-width: 0; padding-top: 2px; }
+.pipeline-band > p { margin: 0; min-width: 0; padding-top: 2px; }
+.pipeline-band-actions { display: flex; flex-wrap: wrap; gap: 0 14px; margin-block: -6px; }
+.pipeline-band-actions .text-button { color: var(--warn-ink); text-decoration: underline; text-underline-offset: .2em; }
+@media (max-width: 899px) { .pipeline-band-actions { grid-area: 2 / 1 / auto / -1; margin-block: 0 -6px; } }
 /* The close control keeps the band's warning ink and reaches the touch size of the other controls. */
-.pipeline-band-close { flex: none; display: inline-grid; place-items: center; width: var(--control); height: var(--control); margin: -6px -2px -6px 0; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--warn-ink); cursor: pointer; }
+.pipeline-band-close { grid-area: 1 / -2; display: inline-grid; place-items: center; width: var(--control); height: var(--control); margin: -6px -2px -6px 0; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--warn-ink); cursor: pointer; }
 .pipeline-band-close:hover { background: color-mix(in srgb, var(--warn-line) 22%, transparent); }
 .pipeline-band-close:focus-visible { outline: 2px solid var(--warn-ink); outline-offset: 1px; }
 /* Shared PC: the lock warning floats above the grid; the countdown is visual only (resident_session.js). */
@@ -549,7 +552,8 @@ body:not([data-view="mcs"]) .mcs-only { display: none !important; }
 
 /* Main document and detail */
 .content { display: flex; flex: 1; min-height: 0; }
-main { flex: 1; min-width: 0; overflow: auto; padding: 14px var(--gutter) 24px; scroll-padding-block-end: 12px; }
+/* The base for hidden text (.sr-only): without it, text far down the column stretches the page itself. */
+main { position: relative; flex: 1; min-width: 0; overflow: auto; padding: 14px var(--gutter) 24px; scroll-padding-block-end: 12px; }
 main:focus-visible { outline-offset: -3px; }
 .side-status, .detail.open { width: var(--aside-w); flex-shrink: 0; overflow: auto; border-left: 1px solid var(--line); background: var(--bg-soft); }
 .side-status:empty, .content:has(.detail.open) .side-status, .detail { display: none; }

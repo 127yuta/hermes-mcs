@@ -25,7 +25,7 @@ def test_round_preview_and_confirm_enqueue_a_server_built_operation(env):
     assert payload["cmd"] == "ops.round_confirmation"
     assert payload["actor"] == f"homecare:{env.staff['staff_id']}"
     assert payload["source_hash"] == HASH1
-    assert payload["reason"] == "巡回画面で「確認した」を選択"
+    assert payload["reason"] == "巡回画面で「確認を記録」を選択"
 
     status, raw2 = call(env.server, "POST", "/api/ops/round.confirm",
                         {"payload": payload, "payload_hash": answer["payload_hash"]}, cookie=env.cookie)

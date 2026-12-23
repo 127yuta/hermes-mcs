@@ -1065,7 +1065,8 @@ function replaceNotifications(list, nodes) {
   const focused = [...cards].find(card => card.contains(control));
   const anchor = list.notificationExpanded && visibleListAnchor(list, cards, card => card);
   list.replaceChildren(...nodes);
-  const replacement = card => nodes.find(node => node.dataset.notificationId === card.dataset.notificationId);
+  const replacements = new Map([...list.querySelectorAll(".notif-item")].map(node => [node.dataset.notificationId, node]));
+  const replacement = card => replacements.get(card.dataset.notificationId);
   if (anchor) {
     const drawer = list.closest(".notif-drawer");
     anchor.restore(replacement(anchor.row), drawer ? scroller(list, drawer) : scroller());
@@ -1110,12 +1111,13 @@ async function undismissNotification(notificationId) {
   });
 }
 
-function showDismissUndoToast(item, onUndone) {
+// A result on screen with the one action that follows it. With no expiry it stays until it is used or closed.
+function showActionToast(text, label, act, {expires = 7000} = {}) {
   const stack = $("notif-toasts");
   if (!stack) return;
   const actor = hc.actor;
   const toast = el("div", null, "notif-toast notif-sev-info", {role: "status"});
-  const undoBtn = el("button", "元に戻す", "text-button", {type: "button"});
+  const action = el("button", label, "text-button", {type: "button"});
   const closeBtn = el("button", null, "notif-toast-close", icon("close"), {
     type: "button", "aria-label": "画面のお知らせを閉じる",
   });
@@ -1128,28 +1130,38 @@ function showDismissUndoToast(item, onUndone) {
     toast.classList.add("leaving");
     setTimeout(() => toast.remove(), 180);
   };
-  undoBtn.onclick = async () => {
-    if (undoBtn.disabled || hc.actor !== actor) return;
-    undoBtn.disabled = true;
+  action.onclick = async () => {
+    if (action.disabled || hc.actor !== actor) return;
+    action.disabled = true;
+    try {
+      if (await act() === false) action.disabled = false;
+      else dismissToast();
+    } catch (error) {action.disabled = false; fail(error);}
+  };
+  closeBtn.onclick = dismissToast;
+  toast.append(
+    el("div", null, "notif-toast-head", el("span", text), action, closeBtn),
+  );
+  stack.prepend(toast);
+  while (stack.children.length > 3) stack.lastElementChild.remove();
+  if (expires && globalThis.setTimeout) timerId = setTimeout(dismissToast, expires);
+}
+
+function showDismissUndoToast(item, onUndone) {
+  const actor = hc.actor;
+  showActionToast("一覧から隠しました", "元に戻す", async () => {
     try {
       await undismissNotification(item.notification_id);
       if (hc.actor === actor) {
         await collabChanged();
         onUndone?.();
       }
-      dismissToast();
+      return true;
     } catch {
-      undoBtn.disabled = false;
       if (typeof showNotice === "function") showNotice("通知を元に戻せませんでした。", "warn");
+      return false;
     }
-  };
-  closeBtn.onclick = dismissToast;
-  toast.append(
-    el("div", null, "notif-toast-head", el("span", "一覧から隠しました"), undoBtn, closeBtn),
-  );
-  stack.prepend(toast);
-  while (stack.children.length > 3) stack.lastElementChild.remove();
-  if (globalThis.setTimeout) timerId = setTimeout(dismissToast, 7000);
+  });
 }
 
 // Each view owns its first page. A poll, another view or an older page cannot
@@ -1264,6 +1276,58 @@ function notificationHeading(item) {
   return {meta, title: title || item.title};
 }
 
+// Newest first, the earlier notices of one task fold under its latest one. Every notice keeps its own card, so reading,
+// hiding and snoozing stay one by one. Other targets are not folded: a reply or an MCS post is content to read, not
+// another state of the same thing. Other orders are what the reader asked for and stay flat.
+function notificationNodes(list, items, makeCard, {sort, append = false}) {
+  const fragment = document.createDocumentFragment(), leads = new Map(), boxes = new Map(), opened = new Set();
+  for (const box of list.querySelectorAll(".notif-group")) {
+    if (append) boxes.set(box.task, box);
+    else if (box.open) opened.add(box.task);
+  }
+  if (append) for (const card of list.querySelectorAll(".notif-item")) {
+    if (card.task && !leads.has(card.task)) leads.set(card.task, card);
+  }
+  for (const item of items) {
+    const card = makeCard(item);
+    card.notice = item;
+    card.task = sort === "newest" && item.entity_type === "tenant_task" ? item.entity_id : null;
+    const lead = card.task && leads.get(card.task);
+    if (!lead) {
+      if (card.task) leads.set(card.task, card);
+      fragment.append(card);
+      continue;
+    }
+    let box = boxes.get(card.task);
+    if (!box) {
+      box = el("details", null, "hc-details notif-group", {open: opened.has(card.task)}, el("summary"));
+      Object.assign(box, {task: card.task, lead});
+      boxes.set(card.task, box);
+      lead.after(box);
+    }
+    box.append(card);
+  }
+  for (const box of boxes.values()) labelNotificationGroup(box);
+  return fragment;
+}
+function labelNotificationGroup(box) {
+  const items = [...box.querySelectorAll(".notif-item")].map(card => card.notice);
+  const unread = items.filter(item => !item.read), urgent = unread.filter(item => item.severity === "urgent").length;
+  const detail = [unread.length && `未読 ${unread.length}件`, urgent && `うち緊急 ${urgent}件`].filter(Boolean).join("・");
+  box.firstElementChild.textContent = `同じタスクの通知 ほか ${items.length}件${detail ? `（${detail}）` : ""}`;
+}
+// After a card leaves the list: the next notice of its task takes the place of a latest one that left.
+function settleNotificationGroups(list) {
+  for (const box of list.querySelectorAll(".notif-group")) {
+    if (box.lead.parentNode !== list) {
+      const next = box.querySelector(".notif-item");
+      if (next) {box.before(next); box.lead = next;}
+    }
+    if (box.querySelector(".notif-item")) labelNotificationGroup(box);
+    else box.remove();
+  }
+}
+
 function buildNotificationCard(item, {onChanged = null, onRemovedFromFilter = null, compact = false} = {}) {
   const actor = hc.actor;
   const id = item.notification_id;
@@ -1312,7 +1376,8 @@ function buildNotificationCard(item, {onChanged = null, onRemovedFromFilter = nu
     lock(true);
     try {
       const saved = await write();
-      if (live() && card.parentNode) card.parentNode.notificationRevision = Symbol();
+      const list = live() && (card.closest(".notif-group") || card).parentNode;
+      if (list) list.notificationRevision = Symbol();
       if (actor === hc.actor) await collabChanged();
       if (live()) success(saved);
     } catch (err) {
@@ -1673,11 +1738,19 @@ function notificationMoreButton(sort, load) {
   return button;
 }
 
-function appendNotifications(list, moreBtn, nodes, next) {
+function appendNotifications(list, moreBtn, items, makeCard, sort, next) {
   list.notificationExpanded = true;
   moreBtn.remove();
-  list.append(...nodes, ...(next ? [next] : []));
-  return nodes[0]?.querySelector(".notif-open") || next || list.lastElementChild?.querySelector(".notif-open");
+  let first;
+  const nodes = notificationNodes(list, items, item => {
+    const card = makeCard(item);
+    first ||= card;
+    return card;
+  }, {sort, append: true});
+  list.append(nodes, ...(next ? [next] : []));
+  const group = first?.closest(".notif-group");
+  if (group && !group.open) return group.querySelector("summary");
+  return first?.querySelector(".notif-open") || next || list.lastElementChild?.querySelector(".notif-open");
 }
 
 function syncDrawerHeaderChips() {
@@ -1766,6 +1839,7 @@ async function loadNotifDrawer({append = false, moreBtn = null} = {}) {
       notifState.items = notifState.items.filter(i => i !== removedItem);
       bulk?.restrictTo(notifState.items[0]);
       syncDrawerHeaderChips();
+      settleNotificationGroups(list);
       if (!list.querySelectorAll(".notif-item").length) {
         if (notifState.nextBefore) {
           notifState.nextBefore = null;
@@ -1794,9 +1868,9 @@ async function loadNotifDrawer({append = false, moreBtn = null} = {}) {
     });
     const nextBtn = notifState.nextBefore ? notificationMoreButton(notifState.sort, loadNotifDrawer) : null;
     if (append && list.querySelector(".notif-item")) {
-      return appendNotifications(list, moreBtn, newlyAdded.map(makeDrawerCard), nextBtn);
+      return appendNotifications(list, moreBtn, newlyAdded, makeDrawerCard, notifState.sort, nextBtn);
     }
-    const cards = notifState.items.map(makeDrawerCard);
+    const cards = [notificationNodes(list, notifState.items, makeDrawerCard, {sort: notifState.sort})];
     if (nextBtn) cards.push(nextBtn);
     replaceNotifications(list, cards);
   } catch {
@@ -2006,6 +2080,19 @@ function activeStaffOptions() {
   return (hc.staff || []).filter(s => s.active);
 }
 
+// The one ledger patient a post's room belongs to, from the links this screen already read. A facility's shared room, a
+// link that is not in use and a patient outside the current scope give none: names are never compared.
+function postLedgerPatient(projectId) {
+  const links = (hc.people || []).filter(row => row.patient_id != null && channelIds(row).includes(projectId))
+    .map(row => ({id: row.patient_id, kind: row.link_kind, state: row.mcs_state}));
+  const people = typeof chatPeopleCache !== "undefined" && chatPeopleCache?.sig === chatScopeSig() ? chatPeopleCache.map : null;
+  for (const [id, row] of people || []) if (row.project === projectId) links.push({id, kind: row.linkKind, state: row.state});
+  if (links.some(link => link.kind !== "patient_room" || link.state !== "in_scope")) return null;
+  const ids = new Set(links.map(link => link.id));
+  const [id] = ids;
+  return ids.size === 1 && scopeAllowsPatient(id) ? id : null;
+}
+
 // Hook for MCS timeline post cards: one-click tenant message or task assignment linked to the post.
 function postCollabButtons(row, room) {
   if (!notifEnabled() || !row?.message_id) return null;
@@ -2025,6 +2112,7 @@ function postCollabButtons(row, room) {
       projectId,
       mcsMessageId: row.message_id,
       patientName,
+      suggestedPatientId: postLedgerPatient(projectId),
       source,
       defaultTitle: row.body_text ? `MCS投稿 #${row.message_id} の確認` : "",
     }),
@@ -2036,6 +2124,7 @@ function postCollabButtons(row, room) {
       projectId,
       mcsMessageId: row.message_id,
       patientName,
+      suggestedPatientId: postLedgerPatient(projectId),
       source,
       defaultTitle: `MCS投稿 #${row.message_id} への対応`,
     }),

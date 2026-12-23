@@ -894,7 +894,7 @@ async function checkSheetReread(base) {
   let answer = sheet("合成の注意"), finish = null, reads = 0;
   const failWith = fields => () => Promise.reject(Object.assign(new Error("合成の失敗"), fields));
   try {
-    Object.assign(home, {scope: "mine", scopeResolved: {patients: [1], projects: []}, enabled: true, readOnly: true});
+    Object.assign(home, {scope: "mine", scopeResolved: {patients: [1], projects: [11]}, enabled: true, readOnly: true});
     connection.lost = false;
     document.querySelector = () => null;
     sandbox.api = async kind => {
@@ -929,7 +929,12 @@ async function checkSheetReread(base) {
     const paged = {title: "変化", key: "changes", items: [{text: "合成の変化"}], page: 0, pages: 2};
     const rendered = {since: 123, snapshot: {generation_id: "a"}};
     let known = true;
-    home.scopeResolved = {patients: [1], projects: [11]};
+    const granted = home.scopeResolved;
+    home.scopeResolved = {patients: [], projects: []};
+    reads = 0;
+    await automatic();
+    assert.equal(reads, 0, "a sheet created under another scope cannot fetch the patient");
+    home.scopeResolved = granted;
     const sheetApi = sandbox.api;
     sandbox.api = async (kind, params) => kind !== "hc/sheet-brief" ? sheetApi(kind) : known &&
       {patient_id: 1, mcs: link, data: {...rendered, section: params.section, panel: {...paged, page: params.page}}};

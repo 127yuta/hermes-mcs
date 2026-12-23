@@ -11,6 +11,7 @@ from semantic_runtime import payload_generation
 import semantic_intake_hold
 import cloud_policy
 import semantic_policy
+import semantic_reprocess_limits
 import semantic_unsent_defers
 from mcs_queries import paused
 from inference_dependency_loss import source_binding
@@ -321,7 +322,7 @@ def _diagnose(db, cfg, job_id, now, metrics):
     patient = db.execute("SELECT fetch_reason FROM main.patients WHERE project_id=?", (row["project_id"],)).fetchone()
     if patient is None:
         blockers.append("patient_unavailable")
-    elif patient[0] in ("forbidden", "permission_denied", "access_revoked"):
+    elif patient[0] in semantic_reprocess_limits.DENIED_REASONS:
         blockers.append("permission")
     if positive(row["project_id"]) and paused(db, row["project_id"]):
         blockers.append("paused")

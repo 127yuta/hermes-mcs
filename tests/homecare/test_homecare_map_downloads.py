@@ -17,6 +17,7 @@ import homecare_history
 import homecare_map_builder as builder
 import homecare_map_downloads as downloads
 import homecare_map_files as files
+import homecare_map_graph
 import homecare_map_source as source
 import homecare_records as records
 import homecare_roads as roads
@@ -397,6 +398,163 @@ class DownloadsTest(unittest.TestCase):
         with self.manager.files.routing(self.db, None) as (config, _):
             costs, _ = config.region.paths(1, {2, 3, 4}, float("inf"))
             self.assertEqual(set(costs), {2})
+
+    def build(self, points, ways, **options):
+        """Convert without a ledger or a job. Returns the open database and its graph."""
+        self.built = getattr(self, "built", 0) + 1
+        path = self.path.parent / f"built-{self.built}.sqlite"
+        data = synthetic_pbf(points, ways, **options)
+        _, arcs = builder.build(path, BASE, 25, lambda: [io.BytesIO(data)], lambda *args, **kwargs: None)
+        db = sqlite3.connect(path)
+        self.addCleanup(db.close)
+        return db, homecare_map_graph.Graph(db, {"edition": "synthetic", "digest": files.file_digest(path), "arcs": arcs})
+
+    def test_neighbouring_samples_and_corners_connect_but_separate_roads_do_not(self):
+        # Samples 10 m apart: halfway between any two, the distances alone cannot decide.
+        dense = tuple((135 + i * .0001, 34.) for i in range(12))
+        _, graph = self.build(dense, [(10, tuple(range(1, 13)), {"highway": "residential"})])
+        for step in range(8):
+            self.assertIsNotNone(graph.snap((135.0004 + step * .0000125, 34.00005)))
+        self.assertEqual(graph.snap((135.00046, 34.0001)), 6)
+        # Two streets of one corner, equally far from the entrance.
+        corner = ((135.0003, 34.), BASE, (135., 34.00025))
+        _, graph = self.build(corner, [(10, (1, 2), {"highway": "residential"}), (11, (2, 3), {"highway": "residential"})])
+        self.assertIsNotNone(graph.snap((135.0003, 34.00025)))
+        # Connectors within one long segment, midway between the first two.
+        db, graph = self.build((BASE, (135.01, 34.)), [(10, (1, 2), {"highway": "primary", "oneway": "yes"})])
+        a, b = (graph[node] for node, in db.execute("SELECT id FROM nodes WHERE way=10 ORDER BY fraction LIMIT 2"))
+        self.assertLess(graph.snap(((a[0] + b[0]) / 2, 34.)), 0)
+        # Separate carriageways, a crossing without a junction and coincident but unconnected ends stay ambiguous.
+        for points, ways, place in (
+                ((BASE, EAST, (135., 34.0002), (135.0005, 34.0002)), ((1, 2), (3, 4)), (135., 34.0001)),
+                ((BASE, NORTH, EAST, (135., 34.0005)), ((1, 2), (3, 4)), (135.00025, 34.00025)),
+                ((BASE, EAST, BASE, (135., 34.0005)), ((1, 2), (3, 4)), BASE)):
+            _, graph = self.build(points, [(10 + i, refs, {"highway": "primary"}) for i, refs in enumerate(ways)])
+            self.assertIsNone(graph.snap(place))
+
+    def test_private_region_uses_the_same_connection_rule(self):
+        def region(edges):
+            return roads.Region({"schema": "mcs-visit-region/1", "edition": "synthetic", "attribution": "合成道路",
+                                 "nodes": [BASE, (135.0001, 34.), (135.0002, 34.)], "edges": edges}, "synthetic")
+
+        place = (135.00005, 34.0001)
+        self.assertIn(region([[1, 0, 2, 10]]).snap(place), (0, 1))
+        self.assertIn(region([[0, 2, 4, 20], [1, 2, 2, 10]]).snap(place), (0, 1))
+        self.assertIsNone(region([[1, 2, 2, 10]]).snap(place))
+
+    def test_expressways_carry_routes_but_never_receive_an_entrance(self):
+        points = (BASE, (135.005, 34.), (135.01, 34.), (135.005, 34.002))
+        street = (20, (2, 4), {"highway": "residential"})
+        for tags in ({"highway": "motorway"}, {"highway": "motorway_link"}, {"highway": "trunk", "motorroad": "yes"}):
+            for number in (10, 30):  # the shared junction may be read from either road first
+                express = (number, (1, 2, 3), tags)
+                db, graph = self.build(points, sorted([street, express]))
+                self.assertIsNone(graph.snap(BASE))
+                self.assertIsNone(graph.snap((135.0025, 34.)))
+                self.assertEqual(graph.snap(points[1]), 2)
+                self.assertEqual(graph.snap(points[3]), 4)
+                self.assertFalse(db.execute("SELECT 1 FROM nodes WHERE way=?", (number,)).fetchone())
+                self.assertEqual(set(graph.paths(1, {3, 4}, float("inf"))[0]), {3, 4})
+        _, graph = self.build(points, [(10, (1, 2, 3), {"highway": "trunk"})])
+        self.assertEqual(graph.snap(BASE), 1)
+
+    def test_excluding_the_street_leaves_no_entrance_on_the_expressway(self):
+        points = (BASE, (135.005, 34.), (135.01, 34.), (135.005, 34.002))
+        ways = [(10, (2, 4), {"highway": "residential"}), (30, (1, 2, 3), {"highway": "motorway"})]
+        db, graph = self.build(points, ways, restrict={"restriction:conditional": "no_left_turn @ (Mo-Fr)"})
+        self.assertIsNone(graph.snap(points[1]))
+        self.assertIn(3, graph.paths(1, {3}, float("inf"))[0])
+        self.assertEqual({name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")},
+                         {"lines", "nodes", "arcs", "turns"})
+
+    def test_distinct_nodes_at_one_position_keep_the_road_connected(self):
+        db, graph = self.build((BASE, EAST, EAST, NORTH), [(10, (1, 2, 3, 3, 4), {"highway": "residential"})])
+        costs, _ = graph.paths(1, {4}, float("inf"))
+        self.assertIn(4, costs)
+        self.assertEqual(db.execute("SELECT seconds,metres FROM arcs WHERE a=2 AND b=3").fetchone(), (1, 1))
+        self.assertFalse(db.execute("SELECT 1 FROM arcs WHERE a=b").fetchone())
+        self.assertFalse(db.execute("SELECT 1 FROM lines WHERE ax=bx AND ay=by").fetchone())
+        self.assertIn(graph.snap(EAST), (2, 3))
+
+    def test_a_full_map_file_is_not_reported_as_a_full_disk(self):
+        self.position()
+        self.source.data = synthetic_pbf(ways=[(i, (1, 2, 3), {"highway": "primary"}) for i in range(1, 4000)])
+        with patch.object(builder, "MAX_BYTES", 20 * 4096):
+            self.assertEqual(self.run_job()["history"][0]["problem"], "size")
+            with patch.object(builder, "check_space", side_effect=source.MapError("space")):
+                self.assertEqual(self.run_job()["history"][0]["problem"], "space")
+        self.assertEqual(list(self.manager.files.folder.glob("*.sqlite")), [])
+        with patch.object(builder, "build", side_effect=sqlite3.OperationalError("synthetic")):
+            self.assertEqual(self.run_job()["history"][0]["problem"], "storage")
+
+    def test_finishing_during_a_read_is_not_an_interruption(self):
+        self.position()
+        self.source.wait = entered, resume = threading.Event(), threading.Event()
+        self.addCleanup(resume.set)
+        key = self.start()["update_id"]
+        self.assertTrue(entered.wait(5))
+        with store.read_snapshot(self.db):
+            self.db.execute("SELECT count(*) FROM visit_map_updates").fetchone()  # pins the snapshot
+            resume.set()
+            self.manager.thread.join(timeout=8)
+            self.assertFalse(self.manager.thread.is_alive())
+            status = self.manager.status(self.db, self.admin, None)
+            self.assertEqual(status["job"]["update_id"], key)
+            self.assertEqual(status["history"][0]["status"], "running")
+            self.assertIsNone(status["history"][0]["problem"])
+        status = self.status()
+        self.assertIsNone(status["job"])
+        self.assertEqual(status["history"][0]["status"], "ready")
+
+    def test_a_new_conversion_replaces_the_same_edition_but_keeps_the_old_file_usable(self):
+        self.position()
+        original = self.run_job()["current"]
+        self.assertIs(original["outdated"], False)
+        with patch.object(builder, "VERSION", builder.VERSION + 1):
+            before = self.status()["current"]
+            self.assertTrue(before["outdated"])
+            self.assertTrue(before["available"])
+            with self.manager.files.routing(self.db, None) as (config, _):
+                self.assertTrue(config.region.segments)
+            status = self.run_job()
+            self.assertEqual(status["history"][0]["status"], "ready")
+            self.assertEqual(status["current"]["edition"], original["edition"])
+            self.assertFalse(status["current"]["outdated"])
+            self.assertEqual(self.run_job()["history"][0]["status"], "current")
+
+    def test_expired_search_continues_and_is_not_reused_for_another_map(self):
+        _, graph = self.build(POINTS, WAYS)
+        places = [BASE, EAST, NORTH]
+        search, origins = graph.paths, []
+
+        def paths(origin, targets, deadline):
+            # The second search of the first request finds the deadline already past.
+            origins.append(origin)
+            return search(origin, targets, 0 if len(origins) == 2 else deadline)
+
+        with patch.object(graph, "solutions", roads.Solutions(), create=True), patch.object(graph, "paths", paths):
+            with self.assertRaisesRegex(ValueError, "route_timeout"):
+                roads.Matrix(graph, places, deadline=float("inf"))
+            matrix = roads.Matrix(graph, places, deadline=float("inf"))
+            self.assertEqual(len(origins), 4)
+            self.assertEqual(origins.count(origins[0]), 1)
+            again = roads.Matrix(graph, places, deadline=0)
+            self.assertEqual(len(origins), 4)
+            self.assertEqual((again.costs, again.previous), (matrix.costs, matrix.previous))
+            self.assertEqual(again.geometry(EAST, BASE, 5), [EAST, NORTH, BASE])
+            with patch.object(graph, "digest", "another"):
+                roads.Matrix(graph, places, deadline=float("inf"))
+            self.assertEqual(len(origins), 7)
+
+    def test_retained_searches_are_bounded(self):
+        solutions = roads.Solutions(sets=2, steps=5)
+        for digest, steps in (("a", 1), ("b", 1), ("c", 1), ("d", 5)):
+            solutions.add(solutions.of(digest, {1}), 1, ({}, dict.fromkeys(range(steps))))
+        self.assertTrue(solutions.of("d", {1}))
+        for digest in "abc":
+            self.assertFalse(solutions.of(digest, {1}))
+        solutions.add(solutions.of("oversize", {1}), 1, ({}, dict.fromkeys(range(6))))
+        self.assertFalse(solutions.of("oversize", {1}))
 
     def test_cancellation_competing_workspaces_and_office_changes(self):
         self.position()

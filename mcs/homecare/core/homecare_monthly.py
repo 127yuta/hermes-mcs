@@ -69,9 +69,12 @@ def review(db, registry, year_month):
             seen[key] = row
 
     patients = {}
+    tasks = dict.fromkeys(visits.STATUSES, 0)
     for row in rows:
         entry = patients.setdefault(row["patient_id"], {"patient_id": row["patient_id"], "name": row["patient_name"],
                                                         "planned": 0, "done": 0, "cancelled": 0, "visits": []})
+        if visits.is_errand(row["kind"]):
+            tasks[row["status"]] += 1
         entry["visits"].append({"visit_id": row["visit_id"], "date": row["visit_date"], "status": row["status"],
                                 "kind": registry.visit_kinds.get(row["kind"], row["kind"]),
                                 "staff": row["staff_name"] or "未定", "staff_id": row["staff_id"],
@@ -130,7 +133,8 @@ def review(db, registry, year_month):
     reviewed = bool(mark and mark["hash"] in (fingerprint, _legacy_fingerprint(rows)))
     report = {"month": year_month, "patients": sorted(patients.values(), key=lambda entry: (entry["name"], entry["patient_id"])),
             "anomalies": anomalies,
-            "tallies": {"by_staff": by_staff, "by_staff_detail": by_staff_detail, "by_week": by_week, "by_kind": by_kind},
+            "tallies": {"by_staff": by_staff, "by_staff_detail": by_staff_detail, "by_week": by_week, "by_kind": by_kind,
+                        "tasks": tasks},
             "ledger_split": {"home": home, "facility": facility, "note": "台帳の区分"},
             "hash": fingerprint,
             "reviewed": reviewed,

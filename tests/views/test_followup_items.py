@@ -660,3 +660,69 @@ def test_due_notify_level_review_surfaces_and_clears(tmp_path):
     finally:
         led.close()
 
+
+@pytest.fixture
+def unlisted(tmp_path, monkeypatch):
+    """This root's own published copy and a writer of its collector's synthetic health record."""
+    import mcs_util
+    home = tmp_path / "home"
+    (home / "data" / "snapshots").mkdir(parents=True)
+    monkeypatch.setattr(mcs_util, "HOME", str(home))
+    path = tmp_path / "ledger.db"
+    store = ledger.Ledger(str(path))
+    try:
+        with store.db:
+            for pid, name, state, archived in ((1, "試験 さくら", "complete", 0), (2, "試験 かえで", "incomplete", 0),
+                                               (3, "試験 もみじ", "complete", 0), (4, "範囲外 いちょう", "complete", 0),
+                                               (5, "試験 けやき", "complete", 1), (6, "試験 つばき", "complete", 0)):
+                store.db.execute("INSERT INTO patients(project_id,patient_name,fetch_state,fetch_reason,is_archived) "
+                                 "VALUES(?,?,?,?,?)", (pid, name, state, None if state == "complete" else "cap", archived))
+            store.db.execute("INSERT INTO runs(run_id,started_at,finished_at,status,kind) VALUES(1,90,100,'ok','tick')")
+        live = ledger.publish_snapshot(str(path), str(home / "data" / "snapshots"))
+        elsewhere = ledger.publish_snapshot(str(path), str(tmp_path / "elsewhere"))
+    finally:
+        store.close()
+
+    def health(**record):
+        (home / "data" / "health.json").write_text(json.dumps({"run_status": "ok", "collection": "ok", "at": 200.0,
+                                                               **record}), encoding="utf-8")
+    return live, elsewhere, health
+
+
+def _uncounted(snapshot, scope, query=""):
+    return {row["project_id"]: row for row in chat.response(snapshot, scope, "followups", query)["not_counted"]}
+
+
+def test_uncounted_rooms_name_the_ones_gone_from_the_mcs_list(unlisted):
+    """The band only counts these rooms. The list names those inside the scope, with a reason the screen draws."""
+    live, _elsewhere, health = unlisted
+    scope = {1, 2, 3, 5, 9}
+    assert list(_uncounted(live, scope)) == [2]                      # no health record: nothing is claimed
+    health(run_status="partial", collection="incomplete", collection_detail="missing_rooms_rechecking",
+           incomplete_projects=[1], frontier_review=[3, 4, 5, 9])
+    rows = _uncounted(live, scope)
+    assert list(rows) == [1, 2, 3]                                   # archived, unknown and out-of-scope ones are not
+    assert "再確認中" in rows[1]["fetch_reason_label"] and "参加状況の確認" in rows[3]["fetch_reason_label"]
+    assert rows[1]["patient_name"] == "試験 さくら" and set(rows[1]) == set(rows[2])
+    # The screen shows a reason only next to an unfinished fetch.
+    assert {row["fetch_state"] for row in rows.values()} == {"incomplete"}
+    answer = chat.response(live, scope, "followups", "")
+    assert "範囲外" not in json.dumps(answer, ensure_ascii=False)
+    assert chat.read_subject("followups", "", answer)[1] == [1, 2, 3]
+    assert list(_uncounted(live, None)) == [1, 2, 3, 4]
+    # The next record of the same copy decides at once.
+    health(frontier_review=[2])
+    rows = _uncounted(live, scope)
+    assert list(rows) == [2] and "参加状況の確認" in rows[2]["fetch_reason_label"]
+
+
+def test_uncounted_rooms_ignore_a_record_that_does_not_describe_the_copy(unlisted):
+    live, elsewhere, health = unlisted
+    health(frontier_review=[3])
+    assert list(_uncounted(live, None)) == [2, 3] and list(_uncounted(elsewhere, None)) == [2]
+    health(frontier_review=[3], at=50.0)                             # older than the copy's own last run
+    assert list(_uncounted(live, None)) == [2]
+    health(collection="incomplete", incomplete_projects=[1])         # an ordinary gap is not a room gone from the list
+    assert list(_uncounted(live, None)) == [2]
+    health(frontier_review="malformed", collection_detail="missing_rooms_rechecking", incomplete_projects=None)
+    assert list(_uncounted(live, None)) == [2]

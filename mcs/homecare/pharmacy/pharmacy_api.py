@@ -158,6 +158,10 @@ def _read_outstanding(db, params, ctx):
     return visit_tasks.outstanding(db, params, allowed=ctx.allowed)
 
 
+def _read_care_holds(db, params, ctx):
+    return care_reviews.holds(db, params, allowed=ctx.allowed)
+
+
 def _read_visit_candidates(db, params, ctx):
     rx = _id(params.get("prescription_id"))
     homecare_links.require_row_patient_scope(db, "pharmacy_prescriptions", "prescription_id", rx, ctx.allowed)
@@ -615,6 +619,7 @@ READS = {
     "coverage-on": homecare_registry.read(_read_coverage_on, subject="patient"),
     "visit-tasks": homecare_registry.read(_read_visit_tasks, subject="patient"),
     "outstanding-visits": homecare_registry.read(_read_outstanding, subject="office"),
+    "care-holds": homecare_registry.read(_read_care_holds, subject="office"),
     "visit-candidates": homecare_registry.read(_read_visit_candidates, subject="patient"),
     "holiday-prep": homecare_registry.read(_read_holiday_prep, subject="office"),
     "expected-overdue": homecare_registry.read(_read_expected_overdue, subject="office"),

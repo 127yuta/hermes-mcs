@@ -13,6 +13,7 @@ import homecare_preferences as preferences
 import homecare_records as records
 import homecare_schedule as schedule
 import homecare_visit_batches as batches
+import homecare_visits as visits
 from homecare_store import transaction
 
 VISIT_MINUTES = schedule.DEFAULT_VISIT_MINUTES
@@ -36,14 +37,6 @@ REASONS = {
 }
 
 
-def _minutes(clock):
-    return int(clock[:2]) * 60 + int(clock[3:5])
-
-
-def _clock(minutes):
-    return f"{minutes // 60:02d}:{minutes % 60:02d}"
-
-
 def _assess(db, registry, patient_id, day, staff_id, kind, point):
     """The reasons one patient cannot be placed on ``day`` with ``staff_id`` — empty when placeable.
 
@@ -57,9 +50,10 @@ def _assess(db, registry, patient_id, day, staff_id, kind, point):
     if db.execute("SELECT 1 FROM patient_absences WHERE patient_id=? AND started_on<=? "
                   "AND (ended_on IS NULL OR ended_on>=?)", (patient_id, day, day)).fetchone():
         out.append("patient_absent")
-    if db.execute("SELECT 1 FROM visits WHERE patient_id=? AND visit_date=? AND status IN ('planned','done') "
-                  "AND (kind=? OR (kind NOT GLOB '*.task.*' AND ? NOT GLOB '*.task.*'))",
-                  (patient_id, day, kind, kind)).fetchone():
+    # A care visit takes the day from any other care visit; an errand only from the same errand.
+    held = db.execute("SELECT kind FROM visits WHERE patient_id=? AND visit_date=? AND status IN ('planned','done')",
+                      (patient_id, day))
+    if any(row["kind"] == kind or not (visits.is_errand(row["kind"]) or visits.is_errand(kind)) for row in held):
         out.append("already_planned")
     if point is None:
         out.append("no_location")
@@ -73,26 +67,23 @@ def _assess(db, registry, patient_id, day, staff_id, kind, point):
     workdays = {int(d) for d in availability_row["weekdays"].split(",") if d != ""}
     if workdays and weekday not in workdays:
         out.append("staff_unavailable")
-    needed = set()
-    for module in registry.modules:
-        needed.update(module.done_requires.get(kind, ()))
-    if needed:
-        held = {row["code"] for row in db.execute("SELECT code FROM staff_qualifications WHERE staff_id=?", (staff_id,))}
-        if not needed & held:
-            out.append("staff_unqualified")
+    needed = registry.done_requires.get(kind)
+    if needed and not set(needed) & set(records.qualifications(db, staff_id)):
+        out.append("staff_unqualified")
     return out
 
 
 def _windows(db, registry, day, staff_id, kind, minutes):
     """Use the same work hours, visits, meetings and staff events as the open-slot search."""
     slots = schedule.free_slots(db, registry, day, minutes, kind=kind, staff_ids=[staff_id])
-    return [(_minutes(window["start"]), _minutes(window["end"])) for window in slots["staff"].get(staff_id, ())]
+    return [(records.clock_minutes(window["start"]), records.clock_minutes(window["end"]))
+            for window in slots["staff"].get(staff_id, ())]
 
 
 def _start_in_windows(windows, earliest, pref, minutes):
     if pref["preferred_start"]:
-        earliest = max(earliest, _minutes(pref["preferred_start"]))
-    latest = _minutes(pref["preferred_end"]) if pref["preferred_end"] else 24 * 60
+        earliest = max(earliest, records.clock_minutes(pref["preferred_start"]))
+    latest = records.clock_minutes(pref["preferred_end"]) if pref["preferred_end"] else 24 * 60
     for start, end in windows:
         candidate = max(earliest, start)
         if candidate + minutes <= min(end, latest):
@@ -142,7 +133,7 @@ def propose(db, registry, day, patient_ids, staff_id, kind, *, depart_time="09:0
             lon, lat = point
             positions[patient_id] = (lat, lon)
     windows = _windows(db, registry, day, staff_id, kind, minutes)
-    cursor = _minutes(depart_time)
+    cursor = records.clock_minutes(depart_time)
     items = []
     previous = origin
     while positions:
@@ -160,7 +151,7 @@ def propose(db, registry, day, patient_ids, staff_id, kind, *, depart_time="09:0
                 {"code": "time_insufficient", "label": REASONS["time_insufficient"]}]})
             continue
         end_min = start_min + minutes
-        items.append({"patient_id": patient_id, "start_time": _clock(start_min), "end_time": _clock(end_min)})
+        items.append({"patient_id": patient_id, "start_time": schedule.clock_text(start_min), "end_time": schedule.clock_text(end_min)})
         cursor = end_min
         previous = point
     proposal_id = hashlib.sha256(json.dumps(
@@ -200,9 +191,9 @@ def _still_available(db, registry, proposal):
         point = current_points.get(pid) if versions is not None else locations.patient_point(db, pid, day=day)
         if not records.clock_time(clock) or _assess(db, registry, pid, day, staff_id, kind, point):
             return False
-        start = _minutes(clock)
+        start = records.clock_minutes(clock)
         if (start < earliest or _start_in_windows(windows, start, preferences.of_patient(db, pid), minutes) != start
-                or item.get("end_time", _clock(start + minutes)) != _clock(start + minutes)):
+                or item.get("end_time", schedule.clock_text(start + minutes)) != schedule.clock_text(start + minutes)):
             return False
         earliest = start + minutes
     return True

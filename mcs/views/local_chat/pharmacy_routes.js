@@ -60,7 +60,7 @@ function prioritizeRouteVisit(checks, patient, previous) {
 }
 
 function routeUrgentPicker(changed) {
-  const minutes = el("input", null, "", {type: "number", value: 60, min: 1, max: 600, disabled: true, inputMode: "numeric"});
+  const minutes = el("input", null, "", {type: "number", value: 60, min: 1, max: 600, disabled: true, required: true, inputMode: "numeric"});
   const summary = el("summary", "緊急訪問を追加");
   const patient = scheduledPatientPicker("緊急訪問の患者", {changed: id => {
     summary.textContent = id ? "緊急訪問　" + patientRef(patient.selected())[1] : "緊急訪問を追加";
@@ -71,6 +71,8 @@ function routeUrgentPicker(changed) {
     ...patient.fields, mapField("新規の訪問時間（分）", minutes)), patient.note,
     el("p", "同じ担当者に当日の定期・緊急訪問があれば、その訪問を優先します。連絡済みの時刻は固定します。", "hc-quiet"));
   box.ontoggle = () => {if (box.open) return patient.load();};
+  // A closed section cannot show which of its fields needs attention.
+  minutes.oninvalid = () => {box.open = true;};
   return {box, values: () => patient.pick.value ? {urgent_patient_id: Number(patient.pick.value), urgent_minutes: minutes.valueAsNumber} : {}};
 }
 
@@ -141,11 +143,9 @@ function routeHistory(data, reload) {
 }
 
 async function reverseRoute(row, data) {
-  const plan = await api("hc/visit-batch", {id: row.batch_id, plan: 1});
-  if (plan.batch?.batch_id !== row.batch_id || plan.batch.kind !== "core.route" ||
-      !completeVisitPreview(plan.items, row.item_count) || !plan.digest ||
-      plan.items.some(item => typeof item.revertible !== "boolean" || !scopeAllowsPatient(item.patient_id))) throw new Error("preview");
-  const count = plan.items.filter(item => item.revertible).length;
+  const {plan, restore, write} = await visitRevertPlan(row.batch_id, row.item_count);
+  if (plan.batch?.kind !== "core.route" || plan.items.some(item => !scopeAllowsPatient(item.patient_id))) throw new Error("preview");
+  const count = restore.length;
   if (!count) return {notice: "実施済み、または反映後に変更されたため、元に戻せる予定はありません。"};
   const lines = plan.items.map(item => {
     let label;
@@ -157,7 +157,7 @@ async function reverseRoute(row, data) {
     }
     return el("li", [visitIdentity(item), visitWhen(item), label].join("　"));
   });
-  return {op: "visit-batch.revert", body: {id: row.batch_id, expected_digest: plan.digest},
+  return {...write,
     verify: data => data.record?.batch?.batch_id === row.batch_id && data.record.reverted?.length === count,
     review: {title: "訪問予定を" + count + "件元に戻しますか", fields: [["反映日時", postTime(row.at)], ["担当", staffLabel(data.staff_id)]],
       controls: [el("ul", null, "visit-review-list", lines)], accept: count + "件を元に戻す"},
@@ -173,20 +173,29 @@ function routeChangeList(plan) {
   }));
 }
 
-function routeConfirmation(plan, request, substitute, reload) {
+// The visits that keep this draft from being saved, as the server decides it. The urgent one leads.
+function routeFixes(plan, request) {
+  if (!plan.blocked) return {urgent: null, rows: []};
+  const urgent = plan.excluded.find(row => row.visit_id === plan.urgent_visit_id) || null;
+  const rows = plan.excluded.filter(row => row !== urgent && (request.unassigned_ids.includes(row.visit_id) ||
+    (row.visit_id > 0 ? !["started", "manual_destination"].includes(row.reason) : Boolean(row.start_time))));
+  return {urgent, rows: urgent ? [urgent, ...rows] : rows};
+}
+
+function routeConfirmation(plan, request, substitute, reload, expired) {
   const excluded = plan.excluded.filter(row => row.visit_id < 0);
   const box = el("section", null, "suggest-confirm");
   const count = plan.changes.length;
   if (plan.over_target) box.append(el("p", "この日の訪問件数が担当者の目安を超えます。", "state-note"));
-  if (plan.blocked) box.append(el("p", "登録済みの予定、固定時刻の用件、緊急訪問のいずれかが収まりません。理由を確認して、条件を調整してください。", "state-note"));
+  if (plan.blocked) box.append(el("p", "このままでは反映できません。「直すと反映できます」に並ぶ訪問を直して、もう一度計算してください。", "state-note"));
   else if (!count) box.append(el("p", "反映する変更はありません。", "hc-quiet"));
   if (!plan.can_apply || !count) return box;
   const actions = recordActions("訪問予定に反映", reload);
   const omitted = excluded.length ? "今回追加しない候補 " + excluded.length + "件" : "";
   const review = () => ({
-    // The proposal's own time and departure: the clock moves on while the change is being checked.
-    op: "route.apply", body: {...request, options: {...request.options, depart_time: plan.departure}, confirmed: true,
-      review: plan.review, as_of: plan.as_of},
+    op: "route.apply", body: {...request, confirmed: true, review: plan.review, as_of: plan.as_of,
+      // Without the departure the server would choose a later one, and the plan would no longer match.
+      options: {...request.options, depart_time: plan.departure}},
     verify: data => data.ok === true && data.count === count && Number.isSafeInteger(data.batch_id),
     review: {
       title: "訪問予定に" + count + "件の変更を反映しますか",
@@ -195,10 +204,17 @@ function routeConfirmation(plan, request, substitute, reload) {
         ...(substitute ? [["代行元", staffLabel(substitute.primary) + "（ケアチームは変更しません）"]] : [])],
       description: "患者への連絡は行いません。" + (plan.over_target ? "担当者の1日の目安を超えます。" : ""),
       controls: [routeChangeList(plan), ...(omitted ? [el("h3", omitted), el("ul", null, "visit-review-list",
-        excluded.map(row => el("li", visitIdentity(row) + "　" + kindLabel(row.kind) + "　" + (ROUTE_REASON[row.reason] || "要確認"))))] : [])],
+        excluded.map(row => {
+          const {who, when, why} = routeExclusion(row);
+          return el("li", null, "", el("b", who), el("span", when), el("span", why));
+        }))] : [])],
       accept: count + "件を反映"
     },
     saved: "訪問予定に" + count + "件の変更を反映しました。自動提案の反映履歴から元に戻せます。",
+    failure: error => {
+      if (error.code === "route_plan_expired") expired();
+      return error.code === "outcome_unknown" ? error.message : routeFailure(error, {...SUGGEST_ERRORS, other: error.message});
+    },
     staleNotice: "確認中に予定・担当・位置・時刻などが変わりました。再計算してください。"
   });
   let pending = false, concealed = false;
@@ -223,8 +239,82 @@ function routeConfirmation(plan, request, substitute, reload) {
   return box;
 }
 
-function pharmacyRouteSuggestions(box, {date, staff, current, restarted}) {
-  const people = hc.staff.filter(p => p.active && p.qualifications?.includes("pharmacy.pharmacist"));
+const SUGGEST_ERRORS = {
+  version_conflict: "予定や担当が変わったか、同じ患者に別の予定があります。候補を更新して確認してください。",
+  not_qualified: "操作者と担当薬剤師の資格・在籍状況を確認してください。",
+  route_unavailable: "薬局の位置と道路データを確認してください。位置の登録後は、直線距離でも概算できます。",
+  route_failed: "ルートを計算できませんでした。対象を減らして再計算してください。",
+  bad_request: "日付、稼働時間、出発・帰着時刻、休憩の開始と終了を確認してください。"
+};
+const routePharmacists = () => hc.staff.filter(p => p.active && p.qualifications?.includes("pharmacy.pharmacist"));
+
+// The map and timetable of one calculated plan, and the confirmation that belongs to exactly this plan.
+// ``screen`` is the part that outlives the plan: where it is shown, and how its inputs are offered again.
+function routeDraftView(plan, {previous, request, substitute, live, reload, again}, screen) {
+  const {output, editor, make, stale, say} = screen;
+  const map = el("div", null, "map-drawing"), result = el("div", null, "route-result");
+  const detail = el("div", null, "map-place-wrap"), {urgent, rows} = routeFixes(plan, request);
+  const confirmation = routeConfirmation(plan, request, substitute, reload,
+    () => screen.retry(ROUTE_ERRORS.route_plan_expired, "もう一度計算する", again));
+  const heading = longDay(plan.date) + "　" + staffLabel(plan.staff_id);
+  if (urgent) output.append(el("p", null, "state-note", {role: "alert"}, chip("緊急", "warn"),
+    ` ${visitIdentity(urgent)}の緊急訪問が入っていません。${routeExclusion(urgent).why}`));
+  output.append(el("h4", heading), el("p", [plan.from_previous ? "直前の訪問先から出発" : "薬局から出発",
+    plan.mode === "estimate" ? "直線距離からの概算" : "地域の道路で試算"].join(" ・ "), "hc-quiet"),
+    el("div", null, "map-split", map, el("div", null, "map-side", detail, result)), confirmation);
+  routeTable(result, plan, highlight, previous, rows);
+  let drawing = visitDrawing(map, plan.map, highlight);
+  drawing.draw("", null, plan);
+  // Only the inputs stay in use while a place is checked: this plan is out of date once the place is saved.
+  function checking(on) {result.hidden = confirmation.hidden = editor.hidden = make.disabled = on;}
+  async function highlight(key) {
+    if (!live() || result.hidden) return;
+    const item = plan.map.items.find(item => item.key === key);
+    const refused = plan.excluded.some(row => row.key === key && ROUTE_PLACE_REASONS.has(row.reason));
+    if (!item || item.position && !refused) {
+      drawing.draw(key, null, plan);
+      map.scrollIntoView?.({block: "nearest"});
+      return;
+    }
+    const opener = document.activeElement;
+    checking(true);
+    return openVisitLocation(detail, {target: key, date: plan.date, population: "patients", staff: null, ...patientFilter()}, {
+      map, edit: fn => drawing?.edit(fn) ?? false, current: live, show: point => drawing?.draw(key, point, plan),
+      close: () => {
+        screen.restarted();
+        if (!drawing) {
+          screen.clearResult(true); say("もう一度ルートを計算してください。"); make.focus(); return;
+        }
+        drawing.edit(null); drawing.draw("", null, plan); detail.replaceChildren();
+        checking(false);
+        (result.contains(opener) ? opener : output).focus();
+      },
+      failed: (error, saving) => {
+        const text = routeFailure(error, {...SUGGEST_ERRORS, ...(saving ? PLACE_SAVE : PLACE_READ),
+          version_conflict: "訪問先の情報が変わりました。再計算して位置を確認してください。"});
+        if (routeRevoked(error)) screen.reset();
+        else if (saving || error.code === "version_conflict") stale();
+        say(text);
+      },
+      saved: message => {screen.restarted(); stale(); say(message + "入力した条件で再計算してください。");}
+    });
+  }
+  function clear() {
+    drawing?.clear(); drawing = null; map.replaceChildren(); result.replaceChildren();
+  }
+  return {clear, conceal() {
+    const placing = detail.querySelector("form"), reporting = confirmation.conceal?.();
+    if (!placing && !reporting) return false;
+    clear();
+    if (placing) detail.querySelector(".map-pick")?.remove();
+    if (!reporting) confirmation.replaceChildren();
+    if (!placing) output.replaceChildren(confirmation);
+    return true;
+  }};
+}
+
+function pharmacyRouteSuggestions(box, {date, staff, roads, current, restarted}) {
+  const people = routePharmacists();
   if (!people.length) {
     box.append(el("p", "在籍中の薬剤師がいません。職員の資格と在籍状況を確認してください。", "state-note"));
     return null;
@@ -243,34 +333,18 @@ function pharmacyRouteSuggestions(box, {date, staff, current, restarted}) {
   const progress = el("p", null, "map-status", {role: "status"});
   const output = el("div", null, "suggest-output", {tabIndex: -1}), editor = el("div");
   box.append(top, status, inputs, progress, output, editor, history);
-  let generation = 0, calculation = 0, drawing = null, lastPlan = null, substitute = null, make = null, concealPlan = null;
+  let generation = 0, calculation = 0, drawing = null, lastPlan = null, substitute = null, make = null;
   const fields = [person, day, lead, minutes, buffer];
   let applied;
   const reload = () => changeScheduleDay(day.value);
-  const failure = error => ({
-    project_not_allowed: "表示できる患者の範囲が変わりました。画面を読み直してください。",
-    version_conflict: "予定や担当が変わったか、同じ患者に別の予定があります。候補を更新して確認してください。",
-    not_qualified: "操作者と担当薬剤師の資格・在籍状況を確認してください。",
-    route_unavailable: "薬局の位置と道路データを確認してください。位置の登録後は、直線距離でも概算できます。",
-    route_failed: "ルートを計算できませんでした。対象を減らして再計算してください。",
-    payload_too_large: "訪問件数が多すぎます。対象を絞ってください。",
-    bad_request: "日付、稼働時間、出発・帰着時刻、休憩の開始と終了を確認してください。"
-  }[error.code] || error.message);
   function clearResult(keepOrder = false) {
-    calculation++; drawing?.clear(); drawing = concealPlan = null; output.replaceChildren(); editor.hidden = editor.inert = false;
+    calculation++; drawing?.clear(); drawing = null; output.replaceChildren(); editor.hidden = editor.inert = false;
     if (make) make.disabled = false;
     if (!keepOrder) {editor.replaceChildren(); lastPlan = null;}
-    if (keepOrder) progress.textContent = "順番または対象を変更しました。再計算してください。";
-    else progress.textContent = "";
+    progress.textContent = keepOrder ? "順番または対象を変更しました。再計算してください。" : "";
   }
   function reset() {
     generation++; clearResult(); inputs.replaceChildren(); history.replaceChildren(); status.textContent = "";
-  }
-  // The page is hidden: erase the map and the proposal, keep every input. A read in flight is answered to nobody.
-  function conceal() {
-    if (!concealPlan?.()) clearResult(editor.children.length > 0);
-    progress.textContent = "";
-    if (!inputs.children.length) {generation++; status.textContent = "「候補を更新」を押して読み直してください。";}
   }
   function selectDay(value, id, alternate = null) {
     return leaveEditors(inputs, () => {
@@ -288,10 +362,10 @@ function pharmacyRouteSuggestions(box, {date, staff, current, restarted}) {
     if (moved === false && current() && before === applied) fields.forEach((field, i) => {field.value = before[i];});
   }
   async function load() {
+    restarted();
     applied = fields.map(field => field.value);
     reset();
     if (!current() || !top.reportValidity()) return;
-    restarted();
     const token = generation, active = () => current() && token === generation;
     const params = {module: "pharmacy", date: day.value, staff: Number(person.value), ...patientFilter(),
       minutes: minutes.valueAsNumber, buffer: buffer.valueAsNumber, lead_days: lead.valueAsNumber};
@@ -299,11 +373,11 @@ function pharmacyRouteSuggestions(box, {date, staff, current, restarted}) {
     try {
       const data = await hcPost("route.candidates", params, {quiet: true});
       if (!active()) return;
-      if (data.staff_id !== params.staff || data.date !== params.date) throw new Error("候補を更新してください。");
+      if (data.staff_id !== params.staff || data.date !== params.date) throw Object.assign(new Error(), {code: "version_conflict"});
       status.textContent = [scopeLabel(), data.work_start + "〜" + data.work_end, "1日" + data.target + "件が目安",
         "薬切れ見込みの" + params.lead_days + "日前を優先", "予備" + params.buffer + "分／件"].join(" ・ ");
       present(data, params, active);
-    } catch (error) {if (active()) status.textContent = failure(error);}
+    } catch (error) {if (active()) status.textContent = routeFailure(error, SUGGEST_ERRORS);}
   }
   function present(data, params, active) {
     const list = routeCandidatesList(data, selectDay, substitute);
@@ -311,6 +385,7 @@ function pharmacyRouteSuggestions(box, {date, staff, current, restarted}) {
     const from = pickList([["", "薬局"]]);
     if (data.previous) from.append(el("option", "直前の訪問先 ・ " + patientRef(data.previous)[1], "", {value: String(data.previous.visit_id)}));
     const timing = routeTiming(), mode = pickList([["roads", "地域の道路で計算"], ["estimate", "直線距離で概算"]]);
+    mode.value = roads ? "roads" : "estimate";
     const travel = el("p", null, "hc-quiet");
     const updateTravel = () => {travel.textContent = mode.value === "estimate" ?
       "直線距離を時速30km、別の地点への移動は最短5分で概算します。実際の道路や渋滞は反映しません。" :
@@ -318,7 +393,7 @@ function pharmacyRouteSuggestions(box, {date, staff, current, restarted}) {
     updateTravel(); mode.onchange = updateTravel;
     make = el("button", "ルートを提案", "button button-primary", {type: "submit"});
     let urgent = 0;
-    const invalidate = () => clearResult();
+    const invalidate = () => {make.disabled = false; clearResult();};
     const activities = routeActivityPicker(data, invalidate);
     const picker = !substitute && routeUrgentPicker(patient => {
       prioritizeRouteVisit(list.checks, patient, urgent);
@@ -346,77 +421,20 @@ function pharmacyRouteSuggestions(box, {date, staff, current, restarted}) {
     controls.oninput = controls.onchange = invalidate;
     controls.onsubmit = event => {event.preventDefault(); return calculate();};
     // Keep the candidate, urgent visit, activity and meeting inputs mounted while a point is checked.
-    function showMap(plan, previous, request, live) {
-      const map = el("div", null, "map-drawing"), result = el("div", null, "route-result");
-      const detail = el("div", null, "map-place-wrap"), confirmation = routeConfirmation(plan, request, substitute, reload);
-      const heading = longDay(plan.date) + "　" + staffLabel(plan.staff_id);
-      output.append(el("h4", heading), el("p", [plan.from_previous ? "直前の訪問先から出発" : "薬局から出発",
-        plan.mode === "estimate" ? "直線距離からの概算" : "地域の道路で試算"].join(" ・ "), "hc-quiet"),
-        el("div", null, "map-split", map, el("div", null, "map-side", detail, result)), confirmation);
-      routeTable(result, plan, highlight, previous);
-      drawing = visitDrawing(map, plan.map, highlight);
-      drawing.draw("", null, plan);
-      let erased = false;
-      const erase = () => {
-        drawing?.clear(); drawing = null; erased = true;
-        map.replaceChildren(); result.replaceChildren();
-      };
-      concealPlan = () => {
-        // An unsaved place, or a review in progress, keeps its own controls and loses the plan around them.
-        const placing = detail.querySelector("form"), reporting = confirmation.conceal?.();
-        if (!placing && !reporting) return false;
-        erase();
-        // No map comes back for this editor, so it stops offering to point at one. Coordinates can still be typed.
-        [...placing?.children || []].find(node => node.type === "button" && !node.classList.contains("map-candidate"))?.remove();
-        if (!reporting) confirmation.replaceChildren();
-        if (!placing) output.replaceChildren(confirmation);
-        return true;
-      };
-      async function highlight(key) {
-        if (!live() || result.hidden) return;
-        const item = plan.map.items.find(item => item.key === key);
-        if (!item || item.position) {
-          drawing.draw(key, null, plan);
-          map.scrollIntoView?.({block: "nearest"});
-          return;
-        }
-        const opener = document.activeElement;
-        result.hidden = confirmation.hidden = editor.hidden = make.disabled = true;
-        const close = () => {
-          restarted();
-          if (erased) {clearResult(true); progress.textContent = "もう一度ルートを計算してください。"; make.focus(); return;}
-          drawing.edit(null); drawing.draw("", null, plan); detail.replaceChildren();
-          result.hidden = confirmation.hidden = editor.hidden = make.disabled = false;
-          (result.contains(opener) ? opener : output).focus();
-        };
-        const failed = error => {
-          restarted();
-          if (["project_not_allowed", "not_qualified", "actor_required"].includes(error.code)) reset();
-          else if (["version_conflict", "outcome_unknown"].includes(error.code)) {invalidate(); make.focus();}
-          else close();
-          progress.textContent = error.code === "version_conflict" ? "訪問先の情報が変わりました。再計算して位置を確認してください。"
-            : error.code === "bad_request" ? "訪問先の住所と位置を確認してください。" : failure(error);
-        };
-        const query = {target: key, date: plan.date, population: "patients", staff: null, ...patientFilter()};
-        try {
-          await openVisitLocation(detail, query, {
-            current: live, close, failed,
-            preview: point => drawing?.draw(key, point, plan),
-            picking: fn => {drawing?.edit(fn); if (fn) map.scrollIntoView?.({block: "nearest"});},
-            saved: message => {
-              restarted();
-              invalidate();
-              progress.textContent = message + "入力した条件で再計算してください。";
-              make.focus();
-            }
-          });
-        } catch (error) {if (live()) failed(error);}
-      }
+    function stale() {invalidate(); make.focus();}
+    // The input is unchanged, so a plan that can no longer be saved is offered again as it was asked for.
+    function retry(text, label, run) {
+      const again = mapAction(label, run);
+      clearResult(true);
+      progress.textContent = "";
+      output.append(el("p", text, "state-note", {role: "alert"}), el("div", null, "map-buttons", again));
+      again.focus();
     }
-    async function calculate(extra = {}) {
-      if (!active() || make.disabled || !activities.ready() || !controls.reportValidity()) return;
+    const say = text => {progress.textContent = text;};
+    const screen = {output, editor, make, stale, retry, reset, say, restarted, clearResult};
+    function draft() {
       const request = {...params, flexible: flexible.checked, patient_ids: [], unassigned_ids: [],
-        options: {mode: mode.value, ...timing.values(), ...extra}, ...(picker ? picker.values() : {})};
+        options: {mode: mode.value, ...timing.values()}, ...(picker ? picker.values() : {})};
       if (substitute) {
         request.patient_ids.push(substitute.row.patient_id);
         request.substitute_for = substitute.primary;
@@ -429,29 +447,44 @@ function pharmacyRouteSuggestions(box, {date, staff, current, restarted}) {
       }
       if (from.value) request.from_visit = Number(from.value);
       request.activities = activities.values();
-      const previous = lastPlan;
-      clearResult(Boolean(extra.order));
-      const token = calculation, live = () => active() && token === calculation;
+      return request;
+    }
+    function rejected(error, request) {
+      const text = routeFailure(error, SUGGEST_ERRORS);
+      if (routeRevoked(error)) {reset(); status.textContent = text; return;}
+      if (error.code === "urgent_already_booked") {
+        retry(text, "その患者の訪問予定を開く", () => setScreen("patients", {patient: request.urgent_patient_id, tab: "visits"}));
+        return;
+      }
+      // An order belongs to the appointments it was made from.
+      if (error.code === "version_conflict") clearResult();
+      say(text);
+    }
+    async function calculate(extra = {}) {
+      if (!active() || make.disabled || !activities.ready() || !controls.reportValidity()) return;
       restarted();
+      const request = draft(), previous = lastPlan;
+      Object.assign(request.options, extra);
+      clearResult(true);
+      const token = calculation, live = () => active() && token === calculation;
       make.disabled = true; editor.inert = true;
-      progress.textContent = "訪問順、移動と待ち時間を計算しています…";
+      say("訪問順、移動と待ち時間を計算しています…");
       try {
-        const plan = await hcPost("route.suggest", request, {quiet: true});
+        const plan = await requestRoute("route.suggest", request, live, say);
         if (!live()) return;
-        if (plan.date !== params.date || plan.staff_id !== params.staff) throw new Error("提案の訪問日と担当を再確認してください。");
-        showMap(plan, previous, request, live);
+        make.disabled = editor.inert = false;
+        if (plan.date !== params.date || plan.staff_id !== params.staff) throw Object.assign(new Error(), {code: "version_conflict"});
+        drawing = routeDraftView(plan, {previous, request, substitute, live, reload,
+          again: () => calculate(extra)}, screen);
         editor.replaceChildren();
         if (plan.choices.length) editor.append(routeOrderEditor(plan, request.options, calculate, () => clearResult(true)));
         lastPlan = plan;
-        progress.textContent = plan.placed + "件を配置しました。まだ訪問予定には反映していません。";
+        say(plan.placed + "件を配置しました。まだ訪問予定には反映していません。");
         output.focus({preventScroll: true}); output.scrollIntoView?.({block: "start"});
       } catch (error) {
         if (!live()) return;
-        drawing?.clear(); drawing = null; output.replaceChildren();
-        progress.textContent = failure(error);
-        if (["project_not_allowed", "not_qualified", "actor_required"].includes(error.code)) {reset(); status.textContent = failure(error);}
-      } finally {
-        if (live()) {make.disabled = false; editor.inert = false;}
+        make.disabled = editor.inert = false;
+        rejected(error, request);
       }
     }
   }
@@ -459,5 +492,9 @@ function pharmacyRouteSuggestions(box, {date, staff, current, restarted}) {
   top.oninput = () => {if (!editingControls(inputs).length) reset();};
   top.onchange = refreshCriteria;
   load();
-  return {dispose: reset, conceal};
+  return {dispose: reset, conceal() {
+    if (!drawing?.conceal()) clearResult(editor.children.length > 0);
+    progress.textContent = "";
+    if (!inputs.children.length) {generation++; status.textContent = "「候補を更新」を押して読み直してください。";}
+  }};
 }

@@ -547,6 +547,8 @@ async function checkTodayScreen() {
     && todayText.indexOf("理由:") < todayText.indexOf("経過:")
     && todayText.indexOf("経過:") < todayText.indexOf("状態:"), "work item fields keep their shared order");
   // Patients whose fetch is incomplete are listed apart with the patient list's fetch label, never as zero.
+  const uncountedRooms = page.querySelector(".today-uncounted").querySelector("details");
+  uncountedRooms.open = true; uncountedRooms.ontoggle();
   assert.match(content(page), /MCSの投稿に未取得がある部屋 1件[\s\S]*確認項目の集計に含まれていない[\s\S]*合成 太郎[\s\S]*一部未取得（合成の理由）/);
   assert.equal(page.querySelector(".help-trigger").getAttribute("aria-label"), "MCSの確認項目の説明");
   const more = page.querySelectorAll("button").find(node => node.textContent === "さらに表示");
@@ -608,12 +610,15 @@ async function checkTodayScreen() {
     sandbox.api = async () => ({items: [], not_counted: sources});
     await run("showToday()");
     const old = page.querySelector(".hc-today");
+    const openRooms = () => {const rooms = page.querySelector(".today-uncounted").querySelector("details"); rooms.open = true; rooms.ontoggle();};
+    openRooms();
     const started = old.querySelectorAll(".uncounted-patient").length;
     assert.ok(started > 0 && started < sources.length);
     assert.match(content(old), /MCSの投稿に未取得がある部屋 119件/);
     old.isConnected = false;
     sandbox.api = async () => ({items: [], not_counted: sources.slice(0, 90)});
     await run("showToday()");
+    openRooms();
     while (idle.length) idle.shift()();
     assert.equal(old.querySelectorAll(".uncounted-patient").length, started);
     assert.equal(page.querySelectorAll(".uncounted-patient").length, 90);
@@ -627,7 +632,7 @@ async function checkTodayScreen() {
   // Without a resident staff session the write buttons do not appear, even when the ledger is on.
   run("hc.enabled = true");
   await run("showToday()");
-  assert.equal(byId("panel-view").querySelectorAll("button").filter(node => node.textContent === "確認した").length, 0);
+  assert.equal(byId("panel-view").querySelectorAll("button").filter(node => /^確認を記録/.test(node.textContent)).length, 0);
   // In a resident staff session, marks that cannot be read are said so; marks that were read disable their button.
   residentSession();
   let marksFail = true;
@@ -666,7 +671,7 @@ async function checkTodayScreen() {
   releaseMarks(); await showing;
   assert.equal(earlyList.querySelector(".work-item-head"), earlyName);
   assert.equal(document.activeElement, earlyName);
-  const buttons = byId("panel-view").querySelectorAll("button").filter(node => /確認した|^確認済み$/.test(node.textContent));
+  const buttons = byId("panel-view").querySelectorAll("button").filter(node => /^確認を記録|^確認済み$/.test(node.textContent));
   assert.deepEqual(buttons.map(node => [node.textContent, node.disabled]), [["確認済み", true]]);
   assert.doesNotMatch(content(byId("panel-view")), /取得できませんでした/);
   // A priority change (a due date passing) moves last_seen_at but not opened_at: the mark still counts.
@@ -675,7 +680,7 @@ async function checkTodayScreen() {
     : kind === "ops/round.marks" ? {items: []}
     : {items: [{item_id: item.item_id, action: "confirmed", marked_at: item.last_seen_at + 60}]};
   await run("showToday()");
-  const kept = byId("panel-view").querySelectorAll("button").filter(node => /確認した|^確認済み$/.test(node.textContent));
+  const kept = byId("panel-view").querySelectorAll("button").filter(node => /^確認を記録|^確認済み$/.test(node.textContent));
   assert.deepEqual(kept.map(node => [node.textContent, node.disabled]), [["確認済み", true]]);
   // The item id survives a close and reopen: a mark made before the latest reopen leaves the button usable.
   const reopened = {...item, last_seen_at: item.last_seen_at + 3600, opened_at: item.opened_at + 3600};
@@ -683,8 +688,8 @@ async function checkTodayScreen() {
     : kind === "ops/round.marks" ? {items: []}
     : {items: [{item_id: item.item_id, action: "confirmed", marked_at: item.last_seen_at + 60}]};
   await run("showToday()");
-  const again = byId("panel-view").querySelectorAll("button").filter(node => /確認した|^確認済み$/.test(node.textContent));
-  assert.deepEqual(again.map(node => [node.textContent, node.disabled]), [["確認した", false]]);
+  const again = byId("panel-view").querySelectorAll("button").filter(node => /^確認を記録|^確認済み$/.test(node.textContent));
+  assert.deepEqual(again.map(node => [node.textContent, node.disabled]), [["確認を記録…", false]]);
   const closingMenu = byId("panel-view").querySelector(".today-toolbar").querySelector(".board-options");
   const closingDetails = closingMenu.querySelector(".today-history");
   closingMenu.open = true;
@@ -721,7 +726,7 @@ async function checkTodayScreen() {
   assert.match(content(round), /合成本文/);
   assert.equal(round.children.at(-1).className, "round-actions");
   // A browser supplies a NodeList. It can be iterated but does not implement Array#map.
-  const confirmOne = button(round, "確認した");
+  const confirmOne = button(round, "確認を記録");
   const beforeReview = sandbox.reviewAction;
   const original = round.querySelector(".post-original");
   assert.ok(!original.open, "the round opens with its original folded");
@@ -768,13 +773,13 @@ async function checkTodayScreen() {
     return regular(kind, params);
   };
   round.querySelector(".post-original").open = true;
-  await button(round, "確認した").onclick(); await tick();
+  await button(round, "確認を記録").onclick(); await tick();
   assert.match(content(round), /確認する返信 · #101[\s\S]*元の投稿 · #700/);
   await button(round, "以前の返信を表示").onclick();
   assert.match(content(round), /合成の返信701[\s\S]*合成の返信707/);
   assert.doesNotMatch(content(round), /合成の返信101/);
   round.querySelector(".post-original").open = true;
-  await button(round, "確認した").onclick(); await tick();
+  await button(round, "確認を記録").onclick(); await tick();
   assert.match(content(round), /残り 0 件[\s\S]*今回の巡回で2件を記録しました/);
   assert.doesNotMatch(content(round), /1\/0/);
   assert.ok(content(round.querySelector(".round-last")).includes("#101"));
@@ -819,7 +824,7 @@ async function checkDelayedLoopAdoption(loop) {
     assert.equal(run("state.project"), 1);
     assert.equal(requestForm().title.value, "合成の訪問確認", "the later choice owns the form");
     sandbox.reviewAction = async () => "合成の理由";
-    for (const label of ["確認した", "MCSの外で対応済み"]) {
+    for (const label of ["確認を記録…", "MCSの外で対応済み"]) {
       const [adopt] = await begin();
       let finish;
       sandbox.runOpsCommand = () => new Promise(resolve => {finish = resolve;});

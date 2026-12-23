@@ -44,7 +44,7 @@ const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記�
   disk_full: "保存する場所の空きが足りません。いらないファイルを減らしてからやり直してください。",
   unknown_setting: "その設定はありません。",
   module_disabled: "その設定の機能はいま使われていません。",
-  resident_required: "この設定は、事業所の画面からしか変えられません。",
+  resident_required: "この画面では、この設定を変更できません。職員認証付きのケアボードを開いて変更するか、管理者に依頼してください。",
   reason_required: "理由を入力してください。",
   project_not_allowed: "この患者を見る権限がありません。必要なら管理者に担当の追加を依頼してください。",
   bad_request: "この操作は受け付けられませんでした。画面を読み直してから、もう一度やり直してください。", bad_scope: "この範囲は選べません。",
@@ -63,11 +63,19 @@ const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記�
   batch_revert_not_allowed: "このまとめ操作は元に戻せません。",
   batch_nothing_to_revert: "元に戻せる訪問予定が残っていません。読み直して確かめてください。",
   route_unavailable: "訪問ルートの設定を確認してください。", route_failed: "端末内で計算を完了できませんでした。訪問先を絞るか、移動時間を手入力してください。",
+  route_busy: "ほかのルートを計算中です。少し待ってから、もう一度押してください。",
+  route_timeout: "道路の計算が時間内に終わりませんでした。もう一度押すと、続きから計算します。",
+  route_plan_expired: "案の出発時刻を過ぎました。入力した条件はそのままで、もう一度計算してください。",
+  urgent_already_booked: "この患者には、この日の訪問予定がすでにあります。その予定の担当か時刻を変えてください。",
+  payload_too_large: "対象の件数が多すぎます。職員か患者の範囲を絞ってください。",
   too_many_stops: "1日の訪問が多すぎてルートを作れません。職員ごとに分けてください。",
   keyperson_required: "優先連絡先がキーパーソンの患者では、連絡の順が1番の人に電話番号が要ります。先にキーパーソンを登録するか、優先連絡先を変えてください。",
   allergy_rows_exist: "この種類に登録があります。「確認してなし」は保存していません。最新の内容を読み直してください。",
   too_many_keypersons: "キーパーソンは1人の患者につき10人までです。",
   output_unknown: "この帳票・形式・項目の組は出力できません。", output_unencodable: "選んだ文字コードでは表せない字があります。UTF-8を選ぶか、字を確かめてください。"};
+// These POSTs look something up, or end the session: nothing the navigation counts is changed by them.
+const COUNTS_KEPT = new Set(["session.signout", "route.map", "route.location", "route.background", "route.plan",
+  "route.candidates", "route.suggest", "visit-proposal.preview", "pharmacy/adopted-drug.preview", "pharmacy/usage-preset.preview"]);
 // A write whose outcome csrfPost cannot know is outcome_unknown: it may have been stored.
 async function hcPost(op, body, {quiet = false, verify = null} = {}) {
   const upload = op === "file.upload", view = hc.view, actor = hc.actor;
@@ -90,8 +98,8 @@ async function hcPost(op, body, {quiet = false, verify = null} = {}) {
   if (!quiet && view === hc.view && actor === hc.actor && !closingSession) {
     showNotice(warningText(data.record, data.warnings || []));
   }
-  // Fetching background roads is a read-only POST. Panning must not supersede pending counts.
-  if (op !== "session.signout" && op !== "route.background") navBadgesStale();
+  // Panning a map or trying another route must not supersede pending counts either.
+  if (!COUNTS_KEPT.has(op)) navBadgesStale();
   return data;
 }
 // A saved write that overlaps a staff member's other plans is kept, and says so at the top of the screen: the form that
@@ -233,7 +241,7 @@ function recordActions(label, reload, refreshScope = null) {
         }
       }
       const {op, body, review, saved, warning, failure, onResult} = request;
-      const choice = await reviewAction(review);
+      const choice = await reviewAction({...review, owner: box});
       if (!choice || !box.isConnected || actor !== hc.actor) return;
       controls.disabled = true;
       message.textContent = request.progress || "保存しています…";
@@ -410,6 +418,9 @@ function hcScreen() {
   // Navigation closes the drawer. A later paint of this screen must not
   // interrupt a search that the reader has opened in the meantime.
   shell.openList(false);
+  return hcTurn();
+}
+function hcTurn() {
   const turn = ++hc.view;
   hc.patientIdentity = null;
   return () => turn === hc.view;
@@ -1086,7 +1097,9 @@ async function drawPatient(patientId, tab, current, section = "", listed = null,
     primary,
     tab === "profile" ? loadProfileFields() : null,
   ]);
-  if (!current()) return;
+  if (current()) return drawPatientData(data, {patientId, tab, current, section, schema, pending, fullSheet});
+}
+async function drawPatientData(data, {patientId, tab, current, section = "", schema = null, pending = null, fullSheet = false}) {
   if (data.patient?.patient_id !== patientId) return invalidatePatient();
   if (data.clinical_restricted) {
     if (tab === "sheet") return drawPatient(patientId, "edit", current);
@@ -1391,9 +1404,15 @@ function historyCard(patientId, current) {
   return card(title, [box], {actions: [button]});
 }
 
+// The same patient, reader and range as when a read of the sheet started.
+function patientReader(patientId, current) {
+  const {actor, scope, scopeResolved, user} = hc;
+  return () => current() && !closingSession && hc.patient === patientId &&
+    actor === hc.actor && user === hc.user && scope === hc.scope && scopeResolved === hc.scopeResolved;
+}
 async function drawSheet(data, current, pending, full) {
   const {patient, sheet_revision: revision} = data;
-  const id = patient.patient_id, {actor, scope, scopeResolved, user} = hc;
+  const id = patient.patient_id, sameReader = patientReader(id, current);
   if (!full && (!revision || !Number.isSafeInteger(patient.version))) return invalidatePatient();
   const layout = sheetOverview(data, current);
   const {grid} = layout;
@@ -1403,8 +1422,7 @@ async function drawSheet(data, current, pending, full) {
   const loading = el("div", null, "sheet-loading card");
   const sections = hc.modules.pharmacy?.sheet ? "訪問・処方・書類" : "訪問・担当・書類";
   layout.overview.append(loading);
-  const active = () => current() && grid.isConnected && !closingSession && hc.patient === id &&
-    actor === hc.actor && user === hc.user && scope === hc.scope && scopeResolved === hc.scopeResolved;
+  const active = () => grid.isConnected && sameReader();
   async function read() {
     if (!active()) return;
     if (loading.contains(document.activeElement)) $("patient-name").focus({preventScroll: true});
@@ -1457,38 +1475,46 @@ function restoreSheetDetails(root, state) {
   }
 }
 function sheetStamp(patientId, current) {
-  const readAt = Date.now();
-  const stamp = el("p", null, "hc-quiet sheet-stamp"), failed = el("span", null, "", {role: "status"});
+  const readAt = Date.now(), sameReader = patientReader(patientId, current);
+  const active = () => stamp.isConnected && sameReader();
+  const stamp = el("p", null, "hc-quiet sheet-stamp"), status = el("span", null, "", {role: "status"});
+  const again = el("button", "読み直す", "text-button", {type: "button"});
   let reading = false;
-  stamp.reread = async ({automatic = false} = {}) => {
-    const live = () => current() && stamp.isConnected && hc.patient === patientId && !(automatic && sheetInUse());
-    if (reading || !live()) return;
-    // The reconnect reads the screen again by itself once the server answers.
+  async function read({automatic = false} = {}) {
+    if (reading || !active()) return;
+    if (!scopeAllowsPatient(patientId)) return invalidatePatient();
+    if (automatic && sheetInUse()) return;
     if (automatic && connection.lost) {connection.missedRead = true; return;}
     reading = true;
-    failed.textContent = "";
-    let answer = null;
-    try {answer = await patientApi("hc/sheet", scopeParams({patient: patientId}));}
-    catch (error) {
-      if (!live()) return;
-      if (error?.code === "connection_failed" || error?.name === "TimeoutError" || error?.status >= 500) {
-        failed.textContent = "読み直せませんでした。前に読み込んだ内容を表示しています。";
-        return;
-      }
-      // Any other answer is a refusal: the ordinary read below takes the sheet away and says why.
-    } finally {reading = false;}
-    if (!live()) return;
-    const top = scroller().scrollTop, sections = sheetDetailsState(stamp.closest(".hc-sheet") || stamp);
-    showHcPatient(patientId, "sheet", "", () => {
-      const sheet = hc.page?.querySelector(".hc-sheet");
-      if (sheet) restoreSheetDetails(sheet, sections);
-      scroller().scrollTop = top;
-    }, answer);
-  };
-  const again = el("button", "読み直す", "text-button");
-  bindReadButton(again, () => stamp.reread());
+    again.setAttribute("aria-disabled", "true");
+    status.textContent = "最新の内容を読み込んでいます…";
+    let data;
+    try {
+      // The new sheet reads its MCS part from the generation it adopts, so find out about a newer one first.
+      [data] = await Promise.all([patientApi("hc/sheet", scopeParams({patient: patientId})), checkSnapshotGeneration()]);
+    } catch (error) {
+      if (!active()) return;
+      if (patientScopeDenied(error) || [401, 403, 404].includes(error.status)) return invalidatePatient();
+      status.textContent = automatic ? "読み直せませんでした。前に読み込んだ内容を表示しています。"
+        : "最新の内容を読み込めませんでした。前に読み込んだ内容を表示しています。";
+      throw error;
+    } finally {
+      reading = false;
+      again.removeAttribute("aria-disabled");
+    }
+    if (!active()) return;
+    // An entry or a decision started during the read keeps the sheet it belongs to.
+    if (automatic ? sheetInUse() : hasEditors(hc.page) || document.querySelector('dialog[open], [aria-modal="true"]')) {
+      status.textContent = "入力中または確認中のため、内容を更新していません。";
+      return;
+    }
+    return replaceSheet(data, patientId, stamp);
+  }
+  // The failure is already said beside the time; leaveEditors needs it thrown to keep protecting a draft.
+  stamp.reread = options => read(options).catch(() => {});
+  again.onclick = () => leaveEditors(hc.page, () => read()).catch(() => {});
   stamp.stale = () => Date.now() - readAt >= SHEET_STALE_MS;
-  stamp.append(el("span", `${fmt(readAt / 1000, {hour: "2-digit", minute: "2-digit"})} 時点の内容`), again, failed);
+  stamp.append(el("span", `${fmt(readAt / 1000, {hour: "2-digit", minute: "2-digit"})} 時点の内容`), status, again);
   return stamp;
 }
 // The same guard as a reconnect re-read, plus an open review: redrawing under it would drop its decision.
@@ -1497,6 +1523,23 @@ function sheetStamp(patientId, current) {
 const sheetInUse = () => Boolean(hasEditors(document.body) || pageDrafts.size ||
   document.querySelector('dialog[open], [aria-modal="true"]') || hc.page?.querySelector(".visit-changes") ||
   [...(hc.page?.querySelectorAll(".brief-item") || [])].some(item => item.dataset.page > 0));
+async function replaceSheet(data, patientId, stamp) {
+  const top = scroller().scrollTop, sections = sheetDetailsState(stamp.closest(".hc-sheet") || stamp);
+  const focused = stamp.contains(document.activeElement);
+  if (pendingSnapshotGeneration) {
+    invalidateNavBadges();
+    usePendingSnapshot();
+    refreshNavBadges();
+  }
+  startPatientReads({defer: false});
+  closeDetail();
+  await drawPatientData(data, {patientId, tab: "sheet", current: hcTurn(), fullSheet: true});
+  const sheet = hc.page?.querySelector(".hc-sheet");
+  if (!sheet || hc.patient !== patientId) return;
+  restoreSheetDetails(sheet, sections);
+  scroller().scrollTop = top;
+  if (focused) sheet.querySelector(".sheet-stamp").querySelector("button").focus({preventScroll: true});
+}
 document.addEventListener?.("visibilitychange", () => {
   if (document.hidden) return;
   const stamp = hc.page?.querySelector(".sheet-stamp");
@@ -1596,10 +1639,47 @@ function mcsCard(link, current, patientId, pending) {
   open.onclick = () => current() && openPatientRoom(patientId, link).catch(fail);
   const brief = el("div", null, "sheet-brief", el("p", "MCS の記録を読み込んでいます。", "state-note is-loading", {role: "status"}));
   sheetBrief(brief, link, current, patientId, pending);
+  const posts = latestPosts(link, current, patientId);
   const group = link.kind === "facility_group";
   const notice = group ? [el("p", `この MCS の部屋は${groupLabel(link.residents)}で共有しています。ほかの入居者についての投稿も含まれます。`, "state-note")] : [];
   if (link.on_hold) notice.push(el("p", "もう一方の部屋は患者を確認できないため、確認できた部屋の記録だけを表示します。", "state-note"));
-  return card(`MCS のやりとり · ${roomName(link)}${group ? `（${groupLabel(link.residents)}）` : ""}`, [...notice, brief], {wide: true, actions: [open]});
+  return card(`MCS のやりとり · ${roomName(link)}${group ? `（${groupLabel(link.residents)}）` : ""}`, [...notice, posts, brief], {wide: true, actions: [open]});
+}
+// The posts themselves, beside what was drawn from them. One page of the timeline carries up to 50 whole posts and is
+// a recorded view of the room, so it is read when the reader opens the section, not with every sheet.
+const LATEST_POSTS = 3;
+function latestPosts(link, current, patientId) {
+  const list = el("div", null, "sheet-posts-list");
+  const box = el("details", null, "sheet-posts", el("summary", `直近の投稿（${LATEST_POSTS}件まで）`), list);
+  const active = () => current() && box.isConnected;
+  let started = false;
+  async function read() {
+    list.replaceChildren(el("p", "投稿を読込中…", "state-note is-loading", {role: "status"}));
+    let timeline, problem = null;
+    try {
+      timeline = await readPatientRoom(linkedRoom(patientId, link));
+    } catch (error) {
+      if (active() && patientScopeDenied(error)) return invalidatePatient();
+      problem = error;
+    }
+    if (!active()) return;
+    if (!timeline) return list.replaceChildren(readProblem("直近の投稿を読み込めませんでした。", problem, read));
+    const rows = chronological(timeline.items).slice(-LATEST_POSTS).reverse();
+    list.replaceChildren(...rows.map(row => latestPost(row, () =>
+      active() && openLinkedMessage(row.project_id, row.message_id, {patient: patientId, room: link}).catch(fail))));
+    if (!rows.length) list.append(el("p", "保存済みの投稿はありません。", "hc-quiet"));
+  }
+  box.addEventListener("toggle", () => {
+    if (!box.open || started) return;
+    started = true;
+    return read();
+  });
+  return box;
+}
+function latestPost(row, open) {
+  const from = [row.sender_name || "投稿者未取得", roomSource(row)].filter(Boolean).join(" · ");
+  return el("button", null, "sheet-post", {type: "button", onclick: open},
+    el("span", `${postTime(row.posted_at_ts)}　${from}`, "hc-quiet"), postBody(row));
 }
 function readSheetBrief(patient, project, section, page) {
   return patientApi("hc/sheet-brief", scopeParams({patient, project, section, page})).catch(() => null);
@@ -1630,18 +1710,24 @@ async function sheetBrief(box, link, current, patientId, pending) {
     return;
   }
   const grid = el("div", null, "brief-grid");
-  // The visit panels share coverage for a single read. Signals have their own
-  // status. Keep room-specific warnings and any new notes on the page they concern.
-  const panels = data.sections.filter(section => section.key !== "signals");
-  const common = new Set(panels.length > 1 ? panels[0].notes?.filter(note =>
-    panels.every(section => section.notes?.includes(note))) : []);
+  // The panels come from one read and repeat its caveats (not fetched, not analysed). Say each once above them, and
+  // keep a warning that only one panel carries on that panel.
+  const seen = new Map();
+  for (const section of data.sections) {
+    const bare = !section.items.length && section.body == null;
+    const caveats = [...(section.head || []), ...(bare ? [section.empty] : [])].filter(line => /未(?:確認|取得|解析|完了)/.test(line || ""));
+    for (const line of new Set([...(section.notes || []), ...caveats])) seen.set(line, (seen.get(line) || 0) + 1);
+  }
+  const common = new Set([...seen].filter(([, times]) => times > 1).map(([line]) => line));
   box.replaceChildren();
   if (common.size) box.append(panelNotes(common));
   box.append(grid);
   // Posts open from the timeline: the sheet does not carry the chat's selected patient.
   const changes = data.since == null ? "直近7日の変化" : "前回の訪問からの変化";
   const unlinked = view => ({...view, title: view.key === "changes" ? changes : view.title,
-    notes: view.key === "signals" ? view.notes : view.notes?.filter(note => !common.has(note)),
+    head: view.head?.filter(line => !common.has(line)), notes: view.notes?.filter(line => !common.has(line)),
+    // The short form still tells an unread panel from an empty one.
+    empty: common.has(view.empty) ? "未確認" : view.empty,
     items: view.items.map(item => ({...item, message_id: null}))});
   for (const section of data.sections) {
     // Later pages come from the same snapshot route, counted from the same last visit.
@@ -3155,12 +3241,15 @@ async function restoreScreenFromHash({sameTab = false} = {}) {
   }
   return setScreen(screen, options);
 }
-function openPatientRoom(patient, room, target = "") {
+function linkedRoom(patient, room, target = "") {
   // Mirror the server's omission: a single room carries no project_ids key at all, so channelIds
   // can tell an omitted key apart from a corrupt one.
   const linked = {patient, target, project_id: room.project_id, kind: room.link_kind || room.kind};
   if (Object.hasOwn(room, "project_ids")) linked.project_ids = room.project_ids;
-  return openMcs(room.project_id, linked);
+  return linked;
+}
+function openPatientRoom(patient, room, target = "") {
+  return openMcs(room.project_id, linkedRoom(patient, room, target));
 }
 async function readPatientRoom(linked) {
   // This is a patient shortcut, not an independent MCS room selection. The link may have changed.
@@ -3342,6 +3431,10 @@ async function initHomecare() {
         await Promise.all([opening, choices]);
       } else await opening;
     }
+    // A ledger screen reads nothing that carries the collection status. The counts name the generation, so ask once
+    // now instead of leaving a failed collection unsaid until the first minute's check.
+    await pendingBadges?.done;
+    if (state.generation && !state.pipeline) await checkSnapshotGeneration();
   } catch (error) {
     if (closingSession) return;
     patientUnavailable("画面を開けませんでした", "「更新」で読み直してください。");

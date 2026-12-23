@@ -330,18 +330,8 @@ def plan(db, settings, visit_date, *, actor, staff_id=None, patient_scope="all",
                                patient_scope=patient_scope, fetch=fetch, allowed=allowed)
 
 
-def _compatibility_plan(db, settings, visit_date, *, actor, staff_id, patient_scope, fetch, allowed):
-    """The day's planned visits in driving order from the starting address and back, with arrival estimates.
-
-    A booked time is a window the route must meet. Visits without a usable address, and visits the route cannot
-    reach in their window, are listed apart, never guessed into the route. Jobs carry positions, not ledger IDs.
-    A restricted launch (``allowed``) plans only the visits of its own patients, so no other address is sent.
-    """
-    if settings is None:
-        raise ValueError("route_unavailable")
-    require_actor(db, actor)
-    if staff_id is not None and not positive(staff_id):
-        raise ValueError("bad_request")
+def _day_stops(db, visit_date, *, actor, staff_id, patient_scope, allowed):
+    """The day's routable visits grouped into stops, with the round visits that cannot be routed."""
     patients = homecare_links.compose_scope(homecare_links.in_scope_patient_ids(db, allowed),
                                             homecare_scope.visit_filter(db, patient_scope, actor=actor))
     day = [row for row in visits.for_day(db, visit_date)
@@ -372,22 +362,12 @@ def _compatibility_plan(db, settings, visit_date, *, actor, staff_id, patient_sc
         grouped.setdefault(key, []).append(row)
     if len(grouped) > MAX_STOPS:
         raise ValueError("too_many_stops")
-    # The request is recorded before the first address leaves this Mac: who asked, for which day and how
-    # many visits.  No address, name or patient ID.
-    with transaction(db):
-        audit(db, actor, "route.plan", actor, None, {"date": visit_date, "visits": len(day)})
-    if not day:
-        return {"date": visit_date, "stops": [], "unlocated": [], "unscheduled": [], **exclusions}
-    origin = geocode(settings.origin, fetch=fetch)
-    if origin is None:
-        raise ValueError("route_failed")
+    return day, members, skipped, exclusions, homes, grouped
+
+
+def _route_jobs(located):
+    """The optimizer's jobs, the stops behind them by job number, and the visits without a usable address."""
     jobs, unlocated, placed = [], [], []
-    located = _locate_stops(db, grouped, homes, fetch=fetch, allowed=allowed)
-    if allowed is not None:
-        # Check again just before the positions leave this Mac, with a short read and no write lock: a stop with
-        # a patient unlinked during the lookups is dropped from the plan, not sent and not listed (#1206).
-        inside = homecare_links.in_scope_patient_ids(db, allowed)
-        located = [item for item in located if all(row["patient_id"] in inside for row in item["rows"])]
     for item in located:
         point = item["point"]
         if point is None:
@@ -399,59 +379,104 @@ def _compatibility_plan(db, settings, visit_date, *, actor, staff_id, patient_sc
             booked = _seconds(item["start_time"])
             job["time_windows"] = [[max(0, booked - WINDOW_SECONDS), min(DAY_END, booked + WINDOW_SECONDS)]]
         jobs.append(job)
+    return placed, jobs, unlocated
+
+
+def _optimized_steps(settings, origin, jobs, fetch):
+    """Ask for one vehicle's order from the origin and back. Any other shape of answer is a failed route."""
+    vehicle = {"id": 1, "profile": "driving-car", "start": list(origin), "end": list(origin),
+               "time_window": [settings.depart, DAY_END]}
+    body = json.dumps({"jobs": jobs, "vehicles": [vehicle]}).encode()
+    request = urllib.request.Request(OPTIMIZE_URL, data=body, method="POST", headers={
+        "Authorization": settings.key, "Content-Type": "application/json", "Accept": "application/json"})
+    try:
+        result = fetch(request)
+        routes = result["routes"]
+        if not isinstance(routes, list) or len(routes) > 1:
+            raise ValueError("route_failed")
+        # A successful empty answer means no visit could be placed; they all count as unscheduled.
+        steps = routes[0]["steps"] if routes else []
+        if not isinstance(steps, list) or not all(isinstance(step, dict) for step in steps):
+            raise ValueError("route_failed")
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        raise ValueError("route_failed") from None
+    return steps
+
+
+def _timed_stops(steps, placed, depart):
+    """The stops in driving order, refusing any answer whose times do not hold."""
+    stops = []
+    positions = set()
+    previous_finish = depart
+    for step in steps:
+        kind = step.get("type")
+        if kind in ("start", "end"):
+            continue
+        position = step.get("id") if kind == "job" else None
+        waiting = step.get("waiting_time", 0)
+        arrival = step.get("arrival")
+        if type(position) is not int or not 1 <= position <= len(placed) or position in positions \
+                or type(arrival) is not int or type(waiting) is not int or waiting < 0 \
+                or not depart <= arrival <= DAY_END or arrival + waiting > DAY_END:
+            raise ValueError("route_failed")
+        positions.add(position)
+        item = placed[position - 1]
+        start = arrival + waiting
+        if start < previous_finish or start + item["service"] > DAY_END:
+            raise ValueError("route_failed")
+        previous_finish = start + item["service"]
+        if item["start_time"]:
+            booked = _seconds(item["start_time"])
+            if not max(0, booked - WINDOW_SECONDS) <= start <= min(DAY_END, booked + WINDOW_SECONDS):
+                raise ValueError("route_failed")
+        first = item["rows"][0]
+        facility = item["round"] or item.get("home")
+        multi = len({row["patient_id"] for row in item["rows"]}) > 1
+        shared = facility is not None and (item["round"] is not None or multi)
+        name = facility["facility_name"] if shared else first["patient_name"]
+        # Arriving early means waiting for the booked window, so the shown time is when the visit can start.
+        stops.append({"visit_id": first["visit_id"], "visit_ids": [row["visit_id"] for row in item["rows"]],
+                      "round_id": first.get("round_id"), "patient_name": name, "visits": len(item["rows"]),
+                      "patient_id": None if shared else first["patient_id"],
+                      "facility_id": None if facility is None else facility["facility_id"],
+                      "start_time": item["start_time"], "arrival": _clock(start),
+                      "travel_seconds": step.get("duration")})
+    return stops
+
+
+def _compatibility_plan(db, settings, visit_date, *, actor, staff_id, patient_scope, fetch, allowed):
+    """The day's planned visits in driving order from the starting address and back, with arrival estimates.
+
+    A booked time is a window the route must meet. Visits without a usable address, and visits the route cannot
+    reach in their window, are listed apart, never guessed into the route. Jobs carry positions, not ledger IDs.
+    A restricted launch (``allowed``) plans only the visits of its own patients, so no other address is sent.
+    """
+    if settings is None:
+        raise ValueError("route_unavailable")
+    require_actor(db, actor)
+    if staff_id is not None and not positive(staff_id):
+        raise ValueError("bad_request")
+    day, members, skipped, exclusions, homes, grouped = _day_stops(
+        db, visit_date, actor=actor, staff_id=staff_id, patient_scope=patient_scope, allowed=allowed)
+    # The request is recorded before the first address leaves this Mac: who asked, for which day and how
+    # many visits.  No address, name or patient ID.
+    with transaction(db):
+        audit(db, actor, "route.plan", actor, None, {"date": visit_date, "visits": len(day)})
+    if not day:
+        return {"date": visit_date, "stops": [], "unlocated": [], "unscheduled": [], **exclusions}
+    origin = geocode(settings.origin, fetch=fetch)
+    if origin is None:
+        raise ValueError("route_failed")
+    located = _locate_stops(db, grouped, homes, fetch=fetch, allowed=allowed)
+    if allowed is not None:
+        # Check again just before the positions leave this Mac, with a short read and no write lock: a stop with
+        # a patient unlinked during the lookups is dropped from the plan, not sent and not listed (#1206).
+        inside = homecare_links.in_scope_patient_ids(db, allowed)
+        located = [item for item in located if all(row["patient_id"] in inside for row in item["rows"])]
+    placed, jobs, unlocated = _route_jobs(located)
     stops, unscheduled = [], []
     if jobs:
-        vehicle = {"id": 1, "profile": "driving-car", "start": list(origin), "end": list(origin),
-                   "time_window": [settings.depart, DAY_END]}
-        body = json.dumps({"jobs": jobs, "vehicles": [vehicle]}).encode()
-        request = urllib.request.Request(OPTIMIZE_URL, data=body, method="POST", headers={
-            "Authorization": settings.key, "Content-Type": "application/json", "Accept": "application/json"})
-        try:
-            result = fetch(request)
-            routes = result["routes"]
-            if not isinstance(routes, list) or len(routes) > 1:
-                raise ValueError("route_failed")
-            # A successful empty answer means no visit could be placed; they all count as unscheduled.
-            steps = routes[0]["steps"] if routes else []
-            if not isinstance(steps, list) or not all(isinstance(step, dict) for step in steps):
-                raise ValueError("route_failed")
-        except (OSError, ValueError, KeyError, IndexError, TypeError):
-            raise ValueError("route_failed") from None
-        positions = set()
-        previous_finish = settings.depart
-        for step in steps:
-            kind = step.get("type")
-            if kind in ("start", "end"):
-                continue
-            position = step.get("id") if kind == "job" else None
-            waiting = step.get("waiting_time", 0)
-            arrival = step.get("arrival")
-            if type(position) is not int or not 1 <= position <= len(placed) or position in positions \
-                    or type(arrival) is not int or type(waiting) is not int or waiting < 0 \
-                    or not settings.depart <= arrival <= DAY_END or arrival + waiting > DAY_END:
-                raise ValueError("route_failed")
-            positions.add(position)
-            item = placed[position - 1]
-            start = arrival + waiting
-            if start < previous_finish or start + item["service"] > DAY_END:
-                raise ValueError("route_failed")
-            previous_finish = start + item["service"]
-            if item["start_time"]:
-                booked = _seconds(item["start_time"])
-                if not max(0, booked - WINDOW_SECONDS) <= start <= min(DAY_END, booked + WINDOW_SECONDS):
-                    raise ValueError("route_failed")
-            first = item["rows"][0]
-            facility = item["round"] or item.get("home")
-            multi = len({row["patient_id"] for row in item["rows"]}) > 1
-            shared = facility is not None and (item["round"] is not None or multi)
-            name = facility["facility_name"] if shared else first["patient_name"]
-            # Arriving early means waiting for the booked window, so the shown time is when the visit can start.
-            stops.append({"visit_id": first["visit_id"], "visit_ids": [row["visit_id"] for row in item["rows"]],
-                          "round_id": first.get("round_id"), "patient_name": name, "visits": len(item["rows"]),
-                          "patient_id": None if shared else first["patient_id"],
-                          "facility_id": None if facility is None else facility["facility_id"],
-                          "start_time": item["start_time"], "arrival": _clock(start),
-                          "travel_seconds": step.get("duration")})
+        stops = _timed_stops(_optimized_steps(settings, origin, jobs, fetch), placed, settings.depart)
         routed = {visit for stop in stops for visit in stop["visit_ids"]}
         unscheduled = [row["visit_id"] for item in placed for row in item["rows"] if row["visit_id"] not in routed]
     if allowed is not None and (jobs or skipped):

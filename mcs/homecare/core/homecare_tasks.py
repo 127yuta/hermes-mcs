@@ -49,6 +49,7 @@ PRIORITY_LABELS = {
     "high": "高",
     "urgent": "緊急",
 }
+_PRIORITY_SEVERITY = {"urgent": "urgent", "high": "important"}
 
 
 def _check_due(values, bad):
@@ -161,28 +162,29 @@ def overdue_fallback_recipients(db, *, now=None):
     ]
 
 
-def _emit_unassigned_overdue_tx(db, row, *, actor, today, now):
-    targets = [sid for sid in overdue_fallback_recipients(db, now=now) if sid != actor]
-    if not targets:
-        return []
+def _task_heading(row):
     prefix = f"【{row['patient_name']}】" if row["patient_name"] else ""
-    due_text = f"{row['due_date']}{' ' + row['due_time'] if row['due_time'] else ''}"
+    return f"{prefix}{row['title']}"
+
+
+def _emit_task_tx(db, row, actor, now, *, recipients, category, severity, title, summary, dedupe_key):
+    """Use the saved task's links and the time of the write for every notification in this transaction."""
     return notifications.emit_tx(
-        db,
-        recipients=targets,
-        category="task_overdue",
-        severity="urgent" if row["priority"] in ("urgent", "high") else "important",
-        title=f"期限超過（未割当）: {prefix}{row['title']}",
-        summary=f"期限 {due_text} を過ぎています。担当できる職員へ割り当ててください。",
-        entity_type="tenant_task",
-        entity_id=row["task_id"],
-        patient_id=row["patient_id"],
-        project_id=row["project_id"],
-        mcs_message_id=row["mcs_message_id"],
-        actor_staff_id=actor,
-        dedupe_key=f"task_overdue:{row['task_id']}:{today}",
-        created_at=now,
+        db, recipients=recipients, category=category, severity=severity, title=title, summary=summary,
+        entity_type="tenant_task", entity_id=row["task_id"], patient_id=row["patient_id"],
+        project_id=row["project_id"], mcs_message_id=row["mcs_message_id"], actor_staff_id=actor,
+        dedupe_key=dedupe_key, created_at=now,
     )
+
+
+def _emit_unassigned_overdue_tx(db, row, actor, now, *, recipients, today):
+    due_text = f"{row['due_date']}{' ' + row['due_time'] if row['due_time'] else ''}"
+    return _emit_task_tx(
+        db, row, actor, now, recipients=[sid for sid in recipients if sid != actor], category="task_overdue",
+        severity="urgent" if row["priority"] in ("urgent", "high") else "important",
+        title=f"期限超過（未割当）: {_task_heading(row)}",
+        summary=f"期限 {due_text} を過ぎています。担当できる職員へ割り当ててください。",
+        dedupe_key=f"task_overdue:{row['task_id']}:{today}")
 
 
 def sync_overdue_unassigned(db, *, today=None, now_hhmm=None):
@@ -214,27 +216,8 @@ def sync_overdue_unassigned(db, *, today=None, now_hhmm=None):
             (today, today, now_hhmm),
         ).fetchall()
         for row in rows:
-            targets = list(dict.fromkeys([*fallback, *(
-                [row["created_by"]] if row["created_by"] is not None else []
-            )]))
-            prefix = f"【{row['patient_name']}】" if row["patient_name"] else ""
-            due_text = f"{row['due_date']}{' ' + row['due_time'] if row['due_time'] else ''}"
-            created = notifications.emit_tx(
-                db,
-                recipients=targets,
-                category="task_overdue",
-                severity="urgent" if row["priority"] in ("urgent", "high") else "important",
-                title=f"期限超過（未割当）: {prefix}{row['title']}",
-                summary=f"期限 {due_text} を過ぎています。担当できる職員へ割り当ててください。",
-                entity_type="tenant_task",
-                entity_id=row["task_id"],
-                patient_id=row["patient_id"],
-                project_id=row["project_id"],
-                mcs_message_id=row["mcs_message_id"],
-                dedupe_key=f"task_overdue:{row['task_id']}:{today}",
-                created_at=now,
-            )
-            total += len(created)
+            targets = [*fallback, row["created_by"]]
+            total += len(_emit_unassigned_overdue_tx(db, row, None, now, recipients=targets, today=today))
     return total
 
 
@@ -329,21 +312,6 @@ def _task_for_update(db, task_id, allowed_projects, version):
     return row
 
 
-def _task_heading(row):
-    prefix = f"【{row['patient_name']}】" if row["patient_name"] else ""
-    return f"{prefix}{row['title']}"
-
-
-def _emit_task_tx(db, row, actor, now, *, recipients, category, severity, title, summary, dedupe_key):
-    """Use the saved task's links and the time of the write for every notification in this transaction."""
-    return notifications.emit_tx(
-        db, recipients=recipients, category=category, severity=severity, title=title, summary=summary,
-        entity_type="tenant_task", entity_id=row["task_id"], patient_id=row["patient_id"],
-        project_id=row["project_id"], mcs_message_id=row["mcs_message_id"], actor_staff_id=actor,
-        dedupe_key=dedupe_key, created_at=now,
-    )
-
-
 def create_tx(db, values, *, actor, allowed_projects=None):
     """Create a task assignment, cross-fill patient/MCS links, and notify recipients."""
     if not db.in_transaction:
@@ -430,72 +398,38 @@ def create_tx(db, values, *, actor, allowed_projects=None):
     })
 
     row = _fetch_row(db, task_id)
-    prefix = f"【{row['patient_name']}】" if row["patient_name"] else ""
+    heading = _task_heading(row)
     due_note = f"期限: {due_date}{' ' + due_time if due_time else ''} / " if due_date else ""
-    severity = "urgent" if priority == "urgent" else ("important" if priority == "high" else "normal")
+    severity = _PRIORITY_SEVERITY.get(priority, "normal")
     assign_nids = []
     if assignee is not None and assignee != actor:
-        assign_nids = notifications.emit_tx(
-            db,
-            recipients=[assignee],
-            category="task_assigned",
-            severity=severity,
-            title=f"タスク割当: {prefix}{title}",
+        assign_nids = _emit_task_tx(
+            db, row, actor, now, recipients=[assignee], category="task_assigned", severity=severity,
+            title=f"タスク割当: {heading}",
             summary=f"{due_note}依頼者: {row['creator_name']}（優先度: {PRIORITY_LABELS[priority]}）",
-            entity_type="tenant_task",
-            entity_id=task_id,
-            patient_id=patient_id,
-            project_id=project_id,
-            mcs_message_id=mcs_message_id,
-            actor_staff_id=actor,
-            dedupe_key=f"task_assign:{task_id}:v1:{assignee}",
-            created_at=now,
-        )
+            dedupe_key=f"task_assign:{task_id}:v1:{assignee}")
     elif assignee is None and priority in ("urgent", "high"):
-        others = [sid for sid in notifications.active_staff_ids(db) if sid != actor]
-        if others:
-            assign_nids = notifications.emit_tx(
-                db,
-                recipients=others,
-                category="task_assigned",
-                severity=severity,
-                title=f"未割当タスク（{PRIORITY_LABELS[priority]}）: {prefix}{title}",
-                summary=f"{due_note}依頼者: {row['creator_name']}。担当できる職員が引き受けてください。",
-                entity_type="tenant_task",
-                entity_id=task_id,
-                patient_id=patient_id,
-                project_id=project_id,
-                mcs_message_id=mcs_message_id,
-                actor_staff_id=actor,
-                dedupe_key=f"task_unassigned:{task_id}:v1",
-                created_at=now,
-            )
+        assign_nids = _emit_task_tx(
+            db, row, actor, now, recipients=[sid for sid in notifications.active_staff_ids(db) if sid != actor],
+            category="task_assigned", severity=severity,
+            title=f"未割当タスク（{PRIORITY_LABELS[priority]}）: {heading}",
+            summary=f"{due_note}依頼者: {row['creator_name']}。担当できる職員が引き受けてください。",
+            dedupe_key=f"task_unassigned:{task_id}:v1")
     assigned_recipients = notifications.delivered_recipients(db, assign_nids)
     if detail:
         detail_mentions = [
             sid for sid in notifications.resolve_text_mentions(db, detail, now=now)
             if sid != actor and sid not in assigned_recipients
         ]
-        if detail_mentions:
-            notifications.emit_tx(
-                db,
-                recipients=detail_mentions,
-                category="mention",
-                severity="urgent" if priority == "urgent" else "important",
-                title=f"タスクでメンション: {prefix}{title}",
-                summary=f"{row['creator_name']}: {detail}",
-                entity_type="tenant_task",
-                entity_id=task_id,
-                patient_id=patient_id,
-                project_id=project_id,
-                mcs_message_id=mcs_message_id,
-                actor_staff_id=actor,
-                dedupe_key=f"task_detail:{task_id}:v1:mention",
-                created_at=now,
-            )
+        _emit_task_tx(
+            db, row, actor, now, recipients=detail_mentions, category="mention",
+            severity="urgent" if priority == "urgent" else "important",
+            title=f"タスクでメンション: {heading}", summary=f"{row['creator_name']}: {detail}",
+            dedupe_key=f"task_detail:{task_id}:v1:mention")
     today, now_hhmm = _site_observation()
     if assignee is None and _is_overdue("open", due_date, due_time, today, now_hhmm):
-        _emit_unassigned_overdue_tx(db, row, actor=actor, today=today, now=now)
+        _emit_unassigned_overdue_tx(
+            db, row, actor, now, recipients=overdue_fallback_recipients(db, now=now), today=today)
     return _hydrate(
         db, [row], actor=actor, today=today, now_hhmm=now_hhmm, allowed_projects=allowed_projects)[0]
 
@@ -613,129 +547,67 @@ def update_tx(db, task_id, values, *, actor, allowed_projects=None, notification
 
     row = _fetch_row(db, task_id)
     actor_name = db.execute("SELECT name FROM staff WHERE staff_id=?", (actor,)).fetchone()["name"]
-    prefix = f"【{row['patient_name']}】" if row["patient_name"] else ""
-    severity = "urgent" if priority == "urgent" else ("important" if priority == "high" else "normal")
+    heading = _task_heading(row)
+    severity = _PRIORITY_SEVERITY.get(priority, "normal")
 
     reassign_nids = []
     if assignee is not None and assignee != before["assignee_staff_id"] and assignee != actor:
-        reassign_nids = notifications.emit_tx(
-            db,
-            recipients=[assignee],
-            category="task_assigned",
-            severity=severity,
-            title=f"タスク担当割当: {prefix}{title}",
+        reassign_nids = _emit_task_tx(
+            db, row, actor, now, recipients=[assignee], category="task_assigned", severity=severity,
+            title=f"タスク担当割当: {heading}",
             summary=f"{actor_name}が担当に設定しました（状態: {STATUS_LABELS[status]}）",
-            entity_type="tenant_task",
-            entity_id=task_id,
-            patient_id=row["patient_id"],
-            project_id=row["project_id"],
-            mcs_message_id=row["mcs_message_id"],
-            actor_staff_id=actor,
-            dedupe_key=f"task_assign:{task_id}:v{next_version}:{assignee}",
-            created_at=now,
-        )
+            dedupe_key=f"task_assign:{task_id}:v{next_version}:{assignee}")
     delivered_reassign = notifications.delivered_recipients(db, reassign_nids)
 
     prev_assignee = before["assignee_staff_id"]
     unassigned_notified = set()
     if prev_assignee is not None and assignee != prev_assignee and prev_assignee != actor:
         next_label = row["assignee_name"] or "未割当"
-        unassign_nids = notifications.emit_tx(
-            db,
-            recipients=[prev_assignee],
-            category="task_updated",
-            severity="normal",
-            title=f"タスク担当変更: {prefix}{title}",
+        unassign_nids = _emit_task_tx(
+            db, row, actor, now, recipients=[prev_assignee], category="task_updated", severity="normal",
+            title=f"タスク担当変更: {heading}",
             summary=f"{actor_name}が担当を{next_label}へ変更しました（状態: {STATUS_LABELS[status]}）",
-            entity_type="tenant_task",
-            entity_id=task_id,
-            patient_id=row["patient_id"],
-            project_id=row["project_id"],
-            mcs_message_id=row["mcs_message_id"],
-            actor_staff_id=actor,
-            dedupe_key=f"task_unassign:{task_id}:v{next_version}:{prev_assignee}",
-            created_at=now,
-        )
+            dedupe_key=f"task_unassign:{task_id}:v{next_version}:{prev_assignee}")
         unassigned_notified = notifications.delivered_recipients(db, unassign_nids)
 
-    added_mentions_set = set()
+    added_mentions = []
     if detail and detail != (before["detail"] or ""):
         old_mentions = set(notifications.resolve_text_mentions(db, before["detail"] or "", now=now, previous=True))
         added_mentions = [
             sid for sid in notifications.resolve_text_mentions(db, detail, now=now)
             if sid != actor and sid not in old_mentions and sid not in delivered_reassign
         ]
-        if added_mentions:
-            added_mentions_set.update(added_mentions)
-            notifications.emit_tx(
-                db,
-                recipients=added_mentions,
-                category="mention",
-                severity="urgent" if priority == "urgent" else "important",
-                title=f"タスクでメンション: {prefix}{title}",
-                summary=f"{actor_name}: {detail}",
-                entity_type="tenant_task",
-                entity_id=task_id,
-                patient_id=row["patient_id"],
-                project_id=row["project_id"],
-                mcs_message_id=row["mcs_message_id"],
-                actor_staff_id=actor,
-                dedupe_key=f"task_detail:{task_id}:v{next_version}:mention",
-                created_at=now,
-            )
+        _emit_task_tx(
+            db, row, actor, now, recipients=added_mentions, category="mention",
+            severity="urgent" if priority == "urgent" else "important",
+            title=f"タスクでメンション: {heading}", summary=f"{actor_name}: {detail}",
+            dedupe_key=f"task_detail:{task_id}:v{next_version}:mention")
 
     if status == "done" and before["status"] != "done":
-        done_recipients = list(dict.fromkeys(
-            sid for sid in (row["created_by"], assignee)
-            if sid is not None and sid != actor
-        ))
-        if done_recipients:
-            note_part = f" / メモ: {completion_note}" if completion_note else ""
-            notifications.emit_tx(
-                db,
-                recipients=done_recipients,
-                category="task_completed",
-                severity="info",
-                title=f"タスク完了: {prefix}{title}",
-                summary=f"{actor_name}が完了にしました{note_part}",
-                entity_type="tenant_task",
-                entity_id=task_id,
-                patient_id=row["patient_id"],
-                project_id=row["project_id"],
-                mcs_message_id=row["mcs_message_id"],
-                actor_staff_id=actor,
-                dedupe_key=f"task_done:{task_id}:v{next_version}",
-                created_at=now,
-            )
+        note_part = f" / メモ: {completion_note}" if completion_note else ""
+        _emit_task_tx(
+            db, row, actor, now,
+            recipients=[sid for sid in (row["created_by"], assignee) if sid is not None and sid != actor],
+            category="task_completed", severity="info", title=f"タスク完了: {heading}",
+            summary=f"{actor_name}が完了にしました{note_part}", dedupe_key=f"task_done:{task_id}:v{next_version}")
     elif (status != before["status"] or priority != before["priority"]
           or due_date != before["due_date"] or due_time != before["due_time"]):
         stakeholders = [
             sid for sid in (assignee, row["created_by"])
-            if sid is not None and sid != actor and sid not in added_mentions_set
+            if sid is not None and sid != actor and sid not in added_mentions
             and sid not in unassigned_notified
             and not (sid == assignee and assignee != before["assignee_staff_id"])
         ]
-        if stakeholders:
-            notifications.emit_tx(
-                db,
-                recipients=stakeholders,
-                category="task_updated",
-                severity=severity,
-                title=f"タスク更新: {prefix}{title}",
-                summary=f"{actor_name}が更新（状態: {STATUS_LABELS[status]} / 優先度: {PRIORITY_LABELS[priority]}）",
-                entity_type="tenant_task",
-                entity_id=task_id,
-                patient_id=row["patient_id"],
-                project_id=row["project_id"],
-                mcs_message_id=row["mcs_message_id"],
-                actor_staff_id=actor,
-                dedupe_key=f"task_update:{task_id}:v{next_version}",
-                created_at=now,
-            )
+        _emit_task_tx(
+            db, row, actor, now, recipients=stakeholders, category="task_updated", severity=severity,
+            title=f"タスク更新: {heading}",
+            summary=f"{actor_name}が更新（状態: {STATUS_LABELS[status]} / 優先度: {PRIORITY_LABELS[priority]}）",
+            dedupe_key=f"task_update:{task_id}:v{next_version}")
 
     today, now_hhmm = _site_observation()
     if assignee is None and _is_overdue(status, due_date, due_time, today, now_hhmm):
-        _emit_unassigned_overdue_tx(db, row, actor=actor, today=today, now=now)
+        _emit_unassigned_overdue_tx(
+            db, row, actor, now, recipients=overdue_fallback_recipients(db, now=now), today=today)
 
     return _hydrate(
         db, [row], actor=actor, today=today, now_hhmm=now_hhmm, allowed_projects=allowed_projects)[0]
@@ -814,13 +686,6 @@ def toggle_check_tx(db, task_id, item_id, done, *, actor, version, allowed_proje
     row = _fetch_row(db, task_id)
     return _hydrate(
         db, [row], actor=actor, today=site_today(), allowed_projects=allowed_projects)[0]
-
-
-def toggle_check(db, task_id, item_id, done, *, actor, version, allowed_projects=None):
-    """Toggle one checklist item on a task."""
-    with transaction(db):
-        return toggle_check_tx(db, task_id, item_id, done, actor=actor, version=version,
-                               allowed_projects=allowed_projects)
 
 
 def comment_tx(db, task_id, body, *, actor, allowed_projects=None):

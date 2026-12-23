@@ -108,8 +108,28 @@ OCR_RETAINED_LIMIT = 256
 OCR_RETAINED_UNVERIFIED = {"unverified": True}
 
 
-def _ocr_originals(data, cfg, now, until=None):
-    """Count originals kept for OCR past the warning age (``retained_originals``) and
+def _failure_accepted(db, attachment_id, cfg, until) -> bool:
+    """Whether a kept original's current failure is settled: acknowledged by an operator or
+    excluded by policy, the two failures _attachment_ocr_status does not alert on.
+    Anything that cannot be proven counts as not accepted."""
+    import attachment_ocr
+    import attachment_ocr_ack
+    try:
+        source, prior, pending = attachment_ocr_ack.observe_failure(db, attachment_id)
+        if not pending:
+            return False
+        if attachment_ocr.rejected_failure(db, attachment_id, source["project_id"], cfg=cfg) is not None:
+            return True
+        return attachment_ocr_ack.exhausted_acknowledgeable(prior) and attachment_ocr_ack.acknowledged(
+            db, attachment_ocr_ack.target(db, prior["artifact_id"]), deadline=until)
+    except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, RecursionError):
+        return False
+
+
+def _ocr_originals(data, cfg, now, until=None, accepted_failures=False):
+    """Count originals kept for OCR past the warning age (``retained_originals``, with
+    ``accepted`` for those whose failure is acknowledged or excluded by policy, looked up
+    only when ``accepted_failures`` says the last pass may have recorded any) and
     pruned originals whose refetch failed (``refetch_failing``: all of them, those past
     the warning count, and the daily refetches failing in a row); None when neither was
     observed.
@@ -122,7 +142,7 @@ def _ocr_originals(data, cfg, now, until=None):
         return OCR_RETAINED_UNVERIFIED  # the ledger stays unopened, and unobserved is not fine
     if not finite_number(now) or any(os.path.lexists(path) for path in _ocr_markers(data)):
         return None
-    ages, more, opened = [], False, False
+    ages, accepted, more, opened = [], 0, False, False
     try:
         with _ocr_ledger_snapshot(data, until) as db:
             opened = True
@@ -141,6 +161,8 @@ def _ocr_originals(data, cfg, now, until=None):
                             more = True
                             break
                         ages.append(now - row["downloaded_at"])
+                        accepted += (accepted_failures
+                                     and _failure_accepted(db, row["attachment_id"], cfg, until))
             if time.monotonic() >= until:
                 return OCR_RETAINED_UNVERIFIED
     except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, RecursionError):
@@ -155,7 +177,8 @@ def _ocr_originals(data, cfg, now, until=None):
     if ages:
         observed["retained_originals"] = {"count": len(ages), "lower_bound": more,
                                           "oldest_days": int(max(ages) // 86400),
-                                          "warn_days": warn_days}
+                                          "warn_days": warn_days,
+                                          **({"accepted": accepted} if accepted else {})}
     return observed or None
 
 
@@ -169,32 +192,34 @@ def attachment_ocr_health(data: str, cfg: dict | None, now: float, *, deadline=N
     if detail["state"] == "disabled" or detail.get("reason") in (
             "attachment_ocr_config_unavailable", "attachment_ocr_config_invalid"):
         return detail
-    observed = _ocr_originals(data, cfg, now, until)
+    # The per-original lookup shares the read budget, so a finished count that found none skips it.
+    # A partial count of zero says nothing about the failures it did not reach.
+    accepted = detail.get("acknowledged_exhausted") or detail.get("policy_rejected_failed")
+    observed = _ocr_originals(data, cfg, now, until, bool(accepted or detail.get("queue_status") != "known"))
     if observed is None:
         return detail
-    # One reason per observation: a warning, or an unconfirmed walk, replaces 'ok'.
-    # A warning also replaces a deferral that would not degrade the overall verdict;
-    # under any other reason the result rides along in the detail and its text.
     if observed == OCR_RETAINED_UNVERIFIED:
+        # An unconfirmed walk cannot tell whether an original is stopped, so it replaces only 'ok'.
         detail = {**detail, "retained_originals": dict(OCR_RETAINED_UNVERIFIED)}
-        state, reason = "unknown", "attachment_ocr_original_retained_unverified"
+        if detail["state"] == "ok":
+            detail.update(state="unknown", reason="attachment_ocr_original_retained_unverified")
+        return detail
+    detail = {**detail, **observed}
+    retained, failing = observed.get("retained_originals"), observed.get("refetch_failing")
+    if retained and (retained["lower_bound"] or retained["count"] > retained.get("accepted", 0)):
+        reason = "attachment_ocr_original_retained"
+    elif failing and (failing["persistent"] or failing["failed_in_row"] >= attachment_refetch.WARN_RETRIES):
+        reason = "attachment_ocr_original_refetch_failing"
     else:
-        detail = {**detail, **observed}
-        if "retained_originals" in observed:
-            state, reason = "deferred", "attachment_ocr_original_retained"
-        elif (observed["refetch_failing"]["persistent"] or observed["refetch_failing"]["failed_in_row"]
-              >= attachment_refetch.WARN_RETRIES):
-            state, reason = "deferred", "attachment_ocr_original_refetch_failing"
-        else:
-            # Fewer than WARN_RETRIES failures, on one original or in a row since no
-            # failing original stayed due, ride along as a count only: one transient
-            # failure must not alert for days.
-            return detail
-    # The progress carve-out in degrades_overall() would hide a stopped original that
-    # needs a person. A deferral that already degrades keeps its own reason and remedy.
-    if detail["state"] == "ok" or (
-            state == detail["state"] == "deferred" and not degrades_overall(detail)):
-        detail.update(state=state, reason=reason)
+        # Accepted failures are settled, and fewer than WARN_RETRIES refetch failures, on one
+        # original or in a row since no failing original stayed due, must not alert for days:
+        # both ride along as a count only.
+        return detail
+    # One reason per observation: a stopped original replaces 'ok', and a deferral whose
+    # progress would otherwise hide it from the overall verdict. Under any other reason,
+    # which already degrades or was accepted, it rides along in the detail and its text.
+    if detail["state"] == "ok" or detail["state"] == "deferred" and not degrades_overall(detail):
+        detail.update(state="deferred", reason=reason)
     return detail
 
 

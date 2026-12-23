@@ -84,27 +84,44 @@ function showUrgentStaffing() {
   today.onclick = () => {day.value = siteToday(); time.value = urgentStart(day.value); reset(); load();};
   form.onsubmit = event => {event.preventDefault(); load();};
   hcMain(officePage("urgent", form));
+  planner.restore();
   return load();
 }
 
+const URGENT_PLAN = "訪問の予定案";
+let urgentDraft = null;
+function holdUrgentDraft(draft) {
+  if (urgentDraft) trackPageDraft(urgentDraft, false);
+  urgentDraft = draft;
+  if (draft) trackPageDraft(draft, true, URGENT_PLAN);
+}
 function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
   const box = el("details", null, "urgent-plan card");
   const summary = el("summary", "訪問の順序と時刻を決める");
   const info = el("p", null, "hc-quiet");
   const staff = pickList([["", "担当を選択"], ...hc.staff.filter(p => p.active).map(p => [p.staff_id, staffOptionLabel(p)])]);
   const person = el("label", "担当職員", "hc-field", staff);
-  const search = el("input", null, "", {type: "search", autocomplete: "off", placeholder: "氏名・フリガナ・患者ID"});
-  const add = pickList([["", "患者を読み込んでいます…"]]); add.disabled = true;
-  const picker = el("div", null, "urgent-roster", el("label", "患者を探す", "hc-field", search),
-    el("label", "患者を追加", "hc-field", add));
-  const loading = el("div", null, "urgent-loading", {role: "status"});
+  const sequence = [];
+  const picker = scheduledPatientPicker("患者を追加", {activeOnly: false,
+    exclude: row => sequence.some(held => held.patient_id === row.patient_id),
+    changed: id => {
+      if (!id) return;
+      sequence.push(picker.selected()); picker.search.value = ""; showSelection(-1);
+    }});
   const selected = el("ol", null, "urgent-chosen");
   const explain = el("p", "患者は訪問したい順に追加してください。選んだ患者にはまだ予定が入りません。", "hc-quiet");
   const plan = el("button", "予定案を表示", "button button-primary", {type: "button"});
   const result = el("section", null, "urgent-result", {tabIndex: -1, "aria-label": "訪問の予定案"});
   const progress = el("p", null, "urgent-status", {role: "status"});
-  const sequence = [];
-  let patients = null, busy = false, turn = 0;
+  let turn = 0;
+  // With an operator the selection is an ordinary unsaved form. Without one it is held as a page draft instead, so
+  // choosing the operator, which rebuilds this screen, neither asks to discard the patients nor loses them.
+  const keep = () => {
+    const chosen = sequence.length > 0;
+    trackEditor(form, chosen && Boolean(hc.actor), URGENT_PLAN);
+    holdUrgentDraft(chosen && !hc.actor ? {scope: hc.scope, rows: [...sequence],
+      values: [day, time, minutes, kind, staff].map(input => input.value)} : null);
+  };
   const reset = () => {
     turn++; plan.disabled = !hc.actor;
     if (!hc.actor) progress.textContent = "予定案を作成するには画面上部で操作者を選んでください。";
@@ -112,35 +129,10 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
     result.replaceChildren();
     info.textContent = `${day.value ? dayLabel(day.value) : "日付未選択"} ${time.value || "時刻未選択"}以降・${kind.value ? kindLabel(kind.value) : "訪問の種類を選択してください"}`;
     info.textContent += minutes.validity.valid ? `。予定案は1件${minutes.value}分で計算します。` : "。所要時間を確認してください。";
-  };
-  const filter = () => {
-    const key = directoryKey(search.value);
-    const rows = (patients || []).filter(p => p.in_launch_scope !== false && !sequence.includes(p) &&
-      directoryKey(`${p.name} ${p.kana || ""} ${p.patient_id}`).includes(key));
-    const placeholder = rows.length ? `患者を選択（${rows.length}人）` : key ? "該当する患者はいません" : "追加できる患者はいません";
-    add.replaceChildren(el("option", placeholder, "", {value: ""}));
-    for (const row of rows) add.append(el("option", patientRef(row)[1], "", {value: String(row.patient_id)}));
-    add.disabled = !rows.length;
-  };
-  const load = async () => {
-    if (busy || patients || !current()) return;
-    busy = true;
-    loading.textContent = "患者情報を読み込んでいます…";
-    try {
-      const rows = await readPatientRows();
-      if (!current()) return;
-      patients = rows;
-      loading.textContent = patients.length ? "" : "選択した範囲に患者がいません。";
-      filter();
-    } catch (error) {
-      if (current()) {
-        add.replaceChildren(el("option", "患者を取得できませんでした", "", {value: ""}));
-        loading.replaceChildren(readProblem("患者情報を読み込めませんでした。", error, load));
-      }
-    } finally {busy = false;}
+    if (sequence.length) keep();
   };
   const showSelection = focus => {
-    reset(); filter();
+    reset(); picker.refresh();
     const button = (text, label, onclick) => el("button", text, "text-button", {type: "button", "aria-label": label, onclick});
     selected.replaceChildren(...sequence.map((row, index) => {
       const name = patientRef(row)[1];
@@ -153,19 +145,22 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
       tools.append(button("外す", `${name}を予定案から外す`, () => {sequence.splice(index, 1); showSelection(Math.min(index, sequence.length - 1));}));
       return el("li", null, "", {tabIndex: -1}, el("span", `${index + 1}. ${name}`), tools);
     }));
-    trackEditor(form, sequence.length > 0, "訪問の予定案");
+    if (!sequence.length) keep();
     if (focus >= 0) selected.children[focus].focus();
-    else if (!add.disabled) add.focus();
+    else if (focus === -1) (picker.pick.disabled ? picker.search : picker.pick).focus();
   };
-  add.onchange = () => {
-    const row = patients?.find(p => p.patient_id === Number(add.value));
-    if (!row || sequence.includes(row)) return;
-    sequence.push(row); search.value = ""; showSelection(-1);
+  // Called once this screen is in the page: an unsaved mark on a detached form is dropped.
+  const restore = () => {
+    const draft = urgentDraft;
+    // Discarding the page's drafts drops this one from the register, even where the page itself is not reloaded.
+    if (!pageDrafts.has(draft) || draft.scope !== hc.scope) return;
+    [day, time, minutes, kind, staff].forEach((input, index) => {input.value = draft.values[index];});
+    sequence.push(...draft.rows);
+    box.open = true;
+    showSelection();
   };
-  search.oninput = () => {if (patients) filter();};
-  search.onkeydown = event => {if (event.key === "Enter" && !event.isComposing) {event.preventDefault(); add.focus();}};
   staff.onchange = reset;
-  box.ontoggle = () => {if (box.open) load();};
+  box.ontoggle = () => {if (box.open) return picker.load();};
   const select = id => {
     staff.value = String(id); box.open = true; reset(); staff.focus();
     box.scrollIntoView({block: "start"});
@@ -179,7 +174,7 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
       .find(([node]) => !node.value || !node.validity.valid);
     if (needed || !who || !sequence.length) {
       progress.textContent = needed ? `${needed[1]}を選んでください。` : "訪問する患者を追加してください。";
-      (needed?.[0] || (add.disabled ? search : add)).focus();
+      (needed?.[0] || (picker.pick.disabled ? picker.search : picker.pick)).focus();
       return;
     }
     const scope = hc.scope, actor = hc.actor;
@@ -235,9 +230,9 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
     if (valid()) result.focus();
   };
   plan.onclick = propose;
-  box.append(summary, info, person, explain, picker, loading, selected, plan, progress, result);
+  box.append(summary, info, person, explain, el("div", null, "urgent-roster", picker.fields), picker.note, selected, plan, progress, result);
   reset();
-  return {box, select, reset, refreshActor: () => {progress.textContent = ""; reset();}};
+  return {box, select, reset, restore, refreshActor: () => {progress.textContent = ""; reset();}};
 }
 
 function visitProposalReview(proposal, who, byId) {

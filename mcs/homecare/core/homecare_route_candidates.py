@@ -92,15 +92,20 @@ def unassigned(db, patients, day, registry):
         if r["kind"] in registry.visit_kinds and r["kind"] not in registry.manual_destinations]
 
 
-def _dates(first):
+def week(first):
     start = date.fromisoformat(first)
     return [(start + timedelta(days=i)).isoformat() for i in range(min(HORIZON, (date.max - start).days + 1))]
+
+
+def minute_from(now):
+    """The first whole minute of the day that is not already past."""
+    return now.hour * 60 + now.minute + bool(now.second or now.microsecond)
 
 
 def _windows(db, ctx, now, days, minutes, *, staff=None, kind=None):
     not_before = None
     if days[0] == now.date().isoformat():
-        not_before = schedule._clock(min(1439, now.hour * 60 + now.minute + int(bool(now.second or now.microsecond))))
+        not_before = schedule.clock_text(min(1439, minute_from(now)))
     return schedule.free_slots(db, ctx.registry, days[0], minutes, staff_ids={staff} if staff else None, kind=kind,
                                horizon_days=len(days), not_before=not_before, include_done=True)["staff"]
 
@@ -192,11 +197,11 @@ def _alternatives(db, ctx, rules, people, requests, allowed, staff, now, days, m
                 break
 
 
-def _candidates(db, body, ctx, now):
+def find(db, body, ctx, now):
     rules, visible, minutes = context(db, body, ctx, now)
     staff, first = body["staff"], body["date"]
     gap, buffer = margin(body)
-    days = _dates(first)
+    days = week(first)
     work = availability.of_staff(db, staff)
     roster = team(db, rules["role"], staff, visible)
     needs = rules["needs"](db, roster)
@@ -264,7 +269,12 @@ def handle(db, body, op, ctx):
     """POST only. Keep the roster and prescription evidence out of URLs and the access history."""
     if set(body) - FIELDS:
         raise ValueError("bad_request")
+    now = visits.site_now()
+    with store.read_snapshot(db):
+        _, visible, _ = context(db, body, ctx, now)
+        result = find(db, body, ctx, now)
     with store.transaction(db):
-        result = _candidates(db, body, ctx, visits.site_now())
+        if context(db, body, ctx, now)[1] != visible:
+            raise store.Conflict("version_conflict")
         store.audit(db, body["actor"], op, body["staff"], None, {"date": result["date"], "count": len(result["items"])})
-        return result
+    return result

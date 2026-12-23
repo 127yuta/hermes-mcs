@@ -795,55 +795,38 @@ function rxGrid(record, options = {}) {
     target.keepEnteredDates(state);
     return true;
   }
-  grid.joinPrevious = rp => {
-    const list = rps(), at = list.indexOf(rp);
-    if (at < 1) return false;
-    const target = list[at - 1], rows = rowsOf(rp);
+  // Into an existing rp, or a new one with the same usage that ``place`` puts in the table.
+  const moveRows = (rows, target, place) => {
+    const rp = grid.rpOf(rows[0]);
     if (!prepareMove(rp, target, rows)) return false;
-    for (const row of rows) target.insertBefore(row, target.usageRow);
-    removeRp(rp);
-    target.applyKind();
+    const to = target || rpBody([{...rp.values()}]);
+    if (!target) rowsOf(to).forEach(blank => blank.remove());
+    for (const row of rows) to.insertBefore(row, to.usageRow);
+    if (!target) {
+      const state = rp.carry();
+      to.adopt(state);
+      place(to);
+      if (state.calculating) to.refreshPeriod(true);
+    }
+    if (!rowsOf(rp).length) removeRp(rp);
+    else {
+      reviewRemainingInstructions(rp, rows);
+      rp.applyKind();
+    }
+    to.applyKind();
     edited();
     return true;
+  };
+  grid.joinPrevious = rp => {
+    const list = rps(), at = list.indexOf(rp);
+    return at >= 1 && moveRows(rowsOf(rp), list[at - 1]);
   };
   // Rows from this one down become a new rp with the same usage.
   grid.split = row => {
     const rp = grid.rpOf(row), rows = rowsOf(rp), at = rows.indexOf(row);
-    if (at < 1 || !prepareMove(rp, null, rows.slice(at))) return;
-    const shared = rp.values();
-    const next = rpBody([{...shared}]);
-    rowsOf(next).forEach(blank => blank.remove());
-    const state = rp.carry(), departed = rows.slice(at);
-    for (const moved of departed) next.insertBefore(moved, next.usageRow);
-    next.adopt(state);
-    reviewRemainingInstructions(rp, departed);
-    rp.after(next);
-    rp.applyKind();
-    next.applyKind();
-    if (state.calculating) next.refreshPeriod(true);
-    edited();
+    if (at >= 1) moveRows(rows.slice(at), null, next => rp.after(next));
   };
-  grid.moveRow = (row, target) => {
-    const rp = grid.rpOf(row);
-    if (!prepareMove(rp, target, [row])) return;
-    if (!target) {
-      const next = rpBody([{...rp.values()}]);
-      rowsOf(next).forEach(blank => blank.remove());
-      next.insertBefore(row, next.usageRow);
-      const state = rp.carry();
-      next.adopt(state);
-      fresh.before(next);
-      if (state.calculating) next.refreshPeriod(true);
-      target = next;
-    } else target.insertBefore(row, target.usageRow);
-    if (!rowsOf(rp).length) removeRp(rp);
-    else {
-      reviewRemainingInstructions(rp, [row]);
-      rp.applyKind();
-    }
-    target.applyKind();
-    edited();
-  };
+  grid.moveRow = (row, target) => {moveRows([row], target, next => fresh.before(next));};
 
   // ---- Saving: lines with their rp numbers, and the groups and mixes resolved to positions.
   grid.collect = ({changes, numbers} = grid.mixPlan()) => {

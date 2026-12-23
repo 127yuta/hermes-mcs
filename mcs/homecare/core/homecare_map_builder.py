@@ -1,7 +1,8 @@
 """公開地図の線と自動車用の有向道路を、患者情報を含まない新しい地域ファイルにまとめる。"""
-from contextlib import closing
+from contextlib import closing, contextmanager
 import math
 import os
+import sqlite3
 
 import homecare_osm as osm
 from homecare_map_source import MapError, check_space
@@ -11,6 +12,8 @@ from safe_io import create_exclusive
 SCALE = osm.SCALE
 CELL = SCALE // 100  # one hundredth of a degree
 MAX_BYTES = 2 * 1024 ** 3
+# Raise this whenever the same extract would produce a different file. Files from before it existed read as 0.
+VERSION = 1
 # Conservative planning speeds in km/h. These are neither legal limits nor live traffic.
 _SPEED = {b"motorway": 65, b"trunk": 45, b"primary": 35, b"secondary": 30, b"tertiary": 25,
           b"unclassified": 20, b"residential": 15, b"living_street": 10, b"service": 10}
@@ -25,6 +28,7 @@ CREATE TABLE arcs(a INTEGER, b INTEGER, way INTEGER, seconds INTEGER, metres INT
 CREATE TABLE turns(via INTEGER, source INTEGER, dest INTEGER, rule INTEGER,
                    PRIMARY KEY(via,source,dest,rule)) WITHOUT ROWID;
 CREATE TABLE excluded(way INTEGER PRIMARY KEY);
+CREATE TABLE express(way INTEGER PRIMARY KEY);
 CREATE TABLE processed(way INTEGER PRIMARY KEY);
 """
 
@@ -68,6 +72,11 @@ def _road(tags):
     if limit.isdigit() and 0 < len(limit) < 4:
         speed = min(speed, int(limit))
     return kind, allowed if speed else 0, speed
+
+
+def _express(tags):
+    """Roads without entrances along them. Routes may use them, but no door opens onto one."""
+    return tags.get(b"highway") in (b"motorway", b"motorway_link") or tags.get(b"motorroad") == b"yes"
 
 
 def _distance(a, b):
@@ -125,31 +134,35 @@ class Builder:
         kind, direction, speed = _road(tags)
         if not kind or not 0 < way < 1 << 63:
             return
+        express = _express(tags)
         previous, was_inside, prior = None, False, None
         recorded = False
         for node in refs:
             point = nodes.point(node)
             inside = point is not None and self.inside(point)
-            if previous and point and previous != point:
+            if previous and point and node != prior:
                 clipped = self._clip(previous, point, was_inside, inside)
-                if clipped and clipped[0] != clipped[1]:
+                # A clipped endpoint is not a junction, and must never connect across the boundary.
+                usable = (direction if was_inside and inside and prior not in nodes.blocked
+                          and node not in nodes.blocked else 0)
+                # Distinct nodes can share a position. Nothing is drawn there, but the road goes on.
+                if clipped and (clipped[0] != clipped[1] or usable):
                     if not recorded:
                         if not self.db.execute("INSERT OR IGNORE INTO processed VALUES(?)", (way,)).rowcount:
                             return
+                        if express:
+                            self.db.execute("INSERT INTO express VALUES(?)", (way,))
                         recorded = True
-                    # A clipped endpoint is not a junction, and must never connect across the boundary.
-                    usable = (direction if was_inside and inside and prior not in nodes.blocked
-                              and node not in nodes.blocked else 0)
-                    self._segment(way, kind, usable, speed, prior, node, *clipped)
+                    self._segment(way, kind, usable, speed, prior, node, *clipped, express)
             previous, was_inside, prior = point, inside, node
 
-    def _segment(self, way, kind, direction, speed, source, target, a, b):
+    def _segment(self, way, kind, direction, speed, source, target, a, b, express):
         distance = _distance(a, b)
         if distance > 50000:
             raise MapError("format")
         # Only the drawing needs to be split at cell scale. Keep one real
         # traversal per direction, regardless of how many points are selectable.
-        count = max(1, math.ceil(distance / 400))
+        count = math.ceil(distance / 400)
         p = a
         for i in range(1, count + 1):
             q = b if i == count else _between(a, b, i / count)
@@ -165,6 +178,8 @@ class Builder:
             self.db.execute("INSERT OR IGNORE INTO arcs VALUES(?,?,?,?,?)", (source, target, way, seconds, metres))
         if direction & 2:
             self.db.execute("INSERT OR IGNORE INTO arcs VALUES(?,?,?,?,?)", (target, source, way, seconds, metres))
+        if express:
+            return
         # Negative IDs are *only* connectors. Matrix splits a real arc at
         # requested points, never at a geometric crossing or a nearby overpass.
         count = math.ceil(distance / 90)
@@ -201,20 +216,39 @@ class Builder:
                         self.db.execute("INSERT OR IGNORE INTO turns VALUES(?,?,?,?)", (mid, source, dest, code))
 
 
-def _remove_excluded(db):
+def _only_on(ways):
+    """Match the real nodes that no road outside this table uses, in either direction."""
+    # Keep the temporary set small by starting with just the endpoints of the listed roads.
+    return f"""id IN (
+        SELECT a FROM arcs WHERE way IN (SELECT way FROM {ways})
+        UNION SELECT b FROM arcs WHERE way IN (SELECT way FROM {ways})
+        EXCEPT SELECT a FROM arcs WHERE way NOT IN (SELECT way FROM {ways})
+        EXCEPT SELECT b FROM arcs WHERE way NOT IN (SELECT way FROM {ways})
+    )"""
+
+
+def _limit_connections(db):
     """Drop unusable connectors without losing shared junctions or one-way endpoints."""
-    if not db.execute("SELECT 1 FROM excluded LIMIT 1").fetchone():
-        return
-    # Only interpolated nodes belong to a single way. For real nodes, keep
-    # the temporary set small by starting with just the excluded endpoints.
-    db.execute("DELETE FROM nodes WHERE way IN (SELECT way FROM excluded)")
-    db.execute("""DELETE FROM nodes WHERE id IN (
-        SELECT a FROM arcs WHERE way IN (SELECT way FROM excluded)
-        UNION SELECT b FROM arcs WHERE way IN (SELECT way FROM excluded)
-        EXCEPT SELECT a FROM arcs WHERE way NOT IN (SELECT way FROM excluded)
-        EXCEPT SELECT b FROM arcs WHERE way NOT IN (SELECT way FROM excluded)
-    )""")
-    db.execute("DELETE FROM arcs WHERE way IN (SELECT way FROM excluded)")
+    if db.execute("SELECT 1 FROM excluded LIMIT 1").fetchone():
+        # Only interpolated nodes belong to a single way.
+        db.execute("DELETE FROM nodes WHERE way IN (SELECT way FROM excluded)")
+        db.execute("DELETE FROM nodes WHERE " + _only_on("excluded"))
+        db.execute("DELETE FROM arcs WHERE way IN (SELECT way FROM excluded)")
+    # After the exclusions, because they can leave a former junction on an expressway alone.
+    if db.execute("SELECT 1 FROM express LIMIT 1").fetchone():
+        db.execute("UPDATE nodes SET cell=NULL WHERE " + _only_on("express"))
+
+
+@contextmanager
+def _capacity(folder):
+    """SQLite reports a full disk and our own page limit with the same error."""
+    try:
+        yield
+    except sqlite3.Error as error:
+        if getattr(error, "sqlite_errorcode", None) != sqlite3.SQLITE_FULL:
+            raise
+        check_space(folder)
+        raise MapError("size") from error
 
 
 def build(path, center, radius, load, report):
@@ -222,10 +256,11 @@ def build(path, center, radius, load, report):
     # Reserve the name exclusively. The shared opener verifies the empty file
     # before any writes and refuses a ledger or snapshot from another source.
     os.close(create_exclusive(path))
-    with closing(store.connect(path, (), migrate=False)) as db:
+    with _capacity(path.parent), closing(store.connect(path, (), migrate=False)) as db:
         db.execute("PRAGMA journal_mode=OFF")  # the uncommitted staging file is always disposable
         db.execute("PRAGMA cache_size=-32000")
         db.execute(f"PRAGMA max_page_count={MAX_BYTES // db.execute('PRAGMA page_size').fetchone()[0]}")
+        db.execute(f"PRAGMA user_version={VERSION}")
         db.executescript(_SCHEMA)
         db.execute("BEGIN")
         builder = Builder(db, center, radius)
@@ -233,9 +268,9 @@ def build(path, center, radius, load, report):
             osm.read(stream, builder, report)
         report("verifying")
         check_space(path.parent)
-        _remove_excluded(db)
-        db.execute("DROP TABLE excluded")
-        db.execute("DROP TABLE processed")
+        _limit_connections(db)
+        for table in ("excluded", "express", "processed"):
+            db.execute("DROP TABLE " + table)
         lines = db.execute("SELECT count(*) FROM lines").fetchone()[0]
         arcs = db.execute("SELECT count(*) FROM arcs").fetchone()[0]
         if not lines:

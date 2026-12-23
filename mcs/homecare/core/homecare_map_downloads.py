@@ -73,15 +73,18 @@ class MapDownloads:
             os.close(fd)
             raise
 
-    def _abandoned(self):
+    def _abandoned(self, key):
         try:
-            fd = self._lock(create=False)
+            os.close(self._lock(create=False))
         except BlockingIOError:
             return False
         except (MapError, OSError):
-            return True
-        os.close(fd)
-        return True
+            pass
+        # The worker commits its result before releasing the lease. The caller's snapshot can
+        # predate that commit, so only a fresh read distinguishes a finished job from a lost one.
+        with closing(store.connect_readonly(self.ledger)) as db:
+            return db.execute(f"SELECT 1 FROM visit_map_updates WHERE update_id=? AND {_RUNNING}",
+                              (key,)).fetchone() is not None
 
     def status(self, db, actor, allowed, *, before=None):
         _permission(db, actor, allowed)
@@ -90,7 +93,9 @@ class MapDownloads:
         prior = files.previous(db, current)
         active = _summary(current)
         if current:
-            active["available"] = self.files.available(current)
+            version = self.files.version(current)
+            active["available"] = version is not None
+            active["outdated"] = version not in (None, builder.VERSION)
             active["moved"] = current["office_hash"] != files.fingerprint(center)
         if prior and (prior["office_hash"] != files.fingerprint(center) or not self.files.available(prior)):
             prior = None
@@ -98,7 +103,7 @@ class MapDownloads:
                           "ORDER BY update_id DESC LIMIT 11", (before, before)).fetchall()
         history = [_summary(row) for row in rows[:10]]
         job = _summary(db.execute(f"SELECT * FROM visit_map_updates WHERE {_RUNNING}").fetchone())
-        if job and self._abandoned():
+        if job and self._abandoned(job["update_id"]):
             for row in history:
                 if row["update_id"] == job["update_id"]:
                     row.update(status="failed", problem="interrupted")
@@ -245,7 +250,7 @@ class MapDownloads:
         regions, edition = source.editions(center, radius, report)
         current = files.published(db)
         if (current and current["office_hash"] == files.fingerprint(center) and current["radius"] == radius
-                and current["edition"] == edition and self.files.available(current)):
+                and current["edition"] == edition and self.files.version(current) == builder.VERSION):
             with store.transaction(db):
                 self._check(db, key, actor, center)
                 _finish(db, key, actor, "current", edition=edition)

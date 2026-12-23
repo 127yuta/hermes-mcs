@@ -361,23 +361,64 @@ def single_flight(key, compute, deadline):
     return flight.result
 
 
+# Parameters only these views know. Any other view refuses them, even empty. ``item`` and ``kinds`` are refused
+# later, because a bad_scope answer comes before theirs.
+_ONLY_FOR = {
+    "replies_cursor": ("chats",), "partial_id": ("patients", "people"), "messages": ("evidence",),
+    "badge": ("followups",), "side": ("context",), "days": ("digest",), "limit": ("search-all",),
+    "facility": ("facility-board",), "focus": ("patients",), "section": ("panel",), "since": ("brief", "panel"),
+    "id": ("item",)}
+# Which of the shared parameters (project, message, q, cursor) a view takes. The room views absent here are
+# checked by local_chat_view.read. Any other absent view is unknown.
+_TAKES = {
+    "patients": ("project", "message", "q", "cursor"),
+    "sections": ("q",), "drugs": ("q",), "drug-search": ("q",), "search-all": ("q",),
+    "generation": (), "digest": (), "item": (),
+    "summaries": ("cursor",), "followups": ("cursor",), "board": ("cursor",), "facility-board": ("cursor",),
+    "people": ("q", "cursor"), "chats": ("project", "cursor"),
+    "counts": ("project",), "registered": ("project",), "brief": ("project",),
+    "sources": ("project", "q", "cursor"), "panel": ("project", "message")}
+
+
+def _refuse_untaken(route, **given):
+    takes = _TAKES.get(route)
+    if takes is not None and any(value is not None and name not in takes for name, value in given.items()):
+        raise ValueError("bad_arguments")
+
+
+def _whole(raw, low, high):
+    """A plain ASCII decimal parameter inside ``low`` to ``high``."""
+    if not raw.isascii() or not raw.isdigit() or not low <= int(raw) <= high:
+        raise ValueError("bad_arguments")
+    return int(raw)
+
+
+def _row_id(raw):
+    """A parameter naming one stored row. Its length is bounded before it becomes a number."""
+    if len(raw) > 19:
+        raise ValueError("bad_arguments")
+    return _whole(raw, 1, 2**63 - 1)
+
+
 def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids=None, launch_scope=_NO_LAUNCH_SCOPE):
     params = parse_qs(query, keep_blank_values=True, max_num_fields=10)
+    if any(name in params and route not in routes for name, routes in _ONLY_FOR.items()):
+        raise ValueError("bad_arguments")
     cursor = hc.one_param(params, "cursor") or None
     # Only the chats feed continues its replies separately; an empty value is never "the first page".
     replies_cursor = hc.one_param(params, "replies_cursor")
-    if replies_cursor is not None and (route != "chats" or not replies_cursor or cursor):
+    if replies_cursor is not None and (not replies_cursor or cursor):
         raise ValueError("bad_arguments")
     text = hc.one_param(params, "q", "")
     if len(text) > local_chat_view.QUERY_LIMIT:
         raise ValueError("bad_query")
     partial_id = hc.one_param(params, "partial_id")
-    if partial_id is not None and (route not in ("patients", "people") or partial_id != "1" or not text.strip()):
+    if partial_id is not None and (partial_id != "1" or not text.strip()):
         raise ValueError("bad_arguments")
     project = hc.one_param(params, "project")
     message = hc.one_param(params, "message")
     messages = hc.one_param(params, "messages")
-    if messages is not None and (route != "evidence" or message is not None or text or cursor):
+    if messages is not None and (message is not None or text or cursor):
         raise ValueError("bad_arguments")
     item = hc.one_param(params, "item")
     section = hc.one_param(params, "section")
@@ -388,8 +429,7 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
     sort = hc.one_param(params, "sort", default_sort)
     kinds = hc.one_param(params, "kinds")
     badge = hc.one_param(params, "badge")
-    if badge is not None and (route != "followups" or badge not in ("counts", "page") or cursor
-                              or badge == "counts" and kinds is not None):
+    if badge is not None and (badge not in ("counts", "page") or cursor or badge == "counts" and kinds is not None):
         raise ValueError("bad_arguments")
     filter_value = hc.one_param(params, "filter", "")
     station = hc.one_param(params, "station", "")
@@ -397,38 +437,23 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
     scope = hc.one_param(params, "scope", "all")
     actor = hc.one_param(params, "actor", "")
     side = hc.one_param(params, "side")
-    if side is not None and (route != "context" or side != "1"):
+    if side is not None and side != "1":
         raise ValueError("bad_arguments")
     days_raw = hc.one_param(params, "days")
-    if days_raw is not None:
-        if route != "digest" or not (days_raw.isascii() and days_raw.isdigit()) or not 1 <= int(days_raw) <= 7:
-            raise ValueError("bad_arguments")
-        days = int(days_raw)
-    else:
-        days = 1
+    days = 1 if days_raw is None else _whole(days_raw, 1, 7)
     limit_raw = hc.one_param(params, "limit")
-    if limit_raw is not None:
-        if (route != "search-all" or not (limit_raw.isascii() and limit_raw.isdigit())
-                or not 1 <= int(limit_raw) <= local_chat_view.SEARCH_ALL_LIMIT):
-            raise ValueError("bad_arguments")
-        search_limit = int(limit_raw)
-    else:
-        search_limit = 50
+    search_limit = 50 if limit_raw is None else _whole(limit_raw, 1, local_chat_view.SEARCH_ALL_LIMIT)
     facility = hc.one_param(params, "facility")
-    if facility is not None and (route != "facility-board" or not facility.isascii() or not facility.isdigit()
-                                 or len(facility) > 19 or not 0 < int(facility) < 2**63):
-        raise ValueError("bad_arguments")
+    facility = None if facility is None else _row_id(facility)
     focus = hc.one_param(params, "focus")
     if focus is not None:
-        if (route != "patients" or project is not None or message is not None or text or cursor or filter_value
-                or station or not focus.isascii() or not focus.isdigit() or len(focus) > 19 or not 0 < int(focus) < 2**63):
+        if project is not None or message is not None or text or cursor or filter_value or station:
             raise ValueError("bad_arguments")
-        focus = int(focus)
-    if params or route != "panel" and (section is not None or page or role) \
-            or since is not None and (route not in ("brief", "panel") or not (since.isascii() and since.isdigit())):
+        focus = _row_id(focus)
+    if (params or route != "panel" and (page or role)
+            or since is not None and not (since.isascii() and since.isdigit())):
         raise ValueError("bad_arguments")
-    if (scope != "all" and route not in SCOPED_VIEWS or actor and scope == "all"
-            or item_id is not None and route != "item"):
+    if scope != "all" and route not in SCOPED_VIEWS or actor and scope == "all":
         raise ValueError("bad_arguments")
     if scope != "all" and route in ("board", "facility-board", "people") and patient_ids is None:
         raise ValueError("bad_scope")
@@ -441,50 +466,40 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
     if route not in ("patients", "people") and (sort != default_sort or filter_value or station) \
             or kinds is not None and route != "followups":
         raise ValueError("bad_arguments")
+    if route not in ROOM_ROUTES:
+        _refuse_untaken(route, project=project, message=message, q=text or None, cursor=cursor)
     if route in ("sections", "drugs"):
-        if project is not None or message is not None or cursor:
-            raise ValueError("bad_arguments")
         return local_chat_view.sections() if route == "sections" else local_chat_view.drugs(text)
     # The status band covers this launch, even when a display filter
     # narrows the current list. The periodic probe must see the same scope.
     pipeline_scope = allowed if launch_scope is _NO_LAUNCH_SCOPE else launch_scope
     if route == "generation":
-        if project is not None or message is not None or cursor or text:
-            raise ValueError("bad_arguments")
         meta = _generation_meta(snapshot)
         # Times, counts and state labels only: the probe stays free of patient data.
         pipeline = local_chat_view.probe_pipeline_status(
             meta["generation_id"], lambda: View(snapshot), snapshot, allowed=pipeline_scope)
         return meta if pipeline is None else {**meta, "pipeline": pipeline}
-    if route in ("summaries", "followups", "board", "facility-board", "digest"):
-        if project is not None or message is not None or text or (route == "digest" and cursor):
-            raise ValueError("bad_arguments")
-    elif route in ("search-all", "drug-search"):
-        if project is not None or message is not None or cursor:
-            raise ValueError("bad_arguments")
-    elif route == "item":
-        if project is not None or message is not None or text or cursor:
-            raise ValueError("bad_arguments")
-    elif route == "people":
-        if project is not None or message is not None:
-            raise ValueError("bad_arguments")
-    elif route == "chats":
-        if message is not None or text or (project is not None and not (project.isascii() and project.isdigit())):
+    if route == "chats":
+        if project is not None and not (project.isascii() and project.isdigit()):
             raise ValueError("bad_arguments")
         # A number from here on: the channel holds below compare it with the scope's room IDs.
         project = None if project is None else int(project)
-    elif route != "patients":
-        if route not in ROOM_ROUTES:
-            raise ValueError("unknown_view")    # before the room check, so a refusal is recorded under a real view
+    elif route in ROOM_ROUTES:
         # Plain ASCII digits only, so the room that is read is always the room read_subject records.
         if not (project and project.isascii() and project.isdigit()):
             raise ValueError("bad_arguments")
         project = int(project)
         local_chat_view.require_project(project, allowed)
+        message = message or None               # a room view reads an empty message as none given
+    elif route not in _TAKES:
+        raise ValueError("unknown_view")
     view = View(snapshot)
     try:
         if route in ROOM_ROUTES or route == "chats":
             view.separate_projects = hc.channel_exclusions(homecare_path, view=view, allowed=allowed, project=project)
+        if route in ROOM_ROUTES:
+            # After the room check: a room outside the scope is refused, and recorded, as such.
+            _refuse_untaken(route, project=project, message=message, q=text or None, cursor=cursor)
         if messages is not None:
             return local_chat_view.review_posts(view, allowed, project, messages)
         if route == "patients":
@@ -518,7 +533,7 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
                     if facility is None:
                         return facility_board.facility_summaries(view, db, allowed, patient_ids=patient_ids,
                                                                  launch_patients=inside)
-                    return facility_board.facility_board(view, db, int(facility), allowed, patient_ids=patient_ids,
+                    return facility_board.facility_board(view, db, facility, allowed, patient_ids=patient_ids,
                                                          launch_patients=inside)
                 if route == "board":
                     import patient_board
@@ -555,8 +570,6 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
         if route == "drug-search":
             return local_chat_view.drug_search(view, text)
         if route == "item" and item_id is not None:
-            if cursor:
-                raise ValueError("bad_arguments")
             import followup_items
             return followup_items.detail(view, allowed, item_id)
         if route == "item":
@@ -571,20 +584,12 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
             return {"snapshot": view.meta, "project_id": row["project_id"],
                     "message_id": row["message_id"], "item_id": item}
         if route in ("counts", "registered"):
-            if text or cursor or message:
-                raise ValueError("bad_arguments")
             return getattr(local_chat_view, route)(view, allowed, project)
         if route == "sources":
-            if message:
-                raise ValueError("bad_arguments")
             return local_chat_view.source_search(view, allowed, project, text, cursor=cursor)
         if route == "brief":
-            if text or cursor or message:
-                raise ValueError("bad_arguments")
             return local_chat_view.brief(view, allowed, project, since=since)
         if route == "panel":
-            if text or cursor:
-                raise ValueError("bad_arguments")
             return local_chat_view.panel(view, allowed, project, section, page=page, role=role,
                                          message_id=int(message) if message else None, since=since)
         return local_chat_view.read(view, allowed, route, project, query=text,

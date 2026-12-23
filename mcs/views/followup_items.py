@@ -424,7 +424,7 @@ def count_summary(view, allowed):
     return {"computed": True, "counts": {row[0]: row[1] for row in view.db.execute(sql, params)}}
 
 
-_INCOMPLETE = "COALESCE(fetch_state,'')!='complete' AND COALESCE(is_archived,0)=0"
+_UNREAD, _ACTIVE = "COALESCE(fetch_state,'')!='complete'", "COALESCE(is_archived,0)=0"
 
 
 def outside_urgent(view, *, authorized, selected):
@@ -442,14 +442,17 @@ def outside_urgent(view, *, authorized, selected):
         "SELECT count(*) FROM followup_items f JOIN patients p ON p.project_id=f.project_id "
         f"WHERE f.kind='urgent' AND f.closed_at IS NULL AND f.project_id {condition}").fetchone()[0]
     incomplete = view.db.execute(
-        f"SELECT count(*) FROM patients WHERE {_INCOMPLETE} AND project_id {condition}").fetchone()[0]
+        f"SELECT count(*) FROM patients WHERE {_UNREAD} AND {_ACTIVE} AND project_id {condition}").fetchone()[0]
     return {"urgent": urgent, "incomplete": incomplete}
 
 
-def not_counted(view, allowed):
-    """Active patients in scope whose fetch is not complete: their follow-ups may be missing, not absent."""
-    params, sql = [], ("SELECT project_id,patient_name,fetch_state,fetch_reason,history_floor,last_complete_fetch "
-                       f"FROM patients WHERE {_INCOMPLETE}")
+def not_counted(view, allowed, *, unlisted=()):
+    """Active patients in scope whose fetch is not complete: their follow-ups may be missing, not absent.
+
+    ``unlisted`` are the rooms the collector reports as gone from MCS's list, whatever their stored fetch state."""
+    params, sql = [json.dumps(sorted(unlisted))], (
+        "SELECT project_id,patient_name,fetch_state,fetch_reason,history_floor,last_complete_fetch FROM patients "
+        f"WHERE ({_UNREAD} OR project_id IN (SELECT value FROM json_each(?))) AND {_ACTIVE}")
     if allowed is not None:
         import scope_temp
         sql += scope_temp.project_filter(view.db, sorted(allowed))

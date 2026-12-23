@@ -88,6 +88,22 @@ def test_the_day_schedule_and_the_morning_brief_mark_visits_of_absent_patients(d
     assert [(row["patient_id"], row["absence_kind"]) for row in rows] == [(away, "hospital"), (home, None)]
 
 
+def test_the_days_visits_carry_only_an_absence_covering_that_day(db):
+    actor = _staff(db)
+    patients = [_patient(db, actor, name=f"合成 {label}") for label in ("入院中", "退院済み", "在宅")]
+    made = [_visit(db, actor, patient, f"{9 + at:02}:00") for at, patient in enumerate(patients)]
+    homecare_absences.create(db, {"patient_id": patients[0], "kind": "hospital", "started_on": DAY}, actor=actor)
+    homecare_absences.create(db, {"patient_id": patients[1], "kind": "overnight", "started_on": "2026-06-10",
+                                  "ended_on": "2026-06-15"}, actor=actor)
+    plain, listed = visits.for_day(db, DAY), schedule.visits_for_day(db, DAY)
+    assert [(row["visit_id"], row["absence_kind"]) for row in listed] == [
+        (made[0]["visit_id"], "hospital"), (made[1]["visit_id"], None), (made[2]["visit_id"], None)]
+    # The absence is the only thing the schedule adds to the visits themselves.
+    assert [{key: value for key, value in row.items() if key != "absence_kind"} for row in listed] == plain
+    assert schedule.for_day(db, DAY)["visits"] == listed
+    assert schedule.visits_for_day(db, "2026-06-17") == []
+
+
 def test_an_event_saved_over_planned_visits_warns_with_the_same_overlap_rule(db):
     actor = _staff(db)
     other = _staff(db, actor, name="合成 二")
