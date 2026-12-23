@@ -212,8 +212,11 @@ class Registry:
             for kind, drafter in self._drafters_of(module).items():
                 if kind not in {schema.kind for schema in module.documents} or kind not in module.drafters:
                     raise ValueError(f"{module.name} drafts a kind it does not declare in documents and drafters")
-                if not all(callable(getattr(drafter, step, None)) for step in ("collect", "compose")):
-                    raise ValueError(f"{kind} has a drafter without collect and compose")
+                suggest = getattr(drafter, "candidates", None)
+                if (not isinstance(getattr(drafter, "sources", None), tuple)
+                        or not all(callable(getattr(drafter, step, None)) for step in ("collect", "compose"))
+                        or not (suggest is None or callable(suggest))):
+                    raise ValueError(f"{kind} has a malformed drafter: sources, collect and compose are required")
         self.document_drafters = {kind: drafter for module in self.modules
                                   for kind, drafter in self._drafters_of(module).items()}
 

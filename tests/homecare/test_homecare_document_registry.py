@@ -192,11 +192,19 @@ def test_a_drafter_missing_from_the_drafters_declaration_is_refused():
         homecare_modules.Registry([drafting({"pharmacy.care_plan": drafter()}, drafters={})])
 
 
-@pytest.mark.parametrize("step", ["collect", "compose"])
-def test_a_drafter_without_its_steps_is_refused_even_in_a_disabled_module(step):
-    broken = drafting({"pharmacy.care_plan": drafter(**{step: None})})
-    with pytest.raises(ValueError, match="without collect and compose"):
+@pytest.mark.parametrize("wrong", [{"collect": None}, {"compose": None}, {"sources": None}, {"sources": []},
+                                   {"candidates": "合成"}])
+def test_a_malformed_drafter_is_refused_even_in_a_disabled_module(wrong):
+    """根拠の読み手の組・2つの段が無い作り手と、呼べない candidates を持つ作り手。"""
+    broken = drafting({"pharmacy.care_plan": drafter(**wrong)})
+    with pytest.raises(ValueError, match="malformed drafter"):
         homecare_modules.Registry([nursing_module()], bundled=[broken])
+
+
+def test_a_drafter_may_offer_candidates():
+    offering = drafter(candidates=lambda materials, items: {})
+    registry = homecare_modules.Registry([drafting({"pharmacy.care_plan": offering})])
+    assert registry.document_drafters == {"pharmacy.care_plan": offering}
 
 
 def test_a_disabled_modules_drafter_is_not_used():
