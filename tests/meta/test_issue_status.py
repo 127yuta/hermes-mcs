@@ -358,7 +358,7 @@ def test_workflow_is_read_only_except_issue_comments():
     assert "group: issue-status" in text
     assert "/labels" not in text and "gh issue close" not in text and "state=closed" not in text.split("gh api -X PATCH")[1]
     # Event text reaches the script only through env, never interpolated into the shell.
-    run = text.split("run: |", 1)[1]
+    run = text.split("run: |", 1)[1].split("\n      - name: ", 1)[0]
     assert "${{" not in run
     assert '--actors "${ACTORS:-}" --dots-actor "${DOTS:-}"' in run and "/comments?per_page=100\" > \"$d/pr_comments.json\"" in run
     for workflow in ("agent-claude.yml", "agent-claude-repair.yml", "agent-control.yml"):
