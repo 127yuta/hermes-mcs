@@ -74,6 +74,17 @@ def test_only_a_cancelled_ci_of_a_superseded_head_skips_the_controller():
     assert condition.count("workflow_run.conclusion") == 1
 
 
+def test_a_completed_run_of_only_stacked_pull_requests_skips_the_gate():
+    control = (ROOT / ".github/workflows/agent-control.yml").read_text()
+    condition = " ".join(control.split("\n  gate:\n", 1)[1].split("if: >-", 1)[1].split("runs-on:", 1)[0].split())
+    # An empty list is judged, and so is a head that any pull request takes into the default branch.
+    assert ("(!github.event.workflow_run.pull_requests[0] ||"
+            " contains(github.event.workflow_run.pull_requests.*.base.ref,"
+            " github.event.repository.default_branch)) &&") in condition
+    # Pull request events keep judging whatever the base: a push or a label re-reads every open pull request.
+    assert "github.event.pull_request" not in condition
+
+
 def test_gate_errors_are_reported_only_after_controller_reconciliation():
     control = (ROOT / ".github/workflows/agent-control.yml").read_text()
     plan = control.split("      - name: Decide and publish merge-gate\n", 1)[1].split(
