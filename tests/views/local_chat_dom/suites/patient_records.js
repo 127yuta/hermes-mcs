@@ -486,6 +486,21 @@ async function checkConditionAllergyDisplay() {
   assert.match(half.textContent, /アレルギー：確認してなし.*／　副作用：確認の記録なし/);
   assert.equal(run('allergyNotice(__a, "visit-caution", "visit-line")').className, "visit-caution");
   const patient = {name: "合成 恵", patient_id: 12};
+  const overview = data => run("patientAlerts")({...patient, allergies: data}, []);
+  const rowsOf = node => node.children.map(pair => pair.children.map(child => child.textContent));
+  assert.equal(overview(undefined), null, "missing information is not an unchecked record");
+  const neither = overview({items: [], none: {}});
+  assert.deepEqual(rowsOf(neither), [["アレルギー・副作用", "確認の記録なし"]]);
+  assert.equal(neither.classList.contains("has-alert"), false);
+  const oneKind = overview({items: [], none: allergies.none});
+  assert.deepEqual(rowsOf(oneKind)[0], ["アレルギー", "確認の記録なし"]);
+  assert.equal(rowsOf(oneKind)[1][0], "副作用");
+  assert.match(rowsOf(oneKind)[1][1], /確認してなし.*1\/15/);
+  const several = overview({items: [...allergies.items, {kind: "allergy", cause: "合成の成分B", symptom: "合成所見"}],
+    none: allergies.none});
+  assert.equal(several.classList.contains("has-alert"), true);
+  assert.deepEqual(rowsOf(several)[0], ["アレルギー", "合成ペニシリン：発疹\n合成の成分B：合成所見"]);
+  assert.deepEqual(rowsOf(several)[1], rowsOf(oneKind)[1], "the date belongs to the other kind");
   // An ended condition can come back: the history row offers to reopen it, the editor's read-only list does not.
   const ended = {condition_id: 3, version: 2, name: "合成既往", source: "other", ended_on: "2026-03-01"};
   const history = run("renderConditions")(patient, [ended], () => {});

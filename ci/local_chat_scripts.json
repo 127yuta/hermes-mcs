@@ -1005,10 +1005,10 @@
     "CONDITION_SOURCES",
     "allergyCheck",
     "allergyEntry",
-    "allergyKindLines",
     "allergyLines",
     "allergyNotice",
-    "allergyText",
+    "allergySummaryRows",
+    "allergyValues",
     "clinicalFacts",
     "clinicalSections",
     "conditionEntry",
@@ -1095,8 +1095,8 @@
      "revealEditorField"
     ],
     "clinical.js": [
-     "allergyLines",
      "allergyNotice",
+     "allergySummaryRows",
      "patientConditionsEditor"
     ],
     "homecare.js": [
