@@ -739,7 +739,7 @@ def test_morning_snapshot_uses_the_digest_age_floor(led):
 def test_visit_rows_include_facility_rounds_once(monkeypatch):
     import homecare_links
     import homecare_rounds
-    import homecare_schedule
+    import homecare_visits
     import notify_morning_brief
     monkeypatch.setattr(homecare_links, "current_rows", lambda hc, **_kw: [
         {"patient_id": 11, "project_id": 1, "kind": "facility"}])
@@ -747,7 +747,7 @@ def test_visit_rows_include_facility_rounds_once(monkeypatch):
              "kind": "care", "absence_kind": None}
     monkeypatch.setattr(homecare_rounds, "for_day", lambda hc, day: [
         {"status": "planned", "visits": [visit]}])
-    monkeypatch.setattr(homecare_schedule, "visits_for_day", lambda hc, day: [visit])
+    monkeypatch.setattr(homecare_visits, "for_day", lambda hc, day: [visit])
     monkeypatch.setattr(notify_homecare, "read_with_state", lambda fn, default: (fn(object()), "ok"))
     rows, state = notify_morning_brief._visit_rows("2026-10-01")
     assert state == "ok" and [row["project_id"] for row in rows] == [1]
