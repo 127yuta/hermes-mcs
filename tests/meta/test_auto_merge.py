@@ -927,7 +927,9 @@ def test_label_events_never_retry_and_ci_completions_are_not_displaced():
     text = (Path(__file__).resolve().parents[2] / ".github/workflows/agent-control.yml").read_text()
     assert "converted_to_draft, labeled, unlabeled]" in text
     assert "Clear owner approval label" not in text
-    assert ("group: agent-control-${{ github.repository }}-${{ github.event.workflow_run.id"
-            " || inputs.source_run_id || 'signal' }}") in text
+    # A CI completion or its dispatch is alone in its group; reviews share the group of their head.
+    assert ("group: agent-control-${{ github.repository }}-${{ (github.event.workflow.name == 'ci'"
+            " && github.event.workflow_run.id) || inputs.source_run_id || github.event.workflow_run.head_sha"
+            " || 'signal' }}") in text
     retry = next(line for line in text.splitlines() if "ALLOW_INFRA_RETRY:" in line)
     assert "pull_request_target" not in retry

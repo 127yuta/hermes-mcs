@@ -48,7 +48,9 @@ jobs:
     concurrency:
       # A CI completion owns its retry, so it gets its own group and is never displaced by a
       # queued label/review/PR wake; those only re-evaluate and may replace one another.
-      group: agent-control-${{ github.repository }}-${{ github.event.workflow_run.id || inputs.source_run_id || 'signal' }}
+      # Reviews replace one another only on the same head: a displaced run ends cancelled, and
+      # agent-review.yml follows a successful run of the head it names.
+      group: agent-control-${{ github.repository }}-${{ (github.event.workflow.name == 'ci' && github.event.workflow_run.id) || inputs.source_run_id || github.event.workflow_run.head_sha || 'signal' }}
       cancel-in-progress: false
     permissions:
       contents: write
