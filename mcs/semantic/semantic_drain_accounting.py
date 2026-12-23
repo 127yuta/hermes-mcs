@@ -225,9 +225,9 @@ def _hold_waits_for_input(job, diagnostics: dict) -> bool:
     an input change, or on a send only another process may make.
 
     A pre-send cloud refusal qualifies only when every one of the pass was
-    proven a settled repeat, a parked hand-over or such a send
-    (``unsent_settled``): a history read failure or an owner's send wait may
-    clear without any input change.
+    proven a settled repeat, a parked hand-over, such a send or a send stop
+    that lasts for now (``unsent_settled``): a history read failure or an
+    owner's daily cap may clear without any input change.
 
     ``code`` keeps just the first cause, so for a multi-target job a later
     target might wait on a resource without a code. Such a job qualifies

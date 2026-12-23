@@ -901,6 +901,21 @@ _RANK_SELECT = ('SELECT j.job_id,j.project_id,COALESCE(p.is_archived,0), '
                 + _REPROCESS_LAST_SQL + ' ')
 
 
+def _hold_cloud_job(job, wait_s: float) -> bool:
+    """Keep a job whose send was refused out of this process's cloud selection only.
+
+    The row is not written, so a local lane sees it exactly as before. The hold
+    ends early when the row is written again, and with the selection progress
+    when the configuration or the history scope changes. It is shorter than
+    ``wait_s`` by the progress TTL, within which a passed-over job is ranked
+    again. False when no progress is kept: the caller then defers the row."""
+    if _cloud_selection_progress is None:
+        return False
+    _cloud_selection_progress.setdefault('held', {})[job['job_id']] = (
+        time.monotonic() + max(0.0, wait_s - _CLOUD_SELECTION_TTL_S), job['updated_at'])
+    return True
+
+
 def _push_ranks(heap, rows):
     """Rank (job_id, project_id, archived, latest activity, reprocess-last) rows into the selection heap."""
     for job_id, project_id, archived, latest, reprocess_last in rows:
@@ -989,7 +1004,9 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
     if (progress is None or progress['binding'] != binding
             or (progress['scanned'] is not None and not progress['collecting']
                 and time.monotonic() - progress['scanned'] >= _CLOUD_SELECTION_TTL_S)):
-        progress = {'binding': binding, 'upper': 0, 'cursor': 0,
+        held = progress.get('held', {}) if progress is not None and progress['binding'] == binding else {}
+        progress = {'held': {job_id: hold for job_id, hold in held.items() if hold[0] > time.monotonic()},
+                    'binding': binding, 'upper': 0, 'cursor': 0,
                     'rows': [], 'pending': [], 'collecting': True,
                     'yield_early': False, 'scanned': None,
                     'checked': time.time(), 'restated': {}}
@@ -1084,6 +1101,12 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
                      json.dumps(settings['project_ids']), json.dumps(settings['exclude_project_ids']),
                      json.dumps(semantic_scope) if semantic_scope is not None else None,
                      json.dumps(semantic_scope))).fetchone()
+                hold = progress.get('held', {}).get(job_id)
+                if hold is not None and row is not None:
+                    if time.monotonic() < hold[0] and row['updated_at'] == hold[1]:
+                        row = None   # dropped like a waiting row: the idle re-read or the rebuild ranks it again
+                    else:
+                        del progress['held'][job_id]
                 eligible = False
                 if (row is not None and cloud_policy.history_target_ready(db, row['project_id'], row['message_id'])
                         and receipt_check(row['project_id'], row['message_id'])):

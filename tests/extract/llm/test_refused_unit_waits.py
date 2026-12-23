@@ -311,3 +311,54 @@ def test_only_a_bindable_superseded_row_is_local_only(routed):
     assert extract_llm_context._superseded_local_only(ledger.db, long_stored) is True
     # An unbindable value is left to preparation.
     assert extract_llm_context._superseded_local_only(ledger.db, {**dict(stored), "posted_at_ts": float("inf")}) is False
+
+
+def _block_send(monkeypatch, mid, code):
+    """The shared send check refuses ``mid`` before any reservation with a fixed stop code."""
+    real, seen = cloud_policy.request_send_block_reason, []
+
+    def guard(ledger, cfg, body, **kwargs):
+        if kwargs.get("message_id") == mid:
+            seen.append(mid)
+            return code
+        return real(ledger, cfg, body, **kwargs)
+    monkeypatch.setattr(cloud_policy, "request_send_block_reason", guard)
+    return seen
+
+
+@pytest.mark.parametrize("code,lasting", [("monthly_cap", True), ("paused", True),
+                                          ("daily_cap", False), ("circuit_open", False)])
+def test_cloud_lane_passes_over_a_lasting_stop_without_hiding_the_row(cloud_candidates, monkeypatch,
+                                                                       code, lasting):
+    """Before the hold every restarted walk selected the refused head again, whatever stopped it.
+    A stop that clears by itself still does; no stop writes a claim, so the local view is unchanged."""
+    led, _, calls, *_ = cloud_candidates
+    head = _select(led, "extract")[0]["message_id"]
+
+    def local_view():
+        return [r["message_id"] for r in worker._select_pending(led, 64, None, None, False)[0]]
+    before = local_view()
+    seen = _block_send(monkeypatch, head, code)
+    first = _cloud_pass(led)
+    assert seen == [head] and not calls and first["done"] == 0
+    assert first["defer_reasons"] == {"cloud_fallback": 1}
+    assert first["fallback_codes"] == {"cloud_send_blocked": 1}
+    assert not claim_rows(led) and local_view() == before and head in before
+    led._cloud_priority_progress = None            # a restarted walk
+    second = _cloud_pass(led)
+    if lasting:
+        assert seen == [head] and second["done"] == 1 and len(calls) == 1
+        led._cloud_priority_holds["until"][head] = 0.0      # the hold ends
+        led._cloud_priority_progress = None
+        _cloud_pass(led)
+    assert seen == [head, head]
+
+
+def test_a_changed_setting_ends_the_cloud_lane_hold(cloud_candidates, monkeypatch):
+    led, cfg, *_ = cloud_candidates
+    head = _select(led, "extract")[0]["message_id"]
+    seen = _block_send(monkeypatch, head, "monthly_cap")
+    _cloud_pass(led)
+    cfg["cloud_llm"]["max_concurrency"] = 31
+    _cloud_pass(led)
+    assert seen == [head, head]

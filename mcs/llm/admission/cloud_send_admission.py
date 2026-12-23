@@ -136,3 +136,12 @@ def classify_refusal(stage, code, *, progress):
             return "defer" if progress else "local"
         return "local" if code in AFTER_SEND_LOCAL else "hold"
     return "local" if code in HISTORY_CODES else "hold"
+
+
+def lasting_stop(refusal):
+    """Whether a unit's ``(stage, code)`` refusal is a pre-send stop that waiting alone does not lift.
+
+    These are the stops the table sends local even with paid progress. The caller decides only
+    how long to wait before asking again, never whether local work may replace the unit."""
+    return (type(refusal) is tuple and len(refusal) == 2 and refusal[0] == "pre_send"
+            and classify_refusal(*refusal, progress=True) == "local")

@@ -31,7 +31,8 @@ REASON = "semantic_unsent_defer_limit"
 # メンバーの有料単位の未確定・引継ぎ・ローカル経路の拒否のうち、そのパスの送信前拒否が
 # すべて「同じ要求の確定済みの繰返し（settled_repeat）」か「終了した要求の引継ぎ待ち
 # （parked）」だったもの（semantic_job_processor が diagnostics の unsent_settled に記録）。
-# 予算上限で次の送信を断られた保留（cloud_send_blocked）、別プロセスの送信待ち
+# 予算上限や停止で次の送信を断られた保留（cloud_send_blocked。待つだけでは解けない停止は
+# unsent_stopped の印を持ち、1時間待つが数えない）、別プロセスの送信待ち
 # （worker_wait）、処理時間切れ（cloud_guard・cloud_deadline）、容量待ち（cloud_capacity）、
 # LLM 停止・GPU の順番待ち・入力保留は、時間か設定で解け得るので数えない。
 COUNTED_STAGES = frozenset({"cloud_unit_unresolved", "cloud_superseded_local",
@@ -55,7 +56,8 @@ def counted(status, diagnostics: dict) -> bool:
     （容量待ち・時間切れ・予算待ちなど）なら、そのパスは数えない（連続が途切れる）。"""
     if status not in ("deferred", "deferred_backoff"):
         return False
-    if diagnostics.get("unsent_settled") is not True or diagnostics.get("unsent_worker_wait") is True:
+    if (diagnostics.get("unsent_settled") is not True or diagnostics.get("unsent_worker_wait") is True
+            or diagnostics.get("unsent_stopped") is True):
         return False
     not_sent = diagnostics.get("not_sent")
     if not_sent is not None:

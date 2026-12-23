@@ -14,6 +14,7 @@ import cloud_client
 import cloud_backlog_codes
 import cloud_inference
 import cloud_request_guard
+import cloud_send_admission
 import extract_schema
 import extract_validation
 import extract_quality
@@ -110,6 +111,7 @@ from extract_llm_selection import (
     _INHERIT_ADM,
     _batch_need_s,
     _cloud_priority_discard,
+    _cloud_priority_hold,
     _gc_stale_artifacts,
     _select_pending,
     _validate_run_args,
@@ -152,7 +154,8 @@ _CLOUD_LANE_SHORT_HOLDS = frozenset({"cloud_budget_blocked", "cloud_pricing_unve
 # The guard's refusals of a same request whose earlier result is settled (as
 # semantic_transport._SETTLED_REPEAT_REFUSALS); ``repeat_unsettled`` may settle by itself.
 _SETTLED_REPEAT_REFUSALS = frozenset({"repeat_success", "repeat_failed"})
-# How long a local lane holds such a settled repeat.
+# How long a local lane holds such a settled repeat, and the cloud-only lane passes over a row
+# whose send meets a stop that waiting does not lift.
 _SETTLED_REPEAT_HOLD_S = 3600
 # Prepare refusals whose head keeps a bounded claim, so the next pass reaches the rows behind it.
 # The cloud lookahead holds only the hold set and a superseded load (a frame's retired records
@@ -1203,6 +1206,12 @@ class _ExtractPass:
                         # It keeps no claim and frees no replacement, so the next priority pass
                         # would select the same head again: move past it (in-memory ready only).
                         _cloud_priority_discard(self.ledger, r["message_id"])
+                        seen = r.get("_failure_observation") or {}
+                        if code == "cloud_send_blocked" and cloud_send_admission.lasting_stop(
+                                (seen.get("refusal_stage"), seen.get("refusal_code"))):
+                            # A restarted walk would select it again at once: this lane waits
+                            # out the stop, while its released claim leaves it to a local lane.
+                            _cloud_priority_hold(self.ledger, r["message_id"], _SETTLED_REPEAT_HOLD_S)
                 if r.get("_cloud_failed"):
                     cloud_retry()
                 # answered then deferred (no time left to repair) is still

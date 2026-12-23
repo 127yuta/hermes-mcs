@@ -379,6 +379,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
     import cloud_client
     import cloud_policy
     import cloud_request_guard
+    import cloud_send_admission
     import writer_lock
     pl = runtime.parse_payload(job)
     cfg_dict = cfg if isinstance(cfg, dict) else {}
@@ -748,6 +749,8 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                 # its own can settle the owned unit: only a process that may
                 # send (the backlog worker) can.
                 not_sent.worker_wait = owned and not send_capable()
+                not_sent.send_stopped = cloud_send_admission.lasting_stop(
+                    getattr(provider, "refusal", None))
                 raise not_sent from error
             current()
             return _failed("cloud_failed")
