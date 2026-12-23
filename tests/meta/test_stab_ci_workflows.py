@@ -77,11 +77,15 @@ def test_fresh_install_bounds_pr_concurrency_but_preserves_both_modes_and_runtim
 def test_parallel_test_lanes_keep_diagnostics_and_pinned_dependency_caches():
     jobs = _jobs((ROOT / ".github/workflows/ci.yml").read_text())
     setup_uv = "astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951"
+    uv_version = 'version: "0.14.0"'
     for name in ("lint", "pytest-linux", "pytest-macos", "standalone-sdk", "hermes-integration"):
         assert setup_uv in jobs[name]
-        assert 'version: "0.13.17"' in jobs[name]
+        assert uv_version in jobs[name]
         # Keep setup-uv's event-aware cache policy; never cache venvs or results.
         assert "enable-cache: true" not in jobs[name]
+    for workflow in ("check.yml", "main-check.yml", "ocr-install.yml", "copilot-setup-steps.yml"):
+        text = (ROOT / ".github/workflows" / workflow).read_text()
+        assert setup_uv in text and uv_version in text, workflow
     for name in ("hygiene", "incident-gates", "scope", "lint-test", "macos"):
         assert setup_uv not in jobs[name]
     for name, lane in (("pytest-linux", "linux"), ("pytest-macos", "macos")):
