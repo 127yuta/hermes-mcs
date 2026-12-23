@@ -1309,7 +1309,9 @@ async function checkScreenRegistryAndHash() {
     if (extraKeys.includes("pharmacy.episode")) {
       assert.deepEqual(keys(groups[0]), ["facilities", "pharmacy.episode", "pharmacy.cooperation"]);
       assert.deepEqual(keys(groups[1]), ["pharmacy.office", "pharmacy.adopted", "pharmacy.usage-presets"]);
+      assert.match(content(groups[1].querySelector("summary")), /薬局・処方/);
     } else {
+      assert.doesNotMatch(content(overflow), /薬局・処方/);
       assert.ok(!extraKeys.some(key => key.startsWith("pharmacy.")));
       assert.equal(overflow.querySelector(".nav-other-list").firstElementChild.screenKey, "facilities");
     }

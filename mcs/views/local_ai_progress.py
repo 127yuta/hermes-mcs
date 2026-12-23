@@ -48,10 +48,11 @@ def _posts(db, charts):
             if any(not acquisition_status(db, pid)["complete"] or db.execute(missing, (pid,)).fetchone()
                    for pid in chart):
                 counts["incomplete"] += 1
-            elif not held.isdisjoint(chart):
-                counts["held"] += 1
+            # The retry predicate allows human feedback to bypass an automatic hold.
             elif any(db.execute(waiting, (pid,)).fetchone() for pid in chart):
                 counts["pending"] += 1
+            elif not held.isdisjoint(chart):
+                counts["held"] += 1
             elif any(db.execute(eligible, (pid,)).fetchone() for pid in chart):
                 counts["complete"] += 1
             else:

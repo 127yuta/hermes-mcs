@@ -305,6 +305,7 @@ function showPharmacyOfficeScreen(options = {}) {
   page.append(overdueCard(current), holidayPrepCard(current, options), missingStartsCard(current), usageReviewCard(current));
   hcMain(page);
 }
+hcScreens.navGroups.set("medicine", ["薬局・処方", "notes"]);
 hcScreens.register("pharmacy.office", {
   label: "薬局の確認", order: 67, navGroup: "medicine",
   available: () => hc.enabled && Boolean(hc.meta?.modules?.some(m => m.name === "pharmacy")),
