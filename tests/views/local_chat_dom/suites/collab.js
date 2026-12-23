@@ -972,6 +972,84 @@ async function checkFeedWriteOrder(run) {
   }
 }
 
+async function checkNoticeActions(run) {
+  const post = sandbox.hcPost, changed = sandbox.collabChanged, previousFocus = document.activeElement;
+  const build = run("buildNotificationCard"), replace = run("replaceNotifications");
+  const list = document.createElement("div");
+  document.body.append(list);
+  const office = {recipient_staff_id: 1, entity_type: "tenant_message", entity_id: 23, category: "mention",
+    title: "【テナント内連絡】合成の件名", summary: "合成本文", severity: "important", can_ack: true};
+  const card = (id, attrs = {}, hooks = {}) => build({...office, notification_id: id, ...attrs}, hooks);
+  const ack = node => node.querySelector(".notif-primary").querySelector("button");
+  const read = node => node.querySelector(".notif-secondary").querySelector("button");
+  const open = node => node.querySelector(".notif-open");
+  const heading = attrs => card(7, attrs).querySelector(".notif-item-title").textContent;
+  const timerStart = timers.length;
+  try {
+    assert.equal(heading({}), "合成の件名");
+    assert.match(content(card(7).querySelector(".notif-item-head")), /重要・事業所内のメンション/);
+    assert.equal(heading({title: "返信: 【要返答】【テナント内連絡】合成"}), "返信: 【要返答】合成");
+    for (const title of ["【個別】合成", "合成【テナント内連絡】", "【テナント内連絡】"]) {
+      assert.equal(heading({title}), title);
+    }
+    assert.equal(heading({category: "mcs_post", entity_type: "mcs_message"}), office.title);
+    assert.equal(heading({title: "【合成患者】合成", patient_name: "合成患者"}), "合成");
+    assert.equal(ack(card(7, {can_ack: false})), null);
+    assert.equal(ack(card(7, {summary: ""})), null);
+    const writes = [];
+    sandbox.collabChanged = () => {};
+    sandbox.hcPost = async (type, body) => {
+      writes.push(type);
+      return type === "message.ack" ? {record: {staff_id: 1, message_id: body.message_id, acked_at: 1}} : {updated: 1, read_at: 1};
+    };
+    const a = card(7), b = card(8), c = card(9);
+    list.append(a, b, c);
+    assert.equal(content(ack(a)).trim(), "確認を伝える");
+    await ack(a).onclick();
+    read(b).focus();
+    await read(b).onclick();
+    assert.deepEqual(writes, ["message.ack", "notification.read"]);
+    assert.ok(document.activeElement === open(b));
+    replace(list, [card(7), card(9)]);
+    assert.ok(document.activeElement === open(list.lastElementChild), "a disappearing notice moves to the next title");
+    replace(list, [card(7)]);
+    assert.ok(document.activeElement === open(list.firstElementChild), "the last notice moves to its predecessor");
+    const empty = document.createElement("p");
+    empty.className = "empty";
+    replace(list, [empty]);
+    assert.ok(document.activeElement === empty);
+
+    const pending = card(12, {}, {onRemovedFromFilter: () => {}}), next = card(13);
+    list.replaceChildren(pending, next);
+    read(pending).focus();
+    await read(pending).onclick();
+    timers.pop()();
+    assert.ok(document.activeElement === open(next), "after the exit animation the next notice is focused");
+    let complete;
+    sandbox.hcPost = () => new Promise(resolve => {complete = resolve;});
+    const later = card(14);
+    list.append(later);
+    read(next).focus();
+    const saving = read(next).onclick();
+    assert.ok(document.activeElement === next);
+    open(later).focus();
+    complete({updated: 1, read_at: 1});
+    await saving;
+    assert.ok(document.activeElement === open(later), "a late result cannot steal focus");
+    sandbox.hcPost = async () => {throw Object.assign(new Error("保存結果を確認できません。"), {code: "outcome_unknown"});};
+    read(later).focus();
+    await read(later).onclick();
+    assert.ok(read(later).disabled);
+    assert.ok(document.activeElement === later.querySelector(".notif-item-status").querySelector("button"));
+  } finally {
+    timers.splice(timerStart);
+    sandbox.hcPost = post;
+    sandbox.collabChanged = changed;
+    document.activeElement = previousFocus;
+    list.remove();
+  }
+}
+
 async function checkTenantCollabAndNotifications() {
   const run = code => vm.runInContext(code, sandbox);
   const prevApi = sandbox.api, prevHcPost = sandbox.hcPost;
@@ -992,6 +1070,7 @@ async function checkTenantCollabAndNotifications() {
     checkTaskFilterCombinations(run);
     await checkCollabSearchConsistency(run);
     await checkFeedDetailNavigation(run);
+    await checkNoticeActions(run);
 
     // The notification count has its own poll. Do not wait for the task counters or reuse another actor's unread.
     const saves = run("({page:hc.page, actor:notifState.actor, unread:notifState.unreadTotal})");

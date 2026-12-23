@@ -4839,6 +4839,7 @@
     "emptyNotificationMessage",
     "eveningSnoozeUtcSec",
     "feedbackSelect",
+    "focusNotificationAt",
     "getBaseDocTitle",
     "insertAtCursor",
     "isDataSaverActive",

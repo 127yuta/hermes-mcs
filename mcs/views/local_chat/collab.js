@@ -389,7 +389,7 @@ function mountNotificationsTab(container) {
     el("label", null, "collab-inline-select", el("span", "種別", "sr-only"), catSelect),
     el("label", null, "collab-inline-select", el("span", "重要度", "sr-only"), sevSelect),
     el("label", null, "collab-inline-select", sortSelect), filters.hint);
-  filterBar.append(tools, readAllBtn, prefsToggle);
+  filterBar.append(search.form, tools, readAllBtn, prefsToggle);
   syncToolbarState();
 
   const condition = el("span", "", "hc-quiet", {role: "status"});
@@ -412,7 +412,7 @@ function mountNotificationsTab(container) {
     if (fetched) labels.push(collabState.notifItems.length + "件" + (collabState.notifNextBefore ? "以上" : ""));
     condition.textContent = labels.filter(Boolean).join(" ・ ");
   }
-  filterBar.append(actionHelp("通知の操作", "件名を押すと詳細が開きます。「確認」は送信者に伝わり、「既読」は自分の通知だけに反映されます。「後で」は再通知、しおりは保存、×は一覧から非表示です。「非表示」には隠した通知が並び、そこから一覧へ戻せます。"));
+  filterBar.append(actionHelp("通知の操作", "件名を押すと詳細が開きます。「確認を伝える」は送信者に確認済みと伝えます。「既読」は自分の通知だけに反映されます。「後で」は再通知、しおりは保存、×は一覧から非表示です。「非表示」から一覧に戻せます。"));
   const listBox = el("div", null, "inbox-list");
   const urgent = urgentPin(() => {
     sortSelect.value = "severity";
@@ -420,7 +420,7 @@ function mountNotificationsTab(container) {
     tools.open = true;
     sortSelect.focus({preventScroll: true});
   });
-  container.replaceChildren(filterBar, prefsSlot, search.form, filterMeta, urgent, listBox);
+  container.replaceChildren(filterBar, prefsSlot, filterMeta, urgent, listBox);
 
   const emptyMessage = () => emptyNotificationMessage(collabState.notifFilter,
     collabState.notifCategory || collabState.notifSeverity || collabState.notifQuery.trim(),
@@ -489,7 +489,7 @@ function mountNotificationsTab(container) {
       showFilters(true);
 
       if (!collabState.notifItems.length) {
-        listBox.replaceChildren(el("p", emptyMessage(), "empty"));
+        replaceNotifications(listBox, [el("p", emptyMessage(), "empty")]);
         return;
       }
       const leavesFilter = collabState.notifFilter === "unread" || collabState.notifFilter === "snoozed";
