@@ -235,6 +235,13 @@ class VisitMapTest(VisitMapCase):
         self.assertFalse(short["stops"])
         self.assertEqual(len(short["excluded"]), 2)
         self.assertIsNone(short["return_at"])
+        # A long final leg does not describe the way home from the first stop.
+        # Keep the actual failure, even if that invented leg would finish too late.
+        late = self.plan(**{**params, "travel_minutes": [8, 15, 720]}, return_by="11:30")
+        self.assertEqual({r["visit_id"]: r["reason"] for r in late["excluded"]},
+                         {b: "missing_return", a: "return_limit"})
+        self.assertFalse(late["ready"])
+        self.assertEqual((late["stops"], late["legs"], late["return_at"]), ([], [], None))
         self.save(self.a, NORTH)
         with self.assertRaisesRegex(ValueError, "version_conflict"):
             self.plan(**params)

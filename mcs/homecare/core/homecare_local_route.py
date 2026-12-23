@@ -477,7 +477,9 @@ def _itinerary(data, options, deadline, matrix, order, reservations):
         # No afternoon visit fitted. The morning return was the final one.
         legs[-1].to = "office"
         cursor = lunch_arrival
-    else:
+    elif not (manual and missed):
+        # Only the last selected stop has a duration for the drive home.
+        # calculate() reports a missed manual stop without publishing the prefix.
         back("office")
     if cursor > close:
         return None
