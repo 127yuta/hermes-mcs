@@ -101,6 +101,40 @@ class OfflineComparison(unittest.TestCase):
         self.assertEqual(result["coverage"]["paired"], 0)
         self.assertEqual(result["differences"], {})
 
+    def test_identical_unbound_claim_is_not_a_confirmed_difference(self):
+        doc = {"symptoms": [{"text": "発熱", "status": "ongoing"}]}
+        self.archive(doc=doc)
+        self.extract(1, None, doc=doc)
+        self.publish()
+        result = cli.evaluate(self.path)
+        self.assertEqual(result["coverage"]["paired"], 1)
+        self.assertNotIn("messages_with_differences", result["coverage"])
+        self.assertEqual(result["differences"], {"symptoms.unbound": 1})
+        self.assertEqual(result["changed_attributes"], {})
+
+    def test_ambiguous_pair_alone_does_not_count_as_a_changed_message(self):
+        with self.db:
+            self.db.execute("UPDATE messages SET body_text='本人に咳があります。' WHERE message_id=1")
+        claim = {"text": "咳", "evidence": "本人に咳があります。"}
+        self.archive(doc={"symptoms": [dict(claim, status="ongoing")]})
+        self.extract(1, None, doc={"symptoms": [claim, dict(claim, status="new")]})
+        self.publish()
+        result = cli.evaluate(self.path)
+        self.assertEqual(result["coverage"]["paired"], 1)
+        self.assertNotIn("messages_with_differences", result["coverage"])
+        self.assertEqual(result["differences"], {"symptoms.ambiguous": 1})
+
+    def test_unbound_claim_and_several_confirmed_changes_count_one_message(self):
+        doc = {"symptoms": [{"text": "発熱"}]}
+        self.archive(doc={**doc, "vitals": {"bt": 38.5, "hr": 80}})
+        self.extract(1, None, doc={**doc, "vitals": {"bt": 36.5}})
+        self.publish()
+        result = cli.evaluate(self.path)
+        self.assertEqual(result["coverage"]["paired"], 1)
+        self.assertEqual(result["coverage"]["messages_with_differences"], 1)
+        self.assertEqual(result["differences"], {"symptoms.unbound": 1, "vitals.changed": 1, "vitals.missing": 1})
+        self.assertEqual(result["changed_attributes"], {"vitals.bt": 1, "vitals.hr": 1})
+
     def test_unreadable_older_assertions_do_not_hide_current_review(self):
         self.archive(doc={"meds": "PRIVATE"})
         self.extract(1, 38.5)
