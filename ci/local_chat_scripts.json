@@ -2097,6 +2097,7 @@
     "LLM_CLOUD_STOPS",
     "LLM_PROVIDERS",
     "llmActivityMetric",
+    "llmKeyLabel",
     "llmPolicySummary",
     "llmProviderLine",
     "llmStatusContents",
@@ -2135,6 +2136,9 @@
      "el",
      "reviewAction",
      "reviewField"
+    ],
+    "app.js": [
+     "focusReadingStart"
     ],
     "llm_status.js": [
      "LLM_CLOUD_STATES",

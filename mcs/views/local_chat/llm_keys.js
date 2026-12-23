@@ -59,25 +59,29 @@ async function reviewLLMKey(preview, selected) {
 function llmKeyControls({selected, load, update}) {
   const rows = new Map();
   let busy = false;
-  return (provider, key) => {
+  function forProvider(provider, key) {
     const label = LLM_PROVIDERS.get(provider);
+    const known = ["saved", "missing", "invalid"].includes(key);
+    if (!known && !rows.get(provider)?.status.textContent) return null;
     if (!rows.has(provider)) {
       const button = el("button", "", "button", {type: "button"});
       const status = el("div", "", "llm-key-status", {role: "status", tabIndex: -1});
       const row = el("div", null, "llm-key-actions", button, status);
-      let ticket = null;
+      let ticket = null, blocked = false;
       const show = (text, warn = false) => {
         status.classList.toggle("ai-progress-warning", warn);
         status.textContent = text;
       };
       const caption = () => {
+        // If only the receipt is available, the only safe action is to read its result.
+        button.hidden = blocked || (!ticket && !row.dataset.key);
         const text = ticket ? "今回の保存結果を確認" : row.dataset.key === "missing" ? "APIキーを登録" : "APIキーを変更";
         button.textContent = text;
         button.setAttribute("aria-label", label + "の" + text);
       };
-      rows.set(provider, {row, button, caption});
+      rows.set(provider, {row, button, caption, status});
       button.onclick = async () => {
-        if (busy || !selected() || update.getAttribute("aria-busy") === "true") return;
+        if (busy || button.hidden || !selected() || update.getAttribute("aria-busy") === "true") return;
         const csrf = hc.csrf, current = () => selected() && csrf === hc.csrf;
         const post = (step, data) => csrfPost("api/ops/llm.key." + step, {provider, ...data}, csrf);
         const refused = reply => show(LLM_KEY_ERRORS.get(reply.data.error) ||
@@ -114,13 +118,12 @@ function llmKeyControls({selected, load, update}) {
             show("保存済み・接続未確認。" + (state === "saved" ? "次の通信後に応答を確認できます。" : "保存後の操作記録を確認できません。"),
               state !== "saved");
             await load();
-            if (current()) status.focus({preventScroll: true});
           } else if (state === "rejected") {
             ticket = null;
             show("保存されませんでした。最新の設定を確認してください。", true);
           } else if (state === "unverified" || reply.data.error === "review_expired") {
             show("今回の保存を確認できません。再送せず、Macで登録状態を確認してください。", true);
-            button.hidden = true;
+            blocked = true;
           } else {
             show(state === "saving" ? "まだ保存中です。少し待ってから結果を確認してください。" :
               "保存結果が届いていません。キーを再送せず、今回の結果だけを確認できます。", true);
@@ -129,12 +132,27 @@ function llmKeyControls({selected, load, update}) {
           busy = update.disabled = false;
           caption();
           for (const controls of rows.values()) controls.button.removeAttribute("aria-disabled");
+          // A failed follow-up read shortens the page. Keep the receipt visible unless
+          // the user has moved on to another control while the request was in flight.
+          if (current() && status.isConnected && status.textContent &&
+              (document.activeElement === button || document.activeElement === document.body)) {
+            focusReadingStart(status, row.closest(".llm-provider") || row.closest(".card-llm-status") || row);
+          }
         }
       };
     }
     const {row, caption} = rows.get(provider);
-    row.dataset.key = key;
+    row.dataset.key = known ? key : "";
     caption();
     return row;
-  };
+  }
+  function results() {
+    const entries = [];
+    for (const [provider, label] of LLM_PROVIDERS) {
+      const row = forProvider(provider);
+      if (row) entries.push(el("div", null, "llm-key-result", el("b", label + "のAPIキー"), row));
+    }
+    return entries;
+  }
+  return {forProvider, results};
 }

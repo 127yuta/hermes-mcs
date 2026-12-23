@@ -334,19 +334,25 @@ function modelProgressContents(data, open) {
   return [...nodes, extra];
 }
 
-function modelObservationPanel(current, {path, title, action, loading, failed, tone, contents}) {
+function modelObservationPanel(current, {path, title, action, loading, failed, tone, contents, onFailure}) {
   const {actor, user} = hc, update = el("button", action, "text-button", {disabled: true});
   const body = el("div", null, "ai-progress-content", {"aria-live": "polite"}, el("p", loading, "hc-quiet"));
   const box = card(title, [body], {wide: true, tone, actions: [update]});
   const selected = () => current() && !closingSession && actor === hc.actor && user === hc.user && localAIAllowed();
+  let open = false;
+  const replace = render => {
+    if (!selected()) return;
+    open = body.querySelector("details")?.open ?? open;
+    body.replaceChildren(...render());
+  };
   const load = async () => {
     if (!selected()) return;
     body.setAttribute("aria-busy", "true");
     try {
       const data = await api(path);
-      if (selected()) body.replaceChildren(...contents(data, Boolean(body.querySelector("details")?.open)));
+      replace(() => contents(data, open));
     } catch {
-      if (selected()) body.replaceChildren(readProblem(failed));
+      replace(() => [...(onFailure?.() || []), readProblem(failed)]);
     } finally {
       body.removeAttribute("aria-busy");
       update.disabled = false;

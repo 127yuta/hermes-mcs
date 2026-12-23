@@ -274,6 +274,11 @@
 .llm-limits { display: flex; flex-wrap: wrap; gap: 0 12px; }
 .llm-limits span { overflow-wrap: anywhere; }
 .llm-provider-details > p:last-child { margin-bottom: 0; }
+.llm-key-overview {
+  display: flex; flex-wrap: wrap; gap: 2px 16px; margin-top: 6px; font-weight: 400; color: var(--ink-2);
+}
+.llm-provider-details[open] .llm-key-overview { display: none; }
+.llm-key-result { margin-block: 12px; font-size: var(--fs-sm); }
 .llm-key-actions { display: grid; justify-items: start; gap: 6px; margin-top: 8px; }
 .llm-key-actions .button { min-height: 44px; }
 .llm-key-status { overflow-wrap: anywhere; }

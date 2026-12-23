@@ -406,6 +406,7 @@ async function checkLLMStatus() {
     for (const label of ["応答 9件", "失敗 2件", "未送信 3件", "結果不明 1件", "古い集計", "接続障害の記録",
       "登録済み", "未登録", "認証で停止", "設定で停止", "日 0 USD", "月 30 USD"]) assert.ok(text().includes(label), label);
     assert.doesNotMatch(text(), /応答あり/);
+    assert.match(content(box.querySelector(".llm-key-overview")), /Anthropic 登録済み.*OpenAI 未登録/s);
     const display = vm.runInContext("llmPolicySummary", sandbox);
     const uncapped = {state: "cost_limit_required", providers: [], daily_usd: null, monthly_usd: null, window_usd: null};
     assert.match(content(display(uncapped)), /費用上限がなく自動送信を停止.*日 上限なし.*月 上限なし/s);
@@ -422,6 +423,7 @@ async function checkLLMStatus() {
     assert.equal(document.activeElement, update);
     assert.match(text(), /一部集計/);
     assert.match(text(), /未取得/);
+    assert.match(content(box.querySelector(".llm-key-overview")), /Anthropic 未取得.*OpenAI 未取得/s);
     assert.doesNotMatch(text(), /応答 0件|認証で停止/);
     report = new Error(MARKUP);
     await update.onclick();
@@ -486,6 +488,7 @@ async function checkLLMRegistration() {
     const {box, load} = vm.runInContext("llmStatusPanel", sandbox)(() => true);
     await load();
     const register = button(box, "APIキーを登録");
+    box.querySelector("details").open = true;
     await register.onclick();
     assert.equal(key.value, "");
     assert.deepEqual(calls, ["preview"]);
@@ -496,11 +499,24 @@ async function checkLLMRegistration() {
     assert.ok(!register.hidden && !key.value);
     await button(box, "APIキーを登録").onclick();
     assert.match(content(box), /再送せず/);
+    const fetchReport = sandbox.api;
+    sandbox.api = async () => {throw new Error(MARKUP);};
     await load();
+    assert.match(content(box), /OpenAIのAPIキー.*再送せず.*稼働状況を取得できません/s);
+    assert.doesNotMatch(content(box), /onerror|送信対象あり/);
     await button(box, "今回の保存結果を確認").onclick();
     assert.match(content(box), /まだ保存中/);
     await button(box, "今回の保存結果を確認").onclick();
     assert.match(content(box), /保存済み・接続未確認/);
+    assert.match(content(box), /稼働状況を取得できません/);
+    assert.equal(register.hidden, true, "a missing status cannot offer a new write");
+    await register.onclick();
+    sandbox.api = fetchReport;
+    await load();
+    assert.equal(box.querySelector("details").open, true);
+    assert.equal(register.hidden, false);
+    assert.match(content(box), /保存済み・接続未確認/);
+    assert.doesNotMatch(content(box), /稼働状況を取得できません/);
     assert.ok(!content(box).includes(value));
     hc.tenantAdmin = false;
     await button(box, "APIキーを変更").onclick();
