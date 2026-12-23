@@ -955,6 +955,7 @@ summary.chat-reply-quote-head time { margin-inline-start: 8px; }
 /* Quick filters: structured one-tap narrowing over the loaded window. */
 .chat-filters {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
   padding: 4px 10px;
   border-block-end: 1px solid var(--line, #d8dde5);
@@ -1131,7 +1132,7 @@ summary.chat-reply-quote-head time { margin-inline-start: 8px; }
 .post[data-density="compact"] .post-summary { font-size: 0.95em; }
 /* Density: a small select in each column head, styled like the head's pill controls. */
 .chat-col .chat-density {
-  flex: 0 1 auto; min-width: 0; max-inline-size: 10.5em; height: auto; min-height: 0;
+  flex: none; min-width: 0; max-inline-size: 100%; height: auto; min-height: 0;
   padding: 2px 8px; border: 1px solid var(--line, #c8cdd6); border-radius: 999px;
   background: var(--panel, #fff); color: var(--muted); font-size: var(--fs-sm); cursor: pointer;
 }
@@ -1175,6 +1176,7 @@ body.chat-reading:not(.retain-account) .chat-reading-scope:not(:empty) { display
     padding-block-start: 6px; border-top: 1px solid var(--line);
   }
   .chat-display-options .chat-feed-views { margin-inline: 0; }
+  .chat-display-options .chat-density { font-size: clamp(16px, 7vw, 1rem); padding-inline: 4px; }
   .chat-filters :is(.chat-filter, .chat-feed-view, .chat-density, .chat-timeline-link) { min-height: 44px; }
   .chat-filters .chat-filter { padding-inline: 8px; }
   .chat-col-title-button {
