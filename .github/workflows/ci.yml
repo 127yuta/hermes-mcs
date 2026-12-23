@@ -327,6 +327,14 @@ jobs:
           base: ${{ steps.comparison.outputs.base }}
           MCS_PUBLISHED_RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: python3 ci/meaning_contract_gate.py "$base"
+      # that fingerprint is not read by fact_source=legacy installations: compare
+      # the identities that keep their stored results in use as well
+      - name: stored-result gate on PR
+        if: ${{ !cancelled() && steps.comparison.outcome == 'success' }}
+        env:
+          base: ${{ steps.comparison.outputs.base }}
+          MCS_PUBLISHED_RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: python3 ci/stored_result_identity.py "$base"
 
   standalone-sdk:
     # runtime_mode=standalone against the exact SDK pins install.sh puts in

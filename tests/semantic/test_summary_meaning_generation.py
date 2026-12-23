@@ -114,6 +114,30 @@ def test_an_earlier_generation_summary_stays_shown_until_its_replacement_is_writ
     assert newest["fingerprint"] == fingerprint
 
 
+@pytest.mark.parametrize("name", ["_FACT_PROMPT", "_SUMMARY_PROMPT", "_REPAIR_SUFFIX"])
+def test_results_of_an_earlier_input_fingerprint_stay_in_use(store, monkeypatch, name):
+    """An edited frozen prompt moves every fingerprint; the stored bundle proves the input is the same."""
+    import semantic_send_gate
+    cfg = _cfg(loop_mode="off")
+    scfg = semantic_policy.runtime_config(cfg)[0]
+    _evaluated(store, cfg, "history_import")
+    old = _shown(store, cfg)
+    monkeypatch.setattr(semantic_llm, name, getattr(semantic_llm, name) + "\n")
+    bundle = semantic_store.thread_bundle(store.db, 1, 1, [1])
+    assert bundle["source_fingerprint"] != old["meta"]["fingerprint"]
+    assert _shown(store, cfg) is None       # nothing carries the new fingerprint
+    assert _state(store, cfg) == "legacy_passed"
+    revision = next(item["revision"] for item in bundle["members"] if item["message_id"] == 1)
+    summary, audit = semantic_send_gate.usable_summary_verification(
+        store.db, 1, 1, revision, scfg["summary_mode"], bundle=bundle, fact_source=scfg["fact_source"],
+        policy=semantic_policy.policy_fingerprint(scfg), for_coverage=True)
+    assert summary["artifact_id"] == old["artifact_id"] and audit["content"]["status"] == "PASS"
+    # without the stored bundle nothing proves the input, so the results are redone
+    with store.db:
+        store.db.execute("DELETE FROM artifacts WHERE kind=?", (semantic_policy.KIND_BUNDLE,))
+    assert _state(store, cfg) == "repair_required"
+
+
 def test_an_earlier_generation_stub_is_replayed_first_and_only_once(store, monkeypatch):
     import semantic_reprocess
     cfg = _cfg(loop_mode="off")

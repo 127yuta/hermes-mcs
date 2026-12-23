@@ -327,6 +327,98 @@ def test_local_fallback_and_pure_local_rows_are_distinct_producers():
         assert not any(context_artifacts.route_accepts(route, broken) for route in (local_route, cloud_route))
 
 
+_CLOUD = {'mode': 'on', 'provider': 'anthropic', 'project_ids': None, 'routes': ['patient_context']}
+_ROUTES = {
+    'on': _CLOUD,
+    'openai': {**_CLOUD, 'provider': 'openai'},
+    'off': {**_CLOUD, 'mode': 'off'},
+    'excluded': {**_CLOUD, 'exclude_project_ids': [1]},
+    'other_scope': {**_CLOUD, 'project_ids': [2]},
+    'not_listed': {**_CLOUD, 'routes': ['reextract', 'semantic_backlog']},
+}
+
+
+def _decided_route(monkeypatch, name, model='synthetic', pid=1):
+    """The route the settings named ``name`` decide for one patient, with a synthetic provider key."""
+    import cloud_policy
+    monkeypatch.setattr(cloud_policy, 'provider_key', lambda *_args: 'synthetic-key')
+    monkeypatch.setattr(state.local_llm, 'resolve', lambda cfg: ('http://invalid.test', model))
+    return state._route({**CFG, 'cloud_llm': _ROUTES[name]}, pid)
+
+
+@pytest.mark.parametrize('name,pid,backend', [
+    ('on', 1, 'anthropic'),        # cloud on, the route listed, every patient in scope
+    ('openai', 1, 'openai'),       # the same decision under the other provider's contract
+    ('off', 1, None),              # stopped: every patient goes local
+    ('excluded', 1, None),         # on, but this patient is excluded
+    ('excluded', 2, 'anthropic'),  # the exclusion names patient 1 only
+    ('other_scope', 1, None),      # on, but only for patient 2
+    ('not_listed', 1, None),       # on, but patient context is not among the routes
+    ('on', None, None),            # no patient named: scope cannot be judged, so local
+])
+def test_route_decision_table(monkeypatch, name, pid, backend):
+    route = _decided_route(monkeypatch, name, pid=pid)
+    assert (route['provider'] or {}).get('backend') == backend
+    # The settings decide the provider alone, never the contract or the local model.
+    assert route == {'contract': state._contract(), 'provider': route['provider'],
+                     'local_model': 'synthetic', 'local_model_pinned': True}
+
+
+def _produced(row, monkeypatch):
+    """The meta of a scan row as each producer stores it."""
+    anthropic = _decided_route(monkeypatch, 'on')['provider']
+    openai = _decided_route(monkeypatch, 'openai')['provider']
+    meta = {'contract': state._contract()}
+    local = {'backend': 'local', 'model': 'synthetic', 'profile': None}
+    if row == 'local':
+        state._record_backend(meta, local)
+    elif row == 'fallback':
+        state._record_backend(meta, local, route_provider=anthropic)
+    elif row == 'cloud':
+        state._record_backend(meta, state._cloud_provenance(anthropic, anthropic['model'], None), provider=anthropic)
+    else:
+        state._record_backend(meta, state._cloud_provenance(openai, openai['model'], None),
+                              provider=anthropic, sent_provider=openai)
+    return meta
+
+
+@pytest.mark.parametrize('row,name,model,accepts,partial', [
+    # local: written while the cloud was stopped.
+    ('local', 'off', 'synthetic', True, True),              # same route and same local model
+    ('local', 'on', 'synthetic', False, False),             # cloud resumed: the row names no route provider
+    ('local', 'off', 'synthetic-other', False, False),      # a local row is pinned to its local model
+    # fallback: the local model stood in for the cloud route.
+    ('fallback', 'on', 'synthetic', True, True),            # same cloud route and same local model
+    ('fallback', 'off', 'synthetic', False, False),         # cloud stopped: the row names a route provider
+    ('fallback', 'openai', 'synthetic', False, False),      # the route provider is another one
+    ('fallback', 'on', 'synthetic-other', False, False),    # still a local row, pinned to its local model
+    # cloud: the route's provider answered.
+    ('cloud', 'on', 'synthetic', True, True),               # same provider contract
+    ('cloud', 'on', 'synthetic-other', True, True),         # the local model does not decide a cloud row
+    ('cloud', 'off', 'synthetic', False, False),            # cloud stopped: the route has no provider
+    ('cloud', 'openai', 'synthetic', False, False),         # another provider contract
+    # stand_in: openai answered for the anthropic route.
+    ('stand_in', 'on', 'synthetic', True, True),            # judged by the route's provider, not the sender
+    ('stand_in', 'openai', 'synthetic', False, True),       # the sender became the route provider
+    ('stand_in', 'off', 'synthetic', False, False),         # cloud stopped: neither provider is the route's
+])
+def test_stored_scan_acceptance_table(monkeypatch, row, name, model, accepts, partial):
+    """What happens to a stored scan when the cloud stops, resumes or changes under it.
+
+    ``partial`` is an unfinished scan. A finished one is accepted on every route of the same
+    contract, so only unfinished work is lost when the route changes."""
+    meta = _produced(row, monkeypatch)
+    route = _decided_route(monkeypatch, name, model)
+    assert context_artifacts.provenance(meta) is not None
+    assert context_artifacts.route_accepts(route, meta) is accepts
+    assert sources._scan_row_accepts(route, {'complete': False}, meta) is partial
+    assert sources._scan_row_accepts(route, {'complete': True}, meta) is True
+    # Another scan contract is never accepted, finished or not.
+    stale = {**meta, 'contract': {**meta['contract'], 'scan_code': '0' * 64}}
+    assert not context_artifacts.route_accepts(route, stale)
+    assert not sources._scan_row_accepts(route, {'complete': True}, stale)
+
+
 def test_completed_scan_reuse_is_cross_origin_but_contract_and_invalidation_still_bind(runtime):
     led, _, _ = runtime
     seed(led)
