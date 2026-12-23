@@ -880,7 +880,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                     continue
                 # The adoption gate returns current rows unchanged.
                 try:
-                    job = _adopt_pending_arrival(ledger, job)
+                    job = _adopt_pending_arrival(ledger, job, out)
                 except ValueError as error:
                     if str(error) != 'semantic_intake_hold_unverified':
                         raise

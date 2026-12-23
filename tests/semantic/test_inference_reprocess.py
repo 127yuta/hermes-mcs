@@ -19,7 +19,7 @@ import semantic_projection
 import semantic_policy
 import semantic_runtime as runtime
 import semantic_store
-from semantic_testkit import _cfg, _ledger, _message, _patient
+from semantic_testkit import _FakeJev, _cfg, _ledger, _message, _patient
 import semantic_audit_rules
 
 
@@ -477,6 +477,36 @@ def test_legacy_pending_arrival_keeps_real_intent_and_priority_before_full_walk(
     assert current['eligible'] is True and current['origin']['event_id'] == event
     assert not current.get('notification_free') and not current.get('reprocess_only')
     assert not runtime.job_matches(store, token)
+
+
+def test_drain_counts_a_legacy_arrival_waiting_without_its_origin_event(store, monkeypatch):
+    """The wait writes only next_try, so the pass record is where it shows."""
+    _save(store)
+    event = _arrival(store)
+    store.semantic_seed(1, [1], {'source': 'unread', 'event_id': event})
+    with store.db:
+        store.db.execute("UPDATE fetch_jobs SET payload=json_remove(payload,?),updated_at=updated_at-60 "
+                         "WHERE kind='semantic'", (f'$.{VERSION_KEY}',))
+        store.db.execute("UPDATE notify_outbox SET state='suppressed' WHERE event_id=?", (event,))
+    # the pass's own reprocess step could re-seed the row before it is selected
+    monkeypatch.setattr(drain, 'reprocess_step', lambda *args, **kwargs: {})
+    before = dict(_job(store))
+
+    def run():
+        result = {'errors': []}
+        out = drain.run_due(store, _cfg(loop_mode='off'), result, time.monotonic() + 300,
+                            jev_client=_FakeJev(),
+                            llm_fn=lambda *args, **kwargs: pytest.fail('must not call the model'))
+        assert result['errors'] == []
+        return out
+
+    out = run()
+    assert out['arrival_origin_missing'] == 1 and out['done'] == out['failed'] == out['deferred'] == 0
+    after = dict(_job(store))
+    assert after.pop('next_try') > time.time() + 200
+    before.pop('next_try')
+    assert after == before
+    assert 'arrival_origin_missing' not in run()   # not due: nothing was passed over
 
 
 def test_replay_planning_does_not_hold_a_write_transaction(store, monkeypatch):

@@ -450,8 +450,11 @@ def _class_scope(archived: bool, excluded, *, lane=None, held_after=None,
     return scope, json.dumps(sorted(excluded))
 
 
-def _adopt_pending_arrival(ledger, job):
-    """Upgrade a selected legacy arrival from its actual unconsumed intent, without a corpus scan."""
+def _adopt_pending_arrival(ledger, job, out=None):
+    """Upgrade a selected legacy arrival from its actual unconsumed intent, without a corpus scan.
+
+    Without such an intent the row only waits 300 s; ``out`` (the pass record)
+    counts those waits as ``arrival_origin_missing``."""
     payload = runtime.parse_payload(job)
     if is_current(payload):
         return job
@@ -477,6 +480,8 @@ def _adopt_pending_arrival(ledger, job):
         if origin is None:
             ledger.db.execute('UPDATE fetch_jobs SET next_try=? WHERE job_id=?',
                               (time.time() + 300, job['job_id']))
+            if out is not None:
+                out['arrival_origin_missing'] = out.get('arrival_origin_missing', 0) + 1
             return None
         ledger.semantic_seed_tx(job['project_id'], targets,
             {'source': 'unread', 'event_id': origin}, _source_generation=source)
