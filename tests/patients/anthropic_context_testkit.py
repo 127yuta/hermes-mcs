@@ -311,6 +311,8 @@ def source_repair(runtime, cloud, monkeypatch):
         control['models'].append(body['model'])
         if control['fault'] == 'timeout':
             raise TimeoutError('synthetic transport only')
+        if control['fault'] == 'lost':   # the answer is lost and the call does not send again
+            raise RuntimeError('synthetic transport only')
         items = [{'category':'living','subject':'patient','text':text,'evidence':text,'details':[]}
                  for text in (_REPAIR_HOME, _REPAIR_BED) if text in scan_wire_testkit.scan_text(prompt)
                  and not (control['fault'] == 'omit_bed' and text == _REPAIR_BED)]
