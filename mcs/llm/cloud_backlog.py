@@ -496,6 +496,9 @@ def worker(parent, *, index=None, context_only=False):
                                 if semantic_lock_failures >= 3:
                                     semantic_lock_failures = 0
                                     semantic_first = False
+                                    # A job may wait behind the lock: held rows of the extract turn
+                                    # must not keep the long wait meanwhile.
+                                    idle_s = min(idle_s, _IDLE_MAX_S)
                                     _event("cloud_backlog_deferred", reason="writer_lock_yield", phase="semantic")
                                 continue
                             semantic_lock_failures = 0
@@ -542,11 +545,13 @@ def worker(parent, *, index=None, context_only=False):
                 except writer_lock.RunLockLost:
                     return
                 except semantic_runtime.RuntimeGuardError:
+                    idle_s = min(idle_s, _IDLE_MAX_S)   # what is left was not observed
                     time.sleep(2)
                 except Exception as error:
                     _event("cloud_backlog_error", **_exception_observation(error), phase=phase)
                     if not allow_exit_settle:
                         return
+                    idle_s = min(idle_s, _IDLE_MAX_S)
                     time.sleep(10)
                 semantic_first = extract
         finally:

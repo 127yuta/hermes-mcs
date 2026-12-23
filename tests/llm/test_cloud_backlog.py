@@ -1105,6 +1105,36 @@ def test_held_rows_of_a_turn_that_no_longer_runs_stop_keeping_the_long_wait(carr
     assert not left and [wait for wait, _next in steps] == [2, 4, 8, 16, 32, 64, 128, 30, 30]
 
 
+def test_a_semantic_turn_that_cannot_take_the_run_lock_ends_the_long_wait(carry_worker, monkeypatch):
+    """A semantic job may wait behind a busy run lock: held rows of the extract turn do not keep
+    the five-minute wait then."""
+    import extract_llm
+    import semantic_drain
+    import writer_lock
+    state, _ = carry_worker
+    left, steps = [_HELD] * 12, []
+    lock, real = writer_lock.acquire_run_lock, backlog._idle_step
+
+    def run(*args, **kwargs):
+        if len(left) == 1:
+            state.alive = False
+        return dict(left.pop(0))
+
+    def step(*args):
+        steps.append(real(*args))
+        return steps[-1]
+
+    monkeypatch.setattr(extract_llm, 'run_pending', run)
+    monkeypatch.setattr(extract_llm_resident, 'run_pending', extract_llm.run_pending)
+    monkeypatch.setattr(semantic_drain, 'run_due', run)
+    # after six passes a semantic job keeps waiting (idle_cloud_pass stays None) behind a busy lock
+    monkeypatch.setattr(writer_lock, 'acquire_run_lock', lambda: lock() if len(left) > 6 else None)
+    monkeypatch.setattr(backlog, '_idle_step', step)
+    with legacy_cloud_routes():
+        backlog.worker(991)
+    assert not left and [wait for wait, _next in steps] == [2, 4, 8, 16, 32, 64, 128, 30, 30, 30, 30, 30]
+
+
 def test_a_long_idle_wait_ends_with_the_parent(carry_worker, monkeypatch):
     import extract_llm
     state, _ = carry_worker
