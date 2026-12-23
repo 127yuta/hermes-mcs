@@ -154,7 +154,7 @@ def _save(handler, root, body, key):
     action = "cloud_key_" + item.reason
 
     def admitted():
-        return (local_chat_llm.office(handler) == root and _owner(handler) == item.owner
+        return (local_chat_models.office(handler) == root and _owner(handler) == item.owner
                 and handler._csrf_ok() and time.monotonic() < item.expires
                 and _configuration(root, item.present)[1] == item.settings)
 
@@ -189,7 +189,7 @@ def _save(handler, root, body, key):
 
 def handle(handler, route, query):
     """All three steps use same-origin JSON POST, including receipt lookup. Never put keys in URLs."""
-    root = local_chat_llm.office(handler)
+    root = local_chat_models.office(handler)
     if root is None or not handler._csrf_ok():
         return handler._send(403)
     if query:

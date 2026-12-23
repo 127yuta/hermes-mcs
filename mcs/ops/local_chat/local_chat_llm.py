@@ -1,34 +1,15 @@
 """Office-scoped LLM observations. Never connect to an inference service or open a live ledger."""
-from pathlib import Path
 import sqlite3
 import time
 
 import cloud_llm_status
 import external_transfer
-import homecare_store
 import llm_availability
 import local_chat_models
 import mcs_util
 import operational_status
 import provider_registry
 from llm_activity import read_metric
-
-
-def office(handler):
-    """Bind the board to this installation before reading its health, settings or key presence."""
-    if not local_chat_models.allowed(handler):
-        return None
-    server = handler.server
-    try:
-        root = Path(mcs_util.HOME).resolve()
-        data = root / "data"
-        if (data.resolve() != data or Path(server.homecare).resolve() != homecare_store.default_path(root)
-                or Path(server.snapshot).resolve() != data / "snapshots" / "ledger-snapshot.db"
-                or server.tailnet_host and Path(server.access_log_dir).resolve() != data):
-            return None
-        return root
-    except (OSError, ValueError, RuntimeError, TypeError):
-        return None
 
 
 def key_states(root):
@@ -41,7 +22,7 @@ def key_states(root):
 
 
 def status(handler, query):
-    root = office(handler)
+    root = local_chat_models.office(handler)
     if root is None:
         return handler._send(403)
     if query:
