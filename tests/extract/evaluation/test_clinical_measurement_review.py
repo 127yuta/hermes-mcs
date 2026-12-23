@@ -6,6 +6,29 @@ import extract_validation
 
 
 class VitalComparison(unittest.TestCase):
+    def test_short_retraction_before_an_independent_measurement_clause(self):
+        statement = "体温は誤り、脈拍は正しいです。"
+        result, = review_vitals("体温36.5℃。食事を終えました。" + statement, {"bt": 36.5})
+        self.assertEqual((result.decision, result.reason, result.candidate), ("hold", "possible_correction", None))
+
+        readings = {"bt": 36.5, "hr": 72}
+        for gap in ("", "食事を終えました。"):
+            for correction in (statement, "体温は間違い, 心拍数は正しいです。", "体温を訂正、脈拍は正しいです。",
+                               "体温は誤りでした、脈拍は正しいです。", "脈拍は正しく、体温は誤記です。",
+                               "脈拍は正しいですが、体温は誤りです。", "体温の記録は誤り、食事は済みました。",
+                               "体温は誤り、脈拍は間違いがありません。", "体温は誤り、脈拍に誤りはありません。"):
+                body = "体温36.5℃。脈拍72回/分。" + gap + correction
+                with self.subTest(body=body):
+                    results = review_vitals(body, readings)
+                    self.assertEqual({x.key: x.decision for x in results}, {"bt": "hold", "hr": "supported"})
+        for notice in ("昨日の体温は誤り、脈拍も誤りです。", "母の体温は誤り、脈拍も誤りです。",
+                       "体温の訂正、追記はありません。", "体温の訂正、脈拍の追記はありません。",
+                       "体温は誤り、との報告はありません。", "体温は誤り、確認はまだです。",
+                       "体温は誤りかもしれず、脈拍は正しいです。"):
+            body = "体温36.5℃。脈拍72回/分。食事を終えました。" + notice
+            with self.subTest(body=body):
+                self.assertEqual([x.decision for x in review_vitals(body, readings)], ["supported", "supported"])
+
     def test_a_list_of_changes_shares_its_negative_predicate(self):
         for separator in ("、", "。", "。脈拍72回/分。"):
             for statement in ("体温の訂正、追記はありません。", "体温の訂正, 追記なし。",

@@ -45,13 +45,44 @@ class ClinicalReview(unittest.TestCase):
                     else:
                         self.assertEqual(result.decision, "supported")
 
+    def test_named_correction_skips_mentions_that_are_not_symptom_records(self):
+        first = "本人は発熱しています。"
+        item = dict(text="発熱", status="ongoing", subject="patient", negated=False, evidence=first)
+        correction = "先ほどの発熱の記載は誤りです。"
+        conditions = ("発熱したら連絡してください。", "発熱した場合は、看護師に連絡してください。",
+                      "発熱していますか？", "明日発熱の有無を確認予定です。",
+                      "発熱したら連絡してください。発熱していますか？",
+                      "発熱の有無を確認してください。", "発熱との報告を待っています。",
+                      "発熱時のみ連絡してください。", "発熱はありますか。", "発熱の報告待ちです。")
+        observations = ("本人は昨日発熱していました。", "本人に発熱がありますので連絡してください。",
+                        "本人に発熱があります。発熱したら連絡してください。",
+                        "発熱はありますから連絡してください。", "発熱との報告を受けました。", "発熱はありません。")
+        for middle in conditions + observations:
+            with self.subTest(middle=middle):
+                body = first + middle + correction
+                result, = (finding for finding in compare(body, {"symptoms": [item]}).assertions
+                           if finding.section == "symptoms")
+                if middle in conditions:
+                    self.assertIn("withdrawal", result.reasons)
+                else:
+                    self.assertEqual(result.decision, "supported")
+
     def test_a_quoted_resolution_requires_an_affirmed_report(self):
         first = "本人は発熱しています。"
         item = dict(text="発熱", status="ongoing", subject="patient", negated=False, evidence=first)
-        received = ("がありました。", "を受けました。", "が届きました。", "を確認しました。", "あり。")
+        received = ("がありました。", "を受けました。", "が届きました。", "を確認しました。", "あり。",
+                    "がありましたので、経過観察を続けます。", "を受けたため、経過を見ます。",
+                    "があったから、訪問します。", "が届きましたが、咳は続いています。",
+                    "がありましたので、経過観察を続けます。来週の訪問を撤回します。",
+                    "がありましたが、別の報告も届きました。その報告は誤りです。")
         unconfirmed = ("を待っています。", "待ちです。", "をお願いします。", "を受けていません。",
                        "は未着です。", "がありましたか？", "があったか確認してください。", "があれば連絡してください。",
-                       "がありました。その報告を撤回します。", "がありました、これは誤りです。")
+                       "がありました。その報告を撤回します。", "がありました、これは誤りです。",
+                       "があったのでしょうか？", "があったら、経過を確認します。", "を待っているので、連絡してください。",
+                       "がありましたけれども、その報告を撤回します。", "がありましたが、この報告は誤りです。",
+                       "がありましたが、撤回します。", "がありましたので、経過観察を続けます。その報告を撤回します。",
+                       "を受けたため、経過を見ます。先ほどの解熱の記載は誤りです。",
+                       "がありましたので、必要ならご連絡ください。その報告を撤回します。")
         for statement in ("解熱を確認したとの報告", "解熱を確認しました、という報告", "解熱したという連絡"):
             for ending in received + unconfirmed:
                 body = first + statement + ending
@@ -64,6 +95,9 @@ class ClinicalReview(unittest.TestCase):
                         self.assertEqual(result.decision, "supported")
         body = first + "解熱を確認しました、訪問したとの報告を待っています。"
         self.assertIn("status", compare(body, {"symptoms": [item]}).assertions[0].reasons)
+        for link in ("が、", "。"):
+            body = first + "解熱したという連絡がありました" + link + "その連絡を撤回します。"
+            self.assertEqual(compare(body, {"symptoms": [item]}).assertions[0].decision, "supported")
 
     def test_a_dose_cannot_start_inside_a_number_even_when_the_quote_does(self):
         for number in ("1,500mg", "１，５００ｍｇ", "1, 500mg", "1,000,500mg", "1,500.5mg", "1,500錠"):
@@ -194,10 +228,12 @@ class ClinicalReview(unittest.TestCase):
 
     def test_confirmed_fever_resolution_is_distinct_from_a_check_or_a_plan(self):
         first = "本人は発熱していましたが"
-        confirmed = ("解熱を確認しました。", "解熱を確認した。", "解熱を確認できました。")
+        confirmed = ("解熱を確認しました。", "解熱を確認した。", "解熱を確認できました。",
+                     "解熱を確認したため、経過観察を続けます。")
         controls = ("解熱を確認していません。", "解熱を確認できていません。", "解熱を確認しましたか？",
                     "解熱を確認する予定です。", "解熱を確認したら連絡してください。", "母の解熱を確認しました。",
-                    "解熱剤を確認しました。", "昨日は解熱を確認しました。", "解熱しましたという報告はありません。")
+                    "解熱剤を確認しました。", "昨日は解熱を確認しました。", "解熱しましたという報告はありません。",
+                    "解熱を確認したのでしょうか？")
         for tail in confirmed + controls:
             body = first + "、" + tail
             for quote in (first, body):
