@@ -688,7 +688,7 @@ function mountCollabFeed(container, section, patient = null) {
   }
 
   async function load({append = false, background = false, reset = false, created = null, reviewSlot = null} = {}) {
-    if (!active() || (background && isUserEditingInsideList(container)) || (!append && !canChange())) return;
+    if (!active() || (background && shouldDeferCollabBackgroundRefresh(container)) || (!append && !canChange())) return;
     const slot = selection && reviewSlot === draftKey(selection) ? reviewSlot : null;
     const blocked = slot && collabState.pendingReplies.get(slot);
     const focus = collabState.focusId;
@@ -729,7 +729,7 @@ function mountCollabFeed(container, section, patient = null) {
         if (!current()) return;
         if (linked && (itemId(linked) !== focus || !inScope(linked))) linked = null;
       }
-      if ((background && isUserEditingInsideList(container)) || (!append && !canChange())) return;
+      if ((background && shouldDeferCollabBackgroundRefresh(container)) || (!append && !canChange())) return;
       const previous = selection;
       const indexTop = index.scrollTop;
       const reading = list.classList.contains("feed-reading");

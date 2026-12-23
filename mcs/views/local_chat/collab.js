@@ -78,6 +78,7 @@ const collabState = {
 };
 // Every tab of this screen draws into one list, so they share one generation.
 const collabListReads = sectionRuntime(collabState, "request");
+const pendingCollabReactionRefreshes = new WeakSet();
 
 // Searches, filters and selected records must not follow an operator change.
 // Drafts remain keyed by operator so the original author can resume editing.
@@ -107,10 +108,13 @@ function getActorMessageDraft(actor = hc.actor) {
   return draft;
 }
 
-function isUserEditingInsideList(container) {
+function shouldDeferCollabBackgroundRefresh(container) {
   const listHost = container?.querySelector?.(".collab-list");
   if (!listHost) return false;
-  if (listHost.querySelector(".collab-reaction-people[open]")) return true;
+  if (listHost.querySelector(".collab-reaction-people[open]")) {
+    pendingCollabReactionRefreshes.add(container);
+    return true;
+  }
   if (listHost.querySelector(".collab-edit-form")) return true;
   for (const box of listHost.querySelectorAll?.("textarea") || []) {
     if (box.value?.trim()) return true;
@@ -120,8 +124,9 @@ function isUserEditingInsideList(container) {
   }
   const active = document.activeElement;
   if (active && listHost.contains(active) && (active.tagName === "TEXTAREA" || active.tagName === "INPUT")) {
-    return Boolean(active.value?.trim());
+    if (active.value?.trim()) return true;
   }
+  pendingCollabReactionRefreshes.delete(container);
   return false;
 }
 
@@ -129,7 +134,7 @@ function refreshActiveCollabTab({background = false} = {}) {
   if (hc.mode !== "collab" || !hc.page?.isConnected) return;
   const container = hc.page.querySelector(".collab-body");
   if (!container) return;
-  if (background && isUserEditingInsideList(container)) return;
+  if (background && shouldDeferCollabBackgroundRefresh(container)) return;
   if (typeof collabState.reloadList === "function") {
     collabState.reloadList({preserveComposer: true, background});
     return;
@@ -619,7 +624,15 @@ function collabReactionPeople(groups, open) {
   } else summary.append(chip("一部の名前は" + acquisitionLabel("not_fetched"), "warn"));
   const lines = groups.map(({label, count, people}) =>
     [label + " " + count, people ? people.join("、") : "名前は" + acquisitionLabel("not_fetched")]);
-  return el("details", null, "stamp-actors collab-reaction-people", {open}, summary, kv(lines));
+  const people = el("details", null, "stamp-actors collab-reaction-people", {open}, summary, kv(lines));
+  people.addEventListener("toggle", () => {
+    if (people.open) return;
+    const container = hc.page?.querySelector(".collab-body");
+    if (pendingCollabReactionRefreshes.has(container) && container.querySelector(".collab-list")?.contains(people)) {
+      refreshActiveCollabTab({background: true});
+    }
+  });
+  return people;
 }
 
 function buildReactionBar(message, reload, peopleOpen = false) {

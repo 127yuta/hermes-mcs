@@ -62,6 +62,7 @@ class Element {
   matches(selector) {
     if (selector === "[name]") return this.name != null;
     if (selector.includes(", ")) return selector.split(", ").some(part => this.matches(part));
+    if (selector.endsWith("[open]")) return Boolean(this.open) && this.matches(selector.slice(0, -6));
     const attr = selector.match(/^(.*?)\[data-([a-z-]+)="([^"]*)"\]$/);
     if (attr) {
       const key = attr[2].replace(/-([a-z])/g, (_, c) => c.toUpperCase());

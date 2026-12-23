@@ -1084,7 +1084,8 @@ async function checkTenantCollabAndNotifications() {
     // A stale notification must never select another patient's first visible record.
     const {api: messageAPI} = sandbox;
     const previews = [
-      {...baseMsg, message_id: 510, title: "合成の連絡1", patient_name: "同名", patient_id: 31},
+      {...baseMsg, message_id: 510, title: "合成の連絡1", patient_name: "同名", patient_id: 31,
+        reactions: [{kind: "thanks", count: 1, mine: false, actors: ["合成花子"]}]},
       {...baseMsg, message_id: 511, title: "合成の連絡2", patient_name: "同名", patient_id: 32},
     ];
     sandbox.api = async (kind, params) => {
@@ -1100,12 +1101,60 @@ async function checkTenantCollabAndNotifications() {
     await new Promise(r => setImmediate(r));
     assert.match(content(panelView), /指定のメッセージを開けません/);
     assert.equal(panelView.querySelector(".collab-msg-card"), null);
-    const indexRows = panelView.querySelectorAll(".feed-row");
+    let indexRows = panelView.querySelectorAll(".feed-row");
     assert.equal(indexRows.length, 2);
     assert.match(content(indexRows[1]), /患者ID 32/);
     indexRows[0].onclick();
     assert.equal(panelView.querySelectorAll(".collab-msg-card").length, 1);
     assert.match(content(panelView.querySelector(".feed-context")), /患者ID 31/);
+    {
+      const savedApi = sandbox.api;
+      const details = () => panelView.querySelector(".collab-reaction-people");
+      const toggle = (node, open) => {
+        node.open = open;
+        node.dispatchEvent(new sandbox.Event("toggle"));
+      };
+      let loads = 0, complete;
+      sandbox.api = (kind, params) => {
+        if (kind !== "hc/messages") return savedApi(kind, params);
+        loads++;
+        return new Promise(resolve => {complete = resolve;});
+      };
+      try {
+        const opened = details();
+        toggle(opened, true);
+        run("refreshVisibleNotifViews(); refreshVisibleNotifViews()");
+        assert.equal(loads, 0, "poll updates must not reload the list while reading reaction names");
+        assert.equal(details(), opened);
+        assert.equal(opened.open, true);
+        toggle(opened, false);
+        assert.equal(loads, 1, "closing reaction names replays the deferred updates once");
+        complete({items: [{...previews[0], reactions: [
+          {kind: "thanks", count: 1, mine: false, actors: ["合成次郎"]},
+        ]}, previews[1]]});
+        await new Promise(r => setImmediate(r));
+        assert.match(content(details()), /合成次郎/);
+        toggle(details(), true);
+        toggle(details(), false);
+        assert.equal(loads, 1, "closing without a pending update must not reload");
+
+        // The details can also open while a background request is already in flight.
+        run("refreshVisibleNotifViews()");
+        assert.equal(loads, 2);
+        const duringLoad = details();
+        toggle(duringLoad, true);
+        complete({items: previews});
+        await new Promise(r => setImmediate(r));
+        assert.equal(details(), duringLoad, "the background response must leave open reaction names in place");
+        toggle(duringLoad, false);
+        assert.equal(loads, 3, "closing also retries a response held back while reading");
+        complete({items: previews});
+        await new Promise(r => setImmediate(r));
+      } finally {
+        sandbox.api = savedApi;
+      }
+    }
+    indexRows = panelView.querySelectorAll(".feed-row");
     {
       const savedApi = sandbox.api, savedPost = sandbox.hcPost;
       let finish, calls = 0;
