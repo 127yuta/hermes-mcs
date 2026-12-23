@@ -48,6 +48,23 @@ def test_the_meaning_contract_version_moves_the_fingerprint(monkeypatch):
     assert candidate.candidate_fingerprint({}) != before
 
 
+def test_v151_approval_survives_update_and_reporting_changes(tmp_path, monkeypatch):
+    """Recreate the previous utility-module witness, then validate its receipt with a fresh worker."""
+    import mcs_util
+    monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
+    previous = candidate.loaded_source_contract()
+    # v1.5.1 _constants_witness()['mcs_util'], including the shared diagnostic vocabulary.
+    previous["mcs_util"] = "39d92eccbddc0ec6363ec2dc6f12177b47186760e53629a3002ddfda269388ca"
+    monkeypatch.setattr(candidate, "_LOADED_SOURCES", previous)
+    cfg = approved_config({"semantic": {"fact_source": "canonical"}})
+    monkeypatch.setattr(candidate, "_LOADED_SOURCES", None)
+    policy, errors = semantic_config(cfg)
+    assert policy["fact_source"] == "canonical" and not errors
+    changed = {**cfg, "extract": {"patient_state_context": True}}
+    policy, errors = semantic_config(changed)
+    assert policy["mode"] == "off" and errors == [MISMATCH]
+
+
 def test_meaning_preserving_code_edits_do_not_move_the_fingerprint(monkeypatch):
     """Rehashing the pipeline after a behaviour-preserving edit keeps the identity:
     only the contract version, prompts, schemas, models and interpretation

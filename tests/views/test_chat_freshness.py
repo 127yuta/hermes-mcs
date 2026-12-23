@@ -379,6 +379,29 @@ def test_pipeline_status_reports_unfinished_jobs_with_unreadable_payloads(tmp_pa
         view.close()
 
 
+def test_pipeline_status_stays_known_when_finished_jobs_exceed_the_size_bound(tmp_path, monkeypatch):
+    """Finished jobs pile up over the years; the status line reads only the unfinished ones."""
+    import operational_progress
+    from semantic_testkit import _cfg
+
+    def build(db):
+        _base(db)
+        _run_row(db, "ok")
+        db.executemany("INSERT INTO fetch_jobs(kind,project_id,message_id,state,payload) VALUES('semantic',1,?,?,?)",
+                       [(1, "pending", '{"eligible":true}'),
+                        *((mid, "done", json.dumps({"unused": "x" * 100})) for mid in range(2, 6))])
+
+    snapshot = _publish(tmp_path, build)
+    monkeypatch.setattr(operational_progress, "_MAX_JOB_TEXT", 200)
+    monkeypatch.setattr(local_chat_view, "_settings", lambda: (_cfg(), "test"))
+    view = mcs_view.View(snapshot)
+    try:
+        status = local_chat_view._pipeline_status(view)
+        assert (status["analysis_state"], status["analysis_pending"], status["analysis_failed"]) == ("busy", 1, 0)
+    finally:
+        view.close()
+
+
 def test_pipeline_status_does_not_warn_for_retired_jobs_alone(tmp_path, monkeypatch):
     """Jobs retired by a person's approval remain failed rows but need no action: no analysis warning."""
     import operational_progress

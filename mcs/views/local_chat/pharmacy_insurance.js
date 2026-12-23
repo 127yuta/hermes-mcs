@@ -83,7 +83,9 @@ function periodEditor(patientId, reload, data, {insurance, row = null, endOnly =
     if (insurance) overview.push(["保険", coverageLabel(combined, data)]);
     overview.push([row ? "変更後の期間" : "期間", coverageDates(combined)]);
     if (insurance && row?.kind === "care" && ["kind", "care_level", "started_on", "cert_valid_until"].some(key => combined[key] !== row[key])) {
-      overview.push(["請求・集金", "確認済みの証と内容が変わると、この期間の請求と回収を保留します。訂正後に証を再確認してください。"]);
+      overview.push(["請求・集金", combined.kind === "care"
+        ? "確認済みの証と内容が変わると、この期間の請求と回収を保留します。訂正後に証を再確認してください。"
+        : "この期間は、介護保険証を確認しなくても請求と回収を記録できます。申請日・区分変更日以降の分は、その後に証を確認するまで保留のままです。"]);
     }
     if (insurance && !endOnly) overview.push(["認定の有効期限", values.cert_valid_until || "未登録"],
       ["確認", `${values.confirmed_on}　${data.methods[values.confirmed_method]}`]);

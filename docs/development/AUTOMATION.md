@@ -60,6 +60,7 @@ push・ブランチ・PR・ラベルの変更はしません。使うトーク�
 どの job も main 側の定義と `ci/` だけを使い、PR のコードは checkout も実行もしません。
 
 - `gate`: `merge-gate` の判定と公開、人が付けた自動マージ予約の整理、`AUTO_MERGE_ENABLED` が `true` のときの直接マージ、古くなったブランチ起動 CI の取り消しを行います。`issues`・`schedule` では動きません。`workflow_dispatch` は既定ブランチの定義からの起動だけを受け付けます。
+  同じ head へのレビューが続いたときは、先の判定が終わるのを待っている判定を最新の1件に置き換えます。CI の完了による判定は自動再実行も受け持つため、置き換えの対象にしません。
 - `full-ci`: 開いた PR に `full-ci` ラベルが付いたとき、そのブランチで full mode の CI を `workflow_dispatch` で起動します（`ci.yml` はラベルのイベントでは起動しないため）。fork のブランチは起動できないので、ラベルを付けてから PR を開き直すか push し直します。
 - `lock`: `担当:` ラベルが付いたとき、担当が1件だけであることと、付けたのが所有者か Dots（`DOTS_ACTOR`）であることを確かめ、条件を外れたラベルを外して理由をコメントします。
 - `ready`: `gate` のあとに、開いた PR の現在の head へ `merge-ready/<PR番号>` を出します。定期実行（15分おき）では開いた PR をすべて調べます（下記「`merge-ready`」）。
@@ -68,6 +69,7 @@ push・ブランチ・PR・ラベルの変更はしません。使うトーク�
 ## マージ判定ゲート（`merge-gate`）
 
 `agent-control.yml` の `gate` job が CI 完了のたびに、PR の現在の head に `merge-gate` の commit status を出します。
+古い CI の整理に失敗しても判定と自動再実行は続け、失敗は最後の手順で job の失敗として残します。
 判定は `ci/agent_control.py` が行い、main 側の定義だけを使います。
 
 - `lint-test`・`hygiene`・`standalone-sdk`・`incident-gates`・`macos`・`hermes-integration` が、現在の head で、GitHub Actions によって実行され `success` であること。
@@ -205,14 +207,18 @@ AI ブランチ（`agent/`・`copilot/`・`codex/`）の CI が失敗すると�
 
 ### 実行機の障害による CI 失敗の自動再実行
 
-`AUTOMATION_ENABLED` が `true` のとき、`gate` job は、失敗の原因が GitHub の実行機だけだと確かめられた CI を1回だけ再実行します（`ci/auto_merge.py` の `retry_classification`）。再実行するのは、失敗した job とその後続の job だけです。
+`AUTOMATION_ENABLED` が `true` のとき、`gate` job は、失敗の原因が GitHub の実行機だけだと確かめられた CI を再実行します（`ci/auto_merge.py` の `retry_classification` と `retry_limit`）。再実行するのは、失敗した job とその後続の job だけです。
 
-対象は次の2つです。
+対象と、1つの CI で再実行する上限は次のとおりです。人が手で再実行した回数も数えます。
 
-- 準備の手順（Set up job）で、実行機の停止か通信の切断が記録された job
-- 実行機が割り当てられず、手順を1つも実行しないまま GitHub が取り消した job（macOS で起きています）
+| 対象の job | 上限 |
+|---|---|
+| 準備の手順（Set up job）で、実行機の停止か通信の切断が記録された | 1回 |
+| 実行機が割り当てられず、手順を1つも実行しないまま GitHub が取り消した（macOS で起きています） | 5回 |
 
-どちらも、GitHub が付けた注記の文面が決まった文と一致するときだけ対象にします。新しい push や人の操作による取消し、テストの失敗が1件でも混ざる CI は再実行しません。CI 全体の結果が failure 以外のときも再実行しません。再実行しても失敗したときは、PR にコメントして止まります。
+両方が混ざった CI の上限は1回です。AI ブランチの CI は失敗のたびに Issue の試行回数が進むので、どちらの場合も1回にします。
+
+どちらも、GitHub が付けた注記の文面が決まった文と一致するときだけ対象にします。新しい push や人の操作による取消し、テストの失敗が1件でも混ざる CI は再実行しません。CI 全体の結果が failure 以外のときも再実行しません。上限まで再実行しても失敗したときは、PR にコメントして止まります。
 
 ### CI 失敗の自動修正（Claude 担当だけ）
 
@@ -287,6 +293,9 @@ PR どうしの衝突を減らすため、`.github/workflows/main-sync.yml` が 
   main に入ったあと、このジョブが `update_readme.py --dev-doc` で作り直して main に commit します。
   PR 側の `hygiene` は、生成器が動くことと、PR が生成表を main（merge base）のまま残していることだけを確かめます。
   手書き部分の変更は PR に含めてかまいません。`README.md` の `GENERATED:release` はこれまでどおり PR で作り直します。
+- **配布元の一覧（`deployment/sdc-release-owner.json`）**: 機能追加や修正の PR では作り直しません。`main-sync` も更新しません。例外は、必ず一覧に載せるファイル（`release_owner_source.py` の `REQUIRED` と `SOURCE_FILES`）や `OWNER_REVISION` を変える PR です。
+  この一覧は配布するソースのハッシュを並べたもので、通常の CI は形式と必須ファイルの有無だけを確かめるため、main のハッシュが古くても失敗しません。実ファイルとの照合は公開時（`release-publish.yml`）に行います。
+  リリース準備の最後に作り直します（[リリース準備](RELEASE_NOTES.md#リリース準備)）。
 - **PR への main の取り込み（`update-prs`）**: 所有者は取り込み順が決まった同一リポジトリの PR に `main-sync:priority` を付けます。候補は下書き以外で、1回の実行につき PR 番号の小さい順に最大2件です。手動・自動いずれの対象もなければ main を取り込まず、対象が main より遅れている場合のみ GitHub の Update branch で取り込みます。
   優先ラベル付きの候補がない場合、`release`（リリース準備）と `full-ci` があり、安定版の版ラベル（v1.5.0以降）が1つだけある PR のうち、数値で最も若い版に候補が1件だけあれば `main-sync:priority` を自動追加します。同じ版に候補が複数、または最も若い候補に `要オーナー対応`・失敗保留ラベルがある場合は自動指定せず、後続版も飛び越えません。既存の優先ラベルは削除・変更しません。
   ラベルを付けるだけでは CI は起動しません。次の main 更新まで待つか、所有者が main の `main-sync` を手動実行してください。取り込み順が変わったら不要な優先ラベルを外します。自動選定も止めたい PR は、優先ラベルを外して `main-sync:hold` を付けます。 `full-ci` は変更しません。
@@ -321,7 +330,7 @@ PR の CI は、最後に実行した時点の main と合わせて検査しま�
 - 失敗すると Issue を1件作ります。直るまでは失敗が続いても増やさず、次に合格した検査が自動で閉じます。main により新しい検査の結果があれば、古い検査を再実行しても Issue は変わりません。Issue を書く権限は、main のコードを取り出さない別の job だけに持たせています。
 - 失敗したら、その push で入った PR の担当が直します。同じ修正の PR がすでにないかを、開いている PR で確かめてから作ります。
 - 実行の途中で次の push が来ても、始まった検査は最後まで続けます。待っている検査は新しい push の検査に置き換わるので、続けてマージしたときも最後の main は検査されます。
-- 自動マージ（既定で無効）は `GITHUB_TOKEN` で main を更新するため、この検査を起動しません。自動マージを有効にする前に、`main-sync` と同じように `main-check` もマージ後に起動するよう直します（#1294）。
+- コントローラーの自動マージ（既定で無効）は `GITHUB_TOKEN` で main を更新するため、push ではこの検査が始まりません。代わりに、コントローラーがマージの後に起動します（下の「自動マージ」）。
 
 止めるときは `gh workflow disable main-check.yml --repo yusuketakuma/hermes-mcs` を実行します。
 
@@ -410,7 +419,7 @@ gh pr list --repo $R --search "is:open auto-merge:enabled" --json number --jq '.
 - 必須の CI ジョブと `merge-gate` が、現在の head で成功していること。
 - GitHub の判定が clean であること（main の最新を取り込み済みで、branch protection を満たしている）。
 
-マージは merge commit で、現在の head を指定して行います（head が変わっていればしません）。マージ後は `main-sync` を起動します。
+マージは merge commit で、現在の head を指定して行います（head が変わっていればしません）。マージ後は `main-sync` と `main-check` を起動します。片方の起動に失敗しても、もう片方は起動し、失敗は PR のコメントで知らせます。`.github/labels.json` を変えた PR が自動マージされたときは、`labels-sync` は始まらないので手動で実行します。
 この直接マージは、パスや PR の種類では絞りません（`merge-ready` の判定とは別の経路です）。
 
 有効にする前に、次の8項目を完全合成の Issue・PR で確かめます。実データ・実機は使いません。

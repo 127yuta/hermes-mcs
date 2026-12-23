@@ -82,10 +82,10 @@ OCR 失敗の受付と通知の取消が適用の前に作る `op-ocr_ack-*.db`�
 操作を記録した実行のコピーは、作成から7日を過ぎると日次の保守が自動で削除します。`restore` では指定できません。
 鍵・policy・外部媒体は使いません。在宅台帳（[ケアボードの使い方](LOCAL_CHAT.md)の
 `--homecare-db`）が `data/homecare.db` にあるときは、その日次の `homecare-YYYYMMDD.db`（3世代）と
-更新前の `homecare-preupdate-YYYYMMDD-HHMMSS-<英数字と_>.db` も同じ場所にあります。更新が完了すると、新しい3世代を残します。`mcs recover` で更新が完了した場合も同じです。この形でない名前の手作りのコピーは自動では削除せず、`restore` でも指定できません。台帳がほかの場所にあるときや
+更新前の `homecare-preupdate-YYYYMMDD-HHMMSS-<英数字と_>.db` も同じ場所にあります。更新が完了すると、新しい3世代と、直前の更新を元に戻すために必要なコピーを残します。`mcs recover` で更新が完了した場合も同じです。更新を元に戻すときに台帳も戻した場合は、戻す直前の台帳を `homecare-rollback-YYYYMMDD-HHMMSS-<英数字と_>.db` として残します。このコピーは自動では削除しません。この形でない名前の手作りのコピーは自動では削除せず、`restore` でも指定できません。台帳がほかの場所にあるときや
 まだ作っていないときは、台帳のバックアップは作りません。
 
-更新前には、台帳が参照する添付ファイルも保管します。利用中の添付を保管できない場合は更新を中止します。取り下げた添付の実体がすでになく、ほかに有効な参照がなければ更新を続けます。日次の整理では、日次コピーと更新前コピーのどちらかが参照する添付を残します。
+更新前には、台帳が参照する添付ファイルも保管します。利用中の添付を保管できない場合は更新を中止します。取り下げた添付の実体がすでになく、ほかに有効な参照がなければ更新を続けます。日次の整理では、日次コピー・更新前コピー・`homecare-rollback-*.db` のどれかが参照する添付を残します。
 
 日次コピーは直近3世代の検証が済むまで、それより古い世代も残します。ケアボードの台帳では、記録が参照する患者や職員などが台帳に存在することも確認します。日次コピーの横に SQLite の作業ファイル（`-wal`、`-shm`、`-journal`）がある間は、そのコピーを検証済みとして扱わず、上書きや削除も見合わせます。
 残された日次コピーのうち最新の世代以外は、検証済みのバイト列であることを伸長と SHA-256 で確かめたうえで、lzma 圧縮の `ledger-YYYYMMDD.db.xz`（ケアボードの台帳では `homecare-YYYYMMDD.db.xz`）に置き換わります。横の `.sha256` は伸長したバイト列の SHA-256 で、これが無い・壊れている世代は検証済みとして扱いません。最新の世代は圧縮されません。どちらの形も `list` と `restore` でそのまま指定できます。
@@ -147,8 +147,8 @@ sidecar 付き・壊れたファイルは拒否します。復元先のボリュ
   --backup homecare-YYYYMMDD.db --destination "$NEW_DIR"
 ```
 
-`homecare-YYYYMMDD.db`・`homecare-YYYYMMDD.db.xz`・`homecare-preupdate-YYYYMMDD-HHMMSS-<英数字と_>.db` を指定すると、完全検査と台帳の基盤 migration の
-確認のあと、`NEW_DIR/homecare.db` を置きます。台帳が参照する添付ファイルは、バックアップから取得できたものを `NEW_DIR/homecare_files/` に復元します。復元数は `files_restored`、不足数は `files_missing` で確認してください。添付ファイルの一覧を読み取れないときは、復元先を作る前に停止します。配送とは関係しないので同意待ちのマーカーは置かず、
+`homecare-YYYYMMDD.db`・`homecare-YYYYMMDD.db.xz`・`homecare-preupdate-YYYYMMDD-HHMMSS-<英数字と_>.db`・`homecare-rollback-YYYYMMDD-HHMMSS-<英数字と_>.db` を指定すると、完全検査と台帳の基盤 migration の
+確認のあと、`NEW_DIR/homecare.db` を置きます。台帳が参照する添付ファイルは、バックアップか稼働中の `data/homecare_files/` から取得できたものを `NEW_DIR/homecare_files/` に復元します。復元数は `files_restored`、不足数は `files_missing` で確認してください。添付ファイルの一覧を読み取れないときは、復元先を作る前に停止します。配送とは関係しないので同意待ちのマーカーは置かず、
 `mcs_restore.py` の承認も使いません。稼働中の `data/homecare.db` は置換・削除しません。
 
 1. `--homecare-db` 付きのチャット表示を人が止める。
@@ -156,10 +156,37 @@ sidecar 付き・壊れたファイルは拒否します。復元先のボリュ
 3. `NEW_DIR/homecare_files/` がある場合は、`data/homecare_files/` の既存ファイルを残し、不足分を補う。`NEW_DIR/homecare.db` を `data/homecare.db` へ移してから、チャット表示を起動し直す。
 
 戻した時点から後の入力は台帳にありません。新しい版で作られた世代は、古い版のコードでは開けません
-（古い版の世代は、開いたときに今の版へ進みます）。更新を戻したときは、その更新の前の
-`homecare-preupdate-*.db` を使います。`rollback` が `rollback_blocked_homecare_schema` で拒否されたときは、
-更新を戻す前に台帳を戻します。チャット表示を起動する時期が上の手順3と異なるため、
-[更新の手引き](UPGRADE_AGENT.md)の §7 に従ってください。
+（古い版の世代は、開いたときに今の版へ進みます）。更新を元に戻すときは、`rollback` が必要に応じて台帳も更新前のコピーに戻すので、
+この手順は要りません（[更新の手引き](UPGRADE_AGENT.md)の §7）。戻した後に更新後の入力を確かめるときは、
+`homecare-rollback-*.db` を使います。1.5.1以前へ戻した後の通知には、台帳を戻したことや保存先は出ません。戻した版のケアボードが開き、`data/backups/` に戻した時刻のファイルがあれば、台帳も戻っています。ファイルは台帳を置き換える前に作るため、ケアボードが開かないときは、ファイルがあっても戻っていないことがあります。台帳の形式が新しい版のものなので、戻した後の版では取り出せません。次の手順で、更新後の版を導入先とは別の場所に用意して取り出します。
+
+<a id="homecare-rollback-read"></a>
+#### 元の版へ戻した後に、更新後の入力を確かめる
+
+`v1.5.2` は、戻す前に使っていた版に置き換えてください。`$WORK` には、まだないフォルダーを、所有者だけが読める（0700）フォルダーの中に指定します。`$REPO` はプログラムのフォルダーです。台帳のコピーは、データの保存先（`MCS_ROOT`。指定がなければ `~/.mcs`）から読みます。
+
+```bash
+mkdir -m 700 "$WORK"
+git clone --depth 1 --branch v1.5.2 "file://$REPO" "$WORK/code"
+"$PY" "$WORK/code/mcs/ops/mcs_local_backup.py" restore \
+  --backup homecare-rollback-YYYYMMDD-HHMMSS-XXXX.db --destination "$WORK/restored"
+"$PY" "$WORK/code/mcs/ops/mcs_local_chat.py" \
+  --snapshot "${MCS_ROOT:-$HOME/.mcs}/data/snapshots/ledger-snapshot.db" --all-patients \
+  --homecare-db "$WORK/restored/homecare.db"
+```
+
+表示されたURLをこのMacで開くと、戻す直前の台帳を読めます。必要な記録は、いつものケアボードで入力し直してください。この画面で入力しても、使用中の台帳には反映されません。
+
+この画面で確かめられるのは、台帳の記録と、写真・書類の一覧（題名など）までです。写真・書類の中身は開けません。取り出した中身は `$WORK/restored/homecare_files/` にあり、ファイル名は内容から計算した64桁の英数字で、拡張子は付きません。復元できた数は `restore` の結果の `files_restored`、見つからなかった数は `files_missing` に出ます。題名とファイル名の対応は、ケアボードを `Ctrl+C` で止めた後、同じ端末で次のコマンドを実行して確かめます。
+
+```bash
+sqlite3 "file:$WORK/restored/homecare.db?immutable=1" \
+  "SELECT patient_id, title, format, sha256 FROM patient_files WHERE withdrawn_at IS NULL ORDER BY file_id"
+```
+
+`sha256` の列がファイル名です。開くときは `$WORK` の中で複写し、`format` に合わせて `.jpeg`・`.png`・`.pdf` を付けてください。必要なものは、いつものケアボードで登録し直します。
+
+`$WORK` には患者情報が入っているので、不要になったら削除してください。元の `homecare-rollback-*.db` は `data/backups/` に残ります。
 
 原本 DB の日次 backup が1件も公開されていない状態が2日を超えて続くとき、または最新の検証済み backup が2日を超えて古いとき、健康状態は `backup_local_overdue` で要確認になります。検証待ちの写し（staged）がある間は、収集の制限時間による見送りを `backup_deferred_deadline` の理由で要確認にせず、`backup.local.staged` で検証が進行中と分かるようにします。台帳の日次 backup はこれらの判定に含みません。
 台帳のコピーの失敗は収集の実行記録のエラー（`homecare_backup: …`）、見送りは `homecare_backup_skipped` に残るので、
@@ -613,19 +640,55 @@ run_check の同意待ち経路も通常の収集・derive・送信を凍結す�
 マーカーを手で消したり、phase を書き換えたりして迂回しない。
 `--no-notify` だけでは outbox への登録防止や復元承認にはならない。
 
-現行の [ops.restore_approve](../../mcs/ops/commands/mcs_operations.py) と
-[updater の承認照合](../../mcs/ops/mcs_update.py) は、更新・rollback の
-損失報告 `report_id`、`backup_sha256`、`backup_schema` に束縛された receipt。
-人の確認・actor・reason と receipt commit が必要で、過去の更新承認で代用しない。
-この経路はDB全体をbackup時点へ戻すため、タスクの状態・改訂・操作履歴も巻き戻る。
-損失報告の件数・内容hashは投稿と添付の2表、配送履歴の7表が対象で、
-タスクや操作履歴を含む全DBの差分ではない。
+更新の巻戻しでDBを復元するときは、[ops.restore_approve](../../mcs/ops/commands/mcs_operations.py) で
+人の確認、承認者（actor）、理由（reason）を受け付け、受付票（receipt）をDBに保存します。
+[更新ツール](../../mcs/ops/mcs_update.py)は損失報告の `report_id`、`backup_sha256`、`backup_schema` が
+すべて一致する受付票だけを使います。過去の更新承認では代用できません。
+
+チャットからの承認は受付時とDBを置き換える直前に開発者の登録を確認します。
+チャットで `developer_unverified` と表示されたら、設定が読めるようになってから、もう一度操作してください。
+送信後の取込みで設定を読めなかった場合は、依頼を残して次の取込みで登録を確認し直します。
+その間もMacの端末から届いた別の復元承認を処理できます。
+登録を解除する前に受付が済んだ承認は、同じ人を登録し直しても使えません。
+基準は受付票を保存した時刻です。チャットで承認してから受付までに登録を解除して登録し直すと、その承認が使われることがあります。
+DBを置き換えた後の照合には再承認は不要です。
+
+提供元設定が分割形式（v2）か単一形式（v3）で確定した導入先では、独立復旧ツールは巻戻しを保留します
+（`provider_rollback_hold`）。承認済みでも更新ツールが必要です。起動できないときは修復してから
+`"$PY" mcs/ops/mcs_update.py recover` を実行してください。
+
+チャットと承認の取込みが動いていれば、登録した開発者は `/mcs` で承認できます。
+単独運用（standalone）で復元の保留中にホストが再起動すると、`/mcs` も承認の取込みも動きません。
+未承認の場合は、下記の手順でMacの端末から承認してください。
+
+独立復旧ツールが巻戻しを進められる場合も、設定を検証し、開発者の登録を確認します。
+職員と結び付けた登録は、在宅台帳と照合できる更新ツールだけが使います。
+旧版の受付票に承認元の記録がなければ、承認者IDの先頭を見て、画面やチャットでの承認か、端末での承認かを区別します。
+
+設定や在宅台帳を読めず登録を確認できない間は承認を残し、復元を保留します。
+単独運用で保留が続くときは、設定と在宅台帳が読めるようになってから
+`"$PY" mcs/ops/mcs_update.py recover` を実行してください。受付済みの承認をもう一度確認します。
+
+登録を確認できないときも、Macの端末で復元を承認できます。`data/restore_report.json` で損失を確認し、次のコマンドで承認してください。
+報告の3つの値を順に `REPORT_ID`、`BACKUP_SHA256`、`BACKUP_SCHEMA` に設定します。
+`ACTOR` には端末で承認する人を識別できる値を、`REASON` には理由を指定します。チャットのIDや以前の `--command-id` は使わないでください。
+
+```bash
+"$PY" mcs/ops/mcs_update.py restore-approve \
+  --report-id "$REPORT_ID" --backup-sha256 "$BACKUP_SHA256" \
+  --backup-schema "$BACKUP_SCHEMA" --confirm-human --actor "$ACTOR" --reason "$REASON"
+```
+
+この操作でDB全体がバックアップ時点に戻るため、タスクの状態・改訂・操作履歴も巻き戻ります。
+損失報告の件数は投稿と添付の2表、配送履歴の7表が対象です。内容のハッシュには `artifacts` の履歴も含みます。
+意味解析の保留・未保存の記録があるときは、同じ内容がバックアップにない件数も別に示します。
+タスクや操作履歴を含む全DBの差分は分かりません。
 損失報告の件数は対象表の行数差です。同数の追加と削除は相殺されます。
 本文の訂正、配送状態の変更、対象外の表は件数に現れません。
 表示件数が0でも損失がないとは判断できません。
-承認前にbackup時点と、その後のタスク・操作を含むDB全体への影響を確認する。
-backup CLI の `restore.json` はその損失報告ではなく、offsite 配置後の hold を
-解除する汎用 CLI もこのモジュールにはない。
+承認前にバックアップ時点とその後のタスク・操作を含め、DB全体への影響を確認してください。
+backup CLI の `restore.json` はこの損失報告には使えません。このモジュールには offsite 配置後の hold を
+解除する汎用 CLI もありません。
 
 専用の[mcs_restore.py](../../mcs/ops/mcs_restore.py)で、復元DB・bundle・報告・
 マーカー・配置先identityを束縛した`plan → approve → resume`を行う。

@@ -559,25 +559,6 @@ function itemRow(item, {title = "", reason = "", time = null, badges = [], place
   }
   return row;
 }
-// The right-hand detail of one item. Missing or unfetched fields are said as such; nothing is invented.
-function itemDetail(item, {title = "詳細", rows = [], evidence = [], actions = [], note = ""} = {}) {
-  const box = el("section", null, "item-detail");
-  box.append(el("h2", title));
-  const pairs = [];
-  if (item?.patient_name) pairs.push(["患者", item.patient_name]);
-  if (item?.project_id != null) pairs.push(["MCS ID", item.project_id]);
-  pairs.push(...rows);
-  box.append(kv(pairs));
-  if (item?.reason) box.append(el("p", item.reason, "item-detail-reason"));
-  for (const line of evidence) {
-    const quote = el("blockquote", line.text || line);
-    if (line.source) quote.append(el("small", line.source));
-    box.append(quote);
-  }
-  if (!evidence.length && note) box.append(el("p", note, "state-note"));
-  if (actions.length) {const tools = el("div", null, "item-actions"); tools.append(...actions); box.append(tools);}
-  return box;
-}
 // A native disabled button loses keyboard focus while the read is in flight.
 // Keep it focusable and reject a second activation until the request finishes.
 function bindReadButton(button, read, current = null) {

@@ -7,6 +7,7 @@ import access_log
 import local_chat_access as access
 import local_chat_homecare as hc
 import mcs_compliance
+import mcs_local_chat
 
 
 @pytest.mark.parametrize("kind,query,channel", [
@@ -54,6 +55,22 @@ def test_a_counted_record_keeps_the_chain_and_the_review_flag(tmp_path):
     assert access_log.verify(tmp_path)["ok"]
     row, = mcs_compliance.review(access_log.read(tmp_path), max_patients=20)
     assert row["patients"] == 300 and row["patients_at_least"] and row["flags"][0] == "many_patients"
+
+
+@pytest.mark.parametrize("route,query,kind,patients,more,channel", [
+    ("facility-board", "facility=3", "facility_board", [], 2, "scope=all;facility=3"),
+    ("facility-board", "", "facility_board", [], 2, "scope=all"),
+    ("search-all", "q=x", "search_all", [4, 9], 0, None),
+    ("board", "", "board", [], 2, "scope=all"),
+])
+def test_a_recorded_screen_is_named_by_its_route(tmp_path, monkeypatch, route, query, kind, patients, more, channel):
+    monkeypatch.setattr(mcs_local_chat, "read_subject", lambda *_: (None, [4, 9], None))
+    handler = SimpleNamespace(server=SimpleNamespace(tailnet_host="synthetic.invalid", access_log_dir=tmp_path),
+                              device_policy=None, login="reader@example.invalid", user=None)
+    handler._audit = lambda *args, **fields: mcs_local_chat.ChatHandler._audit(handler, *args, **fields)
+    assert mcs_local_chat.ChatHandler._recorded(handler, route, query)
+    entry, = access_log.read(tmp_path)
+    assert (entry["kind"], entry["patients"], entry["patients_more"], entry["channel"]) == (kind, patients, more, channel)
 
 
 def test_a_notification_poll_without_new_items_leaves_no_record():

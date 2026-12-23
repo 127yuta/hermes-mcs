@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "訪問や更新の機能を追加しても、意味解析の承認を維持",
+  "summary": "v1.5.1で承認した意味解析（`fact_source=canonical`）は、解析条件が同じなら更新後も続きます。訪問や更新のエラー表示、処理状況の集計方法が変わっても、承認をやり直す必要はありません。",
+  "upgrade": "v1.5.1からの更新では、解析条件が同じなら意味解析の再承認は不要です。v1.5.0から直接更新する場合は、v1.5.1で解析条件が変わったため、`fact_source=canonical` では再評価と再承認が済むまで意味解析が止まります。`shadow` ではv1.5.0の解析結果と品質確認の合格記録を現行のものとして再利用しません。",
+  "details": [
+    "訪問と更新のエラーは、引き続きログに記録できる。患者要約の品質を示す診断には含めない。",
+    "設定の保存中を見分ける条件と、空白だけの投稿を集計から外す条件は、解析候補の照合に使わない。"
+  ],
+  "meaning_contract": "unchanged",
+  "refs": [
+    "mcs/core/error_codes.py",
+    "mcs/core/mcs_util.py",
+    "mcs/notify/notify_delivery_health.py",
+    "mcs/patients/patient_context_status.py",
+    "tests/core/test_error_code_registry.py",
+    "tests/semantic/test_candidate_scope_exclusion.py"
+  ]
+}

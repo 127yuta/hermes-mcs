@@ -128,6 +128,7 @@ def test_provider_preflight_accepts_valid_split_with_system_python(tmp_path):
     ({'install_args': []}, {'install_args': ['--no-llm']}, None),
     ({'install_args': None}, {'install_args': ['--no-llm']}, None),
     ({'install_args': ['--no-services']}, None, None),
+    ({'install_args': ['--repair-llm']}, None, None),
 ])
 def test_recorded_distinguishes_missing_empty_invalid_and_conflict(tmp_path, central, legacy, expected):
     config, record = tmp_path / 'config.json', tmp_path / 'install_options.json'

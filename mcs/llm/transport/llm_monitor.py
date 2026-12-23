@@ -9,6 +9,7 @@ import tempfile
 import time
 
 DAY = 86400
+COMPARISONS = 60        # comparisons of several models kept, besides the limit in days
 
 
 def home():
@@ -82,6 +83,23 @@ def quality(settings, summary):
             row = summary[key]
             rows.append([summary["recorded"], name(settings, settings[key]),
                          *(row.get(k) for k in ("n", "errors", "forbidden", "recall", "precision", "p95"))])
+
+
+def comparison(entry):
+    """Add one published comparison of several models. A run that is already there is not added again.
+
+    It has a file of its own: ``quality`` rows name two fixed sides and are shown as such."""
+    with edit("comparisons", int(time.time()) - 90 * DAY) as rows:
+        if all(row[1] != entry["run"] for row in rows):
+            rows.append([entry["recorded"], entry["run"], entry])
+            rows.sort(key=lambda row: row[0])
+            del rows[:-COMPARISONS]
+
+
+def comparisons(now=None):
+    """The kept comparisons, newest first."""
+    now = int(now or time.time())
+    return [row[2] for row in reversed(_read("comparisons")) if row[0] >= now - 90 * DAY]
 
 
 def sample(now, pressure, swap, report, model):

@@ -552,6 +552,60 @@ class DownloadsTest(unittest.TestCase):
                                                       matrix.cost(last, POINTS[3])))
             self.assertEqual(matrix.cost(BASE, POINTS[3]), total)
 
+    def test_places_between_close_points_of_one_road_can_be_routed(self):
+        # The office and the entrance are 20 m from a road whose points are 9 m apart. The road is one-way
+        # past both, and the way back starts farther on.
+        road = [(round(135 + i / 10000, 4), 34.) for i in range(31)]
+        back = [(135.003, 34.002), (135., 34.002)]
+        office, entrance = (135.000548, 34.00018), (135.002048, 34.00018)
+        self.position(office)
+        self.book_entrance(entrance)
+        ways = [(10, range(1, 32), {"highway": "residential", "oneway": "yes"}),
+                (11, (31, 32, 33, 1), {"highway": "residential", "oneway": "yes"})]
+        self.source.data = synthetic_pbf(road + back, [(n, tuple(refs), tags) for n, refs, tags in ways])
+        self.run_job()
+        plan = self.write("route.plan", date=DAY, staff=self.admin, options={"mode": "roads"})
+        self.assertTrue(plan["ready"])
+        self.assertEqual((plan["legs"][0]["line"][0], plan["legs"][0]["line"][-1]), (road[5], road[20]))
+        with self.manager.files.routing(self.db, None) as (config, _):
+            graph = config.region
+            # The long side has only interpolated points. Halfway between two of them is still one road.
+            samples = [graph[node] for node, in graph.db.execute(
+                "SELECT id FROM nodes WHERE source=32 AND target=33 ORDER BY fraction")]
+            middle = (samples[0][0] + samples[1][0]) / 2, 34.0021
+            self.assertIn(graph[graph.snap(middle)], samples[:2])
+        # A second road without a junction is equally close to the same places.
+        self.source.data = synthetic_pbf(road + back + [(135., 34.00036), (135.000548, 34.00036), (135.003, 34.00036)],
+                                         [*((n, tuple(refs), tags) for n, refs, tags in ways),
+                                          (12, (34, 35, 36), {"highway": "residential"})])
+        self.run_job(20)
+        with self.manager.files.routing(self.db, None) as (config, _):
+            self.assertIsNone(config.region.snap(office))
+        with self.assertRaisesRegex(ValueError, "route_unavailable"):
+            self.write("route.plan", date=DAY, staff=self.admin, options={"mode": "roads"})
+
+    def test_one_disconnected_stop_costs_a_single_search_of_the_whole_map(self):
+        self.position()
+        points = [(round(135 + i / 1000, 3), 34.) for i in range(40)]
+        island = [(135.001, 34.01), (135.0015, 34.01)]
+        self.source.data = synthetic_pbf(points + island, [
+            (10, tuple(range(1, 41)), {"highway": "residential"}), (11, (41, 42), {"highway": "residential"})])
+        stops = [self.book_entrance(point) for point in points[1:4]]
+        lost = self.book_entrance(island[0])
+        self.run_job()
+        plan = self.write("route.plan", date=DAY, staff=self.admin, options={"mode": "roads"})
+        self.assertEqual({s["visit_id"] for s in plan["stops"]}, set(stops))
+        self.assertEqual([(r["visit_id"], r["reason"]) for r in plan["excluded"]], [(lost, "unreachable")])
+        with self.manager.files.routing(self.db, None) as (config, _):
+            graph = config.region
+            plain = roads.Matrix(graph, points[:4], deadline=float("inf"))
+            started = roads.Matrix(graph, points[:4], deadline=float("inf"), start=BASE)
+            self.assertEqual((started.costs, started.previous), (plain.costs, plain.previous))
+            with patch.object(graph, "edges", wraps=graph.edges) as edges:
+                partial = roads.Matrix(graph, [*points[:4], island[0]], deadline=float("inf"), start=BASE)
+            self.assertLess(edges.call_count, 2 * len(points))
+            self.assertEqual((partial.costs, partial.previous), (plain.costs, plain.previous))
+
     def test_mixed_map_generations_and_stale_screen_are_rejected(self):
         self.position()
         self.run_job()

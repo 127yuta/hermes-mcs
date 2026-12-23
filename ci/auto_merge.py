@@ -13,15 +13,16 @@ from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 if __package__:
-    from .agent_control import REQUIRED_JOBS, evidence, full_ci_requested
+    from .agent_control import REQUIRED_JOBS, evidence, full_ci_requested, is_agent_branch
 else:
-    from agent_control import REQUIRED_JOBS, evidence, full_ci_requested
+    from agent_control import REQUIRED_JOBS, evidence, full_ci_requested, is_agent_branch
 
 
 API_VERSION = "2022-11-28"
 API_ROOT = "https://api.github.com"
 BOT_LOGIN = "github-actions[bot]"
 CI_WORKFLOW = "ci.yml"
+POST_MERGE_WORKFLOWS = ("main-sync", "main-check")
 OWNER_APPROVAL_LABEL = "オーナー承認"
 RUNNER_INFRA_MESSAGES = frozenset({
     "The runner has received a shutdown signal. This can happen when the runner is shut down or a new version of the runner is available.",
@@ -30,6 +31,10 @@ RUNNER_INFRA_MESSAGES = frozenset({
 # GitHub cancels a job no hosted runner ever picked up: it has no steps, and only this annotation tells it
 # from a job cancelled by a person or by a newer push.
 RUNNER_NOT_ACQUIRED_MESSAGE = "The job was not acquired by Runner of type hosted even after multiple attempts"
+# Reruns of one CI run. A job no runner picked up ran no test, so more reruns cannot hide a flaky one,
+# and one was rarely enough: on 2026-12-22 the nine runs that got through took up to six attempts.
+DEFAULT_RETRIES = 1
+RUNNER_NOT_ACQUIRED_RETRIES = 5
 SLICE_NAME = re.compile(r"^pytest-(linux|macos) \([^)]+\)$")
 HEAD_SHA = re.compile(r"^[0-9a-f]{40}$")
 REVIEW_STATES = {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}
@@ -475,21 +480,27 @@ def merge_pr(api, repo: str, default_branch: str, number: int, target_head: str 
         return {"pr": number, "action": "error", "reason": str(exc)}
     if not isinstance(response, dict) or response.get("merged") is not True:
         return {"pr": number, "action": "skip", "reason": "GitHub did not confirm the merge"}
-    try:
-        api.post(
-            _repo_path(repo, "actions/workflows/main-sync.yml/dispatches"),
-            {"ref": default_branch},
-        )
-    except Exception as exc:
-        _actionable_notification(
-            api, repo, number, head_sha, "main-sync-dispatch",
-            f"PR #{number} は merge 済みですが、main-sync の起動に失敗しました: {exc}",
-        )
-        return {
-            "pr": number, "action": "merged", "sha": head_sha,
-            "main_sync_dispatched": False, "reason": str(exc),
-        }
-    return {"pr": number, "action": "merged", "sha": head_sha, "main_sync_dispatched": True}
+    # A merge made with GITHUB_TOKEN raises no push event, so these push workflows are started here.
+    # Both are tried before anything is reported: one that fails must not keep the other from starting.
+    errors = {}
+    for workflow in POST_MERGE_WORKFLOWS:
+        try:
+            api.post(_repo_path(repo, f"actions/workflows/{workflow}.yml/dispatches"), {"ref": default_branch})
+        except Exception as exc:
+            errors[workflow] = str(exc)
+    for workflow, error in errors.items():
+        try:
+            _actionable_notification(
+                api, repo, number, head_sha, f"{workflow}-dispatch",
+                f"PR #{number} は merge 済みですが、{workflow} の起動に失敗しました: {error}",
+            )
+        except Exception as exc:  # the log still has to say that the PR was merged and what did not start
+            errors[workflow] = f"{error} (comment failed: {exc})"
+    result = {"pr": number, "action": "merged", "sha": head_sha,
+              "dispatched": [workflow for workflow in POST_MERGE_WORKFLOWS if workflow not in errors]}
+    if errors:
+        result["reason"] = "; ".join(f"{workflow}: {error}" for workflow, error in errors.items())
+    return result
 
 
 def _slice_name(name: str) -> str | None:
@@ -575,6 +586,17 @@ def retry_classification(jobs: list[dict], annotations: dict[int, list[dict]]) -
     return True, failed, "only confirmed runner-infrastructure failures and dependent gates failed"
 
 
+def retry_limit(failed: list[dict], branch: str) -> int:
+    """How many reruns a run that retry_classification accepted may get, with its `failed` jobs."""
+    # Every failed CI run of an agent branch uses up one of its issue's attempts and may start a repair.
+    if is_agent_branch(branch):
+        return DEFAULT_RETRIES
+    setup_failed = any(step.get("name") == "Set up job" and step.get("conclusion") not in {None, "success", "skipped"}
+                       for job in failed for step in job.get("steps") or [])
+    unacquired = any(job.get("conclusion") == "cancelled" for job in failed)
+    return RUNNER_NOT_ACQUIRED_RETRIES if unacquired and not setup_failed else DEFAULT_RETRIES
+
+
 def _run_link(repo: str, run_id: int) -> str:
     return f"https://github.com/{repo}/actions/runs/{run_id}"
 
@@ -630,10 +652,11 @@ def _notification(api, repo: str, pr_number: int, run: dict, attempt: str | int,
 
 
 def _retry_claim(api, repo: str, run: dict) -> bool:
+    """Reserve the rerun that follows this attempt; False when another event already reserved it."""
     run_id = int(run["id"])
     head_sha = run["head_sha"]
     context = f"ci-infra-retry/{run_id}"
-    description = "Runner retry reserved once"
+    description = f"Runner retry reserved after attempt {run['run_attempt']}"
     target_url = _run_link(repo, run_id)
     statuses_path = _repo_path(repo, f"commits/{head_sha}/statuses")
     for status in _api_list(api, statuses_path):
@@ -746,10 +769,9 @@ def _retry_failed_run(api, repo: str, default_branch: str, pr: dict, *,
         _notification(api, repo, pr_number, run, attempt if attempt is not None else "unknown",
                       f"CI の結果が failure ではありません: {value}")
         return {"pr": pr_number, "action": "stop", "reason": "unknown workflow conclusion", "run": run_id}
-    if attempt != 1:
-        _notification(api, repo, pr_number, run, attempt if attempt is not None else "unknown",
-                      "1回の再試行後も CI が失敗しました")
-        return {"pr": pr_number, "action": "stop", "reason": "retry attempt already used", "run": run_id}
+    if not isinstance(attempt, int):
+        _notification(api, repo, pr_number, run, "unknown", "CI の実行回数を取得できません")
+        return {"pr": pr_number, "action": "stop", "reason": "run attempt is unavailable", "run": run_id}
     try:
         jobs = _run_jobs(api, repo, run_id)
     except Exception as exc:
@@ -763,6 +785,12 @@ def _retry_failed_run(api, repo: str, default_branch: str, pr: dict, *,
     if not retryable:
         _notification(api, repo, pr_number, run, attempt, reason, failed)
         return {"pr": pr_number, "action": "stop", "reason": reason, "run": run_id}
+    branch = current["head"]["ref"]
+    limit = retry_limit(failed, branch)
+    if attempt > limit:
+        _notification(api, repo, pr_number, run, attempt,
+                      f"実行機の障害が続き、再実行の上限（{limit}回）に達しました", failed)
+        return {"pr": pr_number, "action": "stop", "reason": "retry limit reached", "run": run_id}
     try:
         if not _retry_claim(api, repo, run):
             return {"pr": pr_number, "action": "skip", "reason": "retry decision already recorded", "run": run_id}
@@ -772,14 +800,16 @@ def _retry_failed_run(api, repo: str, default_branch: str, pr: dict, *,
         if (not eligible_pr(latest_pr, repo, default_branch) or _sha(latest_pr) != head_sha
                 or (target_head and _sha(latest_pr) != target_head)
                 or latest_run.get("head_sha") != head_sha or latest_run.get("status") != "completed"
-                or latest_run.get("conclusion") != "failure" or latest_run.get("run_attempt") != 1
+                or latest_run.get("conclusion") != "failure" or latest_run.get("run_attempt") != attempt
                 or not latest_run_summary or latest_run_summary.get("id") != run_id):
             return {"pr": pr_number, "action": "skip", "reason": "head or latest CI run changed before retry", "run": run_id}
         latest_jobs = _run_jobs(api, repo, run_id)
         latest_annotations = _job_annotations(api, repo, latest_jobs)
         still_retryable, latest_failed, reason = retry_classification(latest_jobs, latest_annotations)
+        if still_retryable and attempt > retry_limit(latest_failed, branch):
+            still_retryable, reason = False, "retry limit reached"
         if not still_retryable:
-            _notification(api, repo, pr_number, latest_run, 1, reason, latest_failed)
+            _notification(api, repo, pr_number, latest_run, attempt, reason, latest_failed)
             return {"pr": pr_number, "action": "stop", "reason": reason, "run": run_id}
         final_pr = api.get(_repo_path(repo, f"pulls/{pr_number}"))
         final_run = api.get(_repo_path(repo, f"actions/runs/{run_id}"))
@@ -787,7 +817,7 @@ def _retry_failed_run(api, repo: str, default_branch: str, pr: dict, *,
         if (not eligible_pr(final_pr, repo, default_branch) or _sha(final_pr) != head_sha
                 or (target_head and _sha(final_pr) != target_head)
                 or final_run.get("head_sha") != head_sha or final_run.get("status") != "completed"
-                or final_run.get("conclusion") != "failure" or final_run.get("run_attempt") != 1
+                or final_run.get("conclusion") != "failure" or final_run.get("run_attempt") != attempt
                 or final_run.get("event") not in {"pull_request", "workflow_dispatch"}
                 or (((final_run.get("repository") or {}).get("full_name") or repo).casefold() != repo.casefold())
                 or not final_summary or final_summary.get("id") != run_id):
@@ -795,7 +825,7 @@ def _retry_failed_run(api, repo: str, default_branch: str, pr: dict, *,
         api.post(_repo_path(repo, f"actions/runs/{run_id}/rerun-failed-jobs"))
     except Exception as exc:
         try:
-            _notification(api, repo, pr_number, run, 1, f"再試行の要求に失敗しました: {exc}", failed)
+            _notification(api, repo, pr_number, run, attempt, f"再試行の要求に失敗しました: {exc}", failed)
         except Exception:
             pass
         return {"pr": pr_number, "action": "error", "reason": f"retry request failed: {exc}", "run": run_id}

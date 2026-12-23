@@ -140,6 +140,7 @@ def test_development_writer_outputs_only_review_material_and_check_rejects_tampe
 def test_cli_can_write_and_check_an_explicit_repository_root(repository, capsys):
     assert source.main(['--write', '--repo', str(repository)]) == 0
     saved = source.validate_manifest((repository / source.MANIFEST_PATH).read_bytes())
+    assert (repository / source.MANIFEST_PATH).read_text() == source.rendered(saved)
     assert capsys.readouterr().out.strip() == source.digest(saved)
     assert source.main(['--check', '--repo', str(repository)]) == 0
     capsys.readouterr()
@@ -147,6 +148,17 @@ def test_cli_can_write_and_check_an_explicit_repository_root(repository, capsys)
     target.write_bytes(target.read_bytes() + b'\n# synthetic changed source\n')
     assert source.main(['--check', '--repo', str(repository)]) == 2
     assert capsys.readouterr().out.strip() == 'RELEASE_PROVIDER_SOURCE_HOLD'
+
+
+def test_written_manifest_merges_changes_to_different_sources(repository, tmp_path_factory):
+    folder, value = tmp_path_factory.mktemp('merge'), manifest(repository)
+    ours, theirs = copy.deepcopy(value), copy.deepcopy(value)
+    ours['files'][0]['sha256'], theirs['files'][-1]['sha256'] = 'a' * 64, 'b' * 64
+    for name, version in (('ours', ours), ('base', value), ('theirs', theirs)):
+        (folder / name).write_text(source.rendered(version))
+        assert source.digest(source.rendered(version)) == source.digest(version)
+    merged = source.validate_manifest(git(folder, 'merge-file', '-p', 'ours', 'base', 'theirs'))
+    assert merged == {**value, 'files': [ours['files'][0], *value['files'][1:-1], theirs['files'][-1]]}
 
 
 def test_native_launcher_without_a_suffix_is_part_of_the_source_closure(repository):

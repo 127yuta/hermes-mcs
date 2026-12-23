@@ -15,7 +15,7 @@ stopping the local chat screen and moving that file into ``data/`` by hand.
 from __future__ import annotations
 
 import argparse
-from contextlib import closing
+from contextlib import closing, suppress
 import json
 import os
 from pathlib import Path
@@ -38,8 +38,8 @@ from safe_io import publish_new_bytes  # noqa: E402
 
 _NAME = re.compile(r"(?:ledger|homecare)-\d{8}\.db(?:\.xz)?"
                    r"|(?:preupdate|patient-context-reset)-[0-9A-Za-z_-]+\.db"
-                   r"|homecare-preupdate-\d{8}-\d{6}-[0-9A-Za-z_]+\.db")
-_HOMECARE = ("homecare_daily", "homecare_preupdate")
+                   r"|homecare-(?:preupdate|rollback)-\d{8}-\d{6}-[0-9A-Za-z_]+\.db")
+_HOMECARE = ("homecare_daily", "homecare_preupdate", "homecare_rollback")
 
 
 def list_backups(*, verify: bool = False) -> list[dict]:
@@ -124,13 +124,22 @@ def _source(name: str) -> Path:
     return source
 
 
+def _content(stores, sha, size) -> bytes:
+    """The verified content from the first store that has it; raises like the last one when none does."""
+    for store in stores[:-1]:
+        with suppress(OSError, ValueError):
+            return homecare_content.read_verified(store, sha, size)
+    return homecare_content.read_verified(stores[-1], sha, size)
+
+
 def _restore_files(rows, target: Path) -> dict:
     """Copy the content files the restored ledger names out of the backup store into the new folder.
 
-    A missing content file never stops the restore; the count is reported and the screen
+    A ledger set aside by a rollback may name files the older version has since dropped from that store;
+    the live store still holds them. A missing content file never stops the restore; the count is reported and the screen
     shows those rows as 「ファイルを取得できていない」.
     """
-    store = Path(local_backup.FILES_BACKUP_DIR)
+    stores = [Path(local_backup.FILES_BACKUP_DIR), Path(local_backup.HOMECARE_FILES_DIR)]
     restored = missing = 0
     dest_dir = target / "homecare_files"
     placed = set()
@@ -138,7 +147,7 @@ def _restore_files(rows, target: Path) -> dict:
         if sha in placed:
             continue
         try:
-            content = homecare_content.read_verified(store, sha, size)
+            content = _content(stores, sha, size)
             dest_dir.mkdir(mode=0o700, exist_ok=True)
             publish_new_bytes(dest_dir / sha, content)
             placed.add(sha)

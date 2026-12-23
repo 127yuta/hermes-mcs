@@ -92,7 +92,6 @@
     "hideConnectionBand",
     "holdFocus",
     "icon",
-    "itemDetail",
     "itemRow",
     "jstDayStart",
     "jstYear",
@@ -344,6 +343,7 @@
     "viewedReasons",
     "visibleChannel",
     "warningLabels",
+    "withCollection",
     "writeHashParams"
    ],
    "needs": {
@@ -2001,6 +2001,7 @@
   {
    "name": "office_status.js",
    "provides": [
+    "LOCAL_AI_REASONS",
     "OPERATION_TITLES",
     "closingDayRow",
     "closingEntry",
@@ -2042,6 +2043,12 @@
     "today.js": [
      "closingFields"
     ],
+    "model_runs.js": [
+     "mountLocalAI"
+    ],
+    "system_news.js": [
+     "loadSystemNews"
+    ],
     "homecare.js": [
      "dayLabel",
      "hc",
@@ -2054,6 +2061,101 @@
      "officeReadProblem",
      "shiftDay",
      "siteToday"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "model_runs.js",
+   "provides": [
+    "MODEL_RUN_CONDITIONS",
+    "MODEL_RUN_DECISION_TONES",
+    "MODEL_RUN_PAST",
+    "MODEL_RUN_POLL",
+    "MODEL_RUN_RECOVER",
+    "MODEL_RUN_USE_QWEN",
+    "buildModelRunProgress",
+    "buildModelRunRecovery",
+    "inspectModelRuns",
+    "modelRunButton",
+    "modelRunCommand",
+    "modelRunEnding",
+    "modelRunHistory",
+    "modelRunLabel",
+    "modelRunName",
+    "modelRunPost",
+    "modelRunReason",
+    "modelRunRecommendation",
+    "modelRunResult",
+    "modelRunSeconds",
+    "modelRunSigned",
+    "modelRunSize",
+    "modelRunStage",
+    "modelRunTable",
+    "modelRunTask",
+    "modelRunValue",
+    "mountLocalAI",
+    "planModelRun",
+    "pollModelRuns",
+    "recoverModelRun",
+    "refreshModelRuns",
+    "showModelRunChooser",
+    "showModelRunIdle",
+    "showModelRunPlan",
+    "showModelRuns",
+    "stopModelRun",
+    "updateModelRunProgress",
+    "updateModelRunRecovery"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "card",
+     "chip",
+     "csrfPost",
+     "el",
+     "kv",
+     "plainRow",
+     "postTime",
+     "readProblem",
+     "rowTable"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "office_status.js": [
+     "LOCAL_AI_REASONS",
+     "loadModelPanel"
+    ],
+    "homecare.js": [
+     "hc"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "system_news.js",
+   "provides": [
+    "NEWS_OFFER_NOTES",
+    "loadSystemNews",
+    "newsBody",
+    "newsEntry",
+    "newsSection",
+    "newsText",
+    "openSystemNews"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "$",
+     "chip",
+     "el",
+     "postTime",
+     "readProblem"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "homecare.js": [
+     "setScreen"
     ]
    },
    "needs_at_load": {}
@@ -2115,6 +2217,7 @@
      "card",
      "chip",
      "el",
+     "holdFocus",
      "plainRow",
      "postTime",
      "readProblem",
@@ -2372,6 +2475,7 @@
    ],
    "needs": {
     "ui_kit.js": [
+     "bindReadButton",
      "chip",
      "el",
      "kv",
@@ -2410,6 +2514,7 @@
      "recordActions",
      "refreshAfterWrite",
      "registerSection",
+     "sameReader",
      "scopeAllowsPatient",
      "showPrintPreview",
      "warningText"
@@ -2464,7 +2569,8 @@
    "needs": {
     "ui_kit.js": [
      "chip",
-     "el"
+     "el",
+     "holdFocus"
     ],
     "record_forms.js": [
      "editingControls",
@@ -2518,11 +2624,16 @@
     "dayStaffStart",
     "dayTools",
     "eventCard",
+    "keepRoundActuals",
     "moveEditor",
     "moveFields",
     "moveValues",
     "moveWhen",
     "residentNamer",
+    "roundActualDrafts",
+    "roundActualEditor",
+    "roundActualEntry",
+    "roundActualKey",
     "roundAdder",
     "roundCard",
     "roundDecision",
@@ -2568,6 +2679,7 @@
      "trackEarlierPage"
     ],
     "record_forms.js": [
+     "VISIT_ACTUAL_SPEC",
      "directoryKey",
      "field",
      "formValues",
@@ -2576,6 +2688,11 @@
      "recordForm",
      "requiredField",
      "staffLabel",
+     "trackPageDraft",
+     "visitActualGroup",
+     "visitActualIssue",
+     "visitActualProblems",
+     "visitActualRead",
      "visitActualText"
     ],
     "clinical.js": [
@@ -2888,6 +3005,7 @@
     "roomName",
     "sameAssignments",
     "sameNameLabels",
+    "sameReader",
     "scopeAllowsPatient",
     "scopeAllowsProject",
     "scopeChoices",
@@ -2903,6 +3021,7 @@
     "sheetBrief",
     "sheetDetailsKey",
     "sheetDetailsState",
+    "sheetInUse",
     "sheetOverview",
     "sheetStamp",
     "shiftDay",
@@ -2912,7 +3031,6 @@
     "showLinkReview",
     "showLinkedPharmacyPatient",
     "showLocalAI",
-    "showMissingScreen",
     "showNotice",
     "showOffice",
     "showOutsideUrgent",
@@ -2948,10 +3066,12 @@
      "batchNow",
      "batchStep",
      "batchTimes",
+     "bindReadButton",
      "boardTools",
      "card",
      "chip",
      "concealPrintAddress",
+     "connection",
      "csrfPost",
      "csrfPostRaw",
      "el",
@@ -3108,9 +3228,11 @@
      "showScheduleChecks"
     ],
     "office_status.js": [
-     "loadModelPanel",
      "showClosingHistory",
      "showOfficeSystem"
+    ],
+    "model_runs.js": [
+     "mountLocalAI"
     ],
     "settings.js": [
      "showOfficeSettings"
@@ -3520,7 +3642,6 @@
     "rxDoSourceKey",
     "rxEqual",
     "rxForm",
-    "rxLines",
     "rxMatchesReview",
     "rxPatient",
     "rxPatientHeading",
@@ -3847,6 +3968,7 @@
      "historyPages",
      "kindLabel",
      "recordActions",
+     "sameReader",
      "scopeAllowsPatient",
      "scopeLabel",
      "setScreen",
@@ -4683,6 +4805,9 @@
      "guardForm",
      "hasEditors",
      "leaveEditors"
+    ],
+    "system_news.js": [
+     "openSystemNews"
     ],
     "resident_session.js": [
      "closingSession"

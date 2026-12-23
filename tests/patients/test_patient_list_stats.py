@@ -78,8 +78,10 @@ def test_stats_reject_wrong_patient_and_schema_version(tmp_path):
 
 
 def test_local_chat_uses_only_proof_bound_stats(tmp_path, monkeypatch):
+    import generation_store
     import local_chat_view
 
+    monkeypatch.setattr(generation_store, "_CACHE", {})
     store = _seeded(tmp_path)
     try:
         rollup.rebuild(store, 1, cfg={})
@@ -89,9 +91,11 @@ def test_local_chat_uses_only_proof_bound_stats(tmp_path, monkeypatch):
         import patient_context_refresh
         monkeypatch.setattr(patient_context_refresh, "inference_coverage",
                             lambda *a, **k: {"complete": True})
-        out, kept, _ = local_chat_view._build_replies(view, 1, {})
-        assert kept is True and out["state"] == "observed"
+        out = local_chat_view._replies(view, 1, ({}, "sig"))
+        assert out["state"] == "observed"
         stored = patient_list_stats.current_reply_rows(store.db, [1], DIGEST)[1]
+        # every read succeeded, so the judged result is kept until the stored row expires
+        assert generation_store.get("stats-test-1", ("replies", 1, "sig")) == (out, stored["valid_until"])
         assert (out["requests"], out["not_found"], out["unknown"]) == (
             stored["requests"], stored["not_found"], stored["unknown"])
 
@@ -100,7 +104,7 @@ def test_local_chat_uses_only_proof_bound_stats(tmp_path, monkeypatch):
         view.meta["generation_id"] = "stats-test-2"
         calls = []
         monkeypatch.setattr(patient_context_view, "replies", lambda *a: calls.append(1) or {"items": []})
-        out, _, _ = local_chat_view._build_replies(view, 1, {})
+        out = local_chat_view._replies(view, 1, ({}, "sig"))
         assert calls == [1] and out["requests"] == 0
     finally:
         store.close()
@@ -360,9 +364,11 @@ def test_reply_stats_expire_with_the_rollup_that_proved_them(tmp_path, monkeypat
 def test_materialized_reply_rows_expire_when_a_future_reply_arrives(tmp_path, monkeypatch):
     import time
 
+    import generation_store
     import local_chat_view
     import rollup_builder
 
+    monkeypatch.setattr(generation_store, "_CACHE", {})
     store = _seeded(tmp_path)
     try:
         base = JST_NOON_BASE
@@ -399,7 +405,9 @@ def test_materialized_reply_rows_expire_when_a_future_reply_arrives(tmp_path, mo
         view = type("View", (), {"db": store.db, "meta": {"generation_id": "materialized-expiry"}})()
         with store.db:
             store.db.execute("DELETE FROM patient_list_stats")
-        before, _, until = local_chat_view._build_replies(view, 1, {})
+        before = local_chat_view._replies(view, 1, ({}, "sig"))
+        kept, until = generation_store.get("materialized-expiry", ("replies", 1, "sig"))
+        assert kept == before
         assert (before["not_found"], before["unknown"], until) == (1, 0, future)
 
         monkeypatch.setattr(time, "time", lambda: future + 1)
@@ -407,7 +415,7 @@ def test_materialized_reply_rows_expire_when_a_future_reply_arrives(tmp_path, mo
         fresh = patient_context_view.replies(store.db, 1)
         waiting = patient_context_view._open_requests(fresh)
         assert (len(fresh["items"]), len(waiting["unanswered"]), len(waiting["reply_unknown"])) == (1, 0, 1)
-        after, _, _ = local_chat_view._build_replies(view, 1, {})
+        after = local_chat_view._replies(view, 1, ({}, "sig"))
         assert (after["requests"], after["not_found"], after["unknown"]) == (1, 0, 1)
     finally:
         store.close()
@@ -416,9 +424,11 @@ def test_materialized_reply_rows_expire_when_a_future_reply_arrives(tmp_path, mo
 def test_reply_counts_of_a_snapshot_without_expiry_are_not_used(tmp_path, monkeypatch):
     import time
 
+    import generation_store
     import local_chat_view
     import rollup_builder
 
+    monkeypatch.setattr(generation_store, "_CACHE", {})
     store = _seeded(tmp_path)
     try:
         with store.db:
@@ -432,7 +442,7 @@ def test_reply_counts_of_a_snapshot_without_expiry_are_not_used(tmp_path, monkey
                 store.db.execute(f"CREATE TABLE {table}(project_id INTEGER PRIMARY KEY,payload TEXT NOT NULL)")
                 store.db.execute(f"INSERT INTO {table} VALUES(1,?)", (stale,))
         view = type("View", (), {"db": store.db, "meta": {"generation_id": "old-snapshot"}})()
-        out, _, _ = local_chat_view._build_replies(view, 1, {})
+        out = local_chat_view._replies(view, 1, ({}, "sig"))
         assert out["requests"] == len(patient_context_view._replies_view(
             store.db, 1, rollup_builder._build_request_rollup(store.db, 1, cfg={}))["items"]) != 9
     finally:

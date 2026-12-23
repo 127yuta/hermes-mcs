@@ -157,6 +157,11 @@ function scroller(panel = $("timeline-panel"), page = document.scrollingElement 
   const style = globalThis.getComputedStyle?.(panel);
   return !style || /auto|scroll/.test(style.overflowY) ? panel : page;
 }
+// ``base`` with the collection observation of ``source``; one ``source`` does not carry is cleared, not kept.
+function withCollection(base, source) {
+  const {collection_state, run_state, run_at, missing_rooms, review_rooms} = source;
+  return {...base, collection_state, run_state, run_at, missing_rooms, review_rooms};
+}
 async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null, signal = null} = {}) {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(values)) if (value != null && value !== "") params.set(key, value);
@@ -220,8 +225,7 @@ async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null, signal =
     const currentAt = current && Number.isFinite(current.run_at) ? current.run_at : null;
     const incomingAt = Number.isFinite(data.pipeline.run_at) ? data.pipeline.run_at : null;
     if (current && currentAt !== null && (incomingAt === null || incomingAt < currentAt)) {
-      const {collection_state, run_state, run_at, missing_rooms, review_rooms} = current;
-      state.pipeline = {...data.pipeline, collection_state, run_state, run_at, missing_rooms, review_rooms};
+      state.pipeline = withCollection(data.pipeline, current);
     } else {
       state.pipeline = data.pipeline;
     }
@@ -400,8 +404,7 @@ async function generationProbe() {
     // A newer generation is held back (the reader is in older posts). Rechecks and
     // rooms awaiting review can change without a collection failure. The
     // shown data's own facts (times, rooms, analysis) stay those of the shown generation until adopted.
-    const {collection_state, run_state, run_at, missing_rooms, review_rooms} = data.pipeline;
-    state.pipeline = {...state.pipeline, collection_state, run_state, run_at, missing_rooms, review_rooms};
+    state.pipeline = withCollection(state.pipeline, data.pipeline);
     syncPipelineBand();
   }
   return data;

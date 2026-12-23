@@ -119,6 +119,31 @@ def test_the_waiting_place_is_unknown_rather_than_guessed(db, stored, pid):
     assert patient_context_status.queue_position(db, pid) == {"state": "unknown", "ahead_max": None}
 
 
+@pytest.mark.parametrize("content", ["{", "[]", "null", '{"patient_scan":null,"patient_scan":null}'])
+def test_an_unreadable_rotation_is_not_a_fresh_cycle(db, content):
+    bookmarks(db, patient_scan=fair(1, 5))
+    with db:
+        db.execute("UPDATE artifacts SET content=? WHERE project_id=0 AND kind=?", (content, state.PROGRESS))
+    assert patient_context_status.queue_position(db, 4) == {"state": "unknown", "ahead_max": None}
+    assert "順番待ち: 不明" in lines(db, 4)
+
+
+def test_a_missing_generation_time_never_borrows_the_kept_overviews_time(db):
+    overview(db, 1, NOW - 5 * HOUR, published=True)
+    post(db, 1, 10, NOW - 3 * HOUR)
+    overview(db, 1, None, published=False)
+    found = lines(db, ev=COMPLETE)
+    assert "直近の記録: 不明" in found
+    assert "直近の作成より後に取り込んだ投稿があります" not in found
+
+
+def test_a_numeric_publication_flag_is_not_a_published_overview(db):
+    overview(db, 1, NOW - HOUR, published=1)
+    assert "直近の記録: 不明" in lines(db, ev=COMPLETE)
+    counts = patient_context_status.state_counts(db)
+    assert counts["partition"]["invalid"] == 1 and counts["partition"]["published"] == 0
+
+
 def test_reading_the_place_never_moves_the_bookmark(db):
     bookmarks(db, patient_scan=fair(1, 5))
     before = db.execute("SELECT artifact_id,content FROM artifacts WHERE kind=?", (state.PROGRESS,)).fetchall()
@@ -154,6 +179,26 @@ def test_an_unreadable_bookmark_or_ledger_says_unknown(db, monkeypatch):
         raise sqlite3.OperationalError("synthetic")
     monkeypatch.setattr(patient_context_status, "recorded_times", unreadable)
     assert "直近の記録: 不明" in lines(db, 4)
+
+
+def test_only_timestamps_are_read_back_for_record_lines_even_with_large_posts(db):
+    post(db, 1, 1, NOW - 3 * HOUR, body="合成" * 100_000, body_state=None)
+    post(db, 1, 2, NOW - 2 * HOUR, body="\t\u00a0\u1680\u2002\u2028\u202f\u205f\u3000\n")
+    post(db, 1, 3, NOW - HOUR, body=b"synthetic")
+    seen = []
+    original = db.row_factory
+
+    def capture(cursor, row):
+        seen.extend(row)
+        return row
+
+    try:
+        db.row_factory = capture
+        times = patient_context_status.recorded_times(db, 1)
+    finally:
+        db.row_factory = original
+    assert times["ingested"] == NOW - HOUR and times["analysis_ingested"] == NOW - 3 * HOUR
+    assert not any(isinstance(field, (str, bytes)) for field in seen)
 
 
 def test_posts_an_overview_cannot_read_neither_count_as_new_nor_put_the_patient_in_line(db):

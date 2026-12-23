@@ -661,8 +661,11 @@ def _served_model_warning(model: str, models_raw: bytes) -> str | None:
            if isinstance(row, dict) and isinstance(row.get("id"), str) and llm_switch.model_label(row["id"])]
     if not ids or any(llm_switch.same_model(model, served) for served in ids):
         return None
-    served = "、".join(llm_switch.model_label(name) for name in ids[:3]) + ("など" if len(ids) > 3 else "")
-    return (f"AIサーバーが返したモデル名（{served}）と、設定のモデル名（{llm_switch.model_label(model)}）が一致しません。"
+    names = [llm_switch.model_label(name) for name in ids[:3]]
+    served = "、".join(names) + ("など" if len(ids) > 3 else "")
+    configured = llm_switch.model_label(model)
+    note = "長い名前は先頭の80文字だけを表示しています。" if configured in names else ""
+    return (f"AIサーバーが返したモデル名（{served}）と、設定のモデル名（{configured}）が一致しません。{note}"
             "設定と違うモデルが動いている可能性があります。AIサーバーの起動設定（モデルファイルと--alias）を確認してください。"
             "動いているモデルが正しければ、mcs_setup.py initの「AIモデル名」をAIサーバーが返した名前に合わせてください。"
             "意味解析の承認はモデル名に結び付いているため、承認済みの場合は変更後に再評価と再承認が必要です")
@@ -670,7 +673,8 @@ def _served_model_warning(model: str, models_raw: bytes) -> str | None:
 
 _STRATA_COMPARISON_WARNING = (
     "Strataの自動比較用に予約されているため、通常のAI処理は保留中です。"
-    "比較の終了を待ち、終了後も保留が続く場合は「元のモデルに復旧」を実行してください"
+    "比較の終了を待ち、終了後も保留が続く場合は「元のモデルに復旧」を実行してください。"
+    "端末では python3 mcs/llm/transport/llm_switch.py recover で復旧できます"
 )
 
 
@@ -710,7 +714,8 @@ def check_llm(cfg: dict, *, deadline=None) -> tuple[list[str], list[str]]:
     else:
         available = status == 200 and len(models_raw) <= bounded_http.MAX_RESPONSE_BYTES
     if active and (not available or not _strata_model_matches(endpoint, model, models_raw)):
-        recovery = ("自動比較の終了を確認し、「元のモデルに復旧」を実行してください"
+        recovery = ("自動比較の終了を確認し、「元のモデルに復旧」か、端末で "
+                    "python3 mcs/llm/transport/llm_switch.py recover を実行してください"
                     if comparing or (llm_switch.ROOT / "restore.json").exists()
                     else "切替設定と稼働状態を確認し、python3 mcs/llm/transport/llm_switch.py qwen で再同期してください")
         return ["Strataの選択記録とサーバーのモデルIDが一致しないか、確認できません。" + recovery], []

@@ -130,7 +130,7 @@ def _checked(visit, old, values):
             bad.append("collection")
         if row["prescription"] != "none" or row["paperwork"] != "none":
             bad.append("prescription")
-    if row["claim"] != "none" and (".task." in visit["kind"] or row["claim"] == "submitted" and visit["status"] != "done"):
+    if row["claim"] != "none" and (visits.is_errand(visit["kind"]) or row["claim"] == "submitted" and visit["status"] != "done"):
         bad.append("claim")
     if bad:
         raise records.InvalidFields(bad)

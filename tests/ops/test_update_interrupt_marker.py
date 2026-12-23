@@ -13,6 +13,7 @@ import update_recovery
 from mcs_update_testkit import (_apply_env as _apply_env, prepared_run_log as prepared_run_log,
                                 updater as updater)
 from ops_testkit import _git, _receipts_db, in_process_post_merge
+from developers_testkit import every_approver_registered  # noqa: F401  (autouse)
 
 __all__ = ["updater", "prepared_run_log"]
 

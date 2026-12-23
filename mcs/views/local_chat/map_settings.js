@@ -40,17 +40,21 @@ function mapDownloadSettings(current, controls) {
   const form = el("form", null, "map-download-form", mapField("薬局からの半径（km）", radius), download, reset);
   const centerHint = el("p", "", "hc-quiet");
   const meter = el("progress", null, "map-progress", {"aria-label": "地図の取得状況"});
+  // The share and the size change with every poll. Only the stage is announced.
+  const amount = el("p", "", "hc-quiet");
+  const announce = text => {if (status.textContent !== text) status.textContent = text;};
   const rows = el("ol", null, "map-history-rows");
   const more = mapAction("さらに前の履歴を表示", () => older());
   const historyStatus = el("p", "", "hc-quiet", {role: "status"});
   const history = el("details", null, "map-history", el("summary", "地図の更新履歴"), rows, historyStatus, more);
   const image = el("div", null, "map-preview");
   const box = card("訪問地図", [el("div", null, "map-download", intro, form,
-    el("div", null, "map-center", centerHint, location), meter,
+    el("div", null, "map-center", centerHint, location), meter, amount,
     el("div", null, "map-download-state", status, retry, cancel), image, history)], {wide: true, actions: [preview]});
   let data = null, drawing = null, busy = false, sequence = 0, timer = null, last = null, custom = false;
+  let shownHistory = "", drawn = 0;
   form.noValidate = true;
-  for (const control of [reset, location, retry, cancel, restore, preview, meter, history, more]) control.hidden = true;
+  for (const control of [reset, location, retry, cancel, restore, preview, meter, amount, history, more]) control.hidden = true;
 
   function matchesOffice() {
     return data?.center?.every((value, i) => {
@@ -100,7 +104,13 @@ function mapDownloadSettings(current, controls) {
   }
 
   function showHistory(page, append = false) {
-    if (!append) rows.replaceChildren();
+    if (!append) {
+      // An unchanged first page keeps the older rows, their place and the focus inside them.
+      const next = JSON.stringify([page.history, page.more]);
+      if (next === shownHistory) return;
+      shownHistory = next; drawn++;
+      rows.replaceChildren();
+    }
     const start = rows.children.length;
     for (const row of page.history) {
       last = row.update_id;
@@ -115,13 +125,13 @@ function mapDownloadSettings(current, controls) {
   }
   async function older() {
     if (!valid() || more.disabled) return;
-    const turn = sequence;
+    const turn = drawn;
     more.disabled = true;
     try {
       const page = await api("hc/map-status", {actor, before: last});
-      if (valid() && turn === sequence) showHistory(page, true);
+      if (valid() && turn === drawn) showHistory(page, true);
     } catch {
-      if (valid() && turn === sequence) historyStatus.textContent = "履歴を取得できません。もう一度お試しください。";
+      if (valid() && turn === drawn) historyStatus.textContent = "履歴を取得できません。もう一度お試しください。";
     } finally {more.disabled = false;}
   }
 
@@ -142,7 +152,7 @@ function mapDownloadSettings(current, controls) {
     } else {
       intro.replaceChildren(el("p", "薬局周辺の道路・鉄道・水路を保存すると、訪問先の確認やルートの試算に使えます。"));
     }
-    meter.hidden = !job;
+    meter.hidden = amount.hidden = !job;
     if (job) {
       const p = job.progress;
       const stage = {checking: "配布日と対象地域を確認中", downloading: "地域データをダウンロード中",
@@ -154,8 +164,9 @@ function mapDownloadSettings(current, controls) {
         fraction = " " + Math.floor(p.done / p.size * 100) + "%";
         if (p.stage === "downloading") fraction += "（" + fileSize(p.done) + " / " + fileSize(p.size) + "）";
       } else meter.removeAttribute("value");
-      status.textContent = job.status === "cancelling" ? "中止しています…" :
-        `半径 ${job.radius} km　${stage}${region}${fraction}。画面を閉じても処理は続きます。`;
+      const cancelling = job.status === "cancelling";
+      announce(cancelling ? "中止しています…" : stage + "。");
+      amount.textContent = cancelling ? "" : `半径 ${job.radius} km${region}${fraction}。画面を閉じても処理は続きます。`;
     } else if (note) status.textContent = note;
     else if (latest?.status === "failed" || latest?.status === "cancelled") {
       status.textContent = (latest.status === "cancelled" ? "ダウンロードを中止しました。" : mapResultText(latest)) +
@@ -177,7 +188,7 @@ function mapDownloadSettings(current, controls) {
       if (page.job) timer = setTimeout(() => load(), 1600);
     } catch {
       if (!valid() || turn !== sequence) return;
-      data = null; hidePreview(); sync(); meter.hidden = true;
+      data = null; hidePreview(); sync(); meter.hidden = amount.hidden = true;
       status.textContent = "取得状況を確認できません。再読み込みしてから操作してください。";
       retry.hidden = false;
     }

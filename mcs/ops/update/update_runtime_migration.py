@@ -8,9 +8,12 @@ import time
 from contextlib import ExitStack, contextmanager
 import mcs_runtime  # noqa: E402
 import mcs_util  # noqa: E402
+import local_backup  # noqa: E402
+import update_homecare  # noqa: E402
 import update_migrations  # noqa: E402
 import update_journal as journal_store  # noqa: E402
 import owned_process  # noqa: E402
+import service_contract  # noqa: E402 - care board hold
 import update_discovery  # noqa: E402
 import notify_flush  # noqa: E402,F401 - restore text quarantine
 import notify_digest  # noqa: E402,F401 - restored digest card reissue
@@ -20,6 +23,7 @@ import extraction_progress  # noqa: E402,F401 - restored card presentation
 import present_discord  # noqa: E402,F401 - restored card presentation
 import present_slack  # noqa: E402,F401 - restored card presentation
 import present_lineworks  # noqa: E402,F401 - restored card presentation
+import llm_operation  # noqa: E402
 import local_llm  # noqa: E402,F401 - postcheck model/admission diagnostics
 import llm_admission  # noqa: E402,F401 - postcheck admission diagnostics
 import mcs_restore  # noqa: E402,F401 - existing backup-adoption marker gate
@@ -75,9 +79,13 @@ from update_repository import (
     _tree_clean,
 )
 from update_services import (
+    _care_board_plist,
     _enable_log_rotation,
     _quiesce_for_mode,
+    care_board_held,
     restart_agents,
+    start_care_board,
+    stop_care_board,
 )
 
 _SERVICES_PYTHON: str | None = None   # rebuilt runtime after a migration
@@ -96,6 +104,23 @@ def _install_path(path: str, dirs) -> str:
 
 
 def _services_reconcile() -> None:
+    """Render and load the services. A run that fails while an installed care board may start is asked once
+    more with the board held: everything else is then in place, and the caller's restart_agents() starts
+    the board or says that it is down (take_care_board_failure). A program before v1.5.2 ignores the hold."""
+    try:
+        _run_services()
+    except _ServicesFailed:
+        if _care_board_plist() is None or os.environ.get(service_contract.CARE_BOARD_HOLD_ENV):
+            raise
+        with care_board_held():
+            _run_services()
+
+
+class _ServicesFailed(UpdateError):
+    """The ``services`` child ran to its end and reported a problem."""
+
+
+def _run_services() -> None:
     _prepare_run_log()
     try:
         r = owned_process.run_owned(
@@ -104,7 +129,7 @@ def _services_reconcile() -> None:
     except (OSError, subprocess.TimeoutExpired):
         raise UpdateError("services_failed: unavailable_or_timeout") from None
     if r.returncode != 0:
-        raise UpdateError(f"services_failed: exit_{r.returncode}")
+        raise _ServicesFailed(f"services_failed: exit_{r.returncode}")
 
 
 def _verify_install_options_base(applying):
@@ -116,6 +141,31 @@ def _verify_install_options_base(applying):
         raise UpdateError("install_options_unverified: 導入設定を確認できません。"
                           "docs/guides/UPGRADE_AGENT.md の中断時の手順を確認してください") from None
     return expected_base
+
+
+@contextmanager
+def _model_operation(raw):
+    """The model-operation lock the updating parent handed over in ``raw``, or this process's own when an
+    earlier updater handed over none. None on a host without the model switch."""
+    own = None
+    try:
+        if raw is None:
+            fd = own = llm_operation.hold_for_update()
+        else:
+            from release_apply_owner import _verify_inherited_lock
+            if not raw.isascii() or not raw.isdecimal() or int(raw) < 3:
+                raise ValueError("model_lock_missing")
+            fd = int(raw)
+            _verify_inherited_lock(fd, llm_operation.ROOT / "operation")
+    except llm_operation.OperationRefused as refusal:
+        raise UpdateError(f"install_failed: {refusal}") from None
+    except (OSError, ValueError, OverflowError):
+        raise UpdateError("install_failed: ローカルAIの排他制御を確認できません") from None
+    try:
+        yield fd
+    finally:
+        if own is not None:
+            os.close(own)
 
 
 def _reinstall(applying: dict) -> None:
@@ -143,7 +193,13 @@ def _reinstall(applying: dict) -> None:
         _verify_inherited_lock(update_fd, UPDATE_LOCK)
     except (OSError, ValueError, OverflowError):
         raise UpdateError('install_failed: 更新の排他制御を確認できません') from None
-    fds = [update_fd]
+    with _model_operation(env.pop(llm_operation.FD_ENV, None)) as llm_fd:
+        _run_reinstall(applying, args, env, expected_base, update_fd, llm_fd)
+
+
+def _run_reinstall(applying, args, env, expected_base, update_fd, llm_fd) -> None:
+    """Run install.sh with the held locks. It keeps them even when the updater above it is killed."""
+    fds = [update_fd] if llm_fd is None else [update_fd, llm_fd]
     # migration/repair args are forced, not the operator's opt-outs: keep the record
     env[REINSTALL_ENV] = "1"
     env["MCS_UPDATE_OPTIONS_BASE"] = expected_base
@@ -157,6 +213,8 @@ def _reinstall(applying: dict) -> None:
     try:
         with owned_process._inherited_fds(fds) as inherited:
             env[UPDATE_LOCK_FD_ENV] = str(inherited[update_fd])
+            if llm_fd is not None:
+                env[llm_operation.FD_ENV] = str(inherited[llm_fd])
             if migration:
                 env[RUN_LOCK_FD_ENV] = str(inherited[run_fd])
             child = subprocess.Popen(
@@ -451,7 +509,32 @@ def _ledger_prepare_write_open() -> None:
 def _post_merge(state: dict, *, native_provider_migration: bool = False,
                 legacy_provider_migration: bool = False) -> int:
     """Post-merge stages, run as a NEW-code subprocess while the parent
-    holds both locks (--locks-held)."""
+    holds both locks (--locks-held).
+
+    The care board stays stopped until the update is recorded: until then the parent may still
+    return to the previous version, and nobody may enter a record that version cannot read."""
+    with care_board_held():
+        done = _post_merge_stages(state, native_provider_migration=native_provider_migration,
+                                  legacy_provider_migration=legacy_provider_migration)
+    problems = start_care_board()
+    if problems:
+        _enqueue_notice("[MCS] 更新は完了しましたが、ケアボードを起動できませんでした。"
+                        "Macの端末で mcs setup services を実行してください。", notice_code="care_board_down")
+    return done
+
+
+def record_homecare_copy(state: dict) -> None:
+    """Stop the care board and journal the copy an older updater left unrecorded."""
+    stop_care_board()
+    applying = state["applying"]
+    try:
+        applying["homecare_backup"] = update_homecare.copy_for(applying["prev_sha"])
+    except local_backup.MaintenanceError as error:
+        raise UpdateError(f"homecare_{error}") from error
+    journal_store.save_state(STATE_PATH, state)
+
+
+def _post_merge_stages(state: dict, *, native_provider_migration: bool, legacy_provider_migration: bool) -> int:
     applying = state["applying"]
     try:
         with ExitStack() as guards:
@@ -468,6 +551,10 @@ def _post_merge(state: dict, *, native_provider_migration: bool = False,
                                           "（scripts/mcs_upgrade.py apply --reinstall）で実行してください")
                     _verify_install_options_base(applying)
                 _plan_runtime_migration(state)
+            if "homecare_backup" not in applying:
+                # The parent is an updater that copied the ledger while the care board still ran and
+                # recorded no copy: take one now that nothing can enter a record any more.
+                record_homecare_copy(state)
             if applying.get("reinstall") and not applying.get("reinstall_done"):
                 # durable before install.sh may change the venv: an abort reads it
                 applying["reinstall_started"] = True
@@ -524,6 +611,7 @@ def _post_merge(state: dict, *, native_provider_migration: bool = False,
         "reinstall": applying.get("reinstall", False),
         "reinstall_done": applying.get("reinstall_done", False),
         "manifest_snapshot": applying.get("manifest_snapshot"),
+        "homecare_backup": applying.get("homecare_backup"),
         **({"runtime_migration": applying["runtime_migration"]}
            if applying.get("runtime_migration") else {}),
         **({"target_kind": "local_candidate", "human_confirmed": True,

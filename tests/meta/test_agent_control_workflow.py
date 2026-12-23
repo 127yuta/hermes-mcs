@@ -1,5 +1,7 @@
 from pathlib import Path
 
+from ci.auto_merge import POST_MERGE_WORKFLOWS
+
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -56,7 +58,9 @@ def test_ci_completion_is_head_bound_and_retry_is_not_review_triggered():
     assert '"source_run_id=$SOURCE_RUN_ID"' in ci
     assert "github.ref_type" in ci and "inputs.pr_number" in ci
     assert "github.event_name == 'pull_request' && github.run_attempt > 1" in ci
-    assert "actions/workflows/main-sync.yml/dispatches" in controller
+    # A dispatch needs the trigger in the workflow itself, on the default branch.
+    for name in POST_MERGE_WORKFLOWS:
+        assert "\n  workflow_dispatch:" in (ROOT / f".github/workflows/{name}.yml").read_text(), name
     assert "for listed in pulls:" in controller
 
 
@@ -67,10 +71,33 @@ def test_gate_errors_are_reported_only_after_controller_reconciliation():
     assert "continue-on-error: true" in plan
     assert "\n        if:" not in plan
     assert "run: python3 ci/merge_gate.py" in plan
-    assert control.index("name: Reconcile current PR heads") < control.index("name: Report gate publication errors")
+    assert control.index("name: Reconcile current PR heads") < control.index("name: Report gate publication and cleanup errors")
     assert "steps.plan.outcome == 'failure'" in control
-    assert control.split("name: Report gate publication errors", 1)[1].split("\n  full-ci:", 1)[0].endswith("run: exit 1\n")
+    assert control.split("name: Report gate publication and cleanup errors", 1)[1].split("\n  full-ci:", 1)[0].endswith("run: exit 1\n")
     assert "toJSON(github.event.workflow_run.pull_requests)" in plan
+
+
+def test_a_failed_ci_cleanup_neither_stops_the_gate_decision_nor_passes_unreported():
+    gate = (ROOT / ".github/workflows/agent-control.yml").read_text().split("\n  full-ci:\n", 1)[0]
+    steps = dict(step.split("\n", 1) for step in gate.split("      - name: ")[1:])
+    cleanup = steps["Cancel obsolete branch-dispatched CI"]
+    assert "id: cleanup\n" in cleanup and "continue-on-error: true" in cleanup
+    assert "steps.cleanup.outcome == 'failure'" in steps["Report gate publication and cleanup errors"]
+    # Reservations that should not merge are withdrawn first; without that the gate must still stop.
+    assert "continue-on-error" not in steps["Withdraw inherited auto-merge reservations"]
+    names = list(steps)
+    assert names.index("Cancel obsolete branch-dispatched CI") < names.index("Decide and publish merge-gate")
+
+
+def test_api_usage_is_logged_at_both_ends_without_deciding_a_job():
+    for name, jobs in (("agent-control", 2), ("agent-review", 1), ("issue-status", 1)):
+        text = (ROOT / f".github/workflows/{name}.yml").read_text()
+        for when in ("start", "end"):
+            steps = text.split(f"      - name: GitHub API usage at the {when}\n")[1:]
+            assert len(steps) == jobs, (name, when)
+            for step in steps:
+                body = step.split("gh api rate_limit", 1)[0]
+                assert "continue-on-error: true" in body and ("if: always()" in body) == (when == "end")
 
 
 def test_coderabbit_autofix_is_enabled_by_comment_and_never_runs_pr_code():

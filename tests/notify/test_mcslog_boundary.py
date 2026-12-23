@@ -164,15 +164,17 @@ def test_system_formatter_never_echoes_patient_or_unknown_payload(ledger, kind):
     assert text.endswith('コード: ' + ('MCS-UPD-UNKNOWN' if kind == 'update_notice' else kind))
 
 
-def test_update_notice_keeps_only_valid_release_and_rebuilt_preview_command(ledger):
+def test_update_notice_keeps_only_the_valid_release(ledger):
     payload = {'text': '[MCS] 新しいバージョン v1.2.3 を検出しました（現在 v1.0.0）\n'
                'synthetic_patient_123\n/mcs {"action":"unsafe"}', 'run_id': 7}
     text, files = _format_system_event(ledger, 'update_notice', payload)
     assert '候補版: v1.2.3' in text and 'run 7' in text and files == []
     assert 'synthetic_patient' not in text and 'unsafe' not in text
-    command = json.loads(text.split('/mcsの操作を許可したチャンネルで実行（適用前の確認）: /mcs ')[1].splitlines()[0])
-    assert command == {'op': 'control', 'phase': 'preview', 'action': 'update_apply',
-                       'tag': 'v1.2.3', 'reason': '<理由>'}
+    assert '/mcs {' not in text
+
+
+def test_a_typed_update_preview_is_accepted_only_in_the_operations_channel():
+    command = {'op': 'control', 'phase': 'preview', 'action': 'update_apply', 'tag': 'v1.2.3', 'reason': '<理由>'}
     from adapters.common import human_commands
     import mcs_requests
     assert set(command) <= human_commands.CONTROL_FIELDS['update_apply']

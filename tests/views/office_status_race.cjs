@@ -66,5 +66,73 @@ async function check() {
   assert.deepEqual(await labels({models: {qwen: "Qwen3.6-35B-A3B", inkling: "Inkling-2-Mini"}}),
     ["Qwen3.6 35B A3B", "Qwen3.6 35B A3B に切替", "Inkling 2 Mini に切替"]);
   assert.deepEqual(await labels({}), ["Qwen", "Qwen に切替", "Inkling に切替"]);
+  const noted = async (reason, extra, target = "auto") =>
+    (await labels({job: {state: "busy", target, reason}, ...extra}))[0];
+  const reasons = {llm_operation_busy: /進行中.*終わってから/, llm_update_pending: /mcs update status/,
+    llm_ocr_running: /添付ファイルの読み取り中/, llm_operation_unverifiable: /所有者と更新の状態/};
+  for (const [reason, text] of Object.entries(reasons)) {
+    for (const target of ["auto", "inkling", "check"]) assert.match(await noted(reason, {}, target), text);
+    const recovery = await noted(reason, {recovery: true}, "recover");
+    assert.match(recovery, /復帰を確認できません/);
+    assert.match(recovery, text);
+    assert.doesNotMatch(recovery, /llm_/);
+  }
+  const unknown = await noted("llm_not_known_here", {});
+  assert.doesNotMatch(unknown, /処理中|llm_/);
+  // Every reason the server can hand over. The two unfinished records are told by data.recovery and data.pending.
+  const codes = JSON.parse(process.env.MCS_LLM_REASONS)
+    .filter(code => !["llm_recovery_required", "llm_switch_incomplete"].includes(code));
+  assert.ok(codes.length > Object.keys(reasons).length);
+  const texts = await Promise.all(codes.map(code => noted(code, {})));
+  assert.equal(new Set([...texts, unknown]).size, codes.length + 1);
+  for (const [index, code] of codes.entries()) {
+    assert.doesNotMatch(texts[index], /llm_/);
+    assert.ok((await noted(code, {recovery: true}, "recover")).endsWith(texts[index]));
+  }
+  assert.match(await noted("llm_reload_pending", {}), /install\.sh/);
+  assert.equal(await noted(undefined, {}, "inkling"), "処理中のため切替を見送りました。");
+  // Without the permission to switch, the way back alone is offered.
+  const offered = async extra => {
+    const shown = el("div"), done = load(shown);
+    requests.at(-1).resolve({...status("qwen"), job: {state: "idle"}, enabled: false, benchmark: false, ...extra});
+    await done;
+    return shown.children[0].children.find(c => c.tag === "div").children.filter(c => c.tag === "button").map(c => c.text);
+  };
+  assert.equal((await offered({recovery: false})).length, 1);
+  const back = await offered({recovery: true});
+  assert.equal(back.length, 2);
+  assert.match(back[1], /復旧|復帰/);
+  // Another process is at work: say so and offer nothing that would be refused, also with every permission.
+  const every = {enabled: true, benchmark: true, profiles: ["inkling", "strata"], preset: "inkling",
+    metrics: {disk: 6e9, models: 6e9}};
+  const screen = async extra => {
+    const shown = el("div"), waiting = timers.length, done = load(shown);
+    requests.at(-1).resolve({...status("qwen"), job: {state: "idle"}, ...every, ...extra});
+    await done;
+    const nodes = shown.children[0].children, all = node => [node, ...node.children.filter(c => c?.tag).flatMap(all)];
+    return {note: nodes[0].text, asksAgain: timers.length > waiting,
+      controls: nodes.flatMap(all).filter(c => ["button", "select"].includes(c.tag)).map(c => c.text || c.tag)};
+  };
+  assert.ok((await screen({busy: false})).controls.length > 5);
+  for (const extra of [{}, {pending: true}, {job: {state: "failed", target: "auto", reason: "llm_start_failed"}}]) {
+    const other = await screen({busy: true, recovery: false, ...extra});
+    assert.match(other.note, /ほかのモデル操作が進行中です。通常のAI処理は保留中/);
+    assert.deepEqual(other.controls, ["更新"]);
+    assert.ok(other.asksAgain, "the end of the other operation is noticed");
+  }
+  // This server's own comparison keeps its progress and the way to stop it.
+  const own = await screen({busy: true, job: {state: "running", target: "auto", id: "1", stage: "qwen", done: 1, total: 2}});
+  assert.match(own.note, /比較中.*1 \/ 2件完了/);
+  assert.deepEqual(own.controls, ["更新", "比較を中止して元に戻す"]);
+  // The end of an operation is told once, however often the panel is read afterwards.
+  const followed = el("div");
+  let ended = 0;
+  followed.jobEnded = () => {ended++;};
+  for (const [state, times] of [["idle", 0], ["running", 0], ["running", 0], ["ready", 1], ["ready", 1]]) {
+    const done = load(followed);
+    requests.at(-1).resolve({...status("inkling"), job: {state, target: "inkling"}});
+    await done;
+    assert.equal(ended, times, state);
+  }
 }
 check().catch(error => { console.error(error); process.exitCode = 1; });

@@ -273,10 +273,12 @@ _NON_DISCARD_STAGES = _PRESEND_REFUSAL_STAGES | {'cloud_guard'}
 # Stage of a member whose local path is refused. The name alone proves no
 # unsent call: the refusal carries ``unsent`` when this pass cannot have sent
 # the member's request, ``parked`` when this pass proved that request ended
-# for good while the local-path check (local_fallback_allowed: a cloud chunk
+# for good while the local-path check (local_fallback_allowed: a live cloud chunk
 # or an unproven chunk of the local model) still refuses it, and otherwise
 # ``worker_wait`` when this process may not send the phase and the backlog
 # worker may still lift it (the member's own paid unit, or its cloud prefix).
+# ``restart_local`` marks no hold at all: the member's facts requests are all ended
+# and its stage, which read cloud chunks, must run again from the first one.
 LOCAL_REFUSED_STAGE = "cloud_fallback_unavailable"
 
 # LLMNotSent stages bound to the member target being inferred — the member's
@@ -349,10 +351,29 @@ def _phase_source_occurrences(occurrences, message_id, phase):
     return [item for item in occurrences if item[0] == message_id] if phase == 'facts' else occurrences
 
 
+def facts_restarted_at(db, project_id, message_id):
+    """Artifact id from which a member's facts are local work only, or None.
+
+    See cloud_request_guard.facts_ended_at; the source is the one a facts request binds."""
+    import cloud_request_guard
+    from inference_dependency_loss import source_binding
+    from mcs_util import payload_hash
+    binding = source_binding(db, project_id, message_id)
+    if binding is None:
+        return None
+    return cloud_request_guard.facts_ended_at(
+        db, route='semantic_backlog', project_id=project_id, target_id=message_id,
+        source=payload_hash(_phase_source_occurrences([(message_id, binding)], message_id, 'facts')))
+
+
 @contextmanager
 def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_fallback=None,
-                      fallback_current=None):
-    """Route historical semantic inference through the existing cloud budget guards."""
+                      fallback_current=None, restart_facts=False):
+    """Route historical semantic inference through the existing cloud budget guards.
+
+    ``restart_facts``: the caller runs a member's facts stage again from the first chunk when
+    a refusal carries ``restart_local``. Only then may the member's paid facts requests be ended
+    together for local work; without it a member with a paid prefix stays held."""
     import cloud_mode
     import cloud_inference
     import cloud_client
@@ -515,8 +536,16 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
     def stays_local(mid):
         return switch_key(mid) in switched and not target_owned(mid)
 
+    def facts_restarted(mid):
+        return (restart_facts and _inference_target.get() == (mid, 'facts')
+                and facts_restarted_at(ledger.db, job["project_id"], mid) is not None)
+
     def member_dispatch():
         mid = target_id()
+        if facts_restarted(mid):
+            # Local work replaced every paid facts request: the cloud never answers this
+            # input again, and the stage must read local chunks only.
+            switched.add(switch_key(mid))
         if stays_local(mid) or (not send_capable() and member_unbound(mid)):
             _job_model.set(None)
             return
@@ -570,15 +599,29 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
             raise runtime.LLMNotSent('cloud_fallback_source_changed')
         if local_fallback is None or not local_open(mid):
             raise local_refused(mid, ended=ended)
+        # The stage selected the cloud and may already hold cloud chunks. Answering this
+        # prompt would join a local result to them, so the stage starts over instead; its
+        # next selection (member_dispatch) is local before any chunk is read. ``ended`` is
+        # enough on its own: a request ended by this call may be one facts_restarted cannot
+        # attribute to the member's source (a reservation from before that binding).
+        restart = (_job_model.get() is not None and restart_facts
+                   and _inference_target.get() == (mid, 'facts') and (ended or facts_restarted(mid)))
         switched.add(switch_key(mid))
         _job_model.set(None)
+        if restart:
+            error = runtime.LLMNotSent('cloud_superseded_local')
+            error.unsent = error.restart_local = True
+            raise error
         return call_local(prompt, timeout, max_tokens=max_tokens)
 
     def chat(prompt, timeout=None, max_tokens=None):
         mid = target_id()
         if stays_local(mid):
+            if local_fallback is None:
+                # Only a restarted member is local here: the cloud-only lane hands it on.
+                raise local_refused(mid, ended=True, stage='cloud_superseded_local')
             if not local_open(mid):
-                raise local_refused(mid)
+                raise local_refused(mid, ended=facts_restarted(mid))
             _job_model.set(None)
             return call_local(prompt, timeout, max_tokens=max_tokens)
         if not send_capable() and member_unbound(mid):
@@ -628,7 +671,8 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
             # An account stop or terminal cloud loss ends a request only for a member a
             # local lane can take over; judged as it stands once the request ended.
             ended = reason == 'cloud_unit_unresolved' and cloud_inference.supersede_refused(
-                provider, local_admits=lambda: local_open(provider.message_id, sent=held_before))
+                provider, local_admits=lambda: local_open(provider.message_id, sent=held_before),
+                **({'restart_member': True} if restart_facts else {}))
             if ended:
                 # The member's own paid history ended this request for good (missing past
                 # the stale threshold, or a failure never sent again): its rows now carry
@@ -639,8 +683,8 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                 if not target_owned(provider.message_id):
                     if local_fallback is None:
                         # The cloud-only lane cannot run it: it hands the slot on and
-                        # leaves the job to a local lane, or parks it when the member's
-                        # cloud prefix refuses that lane's local path too.
+                        # leaves the job to a local lane, or parks it when a chunk of the
+                        # member refuses that lane's local path too.
                         raise local_refused(provider.message_id, ended=True,
                                             stage='cloud_superseded_local') from error
                     return local(prompt, timeout, ended=True, max_tokens=max_tokens)
@@ -690,11 +734,14 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                 # the job: stage it so one member's hold cannot stop siblings.
                 owned = target_owned(provider.message_id)
                 if (owned and local_fallback is not None and cloud_inference.supersede_refused(
-                        provider, local_admits=lambda: local_open(provider.message_id))):
+                        provider, local_admits=lambda: local_open(provider.message_id),
+                        **({'restart_member': True} if restart_facts else {}))):
                     # An account stop or terminal cloud loss ends the member's own requests
-                    # with superseded_local receipts and local work answers.
-                    # A member local work cannot take over (a kept cloud chunk, another live
-                    # request) records nothing and stays held for the cloud.
+                    # with superseded_local receipts and local work answers. The local model
+                    # is the baseline and the cloud optional, so a paid prefix is given up and
+                    # the facts redone when every request of them can be ended (restart_facts).
+                    # A member local work cannot take over (a request that may still be
+                    # answered, an unproven chunk) records nothing and stays held.
                     return local(prompt, timeout, ended=True, max_tokens=max_tokens)
                 not_sent = runtime.LLMNotSent('cloud_unit_unresolved' if owned else 'cloud_not_sent')
                 # This process may not send this phase at all, so no retry of

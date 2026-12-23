@@ -31,25 +31,25 @@ def wrapper_path(cfg: dict, *, root, hermes_wrapper: str) -> str:
         if mcs_runtime.standalone(cfg) else hermes_wrapper
 
 
-def inspect_launch(*, root, hermes_wrapper: str) -> tuple[bool, dict]:
+def inspect_launch(*, root, hermes_wrapper: str, cfg=None) -> tuple[bool, dict]:
     """Read short local readiness facts at the caller's receipt boundary.
 
-    Keep the wrapper and mode observations separate: wrapper selection errors
-    retain the configured Hermes fallback, while an unreadable mode is off.
+    At intake use the same verified settings for deployment, mode and developer.
+    A probe without that snapshot retains the Hermes fallback and reads the mode afresh.
     No Git, process launch, receipt or journal operation occurs here.
     """
-    from mcs_util import load_config
+    from mcs_util import config_unreadable, load_config
     try:
-        wrapper = wrapper_path(load_config(), root=root, hermes_wrapper=hermes_wrapper)
+        wrapper = wrapper_path(load_config() if cfg is None else cfg, root=root, hermes_wrapper=hermes_wrapper)
     except Exception:
         wrapper = hermes_wrapper
     if not os.path.isfile(wrapper):
         return False, {}
-    update = {}
+    update = {"mode": "off"}
     try:
-        cfg = load_config()
-        if isinstance(cfg.get("update"), dict):
-            update = cfg["update"]
+        configured = (load_config() if cfg is None else cfg).get("update", {})
+        if isinstance(configured, dict) and (cfg is not None or not config_unreadable()):
+            update = configured
     except Exception:
         pass
     return True, update
