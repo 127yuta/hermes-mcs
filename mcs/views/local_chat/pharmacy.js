@@ -364,6 +364,21 @@ hc.modules.pharmacy = {
   reviewEvents: rxReviewEvents,
   get patientTab() {return hc.mode === EPISODE_TAB.key ? EPISODE_TAB : null;},
   accompany: "pharmacy/external-visit.accompany",
+  // The kinds the board's search finds here, in the order of its menu. A record opens in the patient's register
+  // "section", keyed by the one numeric field of "records" its row names. "id" keys a row of a list instead:
+  // the visit's work, or an office-wide "screen".
+  search: {
+    prescriptions: {label: "処方", section: "prescriptions", records: {prescription_id: "処方"},
+      medicine: true, titleLabel: "処方薬", shortcut: true},
+    records: {label: "訪問記録", section: "records", records: {record_id: "訪問記録"}},
+    reports: {label: "報告書", section: "reports", records: {report_id: "報告書"}},
+    plans: {label: "指導計画", section: "plans", records: {plan_id: "指導計画"}},
+    work: {label: "訪問業務", section: "visits", id: "work_item_id", visitWork: true},
+    cooperation: {label: "連携", section: "cooperation",
+      records: {case_id: "連携依頼", contact_id: "直接連絡", incident_id: "インシデント"}},
+    coverage: {label: "保険", section: "coverage", records: {coverage_id: "保険"}},
+    adopted: {label: "採用薬", screen: "pharmacy.adopted", id: "adopted_id", medicine: true},
+  },
   get searchStatus() {
     return {cooperation: COOP_CASE_STATUS, work: pharmacyVisitWork.statuses,
       adopted: {unlisted: "現在の辞書にない薬", recorded: "採用時の薬名"}};
