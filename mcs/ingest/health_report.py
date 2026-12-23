@@ -495,7 +495,7 @@ def backlog_stalls(db, cfg, now: float, *, marks: dict | None = None,
                                          observation=observation, checkpoint=checkpoint)
 
 
-def semantic_stall_detail(db, now: float, *, seconds=None) -> dict:
+def semantic_stall_detail(db, now: float, *, seconds=None, cfg=None) -> dict:
     """Counts that explain a semantic stall (never part of its verdict):
     pending user-facing vs reprocess-only jobs, and the resident lanes'
     last-24 h semantic turns that found the run lock busy. None = unread."""
@@ -520,17 +520,21 @@ def semantic_stall_detail(db, now: float, *, seconds=None) -> dict:
         turns = None
     try:
         idle = bounded_health_read(db, lambda _check: db.execute(
-            # semantic_reprocess_limits.IDLE_KEY; CASE keeps json_extract off a malformed payload
+            # semantic_reprocess_limits.IDLE_KEY, then the pass's own progress;
+            # CASE keeps json_extract off a malformed payload
             "SELECT " + ", ".join(
-                "CASE WHEN json_valid(payload) THEN "
-                f"json_extract(payload,'$.inference_reprocess_idle.{field}') END"
-                for field in ("passes", "since", "status")) +
+                f"CASE WHEN json_valid(payload) THEN json_extract(payload,'$.{field}') END"
+                for field in ("inference_reprocess_idle.passes", "inference_reprocess_idle.since",
+                              "inference_reprocess_idle.status", "inference_reprocess.phase",
+                              "inference_reprocess.cap_wait_until", "inference_reprocess.cap_backlog")) +
+            ", json_valid(payload)"
             " FROM fetch_jobs WHERE kind='semantic_sched' AND project_id=0 AND message_id=0").fetchone(),
             seconds=end - time.monotonic())
     except Exception:
         idle = False
     return {"user_facing_pending": user_facing, "reprocess_pending": reprocess,
-            "resident_turns_24h": turns, "reprocess_idle": _reprocess_idle(idle)}
+            "resident_turns_24h": turns, "reprocess_idle": _reprocess_idle(idle),
+            "reprocess_scan": _reprocess_scan(idle, now, cfg)}
 
 
 def _reprocess_idle(row) -> dict | None:
@@ -544,6 +548,44 @@ def _reprocess_idle(row) -> dict | None:
             or not isinstance(status, str) or re.fullmatch(r"[a-z0-9_]{1,64}", status) is None):
         return None
     return {"passes": passes, "since": since, "status": status}
+
+
+def _reprocess_scan(row, now: float, cfg) -> dict | None:
+    """Whether the whole-ledger reprocess walk is stopped, or walking with or without progress.
+
+    reprocess_idle counts only unexpected zero-progress passes, so its passes 0
+    also covers a walk held by a cap or a full backlog; this names that apart.
+    ``reason`` is a code the pass itself stores. None = unread."""
+    if cfg is not None:
+        import semantic_policy
+        try:
+            scfg, errors = semantic_policy.runtime_config(cfg)
+        except Exception:
+            return None
+        if errors or scfg["mode"] == "off":   # the pass itself stops on either
+            return {"state": "stopped", "reason": "off"}
+    if row is None:
+        return {"state": "not_started", "reason": None}
+    if row is False or not row[6]:
+        return None
+    phase, wait_until, backlog = row[3], row[4], row[5]
+    if phase is None:
+        return {"state": "not_started", "reason": None}
+    if phase in ("waiting", "complete"):   # finished until new input arrives
+        return {"state": "stopped", "reason": phase}
+    if phase not in ("seed", "verify", "verify_patients"):
+        return None
+    if phase != "verify_patients":   # the patient check adopts nothing, so no cap holds it
+        if finite_number(wait_until) and now < wait_until:
+            return {"state": "stopped", "reason": "reprocess_cap_window"}
+        if backlog is not None:
+            return {"state": "stopped", "reason": "reprocess_backlog"}
+    idle = _reprocess_idle(row)
+    if idle is None:
+        return None
+    if idle["passes"]:
+        return {"state": "no_progress", "reason": idle["status"]}
+    return {"state": "running", "reason": None}
 
 
 HEALTH_OBSERVATION_S = 0.25
@@ -1408,7 +1450,8 @@ def build_health(db, result: dict, status: str,
     notify = _notification_section(db, result, cfg, now, remaining)
     incomplete_parts = notify["incomplete_parts"]
     queue_rows = _queue_rows(db, remaining)
-    semantic_detail = semantic_stall_detail(db, now, seconds=remaining())
+    checked = isinstance(cfg, dict) and cfg is not CONFIG_NOT_LOADED
+    semantic_detail = semantic_stall_detail(db, now, seconds=remaining(), cfg=cfg if checked else None)
     import semantic_unsent_defers
     semantic_detail.update(semantic_unsent_defers.health_detail(
         db, lambda read: bounded_health_read(db, read, seconds=remaining())))
@@ -1417,7 +1460,6 @@ def build_health(db, result: dict, status: str,
     unstored_state, diagnostic_unpersisted = _intake_section(db, result, coll, source, remaining)
     free_mb = attachment_free_mb()
     attention = _attention_items(db, now, notify["cards"], remaining)
-    checked = isinstance(cfg, dict) and cfg is not CONFIG_NOT_LOADED
     stall_marks, stalls, stall_check = _stall_marks(db, cfg, now, checked, remaining)
     errors = result.get("errors") or []
     # A mid-tick mcs/ change is a deploy guard, not a fault: skipped
