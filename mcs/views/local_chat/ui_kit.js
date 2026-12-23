@@ -381,7 +381,8 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
       if (input && !input.value.trim() && !refused.includes(input)) refused.push(input);
       if (problems.show(refused.map(control => ({input: control,
         text: control === input && !input.value.trim() ? "理由を入力してください。" : reviewIssueText(control)})))) return;
-      choice = collect ? collect() : input ? input.value.trim() : true;
+      // A rule that depends on several fields can use the same summary as a single refused control.
+      choice = collect ? collect(problems) : input ? input.value.trim() : true;
       if (choice == null) return;
       dialog.close();
     };

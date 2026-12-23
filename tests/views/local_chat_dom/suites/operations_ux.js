@@ -144,6 +144,23 @@ async function checkDailyWorkUx() {
       assert.equal(document.activeElement, otherControl);
       assert.equal(area.scrollTop, 100, "a later action outside the list wins");
     } finally {area.scrollTop = before; sandbox.postStart = measure;}
+    // New arrivals and a move to the confirmed list must not change the next patient to read.
+    const notice = id => ({notice_id: "test:" + id, patient_id: id, patient_name: "合成 " + id, label: "合成のお知らせ"});
+    notices = {items: [notice(7), notice(8), notice(9)], acked_items: []};
+    await run("loadNotices")(noticeList);
+    const from = noticeList.querySelectorAll(".notice-row")[1];
+    from.querySelector(".notice-outcome").focus();
+    notices = {items: [notice(10), notice(7), notice(9)], acked_items: [{...notice(8), ack: {ack_id: 1}}]};
+    await run("loadNotices")(noticeList, {from, showAcked: true, message: "合成 8の確認を記録しました。"});
+    const receipt = noticeList.querySelector(".notice-result");
+    assert.equal(document.activeElement, receipt);
+    assert.equal(receipt.parentNode.nextElementSibling.noticeId, "test:9");
+    const other = receipt.parentNode.nextElementSibling;
+    other.querySelector(".notice-patient").focus();
+    const origin = noticeList.querySelectorAll(".notice-row").find(row => row.noticeId === "test:7");
+    await run("loadNotices")(noticeList, {from: origin, message: "確認を記録しました。"});
+    assert.equal(document.activeElement.closest(".notice-row").noticeId, "test:9");
+    assert.equal(document.activeElement, document.activeElement.closest(".notice-row").querySelector(".notice-patient"));
     // One name per recorded state, in the list, the round and the closing review.
     assert.equal(run('workItemState({a: {action: "deferred", marked_at: 2}, b: {action: "confirmed", marked_at: 1}})'), "まとめへ移動済み");
     assert.equal(run('workItemState({a: {action: "external_done", marked_at: 1}})'), "MCSの外で対応済み");
@@ -228,6 +245,54 @@ async function checkDailyWorkUx() {
     assert.equal(after.children[0].open, true, "an opened history survives the automatic re-read");
     assert.ok(!after.children[1].open);
   } finally {sandbox.__realNow = realNow; run("Date.now = __realNow; delete globalThis.__realNow; delete globalThis.__readAt");}
+}
+
+async function checkNoticeReason() {
+  const saved = sandbox.reviewAction;
+  try {
+    sandbox.reviewAction = options => options;
+    const review = sandbox.noticeReview({notice_id: "test:1"}, "合成 患者", false);
+    const form = new Element("form"), problems = sandbox.formProblems(form);
+    form.append(problems.summary, ...review.controls);
+    const until = form.querySelector("input"), note = form.querySelector("textarea");
+    note.value = "　";
+    assert.equal(review.collect(problems), null);
+    assert.match(content(problems.summary), /期限を選ぶか、理由を入力/);
+    assert.equal(note.getAttribute("aria-invalid"), "true");
+    until.value = "2030-03-01"; until.oninput();
+    assert.equal(problems.summary.hidden, true);
+    assert.equal(review.collect(problems).until, "2030-03-01");
+    until.value = ""; note.value = " 合成の理由 ";
+    assert.equal(review.collect(problems).note, "合成の理由");
+  } finally {sandbox.reviewAction = saved;}
+  const previous = {hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
+  const hc = vm.runInContext("hc", sandbox), actor = hc.actor;
+  try {
+    hc.actor = 1;
+    const row = {notice_id: "test:1", patient_id: 1, patient_name: "合成 患者", ack: {ack_id: 17}};
+    const choice = {notice_id: row.notice_id, until: "2030-03-01", note: ""};
+    sandbox.reviewAction = async () => choice;
+    for (const undo of [false, true]) {
+      let options;
+      sandbox.hcPost = async (op, body, sent) => {
+        assert.equal(op, undo ? "notice.unack" : "notice.ack");
+        options = sent;
+        throw Object.assign(new Error("合成の応答"), {code: "outcome_unknown"});
+      };
+      const card = new Element("section"), line = sandbox.noticeRow(card, row, undo);
+      card.append(line);
+      const control = line.querySelector(".notice-action");
+      control.focus(); await control.onclick();
+      const record = {notice_key: row.notice_id, ack_id: 17, ...(!undo && {until: choice.until})};
+      assert.equal(options.verify({record}), true);
+      assert.equal(options.verify({}), false);
+      assert.equal(options.verify({record: {...record, notice_key: "test:2"}}), false);
+      assert.equal(options.verify({record: {...record, ack_id: 0}}), false);
+      assert.equal(options.verify({record: {...record, ...undo ? {ack_id: 18} : {until: ""}}}), false);
+      assert.equal(control.disabled, true);
+      assert.equal(document.activeElement, button(line, "お知らせを読み直す"));
+    }
+  } finally {Object.assign(sandbox, previous); hc.actor = actor;}
 }
 
 function checkReviewKeyboard() {
@@ -1417,6 +1482,7 @@ async function checkNotificationOperationsScreen() {
 }
 
 module.exports = [
+  direct(checkNoticeReason),
   direct(checkReviewKeyboard),
   direct(checkReviewViewport),
   direct(checkPrescriptionDraftGuard),

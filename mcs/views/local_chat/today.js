@@ -627,15 +627,14 @@ function noticeReview(row, patient, undo) {
   const until = el("input"), note = el("textarea");
   until.type = "date"; until.min = siteToday();
   note.maxLength = 200; note.rows = 2; note.autocomplete = "off";
-  until.oninput = note.oninput = () => until.setCustomValidity("");
   return reviewAction({title: "お知らせの確認を記録", fields, accept: "確認を記録",
     description: "期限か理由のどちらかを入力してください。訪問の予定や実績は変わりません。",
     controls: [reviewField("確認済みにする期限", until, "指定日の翌日から、条件に当てはまれば再び表示します。"),
       reviewField("理由（200字以内）", note, "期限を空欄にすると、このお知らせは確認済みに残ります。")],
-    collect: () => {
+    collect: problems => {
       if (until.value || note.value.trim()) return {notice_id: row.notice_id, until: until.value, note: note.value.trim()};
-      until.setCustomValidity("期限を選ぶか、理由を入力してください。");
-      until.reportValidity();
+      problems.show([{input: note, text: "期限を選ぶか、理由を入力してください。"}]);
+      until.oninput = () => {if (until.value) problems.unmark(note);};
       return null;
     }});
 }
@@ -643,6 +642,7 @@ function noticeReview(row, patient, undo) {
 function noticeRow(card, row, undo) {
   const patient = ledgerIdentity(row.patient || row.patient_name, row.patient_id);
   const line = el("li", null, "notice-row");
+  line.noticeId = row.notice_id;
   const head = el("button", patient, "text-button notice-patient");
   head.type = "button";
   head.onclick = () => openPatient(row.patient_id);
@@ -671,23 +671,33 @@ function noticeRow(card, row, undo) {
     const choice = await noticeReview(row, patient, undo);
     if (!choice || !line.isConnected || actor !== hc.actor || scope !== hc.scope || card.saving) return;
     card.saving = true;
-    act.disabled = true;
     outcome.textContent = "記録しています…";
+    // Keep a neutral place to resume from while the submit button is disabled.
+    outcome.tabIndex = -1;
+    if (document.activeElement === act || document.activeElement === document.body) outcome.focus({preventScroll: true});
+    act.disabled = true;
     try {
-      if (undo) await hcPost("notice.unack", {id: row.ack.ack_id});
-      else await hcPost("notice.ack", {values: choice});
+      const verify = data => {
+        const record = data?.record;
+        return record?.notice_key === row.notice_id && Number.isSafeInteger(record?.ack_id) && record.ack_id > 0
+          && (undo ? record.ack_id === row.ack.ack_id : record.until === choice.until);
+      };
+      if (undo) await hcPost("notice.unack", {id: row.ack.ack_id}, {verify});
+      else await hcPost("notice.ack", {values: choice}, {verify});
     } catch (error) {
       act.disabled = error.code === "outcome_unknown";
       outcome.textContent = error.message || "記録できませんでした。";
       if (act.disabled) {
         const reload = el("button", "お知らせを読み直す", "text-button");
-        reload.onclick = () => loadNotices(card, {showAcked: undo});
+        reload.onclick = () => loadNotices(card, {showAcked: undo, from: line});
         outcome.append(reload);
+        if (document.activeElement === outcome) reload.focus();
       }
       return;
     } finally {card.saving = false;}
+    if (!line.isConnected || actor !== hc.actor || scope !== hc.scope) return;
     const message = undo ? `${patient}の確認を取り消しました。` : `${patient}の確認を記録しました。`;
-    await loadNotices(card, {showAcked: undo, message});
+    await loadNotices(card, {showAcked: undo, message, from: line});
   };
   return line;
 }
@@ -704,15 +714,51 @@ function focusNoticeTitle(card, reveal) {
   if (reveal) focusReadingStart(heading, card);
   else heading.focus({preventScroll: true});
 }
-async function loadNotices(card, {showAcked = false, message = ""} = {}) {
+// Stay in the same list, even though a confirmed notice can also be present in the other list.
+// Prefer the next surviving patient to a new row inserted at the same index.
+function noticePlace(card, active) {
+  const line = active?.closest?.(".notice-row");
+  if (!line || !card.contains(line)) return null;
+  const acked = Boolean(line.closest(".hc-acked-notices"));
+  const rows = [...line.parentNode.querySelectorAll(".notice-row")];
+  const index = rows.indexOf(line);
+  // Replace an adjacent receipt in place rather than walking down the screen on every confirmation.
+  const receipt = line.previousElementSibling?.querySelector(".notice-result");
+  const area = scroller(), top = postStart(area, line), receiptTop = postStart(area, receipt);
+  const order = [...rows.slice(index), ...rows.slice(0, index).reverse()];
+  return (from, result) => {
+    const current = new Map([...card.querySelectorAll(".notice-row")]
+      .filter(row => Boolean(row.closest(".hc-acked-notices")) === acked)
+      .map(row => [row.noticeId, row]));
+    const match = order.find(row => row.noticeId != null && current.has(row.noticeId));
+    if (!match) return false;
+    const next = current.get(match.noticeId);
+    let target = next.querySelector(".notice-patient");
+    if (line === from && result) {
+      // Keep the receipt separate from the next patient's information. Tab moves to the name, never a write.
+      next.before(el("li", null, "", {role: "presentation"}, result));
+      target = result;
+    }
+    target.focus({preventScroll: true});
+    const start = target === result && receiptTop != null && receiptTop >= 0 ? receiptTop : top;
+    if (start != null) area.scrollTop += postStart(area, target === result ? result : next) - start;
+    return true;
+  };
+}
+async function loadNotices(card, {showAcked = false, message = "", from = null} = {}) {
   const request = Symbol();
   card.request = request;
   card.setAttribute("aria-busy", "true");
-  let keepFocus = false;
+  let keepFocus = false, resume = null;
   const replace = (...nodes) => {
     // A jump during loading (or a retry) must not strand keyboard focus on the document.
     const active = document.activeElement;
-    keepFocus = card.contains(active) || (message && (!active || active === document.body));
+    keepFocus = card.contains(active) || (!from && message && (!active || active === document.body));
+    if (from) {
+      resume = noticePlace(card, active);
+      const saved = card.querySelector(".hc-acked-notices");
+      if (saved) showAcked = !saved.hidden;
+    }
     card.replaceChildren(...nodes);
   };
   try {
@@ -727,7 +773,8 @@ async function loadNotices(card, {showAcked = false, message = ""} = {}) {
     card.highCount?.(high.length, partial);
     const heading = el("h3", partial ? `台帳のお知らせ（取得分 ${total}件）` : `台帳のお知らせ ${total}件`);
     const tools = el("div", null, "notice-toolbar", heading);
-    if (message) replace(el("p", message, "notice-result", {role: "status"}), tools);
+    const result = message && el("p", message, "notice-result", {role: "status", tabIndex: -1});
+    if (result) replace(result, tools);
     else replace(tools);
     if (partial) {
       const labels = [...new Set(data.unavailable.map(row => row.label))].join("・");
@@ -751,6 +798,7 @@ async function loadNotices(card, {showAcked = false, message = ""} = {}) {
     }
     if (total) card.append(noticeList(card, rows, false));
     else if (!partial) card.append(el("p", "未確認のお知らせはありません。", "hc-quiet"));
+    if (!partial && card.isConnected && resume?.(from, result)) keepFocus = false;
     return total;
   } catch {
     if (card.request !== request) return;

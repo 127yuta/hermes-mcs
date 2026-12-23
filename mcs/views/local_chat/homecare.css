@@ -510,6 +510,10 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
 .notice-action { max-width: 9em; font-size: var(--fs-sm); white-space: normal; }
 .notice-outcome { grid-column: 1 / -1; color: var(--warn-ink); font-size: var(--fs-sm); margin-top: 4px; }
 .notice-result { margin: 0 0 8px; font-size: var(--fs-sm); color: var(--done-ink); }
+.hc-notice-list .notice-result {
+  padding: 8px 10px; border-inline-start: 3px solid var(--done-ink);
+  background: var(--done-bg); overflow-wrap: anywhere; outline-offset: -2px;
+}
 .hc-acked-notices { padding: 6px 10px 10px; background: var(--bg-soft); border-radius: var(--radius-sm); margin-block: 10px; }
 .hc-acked-notices li:first-child { border-top: none; }
 @media (min-width: 960px) {
