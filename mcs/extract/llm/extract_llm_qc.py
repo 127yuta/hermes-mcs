@@ -477,20 +477,16 @@ def _qc_flagged_sql(msg: str = "m", val: str = "a.artifact_id", *, version: int 
     a verdict on a superseded artifact never flags."""
     version = _generation(version)
     src = qc_source_id(msg, version=version)
+    # Pin a once, then pick the latest valid audit of that exact extraction. Its primary
+    # key identifies q, so neither the source nor the audit needs a second validity scan.
     return f"""SELECT {val} FROM artifacts a
-        JOIN artifacts q ON q.message_id=a.message_id
-         AND q.kind='extract_qc'
-         {current_qc_pred('q', msg, version=version)}
-         AND q.artifact_id=(SELECT MAX(q2.artifact_id) FROM artifacts q2
+        JOIN artifacts q ON q.artifact_id=(SELECT MAX(q2.artifact_id) FROM artifacts q2
              WHERE q2.kind='extract_qc'
                AND q2.message_id={msg}.message_id
-               {current_qc_pred('q2', msg, version=version)})
-         AND json_extract({json_or_null('q.meta')},'$.source_artifact_id')
-             =a.artifact_id
+               {current_qc_pred('q2', msg, version=version, pinned_source='a')})
          AND json_extract({json_or_null('q.content')},'$.qc')='done'
          AND ({_QC_ACTIONABLE_SQL})
-        WHERE a.kind='{KIND}' AND a.artifact_id={src}
-        ORDER BY q.artifact_id DESC LIMIT 1"""
+        WHERE a.kind='{KIND}' AND a.artifact_id={src}"""
 
 
 def source_revision_sql(msg: str = "m") -> str:
