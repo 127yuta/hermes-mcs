@@ -8,12 +8,13 @@ from types import SimpleNamespace
 import cloud_policy
 import llm_activity
 import provider_registry
+import semantic_policy
 from stats_math import finite_number
 
 PROVIDERS = provider_registry.CLOUD_PROVIDERS
 
 
-def transfer_plan(cfg, settings, key_present, transfer_status, *, local_judge, now=None):
+def transfer_plan(cfg, settings, key_present, transfer_status, *, semantic, now=None):
     """The same scope, spending and route preview for terminal setup and the office screen."""
     scopes = settings["project_ids"]
     count = None if scopes is None else len(set(scopes) - set(settings["exclude_project_ids"]))
@@ -35,12 +36,21 @@ def transfer_plan(cfg, settings, key_present, transfer_status, *, local_judge, n
     if context and settings["mode"] == "on":
         continuing = [name for name in PROVIDERS if name not in offered and
                       cloud_policy.provider_permitted(settings, name, funded, transfer_status())]
-    backlog = [route for route, window, local in (
-        ("reextract", cloud_policy.reextract_backlog_window, False),
-        ("semantic_backlog", cloud_policy.semantic_backlog_window, local_judge))
-        if settings["mode"] == "on" and offered and not local and route in settings["routes"] and window(cfg, now=now)]
+    semantic_count = count
+    if semantic["project_ids"] is not None:
+        targets = set(semantic["project_ids"]) - set(settings["exclude_project_ids"])
+        semantic_count = len(targets if scopes is None else targets.intersection(scopes))
+    backlog = []
+    if offered and settings["mode"] == "on":
+        if "reextract" in settings["routes"] and cloud_policy.reextract_backlog_window(cfg, now=now):
+            backlog.append("reextract")
+        if ("semantic_backlog" in settings["routes"] and semantic["mode"] != "off"
+                and not semantic_policy.local_judge(semantic) and semantic_count != 0
+                and cloud_policy.semantic_backlog_window(cfg, now=now)):
+            backlog.append("semantic_backlog")
     return {"period": period, "stop": stop, "active": active, "planned": planned, "context": context,
-            "offered": offered, "continuing": continuing, "backlog": backlog, "count": count}
+            "offered": offered, "continuing": continuing, "backlog": backlog, "count": count,
+            "semantic_count": semantic_count if "semantic_backlog" in backlog else None}
 
 
 def destinations(cfg, present, review, now):
@@ -51,7 +61,8 @@ def destinations(cfg, present, review, now):
     settings, errors, held = cloud_policy.select_settings(cfg, keyed, lambda: review)
     if errors or cfg.get("provider_unavailable"):
         return None
-    plan = transfer_plan(cfg, settings, keyed, lambda: review, local_judge=cloud_policy.semantic_kept_local(cfg), now=now)
+    semantic, _ = semantic_policy.semantic_config(cfg, transfer_status=lambda: review)
+    plan = transfer_plan(cfg, settings, keyed, lambda: review, semantic=semantic, now=now)
     mode = settings["mode"]
     excluded = set(settings["exclude_project_ids"])
     routes = (["patient_context"] if plan["context"] else []) + plan["backlog"]
@@ -78,6 +89,7 @@ def destinations(cfg, present, review, now):
     return {"state": state, "providers": list(plan["offered"]) if routes else [],
             "continuing": plan["continuing"], "routes": routes, "provider_budgets": settings["provider_budgets"],
             "scope_count": plan["count"], "excluded_count": len(excluded),
+            "semantic_count": plan["semantic_count"],
             "daily_usd": settings["daily_cost_limit_usd"], "monthly_usd": settings["monthly_cost_limit_usd"],
             "window_usd": settings["window_budget_usd"], "daily_requests": settings["daily_request_budget"]}
 
