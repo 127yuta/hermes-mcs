@@ -12,6 +12,7 @@ import writer_lock
 from writer_lock import acquire_run_lock as acquire_run_lock
 import local_llm
 import cloud_inference
+import inference_baseline
 import inference_dependency_loss as dependency_loss
 import patient_context_artifacts as context_artifacts
 from clinical_chunking import PLAN_VERSION
@@ -352,7 +353,11 @@ def _drop_kept_tx(db, pid):
     rows = _overview_rows(db, pid)
     if len(rows) < 2 or rows[0][2].get("published") is True or rows[1][2].get("published") is not True:
         return False
-    db.execute("DELETE FROM artifacts WHERE artifact_id=?", (rows[1][0],))
+    prior = db.execute("DELETE FROM artifacts WHERE artifact_id=? RETURNING *", (rows[1][0],)).fetchone()
+    if prior is None:
+        raise RuntimeError("patient_context_write_unverified")
+    witness = inference_baseline.retain_tx(db, inference_baseline.OVERVIEW, pid, prior)
+    inference_baseline.verify_tx(db, witness)
     return True
 
 
@@ -394,6 +399,22 @@ def _stored_unit_key(meta, chunk_span):
                      _local_producer(meta), meta["source_occurrence"])
 
 
+def _retain_result_tx(db, kind, pid, rows):
+    """Keep completed source results per source and backend, and the published overview only."""
+    for row in sorted(rows, key=lambda r: r["artifact_id"], reverse=True):
+        meta = loads_dict(row["meta"]) or {}
+        if meta.get("invalidated"):
+            continue
+        if kind == KIND and meta.get("published") is True:
+            return inference_baseline.retain_tx(db, inference_baseline.OVERVIEW, pid, row)
+        if kind == SCAN:
+            saved = loads_dict(row["content"]) or {}
+            if saved.get("complete") is True and not saved.get("failure") and not saved.get("held"):
+                slot = _digest([meta.get("source_key"), meta.get("backend_slot")])
+                return inference_baseline.retain_tx(db, inference_baseline.SCAN, pid, row, slot=slot)
+    return None
+
+
 def _replace(ledger, kind, pid, content, meta, mid=None, *, write_count=None, keep=None):
     """Write the row in place of the current rows of its slot; ``keep`` names one row to leave."""
     # Linked summaries have no messages row; their checkpoint is patient-scoped.
@@ -406,15 +427,20 @@ def _replace(ledger, kind, pid, content, meta, mid=None, *, write_count=None, ke
                       + current_meta_pred("meta", target=CURRENT_VERSION)
                       + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key') END IS ?"
                       + (" AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.backend_slot') END=?" if kind == SCAN else "")
-                      + (" AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.chunk_key') END=?" if kind == CHUNK else ""),
+                      + (" AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.chunk_key') END=?" if kind == CHUNK else "")
+                      + (" RETURNING *" if kind in (KIND, SCAN) else ""),
                       (keep, *kinds, pid, mid, meta.get("source_key"), *([meta['backend_slot']] if kind == SCAN else []),
                        *([meta["chunk_key"]] if kind == CHUNK else [])))
+    witness = _retain_result_tx(ledger.db, kind, pid, deleted.fetchall()) if kind in (KIND, SCAN) else None
     artifact_id = ledger.artifact_add_tx(kind, json.dumps(content, ensure_ascii=False),
                                          project_id=pid, message_id=mid, model=meta.get("model", ""), meta=meta)
+    inference_baseline.verify_tx(ledger.db, witness)
     if write_count is not None:
         if deleted.rowcount < 0:
             raise ValueError("patient_context_source_adoption_changed")
-        write_count[0] += deleted.rowcount + 1
+        write_count[0] += deleted.rowcount + 1 + int(witness is not None)
+    elif not _adoption_artifact_matches(ledger.db, artifact_id, kind, pid, mid, content, meta):
+        raise RuntimeError("patient_context_write_unverified")
     return artifact_id
 
 

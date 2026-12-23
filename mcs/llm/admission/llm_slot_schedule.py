@@ -42,10 +42,13 @@ def seconds_until_day() -> float:
 
 def _open(directory, name):
     fd = safe_io.open_lock_file(Path(directory) / name)
-    info = os.fstat(fd)
-    if info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o077:
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o077:
+            raise OSError("llm_slot_lock_untrusted")
+    except BaseException:
         os.close(fd)
-        raise OSError("llm_slot_lock_untrusted")
+        raise
     return fd
 
 
@@ -62,10 +65,12 @@ def _available(directory):
     try:
         for slot in SLOTS:
             fd = _open(directory, f"llm_slot_{slot}.lock")
-            if _try(fd):
-                free[slot] = fd
-            else:
-                os.close(fd)
+            try:
+                if _try(fd):
+                    free[slot] = fd
+            finally:
+                if slot not in free:
+                    os.close(fd)
         return free
     except BaseException:
         for fd in free.values():

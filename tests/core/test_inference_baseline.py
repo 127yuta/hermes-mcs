@@ -1,0 +1,162 @@
+"""Exercise both actual writers with a synthetic source, including interrupted replacements."""
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+import extract_llm_source_contract as contract
+import extract_llm_store as store
+import inference_baseline as baseline
+import inference_dependency_loss
+import inference_version as version
+from ledger import Ledger
+import mcs_contract
+import patient_context_refresh_state as state
+import patient_context_reset
+import writer_lock
+
+
+class InferenceContinuity(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.ledger = Ledger(str(Path(temp.name) / "synthetic.db"))
+        self.addCleanup(self.ledger.close)
+        self.db = self.ledger.db
+        self.ledger.save_messages([mcs_contract.Message(
+            message_id=1, project_id=1, parent_id=None, sender_id=1, sender_name="synthetic",
+            sender_type="user", profession="", organization="", posted_at="2026-01-01T00:00:00+09:00",
+            body_html="本人は発熱なし。合成の経過報告です。", body_state="full", is_unread=False, reply_count=0)])
+        row = dict(self.db.execute("SELECT * FROM messages WHERE message_id=1").fetchone())
+        self.source = {**row, "_source_binding": inference_dependency_loss.source_binding(self.db, 1, 1),
+                       "_source_revision": 1, "_target": ("synthetic", "local"), "_context": None}
+        for target, name, value in ((writer_lock, "updater_state", lambda: (False, 1)),
+                                    (writer_lock, "writer_blocked", lambda: False),
+                                    (contract, "_WRITER_STATE", (False, 1)),
+                                    (store, "_rerender_cards", lambda *args: None)):
+            mock = patch.object(target, name, value)
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def rows(self, kind):
+        return [dict(row) for row in self.db.execute(
+            "SELECT * FROM artifacts WHERE kind=? ORDER BY artifact_id", (kind,))]
+
+    def check_copy(self, original, kind):
+        copy, = self.rows(kind)
+        self.assertEqual(copy["project_id"], 1)
+        for field in ("message_id", "content", "model", "created_at"):
+            self.assertEqual(copy[field], original[field])
+        meta = json.loads(copy["meta"])
+        for field in ("kind", "artifact_id", "project_id", "meta"):
+            self.assertEqual(meta[field], original[field])
+
+    def seed_extract(self, *, pid=1, content='{ "summary" : "合成の原結果" }', **flags):
+        return self.ledger.artifact_add(contract.KIND, content, model="synthetic", project_id=pid, message_id=1,
+            meta={version.VERSION_KEY: version.CURRENT_VERSION, "hash": self.source["content_hash"],
+                  "extract_version": contract.EXTRACT_VERSION, **flags})
+
+    def replace(self, summary):
+        return store._replace_current(self.ledger, self.source, json.dumps({"summary": summary}))
+
+    def overview(self, text, published=True, keep=None):
+        with self.db:
+            return state._replace(self.ledger, state.KIND, 1, {"summary": text},
+                                  {"model": "synthetic", "published": published}, keep=keep)
+
+    def test_first_extract_survives_repeated_backend_switches_without_becoming_current(self):
+        self.seed_extract(pid=None)
+        original, = self.rows(contract.KIND)
+        for target in ("cloud", "local", "cloud"):
+            self.source["_target"] = ("synthetic", target)
+            self.assertTrue(self.replace(target))
+            self.check_copy(original, baseline.EXTRACTION)
+            live, = self.rows(contract.KIND)
+            self.assertEqual(json.loads(live["content"])["summary"], target)
+            self.assertEqual(store._prior_extract(self.db, self.source)["artifact_id"], live["artifact_id"])
+
+    def test_no_copy_of_failure_invalidated_or_unrelated_generation(self):
+        self.seed_extract(error=True)
+        self.seed_extract(invalidated=True)
+        self.seed_extract(content='{"_error":true}')
+        old = self.seed_extract(**{version.VERSION_KEY: "0.1"})
+        self.assertTrue(self.replace("fresh"))
+        self.assertFalse(self.rows(baseline.EXTRACTION))
+        self.assertIn(old, [row["artifact_id"] for row in self.rows(contract.KIND)])
+
+    def test_protected_loss_and_changed_source_do_not_move_prior(self):
+        self.seed_extract(content=json.dumps({"symptoms": [{"text": "発熱", "negated": True,
+            "subject": "patient", "status": "ongoing", "evidence": "本人は発熱なし。"}]}))
+        original = self.rows(contract.KIND)
+        self.assertFalse(self.replace("missing"))
+        self.source["_source_binding"] = "a" * 64
+        self.assertFalse(self.replace("stale"))
+        self.assertEqual(self.rows(contract.KIND), original)
+        self.assertFalse(self.rows(baseline.EXTRACTION))
+
+    def test_mutation_at_delete_rolls_back_extraction_and_its_archive(self):
+        self.seed_extract()
+        original = self.rows(contract.KIND)
+        self.db.execute(f"""CREATE TEMP TRIGGER synthetic_change AFTER DELETE ON artifacts
+            WHEN OLD.kind='{contract.KIND}' BEGIN
+            UPDATE artifacts SET content='{{}}' WHERE kind='{baseline.EXTRACTION}'; END""")
+        with self.assertRaisesRegex(RuntimeError, "extract_insert_unverified"):
+            self.replace("new")
+        self.assertEqual(self.rows(contract.KIND), original)
+        self.assertFalse(self.rows(baseline.EXTRACTION))
+
+    def test_published_overview_held_until_replacement_and_never_reused_as_live(self):
+        first = self.overview("original")
+        original, = self.rows(state.KIND)
+        self.overview("pending", False, keep=first)
+        self.assertEqual(state._shown_row(self.db, 1)[0], first)
+        self.assertFalse(self.rows(baseline.OVERVIEW))
+        self.overview("approved")
+        final = self.overview("newest")
+        self.assertEqual(state._shown_row(self.db, 1)[0], final)
+        self.check_copy(original, baseline.OVERVIEW)
+        self.assertIn(baseline.OVERVIEW, patient_context_reset.ERASED_KINDS)
+        self.assertIn(baseline.SCAN, patient_context_reset.ERASED_KINDS)
+        self.assertNotIn(baseline.EXTRACTION, patient_context_reset.ERASED_KINDS)
+
+    def test_quality_refusal_keeps_history_but_never_shows_it(self):
+        first = self.overview("original")
+        original, = self.rows(state.KIND)
+        draft = self.overview("pending", False, keep=first)
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.assertTrue(state._drop_kept_tx(self.db, 1))
+        self.assertEqual(state._shown_row(self.db, 1)[0], draft)
+        self.assertIs(state._shown(self.db, 1)[1]["published"], False)
+        self.check_copy(original, baseline.OVERVIEW)
+
+    def test_silently_ignored_overview_or_history_write_restores_original(self):
+        self.overview("original")
+        original = self.rows(state.KIND)
+        for kind in (state.KIND, baseline.OVERVIEW):
+            with self.subTest(kind=kind):
+                self.db.execute(f"""CREATE TEMP TRIGGER synthetic_ignore BEFORE INSERT ON artifacts
+                    WHEN NEW.kind='{kind}' BEGIN SELECT RAISE(IGNORE); END""")
+                with self.assertRaises(RuntimeError):
+                    self.overview("rejected")
+                self.db.execute("DROP TRIGGER synthetic_ignore")
+                self.assertEqual(self.rows(state.KIND), original)
+                self.assertFalse(self.rows(baseline.OVERVIEW))
+
+    def test_scan_archives_only_completed_sources_and_counts_adoption_writes(self):
+        expected = []
+        for source in ("synthetic-1", "synthetic-2"):
+            for model in ("local", "cloud"):
+                meta = {"source_key": source, "provenance": {"model": model}, "model": model}
+                for n in range(4):
+                    before = self.db.total_changes
+                    writes = [0]
+                    with self.db:
+                        result_id = state._replace(self.ledger, state.SCAN, 1,
+                            {"cursor": n, "complete": n > 0}, meta, 0, write_count=writes)
+                    self.assertEqual(writes[0], self.db.total_changes - before)
+                    if n == 1:
+                        expected.append(result_id)
+        self.assertCountEqual(expected, [json.loads(row["meta"])["artifact_id"] for row in self.rows(baseline.SCAN)])
+        self.assertEqual(len(self.rows(state.SCAN)), 4)

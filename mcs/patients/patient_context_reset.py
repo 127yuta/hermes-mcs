@@ -27,6 +27,7 @@ from types import SimpleNamespace
 import cloud_inference
 import cloud_policy
 import cloud_usage_tally
+import inference_baseline
 from anthropic_client import AnthropicError
 import patient_context_quota
 import patient_context_refresh_state as state
@@ -51,6 +52,7 @@ _SOURCE_QUALITY = tuple(quality_kind(kind, {"purpose": "source"}) for kind in (
 # Results the reset discards; their absence is the starting point of the rebuild.
 ERASED_KINDS = (
     state.KIND, state.LEGACY_KIND, state.SCAN, state.CHUNK, state.PROGRESS,
+    inference_baseline.OVERVIEW, inference_baseline.SCAN,
     state.SCAN_RESCAN, state.CHUNK_RESCAN, state.WORK_COUNTS, patient_context_quota.KIND,
     state.QUALITY, state.QUALITY_FAIL, state.QUALITY_PASS, state.QUALITY_REPAIR,
     state.QUALITY_REPAIR_CANDIDATE, state.QUALITY_RETRY, state.QUALITY_SKIP,

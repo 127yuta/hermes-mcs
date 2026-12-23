@@ -261,7 +261,6 @@ def worker(parent, *, index=None, context_only=False):
     global _parent
     _parent = parent
     import cloud_inference
-    import cloud_policy
     import extract_llm
     import patient_context_refresh
     import semantic_drain
@@ -271,7 +270,7 @@ def worker(parent, *, index=None, context_only=False):
     from ledger import Ledger
     from mcs_util import DB, CONF_PATH, HOME, ProviderSettingsUnreadable, load_config
     initial = writer_lock.updater_state()
-    phase = 0
+    semantic_first = False
     ocr_turn = True
     _event("cloud_worker_started", parent=parent, source_digests=extract_llm._LOADED_SOURCE_DIGESTS)
     while os.getppid() == parent and writer_lock.updater_state() == initial and not initial[0]:
@@ -353,14 +352,10 @@ def worker(parent, *, index=None, context_only=False):
                     continue
                 settings = cloud_inference.resolve_cloud_settings(cfg)
                 _note_provider(provider_seen, settings)
-                extract_open = cloud_policy.reextract_planned(settings)
-                semantic_open = ("semantic_backlog" in settings["routes"]
-                                 and not cloud_policy.semantic_kept_local(cfg)
-                                 and cloud_policy.route_open("semantic_backlog", settings))
-                routes_open = extract_open or semantic_open
+                routes = cloud_backlog_pool.backlog_routes(cfg, settings, worker=True)
                 if index is not None:
                     reason = ("cloud_mode_off" if settings["mode"] != "on"
-                              else "cloud_route_closed" if not routes_open
+                              else "cloud_route_closed" if not routes
                               else "capacity_reduced" if index >= settings["max_concurrency"] else None)
                     if reason is None and time.monotonic() - capacity_checked >= 60:
                         capacity_checked = time.monotonic()
@@ -378,27 +373,26 @@ def worker(parent, *, index=None, context_only=False):
                     if reason is not None:
                         _event("cloud_worker_retired", reason=reason)
                         return
-                if routes_open and not (semantic_open if phase % 2 else extract_open):
-                    phase += 1
                 if settings["mode"] != "on":
                     wait("cloud_mode_off")
                     continue
-                if not routes_open:
+                if not routes:
                     wait("cloud_route_closed")
                     continue
-                resume_ids, blocked = cloud_backlog_pool._backlog_admission(
-                    HOME, cfg, settings, ledger, "semantic_backlog" if phase % 2 else "reextract")
+                route, resume_ids, blocked = cloud_backlog_pool.backlog_turn(
+                    HOME, cfg, settings, ledger, routes, semantic_first=semantic_first)
                 if blocked:
                     if blocked.startswith("config:") or blocked == "cloud_profile_unavailable":
                         wait("cloud_profile_unavailable")
                     else:
                         wait(blocked if blocked in _WAIT_CODES else "cloud_blocked")
                     continue
-                if resume_ids is not None and phase % 2:
-                    phase += 1
+                extract = route == "reextract"
+                phase = "extract" if extract else "semantic"
                 started = time.monotonic()
                 try:
-                    if phase % 2 == 0:
+                    if extract:
+                        semantic_lock_failures = 0
                         waiting["code"] = None
                         with _phase_progress("extract"):
                             result = None
@@ -444,7 +438,7 @@ def worker(parent, *, index=None, context_only=False):
                             time.sleep(1)
                             if semantic_lock_failures >= 3:
                                 semantic_lock_failures = 0
-                                phase += 1
+                                semantic_first = False
                                 _event("cloud_backlog_deferred", reason="writer_lock_yield", phase="semantic")
                             continue
                         semantic_lock_failures = 0
@@ -467,13 +461,13 @@ def worker(parent, *, index=None, context_only=False):
                         finally:
                             os.close(lock)
                     record = {"event": "cloud_backlog_pass", "pid": os.getpid(),
-                        "phase": "extract" if phase % 2 == 0 else "semantic", "done": result.get("done", 0),
+                        "phase": phase, "done": result.get("done", 0),
                         "done_unit": ("pages" if result.get('attachment_pages')
-                                      else "messages" if phase % 2 == 0 else "jobs"),
+                                      else "messages" if extract else "jobs"),
                         "completion_basis": "saved_work_units_not_patient_clinical_or_delivery_completion",
                         "elapsed_s": round(time.monotonic() - started, 3), "ts": time.time()}
                     record.update(_backlog_pass_observation(
-                        result, extract=phase % 2 == 0, exit_settle=allow_exit_settle))
+                        result, extract=extract, exit_settle=allow_exit_settle))
                     print(json.dumps(record), flush=True)
                     if not allow_exit_settle:
                         return
@@ -491,12 +485,11 @@ def worker(parent, *, index=None, context_only=False):
                 except semantic_runtime.RuntimeGuardError:
                     time.sleep(2)
                 except Exception as error:
-                    _event("cloud_backlog_error", **_exception_observation(error),
-                           phase="extract" if phase % 2 == 0 else "semantic")
+                    _event("cloud_backlog_error", **_exception_observation(error), phase=phase)
                     if not allow_exit_settle:
                         return
                     time.sleep(10)
-                phase += 1
+                semantic_first = extract
         finally:
             if (carry and allow_exit_settle and owner_alive()
                     and writer_lock.updater_state() == initial
