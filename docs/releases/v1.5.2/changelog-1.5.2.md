@@ -752,6 +752,11 @@
 - 再抽出の品質確認を再開できる投稿に限った許可を、意味解析には使いません。
 - 根拠: mcs/llm/cloud_backlog_pool.py、mcs/llm/cloud_backlog.py
 
+#### 連絡やタスクの入力画面を閉じた後もキーボードで操作を続けられます
+
+- 入力中に画面の幅が広がり、上部の作成ボタンが隠れた場合は、通知ボタンに戻ります。すでに別の項目へ移動していれば、その位置を保ちます。
+- 根拠: mcs/views/local_chat/collab_composer.js、mcs/views/local_chat/notifications.js、tests/views/local_chat_dom/suites/collab.js
+
 #### 「全患者MCS検索」を「全体検索」に拡張
 
 - 「まとめ配信」の「全体検索」からも使えます。文字を入力していないときはCtrl+K（Macでは⌘K）で開けます。種類を選ぶと上位100件まで表示し、新しい順にも並べ替えられます。
