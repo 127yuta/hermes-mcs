@@ -112,11 +112,47 @@ def test_a_base_that_already_moved_does_not_fail_later_changes(repo):
     assert gate.main(["gate", base]) == 0
 
 
-def test_returning_to_the_latest_release_passes(repo, capsys):
+def test_returning_to_the_latest_release_passes(repo, monkeypatch, capsys):
     base = repo(("a", "b"))
     repo(("a",))
+    monkeypatch.setenv("MCS_PUBLISHED_RELEASE_TAG", "v1.0.0")
     assert gate.main(["gate", base]) == 0
     assert "back to v1.0.0" in capsys.readouterr().out
+
+
+def test_unpublished_or_missing_release_tag_never_exempts(repo, monkeypatch):
+    base = repo(("a", "b"))
+    repo(("a",))
+    monkeypatch.delenv("MCS_PUBLISHED_RELEASE_TAG", raising=False)
+    assert gate.main(["gate", base]) == 1
+    monkeypatch.setenv("MCS_PUBLISHED_RELEASE_TAG", "v2.0.0-draft")
+    assert gate.main(["gate", base]) == 1
+
+
+def test_reverting_a_pipeline_module_to_published_release_passes_without_declaration(repo, monkeypatch, capsys):
+    base = repo(("a", "b"), body="return 1")
+    repo(("a",), body="pass")
+    monkeypatch.setenv("MCS_PUBLISHED_RELEASE_TAG", "v1.0.0")
+    assert gate.main(["gate", base]) == 0
+    assert "reverted to v1.0.0" in capsys.readouterr().out
+
+
+def test_reverting_fingerprint_with_other_pipeline_edit_still_requires_declaration(repo, monkeypatch):
+    base = repo(("a", "b"), body="pass")
+    repo(("a",), body="return 1")
+    monkeypatch.setenv("MCS_PUBLISHED_RELEASE_TAG", "v1.0.0")
+    assert gate.main(["gate", base]) == 1
+
+
+def test_diagnostic_subprocess_timeout_is_a_warning(repo, monkeypatch, capsys):
+    repo(("a", "b"), note="constants_changed")
+
+    def boom(*_a, **_k):
+        raise subprocess.TimeoutExpired(["git"], 60)
+
+    monkeypatch.setattr(gate, "_moved", boom)
+    assert gate.main(["gate", repo.base]) == 0
+    assert "::warning::" in capsys.readouterr().out
 
 
 def test_code_and_runtime_state_edits_still_need_only_the_unchanged_declaration(repo):

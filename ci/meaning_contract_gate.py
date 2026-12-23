@@ -113,11 +113,16 @@ def _approval_identity(revision, workspace):
 
 
 def _latest_release(base):
-    """Return the newest release tag the merge base contains, or None."""
-    result = subprocess.run(["git", "-C", str(ROOT), "describe", "--tags", "--abbrev=0",
-                             "--match", "v[0-9]*.[0-9]*.[0-9]*", "--exclude", "*-*", base],
+    """Return the published stable release tag the CI supplied when the merge base contains it."""
+    tag = os.environ.get("MCS_PUBLISHED_RELEASE_TAG", "").strip()
+    if not tag or tag.startswith("-") or "-" in tag:
+        return None
+    parts = tag.removeprefix("v").split(".")
+    if not tag.startswith("v") or len(parts) != 3 or not all(p.isascii() and p.isdigit() for p in parts):
+        return None
+    result = subprocess.run(["git", "-C", str(ROOT), "merge-base", "--is-ancestor", tag, base],
                             capture_output=True, text=True, timeout=60)
-    return result.stdout.strip() or None
+    return tag if result.returncode == 0 else None
 
 
 def _declarations(base):
@@ -140,27 +145,32 @@ def _declarations(base):
 
 
 def _moved(base):
-    """Name what moved the fingerprint away from both the merge base and the latest release."""
+    """Return ``(reverted_release, moved_list)`` comparing ``HEAD`` against ``base`` and the published release."""
     with tempfile.TemporaryDirectory() as workspace:
         head, before = (_approval_identity(revision, workspace) for revision in ("HEAD", base))
         if head["fingerprints"] == before["fingerprints"]:
-            return []
+            return None, []
         release = _latest_release(base)
         if release and head["fingerprints"] == _approval_identity(release, workspace)["fingerprints"]:
             print(f"meaning-contract gate: candidate fingerprint is back to {release}")
-            return []
+            return release, []
     old, new = before["constants"], head["constants"]
     if old is None or new is None:
-        return ["unknown: the constants of the two trees cannot be compared"]
-    return (sorted(key for key in old.keys() | new.keys() if old.get(key) != new.get(key))
-            or ["a prompt, schema, version, default or configuration rule"])
+        return None, ["unknown: the constants of the two trees cannot be compared"]
+    return None, (sorted(key for key in old.keys() | new.keys() if old.get(key) != new.get(key))
+                  or ["a prompt, schema, version, default or configuration rule"])
+
+
+def _reverted_files_match(release, touched):
+    """True when every touched pipeline module is byte-identical to ``release``."""
+    return bool(touched) and not _git("diff", "--name-only", release, "HEAD", "--", *touched).strip()
 
 
 def _report_declared_move(base):
     """List what an accepted decision covers, so an unrelated constant in the same change is visible."""
     try:
-        moved = _moved(base)
-    except RuntimeError as error:  # the decision stands even when an old base cannot be computed
+        _reverted, moved = _moved(base)
+    except (RuntimeError, subprocess.SubprocessError) as error:
         print(f"::warning::meaning-contract gate: {error}")
         return
     if moved:
@@ -200,12 +210,18 @@ def main(argv):
         _report_declared_move(base)
         return 0
     declared = dict(_declarations(base))
+    reverted = None
     if "constants_changed" in declared.values():
         _report_declared_move(base)
-    elif moved := _moved(base):
-        return _refuse(moved)
+    else:
+        reverted, moved = _moved(base)
+        if moved:
+            return _refuse(moved)
     if not touched:
         print("meaning-contract gate: no pipeline module changed")
+        return 0
+    if reverted and _reverted_files_match(reverted, touched):
+        print(f"meaning-contract gate: pipeline module(s) reverted to {reverted}")
         return 0
     if declared:
         path, value = next(iter(declared.items()))

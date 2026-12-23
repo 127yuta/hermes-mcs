@@ -284,6 +284,15 @@ jobs:
         run: |
           grep -q "kind: standalone" hermes_plugin/plugin.yaml
           grep -q "register" hermes_plugin/__init__.py
+      - name: resolve published release tag
+        id: release
+        if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag=$(gh api "repos/$GH_REPO/releases/latest" --jq 'select(.draft == false and .prerelease == false) | .tag_name' 2>/dev/null || true)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
       # Keep the existing Python version and commands, but do not wait for the
       # long Linux suite (or let its failure hide documentation drift).
       # full-ci and main-sync dispatch on the PR branch, without github.base_ref.
@@ -318,6 +327,7 @@ jobs:
         if: ${{ !cancelled() && steps.comparison.outcome == 'success' }}
         env:
           base: ${{ steps.comparison.outputs.base }}
+          MCS_PUBLISHED_RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: python3 ci/meaning_contract_gate.py "$base"
 
   standalone-sdk:
