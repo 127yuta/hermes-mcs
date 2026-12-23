@@ -286,6 +286,34 @@ class InferenceContinuity(unittest.TestCase):
         self.assertCountEqual(expected, [json.loads(row["meta"])["artifact_id"] for row in self.rows(baseline.SCAN)])
         self.assertEqual(len(self.rows(state.SCAN)), 4)
 
+    def scan(self, content, **changes):
+        with self.db:
+            return state._replace(self.ledger, state.SCAN, 1, {**content, **changes},
+                                  {"source_key": 1, "model": "synthetic"}, 1)
+
+    def test_audit_state_alone_does_not_use_the_place_of_a_displaced_scan(self):
+        found = {"complete": True, "facts": [{"item": "合成"}], "dropped": {"invalid": 1}, "audited": False}
+        self.scan(found)
+        self.scan(found, quality_state="held", quality_hold_key="synthetic", next_try=1)
+        audited = self.scan(found, audited=True, audited_chunks_sig="synthetic")
+        self.assertFalse(self.rows(baseline.SCAN))
+        original, = self.rows(state.SCAN)
+        self.assertEqual(original["artifact_id"], audited)
+        self.scan(found, facts=[{"item": "再走査"}])
+        self.check_copy(original, baseline.SCAN)
+
+    def test_a_scan_is_retained_before_a_row_that_no_longer_holds_it(self):
+        found = {"complete": True, "facts": [{"item": "合成"}], "dropped": {"invalid": 1}}
+        for change in ({"facts": []}, {"dropped": {}}, {"complete": False}, {"failure": "synthetic"}, {"held": True},
+                       {"accepted_candidate_ref": {"chunks_sig": "synthetic"}}, {"synthetic_new_field": 1}):
+            with self.subTest(change=change):
+                with self.db:
+                    self.db.execute("DELETE FROM artifacts WHERE kind IN (?,?)", (state.SCAN, baseline.SCAN))
+                self.scan(found)
+                original, = self.rows(state.SCAN)
+                self.scan(found, audited=True, **change)
+                self.check_copy(original, baseline.SCAN)
+
     def _save_parts(self, n):
         meta = {"source_sig": "b" * 64, "contract": {}, "source_occurrence": {"source_binding": "c" * 64}}
         with self.db:
@@ -325,7 +353,10 @@ class InferenceContinuity(unittest.TestCase):
         old = {"complete": True, "dropped": {"invalid": 1}}
         meta = {"source_key": 1, "model": "synthetic"}
         with self.db:
+            state._replace(self.ledger, state.SCAN, 1, old, meta, 1)
+            old = {**old, "audited": True}
             scan_id = state._replace(self.ledger, state.SCAN, 1, old, meta, 1)
+        self.assertFalse(self.rows(baseline.SCAN))
         original, = self.rows(state.SCAN)
         key = json.loads(chunk["meta"])["chunk_key"]
         sig = state._digest([state._digest([key, chunk["content"]])])
