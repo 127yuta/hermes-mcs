@@ -4859,6 +4859,7 @@
      "pharmacyReports"
     ],
     "pharmacy_cooperation.js": [
+     "COOP_CASE_STATUS",
      "coopPatientSection",
      "coopScopedOpen",
      "coopSheetNodes"
@@ -4955,9 +4956,6 @@
      "scopeAllowsProject",
      "scopeLabel",
      "setScreen"
-    ],
-    "pharmacy_cooperation.js": [
-     "COOP_CASE_STATUS"
     ],
     "collab.js": [
      "TASK_STATUSES"
