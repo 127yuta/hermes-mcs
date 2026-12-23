@@ -381,14 +381,16 @@ function checkReviewViewport() {
     details.clientHeight = 500; update();
     assert.equal(header.style.top, "0px");
     assert.equal(details.tabIndex, -1);
-    const reason = new Element("textarea");
-    reason.offsetHeight = 158; reason.style = {}; evidence.append(reason);
+    const reason = new Element("textarea"), notes = new Element("textarea");
+    reason.offsetHeight = 158; reason.style = {}; notes.offsetHeight = 74;
+    evidence.append(reason, notes);
     details.clientHeight = 260;
     sandbox.fitReview(details, header, evidence);
     assert.equal(header.style.top, "-86px", "the reason has room when only the patient stays visible");
     assert.equal(reason.style.maxHeight, "188px");
     details.clientHeight = 200; update();
     assert.equal(reason.style.maxHeight, "128px", "the caret can reach both ends above the actions");
+    assert.equal(notes.style.maxHeight, "128px", "constrain the second task field above the keyboard too");
   } finally {
     document.activeElement = focused;
     if (saved) sandbox.ResizeObserver = saved; else delete sandbox.ResizeObserver;

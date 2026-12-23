@@ -67,7 +67,7 @@ function openComposerPatients(host, currentId, choose) {
   });
   const run = bindDebouncedSearch(search, () => lookup, () => load());
   search.onkeydown = event => {
-    if (event.isComposing) return;
+    if (event.isComposing || event.keyCode === 229 || run.composing()) return;
     if (event.key === "Enter" || event.key === "ArrowDown") {
       event.preventDefault();
       if (lookup !== search.value.trim()) run();
@@ -82,9 +82,15 @@ function openComposerPatients(host, currentId, choose) {
     const next = index + (event.key === "ArrowDown" ? 1 : -1);
     (next < 0 ? search : list.children[next])?.focus();
   };
-  dialog.onclose = () => {reads.cancel(); dialog.remove();};
   host.append(dialog);
-  dialog.showModal(); search.focus(); load();
+  dialog.showModal();
+  const viewport = fitReviewViewport(dialog);
+  const watch = watchReviewOwner(host, dialog, null);
+  dialog.onclose = () => {
+    watch?.disconnect(); viewport?.abort();
+    run.cancel(); reads.cancel(); dialog.remove();
+  };
+  search.focus(); load();
 }
 
 function validComposerPatient(row) {
@@ -163,8 +169,9 @@ function composeOptions(items) {
 }
 
 function messageEditor(draft, patient, changed) {
-  const channel = el("select", null, "", {name: "channel"},
-    new Option("事業所全体", "general"), new Option("患者連絡（全体）", "patient"), new Option("個別連絡", "direct"));
+  const channels = {general: "事業所全体", patient: "患者連絡（全体）", direct: "個別連絡"};
+  const channel = el("select", null, "", {name: "channel"}, composeOptions(channels));
+  const audience = el("span", "", "chip chip-info compose-channel", {role: "status"});
   const priority = el("select", null, "", {name: "priority"}, composeOptions(MSG_PRIORITIES));
   const title = el("input", null, "", {name: "title", type: "text", maxLength: 120, autocomplete: "off"});
   const body = el("textarea", null, "", {name: "body", rows: 3, maxLength: 2000, required: true, placeholder: "申し送りや相談内容"});
@@ -221,9 +228,12 @@ function messageEditor(draft, patient, changed) {
     patient?.require(channel.value === "patient");
     tokens.hidden = direct;
     const addressesInBody = body.value.split(/\r?\n/).flatMap(line => textMentions(line, matcher));
+    const all = direct && addressesInBody.some(t => t.all), duty = direct && addressesInBody.some(t => t.duty);
+    const label = channels[channel.value] + (all ? "・@全員" : duty ? "・@当番" : "");
+    if (audience.textContent !== label) audience.textContent = label;
     const feedback = addressesInBody.some(t => t.ambiguous) ? HC_ERRORS.mention_target : !direct ? ""
-      : addressesInBody.some(t => t.all) ? "本文の @全員 で在籍職員全員が宛先に含まれます。"
-      : addressesInBody.some(t => t.duty) ? "本文の @当番 で現在の当番職員も宛先に含まれます。"
+      : all ? "本文の @全員 で在籍職員全員が宛先に含まれます。"
+      : duty ? "本文の @当番 で現在の当番職員も宛先に含まれます。"
       : addressesInBody.length ? "本文のメンションも個別連絡の宛先になります。" : "";
     if (warning.textContent !== feedback) warning.textContent = feedback;
   }
@@ -260,7 +270,7 @@ function messageEditor(draft, patient, changed) {
   fill(draft);
   for (const control of [channel, priority, needs, pinned, ...checks.map(e => e.input)]) control.onchange = changed;
   for (const control of [title, body]) control.addEventListener("input", changed);
-  return {fields, fill, read, hints, problem, values, first: body, shortcuts: [body], text: ["title", "body"],
+  return {fields, fill, read, hints, audience, problem, values, first: body, shortcuts: [body], text: ["title", "body"],
     assign(id) {if (id && channel.value === "general") channel.value = "patient";}};
 }
 
@@ -426,6 +436,8 @@ function buildComposer(kind, {onCreated, preset = null}) {
     // post would drop the only handle that can confirm or deduplicate the first one. The
     // resend stays visible regardless of the current input because it resends that original.
     const keyed = Boolean(draft.uncertain && draft.uncertainKey);
+    // A retry always uses the original payload, even if the open draft has since changed.
+    if (editor.audience) editor.audience.hidden = keyed;
     submit.disabled = Boolean(draft.pending || reviewingDue || keyed || draft.expired);
     resend.hidden = !(keyed && !draft.pending);
   }
@@ -623,15 +635,22 @@ function buildComposer(kind, {onCreated, preset = null}) {
 
   if (quick) {
     const context = composeContext(preset);
-    const head = el("div", null, "review-header", el("h2", caption),
+    const head = el("div", null, "review-header", el("h2", caption), editor.audience,
       context ? el("p", context, "review-subject") : null,
       preset.fromDirect ? el("p", "このタスクは事業所内で共有されます。", "compose-audience") : null);
-    form.append(el("div", null, "review-details", head, el("div", null, "review-content", preset.source?.(), editor.fields)),
-      el("div", null, "review-actions", status, resend, help, discard, submit));
+    const content = el("div", null, "review-content", preset.source?.(), editor.fields);
+    const details = el("div", null, "review-details", {role: "region", "aria-label": caption}, head, content);
+    form.append(details, el("div", null, "review-actions", status, resend, help, discard, submit));
     owner.oncancel = event => {event.preventDefault(); discardChanges();};
-    owner.onclose = () => {trackEditor(form, false); owner.remove();};
     owner.append(form); document.body.append(owner);
-    owner.showModal(); editor.first.focus();
+    owner.showModal();
+    const viewport = fitReviewViewport(owner);
+    const layout = globalThis.ResizeObserver && fitReview(details, head, content);
+    owner.onclose = () => {
+      layout?.disconnect(); viewport?.abort();
+      trackEditor(form, false); owner.remove();
+    };
+    editor.first.focus();
     patient?.restore();
   } else {
     const summary = el("summary", null, "collab-composer-summary", icon("plus"), el("span", caption), badge);

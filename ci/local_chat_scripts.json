@@ -5452,10 +5452,13 @@
      "bindDebouncedSearch",
      "chip",
      "el",
+     "fitReview",
+     "fitReviewViewport",
      "icon",
      "reviewAction",
      "reviewField",
-     "sectionRuntime"
+     "sectionRuntime",
+     "watchReviewOwner"
     ],
     "app.js": [
      "api",

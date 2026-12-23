@@ -241,18 +241,25 @@ function reviewDate(label, day, {min = "", max = ""} = {}) {
 // Reserve at least two touch targets and their gap. With large text, let the title scroll
 // before it can cover the reason being typed. Keep the patient's identity when it fits.
 function fitReview(details, header, content) {
-  const subject = header.querySelector(".review-subject"), reason = content.querySelector("textarea");
+  const subject = header.querySelector(".review-subject"), notes = [...content.querySelectorAll("textarea")];
+  function reveal(target) {
+    if (target && content.contains(target) && target.closest("dialog") === details.closest("dialog"))
+      target.scrollIntoView({block: "nearest", inline: "nearest"});
+  }
+  // Native date controls can focus an internal segment while leaving the bottom of the field clipped.
+  details.addEventListener("focusin", event => {
+    if (details.scrollHeight > details.clientHeight) reveal(event.target);
+  });
   const fit = () => {
     const height = details.clientHeight;
     const patient = subject && subject.offsetHeight <= height - 96 ? subject.offsetHeight : 0;
-    const required = Math.max(96, (reason?.offsetHeight || 0) + 14);
+    const required = Math.max(96, ...notes.map(note => note.offsetHeight + 14));
     const keep = header.offsetHeight <= height - required ? header.offsetHeight : patient;
-    if (reason) reason.style.maxHeight = `${Math.max(44, height - patient - 14)}px`;
+    for (const note of notes) note.style.maxHeight = `${Math.max(44, height - patient - 14)}px`;
     header.style.top = `${keep - header.offsetHeight}px`;
     details.style.scrollPaddingBlockStart = `${keep + 4}px`;
     details.tabIndex = details.scrollHeight > details.clientHeight ? 0 : -1;
-    if (content.contains(document.activeElement))
-      document.activeElement.scrollIntoView({block: "nearest", inline: "nearest"});
+    reveal(document.activeElement);
   };
   const observer = new ResizeObserver(fit);
   for (const node of [details, header, content]) observer.observe(node);
@@ -326,12 +333,12 @@ function reviewOwner() {
   return focus && focus !== document.body && !page?.contains(focus) ? null : page;
 }
 // Once that content is gone, accepting could change nothing: close the review and say so.
-function watchReviewOwner(owner, dialog) {
+function watchReviewOwner(owner, dialog, notice = "画面を閉じたため、保存を中止しました。") {
   if (!owner?.isConnected || typeof MutationObserver === "undefined") return null;
   const observer = new MutationObserver(() => {
     if (owner.isConnected || !dialog.open) return;
     dialog.close();
-    if (!closingSession && hc.page?.isConnected) showNotice("画面を閉じたため、保存を中止しました。");
+    if (notice && !closingSession && hc.page?.isConnected) showNotice(notice);
   });
   observer.observe(document.body, {childList: true, subtree: true});
   return observer;
@@ -363,12 +370,6 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
   if (fields.length) evidence.append(kv(fields));
   if (description) evidence.append(el("p", description));
   evidence.append(problems.summary, ...controls);
-  // Native date controls can focus an internal segment while leaving the bottom of the field clipped.
-  details.addEventListener("focusin", event => {
-    const target = event.target;
-    if (target === details || details.scrollHeight <= details.clientHeight) return;
-    target.scrollIntoView({block: "nearest", inline: "nearest"});
-  });
   form.append(details);
   const input = reason && el("textarea");
   if (input) {

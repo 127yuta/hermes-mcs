@@ -158,6 +158,7 @@ async function checkVisitTaskNotices(run) {
 
 async function checkCollabComposer(run) {
   const api = sandbox.api, post = sandbox.hcPost, oldScope = run("hc.scope");
+  const fit = sandbox.fitReviewViewport, watched = new Set();
   const oldShow = Element.prototype.showModal, oldClose = Element.prototype.close;
   const input = (composer, name) => composer.querySelector('[name="' + name + '"]');
   const fill = (node, value) => {node.value = value; node.listeners.input({});};
@@ -187,15 +188,36 @@ async function checkCollabComposer(run) {
     const create = document.getElementById("hc-create");
     const quick = () => document.body.querySelectorAll("dialog").filter(node => node.open);
     assert.equal(create.hidden, false);
+    sandbox.fitReviewViewport = dialog => {
+      watched.add(dialog);
+      return {abort: () => watched.delete(dialog)};
+    };
     for (const [id, field] of [["create-message", "body"], ["create-task", "title"]]) {
       document.getElementById(id).click();
       const dialogs = quick();
       assert.equal(dialogs.length, 1, "one tap opens just one editor");
       assert.equal(document.activeElement, input(dialogs[0], field));
       assert.equal(input(dialogs[0], field).value, "");
+      assert.ok(watched.has(dialogs[0]));
       dialogs[0].close();
+      assert.equal(watched.size, 0);
     }
     assert.equal(sends.length, 0, "opening and closing blank editors does not post");
+    const draftDialog = build("message", {preset: {}});
+    const target = draftDialog.querySelector(".compose-channel"), address = input(draftDialog, "channel");
+    assert.equal(target.textContent, "事業所全体");
+    address.value = "direct"; address.onchange();
+    const body = input(draftDialog, "body");
+    fill(body, "> @全員 合成の引用");
+    assert.equal(target.textContent, "個別連絡");
+    fill(body, "@全員 合成の連絡");
+    assert.equal(target.textContent, "個別連絡・@全員");
+    fill(body, "＠当番 合成の連絡");
+    assert.equal(target.textContent, "個別連絡・@当番");
+    address.value = "patient"; address.onchange();
+    assert.equal(target.textContent, "患者連絡（全体）");
+    draftDialog.close();
+    assert.equal(watched.size, 0);
     run("hc.readOnly = true; updateAccountMenu()");
     assert.equal(create.hidden, true);
     document.getElementById("create-message").click();
@@ -225,9 +247,11 @@ async function checkCollabComposer(run) {
     assert.match(input(task, "checklist").value, /^先に書いた手順\n./);
     task.querySelector(".compose-pick").click(); await tick();
     const list = task.querySelector(".lookup-list");
+    assert.ok(watched.has(task.querySelector(".patient-lookup")));
     list.lastElementChild.click(); await tick();
     assert.deepEqual(searches.map(p => [p.choices, p.scope, p.actor, p.offset]), [[1, "mine", 1, 0], [1, "mine", 1, 1]]);
     list.lastElementChild.click();
+    assert.equal(watched.size, 0, "a choice releases the viewport listener");
     assert.match(content(task.querySelector(".compose-pick")), /患者ID 13/);
     await submit(task);
     assert.equal(sends.length, 1);
@@ -257,6 +281,7 @@ async function checkCollabComposer(run) {
     assert.match(content(back), /関連患者を確認してください/);
     assert.equal(sends.length, 1, "a mismatch must block submission");
   } finally {
+    sandbox.fitReviewViewport = fit;
     sandbox.api = api; sandbox.hcPost = post;
     Element.prototype.showModal = oldShow; Element.prototype.close = oldClose;
     run("hc").scope = oldScope;
@@ -284,6 +309,10 @@ async function checkComposerPatientLookup(run) {
       search.value = text; search.dispatchEvent(new StubEvent("input"));
       search.onkeydown({key: "Enter", preventDefault() {}});
     };
+    search.dispatchEvent(new StubEvent("compositionstart"));
+    search.onkeydown({key: "Enter", preventDefault() {assert.fail("IME is committing text");}});
+    search.dispatchEvent(new StubEvent("compositionend"));
+    search.onkeydown({key: "ArrowDown", keyCode: 229, preventDefault() {assert.fail("IME owns this arrow");}});
     type("合成甲"); type("合成乙");
     assert.deepEqual(reads.map(read => read.q), ["", "合成甲", "合成乙"]);
     assert.deepEqual(reads.map(read => read.signal.aborted), [true, true, false], "only the latest read keeps running");
