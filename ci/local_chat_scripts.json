@@ -3051,6 +3051,8 @@
     "PATIENT_GROUPS",
     "PATIENT_STATUS",
     "SHEET_STALE_MS",
+    "TASK_PRIORITIES",
+    "TASK_STATUSES",
     "VISIT_STATUS",
     "WARNING_TEXT",
     "WEEKDAYS",
@@ -4148,6 +4150,7 @@
     "OUTSTANDING_TITLE",
     "PICKUPS",
     "PICKUP_STATUS",
+    "VISIT_WORK_STATUSES",
     "billingHeld",
     "cancelledWorkNote",
     "collectionFields",
@@ -4166,6 +4169,7 @@
     "outstandingVisitTasks",
     "paymentReview",
     "pharmacyVisitWork",
+    "selectedVisitWork",
     "taskHistory",
     "taskLabels",
     "taskText",
@@ -4200,15 +4204,19 @@
      "scheduledPatientPicker"
     ],
     "schedule.js": [
+     "scheduledStaffName",
      "visitIdentity"
     ],
     "resident_session.js": [
      "closingSession"
     ],
     "homecare.js": [
+     "TASK_PRIORITIES",
+     "TASK_STATUSES",
      "hc",
      "historyPages",
      "kindLabel",
+     "longDay",
      "recordActions",
      "refreshAfterWrite",
      "sameReader",
@@ -4222,7 +4230,11 @@
      "careHoldReason"
     ]
    },
-   "needs_at_load": {}
+   "needs_at_load": {
+    "homecare.js": [
+     "TASK_STATUSES"
+    ]
+   }
   },
   {
    "name": "pharmacy_insurance.js",
@@ -4908,10 +4920,12 @@
     "searchCoverageText",
     "searchHitAction",
     "searchHitDate",
+    "searchHitHeading",
     "searchHitKey",
     "searchHitRow",
     "searchHitState",
     "searchLabelKey",
+    "searchListTarget",
     "searchReadingNotes",
     "searchRegisterField",
     "searchResultGroup",
@@ -4934,6 +4948,7 @@
     ],
     "app.js": [
      "api",
+     "focusReadingStart",
      "focusSearchTarget",
      "inCurrentChannel",
      "markBody",
@@ -4963,6 +4978,7 @@
     "homecare.js": [
      "OFFICE_SECTIONS",
      "PATIENT_STATUS",
+     "TASK_STATUSES",
      "VISIT_STATUS",
      "focusRegisterSection",
      "hc",
@@ -4977,9 +4993,6 @@
      "scopeAllowsProject",
      "scopeLabel",
      "setScreen"
-    ],
-    "collab.js": [
-     "TASK_STATUSES"
     ]
    },
    "needs_at_load": {}
@@ -5238,8 +5251,6 @@
     "MSG_CHANNELS",
     "MSG_PRIORITIES",
     "REACTION_CATALOG",
-    "TASK_PRIORITIES",
-    "TASK_STATUSES",
     "acknowledgeCollab",
     "appendRichTextWithMentions",
     "attachTodayCollabStrip",
@@ -5327,6 +5338,8 @@
      "closingSession"
     ],
     "homecare.js": [
+     "TASK_PRIORITIES",
+     "TASK_STATUSES",
      "dayLabel",
      "hc",
      "hcMain",
@@ -5454,6 +5467,7 @@
     "homecare.js": [
      "HC_ERRORS",
      "PATIENT_STATUS",
+     "TASK_PRIORITIES",
      "VISIT_STATUS",
      "chooseOperator",
      "hc",
@@ -5484,7 +5498,6 @@
     ],
     "collab.js": [
      "MSG_PRIORITIES",
-     "TASK_PRIORITIES",
      "buildMentionMatcher",
      "collabState",
      "freshMessageDraft",
@@ -5528,6 +5541,8 @@
      "scroller"
     ],
     "homecare.js": [
+     "TASK_PRIORITIES",
+     "TASK_STATUSES",
      "dayLabel",
      "hc",
      "hcPost",
@@ -5547,8 +5562,6 @@
     "collab.js": [
      "MSG_CHANNELS",
      "MSG_PRIORITIES",
-     "TASK_PRIORITIES",
-     "TASK_STATUSES",
      "buildMessageCard",
      "buildTaskCard",
      "collabChanged",

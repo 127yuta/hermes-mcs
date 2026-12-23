@@ -20,8 +20,6 @@ const REACTION_CATALOG = [
   ["working", "対応中"],
   ["consult", "要相談"],
 ];
-const TASK_STATUSES = {open: "未着手", in_progress: "進行中", done: "完了", cancelled: "取消"};
-const TASK_PRIORITIES = {low: "低", normal: "通常", high: "高", urgent: "緊急"};
 
 function freshMessageDraft() {
   return {

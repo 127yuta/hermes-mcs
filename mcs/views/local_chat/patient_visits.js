@@ -228,9 +228,7 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
         tools.after(detail);
         selected.show(box, detail, detail);
       } else {
-        const changed = searchHitHeading(tools, "この日に該当する訪問を確認できませんでした。", false);
-        tools.after(changed);
-        if (selected.active()) focusSearchTarget(changed);
+        selected.show(box, null, null, "この日に該当する訪問を確認できませんでした。");
       }
       return true;
     }

@@ -238,11 +238,14 @@ function searchListTarget(source, id, created) {
   const current = careSearchScope();
   const active = () => current() && !document.hidden &&
     (document.activeElement === document.body || document.activeElement === $("patient-name"));
-  return {id, created, active, current, show(list, row, heading) {
+  return {id, created, active, current, show(list, row, heading, missing = "") {
     if (!active() || !list?.isConnected) return;
     const label = "検索した" + CARE_SEARCH_GROUPS[source];
     if (!row || !heading) {
-      list.prepend(searchHitHeading(list, label + "を現在の一覧で確認できませんでした。", false));
+      const note = searchHitHeading(list, missing || label + "を現在の一覧で確認できませんでした。", false);
+      list.prepend(note);
+      note.tabIndex = -1;
+      focusReadingStart(note);
       return;
     }
     row.classList.add("register-search-hit");

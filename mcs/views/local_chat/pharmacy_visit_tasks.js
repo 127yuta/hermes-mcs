@@ -417,7 +417,7 @@ function outstandingVisitTasks(date) {
   }};
 }
 
-function visitWorkStatuses() {return {...TASK_STATUSES, blocked: "中断"};}
+const VISIT_WORK_STATUSES = {...TASK_STATUSES, blocked: "中断"};
 
 // A work item belongs to an episode, separately from payment and pickup. Read the
 // selection in its current patient/day, without opening a memo or a change form.
@@ -440,7 +440,7 @@ function selectedVisitWork(visit, id, current, openVisit) {
       return;
     }
     const owner = scheduledStaffName({staff_id: item.assignee_staff_id, staff_name: item.assignee_name});
-    const status = visitWorkStatuses()[item.status] || "状態未確認";
+    const status = VISIT_WORK_STATUSES[item.status] || "状態未確認";
     const priority = TASK_PRIORITIES[item.priority] || "未確認";
     const urgency = ["urgent", "high"].includes(item.priority);
     const picks = el("div", null, "chips", chip(status, item.status === "blocked" ? "warn" : ""),
@@ -458,5 +458,5 @@ function selectedVisitWork(visit, id, current, openVisit) {
 }
 
 const pharmacyVisitWork = {marks: visit => visitTaskMarks(visit), control: visitTaskControl, create: newVisitTasks,
-  searchItem: selectedVisitWork, review: paymentReview,
+  searchItem: selectedVisitWork, statuses: VISIT_WORK_STATUSES, review: paymentReview,
   summary: dayWorkSummary, collection: collectionVisitForm, outstanding: outstandingVisitTasks};

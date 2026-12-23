@@ -5,6 +5,9 @@ const hc = {enabled: false, notice: null, page: null, printSheet: null, routes: 
   // Occupation modules register their own register section and visit-sheet card here (see pharmacy.js).
   modules: {}, navCounts: {today: null, visits: null}, navRequest: 0, navLoaded: false};
 const VISIT_STATUS = {planned: "予定", done: "実施", cancelled: "中止"};
+// Shared wording for collaboration tasks and the corresponding visit work states.
+const TASK_STATUSES = {open: "未着手", in_progress: "進行中", done: "完了", cancelled: "取消"};
+const TASK_PRIORITIES = {low: "低", normal: "通常", high: "高", urgent: "緊急"};
 // Enter in a select chooses from that control; it must not accidentally submit the long form around it.
 document.addEventListener("keydown", event => {
   if (event.key === "Enter" && event.target instanceof HTMLSelectElement && event.target.form) event.preventDefault();
