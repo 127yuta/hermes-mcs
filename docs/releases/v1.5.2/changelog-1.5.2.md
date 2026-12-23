@@ -757,6 +757,11 @@
 - 入力中に画面の幅が広がり、上部の作成ボタンが隠れた場合は、通知ボタンに戻ります。すでに別の項目へ移動していれば、その位置を保ちます。
 - 根拠: mcs/views/local_chat/collab_composer.js、mcs/views/local_chat/notifications.js、tests/views/local_chat_dom/suites/collab.js
 
+#### 更新前の注意事項で手引きの名前を読みやすくしました
+
+- 表示中の変更履歴と同じ配布元、同じ版の手引きとプラグインの説明が対象です。別の配布元や版を示すURLはそのまま表示します。本文から新しいリンクは作りません。
+- 根拠: tests/views/system_news_render.cjs、mcs/views/local_chat/system_news.js
+
 #### 「全患者MCS検索」を「全体検索」に拡張
 
 - 「まとめ配信」の「全体検索」からも使えます。文字を入力していないときはCtrl+K（Macでは⌘K）で開けます。種類を選ぶと上位100件まで表示し、新しい順にも並べ替えられます。
