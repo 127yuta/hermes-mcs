@@ -58,6 +58,7 @@ _JEV_MODEL_ID = _model_impl._JEV_MODEL_ID
 jev_model_version = _model_impl.jev_model_version
 effective_jev_model = _model_impl.effective_jev_model
 jev_model_pin_ok = _model_impl.jev_model_pin_ok
+local_judge_selected = _model_impl.local_judge_selected
 _jev_values = _model_impl._jev_values
 _profiles = _model_impl._profiles
 _owner = _model_impl._owner

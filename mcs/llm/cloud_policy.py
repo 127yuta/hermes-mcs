@@ -15,6 +15,7 @@ from anthropic_client import AnthropicError, MODEL
 from anthropic_client import MAX_TOKENS as MAX_TOKENS, validate_usage as validate_usage
 import openai_client  # noqa: F401  existing callers read cloud_policy.openai_client
 import provider_registry
+from provider_settings import local_judge_selected
 
 from cloud_usage_accounting import (
     PRICE_VERSION as PRICE_VERSION,
@@ -672,8 +673,7 @@ def semantic_kept_local(cfg):
 
     Send, worker and display decisions share it; the semantic contract
     (semantic_planned) does not, so a judge change never renames past answers."""
-    block = cfg.get("semantic") if isinstance(cfg, dict) else None
-    return isinstance(block, dict) and block.get("judge") == "local"
+    return local_judge_selected(cfg.get("semantic") if isinstance(cfg, dict) else None)
 
 
 def semantic_planned(cfg):

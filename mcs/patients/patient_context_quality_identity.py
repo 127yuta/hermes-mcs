@@ -17,6 +17,7 @@ import importlib
 import sys
 
 from mcs_util import payload_hash
+from provider_settings import local_judge_selected
 
 # Bump when acceptance changes outside the hashed code: the PASS rule in the
 # quality controller/receipts, a reinterpretation of an answer, or a Jev model
@@ -139,6 +140,6 @@ def local_judge_quality_code():
 def patient_quality_assessment_code(scfg=None):
     """Return the assessment code that every quality identity and PASS receipt carries."""
     parts = ["patient-context-quality/1", QA_VERSION, patient_quality_code()]
-    if isinstance(scfg, dict) and scfg.get("judge") == "local":
+    if local_judge_selected(scfg):
         parts += ["local-judge", local_judge_quality_code()]
     return payload_hash(parts)

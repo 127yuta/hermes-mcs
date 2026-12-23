@@ -193,11 +193,11 @@ def cloud_setting_warnings(cfg: dict, root) -> list[str]:
         out.append(cloud_stop_message(window, provider, root))
     block = cfg.get("semantic") if isinstance(cfg, dict) else None
     if isinstance(block, dict):
-        if (block.get("mode", "off") != "off" and block.get("judge", "jev") != "local"
+        if (block.get("mode", "off") != "off" and not semantic_policy.local_judge(block)
                 and "daily_request_budget" not in block):
             out.append("semantic.modeを指定していますが、semantic.daily_request_budgetが未設定のため"
-                       "Jevの1日の要求上限が0になり、外部解析は行われません。"
-                       "semantic.daily_request_budgetに上限の件数を設定してください。エラーコード: jev_budget_zero")
+                       "Jevの1日の要求上限が0になり、Jevでの確認は行いません。意味解析はJevなしで続けます。"
+                       "Jevでも確認する場合は、semantic.daily_request_budgetに上限の件数を設定してください。エラーコード: jev_budget_zero")
         until = block.get("until")
         try:
             ended = until is not None and time.time() >= mcs_util.until_epoch(until)
@@ -239,7 +239,8 @@ def _qc_remedy(cause: str, key_present: bool, *, local=False) -> str:
 
 def _qc_jev_problem(scfg: dict, key_present: bool) -> str | None:
     """Why an explicitly requested Jev QC annotation cannot run, or None."""
-    if scfg.get("judge") == "local":
+    import semantic_policy
+    if semantic_policy.local_judge(scfg):
         return None
     if scfg.get("jev_held") is True:
         return "review_held"
@@ -252,8 +253,9 @@ def _qc_jev_problem(scfg: dict, key_present: bool) -> str | None:
 
 def jev_notice(cfg: dict, root) -> str | None:
     """Name an install that never set up Jev as information, since local-only use is supported."""
+    import semantic_policy
     block = cfg.get("semantic")
-    if isinstance(block, dict) and block.get("judge") == "local":
+    if semantic_policy.local_judge(block):
         return None   # local judgment needs no TypeSafe key
     if block is not None and (not isinstance(block, dict) or "mode" in block) or _extract_qc_requested(cfg):
         return None   # an explicit mode or a requested QC is checked by check_environment
@@ -539,23 +541,23 @@ def check_environment(cfg: dict, *, paths: service_management.ServicePaths,
                     d + "/" for d in mcs_runtime.GATEWAY_SOURCE_DIRS)
                 + "）が稼働中のサービスより新しくなっています。"
                 "`hermes gateway restart`で新しいプログラムを読み込んでください")
-    from semantic_policy import off_cause, runtime_config
+    from semantic_policy import local_judge, off_cause, runtime_config
     jev_key_present = bool(mcs_util.private_env_value("TYPESAFE_API_KEY", paths.root))
     cause = off_cause(cfg, key_present=jev_key_present, root=paths.root)
     scfg, _semantic_errors = runtime_config(cfg, root=paths.root)
     block = cfg.get("semantic") if isinstance(cfg.get("semantic"), dict) else {}
     qc_requested = _extract_qc_requested(cfg)
     explicit_mode = isinstance(block, dict) and "mode" in block
-    if (cause is None and not jev_key_present and block.get("judge") != "local"
+    if (cause is None and not jev_key_present and not local_judge(block)
             and explicit_mode and not qc_requested):
         # newly diagnosed private-dotenv rule: a warning, so an older updater baseline never sees a new error
-        warnings.append("意味解析は有効ですが、TYPESAFE_API_KEYを"
-                        "取得できません。外部解析の認証情報を設定してください。エラーコード: "
-                        "no_api_key")
+        warnings.append("TYPESAFE_API_KEYを取得できないため、Jevでの確認は行いません。"
+                        "意味解析はJevなしで続けます。Jevでも確認する場合だけ、キーを登録してください。"
+                        "エラーコード: no_api_key")
     qc_problem = cause or (_qc_jev_problem(scfg, jev_key_present) if qc_requested else None)
     if qc_requested and qc_problem is not None:
         warnings.append("抽出の監査注記（semantic.extract_qc=annotate）は作成されません。"
-                        f"使う場合は{_qc_remedy(qc_problem, jev_key_present, local=block.get('judge') == 'local')}。エラーコード: extract_qc_inactive")
+                        f"使う場合は{_qc_remedy(qc_problem, jev_key_present, local=local_judge(block))}。エラーコード: extract_qc_inactive")
     warnings.extend(cloud_setting_warnings(cfg, paths.root))
     labels = launch_agents_to_check(cfg) if paths.platform == "darwin" else []
     if labels:

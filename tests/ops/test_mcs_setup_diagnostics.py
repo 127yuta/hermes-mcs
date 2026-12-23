@@ -45,7 +45,9 @@ def test_check_explicit_jev_mode_without_private_key_is_a_warning(monkeypatch):
     monkeypatch.setattr(mcs_util, "private_env_value", lambda *a, **k: None)
     errors, warnings = mcs_setup.check_environment(
         {"notify_target": "slack", "semantic": {"mode": "shadow", "project_ids": [1]}})
-    assert any("no_api_key" in w for w in warnings)
+    assert [w for w in warnings if "no_api_key" in w] == [
+        "TYPESAFE_API_KEYを取得できないため、Jevでの確認は行いません。意味解析はJevなしで続けます。"
+        "Jevでも確認する場合だけ、キーを登録してください。エラーコード: no_api_key"]
     assert not any("no_api_key" in e for e in errors)
 
 
