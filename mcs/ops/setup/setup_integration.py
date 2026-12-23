@@ -189,11 +189,11 @@ def _apply_standalone_credentials(args, used: set, wanted: list) -> bool:
         except CredentialGateUnavailable as exc:
             print("  認証情報を保存できません。現在の状態を確認してください（理由: " + str(exc) + "）。")
             return False
-        except ValueError:
-            print("  .env: 既存の状態または競合を確認できないため、認証情報は保存していません")
-            return False
         except BlockingIOError:
             print("  .env: 別の保存処理が動作中のため、認証情報は保存していません")
+            return False
+        except ValueError:
+            print("  .env: 既存の状態または競合を確認できないため、認証情報は保存していません")
             return False
         except OSError:
             print("  .env: 保存結果を確認できません。現在の認証情報の状態を管理担当者に確認してください")

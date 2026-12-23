@@ -459,6 +459,23 @@ function holdFocus(container) {
   const held = Boolean(container?.contains(document.activeElement));
   return target => {if (held) target?.focus({preventScroll: true});};
 }
+
+// Disabling or replacing a control can return focus to body. Remember any intervening
+// interaction, even if the new target also disappears before the request finishes.
+function watchActionFocus(origin) {
+  let moved = false;
+  const changed = event => {
+    if (event.type === "focusin" && event.target === document.body) return;
+    if (!origin.contains(event.target)) moved = true;
+  };
+  document.addEventListener("focusin", changed, true);
+  document.addEventListener("pointerdown", changed, true);
+  return () => {
+    document.removeEventListener("focusin", changed, true);
+    document.removeEventListener("pointerdown", changed, true);
+    return !moved && (document.activeElement === origin || document.activeElement === document.body);
+  };
+}
 // Shared UI kit: every screen builds its chips, cards, key-value lists and tab strips from these.
 function chip(text, tone = "") {return el("span", text, tone ? `chip chip-${tone}` : "chip");}
 function card(title, nodes = [], {wide = false, tone = "", actions = []} = {}) {

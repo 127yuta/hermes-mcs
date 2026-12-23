@@ -89,11 +89,13 @@ function llmKeyControls({selected, load, update}) {
             "手続きを進められませんでした。稼働状況を更新してください。"), true);
         busy = update.disabled = true;
         for (const controls of rows.values()) controls.button.setAttribute("aria-disabled", "true");
-        let reply;
+        let reply, finishFocus;
         try {
           if (ticket) {
+            finishFocus = watchActionFocus(button);
             show("今回の保存結果を確認しています…");
             reply = await post("result", {ticket});
+            if (current() && reply.status === 403) return refused(reply);
           } else {
             show("登録状況と送信先を確認しています…");
             const preview = await post("preview", {});
@@ -105,6 +107,7 @@ function llmKeyControls({selected, load, update}) {
             let value = await reviewLLMKey(data, current);
             if (!value || !current()) return;
             ticket = data.ticket;
+            finishFocus = watchActionFocus(button);
             show("キーを保存しています…");
             const saving = post("save", {ticket, api_key: value, reason: data.reason, confirm_human: true});
             value = null;
@@ -129,13 +132,13 @@ function llmKeyControls({selected, load, update}) {
               "保存結果が届いていません。キーを再送せず、今回の結果だけを確認できます。", true);
           }
         } finally {
+          const follow = finishFocus ? finishFocus() : document.activeElement === button;
           busy = update.disabled = false;
           caption();
           for (const controls of rows.values()) controls.button.removeAttribute("aria-disabled");
           // A failed follow-up read shortens the page. Keep the receipt visible unless
           // the user has moved on to another control while the request was in flight.
-          if (current() && status.isConnected && status.textContent &&
-              (document.activeElement === button || document.activeElement === document.body)) {
+          if (follow && current() && status.isConnected && status.textContent) {
             focusReadingStart(status, row.closest(".llm-provider") || row.closest(".card-llm-status") || row);
           }
         }

@@ -134,6 +134,7 @@
     "timeFormats",
     "visibleListAnchor",
     "waitingBand",
+    "watchActionFocus",
     "watchVisibleArea",
     "workspaceFetch",
     "workspaceRequest"
@@ -2137,7 +2138,8 @@
      "csrfPost",
      "el",
      "reviewAction",
-     "reviewField"
+     "reviewField",
+     "watchActionFocus"
     ],
     "app.js": [
      "focusReadingStart"
@@ -4892,7 +4894,8 @@
      "reviewAction",
      "reviewField",
      "setModal",
-     "visibleListAnchor"
+     "visibleListAnchor",
+     "watchActionFocus"
     ],
     "app.js": [
      "api",
