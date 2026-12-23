@@ -18,6 +18,9 @@ def medication_display_name(item, *, body=None):
     if clinical_medication_text.medication_source_dose_unrecorded(
             body, name, evidence=item.get("evidence"), evidence_span=span):
         return f"{name}（用量要確認: {dose}）"
+    if item.get("dose_scope") == "daily" or clinical_medication_text.medication_source_dose_daily_total(
+            body, name, dose, evidence=item.get("evidence"), evidence_span=span):
+        return f"{name}（1日量 {dose}）"
     folded_name, folded_dose = search_fold(name), search_fold(dose)
     if not re.search(r"(?<![0-9.])" + re.escape(folded_dose) + r"(?![0-9.a-z])", folded_name):
         return f"{name} {dose}"

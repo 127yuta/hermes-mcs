@@ -117,32 +117,99 @@ def medication_attribute_source(assertion, tail):
     return assertion
 
 
-def medication_source_dose_unrecorded(body, surface, *, evidence=None, evidence_span=None):
-    """Recheck stored dose uncertainty in the source clause bound by its literal evidence."""
+def _medication_source_clause(body, surface, evidence, evidence_span):
+    """Return the span of the source clause that this drug's literal evidence selects, or None."""
     if not isinstance(body, str) or not isinstance(surface, str):
-        return False
+        return None
     anchor = None
     if evidence_span is not None:
         if (not isinstance(evidence_span, (list, tuple)) or len(evidence_span) != 2
                 or any(type(n) is not int for n in evidence_span)
                 or not 0 <= evidence_span[0] < evidence_span[1] <= len(body)
                 or body[evidence_span[0]:evidence_span[1]] != evidence):
-            return False
+            return None
         bound = evidence_span
     elif evidence is not None:
         bound = locate_quote_span(body, evidence) if isinstance(evidence, str) else None
         if bound is None:
-            return False
+            return None
     else:
         bound = None
     if bound is not None:
         inner = locate_quote_span(body[bound[0]:bound[1]], surface)
         if inner is None:
-            return False
+            return None
         anchor = (bound[0] + inner[0], bound[0] + inner[1])
-    span = clinical_scope.source_assertion_span(body, surface, anchor=anchor)
+    return clinical_scope.source_assertion_span(body, surface, anchor=anchor)
+
+
+def medication_source_dose_unrecorded(body, surface, *, evidence=None, evidence_span=None):
+    """Recheck stored dose uncertainty in the source clause bound by its literal evidence."""
+    span = _medication_source_clause(body, surface, evidence, evidence_span)
     return bool(span and medication_dose_unrecorded(
         medication_attribute_source(body[span[0]:span[1]], body[span[1]:]), surface=surface))
+
+
+def medication_source_dose_daily_total(body, surface, dose, *, evidence=None, evidence_span=None):
+    """True when the bound source clause writes a stored amount only as the whole day's total.
+
+    For reading stored results: validation accepts these amounts, and must keep accepting them,
+    because it also decides whether a stored result is still current."""
+    span = _medication_source_clause(body, surface, evidence, evidence_span)
+    if not span or not isinstance(dose, str) or not dose.strip():
+        return False
+    written = unicodedata.normalize("NFKC", body[span[0]:span[1]]).casefold()
+    source = re.sub(r"\s+", "", written)
+    wanted = re.sub(r"\s+", "", unicodedata.normalize("NFKC", dose).casefold())
+    matches = _written_values(wanted, source)
+    return bool(matches) and all(_written_as_daily_total(
+        wanted, source[:match.start()], written[re.match(r"(?:\s*\S){%d}" % match.end(), written).end():], surface)
+        for match in matches)
+
+
+def _written_values(wanted, source):
+    """Find a value in the source without cutting a longer number or unit."""
+    boundary = r"(?![0-9.])" if wanted[-1].isdigit() or wanted[-1] == '.' else r"(?![a-zμµ/%])"
+    return list(re.finditer(r"(?<![0-9.])" + re.escape(wanted) + boundary, source))
+
+
+def _written_as_daily_total(wanted, prefix, tail, surface=None):
+    """True when the words around an amount state it as the whole day's total, not one administration.
+
+    ``tail`` keeps the source's spaces, so 分3 7日分 is not read as 分37. A tablet count before
+    分N, and an amount written onto the drug name (a product strength), stay undecided."""
+    if re.match(r"1日|一日", wanted):
+        return False  # the value itself already says it is a daily amount
+    if (re.search(r"(?:mg|μg|mcg|g)$", wanted)
+            and re.match(r"\s*(?:[0-9.]+\s*)?(?:錠|カプセル|包)", tail)):
+        return False  # 5mg錠を3錠: a product strength beside its count
+    if re.search(r"(?:(?<![0-9])1日|一日)(?:の)?(?:総量|合計|量)(?:は|が|で|として|:)?$"
+                 r"|(?<![0-9])日量(?:は|が|で|として|:)?$", prefix):
+        return True
+    counted = re.match(r"\s*[、,]?\s*(?:ずつ|(?:を\s*)?[1-9]\s*回(?!\s*(?:に\s*)?分))", tail)  # 1日に5mgを3回
+    if re.search(r"(?:(?<![0-9])1日|一日)(?:あたり|当たり|当り)(?:に|で|:)?$", prefix) and not counted:
+        return True
+    # 10月1日に15mgへ増量 is a calendar date, and 1日に15mgへ変更 may be one.
+    dated = re.match(r"\s*(?:を|へ|に|から|で)?\s*(?:増量|減量|変更|開始|再開|投与開始|処方)", tail)
+    if re.search(r"(?<![0-9月/十週])(?:1日|一日)に?$", prefix) and not counted and not dated:
+        return True
+    if (re.match(r"(?:1回|一回|毎回|各)", wanted)
+            or re.search(r"(?:1回|一回|毎回|各)(?:量)?(?:に|は|が|:)?(?:[0-9.]+(?:mg|μg|mcg|g))?$", prefix)):
+        return False
+    unit = re.search(r"[0-9](mg|μg|mcg|g|ml)?$", wanted)
+    if unit and unit[1] is None:  # a bare number takes the unit the source writes after it
+        written = re.match(r"\s*(mg|μg|mcg|g|ml)", tail)
+        unit, tail = written, tail[written.end():] if written else tail
+    joint = r"\s*(?:を|は)?\s*[、,(]?\s*"
+    if re.match(joint + r"(?:(?:1日|一日)\s*(?:に\s*)?)?[2-6]\s*回\s*(?:に\s*分け|分割|に\s*分割)", tail):
+        return True
+    name = re.sub(r"\s+", "", unicodedata.normalize("NFKC", surface).casefold()) if isinstance(surface, str) else None
+    if name and (re.search(re.escape(name) + r"(?:" + MED_FORMS + r")?$", prefix)
+                 or (prefix + wanted).endswith(name)):
+        return False
+    # 5mg分3か月 and 5mg分3錠 count a supply, so only a word that can follow a dosing schedule qualifies.
+    divided = r"分\s*[2-6](?!か月|\.[0-9])(?=$|\W|[ぁ-ん朝昼夕就眠毎食内服経継処投開変増減追])"
+    return bool(unit and re.match(joint + r"(?:" + divided + r"|[2-6]\s*分割)", tail))
 
 
 def medication_attribute_supported(key, value, assertion, *, surface=None):
@@ -161,9 +228,8 @@ def medication_attribute_supported(key, value, assertion, *, surface=None):
     if not isinstance(value, str) or not value.strip():
         return False
     wanted = re.sub(r"\s+", "", unicodedata.normalize("NFKC", value).casefold())
-    boundary = r"(?![0-9.])" if wanted[-1].isdigit() or wanted[-1] == '.' else r"(?![a-zμµ/%])"
     qualifier = r"まで|以上|以下|未満|以内|程度|前後|ほど|くらい|ぐらい"
-    matches = list(re.finditer(r"(?<![0-9.])" + re.escape(wanted) + boundary, source))
+    matches = _written_values(wanted, source)
     for match in matches:
         if (re.match(denied, source[match.end():])
                 or re.match(qualifier, source[match.end():])):

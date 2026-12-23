@@ -98,7 +98,9 @@ REVIEWED = {
     # Same-length escaped literals have a stable order. They still match the same names and values.
     # A comment no longer names a removed document; the code and stored results are unchanged.
     'clinical_labs': 'f31e3d018472fec56337a859d5531e60aafd06b7a3cced4af8125084fd1d673a',
-    'clinical_medication_text': 'c34407901d8aca1b5b4003221811dad8a3b3e2d2ddaac7457b19e51c1ad3cb43',
+    # A reader that labels a stored daily total was added. Validation accepts the same values as before,
+    # so stored results and holds are unchanged.
+    'clinical_medication_text': 'c1550ff7cb0de4b48a20d935eaa88838890ed5924dd2ad2076970e325aaddd39',
     'clinical_scope': '24678e32cb57b117a88977a88a00d0d8e37b365f2b30c42bdbe17f08f14f2b68',
     'clinical_urgency': '92c467dd6bd8045cee6511d94ab180db6a64e527b3a0ff3cab5633935bd18364',
     'clinical_values': 'c6b3e0b325f3742fdd2748a509aa03f3bba5472da69e4380ab519a80218116f0',

@@ -9,6 +9,7 @@ from mcs_util import locate_quote_span
 from clinical_scope import (CURRENT_MARK, FAMILY_PERSON, OTHER_PERSON, current_medication_continuation, source_axes,
                             source_polarity, source_resolution, source_assertion_span)
 from clinical_values import _is_unambiguous_bp_date_marker, written_day, medication_source_dose_unrecorded
+from clinical_medication_text import medication_source_dose_daily_total
 from site_time import JST as _JST
 
 _DATES = ("measured_on", "observed_on", "onset", "last_confirmed_on")
@@ -774,6 +775,9 @@ def clinical_state_fact(message, item, category, source="extract_llm"):
             "evidence": quote, "evidence_span": list(span) if span else None,
             "reported_subject": item.get("subject"), "posted_at_ts": message.get("posted_at_ts"),
             "posted_at": message.get("posted_at"), "source": source, "reported": dict(item)}
+    if (category == "medications" and span and not dose_unrecorded
+            and medication_source_dose_daily_total(body, name, item.get("dose"), evidence=quote, evidence_span=span)):
+        fact["dose_scope"] = "daily"  # the reported dose keeps its source wording
     temporal = (annotate(fact, body) if span else
                 {"subject": item.get("subject", "unknown"), "period": "unknown", "unknown": True})
     if (source == "extract_v1" and category == "medications" or item_unverified(item) or not span or dose_unrecorded
