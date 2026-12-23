@@ -53,10 +53,10 @@ class InferenceContinuity(unittest.TestCase):
     def check_copy(self, original, kind):
         copy, = self.rows(kind)
         self.assertEqual(copy["project_id"], 1)
-        for field in ("message_id", "content", "model", "created_at"):
+        for field in ("message_id", "content", "model"):
             self.assertEqual(copy[field], original[field])
         meta = json.loads(copy["meta"])
-        for field in ("kind", "artifact_id", "project_id", "meta"):
+        for field in ("kind", "artifact_id", "project_id", "meta", "created_at"):
             self.assertEqual(meta[field], original[field])
 
     def seed_extract(self, *, pid=1, content='{ "summary" : "合成の原結果" }', **flags):

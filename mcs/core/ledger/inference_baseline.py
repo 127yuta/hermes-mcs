@@ -1,5 +1,6 @@
 """Keep the first displaced inference in the private ledger, outside every live result kind."""
 import json
+import time
 
 
 EXTRACTION = "inference_baseline_extract_v1"
@@ -36,10 +37,14 @@ def retain_group_tx(db, kind, pid, originals, *, slot):
 
 
 def _copy_tx(db, kind, pid, mid, original, slot):
+    # The column is this copy's own write time: every artifact row is dated by its write, and
+    # the generation quota bounds an undatable record by the rows stored after it. The first
+    # result's time travels in the envelope with the rest of its identity.
     meta = json.dumps({"slot": slot, "artifact_id": original["artifact_id"], "kind": original["kind"],
-                       "project_id": original["project_id"], "meta": original["meta"]}, ensure_ascii=False)
+                       "project_id": original["project_id"], "created_at": original["created_at"],
+                       "meta": original["meta"]}, ensure_ascii=False)
     values = dict(kind=kind, project_id=pid, message_id=mid, content=original["content"],
-                  model=original["model"], meta=meta, created_at=original["created_at"])
+                  model=original["model"], meta=meta, created_at=time.time())
     cur = db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,created_at) "
                      "VALUES(:kind,:project_id,:message_id,:content,:model,:meta,:created_at)", values)
     if cur.rowcount != 1:

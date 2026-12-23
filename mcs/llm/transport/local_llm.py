@@ -506,8 +506,8 @@ def _slot_activity(slots):
         if not isinstance(item, dict):
             return None
         index, busy = item.get("id"), item.get("is_processing")
-        if (type(index) is not int or not 0 <= index < SLOT_COUNT
-                or index in activity or type(busy) is not bool):
+        # A server may run more slots than this system has lanes; those rows are still evidence.
+        if type(index) is not int or index < 0 or index in activity or type(busy) is not bool:
             return None
         activity[index] = busy
     return activity
@@ -531,8 +531,8 @@ def _slots_idle(endpoint: str, deadline: float | None, request=None,
         return False
     if slot is not None:
         return type(slot) is int and activity.get(slot) is False
-    # Reopening the broker needs proof for every physical slot.
-    return len(activity) == SLOT_COUNT and not any(activity.values())
+    # Reopening the broker needs proof for every lane, and for any extra slot the server runs.
+    return all(index in activity for index in range(SLOT_COUNT)) and not any(activity.values())
 
 
 def _wait_slot_idle(request, endpoint: str, slot: int,
