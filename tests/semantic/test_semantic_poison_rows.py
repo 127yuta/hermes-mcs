@@ -7,6 +7,7 @@ import time
 
 import pytest
 
+from inference_version import CURRENT_VERSION, VERSION_KEY
 from ledger import Ledger
 from mcs_util import loads_dict
 import semantic_extraction as extraction
@@ -131,7 +132,7 @@ def test_unreadable_plan_meta_does_not_hide_valid_sibling(ledger):
 def test_unreadable_failed_job_does_not_block_revival_of_valid_sibling(ledger):
     now = time.time()
     for mid in (1, 2):
-        ledger.job_add(drain.JOB_KIND, 1, mid, payload={})
+        ledger.job_add(drain.JOB_KIND, 1, mid, payload={VERSION_KEY: CURRENT_VERSION})
     ledger.db.execute("UPDATE fetch_jobs SET state='failed',updated_at=? WHERE kind=?",
                       (now - drain.REVIVE_COOLDOWN_S - 1, drain.JOB_KIND))
     ledger.db.execute("UPDATE fetch_jobs SET payload=? WHERE message_id=1 AND kind=?",

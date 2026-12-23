@@ -497,9 +497,11 @@ def backlog_stalls(db, cfg, now: float, *, marks: dict | None = None,
 
 def semantic_stall_detail(db, now: float, *, seconds=None, cfg=None) -> dict:
     """Counts that explain a semantic stall (never part of its verdict):
-    pending user-facing vs reprocess-only jobs, and the resident lanes'
-    last-24 h semantic turns that found the run lock busy. None = unread."""
-    from semantic_due_selection import _ARRIVAL_FIRST_SQL
+    pending user-facing and reprocess-only jobs (a job can be neither), the
+    pending jobs no lane ever selects with the age of the oldest, and the resident
+    lanes' last-24 h semantic turns that found the run lock busy. None = unread
+    (``unselectable_oldest_age_s`` is also None when there is no such job)."""
+    from semantic_due_selection import _ARRIVAL_FIRST_SQL, selectable_version_sql
     # one window for every read here: a later read gets only what the earlier ones left
     end = time.monotonic() + (HEALTH_OBSERVATION_S if seconds is None else seconds)
     try:
@@ -532,7 +534,17 @@ def semantic_stall_detail(db, now: float, *, seconds=None, cfg=None) -> dict:
             seconds=end - time.monotonic())
     except Exception:
         idle = False
+    try:
+        stuck, stuck_since = bounded_health_read(db, lambda _check: db.execute(
+            "SELECT COUNT(*),MIN(created_at) FROM fetch_jobs WHERE kind='semantic' "
+            f"AND state='pending' AND NOT {selectable_version_sql()}").fetchone(),
+            seconds=end - time.monotonic())
+    except Exception:
+        stuck = stuck_since = None
     return {"user_facing_pending": user_facing, "reprocess_pending": reprocess,
+            "unselectable_pending": stuck,
+            "unselectable_oldest_age_s": (round(max(0.0, now - stuck_since), 1)
+                                          if finite_number(stuck_since) else None),
             "resident_turns_24h": turns, "reprocess_idle": _reprocess_idle(idle),
             "reprocess_scan": _reprocess_scan(idle, now, cfg)}
 

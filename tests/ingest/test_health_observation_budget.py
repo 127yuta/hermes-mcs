@@ -821,6 +821,30 @@ def test_semantic_stall_detail_splits_pending_and_keeps_the_verdict(stored, monk
     assert health_report.backlog_stalls(stored, SEMANTIC_ON, NOW, marks={}) == stalls
 
 
+def test_semantic_stall_detail_counts_pending_jobs_no_lane_selects(stored):
+    from inference_version import CURRENT_VERSION, VERSION_KEY
+
+    def detail(seconds=5):
+        found = health_report.semantic_stall_detail(stored, NOW, seconds=seconds)
+        return found["unselectable_pending"], found["unselectable_oldest_age_s"]
+
+    for mid, payload in enumerate((
+            {VERSION_KEY: CURRENT_VERSION}, {VERSION_KEY: CURRENT_VERSION, "notification_free": True},
+            {"eligible": True}), 1):   # current jobs and a legacy arrival are selected
+        _semantic_job(stored, mid, json.dumps(payload))
+    _semantic_job(stored, 4, "not json")   # selected once, to be failed
+    assert detail() == (0, None)
+    _semantic_job(stored, 5, '{"targets":[5]}')
+    _semantic_job(stored, 6, '{"eligible":true,"notification_free":true}')
+    stored.execute("UPDATE fetch_jobs SET created_at=? WHERE message_id=5", (NOW - 28 * 86400,))
+    assert detail() == (2, 28 * 86400.0)
+    jobs = health_report.build_health(stored, {"errors": [], "notify": {}}, "ok", cfg={})["semantic_jobs"]
+    assert (jobs["pending"], jobs["unselectable_pending"]) == (6, 2)
+    assert detail(seconds=0) == (None, None)   # unread, not zero
+    stored.execute("UPDATE fetch_jobs SET state='failed' WHERE message_id IN (5,6)")
+    assert detail() == (0, None)
+
+
 def test_semantic_stall_detail_reads_turns_inside_the_shared_window(stored, monkeypatch):
     import llm_availability
     calls = []

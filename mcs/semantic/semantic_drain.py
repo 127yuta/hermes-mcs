@@ -138,6 +138,7 @@ from semantic_due_selection import (
     _merge_long_defers as _merge_long_defers,
     _held_cursor_for as _held_cursor_for,
     _class_scope as _class_scope,
+    selectable_version_sql as selectable_version_sql,
     _adopt_pending_arrival as _adopt_pending_arrival,
     _due_lanes as _due_lanes,
     _backlog_commit_reserve as _backlog_commit_reserve,
@@ -879,7 +880,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                     continue
                 # The adoption gate returns current rows unchanged.
                 try:
-                    job = _adopt_pending_arrival(ledger, job)
+                    job = _adopt_pending_arrival(ledger, job, out)
                 except ValueError as error:
                     if str(error) != 'semantic_intake_hold_unverified':
                         raise
@@ -1265,7 +1266,9 @@ def revive_failed(ledger, now: float | None = None, *, cfg=None) -> dict:
     and ``retry_command_id`` fences a worker that captured the pre-revival
     payload (same mechanism as the human retry command). A revived job is
     pending again, so its failure ``reason_code`` is cleared; the next
-    outcome writes its own."""
+    outcome writes its own. A job of a version the drain never selects
+    (``selectable_version_sql``) would get no attempt: it stays failed with
+    its reason, and is counted in neither result."""
     now = time.time() if now is None else now
     out = {"revived": 0, "skipped_cap": 0}
     kinds, execution = (JOB_KIND,), None
@@ -1295,7 +1298,8 @@ def _revive_kind(ledger, kind, now, execution, out) -> None:
     renewed = ("(? IS NOT NULL AND (CASE WHEN json_valid(payload) THEN "
                f"json_extract(payload,'$.{REVIVE_EXECUTION_KEY}') END) IS NOT ?)")
     where = ("WHERE kind=? AND state='failed' AND updated_at<=? "
-             "AND reason_code IS NOT 'semantic_payload_invalid' AND reason_code IS NOT 'semantic_retired' AND ")
+             "AND reason_code IS NOT 'semantic_payload_invalid' AND reason_code IS NOT 'semantic_retired' "
+             f"AND {selectable_version_sql()} AND ")
     params = (kind, now - REVIVE_COOLDOWN_S)
     if kind == QC_JOB_KIND:
         # an aged-out QC failure is never run again; it must not take the
