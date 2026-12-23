@@ -6,6 +6,34 @@ import extract_validation
 
 
 class VitalComparison(unittest.TestCase):
+    def test_report_predicate_governs_the_whole_quoted_correction(self):
+        for gap in ("", "食事を終えました。"):
+            base = "脈拍72回/分。体温36.5℃。" + gap
+            for statement in ("『体温は誤り、脈拍は正しい』", "「脈拍は正しい、体温は誤り」",
+                              "「体温は誤りでした、脈拍は正しい。」", "「体温の記録を撤回します」",
+                              "体温は誤り、脈拍は正しい", "体温は誤り"):
+                for report, expected in (("との報告はありません。", "supported"),
+                                         ("という連絡を待っています。", "supported"),
+                                         ("との報告がありました？", "supported"),
+                                         ("という連絡がありました。その連絡を撤回します。", "supported"),
+                                         ("との報告があったので、変化があれば連絡をお願いします。その報告を撤回します。", "supported"),
+                                         ("との報告がありましたが、その報告は誤りでした。", "supported"),
+                                         ("との報告がありましたが、その報告は誤りではありません。", "hold"),
+                                         ("との報告がありました。別の報告は誤りでした。", "hold"),
+                                         ("との報告がありました。別の報告も届きました。その報告は誤りです。", "hold"),
+                                         ("との報告です。", "hold"),
+                                         ("とのことです。", "hold"),
+                                         ("との報告がありました。", "hold"),
+                                         ("という連絡を受けました。", "hold")):
+                    body = base + statement + report
+                    with self.subTest(body=body):
+                        results = review_vitals(body, {"bt": 36.5, "hr": 72})
+                        self.assertEqual({x.key: x.decision for x in results}, {"bt": expected, "hr": "supported"})
+                        self.assertIsNone(results[0].candidate)
+            body = base + "「体温は誤り、脈拍は正しい」との報告はありません。体温の測定値を訂正します。"
+            review, = review_vitals(body, {"bt": 36.5})
+            self.assertEqual(review.decision, "hold")
+
     def test_short_retraction_before_an_independent_measurement_clause(self):
         statement = "体温は誤り、脈拍は正しいです。"
         result, = review_vitals("体温36.5℃。食事を終えました。" + statement, {"bt": 36.5})

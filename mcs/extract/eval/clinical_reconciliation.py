@@ -8,6 +8,7 @@ import clinical_allergies
 import clinical_events
 import clinical_medication_text
 from clinical_measurement_review import review_vitals
+import clinical_report as reports
 import clinical_scope
 import clinical_values
 import extract_quality
@@ -30,31 +31,19 @@ _QUALIFIERS = ("subject", "status", "negated", "action", "dose", "route", "freq"
                "form", "timing", "days", "period", "condition",
                "due", "due_text", "to", "from", "kind", "value", "unit", "measured_on", "flag", "severity",
                "onset", "duration", "category", "details", "reaction", "certainty", "care_detail")
-_WITHDRAWN = re.compile(r"取り?消|とりけ|撤回|白紙|見送|取り?やめ|とりやめ|誤記|訂正|誤り|間違|実際に?は")
-_UNCONFIRMED = re.compile(
-    r"\s*(?:し|する?|され|い|って)?(?:は|が|を)?(?:では|じゃ|して|て)?"
-    r"(?:ない|ません|ありません|いない|いません|不要|予定|検討|未定|かどうか|かもしれ|(?:です|でした|ます|ました)か)")
-_RECORD = r"(?:記載|投稿|報告|内容|記録|情報|件|話|こと)"
-_REFERENCE_PREFIX = r"(?:先ほどの|先程の|上記の|直前の|先の|その|この)"
-_BACK_REFERENCE = re.compile(rf"(?:それ|これ|上記|{_REFERENCE_PREFIX}{_RECORD})")
-_REPORT_BACK_REFERENCE = re.compile(rf"{_REFERENCE_PREFIX}(?:報告|連絡)")
-_REPORT_REFERENCE = re.compile(rf"(?:との|という)(?:{_RECORD}|連絡)")
-# Require punctuation after a conjunction, so のでしょうか cannot end a received report.
-_CLAUSE_BREAK = r"(?:(?:が|けど|けれど(?:も)?|ので|ため|から)[ \t　]*)?[、,，]"
-_REPORT_RECEIVED = re.compile(
-    r"\s*(?:(?:が|は|も)?(?:あり(?:ました|ます)?|あった|届(?:いた|きました|いています)|入(?:った|りました|っています))"
-    r"|(?:を|は|も)?(?:受け(?:た|ました|ています)|(?:受領|確認)(?:した|しました|済み(?:です)?)))"
-    rf"\s*(?:$|{_CLAUSE_BREAK}\s*)")
+_BACK_REFERENCE = re.compile(rf"(?:それ|これ|上記|{reports.REFERENCE_PREFIX}{reports.RECORD})")
 _REPORT_DISPUTE = re.compile(
     r"(?:は|が)(?:誤り|誤記|間違い)(?:(?:では|じゃ)(?:ない|ありません)|(?:です|でした)か[?？]?)\s*$")
-_INLINE_REFERENCE = re.compile(rf"{_CLAUSE_BREAK}\s*(?:{_BACK_REFERENCE.pattern}|{_REPORT_REFERENCE.pattern})$")
-_MED_REFERENCE = re.compile(rf"(?:薬|内服|服用|投与|用量|処方|{rx._RX_ANY})(?:の{_RECORD})?")
-_STATED_RECORD = re.compile(rf"(?:(?:は|が|も)?(?:あり(?:ます)?|なし|ありません|ない|していま(?:す|した)))?"
-                            rf"(?:(?:の|との|という){_RECORD})?")
+_INLINE_REFERENCE = re.compile(rf"{reports.CLAUSE_BREAK}\s*(?:{_BACK_REFERENCE.pattern}|{reports.REPORT_REFERENCE.pattern})$")
+_MED_REFERENCE = re.compile(rf"(?:薬|内服|服用|投与|用量|処方|{rx._RX_ANY})(?:の{reports.RECORD})?")
+_SYMPTOM_PREDICATE = re.compile(
+    r"(?:は|が|も)?(?:あり(?:ます|ました)?|なし|ありません(?:でした)?|ない|してい(?:る|た|ます|ました)|した|しました)")
+_STATED_RECORD = re.compile(rf"(?:{_SYMPTOM_PREDICATE.pattern})?(?:(?:の|との|という){reports.RECORD})?")
+_CONJUNCTION = re.compile(reports.CONJUNCTION)
 _IMPLICIT_CORRECTION = re.compile(r"(?:い|し|いたし)?(?:です|でした|ます|ました|た)?[。！!\s]*")
 _CONFIRMED_RESOLUTION = re.compile(
     rf"\s*(?:を|が|は)?確認(?:しました|した|できました|できた|済み(?:です)?)\s*"
-    rf"(?=$|{_CLAUSE_BREAK}|{_REPORT_REFERENCE.pattern})")
+    rf"(?=$|{reports.CLAUSE_BREAK}|(?:[」』]\s*)?{reports.REPORT_REFERENCE.pattern})")
 _SYMPTOM_INQUIRY = re.compile(
     r"[ \t　]*(?:時(?:のみ|に限り)|(?:は|が|も)?(?:あります|ありました|ありません)か(?!ら)"
     r"|(?:の有無|(?:が|は)?(?:ある|ない|あった)か(?:どうか)?)(?:を)?(?:確認|教え)"
@@ -64,9 +53,7 @@ _DOSE_BOUNDARY = re.compile(rf"(?<![\d.\s])(?<!\d,)(?:\s*\d+,)*{extract_schema.R
 _DOSE_MODIFIER = re.compile(rf"{_DOSE_BOUNDARY.pattern}\s*の\s*\Z", re.I)
 _OTHER_DOSE_CONTEXT = re.compile(r"(?:[A-Za-zァ-ヶー薬剤錠](?:の)?|[+\-−/]|(?:規格|含有量|[1一]日量?)(?:は|:)?)$")
 _DOSAGE_FORM = re.compile(rf"(?:錠剤|{clinical_medication_text.MED_FORMS})", re.I)
-_STOPS = "。!?！？;；\n"
-_SENTENCE = re.compile(rf"[{_STOPS}]")
-_STATEMENT = re.compile(rf"[^{_STOPS}\s][^{_STOPS}]*[?？]?")
+_SENTENCE = re.compile(rf"[{reports.STOPS}]")
 _OTHER_OWNER = re.compile(rf"(?:これ|それ|上記|先ほどの記載|先程の記載)(?:は|が)\s*"
                           rf"(?:{clinical_scope.FAMILY_PERSON}|{clinical_scope.OTHER_PERSON}|別人|別の人)"
                           r"の(?:話|こと|記録|記載|情報|分)(?:です|でした)?\s*$")
@@ -166,7 +153,22 @@ def _dose_transition(text, item):
 
 
 def _sentence_start(body, at):
-    return max(body.rfind(mark, 0, at) for mark in _STOPS) + 1
+    return max(body.rfind(mark, 0, at) for mark in reports.STOPS) + 1
+
+
+def _observation_axes(body, start, end):
+    """Keep a question or plan about the next action out of a completed observation."""
+    axes = clinical_scope.source_axes(body, start, end, axis_version=12)
+    if axes[1] in ("current", "past"):
+        return axes
+    # The first が in 発熱が続いていますが is a particle. Split only after
+    # a complete predicate, retaining the original owner, time and conditions.
+    for link in _CONJUNCTION.finditer(body, end, _assertion_end(body, end)):
+        stop = link.start()
+        if (clinical_scope._TARGET_PREDICATE.fullmatch(body, end, stop)
+                or _SYMPTOM_PREDICATE.fullmatch(body, end, stop)):
+            return clinical_scope.source_axes(body[:stop], start, end, axis_version=12)
+    return axes
 
 
 def _symptom_reference(body, claim, position, owner, period):
@@ -180,13 +182,13 @@ def _symptom_reference(body, claim, position, owner, period):
         left = _sentence_start(body, start)
         subject = clinical_scope._DIRECT_OWNER.search(body, left, start)
         timed = subject is not None and clinical_scope._LEADING_CURRENT.search(body, left, subject.start()) is not None
-    if timed and clinical_scope.source_axes(body, *claim.anchor, axis_version=12)[1] != period:
+    if timed and _observation_axes(body, *claim.anchor)[1] != period:
         return False
     # A condition, question or plan is not a newer observation. Keep past
     # and negative findings even when their polarity is not explicit.
     while (start := body.rfind(claim.label, claim.anchor[1], start)) >= 0:
         end = start + len(claim.label)
-        person, when = clinical_scope.source_axes(body, start, end, axis_version=12)
+        person, when = _observation_axes(body, start, end)
         if when not in ("current", "past") or _SYMPTOM_INQUIRY.match(body, end):
             continue
         if (owner == "unknown" or owner == person) and (not timed or period == when):
@@ -215,24 +217,13 @@ def _named_target(body, claim, text, offset, *, inline=False):
     return claim.section != "symptoms" or _symptom_reference(body, claim, position, owner, period)
 
 
-def _withdrawal_targets(sentence):
-    """Yield affirmed corrections with the object before the marker and the offset after it."""
-    if sentence.endswith(("?", "？")):
-        return
-    for marker in _WITHDRAWN.finditer(sentence):
-        if _UNCONFIRMED.match(sentence, marker.end()):
-            continue
-        target = re.sub(r"(?:について|を|は|も|が|の|に)$", "", sentence[:marker.start()].rstrip())
-        yield target.rstrip(), marker.end()
-
-
-def _withdrawal_matches(body, claim, match, *, adjacent, reported=False):
+def _withdrawal_matches(body, claim, match, *, adjacent):
     """A named object takes precedence over mere proximity to a cancellation."""
     sentence, offset = match[0].rstrip(), match.start()
     if adjacent and (projection._FOLLOWING_RETRACTION.match(sentence)
                      or claim.item.get("subject") == "patient" and _OTHER_OWNER.fullmatch(sentence)):
         return True
-    for target, after in _withdrawal_targets(sentence):
+    for target, after in reports.withdrawal_targets(sentence):
         reference = _INLINE_REFERENCE.search(target)
         if reference:
             if _named_target(body, claim, target[:reference.start()].rstrip(), offset, inline=True):
@@ -248,8 +239,6 @@ def _withdrawal_matches(body, claim, match, *, adjacent, reported=False):
                 return True
             if adjacent and claim.section == "meds" and re.match(r"内服|服用|投与|継続|中止|用量", tail):
                 return True
-        elif reported and _REPORT_BACK_REFERENCE.fullmatch(target):
-            return True
         elif adjacent and (_BACK_REFERENCE.fullmatch(target)
                            or claim.section == "meds" and _MED_REFERENCE.fullmatch(target)
                            or claim.section == "requests" and target in ("その依頼", "そのお願い", "上記の依頼", "先ほどの依頼")):
@@ -261,7 +250,7 @@ def _withdrawn(body, claim):
     """A retraction in context cannot be hidden by cropping the quote."""
     if projection._QUOTED_RETRACTION.match(body[claim.span[1]:]):
         return True
-    statements = _STATEMENT.finditer(body, _sentence_start(body, claim.anchor[0]))
+    statements = reports.STATEMENT.finditer(body, _sentence_start(body, claim.anchor[0]))
     return any(_withdrawal_matches(body, claim, match, adjacent=i == 1)
                for i, match in enumerate(statements))
 
@@ -271,32 +260,26 @@ def _report_disclaimed(body, claim, mention, limit):
     tail = body[mention.end():limit]
     boundary = re.search(r"[、,，]|(?=との|という)", tail)
     assertion = replace(claim, label=mention[0], anchor=mention.span())
-    adjacent, reported = True, False
+    adjacent = True
     if boundary:
-        report = tail[boundary.end():].lstrip()
-        reference = _REPORT_REFERENCE.match(report)
-        if reference and not _REPORT_DISPUTE.match(report, reference.end()):
+        start = limit - len(tail[boundary.end():].lstrip())
+        reference = reports.REPORT_REFERENCE.match(body, start, limit)
+        if reference and not _REPORT_DISPUTE.match(body, reference.end(), limit):
             # 確認した is inside the quotation. Only the outer predicate can
             # establish receipt. A request or an awaited report is not evidence.
-            received = _REPORT_RECEIVED.match(report, reference.end())
+            received = reports.received_report(body, reference, limit)
             if not received:
                 return True
-            report = report[received.end():]
-            reported = True
-        if report:
-            clause = _STATEMENT.match(body, limit - len(report), limit)
-            if clause and _withdrawal_matches(body, assertion, clause, adjacent=True, reported=reported):
+            start = received.end()
+        if start < limit:
+            clause = reports.STATEMENT.match(body, start, limit)
+            if clause and _withdrawal_matches(body, assertion, clause, adjacent=True):
                 return True
             adjacent = False
-            reported = reported and not re.search(r"(?:報告|連絡)(?:が|は|も|を)", report)
-    if limit >= len(body) or body[limit] not in _STOPS:
+    if limit >= len(body) or (body[limit] not in reports.STOPS and body[limit - 1] not in "?？"):
         return False
-    following = _STATEMENT.search(body, limit + 1)
-    if not following:
-        return False
-    # Across an intervening clause, require the event by name or an explicit
-    # reference to the report. A bare これ may refer to the intervening action.
-    return _withdrawal_matches(body, assertion, following, adjacent=adjacent, reported=reported)
+    following = reports.STATEMENT.search(body, limit)
+    return bool(following and _withdrawal_matches(body, assertion, following, adjacent=adjacent))
 
 
 def _later_conflict(body, claim, bindings):
