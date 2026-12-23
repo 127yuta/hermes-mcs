@@ -614,13 +614,13 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
         purpose='quality_repair', selection=selection, pin=unit_pin,
         input_binding=patient_context_refresh_state._digest(origin))
     def not_sent():
-        """A header already binds the repair between parts, before the next slot is reserved."""
+        """A repair may be bound between parts, before the next slot is reserved.
+        Only a reserved part can have an outstanding answer."""
         if header is None and slot[0] is None:
             return 'deferred', None
         code = _repair_stop(provider, lambda: slot[0] is not None and _repair_result_due(ledger.db, slot[0]))
-        if slot_spent or code is not None:
-            return 'unknown', {'repair_stopped': code}
-        return ('deferred' if slot[0] is None else 'unknown'), None
+        status = 'deferred' if slot[0] is None else 'unknown'
+        return status, ({'repair_stopped': code} if slot_spent or code is not None else None)
     try:
         response = []
         result = _scan(cfg, source, saved, workday_id, deadline, admit, provider=provider,

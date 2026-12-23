@@ -423,10 +423,12 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
         # rewritten since the marker existed has no marker key and is read by its stored state.
         refused = (scan.get("quality_refused_sig") == scan["_chunks_sig"] if "quality_refused_sig" in scan
                    else patient_context_refresh_state.quality_refused(scan.get("quality_state")))
-        if patient_context_refresh_state.quality_unsettled(scan.get("quality_state")):
+        # A deferral waits by its retry time alone, unless it is held until a stated time.
+        if (patient_context_refresh_state.quality_unsettled(scan.get("quality_state"))
+                or scan.get("quality_state") == "deferred" and scan.get("quality_reask_at") is not None):
             scan["_quality_held"] = (cfg is None or scan.get("quality_hold_key") ==
                 _source_quality_state_key(db, pid, cfg, by_key[key], scan["_chunks_sig"],
-                                          unknown=scan["quality_state"] == "unknown")
+                                          unknown=scan["quality_state"] in ("unknown", "deferred"))
                 and not _reask_due(scan))
             # A released unknown keeps its state: it is still reported until it is checked again.
             if not scan["_quality_held"] and scan["quality_state"] != "unknown":
@@ -574,7 +576,8 @@ def _source_quality_state_key(db, pid, cfg, source, chunks_sig, *, unknown=False
 
     ``unknown`` names an unknown that only a changed input can clear: a
     question whose earlier request outcome stays unknown, or a begun repair that
-    a definitive stop keeps from being sent. It waits like a hold
+    a definitive stop keeps from being sent (deferred where its next unit has no
+    reservation). It waits like a hold
     under its own key, or until its ``quality_reask_at`` (``_reask_due``). Every
     other unknown has the plain key and is retried. An unknown held under the
     key of earlier code is checked once more, so a request it waits on that
@@ -600,9 +603,10 @@ def _summary_quality_state_key(cfg, snapshot, scans, overview, verdict, workday_
 
 
 def _reask_due(scan):
-    """Whether a held unknown's request left without an answer may now be asked once more."""
+    """Whether what a hold with a stated end waits on (an unanswered request, a stopped repair)
+    may now be tried once more."""
     at = scan.get("quality_reask_at")
-    return (scan.get("quality_state") == "unknown" and type(at) in (int, float) and math.isfinite(at)
+    return (scan.get("quality_state") in ("unknown", "deferred") and type(at) in (int, float) and math.isfinite(at)
             and at <= patient_context_refresh_state.time.time())
 
 

@@ -498,7 +498,7 @@ def _work_audit(u):
             source_rescan_key=u.rescan_signal_key if u.rescan else None)
     if quality_status not in ("passed", "skipped"):
         u.result = None
-        if quality_status == "unknown" and "repair_stopped" in (quality_result or {}):
+        if quality_status in ("unknown", "deferred") and "repair_stopped" in (quality_result or {}):
             # The begun repair cannot be sent and no retry changes that: it waits for a changed
             # input or setting, or for the next day, when a cap or a stop may have ended.
             u.cloud_refusal = quality_result["repair_stopped"] or u.cloud_refusal
