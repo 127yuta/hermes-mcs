@@ -1550,10 +1550,20 @@ function notificationMoreButton(sort, load) {
   button.onclick = async () => {
     if (button.disabled || !button.isConnected) return;
     const focused = document.activeElement === button;
-    setButtonBusy(button, true, "読み込み中…");
-    const next = await load({append: true, moreBtn: button});
-    if (button.isConnected) setButtonBusy(button, false);
-    if (!focused || (document.activeElement !== button && document.activeElement !== document.body)) return;
+    let focusMoved = false;
+    const trackFocus = ({target}) => {
+      if (target !== button && target !== document.body) focusMoved = true;
+    };
+    if (focused) document.addEventListener("focusin", trackFocus, true);
+    let next;
+    try {
+      setButtonBusy(button, true, "読み込み中…");
+      next = await load({append: true, moreBtn: button});
+    } finally {
+      if (focused) document.removeEventListener("focusin", trackFocus, true);
+      if (button.isConnected) setButtonBusy(button, false);
+    }
+    if (focusMoved || !focused || (document.activeElement !== button && document.activeElement !== document.body)) return;
     const target = next || button;
     if (target.isConnected) target.focus();
   };

@@ -104,7 +104,7 @@ class StubEvent {
 }
 const nodes = new Map();
 const listeners = {};
-const document = {body: Object.assign(new Element("body"), {dataset: {}}), activeElement: null, addEventListener(type, handler) {(listeners[type] ||= []).push(handler);}, removeEventListener() {}, getElementById(id) {if (!nodes.has(id)) nodes.set(id, new Element("div")); return nodes.get(id);}, querySelectorAll: () => [], createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag), createTextNode: text => {const node = new Element("#text"); node.textContent = String(text); return node;}, createDocumentFragment: () => new Element("fragment")};
+const document = {body: Object.assign(new Element("body"), {dataset: {}}), activeElement: null, addEventListener(type, handler) {(listeners[type] ||= []).push(handler);}, removeEventListener(type, handler) {if (listeners[type]) listeners[type] = listeners[type].filter(callback => callback !== handler);}, getElementById(id) {if (!nodes.has(id)) nodes.set(id, new Element("div")); return nodes.get(id);}, querySelectorAll: () => [], createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag), createTextNode: text => {const node = new Element("#text"); node.textContent = String(text); return node;}, createDocumentFragment: () => new Element("fragment")};
 // Polls wait on timers the checks step by hand; dialogs answer what each check sets.
 const timers = [];
 function Option(text, value) {const option = new Element("option"); option.textContent = text; option.value = value; return option;}

@@ -2379,6 +2379,34 @@ async function checkTenantCollabAndNotifications() {
 }
 function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
 
+async function checkNotificationPaginationFocus() {
+  const makeMoreButton = vm.runInContext("notificationMoreButton", sandbox);
+  const previousFocus = document.activeElement;
+  const other = document.createElement("button");
+  try {
+    for (const moved of [false, true]) {
+      const next = document.createElement("button");
+      let finish;
+      const more = makeMoreButton("newest", () => new Promise(resolve => {finish = resolve;}));
+      more.focus();
+      const loading = more.onclick();
+      if (moved) {
+        other.focus();
+        for (const listener of listeners.focusin || []) listener({target: other});
+      }
+      // The browser falls back to body when the focused control disappears.
+      document.activeElement = document.body;
+      finish(next);
+      await loading;
+      assert.ok(document.activeElement === (moved ? document.body : next),
+        moved ? "a transient focus move cancels the handoff" : "focus moves to the first added item");
+    }
+  } finally {
+    document.activeElement = previousFocus;
+  }
+}
+
 module.exports = [
+  direct(checkNotificationPaginationFocus),
   direct(checkTenantCollabAndNotifications),
 ];
