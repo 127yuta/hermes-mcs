@@ -6,6 +6,26 @@ import extract_validation
 
 
 class VitalComparison(unittest.TestCase):
+    def test_a_list_of_changes_shares_its_negative_predicate(self):
+        for separator in ("、", "。", "。脈拍72回/分。"):
+            for statement in ("体温の訂正、追記はありません。", "体温の訂正, 追記なし。",
+                              "体温の撤回、訂正は不要です。", "体温の誤記や訂正はありません。"):
+                body = f"体温36.5℃{separator}{statement}"
+                with self.subTest(body=body):
+                    review, = review_vitals(body, {"bt": 36.5})
+                    self.assertEqual(review.decision, "supported")
+                    self.assertFalse(review_vitals(body, {}))
+
+        base = "体温36.5℃。脈拍72回/分。"
+        for statement in ("体温の訂正。", "体温の撤回。", "先ほどの体温は誤り。",
+                          "体温を訂正します、追記はありません。", "体温は誤りでした、脈拍は正しいです。",
+                          "体温の訂正、追記はありません。先ほどの体温を撤回します。"):
+            with self.subTest(statement=statement):
+                result, = review_vitals(base + statement, {"bt": 36.5})
+                self.assertEqual(result.decision, "hold")
+                self.assertIsNone(result.candidate)
+        self.assertFalse(review_vitals("体温36.5℃。訂正、追記はありません。", {}))
+
     def test_later_named_retraction_holds_only_the_referenced_measurement(self):
         for statement, key, raw, label in (
                 ("体温36.5℃", "bt", {"bt": 36.5}, "体温"),
