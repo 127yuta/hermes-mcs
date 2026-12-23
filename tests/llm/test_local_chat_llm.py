@@ -231,6 +231,24 @@ def _confirmation(preview, value="sk-" + PRIVATE):
             "reason": preview["reason"], "confirm_human": True, "api_key": value}
 
 
+@pytest.mark.parametrize("extra,state", [({}, "cost_limit_required"),
+                                         ({"mode": "on", "project_ids": None}, "on"),
+                                         ({"mode": "off"}, "off")])
+def test_registration_keeps_the_shown_policy_when_spending_limits_are_removed(key_board, extra, state):
+    handler, root = key_board
+    config = {"cloud_llm": {"daily_cost_limit_usd": None, "monthly_cost_limit_usd": None, **extra}}
+    (root / "config.json").write_text(json.dumps(config))
+    preview = _post(handler, keys.PREVIEW, {"provider": "openai"})
+    policy = preview["policy"]
+    assert policy["state"] == state
+    assert policy["daily_usd"] is policy["monthly_usd"] is policy["window_usd"] is None
+    assert policy["providers"] == (["openai"] if state == "on" else [])
+    assert not (root / ".env").exists()
+    assert _post(handler, keys.SAVE, _confirmation(preview))["state"] == "saved"
+    assert json.loads((root / "config.json").read_text()) == config
+    assert keys._configuration(root, {"openai"})[0] == policy
+
+
 def test_review_save_and_read_one_receipt_without_replaying_or_exposing_keys(key_board):
     h, root = key_board
     env = root / ".env"

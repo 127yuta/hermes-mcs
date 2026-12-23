@@ -448,7 +448,7 @@ async function checkLLMRegistration() {
     sandbox.reviewAction = async review => {
       assert.match(review.title, /OpenAIのAPIキーを登録/);
       assert.match(review.description, /在宅台帳/);
-      assert.match(content(review.controls[1]), /日 2 USD/);
+      assert.match(content(review.controls[1]), accept ? /日 上限なし.*月 上限なし/s : /日 2 USD/);
       const controls = review.controls.at(-1);
       key = find(controls, item => item.type === "password");
       assert.ok(key.required && !key.name && !key.value && key.autocomplete === "new-password");
@@ -486,6 +486,7 @@ async function checkLLMRegistration() {
     await register.onclick();
     assert.equal(key.value, "");
     assert.deepEqual(calls, ["preview"]);
+    Object.assign(policy, {daily_usd: null, monthly_usd: null, window_usd: null});
     accept = true;
     await Promise.all([register.onclick(), register.onclick()]);
     assert.match(content(box), /再送せず/);
