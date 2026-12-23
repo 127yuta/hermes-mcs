@@ -380,6 +380,15 @@ $("clear-search").onclick = () => leaveRequestPage(() => {
 });
 $("jump-latest").onclick = () => focusPostStart($("timeline").lastElementChild);
 $("close-detail").onclick = closeDetailByReader;
+$("detail").addEventListener("keydown", event => {
+  if (!["ArrowLeft", "ArrowRight"].includes(event.key) || event.defaultPrevented || event.repeat ||
+      event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+      $("detail-hits").hidden || !event.target.matches("mark, #close-detail, #hit-previous, #hit-next")) return;
+  const button = $(event.key === "ArrowLeft" ? "hit-previous" : "hit-next");
+  if (button.getAttribute("aria-disabled") !== "false") return;
+  event.preventDefault();
+  button.click();
+});
 $("refresh").onclick = () => leaveEditors(document.body, () => {
   // The chat deck keeps its columns, positions and reading state across a refresh.
   if (hc.mode === "chats" && typeof refreshChatDeck === "function") {refreshChatDeck(); return;}

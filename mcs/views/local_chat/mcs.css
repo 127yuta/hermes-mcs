@@ -431,6 +431,10 @@ button.chip-urgent:hover { background: #82241d; }
 .search-item .panel-item-meta { margin-top: 6px; }
 .search-item .panel-item-meta .text-button { margin-left: auto; min-height: var(--control); }
 .search-item:focus { outline-offset: -2px; }
+.search-item:has([aria-expanded="true"]) {
+  background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent);
+  padding-inline: 5px; margin-inline: -5px;
+}
 .search-results .load-more { margin: 10px 0; }
 .search-results .empty { padding: 8px 0; text-align: left; }
 .sender-matches { margin-top: 16px; padding-top: 10px; border-top: 1px solid var(--line); }
@@ -574,6 +578,24 @@ button.chip-urgent:hover { background: #82241d; }
 }
 
 .detail { container: thread / inline-size; scroll-padding-block: 6rem 1rem; }
+.detail.open:has(#detail-hits:not([hidden])) {
+  display: flex; flex-direction: column; scroll-padding-bottom: calc(5rem + env(safe-area-inset-bottom));
+}
+.detail > :is(.detail-heading, #detail-content) { flex: none; }
+#detail-hits {
+  position: sticky; bottom: 0; z-index: 1; flex: none; margin-top: auto;
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center;
+  border-top: 1px solid var(--line); background: var(--bg); padding: 3px 8px calc(3px + env(safe-area-inset-bottom));
+}
+#detail-hits .text-button { min-height: 44px; min-width: 44px; gap: 2px; }
+#detail-hits [aria-disabled="true"] { color: var(--muted); background: transparent; text-decoration: none; cursor: default; }
+#hit-previous .icon { transform: rotate(90deg); }
+#hit-next .icon { transform: rotate(-90deg); }
+#hit-position { font-size: var(--fs-sm); font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+@container thread (max-width: 18rem) {
+  #detail-hits { padding-inline: 4px; }
+  #detail-hits .icon { display: none; }
+}
 .detail-heading { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 6px; padding: 8px 10px 8px 14px; border-bottom: 1px solid var(--line); background: var(--bg); max-height: 40dvh; overflow: auto; }
 .detail-heading > div { flex: 1; min-width: 0; }
 .detail-heading h2 { font-size: var(--fs); }

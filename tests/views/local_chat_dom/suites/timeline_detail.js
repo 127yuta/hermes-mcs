@@ -594,6 +594,76 @@ async function checkDetailCancellation() {
     Object.assign(sandbox, previous);
   }
 }
+async function checkSearchSteps() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const state = run("state"), api = sandbox.api, saved = {project: state.project, openPatient: state.openPatient, search: state.search};
+  const bar = byId("detail-hits"), prev = byId("hit-previous"), next = byId("hit-next"), position = byId("hit-position");
+  const first = {source: "chat", message_id: 11, project_id: 101, text: "合成の本文"};
+  const attachment = {source: "attachment_ocr", message_id: 12, project_id: 102, artifact_id: 6,
+    page: 1, source_span: [0, 2], excerpt: ["", "合成", "の添付"]};
+  const row = {project_id: 101, message_id: 11, body_text: "合成の本文", body_state: "full", stored_replies: 0,
+    reply_count: 0, patient_context: [], attachments: []};
+  const reads = [];
+  let respond;
+  try {
+    state.project = 101;
+    state.openPatient = {project_id: 101, project_ids: [101, 102]};
+    const search = state.search = run("searchResults")("合成");
+    sandbox.api = async (kind, {project, message}) => {
+      if (kind === "attachments") return {items: [{message_id: 12, state: "downloaded", attachment_id: 1,
+        ocr: {state: "complete", artifact_id: 6, pages: [1, 2].map(page => ({page, text: "合成" + page}))}}]};
+      assert.equal(kind, "evidence");
+      reads.push([project, message]);
+      return respond ? new Promise(resolve => {respond = resolve;}) : {message: {...row, project_id: project, message_id: message}};
+    };
+    const page = items => run("addSourceResults")(search, {state: "searched", items, notes: []});
+    page([first, {text: "参照先なし"}]);
+    const open = button(search.list, "投稿を開く");
+    await open.onclick();
+    assert.equal(bar.hidden, true);
+    page([attachment, {...attachment, page: 2}]);
+    assert.equal(bar.hidden, false);
+    assert.equal(position.textContent, "検索結果 1 / 3");
+    assert.equal(prev.disabled, true);
+    assert.deepEqual(reads, [[101, 11]], "paging and highlighting do not prefetch evidence");
+    respond = true;
+    const load = next.onclick();
+    await next.onclick();
+    assert.deepEqual(reads, [[101, 11], [102, 12]], "one lookup of the actual linked room");
+    respond({message: {...row, message_id: 12}});
+    await load;
+    assert.match(position.textContent, /照合できません/);
+    assert.equal(open.getAttribute("aria-expanded"), "true");
+    assert.match(content(byId("detail-content")), /合成の本文/);
+    respond = null;
+    await next.onclick();
+    assert.match(content(byId("detail-position")), /MCS ID 102[\s\S]*添付 1ページ/);
+    assert.equal(open.getAttribute("aria-expanded"), "false");
+    await next.onclick();
+    assert.match(content(byId("detail-position")), /添付 2ページ/);
+    assert.equal(position.textContent, "検索結果 3 / 3");
+    assert.equal(next.disabled, true);
+    await prev.onclick();
+    assert.equal(position.textContent, "検索結果 2 / 3");
+    const selected = state.detailOpener, stale = next.onclick;
+    respond = true;
+    const closing = prev.onclick();
+    run("closeDetailByReader()");
+    assert.equal(selected.scrollOptions.block, "nearest");
+    respond({message: row});
+    await closing;
+    assert.equal(bar.hidden, true);
+    assert.equal(byId("detail-content").children.length, 0);
+    const count = reads.length;
+    run("stopPostSearch()");
+    await stale();
+    assert.equal(reads.length, count);
+  } finally {
+    run("closeDetail()");
+    Object.assign(state, saved);
+    sandbox.api = api;
+  }
+}
 async function checkSideStatus() {
   // いまの状況: up to five items per card, a short failure line, and nothing drawn for a patient no longer selected.
   const rail = document.getElementById("side-status");
@@ -1313,6 +1383,7 @@ module.exports = [
   direct(checkPostSummaryFrame),
   direct(checkPostSummaryZones),
   direct(checkPostNavigation),
+  direct(checkSearchSteps),
   direct(checkSideStatus),
   direct(checkReviewFixes),
   direct(checkTabRow),

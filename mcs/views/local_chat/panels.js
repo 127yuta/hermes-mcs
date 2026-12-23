@@ -13,6 +13,7 @@ function stopPostSearch() {
   livePostSearch.cancel();
   state.search?.controller?.abort();
   state.search = null;
+  syncSearchSteps();
 }
 function setPostQuery(query) {
   state.query = query;
@@ -205,7 +206,7 @@ function panelItem(item) {
 }
 // The current detail remains usable until a requested post is verified.
 // Cancelling this lookup must not disable an already open thread.
-function stopPostLookup() {
+function stopPostLookup(problem = "") {
   const pending = state.postLookup;
   if (!pending) return;
   state.postLookup = null;
@@ -216,14 +217,16 @@ function stopPostLookup() {
     opener.removeAttribute("aria-busy");
     opener.removeAttribute("aria-disabled");
   }
+  if (pending.step) syncSearchSteps(problem);
 }
-async function openPost(project, message, hit = null, opener = null) {
+async function openPost(project, message, hit = null, opener = null, step = false) {
   const sourceId = hit?.project_id ?? project;
   if (!project || !inCurrentChannel(project) || !inCurrentChannel(sourceId)) return;
   if (opener && state.postLookup?.opener === opener) return;
   stopPostLookup();
   const controller = globalThis.AbortController ? new AbortController() : null;
-  const lookup = state.postLookup = {controller, opener, label: opener?.textContent};
+  const lookup = state.postLookup = {controller, opener, label: opener?.textContent, step};
+  if (step) syncSearchSteps();
   const current = () => lookup === state.postLookup && inCurrentChannel(sourceId) && (!opener || opener.isConnected);
   if (opener) {
     opener.setAttribute("aria-busy", "true");
@@ -232,8 +235,14 @@ async function openPost(project, message, hit = null, opener = null) {
   }
   try {
     const source = await readEvidence(sourceId, message, (kind, values) => patientApi(kind, values, controller?.signal));
-    if (current()) return openDetail(source, {fromEvidence: true, hit, opener});
-  } catch (error) {if (current()) fail(error);}
+    if (!current()) return;
+    if (step && !$("detail").getAttribute("aria-modal")) opener.scrollIntoView({block: "nearest", inline: "nearest"});
+    return openDetail(source, {fromEvidence: true, hit, opener});
+  } catch (error) {
+    if (!current()) return;
+    if (step) stopPostLookup(error.code === "item_not_found" ? "患者・投稿を照合できません" : "読み込めませんでした");
+    else fail(error);
+  }
   finally {if (state.postLookup === lookup) stopPostLookup();}
 }
 function openPostButton(message, hit = null, room = "") {
@@ -359,7 +368,32 @@ function searchResults(query) {
   box.append(heading, senderError, sourceError, empty, scope, list, feedback, next);
   $("panel-view").replaceChildren(box);
   return {box, title, total, authors, sourceError, senderError, list, empty, notes, scope, scopeLabel,
-    feedback, more: next, ranges: [], senders: null};
+    feedback, more: next, ranges: [], senders: null, hits: [], project: state.project};
+}
+// Step through the actual buttons on this page. Two matches in the same
+// message can point to different places, including different pages of a file.
+function syncSearchSteps(problem = "") {
+  const bar = $("detail-hits"), prev = $("hit-previous"), next = $("hit-next"), status = $("hit-position");
+  const search = state.search, origin = state.detailOpener;
+  const index = origin && search?.project === state.project && search?.list.contains(origin)
+    ? search.hits.findIndex(entry => entry.opener === origin) : -1;
+  bar.hidden = index < 0 || search.hits.length < 2;
+  if (bar.hidden) {
+    prev.onclick = next.onclick = null;
+    status.textContent = "";
+    return;
+  }
+  const busy = Boolean(state.postLookup?.step);
+  status.textContent = problem || (busy ? "読み込み中…" : `検索結果 ${index + 1} / ${search.hits.length}`);
+  for (const [button, target] of [[prev, search.hits[index - 1]], [next, search.hits[index + 1]]]) {
+    button.disabled = !target;
+    button.setAttribute("aria-disabled", String(!target || busy));
+    button.onclick = () => {
+      if (!target || state.postLookup?.step || state.search !== search || state.detailOpener !== origin ||
+          search.project !== state.project || !target.opener.isConnected || !search.list.contains(target.opener)) return;
+      return openPost(search.project, target.item.message_id, target.item, target.opener, true);
+    };
+  }
 }
 function showSenderMatches(search, senders) {
   search.authors.textContent = "";
@@ -386,7 +420,8 @@ function syncSearchEmpty(search) {
 function addSourceResults(search, data) {
   const {list, empty, notes, scope, scopeLabel, total, more: next, ranges} = search;
   const offset = list.children.length;
-  list.append(...data.items.map(searchItem));
+  list.append(...data.items.map(item => searchItem(item, search.hits)));
+  if (state.detailOpener) syncSearchSteps();
   total.textContent = data.state === "unavailable" ? "原資料は検索対象外です"
     : `本文・添付　${list.children.length}件表示${data.next_cursor ? "（続きあり）" : ""}`;
   empty.textContent = list.children.length ? "" : data.next_cursor ? "ここまでに検索した範囲では見つかりませんでした。「続きを検索」で残りを検索できます。"
@@ -548,12 +583,16 @@ async function senderMatches(load, current) {
 function isOcrHit(item) {
   return item?.source === "attachment_ocr" || item?.source === "ocr";
 }
-function searchItem(item) {
+function searchItem(item, hits = null) {
   const row = el("div", null, "panel-item search-item"), meta = el("div", null, "panel-item-meta");
   const ocr = isOcrHit(item);
   if (roomSource(item)) meta.append(chip(roomSource(item), "muted"));
   meta.append(chip(ocr ? `添付OCR${item.page != null ? ` ${item.page}ページ` : ""}` : "本文", ocr ? "info" : "muted"));
-  if (item.message_id != null) meta.append(openPostButton(item.message_id, item));
+  if (item.message_id != null) {
+    const opener = openPostButton(item.message_id, item);
+    hits?.push({item, opener});
+    meta.append(opener);
+  }
   if (Array.isArray(item.excerpt)) {
     const [before, match, after] = item.excerpt;
     const body = el("p", before);

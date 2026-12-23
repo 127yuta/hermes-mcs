@@ -402,6 +402,7 @@
      "showPanelStart",
      "showView",
      "stopPostLookup",
+     "syncSearchSteps",
      "wideRail"
     ],
     "ops.js": [
@@ -503,6 +504,7 @@
     "stopPostLookup",
     "stopPostSearch",
     "syncSearchEmpty",
+    "syncSearchSteps",
     "tabFadeWidth",
     "tabFades",
     "unfetchedValues",

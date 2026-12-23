@@ -996,13 +996,15 @@ function closeDetail() {
   $("detail-content").replaceChildren();
   if (hadFocus) restoreFocus(state.detailOpener, $("timeline-panel"));
   state.detailOpener = null;
+  syncSearchSteps();
 }
 // The reader closing the detail (its close button, Esc), as opposed to the program closing it (a screen
 // change, a scope change): a screen that opened the detail from a place it can return to left the way
 // back in state.detailReturn when it opened it, and it is taken once.
 function closeDetailByReader() {
-  const back = state.detailReturn;
+  const back = state.detailReturn, opener = state.detailOpener;
   closeDetail();
+  if (opener && state.search?.list.contains(opener)) opener.scrollIntoView({block: "nearest", inline: "nearest"});
   back?.();
 }
 function openItemPanel(node, opener = null) {
@@ -1014,6 +1016,7 @@ function openItemPanel(node, opener = null) {
   $("detail-content").replaceChildren(node);
   detail.scrollTop = 0;
   syncDetail();
+  syncSearchSteps();
   $("close-detail").focus({preventScroll: true});
   return state.detailRequest;
 }
@@ -1844,7 +1847,8 @@ function searchMark(node, hit) {
 function focusSearchTarget(target) {
   target.tabIndex = -1;
   target.focus({preventScroll: true});
-  target.scrollIntoView({block: "center"});
+  // Keep the result in the left column in view when the page itself scrolls.
+  target.scrollIntoView({block: "center", inline: "nearest", container: "nearest"});
 }
 function postBody(row) {
   // A complete post with no text (a file-only post) has no body; only an incomplete one is 未取得.

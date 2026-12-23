@@ -259,6 +259,11 @@
           <button id="close-detail" class="text-button" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>閉じる</button>
         </div>
         <div id="detail-content"></div>
+        <div id="detail-hits" role="group" aria-label="表示中の検索結果を移動（本文・添付）" hidden>
+          <button id="hit-previous" type="button" class="text-button" aria-label="前の検索結果へ" aria-keyshortcuts="ArrowLeft" title="前の検索結果へ（←）"><svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>前へ</button>
+          <span id="hit-position" role="status"></span>
+          <button id="hit-next" type="button" class="text-button" aria-label="次の検索結果へ" aria-keyshortcuts="ArrowRight" title="次の検索結果へ（→）">次へ<svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg></button>
+        </div>
       </aside>
     </div>
   </div>
