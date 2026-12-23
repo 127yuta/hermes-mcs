@@ -59,6 +59,7 @@ TABLES = {
     "external_visits": Table(MUTABLE_ROOT, audit="audited as external_visit.*",
                              allow=("mutable_root.updated_at",), note=_NO_UPDATED_AT),
     "homecare_settings": Table(MUTABLE_ROOT, audit="audited as settings.update"),
+    "documents": Table(MUTABLE_ROOT, audit="audited as document.*"),
     # Written once; immutable or constrained by triggers.
     "output_events": Table(APPEND_ONLY),
     "output_event_chain": Table(APPEND_ONLY),
@@ -118,6 +119,8 @@ TABLES = {
     "notification_sync_state": Table(PROJECTION),
     # Answered create requests kept for a day so a resent form returns the same answer.
     "write_requests": Table(PROJECTION),
+    # One generation run's evidence IDs and versions, without text; ended runs are deleted after 30 days.
+    "document_sessions": Table(PROJECTION),
 }
 
 # The core's part of the backup inventory: table -> the core migration that introduced it.
@@ -141,7 +144,7 @@ BACKUP_TABLES = {
 # Moving a table from here to BACKUP_TABLES makes backup_evidence refuse every inventory saved while the
 # table existed uncounted, unless that older shape is added to its _HOMECARE_ORIGINAL_TABLES.
 BACKUP_UNCOUNTED = frozenset({
-    "developer_links", "developer_sessions",
+    "developer_links", "developer_sessions", "document_sessions", "documents",
     "external_visits", "facility_contacts", "facility_locations", "facility_units", "followup_item_marks",
     "homecare_settings", "mcs_chart_reviews", "mcs_patient_channels", "monthly_review_marks", "notice_acks",
     "notification_sync_state", "organization_contacts", "organizations", "output_event_chain",

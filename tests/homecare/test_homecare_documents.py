@@ -1,0 +1,319 @@
+"""文書の下書きの保存（documents B02, #1104）。合成の職種モジュールと一時台帳だけを使う。"""
+import json
+
+import pytest
+
+import homecare_documents as documents
+import homecare_links as links
+import homecare_organizations as organizations
+import homecare_records as records
+import homecare_store
+import homecare_visits as visits
+from homecare_document_context import ContextRequest, Recipient
+from homecare_document_contract import ContractError, Field, Schema
+from homecare_modules import Module, Registry
+from homecare_store import Conflict
+
+TODAY = "2026-06-15"
+NOTE = Schema("nursing.note", 1, "manual",
+              (Field("visit_day", "date", generation="rule"), Field("memo", "multiline", max_length=200_000),
+               Field("tasks", "lines", required=False), Field("count", "integer", required=False),
+               Field("agreed", "boolean", required=False)),
+              subjects=("patient", "encounter", "period"))
+LETTER = Schema("nursing.letter", 1, "manual",
+                (Field("visit_day", "date", generation="rule"), Field("memo", "multiline"),
+                 Field("private_note", "multiline", required=False)),
+                subjects=("patient", "encounter"),
+                audiences={"physician": ("memo", "visit_day"), "caremanager": ("memo",)})
+NURSING = Module("nursing", "合成職種", qualifications={"nursing.nurse": "合成看護職"},
+                 visit_kinds={"nursing.visit": "合成の訪問"}, documents=(NOTE, LETTER))
+REGISTRY = Registry([NURSING])
+
+
+@pytest.fixture
+def world(tmp_path):
+    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+    actor = records.create(db, "staff", {"name": "合成 職員", "qualifications": ["nursing.nurse"]},
+                           actor=None, registry=REGISTRY)["staff_id"]
+    yield db, actor, new_patient(db, actor, "合成 花子")
+    db.close()
+
+
+def new_patient(db, actor, name):
+    return records.create(db, "patient", {"name": name, "phone": "0"}, actor=actor, registry=REGISTRY)["patient_id"]
+
+
+def new_visit(db, actor, pid):
+    return visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "nursing.visit",
+                                        "visit_date": "2026-06-10", "start_time": "10:00"}, actor=actor)["visit_id"]
+
+
+def new_recipient(db, actor, pid, relation, org=None):
+    """患者と関係で結んだ事業所。org を渡すと、同じ事業所を別の関係でも結ぶ。"""
+    if org is None:
+        org = organizations.create(db, {"name": "合成 医院", "kind": "medical"}, actor=actor)["organization_id"]
+    with homecare_store.transaction(db):
+        organizations.link_tx(db, {"patient_id": pid, "organization_id": org, "relation": relation,
+                                   "started_on": "2026-01-01"}, actor=actor)
+    return org
+
+
+def open_draft(db, actor, pid, *, registry=REGISTRY, allowed=None, **values):
+    request = ContextRequest(**({"patient_id": pid, "kind": "nursing.note", "version": 1} | values))
+    with homecare_store.transaction(db):
+        return documents.open_draft_tx(db, registry, request, actor=actor, allowed=allowed, today=TODAY)
+
+
+def save(db, actor, document, values, *, version=None, registry=REGISTRY, allowed=None):
+    with homecare_store.transaction(db):
+        return documents.save_draft_tx(db, registry, document["document_id"], values, actor=actor, allowed=allowed,
+                                       expected_version=document["version"] if version is None else version)
+
+
+def reject(fn, code):
+    with pytest.raises(ContractError) as err:
+        fn()
+    assert err.value.code == code, f"{err.value.code} != {code}"
+
+
+def count(db):
+    return db.execute("SELECT count(*) FROM documents").fetchone()[0]
+
+
+def set_status(db, document, status):
+    confirmed = 0 if status in ("draft", "discarded") else 1
+    db.execute("UPDATE documents SET status=?,confirmed_version=?,draft_json=CASE WHEN ?='confirmed' THEN NULL "
+               "ELSE '{}' END WHERE document_id=?", (status, confirmed, status, document["document_id"]))
+
+
+# ---- 開く ----
+
+def test_a_visit_document_is_opened_once(world):
+    db, actor, pid = world
+    visit = new_visit(db, actor, pid)
+    first = open_draft(db, actor, pid, visit_id=visit)
+    assert (first["status"], first["version"], first["values"], first["generated"], first["problems"]) == (
+        "draft", 1, {}, False, [])
+    assert (first["patient_id"], first["visit_id"], first["period"], first["recipient"]) == (pid, visit, None, None)
+    assert first["items"] == ["visit_day", "memo", "tasks", "count", "agreed"]
+    assert open_draft(db, actor, pid, visit_id=visit) == first
+    set_status(db, first, "confirmed")
+    assert open_draft(db, actor, pid, visit_id=visit)["document_id"] == first["document_id"]
+    assert count(db) == 1
+
+
+def test_a_discarded_visit_document_makes_room_for_a_new_one(world):
+    db, actor, pid = world
+    visit = new_visit(db, actor, pid)
+    first = open_draft(db, actor, pid, visit_id=visit)
+    set_status(db, first, "discarded")
+    assert open_draft(db, actor, pid, visit_id=visit)["document_id"] != first["document_id"]
+
+
+def test_a_period_document_is_opened_once_per_period(world):
+    db, actor, pid = world
+    june = open_draft(db, actor, pid, period=("2026-06-01", "2026-06-30"))
+    assert june["period"] == ["2026-06-01", "2026-06-30"]
+    assert open_draft(db, actor, pid, period=("2026-06-01", "2026-06-30")) == june
+    assert open_draft(db, actor, pid, period=("2026-07-01", "2026-07-31"))["document_id"] != june["document_id"]
+
+
+def test_a_document_without_visit_or_period_has_one_draft_at_a_time(world):
+    db, actor, pid = world
+    first = open_draft(db, actor, pid)
+    assert open_draft(db, actor, pid) == first
+    set_status(db, first, "confirmed")
+    second = open_draft(db, actor, pid)
+    assert second["document_id"] != first["document_id"] and count(db) == 2
+
+
+def test_a_refused_context_keeps_its_own_code_and_writes_nothing(world):
+    db, actor, pid = world
+    foreign = new_visit(db, actor, new_patient(db, actor, "合成 次郎"))
+    reject(lambda: open_draft(db, actor, pid, visit_id=foreign), "visit_other_patient")
+    reject(lambda: open_draft(db, actor, pid, allowed={11}), "project_not_allowed")
+    reject(lambda: open_draft(db, 9999, pid), "unknown_actor")
+    db.execute("UPDATE staff SET active=0 WHERE staff_id=?", (actor,))
+    reject(lambda: open_draft(db, actor, pid), "unknown_actor")
+    assert count(db) == 0
+
+
+def test_a_recipient_is_taken_only_as_the_kind_declares(world):
+    db, actor, pid = world
+    physician, nurse = new_recipient(db, actor, pid, "physician"), new_recipient(db, actor, pid, "nursing")
+    letter = {"kind": "nursing.letter"}
+    reject(lambda: open_draft(db, actor, pid, recipient=Recipient(physician, relation="physician")), "unsupported_context")
+    reject(lambda: open_draft(db, actor, pid, **letter), "recipient_required")
+    reject(lambda: open_draft(db, actor, pid, recipient=Recipient(physician), **letter), "recipient_relation_required")
+    reject(lambda: open_draft(db, actor, pid, recipient=Recipient(nurse, relation="nursing"), **letter),
+           "recipient_not_allowed")
+    assert count(db) == 0
+
+
+def test_a_document_holds_only_the_items_of_its_recipients_relation(world):
+    db, actor, pid = world
+    physician, manager = new_recipient(db, actor, pid, "physician"), new_recipient(db, actor, pid, "caremanager")
+    to_physician = open_draft(db, actor, pid, kind="nursing.letter", recipient=Recipient(physician, relation="physician"))
+    assert to_physician["items"] == ["visit_day", "memo"]  # スキーマの順
+    assert to_physician["recipient"] == {"organization_id": physician, "contact_id": None, "relation": "physician"}
+    to_manager = open_draft(db, actor, pid, kind="nursing.letter", recipient=Recipient(manager, relation="caremanager"))
+    assert to_manager["items"] == ["memo"] and to_manager["document_id"] != to_physician["document_id"]
+    reject(lambda: save(db, actor, to_physician, {"private_note": "合成"}), "item_not_allowed")
+
+
+def test_one_organization_in_two_relations_holds_a_document_per_relation(world):
+    """同じ事業所が2つの関係で結ばれていても、文書と項目の組は関係ごとに分かれる。"""
+    db, actor, pid = world
+    org = new_recipient(db, actor, pid, "physician")
+    new_recipient(db, actor, pid, "caremanager", org)
+
+    def letter(relation, subject):
+        return open_draft(db, actor, pid, kind="nursing.letter", recipient=Recipient(org, relation=relation), **subject)
+
+    for subject in ({}, {"visit_id": new_visit(db, actor, pid)}):
+        to_physician, to_manager = letter("physician", subject), letter("caremanager", subject)
+        assert to_physician["document_id"] != to_manager["document_id"]
+        assert (to_physician["items"], to_manager["items"]) == (["visit_day", "memo"], ["memo"])
+        assert letter("caremanager", subject) == to_manager
+    assert count(db) == 4
+    created = [json.loads(row[0])["relation"] for row in db.execute(
+        "SELECT after_json FROM audit_events WHERE kind='document.create' ORDER BY event_id")]
+    assert created == ["physician", "caremanager"] * 2
+
+
+def test_a_disabled_modules_document_is_read_but_not_written(world):
+    db, actor, pid = world
+    draft = open_draft(db, actor, pid)
+    disabled = Registry([Module("clinic", "合成の別職種")], bundled=[NURSING])
+    with pytest.raises(ValueError, match="module_disabled"):
+        open_draft(db, actor, pid, registry=disabled)
+    with pytest.raises(ValueError, match="module_disabled"):
+        save(db, actor, draft, {"memo": "合成"}, registry=disabled)
+    assert documents.get(db, disabled, draft["document_id"])["document_id"] == draft["document_id"]
+
+
+# ---- 保存 ----
+
+def test_saving_replaces_only_the_given_items(world):
+    db, actor, pid = world
+    draft = save(db, actor, open_draft(db, actor, pid), {"memo": "合成の所見", "count": 0, "agreed": False})
+    assert draft["version"] == 2 and draft["values"] == {"memo": "合成の所見", "count": 0, "agreed": False}
+    draft = save(db, actor, draft, {"tasks": ["合成の作業"]})
+    assert draft["version"] == 3
+    assert draft["values"] == {"memo": "合成の所見", "count": 0, "agreed": False, "tasks": ["合成の作業"]}
+    assert documents.get(db, REGISTRY, draft["document_id"]) == draft
+
+
+def test_empty_values_are_removed_from_the_draft(world):
+    db, actor, pid = world
+    draft = save(db, actor, open_draft(db, actor, pid), {"memo": "合成", "count": 3, "tasks": ["合成"]})
+    assert save(db, actor, draft, {"memo": " \n", "count": None, "tasks": []})["values"] == {}
+
+
+def test_a_stale_or_missing_version_is_refused(world):
+    db, actor, pid = world
+    draft = open_draft(db, actor, pid)
+    for version in (2, "1", True):
+        with pytest.raises(Conflict, match="version_conflict"):
+            save(db, actor, draft, {"memo": "合成"}, version=version)
+    assert documents.get(db, REGISTRY, draft["document_id"]) == draft
+
+
+@pytest.mark.parametrize("values,code", [
+    ({"visit_day": "2026-06-10"}, "locked_item"), ({"visit_day": None}, "locked_item"),
+    ({"unknown": "合成"}, "unknown_item"), ({"count": "3"}, "invalid_instance"),
+    ({"memo": "\ud800"}, "invalid_instance"), ({"count": 10 ** 5000}, "invalid_instance"),
+])
+def test_an_item_a_person_may_not_write_is_refused(world, values, code):
+    db, actor, pid = world
+    draft = open_draft(db, actor, pid)
+    reject(lambda: save(db, actor, draft, {"memo": "合成", **values}), code)
+    assert documents.get(db, REGISTRY, draft["document_id"]) == draft
+
+
+def test_an_unknown_item_name_is_not_echoed(world):
+    db, actor, pid = world
+    draft = open_draft(db, actor, pid)
+    with pytest.raises(ContractError) as err:
+        save(db, actor, draft, {"SYNTHETICNAME": "合成"})
+    assert "SYNTHETICNAME" not in str(err.value)
+
+
+def test_values_must_be_a_dict(world):
+    db, actor, pid = world
+    draft = open_draft(db, actor, pid)
+    with pytest.raises(records.InvalidFields) as err:
+        save(db, actor, draft, ["memo"])
+    assert err.value.fields == ["values"]
+
+
+def test_a_draft_over_the_size_limit_is_refused(world):
+    db, actor, pid = world
+    draft = open_draft(db, actor, pid)
+    reject(lambda: save(db, actor, draft, {"memo": "x" * documents.MAX_DRAFT_CHARS}), "document_too_large")
+    assert documents.get(db, REGISTRY, draft["document_id"]) == draft
+
+
+@pytest.mark.parametrize("status", ["confirmed", "discarded"])
+def test_only_an_open_draft_is_editable(world, status):
+    db, actor, pid = world
+    draft = open_draft(db, actor, pid)
+    set_status(db, draft, status)
+    with pytest.raises(Conflict, match="document_not_editable"):
+        save(db, actor, draft, {"memo": "合成"})
+
+
+def test_the_audit_names_items_without_their_values(world):
+    db, actor, pid = world
+    save(db, actor, open_draft(db, actor, pid), {"tasks": ["SYNTHETICTASK"], "memo": "SYNTHETICMEMO"})
+    events = [tuple(row) for row in db.execute(
+        "SELECT kind,before_json,after_json FROM audit_events WHERE kind GLOB 'document.*' ORDER BY event_id")]
+    assert [event[0] for event in events] == ["document.create", "document.save"]
+    assert events[1][2] == '{"items": ["memo", "tasks"], "version": 2}'
+    assert "SYNTHETIC" not in str(events)
+    assert "SYNTHETICMEMO" in db.execute("SELECT draft_json FROM documents").fetchone()[0]
+
+
+# ---- 範囲・一覧・transaction ----
+
+def test_a_restricted_launch_reaches_only_its_patients_documents(world):
+    db, actor, pid = world
+    draft = open_draft(db, actor, pid)
+    links.link(db, pid, 11, actor=actor, reason="合成")
+    assert documents.get(db, REGISTRY, draft["document_id"], allowed={11})["patient_id"] == pid
+    for refused in (lambda: documents.get(db, REGISTRY, draft["document_id"], allowed={12}),
+                    lambda: documents.of_patient(db, pid, allowed={12}),
+                    lambda: save(db, actor, draft, {"memo": "合成"}, allowed={12})):
+        with pytest.raises(ValueError, match="project_not_allowed"):
+            refused()
+
+
+def test_the_patients_list_has_no_text(world):
+    db, actor, pid = world
+    first = open_draft(db, actor, pid)
+    second = save(db, actor, open_draft(db, actor, pid, visit_id=new_visit(db, actor, pid)), {"memo": "合成"})
+    open_draft(db, actor, new_patient(db, actor, "合成 次郎"))
+    listed = documents.of_patient(db, pid)
+    assert [row["document_id"] for row in listed] == [second["document_id"], first["document_id"]]
+    assert not {"values", "evidence", "problems", "items"} & set(listed[0])
+    assert listed[0] == {key: second[key] for key in listed[0]}
+
+
+def test_a_missing_document_is_not_found(world):
+    db, _actor, _pid = world
+    for document_id in (9999, None, "1", True):
+        with pytest.raises(ValueError, match="not_found"):
+            documents.get(db, REGISTRY, document_id)
+
+
+def test_writes_need_a_transaction(world):
+    db, actor, pid = world
+    draft = open_draft(db, actor, pid)
+    held = documents.row(db, draft["document_id"])
+    with pytest.raises(RuntimeError):
+        documents.open_draft_tx(db, REGISTRY, ContextRequest(pid, "nursing.note", 1), actor=actor)
+    with pytest.raises(RuntimeError):
+        documents.save_draft_tx(db, REGISTRY, draft["document_id"], {"memo": "合成"}, expected_version=1, actor=actor)
+    with pytest.raises(RuntimeError):
+        documents.apply_generation_tx(db, REGISTRY, held, {}, None, {}, actor=actor, now=1.0)
+    assert documents.get(db, REGISTRY, draft["document_id"]) == draft

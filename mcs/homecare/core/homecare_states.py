@@ -9,7 +9,11 @@
 VISIT = {"planned": frozenset({"done", "cancelled"}), "done": frozenset({"planned", "cancelled"}),
          "cancelled": frozenset({"planned", "done"})}
 SUGGESTION = {"pending": frozenset({"adopted", "rejected"}), "adopted": frozenset(), "rejected": frozenset()}
-CORE = {"core.visit": VISIT, "core.suggestion": SUGGESTION}
+# 文書は確定すると下書きへ戻らない。直すときは確定版を残したまま訂正（correcting）に入り、新しい版として確定する。
+# 取り下げ（discarded）は一度も確定していない下書きだけで、元へは戻さない。
+DOCUMENT = {"draft": frozenset({"confirmed", "discarded"}), "confirmed": frozenset({"correcting"}),
+            "correcting": frozenset({"confirmed"}), "discarded": frozenset()}
+CORE = {"core.visit": VISIT, "core.suggestion": SUGGESTION, "core.document": DOCUMENT}
 
 
 def well_formed(table) -> bool:

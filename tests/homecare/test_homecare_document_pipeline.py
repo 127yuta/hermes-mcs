@@ -1,0 +1,533 @@
+"""文書の生成の流れ（documents B02, #1104）。合成の職種の作り手と一時台帳だけを使い、時刻は固定する。"""
+import dataclasses
+import json
+from types import SimpleNamespace
+
+import pytest
+
+import homecare_document_context as context
+import homecare_document_pipeline as pipeline
+import homecare_documents as documents
+import homecare_organizations as organizations
+import homecare_records as records
+import homecare_store
+import homecare_visits as visits
+from homecare_document_context import CORE_VISIT, ContextRequest, Recipient
+from homecare_document_contract import ContractError, Field, Schema
+from homecare_modules import Module, Registry
+from homecare_store import Conflict
+
+NOW = 1_780_000_000.0
+DAY = 24 * 3600
+TODAY = "2026-06-15"
+NOTE = Schema("nursing.note", 1, "manual",
+              (Field("visit_day", "date", generation="rule"),
+               Field("tasks", "lines", required=False, generation="rule"),
+               Field("memo", "multiline"), Field("count", "integer", required=False),
+               Field("assessment", "multiline", required=False, generation="llm_candidate")),
+              subjects=("patient", "encounter"))
+LETTER = Schema("nursing.letter", 1, "manual",
+                (Field("visit_day", "date", generation="rule"), Field("memo", "multiline"),
+                 Field("assessment", "multiline", required=False)),
+                audiences={"caremanager": ("memo",)})
+
+
+def collect(db, reading):
+    """訪問の日付を読み、日付と所見の根拠として固定する。提供先のある文書では何も読まない。"""
+    if reading.visit_id is None:
+        return {"day": "2026-06-10"}
+    found = db.execute("SELECT visit_date FROM visits WHERE visit_id=?", (reading.visit_id,)).fetchone()
+    reading.pin(CORE_VISIT, reading.visit_id, items=("visit_day", "assessment"))
+    return {"day": found["visit_date"]}
+
+
+def compose(materials, items):
+    return {"visit_day": materials["day"]}
+
+
+def registry_with(**steps):
+    drafter = pipeline.Drafter(**({"sources": (CORE_VISIT,), "collect": collect, "compose": compose} | steps))
+    kinds = ("nursing.note", "nursing.letter")
+    return Registry([Module("nursing", "合成職種", qualifications={"nursing.nurse": "合成看護職"},
+                            visit_kinds={"nursing.visit": "合成の訪問"}, documents=(NOTE, LETTER),
+                            drafters={kind: "合成の下書き" for kind in kinds},
+                            api=SimpleNamespace(DRAFTERS={kind: drafter for kind in kinds}))])
+
+
+REGISTRY = registry_with()
+
+
+@pytest.fixture
+def world(tmp_path):
+    """台帳・職員・訪問の行・その訪問の文書（空の下書き）。"""
+    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+    actor = records.create(db, "staff", {"name": "合成 職員", "qualifications": ["nursing.nurse"]},
+                           actor=None, registry=REGISTRY)["staff_id"]
+    pid = records.create(db, "patient", {"name": "合成 花子", "phone": "0"}, actor=actor, registry=REGISTRY)["patient_id"]
+    visit = visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "nursing.visit",
+                                         "visit_date": "2026-06-10", "start_time": "10:00"}, actor=actor)
+    with homecare_store.transaction(db):
+        draft = documents.open_draft_tx(db, REGISTRY, ContextRequest(pid, "nursing.note", 1, visit_id=visit["visit_id"]),
+                                        actor=actor)
+    yield db, actor, visit, draft["document_id"]
+    db.close()
+
+
+def reject(fn, code):
+    with pytest.raises(ContractError) as err:
+        fn()
+    assert err.value.code == code, f"{err.value.code} != {code}"
+
+
+def get(db, document_id):
+    return documents.get(db, REGISTRY, document_id)
+
+
+def save(db, actor, document_id, values):
+    with homecare_store.transaction(db):
+        return documents.save_draft_tx(db, REGISTRY, document_id, values, actor=actor,
+                                       expected_version=documents.row(db, document_id)["version"])
+
+
+def begin(db, actor, document_id, *, registry=REGISTRY, now=NOW, **kwargs):
+    return pipeline.begin(db, registry, document_id, actor=actor, now=now, **kwargs)
+
+
+def finish(db, actor, job, values=None, *, registry=REGISTRY, now=NOW + 60, **kwargs):
+    return pipeline.finish(db, registry, job.session_id, {"visit_day": "2026-06-10"} if values is None else values,
+                           actor=actor, now=now, **kwargs)
+
+
+def generate(db, actor, document_id, *, now=NOW, **steps):
+    return pipeline.generate(db, registry_with(**steps), document_id, actor=actor, now=now)
+
+
+def states(db):
+    return [row[0] for row in db.execute("SELECT state FROM document_sessions ORDER BY rowid")]
+
+
+def correct(db, actor, visit):
+    return visits.update(db, REGISTRY, visit["visit_id"], {"note": "合成の訂正"}, expected_version=visit["version"],
+                         actor=actor)
+
+
+def new_staff(db, actor):
+    return records.create(db, "staff", {"name": "合成 別職員"}, actor=actor, registry=REGISTRY)["staff_id"]
+
+
+def manager_letter(db, actor, visit):
+    """ケアマネジャー宛の文書。持てる項目は memo だけ。"""
+    pid = visit["patient_id"]
+    org = organizations.create(db, {"name": "合成 居宅", "kind": "medical"}, actor=actor)["organization_id"]
+    with homecare_store.transaction(db):
+        organizations.link_tx(db, {"patient_id": pid, "organization_id": org, "relation": "caremanager",
+                                   "started_on": "2026-01-01"}, actor=actor)
+        return documents.open_draft_tx(
+            db, REGISTRY, ContextRequest(pid, "nursing.letter", 1, recipient=Recipient(org, relation="caremanager")),
+            actor=actor, today=TODAY)["document_id"]
+
+
+# ---- 生成と下書き ----
+
+def test_generation_fills_rule_items_and_keeps_what_a_person_wrote(world):
+    db, actor, visit, document_id = world
+    save(db, actor, document_id, {"memo": "合成の所見"})
+    result = generate(db, actor, document_id)
+    document = result["document"]
+    assert document["values"] == {"visit_day": "2026-06-10", "memo": "合成の所見"}
+    assert document["version"] == 3 and document["generated"] and document["problems"] == []
+    refs = [["core.visit", visit["visit_id"]]]
+    assert document["evidence"] == {"visit_day": refs, "assessment": refs}
+    assert (result["candidates"], result["dropped"], result["candidate_state"]) == ({}, {}, "none")
+    assert get(db, document_id) == document
+    stored = db.execute("SELECT state,ended_at,binding_json FROM document_sessions").fetchone()
+    assert (stored["state"], stored["ended_at"]) == ("closed", NOW)
+    session, _evidence = documents.load_binding(documents.row(db, document_id)["binding_json"])
+    assert stored["binding_json"] == documents.row(db, document_id)["binding_json"]
+    assert [(pin.source, pin.row_id, pin.version) for pin in session.pins] == [("core.visit", visit["visit_id"], 1)]
+    assert session.closed_at == NOW and session.output_digest == context.digest_output({"visit_day": "2026-06-10"})
+    event = db.execute("SELECT after_json FROM audit_events WHERE kind='document.generate'").fetchone()[0]
+    assert json.loads(event) == {"session_id": session.session_id, "version": 3, "items": ["visit_day"], "pins": 1}
+
+
+def test_a_rule_item_the_drafter_no_longer_returns_is_removed(world):
+    db, actor, _visit, document_id = world
+    generate(db, actor, document_id, compose=lambda materials, items: {"visit_day": "2026-06-10", "tasks": ["合成"]})
+    document = generate(db, actor, document_id, compose=lambda materials, items: {"tasks": ["合成2"], "visit_day": ""})
+    assert document["document"]["values"] == {"tasks": ["合成2"]}
+
+
+def test_a_generated_draft_outlives_its_session_until_the_evidence_changes(world):
+    """生成の期限（8時間以内）を過ぎた翌日でも、根拠が同じなら問題は出ない。NOW は実時計より前に固定してある。"""
+    db, actor, visit, document_id = world
+    generate(db, actor, document_id)
+    save(db, actor, document_id, {"memo": "翌日の追記"})
+    session, _evidence = documents.load_binding(documents.row(db, document_id)["binding_json"])
+    assert "session_expired" in context.inspect_session(db, session, [CORE_VISIT], now=NOW + DAY)
+    assert get(db, document_id)["problems"] == []
+    correct(db, actor, visit)
+    assert get(db, document_id)["problems"] == ["evidence_corrected"]
+    document = generate(db, actor, document_id, now=NOW + DAY)["document"]
+    assert document["problems"] == []
+    assert document["values"] == {"visit_day": "2026-06-10", "memo": "翌日の追記"}
+
+
+def test_reading_does_not_depend_on_the_staff_member_who_generated_it(world):
+    db, actor, _visit, document_id = world
+    generate(db, actor, document_id)
+    db.execute("UPDATE staff SET active=0 WHERE staff_id=?", (actor,))
+    assert get(db, document_id)["problems"] == []
+    row = documents.row(db, document_id)
+    assert documents.binding_problems(db, REGISTRY, row, actor=actor) == ["unknown_actor"]
+
+
+# ---- 重複・取消し・期限 ----
+
+def test_a_second_start_is_refused_while_one_is_running(world):
+    db, actor, _visit, document_id = world
+    job = begin(db, actor, document_id)
+    with pytest.raises(Conflict, match="generation_running"):
+        begin(db, actor, document_id)
+    assert states(db) == ["running"]
+    assert finish(db, actor, job)["document"]["values"] == {"visit_day": "2026-06-10"}
+
+
+def test_a_start_that_loses_the_race_while_collecting_is_refused(world):
+    """読取りの後に別の生成が始まっていれば、保存の時点で拒む。"""
+    db, actor, _visit, document_id = world
+    path = db.execute("PRAGMA database_list").fetchone()["file"]
+
+    def racing(own, reading):
+        other = homecare_store.connect(path, REGISTRY.modules)
+        try:
+            begin(other, actor, document_id)
+        finally:
+            other.close()
+        return collect(own, reading)
+
+    with pytest.raises(Conflict, match="generation_running"):
+        begin(db, actor, document_id, registry=registry_with(collect=racing))
+    assert states(db) == ["running"]
+
+
+def test_a_cancelled_generations_result_is_discarded(world):
+    db, actor, _visit, document_id = world
+    before = get(db, document_id)
+    job = begin(db, actor, document_id)
+    assert pipeline.cancel(db, job.session_id, actor=actor, now=NOW + 10) == "cancelled"
+    reject(lambda: finish(db, actor, job), "generation_cancelled")
+    assert states(db) == ["cancelled"] and get(db, document_id) == before
+
+
+def test_cancelling_a_finished_generation_changes_nothing(world):
+    db, actor, _visit, document_id = world
+    job = begin(db, actor, document_id)
+    finish(db, actor, job)
+    assert pipeline.cancel(db, job.session_id, actor=actor) == "closed"
+    reject(lambda: finish(db, actor, job), "session_closed")
+    assert states(db) == ["closed"]
+
+
+def test_a_late_result_is_refused_and_the_next_start_passes(world):
+    db, actor, _visit, document_id = world
+    before = get(db, document_id)
+    job = begin(db, actor, document_id)
+    late = NOW + pipeline.JOB_TIMEOUT + 1
+    reject(lambda: finish(db, actor, job, now=late), "session_expired")
+    assert states(db) == ["failed"] and get(db, document_id) == before
+    begin(db, actor, document_id, now=late)
+    assert states(db) == ["failed", "running"]
+
+
+def test_an_abandoned_generation_does_not_block_the_next(world):
+    db, actor, _visit, document_id = world
+    old = begin(db, actor, document_id)
+    late = NOW + pipeline.JOB_TIMEOUT + 1
+    new = begin(db, actor, document_id, now=late)
+    assert states(db) == ["failed", "running"]
+    reject(lambda: finish(db, actor, old, now=late), "session_closed")
+    assert finish(db, actor, new, now=late)["document"]["generated"]
+
+
+def test_an_abandoned_generation_of_another_document_is_ended_and_later_deleted(world):
+    """放置された生成は、ほかの文書の開始でも failed になり、保持期間を過ぎると消える。"""
+    db, actor, visit, document_id = world
+    abandoned = pipeline.begin(db, REGISTRY, manager_letter(db, actor, visit), actor=actor, now=NOW, today=TODAY)
+    begin(db, actor, document_id, now=NOW + pipeline.JOB_TIMEOUT + 1)
+    assert states(db) == ["failed", "running"]
+    begin(db, actor, document_id, now=NOW + pipeline.SESSION_RETENTION + 1)
+    kept = [row[0] for row in db.execute("SELECT session_id FROM document_sessions")]
+    assert abandoned.session_id not in kept and states(db) == ["failed", "running"]
+
+
+def test_ended_sessions_are_deleted_after_the_retention(world):
+    db, actor, _visit, document_id = world
+    generate(db, actor, document_id)
+    generate(db, actor, document_id, now=NOW + pipeline.SESSION_RETENTION)
+    assert states(db) == ["closed", "closed"]
+    generate(db, actor, document_id, now=NOW + pipeline.SESSION_RETENTION + 1)
+    assert states(db) == ["closed", "closed"]
+    assert get(db, document_id)["problems"] == []
+
+
+def test_the_timeout_is_capped_by_the_context(world):
+    db, actor, _visit, document_id = world
+    reject(lambda: begin(db, actor, document_id, timeout=context.SESSION_TTL + 1), "invalid_context")
+    assert states(db) == []
+
+
+# ---- 職員・束縛 ----
+
+def test_another_staff_member_may_not_finish_or_cancel(world):
+    db, actor, _visit, document_id = world
+    other = new_staff(db, actor)
+    job = begin(db, actor, document_id)
+    reject(lambda: finish(db, other, job), "session_other_actor")
+    reject(lambda: pipeline.cancel(db, job.session_id, actor=other), "session_other_actor")
+    assert states(db) == ["running"]
+
+
+def test_an_unknown_session_is_refused(world):
+    db, actor, _visit, _document_id = world
+    for session_id in ("0" * 32, None, 1):
+        reject(lambda: pipeline.finish(db, REGISTRY, session_id, {}, actor=actor), "unknown_session")
+        reject(lambda: pipeline.cancel(db, session_id, actor=actor), "unknown_session")
+
+
+def test_evidence_corrected_during_generation_discards_the_result(world):
+    db, actor, visit, document_id = world
+    before = get(db, document_id)
+    job = begin(db, actor, document_id)
+    correct(db, actor, visit)
+    reject(lambda: finish(db, actor, job), "evidence_corrected")
+    assert states(db) == ["stale"] and get(db, document_id) == before
+
+
+def test_a_document_closed_during_generation_discards_the_result(world):
+    db, actor, _visit, document_id = world
+    job = begin(db, actor, document_id)
+    db.execute("UPDATE documents SET status='discarded' WHERE document_id=?", (document_id,))
+    for refused in (lambda: finish(db, actor, job), lambda: begin(db, actor, document_id)):
+        with pytest.raises(Conflict, match="document_not_editable"):
+            refused()
+    assert states(db) == ["stale"] and get(db, document_id)["values"] == {}
+
+
+def test_a_kind_without_a_drafter_is_refused(world):
+    db, actor, _visit, document_id = world
+    without = Registry([Module("nursing", "合成職種", documents=(NOTE, LETTER))])
+    reject(lambda: begin(db, actor, document_id, registry=without), "drafter_unavailable")
+    job = begin(db, actor, document_id)
+    reject(lambda: finish(db, actor, job, registry=without), "drafter_unavailable")
+    assert states(db) == ["stale"]
+    generate(db, actor, document_id)
+    assert get(db, document_id)["problems"] == []
+    assert documents.get(db, without, document_id)["problems"] == ["drafter_unavailable"]
+
+
+# ---- 作り手の失敗 ----
+
+@pytest.mark.parametrize("values", [
+    {"unknown": "合成"}, {"visit_day": "2026-06-10", "memo": "合成"}, {"visit_day": "6月10日"}, ["visit_day"], None,
+])
+def test_values_outside_the_contract_fail_the_generation_only(world, values):
+    """知らない項目・rule でない項目・型違い・dict でない値。"""
+    db, actor, _visit, document_id = world
+    before = get(db, document_id)
+    reject(lambda: generate(db, actor, document_id, compose=lambda materials, items: values), "invalid_generation")
+    assert states(db) == ["failed"] and get(db, document_id) == before
+    save(db, actor, document_id, {"memo": "合成の所見"})
+    assert generate(db, actor, document_id)["document"]["values"] == {"visit_day": "2026-06-10", "memo": "合成の所見"}
+
+
+def test_a_value_outside_the_recipients_items_fails_the_generation(world):
+    db, actor, visit, _document_id = world
+    letter = manager_letter(db, actor, visit)
+
+    def run(registry):
+        return pipeline.generate(db, registry, letter, actor=actor, now=NOW, today=TODAY)
+
+    reject(lambda: run(REGISTRY), "invalid_generation")  # visit_day は組にない
+    assert states(db) == ["failed"]
+    save(db, actor, letter, {"memo": "合成の所見"})
+    assert run(registry_with(compose=lambda materials, items: {}))["document"]["values"] == {"memo": "合成の所見"}
+
+
+def test_a_generation_that_makes_the_draft_too_large_is_refused(world):
+    db, actor, _visit, document_id = world
+    before = get(db, document_id)
+    huge = ["x" * 500] * 250
+    reject(lambda: generate(db, actor, document_id, compose=lambda materials, items: {"tasks": huge}),
+           "document_too_large")
+    assert states(db) == ["failed"] and get(db, document_id) == before
+
+
+def test_a_drafters_exception_fails_the_session_and_is_raised_as_is(world):
+    db, actor, _visit, document_id = world
+    error = LookupError("合成の失敗")
+
+    def broken(materials, items):
+        raise error
+
+    with pytest.raises(LookupError) as raised:
+        generate(db, actor, document_id, compose=broken)
+    assert raised.value is error and states(db) == ["failed"]
+    assert generate(db, actor, document_id)["document"]["generated"]
+
+
+def test_composing_runs_outside_a_transaction(world):
+    db, actor, _visit, document_id = world
+    seen = []
+
+    def watching(materials, items):
+        seen.append((db.in_transaction, items))
+        return compose(materials, items)
+
+    generate(db, actor, document_id, compose=watching)
+    assert seen == [(False, ("visit_day", "tasks", "memo", "count", "assessment"))]
+
+
+# ---- 候補 ----
+
+@pytest.mark.parametrize("error,state", [
+    (pipeline.CandidateUnavailable(), "unavailable"), (OSError(), "unavailable"), (ValueError(), "invalid")])
+def test_rule_values_are_kept_when_candidates_fail(world, error, state):
+    db, actor, _visit, document_id = world
+
+    def failing(materials, items):
+        raise error
+
+    result = generate(db, actor, document_id, candidates=failing)
+    assert (result["candidates"], result["candidate_state"]) == ({}, state)
+    assert result["document"]["values"] == {"visit_day": "2026-06-10"} and states(db) == ["closed"]
+
+
+def test_candidates_that_are_not_a_dict_are_ignored(world):
+    db, actor, _visit, document_id = world
+    result = generate(db, actor, document_id, candidates=lambda materials, items: ["memo"])
+    assert (result["candidates"], result["dropped"], result["candidate_state"]) == ({}, {}, "invalid")
+    assert result["document"]["values"] == {"visit_day": "2026-06-10"}
+
+
+def test_each_unusable_candidate_is_dropped_with_its_reason(world):
+    db, actor, _visit, document_id = world
+    result = generate(db, actor, document_id, candidates=lambda materials, items: {
+        "memo": "合成の候補", "unknown": "合成", "visit_day": "2026-06-11", "count": "3", "assessment": " "})
+    assert result["candidates"] == {"memo": "合成の候補"} and result["candidate_state"] == "ok"
+    assert result["dropped"] == {"unknown": "unknown_item", "visit_day": "not_candidate_item",
+                                 "count": "invalid_value", "assessment": "empty"}
+    assert result["document"]["values"] == {"visit_day": "2026-06-10"}
+
+
+def test_a_candidate_outside_the_recipients_items_is_dropped(world):
+    db, actor, visit, _document_id = world
+    registry = registry_with(compose=lambda materials, items: {},
+                             candidates=lambda materials, items: {"memo": "合成", "assessment": "合成"})
+    result = pipeline.generate(db, registry, manager_letter(db, actor, visit), actor=actor, now=NOW, today=TODAY)
+    assert result["candidates"] == {"memo": "合成"} and result["dropped"] == {"assessment": "item_not_allowed"}
+
+
+def test_an_llm_candidate_needs_pinned_evidence_for_its_item(world):
+    db, actor, visit, document_id = world
+
+    def unpinned(own, reading):
+        reading.pin(CORE_VISIT, visit["visit_id"], items=("visit_day",))
+        return {"day": "2026-06-10"}
+
+    def suggest(materials, items):
+        return {"assessment": "合成の候補"}
+
+    result = generate(db, actor, document_id, collect=unpinned, candidates=suggest)
+    assert result["dropped"] == {"assessment": "no_evidence"} and result["candidate_state"] == "none"
+    assert generate(db, actor, document_id, candidates=suggest)["candidates"] == {"assessment": "合成の候補"}
+
+
+def test_candidates_are_never_stored(world):
+    db, actor, _visit, document_id = world
+    result = generate(db, actor, document_id,
+                      compose=lambda materials, items: {"tasks": ["SYNTHETICRULE"]},
+                      candidates=lambda materials, items: {"memo": "SYNTHETICCANDIDATE", "count": "SYNTHETICCANDIDATE"})
+    assert result["candidates"] == {"memo": "SYNTHETICCANDIDATE"}
+    stored = "\n".join(db.iterdump())
+    assert "SYNTHETICRULE" in stored and "SYNTHETICCANDIDATE" not in stored
+
+
+# ---- 根拠の窓と束縛の保存形式 ----
+
+def test_a_reading_pins_only_declared_sources_and_held_items(world):
+    db, actor, visit, document_id = world
+    undeclared = dataclasses.replace(CORE_VISIT, code="nursing.visit")
+
+    def with_pin(source, items):
+        def reading_step(own, reading):
+            reading.pin(source, visit["visit_id"], items=items)
+        return lambda: begin(db, actor, document_id, registry=registry_with(collect=reading_step))
+
+    reject(with_pin(undeclared, ()), "unknown_evidence_source")
+    reject(with_pin(CORE_VISIT, ("unknown",)), "item_not_allowed")
+    assert states(db) == [] and not db.in_transaction
+
+
+def test_pinning_a_row_twice_keeps_one_reference(world):
+    db, actor, visit, document_id = world
+
+    def twice(own, reading):
+        assert (reading.kind, reading.version, reading.patient_id) == ("nursing.note", 1, visit["patient_id"])
+        for _ in range(2):
+            reading.pin(CORE_VISIT, reading.visit_id, items=("visit_day",))
+        return {"day": "2026-06-10"}
+
+    document = generate(db, actor, document_id, collect=twice)["document"]
+    assert document["evidence"] == {"visit_day": [["core.visit", visit["visit_id"]]]}
+
+
+def stored_binding(db, actor, document_id):
+    generate(db, actor, document_id)
+    return json.loads(documents.row(db, document_id)["binding_json"])
+
+
+def test_a_binding_reads_back_when_fields_are_added_or_have_defaults(world):
+    db, actor, _visit, document_id = world
+    stored = stored_binding(db, actor, document_id)
+    original, evidence = documents.load_binding(json.dumps(stored))
+    assert json.loads(documents.dump_binding(original, evidence)) == stored
+    stored["session"]["added_later"] = 3
+    stored["session"]["pins"][0]["added_later"] = 3
+    assert documents.load_binding(json.dumps(stored)) == (original, evidence)
+    del stored["session"]["output_digest"]
+    assert documents.load_binding(json.dumps(stored))[0] == dataclasses.replace(original, output_digest="")
+
+
+def test_a_binding_keeps_its_period_and_recipient(world):
+    db, actor, visit, _document_id = world
+    pid = visit["patient_id"]
+    session = context.GenerationSession(
+        "s" * 32, actor, pid, "nursing.letter", 1, None, ("2026-06-01", "2026-06-30"),
+        Recipient(1, 2, "caremanager"), (), "", 0, NOW, NOW + 60)
+    session = dataclasses.replace(session, input_digest=context.input_digest(session))
+    assert documents.load_binding(documents.dump_binding(session, {})) == (session, {})
+
+
+def test_a_binding_that_does_not_match_its_digest_is_not_used(world):
+    db, actor, _visit, document_id = world
+    stored = stored_binding(db, actor, document_id)
+    stored["session"]["pins"][0]["version"] += 1
+    broken = json.dumps(stored)
+    for text in (broken, "{", "[]", "{}", '{"session": [], "evidence": {}}', '{"session": {}, "evidence": []}'):
+        reject(lambda: documents.load_binding(text), "invalid_binding")
+    db.execute("UPDATE documents SET binding_json=? WHERE document_id=?", (broken, document_id))
+    document = get(db, document_id)
+    assert document["problems"] == ["invalid_binding"] and document["evidence"] == {}
+    assert generate(db, actor, document_id)["document"]["problems"] == []
+
+
+def test_generation_does_not_join_the_callers_transaction(world):
+    db, actor, _visit, document_id = world
+    with homecare_store.transaction(db):
+        with pytest.raises(RuntimeError):
+            begin(db, actor, document_id)
+    job = begin(db, actor, document_id)
+    with homecare_store.transaction(db):
+        with pytest.raises(RuntimeError):
+            finish(db, actor, job)
+    assert states(db) == ["running"]

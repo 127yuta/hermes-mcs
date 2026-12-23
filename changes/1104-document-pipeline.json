@@ -1,0 +1,25 @@
+{
+  "category": "added",
+  "title": "在宅台帳に文書の下書きを保存する土台を追加",
+  "summary": "画面と操作は変わりません。在宅台帳に、文書の下書き用の表が2つ増えます。今後追加する文書の作成画面が使う土台で、今の画面や定期処理からはまだ使いません。薬局の既存の報告書は、これまでの表と操作のままです。",
+  "upgrade": "台帳は更新後に初めて開くときに自動で移行され、文書の表を2つ足すだけで既存の記録は書き換えません（共通の台帳の migration 0059）。追加の操作は不要です。0059 は一方通行で、前の版へ戻す手段は更新前のバックアップの復元だけです（更新後の書込みは失われます）。",
+  "details": [
+    "下書きを持つdocumentsと、生成1回ごとに読んだ記録のIDと版を持つdocument_sessionsを追加する。推論の候補は保存しない。document_sessionsの終わった行は、開始から30日を過ぎると、次に生成を始めたときに消す。",
+    "文書の項目ごとに、台帳から起こす項目と人が書く項目を分ける。生成をやり直しても、人が書いた項目は変えない。",
+    "提供先のある文書は、相手との関係ごとに宣言した項目だけを持てる。",
+    "生成の間に元の記録が変わったとき、期限（15分）を過ぎたとき、取り消したときは、結果を下書きに入れない。",
+    "監査には文書の用途（ID・期間・提供先との関係）と項目の名前だけを残し、書いた内容は残さない。"
+  ],
+  "refs": [
+    "#1104",
+    "#1098",
+    "mcs/homecare/core/homecare_documents.py",
+    "mcs/homecare/core/homecare_document_pipeline.py",
+    "mcs/homecare/core/homecare_document_contract.py",
+    "mcs/homecare/core/homecare_modules.py",
+    "mcs/homecare/core/homecare_states.py",
+    "mcs/homecare/core/homecare_tables.py",
+    "mcs/homecare/core/migrations/0059_documents.sql",
+    "docs/specs/homecare-document-pipeline.md"
+  ]
+}
