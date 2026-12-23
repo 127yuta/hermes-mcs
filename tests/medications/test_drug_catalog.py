@@ -65,6 +65,22 @@ def test_lookup_by_code_and_unknown(tmp_path):
     assert drug_catalog.lookup(cfg, "999999999") is None
 
 
+def test_listed_product_matches_only_its_own_approved_metadata(tmp_path):
+    cfg = _cfg(tmp_path, _with_products())
+    find, status = drug_catalog.listed_product_matcher(cfg, "架空ブランド 5mg")
+    assert status == "active"
+    assert find("mhlw_medicine", "900000002", "旧名")["unit"] == "錠"
+    assert find("mhlw_material", "900000002", "旧名") is None
+    assert find("mhlw_medicine", "900000001", "架空ブランド 5mg") is None
+    unapproved = _cfg(tmp_path, _with_products(), approved=False)
+    find, status = drug_catalog.listed_product_matcher(unapproved, "5mg")
+    assert status == "unapproved"
+    assert find("mhlw_medicine", "900000002", "旧名") is None
+    assert find("mhlw_medicine", "900000002", "合成 2.5mg") is None
+    assert find("mhlw_medicine", "900000002", "合成 5.0mg") == {
+        "name": "合成 5.0mg", "unit": "", "generic_name": None, "in_master": None}
+
+
 def test_product_without_metadata_keeps_its_official_code(tmp_path):
     cfg = _cfg(tmp_path, _source_document())
     assert [item["code"] for item in drug_catalog.search(cfg, "架空製品")] == ["900000001"]

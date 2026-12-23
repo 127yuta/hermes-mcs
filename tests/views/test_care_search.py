@@ -401,6 +401,47 @@ class SearchReadTest(unittest.TestCase):
         self.assertNotIn("左見本町", str(patients))
         self.assertIn("左見本町", str(self.read("見本町", "group=profiles")))
 
+    def test_prescription_codes_are_searchable_but_not_quoted_in_the_result(self):
+        for query in ("合成薬", "690000001", "ひだり 690000001"):
+            page = self.read(query, "group=prescriptions")
+            self.assertEqual(len(page["items"]), 1)
+            self.assertIn("合成薬A", page["items"][0]["title"])
+            self.assertNotIn("690000001", str(page))
+        self.assertEqual(self.read("690", "group=prescriptions")["items"], [])
+
+    def test_adopted_search_tracks_the_approved_display_not_the_old_name_or_a_partial_dose(self):
+        from medications_testkit import _dictionary, _source_document
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        self.server.homecare = directory / "adopted.db"
+        with closing(kit.connect(self.server.homecare)) as db, db:
+            self.actor = kit.first_staff(db)["staff_id"]
+            db.executemany(
+                "INSERT INTO pharmacy_adopted_drugs(code_system,drug_code,name,adopted_at,adopted_by,removed_at,"
+                "created_at,updated_at) VALUES('mhlw_medicine',?,?,1,?,?,1,1)",
+                [("900000002", "合成の旧名", self.actor, None), ("900000005", "架空錠15mg", self.actor, None),
+                 ("900000001", "外した薬", self.actor, 2)])
+        document = _source_document()
+        document["entries"][1]["products"] = [
+            {"medicine": "900000002", "name": "架空後発錠5mg", "unit": "錠", "form_code": "1"}]
+        dictionary = _dictionary(directory, document)
+        cfg = {"drug_map": {"path": str(directory / "fictional-drug-map.json"), "sha256": dictionary.sha256}}
+        with patch("mcs_util.config_read_state", return_value=(cfg, "read")), \
+                patch("drug_search_file.path", return_value=directory / "not-configured"):
+            for query in ("架空後発", "【般】", "架空ブランド", "５ｍｇ", "架空 5", "900000002", "00002"):
+                page = self.read(query, "group=adopted")
+                self.assertEqual([hit["title"] for hit in page["items"]], ["架空後発錠5mg"], query)
+                self.assertIn("【般】架空5mg錠", page["items"][0]["excerpt"])
+                self.assertNotIn("900000002", str(page))
+                self.assertFalse(page["truncated"])
+            for query in ("合成の旧名", "002", "外した薬", "架空製品", "0.5mg"):
+                self.assertEqual(self.read(query, "group=adopted")["items"], [], query)
+            self.assertEqual(self.read("15mg", "group=adopted")["items"][0]["status"], "unlisted")
+        with patch("mcs_util.config_read_state", return_value=({}, "unreadable")):
+            page = self.read("合成の旧名", "group=adopted")
+            self.assertEqual(page["items"][0]["status"], "recorded")
+            self.assertEqual(page["groups"][0]["problem"], "incomplete")
+            self.assertEqual(self.read("架空後発", "group=adopted")["items"], [])
+
     def test_register_links_identify_the_record_within_its_type_and_authorized_patient(self):
         hits = self.read("照合用", f"group=all&scope=person:{self.left}")["items"]
         self.assertEqual(len(hits), 4)

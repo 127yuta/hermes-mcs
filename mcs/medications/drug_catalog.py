@@ -61,8 +61,8 @@ _CODE_WORD = re.compile(r"[a-z0-9]+")
 _SEP = "\x1f"
 # A digits-only word shorter than this is a strength ("1" of 1mg), never the head of a code.
 _CODE_HEAD_DIGITS = 4
-# (dictionary sha256, search-file path, its signature) -> rows in the default order
-_INDEX: list = [None, ()]
+# (dictionary sha256, search-file path, its signature) -> products in the default order, keyed by code
+_INDEX: list = [None, {}]
 
 
 _NUMBER_BREAK = re.compile(r"(?<=[0-9])[()・\s]+(?=[0-9])")
@@ -98,7 +98,17 @@ class _Row(NamedTuple):
     generic: bool | None
 
 
-def _rows(dictionary) -> tuple:
+def _search_row(product, generic_name=None, *, aliases=(), kana="", codes=(), generic=None):
+    """Use the same number boundaries for a catalog product and a retained name."""
+    name, unit = _search_fold(product.name), _search_fold(product.unit)
+    words = {name, unit, kana, _search_fold(generic_name or ""), *aliases}
+    return _Row(product, generic_name, name, kana,
+                _SEP.join(sorted(_text_key(w) for w in words if w)),
+                frozenset(_decimal(n) for n in _NUMBER.findall(name + _SEP + unit)),
+                codes, generic)
+
+
+def _index(dictionary) -> dict[str, _Row]:
     """Each product once with what a word may match, built once per dictionary and search file."""
     import drug_search_file
     where = drug_search_file.path()
@@ -126,18 +136,12 @@ def _rows(dictionary) -> tuple:
         hint = hints.rows.get(code) if hints is not None else None
         price = hint[0].casefold() if same_edition and hint else ""
         kana = _search_fold(hint[1]) if same_edition and hint else ""
-        name = _search_fold(product.name)
-        unit = _search_fold(product.unit)
-        generic_name = generic_names.get(code)
-        words = texts[code] | {name, unit, kana, _search_fold(generic_name or "")}
-        rows.append(_Row(product, generic_name, name, kana,
-                         _SEP.join(sorted(_text_key(w) for w in words if w)),
-                         frozenset(_decimal(n) for n in _NUMBER.findall(name + _SEP + unit)),
-                         tuple(sorted(codes[code] | ({price} if price else set()))),
-                         hint[2] if hint else None))
+        rows.append(_search_row(product, generic_names.get(code), aliases=texts[code], kana=kana,
+                                codes=tuple(sorted(codes[code] | ({price} if price else set()))),
+                                generic=hint[2] if hint else None))
     rows.sort(key=lambda row: (row.name, row.product.medicine))
     # keyed by the stat of the file actually read: a file replaced meanwhile rebuilds next time
-    result = tuple(rows)
+    result = {row.product.medicine: row for row in rows}
     _INDEX[:] = [key if hints is None else key[:2] + (hints.signature,), result]
     return result
 
@@ -164,7 +168,7 @@ def _with_unit(row, unit):
                         numbers=row.numbers.union(_decimal(n) for n in _NUMBER.findall(folded)))
 
 
-def _matches(row: _Row, words, display_unit=None) -> bool:
+def _matches(row: _Row, words, display_unit=None, *, listed_code="") -> bool:
     """Every word hits: a number by strength or, from four digits, code head; a code word also by code head."""
     if display_unit:
         product = row.product
@@ -173,13 +177,36 @@ def _matches(row: _Row, words, display_unit=None) -> bool:
             row = _with_unit(row, unit)
     for kind, word, key in words:
         coded = ((kind == "code" or kind == "number" and len(word) >= _CODE_HEAD_DIGITS)
-                 and any(code.startswith(word) for code in row.codes))
+                 and (word in listed_code or any(code.startswith(word) for code in row.codes)))
         if kind == "number":
             if key not in row.numbers and not coded:
                 return False
         elif key not in row.text and not coded:
             return False
     return True
+
+
+def listed_product_matcher(cfg, query):
+    """Match the current name of an already listed product without paging through unrelated drugs.
+
+    Only an approved product with the same code system can supply new names, units and aliases.
+    Otherwise search just the listed name and code. Partial codes follow the adopted-drug list.
+    """
+    words = _words(query)
+    dictionary, state = _dictionary(cfg)
+    index = _index(dictionary) if dictionary is not None else {}
+
+    def match(system, code, name):
+        row = index.get(code) if system == CODE_SYSTEM else None
+        known = row is not None
+        if not known:
+            row = _search_row(drug_map.Product(code, name, "", ""))
+        if not _matches(row, words, listed_code=code.casefold()):
+            return None
+        return {"name": row.product.name, "unit": row.product.unit, "generic_name": row.generic_name,
+                "in_master": known if dictionary is not None else None}
+
+    return match, state
 
 
 def _preferred(value) -> tuple[frozenset, dict] | None:
@@ -210,7 +237,7 @@ def _search(cfg, query, limit, preferred, exclude=frozenset(), display_unit=None
     dictionary, state = _dictionary(cfg)
     if dictionary is None:
         return None, [], ranks, state
-    rows = _rows(dictionary)
+    rows = _index(dictionary).values()
     if len(words) == 1 and words[0][0] == "text":
         # A display unit only adds text. Most products retain their dictionary unit.
         key = words[0][2]
@@ -299,7 +326,7 @@ def lookup_names(cfg, names) -> dict:
     if wanted:
         dictionary, _ = _dictionary(cfg)
         if dictionary is not None:
-            for row in _rows(dictionary):
+            for row in _index(dictionary).values():
                 key = exact_name_key(row.product.name)
                 if key in wanted:
                     matches.setdefault(key, []).append(_item(dictionary, row.product, row.generic_name))
@@ -319,7 +346,7 @@ def lookup_many(cfg, codes) -> dict:
     if dictionary is None or not wanted:
         return {}
     return {row.product.medicine: {**_item(dictionary, row.product, row.generic_name), "generic": row.generic}
-            for row in _rows(dictionary) if row.product.medicine in wanted}
+            for row in _index(dictionary).values() if row.product.medicine in wanted}
 
 
 def edition(cfg) -> dict:

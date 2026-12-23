@@ -19,10 +19,33 @@ def providers(search):
 
 
 def _adopted(search):
-    for row in search.rows("SELECT adopted_id,name,drug_code,adopted_at FROM pharmacy_adopted_drugs "
+    import drug_catalog
+    from mcs_util import config_read_state
+
+    match = None
+    query = search.results.query
+    for row in search.rows("SELECT adopted_id,code_system,name,drug_code,adopted_at FROM pharmacy_adopted_drugs "
                            "WHERE removed_at IS NULL ORDER BY adopted_id"):
-        search.results.add("adopted", title=row["name"], text=row["drug_code"], at=row["adopted_at"],
-                           adopted_id=row["adopted_id"])
+        if match is None:
+            # No dictionary read for an empty list, a patient filter or a disabled module.
+            cfg, _ = config_read_state()
+            try:
+                match, state = drug_catalog.listed_product_matcher(cfg, query.text)
+            except ValueError as exc:
+                if str(exc) == "drug_catalog_query":
+                    return
+                raise
+            if state != "active":
+                search.results.problem("adopted", "incomplete")
+        product = match(row["code_system"], row["drug_code"], row["name"])
+        if product is None:
+            continue
+        name = product["name"]
+        text = "　".join(part for part in (product["generic_name"], product["unit"]) if part)
+        score = query.match(name, text, ids=(row["drug_code"],)) or (55, "alias")
+        status = {True: "current", False: "unlisted", None: "recorded"}[product["in_master"]]
+        search.results.keep("adopted", score, title=name, text=text, at=row["adopted_at"],
+                            adopted_id=row["adopted_id"], status=status)
 
 
 def _coverage(search):
@@ -40,19 +63,25 @@ def _prescriptions(search):
     # stored instructions or dosage JSON as a user-facing direction.
     rows = search.patient_rows(
         "pharmacy_prescriptions", "x.prescription_id, x.issued_on, x.institution, x.department, x.prescriber, "
-        "x.note, x.voided_at, l.drug_name, l.drug_code, l.usage, l.comment, l.started_on, l.ended_on",
+        "x.note, x.voided_at, l.drug_name, l.code_system, l.drug_code, l.usage, l.comment, l.started_on, l.ended_on",
         join="LEFT JOIN pharmacy_prescription_lines l USING(prescription_id)",
         order="x.prescription_id DESC,l.position")
     for key, lines in groupby(rows, key=lambda row: row["prescription_id"]):
         entries = list(lines)
         first = entries[0]
         parts = [first[k] for k in ("issued_on", "institution", "department", "prescriber", "note")]
+        # A receipt code can identify a drug but must not appear in an excerpt or match a stray dose digit.
+        codes = set()
         for line in entries:
-            parts.extend(line[k] for k in ("drug_name", "drug_code", "usage", "comment", "started_on", "ended_on"))
+            if line["code_system"] in ("yj", "general_name"):
+                parts.append(line["drug_code"])
+            elif line["drug_code"]:
+                codes.add(line["drug_code"])
+            parts.extend(line[k] for k in ("drug_name", "usage", "comment", "started_on", "ended_on"))
         title = "・".join(dict.fromkeys(row["drug_name"] for row in entries if row["drug_name"]))
         voided = first["voided_at"] is not None
         search.patient_item("prescriptions", first, (title[:78] + "…" if len(title) > 78 else title) or "処方",
-                            *parts, at=first["issued_on"], prescription_id=key, voided=voided)
+                            *parts, ids=codes, at=first["issued_on"], prescription_id=key, voided=voided)
 
 
 def _records(search):

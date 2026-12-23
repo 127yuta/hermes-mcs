@@ -494,6 +494,11 @@ async function checkCareSearch() {
     assert.equal(opened.at(-1)[0], "pharmacy.adopted");
     assert.equal(opened.at(-1)[1].searchTarget.id, drug.adopted_id);
     assert.notEqual(keyOf(drug), keyOf({...drug, adopted_id: 11}));
+    if (run("hc.modules.pharmacy")) {
+      assert.equal(run("searchHitState")({...drug, status: "recorded"}), "採用時の薬名");
+      assert.equal(run("searchHitState")({...drug, status: "unlisted"}), "現在の辞書にない薬");
+      assert.equal(run("searchHitState")({...drug, status: "current"}), undefined);
+    }
     // A fresh read, not the earlier excerpt or its row position, drives the return.
     run("installCareSearch()");
     const top = document.getElementById("open-search-all");

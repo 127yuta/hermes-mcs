@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "全体検索で採用薬を現在の品名や一般名から探せるように修正",
+  "summary": "採用薬は承認済みの辞書にある品名、一般名、別名、規格、単位でも探せます。規格の数字はひとまとまりで照合し、5mgを探したときに15mgや2.5mgだけの薬は出しません。",
+  "upgrade": "更新後にケアボードを開き直してください。辞書の承認や採用薬の登録をやり直す必要はありません。",
+  "details": [
+    "承認済みの辞書を利用できないときは、採用時の薬名とコードから探し、検索できない情報があることを表示します。現在の辞書にない薬には印を付けます。",
+    "採用薬と処方の検索結果にはレセ電番号を載せません。処方をレセ電番号で探すときは番号全体を入力してください。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_search.py",
+    "mcs/medications/drug_catalog.py",
+    "tests/medications/test_drug_catalog.py",
+    "tests/views/test_care_search.py",
+    "docs/guides/LOCAL_CHAT.md",
+    "mcs/views/local_chat/pharmacy.js",
+    "tests/views/local_chat_dom/suites/today_notifications.js"
+  ]
+}
