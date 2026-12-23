@@ -918,26 +918,39 @@ def test_only_a_lasting_stop_of_the_same_provider_takes_the_long_wait(refused_un
         assert not seen and semantic_due_selection._cloud_held_count() == 1
 
 
-def test_an_unowned_lasting_stop_first_ends_a_counted_run_of_unsent_defers(refused_unowned, monkeypatch):
+@pytest.mark.parametrize("preassessed", [False, True])
+def test_an_unowned_lasting_stop_first_ends_a_counted_run_of_unsent_defers(
+        refused_unowned, monkeypatch, preassessed):
     """The hold writes nothing, so a run left in the payload would go on counting after it."""
     led, drain = refused_unowned
-    _refuse_heads(monkeypatch, "lasting_stop")
     head = _job_id(led, _CLOUD_HEADS[0])
 
     def only_head_due():
         with led.db:
             led.db.execute("UPDATE fetch_jobs SET next_try=CASE WHEN job_id=? THEN 0 ELSE ? END",
                            (head, time.time() + 9000))
+
+    if preassessed:
+        # Save the assessment before the lasting stop without creating a cloud-only hold.
+        _refuse_heads(monkeypatch, "daily_wait")
+        only_head_due()
+        assert drain()["job_metrics"][0]["jev_requests"] > 0
+    _refuse_heads(monkeypatch, "lasting_stop")
     payload = runtime.parse_payload(_row(led, head))
     payload[semantic_unsent_defers.PAYLOAD_KEY] = {"key": "synthetic-run", "count": 3}
     with led.db:
         led.db.execute("UPDATE fetch_jobs SET payload=? WHERE job_id=?",
                        (json.dumps(payload, ensure_ascii=False, sort_keys=True), head))
     only_head_due()
-    drain()
+    out = drain()
+    metric, = out["job_metrics"]
+    assert metric["job_id"] == head and (metric["jev_requests"] == 0) == preassessed
+    assert out["send_stops"] == {"monthly_cap": 1}
     row = _row(led, head)
     assert semantic_unsent_defers.PAYLOAD_KEY not in runtime.parse_payload(row)
-    assert row["state"] == "pending" and row["next_try"] == row["updated_at"] + 60
+    # A fresh Jev spend still takes the ordinary hourly backoff, even when clearing the counter.
+    wait = 60 if preassessed else semantic_drain.NOT_SENT_BACKOFF_S
+    assert row["state"] == "pending" and row["attempts"] == 0 and row["next_try"] == row["updated_at"] + wait
     assert semantic_due_selection._cloud_held_count() == 0
     only_head_due()
     before = tuple(_row(led, head))
