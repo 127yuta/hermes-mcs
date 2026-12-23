@@ -61,6 +61,29 @@ class VitalComparison(unittest.TestCase):
         for value in ("20/5", "70/95", "11/12", "120mg", "120", "120/75/60"):
             self.assertFalse(review_vitals(body.replace("120/75", value), {}))
 
+    def test_bounds_signs_and_followup_denials_do_not_prove_an_exact_reading(self):
+        for body in (*(f"体温は{sign}36.5℃。" for sign in ("-", "−", "±", "＋", "≧", "＜", "≤", ">= ", "< = ")),
+                     *("体温は36.5℃。" + tail for tail in (
+                         "これは母の体温です。", "家族の値でした。", "本人ではなく母の間違いです。",
+                         "但し本人の数値ではありません。", "測定はしていません。", "実測値ではありません。",
+                         "誤りです。", "訂正します。", "撤回します。", "取り消します。", "この値ではありません。",
+                         "これは母のものです。", "先ほどの体温は母のものです。", "本人は測定していません。",
+                         "先の記載は誤りです。", "測定値は誤。", "\nこれは別の患者の記録です。"))):
+            with self.subTest(body=body):
+                result, = review_vitals(body, {"bt": 36.5})
+                self.assertEqual((result.decision, result.candidate), ("hold", None))
+        self.assertEqual(review_vitals("体温=36.5℃。", {"bt": 36.5})[0].decision, "supported")
+        self.assertEqual(review_vitals("体温36.5℃。訂正は不要です。", {"bt": 36.5})[0].decision, "supported")
+
+    def test_shared_numbers_require_one_explicit_patient_and_no_unassigned_owner(self):
+        for body in ("体温は36.5℃。家族の体温は36.5℃。", "本人の体温は36.5℃。体温は36.5℃。",
+                     "本人の体温は36.5℃。本人の体温は36.5℃。", "家族の体温は36.5℃。母の体温は36.5℃。"):
+            with self.subTest(body=body):
+                self.assertEqual(review_vitals(body, {"bt": 36.5})[0].decision, "hold")
+        pair = {"sbp": 132, "dbp": 80}
+        body = "母の血圧は132/80mmHg。本人の血圧は132/80mmHg。"
+        self.assertEqual(review_vitals(body, pair)[0].decision, "supported")
+
     def test_independent_measurements_and_time_do_not_cancel_each_other(self):
         for body, expected in (("本人の体温は36.5℃、脈拍は72回/分。", {"bt": 36.5, "hr": 72}),
                                ("本人の体温は36.5℃。昨日の体温は38.5℃。", {"bt": 36.5}),
