@@ -52,7 +52,8 @@ async function checkFirstStaffFields() {
 
 async function checkSeriesReassignment() {
   const workspace = vm.runInContext("hc", sandbox);
-  const previous = {staff: workspace.staff, actor: workspace.actor, review: sandbox.reviewAction, post: sandbox.csrfPost};
+  const previous = {staff: workspace.staff, actor: workspace.actor, notice: workspace.notice,
+    review: sandbox.reviewAction, post: sandbox.csrfPost};
   const root = document.createElement("div");
   document.body.append(root);
   const patient = {patient_id: 6, name: "合成対象"};
@@ -96,7 +97,7 @@ async function checkSeriesReassignment() {
     }
   } finally {
     root.remove();
-    workspace.staff = previous.staff; workspace.actor = previous.actor;
+    workspace.staff = previous.staff; workspace.actor = previous.actor; workspace.notice = previous.notice;
     sandbox.reviewAction = previous.review; sandbox.csrfPost = previous.post;
   }
 }
