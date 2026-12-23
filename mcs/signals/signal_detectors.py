@@ -751,7 +751,7 @@ def _adherence_concern(db, now, th, sig_cfg, reads=None):
               AND {patient_med_mention_sql()}
               AND (json_extract({JSON_OBJECT_SQL},'$.negated') IS 1
                    OR NOT ({MED_NOT_CAPABILITY_SQL}))
-            ORDER BY m.project_id, m.message_id""",
+            ORDER BY m.project_id, m.message_id, a.artifact_id, je.key""",
         (*source_params, *self_params))
     for pid, mid, ts, med in rows:
         groups.setdefault((pid, mid, ts), []).append(med)
@@ -856,10 +856,11 @@ def _symptom_after_med(db, now, th, sig_cfg, reads=None):
               AND m.posted_at_ts >= ?
               AND COALESCE(p.is_archived,0)=0
               {self_pred}
-            ORDER BY m.project_id, m.message_id""",
+            ORDER BY m.project_id, m.message_id, a.artifact_id""",
         (now - th["fyi_max_age_d"] * DAY_S, *self_params))
     # Stream the content/body rows and keep only the coupled findings, so
-    # the window's documents are never all held at once.
+    # the window's documents are never all held at once. Two coupled current
+    # extractions of one message share a key: the last, newest artifact wins.
     found = []
     for pid, mid, ts, content_s, body, name in rows:
         try:

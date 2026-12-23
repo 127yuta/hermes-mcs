@@ -1,5 +1,4 @@
 """Pin that one evaluation shares its repeated reads without changing any candidate (synthetic data only)."""
-import json
 import sqlite3
 from datetime import datetime, timedelta
 
@@ -102,21 +101,78 @@ def test_a_write_between_detectors_is_seen_by_the_next_one(led, same_connection)
     assert list(found) == ["adherence_concern:2:2"]
 
 
+def _work(db, name, th):
+    """SQLite virtual-machine steps of one detector run, in units of 100."""
+    ticks = [0]
+
+    def tick():
+        ticks[0] += 1
+
+    db.set_progress_handler(tick, 100)
+    try:
+        list(getattr(signal_detectors, name)(db, NOW, th, CFG["signals"]))
+    finally:
+        db.set_progress_handler(None, 0)
+    return ticks[0]
+
+
+def _add_posts(db, first, count, age_d):
+    for mid in range(first, first + count):
+        _msg(db, mid, pid=1 + mid % 7, ts=NOW - age_d * DAY, chash=f"h{mid}", body="特記事項なし。")
+        _extract_doc(db, mid, f"h{mid}", meds=[], symptoms=[], requests=[], events=[])
+    db.commit()
+
+
 @pytest.mark.parametrize("name", ["_med_followup", "_rx_request_visibility", "_adherence_concern",
                                   "_discharge_notice", "_symptom_after_med"])
-def test_window_reads_start_from_the_windows_messages(led, name):
-    """An open upper bound must not make the planner walk every stored extraction."""
+def test_extractions_outside_the_window_add_little_work(led, name):
+    """The same number of posts costs far less outside a detector's window than inside it."""
+    th = signal_policy.resolved_thresholds(led.db)
     _seed(led.db)
-    statements = []
-    led.db.set_trace_callback(statements.append)
-    try:
-        list(getattr(signal_detectors, name)(
-            led.db, NOW, signal_policy.resolved_thresholds(led.db), CFG["signals"]))
-    finally:
-        led.db.set_trace_callback(None)
-    windowed = [sql for sql in statements if "posted_at_ts" in sql and "artifacts" in sql]
-    assert windowed
-    for sql in windowed:
-        plan = [row[3] for row in led.db.execute("EXPLAIN QUERY PLAN " + sql)]
-        first = next(step for step in plan if step.startswith(("SCAN", "SEARCH")))
-        assert first.split()[1] in ("m", "p", "d"), json.dumps(plan, ensure_ascii=False)
+    empty = _work(led.db, name, th)
+    _add_posts(led.db, 10000, 300, 400)
+    outside = _work(led.db, name, th) - empty
+    _add_posts(led.db, 20000, 300, 10)
+    inside = _work(led.db, name, th) - empty - outside
+    assert outside * 10 < inside, (empty, outside, inside)
+
+
+@pytest.mark.parametrize("null_project", [None, 0, 1])
+@pytest.mark.parametrize("created", [(1, 2), (2, 1)])
+def test_two_current_extractions_of_one_post_have_a_fixed_order(led, null_project, created):
+    """Evidence follows the artifact id, not the index the planner happens to use."""
+    db = led.db
+    _msg(db, 1, ts=NOW - 10 * DAY, body="薬Aを開始しました。発熱があります。")
+    for index, (med, symptom, action) in enumerate((
+            ("薬B", "発熱", "処方の調整"), ("薬C", "浮腫", "薬の変更"))):
+        _extract_doc(db, 1, "h1",
+                     meds=[{"name": "薬A", "action": "start"},
+                           {"name": med, "action": "none", "negated": True}],
+                     symptoms=[{"text": symptom, "status": "new"}],
+                     requests=[{"to": "医師", "action": action}, {"to": "薬剤師", "action": action},
+                               {"to": "医師", "action": action + "2"}, {"to": "薬剤師", "action": action + "2"}])
+        db.execute("UPDATE artifacts SET project_id=?,created_at=? WHERE artifact_id=last_insert_rowid()",
+                   (None if index == null_project else 1, NOW + created[index]))
+    db.commit()
+    th = signal_policy.resolved_thresholds(db)
+
+    def evidence(name):
+        found = dict(getattr(signal_detectors, name)(db, NOW, th, {}))
+        assert len(found) == 1
+        return next(iter(found.values()))["evidence"]
+
+    actions = ["処方の調整", "処方の調整2", "薬の変更", "薬の変更2"]
+    assert evidence("_rx_request_visibility")["request_actions"] == actions
+    assert evidence("_pharmacist_request")["request_actions"] == actions
+    assert evidence("_adherence_concern")["mentions"] == ["薬B", "薬C"]
+    assert evidence("_symptom_after_med")["symptoms"] == ["浮腫"]
+
+
+def test_unreadable_row_fails_only_the_detector_whose_window_covers_it(led):
+    _seed(led.db)
+    # 45 days old: med_change_no_followup covers it, adherence_concern does not
+    led.db.execute("UPDATE messages SET body_text=CAST(x'ff' AS TEXT) WHERE message_id=1")
+    led.db.commit()
+    result = _ev(led, CFG)
+    assert result["errors"] == ["med_change_no_followup:OperationalError"]
+    assert _states(led.db)["adherence_concern:2:2"] == "open"

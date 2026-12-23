@@ -17,9 +17,11 @@ from medication_queries import (
 from mcs_queries import DAY_S
 
 
-# FROM fragment of the reads bounded by posting time: the window's messages
-# first, then their artifacts. CROSS JOIN fixes that order, because an open
-# upper bound can make the planner walk every stored extraction instead.
+# FROM fragment of the reads bounded by posting time: messages before their
+# artifacts, so only extractions of posts inside the window are read. CROSS JOIN
+# fixes that order, because an open upper bound can make the planner walk every
+# stored extraction first. How the messages themselves are found (the time index
+# or a scan of a message index) stays the planner's choice.
 FACTS_BY_MESSAGE_SQL = ("FROM messages m JOIN patients p ON p.project_id=m.project_id "
                         "CROSS JOIN artifacts a ON a.message_id=m.message_id")
 
@@ -33,6 +35,8 @@ REQ_ACTIONABLE_SQL = (f"COALESCE(json_extract({JSON_OBJECT_SQL},'$.kind'),'') "
 def _request_rows(db, since, *, fields, where, params, until=None):
     """Stream current, confirmed requests in message order from a single statement.
 
+    Requests of one message follow the artifact id, then their stored position:
+    the order reaches the signal evidence, so it is never left to the planner.
     Fields and where are internal SQL fragments. Bind target and author values
     through params. Only unanswered-request detectors have an upper time bound.
     """
@@ -51,7 +55,7 @@ def _request_rows(db, since, *, fields, where, params, until=None):
               AND {ITEM_CONFIRMED_SQL}
               AND {REQ_ACTIONABLE_SQL}
               AND ({where})
-            ORDER BY m.project_id, m.message_id""",
+            ORDER BY m.project_id, m.message_id, a.artifact_id, je.key""",
         (*window, *params))
 
 
@@ -82,7 +86,7 @@ def _patient_med_source(reads, horizon):
               AND COALESCE(p.is_archived,0)=0
               AND json_type({JSON_OBJECT_SQL},'$.name')='text'
               AND TRIM(json_extract({JSON_OBJECT_SQL},'$.name'))!=''""",
-            (reads.med_keys(), horizon))
+            (reads.med_keys(horizon), horizon))
 
 
 def _member_sql(col):
@@ -254,7 +258,7 @@ def _patient_change_message(db, pid, mid):
 
 def _patient_period_ends(db):
     """(pid, mid, period, end date) of the patient's own period expressions in
-    unarchived rooms, read lazily in the artifact order."""
+    unarchived rooms, in the order med_period_artifacts returns them."""
     archived = _archived_pids(db)
     for pid, mid, content in med_period_artifacts(db):
         if pid in archived:
@@ -268,9 +272,10 @@ def _patient_period_ends(db):
 class SharedReads:
     """Reads that several detectors repeat, kept for one evaluation.
 
-    A kept result is dropped once this or another connection has written, so
-    a detector always gets what its own read would have returned. Callers
-    must not modify the results."""
+    A kept result is dropped once this connection has written or another one has
+    committed. A rollback on this connection is not detected, so callers must not
+    share reads across one; the detectors never write. Callers must not modify
+    the results."""
 
     def __init__(self, db, now, th):
         self._db = db
@@ -289,9 +294,16 @@ class SharedReads:
             self._kept[key] = read(self._db, *args)
         return self._kept[key]
 
-    def med_keys(self):
-        """Patient-bound medication items of the widest detector window."""
-        return self._once("med_keys", _patient_fact_keys, "meds", self._med_horizon)
+    def med_keys(self, horizon):
+        """Patient-bound medication items since ``horizon`` or earlier: the widest
+        detector window. When a row there cannot be read, the caller's own window
+        is read instead, so an older row fails only the detector that covers it."""
+        try:
+            return self._once("med_keys", _patient_fact_keys, "meds", self._med_horizon)
+        except Exception:
+            if horizon <= self._med_horizon:
+                raise
+            return _patient_fact_keys(self._db, "meds", horizon)
 
     def period_ends(self):
         """Every _patient_period_ends row, in its order."""
