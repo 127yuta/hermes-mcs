@@ -576,6 +576,7 @@ async function checkMapStatusPolling() {
 
 function checkMeetingOnlyStaff() {
   const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home};
+  const previousFocus = document.activeElement;
   const meeting = {meeting_id: 5, patient_id: 9, patient_name: "合成患者9", kind: "core.care_team_meeting", start_time: "14:00",
     end_time: "14:45", staff_ids: [1, 2], place: "合成会議室"};
   const visit = {visit_id: 1, patient_id: 1, patient_name: "合成患者1", staff_id: 1, staff_name: "合成 1", status: "planned",
@@ -604,7 +605,37 @@ function checkMeetingOnlyStaff() {
     only.showMeetings([meeting]);
     assert.equal(counts.hidden, false);
     assert.match(content(counts), /会議 1/);
-  } finally {Object.assign(home, before);}
+    // Carrying a staff choice to tomorrow must not hide a meeting with
+    // no attendees and the only way to clear the filter at the same time.
+    home.dayStaff = {actor: 7, key: 1};
+    const unassigned = draw([visit]), nobody = {...meeting, staff_ids: []};
+    unassigned.showMeetings([nobody]);
+    const buttons = unassigned.querySelector(".day-staff").querySelectorAll("button");
+    assert.deepEqual(buttons.map(node => node.textContent), ["全員", "合成 1", "未定"]);
+    assert.equal(unassigned.querySelector(".meeting-card"), null, "the individual filter is still in effect");
+    buttons[2].onclick();
+    assert.ok(unassigned.querySelector(".meeting-card"));
+    assert.equal(unassigned.querySelector(".visit-wrap"), null);
+    assert.equal(unassigned.querySelectorAll(".time-grid-visit").length, 1);
+    assert.equal(unassigned.querySelector(".day-output").hidden, true);
+    unassigned.querySelector(".day-staff-clear").onclick();
+    assert.equal(unassigned.querySelectorAll(".time-grid-visit").length, 2);
+    assert.ok(unassigned.querySelector(".visit-wrap"));
+    assert.match(content(unassigned.querySelector(".output-target")), /全員/);
+    assert.equal(unassigned.querySelector(".day-staff-clear"), null);
+    // Later meetings can add a third or fourth option without losing keyboard focus.
+    const two = draw([visit, {...visit, visit_id: 2, staff_id: 2, staff_name: "合成 2"}]);
+    const focused = two.querySelector(".day-staff").querySelectorAll("button")[2];
+    focused.focus();
+    two.showMeetings([nobody]);
+    assert.ok(two.contains(focused));
+    assert.equal(document.activeElement, focused);
+    const three = draw([1, 2, 3].map(id => ({...visit, visit_id: id, staff_id: id})));
+    three.querySelector(".day-staff").querySelector("button").focus();
+    three.showMeetings([nobody]);
+    assert.equal(document.activeElement, three.querySelector(".day-staff").querySelector("select"));
+    assert.equal(document.activeElement.options.length, 5);
+  } finally {Object.assign(home, before); document.activeElement = previousFocus;}
 }
 
 async function checkUrgentSelectionDiscarded() {

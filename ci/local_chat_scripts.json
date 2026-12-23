@@ -2797,6 +2797,7 @@
     "keepRoundActuals",
     "meetingCard",
     "meetingKindName",
+    "meetingStaffSlots",
     "moveEditor",
     "moveFields",
     "moveSummary",

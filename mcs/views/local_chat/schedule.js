@@ -932,6 +932,10 @@ function visitMoveWrap(visit, reload, {allowMove = true} = {}) {
   if (tools.children.length) wrap.append(tools);
   return wrap;
 }
+// A meeting without any attendees belongs to 未定 in the staff picker, list and time grid.
+function meetingStaffSlots(row) {
+  return row.staff_ids?.length ? row.staff_ids : [null];
+}
 // Preserve the actual start time within each half-hour row, including early and late appointments.
 // A meeting takes the time of everyone attending, so it appears once in each attendee's column. Null meetings are unread.
 function timeGrid(date, visits, rounds, events, meetings = []) {
@@ -939,7 +943,7 @@ function timeGrid(date, visits, rounds, events, meetings = []) {
     ...visits.map(v => ({...v, label: `${visitIdentity(v)}　${VISIT_STATUS[v.status] || v.status}`})),
     ...rounds.map(r => ({...r, label: `巡回 ${r.facility_name || ""}（${VISIT_STATUS[r.status] || acquisitionLabel("not_fetched")}）`})),
     ...events.map(e => ({...e, label: e.title})),
-    ...(meetings || []).flatMap(m => (m.staff_ids?.length ? m.staff_ids : [null]).map(id => ({...m, staff_id: id,
+    ...(meetings || []).flatMap(m => meetingStaffSlots(m).map(id => ({...m, staff_id: id,
       staff_name: id && assignedName(id), label: [meetingKindName(m.kind), ledgerIdentity(m.patient_name, m.patient_id),
         meetingTravelTotal(m)].filter(Boolean).join("　")})))];
   if (!entries.length) return el("p", meetings ? "この日の予定はありません。" : "この日の訪問と職員の予定はありません。", "hc-quiet");
@@ -1133,19 +1137,28 @@ function dayBoard(date, data, roundsData, meetingJump) {
   const controls = boardTools("時間表・予定追加", people, tools.box);
   const drawPeople = () => {
     const options = [["all", "全員"], ...staff];
-    people.replaceChildren(); filters.clear();
+    // The late meeting read can only add staff. Keep the reader's button or
+    // select mounted while they choose, even when an attendee arrives.
     if (staff.size > 3) {
-      const select = el("select", null, null, {"aria-label": "この日の担当"});
-      for (const [key, name] of options) select.append(new Option(name, String(key)));
+      const existing = people.querySelector("select");
+      const select = existing || el("select", null, null, {"aria-label": "この日の担当"});
+      for (const [key, name] of options.slice(select.options.length)) select.append(new Option(name, String(key)));
       select.onchange = () => {
         const prev = String(who);
         Promise.resolve(selectStaff(options[select.selectedIndex][0])).then(moved => {
           if (moved === false) select.value = prev;
         });
       };
-      people.append(el("label", "担当", null, select));
+      if (!existing) {
+        const refocus = people.contains(document.activeElement);
+        filters.clear();
+        select.value = String(who);
+        people.replaceChildren(el("label", "担当", null, select));
+        if (refocus) select.focus({preventScroll: true});
+      }
     } else if (staff.size > 1 || who === "none") {
       for (const [key, name] of options) {
+        if (filters.has(key)) continue;
         const pick = el("button", name, "chip chip-filter", {type: "button"});
         pick.onclick = () => selectStaff(key);
         people.append(pick);
@@ -1163,8 +1176,8 @@ function dayBoard(date, data, roundsData, meetingJump) {
   const orderOf = entry => entry.time ?? "99:99";
   let meetings = null, placed = [], gridRows = [];
   const meetingCount = meetingJump || el("span", null, "chip");
-  const shownMeetings = () => (meetings || []).filter(row => who === "all" || row.staff_ids?.includes(who) ||
-    (who === "none" && !row.staff_ids?.length));
+  const shownMeetings = () => (meetings || []).filter(row => who === "all" ||
+    meetingStaffSlots(row).some(id => (id ?? "none") === who));
   const meetingEntries = () => shownMeetings().map(row => ({time: row.start_time || null, card: meetingCard(row)}));
   const drawMeetingTotals = () => {
     const rows = shownMeetings();
@@ -1181,9 +1194,9 @@ function dayBoard(date, data, roundsData, meetingJump) {
   board.showMeetings = rows => {
     meetings = rows;
     // Someone may have nothing but a meeting that day. They can be chosen too, and an earlier choice of them applies.
-    const joining = new Set(rows.flatMap(row => row.staff_ids || []).filter(id => !staff.has(id)));
+    const joining = new Set(rows.flatMap(meetingStaffSlots).filter(id => !staff.has(id ?? "none")));
     if (joining.size) {
-      for (const id of joining) staff.set(id, assignedName(id));
+      for (const id of joining) staff.set(id ?? "none", assignedName(id));
       drawPeople();
       const chosen = hc.dayStaff ? dayStaffStart(staff) : who;
       // Redrawing the day would throw away a form being typed in, so the choice then waits.
@@ -1203,13 +1216,23 @@ function dayBoard(date, data, roundsData, meetingJump) {
   const markStaff = () => {
     setBoardToolsActive(controls, !people.hidden && who !== "all");
     const staffSelect = people.querySelector("select");
-    if (staffSelect) staffSelect.value = String(who);
+    if (staffSelect && staffSelect.value !== String(who)) staffSelect.value = String(who);
     for (const [key, pick] of filters) pick.setAttribute("aria-pressed", String(who === key));
   };
   const drawEntries = () => {
     const shown = shownVisits();
     counts.replaceChildren(el("span", `${longDay(date)}、${staff.get(who) || "全員"}の訪問`, "sr-only"));
-    if (who !== "all") counts.append(chip(staff.get(who)));
+    if (who !== "all") {
+      const name = staff.get(who);
+      const clear = el("button", null, "button day-staff-clear", {type: "button", "aria-label": `担当 ${name} の絞り込みを解除して全員に戻す`},
+        el("span", name), el("span", "全員に戻す"));
+      clear.onclick = async () => {
+        const focused = document.activeElement === clear;
+        if (await selectStaff("all") === false || !focused || !controls.isConnected) return;
+        controls.querySelector("summary").focus();
+      };
+      counts.append(clear);
+    }
     for (const status of Object.keys(VISIT_STATUS)) {
       const count = shown.filter(visit => visit.status === status).length;
       const label = `${VISIT_STATUS[status]} ${count}`;

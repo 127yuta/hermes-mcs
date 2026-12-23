@@ -2057,6 +2057,11 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .day-filters { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 3px 8px; }
 .day-overview { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; min-width: 0; }
 .day-overview .chips { align-items: center; }
+.day-staff-clear {
+  min-height: 44px; gap: 7px; padding: 3px 9px; background: var(--accent-soft); color: var(--ink);
+}
+.day-staff-clear span:first-child { overflow-wrap: anywhere; text-align: start; }
+.day-staff-clear span:last-child { flex: none; color: var(--accent-ink); font-weight: 650; }
 .day-overview:not(:has(.chips, button:not([hidden]))) { display: none; }
 .day-jump {
   display: inline-flex; gap: 4px; align-items: center; min-height: 44px; min-width: 44px;
