@@ -901,6 +901,45 @@ _RANK_SELECT = ('SELECT j.job_id,j.project_id,COALESCE(p.is_archived,0), '
                 + _REPROCESS_LAST_SQL + ' ')
 
 
+def _hold_cloud_job(job, wait_s: float) -> bool:
+    """Keep a job whose send was refused out of this process's cloud selection only.
+
+    The row is not written, so a local lane sees it exactly as before. The hold
+    ends early when the row is written again, and with the selection progress
+    when the configuration or the history scope changes. It is shorter than
+    ``wait_s`` by the progress TTL, within which a passed-over job is ranked
+    again. False when no progress is kept: the caller then defers the row."""
+    if _cloud_selection_progress is None:
+        return False
+    _cloud_selection_progress.setdefault('held', {})[job['job_id']] = (
+        time.monotonic() + max(0.0, wait_s - _CLOUD_SELECTION_TTL_S), job['updated_at'])
+    return True
+
+
+def _failover_refusal(job) -> str | None:
+    """The provider that refused this input's send in its previous pass here although another
+    provider takes new work over, or None."""
+    entry = (_cloud_selection_progress or {}).get('refused', {}).get(job['job_id'])
+    return entry[1] if entry and entry[0] == runtime.parse_payload(job).get('generation') else None
+
+
+def _note_failover_refusal(job, provider: str | None) -> None:
+    """Remember that refusal for the job's next pass; any other outcome (None) ends the run."""
+    if _cloud_selection_progress is None:
+        return
+    refused = _cloud_selection_progress.setdefault('refused', {})
+    if provider is None:
+        refused.pop(job['job_id'], None)
+    else:
+        refused[job['job_id']] = (runtime.parse_payload(job).get('generation'), provider, time.monotonic())
+
+
+def _cloud_held_count() -> int:
+    """How many jobs this process still keeps out of its cloud selection."""
+    held = (_cloud_selection_progress or {}).get('held', {})
+    return sum(until > time.monotonic() for until, _written in held.values())
+
+
 def _push_ranks(heap, rows):
     """Rank (job_id, project_id, archived, latest activity, reprocess-last) rows into the selection heap."""
     for job_id, project_id, archived, latest, reprocess_last in rows:
@@ -989,7 +1028,13 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
     if (progress is None or progress['binding'] != binding
             or (progress['scanned'] is not None and not progress['collecting']
                 and time.monotonic() - progress['scanned'] >= _CLOUD_SELECTION_TTL_S)):
-        progress = {'binding': binding, 'upper': 0, 'cursor': 0,
+        kept = progress if progress is not None and progress['binding'] == binding else {}
+        now = time.monotonic()
+        progress = {'held': {job_id: hold for job_id, hold in kept.get('held', {}).items() if hold[0] > now},
+                    # longer than the hourly wait between two refusals of one job
+                    'refused': {job_id: entry for job_id, entry in kept.get('refused', {}).items()
+                                if now - entry[2] < 7200},
+                    'binding': binding, 'upper': 0, 'cursor': 0,
                     'rows': [], 'pending': [], 'collecting': True,
                     'yield_early': False, 'scanned': None,
                     'checked': time.time(), 'restated': {}}
@@ -1088,6 +1133,12 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
                      json.dumps(settings['project_ids']), json.dumps(settings['exclude_project_ids']),
                      json.dumps(semantic_scope) if semantic_scope is not None else None,
                      json.dumps(semantic_scope))).fetchone()
+                hold = progress.get('held', {}).get(job_id)
+                if hold is not None and row is not None:
+                    if time.monotonic() < hold[0] and row['updated_at'] == hold[1]:
+                        row = None   # dropped like a waiting row: the idle re-read or the rebuild ranks it again
+                    else:
+                        del progress['held'][job_id]
                 eligible = False
                 if (row is not None and cloud_policy.history_target_ready(db, row['project_id'], row['message_id'])
                         and receipt_check(row['project_id'], row['message_id'])):

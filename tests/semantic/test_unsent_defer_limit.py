@@ -197,6 +197,8 @@ SETTLED = {"unsent_settled": True}
     ("cloud_superseded_local", SETTLED, True),
     # a budget-blocked next send (cloud_send_blocked) is not a settled refusal
     ("cloud_unit_unresolved", {"unsent_settled": False}, False),
+    # a lasting send stop waits the hour, but a new month or a setting may lift it
+    ("cloud_unit_unresolved", {**SETTLED, "unsent_stopped": True}, False),
     ("cloud_unit_unresolved", {}, False),
     # a send only the backlog worker may make waits for time, not an input change
     ("cloud_unit_unresolved", {**SETTLED, "unsent_worker_wait": True}, False),

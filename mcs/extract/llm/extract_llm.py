@@ -390,6 +390,7 @@ from extract_llm_selection import (
     _CloudSelectionIncomplete as _CloudSelectionIncomplete,
     _cloud_priority_identity as _cloud_priority_identity,
     _cloud_priority_discard as _cloud_priority_discard,
+    _cloud_priority_hold as _cloud_priority_hold,
     _select_pending as _select_pending,
     _select_pending_impl as _select_pending_impl,
 )

@@ -134,6 +134,7 @@ def _process_job(ledger, scfg, job, jev_client, llm_fn, deadline,
         with ExitStack() as stack:
             stack.enter_context(semantic_transport.inference_targets(runtime.execution_generation(scfg)))
             if cloud_transport is not None and lane == "backlog":
+                import cloud_send_admission
                 token = runtime.JobToken.from_row(job)
                 payload = runtime.parse_payload(job)
                 targets = payload.get("targets", [job["message_id"]])
@@ -183,19 +184,34 @@ def _process_job(ledger, scfg, job, jev_client, llm_fn, deadline,
                         except runtime.LLMNotSent as error:
                             unsent = (getattr(error, "stage", None) in UNSENT_HOLD_STAGES
                                       or getattr(error, "unsent", False) is True)
+                            stopped = getattr(error, "send_stopped", False) is True
+                            send_stop = getattr(error, "send_stop", None)
+                            if send_stop == cloud_send_admission.PROVIDER_FAILOVER:
+                                # A semantic unit resolves its provider anew on each pass and
+                                # cannot tell that it will stay. The same provider refusing it
+                                # in the pass before (seeded by the cloud-only drain) shows it.
+                                here = getattr(error, "send_provider", None)
+                                diagnostics["failover_provider"] = here
+                                stopped = here is not None and diagnostics.get("failover_before") == here
+                            if send_stop is not None:
+                                # observed per job: a stop that clears by itself names it first
+                                diagnostics["send_stop"] = (
+                                    diagnostics.get("send_stop", send_stop) if stopped else send_stop)
                             if getattr(error, "restart_local", False) is True:
                                 pass   # the same pass redoes the member locally: no hold to judge
                             elif unsent:
                                 # The long wait needs every such refusal of
                                 # this pass proven a settled repeat, a parked
-                                # hand-over or a send only another process
-                                # may make.
+                                # hand-over, a send only another process may
+                                # make, or a stop that lasts for now.
                                 worker_wait = getattr(error, "worker_wait", False) is True
                                 parked = getattr(error, "parked", False) is True
                                 diagnostics["unsent_settled"] = (
                                     diagnostics.get("unsent_settled", True)
-                                    and (worker_wait or parked
+                                    and (worker_wait or parked or stopped
                                          or getattr(error, "settled_repeat", False) is True))
+                                if stopped:
+                                    diagnostics["unsent_stopped"] = True
                                 if worker_wait:
                                     diagnostics["unsent_worker_wait"] = True
                                 if parked:
@@ -205,6 +221,7 @@ def _process_job(ledger, scfg, job, jev_client, llm_fn, deadline,
                                 # member breaks the run. A partial assessment reports
                                 # only the first cause, not every held member.
                                 diagnostics["unsent_settled"] = False
+                                diagnostics["not_sent_stopped"] = stopped
                             raise
                         finally:
                             if llm_timing is not None:

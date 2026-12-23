@@ -699,6 +699,26 @@ def _cloud_priority_discard(ledger, mid):
         state['ready'] = [item for item in state['ready'] if item[0] != mid]
 
 
+def _cloud_priority_hold(ledger, mid, wait_s):
+    """Keep a refused candidate out of this worker's priority walks for ``wait_s``.
+
+    Only this process's memory holds it: no claim is written, so a local lane selects
+    the row as before. A changed configuration, control or history scope ends every hold."""
+    state = getattr(ledger, '_cloud_priority_progress', None)
+    if isinstance(state, dict):
+        _cloud_priority_held(ledger, state['identity'])[mid] = time.monotonic() + wait_s
+
+
+def _cloud_priority_held(owner, identity) -> dict:
+    """The candidates still held under this walk identity, each with the time its hold ends."""
+    kept = getattr(owner, '_cloud_priority_holds', None)
+    until = kept['until'] if isinstance(kept, dict) and kept['identity'] == identity else {}
+    now = time.monotonic()
+    until = {mid: end for mid, end in until.items() if end > now}
+    owner._cloud_priority_holds = {'identity': identity, 'until': until}
+    return until
+
+
 def _orderable_time(posted) -> bool:
     """Whether a stored post time is absent or a finite number the priority walk can order."""
     return posted is None or type(posted) in (int, float) and math.isfinite(posted)
@@ -1032,6 +1052,7 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
         phases = [(archived, rehold) for archived in ((True, False) if archived_first else (False, True))
                   for rehold in (False, True)]
         state['phase_count'] = len(phases)
+        held = _cloud_priority_held(owner, identity)
         selected, ready = [], []
         # Re-read every previously selected ID under this pass's fresh receipt snapshot.
         old_ready = state['ready']
@@ -1077,9 +1098,10 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
             for mid, posted in page:
                 if selected and deadline - time.monotonic() <= 1.0:
                     break
-                if not _orderable_time(posted):
-                    # Set aside, never selected: the receipt check refuses its thread
-                    # anyway, and the cursor still moves past it to the rows behind.
+                if mid in held or not _orderable_time(posted):
+                    # A held row waits here only. A row without an orderable time is
+                    # never selected: the receipt check refuses its thread anyway.
+                    # The cursor still moves past both to the rows behind.
                     state['message_after'] = (posted, mid)
                     continue
                 found = _select(None, 1, archived, rehold, scope=' AND m.message_id=?', scope_params=(mid,))

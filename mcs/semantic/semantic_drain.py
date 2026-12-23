@@ -149,6 +149,10 @@ from semantic_due_selection import (
     _cloud_selection_identity as _cloud_selection_identity,
     _cloud_selection_memory_guard as _cloud_selection_memory_guard,
     _select_cloud_due as _select_cloud_due,
+    _hold_cloud_job as _hold_cloud_job,
+    _cloud_held_count as _cloud_held_count,
+    _failover_refusal as _failover_refusal,
+    _note_failover_refusal as _note_failover_refusal,
     _cloud_selection_page as _cloud_selection_page,
     _refill_due as _refill_due,
     _free_hold_scan_bound as _free_hold_scan_bound,
@@ -618,7 +622,8 @@ def idle_cloud_pass(ledger, cfg: dict) -> dict | None:
     selector answers on its own read-only connection; what it accepted stays
     in its progress, so ``run_due`` selects and verifies the same job again
     under the lock. A read that cannot finish within its few seconds answers
-    None: the pass then runs as if a job were waiting."""
+    None: the pass then runs as if a job were waiting. ``cloud_held`` counts
+    the jobs this lane alone keeps waiting out a refused send."""
     scfg, _errors = runtime_config(cfg)
     kinds = drain_kinds(scfg)
     if kinds:
@@ -628,7 +633,7 @@ def idle_cloud_pass(ledger, cfg: dict) -> dict | None:
                 return None
         except _CloudSelectionIncomplete:
             return None
-    return {"done": 0, "deferred": 0, "selected": 0}
+    return {"done": 0, "deferred": 0, "selected": 0, "cloud_held": _cloud_held_count() if kinds else 0}
 
 
 @semantic_transport.with_local_model_scope
@@ -1046,6 +1051,8 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
             diagnostics = accounting.diagnostics
             if job_skip is not None:
                 diagnostics["jev_skip_reason"] = job_skip
+            if cloud_only:
+                diagnostics["failover_before"] = _failover_refusal(job)
             job_run_deadline = runtime.job_deadline(scfg, deadline)
             run_lock.job_deadline = job_run_deadline
             llm_failure_seq0 = semantic_transport.llm_failure_state()[0]
@@ -1108,9 +1115,15 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
             if status is None:
                 continue
             _record_job_defer(out, status, diagnostics)
+            if cloud_only:
+                _note_failover_refusal(job, diagnostics.get("failover_provider"))
             free_hold = _free_hold(job, lane, status, diagnostics,
                                    used, accounting.llm_timing["dispatched"], job_progressed)
             input_wait = free_hold and _hold_waits_for_input(job, diagnostics)
+            if (diagnostics.get("unsent_stopped") is True and payload.get("eligible")
+                    and diagnostics.get("unsent_worker_wait") is not True):
+                # like a parked hand-over: the realtime lane keeps retrying a new arrival
+                input_wait = False
             if input_wait and _input_hold_recordable(diagnostics):
                 try:
                     digest = _input_hold_digest(ledger, job, scfg, policy)
@@ -1135,17 +1148,27 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
             congested = (seq1 != llm_failure_seq0 and fail_code == "transport"
                          and isinstance(fail_detail, dict)
                          and fail_detail.get("congested") is True)
-            if _apply_job_status(ledger, token, limit, status, budget_short, out,
-                                 free_hold=input_wait,
-                                 worker_wait=diagnostics.get("unsent_worker_wait") is True,
-                                 parked=diagnostics.get("unsent_parked") is True,
-                                 arrival=bool(payload.get("eligible")),
-                                 runtime_off=diagnostics.get("runtime_off") is True,
-                                 reason_code=runtime.failure_reason_code(diagnostics["code"]),
-                                 congestion=congested,
-                                 unsent_hold=(job["kind"] == JOB_KIND
-                                              and semantic_unsent_defers.counted(status, diagnostics)),
-                                 execution=runtime.execution_generation(scfg)):
+            passed_over = (cloud_only and status in ("deferred", "deferred_backoff")
+                           and diagnostics.get("not_sent") == "cloud_not_sent"
+                           and diagnostics.get("not_sent_stopped") is True
+                           and _hold_cloud_job(job, NOT_SENT_BACKOFF_S))
+            if passed_over or input_wait and diagnostics.get("unsent_stopped") is True:
+                out["stops_held"] = out.get("stops_held", 0) + 1
+            if passed_over:
+                # No paid unit binds this job to the cloud, so only this lane waits
+                # out the stop: the row stays due as it was for a local lane.
+                out["deferred"] += 1
+            elif _apply_job_status(ledger, token, limit, status, budget_short, out,
+                                   free_hold=input_wait,
+                                   worker_wait=diagnostics.get("unsent_worker_wait") is True,
+                                   parked=diagnostics.get("unsent_parked") is True,
+                                   arrival=bool(payload.get("eligible")),
+                                   runtime_off=diagnostics.get("runtime_off") is True,
+                                   reason_code=runtime.failure_reason_code(diagnostics["code"]),
+                                   congestion=congested,
+                                   unsent_hold=(job["kind"] == JOB_KIND
+                                                and semantic_unsent_defers.counted(status, diagnostics)),
+                                   execution=runtime.execution_generation(scfg)):
                 break
             if diagnostics.get("jev_wait"):
                 # the quota ran out inside this job: no later job can call Jev,
