@@ -13,7 +13,7 @@ const running = extra => state({blocked: "in_progress", reservation: {command_id
 const flush = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
 
 async function open({session = SIGNED_IN, update = [200, state()]} = {}) {
-  const page = {nodes: {}, reads: [], paths: [], timers: new Map(), now: 0, focused: null,
+  const page = {nodes: {}, reads: [], paths: [], notes: [], timers: new Map(), now: 0, focused: null,
     answers: {[SESSION]: [200, session], [UPDATE]: update}};
   const node = () => ({children: [], listeners: {}, elements: {start: {value: "now"}}, value: "",
     focus() { page.focused = this; }, append() {}, addEventListener(name, run) { this.listeners[name] = run; },
@@ -21,8 +21,9 @@ async function open({session = SIGNED_IN, update = [200, state()]} = {}) {
   const $ = id => page.nodes[id] ||= node();
   const el = (tag, text, cls, ...rest) => Object.assign(node(), {tag, text, children: rest.flat(9)});
   // An answer is [status, body], null for no connection, or a promise of one. A string body is sent as it is.
-  const fetch = async path => {
+  const fetch = async (path, options) => {
     const route = path.split("?")[0];
+    page.notes.push(options?.headers?.["X-MCS-Release-Notes"]);
     page.paths.push(path);
     page.reads.push(route);
     const answer = await page.answers[route];
@@ -153,6 +154,37 @@ const checks = {
     data.offer.versions = [{version: "1.6.0", notes: "合成の注意", cut: []}];
     await page.answer([200, data], 60);
     assert.notEqual(page.$("release").children, content);
+  },
+  async "only reuse notes from this release and retry a mismatched read in full"() {
+    const key = "a".repeat(64);
+    const full = state();
+    full.offer.notes_revision = key;
+    full.offer.versions = [{version: "1.6.0", notes: "合成の注意", cut: []}];
+    const page = await open({update: [200, full]});
+    const compact = state({blocked: "insufficient_disk"});
+    compact.offer.notes_revision = key;
+    compact.offer.notes_unchanged = true;
+    delete compact.offer.versions;
+    const release = page.$("release").children;
+    await page.answer([200, compact], 60);
+    assert.equal(page.notes.at(-1), key);
+    assert.equal(page.$("release").children, release);
+    assert.equal(page.$("plan").hidden, true);
+    compact.offer.tag = "v1.8.0";
+    await page.answer([200, compact], 60);
+    assert.deepEqual(page.notes.slice(-2), [key, undefined]);
+    assert.match(page.said(), /接続を待っています/);
+    assert.equal(page.$("release").children, release);
+    full.offer.tag = "v1.8.0";
+    full.offer.notes_revision = "b".repeat(64);
+    full.offer.versions = [{version: "1.8.0", notes: "変更後の注意", cut: []}];
+    await page.answer([200, full]);
+    assert.notEqual(page.$("release").children, release);
+    assert.equal(page.$("plan").hidden, false);
+    await page.answer([200, full], 60);
+    assert.equal(page.notes.at(-1), full.offer.notes_revision);
+    await page.press("plan", "submit");
+    assert.equal(page.notes.at(-1), undefined);
   },
   async "a newer loss count requires another look before an undo"() {
     const undo = {...UNDO, reach: "homecare", lost: {events: 2, since: 1, until: 2}};

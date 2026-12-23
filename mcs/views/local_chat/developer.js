@@ -88,14 +88,14 @@ function problem(text) {
   if (text) $("problem").focus();
 }
 
-async function call(path, body) {
+async function call(path, body, notesRevision = null) {
   const started = sessionTurn;
   const options = {method: body ? "POST" : "GET", mode: "cors", redirect: "error", credentials: "same-origin",
     cache: "no-store", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(30000)};
   if (body) {
     options.headers = {"Content-Type": "application/json", ...(csrf ? {"X-MCS-CSRF": csrf} : {})};
     options.body = JSON.stringify(body);
-  }
+  } else if (notesRevision) options.headers = {"X-MCS-Release-Notes": notesRevision};
   const response = await fetch(path, options);
   const text = await response.text().catch(() => "");
   if (started !== sessionTurn) throw Error("session ended");
@@ -314,7 +314,7 @@ function present(data) {
   // Neither a new check time nor available disk space should collapse the
   // release notes or change the section the operator is reading.
   const target = updateTarget(offer);
-  const release = offer.state === "available" ? JSON.stringify([target, offer.versions, offer.url]) : "";
+  const release = offer.state === "available" ? JSON.stringify([target, offer.notes_revision || offer.versions, offer.url]) : "";
   if (release !== situation?.release) $("release").replaceChildren(...(release ? releaseNodes(data) : []));
   else if (release && spaceLabel(data.storage) !== spaceLabel(situation.storage)) {
     $("update-storage").textContent = spaceLabel(data.storage);
@@ -378,10 +378,23 @@ async function refresh() {
   clearTimeout(timer);
   const asked = turn += 1;
   const query = pending ? `?command_id=${pending.command_id}&payload_hash=${pending.payload_hash}` : "";
+  const path = `api/developer/update${query}`, previous = situation?.offer;
+  const revision = Array.isArray(previous?.versions) && /^[0-9a-f]{64}$/.test(previous.notes_revision)
+    ? previous.notes_revision : null;
   let data;
   try {
-    data = await call(`api/developer/update${query}`);
-    if (!data.offer?.state || !data.storage || (pending && !data.receipt?.outcome)) throw Error("incomplete status");
+    data = await call(path, null, revision);
+    if (asked !== turn) return;
+    if (data.offer?.notes_unchanged) {
+      if (revision && data.offer.notes_revision === revision && previous.tag === data.offer.tag) {
+        data.offer.versions = previous.versions;
+      } else {
+        // Retry this read without reuse if an answer refers to a different page.
+        data = await call(path);
+      }
+    }
+    if (!data.offer?.state || !data.storage || (pending && !data.receipt?.outcome) ||
+        (data.offer.state === "available" && !Array.isArray(data.offer.versions))) throw Error("incomplete status");
   } catch (error) {
     if (asked === turn) await unread(error, asked);
     return;

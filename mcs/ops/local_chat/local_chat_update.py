@@ -136,6 +136,15 @@ def read(handler, csrf):
         return
     try:
         answer = _public(_situation(handler))
+        # Only release text may be reused. Authorization, current reservations,
+        # storage, undo impact, CSRF and any receipt are read on every request.
+        offer = answer["offer"]
+        if offer.get("versions"):
+            revision = mcs_util.payload_hash([offer["tag"], offer["versions"]])
+            offer["notes_revision"] = revision
+            if handler.headers.get_all("X-MCS-Release-Notes") == [revision]:
+                del offer["versions"]
+                offer["notes_unchanged"] = True
     except (OSError, ValueError, sqlite3.Error):
         handler._error(503, "status_unavailable")
         return

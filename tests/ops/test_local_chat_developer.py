@@ -38,7 +38,7 @@ def board(tmp_path, monkeypatch):
                              read_only=False, access_log_dir=None, csrf="synthetic-csrf", allowed=None,
                              homecare=path, homecare_registry=registry)
 
-    def request(route, body=None, *, peer=DEV_PEER, cookie=None, csrf=None, site="same-origin"):
+    def request(route, body=None, *, peer=DEV_PEER, cookie=None, csrf=None, site="same-origin", headers=()):
         req = chat.ChatHandler.__new__(chat.ChatHandler)
         req.server, req.path, req.headers = server, "/" + route, Message()
         req.command = "GET" if body is None else "POST"
@@ -51,6 +51,8 @@ def board(tmp_path, monkeypatch):
                             ("Content-Length", str(len(raw)) if body is not None else None)):
             if value is not None:
                 req.headers[name] = value
+        for name, value in headers:
+            req.headers[name] = value
         sent = []
         req._send = lambda *args, **_headers: sent.append(args)
         (req.do_GET if body is None else req.do_POST)()
