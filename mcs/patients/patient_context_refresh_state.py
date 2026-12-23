@@ -720,6 +720,46 @@ def _quality_assessment(scfg):
             "policy": semantic_policy.policy_fingerprint(scfg)}
 
 
+def _cloud_wait_scope(cfg, snapshot):
+    """What every not-sent wait of a patient depends on: the settings, the route and whether the cloud serves it."""
+    return _digest([cfg, snapshot["route"], bool(snapshot.get("_cloud_scan"))])
+
+
+def _cloud_wait_key(scope, unit):
+    """The key a unit's not-sent wait is kept under: another setting or another input is another key."""
+    return _digest([scope, unit])
+
+
+def _valid_cloud_waits(waits):
+    """The well-formed ``{key: [repeats, until]}`` entries of a stored progress row."""
+    return {key: entry for key, entry in (waits.items() if isinstance(waits, dict) else ())
+            if valid_hash(key) and isinstance(entry, list) and len(entry) == 2
+            and type(entry[0]) is int and entry[0] >= 0
+            and type(entry[1]) in (int, float) and math.isfinite(entry[1])}
+
+
+def _cloud_waiting(waits, key, now):
+    """Whether the unit still waits. A time further ahead than any wait (the clock went back) does not hold it."""
+    entry = waits.get(key)
+    return entry is not None and now < entry[1] <= now + SUMMARY_QUALITY_WAIT_MAX_S
+
+
+def _next_cloud_waits(waits, key, now, *, refused):
+    """The stored waits after the unit ``key`` ran: a unit that was not refused waits no longer.
+
+    The first refusal sets no wait, so what the pass itself settled is taken up at once. From the
+    second in a row the unit waits 60 seconds, doubled each time, up to
+    ``SUMMARY_QUALITY_WAIT_MAX_S``. A count is forgotten a day after its wait ended, and only the
+    128 latest are kept."""
+    waits = {name: entry for name, entry in _valid_cloud_waits(waits).items() if now < entry[1] + 86400}
+    previous = waits.pop(key, None)
+    if refused:
+        repeats = previous[0] + 1 if previous is not None else 0
+        wait = min(60 * 2 ** min(repeats - 1, 16), SUMMARY_QUALITY_WAIT_MAX_S) if repeats else 0
+        waits[key] = [repeats, now + wait]
+    return dict(sorted(waits.items(), key=lambda item: item[1][1], reverse=True)[:128])
+
+
 def _source_quality_hold_key(db, pid, cfg, source, chunks_sig):
     binding = dependency_loss.source_binding(db, pid, source["message_id"],
         **({"source_key": context_plan.source_key(source)} if isinstance(context_plan.source_key(source), str) else {}))

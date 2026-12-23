@@ -860,8 +860,10 @@ def _rescan_due(db, pid, cfg, source, scan, route, now=None):
     return None
 
 
-def _rescan_pending(db, pid, cfg, snapshot, scans, now=None):
-    """Lane pendings and source targets of hidden rescans, below ordinary failure/new work."""
+def _rescan_pending(db, pid, cfg, snapshot, scans, now=None, waiting=frozenset()):
+    """Lane pendings and source targets of hidden rescans, below ordinary failure/new work.
+
+    A rescan ``waiting`` after its request was refused before sending is no target yet."""
     pending, targets = {"B": False, "C": False}, {}
     for source in snapshot["sources"]:
         if not context_plan.source_usable(source):
@@ -869,10 +871,39 @@ def _rescan_pending(db, pid, cfg, snapshot, scans, now=None):
         key = context_plan.source_key(source)
         scan = scans.get(key, {})
         due = _rescan_due(db, pid, cfg, source, scan, snapshot["route"], now=now)
-        if due is not None:
+        if due is not None and not (due["lane"] == "B" and key in waiting):
             pending[due["lane"]] = True
             targets[key] = due
     return pending, targets
+
+
+def _overview_wait_unit(snapshot, scan_sig):
+    """What names lane A's unit in the patient's not-sent waits: its input and the scans it reads."""
+    return ["A", snapshot["input_sig"], snapshot.get("source_scope"), scan_sig]
+
+
+def _scan_wait_unit(source, *, rescan):
+    """What names lane B's unit in the patient's not-sent waits: one source as it is now."""
+    return ["B", rescan, context_plan.source_key(source), context_plan.source_signature(source)]
+
+
+def _cloud_waits(db, pid, cfg, snapshot, progress, now):
+    """Whether the overview waits, and the sources whose scan and whose rescan wait, after their
+    request was refused before it was sent (``patient_context_cloud_not_sent``)."""
+    waits = patient_context_refresh_state._valid_cloud_waits(progress.get("cloud_waits"))
+    if now is None or not waits:
+        return False, frozenset(), frozenset()
+    scope = patient_context_refresh_state._cloud_wait_scope(cfg, snapshot)
+
+    def waiting(unit):
+        return patient_context_refresh_state._cloud_waiting(
+            waits, patient_context_refresh_state._cloud_wait_key(scope, unit), now)
+
+    usable = [source for source in snapshot["sources"] if context_plan.source_usable(source)]
+    scans, rescans = (frozenset(context_plan.source_key(source) for source in usable
+                                if waiting(_scan_wait_unit(source, rescan=rescan))) for rescan in (False, True))
+    scan_sig = patient_context_refresh_state._scan_sig(db, pid, source_keys=snapshot.get("source_scope"))
+    return waiting(_overview_wait_unit(snapshot, scan_sig)), scans, rescans
 
 
 def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=None, cloud_scan=False, source_keys=None,
@@ -899,12 +930,13 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
     summary_wait = _summary_quality_wait(progress, cfg, snapshot, stored, (old, meta), now)
     if observed_out is not None:
         observed_out["scans"] = stored
-    scans, required_scans = [], []
+    scans, required_scans, required_keys = [], [], []
     for source in snapshot["sources"]:
         patient_context_refresh_sources._scan_check(db)
         if context_plan.source_usable(source):
             scan = stored.get(context_plan.source_key(source), {})
             scans.append(scan)
+            required_keys.append(context_plan.source_key(source))
             # Local audits and summaries may advance while raw cloud inspection remains due.
             required_scans.append({} if _needs_cloud_scan(scan, cloud_scan) else scan)
     overview_bound = (_overview_input_matches(db, pid, cfg, meta, snapshot, read=read)
@@ -986,8 +1018,16 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
         or snapshot.get('source_coverage', {}).get('unreflected')
         or not snapshot["dependencies"]["complete"] or not patient_context_refresh_state._sources_intact(snapshot["sources"])
         or not snapshot["attachment_coverage"]["complete"] or any(not patient_context_refresh_sources._scan_ready(scan) for scan in required_scans))
-    pending = {"A": summary_needed and local_ready and _ready(summary_wait, now, cfg),
-               "B": any(not scan.get("complete") and _ready(scan, now, cfg) for scan in required_scans),
+    overview_waits, waiting_scans, waiting_rescans = False, frozenset(), frozenset()
+    if not estimate:
+        # A unit the cloud refused before sending waits: its source stays unfinished above, and
+        # its lane goes on with the next source.
+        snapshot["_cloud_scan"] = cloud_scan
+        overview_waits, waiting_scans, waiting_rescans = _cloud_waits(db, pid, cfg, snapshot, progress, now)
+        snapshot["_cloud_waiting"] = waiting_scans
+    pending = {"A": summary_needed and local_ready and _ready(summary_wait, now, cfg) and not overview_waits,
+               "B": any(not scan.get("complete") and _ready(scan, now, cfg) and key not in waiting_scans
+                        for key, scan in zip(required_keys, required_scans)),
                "C": any(scan.get("complete") and _ready(scan, now, cfg)
                         and (not patient_context_refresh_sources._scan_ready(scan)
                              # An estimate reads no key and asks nothing: a due question counts as work.
@@ -996,7 +1036,8 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
                         for scan in scans)}
     if not estimate:
         snapshot["_rescan_pending"], snapshot["_rescan_targets"] = _rescan_pending(
-            db, pid, cfg, snapshot, stored, now=now)
+            db, pid, cfg, snapshot, stored, now=now, waiting=waiting_rescans)
+        snapshot["unfinished"] = snapshot["unfinished"] or bool(waiting_rescans)
     return snapshot, progress, pending
 
 

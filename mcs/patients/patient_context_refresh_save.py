@@ -220,7 +220,8 @@ def _recheck_guards(u):
     Returns the pass's result after a rollback when one of them refuses, else None."""
     import extract_llm
     ledger, cfg, pid, snapshot, result = u.ledger, u.cfg, u.pid, u.snapshot, u.result
-    if u.lane == 'A':
+    # A unit this same guard already refused holds no result: only its wait is saved.
+    if u.lane == 'A' and not (u.result is None and u.deferred_reason == "patient_context_cloud_not_sent"):
         try:
             u.guard_summary_sources()
         except patient_context_refresh_state.Deferred:
@@ -443,6 +444,7 @@ def _save_records(u):
         if not failure:
             for key in _SUMMARY_QUALITY_WAIT_KEYS:
                 progress.pop(key, None)
+    _save_cloud_wait(u)
     if failure and chosen:
         # A scan's retry is bound to the occurrence it ran for, like its checkpoint: a cloud
         # attempt that started from the original keeps no cursor, and its attempts still count.
@@ -506,6 +508,26 @@ def _save_records(u):
             ledger.db.rollback()
             return {"status": "source_changed", "done": 0}
     return None
+
+
+def _save_cloud_wait(u):
+    """Lanes A/B: keep how long a unit refused before sending waits, in the patient's progress row only.
+
+    The stored scans and the overview are not touched; a unit that ran drops its wait, and one
+    deferred for another reason keeps its count."""
+    if u.lane == "C" or u.cloud_wait_unit is None:
+        return
+    refused = u.deferred_reason == "patient_context_cloud_not_sent"
+    if not refused and (u.deferred_reason is not None or "cloud_waits" not in u.progress):
+        return
+    scope = patient_context_refresh_state._cloud_wait_scope(u.cfg, u.snapshot)
+    waits = patient_context_refresh_state._next_cloud_waits(
+        u.progress.get("cloud_waits"), patient_context_refresh_state._cloud_wait_key(scope, u.cloud_wait_unit),
+        max(u.now, patient_context_refresh_state.time.time()), refused=refused)
+    if waits:
+        u.progress["cloud_waits"] = waits
+    else:
+        u.progress.pop("cloud_waits", None)
 
 
 _SUMMARY_QUALITY_WAIT_KEYS = ("quality_hold_key", "quality_repeats", "quality_wait_until")

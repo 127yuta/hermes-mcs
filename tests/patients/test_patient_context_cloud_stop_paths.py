@@ -618,11 +618,11 @@ def test_missing_key_with_partial_cloud_cursor_ends_or_holds(runtime, real_cloud
         assert _local_sources(local_calls) and len(sent) == 1
         assert sorted(_dispositions(ledger)) == sorted((rid, 'superseded_local') for rid in paid)
         return
-    for _ in range(4):
+    for refused in range(4):
         outcome = step(runtime, cfg=cfg)
         assert (outcome['status'], outcome['reason']) == ('deferred', 'patient_context_cloud_not_sent'), outcome
         assert outcome['cloud_refusal'] == outcome['guard_error'] == 'repeat_success'
-        clock.wall += 61
+        clock.wall += 61 * 2 ** refused   # past the wait each repeated refusal doubles
         clock.mono += 61
     assert not local_calls and len(sent) == 1
     assert _usage(ledger) == paid_rows and _scan_rows(ledger) == scans and not _dispositions(ledger)
@@ -1435,11 +1435,11 @@ def test_same_prompt_held_by_another_unit_key_stays_held(runtime, real_cloud, mo
     _rejected_request(ledger, cfg, 'scan:1', 1, {})
     paid = _usage(ledger)
     cloud_policy.stop(ledger)
-    for _ in range(4):
+    for refused in range(4):
         outcome = step(runtime, cfg=cfg)
         assert (outcome['status'], outcome['reason']) == ('deferred', 'patient_context_cloud_not_sent'), outcome
         assert outcome['cloud_refusal'] == 'repeat_success'
-        clock.wall += 61
+        clock.wall += 61 * 2 ** refused   # past the wait each repeated refusal doubles
         clock.mono += 61
     assert not local_calls and len(sent) == 1 and not _dispositions(ledger) and _usage(ledger) == paid
 

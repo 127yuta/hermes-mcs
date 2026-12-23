@@ -159,6 +159,8 @@ class _Unit:
         self.replaced = []
         # The latest paid answer of each validation-failed cloud generation step.
         self.validation_failures = []
+        # What a not-sent wait of this unit is kept under (``patient_context_refresh_state._cloud_wait_key``).
+        self.cloud_wait_unit = None
         self.selected_source = None
         self.selected_occurrence = None
         self.rescan = False
@@ -834,6 +836,7 @@ def _open_unit(ledger, cfg, claim, *, now, workday_id, deadline, admit, complete
         hydrated = patient_context_refresh_sources._snapshot(ledger.db, pid, cfg, source_keys=source_keys)
         if hydrated["source_sig"] != snapshot["source_sig"]:
             return None, {"status": "source_changed", "done": 0, **stats}
+        hydrated["_cloud_scan"] = snapshot.get("_cloud_scan")
         snapshot = hydrated
     frozen_scan_sig = patient_context_refresh_state._scan_sig(ledger.db, pid, source_keys=source_keys)
     meta = {"source_sig": snapshot["source_sig"], "input_sig": snapshot["input_sig"], "workday_id": workday_id}
