@@ -101,3 +101,24 @@ def test_stop_reported_from_today_still_replaces_the_older_use():
 def test_use_reported_after_the_stop_stays_current():
     stop, using = _fact(1, "2026-10-01", "本人の合成薬Kは中止になりました。"), _fact(2, "2026-10-10", USING)
     assert _groups(stop, using)[using["id"]] == "current"
+
+
+@pytest.mark.parametrize("later,own_group", [
+    ("本人の合成薬Kは先週中止になりました。", "history"),
+    ("本人は合成薬Kを休薬中です。", "unknown"),
+    ("合成薬Kを5mgから10mgへ増量しました。", "unknown"),
+])
+def test_later_report_keeps_its_own_period(later, own_group):
+    using, report = _fact(1, "2026-10-01", USING), _fact(2, "2026-10-10", later)
+    assert _groups(using, report)[report["id"]] == own_group
+
+
+@pytest.mark.parametrize("body", ["本人は合成薬Lを昨日中止しました。", "合成薬Kは継続し、合成薬Lを昨日中止しました。"])
+def test_a_stop_of_another_drug_keeps_the_current_use(body):
+    using, stop = _fact(1, "2026-10-01", USING), _fact(2, "2026-10-10", body, "合成薬L")
+    assert _groups(using, stop)[using["id"]] == "current"
+
+
+def test_use_and_stop_of_the_same_day_are_a_conflict():
+    using, stop = _fact(1, "2026-10-01", USING), _fact(2, "2026-10-01", "本人は合成薬Kを本日から中止しました。")
+    assert _groups(using, stop) == {using["id"]: "conflict", stop["id"]: "conflict"}
