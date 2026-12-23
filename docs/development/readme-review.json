@@ -15,10 +15,12 @@
       ]
     },
     "demos": {
-      "notes": "自動提案の画面例を追加しました。北九州市小倉北区の実際の道路を表示し、市役所と公共施設の公開住所だけを使って架空の訪問順を計算しました。「更新の管理」と「システムのお知らせ」は合成データの画面例です。従来のケアボードと外部通知の例は引き続き使います。",
+      "notes": "北九州市小倉北区の実際の道路を表示し、市役所と公共施設の公開住所だけを使って架空の訪問順を計算しました。「更新の管理」と「システムのお知らせ」は合成データの画面例です。ケアボードのチャット、今日、全体検索、事業所内の連絡も合成データで撮影しました。スマホの作成ボタン、検索結果の種類と件数、巡回で確認を記録する手順を画面と照合しました。外部通知の例は引き続き使います。",
       "sources": [
         "README.md",
         "docs/screenshots/careboard/README.md",
+        "docs/screenshots/careboard/search.png",
+        "mcs/views/local_chat/today.js",
         "docs/screenshots/slack-gallery/README.md",
         "docs/screenshots/lineworks-gallery/README.md",
         "docs/releases/v1.5.2/visual-source.json",
