@@ -521,10 +521,15 @@ function dtChanges(view) {
     const changed = byRx.get(rx.prescription_id);
     if (changed.length) {
       const list = el("ul");
+      // A text about a group or a dropped line reaches every drug it concerns: the list names it once, under the
+      // first of them.
+      const said = new Set();
       for (const [row, item] of changed) {
-        const what = item.added ? ["この処方元で新しく出た薬"] : item.changes?.length ? item.changes :
-          [`${item.switched_from.name} から ${item.drug_name} へ切り替え`];
-        list.append(el("li", `${item.drug_name || row.name}：${what.join("、")}`));
+        const fresh = item.added ? [] : (item.changes || []).filter(text => !said.has(text));
+        fresh.forEach(text => said.add(text));
+        const what = item.added ? ["この処方元で新しく出た薬"] : fresh.length ? fresh :
+          item.changes?.length ? [] : [`${item.switched_from.name} から ${item.drug_name} へ切り替え`];
+        if (what.length) list.append(el("li", `${item.drug_name || row.name}：${what.join("、")}`));
       }
       entry.append(list);
     } else entry.append(el("p", "この期間の年表では、前回からの違いは見つかりません。", "hc-quiet"));

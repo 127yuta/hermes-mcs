@@ -162,12 +162,15 @@ def lanes(items, end):
 
 def _course_changes(previous, current, joined, renames):
     """The differences between two whole prescriptions by the prescription detail's own comparison, dealt to
-    the rows they concern: ``{row key: {"texts": [...], "lines": {position: text}}}``.
+    the rows they concern: ``{row key: {"texts": [...], "lines": {position: [...]}, "own": {position: text}}}``.
 
     The whole prescriptions are compared once, so a preparation group or mix keeps every member and the line
-    numbers in the texts are the prescriptions' own; a group or mix text goes to every row with a member on
-    either side. ``renames`` maps a dropped drug of ``previous`` to the line it hands over to (a joined switch),
-    compared as the same drug with the change of drug named first. ``None`` when a line cannot be compared."""
+    numbers in the texts are the prescriptions' own. A text about one line of ``current`` (its own change, its
+    switch, a group or mix it belongs to) goes to that line only, so a drug that stayed the same in a joined row is
+    never marked; ``own`` is the line's own change. A text with no line of ``current`` in the row (a line dropped,
+    a group it left) goes to the whole row. ``renames`` maps a dropped drug of ``previous`` to the line it hands
+    over to (a joined switch), compared as the same drug with the change of drug named first. ``None`` when a line
+    cannot be compared."""
     def row_of(line):
         return joined.get(drug_key(line), drug_key(line))
 
@@ -186,27 +189,33 @@ def _course_changes(previous, current, joined, renames):
     new_rows = [row_of(line) for line in current["lines"]]
     out = {}
 
+    def add(items, text):
+        if text not in items:
+            items.append(text)
+
     def deal(row, text, position=None):
-        entry = out.setdefault(row, {"texts": [], "lines": {}})
-        if text not in entry["texts"]:
-            entry["texts"].append(text)
-        if position is not None:
-            entry["lines"][position] = text
+        entry = out.setdefault(row, {"texts": [], "lines": {}, "own": {}})
+        add(entry["texts"] if position is None else entry["lines"].setdefault(position, []), text)
 
     for key, after in renames.items():
         old = next(line for line in previous["lines"] if drug_key(line) == key)
-        deal(row_of(after), f"薬 {old['drug_name']} → {after['drug_name']}")
+        deal(row_of(after), f"薬 {old['drug_name']} → {after['drug_name']}", after["position"])
     # compare_details writes one text per mark, lines first, then the lines not written this time, then groups
     # and mixes (pharmacy_prep._instructions reads them the same way).
     for mark in marks["lines"]:
-        deal(new_rows[mark["position"] - 1], next(texts), mark["position"])
+        text = next(texts)
+        deal(new_rows[mark["position"] - 1], text, mark["position"])
+        out[new_rows[mark["position"] - 1]]["own"][mark["position"]] = text
     for mark in marks["missing"]:
         deal(old_rows[mark["position"] - 1], next(texts))
     for mark in marks["groups"] + marks["mixes"]:
         text = next(texts)
-        for row in dict.fromkeys([new_rows[p - 1] for p in mark["positions"]] +
-                                 [old_rows[p - 1] for p in mark["previous_positions"]]):
-            deal(row, text)
+        for position in mark["positions"]:
+            deal(new_rows[position - 1], text, position)
+        members = {new_rows[p - 1] for p in mark["positions"]}
+        for row in dict.fromkeys(old_rows[p - 1] for p in mark["previous_positions"]):
+            if row not in members:
+                deal(row, text)
     return out
 
 
@@ -365,15 +374,15 @@ def _attach_changes(item, key, courses, partners, joined, compared):
     if found is None:
         item["comparison"] = "unreadable"
         return
-    entry = found.get(key, {"texts": [], "lines": {}})
+    entry = found.get(key, {"texts": [], "lines": {}, "own": {}})
+    mine = entry["texts"] + [text for text in entry["lines"].get(item["position"], []) if text not in entry["texts"]]
     if not any(drug_key(line) == item["drug_key"] for line in previous["lines"]) and item["switched_from"] is None:
         # The drug was not on the compared prescription and no dropped drug hands over to it: its own line reads
         # as the newly seen drug; what else changed around it (a group it joined) stays listed.
         item["added"] = True
-        own = entry["lines"].get(item["position"])
-        item["changes"] = [text for text in entry["texts"] if text != own]
+        item["changes"] = [text for text in mine if text != entry["own"].get(item["position"])]
         return
-    item["changes"] = list(entry["texts"])
+    item["changes"] = mine
 
 
 def _renames(previous, current, joined):

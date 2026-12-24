@@ -628,3 +628,14 @@ def test_window_limits_the_changes_before_applying_the_cap(world):
     assert old["prep_state"] == "ok" and [e["revision"] for e in old["prep_changes"]] == [1]
     recent = _read(db, pid, "2020-01-02", "2020-01-02")
     assert recent["prep_state"] == "more" and len(recent["prep_changes"]) == 100
+
+
+def test_a_change_of_one_of_two_lines_of_a_drug_marks_that_line_only(world):
+    db, actor, pid = world
+    _rx(db, actor, pid, "2026-09-01", _drug(started_on="2026-09-01"), _drug(started_on="2026-09-01", rp_no=2))
+    _rx(db, actor, pid, "2026-09-15", _drug(started_on="2026-09-15"),
+        _drug(amount="2", started_on="2026-09-15", rp_no=2))
+    late = {item["position"]: item for item in _row(_read(db, pid, "2026-09-01", "2026-12-31"), "合成薬A錠5mg")["items"]
+            if item["issued_on"] == "2026-09-15"}
+    assert late[1]["changes"] == []
+    assert len(late[2]["changes"]) == 1 and "→" in late[2]["changes"][0]

@@ -805,6 +805,27 @@ async function checkDrugTimelineMarksCarryPurposeStateAndReason() {
   });
 }
 
+// A text that reaches several drugs of one prescription (a preparation group they share) is listed once.
+async function checkDrugTimelineListsAChangeSharedByTwoDrugsOnce() {
+  const data = dtData();
+  const shared = "調剤グループ1 一包化 合成薬A錠・合成薬B錠";
+  const own = data.rows[0].items.find(item => item.prescription_id === 12);
+  own.changes = [...(own.changes || []), shared];
+  own.comparison = "ok";
+  data.rows.push(dtRow(DT_C, "合成薬C錠", [dtItem(12, 3, "2026-09-01", "2026-09-14",
+    {drug_key: DT_C, drug_name: "合成薬C錠", changes: [shared], comparison: "ok", compared_with: 11})], {drug_code: "690000013"}));
+  const h = dtHarness([data]);
+  try {
+    button(h.box, "年表を開く").onclick();
+    await settle();
+    const entry = findAll(find(h.box, node => node.className === "dt-changes"), node => node.className === "dt-change")
+      .find(node => findAll(node, li => li.tagName === "li").length);
+    const items = findAll(entry, node => node.tagName === "li").map(content);
+    assert.equal(items.filter(text => text.includes(shared)).length, 1, items.join(" / "));
+    assert.ok(!items.some(text => text.startsWith("合成薬C錠：")), "a drug whose every change is listed above is not listed again");
+  } finally {h.leave();}
+}
+
 // More inquiries than one read returns: a change past the last day read never says it has no near inquiry, and
 // reads its own near days on request.
 async function checkDrugTimelineSaysWhereInquiriesWereCutAndReadsAChangesOwn() {
@@ -920,5 +941,6 @@ module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelinePrintCountsWrappedNamesIntoTheSheets", checkDrugTimelinePrintCountsWrappedNamesIntoTheSheets)),
   whenPharmacy(collected("1425 checkDrugTimelineMarksCarryPurposeStateAndReason", checkDrugTimelineMarksCarryPurposeStateAndReason)),
   whenPharmacy(collected("1425 checkDrugTimelineJoinsACauseOnlyWhenPicked", checkDrugTimelineJoinsACauseOnlyWhenPicked)),
+  whenPharmacy(collected("1425 checkDrugTimelineListsAChangeSharedByTwoDrugsOnce", checkDrugTimelineListsAChangeSharedByTwoDrugsOnce)),
   whenPharmacy(collected("1425 checkDrugTimelineSaysWhereInquiriesWereCutAndReadsAChangesOwn", checkDrugTimelineSaysWhereInquiriesWereCutAndReadsAChangesOwn)),
 ];
