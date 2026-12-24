@@ -1,4 +1,6 @@
 """構造化薬歴と報告: 下書き・確定の権限・必須・訂正版・提供の記録 — 完全合成。"""
+import json
+
 import pytest
 
 import homecare_api
@@ -487,3 +489,31 @@ def test_report_review_uses_the_live_visit_without_changing_the_document(world):
     assert printed["visit"]["version"] < refreshed["visit"]["version"]
     assert printed["html"] == refreshed["html"] and printed["digest"] == refreshed["digest"]
     assert write("report.provided", refreshed, values=values)["version"] == 3
+
+
+def test_a_field_added_to_the_record_leaves_old_form_reports_as_they_were(world, monkeypatch):
+    """訪問記録に欄が増えても、旧い様式の報告の写し・本文・digest・元との違いは11欄のまま。"""
+    db, pharmacist, clerk, pid, visit_id = world
+    with homecare_store.transaction(db):
+        rec = records_reports.create_tx(db, {"visit_id": visit_id, "patient_id": pid, "patient_specific": "合成の確認",
+                                            "adherence": "合成の服用"}, actor=pharmacist)
+        rec = records_reports.confirm_tx(db, REGISTRY, rec["record_id"], expected_version=rec["version"], actor=pharmacist)
+        saved = records_reports.draft_report_tx(db, REGISTRY, rec["record_id"], "physician", actor=clerk)
+    before = records_reports.render_report_html(db, saved["report_id"])
+    # 後の版で訪問記録に列が1つ増えた状態を、一時台帳と記録側の欄の宣言だけで作る。
+    db.execute("ALTER TABLE pharmacy_visit_records ADD COLUMN contact_team TEXT NOT NULL DEFAULT ''")
+    monkeypatch.setattr(records_reports, "TEXT_LIMITS", {**records_reports.TEXT_LIMITS, "contact_team": 1000})
+    monkeypatch.setattr(records_reports, "RECORD_FIELDS", (*records_reports.RECORD_FIELDS, "contact_team"))
+    with homecare_store.transaction(db):
+        rec = records_reports.correct_tx(db, rec["record_id"],
+                                         {"patient_specific": "合成の確認", "adherence": "合成の服用",
+                                          "contact_team": "合成の連絡"},
+                                         reason="合成の理由", expected_version=rec["version"], actor=pharmacist)
+    assert rec["contact_team"] == "合成の連絡"
+    after = records_reports.render_report_html(db, saved["report_id"])
+    assert (after["fields"], after["digest"], after["source_changed"]) == (before["fields"], before["digest"], False)
+    with homecare_store.transaction(db):
+        fresh = records_reports.draft_report_tx(db, REGISTRY, rec["record_id"], "caremanager", actor=clerk)
+    stored = db.execute("SELECT snapshot_json FROM pharmacy_reports WHERE report_id=?", (fresh["report_id"],)).fetchone()
+    assert sorted(json.loads(stored[0])) == sorted((*records_reports.REPORT_FIELDS, "leftover_none"))
+    assert "合成の連絡" not in records_reports.render_report_html(db, fresh["report_id"])["html"]
