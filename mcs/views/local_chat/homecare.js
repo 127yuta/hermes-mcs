@@ -710,8 +710,9 @@ function returnToDirectoryRow(target) {
   const active = document.activeElement;
   if (!target || !document.body.dataset.directory || scroller().scrollTop > 2 ||
       (active && active !== document.body && active !== $("patient-name"))) return;
+  shell.fitReadingArea?.();
   target.focus({preventScroll: true});
-  target.scrollIntoView({block: "center", inline: "nearest"});
+  target.scrollIntoView({block: patientRowBlock(target, "center"), inline: "nearest"});
 }
 function renderHcPatients(loaded, unified, query, {typed = query, selected = "all", position = null} = {}) {
   const filters = $("directory-filter"), count = $("directory-count");

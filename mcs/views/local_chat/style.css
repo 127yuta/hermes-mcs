@@ -478,7 +478,16 @@ body[data-list-kind="none"] .workspace { grid-column: 1 / -1; }
 body[data-directory] .workspace { grid-column: 1 / -1; }
 .side-head, .sidebar-heading { display: flex; align-items: center; gap: 9px; }
 .side-head { min-height: 32px; justify-content: space-between; padding: 0 4px; }
+.sidebar-heading { flex-wrap: wrap; row-gap: 2px; }
+.sheet-close, #patient-count { white-space: nowrap; }
 #patient-count:not(:empty) { padding: 2px 7px; border-radius: 6px; font-size: var(--fs-xs); font-weight: 600; color: var(--ink-2); background: #dfe9ec; }
+@container patient-list (max-width: 14rem) {
+  .side-head, .sidebar-heading { column-gap: 5px; }
+  .side-head { padding-inline: 0; }
+  .sidebar-heading { font-size: var(--fs); }
+  #patient-count:not(:empty), .sheet-close { padding-inline: 4px; }
+  .sheet-close .icon { display: none; }
+}
 .sheet-close, .patients-toggle { display: none; }
 body[data-list-kind]:not([data-list-kind="none"]):not([data-directory]) .patients-toggle { display: inline-flex; flex-shrink: 0; }
 body[data-list-kind]:not([data-list-kind="none"]):not([data-directory]) .sheet-close { display: inline-flex; }

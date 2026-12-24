@@ -379,7 +379,7 @@ bindDirectoryArrows($("patient-browser"), (current, down) => {
     if (row?.matches(".patient")) return row;
     if (!down) return search;
   }
-});
+}, patientRowBlock);
 $("partial-id").onchange = () => document.body.dataset.listKind === "mcs" ? previewMcsPatients() : previewPatientSearch();
 $("patient-form").onsubmit = event => {
   event.preventDefault();

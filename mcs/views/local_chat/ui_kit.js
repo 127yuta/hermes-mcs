@@ -136,7 +136,7 @@ function bindPostDisclosure(details) {
   return details;
 }
 // Move focus only. The directory decides which rows are visible and safe to visit.
-function bindDirectoryArrows(host, next) {
+function bindDirectoryArrows(host, next, alignment) {
   host.addEventListener("keydown", event => {
     if (!["ArrowDown", "ArrowUp"].includes(event.key) || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
         event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -144,7 +144,7 @@ function bindDirectoryArrows(host, next) {
     if (!target) return;
     event.preventDefault();
     target.focus({preventScroll: true});
-    target.scrollIntoView({block: "nearest", inline: "nearest"});
+    target.scrollIntoView({block: alignment?.(target) || "nearest", inline: "nearest"});
   });
 }
 function setBoardToolsActive(tools, active) {

@@ -268,6 +268,9 @@ async function checkPatientDirectory() {
     [sidebar.scrollHeight, sidebar.clientHeight, sidebar.scrollTop, filters.open] = layout;
     delete sidebar.getBoundingClientRect;
     assert.equal(list.scrollTop, top + 400, "leave a visible patient in place");
+    second.getBoundingClientRect = () => ({top: 40, bottom: 510, height: 470});
+    run("revealSidebarPatient()");
+    assert.equal(list.scrollTop, top + 340, "an oversized row starts with the name, even when moving up");
     delete list.getBoundingClientRect; delete second.getBoundingClientRect;
     second.className = name; list.scrollTop = top;
     if (directory) document.body.dataset.directory = directory;
