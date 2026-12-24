@@ -347,16 +347,12 @@ def _assert_sample_shape(result):
     assert all(sample_rx <= set(rx) for rx in result["prescriptions"])
 
 
-# What the screen shows of a line and of a prescription; ids, versions and stored-only fields are left out.
-SHOWN_LINE = ("position", "drug_name", "code_system", "drug_code", "dose", "usage", "days", "started_on", "ended_on",
-              "line_kind", "times", "total_quantity", "total_unit", "daily_quantity", "quantity_unit", "rp_no", "route",
-              "administration", "dosage")
-SHOWN_RX = ("issued_on", "institution", "department", "prescription_kind")
+SHOWN_RX = ("issued_on", "institution", "department", "prescription_kind", "version", "prep_groups", "mixes")
 
 
-def test_the_sample_reply_is_what_the_server_answers_for_its_ledger(world):
-    """The sample's ledger built for real: the screen is checked against the values the server answers, not only
-    its keys (an as-needed total, a start that is entered or stands in, a confirmed period)."""
+def test_sample_prescription_headers_lines_bars_gaps_window_counts_and_absences_match_the_ledger(world):
+    """Compare selected headers, complete lines and rows, and absence dates and kind. Visits, inquiries,
+    dispensing changes, causes and links are checked for keys only against a separate ledger below."""
     db, actor, pid = world
     _rx(db, actor, pid, "2026-06-01", _drug("合成薬C錠", "690000013", days=3, started_on="2026-06-01"), kind="temporary")
     _rx(db, actor, pid, "2026-08-01", _drug("合成薬A錠", CODE_A))
@@ -381,9 +377,7 @@ def test_the_sample_reply_is_what_the_server_answers_for_its_ledger(world):
     ids[None] = None
     for rx, shown in zip(result["prescriptions"], sample["prescriptions"]):
         assert {k: rx[k] for k in SHOWN_RX} == {k: shown[k] for k in SHOWN_RX}
-        for got, want in zip(rx["lines"], shown["lines"], strict=True):
-            assert {k: got[k] for k in SHOWN_LINE} == {k: want[k] for k in SHOWN_LINE}, got["drug_name"]
-            assert got["direction"]["form"] == want["direction"]["form"]
+        assert rx["lines"] == shown["lines"]
     for row, want in zip(result["rows"], sample["rows"], strict=True):
         assert {k: v for k, v in row.items() if k != "items"} == {k: v for k, v in want.items() if k != "items"}
         for item, shown in zip(row["items"], want["items"], strict=True):

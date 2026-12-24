@@ -5,8 +5,7 @@ const {StubEvent, document, sandbox, content, find, findAll, button, settle} = r
 const {collected, whenPharmacy} = require("../registry");
 const {rxElectronicLine, rxFillLine, rxWorkspaceHarness} = require("../rx_support");
 
-// One reply of the server, shared with test_pharmacy_drug_timeline (which checks the server's reply has its keys at
-// every level): the material is built from it, so it never carries a key or a shape the server does not send.
+// Shared with test_pharmacy_drug_timeline. The ledger checks the lines and bars by value, the overlays by shape.
 const SAMPLE = require("../../../fixtures/drug_timeline_reply.json");
 const dtSample = () => JSON.parse(JSON.stringify(SAMPLE.reply));
 // The drug keys as the server spells them for dtLine's codes (code:<system>:<code>), so lines and rows agree.
@@ -920,7 +919,7 @@ async function checkDrugTimelineJoinsACauseOnlyWhenPicked() {
       await settle();
       assert.equal(reviews[1].title, "きっかけとして結びますか？");
       assert.equal(reviews[1].fields[0][0], "患者");
-      assert.deepEqual(posts, [["pharmacy/change-cause.create", {prescription_id: 12, expected_prescription_version: 1,
+      assert.deepEqual(posts, [["pharmacy/change-cause.create", {prescription_id: 12, expected_prescription_version: 2,
         visit_id: 7, expected_target_version: 1}]]);
       assert.equal(h.requests.length, 2, "the timeline is read again after a join");
       const after = findAll(find(h.box, node => node.className === "dt-changes"), node => node.className === "dt-change")[0];
