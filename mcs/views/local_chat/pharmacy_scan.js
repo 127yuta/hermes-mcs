@@ -116,7 +116,7 @@ function openScan(patientId, onDraft, current, onClose) {
       }
       const missing = data.missing.reduce((n, count) => n + count, 0);
       const notices = [data.ignored && "対象外" + data.ignored + "個", data.unreadable && "読めなかったコード" + data.unreadable + "個",
-        ...data.drafts.filter(d => d.blocked).map(d => blocked[d.blocked] || "使えない処方があります。")].filter(Boolean);
+        ...new Set(data.drafts.filter(d => d.blocked).map(d => blocked[d.blocked] || "使えない処方があります。"))].filter(Boolean);
       const drafts = data.drafts.filter(d => !d.blocked && d.record && d.read_id);
       for (const draft of data.drafts) if (draft.blocked === "already_registered") showRegistered(draft.duplicate);
       if (!missing && !drafts.length && data.drafts.length) {
@@ -124,7 +124,7 @@ function openScan(patientId, onDraft, current, onClose) {
         return;
       }
       if (missing || !drafts.length) {
-        status.textContent = [...notices, missing ? "あと" + missing + "個です。" : "お薬手帳のコードを撮り直すか、手入力してください。"].join("　");
+        status.textContent = [...notices, missing ? "あと" + missing + "個です。" : "コードを撮り直すか、手入力してください。"].join("　");
         camera.textContent = "続けて撮る";
         return;
       }

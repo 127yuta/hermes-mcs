@@ -211,6 +211,69 @@ def test_a_split_prescription_code_waits_for_every_piece(desk):
     assert other["drafts"] == [] and other["unreadable"] == 1
 
 
+def count(desk, table="pharmacy_prescriptions"):
+    return desk["db"].execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+
+
+def test_two_reads_of_one_code_taken_before_either_is_registered_keep_only_one(desk):
+    """登録の前に同じコードを 2 度撮って並んで確かめても、2 つ目は登録しない。"""
+    first, second = scanned(desk), scanned(desk)
+    assert first["read_id"] != second["read_id"] and first["blocked"] is second["blocked"] is None
+    a, b = reviewed(desk, first, remember=()), reviewed(desk, second, remember=())
+    digest = preview(desk, *b)["digest"]
+    register(desk, *a)
+    with pytest.raises(Conflict, match="read_registered"):
+        register(desk, *b, digest=digest)
+    assert count(desk) == count(desk, "pharmacy_dispensing_orders") == 1
+
+
+def test_a_manual_entry_of_the_same_prescription_is_shown_as_a_duplicate(desk):
+    draft = scanned(desk)
+    values, read = reviewed(desk, draft)
+    manual = write(desk, "prescription.create", {
+        "request_key": key(), "values": values,
+        "expected_digest": write(desk, "prescription.preview", {"values": values})["digest"]})["record"]
+    assert manual["entry_method"] == "manual"
+    expected = {"prescription_id": manual["prescription_id"], "issued_on": "2024-12-01"}
+    assert preview(desk, values, read)["duplicate"] == expected
+    assert scanned(desk)["duplicate"] == expected
+    # 重複は知らせるだけで、確かめれば読み取りからも登録できる
+    assert register(desk, values, read)["record"]["entry_method"] == "read"
+
+
+def test_staff_made_inactive_after_the_scan_cannot_register(desk):
+    values, read = reviewed(desk, scanned(desk))
+    digest = preview(desk, values, read)["digest"]
+    desk["db"].execute("UPDATE staff SET active=0 WHERE staff_id=?", (desk["clerk"],))
+    desk["db"].commit()
+    with pytest.raises(ValueError, match="actor_required"):
+        register(desk, values, read, digest=digest)
+    assert count(desk) == 0
+
+
+def test_a_failure_creating_the_dispensing_order_leaves_nothing_registered(desk, monkeypatch):
+    values, read = reviewed(desk, scanned(desk))
+    digest = preview(desk, values, read)["digest"]
+
+    real, calls = pharmacy_api.dispensing.from_registration_tx, []
+
+    def broken(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("synthetic failure")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(pharmacy_api.dispensing, "from_registration_tx", broken)
+    with pytest.raises(RuntimeError):
+        register(desk, values, read, digest=digest)
+    assert count(desk) == count(desk, "pharmacy_dispensing_orders") == 0
+    assert mappings.applicable(desk["db"], [READ_USAGE]) == {}
+    # 何も残らないので、同じ初期値のまま送り直せる
+    assert read["id"] in read_session.STORE._reads
+    assert register(desk, values, read, digest=digest)["record"]["entry_method"] == "read"
+    assert count(desk) == count(desk, "pharmacy_dispensing_orders") == 1
+
+
 def scanned_fresh(desk):
     """別の調剤日の、まだ登録していない同じ形のデータ。"""
     return scanned(desk, encode(example(date="R061202")))
