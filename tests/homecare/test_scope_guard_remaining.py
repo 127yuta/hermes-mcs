@@ -496,7 +496,9 @@ def test_office_wide_writes_are_refused_in_a_restricted_launch(world, rows):
     for op, body in (("source.merge", {"actor": actor, "from": rx_out["source_id"], "into": other["source_id"],
                                        "expected_version": 1}),
                      ("source.unmerge", {"actor": actor, "id": rx_out["source_id"], "expected_version": 1}),
-                     ("source.backfill", {"actor": actor})):
+                     ("source.backfill", {"actor": actor}),
+                     # #1429: the office's usage mappings come from every patient's codes
+                     ("read-mapping.remove", {"actor": actor, "id": 1, "expected_version": 1})):
         with pytest.raises(ValueError, match="project_not_allowed"):
             _write(db, op, body, {11})
     # 事業所全体の起動では従来どおり動く
