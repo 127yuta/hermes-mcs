@@ -906,6 +906,13 @@ def _order_timestamp(day):
     return datetime.combine(date, day_time(23, 59, 59), tzinfo=JST).timestamp()
 
 
+def compared_courses(db, patient_id, limit):
+    """Share the batched source selection and the comparison behind both histories."""
+    total, page = prescriptions.effective_history(db, patient_id, limit)
+    return total, ((rx, key, previous, other, course_details(previous, rx))
+                   for rx, key, previous, other in page)
+
+
 def timeline_events(db, patient_id, *, limit=14):
     """A patient's prescription history as date-precision events for a chronological care-board view.
 
@@ -915,13 +922,13 @@ def timeline_events(db, patient_id, *, limit=14):
     if type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError("bad_request")
     events = []
-    total, page = prescriptions.effective_history(db, patient_id, limit)
-    for rx, key, previous, other in page:
+    total, page = compared_courses(db, patient_id, limit)
+    for rx, key, previous, other, comparison in page:
         if rx["prescription_kind"] == "temporary":
             selection = select_comparison(db, rx)
         else:
             selection = _selection_result(key, previous, other)
-        differences = compare_course(previous, rx) if previous is not None else []
+        differences = comparison["differences"]
         body = _body_texts(rx)
         events.append({
             "kind": "prescription",

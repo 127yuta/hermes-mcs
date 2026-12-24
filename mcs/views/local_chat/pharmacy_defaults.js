@@ -203,7 +203,21 @@ function rxDefaultsSection(patientId, current, readPart) {
       }
       editor(latest ? "変更する" : "新しく作る");
       if (items.length > 1) nodes.push(el("details", null, "", el("summary", "前の版"), ...items.slice(1).map(describe)));
-      box.replaceChildren(...nodes);
+      const history = el("details", null, "hc-details", el("summary", "調剤方法の変更履歴"));
+      const events = el("div");
+      history.append(events);
+      history.ontoggle = async () => {
+        if (!history.open) return;
+        events.textContent = "読み込んでいます…";
+        try {
+          const result = await readPart("hc/pharmacy/prep-changes", {patient_id: patientId});
+          if (!current() || !history.isConnected) return;
+          events.replaceChildren(...result.items.map(item => el("p", [item.date,
+            item.kind === "default" ? "いつもの調剤方法" : "処方", item.text, item.reason].join("　"))));
+          if (!result.items.length) events.textContent = "変更の記録はありません。";
+        } catch (error) {events.replaceChildren(readProblem("変更の履歴を読めませんでした。", error, history.ontoggle));}
+      };
+      box.replaceChildren(...nodes, history);
     } catch (error) {box.replaceChildren(readProblem("いつもの調剤方法を読めませんでした。", error, reload));}
   });
 }

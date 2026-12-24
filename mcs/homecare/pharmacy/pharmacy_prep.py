@@ -7,6 +7,8 @@ import time
 
 from homecare_records import InvalidFields, calendar_date, get, require_actor, text_field, unknown_fields
 from homecare_store import Conflict, audit, transaction
+import pharmacy_copy as copying
+import pharmacy_usage
 import pharmacy_rp as rp
 import pharmacy_rx_products as products
 from site_time import JST
@@ -86,3 +88,80 @@ def save(db, patient_id, body, *, actor):
                   "reason": reason, "values": values}
         audit(db, actor, "pharmacy.prep-default.save", key, None, record)
         return record
+
+
+def reason_tx(db, record, body, actor, before=None):
+    """A new instruction cannot silently inherit the previous correction's reason."""
+    if not db.in_transaction:
+        raise RuntimeError("prep reason outside transaction")
+    bad = []
+    reason = text_field(body, bad, "prep_reason", 200)
+    if bad:
+        raise InvalidFields(bad)
+    if not reason and (not before or copying._prep_parts(before) == copying._prep_parts(record)):
+        return
+    key = record["prescription_id"]
+    db.execute("INSERT INTO pharmacy_prep_reasons(prescription_id,version,reason) VALUES (?,?,?)",
+               (key, record["version"], reason))
+    audit(db, actor, "pharmacy.prep-reason", key, None, {"version": record["version"], "reason": reason})
+
+
+def _default_text(v):
+    parts = ["一包化 " + " ".join(filter(None, (pack["label"], "・".join(
+        pharmacy_usage.TIMING_WORDS[t] for t in pack["timings"]) or "全時点"))) for pack in v["packs"]]
+    if v["crush_all"]:
+        parts.append("内服を全部粉砕")
+    for drug in v["drugs"]:
+        kind = drug["kind"]
+        reason = rp.PACK_EXCLUSIONS[drug["reason"]] if kind == "exclude" else drug["reason"]
+        parts.append(" ".join(filter(None, (drug["drug_name"], rp.PREP_KINDS.get(kind, "包外"), reason, drug["note"]))))
+    parts.extend([v["holder"], "印字 " + "・".join(v["print"]) if v["print"] else "", v["note"]])
+    return "　".join(filter(None, parts)) or "指定なし"
+
+
+def _instructions(previous, rx, comparison):
+    marks = comparison["marks"]
+    # Group and mix descriptions follow the line differences, one per mark, without the timeline's display cap.
+    numbered = marks["groups"] + marks["mixes"]
+    texts = [("対応未確定　" if mark["state"] == "uncertain" else "") + text
+             for mark, text in zip(numbered, comparison["differences"][-len(numbered):])] if numbered else []
+    for mark in marks["lines"]:
+        line = rx["lines"][mark["position"] - 1]
+        for field in mark["fields"]:
+            if field["key"] == "pack_exclusion":
+                texts.append(f"{line['drug_name']} 包外 {field['before']} → {field['after']}")
+        if mark["state"] != "changed" and line.get("pack_exclusion"):
+            texts.append("今回の包外 " + line["drug_name"] + " " + copying._exclusion(line))
+    for mark in marks["missing"]:
+        line = previous["lines"][mark["position"] - 1]
+        if line.get("pack_exclusion"):
+            texts.append("前回の包外 " + line["drug_name"] + " " + copying._exclusion(line))
+    return texts
+
+
+def changes(db, patient_id, limit=20):
+    """Newest changes first. A limit counts events, including when many courses in a row were unchanged."""
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise ValueError("bad_request")
+    missing = "理由の記録なし"
+    items = [{"kind": "default", "date": row["effective_on"], "revision": row["revision"],
+              "text": _default_text(row["values"]), "reason": row["reason"] or missing}
+             for row in defaults(db, patient_id, limit)]
+    reasons = dict(db.execute(
+        "SELECT r.prescription_id, r.reason FROM pharmacy_prep_reasons r JOIN pharmacy_prescriptions p "
+        "ON p.prescription_id=r.prescription_id WHERE p.patient_id=? ORDER BY r.version", (patient_id,)))
+    _, courses = copying.compared_courses(db, patient_id, -1)
+    count = 0
+    for rx, _, previous, _, comparison in courses:
+        if not previous:
+            continue
+        texts = _instructions(previous, rx, comparison)
+        if not texts:
+            continue
+        key = rx["prescription_id"]
+        items.append({"kind": "prescription", "date": rx["issued_on"], "prescription_id": key,
+                      "text": "　".join(texts), "reason": reasons.get(key) or missing})
+        count += 1
+        if count == limit:
+            break
+    return sorted(items, key=lambda item: item["date"], reverse=True)[:limit]

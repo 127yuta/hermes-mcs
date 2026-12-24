@@ -1221,10 +1221,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
         controls.unshift(el("p", "混合を続けるには「戻る」を押し、元の薬剤を同じ剤に元の順で並べてください。"),
           el("label", null, "rx-confirm-periods", release, el("span", "上記の混合指示を解除し、対象薬の混合の印も外す")));
       }
+      const prepReason = el("input", null, "", {name: "prep_reason", maxLength: 200});
+      controls.push(rxLabeled("調剤方法を変えた理由（任意・200字まで）", prepReason));
       choice = await reviewAction({
         title: current ? "処方の変更を確認" : "処方の登録を確認", fields: details, controls,
         accept: accept(),
-        collect: () => (release && !release.checked) || (carry && !carry.checked) ? null : {confirm: box?.checked},
+        collect: () => (release && !release.checked) || (carry && !carry.checked) ? null : {confirm: box?.checked, prepReason: prepReason.value.trim()},
       });
       const unchanged = form.isConnected && rxShown(form) && actor === hc.actor && before === JSON.stringify(values());
       const patientUnchanged = samePatient();
@@ -1241,6 +1243,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         ...(review.expected_allergies_digest ? {expected_allergies_digest: review.expected_allergies_digest} : {}),
       };
       body.expected_digest = checked.digest;
+      if (choice.prepReason) body.prep_reason = choice.prepReason;
       if (!current && choice?.confirm) body.confirm_periods = true;
       const key = !current && newRequestKey();
       const at = Date.now();

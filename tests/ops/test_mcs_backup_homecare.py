@@ -410,9 +410,9 @@ LATER_TABLES = tuple(table for table, (module, introduced) in homecare_backup_ta
 def test_homecare_inventory_counts_the_added_pharmacy_tables(world, monkeypatch):
     _live, paired = _paired_homecare(world, monkeypatch)
     inventory = backup_evidence.homecare_inventory_snapshot(paired)
-    assert len(inventory["counts"]) == 35
+    assert len(inventory["counts"]) == 36
     assert {table: inventory["counts"][table] for table in backup_evidence.HOMECARE_COUNT_TABLES_ADDED} == {
-        "pharmacy_patient_prep_defaults": 0,
+        "pharmacy_patient_prep_defaults": 0, "pharmacy_prep_reasons": 0,
         "pharmacy_prescription_prep_groups": 0, "pharmacy_prescription_prep_members": 0,
         "pharmacy_prescription_mixes": 0, "pharmacy_adopted_drugs": 0, "pharmacy_supply_adjustments": 0,
         "pharmacy_visit_episodes": 0, "pharmacy_episode_events": 0, "pharmacy_work_items": 0, "pharmacy_usage_presets": 28,
@@ -477,7 +477,7 @@ def test_grouped_restore_accepts_complete_older_inventories(world, monkeypatch, 
     saved = json.loads((target / "bundle_members.json").read_text())["members"][1]["inventory"]
     assert len(saved["counts"]) == size and saved["migrations"]["pharmacy"] == version
     current = backup_evidence.homecare_inventory_snapshot(paired)
-    assert len(current["counts"]) == 35
+    assert len(current["counts"]) == 36
     assert all(current["counts"][table] is None for table in LATER_TABLES)
     assert current["counts"][USAGE_PRESETS] == {24: None, 25: 22, 30: 28}[version]
     for wrong in ({**saved["counts"], "patients": 1},

@@ -8,6 +8,7 @@ _COOPERATION_AUDIT = "audited as pharmacy.cooperation.* through the import actor
 _ABBREVIATED_INDEXES = "indexes use an abbreviated table prefix (coop_/rx_lines), predating the <table>_* convention"
 
 TABLES = {
+    "pharmacy_prep_reasons": Table(APPEND_ONLY),
     "pharmacy_patient_prep_defaults": Table(APPEND_ONLY),
     "pharmacy_residual_uses": Table(MUTABLE_ROOT, audit="pharmacy.residual.use and cancel-use"),
     "pharmacy_residual_items": Table(MUTABLE_ROOT, audit="pharmacy.residual.save, take-back and remove"),
@@ -71,6 +72,7 @@ TABLES = {
 # homecare_backup_tables explains what listing a table here means.
 BACKUP_TABLES = {
     "pharmacy_patient_prep_defaults": 38,
+    "pharmacy_prep_reasons": 39,
     "pharmacy_prescriptions": 1,
     "pharmacy_prescription_lines": 1,
     "pharmacy_prescription_prep_groups": 20,

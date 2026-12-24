@@ -72,3 +72,36 @@ def test_upgrade_keeps_existing_patient(tmp_path):
     with closing(connect(path)) as db:
         assert prep.defaults(db, pid) == []
         assert save((db, actor, pid))["revision"] == 1
+
+
+def test_preparation_history_compares_only_the_same_regular_source(ledger):
+    db, actor, pid = ledger
+    save(ledger)
+    save(ledger, 1, effective_on="2020-01-04", reason="合成の理由", values={"holder": "BOX"})
+
+    def course(day, group=False, kind="regular", source="合成甲", reason=""):
+        values = {"patient_id": pid, "issued_on": f"2020-01-{day:02}", "institution": source,
+                  "lines": [line(days=7, per_day=1, timings=["morning"])], "prescription_kind": kind,
+                  "prep_groups": [{"group_no": 1, "kind": "crush", "positions": [1]}] if group else [], "mixes": []}
+        return pharmacy_api.write(db, "prescription.create", {"values": values, "prep_reason": reason}, actor=actor)["record"]
+
+    course(1)
+    course(2, True, "temporary")
+    course(2, True, source="合成乙")
+    course(3, True, reason="合成変更")
+    cancelled = course(4)
+    rx.void(db, cancelled["prescription_id"], "mistake", "合成", expected_version=cancelled["version"], actor=actor)
+    course(5, True)
+    course(6)
+    statements = []
+    db.set_trace_callback(statements.append)
+    items = pharmacy_api.read(db, "prep-changes", {"patient_id": pid})["items"]
+    db.set_trace_callback(None)
+    assert [item["date"] for item in items] == ["2020-01-06", "2020-01-04", "2020-01-03", "2020-01-02"]
+    assert [item["reason"] for item in items] == ["理由の記録なし", "合成の理由", "合成変更", "理由の記録なし"]
+    assert "粉砕" in items[2]["text"] and "BOX" in items[1]["text"]
+    assert prep.changes(db, pid, 1) == items[:1]
+    assert sum("FROM pharmacy_prescription_lines " in sql for sql in statements) == 1
+    for limit in (True, 0, 101):
+        with pytest.raises(ValueError):
+            prep.changes(db, pid, limit)

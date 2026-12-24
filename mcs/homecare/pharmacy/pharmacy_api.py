@@ -499,6 +499,10 @@ def _read_prescription_copy(db, params, ctx):
     return copying.review(db, prescription_id, fmt, position)
 
 
+def _read_prep_changes(db, params, ctx):
+    return {"items": pharmacy_prep.changes(db, _id(params.get("patient_id")), _id(params.get("limit", 20)))}
+
+
 def _read_prep_defaults(db, params, ctx):
     return {"items": pharmacy_prep.defaults(db, _id(params.get("patient_id")))}
 
@@ -760,6 +764,7 @@ READS = {
     "cooperation/settlement": homecare_registry.read(_read_cooperation_settlement, subject="office"),
     "cooperation/performance": homecare_registry.read(_read_cooperation_performance, subject="office"),
     "cooperation/template": homecare_registry.read(_read_cooperation_template, subject="office"),
+    "prep-changes": homecare_registry.read(_read_prep_changes, subject="patient"),
     "prep-defaults": homecare_registry.read(_read_prep_defaults, subject="patient"),
     "residuals": homecare_registry.read(_read_residuals, subject="patient"),
     "residual.history": homecare_registry.read(_read_residual_history, subject="patient"),
@@ -1125,6 +1130,7 @@ def _register_prescription(db, body, ctx):
         if confirm:
             record = prescriptions.confirm_periods_tx(db, record["prescription_id"], expected_version=record["version"],
                                                       actor=ctx.actor, registry=ctx.registry)
+        pharmacy_prep.reason_tx(db, record, body, ctx.actor)
         dispensing.from_registration_tx(db, record, ctx.actor)
         return _prescription_result(db, record)
 
@@ -1166,10 +1172,12 @@ def _prescription_review(body):
 
 def _write_prescription_update(db, body, op, ctx):
     with transaction(db):
-        record = prescriptions.update_tx(db, _id(body.get("id")), body.get("values"),
+        before = prescriptions.prescription(db, _id(body.get("id")))
+        record = prescriptions.update_tx(db, before["prescription_id"], body.get("values"),
                                          expected_digest=body.get("expected_digest", prescriptions.UNREVIEWED),
                                          expected_allergies_digest=_allergies_review(body),
                                          actor=ctx.actor, **_prescription_review(body))
+        pharmacy_prep.reason_tx(db, record, body, ctx.actor, before)
         return _prescription_result(db, record)
 
 
