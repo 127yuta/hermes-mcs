@@ -5543,13 +5543,17 @@
    "needs": {
     "ui_kit.js": [
      "el",
+     "fmt",
      "pollUntil"
     ],
     "app.js": [
      "api"
     ],
     "visit_transcript.js": [
+     "transcriptText",
+     "transcriptTime",
      "visitTranscript",
+     "visitTranscriptFor",
      "visitTranscriptMarks"
     ],
     "homecare.js": [
@@ -5612,9 +5616,6 @@
      "visitActualRead",
      "visitActualText",
      "visitActualValues"
-    ],
-    "visit_transcript.js": [
-     "visitTranscript"
     ],
     "staff.js": [
      "staffRef"

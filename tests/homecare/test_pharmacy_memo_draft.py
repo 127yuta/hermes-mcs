@@ -74,3 +74,31 @@ def test_only_latest_saved_memo(tmp_path):
     with pytest.raises(ValueError, match="not_found"):
         draft.collect(db, ids)
     db.close()
+
+
+def test_marks_only_for_drugs_missing_from_both_sources(tmp_path, monkeypatch):
+    import pharmacy_api
+    import pharmacy_conversation_terms as terms
+
+    db = kit.connect(tmp_path / "homecare.db")
+    actor = kit.first_staff(db)["staff_id"]
+    patient = kit.patient(db, actor)["patient_id"]
+    visit = homecare_visits.create(db, kit.REGISTRY, {"patient_id": patient, "staff_id": actor,
+        "kind": "pharmacy.home_visit", "visit_date": "2026-12-10", "start_time": "10:00"}, actor=actor)
+    body = "📝カセヌ錠、フセヌ錠、ミセヌ錠を２錠"
+    memo = homecare_memos.add(db, visit["visit_id"], body, actor=actor)
+    monkeypatch.setattr(terms, "prescription", lambda *args: (["カセヌ"], [], []))
+    monkeypatch.setattr(terms, "dictionary_names", lambda rows: (["フセヌ"], None))
+    params = dict(patient=str(patient), visit=str(visit["visit_id"]), memo=str(memo["memo_id"]))
+
+    def read(**changes):
+        return pharmacy_api.read(db, "conversation-marks", params | changes, registry=kit.REGISTRY)
+
+    start = body.index("ミセヌ")
+    assert read() == {"memo_id": memo["memo_id"], "marks": [
+        dict(start=start, end=start + 3, kind="drug", match=False)]}
+    assert draft.collect(db, {"id": memo["memo_id"]})[0]["memo"] == body
+    for wrong in (dict(patient=str(patient + 1)), dict(memo=str(memo["memo_id"] + 1))):
+        with pytest.raises(ValueError):
+            read(**wrong)
+    db.close()

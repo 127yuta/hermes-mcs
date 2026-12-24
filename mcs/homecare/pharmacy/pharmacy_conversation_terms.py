@@ -114,3 +114,11 @@ def marks(text, drugs, dictionary, values):
     return [dict(start=start, end=start + len(word), kind=kind,
                  match=fold_map(word, casefold=True)[0] in known if kind == "drug" else normalized(word) in values)
             for kind, start, word in sorted(tokens(text, drugs, dictionary), key=lambda t: t[1])]
+
+
+def display_marks(db, visit, rows):
+    """表示の薬名は処方か辞書にあれば一致。下書きの処方照合とは区別する。"""
+    drugs, values, _ = prescription(db, visit["patient_id"], visit["visit_date"])
+    dictionary, _ = dictionary_names(rows)
+    known = [*drugs, *dictionary]
+    return {str(row["n"]): marks(row["text"], known, (), values) for row in rows}
