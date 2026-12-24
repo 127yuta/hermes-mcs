@@ -28,6 +28,11 @@ def profile(cfg, root):
 
 
 def reference(db, patient, target, revision, allowed, *, mcs_db=None):
+    room = eligible_room(db, patient, allowed, mcs_db=mcs_db)
+    return dict(patient=patient, target=target, revision=revision, room=room) if room else None
+
+
+def eligible_room(db, patient, allowed, *, mcs_db=None):
     rows = links.current_rows(db, patient_id=patient)
     rooms = {row["project_id"] for row in rows if row["kind"] == "patient_room"}
     if len(rooms) != 1:
@@ -40,7 +45,7 @@ def reference(db, patient, target, revision, allowed, *, mcs_db=None):
         return None
     if links.patients_of(db, room, kind="patient_room", mcs_db=mcs_db) != [patient]:
         return None
-    return dict(patient=patient, target=target, revision=revision, room=room)
+    return room
 
 
 def verified(db, purpose, source, *, mcs_db=None):
@@ -82,15 +87,6 @@ def invoke(db, registry, cfg, root, code, source, target, deadline):
     text = purpose.prompt_text(data)
     if len(text) > purpose.max_chars:
         return {"state": "too_long"}
-    if (Path(root).resolve() != Path(HOME).resolve() or not Path(DB).is_file()
-            or not cloud_policy.eligible(cfg, ROUTE, source["room"]) or writer_lock.writer_blocked()):
-        return {"state": "unavailable"}
-
-    def check_version():
-        with closing(homecare_store.connect_readonly(DB)) as reader:
-            if reader.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
-                raise ValueError("invalid_fields")
-        return {}
 
     def work(ledger, *, transport):
         def current():
@@ -104,6 +100,21 @@ def invoke(db, registry, cfg, root, code, source, target, deadline):
             return {"state": "unavailable"}
         return _send(ledger, transport, cfg, code, purpose, source, target, purpose.system + "\n" + text,
                      deadline, current)
+
+    return with_accounting(cfg, root, source["room"], deadline, work)
+
+
+def with_accounting(cfg, root, room, deadline, work):
+    """Runtime and approved synthetic trials share the same writer and spending limits."""
+    if (Path(root).resolve() != Path(HOME).resolve() or not Path(DB).is_file()
+            or not cloud_policy.eligible(cfg, ROUTE, room) or writer_lock.writer_blocked()):
+        return {"state": "unavailable"}
+
+    def check_version():
+        with closing(homecare_store.connect_readonly(DB)) as reader:
+            if reader.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+                raise ValueError("invalid_fields")
+        return {}
 
     try:
         return locked_command.run_locked(work, under_lock=check_version, wait_s=1,
