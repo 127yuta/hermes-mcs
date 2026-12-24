@@ -1,6 +1,7 @@
 """訪問の録音を消す（#1421 の範囲1・6）: 取消し・断り・期限で消え、消した事実は残る。偽の時計と合成の PCM だけを使う。"""
 import base64
 import os
+import sqlite3
 import time
 
 import pytest
@@ -12,12 +13,19 @@ import homecare_catalog
 import homecare_links as links
 import homecare_records as records
 import homecare_store
+import homecare_transcription
 import homecare_visits as visits
 import pharmacy_records_reports as records_reports
 from homecare_store import Conflict, transaction
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 DAY = 86400
+CONTEXT = {"resident": True, "auth_method": "session", "session_tag": "a" * 32}
+
+
+@pytest.fixture(autouse=True)
+def transcription_ready(monkeypatch):
+    monkeypatch.setattr(homecare_transcription, "ready", lambda db, **kwargs: True)
 
 
 @pytest.fixture
@@ -48,14 +56,19 @@ def new_visit(db, actor, patient):
                          actor=actor)["visit_id"]
 
 
+def begin(db, actor, visit, now):
+    shown = audio.status(db, visit, actor_context={**CONTEXT, "staff_id": actor}, now=now)
+    return audio.start_tx(db, visit, actor=actor, actor_context={**CONTEXT, "staff_id": actor},
+                          expected_version=shown["visit_version"], consent_id=shown["consent_id"], now=now)
+
+
 def recorded(db, actor, visit, now=1000.0):
     """One sealed segment of one second of synthetic sound, recorded at ``now``."""
-    context = {"staff_id": actor, "resident": True, "auth_method": "session"}
     with transaction(db):
-        segment = audio.start_tx(db, visit, actor=actor, actor_context=context, now=now)
+        segment = begin(db, actor, visit, now)
         audio.piece_tx(db, visit, segment["audio_id"], 0, base64.b64encode(b"\x07" * 32000).decode(), actor=actor,
-                       actor_context=context, now=now + 1)
-        audio.stop_tx(db, visit, segment["audio_id"], 0, actor=actor, now=now + 1)
+                       actor_context={**CONTEXT, "staff_id": actor}, now=now + 1)
+        audio.stop_tx(db, visit, segment["audio_id"], 0, actor=actor, reason="stopped", now=now + 1)
     return segment["audio_id"]
 
 
@@ -77,7 +90,7 @@ def test_revoking_the_consent_deletes_the_sound_at_once_and_keeps_the_fact(world
     answer = homecare_api.write(db, "audio-consent.revoke", {"actor": actor, "patient": patient, "expected_version": 1,
                                                              "revoked_on": visits.site_today()},
                                 registry=REGISTRY, allowed=None)
-    assert answer["deleted_segments"] == 1 and answer["record"]["recording"] == "revoked"
+    assert (answer["deleted_segments"], answer["pending_segments"], answer["record"]["recording"]) == (1, 0, "revoked")
     found = row(db, audio_id)
     assert (found["state"], found["deleted_reason"]) == ("deleted", "revoked") and found["purged_at"] is not None
     assert files(db) == []
@@ -96,10 +109,10 @@ def test_a_new_decline_takes_the_consent_away_like_a_revocation(world):
     assert row(db, audio_id)["deleted_reason"] == "revoked" and files(db) == []
 
 
-def test_changing_only_the_cloud_item_keeps_the_sound(world):
+def test_recording_the_same_consent_again_keeps_the_sound(world):
     db, actor, patient, _ = world
     audio_id = recorded(db, actor, new_visit(db, actor, patient), now=time.time())
-    assert agree(db, actor, patient, expected=1, cloud_text="agreed")["deleted_segments"] == 0
+    assert agree(db, actor, patient, expected=1)["deleted_segments"] == 0
     assert row(db, audio_id)["state"] == "sealed" and len(files(db)) == 1
 
 
@@ -110,7 +123,7 @@ def test_a_refusal_deletes_only_that_visits_sound(world):
     kept = recorded(db, actor, first, now=now)
     gone = recorded(db, actor, second, now=now)
     answer = homecare_api.write(db, "audio.refuse", {"actor": actor, "visit": second}, registry=REGISTRY, allowed=None)
-    assert answer == {"visit_id": second, "refused": True, "deleted_segments": 1}
+    assert answer == {"visit_id": second, "refused": True, "deleted_segments": 1, "pending_segments": 0}
     assert row(db, gone)["deleted_reason"] == "refused" and row(db, kept)["state"] == "sealed"
     assert len(files(db)) == 1
 
@@ -126,9 +139,10 @@ def test_unconfirmed_sound_expires_thirty_days_after_recording(world):
     assert (found["state"], found["deleted_reason"]) == ("deleted", "expired") and files(db) == []
     deletion = db.execute("SELECT actor_staff_id,system_code FROM audit_events WHERE kind='audio.delete'").fetchone()
     assert (deletion["actor_staff_id"], deletion["system_code"]) == (None, "core.audio_retention")
-    # 一度だけ記録する
+    # 印を付けた監査と、ファイルを消し終えた監査を分けて、それぞれ一度だけ記録する
     retention.purge(db, now=1000.0 + 31 * DAY)
-    assert db.execute("SELECT count(*) FROM audit_events WHERE kind='audio.delete'").fetchone()[0] == 1
+    for kind in ("audio.delete", "audio.purged"):
+        assert db.execute("SELECT count(*) FROM audit_events WHERE kind=?", (kind,)).fetchone()[0] == 1
 
 
 def test_a_reader_sees_the_period_end_before_the_periodic_deletion_runs(world):
@@ -141,7 +155,8 @@ def test_a_reader_sees_the_period_end_before_the_periodic_deletion_runs(world):
 def test_confirming_the_visit_record_starts_the_period_again_once(world):
     db, actor, patient, _ = world
     visit = new_visit(db, actor, patient)
-    audio_id = recorded(db, actor, visit, now=1000.0)
+    # Confirming reads the real clock, so the sound is recorded on it too (still inside its period when confirmed).
+    audio_id = recorded(db, actor, visit, now=time.time())
     with transaction(db):
         record = records_reports.create_tx(db, {"visit_id": visit, "patient_id": patient,
                                                 "patient_specific": "合成の所見"}, actor=actor)
@@ -175,10 +190,105 @@ def test_a_file_that_cannot_be_removed_is_retried_on_the_next_pass(world, monkey
     counts = retention.purge(db, now=1000.0 + 31 * DAY)
     assert (counts["expired"], counts["failed"]) == (1, 1)
     assert row(db, audio_id)["state"] == "deleted" and row(db, audio_id)["purged_at"] is None
+    assert audio.status(db, new_visit_of(db, audio_id))["segments"][0]["purged_at"] is None  # shown as waiting
     assert len(files(db)) == 1
     monkeypatch.setattr(os, "unlink", real)
     assert retention.purge(db, now=1000.0 + 32 * DAY)["removed"] == 1
     assert files(db) == [] and row(db, audio_id)["purged_at"] is not None
+
+
+def new_visit_of(db, audio_id):
+    return db.execute("SELECT visit_id FROM visit_audio WHERE audio_id=?", (audio_id,)).fetchone()[0]
+
+
+def test_a_name_that_is_not_a_sound_file_is_never_counted_as_removed(world, monkeypatch):
+    db, actor, patient, _ = world
+    audio_id = recorded(db, actor, new_visit(db, actor, patient), now=1000.0)
+    monkeypatch.setattr(retention, "_unlink", lambda dir_fd, key: False)
+    counts = retention.purge(db, now=1000.0 + 31 * DAY)
+    assert (counts["removed"], counts["failed"]) == (0, 1)
+    assert row(db, audio_id)["purged_at"] is None
+    assert db.execute("SELECT count(*) FROM audit_events WHERE kind='audio.purged'").fetchone()[0] == 0
+
+
+def test_a_revocation_whose_file_cannot_be_removed_says_it_is_still_waiting(world, monkeypatch):
+    db, actor, patient, _ = world
+    recorded(db, actor, new_visit(db, actor, patient), now=time.time())
+
+    def refuse(*args, **kwargs):
+        raise PermissionError("synthetic")
+    monkeypatch.setattr(os, "unlink", refuse)
+    answer = homecare_api.write(db, "audio-consent.revoke", {"actor": actor, "patient": patient, "expected_version": 1,
+                                                             "revoked_on": visits.site_today()},
+                                registry=REGISTRY, allowed=None)
+    assert (answer["deleted_segments"], answer["pending_segments"]) == (1, 1)
+
+
+def test_a_tail_no_piece_was_counted_for_is_cut_to_the_confirmed_length(world):
+    db, actor, patient, _ = world
+    audio_id = recorded(db, actor, new_visit(db, actor, patient), now=time.time())
+    [name] = files(db)
+    with open(audio.root_for(db) / name, "ab") as handle:
+        handle.write(b"\x09" * 10)
+    retention.purge(db)
+    assert (audio.root_for(db) / name).stat().st_size == 32000
+    assert row(db, audio_id)["state"] == "sealed"
+
+
+def test_a_ledger_put_back_by_hand_turns_recording_off_until_a_person_turns_it_on(world):
+    db, actor, patient, _ = world
+    visit = new_visit(db, actor, patient)
+    assert audio.recording_enabled(db) and not audio.restored(db)
+    # The folder saw a newer ledger (more consent rows) than this one: an older copy was put in its place.
+    (audio.root_for(db) / ".ledger-mark").write_text(str(audio.ledger_mark(db) + 2))
+    assert audio.restored(db) and not audio.recording_enabled(db)
+    assert audio.status(db, visit)["blocked"] == "disabled"
+    # A consent recorded before the periodic purge ran must not hide that the ledger went back.
+    another = records.create(db, "patient", {"name": "合成 次郎", "phone": "0"}, actor=actor,
+                             registry=REGISTRY)["patient_id"]
+    agree(db, actor, another)
+    assert audio.restored(db) and not audio.recording_enabled(db)
+    assert retention.purge(db)["restored"] is True
+    assert db.execute("SELECT value_json FROM homecare_settings WHERE key='core.audio.recording_enabled'"
+                      ).fetchone()[0] == "false"
+    change = db.execute("SELECT actor_staff_id,system_code,after_json FROM audit_events WHERE kind='settings.update'"
+                        ).fetchone()
+    assert (change["actor_staff_id"], change["system_code"]) == (None, "core.audio_retention")
+    # The folder learned this ledger; recording stays off until the setting is turned on again.
+    assert not audio.restored(db) and not audio.recording_enabled(db)
+    db.execute("UPDATE homecare_settings SET value_json='true' WHERE key='core.audio.recording_enabled'")
+    assert audio.recording_enabled(db)
+
+
+def test_an_update_rollback_keeps_what_was_taken_back_since_and_turns_recording_off(world, tmp_path):
+    db, actor, patient, _ = world
+    kept_visit, refused_visit = new_visit(db, actor, patient), new_visit(db, actor, patient)
+    kept = recorded(db, actor, kept_visit, now=time.time())
+    refused = recorded(db, actor, refused_visit, now=time.time())
+    newer_path = tmp_path / "newer.db"
+    db.execute("VACUUM INTO ?", (str(newer_path),))
+    newer = homecare_store.connect(newer_path, REGISTRY.modules)
+    try:
+        homecare_api.write(newer, "audio.refuse", {"actor": actor, "visit": refused_visit}, registry=REGISTRY,
+                           allowed=None)
+        homecare_api.write(newer, "audio-consent.revoke", {"actor": actor, "patient": patient, "expected_version": 1,
+                                                           "revoked_on": visits.site_today()},
+                           registry=REGISTRY, allowed=None)
+    finally:
+        newer.close()
+    plain = sqlite3.connect(newer_path)  # read by position, as the rollback reads the ledger it replaced
+    try:
+        retention.after_rollback(db, plain)
+    finally:
+        plain.close()
+    current = db.execute("SELECT version,recording FROM audio_consents WHERE patient_id=? ORDER BY version DESC",
+                         (patient,)).fetchone()
+    assert tuple(current) == (2, "revoked")
+    assert db.execute("SELECT count(*) FROM visit_audio_refusals WHERE visit_id=?", (refused_visit,)).fetchone()[0] == 1
+    assert {row(db, kept)["deleted_reason"], row(db, refused)["deleted_reason"]} <= {"revoked", "refused"}
+    assert row(db, kept)["state"] == row(db, refused)["state"] == "deleted"
+    assert db.execute("SELECT value_json FROM homecare_settings WHERE key='core.audio.recording_enabled'"
+                      ).fetchone()[0] == "false"
 
 
 def test_deletion_runs_with_recording_switched_off(world):
@@ -203,9 +313,8 @@ def recorded_after_reenable(db, actor, patient):
 def test_a_left_recording_is_closed_with_a_gap(world):
     db, actor, patient, _ = world
     visit = new_visit(db, actor, patient)
-    context = {"staff_id": actor, "resident": True, "auth_method": "session"}
     with transaction(db):
-        segment = audio.start_tx(db, visit, actor=actor, actor_context=context, now=1000.0)
+        segment = begin(db, actor, visit, 1000.0)
     retention.purge(db, now=1000.0 + audio.IDLE_SECONDS + 1)
     assert tuple(db.execute("SELECT state,has_gap FROM visit_audio WHERE audio_id=?",
                             (segment["audio_id"],)).fetchone()) == ("interrupted", 1)
@@ -236,7 +345,7 @@ def test_a_bare_connection_without_the_registry_can_purge(world):
 def test_a_ledger_before_the_audio_tables_is_left_alone(tmp_path):
     bare = homecare_store.connect(tmp_path / "old.db", (), migrate=False)
     try:
-        assert retention.purge(bare) == {"expired": 0, "removed": 0, "failed": 0, "orphans": 0}
+        assert retention.purge(bare) == {"expired": 0, "removed": 0, "failed": 0, "orphans": 0, "restored": False}
     finally:
         bare.close()
 
@@ -244,9 +353,12 @@ def test_a_ledger_before_the_audio_tables_is_left_alone(tmp_path):
 def test_a_piece_after_the_revocation_is_not_stored(world):
     db, actor, patient, _ = world
     visit = new_visit(db, actor, patient)
-    context = {"staff_id": actor, "resident": True, "auth_method": "session"}
-    segment = homecare_api.write(db, "audio.start", {"actor": actor, "visit": visit}, registry=REGISTRY, allowed=None,
-                                 actor_context=context)["segment"]
+    context = {**CONTEXT, "staff_id": actor}
+    shown = audio.status(db, visit, actor_context=context)
+    segment = homecare_api.write(db, "audio.start", {"actor": actor, "visit": visit,
+                                                     "expected_visit_version": shown["visit_version"],
+                                                     "consent_id": shown["consent_id"]},
+                                 registry=REGISTRY, allowed=None, actor_context=context)["segment"]
     homecare_api.write(db, "audio-consent.revoke", {"actor": actor, "patient": patient, "expected_version": 1,
                                                     "revoked_on": visits.site_today()}, registry=REGISTRY, allowed=None)
     with pytest.raises(Conflict, match="audio_not_allowed"):

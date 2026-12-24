@@ -1,8 +1,10 @@
 """訪問の報告書の宛先のセットをそろえる処理と、作成前の材料の読取り（pharmacy_visit_report_set） — 完全合成。"""
 import pytest
 
+import homecare_api
 import homecare_document_lifecycle as lifecycle
 import homecare_documents as documents
+import homecare_links
 import homecare_organizations as organizations
 import homecare_records
 import homecare_store
@@ -22,6 +24,7 @@ def world(tmp_path, monkeypatch):
     db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
     made = World(db)
     made.setting("core.office.name", OFFICE)
+    made.setting("pharmacy.report.document_form", True)
     yield made
     db.close()
 
@@ -179,7 +182,9 @@ def test_an_unconfirmed_record_a_missing_office_name_and_bad_recipients_stop_the
 def test_an_old_form_report_for_the_same_recipient_must_be_seen_first(world):
     record = done_record(world)
     with homecare_store.transaction(world.db):
+        world.setting("pharmacy.report.document_form", False)
         old = records_reports.draft_report_tx(world.db, REGISTRY, record["record_id"], "physician", actor=world.clerk)
+    world.setting("pharmacy.report.document_form", True)
     blocked = prepare(world, record)
     assert blocked["results"] == [] and count(world) == 0
     assert blocked["old_reports"] == [{"report_id": old["report_id"], "recipient_kind": "physician", "status": "draft"}]
@@ -244,3 +249,107 @@ def test_a_report_to_a_replaced_care_manager_stays_readable_but_cannot_be_correc
         lifecycle.start_correction_tx(world.db, REGISTRY, manager, "合成の理由", expected_version=confirmed["version"],
                                       actor=world.pharmacist, today=TODAY)
     assert documents.row(world.db, manager)["status"] == "confirmed"
+
+
+# ---- 設定と経路 ----
+
+def request_for(world, record):
+    shown = homecare_api.read(world.db, "pharmacy/visit-report-materials", {"record_id": str(record["record_id"])},
+                              registry=REGISTRY)
+    assert shown == report_set.materials(world.db, REGISTRY, record["record_id"])
+    return {"record_id": record["record_id"], "expected_record_version": shown["record"]["version"],
+            "expected_visit_version": shown["visit"]["version"], "recipients": both(world), "seen_old_reports": []}
+
+
+def write(world, op, body, *, allowed=None, context=None):
+    return homecare_api.write(world.db, op, {"actor": world.pharmacist, **body}, registry=REGISTRY,
+                              allowed=allowed, actor_context=context)["record"]
+
+
+def test_switch_only_controls_new_drafts(world, monkeypatch):
+    monkeypatch.setattr(report_set.visits, "site_today", lambda: TODAY)
+    setting = "pharmacy.report.document_form"
+    world.db.execute("DELETE FROM homecare_settings WHERE key=?", (setting,))
+    record = done_record(world)
+    request = request_for(world, record)
+    old_body = {"record_id": record["record_id"], "recipient_kind": "physician"}
+    prepare_op = "pharmacy/visit-report.prepare"
+
+    def meta():
+        return homecare_api.read(world.db, "meta", {}, registry=REGISTRY)
+
+    assert "open_documents" not in meta()
+    with pytest.raises(Conflict, match="report_form_disabled"):
+        write(world, prepare_op, request)
+    assert count(world) == 0
+    old = write(world, "pharmacy/report.draft", old_body)
+    world.setting(setting, True)
+    assert meta()["open_documents"] == ["pharmacy.visit_report"]
+    with pytest.raises(Conflict, match="report_form_replaced"):
+        write(world, "pharmacy/report.draft", old_body)
+    report_id = old["report_id"]
+    paper = homecare_api.read(world.db, "pharmacy/report-document", {"id": str(report_id)}, registry=REGISTRY)["document"]
+    confirmed = write(world, "pharmacy/report.confirm", {"id": report_id, "expected_version": old["version"],
+                                                        "expected_digest": paper["digest"]})
+    provided = write(world, "pharmacy/report.provided", {"id": report_id, "expected_version": confirmed["version"],
+                                                         "values": {"provided_on": TODAY, "provided_method": "fax"}})
+    assert provided["provided_on"] == TODAY
+    assert write(world, prepare_op, request)["old_reports"][0]["report_id"] == report_id
+    request["seen_old_reports"] = [report_id]
+    made = write(world, prepare_op, request)
+    assert states(made) == {"physician": "created", "caremanager": "created"}
+    world.setting(setting, False)
+    assert "open_documents" not in meta()
+    with pytest.raises(Conflict, match="report_form_disabled"):
+        write(world, prepare_op, request)
+    key = made["results"][0]["document_id"]
+    doc = homecare_api.read(world.db, "document", {"id": str(key)}, registry=REGISTRY)["record"]
+    assert write(world, "document.confirm", {"id": key, "expected_version": doc["version"],
+                                             "expected_digest": doc["digest"]})["status"] == "confirmed"
+
+
+def test_prepare_route_scope_versions_sign_in_and_partial_retry(world, monkeypatch):
+    monkeypatch.setattr(report_set.visits, "site_today", lambda: TODAY)
+    request = request_for(world, done_record(world))
+    op = "pharmacy/visit-report.prepare"
+    with pytest.raises(ValueError, match="auth_required"):
+        write(world, op, request, context={"auth_method": "none", "staff_id": None, "resident": False})
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        write(world, op, request, allowed=set())
+    homecare_links.link(world.db, world.pid, 11, actor=world.pharmacist)
+    for key in ("expected_visit_version", "expected_record_version"):
+        with pytest.raises(Conflict, match="version_conflict"):
+            write(world, op, {**request, key: 99})
+    for invalid in (None, 1, []):
+        with pytest.raises(homecare_records.InvalidFields) as error:
+            write(world, op, {**request, "key_message": invalid})
+        assert error.value.fields == ["key_message"]
+    assert count(world) == 0
+    generate = report_set.pipeline.generate
+
+    def fail_first(db, registry, document_id, **kwargs):
+        assert not db.in_transaction
+        monkeypatch.setattr(report_set.pipeline, "generate", generate)
+        raise ContextError("evidence_missing")
+
+    monkeypatch.setattr(report_set.pipeline, "generate", fail_first)
+    first = write(world, op, request, allowed={11})
+    assert states(first) == {"physician": "failed", "caremanager": "created"}
+    again = write(world, op, request, allowed={11})
+    assert states(again) == {"physician": "regenerated", "caremanager": "kept"}
+    assert [row["document_id"] for row in first["results"]] == [row["document_id"] for row in again["results"]]
+    assert count(world) == 2
+
+
+def test_prepare_route_passes_the_message_unchanged(world, monkeypatch):
+    request = request_for(world, done_record(world))
+    message = " 合成の伝達事項\n二行目 "
+
+    def capture(db, registry, record_id, *, key_message, **kwargs):
+        assert not db.in_transaction
+        assert key_message == message
+        return {"record_id": record_id}
+
+    monkeypatch.setattr(report_set, "prepare", capture)
+    assert write(world, "pharmacy/visit-report.prepare", dict(request, key_message=message)) == {
+        "record_id": request["record_id"]}

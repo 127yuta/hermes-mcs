@@ -42,12 +42,13 @@ def apply_locked(req: dict, *, under_lock=None):
                       under_lock=under_lock)
 
 
-def run_locked(work, *, under_lock=None, wait_s=WAIT_SECONDS):
+def run_locked(work, *, under_lock=None, wait_s=WAIT_SECONDS, transport_deadline=None):
     """Return ``work(ledger, **options)`` run on the live ledger under ``run.lock``, or None while busy.
 
     The lock, the update/restore holds and ``under_lock`` are checked exactly as for
     ``apply_locked``; the lock is released when ``work`` returns, so a long operation
-    calls this once per short unit of work and bounds the lock wait with ``wait_s``."""
+    calls this once per short unit of work and bounds the lock wait with ``wait_s``.
+    With a transport deadline, work receives a callback that releases the lock for network I/O."""
     from writer_lock import code_stamp
     from ledger import Ledger
     import notify_spool
@@ -67,6 +68,14 @@ def run_locked(work, *, under_lock=None, wait_s=WAIT_SECONDS):
             raise ValueError("restore_in_progress")
         options = under_lock() if under_lock is not None else {}
         with closing(Ledger(str(path))) as ledger:
+            if transport_deadline is not None:
+                from writer_lock import unlocked_transport
+
+                def transport(fn, *args, **kwargs):
+                    with unlocked_transport(ledger.db, lock_fd, deadline=transport_deadline):
+                        return fn(*args, **kwargs)
+
+                return work(ledger, transport=transport, **options)
             return work(ledger, **options)
     finally:
         os.close(lock_fd)

@@ -1,4 +1,5 @@
 """薬ごとの年表（#1425）: 処方の行を薬ごとに並べ、服用期間・変更・処方の記録が無い期間・不在・訪問を返す。
+訪問の目的、疑義照会・処方提案、調剤方法を変えた日と理由、薬剤師が結んだ変化のきっかけも同じ時間軸に返す。
 
 期間は見込み日と同じ規則（pharmacy_expected.line_period）、比較相手は処方の詳細と同じ規則
 （同じ処方元・統合をたどる・臨時は比べない）で決める。決まった計算だけで行い、推論は使わない。
@@ -13,10 +14,13 @@ import homecare_absences
 import homecare_outputs
 from homecare_store import Conflict, transaction
 import homecare_visits
+import pharmacy_change_causes as change_causes
 import pharmacy_copy
 import pharmacy_directions
 import pharmacy_drug_links as drug_links
 import pharmacy_expected
+import pharmacy_inquiries as inquiries
+import pharmacy_prep
 import pharmacy_prescriptions as prescriptions
 
 MAX_DAYS = 731
@@ -24,12 +28,38 @@ MAX_DAYS = 731
 # the screen draws only those inside the window.
 NEAR_VISIT_DAYS = 14
 DEFAULT_MONTHS = 6
+# pharmacy_prep.changes reads the newest events only; past this many the oldest in a long window may be cut.
+PREP_CHANGES = 100
 # Days and totals are read from the bar's length and the line itself; only how the drug is taken is marked.
-_NEUTRAL = ("days", "times", "total_quantity", "total_unit")
+# The comparison skips these fields; the lines it describes keep every value they record.
+IGNORED = ("days", "times", "total")
+
+
+# What the comparison reads from a stored dose (pharmacy_copy._dose_fields) beyond what the stored read checks.
+_DOSAGE_KEYS = ("amount", "unit", "single", "portions", "potency", "conversion", "standard_unit")
+
+
+def _comparable(line):
+    """Whether the comparison can read the line: a direction the stored read let through still needs the usage
+    code the comparison names, a dose needs every part it reads, and a dose recorded without a readable
+    direction cannot be told apart."""
+    if line.get("unreadable_direction"):
+        return False
+    direction, dosage = line.get("direction"), line.get("dosage")
+    if dosage is not None and (not isinstance(dosage, dict) or any(key not in dosage for key in _DOSAGE_KEYS)):
+        return False
+    if direction is None:
+        return not dosage
+    return isinstance(direction.get("code"), str)
 
 
 def _shift(day, days):
-    return (datetime.date.fromisoformat(day) + datetime.timedelta(days=days)).isoformat()
+    """``day`` moved by ``days``, held to the calendar's ends so a window at 9999-12-31 still reads."""
+    first = datetime.date.fromisoformat(day)
+    try:
+        return (first + datetime.timedelta(days=days)).isoformat()
+    except OverflowError:
+        return (datetime.date.max if days > 0 else datetime.date.min).isoformat()
 
 
 def _month_start(day, shift):
@@ -80,7 +110,7 @@ def _item(line, header):
             "drug_key": drug_key(line), "drug_name": line["drug_name"],
             "issued_on": header["issued_on"], "temporary": header["prescription_kind"] == "temporary",
             "line_kind": line["line_kind"] or "", "mark": found["mark"], "start": None, "end": None,
-            "derivation": None, "reason": found.get("reason"), "start_substituted": False}
+            "derivation": None, "reason": found.get("reason"), "start_substituted": False, "switched_from": None}
     if found["mark"] == "period":
         end = found["end"].isoformat()
         if end < found["start"]:
@@ -140,60 +170,54 @@ def lanes(items):
     return items
 
 
-def _neutral(line):
-    copy = {**line, **dict.fromkeys(_NEUTRAL)}
-    dosage = line.get("dosage")
-    if isinstance(dosage, dict) and (line.get("direction") or {}).get("form") not in ("1", "2"):
-        # For every form but oral and as-needed the 201 amount is the total supplied, not a dose.
-        copy["dosage"] = {**dosage, "amount": "1"}
-    return copy
+def _course_changes(previous, current, joined, renames):
+    """The differences between two whole prescriptions by the prescription detail's own comparison, dealt to
+    the rows they concern: ``{row key: {"texts": [...], "lines": {position: text}}}``.
 
+    The whole prescriptions are compared once, so a preparation group or mix keeps every member and the line
+    numbers in the texts are the prescriptions' own; a group or mix text goes to every row with a member on
+    either side. ``renames`` maps a dropped drug of ``previous`` to the line it hands over to (a joined switch),
+    compared as the same drug with the change of drug named first. ``None`` when a line cannot be compared."""
+    def row_of(line):
+        return joined.get(drug_key(line), drug_key(line))
 
-def _part(course, wanted):
-    """The lines of one drug with the preparation groups and mixes they belong to, numbered within the part.
-
-    compare_lines reads a group's members as line numbers of the rows it is given, so they are renumbered here;
-    a group or mix keeps only this drug's members, which is what the row compares."""
-    picked = [line for line in course["lines"] if wanted(line)]
-    number = {line["position"]: index for index, line in enumerate(picked, 1)}
-    groups = [{**group, "positions": [number[p] for p in group["positions"] if p in number]}
-              for group in course["prep_groups"] if any(p in number for p in group["positions"])]
-    mixed = {line.get("mix_no") for line in picked if line.get("mix_no")}
-    return picked, groups, [mix for mix in course["mixes"] if mix["mix_no"] in mixed]
-
-
-def changes(previous, current):
-    """The differences in how one drug is taken between two parts (``_part``), by the prescription detail's own
-    comparison: lines, preparation groups and mixes alike. ``None`` when a direction cannot be read."""
-    (old, old_groups, old_mixes), (new, new_groups, new_mixes) = previous, current
-    if any(line.get("unreadable_direction") for line in old + new):
+    if any(not _comparable(line) for line in previous["lines"] + current["lines"]):
         return None
-    return pharmacy_copy.compare_lines([_neutral(line) for line in old], [_neutral(line) for line in new],
-                                       previous_mixes=old_mixes, current_mixes=new_mixes,
-                                       previous_groups=old_groups, current_groups=new_groups)
+    before = []
+    for line in previous["lines"]:
+        after = renames.get(drug_key(line))
+        before.append(line if after is None else
+                      {**line, **{field: after.get(field) for field in ("drug_name", "code_system", "drug_code")}})
+    found = pharmacy_copy.compare_details(before, current["lines"], previous_mixes=previous["mixes"],
+                                          current_mixes=current["mixes"], previous_groups=previous["prep_groups"],
+                                          current_groups=current["prep_groups"], ignored=IGNORED)
+    texts, marks = iter(found["differences"]), found["marks"]
+    old_rows = [row_of(line) for line in previous["lines"]]
+    new_rows = [row_of(line) for line in current["lines"]]
+    out = {}
 
+    def deal(row, text, position=None):
+        entry = out.setdefault(row, {"texts": [], "lines": {}})
+        if text not in entry["texts"]:
+            entry["texts"].append(text)
+        if position is not None:
+            entry["lines"][position] = text
 
-def _switches(items):
-    """Mark where a joined row moves from one drug to another: an item whose drug the previous prescription of the
-    row did not carry takes the drug that prescription had and this one dropped. When none was dropped (a drug
-    joined the row alongside the one before), it is no switch: the comparison reads it as a newly seen drug.
-
-    Nothing about the order is stored; it is read from the bars, so three drugs, a return to the first, or two
-    joined strengths prescribed together (no switch) all read as they are."""
-    courses = {}
-    for item in sorted(items, key=lambda i: (i["start"], i["issued_on"], i["prescription_id"], i["position"])):
-        item["switched_from"] = None
-        courses.setdefault(item["prescription_id"], []).append(item)
-    previous = None
-    for current in courses.values():
-        if previous is not None:
-            before = {i["drug_key"] for i in previous}
-            now = {i["drug_key"] for i in current}
-            gone = next((i for i in previous if i["drug_key"] not in now), None)
-            for item in current:
-                if gone is not None and item["drug_key"] not in before:
-                    item["switched_from"] = {"key": gone["drug_key"], "name": gone["drug_name"]}
-        previous = current
+    for key, after in renames.items():
+        old = next(line for line in previous["lines"] if drug_key(line) == key)
+        deal(row_of(after), f"薬 {old['drug_name']} → {after['drug_name']}")
+    # compare_details writes one text per mark, lines first, then the lines not written this time, then groups
+    # and mixes (pharmacy_prep._instructions reads them the same way).
+    for mark in marks["lines"]:
+        deal(new_rows[mark["position"] - 1], next(texts), mark["position"])
+    for mark in marks["missing"]:
+        deal(old_rows[mark["position"] - 1], next(texts))
+    for mark in marks["groups"] + marks["mixes"]:
+        text = next(texts)
+        for row in dict.fromkeys([new_rows[p - 1] for p in mark["positions"]] +
+                                 [old_rows[p - 1] for p in mark["previous_positions"]]):
+            deal(row, text)
+    return out
 
 
 def _links(links, present):
@@ -243,8 +267,9 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
         per_drug.setdefault(key, []).append(_item(line, header))
     shown = {}
     for key, items in per_drug.items():
-        _switches(items)
-        inside = [i for i in items if i["start"] <= end and _shown_end(i) >= start]
+        # A course issued in the window belongs to it even when it starts after it (issued in December,
+        # taken from January): its prescription is a column of the compare view and its row is listed.
+        inside = [i for i in items if (i["start"] <= end and _shown_end(i) >= start) or start <= i["issued_on"] <= end]
         before = [i for i in items if _shown_end(i) < start]
         latest = max(before, key=lambda i: (i["start"], i["issued_on"]), default=None)
         if latest is not None and latest["mark"] == "unknown":
@@ -257,10 +282,16 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
     full_ids = {i["prescription_id"] for items in shown.values() for i in items}
     full_ids |= {prior for _key, prior, _other in partners.values() if prior is not None}
     courses = prescriptions.courses_by_id(db, full_ids, positions=True)
+    for course in courses.values():
+        for line in course["lines"]:
+            if not _comparable(line):
+                # Shown as the prescription detail shows it (用法を読み取れません), and never compared.
+                line["unreadable_direction"] = True
     rows = []
+    compared = {}
     for key, items in shown.items():
         for item in items:
-            _attach_changes(item, key, courses, partners, joined)
+            _attach_changes(item, key, courses, partners, joined, compared)
         # The row is titled by the newest spelling drawn in this window, so a joined drug shown only outside it
         # never names the row; each bar keeps its own drug's name.
         latest = max(items, key=lambda i: (i["issued_on"], i["prescription_id"], i["position"]))
@@ -277,6 +308,17 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
     rows.sort(key=lambda row: row["_newest"], reverse=True)
     for row in rows:
         del row["_newest"]
+    drawn = {i["prescription_id"] for items in shown.values() for i in items}
+    causes = _causes(db, patient_id, drawn)
+    # Visits and inquiries near every listed change, by the day its prescription was issued: a course issued
+    # in May and changed there is read with May's visits even in a window from July.
+    joined_to = {cause["prescription_id"] for cause in causes}
+    changed = [i["issued_on"] for row in rows for i in row["items"]
+               if i["changes"] or i["added"] or i["switched_from"] or i["prescription_id"] in joined_to]
+    near_from, near_to = _shift(min([start, *changed]), -NEAR_VISIT_DAYS), _shift(end, NEAR_VISIT_DAYS)
+    asked, inquiries_more = inquiries.communicated(db, patient_id, near_from, near_to,
+                                                   [c["inquiry_id"] for c in causes if c["inquiry_id"]])
+    prep, prep_state = _prep_changes(db, patient_id, start, end)
     earlier = [row["issued_on"] for row in headers if row["issued_on"] < start]
     voided = db.execute(
         f"SELECT COUNT(*) FROM pharmacy_prescriptions WHERE patient_id=? AND NOT ({prescriptions.EFFECTIVE}) "
@@ -285,12 +327,14 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
                "has_history": bool(headers),
                "prescriptions": [courses[i] for i in sorted(courses, key=lambda i: (by_id[i]["issued_on"], i))],
                "rows": rows, "absences": _absences(db, patient_id, start, end),
-               "visits": _visits(db, patient_id, _shift(start, -NEAR_VISIT_DAYS), _shift(end, NEAR_VISIT_DAYS)),
+               "visits": _visits(db, patient_id, near_from, near_to),
+               "inquiries": asked, "inquiries_more": inquiries_more,
+               "prep_changes": prep, "prep_state": prep_state, "causes": causes,
                "links": _links(links, present)}
     return {**payload, "today": today, "history_revision": _revision(payload)}
 
 
-def _attach_changes(item, key, courses, partners, joined):
+def _attach_changes(item, key, courses, partners, joined, compared):
     current = courses[item["prescription_id"]]
     item["changes"] = None
     item["added"] = False
@@ -306,30 +350,49 @@ def _attach_changes(item, key, courses, partners, joined):
         return
     previous = courses[partner[1]]
     item["compared_with"] = partner[1]
-    def in_row(line):
-        return joined.get(drug_key(line), drug_key(line)) == key
-
-    old, new = _part(previous, in_row), _part(current, in_row)
-    if not any(drug_key(line) == item["drug_key"] for line in old[0]):
-        if item.get("switched_from") is None or len(old[0]) != 1 or len(new[0]) != 1:
-            # The drug was not on the compared prescription and no dropped drug hands over to it.
-            item["added"] = True
-            item["changes"] = []
-            return
-        # A joined switch: name the drug change once and compare the rest as one drug.
-        before, after = old[0][0], new[0][0]
-        renamed = {**before, **{field: after.get(field) for field in ("drug_name", "code_system", "drug_code")}}
-        found = changes(([renamed], old[1], old[2]), new)
-        if found is None:
-            item["comparison"] = "unreadable"
-            return
-        item["changes"] = [f"薬 {before['drug_name']} → {after['drug_name']}"] + found
-        return
-    found = changes(old, new)
+    pair = (previous["prescription_id"], current["prescription_id"])
+    if pair not in compared:
+        # Each pair of prescriptions is compared once, however many rows and lines read from it.
+        renames = _renames(previous, current, joined)
+        compared[pair] = renames, _course_changes(previous, current, joined, renames)
+    renames, found = compared[pair]
+    # A switch is read from the same pair the comparison reads, so the detail and its texts name one drug.
+    for gone, line in renames.items():
+        if drug_key(line) == item["drug_key"]:
+            old = next(old for old in previous["lines"] if drug_key(old) == gone)
+            item["switched_from"] = {"key": gone, "name": old["drug_name"]}
     if found is None:
         item["comparison"] = "unreadable"
         return
-    item["changes"] = found
+    entry = found.get(key, {"texts": [], "lines": {}})
+    if not any(drug_key(line) == item["drug_key"] for line in previous["lines"]) and item["switched_from"] is None:
+        # The drug was not on the compared prescription and no dropped drug hands over to it: its own line reads
+        # as the newly seen drug; what else changed around it (a group it joined) stays listed.
+        item["added"] = True
+        own = entry["lines"].get(item["position"])
+        item["changes"] = [text for text in entry["texts"] if text != own]
+        return
+    item["changes"] = list(entry["texts"])
+
+
+def _renames(previous, current, joined):
+    """Per joined row, the one drug ``previous`` had and ``current`` dropped, and the line of the one drug
+    ``current`` brought instead: ``{dropped key: line}``. A row where either side is not exactly one drug (two
+    dropped, or a drug added beside the one that stayed) switches nothing; those read as stopped and started."""
+    def by_row(course):
+        rows = {}
+        for line in course["lines"]:
+            rows.setdefault(joined.get(drug_key(line), drug_key(line)), {}).setdefault(drug_key(line), line)
+        return rows
+
+    old, new = by_row(previous), by_row(current)
+    out = {}
+    for row, lines in new.items():
+        gone = set(old.get(row, {})) - set(lines)
+        came = set(lines) - set(old.get(row, {}))
+        if len(gone) == 1 and len(came) == 1:
+            out[gone.pop()] = lines[came.pop()]
+    return out
 
 
 def _absences(db, patient_id, start, end):
@@ -339,13 +402,42 @@ def _absences(db, patient_id, start, end):
 
 
 def _visits(db, patient_id, start, end):
-    first = datetime.date.fromisoformat(start)
-    days = [(first + datetime.timedelta(days=n)).isoformat()
-            for n in range((datetime.date.fromisoformat(end) - first).days + 1)]
+    """The visits that are not cancelled, by day, with their purposes (the first is the main one) as stored.
+
+    Read here rather than through homecare_visits.for_dates, whose shape a meeting compares as it is."""
+    return [{"visit_id": row["visit_id"], "visit_date": row["visit_date"], "kind": row["kind"],
+             "status": row["status"], "version": row["version"], "purposes": json.loads(row["purposes"]),
+             "purpose_note": row["purpose_note"]}
+            for row in db.execute(
+                "SELECT visit_id,visit_date,kind,status,version,purposes,purpose_note FROM visits "
+                "WHERE patient_id=? AND status!='cancelled' AND visit_date BETWEEN ? AND ? ORDER BY visit_date,visit_id",
+                (patient_id, start, end))
+            if not homecare_visits.is_errand(row["kind"])]
+
+
+def _prep_changes(db, patient_id, start, end):
+    """Days the way of dispensing changed, with what and why, from pharmacy_prep (prescriptions and the patient's
+    defaults alike), and how complete they are: ``ok``; ``more`` when the newest events it returns may not reach
+    back to the window's start; ``unavailable`` when it could not read the history (a stored direction the shared
+    comparison cannot read fails it), so the timeline says so instead of failing as a whole."""
+    try:
+        events = pharmacy_prep.changes(db, patient_id, PREP_CHANGES)
+    except (KeyError, TypeError):
+        return [], "unavailable"
+    more = len(events) == PREP_CHANGES and min(e["date"] for e in events) >= start
+    return [event for event in events if start <= event["date"] <= end], "more" if more else "ok"
+
+
+def _causes(db, patient_id, drawn):
+    """The live causes joined to a prescription drawn in the window, the visit as it stands now."""
     out = []
-    for day, entries in homecare_visits.for_dates(db, patient_id, days).items():
-        out.extend({"visit_id": entry["visit_id"], "visit_date": day, "kind": entry["kind"], "status": entry["status"]}
-                   for entry in entries if not homecare_visits.is_errand(entry["kind"]))
+    for cause in change_causes.live(db, patient_id):
+        if cause["prescription_id"] not in drawn:
+            continue
+        purposes = cause.pop("visit_purposes")
+        cause["kind"] = "visit" if cause["visit_id"] else "inquiry"
+        cause["visit_purposes"] = json.loads(purposes) if purposes else []
+        out.append(cause)
     return out
 
 

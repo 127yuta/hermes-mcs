@@ -1,0 +1,135 @@
+"use strict";
+const vm = require("node:vm"), assert = require("node:assert/strict");
+const {Element, document, sandbox, content, button, tick, storageUses} = require("../runtime");
+const {direct} = require("../registry");
+
+const version = id => ({document_id: id, patient_id: 3, kind: "nursing.note", status: "confirmed",
+  confirmed_version: 1, version: 4, digest: "合成の版", current: true, form: [{item: "memo", label: "所見"}],
+  values: {memo: "合成の所見"}, header: {patient: {name: "合成 花子"}, recipient: {organization: "合成医院"}}});
+const check = (...issues) => ({digest: "a".repeat(64), notices: [], unread_dates: 0, issues});
+const amount = {kind: "amount", item: "memo", found: "10mg", against: "5mg"};
+const row = {kind: "required", row: "K2", found: "報告の記録が見つかりません。", against: "提供方法",
+  choices: [["meeting", "サービス担当者会議で伝えた"], ["no_plan", "ケアプランが無い"]]};
+
+async function withChecks(test) {
+  const hc = vm.runInContext("hc", sandbox);
+  const prior = {actor: hc.actor, patient: hc.patient, meta: hc.meta};
+  const saved = {api: sandbox.api, hcPost: sandbox.hcPost, ResizeObserver: sandbox.ResizeObserver,
+    showPrintPreview: sandbox.showPrintPreview, innerWidth: sandbox.innerWidth};
+  const proto = Element.prototype, oldShow = proto.showModal, oldClose = proto.close;
+  const focused = document.activeElement, uses = storageUses.length;
+  const host = document.createElement("div");
+  document.body.append(host);
+  const h = {host, posts: [], printed: [], read: () => check(), dialog: null};
+  try {
+    Object.assign(hc, {actor: 1, patient: 3, meta: {drafters: {"nursing.note": "合成の記録書"}}});
+    sandbox.innerWidth = 375;
+    sandbox.ResizeObserver = class {observe() {} disconnect() {}};
+    proto.showModal = function() {this.open = true; h.dialog = this;};
+    proto.close = function() {this.open = false; this.onclose?.();};
+    sandbox.api = async (path, params) => {
+      if (path === "hc/document-version") return {record: version(params.id)};
+      assert.equal(path, "hc/document-review");
+      assert.equal(params.confirmed_version, 1);
+      return h.read(params.id);
+    };
+    sandbox.hcPost = async (op, body) => {
+      h.posts.push([op, JSON.parse(JSON.stringify(body))]);
+      if (h.refuse) throw Object.assign(new Error(), {code: h.refuse, fields: []});
+      const printed = id => ({...version(id), output_id: id});
+      return body.documents ? {records: body.documents.map(v => printed(v.id))} : {record: printed(body.id)};
+    };
+    sandbox.showPrintPreview = (title, trigger, ...papers) => h.printed.push(papers);
+    h.start = async bundle => {
+      const box = bundle ? sandbox.documentBundlePrint([version(12), version(13)], {load() {}}) :
+        sandbox.documentPrint(version(12), {load() {}});
+      host.append(box);
+      await tick();
+      return button(box, bundle ? "確定した2件をまとめて印刷" : "印刷内容を確認");
+    };
+    h.submit = () => h.dialog.querySelector("form").onsubmit({preventDefault() {}});
+    await test(h);
+    assert.equal(storageUses.length, uses);
+  } finally {
+    if (h.dialog?.open) h.dialog.close();
+    host.remove();
+    Object.assign(hc, prior);
+    Object.assign(sandbox, saved);
+    proto.showModal = oldShow; proto.close = oldClose;
+    document.activeElement = focused;
+  }
+}
+
+async function checkDocumentReviewAnswers() {
+  await withChecks(async h => {
+    h.read = () => check(amount, {...amount, found: "7日分"}, row);
+    const trigger = await h.start();
+    assert.match(content(h.host), /10mg[\s\S]*5mg/);
+    const cancel = trigger.onclick(); await tick();
+    h.dialog.onkeydown({key: "Escape", stopPropagation() {}});
+    h.dialog.close(); // the native default of Escape
+    await cancel;
+    assert.equal(document.activeElement, trigger);
+    const pending = trigger.onclick(); await tick();
+    assert.equal(h.dialog.querySelectorAll("input").length, 1);
+    assert.doesNotMatch(content(h.dialog), /問題なし|適合|算定/);
+    assert.match(content(h.dialog), /サービス担当者会議で伝えた/);
+    h.submit();
+    assert.equal(h.dialog.open, true);
+    h.dialog.querySelector("input").checked = true;
+    h.submit();
+    assert.equal(h.posts.length, 0);
+    h.dialog.querySelector("select").value = "meeting";
+    h.submit(); await pending;
+    assert.equal(h.posts.length, 1);
+    assert.equal(h.posts[0][1].expected_check, "a".repeat(64));
+    assert.deepEqual(h.posts[0][1].checked, {kinds: ["amount"], rows: {K2: "meeting"}});
+    assert.doesNotMatch(content(h.printed[0][0]), /10mg|提供方法/);
+  });
+}
+
+async function checkDocumentReviewRetryAndConflict() {
+  await withChecks(async h => {
+    h.read = () => {throw new Error();};
+    const trigger = await h.start();
+    assert.match(content(h.host), /点検を読み込めません/);
+    await trigger.onclick();
+    assert.equal(h.dialog, null);
+    h.read = () => check();
+    await button(h.host, "もう一度読み込む").onclick();
+    assert.equal(h.host.querySelector(".document-checks").children.length, 0);
+    const pending = trigger.onclick(); await tick();
+    assert.equal(h.dialog.querySelector(".document-check"), null);
+    h.read = () => check(amount);
+    h.refuse = "check_required";
+    h.submit(); await pending;
+    assert.match(content(h.host), /出力していません[\s\S]*10mg/);
+    const again = trigger.onclick(); await tick();
+    h.dialog.querySelector("input").checked = true;
+    h.refuse = "version_conflict";
+    h.read = () => check({...amount, found: "20mg"});
+    h.submit(); await again;
+    assert.match(content(h.host), /20mg/);
+    assert.equal(h.printed.length, 0);
+  });
+}
+
+async function checkBundleNamesExcludedDocuments() {
+  await withChecks(async h => {
+    h.read = () => check(amount);
+    const trigger = await h.start(true);
+    await trigger.onclick();
+    assert.match(content(h.host), /合成の記録書[\s\S]*文書 12[\s\S]*文書 13/);
+    assert.equal(h.posts.length, 0);
+    h.read = id => id === 13 ? check(row) : check();
+    const pending = trigger.onclick(); await tick();
+    assert.match(content(h.dialog), /今回印刷しない文書[\s\S]*合成の記録書[\s\S]*文書 13/);
+    assert.ok(button(h.dialog, "残り1件を記録して印刷画面へ"));
+    h.submit(); await pending;
+    assert.deepEqual(h.posts[0][1].documents.map(v => v.id), [12]);
+    assert.equal(h.printed[0].length, 1);
+  });
+}
+
+module.exports = [direct(checkDocumentReviewAnswers), direct(checkDocumentReviewRetryAndConflict),
+  direct(checkBundleNamesExcludedDocuments)];

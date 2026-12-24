@@ -375,6 +375,7 @@ async function showOfficeSettings(savedKey = null) {
 
   const sections = [form, settingsHistoryCard(history, settings, current)];
   if (byModule.has("pharmacy")) sections.push(reportChecklistSettings(current));
+  if (byModule.has("pharmacy") && hc.officeWide && settings["pharmacy.read.enabled"]?.value === true) sections.push(rxReadMappings(current));
   if (localAIAllowed()) {
     const models = el("button", "LLM稼働状況を開く", "text-button");
     models.type = "button";

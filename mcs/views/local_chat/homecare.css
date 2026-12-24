@@ -1723,6 +1723,11 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-missing:empty { display: none; }
 .rx-main-area .rx-diff { display: block; width: fit-content; max-width: 100%; white-space: normal; overflow-wrap: anywhere; margin-block: 3px; }
 .rx-grid :is(.rx-days, .rx-times):has(.rx-diff) { flex-wrap: wrap; }
+.rx-scan { min-width: 0; overflow-wrap: anywhere; }
+.rx-scan video { display: block; width: 100%; max-height: 55vh; object-fit: contain; }
+.rx-scan video[hidden], .rx-scan-actions[hidden] { display: none; }
+.rx-scan-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.rx-scan button, .rx-open-scan, .rx-read-mappings button { min-height: 44px; }
 .rx-default-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; overflow-wrap: anywhere; }
 .rx-default-bar button { min-height: 44px; max-width: 100%; white-space: normal; }
 .rx-prep-editor [hidden] { display: none; }
@@ -2598,6 +2603,9 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
 :is(.pharmacy-document, .care-paper) th, :is(.pharmacy-document, .care-paper) td { border: 1px solid var(--line-strong); padding: 9px 12px; vertical-align: top; text-align: left; white-space: pre-wrap; }
 :is(.pharmacy-document, .care-paper) col:first-child { width: 30%; }
 :is(.pharmacy-document, .care-paper) thead th { font-size: var(--fs-sm); color: var(--muted); }
+.care-paper .paper-office { text-align: end; font-size: var(--fs-sm); }
+.care-paper .paper-office p, .care-paper .paper-drafter { margin: 0; }
+.care-paper .paper-drafter { text-align: end; }
 :is(.pharmacy-document, .care-paper) .draft-label { color: var(--warn-ink); background: var(--warn-bg); font-size: 1rem; }
 .draft-watermark { position: absolute; inset: 36% 0 auto; width: max-content; max-width: 80%; margin-inline: auto; text-align: center; transform: rotate(-15deg); pointer-events: none; font-size: 3.5rem; opacity: .09; }
 @media screen and (max-width: 560px) {
@@ -2641,6 +2649,14 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
 .document-makers { display: grid; gap: 6px; justify-items: start; }
 .document-makers p { margin: 0; }
 .document-detail:not(:empty) { border-top: 1px solid var(--line); padding-top: 12px; }
+.document-checks:empty { display: none; }
+.document-checks, .document-check { display: grid; min-width: 0; gap: 8px; overflow-wrap: anywhere; }
+.document-check { padding-block: 8px; border-top: 1px solid var(--line); }
+.document-check p, .document-checks h5 { margin: 0; }
+.document-check select { min-width: 0; width: 100%; min-height: 44px; }
+.document-check .document-check-mark { grid-template-columns: auto 1fr; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; }
+.document-check-mark input { grid-column: 1; grid-row: 1; }
+.document-check-mark .field-problem { grid-column: 1 / -1; }
 .document-delivery { display: grid; gap: 8px; border-top: 1px solid var(--line); padding-top: 12px; }
 .document-delivery h4, .document-provisions h5 { margin: 0; }
 .document-provision-list { margin: 0; padding: 0; list-style: none; }
@@ -4002,6 +4018,17 @@ button.is-loading > .icon { display: none; }
 .dt-today { top: 0; bottom: 0; width: 0 !important; border-left: 2px solid var(--focus); pointer-events: none; }
 .dt-visit { bottom: 2px; width: auto !important; min-width: 1.4rem; padding: 0 3px; font-size: var(--fs-xs); text-align: center; border: 1px solid var(--planned-line); border-radius: 4px; color: var(--planned-ink); background: var(--planned-bg); }
 .dt-visit-done { border-color: var(--done-line); color: var(--done-ink); background: var(--done-bg); }
+/* Inquiries and dispensing changes sit on their own height of the context row, so a visit on the same day stays
+   readable; each differs from a visit by its letter and its border style as well as its colour. */
+.dt-context .dt-track { min-height: 66px; }
+.dt-inquiry { bottom: 23px; border-style: dashed; border-color: var(--warn-line); color: var(--warn-ink); background: var(--warn-bg); }
+.dt-prep { bottom: 44px; border-style: double; border-width: 3px; border-color: var(--line-strong); color: var(--ink); background: var(--bg); }
+.dt-events { margin-top: 10px; }
+.dt-events ul { margin: 4px 0; padding-left: 1.2rem; }
+.dt-candidate { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; padding: 4px 0; }
+.dt-candidate > p { flex: 1 1 16rem; margin: 0; }
+.dt-candidate > div:empty { display: none; }
+.dt-candidate > div:not(:empty) { flex-basis: 100%; }
 .dt-detail { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
 .dt-detail dd { white-space: pre-line; }
 .dt-detail > .button { margin: 8px 8px 0 0; }
@@ -4034,9 +4061,11 @@ button.is-loading > .icon { display: none; }
   .dt-print .dt-grid tr { break-inside: avoid; }
   /* One A4 landscape sheet for 6 months and 20 drugs, by arithmetic (the sheet count is checked in a browser
      separately): the printable height is 210mm - 20mm = 190mm, about 718px at 96dpi. Title 20px, patient line 14px,
-     notes up to 24px, month head 16px, absence/visit row 17px, 20 drug rows of 17px (14px lane, 1px padding twice,
-     1px border) 340px, legend heading 14px and the legend in four columns (12 items, three lines) 36px: about 481px,
-     which leaves about 237px (a third of the sheet) for rows that stack more than one lane. */
+     notes up to 24px, month head 16px, the absence/visit/inquiry/dispensing row 45px (three heights of 14px and
+     its border), 20 drug rows of 17px (14px lane, 1px padding twice, 1px border) 340px, legend heading 14px and the
+     legend in four columns (14 items, four lines) 48px, the list heading 14px: about 535px. That leaves about 183px
+     for the list of visits, inquiries and dispensing changes (two columns of 12px lines, about 30 entries) and for
+     rows that stack more than one lane; a longer list or more lanes continue on a second sheet. */
   .dt-print h1 { margin: 0 0 2mm; font-size: 12pt; }
   .dt-print h2 { margin: 2mm 0 1mm; font-size: 9pt; }
   .dt-print .dt-print-head { display: flex; flex-wrap: wrap; gap: 0 4mm; font-size: 8pt; }
@@ -4047,6 +4076,11 @@ button.is-loading > .icon { display: none; }
   .dt-print .dt-period, .dt-print .dt-temporary { background: none; color: #000; }
   .dt-print .dt-absence { background: none; border-inline: 1px dashed #000; }
   .dt-print .dt-visit { background: none; color: #000; border-color: #000; }
+  .dt-print .dt-context .dt-track { min-height: 42px; }
+  .dt-print .dt-inquiry { bottom: 14px; }
+  .dt-print .dt-prep { bottom: 27px; border-width: 3px; }
+  .dt-print .dt-events { font-size: 7.5pt; }
+  .dt-print .dt-events ul { columns: 2; column-gap: 6mm; }
   .dt-print .dt-today { display: none; }
   .dt-print .dt-print-head { margin-bottom: 4px; }
   .dt-print .dt-legend { display: grid; grid-template-columns: repeat(4, auto 1fr); gap: 0 2mm; font-size: 7pt; }
@@ -4056,12 +4090,26 @@ button.is-loading > .icon { display: none; }
 .note-memo-item { border-top: 1px solid var(--line); padding-block: 12px; }
 .note-memo-draft :is(button, summary) { min-height: 44px; max-width: 100%; overflow-wrap: anywhere; }
 .note-memo-draft p:empty { display: none; }
-/* Visit recording (visit_audio.js): while the microphone is open the state stays in view and reads as live. */
+/* Visit recording (visit_audio.js). While the microphone is open its clock and stop button sit in one band fixed to
+   the bottom of the screen, so they stay in view when the list scrolls or the visit row closes. */
 .visit-audio { margin-bottom: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); }
 .visit-audio h4 { margin: 0 0 4px; }
 .visit-audio-status:empty, .visit-audio .hc-quiet:empty { display: none; }
-.visit-audio.is-recording { position: sticky; top: 0; z-index: 2; border: 2px solid var(--danger); }
-.visit-audio.is-recording .visit-audio-status { color: var(--danger); font-weight: 600; font-variant-numeric: tabular-nums; }
+.visit-audio.is-recording { border: 2px solid var(--danger); }
+.visit-audio.is-recording .visit-audio-status { color: var(--danger); font-weight: 600; }
+.visit-audio-band {
+  position: fixed; left: 50%; bottom: max(12px, env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 66;
+  width: min(34rem, calc(100% - 16px)); display: grid; gap: 4px; padding: 10px 14px;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--ink);
+  box-shadow: 0 12px 28px rgb(16 47 60 / 22%);
+}
+.visit-audio-band.is-recording { border: 2px solid var(--danger); }
+.visit-audio-band-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.visit-audio-band.is-recording .visit-audio-band-line { color: var(--danger); }
+.visit-audio-clock { font-weight: 600; font-variant-numeric: tabular-nums; }
+.visit-audio-notice { margin: 0; }
+.visit-audio-notice:empty { display: none; }
+.visit-audio-band .schedule-buttons :is(button) { min-height: 44px; }
 .visit-audio-consent { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 0 0 6px; color: var(--muted); }
 .visit-audio-warning { font-weight: 600; }
 

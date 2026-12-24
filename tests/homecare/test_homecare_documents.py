@@ -426,6 +426,9 @@ def test_the_patients_list_has_no_text(world):
     listed = documents.of_patient(db, pid)
     assert [row["document_id"] for row in listed] == [second["document_id"], first["document_id"]]
     assert not {"values", "evidence", "problems", "items"} & set(listed[0])
+    # 訪問の文書は一覧で訪問日を持ち、訪問のない文書は None。
+    assert listed[0].pop("visit_date") == visits.visit(db, second["visit_id"])["visit_date"]
+    assert listed[1].pop("visit_date") is None
     assert listed[0] == {key: second[key] for key in listed[0]}
 
 

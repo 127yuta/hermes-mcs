@@ -2,12 +2,11 @@
 // A patient's documents (api/hc/documents): one list for every profession, each opened in the shared editor.
 // The list never makes a document by itself. A profession offers a kind by registering documentKinds[kind].open.
 
-// The opener of an enabled kind, or null. A profession registers `open` only while its settings use that kind, so
-// a kind that replaces an older entry (the visit report) never shows beside it: the older entry asks the same question.
+// Existing documents stay readable even when the server stops offering this kind for creation.
 // open({patientId, visitId, done}) returns the form that makes the document; done(documentId) is called once it exists.
 function documentOpener(kind) {
   const open = documentKinds[kind]?.open;
-  return hc.meta?.documents?.[kind] && typeof open === "function" ? open : null;
+  return hc.meta?.documents?.[kind] && hc.meta.open_documents?.includes(kind) && typeof open === "function" ? open : null;
 }
 const documentsEnabled = () => Object.keys(hc.meta?.documents || {}).length > 0;
 
@@ -20,8 +19,15 @@ function documentRowRecipient(row, organizations) {
   const name = found?.name || `事業所ID ${recipient.organization_id}`;
   return `宛先　${name}${relation ? `（${relation}）` : ""}`;
 }
+// Which visit or period a document is about, in the words of the screen: the visit day first, its number as well.
+function documentRowTarget(row) {
+  const visit = row.visit_id == null ? "" :
+    row.visit_date ? `訪問　${longDay(row.visit_date)}（訪問番号 ${row.visit_id}）` : `訪問番号 ${row.visit_id}`;
+  const period = Array.isArray(row.period) ? `対象期間　${longDay(row.period[0])}〜${longDay(row.period[1])}` : "";
+  return [visit, period];
+}
 function documentRowText(row, organizations) {
-  return [documentStage(row), documentRowRecipient(row, organizations), row.visit_id ? `訪問番号 ${row.visit_id}` : "",
+  return [documentStage(row), documentRowRecipient(row, organizations), ...documentRowTarget(row),
     `更新　${postTime(row.updated_at)}`, `文書 ${row.document_id}`].filter(Boolean).join(" ・ ");
 }
 
@@ -59,7 +65,8 @@ function patientDocuments(patientId, {visitId = null, read = api} = {}) {
       for (const other of list.querySelectorAll("button[aria-expanded]")) {
         other.setAttribute("aria-expanded", String(Number(other.dataset.document) === shown));
       }
-      detail.replaceChildren(...(closing ? [] : [documentEditor(documentId, {patientId})]));
+      // A save or an operation in the editor reads the list again, so its stage and the bundle follow.
+      detail.replaceChildren(...(closing ? [] : [documentEditor(documentId, {patientId, onChanged: () => refresh()})]));
       if (closing) button?.focus();
     }).catch(fail);
   }
