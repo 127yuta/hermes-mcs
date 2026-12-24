@@ -190,7 +190,7 @@
 | `document` | `id` | `record`（`get` の値） |
 | `document-version` | `id`、`confirmed_version`（省くと最新） | `record`（`version` の値） |
 | `document-versions` | `id` | `versions` |
-| `document-provisions` | `id` | `provisions` |
+| `document-provisions` | `id` | `provisions`、`methods`（提供の方法の符号と表示名）、`note_limit`（備考の上限の文字数） |
 
 書込みは下の引数のほかに操作する職員（`actor`）を受け取る。
 
@@ -203,12 +203,14 @@
 | `document.correct` | `clinical_confirm` | `id`・`expected_version`・`reason` | `record`（`get` の値） |
 | `document.correct-cancel` | `clinical_confirm` | `id`・`expected_version` | `record`（`get` の値） |
 | `document.output` | `nonclinical_write` | `id`・`confirmed_version`・`expected_version`・`expected_digest` | `record`（`version` の値に `output_id` を足したもの） |
+| `document.output-bundle` | `nonclinical_write` | `documents`（`document.output` の4つの引数を持つ要素の並び。1〜30件で、同じ文書を2回含めない） | `records`（`document.output` の `record` の並び。要求の順） |
 | `document.provided` | `nonclinical_write` | `id`・`confirmed_version`・`expected_version`・`values` | `record`（提供の記録1件） |
 | `document.provision-reverse` | `nonclinical_write` | `id`（文書でなく、打ち消す提供の記録の番号） | `record`（打ち消しの行） |
 
 - 段階の意味は `homecare-module-contract.md` の「write の `level`」のとおりである。確定と訂正の経路は、種別が資格も役割も宣言していなくても、サインインしていない起動からは使えない。
 - 文書を開く経路は core に置かない。開いてよい条件は職種ごとに違うので、職種のモジュールが自分の経路で条件を確かめてから `open_draft_tx` を呼ぶ。
 - `document.generate` は transaction を自分で区切る（`homecare-document-pipeline.md`）。1つの transaction の中で操作を実行する候補の採用（`suggestion.accept`）は、この経路を対象にした候補を `invalid_fields` で断る。
+- `document.output-bundle` は全件を1つの transaction で記録する。1件でも版や digest が合わない・範囲の外にある・存在しないときは、全体を拒んで何も記録しない。並びの形が合わない要求（空・31件以上・重複・引数の過不足）は `bad_request` で拒む。画面は応答の各件の版と digest を見たものと照らしてから、まとめて印刷画面に出す。
 - 起動の範囲の外にある文書と提供の記録は、ほかの経路と同じ決まりで拒む（`homecare-module-contract.md` の「起動の範囲と応答」）。
 - 拒否の応答は符号だけを返し、例外が持つ詳細（項目の名前など）は返さない。入力エラー（`InvalidFields`）だけは、合わない項目の名前も返す。`homecare_api.py` の `ERRORS` に無い符号は `bad_request` になる。
 - 要求の本文は1回64KBまでで、超えると 413 で拒む（`mcs/ops/mcs_local_chat.py` の `MAX_BODY`）。下書き全体の上限（10万文字、`document_too_large`）より先に当たるので、大きい下書きは項目を分けて保存する。

@@ -356,6 +356,21 @@ def test_handover_reverse_and_notice_ack_do_not_reveal_which_rows_exist(world, h
     assert ack(outside_visit, None)[0] == "ok"
 
 
+def test_a_bundled_output_refuses_a_missing_document_like_an_out_of_scope_one(world, hidden):
+    """一括の出力は文書の並びを指す。どれか1件が範囲外でも存在しなくても同じ符号で拒み、何も記録しない。"""
+    db, actor, *_ = world
+
+    def answer(document_id, allowed):
+        entry = {"id": document_id, "confirmed_version": 1, "expected_version": 1, "expected_digest": "0" * 64}
+        return _answer(lambda: homecare_api.write(db, "document.output-bundle", {"actor": actor, "documents": [entry]},
+                                                  registry=REGISTRY, allowed=allowed, mcs_patients=lambda: ROOMS))
+
+    for document_id in (hidden("documents", "document_id"), MISSING):
+        assert answer(document_id, {11}) == REFUSED
+    assert answer(MISSING, None) != REFUSED
+    assert not db.execute("SELECT 1 FROM output_events").fetchone()
+
+
 def test_incidents_without_a_patient_are_refused_by_id_in_a_restricted_launch(world):
     db, actor, inside, *_ = world
     incident = cooperation.save_incident(db, {"incident_kind": "near_miss", "scene": "other",

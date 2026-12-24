@@ -19,6 +19,10 @@ from mcs_util import positive
 
 METHODS = {"hand": "手渡し", "fax": "FAX", "mail": "郵送", "electronic": "電磁的方法", "other": "その他"}
 FIELDS = ("method", "provided_on", "note")
+NOTE_LIMIT = 200
+# 一度に出力できる確定版の数。1日の訪問ぶんを宛先ごとに束ねる（#1418）。
+BUNDLE_LIMIT = 30
+BUNDLE_FIELDS = ("id", "confirmed_version", "expected_version", "expected_digest")
 
 
 # ---- 出力 ----
@@ -44,6 +48,27 @@ def output_tx(db, registry, document_id, confirmed_version, *, expected_version,
             "output_id": output_id}
 
 
+def bundle_entries(entries):
+    """一括の出力の要求を確かめる。1〜30件の並びで、各件が4つの値をちょうど持ち、文書の重複が無いこと。
+    形の合わない要求は、1件ずつの経路と同じく bad_request で拒む（画面が件数と形を作るので、入力エラーにしない）。"""
+    if (not isinstance(entries, list) or not 1 <= len(entries) <= BUNDLE_LIMIT
+            or any(not isinstance(entry, dict) or set(entry) != set(BUNDLE_FIELDS) for entry in entries)):
+        raise ValueError("bad_request")
+    parsed = [{**entry, "id": records.record_id(entry["id"]),
+               "confirmed_version": records.record_id(entry["confirmed_version"])} for entry in entries]
+    if len({entry["id"] for entry in parsed}) != len(parsed):
+        raise ValueError("bad_request")
+    return parsed
+
+
+def output_bundle_tx(db, registry, entries, *, actor, allowed=None, today=None):
+    """bundle_entries で確かめた確定版の並びを、まとめて紙面へ出す記録を書く。1件でも拒めば例外で終わり、
+    呼出し側の transaction ごと取り消される。1件ずつ呼ぶと、途中の失敗で印刷しない文書の記録だけが残るため、全件を1つの transaction で記録する。"""
+    return [output_tx(db, registry, entry["id"], entry["confirmed_version"], expected_version=entry["expected_version"],
+                      expected_digest=entry["expected_digest"], actor=actor, allowed=allowed, today=today)
+            for entry in entries]
+
+
 # ---- 提供の記録 ----
 
 def _clean(values):
@@ -56,7 +81,7 @@ def _clean(values):
     # 渡した事実の記録なので、先の日付は受け付けない。日付はサイトの暦（日本時間）で比べる。
     if not records.calendar_date(provided_on) or provided_on > visits.site_today():
         bad.append("provided_on")
-    note = records.text_field(values, bad, "note", 200)
+    note = records.text_field(values, bad, "note", NOTE_LIMIT)
     if bad:
         raise records.InvalidFields(bad)
     return method, provided_on, note

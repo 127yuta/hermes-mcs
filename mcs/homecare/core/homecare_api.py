@@ -1644,6 +1644,8 @@ _DIRECT_OR_NO_PATIENT_WRITES = frozenset({
     "notification.snooze", "notification.snooze-ack", "bookmark.toggle", "notification-prefs.update",
     "message.create", "message.update", "message.react", "message.resolve", "message.ack", "message.pin",
     "message.archive", "task.create", "task.update", "task.toggle-check", "task.comment", "task.bulk-update",
+    # 文書の並びを指す。範囲は経路が1件ずつ確かめる（document_routes.write_output_bundle）。
+    "document.output-bundle",
 })
 
 
@@ -2812,6 +2814,7 @@ WRITES = {
     "document.correct": homecare_registry.write(document_routes.write_correct, level="clinical_confirm"),
     "document.correct-cancel": homecare_registry.write(document_routes.write_correct_cancel, level="clinical_confirm"),
     "document.output": homecare_registry.write(document_routes.write_output, level="nonclinical_write"),
+    "document.output-bundle": homecare_registry.write(document_routes.write_output_bundle, level="nonclinical_write"),
     "document.provided": homecare_registry.write(document_routes.write_provided, level="nonclinical_write"),
     "document.provision-reverse": homecare_registry.write(document_routes.write_provision_reverse,
                                                           level="nonclinical_write"),

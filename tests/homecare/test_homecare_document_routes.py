@@ -144,7 +144,7 @@ def test_a_document_goes_through_every_route_from_the_draft_to_a_reversed_provis
     assert show("document-version", id=document_id) == {"record": printed}
     assert show("document-version", id=document_id, confirmed_version=1) == {"record": printed}
     assert show("document-versions", id=document_id) == {"versions": [{**confirmed["confirmed"], "current": True}]}
-    assert show("document-provisions", id=document_id) == {"provisions": [{**handed, "reversed": True}, undone]}
+    assert show("document-provisions", id=document_id)["provisions"] == [{**handed, "reversed": True}, undone]
     [listed] = show("documents", patient_id=pid)["documents"]
     assert listed == {key: confirmed[key] for key in listed}
 
@@ -170,6 +170,58 @@ def test_a_draft_is_discarded(world):
     db, actor, pid = world
     plan = open_draft(db, actor, pid, "nursing.plan")
     assert write(db, actor, "document.discard", **seen(plan))["record"]["status"] == "discarded"
+
+
+# ---- 一括の出力 ----
+
+def bundled(document, number=None):
+    """一括の出力で画面が送る1件。"""
+    return {"id": document["document_id"], "confirmed_version": number or document["confirmed_version"],
+            "expected_version": document["version"], "expected_digest": document["digest"]}
+
+
+def outputs(db):
+    return db.execute("SELECT count(*) FROM output_events").fetchone()[0]
+
+
+def test_a_bundle_outputs_every_confirmed_version_in_one_transaction(world):
+    db, actor, pid = world
+    plans = [confirmed_plan(db, actor, pid, memo=f"合成の計画{n}") for n in range(3)]
+    made = write(db, actor, "document.output-bundle", documents=[bundled(plan) for plan in plans])["records"]
+    assert [record["document_id"] for record in made] == [plan["document_id"] for plan in plans]
+    assert len({record.pop("output_id") for record in made}) == 3 == outputs(db)
+    assert made == [read(db, "document-version", id=plan["document_id"])["record"] for plan in plans]
+
+
+def test_a_bundle_records_nothing_when_one_document_has_changed(world):
+    db, actor, pid = world
+    first, second = confirmed_plan(db, actor, pid), confirmed_plan(db, actor, pid)
+    stale = {**bundled(second), "expected_digest": "0" * 64}
+    assert refused(Conflict, lambda: write(db, actor, "document.output-bundle",
+                                           documents=[bundled(first), stale])) == {"error": "version_conflict"}
+    draft = open_draft(db, actor, pid, "nursing.plan")
+    assert refused(ValueError, lambda: write(db, actor, "document.output-bundle", documents=[
+        bundled(first), {**bundled(draft, 1), "expected_digest": draft["digest"]}])) == {"error": "not_found"}
+    assert outputs(db) == 0
+
+
+@pytest.mark.parametrize("shape", ["empty", "too_many", "duplicate", "extra_key", "not_a_list"])
+def test_a_bundle_of_the_wrong_shape_is_refused(world, shape):
+    db, actor, pid = world
+    entry = bundled(confirmed_plan(db, actor, pid))
+    sent = {"empty": [], "too_many": [entry] * 31, "duplicate": [entry, entry],
+            "extra_key": [{**entry, "values": HANDED}], "not_a_list": entry}[shape]
+    assert refused(ValueError, lambda: write(db, actor, "document.output-bundle", documents=sent)) == {
+        "error": "bad_request"}
+    assert outputs(db) == 0
+
+
+def test_the_provisions_answer_carries_the_method_names_and_the_note_limit(world):
+    db, actor, pid = world
+    plan = confirmed_plan(db, actor, pid)
+    answer = read(db, "document-provisions", id=plan["document_id"])
+    assert answer == {"provisions": [], "note_limit": 200, "methods": {
+        "hand": "手渡し", "fax": "FAX", "mail": "郵送", "electronic": "電磁的方法", "other": "その他"}}
 
 
 # ---- 段階 ----

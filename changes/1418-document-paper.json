@@ -6,7 +6,8 @@
   "details": [
     "これまで印刷画面を閉じる方法は「閉じる」と Escape だけで、「戻る」を押しても何も起きなかった。今後は「戻る」で印刷画面を閉じ、アドレスを表示中の画面に合わせる。「更新」や接続の回復による読み直しでは、印刷画面は閉じない。",
     "画面の切替え、表示範囲から患者が外れたとき、入力中に担当範囲が変わったときに印刷画面を閉じる。このときは印刷画面を開いた画面を描き直さない。",
-    "文書の紙面は、見出しの行に患者の氏名・文書番号・状態と版・宛先を持ち、複数ページでは各ページで見出しの行を繰り返す。空欄は、規則で起こす項目なら「記録なし」、人が書く項目なら「未記入」と出す。"
+    "文書の紙面は、見出しの行に患者の氏名・文書番号・状態と版・宛先を持ち、複数ページでは各ページで見出しの行を繰り返す。空欄は、規則で起こす項目なら「記録なし」、人が書く項目なら「未記入」と出す。",
+    "確定した文書を最大30件まとめて出力の記録に残す経路（document.output-bundle）を足した。1件でも内容が変わっていた・見られない文書だったときは、どの文書の記録も残さない。提供の記録の一覧は、提供の方法の表示名と備考の上限（200文字）も返す。"
   ],
   "refs": [
     "#1418",
@@ -14,6 +15,9 @@
     "mcs/views/local_chat/document_paper.js",
     "mcs/views/local_chat/homecare.js",
     "mcs/views/local_chat/homecare.css",
-    "mcs/views/local_chat/pharmacy_documents.js"
+    "mcs/views/local_chat/pharmacy_documents.js",
+    "mcs/homecare/core/homecare_document_delivery.py",
+    "mcs/homecare/core/homecare_document_routes.py",
+    "docs/specs/homecare-document-lifecycle.md"
   ]
 }
