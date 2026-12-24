@@ -373,8 +373,8 @@ function dtDetail(view) {
     const {rx, line} = dtLine(view, item);
     const compared = item.comparison === "unreadable" ? "用法を読めない行があるため、前回の処方と比べられません。" :
       item.changes == null ? rxComparisonLabel(null, item.comparison) :
-      item.added ? "前回の同じ処方元の処方にはない薬です。" :
-      item.changes.length ? item.changes.join("\n") : "前回の同じ処方元の処方と、用量・用法・調剤方法の違いはありません。";
+      item.added ? ["前回の同じ処方元の処方にはない薬です。", ...item.changes].join("\n") :
+      item.changes.length ? item.changes.join("\n") : "この明細の用量・用法・調剤方法に、同じ処方元の前回の処方との違いはありません。";
     const open = el("button", "この処方を開く", "text-button");
     open.type = "button";
     open.onclick = () => openRegisterSearchHit({source: "prescriptions", patient_id: view.patientId,
@@ -390,6 +390,7 @@ function dtDetail(view) {
       ["用量", line ? rxDose(line) : ""], ["用法", line ? dtUsage(line) || "" : ""], ["日数・回数", line ? rxLineCount(line) : ""],
       ["処方", rx ? `${longDay(rx.issued_on)} ・ ${dtSource(rx)}` : ""],
       ["前回との違い", compared],
+      ["処方全体の変更", rx?.course_changes?.join("\n")],
       ["調剤方法の変更の理由", (view.data.prep_changes || []).filter(change => change.prescription_id === item.prescription_id)
         .map(change => `${change.text}（理由 ${change.reason}）`).join("\n")],
       ["変化のきっかけ", (view.data.causes || []).filter(cause => cause.prescription_id === item.prescription_id)
@@ -525,6 +526,7 @@ function dtChanges(view) {
   const box = el("div", null, "dt-changes");
   const causes = view.data.causes || [];
   const byRx = new Map();
+  for (const rx of view.data.prescriptions) if (rx.course_changes?.length) byRx.set(rx.prescription_id, []);
   for (const row of view.data.rows) for (const item of row.items) {
     if (!(item.changes?.length || item.added || item.switched_from)) continue;
     if (!byRx.has(item.prescription_id)) byRx.set(item.prescription_id, []);
@@ -543,16 +545,16 @@ function dtChanges(view) {
     const entry = el("article", null, "dt-change");
     entry.append(el("h4", `${longDay(rx.issued_on)} ・ ${dtSource(rx)}`));
     const changed = byRx.get(rx.prescription_id);
-    if (changed.length) {
+    if (changed.length || rx.course_changes?.length) {
       const list = el("ul");
-      // A text about a group or a dropped line reaches every drug it concerns: the list names it once, under the
-      // first of them.
+      for (const text of rx.course_changes || []) list.append(el("li", text));
+      // A current group reaches every member. List it once under the first member.
       const said = new Set();
       for (const [row, item] of changed) {
-        const fresh = item.added ? [] : (item.changes || []).filter(text => !said.has(text));
+        const fresh = (item.changes || []).filter(text => !said.has(text));
         fresh.forEach(text => said.add(text));
-        const what = item.added ? ["この処方元で新しく出た薬"] : fresh.length ? fresh :
-          item.changes?.length ? [] : [`${item.switched_from.name} から ${item.drug_name} へ切り替え`];
+        const what = item.added ? ["この処方元で新しく出た薬", ...fresh] : fresh;
+        if (item.switched_from && !item.changes?.length) what.push(`${item.switched_from.name} から ${item.drug_name} へ切り替え`);
         if (what.length) list.append(el("li", `${item.drug_name || row.name}：${what.join("、")}`));
       }
       entry.append(list);

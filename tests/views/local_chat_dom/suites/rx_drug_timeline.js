@@ -834,6 +834,40 @@ async function checkDrugTimelineMarksCarryPurposeStateAndReason() {
   });
 }
 
+async function checkDrugTimelineSeparatesMissingLinesAndKeepsNewDrugChanges() {
+  const data = dtData();
+  const missing = "合成薬B錠：今回の処方に記載なし 1日量 1錠 合成用法夕";
+  const prep = "今回の別包 2行目 合成頓服";
+  data.prescriptions[1].course_changes = [missing];
+  data.rows[1].items[0].changes = [prep];
+  const h = dtHarness([data]);
+  try {
+    button(h.box, "年表を開く").onclick();
+    await settle();
+    const changes = find(h.box, node => node.className === "dt-changes");
+    assert.ok(content(changes).includes(missing));
+    assert.ok(content(changes).includes(`合成頓服：この処方元で新しく出た薬、${prep}`));
+    marks(h.box).find(node => kind(node, "dt-point")).onclick();
+    const detail = content(find(h.box, node => node.className === "dt-detail"));
+    assert.ok(detail.includes("前回の同じ処方元の処方にはない薬です。") && detail.includes(prep));
+    assert.ok(detail.includes(missing));
+  } finally {h.leave();}
+
+  const only = dtData();
+  only.prescriptions[1].course_changes = [missing];
+  only.rows[0].items[1].changes = [];
+  only.rows.pop();
+  only.prescriptions[1].lines.pop();
+  const single = dtHarness([only]);
+  try {
+    button(single.box, "年表を開く").onclick();
+    await settle();
+    const entry = find(single.box, node => node.className === "dt-change");
+    assert.deepEqual(findAll(entry, node => node.tagName === "li").map(content), [missing]);
+    assert.ok(!marks(single.box).some(node => kind(node, "dt-changed")));
+  } finally {single.leave();}
+}
+
 // A text that reaches several drugs of one prescription (a preparation group they share) is listed once.
 async function checkDrugTimelineListsAChangeSharedByTwoDrugsOnce() {
   const data = dtData();
@@ -971,5 +1005,6 @@ module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineMarksCarryPurposeStateAndReason", checkDrugTimelineMarksCarryPurposeStateAndReason)),
   whenPharmacy(collected("1425 checkDrugTimelineJoinsACauseOnlyWhenPicked", checkDrugTimelineJoinsACauseOnlyWhenPicked)),
   whenPharmacy(collected("1425 checkDrugTimelineListsAChangeSharedByTwoDrugsOnce", checkDrugTimelineListsAChangeSharedByTwoDrugsOnce)),
+  whenPharmacy(collected("1425 checkDrugTimelineSeparatesMissingLinesAndKeepsNewDrugChanges", checkDrugTimelineSeparatesMissingLinesAndKeepsNewDrugChanges)),
   whenPharmacy(collected("1425 checkDrugTimelineSaysWhereInquiriesWereCutAndReadsAChangesOwn", checkDrugTimelineSaysWhereInquiriesWereCutAndReadsAChangesOwn)),
 ];
