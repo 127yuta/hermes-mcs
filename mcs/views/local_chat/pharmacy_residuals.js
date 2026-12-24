@@ -96,8 +96,8 @@ function residualEntry(row, reload) {
       return form;
     }));
     node.append(rxPaperAction("残薬から提案を作る", () => inquiryDraft(patient, reload, {
-      category: "residual", kind: "proposal", target_drug: row.drug_name, visit_id: row.visit_id,
-      visit_date: row.visit_date, residual_item_key: row.item_key})));
+      category: "residual", kind: "proposal", target_drug: row.drug_name, residual_item_key: row.item_key,
+      visit_id: row.visit_cancelled ? null : row.visit_id, visit_date: row.visit_date})));
   }
   node.append(rxPaperAction("残薬記録を取り消す", () => rxPaperForm("取消を記録", "residual.remove",
     [["reason", "取消理由（必須）"]], {}, reload, values => ({...base, ...values}), context)));
