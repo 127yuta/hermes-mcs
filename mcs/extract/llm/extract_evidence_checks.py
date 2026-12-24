@@ -5,7 +5,7 @@ import clinical_scope
 import clinical_medication_text
 import clinical_values
 from extract_med_grounding import _med_name_spans, flat_text
-from extract_request_grounding import _direct_request_covers, _listed_request_covers
+from extract_request_grounding import _direct_request_covers, _listed_request_covers, addressed_visit
 from extract_validation_vocab import _KNOWN_SUBJECTS
 from mcs_util import locate_quote_span, quote_ambiguous
 
@@ -75,7 +75,7 @@ class EvidenceChecks:
             item.pop(key, None)
         item["unverified"] = True
 
-    def request_period(self, assertion):
+    def request_period(self, assertion, *, question=False):
         """The period of a request's sentence. A request or question is often worded
         as a question (〜お願いできますか？); that question mark alone does not leave
         the period unknown, while a hedge or condition in the sentence still does."""
@@ -83,9 +83,16 @@ class EvidenceChecks:
         if period != "unknown":
             return period
         stop = re.search(r"[。！？!?;；\n]", self.body[assertion[2]:])
+        mark = assertion[2] + stop.start() if stop else len(self.body)
+        # Only an action-bound question may own the final か. Preserve earlier questions,
+        # hedges and conditional phrases when checking the sentence a second time.
+        tail = self.body[assertion[2]:mark]
+        if question and re.search(r"(?:です|します|でしょう)か$", tail):
+            end = mark + 1 if stop else mark
+            statement = self.body[:mark - 1] + "。" + self.body[end:]
+            return clinical_scope.source_axes(statement, assertion[1], assertion[2])[1]
         if stop is None or stop[0] not in "？?":
             return period
-        mark = assertion[2] + stop.start()
         return clinical_scope.source_axes(self.body[:mark] + "。" + self.body[mark + 1:], assertion[1], assertion[2])[1]
 
     def assertion(self, item, surfaces=(), *, request=False, sender=None, medication=False):
@@ -118,6 +125,8 @@ class EvidenceChecks:
                 if not prefix or re.search(r"へ$|に$|を$|から$|より$|[:：]$|なら$|たら$|場合は$|ときは$|れば$", prefix):
                     return True
                 if sender and re.search(re.escape(normalize(sender)) + r"(?:は|が)$", prefix):
+                    return True
+                if item.get("kind") == "request" and addressed_visit(prefix):
                     return True
             return False
         hits = [(left, right, text, term) for left, right, text in segments
@@ -249,23 +258,23 @@ class EvidenceChecks:
         # The same source-bound polarity helper is also used by context views.
         polarity = clinical_scope.source_polarity(self.body, start, assertion_end,
                                                   target_end=end, medication=not symptom, listed=True)
+        resolved = clinical_scope.source_resolution(self.body, start, assertion_end, target_end=end) if symptom else None
         if item.get("negated") is None:
             item["unverified"] = True
         elif polarity is not None and item["negated"] != polarity:
             self.uncertain(item, "negated", conflict=True)
-        elif re.search(r"かもしれ|不明|疑い|ではない|ない(?:こと|わけ|訳)はない", tail):
+        elif re.search(r"かもしれ|不明|疑い|ではない|ない(?:こと|わけ|訳)はない", tail) or re.match(
+                r"(?:は|が|も|を)?(?:(?:内服|服用|使用|投与)中)?(?:では|じゃ)(?:な[いく]|ありませ|ございませ)", tail):
             self.uncertain(item, "negated")
         if own is not None and polarity is None and type(item.get("negated")) is bool:
             # The reader settled nothing. A denial claimed where the finding's own wording holds
-            # none, or a presence claimed where the next words deny it, stays an unconfirmed claim:
-            # the value is kept, since this reading doubts it and does not refute it.
-            if (not clinical_scope.denial_after(self.body, *own) if item["negated"]
-                    else clinical_scope.denial_bound(self.body, own[1])):
+            # none (a finding told as gone is held as one), or a presence claimed where the next
+            # words deny it, stays an unconfirmed claim: the value is kept, since this reading
+            # doubts it and does not refute it.
+            if (resolved is not True and not clinical_scope.denial_after(self.body, *own) if item["negated"]
+                    else clinical_scope.denial_bound(self.body, *own)):
                 item["unverified"] = True
-        if own is not None and item.get("status") not in (None, "unknown") and clinical_scope.risk_target(self.body, own[1]):
-            self.uncertain(item, "status")
         if symptom:
-            resolved = clinical_scope.source_resolution(self.body, start, assertion_end, target_end=end)
             continuing = clinical_scope.target_continuing(self.body, end, assertion_end)
             if status in ("new", "ongoing") and resolved is True:
                 self.uncertain(item, "status")

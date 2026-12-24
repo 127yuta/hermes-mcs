@@ -8,6 +8,8 @@ import copy
 
 import pytest
 
+import clinical_scope
+import extract_med_grounding
 import extract_validation
 from extract_evidence_checks import DROP_COUNTERS, LOSS_COUNTERS
 
@@ -23,6 +25,23 @@ IN_USE = {"status": "current", "subject": "patient", "negated": False, "action":
 
 # Forms generation 13 reads differently from generation 12.
 CHANGED_SYMPTOMS = [
+    ("after a family interview", "母と面談したところ、咳が続いているそうです。", "咳", None, {},
+     {"negated": False, "status": "ongoing", "unverified": True}),
+    ("the history of a treatment", "春先に咳が出て、薬を使った経過があります。", "咳", None, {},
+     {"negated": False, "subject": "patient", "unverified": True}),
+    ("owner vocative", "奥様、咳が続いているとのことです。", "咳", None, {},
+     {"negated": False, "status": "ongoing", "unverified": True}),
+    *[("staff: " + text, text, "発熱", quote, {}, {"negated": False, "status": "ongoing", "unverified": True})
+      for text, quote in [
+          ("担当看護師：合成看護師Aは発熱で休みです。", None),
+          ("担当看護師：合成看護師A 発熱のため欠勤。", None),
+          ("担当看護師：発熱のため欠勤です。", None),
+          ("担当看護師：合成看護師A\n担当者は発熱しています。", "担当者は発熱しています"),
+          ("合成看護師Aは発熱で休みです。", None)]],
+    *[("denial inside " + term, term + "。", term, None, {}, {**STANDS, "unverified": True})
+      for term in ("軟便なし", "副反応なし", "睡眠障害なし")],
+    ("absent function as negated", "排便なし。", "排便なし", None, {"negated": True},
+     {**STANDS, "negated": True, "unverified": True}),
     ("another resident's", "別の入居者に嘔吐が続いています。", "嘔吐", None, {},
      {"negated": False, "status": "ongoing", "unverified": True}),
     ("a counted group's", "利用者2名に下痢が出ています。", "下痢", None, {},
@@ -72,6 +91,21 @@ CHANGED_SYMPTOMS = [
 
 # Neighbours of those forms: both generations read them the same way.
 KEPT_SYMPTOMS = [
+    ("interview naming the patient", "母と面談したところ、本人に咳が出ています。", "咳", None, {}, STANDS),
+    ("after the treatment history", "春先は薬を使った経過がありますが、咳が続いています。", "咳", None, {}, STANDS),
+    *[("denied finding: " + term, term + "。", term, None, {"negated": True}, {**STANDS, "negated": True})
+      for term in ("黒い便なし", "赤い尿なし", "血の混じった便なし", "水様の便なし", "硬い便なし",
+                   "アレルギーの反応なし", "皮膚の反応なし", "異常な反応なし", "痛みの表情なし", "不穏な体動なし")],
+    *[("denied: " + text, text, "発熱", None, {"negated": True}, {**STANDS, "negated": True})
+      for text in ("発熱：無", "発熱：−", "発熱は、ありません。", "発熱、のどの痛み、だるさはありません。")],
+    *[("still current: " + text, text, term, None, {}, STANDS) for text, term in [
+        ("昔から腰痛があります。", "腰痛"), ("若い頃から腰痛があります。", "腰痛"),
+        ("当時から咳が続いています。", "咳"), ("この頃は腰痛が続いています。", "腰痛"),
+        ("日頃は便秘があります。", "便秘"), ("3年前に転倒し、腰痛が続いています。", "腰痛"),
+        ("退院前に比べ腰痛が増えています。", "腰痛"), ("入院前日に発熱があります。", "発熱"),
+        ("治療歴あり、咳が続いています。", "咳"), ("咳が続いているので受診できますか。", "咳"),
+        ("痛みがあり転倒リスクが高い状態です。", "痛み"), ("他の方に迷惑がかかるほど咳が出ています。", "咳"),
+        ("利用者1人で歩き咳が出ています。", "咳")]],
     ("since before discharge", "退院前から咳が続いています。", "咳", None, {}, STANDS),
     ("since years ago", "3年前から腰痛があります。", "腰痛", None, {}, STANDS),
     ("after the turn of a past clause", "退院前は食欲不振がありましたが、咳が続いています。", "咳", None, {}, STANDS),
@@ -98,6 +132,24 @@ KEPT_SYMPTOMS = [
 ]
 
 CHANGED_MEDS = [
+    *[("no established use: " + text, text, "合成薬A", None, {}, {**IN_USE, "unverified": True}) for text in (
+        "合成薬A内服中との情報は誤り。", "合成薬A内服中でしたが、中止しました。", "合成薬A朝食後→中止。",
+        "合成薬A朝食後は本日で中止。", "合成薬A朝食後は止めました。", "合成薬A朝食後は休止中。",
+        "合成薬A内服後に発疹あり中止。", "合成薬A開始前。", "合成薬A開始は見合わせ。",
+        "合成薬A処方をお願いします。", "合成薬A頓服の希望。", "合成薬A朝食後（奥様）",
+        "別の入居者 合成薬A朝食後。", "父①合成薬A内服中。", "合成薬A頓用で妻が使用。",
+        "合成薬Aを希望します。", "合成薬Aの内服は希望されていません。", "合成薬Aの内服をお願いします。",
+        "合成薬Aは頓用として希望しています。", "合成薬Aはアレルギーのため投与不可。")],
+    *[("another owner: " + text, text, "合成薬A", None, {},
+       {"status": "current", "negated": False, "action": "none", "unverified": True})
+      for text in ("奥様 合成薬A朝食後。", "奥様 合成薬Aを内服中。", "担当看護師：合成看護師Aは合成薬Aを内服しています。")],
+    *[("no affirmative predicate: " + text, text, "合成薬A", quote, {},
+       {"status": "current", "subject": "patient", "action": "none", "unverified": True})
+      for text, quote in [
+          ("合成薬A内服中ではありません。", None), ("合成薬Aは内服中ではありません。", None),
+          ("合成薬Aを内服できません。", None), ("合成薬Aは朝食後、合成薬Bを内服中。", None),
+          ("合成薬Aは朝食後、弟が服用中。", None), ("合成薬Aは朝食後、中止しました。", None),
+          ("合成薬Aは朝食後、夕食後に内服中。", "合成薬Aは朝食後")]],
     ("a relative's own", "合成薬Aは奥様のものです。", "合成薬A", None, {},
      {"status": "current", "negated": False, "action": "none", "unverified": True}),
     ("the writer's own", "私自身も合成薬Aを内服しています。", "合成薬A", None, {},
@@ -120,6 +172,10 @@ CHANGED_MEDS = [
 ]
 
 KEPT_MEDS = [
+    *[("ongoing: " + text, text, "合成薬A", None, {}, IN_USE) for text in (
+        "合成薬Aは中止していません。", "合成薬Aは中止されていません。", "合成薬Aは中止後に再開し内服中。",
+        "合成薬Aは拒否なく内服されています。", "合成薬Aはアレルギーなく内服しています。",
+        "合成薬Aは朝食後、夕食後に内服中。", "合成薬Aの内服を拒否していたが今朝から再開しました。")],
     ("in use", "合成薬Aを内服しています。", "合成薬A", None, {}, IN_USE),
     ("in use, after the turn of a past use", "退院前は合成薬Bを使っていましたが、合成薬Aを内服しています。", "合成薬A",
      "合成薬Aを内服しています", {}, IN_USE),
@@ -147,6 +203,19 @@ KEPT_MEDS = [
 ASKED = {"to": None, "kind": "request", "action": "残薬の確認"}
 
 CHANGED_REQUESTS = [
+    *[("conflicting recipient " + mark, "薬剤師さんへ" + mark + "看護師さんへ残薬の確認をお願いします。", "残薬の確認",
+       "看護師さんへ残薬の確認をお願いします", {"to": "薬剤師"}, {**ASKED, "unverified": True}) for mark in (": ", "、")],
+    ("date as sender", "明日から: 残薬の確認をお願いします。", "残薬の確認", "残薬の確認をお願いします",
+     {"from": "明日"}, {**ASKED, "unverified": True}),
+    *[("question: " + end, "看護師さんへ質問です。残薬の確認は" + end, "残薬の確認", "残薬の確認は" + end,
+       {"to": "看護師", "kind": "question"}, {**ASKED, "to": "看護師", "kind": "question"})
+      for end in ("可能ですか。", "できますか。", "可能でしょうか？")],
+    ("conditional permission", "発熱があれば残薬の確認は可能ですか。", "残薬の確認", None,
+     {"kind": "question"}, {**ASKED, "kind": "question", "unverified": True}),
+    ("visit worker", "看護師は次回訪問時に残薬の確認をお願いします。", "残薬の確認", None,
+     {"to": "看護師"}, {**ASKED, "to": "看護師"}),
+    ("other visit worker", "薬剤師は次回訪問時に残薬の確認をお願いします。", "残薬の確認", None,
+     {"to": "看護師"}, {**ASKED, "unverified": True}),
     ("a question-form request", "残薬の確認をお願いできますか？", "残薬の確認", None, {}, ASKED),
     ("an address line", "薬剤師さんへ: 残薬の確認をお願いします。", "残薬の確認", "残薬の確認をお願いします",
      {"to": "薬剤師"}, {**ASKED, "to": "薬剤師"}),
@@ -207,3 +276,9 @@ def test_what_is_left_of_a_claim(field, body, term, quote, claimed, left):
         again = extract_validation.validate(copy.deepcopy(_content(validated)), body)
         assert _content(again) == _content(validated)
         assert not any(again.get(counter) for counter in DROP_COUNTERS)
+
+
+def test_repeated_lists_with_an_unknown_ending_are_not_evidence():
+    assert not clinical_scope.denial_bound("咳" + "、食欲" * 25 + "あり。", 0, 1)
+    for piece in ("朝食後", "1錠", "内服"):
+        assert not extract_med_grounding.note_use("合成薬A" + piece * 28 + "見合わせ。", 0, 4)

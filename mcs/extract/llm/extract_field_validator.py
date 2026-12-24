@@ -19,12 +19,14 @@ from extract_med_grounding import (
     flat_text,
     nonspecific_med_name,
     note_use,
-    use_open,
+    scheduled_use,
+    use_unconfirmed,
 )
 from extract_request_grounding import (
     _adjacent_request_cancellation,
     _foreign_request_target,
     _request_expression_covers,
+    request_recipient_supported,
 )
 from extract_validation_vocab import (
     EVENT_CUES,
@@ -278,7 +280,8 @@ class Validator(EvidenceChecks):
                     denied = clinical_scope.use_denied(self.body[assertion[2]:max(region_right, assertion[2])])
                     if (not supported_plan and self.body[assertion[3]:].lstrip().startswith(("、", ","))
                             and reader is None
-                            and not _compound_medication_done(self.body, item, assertion[1], assertion[2])):
+                            and not _compound_medication_done(self.body, item, assertion[1], assertion[2])
+                            and not scheduled_use(self.body, assertion, item)):
                         source_action = _compound_medication_action(self.body, item, assertion[1], assertion[2])
                         if source_action is not None and item.get("action") in ("start", "stop") \
                                 and item["action"] != source_action:
@@ -292,21 +295,19 @@ class Validator(EvidenceChecks):
                         # The reader left the polarity open, and the drug's own later wording denies the use claimed.
                         self.uncertain(item, "negated")
                     if item.get("negated") is False:
-                        # The drug's own completed stop, in the closed forms the views read too.
+                        # The drug's own completed stop, in the closed forms the views read too
+                        # (中止しません, 中止を検討 hold no completed stop).
                         stopped = "use" in clinical_scope.source_medication_doubts(
                             item["evidence"], self.body[assertion[1]:assertion[2]], others=med_names)
-                        if item.get("status") == "current":
-                            # In use, as the model says, is not what a stop, a wish or a bar bound to the drug states.
-                            open_use = use_open(self.body[assertion[2]:])
-                            if (open_use in ("wanted", "barred")
-                                    or (stopped or open_use == "stopped") and item.get("action") != "stop"):
-                                item["unverified"] = True
+                        if item.get("status") == "current" and (
+                                stopped and item.get("action") != "stop" or use_unconfirmed(self.body[assertion[2]:])):
+                            item["unverified"] = True
                         if not _med_name_spans(item["evidence"], item["name"]) and not (
                                 item.get("action") == "stop" and stopped or supported_plan
-                                or item.get("status") == "current" and (reader is False or note_use(self.body[assertion[2]:]))):
+                                or item.get("status") == "current"
+                                and note_use(self.body, assertion[1], assertion[2], others=med_names)):
                             # A name only the note reading places has no predicate to check: its use,
-                            # completed stop or plan has to stand in the words bound to it
-                            # (中止しません, 中止を検討 hold no completed stop).
+                            # completed stop or plan has to stand in the words bound to it.
                             item["unverified"] = True
             item["normalized"] = clinical_medication_text.medication_surface(item["name"])
             meds.append(item)
@@ -502,7 +503,8 @@ class Validator(EvidenceChecks):
                 quote = assertion[0]
                 if _foreign_request_target(self.body, item.get("evidence")):
                     item["unverified"] = True
-                if not _request_expression_covers(self.body, assertion, item.get("action"), kind):
+                expressed = _request_expression_covers(self.body, assertion, item.get("action"), kind)
+                if not expressed:
                     item["unverified"] = True
                 if (kind == "request" or kind not in _REQ_KINDS) and _adjacent_request_cancellation(self.body, assertion):
                     item["unverified"] = True
@@ -511,22 +513,23 @@ class Validator(EvidenceChecks):
                 lead = self.body[self.body.rfind("\n", 0, assertion[1]) + 1:
                                  locate_quote_span(self.body, item["evidence"], dashes=True)[0]]
                 recipient = item.get("to")
-                if recipient not in (None, "", "不明") and not re.search(
-                        re.escape(recipient) + r"(?:さん|様)?(?:へ|に|宛|まで|[、,])", quote) and not re.fullmatch(
-                        r"\s*(?:[^\s:：、,。]{1,12}(?:さん|様)?(?:より|から)[:：、,。]?\s*)?"
-                        + re.escape(recipient) + r"(?:さん|様)?(?:へ|宛)[:：、,。]?\s*", lead):
+                if recipient not in (None, "", "不明") and not request_recipient_supported(recipient, lead, quote, kind):
                     self.uncertain(item, "to", nullable=True)
                 sender = _clean_text(r.get("from"), 30)
                 if sender and sender != "不明":
+                    # A sender line names a person: by a word for one, or with さん/様 (明日から: names a day).
+                    person = r"(?:さん|様)?" if re.fullmatch(
+                        rf"{clinical_scope.FAMILY_PERSON}|{clinical_scope.STAFF_PERSON}|.+(?:さん|様)", sender) else r"(?:さん|様)"
                     if (re.search(re.escape(sender) + r"(?:さん|様)?(?:から|より|が|は)", quote)
-                            or re.fullmatch(r"\s*" + re.escape(sender) + r"(?:さん|様)?(?:より|から)[:：、,。]?\s*"
+                            and not re.fullmatch(r"昨日|今日|明日|明後日|来週|来月|次回|本日|午前|午後|[0-9０-９]+(?:時|月|日)", sender)
+                            or re.fullmatch(r"\s*" + re.escape(sender) + person + r"(?:より|から)[:：、,。]?\s*"
                                             r"(?:[^\s:：、,。]{1,12}(?:さん|様)?(?:(?:へ|宛)[:：、,。]|[:：、,])\s*)?", lead)):
                         item["from"] = sender
                     else:
                         item["unverified"] = True
                 cond = _clean_text(r.get("condition"), 60)
                 inner = locate_quote_span(quote, cond, dashes=True) if cond else None
-                phase = self.request_period(assertion)
+                phase = self.request_period(assertion, question=kind == "question" and expressed)
                 if inner is not None:
                     item["condition"] = quote[inner[0]:inner[1]]
                 elif cond:

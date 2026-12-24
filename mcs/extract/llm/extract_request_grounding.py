@@ -56,6 +56,32 @@ def _foreign_request_target(body, quote):
     return False
 
 
+_VISIT = r"(?:次回|本日|明日)(?:の)?(?:訪問|往診|診察)(?:で|時に)"
+
+
+def addressed_visit(prefix, recipient=None):
+    """Recognize a request addressed to a professional for a specific visit."""
+    worker = re.escape(recipient) if recipient else clinical_scope.STAFF_PERSON
+    return bool((not recipient or re.fullmatch(clinical_scope.STAFF_PERSON, recipient))
+                and re.fullmatch(rf"{worker}(?:さん|様)?は{_VISIT}", prefix))
+
+
+def request_recipient_supported(recipient, lead, quote, kind):
+    """Bind a recipient to the request itself, falling back to its immediately preceding address."""
+    name = re.escape(recipient) + r"(?:さん|様)?"
+    if re.search(name + r"(?:へ|に|宛|まで|[、,])", quote):
+        return True
+    if re.search(r"(?:さん|様|先生|師|医|員|長|者|方)(?:へ|宛)", quote):
+        return False
+    if kind == "request" and (visit := re.match(rf".{{1,30}}?は{_VISIT}", quote)):
+        return addressed_visit(visit[0], recipient)
+    prefix = r"\s*(?:[^\s:：、,。]{1,12}(?:さん|様)?(?:より|から)[:：、,。]?\s*)?"
+    ending = r"(?:へ|宛)[:：、,。]?\s*"
+    if kind == "question":
+        ending = r"(?:へ|宛)(?:質問です。)?[:：、,。]?\s*"
+    return re.fullmatch(prefix + name + ending, lead) is not None
+
+
 def _request_expression_covers(body, assertion, action, kind):
     """Require an action-bound positive request, question or self-plan in its source sentence."""
     if not isinstance(body, str) or not isinstance(action, str):
@@ -92,6 +118,11 @@ def _request_expression_covers(body, assertion, action, kind):
                          sentence[start - left:marker.start()])
         preceding = clinical_values.request_action_key(between).rstrip("をの")
         if preceding.endswith(wanted) and preceding.count(wanted) == 1:
+            return True
+        if kind == "question" and marker[0] == "できますか" and preceding == wanted + "は":
+            return True
+        if (kind == "question" and marker[0] in ("ですか", "でしょうか")
+                and re.fullmatch(re.escape(wanted) + r"(?:は|を)(?:(?:再開|開始|継続|中止)して(?:も)?[よ良]い|可能)", preceding)):
             return True
     return False
 

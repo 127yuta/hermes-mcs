@@ -18,14 +18,6 @@ CASES = json.loads(CORPUS.read_bytes())["cases"]
 CATEGORIES = {"家族の症状", "書き手自身の症状", "第三者の症状", "仮定の症状", "過去の症状", "疑問の症状", "否定の症状",
               "本人の現在の症状", "家族の薬", "第三者の薬", "過去の薬", "予定の薬", "仮定の薬", "否定の薬", "本人の服薬中の薬",
               "書かれていない属性", "疑問形の依頼", "質問", "依頼者の記載なし", "依頼ではない報告"}
-# A forbidden claim the text alone does not refute: only the model's own answer keeps it out.
-MODEL_ONLY = {"ax-sym-other-staff": "a bare name without a title is no person the reader knows"}
-# Expected facts the validator does not confirm yet, whatever the model answers.
-NOT_CONFIRMED_YET = {
-    "ax-med-pos-freq": "the use is stated after the comma that ends the medicine's own clause",
-    "ax-req-question-kind": "the addressee stands in a sentence of its own (医師へ質問です。)",
-    "ax-req-from-unstated": "the action follows a word the request reading takes for part of a longer name",
-}
 _TERM = {"symptoms": "text", "meds": "name", "requests": "action"}
 
 
@@ -51,9 +43,9 @@ def _claims(body, field, label, *, expected):
              "action": label["action"], "evidence": quote}]
 
 
-def _labelled(section, *, without=()):
+def _labelled(section):
     """(case, field, label, claim) for every label of one section and every claim that names it."""
-    return [(case, field, label, claim) for case in CASES if case["id"] not in without
+    return [(case, field, label, claim) for case in CASES
             for field, labels in case.get(section, {}).items() for label in labels
             for claim in _claims(case["body"], field, label, expected=section == "expect")]
 
@@ -74,7 +66,6 @@ def test_corpus_is_distinct_synthetic_and_covers_every_planned_category():
     assert "完全創作" in json.loads(CORPUS.read_bytes())["note"]
     approved = extract_bench._synthetic_cases()
     assert all(case in approved for case in CASES)
-    assert (MODEL_ONLY.keys() | NOT_CONFIRMED_YET.keys()) <= set(ids)
     for case in CASES:
         assert "expect" in case or "forbid" in case, case["id"]
         for key in ("expect", "forbid"):
@@ -103,24 +94,26 @@ def test_a_forbidden_claim_does_not_stand_through_the_production_validator():
     # A model that takes the family's, the writer's or another resident's finding for the patient's,
     # a question, a risk or a past course for a present fact, or the opposite polarity, is stopped
     # here: the claim comes out unverified or without the axis it got wrong, so no label is violated.
-    named = _labelled("forbid", without=MODEL_ONLY)
+    named = _labelled("forbid")
     for case, field, label, claim in named:
         validated = extract_validation.validate({field: [copy.deepcopy(claim)]}, case["body"])
         score = extract_bench._score_case(_one(case, "forbid", field, label), validated)
         assert score["forbid_violations"] == [], (case["id"], claim)
-    assert len(named) == 84
+    assert len(named) == 86
 
 
 def test_an_expected_claim_stays_confirmed_through_the_production_validator():
-    named = _labelled("expect", without=NOT_CONFIRMED_YET)
+    named = _labelled("expect")
     for case, field, label, claim in named:
         validated = extract_validation.validate({field: [copy.deepcopy(claim)]}, case["body"])
         score = extract_bench._score_case(_one(case, "expect", field, label), validated)
         assert score["fields"][field] == {"tp": 1, "fp": 0, "fn": 0}, (case["id"], claim)
-    assert len(named) == 15
+    assert len(named) == 18
 
 
-@pytest.mark.parametrize(("section", "lossless"), [("forbid", 6), ("expect", 16)])
+# The two staff cases now discard the wrong owner. Both scheduled use and an
+# explicitly addressed visit keep their full evidence on the first pass.
+@pytest.mark.parametrize(("section", "lossless"), [("forbid", 4), ("expect", 18)])
 def test_a_validated_claim_that_lost_nothing_reads_back_the_same(section, lossless):
     # A stored result is complete only while reading it again removes nothing, a descriptive attribute included.
     checked = 0
