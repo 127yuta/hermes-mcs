@@ -10,7 +10,7 @@
 [多数患者の計画](multi-patient-office.md)と[施設在宅の計画](facility-home-care.md)で登録した機能を、そのまま機能ごとの画面にすると入口が50を超えます。
 この文書は、それらを「今日・患者・施設・訪問・事業所」の5つの場所と、3つの共通の部品に収める構成を決めます。
 あわせて、その画面を支える読取りを、患者が数百人になっても待たせない形にする作業を並べます。
-親の issue は [#582](https://github.com/yusuketakuma/hermes-mcs/issues/582)（[#515](https://github.com/yusuketakuma/hermes-mcs/issues/515) の子）です。
+親の issue は [#582](https://github.com/127yuta/hermes-mcs/issues/582)（[#515](https://github.com/127yuta/hermes-mcs/issues/515) の子）です。
 
 版は、この文書を書いた時点で開いている issue 全体を見直して割り当て直しました（「版の全体計画」）。
 
@@ -113,9 +113,9 @@ MP-124 の世代の確認が届けるのは、スナップショットから読�
 
 ## 版の全体計画
 
-版の割当の正本は、各 issue の版ラベルと [#926](https://github.com/yusuketakuma/hermes-mcs/issues/926)（全体の実装順と受入判定）です。2026-12-13 に132件の版ラベルを動かす見直しがあり、文書に写した割当はそのたびに古くなります。割当は文書に写さず、ラベルの検索と #926 で確認します。
+版の割当の正本は、各 issue の版ラベルと [#926](https://github.com/127yuta/hermes-mcs/issues/926)（全体の実装順と受入判定）です。2026-12-13 に132件の版ラベルを動かす見直しがあり、文書に写した割当はそのたびに古くなります。割当は文書に写さず、ラベルの検索と #926 で確認します。
 
-- 版ごとの open issue はラベルの検索で見ます（例: [v1.6.0](https://github.com/yusuketakuma/hermes-mcs/issues?q=is%3Aissue+is%3Aopen+label%3Av1.6.0)）。
+- 版ごとの open issue はラベルの検索で見ます（例: [v1.6.0](https://github.com/127yuta/hermes-mcs/issues?q=is%3Aissue+is%3Aopen+label%3Av1.6.0)）。
 - 1版1主題・依存の順で割り当てます。GitHub のマイルストーンはあっても open の issue は紐づけておらず、版はラベルだけで管理します。
 
 版の主題と実行計画（主題の正本も #926）:
@@ -165,25 +165,25 @@ N3（#555）は v1.10.0 に置きます。所有者の申告では運営会社�
 
 | 計画 ID | issue | 群 | 規模 | 内容 |
 | --- | --- | --- | --- | --- |
-| MP-100 | [#582](https://github.com/yusuketakuma/hermes-mcs/issues/582) | 親（roadmap） | — | 画面を「今日・患者・施設・訪問・事業所」に組み替え、読取りを多数患者に耐える形にする |
-| MP-101 | [#583](https://github.com/yusuketakuma/hermes-mcs/issues/583) | 画面 | S | 画面の語と状態（種類・4つの状態・未取得の出し方）の決まりを1か所に書く |
-| MP-102 | [#584](https://github.com/yusuketakuma/hermes-mcs/issues/584) | 画面 | M | 切替を「今日・患者・施設・訪問・事業所」に組み替え、中身のある場所だけを出す |
-| MP-103 | [#585](https://github.com/yusuketakuma/hermes-mcs/issues/585) | 画面 | S | 画面案を実証先の職員に見せ、場所の分け方と巡回の流れを確かめる |
-| MP-120 | [#594](https://github.com/yusuketakuma/hermes-mcs/issues/594) | 読取り | S | 患者をまたぐ読取りの時間と問い合わせ数を、合成の規模で測る土台を作る |
-| MP-121 | [#595](https://github.com/yusuketakuma/hermes-mcs/issues/595) | 読取り | M | 患者ごとの集計を、要求のたびではなく世代ごとに1回作る |
-| MP-122 | [#596](https://github.com/yusuketakuma/hermes-mcs/issues/596) | 読取り | M | 対応待ちの1件に変わらない識別子を持たせ、取り込みのときに更新する表にする |
-| MP-123 | [#597](https://github.com/yusuketakuma/hermes-mcs/issues/597) | 読取り | S | 範囲（受け持ち・施設・ユニット）を患者の集合へ解く共通の読取りを作る |
-| MP-104 | [#586](https://github.com/yusuketakuma/hermes-mcs/issues/586) | 画面 | M | 「1件」の行と右の詳細を共通部品にし、連絡も作業も同じ形で出す |
-| MP-105 | [#587](https://github.com/yusuketakuma/hermes-mcs/issues/587) | 画面 | S | 範囲バーを作り、場所を移っても保つ |
-| MP-106 | [#588](https://github.com/yusuketakuma/hermes-mcs/issues/588) | 画面 | S | 新しい画面の合成デモデータと画面例を用意し、DOM 検査を足す |
-| MP-124 | [#598](https://github.com/yusuketakuma/hermes-mcs/issues/598) | 読取り | S | 開いたままの画面が、スナップショットから読む部分を、世代が変わったときだけ読み直す（在宅台帳と設定の変更は対象外） |
-| MP-107 | [#589](https://github.com/yusuketakuma/hermes-mcs/issues/589) | 画面 | L | MCS の一覧と患者台帳を1つの「患者」にまとめる |
-| MP-108 | [#590](https://github.com/yusuketakuma/hermes-mcs/issues/590) | 画面 | M | スマホの下のタブを5つの場所にし、巡回を全画面にする（施設の巡回記録は v1.8.0 の #570 がこの枠を使う） |
-| MP-109 | [#591](https://github.com/yusuketakuma/hermes-mcs/issues/591) | 画面 | M | 「事業所」の場所を作り、職員・締めの履歴・配り方・システムの状態をまとめる |
-| MP-110 | [#592](https://github.com/yusuketakuma/hermes-mcs/issues/592) | 画面 | M | 通知カードと画面の行を同じ項目に揃え、カードから画面のその1件へ移れるようにする |
-| MP-125 | [#599](https://github.com/yusuketakuma/hermes-mcs/issues/599) | 読取り | M | 画面で記録した確認が、次のスナップショットを待たずに画面へ出るようにする |
-| MP-126 | [#600](https://github.com/yusuketakuma/hermes-mcs/issues/600) | 読取り | M | スナップショットの公開にかかる時間と大きさ、画面への反映と受領の結果の遅れを分けて測り、画面の鮮度の目標を決める |
-| MP-127 | [#601](https://github.com/yusuketakuma/hermes-mcs/issues/601) | 読取り | M | 全患者ボードの「日ごとの変化」を、取り込みのときに作る |
-| MP-111 | [#593](https://github.com/yusuketakuma/hermes-mcs/issues/593) | 画面 | S | 「施設」の場所を作り、機能が入るごとにタブを足す |
-| MP-128 | [#602](https://github.com/yusuketakuma/hermes-mcs/issues/602) | 読取り | S | 患者をまたぐ画面の閲覧記録の持ち方を決める |
-| MP-129 | [#603](https://github.com/yusuketakuma/hermes-mcs/issues/603) | 読取り | M | 施設の訪問前ブリーフと施設ボードを、入居者の数だけ個別に組み立てずにまとめて読む |
+| MP-100 | [#582](https://github.com/127yuta/hermes-mcs/issues/582) | 親（roadmap） | — | 画面を「今日・患者・施設・訪問・事業所」に組み替え、読取りを多数患者に耐える形にする |
+| MP-101 | [#583](https://github.com/127yuta/hermes-mcs/issues/583) | 画面 | S | 画面の語と状態（種類・4つの状態・未取得の出し方）の決まりを1か所に書く |
+| MP-102 | [#584](https://github.com/127yuta/hermes-mcs/issues/584) | 画面 | M | 切替を「今日・患者・施設・訪問・事業所」に組み替え、中身のある場所だけを出す |
+| MP-103 | [#585](https://github.com/127yuta/hermes-mcs/issues/585) | 画面 | S | 画面案を実証先の職員に見せ、場所の分け方と巡回の流れを確かめる |
+| MP-120 | [#594](https://github.com/127yuta/hermes-mcs/issues/594) | 読取り | S | 患者をまたぐ読取りの時間と問い合わせ数を、合成の規模で測る土台を作る |
+| MP-121 | [#595](https://github.com/127yuta/hermes-mcs/issues/595) | 読取り | M | 患者ごとの集計を、要求のたびではなく世代ごとに1回作る |
+| MP-122 | [#596](https://github.com/127yuta/hermes-mcs/issues/596) | 読取り | M | 対応待ちの1件に変わらない識別子を持たせ、取り込みのときに更新する表にする |
+| MP-123 | [#597](https://github.com/127yuta/hermes-mcs/issues/597) | 読取り | S | 範囲（受け持ち・施設・ユニット）を患者の集合へ解く共通の読取りを作る |
+| MP-104 | [#586](https://github.com/127yuta/hermes-mcs/issues/586) | 画面 | M | 「1件」の行と右の詳細を共通部品にし、連絡も作業も同じ形で出す |
+| MP-105 | [#587](https://github.com/127yuta/hermes-mcs/issues/587) | 画面 | S | 範囲バーを作り、場所を移っても保つ |
+| MP-106 | [#588](https://github.com/127yuta/hermes-mcs/issues/588) | 画面 | S | 新しい画面の合成デモデータと画面例を用意し、DOM 検査を足す |
+| MP-124 | [#598](https://github.com/127yuta/hermes-mcs/issues/598) | 読取り | S | 開いたままの画面が、スナップショットから読む部分を、世代が変わったときだけ読み直す（在宅台帳と設定の変更は対象外） |
+| MP-107 | [#589](https://github.com/127yuta/hermes-mcs/issues/589) | 画面 | L | MCS の一覧と患者台帳を1つの「患者」にまとめる |
+| MP-108 | [#590](https://github.com/127yuta/hermes-mcs/issues/590) | 画面 | M | スマホの下のタブを5つの場所にし、巡回を全画面にする（施設の巡回記録は v1.8.0 の #570 がこの枠を使う） |
+| MP-109 | [#591](https://github.com/127yuta/hermes-mcs/issues/591) | 画面 | M | 「事業所」の場所を作り、職員・締めの履歴・配り方・システムの状態をまとめる |
+| MP-110 | [#592](https://github.com/127yuta/hermes-mcs/issues/592) | 画面 | M | 通知カードと画面の行を同じ項目に揃え、カードから画面のその1件へ移れるようにする |
+| MP-125 | [#599](https://github.com/127yuta/hermes-mcs/issues/599) | 読取り | M | 画面で記録した確認が、次のスナップショットを待たずに画面へ出るようにする |
+| MP-126 | [#600](https://github.com/127yuta/hermes-mcs/issues/600) | 読取り | M | スナップショットの公開にかかる時間と大きさ、画面への反映と受領の結果の遅れを分けて測り、画面の鮮度の目標を決める |
+| MP-127 | [#601](https://github.com/127yuta/hermes-mcs/issues/601) | 読取り | M | 全患者ボードの「日ごとの変化」を、取り込みのときに作る |
+| MP-111 | [#593](https://github.com/127yuta/hermes-mcs/issues/593) | 画面 | S | 「施設」の場所を作り、機能が入るごとにタブを足す |
+| MP-128 | [#602](https://github.com/127yuta/hermes-mcs/issues/602) | 読取り | S | 患者をまたぐ画面の閲覧記録の持ち方を決める |
+| MP-129 | [#603](https://github.com/127yuta/hermes-mcs/issues/603) | 読取り | M | 施設の訪問前ブリーフと施設ボードを、入居者の数だけ個別に組み立てずにまとめて読む |

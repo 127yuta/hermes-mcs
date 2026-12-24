@@ -204,28 +204,28 @@
 
 | 計画 ID | issue | 段 | 規模 | 内容 |
 | --- | --- | --- | --- | --- |
-| MP-70 | [#557](https://github.com/yusuketakuma/hermes-mcs/issues/557) | 親（roadmap） | — | 施設在宅を施設・ユニット単位で扱う（情報整理・まとめ訪問・施設職員を介した情報共有） |
-| MP-71 | [#558](https://github.com/yusuketakuma/hermes-mcs/issues/558) | A 土台 | S | 実証先の施設在宅の進め方を聞き取り、施設の機能の前提を確かめる |
-| MP-72 | [#559](https://github.com/yusuketakuma/hermes-mcs/issues/559) | A 土台 | S | 単一建物の人数の数え方と2026年度改定の内容を告示・通知で確かめる |
-| MP-73 | [#560](https://github.com/yusuketakuma/hermes-mcs/issues/560) | A 土台 | M | 施設・ユニット・入居のデータモデルと、患者の単位・work item との境界を決める |
-| MP-74 | [#561](https://github.com/yusuketakuma/hermes-mcs/issues/561) | A 土台 | M | 施設在宅の完全合成データ（施設・ユニット・入居者・交代勤務の投稿）を作る |
-| MP-93 | [#787](https://github.com/yusuketakuma/hermes-mcs/issues/787) | A 土台 | S | 入居中の患者の「本人の住所」と「今の入居先」を分けて表示する |
-| MP-75 | [#562](https://github.com/yusuketakuma/hermes-mcs/issues/562) | A 土台 | M | 施設・ユニット・入居の台帳を作る（S1） |
-| MP-76 | [#563](https://github.com/yusuketakuma/hermes-mcs/issues/563) | A 土台 | S | 既存の患者の住所と「施設・部屋」から施設の候補を出し、入居をまとめて登録する |
-| MP-77 | [#564](https://github.com/yusuketakuma/hermes-mcs/issues/564) | A 土台 | M | 同じ施設の入居者をまとめて訪問する「施設訪問」を作る（S7） |
-| MP-78 | [#565](https://github.com/yusuketakuma/hermes-mcs/issues/565) | A 土台 | S | ルート計画で施設訪問1件を1停車にまとめ（同じ施設でも別の施設訪問は別の停車）、住所の検索を施設ごとにする |
-| MP-94 | [#788](https://github.com/yusuketakuma/hermes-mcs/issues/788) | A 土台 | S | 施設の種別を、給付調整の区分に合わせた選択肢にする |
-| MP-79 | [#566](https://github.com/yusuketakuma/hermes-mcs/issues/566) | B 整理と連携 | M | 施設ボード（施設×ユニット×入居者の一面）を作る（S2） |
-| MP-80 | [#567](https://github.com/yusuketakuma/hermes-mcs/issues/567) | B 整理と連携 | M | グループ部屋の投稿を「入居者・ユニット・施設全体」に仕分ける（S3、N4 の拡張） |
-| MP-81 | [#568](https://github.com/yusuketakuma/hermes-mcs/issues/568) | B 整理と連携 | M | 入居・退去・入院・外泊の状態を持ち、MCS の投稿から変更の候補を出す（S5） |
-| MP-82 | [#569](https://github.com/yusuketakuma/hermes-mcs/issues/569) | B 整理と連携 | L | 施設訪問の前に、入居者ごとの変化を1枚にまとめる「訪問前ブリーフ」を作る（S8） |
-| MP-83 | [#570](https://github.com/yusuketakuma/hermes-mcs/issues/570) | B 整理と連携 | M | 施設訪問の最中に、入居者を部屋順に送って1タップで記録する（S9） |
-| MP-84 | [#571](https://github.com/yusuketakuma/hermes-mcs/issues/571) | B 整理と連携 | S | 施設の窓口と勤務帯（誰に、いつ伝えるか）を台帳に持つ（S12） |
-| MP-85 | [#572](https://github.com/yusuketakuma/hermes-mcs/issues/572) | B 整理と連携 | M | 施設職員向けの申し送り票（今日の変更点を入居者ごとに1枚）を作る（S13） |
-| MP-86 | [#573](https://github.com/yusuketakuma/hermes-mcs/issues/573) | B 整理と連携 | M | 施設へ伝えた処方変更に、施設側の確認の記録が付いたかを追う（S14） |
-| MP-87 | [#574](https://github.com/yusuketakuma/hermes-mcs/issues/574) | C 広げる | M | 同じユニットで複数の入居者に同じ種類の報告が重なったら知らせる（S4） |
-| MP-88 | [#575](https://github.com/yusuketakuma/hermes-mcs/issues/575) | C 広げる | M | 急ぎでない投稿を施設ごとに1通へ束ね、施設単位の通知先を選べるようにする（S6） |
-| MP-89 | [#576](https://github.com/yusuketakuma/hermes-mcs/issues/576) | C 広げる | M | 施設の往診日と入居者の処方日数から、定期処方のカレンダーを作る（S10） |
-| MP-90 | [#577](https://github.com/yusuketakuma/hermes-mcs/issues/577) | C 広げる | S | 単一建物の人数を月ごとに見える化する（S11） |
-| MP-91 | [#578](https://github.com/yusuketakuma/hermes-mcs/issues/578) | C 広げる | M | 施設・ユニットごとの服薬時点の集中度を見せ、簡素化の候補を薬剤師に示す（S15） |
-| MP-92 | [#579](https://github.com/yusuketakuma/hermes-mcs/issues/579) | D 先へ | S | 施設ごとの月次の振り返り（訪問・変更の連絡と確認・返信までの時間）を作る（S16） |
+| MP-70 | [#557](https://github.com/127yuta/hermes-mcs/issues/557) | 親（roadmap） | — | 施設在宅を施設・ユニット単位で扱う（情報整理・まとめ訪問・施設職員を介した情報共有） |
+| MP-71 | [#558](https://github.com/127yuta/hermes-mcs/issues/558) | A 土台 | S | 実証先の施設在宅の進め方を聞き取り、施設の機能の前提を確かめる |
+| MP-72 | [#559](https://github.com/127yuta/hermes-mcs/issues/559) | A 土台 | S | 単一建物の人数の数え方と2026年度改定の内容を告示・通知で確かめる |
+| MP-73 | [#560](https://github.com/127yuta/hermes-mcs/issues/560) | A 土台 | M | 施設・ユニット・入居のデータモデルと、患者の単位・work item との境界を決める |
+| MP-74 | [#561](https://github.com/127yuta/hermes-mcs/issues/561) | A 土台 | M | 施設在宅の完全合成データ（施設・ユニット・入居者・交代勤務の投稿）を作る |
+| MP-93 | [#787](https://github.com/127yuta/hermes-mcs/issues/787) | A 土台 | S | 入居中の患者の「本人の住所」と「今の入居先」を分けて表示する |
+| MP-75 | [#562](https://github.com/127yuta/hermes-mcs/issues/562) | A 土台 | M | 施設・ユニット・入居の台帳を作る（S1） |
+| MP-76 | [#563](https://github.com/127yuta/hermes-mcs/issues/563) | A 土台 | S | 既存の患者の住所と「施設・部屋」から施設の候補を出し、入居をまとめて登録する |
+| MP-77 | [#564](https://github.com/127yuta/hermes-mcs/issues/564) | A 土台 | M | 同じ施設の入居者をまとめて訪問する「施設訪問」を作る（S7） |
+| MP-78 | [#565](https://github.com/127yuta/hermes-mcs/issues/565) | A 土台 | S | ルート計画で施設訪問1件を1停車にまとめ（同じ施設でも別の施設訪問は別の停車）、住所の検索を施設ごとにする |
+| MP-94 | [#788](https://github.com/127yuta/hermes-mcs/issues/788) | A 土台 | S | 施設の種別を、給付調整の区分に合わせた選択肢にする |
+| MP-79 | [#566](https://github.com/127yuta/hermes-mcs/issues/566) | B 整理と連携 | M | 施設ボード（施設×ユニット×入居者の一面）を作る（S2） |
+| MP-80 | [#567](https://github.com/127yuta/hermes-mcs/issues/567) | B 整理と連携 | M | グループ部屋の投稿を「入居者・ユニット・施設全体」に仕分ける（S3、N4 の拡張） |
+| MP-81 | [#568](https://github.com/127yuta/hermes-mcs/issues/568) | B 整理と連携 | M | 入居・退去・入院・外泊の状態を持ち、MCS の投稿から変更の候補を出す（S5） |
+| MP-82 | [#569](https://github.com/127yuta/hermes-mcs/issues/569) | B 整理と連携 | L | 施設訪問の前に、入居者ごとの変化を1枚にまとめる「訪問前ブリーフ」を作る（S8） |
+| MP-83 | [#570](https://github.com/127yuta/hermes-mcs/issues/570) | B 整理と連携 | M | 施設訪問の最中に、入居者を部屋順に送って1タップで記録する（S9） |
+| MP-84 | [#571](https://github.com/127yuta/hermes-mcs/issues/571) | B 整理と連携 | S | 施設の窓口と勤務帯（誰に、いつ伝えるか）を台帳に持つ（S12） |
+| MP-85 | [#572](https://github.com/127yuta/hermes-mcs/issues/572) | B 整理と連携 | M | 施設職員向けの申し送り票（今日の変更点を入居者ごとに1枚）を作る（S13） |
+| MP-86 | [#573](https://github.com/127yuta/hermes-mcs/issues/573) | B 整理と連携 | M | 施設へ伝えた処方変更に、施設側の確認の記録が付いたかを追う（S14） |
+| MP-87 | [#574](https://github.com/127yuta/hermes-mcs/issues/574) | C 広げる | M | 同じユニットで複数の入居者に同じ種類の報告が重なったら知らせる（S4） |
+| MP-88 | [#575](https://github.com/127yuta/hermes-mcs/issues/575) | C 広げる | M | 急ぎでない投稿を施設ごとに1通へ束ね、施設単位の通知先を選べるようにする（S6） |
+| MP-89 | [#576](https://github.com/127yuta/hermes-mcs/issues/576) | C 広げる | M | 施設の往診日と入居者の処方日数から、定期処方のカレンダーを作る（S10） |
+| MP-90 | [#577](https://github.com/127yuta/hermes-mcs/issues/577) | C 広げる | S | 単一建物の人数を月ごとに見える化する（S11） |
+| MP-91 | [#578](https://github.com/127yuta/hermes-mcs/issues/578) | C 広げる | M | 施設・ユニットごとの服薬時点の集中度を見せ、簡素化の候補を薬剤師に示す（S15） |
+| MP-92 | [#579](https://github.com/127yuta/hermes-mcs/issues/579) | D 先へ | S | 施設ごとの月次の振り返り（訪問・変更の連絡と確認・返信までの時間）を作る（S16） |

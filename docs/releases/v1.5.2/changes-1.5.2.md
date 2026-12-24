@@ -1,6 +1,6 @@
 # v1.5.2 の変更記録
 
-以下は変更当時の記録です。現行の仕様と更新手順は[リリース本文](https://github.com/yusuketakuma/hermes-mcs/releases/tag/v1.5.2)を参照してください。
+以下は変更当時の記録です。現行の仕様と更新手順は[リリース本文](https://github.com/127yuta/hermes-mcs/releases/tag/v1.5.2)を参照してください。
 
 ## 新機能
 

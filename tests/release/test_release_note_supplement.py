@@ -116,6 +116,33 @@ class SupplementTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "既存の記述"):
                     notes.require_fragment(self.root, base)
 
+    def test_unreleased_links_follow_only_the_account_rename(self):
+        git, commit = self.repository()
+        original = self.log.read_text()
+
+        def guide(repository, page):
+            text = original.replace(
+                "初回の説明", f"[手引き](https://github.com{repository}/blob/v1.2.3/docs/{page}.md)")
+            self.log.write_text(text)
+            self.copy.write_text(text.split("\n\n", 1)[1])
+            commit(repository + page)
+
+        guide(notes.FORMER_REPOSITORY_PATH, "guide")
+        base = git("rev-parse", "HEAD")
+        guide(notes.REPOSITORY_PATH, "guide")
+        notes.require_fragment(self.root, base)
+        guide(notes.REPOSITORY_PATH, "other")
+        with self.assertRaisesRegex(ValueError, "既存の記述"):
+            notes.require_fragment(self.root, base)
+
+    def test_published_versions_keep_the_repository_name_they_were_released_under(self):
+        for version, repository in (("1.5.1", notes.FORMER_REPOSITORY_PATH),
+                                    ("1.5.2", notes.REPOSITORY_PATH), ("1.10.0", notes.REPOSITORY_PATH)):
+            with self.subTest(version=version):
+                self.assertIn(f"github.com{repository}/blob/v{version}/", notes._details_file_link(version))
+                self.assertIn(f"github.com{repository}/releases/tag/v{version})",
+                              notes.render_supplement(self.items, version))
+
     def test_archive_only_and_unreleased_cannot_bypass_freeze(self):
         git, commit = self.repository()
         commit("base")

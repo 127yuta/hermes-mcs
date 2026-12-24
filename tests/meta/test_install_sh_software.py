@@ -274,7 +274,7 @@ def test_full_clone_fetches_unadvertised_pin_or_stops_before_venv(tmp_path, avai
     (tmp_path / "mcs").symlink_to(ROOT / "mcs", target_is_directory=True)
     (tmp_path / "deployment").symlink_to(ROOT / "deployment", target_is_directory=True)
     script.write_text(INSTALL.read_text().replace(
-        'HERMES_REPO="https://github.com/yusuketakuma/hermes-agent.git"',
+        'HERMES_REPO="https://github.com/127yuta/hermes-agent.git"',
         f'HERMES_REPO="{remote.as_uri()}"').replace(_pin(), pin))
     (stub_root / "bin/git").write_text('''#!/bin/sh
 echo "git $*" >> "$STUB_LOG"

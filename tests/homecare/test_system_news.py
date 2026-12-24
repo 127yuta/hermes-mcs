@@ -277,7 +277,7 @@ def test_the_page_shows_a_member_only_what_concerns_everyone(data, monkeypatch):
     assert [item["kind"] for item in all_of_it["items"]] == ["available", "failed", "updated", "updated"]
     first = all_of_it["items"][0]
     assert first["rolled_back"] is True and first["versions"][0]["summary"] == "合成の要約3。"
-    assert first["url"] == "https://github.com/yusuketakuma/hermes-mcs/releases/tag/v1.6.0"
+    assert first["url"] == "https://github.com/127yuta/hermes-mcs/releases/tag/v1.6.0"
 
 
 def test_a_version_left_since_the_last_check_is_offered_with_its_warning(data, monkeypatch):

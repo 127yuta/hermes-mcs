@@ -322,7 +322,7 @@ PR どうしの衝突を減らすため、`.github/workflows/main-sync.yml` が 
 PR が足したワークフローからは鍵を読めません。main-protect はこの deploy key だけを迂回させます。
 鍵が未設定の間、`dev-doc` は何もせず成功し、生成表は更新されません（`update-prs` は動きます）。
 
-止めるときは `gh workflow disable main-sync.yml --repo yusuketakuma/hermes-mcs` を実行します。
+止めるときは `gh workflow disable main-sync.yml --repo 127yuta/hermes-mcs` を実行します。
 
 ## 統合後の main の検査（`main-check`）
 
@@ -339,7 +339,7 @@ PR の CI は、最後に実行した時点の main と合わせて検査しま�
 - 実行の途中で次の push が来ても、始まった検査は最後まで続けます。待っている検査は新しい push の検査に置き換わるので、続けてマージしたときも最後の main は検査されます。
 - コントローラーの自動マージ（既定で無効）は `GITHUB_TOKEN` で main を更新するため、push ではこの検査が始まりません。代わりに、コントローラーがマージの後に起動します（下の「自動マージ」）。
 
-止めるときは `gh workflow disable main-check.yml --repo yusuketakuma/hermes-mcs` を実行します。
+止めるときは `gh workflow disable main-check.yml --repo 127yuta/hermes-mcs` を実行します。
 
 ## Issue の進み具合（`issue-status`）
 
@@ -359,7 +359,7 @@ PR の CI は、最後に実行した時点の main と合わせて検査しま�
   10分おきの定期実行がすべての対象を作り直し、取りこぼしを補います。表示が最大10分ほど遅れることがあります。
 - 権限は Issue のコメントの書き込みだけです。PR のコードは取り出さず、main 側の `ci/` だけを使います。
   ただしレビューで起動したときは、GitHub の仕様で PR 側の workflow 定義が動きます。PR がこの workflow を書き換えると、その定義が Issue のコメントの書き込み権限で動くので、`.github/` を含む PR は人が差分を見てマージします。
-  表示だけの機能なので、停止スイッチ `AUTOMATION_ENABLED` とは関係なく動きます。止めるときは `gh workflow disable issue-status.yml --repo yusuketakuma/hermes-mcs` を実行します。
+  表示だけの機能なので、停止スイッチ `AUTOMATION_ENABLED` とは関係なく動きます。止めるときは `gh workflow disable issue-status.yml --repo 127yuta/hermes-mcs` を実行します。
 
 ## 停止スイッチ
 
@@ -369,7 +369,7 @@ PR の CI は、最後に実行した時点の main と合わせて検査しま�
 全体を止める手順です。上から順に行います。
 
 ```bash
-R=yusuketakuma/hermes-mcs
+R=127yuta/hermes-mcs
 gh variable set AUTOMATION_ENABLED --body false --repo $R
 gh variable set AUTO_MERGE_ENABLED --body false --repo $R
 gh pr list --repo $R --search "is:open auto-merge:enabled" --json number --jq '.[].number' |
@@ -450,7 +450,7 @@ gh pr list --repo $R --search "is:open auto-merge:enabled" --json number --jq '.
 このリポジトリの Claude のセッションからは GitHub の設定を変えられません。設定は所有者が行います。
 
 ```bash
-R=yusuketakuma/hermes-mcs
+R=127yuta/hermes-mcs
 # 停止スイッチ（作るだけ。false のまま）
 gh variable set AUTOMATION_ENABLED --body false --repo $R
 gh variable set AUTO_MERGE_ENABLED --body false --repo $R
@@ -499,7 +499,7 @@ Issue #121 には、Settings → Actions → Policies で `allow-pull-request-ta
 対象はこのリポジトリだけ、権限は Contents・Pull requests・Workflows の Read and write にします。期限が切れると GITHUB_TOKEN の経路に戻るので、期限前に作り直します。
 
 ```bash
-R=yusuketakuma/hermes-mcs
+R=127yuta/hermes-mcs
 # environment main-sync: main からの実行だけがトークンを読める
 gh api -X PUT repos/$R/environments/main-sync --input - <<'JSON'
 {"deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}
@@ -511,7 +511,7 @@ gh secret set SYNC_PUSH_TOKEN --env main-sync --repo $R   # 入力を求めら�
 `main-sync` の生成表 commit に使う deploy key は次の手順で設定します（鍵は手元で作り、秘密鍵は secret に入れたあと消します）。
 
 ```bash
-R=yusuketakuma/hermes-mcs
+R=127yuta/hermes-mcs
 gh repo deploy-key list --repo $R   # 既存の書込み可能な deploy key があれば、下の迂回の対象になる
 ssh-keygen -t ed25519 -N "" -C "hermes-mcs main-sync" -f ./main-sync-key
 gh repo deploy-key add ./main-sync-key.pub --repo $R --allow-write --title "main-sync (DEVELOPMENT.md)"
@@ -534,7 +534,7 @@ gh api repos/$R/rulesets/$id |
 AI のトークン（`contents: write`）ではタグを push できなくなります。
 
 ```bash
-R=yusuketakuma/hermes-mcs
+R=127yuta/hermes-mcs
 gh api -X POST repos/$R/rulesets --input - <<'JSON'
 {"name": "release-tags", "target": "tag", "enforcement": "active",
  "conditions": {"ref_name": {"include": ["refs/tags/v*"], "exclude": []}},

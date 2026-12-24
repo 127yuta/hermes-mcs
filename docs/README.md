@@ -49,7 +49,7 @@
 | ローカルモデルの比較を実機で受け入れる | [Strata の比較の受入（検証表・手順・記入欄）](development/STRATA_ACCEPTANCE.md) · [比較の使い方](guides/INKLING_SWITCH.md) |
 | 受入記録を報告する | [受入記録の報告様式](development/ACCEPTANCE_REPORT.md) |
 | 実機へ配置する資産を調べる | [配備資産](../deployment/README.md) · [接続アダプター](../adapters/README.md) |
-| 計画を調べる | 現在の計画の入口は [#926](https://github.com/yusuketakuma/hermes-mcs/issues/926) とラベル `roadmap` の issue（版の割当の正本は各 issue の版ラベル）。記録は [ロードマップ](ROADMAP.md) と [roadmap/](roadmap/) |
+| 計画を調べる | 現在の計画の入口は [#926](https://github.com/127yuta/hermes-mcs/issues/926) とラベル `roadmap` の issue（版の割当の正本は各 issue の版ラベル）。記録は [ロードマップ](ROADMAP.md) と [roadmap/](roadmap/) |
 
 ロードマップは 2026-10-19 時点の調査の記録で、個別の計画は記載された基準版・日付での判断を保持します。実装・合成検証・公開・本番反映は別の状態です。受入票に公開や配備の完了証拠が含まれるとは限りません。
 

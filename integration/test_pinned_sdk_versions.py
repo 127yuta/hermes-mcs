@@ -92,7 +92,7 @@ def test_hermes_import_source_matches_ci_pin(lane, request):
     reference = request.config.getoption("--hermes-reference-root")
     assert reference, "local Git objects for the CI Hermes pin are required"
     workflow = (ROOT / ".github/workflows/ci.yml").read_text()
-    pin = re.search(r"repository: yusuketakuma/hermes-agent\s+ref: ([0-9a-f]{40})", workflow)
+    pin = re.search(r"repository: 127yuta/hermes-agent\s+ref: ([0-9a-f]{40})", workflow)
     assert pin is not None
     result = subprocess.run(
         ["git", "-C", reference, "archive", "--format=tar", pin[1]],

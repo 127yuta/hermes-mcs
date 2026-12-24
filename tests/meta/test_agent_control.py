@@ -23,7 +23,7 @@ def _green(sha=HEAD):
     return [_run(name, sha=sha) for name in ac.REQUIRED_JOBS]
 
 
-REPO = "yusuketakuma/hermes-mcs"
+REPO = "127yuta/hermes-mcs"
 
 
 def _pr(branch="agent/claude-issue-5", draft=False, body="Fixes #5", author="claude[bot]", head_repo=REPO, labels=()):
@@ -354,7 +354,7 @@ def test_labels_and_workflows_agree_with_the_module():
     assert "sandbox: read-only" in consult and "github_token: ${{ github.token }}" in consult
 
 
-OWNER = "yusuketakuma"
+OWNER = "127yuta"
 
 
 def _review(rid, login="coderabbitai[bot]", body="**Actionable comments posted: 2**", state="COMMENTED", sha=HEAD):
