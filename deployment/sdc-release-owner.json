@@ -1215,7 +1215,7 @@
 {"mode":"100644","path":"scripts/development/careboard_demo/build.py","sha256":"9ae7e146e959a0433ffac1e832c5867a535e06ec15287f18f70967b89b9e3ff8"},
 {"mode":"100644","path":"scripts/development/careboard_demo/bundle_contract.py","sha256":"b08f27154daf52145ebf92789aab69b0f242d223a12d8407aa192acf9115f89b"},
 {"mode":"100644","path":"scripts/development/careboard_demo/ci_diff.py","sha256":"5dfaa7155f89dee280501f330abf45aa10f096219b426b984d69054c69d849f9"},
-{"mode":"100644","path":"scripts/development/careboard_demo/ci_plan.py","sha256":"cb5d4458ee5d331ee44175c277ac48c8e72f876335a9f020092e4fadc63287dd"},
+{"mode":"100644","path":"scripts/development/careboard_demo/ci_plan.py","sha256":"0f6fe1d3e10c1a1183943848fc08036c9dd855a9668822cfb6a679741a692f12"},
 {"mode":"100644","path":"scripts/development/careboard_demo/ci_run.py","sha256":"a1dbdf0468bf8c48ef102e2c853aeae46645e753af4d74a29642709b131c7f90"},
 {"mode":"100644","path":"scripts/development/careboard_demo/ci_selection.py","sha256":"65551c2ba905cb8aa722019bd3340cce4f8e60f2d6f1e9383cf0da13eb1065a0"},
 {"mode":"100644","path":"scripts/development/careboard_demo/inspect_artifact.py","sha256":"cb8b12ea5b6d61cd1fc4cac933d4edf7c8a2989a18643dbd5169a2ccebd94d0d"},

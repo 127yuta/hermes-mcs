@@ -43,7 +43,15 @@ class CheckBoundaryTest(unittest.TestCase):
         self.assertIn("careboard-reports/*.json", CHECK)
         self.assertIn("retention-days: 14", CHECK)
         self.assertIn("persist-credentials: false", CHECK)
-        self.assertIn("refs/pull/{0}/merge", CHECK)
+        # The first checkout always follows the event, not a dispatch input. Only the
+        # verified bot sync can replace it, with an immutable same-repository merge.
+        self.assertNotIn("refs/pull/", CHECK)
+        self.assertEqual(re.findall(r"^ +ref: (.+)$", CHECK, re.M), ["${{ steps.sync.outputs.merge_sha }}"])
+        self.assertEqual(CHECK.count("persist-credentials: false"), 2)
+        self.assertLess(CHECK.index("--resolve-sync"), CHECK.index("ref: ${{ steps.sync.outputs.merge_sha }}"))
+        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.pr_number != ''", CHECK)
+        self.assertIn("github.ref != format('refs/heads/{0}', github.event.repository.default_branch)", CHECK)
+        self.assertIn("steps.sync.outputs.merge_sha != ''", CHECK)
         self.assertIn("ci_plan.py", CHECK)
         self.assertIn("github.event_name == 'pull_request' || inputs.pr_number", CHECK)
         self.assertIn("inputs.merged_main", CHECK)
