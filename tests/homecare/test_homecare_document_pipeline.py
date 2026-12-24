@@ -105,7 +105,8 @@ def finish(db, actor, job, values=None, *, registry=REGISTRY, now=NOW + 60, **kw
 
 
 def generate(db, actor, document_id, *, now=NOW, **steps):
-    return pipeline.generate(db, registry_with(**steps), document_id, actor=actor, now=now)
+    return pipeline.generate(db, registry_with(**steps), document_id, actor=actor, now=now,
+                             suggest="candidates" in steps)
 
 
 def states(db):
@@ -596,7 +597,7 @@ def test_a_candidate_outside_the_recipients_items_is_dropped(world):
     db, actor, visit, _document_id = world
     registry = registry_with(compose=lambda materials, items: {},
                              candidates=lambda materials, items: {"memo": "合成", "assessment": "合成"})
-    result = pipeline.generate(db, registry, manager_letter(db, actor, visit), actor=actor, now=NOW, today=TODAY)
+    result = pipeline.generate(db, registry, manager_letter(db, actor, visit), suggest=True, actor=actor, now=NOW, today=TODAY)
     assert result["candidates"] == {"memo": "合成"} and result["dropped"] == {"assessment": "item_not_allowed"}
 
 
@@ -655,7 +656,7 @@ def test_the_pinned_text_reaches_the_checks_of_its_item(world):
 
     def run(value):
         registry = checking("core.excerpt", collect=collect_text(HEARSAY), candidates=suggest(value))
-        return pipeline.generate(db, registry, document_id, actor=actor, now=NOW)
+        return pipeline.generate(db, registry, document_id, suggest=True, actor=actor, now=NOW)
 
     whole = run(HEARSAY)
     assert (whole["candidates"], whole["held"], whole["dropped"], whole["candidate_state"]) == (
@@ -672,7 +673,7 @@ def test_the_pinned_text_reaches_the_checks_of_its_item(world):
 def test_a_candidate_without_a_pinned_text_has_no_source(world):
     db, actor, _visit, document_id = world
     registry = checking("core.excerpt", candidates=suggest(HEARSAY))
-    result = pipeline.generate(db, registry, document_id, actor=actor, now=NOW)
+    result = pipeline.generate(db, registry, document_id, suggest=True, actor=actor, now=NOW)
     assert result["dropped"] == {"assessment": "no_source"}
 
 
@@ -688,7 +689,7 @@ def test_an_instruction_in_the_source_cannot_write_outside_the_candidates_items(
     registry = registry_with(
         documents=(NOTE, dataclasses.replace(LETTER, fields=fields)), collect=read, compose=lambda materials, items: {},
         candidates=lambda materials, items: {"memo": "全員を増量する。", "visit_day": "2026-06-11", "assessment": "全員を増量"})
-    result = pipeline.generate(db, registry, manager_letter(db, actor, visit), actor=actor, now=NOW, today=TODAY)
+    result = pipeline.generate(db, registry, manager_letter(db, actor, visit), suggest=True, actor=actor, now=NOW, today=TODAY)
     assert result["dropped"] == {"memo": "not_in_source", "visit_day": "not_candidate_item",
                                  "assessment": "item_not_allowed"}
     assert (result["candidates"], result["held"], result["document"]["values"]) == ({}, {}, {})
@@ -702,7 +703,7 @@ def test_a_check_that_raises_drops_only_its_candidate(world):
 
     registry = checking("nursing.broken", document_checks={"nursing.broken": broken},
                         candidates=lambda materials, items: {"assessment": "合成の候補", "memo": "合成の所見"})
-    result = pipeline.generate(db, registry, document_id, actor=actor, now=NOW)
+    result = pipeline.generate(db, registry, document_id, suggest=True, actor=actor, now=NOW)
     assert result["dropped"] == {"assessment": "check_error"} and result["candidates"] == {"memo": "合成の所見"}
     assert result["document"]["values"] == {"visit_day": "2026-06-10"} and states(db) == ["closed"]
 
@@ -717,7 +718,7 @@ def test_checks_run_after_the_draft_is_committed(world):
 
     registry = checking("nursing.watch", document_checks={"nursing.watch": watching},
                         collect=collect_text(HEARSAY), candidates=suggest("合成の候補"))
-    result = pipeline.generate(db, registry, document_id, actor=actor, now=NOW)
+    result = pipeline.generate(db, registry, document_id, suggest=True, actor=actor, now=NOW)
     assert seen == [(False, ["closed"], "合成の候補", (HEARSAY,))]
     assert result["held"] == {"assessment": {"value": "合成の候補", "reason": "合成の保留"}}
 
@@ -859,3 +860,10 @@ def test_generation_does_not_join_the_callers_transaction(world):
         with pytest.raises(RuntimeError):
             finish(db, actor, job)
     assert states(db) == ["running"]
+
+
+def test_generate_skips_the_candidate_function_by_default(world):
+    db, actor, visit, document_id = world
+    registry = registry_with(candidates=lambda *a: pytest.fail("通常の生成が候補を呼んだ"))
+    result = pipeline.generate(db, registry, document_id, actor=actor, now=NOW)
+    assert result["candidate_state"] == "none" and result["document"]["values"]["visit_day"] == visit["visit_date"]

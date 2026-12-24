@@ -120,3 +120,18 @@ def write_provision_reverse(db, body, op, ctx):
     with transaction(db):
         return {"record": delivery.reverse_provision_tx(
             db, ctx.registry, _id(body.get("id")), actor=body.get("actor"), allowed=ctx.allowed)}
+
+
+def write_suggest(db, body, op, ctx):
+    actor = body.get("actor")
+    records.require_actor(db, actor)
+    staff = (ctx.actor_context or {}).get("staff_id")
+    if staff is not None and staff != actor:
+        raise ValueError("actor_required")
+    document_id = _document_id(db, body, ctx)
+    row = documents.row(db, document_id)
+    drafter = ctx.registry.document_drafters.get(row["kind"])
+    code = getattr(drafter, "candidate_purpose", None)
+    if not ctx.inference_runs or not code or not getattr(drafter, "candidates", None):
+        return {"state": "unavailable"}
+    return ctx.inference_runs.suggest(db, actor, row["patient_id"], code, document_id, ctx.allowed)

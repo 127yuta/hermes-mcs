@@ -1601,7 +1601,7 @@ _WRITE_ROW_REFS = {
     "visit.update": (("id", "visits", "visit_id", False),),
     "patient.update": (("id", "patients", "patient_id", False),),
     "team.end": (("assignment", "care_team", "assignment_id", False),),
-    "document.save": _DOCUMENT, "document.generate": _DOCUMENT, "document.discard": _DOCUMENT,
+    "document.save": _DOCUMENT, "document.generate": _DOCUMENT, "document.suggest": _DOCUMENT, "document.discard": _DOCUMENT,
     "document.confirm": _DOCUMENT, "document.correct": _DOCUMENT, "document.correct-cancel": _DOCUMENT,
     "document.output": _DOCUMENT, "document.provided": _DOCUMENT,
     "document.provision-reverse": (("id", "document_provisions JOIN documents USING(document_id)",
@@ -2807,6 +2807,8 @@ WRITES = {
     "file.withdraw": homecare_registry.write(_write_file_withdraw, level="nonclinical_write"),
     "document.save": homecare_registry.write(document_routes.write_save, level="clinical_draft"),
     # Runs the module's drafter between two short transactions of its own.
+    "document.suggest": homecare_registry.write(document_routes.write_suggest, transactional=False,
+                                                level="clinical_draft"),
     "document.generate": homecare_registry.write(document_routes.write_generate, transactional=False,
                                                  level="clinical_draft"),
     "document.discard": homecare_registry.write(document_routes.write_discard, level="clinical_draft"),

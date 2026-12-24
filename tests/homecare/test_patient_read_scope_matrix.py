@@ -205,6 +205,13 @@ def test_a_restricted_launch_never_shows_the_patient_it_did_not_name(world):
     assert leaked == set()
 
 
+def test_document_suggestion_run_cannot_be_polled_for_an_outside_patient(world):
+    db, inside, outside = world
+    params = {**_named("inference-run", outside), "run": "synthetic-document", "id": str(inside["letter"])}
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        homecare_api.read(db, "inference-run", params, registry=REGISTRY, allowed={11}, inference_runs=object())
+
+
 def test_the_probe_reaches_every_patient_route(world):
     """The control for the test above: the routes really answer, and the mark is really there to be found."""
     db, inside, outside = world

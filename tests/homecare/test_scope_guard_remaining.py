@@ -284,6 +284,7 @@ def test_every_indirect_write_answers_a_missing_row_like_an_out_of_scope_one(wor
                                                   mcs_patients=lambda: ROOMS))
 
     tables = {"": homecare_api._WRITE_ROW_REFS, "pharmacy/": pharmacy_api._WRITE_ROW_REFS}
+    assert tables[""]["document.suggest"] == tables[""]["document.generate"]
     for prefix, refs in tables.items():
         for op, keys in refs.items():
             for key, table, column, nested in keys:

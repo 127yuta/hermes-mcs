@@ -39,6 +39,7 @@ class Drafter:
     compose: object
     candidates: object = None
     header: object = None
+    candidate_purpose: str = None
 
 
 class Reading:
@@ -95,6 +96,7 @@ class Job:
     items: tuple
     materials: object
     texts: dict = field(default_factory=dict, repr=False)
+    version: int = 0
 
 
 def _outside_transaction(db):
@@ -115,7 +117,7 @@ def _require_unchanged(db, row):
         raise Conflict("version_conflict")
 
 
-def begin(db, registry, document_id, *, actor, allowed=None, now=None, today=None, timeout=JOB_TIMEOUT):
+def begin(db, registry, document_id, *, actor, allowed=None, now=None, today=None, timeout=JOB_TIMEOUT, on_start=None):
     """生成を始める。根拠を固定し、束縛を running として保存する。読取りの後に文書が変わっていれば拒む。"""
     _outside_transaction(db)
     now = time.time() if now is None else now
@@ -150,8 +152,10 @@ def begin(db, registry, document_id, *, actor, allowed=None, now=None, today=Non
                    (session.session_id, document_id, actor,
                     documents.dump_binding(session, reading.evidence, reading.choices),
                     session.opened_at, session.expires_at))
+        if on_start is not None:
+            on_start(session.session_id)
     return Job(session.session_id, document_id, row["kind"], items, materials,
-               {item: tuple(held) for item, held in reading.texts.items()})
+               {item: tuple(held) for item, held in reading.texts.items()}, row["version"])
 
 
 def _own_session(db, session_id, actor):
@@ -186,7 +190,7 @@ def _rule_values(registry, row, schema, items, values):
         raise ContextError("invalid_generation") from None
 
 
-def _accept(db, registry, held, values, *, actor, allowed, now, today):
+def _accept(db, registry, held, values, *, actor, allowed, now, today, expected_version):
     """終了の点検と反映。(文書の行, 項目ごとの根拠, 拒否の例外, 束縛の状態) を返し、拒んだときは下書きに触れない。
 
     拒否の例外は開始・保存と同じ型で、符号だけを持つ（元の例外の詳細は連ねない）。"""
@@ -196,6 +200,8 @@ def _accept(db, registry, held, values, *, actor, allowed, now, today):
         return row, {}, ContextError("drafter_unavailable"), "stale"
     if row["status"] not in documents.EDITABLE:
         return row, {}, Conflict("document_not_editable"), "stale"
+    if expected_version is not None and row["version"] != expected_version:
+        return row, {}, Conflict("version_conflict"), "stale"
     try:
         schema = registry.document_schema(row["kind"], row["schema_version"])
         items = documents.allowed_items(schema, documents.request_of(row).recipient)
@@ -281,7 +287,7 @@ def _require_texts(texts):
 
 
 def finish(db, registry, session_id, values, *, candidates=None, candidate_state=None, texts=None, actor, allowed=None,
-           now=None, today=None):
+           now=None, today=None, expected_version=None):
     """生成を終える。束縛が保たれていれば rule の値を下書きへ入れ、候補は検査して応答で返す。
 
     texts は項目ごとの原文（Job.texts）。候補の項目・型・根拠は transaction の中で確かめ、項目が挙げた検査は
@@ -296,7 +302,7 @@ def finish(db, registry, session_id, values, *, candidates=None, candidate_state
         if held["state"] != "running":
             raise ContextError("generation_cancelled" if held["state"] == "cancelled" else "session_closed")
         row, evidence, refusal, state = _accept(db, registry, held, values, actor=actor, allowed=allowed, now=now,
-                                                today=today)
+                                                today=today, expected_version=expected_version)
         if refusal is not None:
             _end(db, session_id, state, now)
         else:
@@ -319,12 +325,16 @@ def cancel(db, session_id, *, actor, now=None):
     return "cancelled"
 
 
-def _candidates(drafter, job):
+def _candidates(drafter, job, ask):
     """(候補, 状態)。作る先が止まっている・壊れた値を返したときは、候補なしと理由にする。"""
     suggest = getattr(drafter, "candidates", None)
     if suggest is None:
         return None, None
     try:
+        if getattr(drafter, "candidate_purpose", None):
+            if ask is None:
+                raise CandidateUnavailable
+            return suggest(job.materials, job.items, ask=ask), None
         return suggest(job.materials, job.items), None
     except (CandidateUnavailable, OSError):
         return None, "unavailable"
@@ -332,7 +342,7 @@ def _candidates(drafter, job):
         return None, "invalid"
 
 
-def _abandon(db, session_id, now):
+def abandon(db, session_id, now):
     """まだ動いている束縛を failed にする。印を付けられなくても元の例外を隠さない（期限が過ぎれば failed になる）。"""
     try:
         with homecare_store.transaction(db):
@@ -341,17 +351,24 @@ def _abandon(db, session_id, now):
         pass
 
 
-def generate(db, registry, document_id, *, actor, allowed=None, now=None, today=None, timeout=JOB_TIMEOUT):
+def generate(db, registry, document_id, *, actor, allowed=None, now=None, today=None, timeout=JOB_TIMEOUT,
+             suggest=False):
     """開始から終了までを続けて行う。例外で終わるときは、束縛を動いたまま残さず、その例外をそのまま返す。
 
     終了が拒んだときは、終了が印を付けている。作り手の例外や台帳の待ち切れで終わったときは failed にする。"""
     job = begin(db, registry, document_id, actor=actor, allowed=allowed, now=now, today=today, timeout=timeout)
-    drafter = registry.document_drafters[job.kind]
+    return complete(db, registry, job, actor=actor, allowed=allowed, now=now, today=today, suggest=suggest)
+
+
+def complete(db, registry, job, *, actor, allowed, suggest, ask=None, now=None, today=None):
+    """開始済みの生成を終える。候補は開始時の下書きにだけ返せる。"""
     try:
+        drafter = registry.document_drafters[job.kind]
         values = drafter.compose(job.materials, job.items)
-        candidates, candidate_state = _candidates(drafter, job)
+        candidates, candidate_state = _candidates(drafter, job, ask) if suggest else (None, None)
         return finish(db, registry, job.session_id, values, candidates=candidates, candidate_state=candidate_state,
+                      expected_version=job.version if suggest else None,
                       texts=job.texts, actor=actor, allowed=allowed, now=now, today=today)
     except BaseException:
-        _abandon(db, job.session_id, time.time() if now is None else now)
+        abandon(db, job.session_id, time.time() if now is None else now)
         raise

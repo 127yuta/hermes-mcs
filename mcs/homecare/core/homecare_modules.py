@@ -240,13 +240,17 @@ class Registry:
                 if schema.confirmation.role and schema.confirmation.role not in known_roles:
                     raise ValueError(f"{schema.kind} confirms with an unknown role")
         # The drafters behind those kinds (#1104): checked for every bundled module, used only while it is enabled.
+        purposes = {module.name: inference_contract.declarations(module) for module in self.bundled}
         for module in self.bundled:
             for kind, drafter in self._drafters_of(module).items():
                 if kind not in {schema.kind for schema in module.documents} or kind not in module.drafters:
                     raise ValueError(f"{module.name} drafts a kind it does not declare in documents and drafters")
                 if not _is_drafter(drafter):
                     raise ValueError(f"{kind} has a malformed drafter: sources, collect and compose are required")
-        purposes = {module.name: inference_contract.declarations(module) for module in self.bundled}
+                code = getattr(drafter, "candidate_purpose", None)
+                if code is not None and (not isinstance(code, str) or code not in purposes[module.name]
+                                         or not callable(getattr(drafter, "candidates", None))):
+                    raise ValueError(f"{kind} requires its own module's inference purpose and candidate function")
         self.inferences = {code: p for module in self.modules for code, p in purposes[module.name].items()}
         self.document_drafters = {kind: drafter for module in self.modules
                                   for kind, drafter in self._drafters_of(module).items()}

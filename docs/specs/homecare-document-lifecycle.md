@@ -207,6 +207,7 @@
 | --- | --- | --- | --- |
 | `document.save` | `clinical_draft` | `id`・`expected_version`・`values` | `record`（`get` の値） |
 | `document.generate` | `clinical_draft` | `id` | `generate` の値（`homecare-document-pipeline.md`） |
+| `document.suggest` | `clinical_draft` | `id` | 候補の依頼の状態と照会番号（`homecare-local-inference.md`） |
 | `document.discard` | `clinical_draft` | `id`・`expected_version` | `record`（`get` の値） |
 | `document.confirm` | `clinical_confirm` | `id`・`expected_version`・`expected_digest` | `record`（`get` の値） |
 | `document.correct` | `clinical_confirm` | `id`・`expected_version`・`reason` | `record`（`get` の値） |
@@ -217,7 +218,7 @@
 
 - 段階の意味は `homecare-module-contract.md` の「write の `level`」のとおりである。確定と訂正の経路は、種別が資格も役割も宣言していなくても、サインインしていない起動からは使えない。
 - 文書を開く経路は core に置かない。開いてよい条件は職種ごとに違うので、職種のモジュールが自分の経路で条件を確かめてから `open_draft_tx` を呼ぶ。
-- `document.generate` は transaction を自分で区切る（`homecare-document-pipeline.md`）。1つの transaction の中で操作を実行する候補の採用（`suggestion.accept`）は、この経路を対象にした候補を `invalid_fields` で断る。
+- `document.generate` と `document.suggest` は transaction を自分で区切る（`homecare-document-pipeline.md`）。1つの transaction の中で操作を実行する候補の採用（`suggestion.accept`）は、この経路を対象にした候補を `invalid_fields` で断る。
 - 起動の範囲の外にある文書と提供の記録は、ほかの経路と同じ決まりで拒む（`homecare-module-contract.md` の「起動の範囲と応答」）。
 - 拒否の応答は符号だけを返し、例外が持つ詳細（項目の名前など）は返さない。入力エラー（`InvalidFields`）だけは、合わない項目の名前も返す。`homecare_api.py` の `ERRORS` に無い符号は `bad_request` になる。
 - 要求の本文は1回64KBまでで、超えると 413 で拒む（`mcs/ops/mcs_local_chat.py` の `MAX_BODY`）。下書き全体の上限（10万文字、`document_too_large`）より先に当たるので、大きい下書きは項目を分けて保存する。
