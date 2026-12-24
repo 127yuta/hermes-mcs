@@ -1,0 +1,19 @@
+{
+  "category": "changed",
+  "title": "ほかの職員の訪問予定から「自分の予定」に戻れるように",
+  "summary": "訪問予定で、全員やほかの職員の予定を見たあとに「自分の予定」を押すと、自分の予定だけに絞り込めます。タブを横に動かして選択中の職員が隠れても、誰の予定かを確認できます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "操作者が職員のタブにある場合に使えます。職員一覧でも自分の名前に「自分」と表示します。全員の予定は「全員に戻す」で確認できます。",
+    "同じ日の表示切り替えには取得済みの予定を使います。選んだ職員に合わせて7日分の件数、時間表、ルート、印刷・CSVの対象も切り替わります。操作者、閲覧範囲、編集中の確認手順は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/schedule.js",
+    "mcs/views/local_chat/boot.js",
+    "mcs/views/local_chat/homecare.css",
+    "docs/guides/LOCAL_CHAT.md",
+    "tests/views/local_chat_dom/suites/visits.js",
+    "tests/views/local_chat_dom/suites/route_planning.js"
+  ],
+  "meaning_contract": "unchanged"
+}

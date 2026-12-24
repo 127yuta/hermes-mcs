@@ -1336,6 +1336,88 @@ function dayRoundsMatch(date, visits, rounds) {
   return remaining.size === 0;
 }
 
+// The tab list, native picker and shortcuts all select the same filter. The board
+// owns changes to that filter and checks for unsaved edits before switching.
+function dayStaffControls(staff, selected, selectStaff, entriesBox) {
+  const operator = hc.actor;
+  const people = el("div", null, "day-staff");
+  const strip = tabs([["all", "全員"]], selected(), selectStaff, {label: "予定を見る職員", controls: entriesBox.id});
+  const buttons = new Map([["all", strip.firstElementChild]]);
+  const select = el("select", null, null, {"aria-label": "職員一覧から予定を見る"});
+  const picker = el("label", null, "day-staff-picker", {title: "職員一覧から予定を見る"},
+    icon("patients"), el("span", "職員一覧"), icon("chevron"), select);
+  select.append(new Option("全員", "all"));
+  select.onchange = async () => {
+    const key = [...buttons.keys()][select.selectedIndex];
+    if (key === undefined || await selectStaff(key) === false) select.value = String(selected());
+  };
+  people.append(strip, picker);
+  // While browsing the other tabs, keep the owner of the displayed schedule unambiguous.
+  const owner = el("strong", null, "day-staff-owner", {hidden: true});
+  strip.updateSelectionLabel = () => {
+    const tab = buttons.get(selected());
+    if (!tab || !strip.isConnected || people.hidden) return;
+    const left = tab.offsetLeft - strip.scrollLeft;
+    const visible = left >= -1 && left + tab.offsetWidth <= strip.clientWidth + 1;
+    if (owner.hidden !== visible) owner.hidden = visible;
+  };
+  strip.addEventListener("scroll", strip.updateSelectionLabel, {passive: true});
+  const reveal = () => {
+    const tab = buttons.get(selected());
+    if (tab && strip.isConnected && !people.hidden) revealTab(strip, tab, 4);
+    strip.updateSelectionLabel();
+  };
+  const shortcuts = el("div", null, "day-staff-shortcuts");
+  const staffShortcut = (key, label, description, cls) => {
+    const button = el("button", label, "button " + cls, {type: "button", "aria-label": description});
+    button.onclick = async () => {
+      const focused = document.activeElement === button;
+      if (await selectStaff(key) === false || !focused || !strip.isConnected) return;
+      buttons.get(key)?.focus({preventScroll: true});
+    };
+    return button;
+  };
+  let displayed;
+  const sync = () => {
+    const who = selected();
+    for (const [key, name] of staff) {
+      if (buttons.has(key)) continue;
+      const pick = strip.appendTab(key, name);
+      if (key === operator) {
+        pick.classList.add("day-staff-self");
+        pick.setAttribute("aria-label", name + "（自分）");
+      }
+      buttons.set(key, pick);
+      select.append(new Option(key === operator ? name + "（自分）" : name, String(key)));
+    }
+    people.hidden = !staff.size;
+    picker.hidden = staff.size <= 3;
+    const changed = displayed !== who;
+    const name = staff.get(who) || "全員";
+    owner.textContent = name + "の予定";
+    if (select.value !== String(who)) select.value = String(who);
+    for (const [key, pick] of buttons) {
+      pick.setAttribute("aria-selected", String(who === key));
+      pick.tabIndex = who === key ? 0 : -1;
+    }
+    if (!people.hidden) {
+      entriesBox.setAttribute("role", "tabpanel");
+      entriesBox.setAttribute("aria-label", owner.textContent);
+      if (changed || !strip.contains(document.activeElement) || document.activeElement === buttons.get(who)) reveal();
+      else strip.updateSelectionLabel();
+    }
+    // A late meeting can add a tab. Keep the shortcut under the user's finger.
+    if (!changed) return;
+    displayed = who;
+    shortcuts.replaceChildren();
+    if (who !== operator && staff.has(operator)) shortcuts.append(
+      staffShortcut(operator, "自分の予定", `自分の予定を見る（${staff.get(operator)}）`, "day-staff-mine"));
+    if (who !== "all") shortcuts.append(staffShortcut("all", "全員に戻す",
+      `担当 ${staff.get(who)} の絞り込みを解除して全員に戻す`, "day-staff-clear"));
+  };
+  return {people, owner, shortcuts, sync, reveal};
+}
+
 function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarget, signal, week} = {}) {
   if (data?.items) data = {...data, items: scopedRows(data.items, "patient")};
   if (roundsData) roundsData = {...roundsData, items: (roundsData.items || []).filter(roundInScope)};
@@ -1404,37 +1486,9 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
   const controls = boardTools("時間表・予定追加", tools.box);
   const openings = dayAvailability(date, () => who, tools.draft, signal);
   board.showAvailability = openings.show;
-  const people = el("div", null, "day-staff");
-  const strip = tabs([["all", "全員"]], who, selectStaff, {label: "予定を見る職員", controls: entriesBox.id});
-  const buttons = new Map([["all", strip.firstElementChild]]);
-  const select = el("select", null, null, {"aria-label": "職員一覧から予定を見る"});
-  const picker = el("label", null, "day-staff-picker", el("span", "職員一覧"), icon("chevron"), select);
-  select.append(new Option("全員", "all"));
-  select.onchange = async () => {
-    const key = [...buttons.keys()][select.selectedIndex];
-    if (key === undefined || await selectStaff(key) === false) select.value = String(who);
-  };
-  people.append(strip, picker);
-  board.showSelectedStaff = () => {
-    const tab = buttons.get(who);
-    if (tab && strip.isConnected && !people.hidden) revealTab(strip, tab, 4);
-  };
-  const drawPeople = () => {
-    for (const [key, name] of staff) {
-      if (buttons.has(key)) continue;
-      const pick = strip.appendTab(key, name);
-      if (key === hc.actor) {
-        pick.classList.add("day-staff-self");
-        pick.setAttribute("aria-label", name + "（自分）");
-      }
-      buttons.set(key, pick);
-      select.append(new Option(name, String(key)));
-    }
-    people.hidden = !staff.size;
-    picker.hidden = staff.size <= 3;
-  };
-  drawPeople();
-  bar.append(el("div", null, "day-overview", counts), openings.button, controls);
+  const {people, owner, shortcuts, sync: markStaff, reveal} = dayStaffControls(staff, () => who, selectStaff, entriesBox);
+  board.showSelectedStaff = reveal;
+  bar.append(el("div", null, "day-overview", owner, shortcuts, counts), openings.button, controls);
   // Closing the filters must not conceal an active form, a pending save or its result.
   list.append(people, bar);
   if (failures.length) list.append(readProblem(failures.join(""), null, retry));
@@ -1471,9 +1525,7 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
   const addStaff = ids => {
     const before = staff.size;
     for (const id of ids) if (!staff.has(id ?? "none")) staff.set(id ?? "none", assignedName(id));
-    if (before === staff.size) return false;
-    drawPeople();
-    return true;
+    return before !== staff.size;
   };
   board.offerUnassigned = () => {if (addStaff([null])) markStaff();};
   // The visits may already be in use when the meetings arrive. Their cards, open forms and focus stay mounted.
@@ -1496,33 +1548,9 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
     drawMeetingTotals();
   };
   const shownVisits = () => data.items.filter(visit => who === "all" || (visit.staff_id ?? "none") === who);
-  const markStaff = () => {
-    const changed = buttons.get(who)?.getAttribute("aria-selected") !== "true";
-    if (select.value !== String(who)) select.value = String(who);
-    for (const [key, pick] of buttons) {
-      pick.setAttribute("aria-selected", String(who === key));
-      pick.tabIndex = who === key ? 0 : -1;
-    }
-    if (!people.hidden) {
-      entriesBox.setAttribute("role", "tabpanel");
-      entriesBox.setAttribute("aria-label", (staff.get(who) || "全員") + "の予定");
-      if (changed || !strip.contains(document.activeElement) || document.activeElement === buttons.get(who)) board.showSelectedStaff();
-    }
-  };
   const drawEntries = () => {
     const shown = shownVisits();
     counts.replaceChildren(el("span", `${longDay(date)}、${staff.get(who) || "全員"}の訪問`, "sr-only"));
-    if (who !== "all") {
-      const name = staff.get(who);
-      const clear = el("button", null, "button day-staff-clear", {type: "button", "aria-label": `担当 ${name} の絞り込みを解除して全員に戻す`},
-        el("span", name), el("span", "全員に戻す"));
-      clear.onclick = async () => {
-        const focused = document.activeElement === clear;
-        if (await selectStaff("all") === false || !focused || !controls.isConnected) return;
-        buttons.get("all").focus({preventScroll: true});
-      };
-      counts.append(clear);
-    }
     for (const status of Object.keys(VISIT_STATUS)) {
       const count = shown.filter(visit => visit.status === status).length;
       const label = `${VISIT_STATUS[status]} ${count}`;

@@ -2116,7 +2116,7 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .day-staff select:focus-visible { outline-offset: 1px; }
 .day-visits > .day-staff { display: flex; min-width: 0; align-items: center; border-bottom: 1px solid var(--line); }
 .day-visits > .day-staff .tabs { position: relative; flex: 1; }
-.day-visits > .day-staff .tab { max-width: min(15rem, 85%); overflow-wrap: anywhere; white-space: normal; }
+.day-visits > .day-staff .tab { max-width: min(18rem, 95%); overflow-wrap: anywhere; white-space: normal; text-wrap: balance; }
 .day-visits > .day-staff .tab[aria-selected="true"] { background: var(--accent-soft); }
 .day-staff-self::after {
   content: "自分"; display: inline-block; margin-inline-start: 5px; font-size: var(--fs-xs);
@@ -2127,6 +2127,13 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
   border-inline-start: 1px solid var(--line); color: var(--accent-ink); font-weight: 650;
 }
 .day-staff-picker .icon { width: 1em; height: 1em; }
+.day-staff-picker .icon:first-child { display: none; }
+@container visit-day (width < 19rem) {
+  .day-staff .day-staff-picker { padding-inline: 5px; min-width: 44px; justify-content: center; }
+  .day-staff-picker .icon:first-child { display: block; }
+  .day-staff-picker span { display: none; }
+  .day-visits > .day-staff .tab { padding: 4px 7px; line-height: 1.3; }
+}
 .day-staff-picker select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 .day-staff-picker:hover { background: var(--bg-hover); }
 .day-staff-picker:focus-within { outline: 2px solid var(--accent); outline-offset: -2px; }
@@ -2183,7 +2190,7 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .day-slot-times { display: grid; margin-inline-end: auto; }
 .day-slot .button { min-height: 44px; }
 @container visit-day (max-width: 31rem) {
-  .day-overview:not(:has([hidden].chips)) { flex-basis: 100%; }
+  .day-overview { flex-basis: 100%; }
   .day-slot-heading { gap: 4px; }
   .day-slot-heading h3 { font-size: var(--fs); }
   .day-slot-heading button { padding-inline: 4px; min-width: 44px; }
@@ -2191,12 +2198,18 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
   .day-slot .button { padding-inline: 8px; }
   .day-slot:has(.button + .button) .day-slot-times { flex-basis: 100%; }
 }
-.day-staff-clear {
-  min-height: 44px; gap: 7px; padding: 3px 9px; background: var(--accent-soft); color: var(--ink);
+.day-staff-owner { flex-basis: 100%; overflow-wrap: anywhere; font-size: var(--fs-sm); }
+.day-staff-shortcuts { display: flex; flex-wrap: wrap; gap: 4px; }
+.day-staff-shortcuts .button { min-height: 44px; padding: 3px 8px; color: var(--accent-ink); }
+.day-staff-shortcuts:empty, .day-overview:not(:has(.chips:not([hidden]), .day-staff-owner:not([hidden]), .day-staff-shortcuts button)) { display: none; }
+@container visit-day (width < 19rem) {
+  .day-filters > .board-options:not([open]) { flex: 1; }
+  .day-filters > .board-options > summary { width: 100%; padding-inline: 4px; text-wrap: balance; }
+  .day-filters > .board-options > summary .icon:first-child { display: none; }
+  .day-filters .day-openings-toggle { align-self: stretch; padding-inline: 6px; }
+  .day-overview .chips { gap: 5px; }
+  .day-jump { padding-inline: 4px; }
 }
-.day-staff-clear span:first-child { overflow-wrap: anywhere; text-align: start; }
-.day-staff-clear span:last-child { flex: none; color: var(--accent-ink); font-weight: 650; }
-.day-overview:not(:has(.chips, button:not([hidden]))) { display: none; }
 .day-jump {
   display: inline-flex; gap: 4px; align-items: center; min-height: 44px; min-width: 44px;
   padding: 4px 8px; font-size: var(--fs-sm); font-weight: 650; color: var(--accent-ink);

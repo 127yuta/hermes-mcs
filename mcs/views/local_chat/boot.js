@@ -180,10 +180,14 @@ if (globalThis.ResizeObserver) {
     const navHeight = $("hc-modes").offsetHeight, heading = $("page-head").offsetHeight;
     const compact = compactHeader?.matches, reading = body.dataset.view === "mcs";
     const tabs = sub.querySelector(".patient-tabs");
-    for (const strip of [tabs, $("timeline-panel").querySelector(".profile-tabs")]) {
-      if (!strip || strip.scrollWidth <= strip.clientWidth) continue;
-      const selected = strip.querySelector(":focus") || strip.querySelector("[aria-selected=true]");
-      if (selected) revealTab(strip, selected, 8);
+    const panel = $("timeline-panel");
+    for (const strip of [tabs, panel.querySelector(".profile-tabs"), panel.querySelector(".day-staff .tabs")]) {
+      if (!strip) continue;
+      if (strip.scrollWidth > strip.clientWidth) {
+        const selected = strip.querySelector(":focus") || strip.querySelector("[aria-selected=true]");
+        if (selected) revealTab(strip, selected, 8);
+      }
+      strip.updateSelectionLabel?.();
     }
     // Keep just the patient tabs below the name. The demographics above them
     // can scroll away, and short windows need space to read more than a few lines.
