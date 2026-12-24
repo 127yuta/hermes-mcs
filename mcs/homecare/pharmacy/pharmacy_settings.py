@@ -1,6 +1,10 @@
 """薬局モジュールのシステム設定の宣言（形は homecare_settings の説明どおり）。registry を持たない薬局の処理も直接読む。"""
 
 SETTINGS = {
+    "pharmacy.inference.visit_conversation": {
+        "label": "訪問会話の下書きを作る", "type": "bool", "default": False, "clinical": True,
+        "security_sensitive": True, "resident_required": True, "admin_only": True, "implemented": False,
+    },
     "pharmacy.spacing.six_days_for_all": {
         "label": "全員に「6日以上あける」規則を当てる", "type": "bool", "default": False, "clinical": True,
         "security_sensitive": False, "resident_required": False, "admin_only": True,

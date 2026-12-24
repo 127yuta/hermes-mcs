@@ -6,6 +6,7 @@ import homecare_registry
 import homecare_write_requests
 from homecare_records import InvalidFields, calendar_date, get as records_get, page, record_id as _id, require_actor, unknown_fields
 from homecare_store import Conflict, read_snapshot, transaction
+import pharmacy_conversation
 import pharmacy_adopted as adopted
 import pharmacy_directions as directions
 import pharmacy_drug_search as drug_search
@@ -337,6 +338,8 @@ def _read_period_end(db, params, ctx):
     # The one calculation: start + days - 1. The screen shows it as the initial value; only people save dates.
     return {"ended_on": prescriptions.period_end(params.get("started_on") or None, _maybe_int(params.get("days")))}
 
+
+INFERENCES = {pharmacy_conversation.CODE: pharmacy_conversation.PURPOSE}
 
 # The office lists show this many rows, newest prescription first; one more row is read to tell a cut list apart.
 OFFICE_LIST_LIMIT = 200
