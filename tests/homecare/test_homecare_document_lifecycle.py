@@ -720,6 +720,16 @@ def test_a_selection_changed_after_generation_stops_the_confirmation_until_regen
     assert start(db, actor, document)["problems"] == []
 
 
+@pytest.mark.parametrize("value", [None, "", "  ", [], False])
+def test_a_default_value_is_the_same_selection_as_no_selection(value):
+    assert documents.chosen_value(value) is None
+
+
+@pytest.mark.parametrize("value", [True, 0, "合成", ["1"]])
+def test_a_chosen_value_is_kept_as_it_is(value):
+    assert documents.chosen_value(value) == value
+
+
 def test_a_selection_saved_while_generating_is_not_taken_as_read(world, monkeypatch):
     db, actor, _visit, document_id = world
     chooser(monkeypatch)

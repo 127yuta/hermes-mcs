@@ -127,6 +127,11 @@ def is_blank(value):
     return value is None or isinstance(value, str) and not value.strip() or isinstance(value, (list, tuple)) and not value
 
 
+def chosen_value(value):
+    """作り手が読む人の選択の正規形。未記入と既定（偽・空の並び）は同じ None にし、選んでいないのと区別しない。"""
+    return None if is_blank(value) or value is False else value
+
+
 def clean_values(registry, row, values):
     """未記入を除き、記録した版のスキーマで型を確かめた値。必須の欠落は下書きでは問題にしない。"""
     cleaned = registry.document_contract.read_instance(
@@ -334,7 +339,7 @@ def binding_problems(db, registry, row, *, actor=None, allowed=None, today=None,
     problems = [code for code in context.inspect_session(db, probe, drafter.sources, allowed=allowed, today=today,
                                                          observations=observations)
                 if actor is not None or code != "unknown_actor"]
-    if values is not None and any(values.get(item) != chosen for item, chosen in choices.items()):
+    if values is not None and any(chosen_value(values.get(item)) != chosen for item, chosen in choices.items()):
         problems.append("selection_changed")
     return problems
 
