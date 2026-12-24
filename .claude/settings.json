@@ -28,8 +28,6 @@
       "Bash(git stash drop *)",
       "Bash(git clean *)",
       "Bash(git restore *)",
-      "Bash(gh pr merge *)",
-      "Bash(gh api *merge*)",
       "Bash(./install.sh*)",
       "Bash(sh install.sh*)",
       "Bash(bash install.sh*)",
