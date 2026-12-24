@@ -552,7 +552,7 @@ def _read_entry_stats(db, params, ctx):
 
 
 def _read_prep_changes(db, params, ctx):
-    return {"items": pharmacy_prep.changes(db, _id(params.get("patient_id")), _id(params.get("limit", 20)))}
+    return pharmacy_prep.changes(db, _id(params.get("patient_id")), _id(params.get("limit", 20)))
 
 
 def _read_prep_defaults(db, params, ctx):

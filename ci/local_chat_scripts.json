@@ -4390,7 +4390,8 @@
     "rxDefaultForm",
     "rxDefaultPlan",
     "rxDefaultText",
-    "rxDefaultsSection"
+    "rxDefaultsSection",
+    "rxPrepWarning"
    ],
    "needs": {
     "ui_kit.js": [
@@ -5016,6 +5017,9 @@
      "setScreen",
      "showPrintPreview",
      "siteToday"
+    ],
+    "pharmacy_defaults.js": [
+     "rxPrepWarning"
     ],
     "pharmacy_editor.js": [
      "rxPatient",

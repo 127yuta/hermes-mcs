@@ -210,10 +210,10 @@ function dtEvents(view) {
   const box = el("section", null, "dt-events");
   box.append(el(view.printing ? "h2" : "h4", "訪問・照会・調剤方法の変更"));
   if (events.length) box.append(el("ul", null, "", events.map(([day, , text]) => el("li", `${longDay(day)}　${text}`))));
-  else box.append(el("p", "この期間に訪問・照会・調剤方法の変更の記録は見つかりません。", "hc-quiet"));
+  else if (!data.prep_unreadable) box.append(el("p", "この期間に訪問・照会・調剤方法の変更の記録は見つかりません。", "hc-quiet"));
   if (data.inquiries_more) box.append(el("p", "照会・提案が多いため、一部だけを示しています。すべては提案・照会の一覧で確かめてください。", "hc-quiet"));
-  if (data.prep_state === "more") box.append(el("p", "調剤方法の変更は新しいものから100件までを示しています。それより前は処方ごとに確かめてください。", "hc-quiet"));
-  if (data.prep_state === "unavailable") box.append(el("p", "用法を読み取れない処方があるため、調剤方法の変更をここに示せません。処方ごとに確かめてください。", "state-note"));
+  if (data.prep_state === "more") box.append(el("p", "調剤方法の変更は表示期間内の新しいものから100件までを示しています。それより前は処方ごとに確かめてください。", "hc-quiet"));
+  if (data.prep_unreadable) box.append(rxPrepWarning(data.prep_unreadable));
   const causes = data.causes || [];
   if (causes.length) {
     box.append(el(view.printing ? "h2" : "h4", "変化のきっかけ（薬剤師が結んだもの）"));
