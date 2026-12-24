@@ -50,8 +50,15 @@ _ROW_COLUMNS = "artifact_id,kind,project_id,message_id,model,meta,created_at"
 _TEXT_ID = " AND json_type(meta,'$.reservation_id')='text'"
 
 
-DEFAULT_ROUTES = ("patient_context", "reextract", "semantic_backlog")
-ROUTES = (*DEFAULT_ROUTES, "homecare")
+ROUTES = ("patient_context", "reextract", "semantic_backlog")
+
+
+def known_routes():
+    """Every route a receipt may name: the pipeline's and the care ledger's.
+
+    The ledger's route feeds no semantic result, so it stays out of ``ROUTES``: the candidate fingerprint reads
+    that constant, and an approved installation would stop semantic analysis until it is approved again."""
+    return (*ROUTES, "homecare")
 
 
 OPENAI_PRICE_VERSION = openai_client.PRICE_VERSION
@@ -434,7 +441,7 @@ def _reserve_valid(meta, row):
             or meta.get('logical_target_id') is not None and (type(meta['logical_target_id']) is not int
                 or meta['logical_target_id'] <= 0 or meta['logical_target_id'] != row['message_id'])
             or row["model"] != model
-            or meta.get("route") not in ROUTES
+            or meta.get("route") not in known_routes()
             or not definition["legacy_reservation"] and "input_bound" not in meta
             or type(meta.get("project_id")) is not int or meta["project_id"] <= 0
             or meta["project_id"] != row["project_id"]

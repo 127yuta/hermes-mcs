@@ -1,0 +1,9 @@
+{
+  "category": "changed",
+  "title": "在宅台帳のクラウド経路を足しても、意味解析の承認を保つ",
+  "summary": "在宅台帳の経路の追加で、承認済みの環境の意味解析が再承認まで止まることを防ぎます。使える経路と既定値は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "meaning_contract": "unchanged",
+  "details": ["候補指紋が読む ROUTES は従来の3経路のままにし、受け付ける経路と記録の検査は known_routes() で行う。"],
+  "refs": ["mcs/llm/cloud_usage_accounting.py", "mcs/llm/cloud_policy.py", "mcs/llm/cloud_usage_record.py"]
+}

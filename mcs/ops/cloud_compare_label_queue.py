@@ -45,7 +45,7 @@ _STOPS = {"read_deadline": "deadline", "row_budget_exceeded": "row_budget_exceed
 
 def _route(meta):
     route = meta.get("route") if isinstance(meta, dict) else None
-    return route if route in policy.ROUTES else "other"
+    return route if route in policy.known_routes() else "other"
 
 
 def _row(row, meta):
@@ -134,7 +134,7 @@ def main(argv=None) -> int:
                         help="MCS root holding data/ledger.db (opened read-only)")
     parser.add_argument("--days", type=_days, default=30.0, help="window in days (default 30)")
     parser.add_argument("--limit", type=int, default=50, help="rows to list (default 50)")
-    parser.add_argument("--route", choices=sorted(policy.ROUTES), help="only this route")
+    parser.add_argument("--route", choices=sorted(policy.known_routes()), help="only this route")
     parser.add_argument("--json", action="store_true", help="one JSON object")
     args = parser.parse_args(argv)
     report = queue(args.root, days=args.days, limit=args.limit, route=args.route)

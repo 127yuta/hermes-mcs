@@ -10,10 +10,10 @@ import cloud_client
 import failure_scope
 from anthropic_client import AnthropicError, MODEL
 from cloud_usage_accounting import (
-    KINDS, ROUTES, _BINDING_KEYS, _accounting_meta, _accounting_snapshot, _bound_rows_by_kind, _confirmed_account_rejection,
+    KINDS, ROUTES as ROUTES, _BINDING_KEYS, _accounting_meta, _accounting_snapshot, _bound_rows_by_kind, _confirmed_account_rejection,
     _decimal, _loads, _matching_bound_rows, _matching_rows, _price_definition, _receipt_binding, _receipt_meta,
     _reserve_valid, _settled, _stored_reservation, _unbilled, _unbilled_refusal, reservation_evidence,
-    result_evidence_error, usage_cost)
+    result_evidence_error, usage_cost, known_routes)
 from llm_retry import http_error
 from mcs_util import strict_json, valid_hash
 
@@ -470,7 +470,7 @@ def dryrun_tx(ledger, *, route, project_id, unit_key, input_chars=0, max_tokens=
     if not ledger.db.in_transaction:
         raise RuntimeError("cloud_dryrun_transaction_required")
     definition = _price_definition(model)
-    if (route not in ROUTES or type(input_chars) is not int or input_chars < 0
+    if (route not in known_routes() or type(input_chars) is not int or input_chars < 0
             or type(requests) is not int or requests < 0
             or type(max_tokens) is not int or not 1 <= max_tokens <= definition["max_tokens"]):
         raise ValueError("dryrun_invalid")

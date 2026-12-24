@@ -190,7 +190,7 @@ def _dryrun_report(db, deadline, now, provider=provider_registry.DEFAULT_PROVIDE
             definition = policy._price_definition(row["model"], meta.get("price_version"))
         except policy.AnthropicError:
             raise ValueError("dryrun_observation_invalid") from None
-        if (meta.get("route") not in policy.ROUTES
+        if (meta.get("route") not in policy.known_routes()
                 or type(row["created_at"]) not in (int, float)
                 or not math.isfinite(row["created_at"]) or not start <= row["created_at"] <= now
                 or any(type(meta.get(k)) is not int or not 0 <= meta[k] <= 2**53 for k in fields)):
@@ -322,7 +322,7 @@ def _source_scope(settings, alias="m"):
 def _route_counts(db, cfg, settings, deadline):
     out = {route: {"targets": 0, "requests_estimate": 0, "input_chars": 0,
                    "basic_requests_estimate": 0, "chunk_extra_requests_estimate": 0, "invalid_rows": 0}
-           for route in policy.ROUTES}
+           for route in policy.known_routes()}
     if "patient_context" in settings["routes"]:
         import patient_context_refresh as context
         import cloud_inference
@@ -480,7 +480,7 @@ def _safe_log(row, meta):
         if meta.get("supersede_reason") in cloud_usage_record.SUPERSEDE_REASONS:
             result["supersede_reason"] = meta["supersede_reason"]
         return result
-    for key, allowed in (("route", policy.ROUTES), ("model", tuple({model for model, _ in policy.PRICE_DEFINITIONS})),
+    for key, allowed in (("route", policy.known_routes()), ("model", tuple({model for model, _ in policy.PRICE_DEFINITIONS})),
                          ("disposition", _DISPOSITIONS)):
         if meta.get(key) in allowed:
             result[key] = meta[key]
