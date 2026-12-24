@@ -4200,6 +4200,7 @@
     "DT_DERIVATION",
     "DT_NEAR_VISIT_DAYS",
     "DT_POINT",
+    "DT_PRINT_ROWS",
     "DT_SPANS",
     "DT_UNKNOWN",
     "drugTimeline",
@@ -4215,6 +4216,7 @@
     "dtItemName",
     "dtKeys",
     "dtLegend",
+    "dtLegendList",
     "dtLine",
     "dtMarkWords",
     "dtMonthEnd",
@@ -4222,6 +4224,7 @@
     "dtNotes",
     "dtOnDay",
     "dtPlace",
+    "dtPrintSheet",
     "dtSource",
     "dtSpanText",
     "dtVisits",
@@ -4244,9 +4247,11 @@
     "homecare.js": [
      "dayLabel",
      "dayOf",
+     "hcPost",
      "longDay",
      "monthDates",
      "setScreen",
+     "showPrintPreview",
      "siteToday"
     ],
     "pharmacy_history.js": [

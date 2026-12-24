@@ -220,6 +220,40 @@ async function checkDrugTimelineDayAndViews() {
   } finally {h.leave();}
 }
 
+async function checkDrugTimelinePrintsOnlyWhatWasRecorded() {
+  const h = dtHarness([dtData()]);
+  const originalPost = sandbox.hcPost, originalPreview = sandbox.showPrintPreview;
+  const posts = [], previews = [];
+  let answer = () => Promise.resolve({timeline: dtData(), patient_name: "合成 花子", printed_on: "2026-12-24"});
+  sandbox.hcPost = (op, body) => {posts.push([op, body]); return answer();};
+  sandbox.showPrintPreview = (title, trigger, ...parts) => {previews.push({title, trigger, parts}); return {};};
+  try {
+    button(h.box, "年表を開く").onclick();
+    await settle();
+    assert.equal(posts.length, 0, "nothing is recorded before 印刷 is pressed");
+    const print = button(h.box, "印刷");
+    await print.onclick();
+    await settle();
+    assert.deepEqual(posts.map(([op, body]) => [op, body.patient, body.expected_revision]),
+      [["pharmacy/drug-timeline.print", 1, "r1"]]);
+    assert.equal(previews.length, 1);
+    const sheet = previews[0].parts[0];
+    assert.match(content(sheet), /合成 花子[\s\S]*期間[\s\S]*作成日/);
+    assert.match(content(sheet), /印の説明/);
+    assert.equal(findAll(sheet, node => node.tagName === "button").length, 0, "the paper has no controls");
+    assert.equal(findAll(sheet, node => String(node.className).includes("dt-bar")).length, 4, "no drug is left out");
+    answer = () => Promise.reject(Object.assign(new Error("合成"), {code: "version_conflict"}));
+    await print.onclick();
+    await settle();
+    assert.equal(previews.length, 1, "a changed record stops the print");
+    assert.match(content(h.box), /表示した後に処方・訪問・不在の記録が変わったため、印刷を止めました。/);
+  } finally {
+    sandbox.hcPost = originalPost;
+    sandbox.showPrintPreview = originalPreview;
+    h.leave();
+  }
+}
+
 module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineReadsOnlyWhenOpened", checkDrugTimelineReadsOnlyWhenOpened)),
   whenPharmacy(collected("1425 checkDrugTimelineWordsCarryEveryMark", checkDrugTimelineWordsCarryEveryMark)),
@@ -227,4 +261,5 @@ module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineEmptyAndFailed", checkDrugTimelineEmptyAndFailed)),
   whenPharmacy(collected("1425 checkDrugTimelineDropsStaleAnswers", checkDrugTimelineDropsStaleAnswers)),
   whenPharmacy(collected("1425 checkDrugTimelineDayAndViews", checkDrugTimelineDayAndViews)),
+  whenPharmacy(collected("1425 checkDrugTimelinePrintsOnlyWhatWasRecorded", checkDrugTimelinePrintsOnlyWhatWasRecorded)),
 ];

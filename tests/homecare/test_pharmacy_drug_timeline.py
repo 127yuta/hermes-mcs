@@ -245,3 +245,39 @@ def test_the_route_reads_through_the_pharmacy_api(world):
     assert [row["name"] for row in answer["timeline"]["rows"]] == ["合成薬A錠5mg"]
     with pytest.raises(ValueError):
         pharmacy_api.read(db, "drug-timeline", {"patient": "0"}, registry=REGISTRY)
+
+
+def _outputs(db):
+    return db.execute("SELECT report, format, fieldset, row_count FROM output_events").fetchall()
+
+
+def test_print_records_the_output_before_returning_the_same_timeline(world):
+    db, actor, pid = world
+    _rx(db, actor, pid, "2026-09-01", _drug(started_on="2026-09-01"))
+    shown = timeline.timeline(db, pid, start="2026-09-01", end="2026-12-31")
+    sheet = timeline.print_sheet(db, pid, start="2026-09-01", end="2026-12-31",
+                                 expected_revision=shown["history_revision"], actor=actor)
+    assert sheet["patient_name"] == "合成 患者" and sheet["timeline"]["rows"] == shown["rows"]
+    assert [tuple(row) for row in _outputs(db)] == [("pharmacy.drug-timeline", "print", "drug_timeline", 1)]
+
+
+def test_print_refuses_a_sheet_that_changed_since_it_was_shown(world):
+    db, actor, pid = world
+    _rx(db, actor, pid, "2026-09-01", _drug(started_on="2026-09-01"))
+    shown = timeline.timeline(db, pid, start="2026-09-01", end="2026-12-31")
+    visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                 "visit_date": "2026-10-01", "start_time": "10:00", "status": "planned"}, actor=actor)
+    for revision in (shown["history_revision"], None, ""):
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            timeline.print_sheet(db, pid, start="2026-09-01", end="2026-12-31", expected_revision=revision, actor=actor)
+    assert _outputs(db) == []
+
+
+def test_print_goes_through_the_pharmacy_write_route(world):
+    db, actor, pid = world
+    _rx(db, actor, pid, "2026-09-01", _drug(started_on="2026-09-01"))
+    revision = timeline.timeline(db, pid, start="2026-09-01", end="2026-12-31")["history_revision"]
+    answer = pharmacy_api.write(db, "drug-timeline.print", {"patient": str(pid), "from": "2026-09-01",
+                                                            "to": "2026-12-31", "expected_revision": revision},
+                                actor=actor, registry=REGISTRY)
+    assert answer["timeline"]["history_revision"] == revision and len(_outputs(db)) == 1

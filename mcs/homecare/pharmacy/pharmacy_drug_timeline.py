@@ -8,8 +8,10 @@ import datetime
 import hashlib
 import json
 
-from homecare_records import calendar_date, get
+from homecare_records import calendar_date, get, require_actor
 import homecare_absences
+import homecare_outputs
+from homecare_store import Conflict, transaction
 import homecare_visits
 import pharmacy_copy
 import pharmacy_directions
@@ -278,3 +280,20 @@ def _visits(db, patient_id, start, end):
         out.extend({"visit_id": entry["visit_id"], "visit_date": day, "kind": entry["kind"], "status": entry["status"]}
                    for entry in entries if not homecare_visits.is_errand(entry["kind"]))
     return out
+
+
+def print_sheet(db, patient_id, *, start, end, expected_revision, actor):
+    """The timeline to print, read again inside the transaction that records the output.
+
+    A sheet that would differ from the one on screen (a prescription, visit or absence changed since) is refused
+    with ``version_conflict``; the output record is written before anything is returned."""
+    with transaction(db):
+        require_actor(db, actor)
+        patient = get(db, "patient", patient_id)
+        result = timeline(db, patient_id, start=start, end=end)
+        if not isinstance(expected_revision, str) or expected_revision != result["history_revision"]:
+            raise Conflict("version_conflict")
+        homecare_outputs.record_output(db, actor, "pharmacy.drug-timeline",
+                                       {"patient_id": patient_id, "from": result["from"], "to": result["to"]},
+                                       "print", "drug_timeline", len(result["rows"]))
+    return {"timeline": result, "patient_name": patient["name"], "printed_on": result["today"]}

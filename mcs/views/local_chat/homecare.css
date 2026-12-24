@@ -3857,11 +3857,11 @@ button.is-loading > .icon { display: none; }
 .dt-grid tbody th, .dt-compare-table tbody th { position: sticky; left: 0; z-index: 1; width: 11rem; background: var(--bg-soft); font-weight: 600; overflow-wrap: anywhere; }
 .dt-grid thead th:first-child, .dt-compare-table thead th:first-child { left: 0; z-index: 3; width: 11rem; }
 .dt-grid td { padding-inline: 0; }
-.dt-track { position: relative; min-height: calc(var(--lanes, 1) * 48px); }
+.dt-track { --lane-h: 48px; position: relative; min-height: calc(var(--lanes, 1) * var(--lane-h)); }
 .dt-months { min-height: 1.6rem; }
 .dt-track > * { position: absolute; left: calc(var(--from) * 1%); width: calc(var(--span) * 1%); box-sizing: border-box; }
 .dt-month { top: 0; padding-inline: 4px; border-left: 1px solid var(--line-strong); font-size: var(--fs-xs); font-weight: 550; white-space: nowrap; overflow: hidden; }
-.dt-mark { top: calc(var(--lane, 0) * 48px + 2px); min-width: 2.75rem; min-height: 44px; padding: 2px 6px; overflow: hidden; font-size: var(--fs-xs); line-height: 1.2; text-align: left; white-space: nowrap; text-overflow: ellipsis; border-radius: 5px; color: var(--ink); cursor: pointer; }
+.dt-mark { top: calc(var(--lane, 0) * var(--lane-h) + 2px); min-width: 2.75rem; min-height: 44px; padding: 2px 6px; overflow: hidden; font-size: var(--fs-xs); line-height: 1.2; text-align: left; white-space: nowrap; text-overflow: ellipsis; border-radius: 5px; color: var(--ink); cursor: pointer; }
 .dt-mark[data-lane="1"] { --lane: 1; } .dt-mark[data-lane="2"] { --lane: 2; } .dt-mark[data-lane="3"] { --lane: 3; }
 .dt-period { border: 2px solid var(--accent); background: var(--accent-soft); color: var(--accent-ink); }
 .dt-period.dt-estimated { border-style: dotted; }
@@ -3893,4 +3893,22 @@ button.is-loading > .icon { display: none; }
   .dt-grid { --day: 3px; width: max(100%, calc(var(--days) * var(--day) + 7.5rem)); }
   .dt-grid tbody th, .dt-grid thead th:first-child, .dt-compare-table tbody th, .dt-compare-table thead th:first-child { width: 7.5rem; }
   .dt-detail .text-button { min-height: 44px; }
+}
+/* 薬の年表の印刷: A4 横。背景色は紙に出ないことがあるので、枠線・線の種類・文字だけで読めるようにする。 */
+@page drug-timeline { size: A4 landscape; margin: 10mm; }
+@media print {
+  .print-sheet:has(.dt-print) { page: drug-timeline; }
+  .dt-print .dt-scroll { overflow: visible; max-height: none; border: 0; }
+  .dt-print .dt-grid { width: 100%; font-size: 8pt; }
+  .dt-print .dt-grid thead { display: table-header-group; }
+  .dt-print .dt-grid thead th, .dt-print .dt-grid tbody th { position: static; width: 7rem; background: none; }
+  .dt-print .dt-grid tr { break-inside: avoid; }
+  .dt-print .dt-track { --lane-h: 18px; }
+  .dt-print .dt-mark { min-height: 16px; min-width: 0; padding: 0 2px; font-size: 7pt; border-radius: 2px; }
+  .dt-print .dt-period, .dt-print .dt-temporary { background: none; color: #000; }
+  .dt-print .dt-absence { background: none; border-inline: 1px dashed #000; }
+  .dt-print .dt-visit { background: none; color: #000; border-color: #000; }
+  .dt-print .dt-today { display: none; }
+  .dt-print .dt-print-head { margin-bottom: 4px; }
+  .dt-print .dt-legend { font-size: 8pt; }
 }
