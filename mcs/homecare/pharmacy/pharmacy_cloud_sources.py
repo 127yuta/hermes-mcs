@@ -13,8 +13,12 @@ _DIGIT = r"[\d〇零一二三四五六七八九十百千万億兆壱弐参拾]"
 _DAY = r"(?:0?[1-9]|[12][0-9]|3[01])"
 _MONTH = r"(?:0?[1-9]|1[0-2])"
 _DATE = rf"(?:(?:19|20)[0-9]{{2}}(?:[-/.]{_MONTH}[-/.]{_DAY}|(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01]))|{_MONTH}/{_DAY})"
-_QUANTITY = r"(?:[0-9]{1,4}(?:\.[0-9]{1,3})?|[一二三四五六七八九十百千]{1,5})"
-_RANGE = rf"{_QUANTITY}(?:\s*(?:{_DASH}|[~〜])\s*{_QUANTITY})?"
+_KANJI = (r"(?=[一二三四五六七八九十百千])(?:[二三四五六七八九]?千)?(?:[二三四五六七八九]?百)?"
+          r"(?:[二三四五六七八九]?十)?[一二三四五六七八九]?")
+_SMALL = rf"(?:[0-9]{{1,3}}(?:\.[0-9]{{1,3}})?|{_KANJI})"
+_QUANTITY = rf"(?:[0-9]{{1,4}}(?:\.[0-9]{{1,3}})?|{_KANJI})"
+# 4桁どうしの範囲は番号と見分けられない。
+_RANGE = rf"(?:{_SMALL}\s*(?:{_DASH}|[~〜])\s*{_SMALL}(?![0-9])|{_QUANTITY})"
 _UNIT = (r"(?:日(?!曜)|月(?!曜)|本(?!人)|[かカヵヶケ]月|回|錠|包|個|枚|時|分|週|年|歳|人|つ|割|倍|種|度"
          r"|mmHg|mg|μg|ml|kg|g|cm|%|°C)")
 _BP = r"[1-9][0-9]{1,2}[/\-][1-9][0-9]{1,2}"
@@ -24,18 +28,19 @@ _CLINICAL = re.compile(
     rf"|(?:血糖値?|脈拍|心拍数|体温|体重)(?:は|:)?\s*{_RANGE}(?:\s*[、,]\s*{_RANGE})*"
     rf"|(?:朝|昼|夕|就寝前|毎食後|毎食前|残薬|用法|服用|内服)\s*{_DOSE}"
     rf"|{_DOSE}(?=\s*(?:錠|包|で(?:就寝前|内服|服用)))"
-    rf"|{_DATE}(?!{_DIGIT})|(?:[01]?[0-9]|2[0-3]):[0-5][0-9](?!{_DIGIT})"
-    rf"|HbA1c(?:(?:は|:)?\s*{_RANGE})?|SpO2|{_RANGE}\s*{_UNIT}|[1一]番(?!{_DIGIT}|地|号)|一(?:緒|包化|部|般|定)|三食",
+    rf"|(?<![0-9/:.\-])(?:{_DATE}|(?:[01]?[0-9]|2[0-3]):[0-5][0-9])(?!{_DIGIT}|[/:]|[.\-][0-9])"
+    rf"|HbA1c(?:(?:は|:)?\s*{_RANGE})?|SpO2|{_RANGE}\s*{_UNIT}|[1一]番(?!{_DIGIT}|[地号館棟街町通目室])|一(?:緒|包化|部|般|定)|三食",
     re.IGNORECASE,
 )
-_ADDRESS = re.compile(r"街区|[都道府県市区町村郡字]|通り|マンション|アパート|ハイツ|コーポ|メゾン|ビル|団地|レジデンス")
+_ADDRESS = re.compile(rf"街区|[都道府県市区町村郡字棟館]|台(?={_DIGIT})|通り|マンション|アパート|ハイツ|コーポ|メゾン|ビル|団地|レジデンス")
 # 町名や道の名前と同じ字を含む、服薬の記録でふつうに使う語。
 _NOT_ADDRESS = re.compile(r"市販薬|[食尿気]道|都[合度]|区[別分]|(?:指示|処方|これまで|今まで|いつも|従来)の?通り")
+_SENTENCE = re.compile(rf"[。\n][。\s]*+(?!{_DIGIT})")  # 数字で始まる次の文は、前の文の続きとして見る。
 _PRIVATE_TEXT = re.compile(
     r"〒|住所|丁目|番地|号室|部屋|電話|携帯|連絡|緊急時|メール|@|内線|呼出|呼び出|入館|入構|入り口|入口|入る|入って|門から"
-    r"|(?<![a-z])(?:tel|fax|pin|sms)(?![a-z])"
-    r"|暗証|パスワード|鍵|カギ|かぎ|合鍵|解錠|施錠|キーボックス|入り方|入室|玄関|裏口|通用口|勝手口"
-    r"|呼び鈴|インターホン|インターフォン|チャイム|ピンポン|ポスト|郵便受け|管理人室|番号で開|開け方"
+    r"|(?<![a-z])(?:tel|fax|pin|sms|line)(?![a-z])|ファックス|ファクス|ケータイ|スマホ(?!の?(?:アラーム|アプリ|タイマー))"
+    r"|暗証|パスワード|鍵|カギ|かぎ|合鍵|解錠|開錠|施錠|キー(?:ボックス|BOX)|スペア|カードキー|テンキー|パスコード|(?<![ァ-ヴー])キー(?![ァ-ヴー])|入り方|入室|玄関|裏口|通用口|勝手口"
+    r"|呼び鈴|インターホン|インターフォン|チャイム|ピンポン|ドアホン|ポスト|郵便受け|管理人|引き戸|番号で開|開け方"
     r"|(?:オート|スマート|ダイヤル|キー|ドア)ロック|(?<![ァ-ヴー])ロック(?![ァ-ヴー])",
     re.IGNORECASE,
 )
@@ -140,8 +145,8 @@ def _check_text(db, patient, value):
     no_space = re.sub(r"\s+", "", norm)
     if _PRIVATE_TEXT.search(norm) or _PRIVATE_TEXT.search(no_space):
         raise ValueError("invalid_fields")
-    for sentence in re.split(r"[。\n]", no_space):
-        if _ADDRESS.search(_NOT_ADDRESS.sub(" ", sentence)) and re.search(_DIGIT, sentence):
+    for sentence in _SENTENCE.split(_NOT_ADDRESS.sub("・", norm)):
+        if _ADDRESS.search(re.sub(r"\s+", "", sentence)) and re.search(_DIGIT, sentence):
             raise ValueError("invalid_fields")
     if any(char.isnumeric() for char in _CLINICAL.sub(" ", norm)):
         raise ValueError("invalid_fields")
@@ -197,7 +202,7 @@ def memo(db, patient, target):
 
 
 def record_allowed(db, record):
-    """会話の下書きを1つでも採用した記録は渡さない。確定時にまとめた依頼の用途で決め、用途の分からない依頼も断る。"""
+    """会話の候補を一度でも欄に入れた記録は渡さない。確定時にまとめた依頼の用途で決め、用途の分からない依頼も断る。"""
     return db.execute(
         "SELECT 1 FROM audit_events c,json_each(c.after_json,'$.inference_requests') used "
         "LEFT JOIN audit_events r ON r.event_id=used.value AND r.kind='inference.request' "

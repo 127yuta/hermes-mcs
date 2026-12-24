@@ -296,10 +296,19 @@ def test_medication_change_statements_stay_in_related_references(source):
                                       version=2, segment=3, created_at=1000, start_sample=20)]
 
 
+@pytest.mark.parametrize("source", ["痛み止めを飲んでください。", "かゆみ止めを塗ってください。", "吐き気止めを使ってください。"])
+def test_names_of_relief_medicines_are_not_a_medication_change(source):
+    rows = turns(source)
+    result = accepted(rows, pick("guidance", *rows))
+    assert [field["text"].rstrip("。") for field in result["fields"]] == [source.rstrip("。")] and not result["related"]
+
+
 @pytest.mark.parametrize("source", [
     "合成病かもしれません。", "合成病かもしれない。", "合成病の可能性があります。",
     "合成薬AAを増やしましょう。", "量を減らしてください。", "薬を変えたほうがいい。", "朝の薬を抜きましょう。",
     "処方医が薬を変更した。", "処方医に相談せず減量します。", "処方医に相談して増量しましょう。",
+    "合成薬AAを2錠に増やそう。", "合成薬AAを減らすといいですよ。", "朝の薬は抜いてもいいですよ。",
+    "合成薬AAはやめてもいいですよ。", "合成病かもね。", "副作用かもよ。",
 ])
 def test_suspicions_and_change_advice_never_become_draft_text(source):
     rows = turns(source)

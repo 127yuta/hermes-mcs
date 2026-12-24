@@ -5,7 +5,8 @@ import re
 from pharmacy_conversation_terms import compact, tokens
 
 LIMIT = 120
-CHANGE = re.compile(r"増量|減量|増薬|減薬|中止|変更|増や|減ら|変え|やめ|止め|抜[いかきくけこ]")
+# 「痛み止め」などの薬の呼び名は、やめることを言っていない。
+CHANGE = re.compile(r"増量|減量|増薬|減薬|中止|変更|増や|減ら|変え|やめ|(?<!み)(?<!咳)(?<!気)(?<!痢)(?<!酔い)止め|抜[いかきくけこ]")
 _FILLER = re.compile(r"^(?:えっと|ええと|えーと)、")
 # 活用は文末だけでそろえる。語幹だけを置き換えると、可能・否定・途中の動作を取り違える。
 _ENDINGS = {

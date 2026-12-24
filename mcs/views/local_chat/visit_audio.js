@@ -430,6 +430,7 @@ function visitRecorder(visit, patient) {
           quit(AUDIO_ENDED.unsupported);
           return cancel();
         }
+        message.textContent = "";
         end("interrupted", AUDIO_ENDED.unsupported);
       }
       prep.done = true;
