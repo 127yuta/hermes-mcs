@@ -113,7 +113,7 @@ REVIEWED = {
     # the person and period of a claim, and a denial is bound to the finding or medicine it is told of.
     # A function whose absence is the finding (食欲なし) is read from the word on its own, not from
     # the tail of another finding's name (血尿, 副反応).
-    'clinical_scope': '819badb90d56efa7ffb4c0b4206e6f046f237d54f8010d57e02d826cb2507680',
+    'clinical_scope': '22c7de249a8c5ebbd0aa2c3949412776266bca5de5cb0a548ac83dd7ff415ee2',
     'clinical_urgency': '92c467dd6bd8045cee6511d94ab180db6a64e527b3a0ff3cab5633935bd18364',
     # Generation 13: the person of a page item can leave out a provider assignment or signature field.
     'clinical_values': '1dcae39a622ae76f2ddcb6225301247340114b6e9e5c15d136acc601870d697a',

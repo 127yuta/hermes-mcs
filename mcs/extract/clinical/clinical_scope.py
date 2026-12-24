@@ -351,10 +351,30 @@ def person_scope(person, patient_name):
         rf"(?:{CURRENT_MARK.pattern})の{re.escape(name)}", alias) is not None)
     return "patient" if re.fullmatch(_SELF_PERSON, person) or known_name else "unknown"
 
+class _Boundaries(NamedTuple):
+    clauses: tuple[int, ...]
+    sentences: tuple[int, ...]
+    measurements: tuple[int, ...]
+
+
 @functools.lru_cache(maxsize=32)
 def _scope_puncts(body):
-    """Positions of the single-character _SCOPE_BREAK marks, cached per body."""
-    return tuple(m.start() for m in re.finditer(rf"[。！？!?;；、,\n]|{_PERIOD_BREAK}", body))
+    """Index the single-character clause, sentence and measurement breaks in one scan."""
+    clauses = tuple(m.start() for m in re.finditer(rf"[。！？!?;；、,\n]|{_PERIOD_BREAK}", body))
+    sentences = tuple(i for i in clauses if body[i] not in "、,")
+    return _Boundaries(clauses, sentences, tuple(i for i in sentences if body[i] not in ";；"))
+
+
+def _sentence_start(body, start, stops):
+    """Match the original prefix scan even if the target starts inside a decimal.
+
+    A period right before the target has no following digit in the prefix. The
+    whole-body index can omit it, so evaluate just that one boundary again.
+    """
+    if start and body[start - 1] in ".．" and re.compile(_PERIOD_BREAK).match(body, start - 1, start):
+        return start
+    index = bisect.bisect_left(stops, start)
+    return stops[index - 1] + 1 if index else 0
 
 def _axis12_invalid_colon_label(label, after):
     """Numeric time/ratio and URL colons are not conservative field labels."""
@@ -454,12 +474,19 @@ def _axis12_planned_time_applies(body, mark_start, target_start):
 _STAFF_LINE = "staff-line"  # event subject: a provider field's own line; its phase slot holds the line's end
 
 
+@functools.lru_cache(maxsize=4)
+def _owner_spans(body):
+    """Reuse only the person offsets across readers of this post, never a reader's verdict."""
+    return (tuple(match.span("person") for match in _PERSON.finditer(body)),
+            tuple(match.span("person") for match in _BARE_OWNER.finditer(body)))
+
+
 @functools.lru_cache(maxsize=32)
 def _scope_events(body, patient_name, provider_fields, axis_version=11):
     """Collect span-independent person/period events once per body, sorted by position, for patient_source_scope."""
     events, assignments = [], []
     # _REPORTING/_CLINICAL_ACTOR are matched in place (pos), never on a copied tail.
-    stops = [m.start() for m in re.finditer(rf"[。！？!?;；\n]|{_PERIOD_BREAK}", body)]
+    stops = _scope_puncts(body).sentences
     for match in _SCOPE_HEADING.finditer(body):
         label = (match[1] or match[2] or match[3] or "").strip()
         valid_heading, inline_value = _axis12_colon_heading(body, match) if axis_version >= 12 else (True, False)
@@ -497,17 +524,17 @@ def _scope_events(body, patient_name, provider_fields, axis_version=11):
                 events.append((match.start(), None, "planned"))
         elif re.search(r"現在|現状|本日|本人|患者", label):
             events.append((match.start(), None, "current"))
-    for match in _PERSON.finditer(body):
-        if any(left <= match.start() < right for left, right in assignments):
+    persons, bare = _owner_spans(body)
+    for position, tail in persons:
+        if any(left <= position < right for left, right in assignments):
             continue
-        person = match["person"]
-        tail = match.start() + len(person)
+        person = body[position:tail]
         if _REPORTING.match(body, tail) and not re.fullmatch(_SELF_PERSON, person) and not re.fullmatch(_COMPOUND_PERSON, person):
             continue
         if (re.fullmatch(STAFF_PERSON, person)
                 and _CLINICAL_ACTOR.match(body, tail)):
-            k = bisect.bisect_left(stops, match.start())
-            before = body[stops[k - 1] + 1 if k else 0:match.start()]
+            k = bisect.bisect_left(stops, position)
+            before = body[stops[k - 1] + 1 if k else 0:position]
             k = bisect.bisect_left(stops, tail)
             after = body[tail:stops[k] if k < len(stops) else len(body)]
             if _CLINICAL_RECIPIENT.search(before) and not re.search(r"自身|自分", after):
@@ -517,11 +544,14 @@ def _scope_events(body, patient_name, provider_fields, axis_version=11):
         if re.fullmatch(CARE_WORKER, person) and _CARE_ACTOR.match(body, tail):
             continue
         subject = person_scope(person, patient_name)
-        events.append((match.start(), subject, None))
-    for match in _BARE_OWNER.finditer(body):
-        if not any(left <= match.start() < right for left, right in assignments):
-            events.append((match.start(), person_scope(match["person"], patient_name), None))
-    return tuple(sorted(events, key=lambda event: event[0]))
+        events.append((position, subject, None))
+    for position, tail in bare:
+        if not any(left <= position < right for left, right in assignments):
+            events.append((position, person_scope(body[position:tail], patient_name), None))
+    events.sort(key=lambda event: event[0])
+    owners = tuple(event for event in events if event[1] is not None)
+    periods = tuple((at, phase) for at, subject, phase in events if subject is None)
+    return owners, periods
 
 def _source_scope_axes(body, start, end, *, patient_name=None, default="patient", provider_fields=False,
                          measurement=False, axis_version=11, medication=False, label=None):
@@ -529,25 +559,27 @@ def _source_scope_axes(body, start, end, *, patient_name=None, default="patient"
     if not isinstance(body, str) or not 0 <= start < end <= len(body):
         return "unknown", "unknown"
     # Non-str names never match (_person_scope), so None keeps the cache key hashable.
-    events = list(_scope_events(body, patient_name if isinstance(patient_name, str) else None,
-                                bool(provider_fields), axis_version))  # already sorted by position
+    owners, periods = _scope_events(body, patient_name if isinstance(patient_name, str) else None,
+                                    bool(provider_fields), axis_version)
     # Owner phrases and break words never span these marks, so only the span's own clause is scanned.
-    puncts = _scope_puncts(body)
+    boundaries = _scope_puncts(body)
+    puncts = boundaries.clauses
     marks = bisect.bisect_left(puncts, start - 1)  # `$` may sit before a trailing newline at start-1
     owner = _DIRECT_OWNER.search(body, puncts[marks - 1] + 1 if marks else 0, start)
-    if owner is not None:  # after equal positions, as a stable sort of an appended event
-        bisect.insort_right(events, (owner.start(), person_scope(owner["person"], patient_name), None),
-                            key=lambda event: event[0])
-    scope, period, named = default, "current", -1
-    for position, subject, phase in events[:bisect.bisect_right(events, start, key=lambda event: event[0])]:
-        if subject == _STAFF_LINE:
-            if start < phase:
-                scope, named = "other", position
+    # Each axis takes the last applicable event, including the last one at an equal
+    # position. A signature stops owning the text at the end of its own line.
+    index = bisect.bisect_right(periods, start, key=lambda event: event[0])
+    period = periods[index - 1][1] if index else "current"
+    scope, named = default, -1
+    index = bisect.bisect_right(owners, start, key=lambda event: event[0])
+    for i in range(index - 1, -1, -1):
+        position, subject, line_end = owners[i]
+        if subject == _STAFF_LINE and start >= line_end:
             continue
-        if subject is not None:
-            scope, named = subject, position
-        if phase is not None:
-            period = phase
+        scope, named = ("other" if subject == _STAFF_LINE else subject), position
+        break
+    if owner is not None and owner.start() >= named:
+        scope, named = person_scope(owner["person"], patient_name), owner.start()
     if axis_version >= 13:
         own_start, own_end = label or (start, end)
         mark = _axis13_owner(body, own_start, own_end, medication)
@@ -562,7 +594,7 @@ def _source_scope_axes(body, start, end, *, patient_name=None, default="patient"
     left = max((m.end() for m in _SCOPE_BREAK.finditer(body, left, start)), default=left)
     right = _SCOPE_BREAK.search(body, end)
     clause = body[left:right.start() if right else len(body)]
-    sentence = max((m.end() for m in re.finditer(rf"[。！？!?;；\n]|{_PERIOD_BREAK}", body[:start])), default=0)
+    sentence = _sentence_start(body, start, boundaries.sentences)
     condition_start = max((m.end() for m in _SCOPE_BREAK.finditer(body, sentence, start)
                            if m.group() not in "、,"), default=sentence)
     if _has_condition(body, condition_start, right.start() if right else len(body), start):
@@ -573,7 +605,6 @@ def _source_scope_axes(body, start, end, *, patient_name=None, default="patient"
         return scope, "unknown"
     if period != "current" and not CURRENT_MARK.search(clause):
         return scope, period
-    sentence = max((m.end() for m in re.finditer(rf"[。！？!?\n]|{_PERIOD_BREAK}", body[:start])), default=0)
     if measurement and CURRENT_MARK.search(clause) and (
             _NONCURRENT_MARK.search(clause) or _MEASURED_PAST_MARK.search(clause)):
         # 「昨日の体温38.5℃と本日の体温36.5℃」: one clause with both times — each reading
@@ -584,9 +615,11 @@ def _source_scope_axes(body, start, end, *, patient_name=None, default="patient"
                       + [(m.end(), "current") for m in CURRENT_MARK.finditer(before)], default=None)
         if nearest is not None:
             return scope, nearest[1]
-    if (_NONCURRENT_MARK.search(clause) or (measurement and (_MEASURED_PAST_MARK.search(clause)
-                                                             or _SENTENCE_PAST_LEAD.match(body, sentence, start)))) \
-            and not (CURRENT_MARK.search(clause) or URGENT_REQUEST.search(clause)):
+    past = _NONCURRENT_MARK.search(clause)
+    if measurement and not past:
+        sentence = _sentence_start(body, start, boundaries.measurements)
+        past = _MEASURED_PAST_MARK.search(clause) or _SENTENCE_PAST_LEAD.match(body, sentence, start)
+    if past and not (CURRENT_MARK.search(clause) or URGENT_REQUEST.search(clause)):
         return scope, "past"
     if re.search(r"(?:予定|目標|参考|基準)(?:の|は|値|:|：)", clause) and not CURRENT_MARK.search(clause):
         return scope, "planned"
@@ -696,7 +729,7 @@ def source_assertion_span(body, surface, *, anchor=None):
     if span is None:
         return None
     start, end = span
-    marks = _scope_puncts(body)
+    marks = _scope_puncts(body).clauses
     before = bisect.bisect_left(marks, start)
     left = marks[before - 1] + 1 if before else 0
     left = max((m.end() for m in _SCOPE_BREAK.finditer(body, left, start)), default=left)

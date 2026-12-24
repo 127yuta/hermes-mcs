@@ -655,7 +655,7 @@ def test_moved_definition_changes_new_candidate_identity(monkeypatch, module_nam
         assert semantic_candidate.candidate_fingerprint({}) == before
 
 
-@pytest.mark.parametrize("member", ["_scope_events", "_scope_puncts"])
+@pytest.mark.parametrize("member", ["_scope_events", "_scope_puncts", "_owner_spans"])
 def test_scope_cache_contents_do_not_replace_cached_definition_coverage(monkeypatch, member):
     import clinical_scope
     import semantic_candidate
