@@ -34,14 +34,23 @@ def _listed_request_covers(action, text):
     return wanted == combined
 
 
-def _foreign_request_target(body, quote):
+def _request_start(body, start):
+    return max(body.rfind(mark, 0, start) for mark in "。！？!?;；\n") + 1
+
+
+_STAFF_ADDRESS = re.compile(rf"\s*(?P<role>{clinical_scope.STAFF_PERSON})(?:へ|宛)[：:、,]\s*")
+_CONTACT = re.compile(r"連絡|報告|伝え|知らせ")
+
+
+def _foreign_request_target(body, quote, *, addressee=None):
     """Hold an explicit other-person target, including its earlier list owner."""
     span = locate_quote_span(body, quote) if isinstance(body, str) and isinstance(quote, str) else None
     if span is None:
         return False
-    left = max(body.rfind(mark, 0, span[0]) for mark in "。！？!?;；\n") + 1
+    left = _request_start(body, span[0])
     right = min((pos for mark in "。！？!?;；\n" if (pos := body.find(mark, span[1])) >= 0), default=len(body))
     sentence = body[left:right]
+    address = _STAFF_ADDRESS.match(sentence)
     owner = rf"(?:{clinical_scope.FAMILY_PERSON}|{clinical_scope.OTHER_PERSON})(?:さん|様)?の"
     for match in re.finditer(owner, sentence):
         rest = sentence[match.end():]
@@ -51,7 +60,13 @@ def _foreign_request_target(body, quote):
     recipient = rf"(?:{clinical_scope.FAMILY_PERSON}|{clinical_scope.OTHER_PERSON})(?:さん|様)?に"
     for match in re.finditer(recipient, sentence):
         rest = sentence[match.end():]
-        if not re.match(r"(?:ご本人|本人|患者|利用者)の|(?:連絡|報告|伝え)", rest):
+        # A proposal to a colleague is a communication, provided the post separately
+        # addresses the professional being asked to make the proposal.
+        if (address and addressee and re.fullmatch(re.escape(addressee) + r"(?:さん|様)?", address["role"])
+                and re.fullmatch(clinical_scope.STAFF_PERSON + "に", match[0])
+                and re.match(r"提案して(?:ください|下さい)", rest)):
+            continue
+        if not re.match(r"(?:ご本人|本人|患者|利用者)の", rest) and not _CONTACT.match(rest):
             return True
     return False
 
@@ -69,6 +84,16 @@ def addressed_visit(prefix, recipient=None):
 def request_recipient_supported(recipient, lead, quote, kind):
     """Bind a recipient to the request itself, falling back to its immediately preceding address."""
     name = re.escape(recipient) + r"(?:さん|様)?"
+    sentence = lead[_request_start(lead, len(lead)):] + quote
+    address = _STAFF_ADDRESS.match(sentence)
+    if address:
+        if not re.fullmatch(name, address["role"]):
+            return False
+        # Two adjacent addressees are ambiguous unless the second is explicitly
+        # the person to be contacted. The result must not depend on quote length.
+        second = re.match(rf"{clinical_scope.STAFF_PERSON}(?:へ|宛)", sentence[address.end():])
+        if second:
+            return bool(_CONTACT.match(sentence, address.end() + second.end()))
     if re.search(name + r"(?:へ|に|宛|まで|[、,])", quote):
         return True
     if re.search(r"(?:さん|様|先生|師|医|員|長|者|方)(?:へ|宛)", quote):
@@ -79,7 +104,38 @@ def request_recipient_supported(recipient, lead, quote, kind):
     ending = r"(?:へ|宛)[:：、,。]?\s*"
     if kind == "question":
         ending = r"(?:へ|宛)(?:質問です。)?[:：、,。]?\s*"
-    return re.fullmatch(prefix + name + ending, lead) is not None
+    return re.search(r"(?:^|[。！？!?;；\n])" + prefix + name + ending + r"\Z", lead) is not None
+
+
+_REQUEST_CONDITION = re.compile(
+    rf"(?:{clinical_scope.CONDITION_TIME}|の際)"
+    r"(?:以外|を除き|に限らず|に限り|に限って|でなければ|ではなく|でも)?(?=は|には|に|[、,，\s]|$)"
+    rf"|{clinical_scope.CONDITION_LINK}")
+
+
+def request_condition_covered(body, assertion, inner):
+    """Check the condition before the action, even when the quote starts at the action.
+
+    A verbatim substring can omit a negation, a comparator, or part of a number.
+    Require the condition from its clause boundary through its final qualifier.
+    Never infer a missing condition or rewrite the model's answer.
+    """
+    quote, start, action_end, right = assertion
+    left = _request_start(body, start)
+    markers = _REQUEST_CONDITION.finditer(body, left, action_end)
+    first = next(markers, None)
+    if first is None:
+        return True
+    if inner is None:
+        return False
+    offset = right - len(quote)
+    begin, end = offset + inner[0], offset + inner[1]
+    if begin >= first.start() or end < first.end() or any(end < m.end() for m in markers):
+        return False
+    prefix = body[left:begin].rstrip()
+    if prefix and body[begin].isdigit() and re.search(r"\d[,，:：]$", prefix):
+        return False
+    return not prefix or bool(re.search(r"(?:[、,，:：]|もし|(?:さん|様|先生|師|医|員)(?:へ|宛))$", prefix))
 
 
 def _request_expression_covers(body, assertion, action, kind):
@@ -87,7 +143,7 @@ def _request_expression_covers(body, assertion, action, kind):
     if not isinstance(body, str) or not isinstance(action, str):
         return False
     start, end = assertion[1:3]
-    left = max(body.rfind(mark, 0, start) for mark in "。！？!?;；\n") + 1
+    left = _request_start(body, start)
     right = min((pos for mark in "。！？!?;；\n" if (pos := body.find(mark, end)) >= 0), default=len(body))
     sentence = body[left:right]
     markers = {
@@ -119,6 +175,8 @@ def _request_expression_covers(body, assertion, action, kind):
         preceding = clinical_values.request_action_key(between).rstrip("をの")
         if preceding.endswith(wanted) and preceding.count(wanted) == 1:
             return True
+        if kind == "request" and marker[0] in ("ください", "下さい") and preceding == wanted + "て":
+            return True  # 知らせてください may quote the action with or without the linking て.
         if kind == "question" and marker[0] == "できますか" and preceding == wanted + "は":
             return True
         if (kind == "question" and marker[0] in ("ですか", "でしょうか")

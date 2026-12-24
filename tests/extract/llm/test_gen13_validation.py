@@ -203,6 +203,10 @@ KEPT_MEDS = [
 ASKED = {"to": None, "kind": "request", "action": "残薬の確認"}
 
 CHANGED_REQUESTS = [
+    ("two competing addresses in the quote", "薬剤師さんへ：看護師さんへ残薬の確認をお願いします。", "残薬の確認",
+     None, {"to": "薬剤師"}, {**ASKED, "unverified": True}),
+    ("an explicit contact after the addressee", "薬剤師さんへ：看護師さんへ連絡をお願いします。", "連絡",
+     None, {"to": "薬剤師"}, {"to": "薬剤師", "kind": "request", "action": "連絡"}),
     *[("conflicting recipient " + mark, "薬剤師さんへ" + mark + "看護師さんへ残薬の確認をお願いします。", "残薬の確認",
        "看護師さんへ残薬の確認をお願いします", {"to": "薬剤師"}, {**ASKED, "unverified": True}) for mark in (": ", "、")],
     ("date as sender", "明日から: 残薬の確認をお願いします。", "残薬の確認", "残薬の確認をお願いします",
@@ -276,6 +280,74 @@ def test_what_is_left_of_a_claim(field, body, term, quote, claimed, left):
         again = extract_validation.validate(copy.deepcopy(_content(validated)), body)
         assert _content(again) == _content(validated)
         assert not any(again.get(counter) for counter in DROP_COUNTERS)
+
+
+@pytest.mark.parametrize(("prefix", "condition", "verified"), [
+    ("排尿がない場合は、", "排尿", False),
+    ("排尿がない場合は、", "ない場合", False),
+    ("排尿がない場合は、", "場合", False),
+    ("排尿がない場合は、", "排尿がない場合", True),
+    ("排尿がない場合、", None, False),
+    ("排尿がない場合、", "排尿がない場合", True),
+    ("排尿がない場合以外は、", "排尿がない場合", False),
+    ("排尿がない場合以外は、", "排尿がない場合以外", True),
+    ("排尿がない場合に限り、", "排尿がない場合", False),
+    ("熱が下がらなければ、", "熱が下がらなければ", True),
+    ("熱が下がらなければ、", "熱", False),
+    ("薬剤師さんへ：体温が38.0℃以上のときは、", "0℃以上のとき", False),
+    ("薬剤師さんへ：体温が38.0℃以上のときは、", "体温が38.0℃以上のとき", True),
+    ("水分量が1,000mL未満のときは、", "000mL未満のとき", False),
+    ("水分量が1,000mL未満のときは、", "水分量が1,000mL未満のとき", True),
+    ("発熱したら、息苦しい場合は、", "発熱したら", False),
+    ("発熱時は医師へ相談しました。", None, True),
+    ("次回訪問時に、", None, True),
+    ("本日10時、", None, True),
+])
+def test_request_condition_must_cover_the_original_qualifier_without_another_model_call(prefix, condition, verified):
+    import extract_quality
+    action = "看護師へ連絡をお願いします。"
+    body = prefix + action
+    raw = dict(kind="request", action="連絡", evidence=body if condition else action, condition=condition)
+    drops = {}
+    result = extract_validation.validate({"requests": [raw]}, body, drops)
+    item, = result["requests"]
+    assert item["action"] == "連絡" and item.get("condition") == condition
+    assert (not item.get("unverified")) is verified
+    assert not extract_quality.repair_drops(drops)
+    assert extract_validation.validate(copy.deepcopy(result), body) == result
+
+
+@pytest.mark.parametrize(("prefix", "action", "kind", "recipient", "condition", "verified"), [
+    ("医師へ質問です。", "合成薬は今週も継続でよろしい", "question", "医師", None, True),
+    ("医師へ質問です。", "合成薬は今週も継続でよろしい", "request", "医師", None, False),
+    ("医師へ質問です。", "合成薬は今週も継続でよろしい", "question", "看護師", None, False),
+    ("薬剤師へ：発熱したら、", "医師に提案", "request", "薬剤師", "発熱したら", True),
+    ("薬剤師へ：発熱したら、", "医師に提案", "request", "医師", "発熱したら", False),
+    ("薬剤師へ：発熱したら、", "母に提案", "request", "薬剤師", "発熱したら", False),
+    ("介護士へ：咳が続く場合、", "訪問看護へ電話で知らせ", "request", "介護士", "咳が続く場合", True),
+    ("介護士へ：咳が続く場合、", "訪問看護へ電話で知らせて", "request", "介護士", "咳が続く場合", True),
+    ("介護士へ：咳が続く場合、", "訪問看護へ電話で知らせ", "request", "訪問看護", "咳が続く場合", False),
+    ("介護士へ：咳が続く場合、", "訪問看護へ電話で知らせ", "request", "介護士", None, False),
+    ("医師へ：記録を確認してください。看護師へ：", "状況を報告", "request", "看護師", None, True),
+    ("医師へ：記録を確認してください。看護師へ：", "状況を報告", "request", "医師", None, False),
+])
+def test_the_address_belongs_to_the_request_not_the_contact_inside_it(
+        prefix, action, kind, recipient, condition, verified):
+    if action.endswith("よろしい"):
+        tail = "でしょうか。"
+    elif action.endswith(("知らせ", "知らせて")):
+        tail = "ください。" if action.endswith("て") else "てください。"
+    else:
+        tail = "してください。"
+    body = prefix + action + tail
+    for quote in {body, body.split("。")[-2]}:
+        raw = dict(action=action, evidence=quote, condition=condition, kind=kind, to=recipient)
+        result = extract_validation.validate({"requests": [raw]}, body)
+        item, = result["requests"]
+        assert (not item.get("unverified")) is verified
+        if verified:
+            assert (item["to"], item["action"], item.get("condition")) == (recipient, action, condition)
+            assert extract_validation.validate(copy.deepcopy(result), body) == result
 
 
 def test_repeated_lists_with_an_unknown_ending_are_not_evidence():

@@ -101,13 +101,15 @@ _MEASURED_PAST_MARK = re.compile(rf"(?:{PAST_MARK})(?!から|より)")
 
 _SENTENCE_PAST_LEAD = re.compile(rf"[ \t　]*(?:{PAST_MARK})(?!から|より)(?:は|に|の|も)?[、,]")
 
+CONDITION_TIME = (r"(?:場合|とき|(?<![0-9０-９一二三四五六七八九十])"
+                  r"(?<!採血)(?<!測定)(?<!検査)(?<!服用)(?<!投与)(?<!訪問)(?<!往診)時)")
+CONDITION_LINK = r"なら(?!ない|なく|なかった|れ|ず|ぬ)|たら(?!しい)|れば"
 _CONDITIONAL_MARK = re.compile(
     r"もし(?!ま(?:した|す|せん|しょう)|"
     r"て(?:いる|います|いない|いません|いた|いました|おり|おら|もら|下さい|ください|頂|いただ|ほしい|欲しい|くれ|しま|(?=$|[。！？!?、,\s]))|"
     r"た(?:い|が|こと|ため|為|ので|後|と(?:報告|連絡|記載)|(?=$|[。！？!?、,\s]))|"
     r"ない|なく(?!ても)|なかった|よう|ろ|もら(?:う|い|った)|らせ|らべ|っかり)|"
-    r"万一|万が一|(?:場合|とき|(?<![0-9０-９一二三四五六七八九十])(?<!採血)(?<!測定)(?<!検査)(?<!服用)(?<!投与)(?<!訪問)(?<!往診)時)(?:は|には|に)|"
-    r"なら(?!ない|なく|なかった|れ|ず|ぬ)|たら(?!しい)|れば")
+    rf"万一|万が一|{CONDITION_TIME}(?:は|には|に)|{CONDITION_LINK}")
 
 # A standing order's comparator on a number (SpO2 90%以下で酸素開始) is a threshold, not a reading;
 # 以下で推移/経過/安定 still reports the patient's own course. It conditions only its own clause

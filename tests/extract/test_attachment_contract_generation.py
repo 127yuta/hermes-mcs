@@ -114,7 +114,7 @@ REVIEWED = {
     # the person and period of a claim, and a denial is bound to the finding or medicine it is told of.
     # A function whose absence is the finding (食欲なし) is read from the word on its own, not from
     # the tail of another finding's name (血尿, 副反応).
-    'clinical_scope': '22c7de249a8c5ebbd0aa2c3949412776266bca5de5cb0a548ac83dd7ff415ee2',
+    'clinical_scope': '2f046dadb7298e3e0d31d5052adc411a1f319de882d9562caa77aeccc9e272d0',
     'clinical_urgency': '92c467dd6bd8045cee6511d94ab180db6a64e527b3a0ff3cab5633935bd18364',
     # Generation 13: the person of a page item can leave out a provider assignment or signature field.
     'clinical_values': '1dcae39a622ae76f2ddcb6225301247340114b6e9e5c15d136acc601870d697a',
@@ -125,10 +125,10 @@ REVIEWED = {
     # claim whose own wording does not settle them stays unconfirmed. A removed dose, frequency,
     # route, as-needed use or addressee is counted as a detail and no longer as an evidence drop.
     # A presence claimed where the next words deny the label stays unconfirmed whatever the label names.
-    'extract_evidence_checks': '3d748fc9bd9dc9ef6657b85fe6afefe1d00ed0dcd68892fdbd791fee9da5fc9f',
+    'extract_evidence_checks': '63be47d1f13498527f0d59e1c3c53c478a3e7e222b2366f1358c58fe92d53212',
     # Generation 13: a stop, wish or bar bound to a medicine leaves its use unconfirmed, and a request
     # reads its address line, also where that line ends its own sentence (薬剤師さんへ。).
-    'extract_field_validator': '04664577ce9d27926432a648519001ed9f96542a3e3f546a34ef8bcb27e4d39a',
+    'extract_field_validator': '30ace829dff6a78ccedea235893a3b36264c8641e440bd7e8e875507f7202d9e',
     # Engine and extract_quality count validation issues even without repair. Stored results and holds agree.
     # Only the order of fully cached local OCR repairs changes. Original order still determines
     # the merged result. Completed pages, paid responses and the held-post path stay current.
@@ -137,17 +137,18 @@ REVIEWED = {
     # checkpoint read again keeps the detail count it already carried.
     'extract_llm_engine': '9f82ce70606a24053b6f454b6fa6803b2844fc6921e9444bdf5abb2a16297900',
     # Generation 13: the prompt asks for the subject, status and negation of every medicine and symptom.
-    # A result that lost only descriptive attributes keeps the hint coverage it reached; the prompt
-    # heads are unchanged.
-    'extract_llm_prompts': '9443e6eb0344d3852c98acf8ce91e2683e9b6d3de4848f1d4700971bc0c9081b',
+    # Ask for the whole condition in a request's quote. If only descriptive attributes are lost,
+    # a stored result keeps its hint coverage.
+    'extract_llm_prompts': '990a433070f568ced8f332b1b8d55c42b3af5864c1e12625388a715459dac7ce',
     # Generation 13: a medicine name is also placed where a note writes its usage or action right after it.
     'extract_med_grounding': '88d054abbb61ed6d8b0efbc55b1876fbd64bc16250d41f429665e99006c59b9b',
     # Generation 13: drop_total adds the removed descriptive attributes, so the choice between a
     # first answer and its repair weighs the same removals as before.
     'extract_quality': 'fcdeedc094832e8d16f2a580b280e63479f48efaf54c583b1e499fdb6951ee7d',
     'extract_request_cues': 'cfd6e1ecd2c3b382a421c0c225e19f47f95b7ae36e6555ce9b4ef0d1d310b2de',
-    # Generation 13: the closing words of a request (お願いします) are no plan of the writer.
-    'extract_request_grounding': '6f21b6b0c2c8e93fb93c6048ccb5a2af810e9e895f4239358ff75719f04635d3',
+    # Generation 13: check the address, preceding condition and action separately.
+    # The closing words of a request (お願いします) are no plan of the writer.
+    'extract_request_grounding': 'b8f3741ac3de51ef1f50d47096c2a7aeb8b94e41220baaeb6174f84393dc44b2',
     'extract_rx_actions': '4480f27bfe02f745fa87e2fdf1f99417202233da83ec2ce37e8fa261c33f9196',
     # Generation 13: status, subject and negated are required for medicines, status and subject for symptoms.
     'extract_schema': 'a6d03fb03b769a394ec5ca48bbd804522b756e1c2da52b110ae692a6bdfb4efb',

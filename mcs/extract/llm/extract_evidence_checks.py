@@ -122,7 +122,7 @@ class EvidenceChecks:
             # A suffix inside a different object name is not the same request.
             for match in re.finditer(re.escape(wanted), source):
                 prefix = source[:match.start()]
-                if not prefix or re.search(r"へ$|に$|を$|から$|より$|[:：]$|なら$|たら$|場合は$|ときは$|れば$", prefix):
+                if not prefix or re.search(r"へ$|に$|を$|から$|より$|[:：]$|なら$|たら$|(?:場合|とき)は?$|れば$", prefix):
                     return True
                 if sender and re.search(re.escape(normalize(sender)) + r"(?:は|が)$", prefix):
                     return True
