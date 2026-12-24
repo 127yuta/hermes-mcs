@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "保存済み投稿クラウドワーカーの増員安定化と起動ログの短縮",
+  "summary": "保存済み投稿のクラウドワーカーを増員するときだけ直近5分の空きメモリ標本の最小値を使うことで、一時的な揺れによる起動直後の退役を減らします。あわせて cloud_worker_started の156ファイル分のダイジェスト辞書を1つのハッシュと件数へ短縮します。患者コンテキストのワーカーの補充速度・退役条件・ソース照合は変わりません。",
+  "upgrade": "追加操作は不要です。親と子のソース差分を確認したい場合は、同じログの extractor_started または git 差分を参照してください。",
+  "details": [
+    "cloud_backlog_pool.CloudBacklogPool._decide で、保存済み投稿ワーカー（context_only=False）の増員計算にのみ直近300秒のメモリ標本最小値を使うようにした（患者コンテキスト側は従来の1標本を維持）。",
+    "cloud_backlog.worker の cloud_worker_started イベントを source_digest（mcs_util.payload_hash）と source_count に短縮した。"
+  ],
+  "refs": [
+    "mcs/llm/cloud_backlog_pool.py",
+    "mcs/llm/cloud_backlog.py",
+    "docs/guides/CLOUD_LLM.md"
+  ],
+  "meaning_contract": "unchanged"
+}
