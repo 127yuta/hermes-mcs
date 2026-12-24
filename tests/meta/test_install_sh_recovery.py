@@ -44,6 +44,19 @@ def test_recovery_runtime_gate_fails_before_watchdog_installation(
         assert list(home.iterdir()) == []
 
 
+@pytest.mark.parametrize("brew", [True, False])
+def test_refused_recovery_python_names_a_remedy_that_can_run(tmp_path, brew):
+    """The remedy starts with Homebrew itself on a Mac without it. A rerun alone never replaces an
+    explicit selection, so the remedy also names the option and Homebrew's own path."""
+    _, _, _, env = _world(tmp_path, brew=brew)
+    env["STUB_RECOVERY_RUNTIME"] = "unsafe"
+    r = _run(env, None, "--mode", "standalone", "--no-llm")
+    assert r.returncode == 1, r.stdout + r.stderr
+    before, _, after = r.stderr.partition("brew install python@3.14")
+    assert ("Homebrew/install/HEAD/install.sh" in before) is not brew
+    assert '--recovery-python "$(brew --prefix)/opt/python@3.14/bin/python3.14"' in after
+
+
 def test_unsafe_recovery_probe_preserves_prior_tool_plist_and_receipt(tmp_path):
     home, hermes_home, stub_root, env = _world(tmp_path)
     recovery = home / ".mcs-recovery"

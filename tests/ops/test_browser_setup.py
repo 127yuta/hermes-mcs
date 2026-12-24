@@ -43,10 +43,12 @@ def test_live_session_finishes_without_asking(tmp_path, capsys):
     assert "ログインした状態を確認しました" in out and "mcs doctor" in out
 
 
-def test_waits_for_the_user_then_confirms(tmp_path):
+def test_waits_for_the_user_then_confirms(tmp_path, capsys):
     adapter = _Adapter("login_needed", "login_needed", "ok")
     result, asked = _run(tmp_path, adapter, ["", ""])
     assert result == 0 and len(asked) == 2 and len(adapter.calls) == 3
+    # a user already signed in must learn that the check itself failed, once per failed check
+    assert capsys.readouterr().out.count("ログインを確認できませんでした") == 1
 
 
 def test_quit_keeps_the_resume_command(tmp_path, capsys):

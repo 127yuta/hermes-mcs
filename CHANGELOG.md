@@ -164,6 +164,9 @@
 - **在宅台帳も更新前の状態に戻せるように変更**
   台帳の形式が変わる更新も、元の版へ戻せます。更新後に入力した記録は台帳から失われるため、件数と期間を示し、了承を得てから始めます。戻す直前の台帳は別に残ります。更新後に無効にしたログイン、パスキー、端末は、戻した後も無効のままです。更新前から登録されている職員の在籍と管理者の権限も、更新後の状態を保ちます。更新後に登録した職員は、退職した扱いで氏名だけが残ります。もう一度職員として登録してください。更新中は、更新が確定するまで常駐のケアボードが止まります。
 
+- **導入の案内をケアボードとSlackの推奨にそろえる**
+  導入の選択画面と初期設定で、このMacで動くケアボード（MCS単独）を推奨と表示します。外部チャットはSlackを推奨し、DiscordとLINE WORKSは非推奨です。Hermes Agentとの連携は、導入済みの方が続けるための選択肢です。既存の接続と設定は変わりません。
+
 - **新しい版の確認を、設定していない導入先でも開始**
   設定を書いていない導入先でも、毎朝GitHubへ接続して新しい版を確かめ、あれば知らせます。自動では適用しません。`update.mode=off` と書いてある導入先は、これまでどおり確認しません。
 
@@ -225,6 +228,15 @@
 - **更新の確認中に内容が変わったときは再確認を案内**
   更新先や、元の版に戻すと失われる記録の件数が変わったときは、「戻って直す」から最新の内容を確認できます。申請の受付後に通信が途切れても、同じ申請を重ねて送らずに結果を確認します。
 
+- **新しいMacへの導入が途中で止まる問題を修正**
+  メモリ32GB以上のMacの多くで、対応版の llama.cpp が入っていても古い版と判定し、導入が止まっていました（v1.3.5〜v1.5.1）。python.org 版の Python が先に見つかるMacや、導入の途中で再起動したMacも、導入を完了できます。コマンドだけ（`brew install tailscale`）で入れた Tailscale でも、固定URLを使えます。
+
+- **導入後の確認で、初回収集の状態を誤って判定する問題を修正**
+  MCSへログインする前は、「要修正」ではなく「初回収集の完了待ち」と表示します。一度も収集していないときは「正常」にしません。直前の未読取得で取得しきれなかった理由は、`mcs doctor` と異常通知にも表示します。
+
+- **Slackのチャンネル準備で止まっても、設定を直してやり直せるように修正**
+  止まった理由ごとに、次に実行するコマンドを表示します。作成済みのチャンネルを二重に作ることはありません。
+
 - **新しいMacで導入が止まったときの案内を修正**
   一時フォルダから導入を再開するときは、fishでも案内の1行をそのまま実行できます。確認だけを指定した場合は導入に進みません。相対パスで指定した保存先も変わりません。導入直後は、端末で `mcs` が見つからない場合でも使える診断コマンドを表示します。
 
@@ -256,6 +268,10 @@
 - 更新計画が `reinstall` の場合、復旧機能を省く設定がなければ、再導入で復旧ツールも更新されます。次の項目の手動での再実行は、更新計画が `apply` で復旧ツールを別途更新する場合に限ります。以前の導入で `--no-recovery` を指定した場合は、手引きで設定を確認してください。
 
 - 復旧ツールが変わります。適用後に `install.sh` を、前回省略した項目の指定と `--no-services` を付けて再実行してください（指定の確かめ方は[更新の手引き](https://github.com/yusuketakuma/hermes-mcs/blob/v1.5.2/docs/guides/UPGRADE_AGENT.md)のとおり）。再実行するまで、在宅台帳を一緒に戻すロールバックは始められません。
+
+- 導入済みのMacでは、初回導入の修正に伴う操作は不要です。v1.5.1以前の新規導入が「Qwen4 には llama.cpp 1.1.1 以降が必要です」で止まったMacは、同じ導入コマンドに `--no-llm` を付けて再実行すると、ローカルAI以外の導入を完了できます。この版へ更新した後に `--no-llm` なしで `./install.sh` を再実行すると、ローカルAIも入ります。
+
+- 直前の未読取得で取得しきれなかった理由は、異常通知をすぐ送るか、続くまで待つかの判定にも使います。収集と既読化の動作は変わりません。
 
 - ケアボードから更新するには、開発者の登録が必要です。Macの端末で `mcs update developers` を使います。手順は[ケアボードの手引き](https://github.com/yusuketakuma/hermes-mcs/blob/v1.5.2/docs/guides/LOCAL_CHAT.md)にあります。
 
@@ -1043,17 +1059,60 @@
 - install.sh の導入前の確認: Tailscale が未導入のとき、導入時に管理者パスワードを求められることを表示する。端末のない実行では、先に本人がターミナルで brew install --cask tailscale-app を実行する対処を表示する。
 - Tailscale の導入に失敗したときの表示に、同じ対処を加えた。設定を作る前に止まるため、対処後に同じコマンドを再実行すると続きから進む。
 - 既存のMCSの処理や登録を検出したとき、確認する場所（~/Library/LaunchAgents、launchctl list、Hermes の定期ジョブ、実行中の処理）を表示する。install.sh と同じコマンド行にMCSのコマンドをつなげると、その行自体が実行中の処理として検出されることも表示する。
-- 競合の有無を確認できなかったとき、MCS単独接続で Hermes のフォルダーが残っている場合はその場所を示し、取得できなかった一覧（ps・launchctl list・hermes cron list）を表示する。
+- 競合の有無を確認できなかったときは、考えられる原因（ps・launchctl list・hermes cron list の一覧を取得できないなど）を表示する。MCS単独接続で Hermes のフォルダーが残っている場合は、その場所も表示する。
 - Hermes 連携で、実行できない既存の Hermes 実行環境を置き換える前に行う同じ確認で止まったときも、確認する場所を表示する。競合の有無を確認できなかった場合は、使っていない Hermes の取得済みフォルダー（hermes-agent）を別の場所へ移すと再実行で取得し直すことを表示する。
 - 「初期設定で用意するもの」の案内を実装に合わせた。MCSのパスワードは、初期設定の非表示の入力欄と専用Chromeのログイン画面の両方で本人が入力する。
 - ローカルAIの起動を確認できずに止まったとき、待った秒数、ログの場所（data/mcs.log）、待つ秒数を指定する方法（MCS_INSTALL_LLM_WAIT_SECONDS）を表示する。
 - 初回導入が終わる前に別の版から scripts/install_local.py を実行すると、導入先の版を使うコマンドを表示し、何も変更せず終了コード2で止まります。表示するコマンドは --dry-run、--check-only、--preflight の指定を保ちます。Hermesの保存先を相対パスで指定した場合も、通常の導入と同じ場所を使います。
 - scripts/install_local.py: 履歴を省いて取得した clone（--depth 1）どうしを、同じリモートから取得していれば同じプロジェクトと判定する。これまでは別のプロジェクトと表示していた。
 - scripts/install_local.py: Ctrl-C で中断したとき、install.sh が再開方法を表示して終わるまで待つ。
-- 導入後の修正依頼（agent-repair-brief.md）には、失敗の理由と、PATH の設定前でも使えるコマンドを載せます。設定確認は ~/.local/bin/mcs setup check --require-accounts --offline、診断は ~/.local/bin/mcs doctor --probe services --probe data です。初回収集の待機時間が過ぎたときは、専用Chromeのログインを確認する ~/.local/bin/mcs setup browser を案内します。合否の条件は変わりません。
+- 導入後の修正依頼（agent-repair-brief.md）には、失敗の理由と、PATH の設定前でも使えるコマンドを載せます。設定確認は ~/.local/bin/mcs setup check --require-accounts --offline、診断は ~/.local/bin/mcs doctor --probe services --probe data です。初回収集の待機時間が過ぎたときは、専用Chromeのログインを確認する ~/.local/bin/mcs setup browser を案内します。
 - 独立動作で --no-llm を選んだ環境では、ローカルAIの常駐設定が無い注意が出なくなるため、ほかに注意が無ければ導入後の確認が正常終了する。
 - 既定の配置（ソースフォルダーが ~/.mcs）で、ローカルAIのモデル置き場 models/ が git の未追跡ファイルとして表示されないようにした。
 - 根拠: install.sh、deployment/install/runtime.sh、scripts/install_local.py、mcs/ops/setup/postinstall_watch.py、mcs/ops/services/service_runtime_gate.py、.gitignore
+
+#### Qwen4 を自動で選ぶMacで、新規導入が必ず止まる不具合を修正
+
+- 版は標準エラーに表示されるため、標準出力と両方を読みます。1.1.1 より前の版と、版を読み取れない独自ビルドの扱いは変わりません。
+- 根拠: install.sh
+
+#### python.org や pyenv の Python があるMacでも、導入を完了できるように修正
+
+- Homebrew の python@3.14 の本体も候補に加えました。python.org 版や pyenv が python3.14 の名前を使っていても見つかります。条件を満たすものがなければ、これまでどおり最初の候補を使います。
+- 復旧用の Python が条件を満たさずに止まるときに、対処の手順を表示します。止める条件は変わりません。
+- 根拠: install.sh
+
+#### 導入の途中で止まったMacを、続きから完了できるように修正
+
+- 設定フォルダーのディスク番号（st_dev）は再起動などで変わるため、番号だけの違いは同じフォルダーとして扱います。inode・所有者・権限の照合は変わりません。
+- scripts/install_local.py は、取得元と版が違う途中の導入を見つけると、何も変更せず終了コード2で止まります。同じ版なら続きから進みます。
+- 根拠: mcs/ops/install_options.py、scripts/install_local.py
+
+#### 導入後の確認で、初回収集の状態を誤って判定する問題を修正
+
+- 完了待ちとするのは、一度も収集に成功しておらず、エラーがないか、ログイン切れ（session_expired）と専用Chromeの未起動（bootstrap_error）だけの場合です。通信の失敗と、別のアカウントでのログインは、これまでどおり要修正です。
+- data/health.json に unread_errors（直前の未読取得のエラーの符号）を加えました。overall と errors の内容は変わりません。
+- 専用Chromeのログインを確認できなかったときと中止したときに、次の操作を表示します。
+- 根拠: mcs/ops/setup/postinstall_watch.py、mcs/ingest/health_report.py、mcs/ops/setup/browser_setup.py
+
+#### Slackのチャンネル準備で止まったあと、設定を直してやり直せるように修正
+
+- mcs setup slack-channels --discard-hold で退避できる記録に、作成したチャンネルが設定に使われないまま残ったものを加えました。人の確認・理由・承認の記録が必要なことと、使用中のチャンネルの記録は退避できないことは変わりません。設定の保存中に記録が退避された場合は、準備を完了とせずに止まります。
+- チャンネルを作る前に、操作を許可するユーザーIDがあるかを users.info で最大5秒確認し、存在しないIDがあれば作らずに止まります。確認できない場合は、これまでどおり招待の結果で判断します。
+- 設定を保存したあとに止まった場合も、続きから進みます。作成済みのチャンネルは記録したIDを使い続けるため、二重には作りません。
+- 根拠: mcs/ops/setup/slack_channel_setup.py、mcs/ops/setup/slack_summary_channel.py、adapters/slack/provision.py、adapters/slack/standalone.py、mcs/ops/mcs_setup.py
+
+#### Homebrew の formula で入れた Tailscale でも、固定URLを使えるように修正
+
+- PATH と Tailscale.app に見つからないときだけ、/opt/homebrew/bin と /usr/local/bin を順に確認します。
+- 根拠: mcs/ops/setup/remote_access_setup.py
+
+#### 導入と初期設定の案内を、ケアボードとSlackの推奨にそろえる
+
+- 導入前の確認の「対処:」で、コマンドの後ろに付けていた説明を「要対処」の行へ移しました。macOS 標準の zsh は、貼り付けたコマンドに続く # の説明を引数として扱うためです。
+- --no-* の指定が次回に引き継がれないことを、install.sh の --help と固定URLの選択画面に加えました。
+- APIキーの入力を中断したとき、医薬品辞書を登録するとき、固定URLを使わないときの案内を、そのまま実行できるコマンドに直しました。承認の質問では、伏せているMCSのログインIDを表示しません。
+- 根拠: install.sh、deployment/install/runtime.sh、mcs/ops/mcs_setup.py、mcs/ops/setup/setup_wizard.py、mcs/ops/mcs_drug.py、mcs/ops/mcs_local_chat.py
 
 #### 意味解析の全件再解析が止まっている理由を health に表示
 

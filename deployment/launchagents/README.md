@@ -52,7 +52,7 @@ wrapperスクリプトの正本は `deployment/scripts/`（`__PYTHON__`/`__REPO_
 
 ## セットアップ
 
-**自動化（推奨）**: `~/.hermes/hermes-agent/venv/bin/python mcs/ops/mcs_setup.py services` が下記の
+**Hermes連携での自動設定**: `~/.hermes/hermes-agent/venv/bin/python mcs/ops/mcs_setup.py services` が下記の
 手順をすべて実行する（冪等・`--dry-run` で確認可）。launchd 7件（`sdc.enabled=false` なら6件）の
 bootstrap と hermes cron 8件の登録は既存分をスキップする。plist 本文・
 cron スケジュールの差分は reconcile する（loaded でも内容が違えば

@@ -1488,7 +1488,7 @@ if [ "$WITH_TAILSCALE" -eq 1 ]; then
     printf '  管理者はケアボードを使う職員や共用PCを登録する人です。\n'
 fi
 printf '  初めての方は「必要な項目だけ設定する」を選んでください。\n'
-printf '  Slack・Discord・LINE WORKSへの通知は任意です。後から追加できます。\n'
+printf '  外部チャットへの通知は任意です。後から追加できます（新しく使う場合の推奨はSlackです）。\n'
 fi
 if [ "$SKIP_SERVICES" -eq 1 ]; then
     printf '\n--no-services のため、サービスを起動する初期設定は後で行います。\n'

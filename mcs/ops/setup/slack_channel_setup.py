@@ -12,9 +12,13 @@ import uuid
 
 import config_edit
 import safe_io
-from mcs_util import payload_hash
+from mcs_util import load_config_checked, payload_hash
 
 _ID = re.compile(r'[A-Z][A-Z0-9]{8,}')
+# A check that stopped at a read of the connection, the channel or its members. An explicit rerun reads
+# again: a created channel keeps its recorded ID, so no second create is sent.
+REREADABLE = ('slack_setup_identity_unverified', 'slack_setup_operators_required',
+              'slack_setup_channel_unverified', 'slack_setup_members_unverified')
 
 
 def _root(root):
@@ -185,6 +189,46 @@ def _legacy_plan_match(planned, desired, cfg):
     return True
 
 
+def _unsent(state) -> bool:
+    """Whether nothing was asked of Slack for this intent except reads: no create and no invite.
+
+    The Slack owner marks a role record before each write, under this file's lock
+    (adapters.slack.provision), so untouched records prove it. A verified record
+    without a receipt is an existing channel that was only read."""
+    return state['state'] not in ('verified', 'applied') and all(
+        record['state'] in ('pending', 'existing')
+        or record['state'] == 'verified' and record.get('create_receipt') is None
+        for record in state['roles'].values())
+
+
+def _in_use(root, state) -> bool:
+    """Whether config.json already sends to a channel this verified intent created: the setup stopped
+    between its save and the note of it.
+
+    The same settings then finish it (prepare), and Hermes needs the record: it names the profile whose
+    bot is in the channel. Settings that cannot be read may name the channel."""
+    if state['state'] != 'verified' or 'candidate_hash' not in state:
+        return False
+    cfg = load_config_checked(str(_root(root) / 'config.json'), missing_ok=True, wait=False)
+    if cfg is None:
+        return True
+    notify = cfg.get('notify')
+    scope = notify.get('slack') if isinstance(notify, dict) else None
+    card = scope.get('channel_id') if isinstance(scope, dict) else None
+    routes = (cfg.get('notify_target'), cfg.get('notify_system_target'), f'slack:{card}')
+    return any(record.get('create_receipt') and 'slack:' + record['id'] in routes
+               for record in state['roles'].values())
+
+
+def _discardable(root, state) -> bool:
+    """Whether only a human can move this record out of another setup's way: Slack was asked for a
+    channel, and the settings do not use the answer yet.
+
+    A record that sent nothing is replaced by the next setup; an applied one names the channels in use."""
+    return (state is not None and state['state'] != 'applied' and not _unsent(state)
+            and not _in_use(root, state))
+
+
 def _rebase_allowed(state, desired, cfg):
     """A scope-blocked intent may rebind only to a verifiably identical request.
 
@@ -271,7 +315,8 @@ def _set_aside(current, kept):
 
 
 def discard_hold_tx(db, req, filesystem_changes):
-    """Human-approved discard of a blocked/unknown channel intent (IA-033).
+    """Human-approved discard of a channel intent that holds the setup (IA-033): blocked, unknown, or
+    with channels the settings never came to use.
 
     Bound to the hold's request_id. The record is kept beside the live path as
     evidence, never deleted; a later setup plans afresh, and Slack's unique
@@ -292,7 +337,7 @@ def discard_hold_tx(db, req, filesystem_changes):
         return 'slack_setup_hold_missing', {}
     if state['request_id'] != req['request_id']:
         return 'slack_setup_hold_changed', {}
-    if state['state'] not in ('blocked', 'unknown'):
+    if state['state'] not in ('blocked', 'unknown') and not _discardable(root, state):
         return 'slack_setup_not_held', {}
     kept = live.with_name('slack-channel-setup.discarded-' + state['request_id'] + '.json')
     if os.path.lexists(kept):
@@ -423,8 +468,7 @@ def _applied_channels_match(cfg, state):
     desired = plan(cfg)
     planned = state.get('plan') or {}
     return (desired is not None
-            and _plan_surfaces(planned).get('card') is True
-            and desired['surfaces']['card'] is True
+            and _plan_surfaces(planned).get('card') == desired['surfaces']['card']
             and all(planned.get(key) == desired.get(key)
                     for key in ('binding', 'users', 'runtime_mode')))
 
@@ -432,7 +476,7 @@ def _applied_channels_match(cfg, state):
 def _standalone_flags_pending(state):
     return (isinstance(state, dict) and state.get('state') == 'applied'
             and state.get('plan', {}).get('runtime_mode') == 'standalone'
-            and surfaces_card(state) and state.get('flags_ready') is not True)
+            and state.get('flags_ready') is not True)
 
 
 def _flags_migration_pending(cfg, state):
@@ -529,13 +573,22 @@ def prepare(root, cfg, *, users=None):
         if _flags_migration_pending(cfg, state):
             return None
         key = payload_hash(desired)
+        if state and _unsent(state) and (state['state'] != 'pending' or state['plan_hash'] != key
+                                         and not _legacy_plan_match(state['plan'], desired, cfg)):
+            # Nothing was sent, so nothing can be repeated: ask again for what the settings say now.
+            # The first setup stores this record before it asks for the tokens, and an answer corrected
+            # after that (or a dictionary dated another day) must not hold it for good.
+            state = None
         if state:
-            if state.get('state') == 'verified' and state.get('candidate_hash') == payload_hash(cfg):
-                state.update(state='applied', applied_hash=state['candidate_hash'])
-                if state['plan']['runtime_mode'] == 'hermes' and surfaces_card(state):
-                    state['worker_ready'] = False
-                save(root, state)
-                return None
+            if state.get('state') == 'verified' and 'candidate_hash' in state:
+                # The note of a save that went through. Standalone also takes it after unrelated edits,
+                # as it does once the note is there (finish_runtime).
+                saved = {**state, 'state': 'applied', 'applied_hash': state['candidate_hash']}
+                if saved['applied_hash'] == payload_hash(cfg) or _flags_migration_pending(cfg, saved):
+                    if state['plan']['runtime_mode'] == 'hermes' and surfaces_card(state):
+                        saved['worker_ready'] = False
+                    save(root, saved)
+                    return None
             if state.get('state') == 'applied' and state.get('applied_hash') == payload_hash(cfg):
                 return None
             if state.get('plan_hash') != key:
@@ -581,6 +634,12 @@ def candidate(root, cfg):
     return result
 
 
+def _raise_if_held(state):
+    """Stop with the reason the Slack owner recorded, not with a later step's code."""
+    if state and state.get('state') in ('blocked', 'unknown'):
+        raise ValueError(state.get('reason') or 'slack_setup_unverified')
+
+
 def run_setup(root, cfg, args):
     """Complete an explicit setup request before the caller's final config CAS."""
     import time
@@ -612,18 +671,18 @@ def run_setup(root, cfg, args):
         state = read(root)
         if state is None:
             raise ValueError('slack_setup_existing_intent_conflict')
-        if state and state['state'] == 'blocked' and state.get('reason') == 'slack_setup_scope_required':
+        if state['state'] == 'blocked':
             rejected = [record for record in state['roles'].values()
-                        if record['state'] == 'blocked' and not record['id']
+                        if state.get('reason') == 'slack_setup_scope_required'
+                        and record['state'] == 'blocked' and not record['id']
                         and record.get('create_error') == 'missing_scope']
-            if rejected:
+            if rejected or state.get('reason') in REREADABLE:
                 for record in rejected:
                     record['state'] = 'pending'
                     record.pop('create_error', None)
                 state.update(state='pending', reason=None)
                 save(root, state)
-    if state['state'] in ('blocked', 'unknown'):
-        raise ValueError(state.get('reason') or 'slack_setup_unverified')
+    _raise_if_held(state)
     if state.get('state') in ('verified', 'applied'):
         return candidate(root, cfg)
     if (state['plan']['runtime_mode'] == 'hermes'
@@ -640,6 +699,7 @@ def run_setup(root, cfg, args):
     if state['plan']['runtime_mode'] == 'standalone':
         from adapters.slack.standalone import setup_channels
         setup_channels(root, binding)
+        _raise_if_held(read(root))
     else:
         exe = mcs_util.hermes_exe(cfg)
         result = service_management.hermes_cli(exe, binding['profile'], 'gateway', 'status')
@@ -654,8 +714,7 @@ def run_setup(root, cfg, args):
             current = read(root)
             if current and current.get('state') == 'verified':
                 break
-            if current and current.get('state') in ('blocked', 'unknown'):
-                raise ValueError(current.get('reason') or 'slack_setup_unverified')
+            _raise_if_held(current)
             time.sleep(0.25)
         else:
             raise ValueError('slack_setup_receipt_pending')
@@ -682,34 +741,150 @@ def preflight_errors(cfg):
     return errors, warnings
 
 
-def report_problem(error):
-    code = str(error)
-    known = {'slack_setup_identity_required', 'slack_setup_identity_invalid',
-             'slack_setup_operators_required', 'slack_setup_patient_channel_invalid',
-             'slack_setup_existing_intent_conflict', 'slack_setup_scope_required',
-             'slack_setup_name_conflict', 'slack_setup_create_unverified',
-             'slack_setup_channel_unverified', 'slack_setup_members_unverified',
-             'slack_setup_invite_unverified', 'slack_setup_gateway_unavailable',
-             'slack_setup_receipt_pending', 'slack_setup_credentials_or_scope_required',
-             'slack_setup_profile_conflict', 'slack_setup_binding_mismatch',
-             'slack_setup_not_ready_or_config_changed', 'slack_setup_worker_pending'}
-    if code not in known:
-        code = 'slack_setup_unverified'
+def unsaved_request(root) -> bool:
+    """Whether a channel request is unfinished on record. For a config that asks for no channel, it means
+    that `mcs setup` stopped before its save. An unreadable record counts as none: it must not stop a
+    setup without Slack."""
+    import slack_summary_channel
+    for record in (read, slack_summary_channel.read):
+        try:
+            state = record(root)
+        except (OSError, ValueError, RecursionError):
+            continue
+        if state is not None and state['state'] != 'applied':
+            return True
+    return False
+
+
+_MISMATCH = 'アプリID・ワークスペースIDとトークンの組合せが一致しません。IDが違う場合は、やり直すときに入力し直してください。'
+_TOKENS_AGAIN = '~/.mcs/.env からSlackのトークン2行（xoxb-・xapp-で始まる値）を削除すると、やり直すときに入力できます。'
+_TOKENS_REGISTERED = '管理担当者に相談してください（登録済みのトークンは初期設定では差し替えられません）。'
+_CONNECTION = ('Slack接続の準備または設定反映が完了していません。トークン・操作許可ユーザーID・対象プロジェクト設定と、'
+               '常駐接続サービスの稼働（mcs setup check）を確認してください。')
+_NO_ANSWER = 'Slackの応答を確認できませんでした。インターネット接続を確認し、時間をおいてください。'
+_IDS = 'SlackのアプリID（Aで始まるID）とワークスペースID（Tで始まるID）を確認してください。'
+_CHANNEL = ('チャンネルの状態を確認できませんでした。Slackアプリにgroups:read（公開チャンネルはchannels:read）が'
+            '許可されていること、チャンネルにアプリが参加していること、アーカイブや外部共有をしていないことを確認してください。')
+_CHANNELS_IN_USE = ('前回作ったチャンネルを使用中のため、新しく作成しません。前回の送り先に戻すか、'
+                    'Slackで作ったチャンネルにアプリを招待し、そのチャンネルIDを指定してください。')
+_UNFINISHED = ('前回の準備が終わっていません。設定を変える前に、前回の設定のまま '
+               '~/.local/bin/mcs setup slack-channels を実行してください。')
+# What the operator does for a stop. None: the code is shown as it is, and says enough on its own.
+_ADVICE = {
+    'slack_setup_scope_required': 'Slackアプリにgroups:write・groups:readを許可して再インストールし、設定を確認してください。',
+    'slack_setup_worker_pending': _CONNECTION,
+    'slack_setup_not_ready_or_config_changed': _CONNECTION,
+    'slack_setup_identity_unverified': _MISMATCH,
+    'slack_identity_unverified': _MISMATCH,
+    'credentials_missing': 'Slackのトークンが足りません。' + _TOKENS_AGAIN,
+    'slack_identity_unreachable': _NO_ANSWER,
+    'slack_setup_deadline': _NO_ANSWER,
+    'slack_setup_response_unknown': _NO_ANSWER,
+    'slack_setup_identity_required': _IDS,
+    'slack_setup_identity_invalid': _IDS,
+    'slack_setup_operators_required':
+        '操作を許可するSlackユーザーID（Uで始まるID）を確認してください。'
+        'IDは、Slackで本人のプロフィールを開き、⋮ の「メンバーIDをコピー」で取得できます。',
+    'slack_setup_channel_unverified': _CHANNEL,
+    'slack_setup_members_unverified': _CHANNEL,
+    'slack_setup_existing_intent_conflict':
+        '前回の準備の記録と今回の設定が一致しません。前回と同じ設定でやり直すか、記録を退避してください。',
+    'slack_setup_binding_mismatch':
+        '指定したHermesの設定名が、Slackの接続に使う設定名（notify.slack.profile）と一致しません。'
+        '同じ設定名を指定してください。',
+    'slack_setup_patient_channel_invalid': None, 'slack_setup_credentials_or_scope_required': None,
+    'slack_setup_profile_conflict': None, 'slack_setup_gateway_unavailable': None,
+    'slack_setup_receipt_pending': None, 'slack_setup_unverified': None,
+    'slack_setup_create_unverified': None, 'slack_setup_name_conflict': None,
+    'slack_setup_invite_unverified': None}
+# A rerun alone cannot go on: what Slack did is unknown, or the record belongs to other settings.
+_HELD = frozenset({'slack_setup_create_unverified', 'slack_setup_unverified', 'slack_setup_name_conflict',
+                   'slack_setup_invite_unverified', 'slack_setup_existing_intent_conflict',
+                   'slack_setup_response_unknown'})
+# The answer to correct is one that only `mcs setup` asks for; `mcs setup slack-channels` asks nothing.
+_ASKED_BY_SETUP = frozenset({'slack_identity_unverified', 'slack_setup_identity_unverified', 'credentials_missing',
+                             'slack_setup_credentials_or_scope_required', 'slack_setup_identity_required',
+                             'slack_setup_identity_invalid', 'slack_setup_operators_required',
+                             'slack_setup_patient_channel_invalid'})
+
+
+def _stop(error, root, summary):
+    """``(code, advice, held)`` of a stop; ``held`` when a human has to look at Slack before a rerun.
+
+    With ``root``, the record itself says whether there is anything to set aside: a stop before the
+    first request is only asked again, and channels in use are kept."""
+    code = 'slack_setup_response_unknown' if isinstance(error, TimeoutError) else str(error)
+    code = code if code in _ADVICE else 'slack_setup_unverified'
+    if code not in _HELD or root is None or summary:
+        return code, _ADVICE[code], code in _HELD
+    try:
+        state = read(root)
+    except (OSError, ValueError, RecursionError):
+        return code, _ADVICE[code], True
+    held = _discardable(root, state)
+    if code != 'slack_setup_existing_intent_conflict':
+        # Slack confirmed all of a verified record: the same command goes on from it.
+        return code, _ADVICE[code], held and state['state'] != 'verified'
+    if held:
+        return code, _ADVICE[code], True
+    if state is None or state['state'] not in ('verified', 'applied'):
+        return code, None, False
+    return code, _CHANNELS_IN_USE if _post_complete(state) else _UNFINISHED, False
+
+
+def _token_steps(root):
+    """How another token can be entered: setup asks for one only until the connection has stored it."""
+    from mcs_standalone.config import credentials_path
+    stored = root is not None and os.path.lexists(credentials_path(root, 'slack'))
+    return _TOKENS_REGISTERED if stored else _TOKENS_AGAIN
+
+
+def report_problem(error, *, root=None, saved=True, summary=False):
+    """Say why the channel setup stopped and what to do next.
+
+    ``root``: the install, whose record and registered tokens decide which of the steps can work.
+    ``saved=False``: the answers of `mcs setup` are not in config.json yet, so
+    only that command can ask for them again. ``summary``: the まとめ配信
+    channel stopped; its record has no discard, its target takes any channel ID."""
+    import slack_summary_channel
+    code, advice, held = _stop(error, root, summary)
     print('Slackのチャンネル準備は未完了です（' + code + '）。既存の患者情報先は保持しています。')
-    if code == 'slack_setup_scope_required':
-        print('Slackアプリにgroups:write・groups:readを許可して再インストールし、設定を確認してください。')
-    elif code in ('slack_setup_worker_pending', 'slack_setup_not_ready_or_config_changed'):
-        print('Slack接続の準備または設定反映が完了していません。トークン・操作許可ユーザーID・対象プロジェクト設定と、'
-              '常駐接続サービスの稼働（mcs setup check）を確認してから mcs setup slack-channels を再実行してください。')
-    elif code in ('slack_setup_create_unverified', 'slack_setup_unverified', 'slack_setup_name_conflict'):
-        print('作成結果を確認できないときは、作成を繰り返さず、まずSlackで同名のチャンネルがあるか確認してください。')
-        print('保留中の準備記録を退避する場合だけ、次の手順を使います。記録は削除しません。')
-        print('REQUEST_ID を data/slack-channel-setup.json の request_id に置き換えてください。')
-        print("末尾の '' の間に、秘密や個人情報を含まない退避理由を入れます。")
+    if advice:
+        print(advice)
+    if code == 'slack_identity_unverified':
+        print('トークンが違う場合は、' + _token_steps(root))
+    if held and summary:
+        print(f'Slackの #{slack_summary_channel.NAME}（なければ作成してアプリを招待）のIDを、まとめ配信の送り先'
+              '（periodic_summary.target）に slack:<チャンネルID> の形で指定してください。')
+    elif held:
+        print('1. Slackに同名のチャンネル（#mcs・#mcslog）があるか確認します。')
+        print('2. 前回の記録を退避します（記録は削除しません）。REQUEST_ID は data/slack-channel-setup.json の'
+              " request_id に置き換え、'' の間に理由（秘密や個人情報は不可）を入れます。")
         print("  mcs setup slack-channels --discard-hold --request-id REQUEST_ID --confirm-human --reason ''")
-    elif code == 'slack_setup_binding_mismatch':
-        print('指定したHermesの設定名が、Slackの接続に使う設定名（notify.slack.profile）と一致しません。'
-              '同じ設定名を指定して再実行してください。')
+    if not saved:
+        print(('3. ' if held and not summary else '条件を直してから、')
+              + '~/.local/bin/mcs setup をもう一度実行してください（今回の設定はまだ保存していません）。')
+    elif not held:
+        asked = code in _ASKED_BY_SETUP or advice == _CHANNELS_IN_USE
+        print('条件を直してから、' + ('~/.local/bin/mcs setup' if asked else 'mcs setup slack-channels')
+              + ' をもう一度実行してください。')
+    return 1
+
+
+# Why the approval of a discard could not be recorded (locked_command); the record was not moved.
+_DISCARD_STOPS = {
+    'ledger_unavailable':
+        '承認を記録する台帳（data/ledger.db）がまだありません。最初の定期収集（10分ごと）が作ります'
+        '（常駐サービスが未登録なら、先に ~/.local/bin/mcs setup services を実行）。',
+    'update_in_progress': '更新中か、起動後にプログラムが変わりました。更新の完了を確認してください。',
+    'restore_in_progress': '復元に伴い保存が止まっています。復元の状態を確認してください。'}
+
+
+def report_discard_stop(error):
+    """Say why a confirmed discard did not start and when the same command can."""
+    print('準備記録は退避していません。'
+          + _DISCARD_STOPS.get(str(error), '保存先（~/.mcs/data）の状態を確認してください。'))
+    print('そのあと、同じコマンドをもう一度実行してください。')
     return 1
 
 
@@ -739,8 +914,8 @@ def applied(root, previous, saved):
         state = read(root)
         if _config_publication_noop(previous, saved, state):
             return
-        if state is None:
-            return
+        if state is None:       # sealed for this save, and set aside before it ended
+            raise ValueError('slack_setup_saved_config_mismatch')
         if state.get('state') == 'applied':
             if state.get('applied_hash') != payload_hash(saved):
                 raise ValueError('slack_setup_saved_config_mismatch')
@@ -800,30 +975,17 @@ def finish_runtime(root, cfg, args):
     import notify_spool
     import setup_integration
     state = read(root)
-    if state is None or state.get('state') != 'applied':
-        return
-    if not surfaces_card(state):
-        # Text-only setups own no card worker: the applied CAS plus the
-        # published flags are the whole postphase. flags_ready is recorded
-        # only after publish_flags so a crash before it resumes here and a
-        # crash after it converges without another external call.
-        if state.get('flags_ready') is True:
-            return
-        if state.get('applied_hash') != payload_hash(cfg):
-            raise ValueError('slack_setup_not_ready_or_config_changed')
-        _publish_flags_ready(root, cfg, state)
-        return
-    if _post_complete(state):
+    if state is None or state.get('state') != 'applied' or _post_complete(state):
         return
     standalone = state['plan']['runtime_mode'] == 'standalone'
     if state.get('applied_hash') != payload_hash(cfg) and not (
             standalone and _applied_channels_match(cfg, state)):
         raise ValueError('slack_setup_not_ready_or_config_changed')
-    if standalone:
-        # The standalone host owns its connector and restarts when the saved
-        # config changes; there is no Hermes card worker to rewire. The route
-        # flags are still the worker-visible publication and must be durable
-        # before this setup is treated as converged.
+    if standalone or not surfaces_card(state):
+        # No Hermes card worker to rewire: text-only setups own none, and the
+        # standalone host restarts its connector when the saved config changes.
+        # The published route flags are the whole postphase. flags_ready is
+        # recorded only after them, so a crash in between resumes here.
         _publish_flags_ready(root, cfg, state)
         return
     args.plugin_profile = state['plan']['binding']['profile']

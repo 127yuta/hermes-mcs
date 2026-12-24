@@ -710,6 +710,30 @@ def test_jobs_only_health_carries_last_collection_verdict(tmp_path,
     db.close()
 
 
+def test_jobs_only_health_keeps_naming_what_the_last_unread_check_missed(tmp_path, monkeypatch):
+    """The install check reads these counts: an emptied breakdown passed as the first runs' own backlog."""
+    db = _ledger(tmp_path)
+    path = tmp_path / "health.json"
+    monkeypatch.setattr(health_report, 'HEALTH_FILE', str(path))
+
+    def write(errors, status="partial", **result):
+        run_check._write_health(db, {"errors": errors, "notify": {}, **result}, status, cfg=OCR_DISABLED_CFG)
+        counted = json.loads(path.read_text())["collection_diagnostics"]["errors"]
+        return {name: n for name, n in counted["categories"].items() if n}
+
+    missed = write(["project 7: unread_capped", "project 7: unread_cap_stuck"], incomplete=[7])
+    assert sum(missed.values()) == 2
+    for _ in range(2):                                      # carried once, never added up
+        assert write([], "ok", jobs_only=True) == missed
+    assert sum(write(["import 7: window_stalled"], jobs_only=True).values()) == 3      # beside its own
+    assert write([], "ok", jobs_only=True) == missed
+    assert sum(write(["session_expired"], "session_expired").values()) == 1            # a failure is its own
+    assert write([], "ok", jobs_only=True) == missed
+    assert write([], "ok") == {}                                                       # the next check decides afresh
+    assert write([], "ok", jobs_only=True) == {}
+    db.close()
+
+
 def test_health_reports_disk_state(tmp_path, monkeypatch):
     db = _ledger(tmp_path)
     monkeypatch.setattr(health_report, 'HEALTH_FILE', str(tmp_path / "h.json"))
