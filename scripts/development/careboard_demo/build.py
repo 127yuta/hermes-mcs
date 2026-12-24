@@ -11,12 +11,10 @@ from pathlib import Path
 import platform
 import re
 import shutil
-import ssl
 import subprocess
 import sys
 import tarfile
 import tempfile
-import time
 from time import perf_counter
 import urllib.error
 import urllib.request
@@ -28,7 +26,9 @@ REPO = HERE.parents[2]
 # -I does not put the script directory on the import path. Load only the trusted generator's helpers.
 sys.path.insert(0, str(REPO))
 try:
-    from scripts.development.careboard_demo import bundle_contract, python_assets, synthetic_seed, ui_assets
+    from scripts.development.careboard_demo import (
+        bundle_contract, map_cache, map_input, python_assets, smoke_map, synthetic_seed, ui_assets,
+    )
 finally:
     sys.path.pop(0)
 
@@ -57,6 +57,8 @@ class Timings:
         self.seconds = dict.fromkeys(("git_archive", "source_editions", "source_download",
                                       "dependencies", "map_convert", "pack", "other"))
         self.cache = {"persistent": args.cache is not None, "hits": 0, "misses": 0}
+        self.map_input = "unused"
+        self.map_cache = "disabled"
         self.tag = None
         self.commit = self.generator_commit = self.failed_phase = self.pbf_bytes = None
         self.active = "other"
@@ -72,7 +74,8 @@ class Timings:
         return {"schema": 1, "tag": self.tag, "commit": self.commit, "generator_commit": self.generator_commit,
                 "compression": {"python": platform.python_version(), "zlib": zlib.ZLIB_RUNTIME_VERSION},
                 "status": "failed" if self.failed_phase else "success", "failed_phase": self.failed_phase,
-                "cache": self.cache, "pbf_bytes": self.pbf_bytes, "seconds": {**self.seconds, "total": self.last - self.started}}
+                "cache": self.cache, "map_input": self.map_input, "map_cache": self.map_cache,
+                "pbf_bytes": self.pbf_bytes, "seconds": {**self.seconds, "total": self.last - self.started}}
 
 
 @contextmanager
@@ -119,7 +122,7 @@ def dependency(pin, cache, timing=None):
     return BytesIO(raw)
 
 
-def release(root, tag, timing=None):
+def release(root, tag, timing=None, *, sources=None):
     """Only material from the pinned tree, never an installed checkout or private input."""
     if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+|HEAD", tag):
         raise ValueError("expected a stable version tag or HEAD for a local compatibility check")
@@ -130,8 +133,8 @@ def release(root, tag, timing=None):
     if timing:
         timing.commit = sha
     with measure(timing, "git_archive"):
-        tar = subprocess.check_output(["git", "archive", "--format=tar", sha, "--",
-                                       "mcs", "adapters/common", SEED, *RESOURCES], cwd=REPO)
+        files = sources or ("mcs", "adapters/common", SEED, *RESOURCES)
+        tar = subprocess.check_output(["git", "archive", "--format=tar", sha, "--", *files], cwd=REPO)
         with tarfile.open(fileobj=BytesIO(tar)) as archive:
             if any(not (member.isdir() or member.isfile()) for member in archive):
                 raise ValueError("git_archive: unexpected link or special file")
@@ -186,59 +189,62 @@ def snapshot_for_demo(folder):
         ledger.close()
 
 
-def map_assets(root, output, timing=None):
-    """Build a public Kyushu extract once per release, outside the browser."""
-    import homecare_map_builder as builder
-    import homecare_map_source as source
-
+def area():
     with (HERE / "kitakyushu.tsv").open(encoding="utf-8") as data:
         office = next(row for row in csv.DictReader(data, delimiter="\t") if row["role"] == "office")
-    center = (float(office["lon"]), float(office["lat"]))
-    radius = 25
+    return (float(office["lon"]), float(office["lat"])), 25
+
+
+def map_key(tag):
+    """Calculate the same key before restoring a cache, without importing the selected application."""
+    with tempfile.TemporaryDirectory(prefix="careboard-key-") as temporary:
+        root = Path(temporary)
+        release(root, tag, sources=map_cache.SOURCES)
+        return map_cache.key(root, *area(), map_input.pinned())
+
+
+def map_assets(root, output, timing=None, *, small=False, maps=None, inputs=None):
+    """Use only reviewed map inputs. A HEAD-only smoke gets its own offline road graph."""
+    import homecare_map_builder as builder
+
+    center, radius = area()
+    path = root / "kitakyushu.sqlite"
 
     def progress(stage, *, done=0, size=0):
         if stage == "verifying" or stage == "downloading" and done == size:
             print("Kitakyushu map:", stage, size, flush=True)
 
-    def read_source(fetch, *args, delays):
-        # The production reader closes partial downloads before it raises MapError.
-        for attempt in range(len(delays) + 1):
-            try:
-                return fetch(*args)
-            except source.MapError as error:
-                cause = error.__cause__
-                # Earlier releases retained the HTTP response on the exception, including during backoff.
-                if isinstance(cause, urllib.error.HTTPError) and not cause.closed:
-                    cause.close()
-                if (error.args != ("network",) or attempt == len(delays)
-                        or isinstance(cause, ssl.SSLError) or isinstance(getattr(cause, "reason", None), ssl.SSLError)
-                        or getattr(cause, "code", None) not in (None, 408, 500, 502, 503, 504)):
-                    raise
-                print("Kitakyushu map: temporary network failure, retrying in", delays[attempt], "s", flush=True)
-                time.sleep(delays[attempt])
-
-    with measure(timing, "source_editions"):
-        regions, edition = read_source(source.editions, center, radius, progress, delays=(5, 15))
-        if "kyushu" not in regions:
-            raise ValueError("the office must be in the Kyushu extract")
-
-    def load():
-        # All demo sites are in Kitakyushu. The other shore of the strait is outside the demo.
-        with measure(timing, "source_download"):
-            downloaded = read_source(source.download, "kyushu", edition, root, progress, delays=(5,))
-        with downloaded as stream:
+    if small:
+        edition = "2000-01-01"
+        lines, arcs = smoke_map.build(path, center, radius, HERE / "kitakyushu.tsv")
+        if timing:
+            timing.map_cache = "synthetic"
+    else:
+        with measure(timing, "source_editions"):
+            pin = map_input.pinned()
+        edition = pin["edition"]
+        if maps is not None:
+            identity = map_cache.key(root, center, radius, pin)
+            restored = map_cache.restore(maps, identity, output, center, radius, pin)
             if timing:
-                position = stream.tell()
-                timing.pbf_bytes = stream.seek(0, os.SEEK_END)
-                stream.seek(position)
-            yield stream
+                timing.map_cache = "hit" if restored else "invalid" if (maps / identity).exists() else "miss"
+            if restored:
+                return restored
 
-    path = root / "kitakyushu.sqlite"
-    lines, arcs = builder.build(path, center, radius, load, progress)
-    if not arcs:
-        raise ValueError("the published map must contain routable roads")
-    return {"edition": edition, "center": center, "radius": radius, "lines": lines, "arcs": arcs,
-            **compress_map(path, output / "kitakyushu.sqlite.gz")}
+        def load():
+            with measure(timing, "source_download"):
+                downloaded = map_input.open_extract(root, inputs, pin, progress, timing)
+            with downloaded as stream:
+                yield stream
+
+        lines, arcs = builder.build(path, center, radius, load, progress)
+    if not lines or not arcs:
+        raise ValueError("the map must contain drawable and routable roads")
+    region = {"edition": edition, "center": center, "radius": radius, "lines": lines, "arcs": arcs,
+              **compress_map(path, output / "kitakyushu.sqlite.gz")}
+    if not small and maps is not None:
+        map_cache.save(maps, identity, output, region)
+    return region
 
 
 def compress_map(path, target):
@@ -255,7 +261,7 @@ def compress_map(path, target):
             "bytes": path.stat().st_size, "digest": digest}
 
 
-def pack(root, output, cache, timing=None):
+def pack(root, output, cache, timing=None, *, small=False, maps=None):
     """Prepare synthetic data with the native publisher. Never give it an installed root."""
     private = root / "empty"
     private.mkdir(mode=0o700)
@@ -271,7 +277,7 @@ def pack(root, output, cache, timing=None):
             return dependency(pin, cache, timing)
 
     with measure(timing, "map_convert"):
-        region = map_assets(root, output, timing)
+        region = map_assets(root, output, timing, small=small, maps=maps, inputs=cache)
     with tarfile.open(fileobj=fetch(ENGINE)) as archive:
         for name in ENGINE_FILES:
             (output / name).write_bytes(archive.extractfile("package/" + name).read())
@@ -315,10 +321,12 @@ def build(args, output, timing=None):
         stage = root / "site"
         stage.mkdir()
         with measure(timing, "pack"):
-            page, region, types, members = pack(root, stage, cache, timing)
+            page, region, types, members = pack(root, stage, cache, timing, small=args.smoke_map, maps=args.map_cache)
             render(page, stage, args.tag)
             manifest = {"tag": args.tag, "commit": sha, "map": region,
                         "bundle": bundle_contract.describe(stage, types, members)}
+            if args.smoke_map:
+                manifest["ci_only"] = "synthetic_roads"
             (stage / "version.json").write_text(json.dumps(manifest, sort_keys=True) + "\n", encoding="utf-8")
             shutil.copytree(stage, output)
 
@@ -328,9 +336,16 @@ def main(argv=None):
     parser.add_argument("--tag", required=True)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--cache", type=Path)
+    parser.add_argument("--map-cache", type=Path, help="reuse converted roads from a trusted cache outside the site")
+    parser.add_argument("--smoke-map", action="store_true", help="use fictional roads for a HEAD-only CI check")
     parser.add_argument("--timings", type=Path, help="write build measurements to a new JSON file outside the site")
     args = parser.parse_args(argv)
     output = args.output.resolve()
+    if args.smoke_map and (args.tag != "HEAD" or args.map_cache):
+        parser.error("fictional roads are for HEAD only and cannot share a converted map cache")
+    if any(path and (path.resolve().is_relative_to(output) or output.is_relative_to(path.resolve()))
+           for path in (args.map_cache, args.cache)):
+        parser.error("keep input and map caches separate from the output")
     if output.exists():
         parser.error("use a new output directory")
     if not args.timings:
