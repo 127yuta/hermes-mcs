@@ -2,7 +2,6 @@
 import argparse
 from contextlib import contextmanager
 import csv
-import gzip
 import hashlib
 from io import BytesIO
 import json
@@ -248,24 +247,10 @@ def map_assets(root, output, timing=None, *, small=False, maps=None, inputs=None
     if not lines or not arcs:
         raise ValueError("the map must contain drawable and routable roads")
     region = {"edition": edition, "center": center, "radius": radius, "lines": lines, "arcs": arcs,
-              **compress_map(path, output / "kitakyushu.sqlite.gz")}
+              **map_cache.compress(path, output / bundle_contract.ROAD)}
     if not small and maps is not None:
         map_cache.save(maps, identity, output, region)
     return region
-
-
-def compress_map(path, target):
-    """Write one stable gzip and identify both the download and the restored database."""
-    with path.open("rb") as raw, target.open("xb") as packed:
-        digest = hashlib.file_digest(raw, "sha256").hexdigest()
-        raw.seek(0)
-        # A UI-only rebuild must not change the road asset's identity.
-        with gzip.GzipFile(filename="", mode="wb", fileobj=packed, compresslevel=6, mtime=0) as compressed:
-            shutil.copyfileobj(raw, compressed)
-    with target.open("rb") as packed:
-        compressed_digest = hashlib.file_digest(packed, "sha256").hexdigest()
-    return {"format": "gzip", "compressed_bytes": target.stat().st_size, "compressed_sha256": compressed_digest,
-            "bytes": path.stat().st_size, "digest": digest}
 
 
 def pack(root, output, cache, timing=None, *, small=False, maps=None):

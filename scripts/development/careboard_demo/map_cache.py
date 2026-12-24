@@ -1,4 +1,5 @@
 """Reuse a verified, converted road file only within a trusted build cache. Never open it as SQL."""
+import gzip
 from hashlib import file_digest, sha256
 from io import BytesIO
 import json
@@ -6,6 +7,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shutil
 import sqlite3
 import stat
 import sys
@@ -33,14 +35,29 @@ def key(root, center, radius, pin):
     runtime = (platform.system(), platform.release(), platform.machine(), sys.version,
                sqlite3.sqlite_version, zlib.ZLIB_VERSION, zlib.ZLIB_RUNTIME_VERSION)
     digest = sha256(_json((1, runtime, center, radius, pin)))
-    # The generator owns gzip settings. The selected release owns the SQLite schema and conversion.
+    # This file owns the gzip settings. The selected release owns the SQLite schema and conversion.
+    # Edits to the rest of the generator do not change a road file, so they must not rebuild it.
     root = root.resolve()
-    for path in (Path(__file__).with_name("build.py"), *(root / name for name in SOURCES)):
+    for path in (Path(__file__).resolve(), *(root / name for name in SOURCES)):
         if path.resolve() != path or not path.is_file():
             raise ValueError("missing map converter input")
         with path.open("rb") as source:
             digest.update(file_digest(source, "sha256").digest())
     return digest.hexdigest()
+
+
+def compress(path, target):
+    """Write one stable gzip and identify both the download and the restored database."""
+    with path.open("rb") as raw, target.open("xb") as packed:
+        digest = file_digest(raw, "sha256").hexdigest()
+        raw.seek(0)
+        # A UI-only rebuild must not change the road asset's identity.
+        with gzip.GzipFile(filename="", mode="wb", fileobj=packed, compresslevel=6, mtime=0) as compressed:
+            shutil.copyfileobj(raw, compressed)
+    with target.open("rb") as packed:
+        compressed_digest = file_digest(packed, "sha256").hexdigest()
+    return {"format": "gzip", "compressed_bytes": target.stat().st_size, "compressed_sha256": compressed_digest,
+            "bytes": path.stat().st_size, "digest": digest}
 
 
 def _entry(directory, identity, output):

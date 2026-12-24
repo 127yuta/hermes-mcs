@@ -157,7 +157,7 @@ class BuildTiming(unittest.TestCase):
         renamed.write_bytes(b"synthetic roads")
         with patch("time.time", return_value=1_234_567_890):
             archive = self.root / "renamed.gz"
-            build.compress_map(renamed, archive)
+            build.map_cache.compress(renamed, archive)
         self.assertEqual(archive.read_bytes(), first_map)
 
         plain = self.root / "plain"
