@@ -1210,6 +1210,7 @@
     "audioClock",
     "audioConsentCard",
     "audioConsentSummary",
+    "audioRead",
     "audioRecorderSupported",
     "audioRevokeRequest",
     "visitRecorder"
@@ -1227,6 +1228,9 @@
     ],
     "app.js": [
      "api"
+    ],
+    "record_forms.js": [
+     "trackEditor"
     ],
     "homecare.js": [
      "HC_ERRORS",

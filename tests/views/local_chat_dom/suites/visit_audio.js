@@ -119,6 +119,33 @@ async function checkRecorderPermissionDenied() {
   }
 }
 
+async function checkRecorderStartRefused() {
+  const saved = keep(), log = [], posts = [];
+  const made = fakeBrowser(log);
+  fakeBoard(posts);
+  const answer = sandbox.hcPost;
+  sandbox.hcPost = async (op, body) => {
+    if (op === "audio.start") {
+      posts.push({op});
+      throw Object.assign(new Error(run("HC_ERRORS.audio_not_allowed")), {code: "audio_not_allowed"});
+    }
+    return answer(op, body);
+  };
+  try {
+    // The consent ended while the permission prompt was open: the microphone closes and nothing is recorded.
+    const box = run("visitRecorder")(VISIT, PATIENT);
+    await settle();
+    await opened(box);
+    assert.deepEqual(posts.map(post => post.op), ["audio.start"]);
+    assert.equal(made.tracks[0].stopped, true);
+    assert.equal(made.contexts[0].closed, true);
+    assert.equal(box.classList.contains("is-recording"), false);
+    assert.match(content(box), /この訪問はいま録音できません/);
+  } finally {
+    restore(saved);
+  }
+}
+
 async function checkRecorderSendsAndStops() {
   const saved = keep(), log = [], posts = [];
   const made = fakeBrowser(log);
@@ -285,6 +312,7 @@ async function checkConsentFormPreselectsNothing() {
 module.exports = [
   collected("V4-1 checkRecorderWaitsForTheServer", checkRecorderWaitsForTheServer),
   collected("V4-2 checkRecorderPermissionDenied", checkRecorderPermissionDenied),
+  collected("V4-2b checkRecorderStartRefused", checkRecorderStartRefused),
   collected("V4-3 checkRecorderSendsAndStops", checkRecorderSendsAndStops),
   collected("V4-4 checkRecorderEndsWithAHole", checkRecorderEndsWithAHole),
   collected("V4-5 checkRecorderRefusal", checkRecorderRefusal),

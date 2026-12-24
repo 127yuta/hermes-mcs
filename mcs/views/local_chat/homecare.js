@@ -83,7 +83,9 @@ const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記�
 // These POSTs look something up, or end the session: nothing the navigation counts is changed by them.
 const ROUTE_LOOKUPS = new Set(["route.map", "route.location", "route.background", "route.plan", "route.candidates", "route.suggest"]);
 const COUNTS_KEPT = new Set(["session.signout", ...ROUTE_LOOKUPS, "visit-proposal.preview",
-  "pharmacy/adopted-drug.preview", "pharmacy/usage-preset.preview"]);
+  "pharmacy/adopted-drug.preview", "pharmacy/usage-preset.preview",
+  // A recording sends a piece every second; none of its writes changes a count.
+  "audio.start", "audio.piece", "audio.stop"]);
 // A write whose outcome csrfPost cannot know is outcome_unknown: it may have been stored.
 async function hcPost(op, body, {quiet = false, verify = null, signal = null} = {}) {
   const upload = op === "file.upload", view = hc.view, actor = hc.actor;

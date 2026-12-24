@@ -28,6 +28,14 @@ function audioChoices(legend, name, options, {required = true, checked = ""} = {
   });
   return {node: group, value: () => radios.find(radio => radio.checked)?.value || ""};
 }
+// A read that fails in any way (offline, refused, or before it is sent) is drawn as not read.
+async function audioRead(path, params) {
+  try {
+    return await api(path, params);
+  } catch {
+    return null;
+  }
+}
 // The same question wherever the consent is taken back: on the patient's screen or beside a recording.
 function audioRevokeRequest(patient, data) {
   const date = reviewDate("取り消した日", siteToday(), {max: siteToday()});
@@ -43,7 +51,7 @@ function audioConsentCard(patient, current) {
   let generation = 0;
   const reload = async () => {
     const turn = ++generation;
-    const data = await api("hc/audio-consent", {patient: patient.patient_id}).catch(() => null);
+    const data = await audioRead("hc/audio-consent", {patient: patient.patient_id});
     if (!current() || turn !== generation || !body.isConnected) return false;
     draw(data);
     return Boolean(data?.choices);
@@ -139,7 +147,7 @@ function visitRecorder(visit, patient) {
       {type: "button", onclick});
   }
   async function draw(focus = false) {
-    const data = await api("hc/audio-status", {visit: visit.visit_id}).catch(() => null);
+    const data = await audioRead("hc/audio-status", {visit: visit.visit_id});
     if (focus && !box.isConnected) return;
     if (!data) {box.hidden = true; return;}
     const blocked = ["disabled", "no_consent", "refused", "visit_closed", "not_today"].includes(data.blocked);
@@ -175,7 +183,7 @@ function visitRecorder(visit, patient) {
   }
   async function revoke() {
     if (live) end("gap");
-    const data = await api("hc/audio-consent", {patient: visit.patient_id}).catch(() => null);
+    const data = await audioRead("hc/audio-consent", {patient: visit.patient_id});
     if (!box.isConnected) return;
     if (data?.consent?.recording !== "agreed") return draw(true);
     const request = audioRevokeRequest(patient, data);
@@ -203,7 +211,7 @@ function visitRecorder(visit, patient) {
     message.textContent = "マイクの許可を待っています…";
     // Made inside the tap itself: a phone's browser starts sound only from a person's action.
     const context = new AudioContext();
-    let stream, segment;
+    let stream, segment, node;
     try {
       stream = await navigator.mediaDevices.getUserMedia({audio: {channelCount: 1, echoCancellation: true, noiseSuppression: true}});
     } catch {
@@ -215,6 +223,8 @@ function visitRecorder(visit, patient) {
     try {
       await context.resume();
       await context.audioWorklet.addModule(new URL("visit_audio.js", document.baseURI));
+      node = new AudioWorkletNode(context, "visit-audio-pcm", {processorOptions: {target: AUDIO_RATE}});
+      context.createMediaStreamSource(stream).connect(node);
       // The permission prompt can take a while: the server decides again before a single piece is kept.
       segment = (await hcPost("audio.start", {visit: visit.visit_id}, {quiet: true})).segment;
     } catch (error) {
@@ -223,9 +233,6 @@ function visitRecorder(visit, patient) {
       message.textContent = error.code ? error.message : AUDIO_ENDED.unsupported;
       return draw();
     }
-    const source = context.createMediaStreamSource(stream);
-    const node = new AudioWorkletNode(context, "visit-audio-pcm", {processorOptions: {target: AUDIO_RATE}});
-    source.connect(node);
     live = {stream, context, node, audioId: segment.audio_id, seq: 0, pending: [], sending: false, samples: 0,
       buffer: new Int16Array(data.piece_max_samples), filled: 0};
     for (const track of stream.getAudioTracks()) {
@@ -233,6 +240,8 @@ function visitRecorder(visit, patient) {
       track.onmute = () => end("gap");
     }
     node.port.onmessage = event => collect(event.data);
+    // While it records, the visit list holds its redraw as it does for an unsaved form (record_forms.js).
+    trackEditor(box, true, "会話の録音");
     document.addEventListener("visibilitychange", away);
     globalThis.addEventListener?.("pagehide", away);
     live.timer = setInterval(() => {
@@ -306,6 +315,7 @@ function visitRecorder(visit, patient) {
     const current = live;
     current.closing = true; current.ending = reason; current.note = note;
     clearInterval(current.timer);
+    trackEditor(box, false);
     document.removeEventListener("visibilitychange", away);
     globalThis.removeEventListener?.("pagehide", away);
     current.node.port.onmessage = null;
