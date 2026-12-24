@@ -121,7 +121,7 @@ REVIEWED = {
     # Only the order of fully cached local OCR repairs changes. Original order still determines
     # the merged result. Completed pages, paid responses and the held-post path stay current.
     # A private failure marker distinguishes two rejected local answers from a missed call.
-    'extract_llm_engine': 'e816aca2515265607558c3d034de4c1bb3aa60d2c76febaa852143413f3278f2',
+    'extract_llm_engine': '31597594ce41a69f24606449ae295d0c1e2f8bffe01ce2714a9f1e4b530ec2b7',
     'extract_llm_prompts': 'df5c90a47ee58bcfaa184b46d8862a05a1a8e75fd569f74f88833b8c66d8c6ca',
     'extract_med_grounding': '1a00db7c4de9708a15aa09cd180b9520205e2025f64d1d88bf79b6f913eee5c3',
     'extract_quality': '7b6ed7082ef74fbea9781a4b0f0e9c32602f56404a1c79875f32737a357739cb',
