@@ -54,10 +54,13 @@ async def _unknown_operator(client, users):
     """Whether Slack says that one of the operators does not exist, asked before a channel is made.
 
     Slack invites nobody when one ID is wrong, and nobody could open the private
-    channel left behind. Any other answer (no users:read, an outage) leaves the
-    question to the invite."""
-    answers = await asyncio.gather(*(_call(client, 'users_info', user=user) for user in users))
-    return any(answer.get('error') in ('user_not_found', 'user_not_visible') for answer in answers)
+    channel left behind. Any other refusal (no users:read, an outage) ends the
+    questions and leaves the answer to the invite."""
+    for user in users:
+        answer = await _call(client, 'users_info', user=user)
+        if answer.get('ok') is not True:
+            return answer.get('error') in ('user_not_found', 'user_not_visible')
+    return False
 
 
 async def _provision(client, state, record, users, identity, binding, deadline, persist):
