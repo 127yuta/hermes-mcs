@@ -682,6 +682,61 @@ def test_a_changed_one_pack_or_mixing_mark_is_written(world):
     assert visit_report.NO_CHANGE not in changes
 
 
+
+def test_a_mark_changed_on_one_of_two_rows_of_one_drug_is_written_by_count(world):
+    world.rx("2026-11-20", line("合成薬A錠5mg", 1, days=14), line("合成薬A錠5mg", 2, days=14))
+    visited_before(world)
+    world.rx("2026-12-01", line("合成薬A錠5mg", 1, days=14, one_pack=True), line("合成薬A錠5mg", 2, days=14))
+    changes = reported(world)[1]["values"]["prescription_changes"]
+    assert "一包化の印の変更 合成薬A錠5mg（2行のうち 0行 → 1行）" in changes
+    assert visit_report.NO_CHANGE not in changes
+
+
+def test_a_mark_moved_between_two_rows_of_one_drug_is_not_called_unchanged(world):
+    world.rx("2026-11-20", line("合成薬A錠5mg", 1, days=14, one_pack=True), line("合成薬A錠5mg", 2, days=14))
+    visited_before(world)
+    world.rx("2026-12-01", line("合成薬A錠5mg", 1, days=14), line("合成薬A錠5mg", 2, days=14, one_pack=True))
+    changes = reported(world)[1]["values"]["prescription_changes"]
+    assert "一包化の印 合成薬A錠5mg: 同じ薬の行が2行あり、どの行の印が変わったかを決められません。" in changes
+    assert visit_report.NO_CHANGE not in changes
+
+
+def test_a_left_out_prescription_is_neither_the_partner_nor_counted_nor_read(world):
+    older = world.rx("2026-11-20", line("合成薬A錠5mg", days=14))
+    visited_before(world)
+    dropped = world.rx("2026-12-01", line("合成薬B錠10mg", days=14, drug_code="690000002"))
+    kept = world.rx("2026-12-05", line("合成薬A錠5mg", days=14))
+    _visit, document = reported(world, excluded=[str(dropped["prescription_id"])])
+    values, evidence = document["values"], document["evidence"]
+    assert not any("合成薬B錠10mg" in text for item in ("prescription_changes", "prescription_list")
+                   for text in values[item])
+    assert visit_report.NO_CHANGE in values["prescription_changes"]  # 12月5日は11月20日と比べる
+    pinned = {row for item in ("prescription_changes", "prescription_list") for code, row in evidence[item]
+              if code == "pharmacy.prescription"}
+    assert pinned == {older["prescription_id"], kept["prescription_id"]}
+
+
+def test_a_latest_prescription_that_cannot_be_read_is_not_called_listed(world):
+    broken = world.rx("2026-12-01")
+    world.db.execute("PRAGMA ignore_check_constraints=ON")
+    try:
+        world.db.execute("UPDATE pharmacy_prescription_lines SET direction='{' WHERE prescription_id=?",
+                         (broken["prescription_id"],))
+    finally:
+        world.db.execute("PRAGMA ignore_check_constraints=OFF")
+    values = reported(world)[1]["values"]
+    for item in ("prescription_changes", "prescription_list"):
+        assert values[item] == ["処方日 2026-12-01 の処方は、用法を読めない行があるため載せていません。"]
+
+
+def test_the_purpose_note_and_the_request_are_checked_too(world):
+    world.rx("2026-12-01")
+    visit = world.visit(purposes=["pharmacy.purpose.rx_change"], purpose_note="合成薬A錠10mg の確認")
+    world.record(visit)
+    document = world.generate(world.open(visit))
+    issues = reviewed(world, document)["issues"]
+    assert ("purpose_note", "amount", "10mg") in [(i["item"], i["kind"], i["found"]) for i in issues]
+
 def test_a_delivery_or_a_visit_by_a_non_pharmacist_makes_no_report_and_names_no_pharmacist(world):
     assert visit_report.visit_problem(world.db, {"kind": "pharmacy.delivery", "status": "done",
                                                  "staff_id": world.clerk}) == "invalid_visit_kind"

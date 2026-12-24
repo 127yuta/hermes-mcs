@@ -95,16 +95,18 @@ def inputs(db, registry, document, *, allowed):
     compare_drugs = any(not drug.previous for drug in drugs)
     if not compare_drugs:
         notices += ("照合できる処方がないため、薬の名前と用量は照合していません。",)
+    request_on = document["values"].get("request_on")  # 緊急の訪問の依頼の日も、文の日付と照らす材料にする
+    requested = (("依頼の日", request_on),) if isinstance(request_on, str) and request_on else ()
     recipient = document["header"]["recipient"] or {}
     names = tuple(recipient[key] for key in ("organization", "contact") if recipient.get(key))
     material = check.Material(
-        drugs=drugs, dates=(("訪問日", day), *dates), own_names=(patient["name"],),
+        drugs=drugs, dates=(("訪問日", day), *requested, *dates), own_names=(patient["name"],),
         other_patients=_other_names(db, pid, day, allowed), recipient_names=names,
         internal_texts=tuple(patient[key] or "" for key in ("contact_note", "access_note", "caution_note", "note")),
         recognise=_recogniser() if compare_drugs else None)
     texts = []
-    # 記録から写した欄と、薬剤師が報告書に直接書く「一番伝えたいこと」。
-    for item in ("key_message", *report.RECORD_ITEMS):
+    # 記録から写した欄と、訪問の目的の補足・依頼の内容、薬剤師が報告書に直接書く「一番伝えたいこと」。
+    for item in ("key_message", "purpose_note", "request_note", *report.RECORD_ITEMS):
         value = document["values"].get(item)
         if isinstance(value, str) and value:
             kinds = ("party", "date")
