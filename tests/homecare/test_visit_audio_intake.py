@@ -373,7 +373,10 @@ def test_a_link_in_place_of_the_audio_directory_is_refused(ready, tmp_path):
     elsewhere.mkdir()
     shutil.rmtree(audio.root_for(db))  # 同意を記録したときに作られている
     audio.root_for(db).symlink_to(elsewhere)
-    with pytest.raises(OSError):
+    # A folder that cannot be read safely reads as a ledger that may have gone back: recording is off, the start is
+    # refused as switched off, and nothing is written through the link.
+    assert audio.restored(db) and not audio.recording_enabled(db)
+    with pytest.raises(ValueError, match="module_disabled"):
         start(db, actor, visit)
     assert os.listdir(elsewhere) == []
 
