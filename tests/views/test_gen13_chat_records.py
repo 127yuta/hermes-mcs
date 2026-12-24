@@ -139,6 +139,18 @@ class ChatRecordsTest(unittest.TestCase):
         self.assertIn(MEAL, _summary(message))
         self.assertIn(WALK, _summary(message))
 
+    def test_a_rejected_selection_cannot_be_replaced_with_detail_records(self):
+        db = self.view.db
+        message = self.message(3)
+        rule, _, original, version = mcs_queries.current_summary_inputs(db, 3)
+        for base, selection, expected in ((None, None, False), (rule, None, False), (None, {}, True)):
+            with self.subTest(rule=bool(base), selection=selection), patch.object(
+                    mcs_queries, "current_summary_inputs", return_value=(base, selection, original, version)):
+                lines, _, _ = structured_view.tiered_summary(db, 3, drug_candidates=False, chat_post=message)
+                self.assertEqual(WALK in "\n".join(lines), expected)
+                if base is None and selection is None:
+                    self.assertEqual(lines, [])
+
     def test_summary_matches_the_current_selectors_and_proves_each_artifact_once_per_call(self):
         db = self.view.db
         for mid in (1, 2, 3, 99):

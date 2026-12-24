@@ -756,7 +756,10 @@ def _summary(db, mid, *, drug_candidates, plain, request_first, grouped, tiered,
         original, extract_version = None, None
     v1 = rule or {}
     llm = selected or {}
-    if not v1 and not llm and not (chat and extract_version == 13 and chat_post.get("patient_context")):
+    # A verified empty projection can still have additive context. A
+    # rejected selection must not revive a summary from the detail pane.
+    share_context = chat and selected is not None and extract_version == 13
+    if not v1 and not llm and not (share_context and chat_post.get("patient_context")):
         return [], None, ()
     source, joined = (None, False) if db is None else source if source is not None else _source_row(db, mid)
     # without a patients table the urgency read keeps its own source query (and its error)
@@ -781,7 +784,7 @@ def _summary(db, mid, *, drug_candidates, plain, request_first, grouped, tiered,
     records = _post_records(db, mid, source, chat_post) if chat else None
     # Both the inline summary and the detail pane read one post. A selected
     # projection still owns all typed fields. Only context is additive.
-    shared = (chat and extract_version == 13 and bool(context[0])
+    shared = (share_context and bool(context[0])
               and (bool(records) or any(llm.get(key) for key in (
                   "requests", "meds", "symptoms", "vitals", "labs", "event_records",
                   "patient_context", "canonical_facts"))))
