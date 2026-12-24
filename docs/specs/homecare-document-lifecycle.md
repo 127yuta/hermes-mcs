@@ -20,7 +20,7 @@
 
 出力の記録は台帳のほかの出力と同じ `output_events` に残す。
 
-バックアップの件数の照合は `document_versions` と `document_provisions` の行数も確かめる（`homecare_tables.py` の `BACKUP_TABLES`）。古い確定版や打ち消しの行が欠けても、最新の確定版の読取りでは気づけないためである。下書きを持つ `documents` の件数は照合しない。
+持ち出し用の暗号化バックアップの確認・復元では、`document_versions` と `document_provisions` の行数も目録と照合する（`homecare_tables.py` の `BACKUP_TABLES`）。古い確定版や打ち消しの行が欠けても、最新の確定版の読取りでは気づけないためである。下書きを持つ `documents` の件数は照合しない。ローカルのバックアップの確認・復元では、どの表の件数も照合しない。
 
 ### 確定版が固定するもの
 
