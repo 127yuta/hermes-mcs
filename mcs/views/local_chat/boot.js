@@ -223,20 +223,29 @@ if (globalThis.ResizeObserver) {
     setHeight("--site-height", site);
     // The keyboard can cover the inline composer without resizing its scroll area.
     const inset = Math.max(0, Math.round(innerHeight - visible - Math.max(0, viewport?.offsetTop || 0)));
-    if (setHeight("--keyboard-inset", inset) && inset && document.activeElement?.closest(".collab-form"))
+    const insetChanged = setHeight("--keyboard-inset", inset);
+    if (insetChanged && inset && document.activeElement?.closest(".collab-form"))
       document.activeElement.scrollIntoView({block: "nearest", inline: "nearest"});
+    // A modal search owns its own viewport. Leave the directory behind it in place.
+    const keyboard = directoryKeyboardOpen() && !document.activeElement?.closest('dialog, [aria-modal="true"]');
+    body.classList.toggle("directory-keyboard", Boolean(keyboard));
+    const shortDirectory = Boolean(keyboard && visible - heading < 14 * font && !$("patient-filters").open);
+    body.classList.toggle("short-directory", shortDirectory);
+    const fixedHeading = shortDirectory && scroller() !== panel ? 0 : heading;
     // Offsets from the top of the viewport: the name row, then the pinned rows below it.
     setHeight("--head-top", stuck);
-    setHeight("--name-height", stuck + heading);
-    setHeight("--patient-heading", stuck + heading + (pinned ? height : 0));
+    setHeight("--name-height", stuck + fixedHeading);
+    setHeight("--patient-heading", stuck + fixedHeading + (pinned ? height : 0));
     if (body.classList.contains("pin-site") !== Boolean(stuck)) {
       keepReadingPosition(() => body.classList.toggle("pin-site", Boolean(stuck)));
     }
     setHeight("--patient-tabs-prefix", prefix);
     const toolsHeight = body.dataset.directory && (directoryTools.offsetHeight || patientForm.offsetHeight);
-    const pinTools = toolsHeight && innerHeight - navHeight - heading - toolsHeight >= Math.max(160, 8 * font);
+    const pinTools = toolsHeight && (keyboard ? visible - fixedHeading - toolsHeight >= 44 :
+      innerHeight - navHeight - heading - toolsHeight >= Math.max(160, 8 * font));
     body.classList.toggle("pin-directory", Boolean(pinTools));
-    setHeight("--directory-pin", pinTools ? toolsHeight : 0);
+    const pinChanged = setHeight("--directory-pin", pinTools ? toolsHeight : 0);
+    if (keyboard && (insetChanged || pinChanged)) revealDirectorySearch();
     for (const row of [bar, sub]) {
       if (row.classList.contains("pinned") === (pinned === row)) continue;
       keepReadingPosition(() => row.classList.toggle("pinned", pinned === row));
@@ -385,11 +394,11 @@ $("patient-form").onsubmit = event => {
   event.preventDefault();
   if (event.isComposing || livePatientSearch.composing()) return;
   livePatientSearch.cancel();
-  // Explicit Search can dismiss a software keyboard without selecting a
-  // patient. Keep focus inside the drawer and leave the query intact.
+  // An explicit Search can release the keyboard in the drawer and in the full directory.
+  // Keep the query intact and never focus a patient just because only one match remains.
   const input = $("patient-search"), sidebar = $("sidebar");
-  if (document.activeElement === input && sidebar.contains(input) &&
-      (sidebar.classList.contains("fit-viewport") || globalThis.matchMedia?.("(pointer: coarse)").matches)) {
+  if (document.activeElement === input && (sidebar.contains(input) || document.body.dataset.directory) &&
+      (sidebar.classList.contains("fit-viewport") || directoryKeyboardOpen() || globalThis.matchMedia?.("(pointer: coarse)")?.matches)) {
     $("patient-form").querySelector(".search-submit").focus({preventScroll: true});
   }
   return submitPatientSearch();

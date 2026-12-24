@@ -84,6 +84,25 @@ const shell = {
 function dismissDirectoryReturn() {
   $("directory-return")?.remove();
 }
+function directoryKeyboardOpen() {
+  const view = globalThis.visualViewport;
+  return document.body.dataset.directory && view?.scale === 1 && view.height > 0 && innerHeight - view.height > 1;
+}
+// A short list needs room to move above a software keyboard. Keep the field pinned while
+// previewing matches, but don't move a reader who is already inspecting a row.
+function revealDirectorySearch(listChanged = false) {
+  if (!document.body.dataset.directory) return;
+  const input = $("patient-search");
+  const typing = document.activeElement === input && directoryKeyboardOpen() && !$("patient-filters").open;
+  if (document.body.classList.contains("pin-directory") &&
+      (listChanged && scroller().scrollTop > 2 || typing && input.value.trim())) {
+    $("patients").scrollIntoView({block: "start", inline: "nearest"});
+  } else if (typing) {
+    const view = globalThis.visualViewport;
+    if (input.getBoundingClientRect().bottom > view.height + view.offsetTop - 5)
+      input.scrollIntoView({block: "start", inline: "nearest"});
+  }
+}
 // On a row taller than the reading area, centering or aligning its bottom can hide the patient's name.
 function patientRowBlock(row, fallback = "nearest") {
   if (!row.matches(".patient") || !row.offsetHeight) return fallback;
@@ -1201,6 +1220,7 @@ const mcsRoomLink = url => {const link = externalLink(url, "MCSで開く ↗", "
 // On a short screen the page scrolls under the patient heading. In a tall
 // window the timeline has its own scroll area below the patient background.
 function patientHeadingHeight() {
+  if (document.body.classList.contains("short-directory") && getComputedStyle($("page-head")).position === "static") return 0;
   const bar = $("view-bar"), sub = $("page-sub");
   if (sub.classList.contains("pinned")) return parseFloat(getComputedStyle(sub).top) + sub.offsetHeight;
   const site = document.body.classList.contains("pin-site") ? $("site-header").offsetHeight : 0;

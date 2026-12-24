@@ -841,9 +841,7 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
       } else empty.replaceChildren(...patientNoResults(text, unified ? "unified" : "hc", partialId));
       if (text) empty.append(reset);
     } else if (empty.firstChild) empty.replaceChildren();
-    if (!locate && turn > 1 && document.body.dataset.directory && document.body.classList.contains("pin-directory") && scroller().scrollTop > 2) {
-      $("patients").scrollIntoView({block: "start", inline: "nearest"});
-    }
+    if (!locate) revealDirectorySearch(turn > 1);
   };
   // The callback belongs to these rows. Replacing the list also discards the index.
   function preview(value) {

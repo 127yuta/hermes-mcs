@@ -201,6 +201,45 @@ async function checkPatientDirectory() {
   const preview = (q, isComposing = false) => {search.value = q; return search.oninput({isComposing});};
   const ids = () => visible().map(b => b.dataset.patient);
   {
+    const saved = {visualViewport: sandbox.visualViewport, innerHeight: sandbox.innerHeight,
+      submitPatientSearch: sandbox.submitPatientSearch};
+    const previous = document.body.dataset.directory, browser = byId("patient-browser");
+    const form = byId("patient-form"), submit = document.createElement("button");
+    submit.className = "search-submit";
+    const host = document.createElement("section");
+    const viewport = {height: 235, scale: 1, offsetTop: 0};
+    let submissions = 0;
+    try {
+      document.body.dataset.directory = "true";
+      document.body.classList.add("pin-directory");
+      host.append(browser); form.append(submit);
+      Object.assign(sandbox, {visualViewport: viewport, innerHeight: 844, submitPatientSearch: () => {submissions++;}});
+      search.focus();
+      search.value = "同名";
+      run("revealDirectorySearch()");
+      assert.equal(list.scrollOptions.block, "start", "move even a short match list above the keyboard");
+      form.onsubmit({preventDefault() {}, isComposing: true});
+      assert.equal(submissions, 0);
+      assert.equal(document.activeElement, search);
+      form.onsubmit({preventDefault() {}});
+      assert.equal(document.activeElement, submit, "release the keyboard without choosing a patient");
+      assert.equal(search.value, "同名");
+      search.focus();
+      viewport.scale = 2;
+      form.onsubmit({preventDefault() {}});
+      assert.equal(document.activeElement, search, "pinch zoom alone is not a software keyboard");
+      assert.equal(submissions, 2);
+    } finally {
+      search.value = "";
+      submit.remove();
+      byId("sidebar").append(browser);
+      document.body.classList.remove("pin-directory");
+      if (previous) document.body.dataset.directory = previous;
+      else delete document.body.dataset.directory;
+      Object.assign(sandbox, saved);
+    }
+  }
+  {
     const browser = byId("patient-browser"), [first, second] = visible();
     const arrow = (key, extra = {}) => {
       let handled = false;

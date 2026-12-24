@@ -607,6 +607,7 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
 .patient-go { display: none; }
 body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .directory { container: patient-directory / inline-size; }
+.directory-keyboard .directory { padding-block-end: var(--keyboard-inset, 0px); }
 #directory-tools { display: contents; }
 .directory :is(#patients, #patients button, #patients a) { scroll-margin-block-start: calc(var(--directory-pin, 0px) + 6px); }
 @media (min-width: 700px) and (min-height: 601px) {
@@ -617,6 +618,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 }
 @media (max-width: 699px), (max-height: 600px) {
   .directory { --directory-top: var(--name-height); }
+  body[data-directory].short-directory .page-head { position: static; }
 }
 /* The directory uses the same controls as the sidebar. Keep only the search box
    pinned on phones, so changing a query never takes a trip to the top. */
@@ -626,6 +628,12 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
     background: var(--bg-soft); padding-block: 6px; margin-block: -6px;
   }
   .pin-directory .directory #directory-tools { position: sticky; top: var(--directory-top, 0); z-index: 3; }
+  /* Above a landscape keyboard, let the actions scroll away just as on narrow phones. */
+  .short-directory .directory #directory-tools { display: contents; }
+  .short-directory .directory #patient-form {
+    grid-column: 1 / -1; background: var(--bg-soft); padding-block: 5px; margin-block: -5px;
+  }
+  .short-directory.pin-directory .directory #patient-form { position: sticky; top: var(--directory-top, 0); z-index: 3; }
 }
 @container patient-directory (width <= 42rem) {
   .directory #patient-form { background: var(--bg-soft); padding-block: 5px; margin-block: -5px; }
