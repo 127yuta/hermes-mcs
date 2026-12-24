@@ -14,6 +14,25 @@ from homecare_store import Conflict, transaction
 from homecare_document_render import document, review_digest
 
 
+def _pharmacists(db, patient_id):
+    return [dict(row) for row in db.execute(
+        "SELECT s.name,s.staff_id FROM care_team c JOIN staff s ON s.staff_id=c.staff_id "
+        "WHERE c.patient_id=? AND c.role LIKE '%pharmacist%' AND c.ended_at IS NULL", (patient_id,))]
+
+
+def material_availability(db, patient_id):
+    """The register needs four presence flags, even when the latest five prescriptions are very large."""
+    row = db.execute(
+        "SELECT EXISTS(SELECT 1 FROM patient_conditions WHERE patient_id=:patient), "
+        f"EXISTS(SELECT 1 FROM pharmacy_prescriptions WHERE patient_id=:patient AND {prescriptions.EFFECTIVE}) "
+        "FROM patients WHERE patient_id=:patient", {"patient": patient_id}).fetchone()
+    if row is None:
+        raise ValueError("not_found")
+    return {"conditions": bool(row[0]), "prescriptions": bool(row[1]),
+            "coverage": coverages.on_day(db, patient_id, homecare_visits.site_today()) is not None,
+            "pharmacists": bool(_pharmacists(db, patient_id))}
+
+
 def draft_materials(db, registry, patient_id):
     """What the document is built from: conditions, prescriptions, coverage, the pharmacist, the plan.
 
@@ -23,11 +42,9 @@ def draft_materials(db, registry, patient_id):
     illness = conditions.for_patient(db, patient_id)
     meds = prescriptions.effective_for_patient(db, patient_id, limit=5)
     coverage = coverages.on_day(db, patient_id, homecare_visits.site_today())
-    team = [dict(row) for row in db.execute(
-        "SELECT s.name,s.staff_id FROM care_team c JOIN staff s ON s.staff_id=c.staff_id "
-        "WHERE c.patient_id=? AND c.role LIKE '%pharmacist%' AND c.ended_at IS NULL", (patient_id,))]
     return {"plan": plan, "draft": next((row for row in drafts if row["status"] == "draft"), None),
-            "conditions": illness, "prescriptions": meds, "coverage": coverage, "pharmacists": team}
+            "conditions": illness, "prescriptions": meds, "coverage": coverage,
+            "pharmacists": _pharmacists(db, patient_id)}
 
 
 def _select_plan(db, patient_id, use_draft, plan_id, version, materials):

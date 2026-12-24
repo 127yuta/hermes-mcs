@@ -316,7 +316,10 @@ def _read_care_plan_document(db, params, ctx):
 
 
 def _read_care_plan_materials(db, params, ctx):
-    return {"materials": plan_document.draft_materials(db, ctx.registry, _id(params.get("patient")))}
+    patient_id = _id(params.get("patient"))
+    if params.get("summary") == "1":
+        return {"available": plan_document.material_availability(db, patient_id)}
+    return {"materials": plan_document.draft_materials(db, ctx.registry, patient_id)}
 
 
 def _read_care_plans(db, params, ctx):
@@ -590,6 +593,7 @@ def _read_prescriptions(db, params, ctx):
     else:
         result = page(lambda limit, offset: prescriptions.for_patient(db, patient_id, limit=limit, offset=offset),
                       params, size=20)
+    if "id" not in params or params.get("revision") == "1":
         # Corrections and voids increment the version. Prescriptions are never moved
         # between patients or deleted. Read the revision in the same snapshot as the page.
         result["history_revision"] = str(db.execute(
@@ -1773,10 +1777,11 @@ def register_sections(db, ctx, patient_id):
     """First pages shown together in the pharmacy part of the patient information tab."""
     patient = {"patient": str(patient_id)}
     by_id = {"patient_id": str(patient_id)}
-    requests = {key: patient for key in ("previsit-sheet", "coverages", "count-exceptions", "care-plan-materials",
+    requests = {key: patient for key in ("previsit-sheet", "coverages", "count-exceptions",
                                          "cooperation/enrollment", "cooperation/cases", "cooperation/events",
                                          "cooperation/profile", "cooperation/contacts", "cooperation/incidents")}
     requests.update({"requirements": {**patient, "month": visits.site_today()[:7]},
+                     "care-plan-materials": {**patient, "summary": "1"},
                      "prescriptions": {**patient, "offset": "0", "previous": "1"}, "sources": {},
                      "reports": {**by_id, "summary": "1"}, "visit-records": by_id, "care-plans": by_id})
     return homecare_registry.initial_reads(db, ctx, READS, requests)

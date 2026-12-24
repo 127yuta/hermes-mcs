@@ -9,14 +9,19 @@ from unittest.mock import patch
 
 import homecare_api
 import homecare_catalog
+import homecare_conditions
 import homecare_links
 import homecare_modules
 import homecare_records
 import homecare_registry
 import homecare_store
+import homecare_team
 import homecare_visits
 import local_chat_homecare
 import pharmacy_api
+import pharmacy_coverages
+import pharmacy_prescriptions
+from rx_testkit import line
 
 
 class PatientInitialReadsTest(unittest.TestCase):
@@ -60,6 +65,50 @@ class PatientInitialReadsTest(unittest.TestCase):
         self.registry = homecare_modules.Registry([])
         core = self.read("patient", {**params, "register": "1"})["register"]
         self.assertEqual(set(core), {key for key in pages if "/" not in key})
+
+    def test_plan_readiness_uses_current_registration_without_sending_prescription_details_twice(self):
+        patient, other = self.patients
+        route = "pharmacy/care-plan-materials"
+        params = {"patient": str(patient)}
+
+        def check():
+            full = self.read(route, params)["materials"]
+            expected = {key: bool(full[key]) for key in ("conditions", "prescriptions", "coverage", "pharmacists")}
+            with patch.object(pharmacy_prescriptions, "effective_for_patient",
+                              side_effect=AssertionError("summary must not request line details")):
+                summary = self.read(route, {**params, "summary": "1"})
+            self.assertEqual(summary, {"available": expected})
+            return full
+
+        def create(pid):
+            return pharmacy_prescriptions.create(self.db, {"patient_id": pid, "issued_on": "2026-10-02",
+                                                 "lines": [line("合成確認用", days=14)]}, actor=self.actor)
+
+        create(other)
+        self.assertFalse(check()["prescriptions"])
+        rx = create(patient)
+        self.assertEqual(check()["prescriptions"][0]["lines"][0]["drug_name"], "合成確認用")
+        initial = self.read("patient", {**params, "register": "1"})["register"][route]
+        self.assertEqual(initial["params"], {**params, "summary": "1"})
+        self.assertTrue(initial["data"]["available"]["prescriptions"])
+        self.assertNotIn("合成確認用", json.dumps(initial, ensure_ascii=False))
+        pharmacy_prescriptions.void(self.db, rx["prescription_id"], "duplicate", "",
+                                    expected_version=rx["version"], actor=self.actor)
+        self.assertFalse(check()["prescriptions"])
+        staff = homecare_records.create(self.db, "staff", {"name": "合成 薬剤師",
+                                         "qualifications": ["pharmacy.pharmacist"]},
+                                        actor=self.actor, registry=self.registry)
+        homecare_team.assign(self.db, self.registry, patient, staff["staff_id"], "pharmacy.primary_pharmacist",
+                             expected_assignments=[], actor=self.actor)
+        homecare_conditions.create_condition(self.db, patient, {"name": "合成病名", "source": "other"}, actor=self.actor)
+        pharmacy_coverages.create(self.db, {"patient_id": patient, "kind": "care", "care_level": "要介護1",
+                                  "started_on": "2026-10-01", "ended_on": "2026-12-01", "confirmed_on": "2026-09-30",
+                                  "confirmed_method": "card", "cert_valid_until": "2027-09-30"}, actor=self.actor)
+        with patch.object(homecare_visits, "site_today", return_value="2026-12-01"):
+            full = check()
+            self.assertTrue(full["conditions"] and full["coverage"] and full["pharmacists"])
+        with patch.object(homecare_visits, "site_today", return_value="2026-12-02"):
+            self.assertIsNone(check()["coverage"])
 
     def test_visits_tab_only_prepares_the_selected_patients_visits(self):
         patient, other = self.patients

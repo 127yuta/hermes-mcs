@@ -404,6 +404,40 @@ async function checkPrescriptionCopyShortcut() {
   } finally {sandbox.__realNow = realNow; h.run("Date.now = __realNow; delete globalThis.__realNow"); h.restore();}
 }
 
+async function checkPlanRegistrationSummary() {
+  if (vm.runInContext("typeof planMaterials", sandbox) !== "function") return;
+  const read = vm.runInContext("planMaterials", sandbox);
+  const host = document.createElement("div");
+  document.body.append(host);
+  const calls = [];
+  const flags = {conditions: true, prescriptions: true, coverage: true, pharmacists: true};
+  let answer = {available: {...flags, prescriptions: false, pharmacists: false}};
+  const draw = async () => {
+    host.replaceChildren(read(1, async (route, params) => {
+      calls.push([route, params.patient, params.summary]);
+      return answer;
+    }));
+    await settle();
+  };
+  try {
+    await draw();
+    assert.deepEqual(calls, [["hc/pharmacy/care-plan-materials", 1, "1"]]);
+    assert.match(content(host), /未登録の項目　処方、担当の薬剤師/);
+    answer = {available: {conditions: false}};
+    await draw();
+    assert.doesNotMatch(content(host), /未登録の項目/);
+    assert.match(content(host), /登録状況を確認できませんでした/);
+    answer = {available: flags};
+    button(host, "もう一度読み込む").click();
+    await settle();
+    assert.equal(content(host).trim(), "");
+    assert.equal(calls.length, 3);
+    answer = {materials: {conditions: [], prescriptions: [{}], pharmacists: [{}], coverage: null}};
+    await draw();
+    assert.match(content(host), /未登録の項目　病名、保険/);
+  } finally {host.remove();}
+}
+
 async function checkPrescriptionAndPlanAccess() {
   if (vm.runInContext("typeof rxHistory", sandbox) !== "function") return;
   const h = rxWorkspaceHarness({pharmacist: true});
@@ -898,6 +932,7 @@ module.exports = [
   direct(checkPrescriptionReads),
   direct(checkPrescriptionEntry),
   direct(checkPrescriptionCopyShortcut),
+  direct(checkPlanRegistrationSummary),
   direct(checkPrescriptionAndPlanAccess),
   direct(checkRxMobileGate),
   direct(checkRxPatientCaution),
