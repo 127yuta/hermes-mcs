@@ -545,9 +545,14 @@ def test_each_pair_of_prescriptions_is_compared_once(world, monkeypatch):
             _drug("合成薬B錠5mg", CODE_B, started_on=day, rp_no=4))
     calls = []
     real = timeline.pharmacy_copy.compare_details
-    monkeypatch.setattr(timeline.pharmacy_copy, "compare_details", lambda *a, **k: calls.append(1) or real(*a, **k))
+    monkeypatch.setattr(timeline.pharmacy_copy, "compare_details",
+                        lambda *a, **k: calls.append("timeline" if k.get("ignored") else "prep") or real(*a, **k))
     _read(db, pid, "2026-09-01", "2026-12-31")
-    assert len(calls) == 1
+    # The timeline's own comparison (days and totals left out, a switched drug renamed) runs once per pair. The
+    # dispensing history compares on its own terms, once per pair of the whole history; their results differ, so
+    # neither stands in for the other.
+    assert calls.count("timeline") == 1
+    assert calls.count("prep") == 1
 
 
 def test_a_direction_missing_what_the_comparison_reads_is_not_compared_and_is_flagged(world):
