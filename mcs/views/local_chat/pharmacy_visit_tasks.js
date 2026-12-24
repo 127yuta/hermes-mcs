@@ -457,6 +457,7 @@ function selectedVisitWork(visit, id, current, openVisit) {
   return box;
 }
 
-const pharmacyVisitWork = {marks: visit => visitTaskMarks(visit), control: visitTaskControl, create: newVisitTasks,
+const pharmacyVisitWork = {historyMarks: "hc/pharmacy/visit-marks", missingMarks: "hc/pharmacy/visits-missing-marks",
+  marks: visit => visitTaskMarks(visit), control: visitTaskControl, create: newVisitTasks,
   searchItem: selectedVisitWork, statuses: VISIT_WORK_STATUSES, review: paymentReview,
   summary: dayWorkSummary, collection: collectionVisitForm, outstanding: outstandingVisitTasks};

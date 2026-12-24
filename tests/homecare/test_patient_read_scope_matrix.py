@@ -11,6 +11,7 @@ import pytest
 import homecare_absences as absences
 import homecare_api
 import homecare_catalog
+import homecare_carryovers
 import homecare_document_delivery as delivery
 import homecare_document_lifecycle as lifecycle
 import homecare_documents as documents
@@ -88,6 +89,7 @@ def _seed(db, actor, patient_id, facility_id, text):
     visit = visits.create(db, REGISTRY, {"patient_id": patient_id, "staff_id": actor, "kind": "pharmacy.home_visit",
                                          "visit_date": TODAY, "start_time": "09:00", "status": "planned",
                                          "note": text}, actor=actor)["visit_id"]
+    homecare_carryovers.add(db, visit, {"body": text}, actor=actor)
     rx = historical(db, {"patient_id": patient_id, "issued_on": TODAY, "institution": text, "prescriber": text,
                          "lines": [{"drug_name": text, "days": 7}]}, actor=actor)["prescription_id"]
     residual = pharmacy_api.write(db, "residual.save", {"values": {
@@ -162,6 +164,8 @@ def _named(route, ids):
     """The parameters with which a screen asks ``route`` about the patient of ``ids``."""
     if route in ("pharmacy/inquiries.of-prescription", "pharmacy/receipts.of-prescription"):
         return {"patient": str(ids["patient"]), "prescription": str(ids["rx"])}
+    if route == "pharmacy/visit-marks":
+        return {"patient": str(ids["patient"]), "visits": str(ids["visit"])}
     if route in BY_RECORD:
         key, kind = BY_RECORD[route]
         return {key: str(ids[kind]), **({"format": "full"} if route == "pharmacy/prescription-copy" else {})}
@@ -201,6 +205,7 @@ def test_the_probe_reaches_every_patient_route(world):
     assert {route for route in asked if _ask(db, route, _named(route, outside), {11}) is not None} == set()
     # Dates, revision lists and fixed candidates carry no text of the patient; no file or event is seeded.
     assert {route for route in asked if not _marked(_ask(db, route, _named(route, outside), None))} == {
+        "pharmacy/visit-marks", "pharmacy/visits-missing-marks",
         "external-visit-occurrences", "files", "pharmacy/care-plan-revisions", "pharmacy/cooperation/events",
         "pharmacy/usage-candidates", "pharmacy/visit-record-revisions", "visit-move-slots"}
 

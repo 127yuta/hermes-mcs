@@ -1256,8 +1256,10 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
   #heading-actions .patient-tabs:has(.tab:nth-child(5)) .tab { padding-inline: 4px; }
 }
 .visit-history-filter, .visit-history-date { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.visit-history-filter .button { min-height: 44px; }
-.visit-history-filter [aria-pressed=true] { background: var(--accent-soft); color: var(--accent-ink); border-color: var(--accent); }
+.visit-records td { overflow-wrap: anywhere; white-space: normal; }
+.visit-records td small { display: block; }
+.visit-history-filter .button, .visit-missing-toggle { min-height: 44px; }
+.visit-history-filter [aria-pressed=true], .visit-missing-toggle[aria-pressed=true] { background: var(--accent-soft); color: var(--accent-ink); border-color: var(--accent); }
 .visit-history-date { flex: 1 1 18rem; }
 .visit-history-date input { min-height: 44px; flex: 1 1 8.5rem; max-width: 11rem; min-width: 0; font-size: var(--fs-field); }
 .visit-history-date .button { padding-inline: 8px; }
@@ -1267,6 +1269,11 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .visit-list-tools p, .visit-form-title h4 { margin: 0; }
 .patient-visit-form :is(.hc-field, input, select, textarea) { min-width: 0; }
 .patient-visit-form :is(input, select, textarea) { font-size: var(--fs-field); }
+.visit-carryovers { grid-column: 1 / -1; min-width: 0; overflow-wrap: anywhere; }
+.visit-carryovers :is(input, button) { min-height: 44px; max-width: 100%; }
+.visit-purposes { grid-column: 1 / -1; }
+.visit-purposes label { min-height: 44px; }
+.visit-purposes label:has(:disabled) { opacity: .55; }
 .patient-visit-form button[type="submit"] { min-height: 44px; }
 /* A done visit's actual times: one full-width group under the status, the next-day mark level with the times. */
 .visit-actual { grid-column: 1 / -1; }
@@ -1296,6 +1303,11 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
   .hc-table tr { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; padding: 8px 4px; border-bottom: 1px solid var(--line); }
   .hc-table td { display: block; min-width: 0; max-width: 100%; padding: 0; border: 0; font-size: var(--fs-sm); }
   .hc-table td.hc-none { display: none; }
+  .visit-records .hc-open > td:nth-child(n+3) { flex-basis: 100%; padding-block: 3px; }
+  .visit-records .hc-open > td:nth-child(n+3)::before { color: var(--muted); display: block; }
+  .visit-records .hc-open > td:nth-child(3)::before { content: "目的"; }
+  .visit-records .hc-open > td:nth-child(4)::before { content: "結果"; }
+  .visit-records .hc-open > td:nth-child(5)::before { content: "次回"; }
   .hc-table .hc-key { flex-basis: 100%; min-width: 0; }
   [data-register-section="cooperation"] .hc-key { white-space: normal; overflow-wrap: anywhere; }
   [data-register-section="cooperation"] tr.register-search-hit { padding-inline: 8px; background: var(--accent-soft); }

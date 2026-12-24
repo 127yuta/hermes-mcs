@@ -211,7 +211,7 @@ def routable_visits(db, visit_ids):
 
 def _members(db, round_ids):
     marks, args = homecare_store.in_values(round_ids)
-    return [dict(row) for row in db.execute(
+    return [visits.visit_row(row) for row in db.execute(
         "SELECT v.*,p.name AS patient_name,p.kana,s.name AS staff_name,r.room_label,r.round_order,"
         "r.residency_id,r.unit_id AS resident_unit_id,r.residency_id IS NULL AS residency_mismatch,"
         f"v.status!='cancelled' AND {_DUPLICATE} AS duplicate_patient {_MEMBERS} "
