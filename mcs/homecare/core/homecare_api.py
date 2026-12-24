@@ -2121,10 +2121,14 @@ def _write_settings_update(db, body, op, ctx):
                                              reason=body.get("reason"), admin=admin,
                                              resident=context.get("resident") is True)
     # After the save: a person who turned recording on after a hold has looked at the consents, so the held mark
-    # becomes the count again now, not at the next read or purge (the purge tries again if this fails).
+    # becomes the count again now, not at the next read or purge. The save is already committed: a busy ledger or a
+    # folder that cannot be written leaves the hold, and the periodic purge tries again.
     if any(isinstance(change, dict) and change.get("key") == homecare_audio.ENABLED_KEY and change.get("value") is True
            for change in body.get("changes")):
-        homecare_audio.release(db)
+        try:
+            homecare_audio.release(db)
+        except (sqlite3.Error, OSError):
+            pass
     return result
 
 

@@ -792,6 +792,30 @@ async function checkARefusalIsSaidWhereItStaysReadable() {
   }
 }
 
+async function checkRecorderLeftThePageIsForgotten() {
+  const saved = keep(), posts = [];
+  fakeBrowser([]);
+  fakeBoard(posts);
+  sandbox.api = async (path, query) => status({visit_id: query.visit});
+  const holder = document.createElement("div");
+  try {
+    document.body.append(holder);
+    const first = run("visitRecorder")(VISIT, PATIENT);
+    holder.append(first);
+    await settle();
+    first.remove();
+    // A part made but not yet placed is kept; the part that left the page is not held on to.
+    const second = run("visitRecorder")({...VISIT, visit_id: 42}, PATIENT);
+    assert.deepEqual([...run("audioRecorders")].map(item => item.visitId), [42]);
+    holder.append(second);
+    await settle();
+    assert.deepEqual([...run("audioRecorders")].map(item => item.visitId), [42]);
+  } finally {
+    holder.remove();
+    restore(saved);
+  }
+}
+
 module.exports = [
   collected("V4-1 checkRecorderWaitsForTheServer", checkRecorderWaitsForTheServer),
   collected("V4-2 checkRecorderPermissionDenied", checkRecorderPermissionDenied),
@@ -801,6 +825,7 @@ module.exports = [
   collected("V4-3b checkRecorderClosedRowStopsAsAPersonWould", checkRecorderClosedRowStopsAsAPersonWould),
   collected("S11-1 checkRecorderStartGoesOnWhileShown", checkRecorderStartGoesOnWhileShown),
   collected("S11-6 checkRecorderLeftWhilePreparingClosesAtOnce", checkRecorderLeftWhilePreparingClosesAtOnce),
+  collected("S12-4 checkRecorderLeftThePageIsForgotten", checkRecorderLeftThePageIsForgotten),
   collected("S9-2 checkRecorderStartGivenUpOnceHidden", checkRecorderStartGivenUpOnceHidden),
   collected("S9-3 checkOneRecordingAtATimeOnThisDevice", checkOneRecordingAtATimeOnThisDevice),
   collected("S9-7 checkAStopWithoutAConnectionStillEnds", checkAStopWithoutAConnectionStillEnds),

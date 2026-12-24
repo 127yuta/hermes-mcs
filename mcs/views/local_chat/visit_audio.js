@@ -171,12 +171,17 @@ function audioChanged(visitId = null, {stop = false, released = false} = {}) {
   if (stop && typeof visitTranscriptStop === "function") visitTranscriptStop();
   else if (typeof visitTranscriptRefresh === "function") visitTranscriptRefresh(visitId);
   if (!released) return;
+  audioForget();
+  for (const item of [...audioRecorders]) if (item.box.isConnected && item.visitId !== visitId) item.redraw();
+}
+const audioRecorders = new Set(); // {box, visitId, redraw, placed}: the recording parts drawn on this page
+// A part that was on the page and has left it is forgotten (a part just made and not yet placed is kept).
+function audioForget() {
   for (const item of [...audioRecorders]) {
-    if (!item.box.isConnected) audioRecorders.delete(item);
-    else if (item.visitId !== visitId) item.redraw();
+    if (item.box.isConnected) item.placed = true;
+    else if (item.placed) audioRecorders.delete(item);
   }
 }
-const audioRecorders = new Set(); // {box, visitId, redraw}: the recording parts drawn on this page
 // The one rule for recording and listening: only while the part is on the screen. A closed visit row, a closed visit
 // run (its part goes back into the closed row) and a left patient screen all hide it.
 function audioShown(node) {
@@ -258,6 +263,8 @@ function visitRecorder(visit, patient) {
   let starting = false; // a second tap while the microphone is being opened does nothing
   let drawn = false; // once shown, a failed read keeps what is on screen
   let closedId = null; // the segment this screen just stopped; the board may still list it as recording briefly
+  const listed = {box, visitId: visit.visit_id, placed: false,
+    redraw: () => {if (!live && !starting) draw().catch(() => {});}};
 
   function button(text, tone, onclick) {
     return el("button", text, tone === "primary" ? "button button-primary" : tone === "text" ? "text-button" : "button",
@@ -265,6 +272,7 @@ function visitRecorder(visit, patient) {
   }
   async function draw(focus = false) {
     const data = await audioStatus(visit.visit_id);
+    if (box.isConnected) listed.placed = true;
     if (focus && !box.isConnected) return;
     if (!data) {
       if (!drawn) box.hidden = true;
@@ -579,7 +587,8 @@ function visitRecorder(visit, patient) {
   }
   // Locking the screen, switching apps or leaving the page stops the microphone; what was not sent is a gap.
   function away(event) {if (event.type === "pagehide" || document.visibilityState === "hidden") end("hidden");}
-  audioRecorders.add({box, visitId: visit.visit_id, redraw: () => {if (!live && !starting) draw().catch(() => {});}});
+  audioForget();
+  audioRecorders.add(listed);
   draw().catch(() => {box.hidden = true;});
   return box;
 }

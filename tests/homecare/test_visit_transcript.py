@@ -309,15 +309,29 @@ def test_a_failed_text_is_asked_for_again_once(world, monkeypatch):
                                                                (audio_id,)).fetchone(), {"engine": "0" * 64}))
     assert read(db, "transcript", {"patient": patient, "visit": visit}, actor=actor)["recordings"][0]["retryable"] is True
     body = {"actor": actor, "visit": visit, "audio": audio_id}
+
+    def ask(version, context=session(actor), **more):
+        return homecare_api.write(db, "audio.transcribe", {**body, "expected_version": version, **more},
+                                  registry=REGISTRY, allowed=None, actor_context=context)
+
     with pytest.raises(Conflict, match="version_conflict"):
-        homecare_api.write(db, "audio.transcribe", {**body, "expected_version": 2}, registry=REGISTRY, allowed=None)
-    assert homecare_api.write(db, "audio.transcribe", {**body, "expected_version": 1}, registry=REGISTRY,
-                              allowed=None) == {"audio_id": audio_id, "queued": True}
+        ask(2)
+    # As reading the text: only the signed-in staff member, and only as that member.
+    other = records.create(db, "staff", {"name": "合成 別職員", "qualifications": ["pharmacy.pharmacist"]},
+                           actor=actor, registry=REGISTRY)["staff_id"]  # the first staff member is the administrator
+    for context, more in ((None, {}), ({"staff_id": actor, "resident": True}, {}), (session(other), {})):
+        with pytest.raises(ValueError, match="auth_required"):
+            ask(1, context, **more)
+    with pytest.raises(ValueError, match="auth_required"):
+        ask(1, session(actor), actor=other)
+    assert tuple(db.execute("SELECT state,version FROM visit_transcripts WHERE audio_id=?", (audio_id,)).fetchone()) == (
+        "failed", 1), "a refused ask changes nothing"
+    assert ask(1) == {"audio_id": audio_id, "queued": True}
     assert tuple(db.execute("SELECT state,version FROM visit_transcripts WHERE audio_id=?", (audio_id,)).fetchone()) == (
         "queued", 2)
     # Only a failed one: a queued text is not asked for again.
     with pytest.raises(Conflict, match="audio_not_allowed"):
-        homecare_api.write(db, "audio.transcribe", {**body, "expected_version": 2}, registry=REGISTRY, allowed=None)
+        ask(2)
 
 
 def test_first_request_checks_readiness_and_requires_an_explicit_absent_version(world, monkeypatch):

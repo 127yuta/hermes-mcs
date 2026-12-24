@@ -352,6 +352,23 @@ def test_a_count_that_cannot_be_written_back_keeps_everything_stopped_until_the_
     assert not audio.restored(db) and audio.recording_enabled(db) and audio.playable(db, whole(db, audio_id))
 
 
+@pytest.mark.parametrize("failure", [sqlite3.OperationalError("database is locked"), OSError("合成の失敗")])
+def test_a_saved_setting_is_answered_as_saved_when_the_hold_cannot_be_lifted_yet(world, monkeypatch, failure):
+    db, actor, patient, _ = world
+    audio_id = recorded(db, actor, new_visit(db, actor, patient), now=time.time())
+    mark = held(db, actor)
+
+    def busy(db):
+        raise failure
+    with monkeypatch.context() as patched:
+        patched.setattr(audio, "release", busy)
+        admin_sets(db, actor, True)  # no error: the setting was saved
+    assert setting(db) == "true" and mark.read_text() == "restored"
+    assert audio.restored(db) and not audio.playable(db, whole(db, audio_id))
+    retention.purge(db)
+    assert mark.read_text() == str(audio.ledger_mark(db)) and audio.playable(db, whole(db, audio_id))
+
+
 def test_a_ledger_whose_mark_alone_was_lost_stops_listening_before_any_purge(world):
     """The folder and its sound are there, the mark is gone: nothing waits for the purge to notice."""
     db, actor, patient, _ = world

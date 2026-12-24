@@ -1222,6 +1222,7 @@
     "audioClock",
     "audioConsentCard",
     "audioConsentSummary",
+    "audioForget",
     "audioLost",
     "audioNow",
     "audioOwner",
