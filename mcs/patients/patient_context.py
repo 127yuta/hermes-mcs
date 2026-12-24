@@ -8,6 +8,7 @@ import re
 
 
 from mcs_util import locate_quote_span
+from medication_queries import item_unverified
 
 
 LABELS = {
@@ -838,20 +839,25 @@ def context_items(doc, body: str) -> list[dict]:
     return result
 
 
-def merged_context(v1, llm, body: str) -> list[dict]:
-    """Keep distinct reports rather than overwrite conflicting or historical information."""
+def merged_context(v1, llm, body: str, *, addition=None) -> list[dict]:
+    """Merge rule, LLM and audited context once per document, retaining differing reports."""
     result, seen = [], {}
-    for doc in (v1, llm):
+    # In an unshadowed rollup the selected facts already are the LLM document.
+    for doc in (v1, llm, None if addition is llm else addition):
+        if doc is None:
+            continue
         for item in context_items(doc, body):
             key = (item["category"], item["text"], item["evidence"], item["subject"])
             if key not in seen:
                 result.append(item)
                 seen[key] = item
-            elif item.get("details"):
-                prior = seen[key]
-                for detail in item["details"]:
-                    if detail not in prior.setdefault("details", []):
-                        prior["details"].append(detail)
+                continue
+            prior = seen[key]
+            if item_unverified(item):
+                prior["unverified"] = True
+            for detail in item.get("details") or ():
+                if detail not in prior.setdefault("details", []):
+                    prior["details"].append(detail)
     return result
 
 
@@ -860,6 +866,7 @@ def project_context_items(items, scope, source):
     if scope == "detail":
         return [{**{key: item[key] for key in ("category", "text", "evidence", "subject")},
                  **({"origin": item["origin"]} if item.get("origin") == "explicit_heading" else {}),
+                 **({"unverified": True} if item_unverified(item) else {}),
                  **({"details": item["details"]} if item.get("details") else {}),
                  "source": dict(source)} for item in items]
     counts = {}

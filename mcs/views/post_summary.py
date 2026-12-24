@@ -372,13 +372,23 @@ def _event_rows(llm, v1, context, selected_facts=False):
     return rows
 
 
-def _patient_context_rows(llm, context, axis_version=11):
+def _patient_context_rows(llm, context, axis_version=11, *, chat_records=None):
     body = context[0]
     rows = []
-    for index, item in enumerate(_items(llm, 'patient_context')):
+    records = _items(llm, 'patient_context') if chat_records is None else chat_records
+    # Refiling the same quote as a contextual note must not bypass an
+    # unverified request, medication, symptom or result in the selected facts.
+    held = {item['evidence'].strip() for key in ('requests', 'meds', 'symptoms', 'labs', 'event_records')
+            for item in _items(llm, key) if isinstance(item, dict) and item_unverified(item)
+            and isinstance(item.get('evidence'), str) and item['evidence'].strip()} if chat_records else set()
+    for index, item in enumerate(records):
         if not isinstance(item, dict) or item.get('category') not in _CONTEXT_DOMAIN:
             continue
         evidence = item.get('evidence') if isinstance(item.get('evidence'), str) else ''
+        if chat_records is not None and len(evidence.strip().splitlines()) != 1:
+            # The detail pane preserves multi-line sections for inspection.
+            # Their heading cannot classify every following line.
+            continue
         span = locate_quote_span(body or '', evidence) if evidence.strip() else None
         text = evidence.strip() or (item.get('text') if isinstance(item.get('text'), str) else '')
         if not text:
@@ -407,7 +417,17 @@ def _patient_context_rows(llm, context, axis_version=11):
                 negated = polarity is True
         fields = {'statement': text, 'category': item['category']}
         verification = 'candidate' if item_unverified(item) or span is None else 'confirmed'
-        rows.append(_row(2000 + index, _CONTEXT_DOMAIN[item['category']], 'patient_context', fields, body,
+        domain = _CONTEXT_DOMAIN[item['category']]
+        if chat_records is not None:
+            # A heading supplies no owner. A note about follow-up is a record,
+            # not an additional instruction competing with a validated request.
+            if item.get('subject') == 'unspecified':
+                subject = 'unknown'
+            if item['category'] == 'followup':
+                domain = 'care_service_plan'
+            if any(quote in text or text in quote for quote in held):
+                verification = 'candidate'
+        rows.append(_row(2000 + index, domain, 'patient_context', fields, body,
                          (evidence,), subject=subject,
                          state=_state(status, negated, None, verification), priority=42))
     return rows
@@ -474,7 +494,8 @@ def hearsay_source(row):
 
 
 def post_summary_from_documents(v1=None, llm=None, *, body='', patient_name=None, default_subject='patient',
-                                legacy_lines=(), selected_facts=None, sender=None, extract_version=None):
+                                legacy_lines=(), selected_facts=None, sender=None, extract_version=None,
+                                chat_records=None):
     """Build the grouped summary IR from already selected synthetic or current artifacts."""
     v1, llm = v1 or {}, llm or {}
     if selected_facts is None:
@@ -484,7 +505,7 @@ def post_summary_from_documents(v1=None, llm=None, *, body='', patient_name=None
     rows = [*_request_rows(llm, v1, body), *_vital_rows(llm, v1, context, selected_facts), *_lab_rows(llm, context),
             *_symptom_rows(llm, v1, context), *_med_rows(llm, v1, context), *_event_rows(llm, v1, context, selected_facts),
             *_plan_rows(v1, context), *_canonical_rows(llm, context),
-            *_patient_context_rows(llm, context, axis_version)]
+            *_patient_context_rows(llm, context, axis_version, chat_records=chat_records)]
     if isinstance(sender, str) and sender.strip():
         sender = sender.strip()
         attributed = []

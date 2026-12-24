@@ -1,0 +1,22 @@
+{
+  "category": "changed",
+  "title": "世代13のチャット要約で投稿の明細と同じ構造化記録を使う",
+  "summary": "ケアボードのチャットで、世代13の要約の見出しを押すと、根拠となった原文を確認できます。依頼、薬の変更、症状、測定値、投稿に記録された患者情報などから、原文と照合できた項目を最大3件選びます。",
+  "upgrade": "追加操作は不要です。モデル、収集範囲、クラウドへの送信条件、通知、既読化、承認条件は変わりません。",
+  "details": [
+    "投稿ID、部屋、本文、投稿時刻が一致するときに、要約と明細で同じ構造化記録を使います。患者概況の集計でも、ルール抽出、LLM抽出、照合済みの追加情報を一度ずつ読み、内容が違う記録はそれぞれ残します。",
+    "モデルが選んだ要点は項目を並べるときの参考です。否定や条件を含めると見出しに収まらない項目は明細に残します。世代12以前の投稿や外部通知には、この見出しを使いません。"
+  ],
+  "refs": [
+    "mcs/core/mcs_queries.py",
+    "mcs/patients/patient_context.py",
+    "mcs/patients/rollup_builder.py",
+    "mcs/views/local_chat_view.py",
+    "mcs/views/post_summary.py",
+    "mcs/views/post_summary_tiers.py",
+    "mcs/views/structured_view.py",
+    "mcs/extract/clinical/clinical_urgency.py",
+    "mcs/extract/llm/extract_llm_prompts.py",
+    "docs/specs/patient-context.md"
+  ]
+}

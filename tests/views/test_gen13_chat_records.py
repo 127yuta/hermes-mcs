@@ -1,0 +1,214 @@
+"""Synthetic generation-13 chat snapshots share the detail reader's records and source spans."""
+from contextlib import closing
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import extract_validation
+from extract_validation_vocab import SUMMARY_MAX_CHARS
+from inference_version import CURRENT_VERSION, VERSION_KEY
+import ledger
+import local_chat_view as chat
+import mcs_queries
+import mcs_view
+import patient_context
+import read_model
+from semantic_projection import PROJECTION_VERSION
+import structured_view
+
+
+DENIAL = "本人に発熱はありません"
+REQUEST = "看護師へ、血圧が160を超えたら医師に連絡してください"
+WALK = "本人は歩行に介助が必要です"
+MEAL = "栄養：全量摂取。"
+CONTACT = "連絡先：合成窓口"
+BODY = f"📌合成の報告です。{DENIAL}。{REQUEST}。{WALK}。\n{MEAL}\n{CONTACT}"
+PROSE = "本人は発熱あり。訪問を依頼。"
+
+
+def _record(category, text, subject="patient", **extra):
+    return dict(category=category, text=text, evidence=text, subject=subject, **extra)
+
+
+def _seed(store, mid, body, extracted, *, version=13, rule=None, projection=None):
+    digest = f"{mid:064x}"
+    store.db.execute("""INSERT INTO messages(message_id,project_id,sender_id,sender_name,posted_at_ts,
+                         body_text,body_state,content_hash) VALUES(?,11,7,'合成 職員',?,?,'full',?)""",
+                     (mid, 1797559300 + mid, body, digest))
+    for kind, doc, extra in (("extract_v1", rule, {}), ("extract_llm", extracted, {"extract_version": version}),
+                             ("canonical_projection", projection, {"projection_version": PROJECTION_VERSION})):
+        if doc is not None:
+            store.artifact_add_tx(kind, json.dumps(doc, ensure_ascii=False), project_id=11, message_id=mid,
+                                  meta={"hash": digest, VERSION_KEY: CURRENT_VERSION, **extra})
+
+
+def _summary(message):
+    return "\n".join(message["summary_lines"])
+
+
+def _quotes(item, body):
+    encoded = body.encode("utf-16-le")
+    return [encoded[2 * start:2 * end].decode("utf-16-le") for start, end in item["spans"]]
+
+
+class ChatRecordsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        root = Path(temp.name)
+        path = root / "ledger.db"
+        symptom = dict(text="発熱", evidence=DENIAL, subject="patient", status="ongoing", negated=True)
+        request = dict(kind="request", to="看護師", action="医師に連絡", condition="血圧が160を超えたら", evidence=REQUEST)
+        doc = extract_validation.validate({
+            "summary": PROSE, "points": ["発熱あり"], "symptoms": [symptom], "requests": [request],
+            "patient_context": [_record("adl", WALK)]}, BODY)
+        rule = {"patient_context": patient_context.extract_context(BODY)}
+        with closing(ledger.Ledger(str(path))) as store:
+            with store.db as db:
+                db.execute("INSERT INTO patients(project_id,patient_name,project_type,karte_id) "
+                           "VALUES(11,'合成 試験','patient',1)")
+                _seed(store, 1, BODY, doc, rule=rule)
+                _seed(store, 2, BODY, doc, rule=rule, version=12)
+                # Only the projection owns typed claims. Context additions stay additive.
+                _seed(store, 3, BODY, doc, rule=rule, projection={"patient_context": [
+                    _record("adl", WALK), _record("course", "合成の報告です")]})
+                _seed(store, 4, "母は腰痛です。本人は眠いとのこと。咳は未確認。\n状態：\n外出。\n" + CONTACT, {
+                    "summary": PROSE, "points": ["発熱あり"], "patient_context": [
+                        _record("course", "母は腰痛です", "family"), _record("course", "本人は眠いとのこと"),
+                        _record("course", "咳は未確認", unverified=True),
+                        _record("course", "状態：\n外出。\n" + CONTACT), _record("contacts", CONTACT)]})
+                _seed(store, 5, f"{DENIAL}。{DENIAL}。", {"summary": PROSE, "symptoms": [symptom]})
+                _seed(store, 6, "合成の会議を調整中です。", {"summary": "合成の会議を調整中", "symptoms": []})
+                long = "本人は" + "合成の記録" * 14 + "を希望しています"
+                _seed(store, 7, f"{long}。{DENIAL}。", {"symptoms": [symptom],
+                      "patient_context": [_record("preferences", long)]})
+                _seed(store, 8, REQUEST + "。", {"summary": "医師に連絡", "requests": [
+                    dict(request, unverified=True, condition=None)]})
+                first = "合成薬Aを朝夕に飲んでいます"
+                correction = first + "。同薬は、服用できていません。"
+                _seed(store, 9, correction, extract_validation.validate({
+                    "meds": [dict(name="合成薬A", evidence=correction, status="current",
+                                  subject="patient", action="none", negated=False)],
+                    "patient_context": [_record("medication_management", first)], "summary": first}, correction))
+                facts = ["本人は歩行できます", "本人は全量摂取しました", "本人は自宅を希望しています", "本人は会話できます"]
+                _seed(store, 10, "。".join(facts) + "。", {"summary": facts[-1] + "。合成の推測です",
+                      "patient_context": [_record("course", line) for line in facts]})
+                _seed(store, 11, CONTACT, {"summary": CONTACT, "patient_context": [_record("contacts", CONTACT)]})
+            snapshot = ledger.publish_snapshot(str(path), str(root / "snapshots"))
+        cls.view = mcs_view.View(snapshot)
+        cls.addClassCleanup(cls.view.close)
+
+    def message(self, mid):
+        return chat.read(self.view, {11}, "evidence", 11, message_id=mid)["message"]
+
+    def test_post_and_page_reuse_the_same_checked_records_and_link_complete_claims(self):
+        with patch.object(read_model, "message_patient_context", side_effect=AssertionError("second read")):
+            message = self.message(1)
+            page = chat.read(self.view, {11}, "timeline", 11)["items"]
+        same = next(row for row in page if row["message_id"] == 1)
+        self.assertEqual(message["summary_zones"], same["summary_zones"])
+        lead = message["summary_zones"][0]
+        self.assertEqual(lead["key"], "headline")
+        self.assertTrue(lead["is_summary"])
+        item, = lead["items"]
+        self.assertEqual(item["text"], f"{REQUEST}。発熱なし。{WALK}")
+        self.assertEqual(_quotes(item, BODY), [DENIAL, REQUEST, WALK])
+        self.assertNotIn("発熱あり", _summary(message))
+        self.assertIn(MEAL, _summary(message))
+        self.assertNotIn("合成窓口", _summary(message))
+        self.assertEqual([r["evidence"] for r in message["patient_context"]], [MEAL, CONTACT, WALK])
+
+    def test_legacy_and_notification_reads_do_not_join_extra_chat_records(self):
+        self.assertEqual(self.message(2)["summary_lines"][0], PROSE)
+        self.assertNotIn(MEAL, _summary(self.message(2)))
+        public, _, _ = structured_view.tiered_summary(self.view.db, 1, drug_candidates=False)
+        self.assertNotIn(MEAL, "\n".join(public))
+        self.assertNotIn("合成窓口", "\n".join(public))
+        self.assertEqual(self.message(6)["summary_lines"], ["合成の会議を調整中"])
+
+    def test_projection_owns_typed_facts_and_adds_to_source_context_once(self):
+        message = self.message(3)
+        self.assertNotIn("医師に連絡", _summary(message))
+        self.assertNotIn("発熱", _summary(message))
+        records = [r["evidence"] for r in message["patient_context"]]
+        self.assertEqual(records.count(WALK), 1)
+        self.assertIn("合成の報告です", records)
+        self.assertIn(MEAL, _summary(message))
+        self.assertIn(WALK, _summary(message))
+
+    def test_summary_matches_the_current_selectors_and_proves_each_artifact_once_per_call(self):
+        db = self.view.db
+        for mid in (1, 2, 3, 99):
+            expected = (mcs_queries.current_message_extract(db, "extract_v1", mid),
+                        mcs_queries.current_message_facts(db, mid),
+                        mcs_queries.current_message_extract(db, "extract_llm", mid),
+                        mcs_queries.current_message_extract_version(db, "extract_llm", mid))
+            with patch.object(mcs_queries, "selected_artifact_proof_valid",
+                              wraps=mcs_queries.selected_artifact_proof_valid) as proof:
+                self.assertEqual(mcs_queries.current_summary_inputs(db, mid), expected)
+            ids = [call.args[1] for call in proof.call_args_list]
+            self.assertEqual(len(ids), len(set(ids)))
+        with patch.object(mcs_queries, "selected_artifact_proof_valid", return_value=False):
+            self.assertEqual(mcs_queries.current_summary_inputs(db, 1), (None,) * 4)
+        self.assertTrue(db.in_transaction)
+        self.assertEqual(mcs_queries.current_summary_inputs(db, 1)[3], 13)
+
+    def test_private_multiline_ambiguous_or_unconfirmed_text_never_becomes_a_headline(self):
+        for mid in (4, 5, 8, 9):
+            message = self.message(mid)
+            self.assertNotIn("headline", [zone["key"] for zone in message["summary_zones"]])
+            self.assertNotIn("発熱あり", _summary(message))
+            self.assertNotIn("合成窓口", _summary(message))
+        self.assertEqual({z["key"] for z in self.message(4)["summary_zones"]}, {"others", "hearsay", "unverified"})
+        self.assertEqual([z["key"] for z in self.message(8)["summary_zones"]], ["unverified"])
+        self.assertIn("unverified", [z["key"] for z in self.message(9)["summary_zones"]])
+
+    def test_model_can_prioritize_an_existing_claim_but_cannot_add_prose(self):
+        message = self.message(10)
+        lead = message["summary_zones"][0]["items"][0]
+        self.assertTrue(lead["text"].startswith("本人は会話できます"))
+        self.assertNotIn("合成の推測", _summary(message))
+        self.assertEqual(len(lead["spans"]), 3)
+
+    def test_a_private_only_result_does_not_look_queued_after_completion(self):
+        complete = {"state": "complete", "completed": 1, "total": 1}
+        with patch.object(chat._PageReads, "progress_state", return_value=complete), \
+                patch.object(chat._PageReads, "cfg", return_value={}):
+            message = self.message(11)
+            self.assertEqual(message["summary_lines"], [])
+            self.assertEqual(message["summary_state"], "done")
+            self.assertIsNone(message["summary_state_label"])
+            with patch.object(chat, "extraction_failures", return_value={11}):
+                self.assertEqual(self.message(11)["summary_state"], "failed")
+
+    def test_long_record_is_kept_whole_below_the_lead_even_without_a_free_summary(self):
+        message = self.message(7)
+        self.assertEqual(message["summary_lines"][0], "発熱なし")
+        self.assertLessEqual(len(message["summary_lines"][0]), SUMMARY_MAX_CHARS)
+        self.assertIn(message["patient_context"][0]["text"], _summary(message))
+
+    def test_a_mismatched_record_or_post_is_read_again_from_the_current_source(self):
+        db = self.view.db
+        source, _ = structured_view.source_rows(db, [1])[1]
+        post = dict(source)
+        records = read_model.message_patient_context(db, post)
+        post["patient_context"] = records
+        self.assertIs(structured_view._post_records(db, 1, source, post), records)
+        for key, bad in (("message_id", 2), ("project_id", 12), ("content_hash", "b" * 64), ("posted_at_ts", 1)):
+            foreign = dict(records[0], source={**records[0]["source"], key: bad}, text="合成の別室")
+            for changed in ({**post, key: bad, "patient_context": []}, {**post, "patient_context": [foreign]}):
+                self.assertEqual(structured_view._post_records(db, 1, source, changed), records)
+
+    def test_one_pass_preserves_precedence_details_and_uncertainty(self):
+        first = _record("course", DENIAL)
+        early = {"patient_context": [first]}
+        later = {"patient_context": [dict(first, unverified=True), _record("adl", WALK)]}
+        with patch.object(patient_context, "context_items", wraps=patient_context.context_items) as reader:
+            merged = patient_context.merged_context(early, later, BODY, addition=later)
+        self.assertEqual(reader.call_count, 2)
+        self.assertEqual([r["text"] for r in merged], [DENIAL, WALK])
+        self.assertTrue(merged[0]["unverified"])
+        self.assertNotIn("unverified", first)

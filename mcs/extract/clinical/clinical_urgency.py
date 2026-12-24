@@ -201,13 +201,14 @@ class _Unset:
     """Marks an omitted preloaded read; a class because the fingerprint accepts no object() constant."""
 
 
-def message_urgency_details(db, mid: int, *, facts=_Unset, rule=_Unset, source=_Unset) -> dict:
+def message_urgency_details(db, mid: int, *, facts=_Unset, rule=_Unset, source=_Unset, extraction=_Unset) -> dict:
     """Report guarded urgency separately from the model's raw verdict and preserve review holds."""
-    # facts/rule/source: preloaded reads (None included); omitted ones are read here
+    # Preloaded reads include None. Only omitted inputs are read here.
     document = (mcs_queries.current_message_facts(db, mid) if facts is _Unset else facts) or {}
     verdict = document.get("urgency")
     if verdict not in ("high", "routine", "unclear"):
-        document = mcs_queries.current_message_extract(db, "extract_llm", mid) or {}
+        document = (mcs_queries.current_message_extract(db, "extract_llm", mid)
+                    if extraction is _Unset else extraction) or {}
         verdict = document.get("urgency")
     result = {"source": None, "subject": "unknown", "reasons": [], "raw_verdict": verdict,
               "verdict": verdict, "held": False, "kind": "clinical"}

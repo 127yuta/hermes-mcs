@@ -41,6 +41,10 @@ LLMのJSON grammar・項目検証・修復・chunk統合・batch・checkpointに
 
 ## 読取りと要約
 
+世代13で抽出した投稿では、ケアボードの要約と「投稿に記録された情報」が同じ構造化記録を使う。依頼・薬・症状・測定値などは照合済みの抽出結果から読む。優先順は `semantic_facts_v4`、`canonical_projection`、`extract_llm`。患者情報はルール抽出、LLM抽出、照合済みの追加情報を順にまとめる。分類・原文値・引用・対象者が同じなら、重複しない属性を加えて1件にする。
+
+構造化記録がある投稿では、見出しに原文の位置を特定できる項目を最大3件、合計60字以内で載せる。モデルが選んだ要点は並び順にだけ使う。未確認の候補、本人以外の記録、伝聞は見出しに使わない。見出しに収まらない項目は途中で切らず、明細で読めるようにする。見出しを作るためにモデルを呼び出すことはない。世代12以前の投稿には従来の表示を使う。
+
 既存 `evidence` / `timeline` / `search` / `thread` に根拠付きの項目を付ける。`read_model` の各投稿は最新のhash一致したv1とLLMを選び、canonical projectionがLLMを覆っていても追加情報を保持する。削除・不完全本文・古いhash・別患者・壊れた項目は採用しない。既存のlimit/cursor/total/truncated契約を維持する。
 
 `read_model --scope detail` は原文値・引用・出典を返す。`aggregate` は分類と件数だけを返し、原文値・引用・記入者名を含めない。`project_metadata` は連携サマリーの `reported` / `fetched_empty` / `not_fetched` / `unknown` を区別し、別の出典として保持する。旧schemaのkarte_id欠落は未確認として扱う。

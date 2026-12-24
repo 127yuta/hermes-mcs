@@ -121,7 +121,7 @@ REVIEWED = {
     # A question or condition about taking a medicine is not a correction to an earlier report.
     # Only a report of use can stand on its own before a question, not an inventory count.
     'clinical_scope': '3a47a729d99b5e604f23bbc1c6c5bb713d81b67b0039e5753ac3ae32e1e0f732',
-    'clinical_urgency': '92c467dd6bd8045cee6511d94ab180db6a64e527b3a0ff3cab5633935bd18364',
+    'clinical_urgency': 'c59e4e462b761bd8e28deff1ebab62a0a52ba69fba1f9a00c5a4ba67b6f38096',
     # Generation 13: the person of a page item can leave out a provider assignment or signature field.
     'clinical_values': '1dcae39a622ae76f2ddcb6225301247340114b6e9e5c15d136acc601870d697a',
     # The dictionary binding is built by one helper. Mentions and their stored binding are unchanged.
@@ -178,7 +178,7 @@ REVIEWED = {
     # Generation 13: LLM_EXTRACT_VERSION is 13. The currentness predicates are unchanged.
     'inference_version': '21b8e06d1e92866062dea715a9936eb8a232e272d92fbf65b6c8d5b151160c85',
     'intervention_schedule': '264bb5b3c8832e45a0922900320127eee7a855a203f002285d6fa862d5cc14d6',
-    'patient_context': '9b6db02d496ff470cb5132ded74221f55c12be7e5e60c2adca9defa800ab44a2',
+    'patient_context': '3064cc8f7279bb6f62a8196fe106aaeebbd28f338a1a69e3f238f6f01aa2ac69',
     # Generation 13: display may check a frozen reference against its retained generation 12.
     # The frame and the versions eligible for new work are unchanged.
     'patient_state_context': 'c0139c49fb6a99997d68f60165e7d432ff74b63ce74314f6895be36b9a2fef5f',
