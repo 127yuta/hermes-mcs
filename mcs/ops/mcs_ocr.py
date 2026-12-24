@@ -329,7 +329,7 @@ def main():
     parser.add_argument("--run", action="store_true", required=True,
                         help="設定で有効にした添付OCRと保存済みページの解析を期限内で進める")
     parser.add_argument("--retry-errors", action="store_true",
-                        help="開始前のOCR失敗と、同じ補正結果が続いて停止したページを1回ずつ再処理する")
+                        help="開始前のOCR失敗と、同じ抜けが続いて停止したページを再処理の対象にする")
     args = parser.parse_args()
     try:
         result = run(None, retry_errors=True) if args.retry_errors else run(None)

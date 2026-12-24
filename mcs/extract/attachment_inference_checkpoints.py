@@ -89,10 +89,10 @@ def _retry_requested(rows, retry_failed_before):
 def _saved_after(db, source, cfg, artifact_id):
     """Whether a visit after this record saved chunk work and has not finished the page again."""
     return db.execute(
-        "SELECT 1 FROM artifacts WHERE kind=? AND project_id=? AND artifact_id>? "
+        "SELECT 1 FROM artifacts WHERE kind=? AND project_id=? AND message_id=? AND artifact_id>? "
         "AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key') END=? "
         "AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.binding') END=? LIMIT 1",
-        (KIND, source['project_id'], artifact_id, source['source_key'],
+        (KIND, source['project_id'], source['parent_message_id'], artifact_id, source['source_key'],
          payload_hash(_identity(source, cfg)))).fetchone() is not None
 
 
@@ -116,7 +116,7 @@ def replayed(meta):
     """Every chunk came from a finished checkpoint. A call that was refused or had no time is not a replay."""
     chunks = meta.get('completeness')
     return (meta.get('calls') == 0 and isinstance(chunks, dict) and bool(chunks)
-            and all(entry.get('state') in _finished for entry in chunks.values()))
+            and all(isinstance(entry, dict) and entry.get('state') in _finished for entry in chunks.values()))
 
 
 def record_unresolved(ledger, source, cfg, document, meta, *, write):

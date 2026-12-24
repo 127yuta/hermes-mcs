@@ -8,6 +8,7 @@ import attachment_inference as worker
 import attachment_ocr
 import extract_llm_engine
 import original_source_keys
+from extract_testkit import _message
 from test_anthropic_runtime import routed
 from test_cloud_after_local import local_then_cloud
 from test_cloud_response_recovery import legacy_cloud_routes
@@ -231,6 +232,15 @@ def test_refused_repair_call_keeps_its_slot(page_store, monkeypatch):
     assert asked == ['repair'] and len(local_calls) == 2  # the next page is not tried while the model is busy
 
 
+@pytest.mark.parametrize('entry', [None, 'unresolved', {}, {'state': 'dispatch_unknown'}])
+def test_malformed_or_unfinished_chunk_is_not_a_replay(entry):
+    replayed = worker.attachment_inference_checkpoints.replayed
+    finished = {'state': 'unresolved', 'remaining_hint_candidates': 1}
+    assert replayed({'calls': 0, 'completeness': {'0': finished}})
+    assert not replayed({'calls': 0, 'completeness': {'0': finished, '1': entry}})
+    assert not replayed({'calls': 1, 'completeness': {'0': finished}})
+
+
 def test_only_completed_local_repairs_with_identical_evidence_count(page_store, monkeypatch):
     ledger, cfg, key, _, _, _ = page_store
     cp = worker.attachment_inference_checkpoints
@@ -268,6 +278,16 @@ def test_only_completed_local_repairs_with_identical_evidence_count(page_store, 
     monkeypatch.setattr(cp, '_saved_after', lambda *args, real=cp._saved_after: lookups.append(args) or real(*args))
     assert not cp.repair_paused(ledger.db, source, cfg) and not lookups
     assert record() and cp.repair_paused(ledger.db, source, cfg) and len(lookups) == 1
+    # Newer chunk work of another page or another post does not reopen this one.
+    ledger.save_messages([_message(mid=2, project_id=1, body='合成の別の投稿')], project_id=1)
+    binding = worker.payload_hash(cp._identity(source, cfg))
+    for message_id, source_key, paused in ((2, key, True), (1, key[:-1] + '2', True), (1, key, False)):
+        ledger.artifact_add(cp.KIND, '{}', project_id=1, message_id=message_id,
+                            meta={'source_key': source_key, 'binding': binding})
+        assert cp.repair_paused(ledger.db, source, cfg) is paused
+    ledger.db.execute('DELETE FROM artifacts WHERE kind=?', (cp.KIND,))
+    ledger.db.commit()
+    assert cp.repair_paused(ledger.db, source, cfg)
     assert not cp.repair_paused(ledger.db, {**source, '_feedback_revision': 1}, cfg)
     monkeypatch.setattr(worker.attachment_extraction, 'local_model', lambda cfg: 'changed-synthetic')
     assert not cp.repair_paused(ledger.db, source, cfg)
