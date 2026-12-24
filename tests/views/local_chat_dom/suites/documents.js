@@ -972,10 +972,6 @@ async function checkReportConfirmationNeedsPharmacist() {
       const confirmed = await open(h);
       assert.ok(button(confirmed, "訂正する"), "confirmation qualification is not required to start a correction");
       confirmed.remove();
-      hc.meta.write_level = "read_only";
-      const plan = run("planDocumentAction")(3, {status: "draft", plan_id: 2, version: 1}, () => {});
-      assert.equal(button(plan, "下書きの書面を確認"), null);
-      assert.match(content(plan), /閲覧のみ/);
       assert.deepEqual(h.posts, []);
     });
   } finally {hc.staff = staff;}
@@ -1015,6 +1011,72 @@ async function withDelivery(test) {
     sandbox.savedState = before;
     run("hc.patient = savedState.patient; hc.actor = savedState.actor; hc.scope = savedState.scope; changedEditors.clear(); syncUnloadGuard()");
   }
+}
+
+// The missing edit tab must not take the supporting records with it. A preview is a read, even without an actor.
+async function checkCarePlanReferencesAndPreview() {
+  await withDelivery(async h => {
+    const hc = run("hc"), before = hc.readOnly;
+    const plan = {patient_id: 3, plan_id: 2, version: 1, status: "confirmed", updated_at: 1796000000};
+    h.routes["hc/pharmacy/care-plan-review"] = params => {
+      assert.deepEqual({...params}, {patient_id: 3, id: 2, version: 1});
+      return {base: plan, prescription_diff: "合成の処方比較", record_highlights: [
+        {record_id: 5, visit_date: "2026-12-05", status: "confirmed", summary: "合成の訪問要点"}]};
+    };
+    h.routes["hc/pharmacy/prep-changes"] = params => {
+      assert.equal(params.patient_id, 3);
+      return {items: [{date: "2026-12-06", kind: "default", text: "合成の調剤変更", reason: "合成の理由"}]};
+    };
+    const expand = async (entry, label) => {
+      const row = find(entry, node => node.tagName === "summary" && node.textContent === label)?.parentNode;
+      assert.ok(row, label);
+      row.open = true;
+      await row.ontoggle();
+      return row;
+    };
+    for (const [level, readOnly] of [["nonclinical_write", false], ["clinical_draft", false],
+      ["read_only", false], ["clinical_confirm", true]]) {
+      hc.meta.write_level = level;
+      hc.readOnly = readOnly;
+      const previewOnly = readOnly || level === "read_only";
+      const draft = level === "read_only";
+      const row = {...plan, status: draft ? "draft" : "confirmed"};
+      const entry = run("planEntry")(row, true, {}, () => {});
+      document.body.append(entry);
+      try {
+        if (previewOnly) hc.actor = null;
+        let reads = 0;
+        h.routes["hc/pharmacy/care-plan-document"] = params => {
+          assert.deepEqual({...params}, {patient_id: 3, plan_id: 2, version: 1, draft: draft ? "1" : "0"});
+          return {document: {patient_id: ++reads === 1 ? 3 : 4, plan_id: 2, version: 1, confirmed: !draft,
+            watermark: draft ? "下書き" : "", digest: "合成の照合値", fields: [["保険の別", "合成の保険"]]}};
+        };
+        entry.open = true;
+        entry.ontoggle();
+        assert.equal(button(entry, draft ? "下書きを編集" : "見直す"), null);
+        const sources = await expand(entry, "処方の違いと訪問記録を参照");
+        assert.match(content(sources), /合成の処方比較[\s\S]*合成の訪問要点/);
+        const changes = await expand(entry, "調剤方法の変更（日付・理由）");
+        assert.match(content(changes), /2026-12-06.*合成の調剤変更.*合成の理由/);
+        assert.equal(button(changes, "管理方法に追記"), null);
+        assert.equal(reads, 0, "the paper is read only on demand");
+        if (!previewOnly) {assert.ok(button(entry, "書面を確認")); continue;}
+        const label = draft ? "下書きの書面を確認" : "書面を確認";
+        assert.equal(button(entry, label), null);
+        assert.match(content(entry), /閲覧のみ/);
+        const paper = await expand(entry, label);
+        assert.match(content(paper), /保険の別[\s\S]*合成の保険/);
+        assert.equal(paper.querySelector("button"), null);
+        paper.open = false;
+        await paper.ontoggle();
+        assert.doesNotMatch(content(paper), /合成の保険/);
+        await expand(entry, label);
+        assert.match(content(paper), /記録が変わりました/);
+        assert.doesNotMatch(content(paper), /合成の保険/, "another patient's paper must not be displayed");
+      } finally {entry.remove(); hc.readOnly = before;}
+    }
+    assert.deepEqual([h.reviews, h.posts, h.printed], [[], [], []]);
+  });
 }
 
 // 「印刷内容を確認」 shows the latest confirmed version whole, records its output and opens the paper of exactly the
@@ -2617,6 +2679,7 @@ module.exports = [
   each(checkEditorCorrectsAndWithdraws),
   each(checkDocumentLaunchLevels),
   whenPharmacy(each(checkReportConfirmationNeedsPharmacist)),
+  whenPharmacy(each(checkCarePlanReferencesAndPreview)),
   each(checkEditorAsksWhenBothChangedAnItem),
   each(checkEditorRedrawsAfterALostSave),
   each(checkEditorHoldsInputDuringOperations),
