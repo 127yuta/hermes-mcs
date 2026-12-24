@@ -499,5 +499,5 @@ def test_cloud_suggest_refusal_consumes_no_session_version_or_daily_count(deferr
     assert documents.row(w.db, w.note["document_id"])["version"] == w.note["version"]
     links.unlink(w.db, w.pid, 11, actor=w.actor, reason="合成")
     assert homecare_api.write(w.db, "document.suggest", dict(actor=w.actor, id=w.note["document_id"]),
-                              registry=REGISTRY, inference_runs=w.manager) == {"state": "unavailable"}
+                              registry=REGISTRY, allowed=None, inference_runs=w.manager) == {"state": "unavailable"}
     assert w.db.execute("SELECT count(*) FROM document_sessions").fetchone()[0] == 0
