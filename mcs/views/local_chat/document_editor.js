@@ -3,7 +3,8 @@
 // Every kind uses it; a profession adds only what its records mean (documentKinds). Patient text stays textContent
 // and is never kept in browser storage.
 
-// A profession names the records a kind cites: documentKinds[kind] = {evidence: {code: {label}}}.
+// A profession names the records a kind cites (evidence: {code: {label}}) and the lines its own heading adds to the
+// paper (paper: {date, lines}, document_paper.js): documentKinds[kind] = {evidence, paper, open, note}.
 const documentKinds = {};
 // Refusals the editor explains itself. A stale state (version, not editable, not correcting) reads again instead.
 const DOCUMENT_PROBLEMS = {

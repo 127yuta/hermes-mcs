@@ -101,6 +101,27 @@ def test_a_staff_member_without_a_pharmacist_qualification_is_named_the_visit_st
     assert copied["text"].splitlines()[:3] == ["患者名 合成 花子", "訪問日 2026-12-02　担当 合成 事務", "確定した薬剤師 合成 一郎"]
 
 
+def test_a_choice_field_is_written_with_its_shown_name_and_an_unchosen_one_is_left_out(world):
+    db, actor, pid, _record = world
+    visit = homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                                  "visit_date": "2026-12-03", "start_time": "10:00", "status": "done"},
+                                   actor=actor)
+    with homecare_store.transaction(db):
+        record = records_reports.create_tx(db, {"visit_id": visit["visit_id"], "patient_id": pid,
+                                                "patient_specific": "合成の確認結果", "adverse_event": "yes"},
+                                           actor=actor)
+    record = confirm(db, actor, record)
+    shown = read(db, record["record_id"])
+    fields = dict(map(tuple, shown["review"]["fields"]))
+    assert fields[records_reports.LABELS["adverse_event"]] == records_reports.RECORD_CHOICES["adverse_event"]["yes"]
+    assert records_reports.LABELS["leftover_adjustment"] not in fields, "an unchosen choice is not written"
+    copied = write(db, actor, "chart-copy.text", id=record["record_id"], expected_version=record["version"],
+                   expected_digest=shown["digest"])["record"]
+    assert f'{records_reports.LABELS["adverse_event"]}: あり' in copied["text"].splitlines()
+    for code in ("yes", "needed", "not_needed", "unknown"):
+        assert code not in copied["text"]
+
+
 def test_every_record_field_has_a_name_for_the_text():
     assert set(records_reports.RECORD_FIELDS) <= set(records_reports.LABELS)
 
