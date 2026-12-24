@@ -341,13 +341,49 @@ class Runs:
             return {**job.answer(token), "value": job.value}
 
 
+def _decision_counts(db):
+    counts = {}
+    for code, outcome, count in db.execute(
+            "SELECT d.key,f.value,count(*) FROM audit_events a,json_each(a.after_json,'$.inference_decisions') d,"
+            "json_each(d.value,'$.fields') f WHERE a.kind IN ('visit_record.create','visit_record.update') "
+            "AND f.value IN ('accepted','edited','rejected') GROUP BY d.key,f.value"):
+        counts.setdefault(code, {})[outcome] = count
+    return counts
+
+
 def purposes(db, params, ctx):
     if not getattr(ctx, "inference_runs", None) or not ctx.registry.inferences:
         return {"purposes": []}
     cfg = load_config_checked(wait=False)
-    return {"purposes": [{"code": code, "label": p.label, "state": contract.readiness(
-        db, ctx.registry, code, cfg, root=ctx.inference_runs.root) if cfg is not None else "unavailable"}
-        for code, p in ctx.registry.inferences.items()]}
+    root = ctx.inference_runs.root
+    details = params.get("details") == "1"
+    counts = {}
+    if details and params.get("actor") and ctx.allowed is None:
+        actor = records.record_id(params["actor"])
+        staff = (ctx.actor_context or {}).get("staff_id")
+        if staff in (None, actor) and records.actor_is_admin(db, actor):
+            counts = _decision_counts(db)
+    rows = []
+    for code, purpose in ctx.registry.inferences.items():
+        numbers = {}
+        state = contract.readiness(db, ctx.registry, code, cfg, root=root,
+                                   numbers=numbers if details else None) if cfg is not None else "unavailable"
+        item = dict(code=code, label=purpose.label, state=state)
+        if numbers:
+            item["evaluation"] = numbers
+        if code in counts:
+            item["decisions"] = counts[code]
+        rows.append(item)
+    if details:
+        import homecare_settings
+        import homecare_transcription_engine as engine
+        state = "off"
+        if all(homecare_settings.value(db, ctx.registry, "core.audio." + key) is True
+               for key in ("recording_enabled", "transcription_enabled")):
+            state = contract.report_readiness(engine.CODE, engine.Protocol, root=root, resolve=lambda: (
+                None, contract._report(Path(root) / "data/homecare_transcription/manifest.json")))
+        rows.append(dict(code=engine.CODE, label="訪問会話の文字起こし", state=state))
+    return {"purposes": rows}
 
 
 def read(db, params, ctx):

@@ -194,6 +194,26 @@ function settingsHistoryCard(initial, settings, current) {
   return card("設定の変更履歴", [box], {wide: true});
 }
 
+function inferenceStatus(rows) {
+  const states = {ready: "利用できます", off: "設定が無効です", no_report: "評価報告がありません",
+    expired: "評価の期限が切れました", model_changed: "モデルが変わりました。再評価が必要です",
+    contract_changed: "指示文や入力項目が変わりました。再評価が必要です",
+    corpus_changed: "評価資料が変わりました。再評価が必要です", below_level: "合格基準を確認してください",
+    report_invalid: "評価報告または承認記録を確認できません"};
+  const section = el("section", null, "hc-group", el("h3", "下書きと文字起こしの利用状況"));
+  for (const {label, state, evaluation, decisions} of rows) {
+    section.append(el("p", label + "　" + (states[state] || "利用状況を確認できません")));
+    if (evaluation) {
+      const pct = key => (evaluation[key] * 100).toFixed(1) + "%";
+      section.append(el("p", "合成評価 " + evaluation.cases + "件　誤り " + pct("error") + "　保留 " + pct("held") +
+        "　破棄 " + pct("dropped") + "　根拠位置の誤り " + pct("bad_refs"), "hc-quiet"));
+    }
+    if (decisions) section.append(el("p", "保存時の欄の累計　採用 " + (decisions.accepted || 0) +
+      "　修正して採用 " + (decisions.edited || 0) + "　不採用 " + (decisions.rejected || 0), "hc-quiet"));
+  }
+  return section;
+}
+
 async function showOfficeSettings(savedKey = null) {
   const current = hcScreen(); closeDetail(); markPatient(null);
   shell.heading("事業所の設定", "事業所全体で使う設定の確認・変更と変更履歴");
@@ -230,6 +250,11 @@ async function showOfficeSettings(savedKey = null) {
   });
   intro.append(el("div", null, "settings-tools", exportBtn));
 
+  const status = el("div", null, "", {role: "status"});
+  intro.append(status);
+  api("hc/inference-purposes", {details: "1", ...(isAdmin && hc.actor ? {actor: hc.actor} : {})}).then(result => {
+    if (current() && result?.purposes?.length) status.append(inferenceStatus(result.purposes));
+  }).catch(() => {if (current()) status.textContent = "下書きの利用状況を確認できません。"});
   const byModule = new Map();
   for (const [key, meta] of Object.entries(settings)) {
     const mod = meta.module || "core";

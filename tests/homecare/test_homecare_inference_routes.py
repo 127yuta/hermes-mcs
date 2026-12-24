@@ -141,3 +141,20 @@ def test_parts_share_one_request_and_never_publish_partial_results(world, monkey
         assert calls == ["甲", "乙"] and not merged and "value" not in result
     events = w.db.execute("SELECT after_json FROM audit_events WHERE kind LIKE 'inference.%'").fetchall()
     assert len(events) == 2 and all("甲" not in row[0] for row in events)
+
+
+def test_decisions_are_counts_for_an_unrestricted_admin_only(world):
+    w = world
+    with runs.store.transaction(w.db):
+        runs.store.audit(w.db, w.actor, "visit_record.create", 1, None, {
+            "inference_decisions": {"sample.sort": {"request": 1, "fields": {
+                "a": "edited", "b": "edited", "c": "accepted", "d": "rejected"}}}})
+
+    def details(actor, allowed):
+        result = api.read(w.db, "inference-purposes", dict(details="1", actor=str(actor)),
+                          registry=w.registry, inference_runs=w.manager, allowed=allowed)
+        return next(p for p in result["purposes"] if p["code"] == "sample.sort")
+
+    assert details(w.actor, None)["decisions"] == {"accepted": 1, "edited": 2, "rejected": 1}
+    assert "decisions" not in details(w.other, None)
+    assert "decisions" not in details(w.actor, {11})
