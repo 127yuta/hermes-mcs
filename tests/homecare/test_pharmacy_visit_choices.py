@@ -81,3 +81,20 @@ def test_invalid_choices_roll_back_and_legacy_write_preserves_selection(world):
     for sql in ("DELETE FROM pharmacy_visit_record_choices", "UPDATE pharmacy_visit_record_choices SET saved_version=5"):
         with pytest.raises(sqlite3.IntegrityError):
             db.execute(sql)
+
+
+@pytest.mark.parametrize("edit_draft", [False, True])
+def test_previous_only_reuses_lines_still_present_after_edit(world, edit_draft):
+    _, _, pid, visit, write, read = world
+    first, today = visit(1), visit(2)
+    rec = write("create", values={"visit_id": first, "patient_id": pid, "patient_specific": "合成の確認",
+                                  "adherence": "指示どおり飲めている", "storage": "適切", "support": "声かけ\n家族へ説明"},
+                choices={"adherence": ["as_directed"], "storage": ["proper"], "support": ["reminder", "family"]})
+    rid = rec["record_id"]
+    edited = {"patient_specific": "合成の確認", "adherence": "飲み忘れが多い", "storage": "不適切", "support": "家族へ説明"}
+    if edit_draft:
+        rec = write("update", id=rid, expected_version=rec["version"], values=edited)
+    confirmed = write("confirm", id=rid, expected_version=rec["version"])
+    if not edit_draft:
+        write("correct", id=rid, expected_version=confirmed["version"], reason="合成の訂正", values=edited)
+    assert read(today)["previous"]["choices"] == {"support": ["family"]}

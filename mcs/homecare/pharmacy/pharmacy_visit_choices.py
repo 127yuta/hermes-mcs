@@ -44,7 +44,8 @@ def for_visit(db, visit):
     current = db.execute("SELECT record_id, version FROM pharmacy_visit_records WHERE patient_id=? AND visit_id=?",
                          (pid, visit["visit_id"])).fetchone()
     prior = db.execute(
-        f"SELECT r.record_id,v.visit_date FROM pharmacy_visit_records r JOIN {CARE_VISITS} v ON v.visit_id=r.visit_id "
+        "SELECT r.record_id,v.visit_date,r.adherence,r.storage,r.support FROM pharmacy_visit_records r "
+        f"JOIN {CARE_VISITS} v ON v.visit_id=r.visit_id "
         "WHERE r.patient_id=? AND v.patient_id=? AND r.status='confirmed' AND v.status!='cancelled' "
         "AND (v.visit_date<? OR (v.visit_date=? AND v.start_time<?)) "
         "ORDER BY v.visit_date DESC,v.start_time DESC,v.visit_id DESC LIMIT 1",
@@ -52,7 +53,14 @@ def for_visit(db, visit):
     previous = None
     if prior:
         saved = _latest(db, prior["record_id"])
-        previous = {**dict(prior), "choices": {key: saved[key] for key in REUSABLE if saved.get(key)}}
+        # A correction can change the text without sending choices. Match whole lines as the editor does.
+        choices = {}
+        for key in REUSABLE:
+            lines = (prior[key] or "").splitlines()
+            kept = [code for code in saved.get(key, ()) if FIELDS[key].get(code) in lines]
+            if kept:
+                choices[key] = kept
+        previous = {"record_id": prior["record_id"], "visit_date": prior["visit_date"], "choices": choices}
     return {"patient_id": pid, "visit_id": visit["visit_id"], "visit_version": visit["version"],
             "record_version": current["version"] if current else None,
             "choices": _latest(db, current["record_id"]) if current else {}, "previous": previous,
