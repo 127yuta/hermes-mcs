@@ -601,6 +601,31 @@ async function checkPrescriptionSaveReachesTheTimelineWhileAnEditorIsOpen() {
   } finally {h.restore();}
 }
 
+// A prescription registered from a medication-notebook code reaches the timeline the same way a typed one does.
+async function checkNotebookRegistrationReachesTheTimeline() {
+  if (vm.runInContext("typeof rxHistory", sandbox) !== "function" || vm.runInContext("typeof rxScanEntry", sandbox) !== "function") return;
+  const h = rxWorkspaceHarness();
+  const saved = {openScan: sandbox.openScan, rxReadQueue: sandbox.rxReadQueue};
+  try {
+    let heard = 0, onDraft = null, afterSave = null;
+    h.answers["hc/settings"] = {settings: {"pharmacy.read.enabled": {value: true}}};
+    sandbox.openScan = (_patient, draft) => {onDraft = draft; return document.createElement("section");};
+    sandbox.rxReadQueue = (...args) => {afterSave = args[args.length - 1];};
+    const section = h.run("rxHistory")(1, () => true, () => {heard += 1;});
+    document.body.append(section);
+    await settle();
+    button(section, "お薬手帳QR").onclick();
+    onDraft(document.createElement("div"), [], () => {}, () => true);
+    await afterSave({patient_id: 1, prescription_id: 50});
+    await settle();
+    assert.equal(heard, 1, "the notebook registration reached the timeline");
+    section.remove();
+  } finally {
+    Object.assign(sandbox, saved);
+    h.restore();
+  }
+}
+
 // A line the server flagged as unreadable says so in the detail and the compare table, never its stored text.
 async function checkDrugTimelineUnreadableUsageIsNamed() {
   const data = dtData();
@@ -834,6 +859,7 @@ module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineColumnsAndLinesFollowTheIssueDay", checkDrugTimelineColumnsAndLinesFollowTheIssueDay)),
   whenPharmacy(collected("1425 checkDrugTimelineIsHeldUntilReadAfterAChange", checkDrugTimelineIsHeldUntilReadAfterAChange)),
   whenPharmacy(collected("1425 checkPrescriptionSaveReachesTheTimelineWhileAnEditorIsOpen", checkPrescriptionSaveReachesTheTimelineWhileAnEditorIsOpen)),
+  whenPharmacy(collected("1425 checkNotebookRegistrationReachesTheTimeline", checkNotebookRegistrationReachesTheTimeline)),
   whenPharmacy(collected("1425 checkDrugTimelineTargetsStopAtTheNextMarkAndTheDayListOpensThem", checkDrugTimelineTargetsStopAtTheNextMarkAndTheDayListOpensThem)),
   whenPharmacy(collected("1425 checkDrugTimelinePrintCountsWrappedNamesIntoTheSheets", checkDrugTimelinePrintCountsWrappedNamesIntoTheSheets)),
   whenPharmacy(collected("1425 checkDrugTimelineMarksCarryPurposeStateAndReason", checkDrugTimelineMarksCarryPurposeStateAndReason)),
