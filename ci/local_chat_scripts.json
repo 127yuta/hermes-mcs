@@ -64,6 +64,7 @@
   "setTimeout",
   "window"
  ],
+ "max_mutual_needs": 80,
  "scripts": [
   {
    "name": "ui_kit.js",
@@ -1256,6 +1257,7 @@
     "audioForget",
     "audioLost",
     "audioNow",
+    "audioObserve",
     "audioOwner",
     "audioPendingNote",
     "audioPost",
@@ -1272,6 +1274,10 @@
     "audioWatch",
     "audioWatches",
     "audioWithin",
+    "closeAudioInput",
+    "startAudioSegment",
+    "stopUnusedAudio",
+    "transcriptBoxes",
     "visitRecorder"
    ],
    "needs": {
@@ -1281,6 +1287,7 @@
      "fail",
      "fmt",
      "kv",
+     "panelReads",
      "readProblem",
      "reviewAction",
      "reviewDate"
@@ -1318,7 +1325,6 @@
     "TRANSCRIPT_SIGN_IN",
     "TRANSCRIPT_STATE",
     "transcriptAway",
-    "transcriptBoxes",
     "transcriptPlayer",
     "transcriptSamples",
     "transcriptText",
@@ -1335,7 +1341,8 @@
    "needs": {
     "ui_kit.js": [
      "el",
-     "fmt"
+     "fmt",
+     "panelReads"
     ],
     "app.js": [
      "api"
@@ -1343,9 +1350,12 @@
     "visit_audio.js": [
      "AUDIO_RATE",
      "audioClock",
+     "audioForget",
+     "audioObserve",
      "audioShown",
      "audioWatch",
      "audioWithin",
+     "transcriptBoxes",
      "visitRecorder"
     ],
     "homecare.js": [

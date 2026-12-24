@@ -31,7 +31,7 @@ def _tree(root, scripts, *, server=None, page=None):
     assert count == 1
     assets.write_text(source, encoding="utf-8")
     if not (root / gate.MANIFEST).exists():
-        (root / gate.MANIFEST).write_text('{"environment": ["document"], "scripts": []}', encoding="utf-8")
+        (root / gate.MANIFEST).write_text('{"environment": ["document"], "max_mutual_needs": 0, "scripts": []}', encoding="utf-8")
     (views / "index.html").write_text("".join(
         f'  <script src="{name}" defer></script>\n' for name in page or server or scripts), encoding="utf-8")
     return root
@@ -54,7 +54,7 @@ def _names(source):
 
 def test_manifest_records_provides_needs_and_load_time_use(tree, capsys):
     manifest = json.loads((tree / gate.MANIFEST).read_text(encoding="utf-8"))
-    assert manifest == {"environment": ["document"], "scripts": [
+    assert manifest == {"environment": ["document"], "max_mutual_needs": 0, "scripts": [
         {"name": "kit.js", "provides": ["kit", "make", "registry"], "needs": {}, "needs_at_load": {}},
         {"name": "view.js", "provides": ["showView"], "needs": {"kit.js": ["make", "registry"]},
          "needs_at_load": {"kit.js": ["registry"]}}]}
@@ -74,6 +74,48 @@ def test_new_implicit_dependency_fails(tree, capsys, source, message):
     _write(tree, "view.js", source)
     assert gate.main([], tree) == 1
     assert message in capsys.readouterr().out
+
+
+def _limit(root, value=None):
+    path = root / gate.MANIFEST
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    if value is not None:
+        manifest["max_mutual_needs"] = value
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+    return manifest["max_mutual_needs"]
+
+
+def test_a_new_pair_of_scripts_that_need_each_other_fails_even_with_write(tree, capsys):
+    _write(tree, "kit.js", KIT + "function home() {return showView();}\n")
+    before = (tree / gate.MANIFEST).read_bytes()
+    for arguments in ([], ["--write"]):
+        assert gate.main(arguments, tree) == 1
+        out = capsys.readouterr().out
+        assert "1 pairs of scripts need each other, the limit is 0; new: kit.js and view.js" in out
+        assert "--write does not raise the limit" in out
+    assert (tree / gate.MANIFEST).read_bytes() == before
+    # an intended pair is admitted by hand, and only then recorded
+    _limit(tree, 1)
+    assert gate.main(["--write"], tree) == 0 == gate.main([], tree)
+    assert _limit(tree) == 1
+
+
+def test_write_lowers_the_limit_when_a_pair_disappears(tree):
+    _limit(tree, 5)
+    assert gate.main([], tree) == 0, "fewer pairs than the limit are not a violation"
+    assert gate.main(["--write"], tree) == 0
+    assert _limit(tree) == 0
+
+
+@pytest.mark.parametrize("limit", [None, "83", True, -1])
+def test_a_missing_or_invalid_limit_fails(tree, limit):
+    path = tree / gate.MANIFEST
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    del manifest["max_mutual_needs"]
+    if limit is not None:
+        manifest["max_mutual_needs"] = limit
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    assert gate.main([], tree) == gate.main(["--write"], tree) == 1
 
 
 def test_removed_provider_symbol_fails_in_its_consumer(tree, capsys):
@@ -225,7 +267,7 @@ def test_typeof_a_property_reads_the_object(tmp_path, capsys):
 ])
 def test_global_object_access_needs_a_real_property(tmp_path, capsys, declaration, exists):
     _tree(tmp_path, {"kit.js": declaration + "\n", "view.js": "function f() {return shared;}\n"})
-    (tmp_path / gate.MANIFEST).write_text('{"environment": ["globalThis", "window"], "scripts": []}', encoding="utf-8")
+    (tmp_path / gate.MANIFEST).write_text('{"environment": ["globalThis", "window"], "max_mutual_needs": 0, "scripts": []}', encoding="utf-8")
     assert gate.main(["--write"], tmp_path) == 0                       # the bare name always works
     _write(tmp_path, "view.js", "function f() {return globalThis.shared;}\n")
     assert gate.main([], tmp_path) == (0 if exists else 1)
