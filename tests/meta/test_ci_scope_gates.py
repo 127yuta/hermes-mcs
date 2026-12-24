@@ -497,3 +497,9 @@ def test_perf_is_deselected_from_the_shard_pool_on_every_event():
     # pins the step's condition and ordering); the shard pool never carries
     # wall-time budgets, whatever the event.
     assert _field(block, "MCS_CI_SKIP_PERF", indent=6) == '"1"'
+
+
+def test_ci_only_jobs_use_sparse_checkout():
+    jobs = _jobs()
+    sparse_jobs = {name for name, block in jobs.items() if "sparse-checkout: ci" in block}
+    assert sparse_jobs == {"scope", "lint-test", "macos"}
