@@ -71,7 +71,14 @@ def test_readiness(tmp_path, monkeypatch):
     record = dict(purpose=CODE, destination="local", approval="owner_manual", cases=10, seconds=1,
                   metrics=level["maximum"], model=payload_hash("合成"), contract=PURPOSE.digest(),
                   corpus=level["corpus"], criteria=payload_hash(level))
-    path.write_text(json.dumps(record))
+    def install(report):
+        path.write_text(json.dumps(report))
+        digest = payload_hash(report)
+        receipt = path.parent / "receipts" / (digest + ".json")
+        receipt.parent.mkdir(exist_ok=True)
+        receipt.write_text(json.dumps(dict(report=digest, reason=payload_hash("合成"), at=1)))
+        receipt.chmod(0o600)
+    install(record)
     path.chmod(0o600)
     criteria.write_text("{}")
     assert state() == "below_level"
@@ -89,6 +96,6 @@ def test_readiness(tmp_path, monkeypatch):
         (dict(criteria=payload_hash(3)), "below_level"),
         (dict(metrics=dict(record["metrics"], error=0.1)), "below_level"),
     ]:
-        path.write_text(json.dumps({**record, **change}))
+        install({**record, **change})
         assert state() == expected
     db.close()

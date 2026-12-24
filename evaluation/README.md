@@ -83,3 +83,24 @@
 - `extract_cases.json` と `extract_cases_safety_history.json` も既存の採点（`_score_case`）を使って判定に含めます。正解が指定する薬の中止・開始や対象者を取り違えた応答と、薬そのものの脱落は重大とします。正解が指定していない属性と欄（症状や依頼など）は判定しません。ただし、測定値は、正解と一致するか、製品の読取り処理（`clinical_values.patient_vitals`）が本文から本人の同じ項目の値と確認できたものだけを認め、ほかは待ちにします。検査値は正解がないので、すべて待ちです。要約は、上の要約業務以外の症例と同じ範囲を調べます。ただし、本文にない量は待ちにとどめます。現在の応答形式に欄がないアレルギーのラベルは未評価として報告します。
 - 合格率と反復数は実測の根拠がない暫定値です。測定前に決め、結果を見て下げません。値や症例を変えると、報告のハッシュが変わります。
 - この資料も意味解析の評価と Jev の評価の許可一覧には足していません。
+
+## 在宅台帳の下書き（#636）
+
+`python3 mcs/homecare/eval/homecare_inference_bench.py run --purpose sample.sort --mock-ok`
+は通信せず、合成例の正解を採点します。`score --purpose sample.sort` は標準入力から
+「例の ID → 検査後の欄と値」の JSON を読みます。どちらも承認用の報告を保存しません。
+
+用途ごとに、確認済みの完全合成資料のファイル名とハッシュを `CORPORA` に登録します。
+資料には version 1、synthetic が true、purpose、cases が必要です。各例の id、tags、
+material、expect（正解）、forbid（根拠に反する値）を用意します。
+指標は例ごとの誤り・脱落・保留・禁止した値の混入・形式不正の割合です。
+第三者と命令混入の誤りは、それぞれのタグが付いた例を分母にします。
+
+所有者が承認した実機評価だけが、台帳の用途を有効にする判断に使えます。
+`run --purpose <用途> --confirm-human --reason <理由>` で実行し、
+`report --purpose <用途>` で数値とハッシュを確認します。
+`accept --purpose <用途> --digest <確認したハッシュ> --confirm-human --reason <理由>`
+は基準を満たす報告と承認記録を導入先の data/homecare_inference に保存します。
+基準は homecare_inference_criteria.json の用途ごとに corpus（資料ハッシュ）、cases（件数）、
+maximum（指標別の上限）を指定します。現在は空で、試験用の sample.sort も有効にできません。
+合成試験の結果から実際の患者での品質は判断できません。

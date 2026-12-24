@@ -142,6 +142,12 @@ def readiness(db, registry, code, cfg, *, root, target=None):
     except (OSError, ValueError, RecursionError):
         return "report_invalid"
     try:
+        digest = payload_hash(report)
+        receipt = _report(Path(root) / "data/homecare_inference/receipts" / (digest + ".json"))
+        if (not isinstance(receipt, dict) or receipt.keys() != {"report", "reason", "at"}
+                or receipt["report"] != digest or not positive(receipt["at"])
+                or not re.fullmatch("[a-f0-9]{64}", receipt["reason"])):
+            return "report_invalid"
         levels = strict_json(CRITERIA.read_text(encoding="utf-8"))
         resolved = local_llm.resolve(cfg)
         if target is not None and target != resolved:
