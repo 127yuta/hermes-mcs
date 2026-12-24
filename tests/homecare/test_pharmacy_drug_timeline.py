@@ -697,3 +697,35 @@ def test_a_change_of_one_of_two_lines_of_a_drug_marks_that_line_only(world):
             if item["issued_on"] == "2026-09-15"}
     assert late[1]["changes"] == []
     assert len(late[2]["changes"]) == 1 and "→" in late[2]["changes"][0]
+
+
+def test_matched_unlinked_strength_or_uncertain_lines_are_not_marked_added(world):
+    db, actor, pid = world
+    _rx(db, actor, pid, "2026-09-01", _drug("合成薬A錠5mg", CODE_A, started_on="2026-09-01"))
+    _rx(db, actor, pid, "2026-09-15", _drug("合成薬A錠10mg", CODE_B, started_on="2026-09-15"))
+    (changed,) = _row(_read(db, pid, "2026-09-01", "2026-12-31"), "合成薬A錠10mg")["items"]
+    assert changed["comparison"] == "ok" and not changed["added"]
+    assert any("規格の変更" in text for text in changed["changes"])
+    _rx(db, actor, pid, "2026-10-01",
+        _drug("合成薬B錠5mg", "690000021", started_on="2026-10-01", usage="合成用法朝"),
+        _drug("合成薬B錠5mg", "690000021", started_on="2026-10-01", usage="合成用法夕", rp_no=2))
+    _rx(db, actor, pid, "2026-10-15",
+        _drug("合成薬B錠10mg", "690000022", started_on="2026-10-15", usage="合成用法昼"),
+        _drug("合成薬B錠10mg", "690000022", started_on="2026-10-15", usage="合成用法眠前", rp_no=2))
+    uncertain = _row(_read(db, pid, "2026-09-01", "2026-12-31"), "合成薬B錠10mg")["items"]
+    assert len(uncertain) == 2
+    assert all(not item["added"] and any("対応未確定" in text for text in item["changes"]) for item in uncertain)
+
+
+def test_unknown_end_from_before_the_window_avoids_overlapping_a_bar_at_the_window_start(world):
+    db, actor, pid = world
+    historical(db, {"patient_id": pid, "issued_on": "2026-06-20", "institution": "合成医院",
+                    "lines": [{"drug_name": "合成旧薬", "line_kind": "regular", "started_on": "2026-06-20"}]},
+               actor=actor)
+    historical(db, {"patient_id": pid, "issued_on": "2026-07-01", "institution": "合成医院",
+                    "lines": [{"drug_name": "合成旧薬", "line_kind": "regular", "started_on": "2026-07-01",
+                               "days": 14}]}, actor=actor)
+    row = _row(_read(db, pid, "2026-07-01", "2026-12-31"), "合成旧薬")
+    unknown, running = row["items"]
+    assert unknown["mark"] == "unknown" and running["mark"] == "period"
+    assert row["lanes"] == 2 and unknown["lane"] != running["lane"]

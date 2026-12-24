@@ -25,9 +25,9 @@ def world(tmp_path):
     db.close()
 
 
-def _rx(db, actor, pid, issued_on, *lines):
+def _rx(db, actor, pid, issued_on, *lines, **extra):
     return prescriptions.create(db, {"patient_id": pid, "issued_on": issued_on, "institution": "合成医院",
-                                     "lines": list(lines)}, actor=actor)
+                                     "lines": list(lines), **extra}, actor=actor)
 
 
 def _drug(name, code, started_on, *, amount="1", days=14, **fields):
@@ -323,3 +323,54 @@ def test_a_switch_of_one_joined_drug_never_marks_the_one_that_stayed(world):
     assert late[KEY_A]["changes"] == [] and late[KEY_A]["switched_from"] is None
     assert late[KEY_C]["changes"] == ["薬 合成薬B錠5mg → 合成薬C錠5mg"]
     assert late[KEY_C]["switched_from"] == {"key": KEY_B, "name": "合成薬B錠5mg"}
+
+
+# --- fifth review (#1425): multi-line switches and dropped preparation names -------------------------------------
+
+def test_switching_a_two_line_drug_marks_every_line_of_the_new_drug(world):
+    db, actor, pid = world
+    _rx(db, actor, pid, "2026-09-01",
+        _drug("合成薬A錠5mg", CODE_A, "2026-09-01", usage="合成用法朝"),
+        _drug("合成薬A錠5mg", CODE_A, "2026-09-01", usage="合成用法夕", rp_no=2))
+    _rx(db, actor, pid, "2026-09-15",
+        _drug("合成薬B錠5mg", CODE_B, "2026-09-15", usage="合成用法朝"),
+        _drug("合成薬B錠5mg", CODE_B, "2026-09-15", usage="合成用法夕", rp_no=2))
+    _link(db, actor, pid, KEY_A, KEY_B)
+    data = _rows(db, pid)
+    (row,) = data["rows"]
+    late = [item for item in row["items"] if item["issued_on"] == "2026-09-15"]
+    assert len(late) == 2
+    assert all(item["switched_from"] == {"key": KEY_A, "name": "合成薬A錠5mg"} for item in late)
+    assert all(item["changes"] == ["薬 合成薬A錠5mg → 合成薬B錠5mg"] for item in late)
+    assert all(not item["added"] for item in late)
+    assert data["prescriptions"][-1]["course_changes"] == []
+
+
+def test_dropped_group_on_a_switched_course_keeps_the_previous_drug_name(world):
+    db, actor, pid = world
+    group = {"group_no": 1, "kind": "one_pack", "label": "", "timings": [], "note": "", "positions": [1, 2]}
+    _rx(db, actor, pid, "2026-09-01", _drug("合成薬A錠5mg", CODE_A, "2026-09-01"),
+        _drug("合成薬C錠5mg", CODE_C, "2026-09-01", rp_no=2), prep_groups=[group], mixes=[])
+    _rx(db, actor, pid, "2026-09-15", _drug("合成薬B錠5mg", CODE_B, "2026-09-15"),
+        _drug("合成薬C錠5mg", CODE_C, "2026-09-15", rp_no=2), prep_groups=[], mixes=[])
+    _link(db, actor, pid, KEY_A, KEY_B)
+    (group_text,) = _rows(db, pid)["prescriptions"][-1]["course_changes"]
+    assert "1行目 合成薬A錠5mg・2行目 合成薬C錠5mg" in group_text
+    assert "合成薬B錠5mg" not in group_text
+
+
+def test_dropped_mix_on_a_switched_course_keeps_the_previous_drug_name(world):
+    db, actor, pid = world
+
+    def ointment(name, code, day, rp_no, mix_no=None):
+        return line(name, rp_no, form="3", unit="g", mix_no=mix_no, usage="塗布", drug_code=code, started_on=day)
+
+    _rx(db, actor, pid, "2026-09-01", ointment("合成軟膏A", CODE_A, "2026-09-01", 1, 1),
+        ointment("合成軟膏C", CODE_C, "2026-09-01", 1, 1),
+        prep_groups=[], mixes=[{"mix_no": 1, "rp_no": 1, "ratio_text": "1:1", "note": ""}])
+    _rx(db, actor, pid, "2026-09-15", ointment("合成軟膏B", CODE_B, "2026-09-15", 1),
+        ointment("合成軟膏C", CODE_C, "2026-09-15", 2), prep_groups=[], mixes=[])
+    _link(db, actor, pid, KEY_A, KEY_B)
+    (mix_text,) = _rows(db, pid)["prescriptions"][-1]["course_changes"]
+    assert "1行目 合成軟膏A＋2行目 合成軟膏C" in mix_text
+    assert "合成軟膏B" not in mix_text
