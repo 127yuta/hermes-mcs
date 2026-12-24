@@ -6,6 +6,7 @@ const {collected, whenPharmacy} = require("../registry");
 // The synthetic DOM does not mark descendants disconnected when their container is removed.
 function discardRunEditors(host) {
   for (const editor of sandbox.editingControls(host)) sandbox.trackEditor(editor, false);
+  for (const box of [...host.querySelectorAll(".visit-transcript")]) box.remove();
 }
 
 async function checkVisitRun() {
@@ -186,10 +187,16 @@ async function checkMemoDraft() {
     await editor.onsubmit({preventDefault() {}});
     assert.equal(sent.inference_request[0].request, 2);
     assert.equal(sent.inference_request[0].fields.storage, "accepted");
+    assert.equal(sent.inference_request[0].fields.guidance, "rejected");
+    assert.equal(sent.inference_request[0].fields.support, "accepted");
     assert.equal(sent.values.storage, "記入済み\n合成。");
     assert.equal(storage.value, sent.values.storage);
     assert.equal(sent.values.guidance, "");
     assert.equal(sent.values.support, "合成。");
+    editor.querySelector('[name="support"]').value = "合成を修正。";
+    await editor.onsubmit({preventDefault() {}});
+    assert.equal(sent.inference_request[0].fields.support, "edited");
+    assert.equal(sent.inference_request[0].fields.guidance, "rejected");
     run("trackEditor")(editor, false);
     for (state of ["busy", "stale", "unavailable"]) {
       const next = form();
@@ -231,11 +238,28 @@ async function checkConversationDraft() {
       visit_date: "2026-12-02", version: 1, actual_start_time: null};
     const limits = Object.fromEntries(run("PHARMACY_RECORD_FIELDS").map(([key]) => [key, 500]));
     const form = record => run("visitRecordForm")(4, visit, record, limits, () => {});
-    sandbox.api = async () => ({items: [visit]});
+    sandbox.api = async path => path === "hc/transcript"
+      ? {visit_id: 3, patient_id: 4, recordings: [{audio_id: 2, version: 1, state: "ready", segment_count: 1,
+          created_at: 3600, samples: 32000, has_gap: false, playable: false, message: "", retryable: false}]}
+      : path === "hc/transcript-segments"
+        ? {items: [{n: 0, start_sample: 0, end_sample: 16000, text: "合成の会話文字"}], next: null}
+        : path === "hc/pharmacy/conversation-marks" ? {marks: {}} : {items: [visit]};
     const label = "会話から下書きを作る";
-    assert.equal(button(form(), label), null);
+    const manual = form();
+    host.append(manual);
+    await settle();
+    assert.equal(button(manual, label), null);
+    assert.match(content(manual), /合成の会話文字/);
+    discardRunEditors(host);
+    manual.remove();
     hc.meta.ready_inferences = ["pharmacy.visit_conversation"];
-    assert.equal(button(form({status: "confirmed"}), label), null);
+    const confirmed = form({status: "confirmed"});
+    host.append(confirmed);
+    await settle();
+    assert.equal(button(confirmed, label), null);
+    assert.match(content(confirmed), /合成の会話文字/);
+    discardRunEditors(host);
+    confirmed.remove();
     const ref = {created_at: 3600, start_sample: 32000, audio_id: 2, version: 1, segment: 3, start: 0, end: 2};
     let opened, origin, sent, poll, state = "running";
     sandbox.visitTranscript = () => {throw new Error("一覧の重複");};
@@ -250,10 +274,12 @@ async function checkConversationDraft() {
       assert.equal(body.purpose, "pharmacy.visit_conversation");
       return {run: "sample", request: 8, state: "running"};
     };
-    const item = {field: "storage", refs: [ref], text: "箱に保管", verbatim: true};
+    const item = {field: "storage", refs: [ref], text: "箱に保管", verbatim: true,
+      unmatched: [{start: 0, end: 2, kind: "drug", match: false}]};
     sandbox.api = async path => path === "hc/visits" ? {items: [visit]} : ({state, request: 8, run: "sample", total: 3, completed: 1,
       value: {fields: [item, {...item, field: "interactions", text: "除外"}],
-        omissions: [{...ref, quote: "3包"}], related: [ref], more: true, incomplete: true,
+        omissions: [{...ref, quote: "3包", match: false}, {...ref, quote: "2錠", match: true}],
+        related: [ref], more: true, incomplete: true,
         issues: [{audio_id: 2, created_at: 3600, state: "gap"}]}});
     const editor = form();
     host.append(editor);
@@ -265,7 +291,10 @@ async function checkConversationDraft() {
     await poll(1);
     assert.equal(storage.value, "");
     assert.match(content(editor), /発言のまま/);
-    assert.match(content(editor), /3包/);
+    assert.match(content(editor), /処方と一致しない語　箱に/);
+    assert.match(content(editor), /3包（処方と一致しません）/);
+    assert.match(content(editor), /2錠/);
+    assert.doesNotMatch(content(editor), /2錠（処方と一致しません）/);
     assert.match(content(editor), /届かなかった/);
     assert.match(content(editor), /10:00 からの録音/);
     assert.match(content(editor), /00:02/);
