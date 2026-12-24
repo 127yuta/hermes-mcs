@@ -156,6 +156,12 @@ def read(db, route, params, *, registry, mcs_patients=_empty_list, identity_cand
         row, content = homecare_files.serve(db, file_id, actor=int(viewer) if viewer else None, allowed=allowed)
         return homecare_outputs.OutputPayload(content, homecare_files.MIMES[row["format"]],
                                      (("Content-Disposition", f"inline; filename=\"file.{row['format']}\""),))
+    if route == "audio-clip":
+        # Hearing writes the listen record first, as serving a file does; sound whose listen cannot be recorded is
+        # never returned. The handler opens its own snapshot and transaction.
+        links.require_params_in_scope(db, allowed, params)
+        ctx = homecare_registry.context(registry=registry, allowed=allowed, actor_context=actor_context)
+        return READS[route]["handler"](db, params, ctx)
     with read_snapshot(db):
         spec = READS.get(route)
         if spec is not None:
@@ -1381,7 +1387,7 @@ READS = {
     # 会話の文字は同意の取消し・音声の削除の後も読める。音は選んだ発言の中だけで、サインインした職員だけ。
     "transcript": homecare_registry.read(transcript_routes.read_transcript, subject="patient"),
     "transcript-segments": homecare_registry.read(transcript_routes.read_segments, subject="patient"),
-    "audio-clip": homecare_registry.read(transcript_routes.read_clip, subject="patient"),
+    "audio-clip": homecare_registry.read(transcript_routes.serve_clip, subject="patient"),
     "notices": homecare_registry.read(_read_notices, subject="office"),
     "patients": homecare_registry.read(_read_patients, subject="self"),
     "patient": homecare_registry.read(_read_patient, subject="self"),
