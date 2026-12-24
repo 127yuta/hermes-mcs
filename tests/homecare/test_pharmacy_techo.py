@@ -82,7 +82,7 @@ def test_a_split_data_set_reads_like_the_whole_only_when_every_part_is_there():
     first, second = split(example(), 8)
     assert second.split(b"\r\n")[1].startswith(b"301,1,")
     result, _ = read(first)
-    assert result == {"documents": [], "missing": {"12345678901234": 1}, "rejected": 0}
+    assert result == {"documents": [], "missing": {"12345678901234": 1}, "rejected": 0, "rejected_ids": []}
     for order in ((first, second), (second, first), (second, first, second)):
         result, parsed = read(*order)
         assert result["missing"] == {} and result["rejected"] == 0 and parsed == [whole]
@@ -92,7 +92,8 @@ def test_conflicting_parts_reject_the_whole_set():
     first, second = split(example(), 8)
     changed = second.replace(b"14,\x93\xfa\x95\xaa", b"28,\x93\xfa\x95\xaa")
     assert changed != second
-    assert read(first, second, changed)[0] == {"documents": [], "missing": {}, "rejected": 1}
+    assert read(first, second, changed)[0] == {"documents": [], "missing": {}, "rejected": 1,
+                                               "rejected_ids": ["12345678901234"]}
     other_total = second.replace(b"911,12345678901234,2,2", b"911,12345678901234,3,2")
     assert read(first, other_total)[0]["rejected"] == 1
     older = second.replace(b"JAHISTC08,1", b"JAHISTC07,1")

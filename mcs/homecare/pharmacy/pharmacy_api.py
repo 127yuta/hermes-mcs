@@ -13,6 +13,7 @@ import pharmacy_drug_search as drug_search
 import pharmacy_rx_products as rx_products
 import pharmacy_prescriptions as prescriptions
 import pharmacy_read_mappings as read_mappings
+import pharmacy_read_session as read_session
 import pharmacy_sources as sources
 import pharmacy_checklist
 import pharmacy_staff
@@ -1366,6 +1367,15 @@ def _write_adopted_drug_import(db, body, op, ctx):
                                            actor=ctx.actor)}
 
 
+def _write_prescription_scan(db, body, op, ctx):
+    """写真の経路（local_chat_pharmacy_read）だけが呼ぶ。読んだコードの片を足し、そろえば初期値を返す。"""
+    return read_session.scan(db, ctx.registry, body, actor=ctx.actor, staff_id=ctx.staff_id, allowed=ctx.allowed)
+
+
+def _write_prescription_scan_discard(db, body, op, ctx):
+    return read_session.discard(body, staff_id=ctx.staff_id)
+
+
 def _write_read_mapping_remove(db, body, op, ctx):
     return {"record": read_mappings.remove(db, _id(body.get("id")), expected_version=body.get("expected_version"),
                                            actor=ctx.actor)}
@@ -1515,6 +1525,12 @@ WRITES = {
     "prescription.preview": homecare_registry.write(_write_prescription_preview, actor="none", transactional=False,
                                                     idempotent=True, level="nonclinical_write"),
     "prescription.update": homecare_registry.write(_write_prescription_update, level="nonclinical_write"),
+    # 写真の処理は DB を開かずに済ませてから呼ぶ。片はプロセスの中だけに持ち、何も書かない。
+    "prescription.scan": homecare_registry.write(_write_prescription_scan, transactional=False,
+                                                 level="nonclinical_write"),
+    "prescription.scan-discard": homecare_registry.write(_write_prescription_scan_discard, actor="none",
+                                                         transactional=False, idempotent=True,
+                                                         level="nonclinical_write"),
     "prescription.void": homecare_registry.write(_write_prescription_void, level="nonclinical_write"),
     "coverage.create": homecare_registry.write(_write_coverage_create, level="nonclinical_write"),
     "care-review.record": homecare_registry.write(_write_care_review, level="nonclinical_write"),

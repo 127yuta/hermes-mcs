@@ -1,0 +1,380 @@
+"""撮ったお薬手帳のコードを、処方の入力の初期値に出して登録で確かめ直すまで、プロセスの中だけに持つ（#1429）。
+
+写真と読んだ文字は DB・ファイル・ログ・監査・再送の台帳に置かない。分割したデータの片は全部そろうまでの短い時間だけ
+ここに持ち、そろって初期値を作った時点で捨てる。その後に残すのは、登録の時に確かめ直すための最小の条件（だれが・
+どの患者の版で・どの設定と用法マスタの版で・人が確かめるべき項目・明細の数・読んだ用法の文字・対応表の版・
+重複を止める鍵）だけで、これも有効期限・取消・ログアウト・登録で捨てる。
+
+番号（``scan_id``・``read_id``）は推測できない乱数で、職員と患者と起動の範囲に結び付く。ほかの職員・患者・範囲からは
+「無い」と同じに答える。拒否の符号は ``ContractError`` で返し、入力の一部を含めない。
+"""
+from __future__ import annotations
+
+from contextlib import nullcontext
+from dataclasses import dataclass
+import hashlib
+import itertools
+import re
+import secrets
+import threading
+import time
+
+from homecare_document_contract import ContractError
+from homecare_records import InvalidFields, get, require_actor
+import homecare_settings
+from homecare_store import read_snapshot
+import pharmacy_read_draft as read_draft
+import pharmacy_read_mappings as read_mappings
+import pharmacy_rx_products as products
+import pharmacy_techo as techo
+import pharmacy_usage_master as master
+
+# 撮っている間（片がそろうまで）は、最後に撮ってからこの時間で消える。
+SCAN_SECONDS = 10 * 60
+# 初期値を出してから登録するまで。人が全部を確かめる時間を見込む。
+READ_SECONDS = 30 * 60
+MAX_SCANS = 32
+MAX_SCANS_PER_STAFF = 3
+MAX_READS = 64
+# 1 回の撮影で持つ片の数の上限（データの分割数の上限と同じ）。
+MAX_PARTS = techo.MAX_PARTS
+ERRORS = frozenset({"scan_unavailable", "scan_image_invalid", "scan_expired", "scan_limit",
+                    "read_unconfirmed", "read_rows", "read_registered"})
+SETTING_ENABLED = "pharmacy.read.enabled"
+SETTING_CODE = "pharmacy.read.institution_code"
+_TOKEN = re.compile(r"[A-Za-z0-9_-]{22,64}")
+
+
+@dataclass(frozen=True)
+class Read:
+    """初期値 1 件を登録の時に確かめ直す条件。読んだ薬の名前・患者の氏名などは持たない。"""
+    staff_id: int
+    patient_id: int
+    patient_version: int
+    allowed: frozenset | None
+    scan_id: str
+    read_key: str
+    dispensed_on: str
+    edition: str
+    institution_code: str
+    checks: frozenset        # 人が確かめる項目の（kind, line または rp）
+    line_rps: tuple          # 下書きの明細ごとの RP 番号（1 から）
+    usages: tuple            # RP ごとの読んだ用法の文字（対応表に覚える時の鍵）
+    sources: tuple           # RP ごとに初期値の用法をどこから当てたか（name・mapping・None）
+    mapping_versions: dict   # 読んだ用法の文字 → 確かめた時の対応表の行の版
+    expires: float
+
+
+_ORDER = itertools.count()
+
+
+class _Scan:
+    __slots__ = ("staff_id", "patient_id", "allowed", "parts", "reads", "busy", "expires", "order")
+
+    def __init__(self, staff_id, patient_id, allowed, now):
+        self.staff_id, self.patient_id, self.allowed = staff_id, patient_id, allowed
+        self.parts, self.reads, self.busy, self.expires = [], [], False, now + SCAN_SECONDS
+        self.order = next(_ORDER)
+
+
+class Store:
+    """プロセスの中の読み取り。どの操作も最初に期限の切れたものを捨てる。"""
+
+    def __init__(self, clock=time.monotonic):
+        self._lock = threading.Lock()
+        self._scans: dict[str, _Scan] = {}
+        self._reads: dict[str, Read] = {}
+        self._clock = clock
+
+    def _purge(self, now):
+        for key in [key for key, scan in self._scans.items() if scan.expires <= now and not scan.busy]:
+            self._drop_scan(key)
+        for key in [key for key, read in self._reads.items() if read.expires <= now]:
+            del self._reads[key]
+
+    def _drop_scan(self, scan_id):
+        scan = self._scans.pop(scan_id, None)
+        if scan is not None:
+            scan.parts.clear()
+            for read_id in scan.reads:
+                self._reads.pop(read_id, None)
+
+    def begin(self, scan_id, *, staff_id, patient_id, allowed):
+        """続きの撮影は同じ職員・患者・範囲のものだけを開く。新しい撮影は職員ごと・全体の数に上限がある。"""
+        with self._lock:
+            now = self._clock()
+            self._purge(now)
+            if scan_id is not None:
+                scan = self._scans.get(scan_id)
+                if scan is None or (scan.staff_id, scan.patient_id, scan.allowed) != (staff_id, patient_id, allowed):
+                    raise ContractError("scan_expired")
+                if scan.busy:
+                    raise ContractError("scan_limit")
+                scan.busy = True
+                return scan_id, scan
+            own = sorted(((scan.expires, scan.order, key) for key, scan in self._scans.items()
+                          if scan.staff_id == staff_id and not scan.busy))
+            # 画面を閉じて残った撮影は、同じ職員の古いものから捨てる。
+            while own and sum(scan.staff_id == staff_id for scan in self._scans.values()) >= MAX_SCANS_PER_STAFF:
+                self._drop_scan(own.pop(0)[2])
+            if (len(self._scans) >= MAX_SCANS
+                    or sum(scan.staff_id == staff_id for scan in self._scans.values()) >= MAX_SCANS_PER_STAFF):
+                raise ContractError("scan_limit")
+            scan_id = secrets.token_urlsafe(24)
+            scan = _Scan(staff_id, patient_id, allowed, now)
+            scan.busy = True
+            self._scans[scan_id] = scan
+            return scan_id, scan
+
+    def finish(self, scan_id, scan, reads=()):
+        """撮影 1 枚の処理の終わり。初期値ができたら片を捨て、確かめ直す条件だけを残す。"""
+        with self._lock:
+            now = self._clock()
+            scan.busy = False
+            scan.expires = now + SCAN_SECONDS
+            if self._scans.get(scan_id) is not scan:
+                return []  # 処理の間に取り消された
+            if reads:
+                scan.parts.clear()
+            ids = []
+            for read in reads:
+                if len(self._reads) >= MAX_READS:
+                    self._purge(now)
+                if len(self._reads) >= MAX_READS:
+                    # 確かめ直す条件を持てなければ初期値も出さない。
+                    self._drop_scan(scan_id)
+                    raise ContractError("scan_limit")
+                read_id = secrets.token_urlsafe(24)
+                self._reads[read_id] = read
+                scan.reads.append(read_id)
+                ids.append(read_id)
+            if reads:
+                scan.expires = now + READ_SECONDS
+            return ids
+
+    def abort(self, scan_id, scan):
+        """処理の途中で止まった撮影を捨てる。"""
+        with self._lock:
+            scan.busy = False
+            if self._scans.get(scan_id) is scan:
+                self._drop_scan(scan_id)
+
+    def discard(self, scan_id, *, staff_id):
+        """取消。ほかの職員の番号や無い番号でも同じに答える。"""
+        with self._lock:
+            scan = self._scans.get(scan_id) if isinstance(scan_id, str) else None
+            if scan is not None and scan.staff_id == staff_id:
+                self._drop_scan(scan_id)
+
+    def discard_staff(self, staff_id):
+        """ログアウトでその職員の読み取りを全部捨てる。"""
+        with self._lock:
+            for key in [key for key, scan in self._scans.items() if scan.staff_id == staff_id]:
+                self._drop_scan(key)
+            for key in [key for key, read in self._reads.items() if read.staff_id == staff_id]:
+                del self._reads[key]
+
+    def read(self, read_id, *, staff_id, patient_id, allowed):
+        """登録・確認で使う条件。ほかの職員・患者・範囲や期限切れは ``scan_expired``。"""
+        with self._lock:
+            self._purge(self._clock())
+            found = self._reads.get(read_id) if isinstance(read_id, str) else None
+            if found is None or (found.staff_id, found.patient_id, found.allowed) != (staff_id, patient_id, allowed):
+                raise ContractError("scan_expired")
+            return found
+
+    def consume(self, read_id):
+        """登録が確定した後。同じ撮影のほかの初期値は残す。"""
+        with self._lock:
+            read = self._reads.pop(read_id, None)
+            scan = self._scans.get(read.scan_id) if read else None
+            if scan is not None and read_id in scan.reads:
+                scan.reads.remove(read_id)
+                if not scan.reads and not scan.parts:
+                    self._scans.pop(read.scan_id, None)
+
+    def now(self):
+        return self._clock()
+
+
+STORE = Store()
+
+
+def token(value):
+    """画面から来た番号の形だけを確かめる。形が違えば無い番号と同じ。"""
+    return value if isinstance(value, str) and _TOKEN.fullmatch(value) else None
+
+
+def enabled(db, registry):
+    return homecare_settings.value(db, registry, SETTING_ENABLED) is True
+
+
+def gate(db, registry, *, actor, patient_id):
+    """写真を処理する前と後の両方で通す検査: 有効な職員・患者の台帳・事業所の設定。範囲は呼び出す側が見る。"""
+    require_actor(db, actor)
+    if type(patient_id) is not int or patient_id <= 0:
+        raise InvalidFields(["patient_id"])
+    if not enabled(db, registry):
+        raise ContractError("scan_unavailable")
+    return get(db, "patient", patient_id)
+
+
+def read_key(document_digest, index):
+    """同じデータの同じ処方ブロックなら、撮り方・分け方・患者に関わらず同じ値（一意の鍵に使う）。"""
+    return hashlib.sha256(f"{document_digest}:{index}".encode("ascii")).hexdigest()
+
+
+def _symbols(value):
+    """読み取り器の結果（バイト列, 構造的連接）の並び。JSON の要求からは作れない形だけを受ける。"""
+    if not isinstance(value, list) or len(value) > techo.MAX_PARTS:
+        raise InvalidFields(["symbols"])
+    if not all(isinstance(item, tuple) and len(item) == 2 and isinstance(item[0], bytes) for item in value):
+        raise InvalidFields(["symbols"])
+    return [item[0] for item in value]
+
+
+def _check_key(check):
+    return check["kind"], check.get("line", check.get("rp"))
+
+
+def _read_of(scan_id, scan, parsed, index, draft, patient, code, versions, now):
+    """初期値 1 件を確かめ直す条件。読んだ用法の文字は対応表に覚える時の鍵としてだけ持つ。"""
+    rx = parsed["prescriptions"][index]
+    usages = tuple((block["usage"] or {}).get("name") or "" for block in rx["rps"])
+    sources = tuple(next((check["source"] for check in draft["checks"]
+                          if check["kind"] == "usage" and check.get("rp") == number), None)
+                    for number in range(1, len(usages) + 1))
+    return Read(staff_id=scan.staff_id, patient_id=scan.patient_id, patient_version=patient["version"],
+                allowed=scan.allowed, scan_id=scan_id, read_key=read_key(parsed["digest"], index),
+                dispensed_on=draft["dispensed_on"], edition=master.EDITION, institution_code=code,
+                checks=frozenset(_check_key(check) for check in draft["checks"]),
+                line_rps=tuple(line["rp_no"] for line in draft["record"]["lines"]), usages=usages, sources=sources,
+                mapping_versions={text: versions.get(text) for text in usages if text},
+                expires=now + READ_SECONDS)
+
+
+def _parts(scan, symbols, unreadable):
+    """この 1 枚のコードを片にする。手帳でないコードは中身を見ずに数え、読めない片は数えて捨てる。"""
+    ignored = 0
+    for raw in symbols:
+        if not techo.is_techo(raw):
+            ignored += 1
+            continue
+        try:
+            part = techo.read_part(raw)
+        except techo.TechoError:
+            unreadable += 1
+            continue
+        if len(scan.parts) >= MAX_PARTS:
+            raise ContractError("scan_limit")
+        scan.parts.append(part)
+    return ignored, unreadable
+
+
+def _documents(scan, unreadable):
+    """（読み終えたデータ, 足りない片の数の並び, 読めなかった数）。食い違った組の片は捨てて撮り直せるようにする。"""
+    assembled = techo.assemble(scan.parts)
+    if assembled["rejected_ids"]:
+        rejected = set(assembled["rejected_ids"])
+        scan.parts[:] = [part for part in scan.parts if not (part.split and part.split[0] in rejected)]
+        unreadable += len(rejected)
+    missing = list(assembled["missing"].values())
+    if missing:
+        return [], missing, unreadable
+    parsed = []
+    for document in assembled["documents"]:
+        try:
+            parsed.append(techo.parse(document))
+        except techo.TechoError:
+            unreadable += 1
+    return parsed, [], unreadable
+
+
+def _snapshot(db):
+    """読むだけの一続き。呼び出す側の取引の中ならそれに加わる。"""
+    return nullcontext() if db.in_transaction else read_snapshot(db)
+
+
+def _combined(built):
+    """複数のデータを 1 回で撮ったとき: 1 つでも患者が合わなければ全部を止める。"""
+    order = {"mismatch": 0, "unknown": 1, "match": 2}
+    patient = min((item["patient"] for item in built), key=order.__getitem__, default=None)
+    mismatch = [key for key in ("name", "birth_date") if any(key in item["mismatch"] for item in built)]
+    blocked = next((item["blocked"] for item in built if item["blocked"]), None)
+    return patient, mismatch, blocked
+
+
+def scan(db, registry, body, *, actor, staff_id, allowed, store=None):
+    """写真 1 枚から読んだコードを足し、片がそろえば初期値を返す（``prescription.scan``）。
+
+    ``body`` は {``patient_id``, ``scan_id``（続きのとき）, ``symbols``: [(バイト列, 構造的連接)], ``unreadable``}。
+    ``symbols`` は写真の読み取り器の結果で、JSON の要求からは作れない。片がそろうまで ``drafts`` は空。"""
+    store = STORE if store is None else store
+    if type(staff_id) is not int or staff_id != actor:
+        raise ValueError("actor_required")
+    symbols = _symbols(body.get("symbols"))
+    unreadable = body.get("unreadable", 0)
+    if type(unreadable) is not int or not 0 <= unreadable <= techo.MAX_PARTS:
+        raise InvalidFields(["unreadable"])
+    requested = body.get("scan_id")
+    if requested is not None and token(requested) is None:
+        raise ContractError("scan_expired")
+    patient_id = body.get("patient_id")
+    with _snapshot(db):
+        gate(db, registry, actor=actor, patient_id=patient_id)
+    scope = None if allowed is None else frozenset(allowed)
+    scan_id, held = store.begin(requested, staff_id=staff_id, patient_id=patient_id, allowed=scope)
+    try:
+        ignored, unreadable = _parts(held, symbols, unreadable)
+        parsed, missing, unreadable = _documents(held, unreadable)
+        result = {"scan_id": scan_id, "missing": missing, "ignored": ignored, "unreadable": unreadable,
+                  "blocked": None, "patient": None, "mismatch": [], "drafts": []}
+        if missing or not parsed:
+            store.finish(scan_id, held)
+            return result
+        known = products._lookup(set().union(*(read_draft.receipt_codes(item) for item in parsed)))
+        excluded = products.excluded_medicines()
+        texts = {(block["usage"] or {}).get("name") or "" for item in parsed for rx in item["prescriptions"]
+                 for block in rx["rps"]} - {""}
+        with _snapshot(db):
+            # 写真を処理している間に変わった設定・患者・対応表で作り直す（処理の間は DB を開いていない）。
+            patient = gate(db, registry, actor=actor, patient_id=patient_id)
+            code = homecare_settings.value(db, registry, SETTING_CODE)
+            mappings = read_mappings.applicable(db, texts)
+            versions = read_mappings.versions(db, texts)
+            built = [read_draft.build(item, patient, code, known, mappings, excluded) for item in parsed]
+        result["patient"], result["mismatch"], result["blocked"] = _combined(built)
+        reads, drafts = [], []
+        if result["blocked"] is None:
+            now = store.now()
+            for item, outcome in zip(parsed, built):
+                for index, draft in enumerate(outcome["drafts"]):
+                    if draft["record"] is None:
+                        drafts.append({"read_id": None, "record": None, "dispensed_on": None, "checks": [],
+                                       "blocked": draft["blocked"], "duplicate": None})
+                        continue
+                    reads.append(_read_of(scan_id, held, item, index, draft, patient, code, versions, now))
+                    drafts.append({"read_id": None, "record": draft["record"], "dispensed_on": draft["dispensed_on"],
+                                   "checks": draft["checks"], "blocked": None, "duplicate": None})
+        # そろったデータは初期値にしたので、片はここで捨てる（止めたときも撮り直しから）。
+        held.parts.clear()
+        ids = store.finish(scan_id, held, reads)
+        if len(ids) != len(reads):
+            raise ContractError("scan_expired")  # 処理の間に取り消された
+        ids = iter(ids)
+        for draft in drafts:
+            if draft["record"] is not None:
+                draft["read_id"] = next(ids)
+        result["drafts"] = drafts
+        return result
+    except BaseException:
+        # 途中で止まった撮影は片ごと捨てる。理由の符号は呼び出す側へそのまま返す。
+        store.abort(scan_id, held)
+        raise
+
+
+def discard(body, *, staff_id, store=None):
+    """``prescription.scan-discard``: 片と、その撮影から出した初期値の条件を捨てる。何度呼んでもよい。"""
+    if staff_id is not None:
+        (STORE if store is None else store).discard(token(body.get("scan_id")), staff_id=staff_id)
+    return {"ok": True}

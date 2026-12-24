@@ -238,7 +238,8 @@ def assemble(parts) -> dict:
     """片をデータ固有 ID ごとに連番順に組む（3.2.9 (3)）。
 
     同じ片を撮り直しても数えない。同じ連番で中身が違う・分割数や版が食い違う組は ``rejected`` に数え、
-    そろっていない組は足りない数を ``missing`` に返す。分けていない片はそのまま 1 件になる。"""
+    そろっていない組は足りない数を ``missing`` に返す。分けていない片はそのまま 1 件になる。
+    ``rejected_ids`` は拒んだ組のデータ固有 ID（撮り直す時に、その組の片を捨てるため）。"""
     documents, groups, rejected = [], {}, set()
     for part in parts:
         if part.split is None:
@@ -263,7 +264,7 @@ def assemble(parts) -> dict:
         # 3.2.9 (3) ②: どの片も先頭に版の行を持つ。組んだ本文には 1 回だけ置く。
         lines = [line for seq in range(1, total + 1) for line in group["parts"][seq].lines]
         documents.append(_document(version, output_class, lines))
-    return {"documents": documents, "missing": missing, "rejected": len(rejected)}
+    return {"documents": documents, "missing": missing, "rejected": len(rejected), "rejected_ids": sorted(rejected)}
 
 
 def _date(value):

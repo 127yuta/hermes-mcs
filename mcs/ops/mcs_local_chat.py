@@ -38,6 +38,7 @@ import local_chat_passkeys as passkeys
 from local_chat_assets import ASSETS, FILES
 import local_chat_notifications
 import local_chat_files
+import local_chat_pharmacy_read
 import local_chat_requests
 import local_chat_closing
 import local_chat_developer
@@ -1592,6 +1593,10 @@ class ChatHandler(BaseHTTPRequestHandler):
         if route == "api/hc/file.upload":
             local_chat_files.upload(self, _query)
             return
+        if route == local_chat_pharmacy_read.ROUTE:
+            # 写真の生のバイト列を受ける。JSON の上限・読み方は通さない。
+            local_chat_pharmacy_read.scan(self)
+            return
         prescription = route in ("api/hc/pharmacy/prescription.create", "api/hc/pharmacy/prescription.update",
                                  "api/hc/pharmacy/prescription.preview")
         body = self._read_json(MAX_PRESCRIPTION_BODY if prescription else MAX_BODY)
@@ -1623,6 +1628,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                     # the token being revoked is the one this request was authenticated with,
                     # never one the page supplies — the cookie is HttpOnly for a reason
                     body["session"] = hc.session_cookie(self._cookie_header())
+                    local_chat_pharmacy_read.signed_out(self.user and self.user["staff_id"])
             hc.handle(self, "POST", route[7:], body=body)
 
 
