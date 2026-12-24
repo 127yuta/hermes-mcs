@@ -70,7 +70,9 @@ _DAILY = re.compile(r"\s*/\s*日")
 _REMAINDER = re.compile(r"残(?:薬|り)?(?:は|が|の|:)?(?:あと)?(?:約|およそ)?$")
 _TOTAL = re.compile(r"(?<!集)(?:合計|計|全部で|総数|全量):?$")
 _COUNT_FORM = re.compile(rf"[\d半一二三四五六七八九十](?:{medication.MED_FORMS})$")
-_ROLE = re.compile("変更|開始|中止|処方|訪問|次回")
+_ROLE = re.compile(r"次回(?:の?訪問)?|変更|開始|終了|中止|処方|調剤|訪問|依頼")
+_BEFORE = re.compile(rf"({_ROLE.pattern})(?:の日|日)?\s*(?:は|:|：)?\s*$")
+_AFTER = re.compile(rf"\s*(?:に|から)?({_ROLE.pattern})")
 _DATE = re.compile(
     r"(?<![\d./])((?:(?:(?:明治|大正|昭和|平成|令和)(?:元|\d{1,3})|\d{4})年)?\d{1,2}月\d{1,2}日"
     rf"|(?:\d{{4}}/)?\d{{1,2}}/\d{{1,2}}(?![\d/]|\s*(?:{_DOSE_UNIT}))"
@@ -190,6 +192,13 @@ def _medicines(raw, material, drug_index, emit, previous):
 _WIDTH = str.maketrans("ＭＧｍｇＬｌＤｄＫｋ％／－（）", "MGmgLlDdKk%/-()")
 
 
+def _date_role(label):
+    role = _ROLE.search(label)
+    if not role:
+        return None
+    return "次回" if role[0].startswith("次回") else role[0]
+
+
 def _dates(raw, material, emit):
     if not _ROLE.search(raw):
         return 0
@@ -204,11 +213,18 @@ def _dates(raw, material, emit):
             continue
         value = parsed[0]["value"]
         weekday = short or long
-        same = [iso for _, iso in material.dates if iso == value or
+        attached = _BEFORE.search(raw[max(0, match.start() - 16):match.start()]) or _AFTER.match(raw, match.end())
+        dates = material.dates
+        if attached:
+            role = _date_role(attached[1])
+            dates = [(label, iso) for label, iso in dates if _date_role(label) == role]
+            if not dates:
+                continue
+        same = [iso for _, iso in dates if iso == value or
                 (value.startswith("--") and iso[4:] == value[1:])]
         if not same or (weekday and all(_WEEK[date.fromisoformat(iso).weekday()] != weekday for iso in same)):
             against = "、".join(f"{label} {iso}（{_WEEK[date.fromisoformat(iso).weekday()]}）"
-                               for label, iso in material.dates)
+                               for label, iso in dates)
             emit("date", match.start(), match.start(1) + len(match[0].rstrip()), against or "記録の日付を確かめる")
     return unread
 

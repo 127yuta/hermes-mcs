@@ -947,3 +947,12 @@ def test_report_checks_the_total_of_the_selected_course(world):
     _, _, document = drafted(world, guidance="合成薬A錠5mg、計82錠。")
     issue, = reviewed(world, document)["issues"]
     assert issue["found"] == "82錠" and issue["against"].endswith("錠")
+
+
+def test_report_does_not_accept_an_issue_date_as_the_visit(world):
+    world.rx("2026-12-01")
+    _, _, document = drafted(world, guidance="訪問日12/1。処方日12/10。")
+    issues = reviewed(world, document)["issues"]
+    assert [i["found"] for i in issues] == ["12/1", "12/10"]
+    assert "訪問日 2026-12-10" in issues[0]["against"]
+    assert "処方日 2026-12-01" in issues[1]["against"]

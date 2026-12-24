@@ -7,7 +7,7 @@ A = check.Drug("合成薬A錠", ("5mg",), ("1錠",), ("2回",), ("7日",), daily
 OLD = check.Drug("合成薬A錠", ("3mg",), previous=True)
 B = check.Drug("合成薬B錠", ("8mg",))
 NOTE = "合成の連絡では青い目印を使う"
-DATA = check.Material((A, OLD, B), (("訪問", "2026-05-03"),), ("合成 花子", "合成 一郎"),
+DATA = check.Material((A, OLD, B), (("訪問", "2026-05-03"), ("開始日", "2026-05-03"), ("次回", "2026-05-03")), ("合成 花子", "合成 一郎"),
                       ("合成一郎",), ("合成医院",), (NOTE + "。短い。",))
 
 
@@ -119,3 +119,19 @@ def test_explicit_total(label):
 def test_no_ambiguous_total(value):
     data = check.Material((check.Drug("合成薬A錠", total=("28錠",)), check.Drug("合成薬B錠", total=("2錠",))))
     assert not run("合成薬A錠、" + value, data).issues
+
+
+@pytest.mark.parametrize("text", ["訪問日：5/4", "訪問日は 5月4日", "5/4に訪問", "5/4 訪問"])
+def test_attached_date_uses_only_its_role(text):
+    data = check.Material(dates=(("訪問日", "2026-05-03"), ("処方日", "2026-05-04")))
+    issue, = run(text, data).issues
+    assert "訪問日" in issue.against and "処方日" not in issue.against
+    assert not run("訪問の相談、5/4。調剤日5/4。", data).issues
+
+
+@pytest.mark.parametrize("role", ["調剤日", "処方日", "開始", "終了", "変更", "次回訪問日"])
+def test_roles_cannot_borrow_the_visit_date(role):
+    data = check.Material(dates=(("訪問日", "2026-05-03"), (role, "2026-05-04")))
+    issue, = run(role + "5/3", data).issues
+    assert "2026-05-04" in issue.against
+    assert not run(role + "5/4", data).issues
