@@ -235,8 +235,8 @@ function visitReportResults(patientId, results, recipients, done, visit, retry) 
   return {node: section, heading};
 }
 
-// The form drawn from one materials answer. `kept` carries the key message typed before a re-read.
-function visitReportForm(patientId, materials, {reread, done, kept = ""}) {
+// Keep the message and the exact recipients across a re-read, never an earlier check of the old reports.
+function visitReportForm(patientId, materials, {reread, done, kept}) {
   const form = el("form", null, "hc-form visit-report-form", {noValidate: true});
   const problems = formProblems(form);
   const status = el("div", null, "visit-report-status", {role: "status"});
@@ -277,7 +277,8 @@ function visitReportForm(patientId, materials, {reread, done, kept = ""}) {
 
   const recipients = (materials.recipients || []).map(visitReportRecipient);
   const set = el("fieldset", null, "hc-group visit-report-recipients", el("legend", "宛先"));
-  const reason = VISIT_REPORT_REASONS[materials.selection_reason];
+  const reason = kept ? "事業所・担当者・関係が同じ宛先だけ、前回の選択を引き継ぎました。宛先を確認してください。" :
+    VISIT_REPORT_REASONS[materials.selection_reason];
   if (reason) set.append(el("p", reason, "hc-quiet"));
   if (recipients.length) set.append(el("ul", null, "", ...recipients.map(row => row.item)));
   else {
@@ -298,8 +299,14 @@ function visitReportForm(patientId, materials, {reread, done, kept = ""}) {
   form.append(status);
   const label = "報告書の作成";
   const reset = guardForm(form, label);
-  // Text kept across a re-read was never sent: it starts as unsaved input, so leaving still asks first.
-  if (kept) {key.value = kept; reset.compare();}
+  if (kept) {
+    key.value = kept.message;
+    for (const {entry, box} of recipients) box.checked = kept.selected.has(documentRecipientKey(entry));
+    reset.compare();
+  }
+  const selected = () => recipients.filter(row => row.box.checked);
+  const retry = notice => reread({notice, kept: {message: key.value,
+    selected: new Set(selected().map(({entry}) => documentRecipientKey(entry)))}});
   form.onsubmit = async event => {
     event.preventDefault();
     if (!form.isConnected || make.disabled || !form.contains(make)) return;
@@ -309,7 +316,7 @@ function visitReportForm(patientId, materials, {reread, done, kept = ""}) {
         "hc-caution", {role: "alert"}));
       return;
     }
-    const chosen = recipients.filter(row => row.box.checked);
+    const chosen = selected();
     const issues = chosen.length ? chosen.filter(row => row.seen && !row.seen.checked)
       .map(row => ({input: row.seen, text: "旧い様式の報告を確かめてから、印を付けてください。"})) :
       [{input: recipients[0].box, text: "宛先を1つ以上選んでください。"}];
@@ -342,7 +349,7 @@ function visitReportForm(patientId, materials, {reread, done, kept = ""}) {
     if (error) {
       if (["version_conflict", "unlinked_recipient"].includes(error.code)) {
         reset();
-        reread({notice: visitReportProblem(error.code), kept: key.value});
+        retry(visitReportProblem(error.code));
         return;
       }
       reset.compare();
@@ -350,7 +357,7 @@ function visitReportForm(patientId, materials, {reread, done, kept = ""}) {
         const again = el("button", "作成状況を読み直す", "text-button", {type: "button"});
         again.onclick = () => {
           if (!current() || !form.isConnected) return;
-          reread({kept: key.value, notice: "送信後の結果を確認できませんでした。宛先ごとに作成済みの文書を確認してください。"});
+          return retry("送信後の結果を確認できませんでした。宛先ごとに作成済みの文書を確認してください。");
         };
         status.replaceChildren(el("p", "下書きを作成できたか確認できませんでした。再送する前に作成状況を確認してください。", "hc-caution",
           {role: "alert"}), again);
@@ -366,15 +373,14 @@ function visitReportForm(patientId, materials, {reread, done, kept = ""}) {
     reset();
     if (answer.record.old_reports?.length) {
       // An old-form report appeared after this form was drawn: show it, and nothing was made.
-      reread({notice: "旧い様式の報告が新しく見つかったため、作っていません。確かめてからもう一度押してください。", kept: key.value});
+      retry("旧い様式の報告が新しく見つかったため、作っていません。確かめてからもう一度押してください。");
       return;
     }
     finished = true;
     form.refreshActor();
     set.disabled = true;
     make.hidden = true;
-    const shown = visitReportResults(patientId, answer.record.results, materials.recipients || [], done, visit,
-      () => reread());
+    const shown = visitReportResults(patientId, answer.record.results, materials.recipients || [], done, visit, retry);
     result.replaceChildren(shown.node);
     shown.heading.focus();
   };
@@ -395,21 +401,23 @@ function visitReportMaker({patientId, visitId = null, done}) {
   const picker = el("div");
   const area = el("div");
   box.append(picker, area);
-  async function readMaterials({notice = "", kept = ""} = {}) {
+  async function readMaterials({notice = "", kept = null} = {}) {
     const {current, signal} = reads.begin(valid);
-    // The form is temporarily absent. Its unsent text must still guard a record switch or a closed page.
+    const chosen = records.find(row => row.record_id === chosenId);
+    // The form is temporarily absent. Its text and choices still guard a record switch or a closed page.
     trackEditor(area, Boolean(kept), "報告書の作成");
     area.replaceChildren(el("p", "報告書の材料を読み込んでいます…", "hc-quiet", {role: "status"}));
     let materials;
     try {
       materials = await api("hc/pharmacy/visit-report-materials", {record_id: chosenId}, {signal});
       if (!current()) return;
-      if (materials?.record?.record_id !== chosenId || !materials.visit || !Array.isArray(materials.recipients)) {
+      if (!Number.isSafeInteger(chosen?.visit_id) || materials?.record?.record_id !== chosenId ||
+          materials.visit?.visit_id !== chosen.visit_id || !Array.isArray(materials.recipients)) {
         throw new Error("読み込んだ材料が選んだ訪問記録と合いません。読み直してください。");
       }
     } catch (error) {
       if (current()) area.replaceChildren(readProblem("報告書の材料を読み込めませんでした。", error, () => readMaterials({notice, kept})),
-        ...(kept ? [el("p", "未保存の入力", "hc-quiet"), el("p", kept)] : []));
+        ...(kept?.message ? [el("p", "未保存の入力", "hc-quiet"), el("p", kept.message)] : []));
       return;
     }
     trackEditor(area, false);

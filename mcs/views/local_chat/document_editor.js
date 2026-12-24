@@ -152,8 +152,9 @@ function documentEditor(documentId, {patientId, read = params => api("hc/documen
     onChanged?.({documentId, reading});
     return reading;
   };
-  function draw(record, focus, {kept, suggestion}) {
-    const parts = documentEditorParts(record, {load: changed, onChanged, kept, suggestion,
+  function draw(record, focus, {kept, suggestion, compared}) {
+    const parts = documentEditorParts(record, {load: changed, onChanged, kept, suggestion, compared,
+      redraw: (latest, values) => draw(latest, "heading", {kept: typingProvision(), compared: values}),
       readFresh: () => read({id: documentId}), belongs, here});
     box.replaceChildren(...parts.nodes);
     if (focus === "heading") parts.heading.focus();
@@ -174,7 +175,7 @@ function documentEditor(documentId, {patientId, read = params => api("hc/documen
   return box;
 }
 
-function documentEditorParts(record, {load, onChanged, kept, suggestion, readFresh, belongs, here = () => true}) {
+function documentEditorParts(record, {load, onChanged, kept, suggestion, compared, redraw, readFresh, belongs, here = () => true}) {
   const draft = EDITABLE_DOCUMENT.includes(record.status);
   const editable = draft && canDraftClinical();
   const heading = el("h3", documentTitle(record), "", {tabIndex: -1});
@@ -268,7 +269,7 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, readFre
   if (editable && editors.size) {
     save = el("button", "変更を保存", "button button-primary", {type: "button"});
     form.append(save);
-    documentSaving({live, form, editors, save, problems, outputs, load, onDirty, readFresh, here});
+    documentSaving({live, form, editors, save, problems, outputs, load, onDirty, readFresh, here, compared, redraw});
   }
   nodes.push(action.box);
   // A document confirmed at least once can be printed and handed over, also while its next version is being written.
@@ -340,7 +341,7 @@ function documentSourceLink({item, details}, wrap) {
 
 // Saving sends only the items that changed. A newer version keeps the input; 「最新の記録と比べる」 shows each item
 // both sides changed and waits for a choice, then brings the latest values under the input.
-function documentSaving({live, form, editors, save, problems, outputs, load, onDirty, readFresh, here}) {
+function documentSaving({live, form, editors, save, problems, outputs, load, onDirty, readFresh, here, compared, redraw}) {
   const spec = [...editors.keys()].map(item => [item, documentLabel(editors.get(item).entry), "text"]);
   const shown = [...editors].map(([item, {entry}]) => [item, documentLabel(entry), text => documentChoiceText(entry, text)]);
   const message = el("p", null, "state-note", {role: "status", tabIndex: -1});
@@ -356,6 +357,11 @@ function documentSaving({live, form, editors, save, problems, outputs, load, onD
   let original = texts(live.record.values);
   const lock = busy => {for (const {input, node} of editors.values()) (node || input).inert = busy;};
   const fill = values => {for (const [item, {input, sync}] of editors) {input.value = values[item]; sync?.();}};
+  if (compared) {
+    fill(compared);
+    reset.compare();
+    onDirty(form.dataset.unsaved === "true");
+  }
   save.onclick = async () => {
     if (save.disabled || live.operating || live.saving) return;
     const issues = [...editors.values()].map(({entry, input}) => ({input, text: documentInputIssue(entry, input)})).filter(issue => issue.text);
@@ -393,8 +399,8 @@ function documentSaving({live, form, editors, save, problems, outputs, load, onD
       if (error.code === "version_conflict" || error.code === "outcome_unknown") {
         compareBeforeSaving({form, spec, record: current, save, message, lock, fill, resetDraft: reset,
           uncertain: error.code === "outcome_unknown",
-          compare: (held, draft, active) => documentCompare(held, draft, original, texts, readFresh, shown,
-            () => active() && here()),
+          compare: (held, draft, active) => documentCompare(held, draft, original, texts, readFresh, shown, redraw,
+            () => active() && here() && canDraftClinical()),
           apply: latest => {
             live.record = latest; original = texts(latest.values);
             for (const [item, output] of outputs) output.textContent = documentValueText(
@@ -417,17 +423,44 @@ function documentSaving({live, form, editors, save, problems, outputs, load, onD
     await load({focus: "save"});
   };
 }
+function documentRecipientChange(held, latest, node) {
+  const name = record => documentRecipientText(record.header?.recipient);
+  if (documentRecipientKey(held.recipient) === documentRecipientKey(latest.recipient) && name(held) === name(latest)) return null;
+  const label = record => {
+    const to = record.recipient;
+    if (!to) return name(record) || "指定なし";
+    const contact = to.contact_id == null ? "担当者指定なし" : `担当者ID ${to.contact_id}`;
+    return [name(record), `事業所ID ${to.organization_id}`, contact].filter(Boolean).join(" ・ ");
+  };
+  const check = el("input", null, "", {type: "checkbox", required: true});
+  const target = [documentTitle(latest), `文書 ${latest.document_id}`, ...documentRowTarget(latest)].filter(Boolean);
+  node.prepend(el("p", "文書の宛先が変わりました。", "hc-caution"),
+    kv([["対象", target.join(" ・ ")], ["入力時の宛先", label(held)], ["現在の宛先", label(latest)]]),
+    el("label", null, "hc-field hc-check", check, el("span", "現在の宛先にこの内容を使うことを確認しました")));
+  return check;
+}
+
 // The latest values with this operator's edits on top. An item both sides changed has no default: the review shows
 // the saved and the typed value and waits for a choice (the basic information's comparison). Nothing is sent here.
-async function documentCompare(held, draft, original, texts, readFresh, shown, active) {
+async function documentCompare(held, draft, original, texts, readFresh, shown, redraw, active) {
   if (!active()) return null;
   const {record: latest} = await readFresh();
-  if (!active() || latest?.document_id !== held.document_id || latest.patient_id !== held.patient_id) return null;
+  if (!active()) return null;
+  // A handover can change the contact. A different relationship can change which fields may be disclosed.
+  if (latest?.document_id !== held.document_id || latest.patient_id !== held.patient_id || latest.visit_id !== held.visit_id ||
+      latest.kind !== held.kind || latest.schema_version !== held.schema_version || latest.recipient?.relation !== held.recipient?.relation ||
+      JSON.stringify(latest.period) !== JSON.stringify(held.period) || JSON.stringify(latest.items) !== JSON.stringify(held.items)) {
+    return {notice: "文書の対象か様式が変わりました。入力は残っています。内容を控えて、対象の文書を開き直してください。"};
+  }
   if (!EDITABLE_DOCUMENT.includes(latest.status)) return {notice: "この文書は確定か取り下げになりました。画面を読み直してください。"};
   const saved = texts(latest.values);
+  const differences = patientDifferences(original, saved, draft, shown);
+  const recipient = documentRecipientChange(held, latest, differences.node);
   const values = await confirmPatientDifferences({name: held.header?.patient?.name || "", patient_id: held.patient_id},
-    patientDifferences(original, saved, draft, shown), "文書");
-  if (!values || !active()) return null;
+    differences, "文書");
+  if (!values || !active() || (recipient && !recipient.checked)) return null;
+  // Changing contacts also replaces the heading, evidence and controls. Use precisely the version reviewed above.
+  if (recipient) return {replaceEditor: () => redraw(latest, values)};
   return {saved, values, record: latest};
 }
 
