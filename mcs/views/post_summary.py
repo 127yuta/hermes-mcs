@@ -373,19 +373,34 @@ def _event_rows(llm, v1, context, selected_facts=False):
     return rows
 
 
-def _unverified_quotes(*documents):
+def _unverified_quotes(body, *documents):
     """A projection can omit a typed claim without clearing its source's hold."""
-    return {search_fold(item['evidence']) for document in documents
-            for key in ('requests', 'meds', 'symptoms', 'labs', 'event_records')
-            for item in _items(document, key) if isinstance(item, dict) and item_unverified(item)
-            and isinstance(item.get('evidence'), str) and item['evidence'].strip()}
+    quotes = {item['evidence'] for document in documents
+              for key in ('requests', 'meds', 'symptoms', 'labs', 'event_records')
+              for item in _items(document, key) if isinstance(item, dict) and item_unverified(item)
+              and isinstance(item.get('evidence'), str) and item['evidence'].strip()}
+    return [(search_fold(quote), locate_quote_span(body, quote, dashes=True)) for quote in quotes]
+
+
+def _overlaps_unverified(body, span, held):
+    """A heading can precede a held claim whose correction follows the context quote."""
+    start, end = span
+    text = search_fold(body[start:end])
+    for quote, other in held:
+        if text and (quote in text or text in quote):
+            return True
+        if other and other[0] < end and start < other[1]:
+            # Adjacent records may share punctuation but no part of a claim.
+            if body[max(start, other[0]):min(end, other[1])].strip(' \t　\r\n。、，,：:；;！？!?'):
+                return True
+    return False
 
 
 def _patient_context_rows(llm, context, axis_version=11, *, chat_records=None, chat_original=None):
     body = context[0]
     rows = []
     records = _items(llm, 'patient_context') if chat_records is None else chat_records
-    held = _unverified_quotes(llm, chat_original) if chat_records else set()
+    held = _unverified_quotes(body, llm, chat_original) if chat_records else ()
     for index, item in enumerate(records):
         if not isinstance(item, dict) or item.get('category') not in _CONTEXT_DOMAIN:
             continue
@@ -430,8 +445,7 @@ def _patient_context_rows(llm, context, axis_version=11, *, chat_records=None, c
                 subject = 'unknown'
             if item['category'] == 'followup':
                 domain = 'care_service_plan'
-            if held and (normalized := search_fold(text)) and any(
-                    quote in normalized or normalized in quote for quote in held):
+            if held and span is not None and _overlaps_unverified(body, span, held):
                 verification = 'candidate'
         rows.append(_row(2000 + index, domain, 'patient_context', fields, body,
                          (evidence,), subject=subject,

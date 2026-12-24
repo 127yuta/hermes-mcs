@@ -15,6 +15,7 @@ import local_chat_view as chat
 import mcs_queries
 import mcs_view
 import patient_context
+import post_summary
 import read_model
 from semantic_projection import PROJECTION_VERSION
 import structured_view
@@ -98,6 +99,15 @@ class ChatRecordsTest(unittest.TestCase):
                 _seed(store, 12, correction, corrected, projection={"meds": []})
                 variant = dict(corrected["meds"][0], evidence=correction.replace("薬A", "薬 Ａ"))
                 _seed(store, 17, correction, dict(corrected, meds=[variant]), projection={"meds": []})
+                first = "合成薬Aを朝夕に服用しています。"
+                correction = first + "現在は服用できていません。"
+                heading = "服薬状況："
+                body = heading + correction
+                corrected = extract_validation.validate({
+                    "meds": [dict(name="合成薬A", evidence=correction, status="current",
+                                  subject="patient", action="none", negated=False)],
+                    "patient_context": [_record("medication_management", heading + first)]}, body)
+                _seed(store, 27, body, corrected, projection={"meds": []})
                 facts = ["本人は歩行できます", "本人は全量摂取しました", "本人は自宅を希望しています", "本人は会話できます"]
                 _seed(store, 10, "。".join(facts) + "。", {"summary": facts[-1] + "。合成の推測です",
                       "patient_context": [_record("course", line) for line in facts]})
@@ -207,7 +217,7 @@ class ChatRecordsTest(unittest.TestCase):
         self.assertEqual(len(lead["spans"]), 3)
 
     def test_projection_cannot_promote_a_corrected_medication_from_the_original_context(self):
-        for mid in (12, 17):
+        for mid in (12, 17, 27):
             with self.subTest(mid=mid):
                 message = self.message(mid)
                 _, selected, original, _ = mcs_queries.current_summary_inputs(self.view.db, mid)
@@ -216,6 +226,30 @@ class ChatRecordsTest(unittest.TestCase):
                 self.assertTrue(message["patient_context"])
                 self.assertEqual([z["key"] for z in message["summary_zones"]], ["unverified"])
                 self.assertEqual(len(message["summary_zones"][0]["items"]), 1)
+
+    def test_only_an_overlapping_claim_inherits_the_hold(self):
+        heading = "📌服薬状況："
+        use = "合成薬Aを服用しています。"
+        denial = "現在は服用できていません。"
+        other = "本人は歩行できます。"
+        body = heading + use + denial + other
+        for held, record, expected in (
+            (use + denial, heading + use, "candidate"),
+            (heading + use, use + denial, "candidate"),
+            (use.replace("A", " Ａ") + denial, heading + use, "candidate"),
+            (use + denial, other, "confirmed"),
+            (use + denial, "。" + other, "confirmed"),
+        ):
+            document = {"meds": [{"name": "合成薬A", "evidence": held, "unverified": True}]}
+            for selected, original in ((document, None), ({"meds": []}, document)):
+                with self.subTest(held=held, record=record, projected=original is not None):
+                    frame = post_summary.post_summary_from_documents(
+                        llm=selected, body=body, extract_version=13, chat_original=original,
+                        chat_records=[_record("medication_management", record)])
+                    row, = [row for group in frame.groups for row in group.rows if row.kind == "patient_context"]
+                    self.assertEqual(row.state["verification"], expected)
+                    ref, = row.evidence_refs
+                    self.assertEqual(body[ref.start:ref.end], record)
 
     def test_measurements_link_the_written_number_of_the_matching_vital(self):
         for mid, expected in ((13, ["38"]), (14, ["１２０", "７０", "70"]), (18, ["38"]), (19, ["１２０"]),
