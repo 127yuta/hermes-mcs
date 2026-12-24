@@ -1853,6 +1853,12 @@
 - 同名の患者がいるときは名前の横に患者IDを残し、重複表示を省きます。閲覧範囲、担当の絞り込み、確認・記録の手順は変わりません。
 - 根拠: mcs/views/local_chat/schedule.js、mcs/views/local_chat/homecare.css、docs/guides/LOCAL_CHAT.md
 
+#### 職員の共通の空き時間を7日分比較
+
+- 初めは表示日の1日分を調べます。「7日間で探す」を押したときに表示日から7日分をまとめて取得します。職員、所要時間、開始時刻、昼休みの条件を変えるたびに通信することはありません。
+- 候補がない日と、空き時間を取得できなかった場合を区別します。日付を移るときは、選んだ条件だけを引き継ぎ、会議や職員の予定を自動で登録しません。
+- 根拠: mcs/views/local_chat/schedule_slots.js、mcs/views/local_chat/schedule.js、mcs/homecare/core/homecare_api.py、mcs/homecare/core/homecare_schedule.py、docs/guides/LOCAL_CHAT.md
+
 #### 職員ごとの訪問の目安と週40件の確認結果を分けて表示
 
 - 週40件の確認結果が届いていないときは「未取得」と表示します。40件を超えた職員がいないと表示するのは、対象と期間を確認できた場合だけです。
