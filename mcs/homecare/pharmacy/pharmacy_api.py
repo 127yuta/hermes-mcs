@@ -35,6 +35,7 @@ import pharmacy_expected
 import pharmacy_holiday_prep
 import pharmacy_plan_document as plan_document
 import pharmacy_previsit as previsit
+import pharmacy_visit_choices
 import pharmacy_records_reports as records_reports
 import pharmacy_requirements as requirements
 import pharmacy_visit_candidates
@@ -199,6 +200,16 @@ def _read_expected_next(db, params, ctx):
     if not patient_id:
         raise ValueError("bad_request")
     return {"expected": pharmacy_expected.expected_with_width(db, _id(patient_id))}
+
+
+def _read_visit_choices(db, params, ctx):
+    visit_id = _id(params.get("visit"))
+    homecare_links.require_row_patient_scope(db, "visits", "visit_id", visit_id, ctx.allowed)
+    visit = visits.visit(db, visit_id)
+    if ("patient" in params and _id(params["patient"]) != visit["patient_id"]
+            or not visit["kind"].startswith("pharmacy.") or visits.is_errand(visit["kind"])):
+        raise ValueError("not_found")
+    return pharmacy_visit_choices.for_visit(db, visit)
 
 
 def _read_visit_records(db, params, ctx):
@@ -639,6 +650,7 @@ READS = {
     "expected-overdue": homecare_registry.read(_read_expected_overdue, subject="office"),
     "previsit-sheet": homecare_registry.read(_read_previsit_sheet, subject="patient"),
     "expected-next": homecare_registry.read(_read_expected_next, subject="patient"),
+    "visit-choices": homecare_registry.read(_read_visit_choices, subject="patient"),
     "visit-records": homecare_registry.read(_read_visit_records, subject="patient"),
     "visit-record-revisions": homecare_registry.read(_read_visit_record_revisions, subject="patient"),
     "reports": homecare_registry.read(_read_reports, subject="patient"),
@@ -856,19 +868,22 @@ def _write_building_confirm(db, body, op, ctx):
     return {"done": True}
 
 
-def _write_visit_record_create(db, body, op, ctx):
-    actor = ctx.actor
+def _save_visit_record(db, body, actor, write, *args, **kwargs):
     with transaction(db):
-        return {"record": records_reports.create_tx(db, body.get("values"), actor=actor,
-                                                    expected_visit_version=body.get("expected_visit_version"))}
+        record = write(db, *args, body.get("values"), actor=actor,
+                       expected_visit_version=body.get("expected_visit_version"), **kwargs)
+        if "choices" in body:
+            pharmacy_visit_choices.save_tx(db, record, body["choices"])
+        return {"record": record}
+
+
+def _write_visit_record_create(db, body, op, ctx):
+    return _save_visit_record(db, body, ctx.actor, records_reports.create_tx)
 
 
 def _write_visit_record_update(db, body, op, ctx):
-    actor = ctx.actor
-    with transaction(db):
-        return {"record": records_reports.update_tx(db, _id(body.get("id")), body.get("values"),
-                                                    expected_version=body.get("expected_version"), actor=actor,
-                                                    expected_visit_version=body.get("expected_visit_version"))}
+    return _save_visit_record(db, body, ctx.actor, records_reports.update_tx, _id(body.get("id")),
+                              expected_version=body.get("expected_version"))
 
 
 def _write_visit_record_confirm(db, body, op, ctx):
@@ -880,12 +895,8 @@ def _write_visit_record_confirm(db, body, op, ctx):
 
 
 def _write_visit_record_correct(db, body, op, ctx):
-    actor = ctx.actor
-    with transaction(db):
-        return {"record": records_reports.correct_tx(db, _id(body.get("id")), body.get("values"),
-                                                     reason=body.get("reason") or "",
-                                                     expected_version=body.get("expected_version"), actor=actor,
-                                                     expected_visit_version=body.get("expected_visit_version"))}
+    return _save_visit_record(db, body, ctx.actor, records_reports.correct_tx, _id(body.get("id")),
+                              reason=body.get("reason") or "", expected_version=body.get("expected_version"))
 
 
 def _write_report_draft(db, body, op, ctx):

@@ -18,7 +18,7 @@ _SCRIPTS = (
     "schedule_checks.js", "office_status.js", "llm_status.js", "llm_keys.js", "model_runs.js", "system_news.js", "map_settings.js", "settings.js", "monthly_outputs.js", "recipient_output.js",
     "statistics.js", "meetings.js", "visit_map.js", "visit_route.js", "schedule_slots.js", "schedule.js", "resident_session.js", "homecare.js", "operations.js", "pharmacy_lines.js",
     "pharmacy_drugs.js", "pharmacy_usage_presets.js", "pharmacy_directions.js", "pharmacy_rp_table.js", "pharmacy_editor.js", "pharmacy_history.js", "pharmacy_care_reviews.js", "pharmacy_visit_tasks.js", "pharmacy_insurance.js", "pharmacy_requirements.js",
-    "pharmacy_previsit.js", "pharmacy_routes.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js",
+    "pharmacy_previsit.js", "pharmacy_routes.js", "pharmacy_visit_choices.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js",
     "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js", "search_all.js", "summary.js",
     "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js", "chat_patient.js", "chat.js",
 )

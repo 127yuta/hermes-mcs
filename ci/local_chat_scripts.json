@@ -4585,6 +4585,18 @@
    "needs_at_load": {}
   },
   {
+   "name": "pharmacy_visit_choices.js",
+   "provides": [
+    "pharmacyChoiceField"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "pharmacy_records.js",
    "provides": [
     "PHARMACY_RECORD_FIELDS",
@@ -4654,6 +4666,9 @@
     ],
     "pharmacy.js": [
      "pharmacyPart"
+    ],
+    "pharmacy_visit_choices.js": [
+     "pharmacyChoiceField"
     ]
    },
    "needs_at_load": {}

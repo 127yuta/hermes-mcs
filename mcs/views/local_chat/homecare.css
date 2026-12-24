@@ -3858,3 +3858,6 @@ button.is-loading > .icon { display: none; }
 .visit-run :is(button,summary,select,textarea,input:not([type=checkbox]),.hc-check), .button.visit-run-start { min-height: 44px; }
 .visit-run :is(.note-group,.visit-actual-fields,.hc-form,.record-actions) { grid-template-columns: minmax(0,1fr); min-width: 0; }
 .visit-run :is(textarea,select,input) { font-size: 1rem; max-width: 100%; }
+.visit-choices { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 8px; }
+.visit-choices .button { white-space: normal; text-align: start; max-width: 100%; }
+.visit-choice-field:has([aria-pressed="true"]) .button[aria-pressed="true"]::before { content: "✓ "; }

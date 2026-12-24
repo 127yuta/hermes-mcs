@@ -30,6 +30,7 @@ TABLES = {
     "pharmacy_care_plans": Table(MUTABLE_ROOT, audit="audited as care_plan.*"),
     "pharmacy_care_plan_revisions": Table(APPEND_ONLY),
     "pharmacy_visit_records": Table(MUTABLE_ROOT, audit="audited as visit_record.* with content snapshots in pharmacy_visit_record_revisions"),
+    "pharmacy_visit_record_choices": Table(APPEND_ONLY),
     "pharmacy_visit_record_revisions": Table(APPEND_ONLY),
     "pharmacy_reports": Table(MUTABLE_ROOT, audit="audited as report.*"),
     "pharmacy_building_confirmations": Table(MUTABLE_ROOT, audit="audited as building.confirm",
@@ -84,6 +85,7 @@ BACKUP_UNCOUNTED = frozenset({
     "pharmacy_cooperation_enrollments", "pharmacy_cooperation_events", "pharmacy_cooperation_import_state",
     "pharmacy_cooperation_incidents", "pharmacy_cooperation_patient_profiles",
     "pharmacy_cooperation_pending_messages", "pharmacy_count_exceptions", "pharmacy_patient_coverages",
+    "pharmacy_visit_record_choices",
     "pharmacy_reports", "pharmacy_rx_sources", "pharmacy_visit_record_revisions", "pharmacy_visit_records",
     "pharmacy_visit_tasks",
 })
