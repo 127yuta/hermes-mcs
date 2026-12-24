@@ -78,18 +78,20 @@ def _collection_converging(collection) -> bool:
 
 
 def _collection_login_only(collection) -> bool:
-    """Whether a collection warning names authentication besides the first-import backlog.
+    """Whether a collection warning names authentication or the browser besides the first-import backlog.
 
-    The services run before the first sign-in, so the health record they
-    leave holds only session_expired. Alone this proves nothing; the caller
-    waits on it only while no collection has ever succeeded."""
+    The services run before the first sign-in, so the health record they leave
+    holds session_expired, or bootstrap_error when neither the dedicated Chrome
+    nor a saved token is there yet. The shared buckets of both also hold
+    failures no sign-in clears; the caller waits only while no collection has
+    ever succeeded and the record's own codes rule those out."""
     from collection_diagnostics import CATEGORIES
-    auth = CATEGORIES["login"][1]
+    signed_out = {CATEGORIES["login"][1], CATEGORIES["browser"][1]}
     errors = collection.get("errors") if isinstance(collection, dict) else None
     reasons = errors.get("reasons") if isinstance(errors, dict) else None
-    return (isinstance(reasons, dict) and type(reasons.get(auth)) is int and reasons[auth] > 0
-            and _warning_within(collection, _backlog_buckets()
-                                | {CATEGORIES["incomplete"][1], auth}))
+    return (isinstance(reasons, dict)
+            and any(type(reasons.get(key)) is int and reasons[key] > 0 for key in signed_out)
+            and _warning_within(collection, _backlog_buckets() | {CATEGORIES["incomplete"][1]} | signed_out))
 
 
 def _collection_attention(collection) -> list[str]:
@@ -158,10 +160,10 @@ def _first_collection_pending(home: str, probe: dict) -> bool:
 
     A new install has no health record and no ledger until its first run ends,
     so collection reads 'unknown' and the restore hold cannot be read. The
-    services also run before the first sign-in and record session_expired with
-    no unread fetch and no success; that record waits too while the first
-    collection after sign-in runs. Waiting is never success: the probe still
-    fails and the deadline still applies."""
+    services also run before the first sign-in and record session_expired or
+    bootstrap_error with no unread fetch and no success; that record waits too
+    while the first collection after sign-in runs. Waiting is never success:
+    the probe still fails and the deadline still applies."""
     if probe["name"] != "doctor" or probe["reason"] not in ("collection", "restore_delivery"):
         return False
     data = Path(home) / "data"
@@ -176,18 +178,25 @@ def _first_collection_pending(home: str, probe: dict) -> bool:
 
 
 def _signed_out_only(health: Path) -> bool:
-    """Whether the health record's authentication errors are all session_expired.
+    """Whether the health record's authentication and connection errors only mean nobody has signed in yet.
 
     account_mismatch (signed in to another MCS account) shares the doctor's
-    authentication bucket but no first collection clears it, so it never waits.
-    Only the fixed error codes are compared; nothing is shown."""
-    from collection_diagnostics import login_codes
+    authentication bucket with session_expired, and a real network failure
+    shares the connection bucket with bootstrap_error. No first collection
+    clears either, so neither waits. Only the fixed error codes are compared;
+    nothing is shown."""
+    from collection_diagnostics import CATEGORIES, classify, login_codes
     try:
         record = safe_io.read_json_nofollow(str(health), 1024 * 1024)
     except (OSError, ValueError, RecursionError):
         return False
-    codes = login_codes(record.get("errors")) if isinstance(record, dict) else None
-    return bool(codes) and codes <= {"session_expired"}
+    errors = record.get("errors") if isinstance(record, dict) else None
+    codes = login_codes(errors)
+    if codes is None or not isinstance(errors, list):
+        return False
+    connection = {category for category in map(classify, errors)
+                  if CATEGORIES[category][1] == CATEGORIES["browser"][1]}
+    return bool(codes or connection) and codes <= {"session_expired"} and connection <= {"browser"}
 
 
 def _probe_commands(repo: Path) -> list[tuple[str, list[str]]]:

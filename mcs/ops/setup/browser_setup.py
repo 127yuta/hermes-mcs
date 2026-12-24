@@ -91,8 +91,9 @@ def collection_never_succeeded(home: str) -> bool:
     """Whether no collection has succeeded yet: no health record, or one with no unread fetch and no success.
 
     The services start before the first sign-in, so a scheduled run usually
-    records session_expired first; that record still means nothing was
-    collected. An unreadable or linked record is not treated as a first run."""
+    records session_expired or bootstrap_error first; that record still means
+    nothing was collected. An unreadable or linked record is not treated as a
+    first run."""
     import safe_io
     health = os.path.join(home, "data", "health.json")
     if not os.path.lexists(health):

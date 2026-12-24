@@ -438,6 +438,14 @@ def _pre_login_doctor(tmp_path, errors, *, fetched=False):
     # past the bounded scan the remaining codes are unknown, so nothing is waited on
     (["unread: session_expired"] * 256 + ["account_mismatch"], False, False),
     (["unread: session_expired"] * 257, False, False),
+    # before the first sign-in there is no browser and no saved token to read a session from
+    (["bootstrap_error"], False, True),
+    (["bootstrap_error", "unread: session_expired"], False, True),
+    (["bootstrap_error"], True, False),
+    # the same doctor bucket holds real connection failures, which no sign-in clears
+    (["bootstrap_error", "unread: network_error"], False, False),
+    (["unread: http_error(status=503)"], False, False),
+    (["bootstrap_error"] * 257, False, False),
 ])
 def test_pre_login_session_expired_waits_for_first_collection(tmp_path, errors, fetched, waiting):
     report = _pre_login_doctor(tmp_path, errors, fetched=fetched)
