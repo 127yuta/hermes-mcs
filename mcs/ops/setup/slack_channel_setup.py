@@ -448,8 +448,7 @@ def _applied_channels_match(cfg, state):
     desired = plan(cfg)
     planned = state.get('plan') or {}
     return (desired is not None
-            and _plan_surfaces(planned).get('card') is True
-            and desired['surfaces']['card'] is True
+            and _plan_surfaces(planned).get('card') == desired['surfaces']['card']
             and all(planned.get(key) == desired.get(key)
                     for key in ('binding', 'users', 'runtime_mode')))
 
@@ -457,7 +456,7 @@ def _applied_channels_match(cfg, state):
 def _standalone_flags_pending(state):
     return (isinstance(state, dict) and state.get('state') == 'applied'
             and state.get('plan', {}).get('runtime_mode') == 'standalone'
-            and surfaces_card(state) and state.get('flags_ready') is not True)
+            and state.get('flags_ready') is not True)
 
 
 def _flags_migration_pending(cfg, state):
@@ -745,6 +744,8 @@ _CHANNEL = ('チャンネルの状態を確認できませんでした。Slack�
             '許可されていること、チャンネルにアプリが参加していること、アーカイブや外部共有をしていないことを確認してください。')
 _CHANNELS_IN_USE = ('前回作ったチャンネルを使用中のため、新しく作成しません。前回の送り先に戻すか、'
                     'Slackで作ったチャンネルにアプリを招待し、そのチャンネルIDを指定してください。')
+_UNFINISHED = ('前回の準備が終わっていません。設定を変える前に、前回の設定のまま '
+               '~/.local/bin/mcs setup slack-channels を実行してください。')
 # What the operator does for a stop. None: the code is shown as it is, and says enough on its own.
 _ADVICE = {
     'slack_setup_scope_required': 'Slackアプリにgroups:write・groups:readを許可して再インストールし、設定を確認してください。',
@@ -798,10 +799,14 @@ def _stop(error, root, summary):
     except (OSError, ValueError, RecursionError):
         return code, _ADVICE[code], True
     held = _discardable(state)
-    if code == 'slack_setup_existing_intent_conflict' and not held:
-        in_use = state is not None and state['state'] == 'applied'
-        return code, _CHANNELS_IN_USE if in_use else None, False
-    return code, _ADVICE[code], held
+    if code != 'slack_setup_existing_intent_conflict':
+        # Slack confirmed all of a verified record: the same command goes on from it.
+        return code, _ADVICE[code], held and state['state'] != 'verified'
+    if held:
+        return code, _ADVICE[code], True
+    if state is None or state['state'] != 'applied':
+        return code, None, False
+    return code, _CHANNELS_IN_USE if _post_complete(state) else _UNFINISHED, False
 
 
 def _token_steps(root):
@@ -947,30 +952,17 @@ def finish_runtime(root, cfg, args):
     import notify_spool
     import setup_integration
     state = read(root)
-    if state is None or state.get('state') != 'applied':
-        return
-    if not surfaces_card(state):
-        # Text-only setups own no card worker: the applied CAS plus the
-        # published flags are the whole postphase. flags_ready is recorded
-        # only after publish_flags so a crash before it resumes here and a
-        # crash after it converges without another external call.
-        if state.get('flags_ready') is True:
-            return
-        if state.get('applied_hash') != payload_hash(cfg):
-            raise ValueError('slack_setup_not_ready_or_config_changed')
-        _publish_flags_ready(root, cfg, state)
-        return
-    if _post_complete(state):
+    if state is None or state.get('state') != 'applied' or _post_complete(state):
         return
     standalone = state['plan']['runtime_mode'] == 'standalone'
     if state.get('applied_hash') != payload_hash(cfg) and not (
             standalone and _applied_channels_match(cfg, state)):
         raise ValueError('slack_setup_not_ready_or_config_changed')
-    if standalone:
-        # The standalone host owns its connector and restarts when the saved
-        # config changes; there is no Hermes card worker to rewire. The route
-        # flags are still the worker-visible publication and must be durable
-        # before this setup is treated as converged.
+    if standalone or not surfaces_card(state):
+        # No Hermes card worker to rewire: text-only setups own none, and the
+        # standalone host restarts its connector when the saved config changes.
+        # The published route flags are the whole postphase. flags_ready is
+        # recorded only after them, so a crash in between resumes here.
         _publish_flags_ready(root, cfg, state)
         return
     args.plugin_profile = state['plan']['binding']['profile']

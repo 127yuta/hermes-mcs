@@ -1002,8 +1002,9 @@ def test_card_standalone_bootstrap_publishes_route_flags_without_hermes_worker(t
     assert flags == [saved]
 
 
-def test_card_standalone_flags_migration_allows_unrelated_config_drift(tmp_path, monkeypatch):
-    cfg, client = config(), Client()
+@pytest.mark.parametrize('surface', [config, text_config])
+def test_standalone_flags_migration_allows_unrelated_config_drift(tmp_path, monkeypatch, surface):
+    cfg, client = surface(), Client()
     cfg['runtime_mode'] = 'standalone'
     cfg['notify']['slack']['project_ids'] = [101]
     import notify_spool
@@ -1416,6 +1417,11 @@ def test_a_stop_without_a_request_on_record_is_not_a_hold(tmp_path, capsys):
     _held(tmp_path)
     setup.report_problem(TimeoutError(), root=tmp_path, saved=False)
     assert '--discard-hold' in capsys.readouterr().out
+    setup.path(tmp_path).unlink()
+    setup.prepare(tmp_path, config())
+    assert consume(tmp_path, Client(), config())['state'] == 'verified'
+    setup.report_problem(OSError('synthetic'), root=tmp_path)       # confirmed: the same command goes on
+    assert '--discard-hold' not in capsys.readouterr().out
 
 
 def test_a_held_summary_channel_is_pointed_at_by_its_id(capsys):
@@ -1564,6 +1570,12 @@ def test_channels_in_use_are_kept_and_the_guidance_says_what_to_enter(tmp_path, 
     again = {**saved, 'notify_target': 'slack:new'}
     with pytest.raises(ValueError, match='slack_setup_existing_intent_conflict') as stopped:
         setup.prepare(tmp_path, again)
+    setup.report_problem(stopped.value, root=tmp_path, saved=False)
+    first = capsys.readouterr().out     # no other destination is accepted until the previous setup ends
+    assert '前回の設定のまま ~/.local/bin/mcs setup slack-channels ' in first and '--discard-hold' not in first
+    state = setup.read(tmp_path)
+    state['worker_ready'] = True
+    setup.save(tmp_path, state)
     setup.report_problem(stopped.value, root=tmp_path)
     text = capsys.readouterr().out
     assert '--discard-hold' not in text and 'チャンネルID' in text and '~/.local/bin/mcs setup ' in text
