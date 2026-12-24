@@ -422,11 +422,13 @@ function checkPatientLabels() {
 
 async function checkVisitSlots() {
   const home = vm.runInContext("hc", sandbox), previous = {staff: home.staff, api: sandbox.api};
+  const clock = vm.runInContext("Date", sandbox), realNow = clock.now;
   const visit = {visit_id: 8, patient_id: 3, patient_name: "合成 三", visit_date: "2026-12-04",
     staff_id: 1, staff_name: "合成 一", start_time: "13:00", planned_minutes: 3, time_confirmed: true, status: "planned", kind: "visit", version: 3};
   const window = {date: visit.visit_date, start: "08:00", end: "09:00", minutes: 60};
   const reply = {visit_id: 8, version: 3, days: 1, slots: {day: visit.visit_date, minutes: 5, staff: {1: [window], 2: [window]}}};
   try {
+    clock.now = () => Date.parse("2026-12-04T07:50:00+09:00");
     home.staff = [1, 2].map(staff_id => ({staff_id, name: visit.staff_name, active: true}));
     const {box, collect} = sandbox.moveEditor(visit);
     const date = box.querySelector('[name="visit_date"]'), time = box.querySelector('[name="start_time"]');
@@ -450,6 +452,18 @@ async function checkVisitSlots() {
     assert.equal(document.activeElement, choices.firstChild);
     assert.match(content(choices.firstChild), /職員ID 1/);
     assert.match(content(choices.lastChild), /職員ID 2/);
+    const fromNow = box.querySelector(".slot-from-now");
+    assert.equal(fromNow.checked, true);
+    assert.equal(fromNow.parentNode.hidden, false);
+    clock.now = () => Date.parse("2026-12-04T08:17:00+09:00");
+    choices.lastChild.onclick();
+    assert.equal(time.value, "13:00");
+    assert.equal(box.querySelector('[name="time_confirmed"]').checked, true);
+    assert.match(content(box), /開始時刻を過ぎたため候補を更新/);
+    assert.match(content(choices.firstChild), /08:17〜08:20/);
+    fromNow.checked = false;
+    fromNow.dispatchEvent(new StubEvent("change", {bubbles: true}));
+    assert.equal(reads, 1);
     choices.lastChild.onclick();
     assert.equal(document.activeElement, time);
     assert.equal(time.value, "08:00");
@@ -525,6 +539,7 @@ async function checkVisitSlots() {
     assert.equal(results.children.length, 0); assert.equal(days.children.length, 0);
     assert.equal(vm.runInContext("assignedName(2)", sandbox), "合成 一（職員ID 2）");
   } finally {
+    clock.now = realNow;
     home.staff = previous.staff; sandbox.api = previous.api;
   }
 }
@@ -1015,6 +1030,7 @@ async function checkPharmacyVisitActualTimes() {
 }
 async function checkDayAvailability() {
   const run = code => vm.runInContext(code, sandbox), home = run("hc"), saved = {...home};
+  const clock = run("Date"), realNow = clock.now;
   const before = {api: sandbox.api, AbortController: sandbox.AbortController}, focus = document.activeElement;
   const date = "2026-12-24";
   const windows = {1: [["09:00", "12:45", 225], ["13:00", "15:00", 120]], 2: [["10:50", "14:15", 205]], 3: []};
@@ -1036,6 +1052,7 @@ async function checkDayAvailability() {
     input.dispatchEvent(new StubEvent("change", {bubbles: true}));
   };
   try {
+    clock.now = () => Date.parse("2026-12-24T08:00:00+09:00");
     Object.assign(home, {enabled: true, routes: false, scope: "all", actor: 1, readOnly: false,
       staff: [1, 2, 3, 4].map(id => ({staff_id: id, active: id !== 4, name: "合成職員" + id})),
       meta: {qualifications: {}, roles: {}, visit_kinds: {}, event_kinds: {"core.leave": "休み"},
@@ -1104,6 +1121,21 @@ async function checkDayAvailability() {
     assert.equal(weekDays.children.length, 7);
     assert.match(content(weekDays.children[1]), /13:30/);
     assert.match(content(weekDays.children[2]), /候補なし/);
+    const fromNow = week.panel.querySelector(".slot-from-now");
+    assert.equal(fromNow.checked, true);
+    assert.equal(fromNow.parentNode.hidden, false);
+    clock.now = () => Date.parse("2026-12-24T13:38:00+09:00");
+    button(week.panel, "職員の予定に入力").onclick();
+    assert.match(content(week.panel), /開始時刻を過ぎたため候補を更新/);
+    assert.equal(week.board.querySelector(".day-staff-event").querySelector('[name="start_time"]').value, "");
+    assert.match(week.results()[0], /13:38〜14:08/);
+    assert.match(content(weekDays.children[0]), /13:38/);
+    assert.match(content(weekDays.children[1]), /13:30/, "today's clock never clips tomorrow's choices");
+    change(week.duration, "45");
+    assert.equal(week.results().length, 0, "the full duration must still fit");
+    change(fromNow, false);
+    assert.match(week.results()[0], /10:50〜11:35/);
+    change(week.duration, "30");
     change(week.inputs[0], true);
     assert.match(content(weekDays.children[1]), /候補なし/);
     change(week.inputs[0], false);
@@ -1122,6 +1154,7 @@ async function checkDayAvailability() {
       assert.deepEqual([...availability.ids], [2]);
       assert.equal(availability.minutes, 60);
       assert.equal(availability.lunch, false);
+      assert.equal(availability.fromNow, false);
       assert.equal(availability.slots, undefined);
       const target = run("dayBoard")(next, {items: [], events: []}, {items: []});
       cases.push(target);
@@ -1131,8 +1164,17 @@ async function checkDayAvailability() {
           {1: [], 2: [{date: next, start: "16:00", end: "17:45", minutes: 105}], 3: []}}};
       };
       await target.showAvailability(availability);
+      assert.equal(target.querySelector(".slot-from-now").parentNode.hidden, true);
       assert.match(content(target.querySelector(".day-slot")), /16:00〜17:00/);
       assert.doesNotMatch(content(target.querySelector(".day-openings")), /13:30/);
+      const tomorrow = target.querySelector(".day-openings");
+      await target.showAvailability({...availability, fromNow: true});
+      clock.now = () => Date.parse("2026-12-25T16:10:00+09:00");
+      button(tomorrow, "職員の予定に入力").onclick();
+      assert.match(content(tomorrow), /開始時刻を過ぎたため候補を更新/);
+      assert.match(content(tomorrow.querySelector(".day-slot")), /16:10〜17:10/);
+      assert.equal(tomorrow.querySelector(".slot-from-now").parentNode.hidden, false);
+      clock.now = () => Date.parse("2026-12-24T13:38:00+09:00");
       opened = null;
       week.toggle.onclick();
       link.onclick();
@@ -1156,12 +1198,17 @@ async function checkDayAvailability() {
     assert.equal(signal.aborted, true);
     complete(reply); await waiting;
     assert.equal(failure.results().length, 0);
+    clock.now = () => Date.parse("2026-12-24T08:00:00+09:00");
     home.readOnly = true;
     sandbox.api = async () => reply;
     await failure.toggle.onclick();
     assert.ok(failure.results().length);
     assert.equal(failure.panel.querySelector(".day-slot").querySelector("button"), null);
+    clock.now = () => Date.parse("2026-12-25T00:00:00+09:00");
+    change(failure.duration, "15");
+    assert.equal(failure.results().length, 0, "midnight cannot bring back earlier slots in an open panel");
   } finally {
+    clock.now = realNow;
     for (const board of cases) {
       for (const control of run("editingControls")(board)) run("trackEditor")(control, false);
     }

@@ -919,8 +919,7 @@ function todayVisitLine() {
     if (!current()) return problem("表示範囲が変わりました。");
     if (document.hidden) return;
     if (date !== siteToday()) return read();
-    const now = fmt(Date.now() / 1000, {hour: "2-digit", minute: "2-digit"});
-    const summary = visitsLeft(visits, now);
+    const summary = visitsLeft(visits, siteDateTime().slice(11));
     next = summary.next;
     if (label.textContent !== summary.text) label.textContent = summary.text;
     if (line.firstElementChild !== button) line.replaceChildren(button);

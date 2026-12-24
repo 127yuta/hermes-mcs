@@ -148,7 +148,8 @@ const WEEKDAYS = "日月火水木金土";
 const WEEKDAY_LABELS = ["月", "火", "水", "木", "金", "土", "日"];
 const dayOf = date => new Date(`${date}T00:00:00Z`);
 // The office works in Japan time; dates are calendar days, so they are computed in UTC to avoid the browser's zone.
-const siteToday = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
+const siteDateTime = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 16);
+const siteToday = () => siteDateTime().slice(0, 10);
 const shiftDay = (date, days) => {const day = dayOf(date); day.setUTCDate(day.getUTCDate() + days); return day.toISOString().slice(0, 10);};
 function monthDates(date, step = 0) {
   const day = dayOf(date);

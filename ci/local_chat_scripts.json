@@ -865,7 +865,6 @@
      "chip",
      "el",
      "fail",
-     "fmt",
      "icon",
      "postTime",
      "readProblem",
@@ -931,6 +930,7 @@
      "scopedRows",
      "setScreen",
      "showFollowupCount",
+     "siteDateTime",
      "siteToday"
     ],
     "collab.js": [
@@ -1942,6 +1942,7 @@
      "scopeAllowsPatient",
      "setScreen",
      "shiftDay",
+     "siteDateTime",
      "siteToday"
     ]
    },
@@ -2805,6 +2806,7 @@
     "sharedDaySlots",
     "slotClock",
     "slotMinute",
+    "slotTimeFilter",
     "visitSlotPicker"
    ],
    "needs": {
@@ -2824,11 +2826,13 @@
      "changeScheduleDay"
     ],
     "homecare.js": [
+     "careScopeGuard",
      "dayLabel",
      "hc",
      "longDay",
      "pickList",
-     "shiftDay"
+     "shiftDay",
+     "siteDateTime"
     ]
    },
    "needs_at_load": {}
@@ -3309,6 +3313,7 @@
     "showPrintPreview",
     "showPrintSheet",
     "showRoomInfo",
+    "siteDateTime",
     "siteToday",
     "syncScopeName",
     "telLink",

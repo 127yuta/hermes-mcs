@@ -2,8 +2,8 @@
 // The open-slot search never assigns a staff member or contacts anyone.
 // A visit plan is a separate decision, scoped to the patients shown for review.
 function urgentStart(day) {
-  if (day !== siteToday()) return "09:00";
-  return new Date(Date.now() + 9 * 3600e3).toISOString().slice(11, 16);
+  const now = siteDateTime();
+  return day === now.slice(0, 10) ? now.slice(11) : "09:00";
 }
 
 function showUrgentStaffing() {
