@@ -1,7 +1,7 @@
 "use strict";
 // Ledger documents: the shared paper, the print sheet's lifetime, and the shared document editor. Synthetic kinds only.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {document, sandbox, content, find, findAll, button} = require("../runtime");
+const {document, sandbox, content, find, findAll, button, settle} = require("../runtime");
 const {direct, whenPharmacy} = require("../registry");
 
 const run = code => vm.runInContext(code, sandbox);
@@ -23,10 +23,16 @@ function synthetic(overrides = {}) {
     header: {patient: {name: "合成 花子"}, recipient: null}, digest: "合成の照合値", confirmed: null, correction_reason: "",
     ...overrides};
 }
+// Names the synthetic kind for as long as the test runs, a promise included, and then restores the page's own names.
 function withMeta(test) {
   const before = run("hc.meta");
+  const restore = () => {sandbox.savedMeta = before; run("hc.meta = savedMeta");};
   run(`hc.meta = Object.assign({}, hc.meta, {drafters: {"${KIND}": "合成の記録書"}})`);
-  try {return test();} finally {sandbox.savedMeta = before; run("hc.meta = savedMeta");}
+  let result;
+  try {result = test();} catch (error) {restore(); throw error;}
+  if (result?.then) return result.finally(restore);
+  restore();
+  return result;
 }
 
 // One paper per document: the patient, the number and the stage sit in the head rows a printer repeats per page,
@@ -130,8 +136,256 @@ async function checkPrintSheetLifetime() {
   }
 }
 
+// ---------- The shared editor ----------
+// A harness around documentEditor: the answers come from `answers`, writes are recorded, and every global it replaces
+// is put back, because later checks run on the same page.
+async function withEditor(test) {
+  const saved = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction, showNotice: sandbox.showNotice};
+  const before = run("({patient: hc.patient, actor: hc.actor})");
+  const h = {reads: 0, posts: [], reviews: [], answers: [], pending: null, review: () => true};
+  const next = () => h.answers.length > 1 ? h.answers.shift() : h.answers[0];
+  sandbox.api = async (path, params) => {
+    assert.equal(path, "hc/document");
+    assert.equal(params.id, 12);
+    h.reads++;
+    if (h.pending) await h.pending;
+    return {record: structuredClone(next())};
+  };
+  sandbox.hcPost = async (op, body, options = {}) => {
+    h.posts.push([op, JSON.parse(JSON.stringify(body))]);
+    const answer = h.write ? await h.write(op, body) : {record: structuredClone(next())};
+    if (options.verify && !options.verify(answer)) throw Object.assign(new Error("確認できません"), {code: "outcome_unknown", fields: []});
+    return answer;
+  };
+  sandbox.reviewAction = async review => {h.reviews.push(review); return h.review(review);};
+  sandbox.showNotice = () => {};
+  run("hc.patient = 3; hc.actor = 1");
+  try {
+    await withMeta(() => test(h));
+  } finally {
+    Object.assign(sandbox, saved);
+    sandbox.savedState = before;
+    run("hc.patient = savedState.patient; hc.actor = savedState.actor; changedEditors.clear(); syncUnloadGuard()");
+  }
+}
+const open = async h => {
+  const box = run("documentEditor")(12, {patientId: 3});
+  document.body.append(box);
+  await settle();
+  return box;
+};
+const named = (box, name) => find(box, node => node.name === name && ["input", "select", "textarea"].includes(node.tagName));
+const type = (box, name, value) => {
+  const input = named(box, name);
+  input.value = value;
+  box.querySelector("form").listeners.input({target: input});
+};
+
+// Each item type gets its own control, rule items are read rather than typed, blank and false stay apart, and the
+// material of an item opens from the item and returns to it.
+async function checkEditorDrawsTheForm() {
+  await withEditor(async h => {
+    h.answers = [synthetic()];
+    const box = await open(h);
+    assert.match(content(box), /合成の記録書[\s\S]*下書き[\s\S]*合成 花子（ID 3）/);
+    assert.equal(named(box, "visit_day"), null, "a rule item has no input");
+    assert.equal(named(box, "source"), null);
+    const values = findAll(box, node => node.className === "document-value").map(node => node.textContent);
+    assert.deepEqual(values, ["2026-06-10", "記録なし"]);
+    assert.equal(named(box, "observed").tagName, "textarea");
+    assert.equal(named(box, "observed").value, "<b>合成の所見</b>");
+    assert.equal(named(box, "agreed").value, "false", "いいえ is not blank");
+    assert.deepEqual(named(box, "agreed").options.map(option => option.textContent), ["未記入", "はい", "いいえ"]);
+    assert.equal(named(box, "count").type, "number");
+    assert.equal(named(box, "count").value, "0");
+    assert.equal(named(box, "tasks").value, "合成の作業1\n合成の作業2");
+    assert.deepEqual(named(box, "level").options.map(option => [option.value, option.textContent]),
+      [["", "未記入"], ["0", "軽い"], ["1", "重い"]]);
+    assert.equal(named(box, "level").value, "");
+    // Material: 「元の記録」 sits only on the item with evidence, opens the row, and 「欄へ戻る」 returns to it.
+    const sources = findAll(box, node => node.tagName === "button" && node.textContent === "元の記録");
+    assert.equal(sources.length, 1);
+    const materials = find(box, node => node.className === "document-materials");
+    sources[0].onclick();
+    assert.equal(materials.open, true);
+    assert.equal(document.activeElement.tagName, "li");
+    button(materials, "欄へ戻る").onclick();
+    assert.equal(document.activeElement, sources[0]);
+    assert.equal(button(materials, "欄へ戻る"), null);
+    // A draft offers confirming as the main action, making it again and withdrawing; never correcting.
+    const actions = find(box, node => node.className === "record-actions");
+    assert.deepEqual(actions.children.filter(node => node.tagName === "button").map(node => node.textContent),
+      ["確定する", "下書きを作り直す", "取り下げる"]);
+    box.remove();
+  });
+}
+
+// Only changed items are sent, typed as the schema says; a cleared item is sent as null. Unsaved input blocks
+// confirming, and the editor reads the saved document again and returns focus to the save button.
+async function checkEditorSavesOnlyChanges() {
+  await withEditor(async h => {
+    h.answers = [synthetic(), synthetic({version: 3, values: {...synthetic().values, observed: "合成の新しい所見", count: null,
+      agreed: true, level: "重い"}})];
+    const box = await open(h);
+    const confirm = button(box, "確定する");
+    assert.equal(confirm.disabled, false);
+    type(box, "observed", "合成の新しい所見");
+    assert.equal(confirm.disabled, true, "unsaved input blocks confirming");
+    assert.equal(button(box, "下書きを作り直す").disabled, true);
+    type(box, "count", "");
+    type(box, "agreed", "true");
+    type(box, "level", "1");
+    type(box, "tasks", "合成の作業1\n合成の作業2\n");
+    await button(box, "変更を保存").onclick();
+    await settle();
+    assert.deepEqual(h.posts, [["document.save", {id: 12, expected_version: 2,
+      values: {observed: "合成の新しい所見", count: null, agreed: true, level: "重い"}}]],
+      "a trailing empty line in a list is not a change");
+    assert.equal(h.reads, 2);
+    assert.equal(named(box, "observed").value, "合成の新しい所見");
+    assert.equal(document.activeElement, button(box, "変更を保存"));
+    assert.equal(button(box, "確定する").disabled, false);
+    box.remove();
+  });
+}
+
+// A newer version keeps the input. Comparing brings the latest values under it, so someone else's change to another
+// item is not overwritten, and the next save carries the latest version and only this operator's item.
+async function checkEditorKeepsInputOnConflict() {
+  await withEditor(async h => {
+    const latest = synthetic({version: 5, values: {...synthetic().values, tasks: ["合成の別の人の作業"]}});
+    h.answers = [synthetic()];
+    let refuse = true;
+    h.write = async () => {
+      if (refuse) throw Object.assign(new Error("更新済み"), {code: "version_conflict", fields: []});
+      return {record: synthetic({version: 6})};
+    };
+    const box = await open(h);
+    type(box, "observed", "合成の自分の所見");
+    await button(box, "変更を保存").onclick();
+    await settle();
+    assert.equal(named(box, "observed").value, "合成の自分の所見", "the input stays");
+    assert.match(content(box), /すでに更新されています/);
+    h.answers = [latest];
+    await button(box, "最新の記録と比べる").onclick();
+    await settle();
+    assert.equal(named(box, "observed").value, "合成の自分の所見");
+    assert.equal(named(box, "tasks").value, "合成の別の人の作業", "another person's change is kept");
+    refuse = false;
+    h.answers = [synthetic({version: 6})];
+    await button(box, "変更を保存").onclick();
+    await settle();
+    assert.deepEqual(h.posts.at(-1), ["document.save", {id: 12, expected_version: 5, values: {observed: "合成の自分の所見"}}]);
+    box.remove();
+  });
+}
+
+// An answer that arrives after the patient or the operator changed is dropped; nothing of the document is drawn.
+async function checkEditorDropsLateAnswers() {
+  await withEditor(async h => {
+    h.answers = [synthetic()];
+    for (const change of ["hc.patient = 4", "hc.actor = 2"]) {
+      let release;
+      h.pending = new Promise(resolve => {release = resolve;});
+      const box = await open(h);
+      run(change);
+      release();
+      await settle();
+      assert.doesNotMatch(content(box), /合成の所見|合成 花子/, change);
+      run("hc.patient = 3; hc.actor = 1");
+      box.remove();
+    }
+    h.pending = null;
+    // A document of another patient is refused even when the answer is on time.
+    h.answers = [synthetic({patient_id: 4})];
+    const box = await open(h);
+    assert.doesNotMatch(content(box), /合成の所見/);
+    assert.ok(button(box, "もう一度読み込む"));
+    box.remove();
+  });
+}
+
+// 確定 reads the document again, shows all of it and sends that version and digest. Missing items stop it before the
+// review and are marked; a changed document stops it too. The heading takes focus after confirming.
+async function checkEditorConfirms() {
+  await withEditor(async h => {
+    h.answers = [synthetic()];
+    const box = await open(h);
+    h.answers = [synthetic({missing: ["observed"]})];
+    await button(box, "確定する").onclick();
+    await settle();
+    assert.equal(h.reviews.length, 0);
+    assert.match(content(box), /未記入の必須項目があります/);
+    assert.equal(named(box, "observed")["aria-invalid"], "true", "the missing item is marked");
+    h.answers = [synthetic({digest: "合成の別の照合値"})];
+    await button(box, "確定する").onclick();
+    await settle();
+    assert.equal(h.reviews.length, 0);
+    assert.match(content(box), /表示の後に文書が変わりました/);
+    box.remove();
+
+    h.answers = [synthetic(), synthetic(), synthetic({status: "confirmed", confirmed_version: 1, version: 3, missing: []})];
+    const again = await open(h);
+    h.write = async () => ({record: synthetic({status: "confirmed", confirmed_version: 1, version: 3})});
+    await button(again, "確定する").onclick();
+    await settle();
+    assert.equal(h.reviews.length, 1);
+    assert.equal(h.reviews[0].fields[0][1], "合成 花子");
+    assert.deepEqual(h.reviews[0].fields.slice(1).map(([label]) => label), ["訪問日", "観察", "同意", "回数", "作業", "程度", "出典"]);
+    assert.deepEqual(h.posts.at(-1), ["document.confirm", {id: 12, expected_version: 2, expected_digest: "合成の照合値"}]);
+    assert.match(content(again), /確定 第1版/);
+    assert.equal(document.activeElement.tagName, "h3");
+    assert.deepEqual(find(again, node => node.className === "record-actions").children
+      .filter(node => node.tagName === "button").map(node => node.textContent), ["訂正する"]);
+    assert.equal(named(again, "observed"), null, "a confirmed document is read, not typed");
+    again.remove();
+  });
+}
+
+// Correcting asks for a reason and sends it; stopping a correction and withdrawing send the version they saw.
+// A changed source shows as a document-wide notice that names no item.
+async function checkEditorCorrectsAndWithdraws() {
+  await withEditor(async h => {
+    const confirmed = synthetic({status: "confirmed", confirmed_version: 1, version: 3, problems: ["evidence_corrected"]});
+    h.answers = [confirmed];
+    h.review = review => review.reason ? "合成の訂正理由" : true;
+    const box = await open(h);
+    assert.match(content(box), /確定の後に元の記録が変わりました/);
+    h.answers = [synthetic({status: "correcting", confirmed_version: 1, version: 4, correction_reason: "合成の訂正理由",
+      problems: ["evidence_corrected"]})];
+    h.write = async () => ({record: structuredClone(h.answers[0])});
+    await button(box, "訂正する").onclick();
+    await settle();
+    assert.deepEqual(h.posts.at(-1), ["document.correct", {id: 12, expected_version: 3, reason: "合成の訂正理由"}]);
+    assert.match(content(box), /訂正中[\s\S]*訂正の理由　合成の訂正理由/);
+    assert.match(content(box), /元の記録が変わりました。「下書きを作り直す」/);
+    assert.equal(find(box, node => node["aria-invalid"] === "true"), null, "a document-wide problem marks no item");
+    h.answers = [confirmed];
+    await button(box, "訂正をやめる").onclick();
+    await settle();
+    assert.deepEqual(h.posts.at(-1), ["document.correct-cancel", {id: 12, expected_version: 4}]);
+    box.remove();
+
+    h.answers = [synthetic(), synthetic({status: "discarded", digest: null})];
+    const draft = await open(h);
+    h.write = async () => ({record: synthetic({status: "discarded", digest: null})});
+    await button(draft, "取り下げる").onclick();
+    await settle();
+    assert.deepEqual(h.posts.at(-1), ["document.discard", {id: 12, expected_version: 2}]);
+    assert.match(content(draft), /取り下げ済み/);
+    assert.equal(find(draft, node => node.className === "record-actions").children.filter(node => node.tagName === "button").length, 0);
+    draft.remove();
+  });
+}
+
 module.exports = [
   direct(checkDocumentPaper),
   whenPharmacy(direct(checkPharmacyPaperUnchanged)),
   direct(checkPrintSheetLifetime),
+  direct(checkEditorDrawsTheForm),
+  direct(checkEditorSavesOnlyChanges),
+  direct(checkEditorKeepsInputOnConflict),
+  direct(checkEditorDropsLateAnswers),
+  direct(checkEditorConfirms),
+  direct(checkEditorCorrectsAndWithdraws),
 ];

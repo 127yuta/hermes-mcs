@@ -277,7 +277,7 @@ function recordActions(label, reload, refreshScope = null) {
         const stale = ["version_conflict", "team_changed", "already_linked", "not_linked", "already_assigned",
           "round_not_planned", "already_reversed", "not_reversible", "not_found", "allergy_rows_exist", "batch_stale",
           "batch_already_reverted", "batch_nothing_to_revert", "already_ended", "already_decided", "overlapping_period",
-          "already_confirmed", "not_confirmed", "already_provided"].includes(error.code) ||
+          "already_confirmed", "not_confirmed", "already_provided", "document_not_editable", "not_correcting"].includes(error.code) ||
           error.code === "invalid_fields" && error.fields.includes("expected_digest");
         message.textContent = stale ? request.staleNotice || "確認中に内容が変わりました。変更は保存していません。最新の記録を読み直してください。" :
           failure ? failure(error) : error.message;

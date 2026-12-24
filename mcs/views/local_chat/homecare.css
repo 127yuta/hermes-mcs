@@ -2584,6 +2584,17 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
   .care-paper .paper-group { break-after: avoid; }
   .care-paper tbody tr { break-inside: auto; }
 }
+.document-editor { display: grid; gap: 12px; min-width: 0; }
+.document-head { display: grid; gap: 4px; }
+.document-head h3 { margin: 0; }
+.document-layout { display: grid; grid-template-columns: minmax(14rem, 1fr) minmax(0, 2fr); gap: 16px; align-items: start; }
+.document-materials ul { margin: 8px 0 0; padding-left: 1.2em; }
+.document-materials li { display: grid; gap: 2px; margin-bottom: 8px; overflow-wrap: anywhere; }
+.document-value { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.document-editor .text-button { justify-self: start; min-height: 44px; }
+@media (max-width: 899px) {
+  .document-layout { grid-template-columns: minmax(0, 1fr); }
+}
 .print-sheet { position: fixed; inset: 0; z-index: 70; overflow: auto; overscroll-behavior: contain; padding: 0 var(--gutter) 24px; background: var(--bg); color: var(--ink); }
 .print-sheet h1 { margin: 20px 0 0; font-size: var(--fs-xl); }
 .print-head { font-weight: 650; }

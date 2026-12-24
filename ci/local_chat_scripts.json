@@ -3707,6 +3707,62 @@
    "needs_at_load": {}
   },
   {
+   "name": "document_editor.js",
+   "provides": [
+    "DOCUMENT_PROBLEMS",
+    "EDITABLE_DOCUMENT",
+    "documentCompare",
+    "documentControl",
+    "documentControlText",
+    "documentEditor",
+    "documentEditorParts",
+    "documentInputIssue",
+    "documentInputValue",
+    "documentKinds",
+    "documentMaterials",
+    "documentNotices",
+    "documentOperations",
+    "documentProblem",
+    "documentSaving",
+    "documentSourceLink"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "kv",
+     "readProblem",
+     "sectionRuntime"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "compareBeforeSaving",
+     "formProblems",
+     "guardForm",
+     "preserveEditors",
+     "recordControlId"
+    ],
+    "homecare.js": [
+     "HC_ERRORS",
+     "focusOperator",
+     "hc",
+     "hcPost",
+     "recordActions",
+     "showNotice"
+    ],
+    "document_paper.js": [
+     "documentBlank",
+     "documentLabel",
+     "documentRows",
+     "documentStage",
+     "documentTitle",
+     "documentValueText"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "pharmacy_lines.js",
    "provides": [
     "RX_CODE_SYSTEMS",
