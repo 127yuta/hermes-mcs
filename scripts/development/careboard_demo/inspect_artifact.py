@@ -74,15 +74,26 @@ def _version(path):
         raise ValueError("tag")
     if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("commit")
-    region = version.get("map")
-    edition = region.get("edition") if isinstance(region, dict) else None
+    _check_region(version.get("map"))
+    return version
+
+
+def _check_region(region):
+    # Registration needs all of these fields even if the two manifests agree.
+    if not isinstance(region, dict) or not LEGACY_MAP_KEYS.issubset(region):
+        raise ValueError("map_fields")
+    edition = region["edition"]
     if not isinstance(edition, str) or date.fromisoformat(edition).isoformat() != edition:
         raise ValueError("map_edition")
-    if type(region.get("bytes")) is not int or region["bytes"] <= 0:
+    center = region["center"]
+    if (not isinstance(center, list) or len(center) != 2 or
+            any(type(value) not in (int, float) or not -limit <= value <= limit
+                for value, limit in zip(center, (180, 90)))):
+        raise ValueError("map_center")
+    if any(type(region[key]) is not int or region[key] <= 0 for key in ("radius", "bytes", "lines", "arcs")):
         raise ValueError("map_size")
     if "compressed_bytes" in region and type(region["compressed_bytes"]) is not int:
         raise ValueError("compressed_map_size")
-    return version
 
 
 def _archive(path, size):
@@ -99,6 +110,7 @@ def _archive(path, size):
                 raise ValueError("empty_entry")
         with archive.open("map.json") as stream:
             region = _metadata(stream)
+        _check_region(region)
         return {"compressed_bytes": size, "expanded_bytes": sum(entry.file_size for entry in entries),
                 "entries": len(entries)}, region
 
@@ -109,7 +121,7 @@ def _single_gzip(manifest, asset):
     archive = {k: v for k, v in manifest.items() if k not in LEGACY_MAP_KEYS}
     if not archive:
         return True
-    return type(archive.get("compressed_bytes")) is int and archive == {
+    return archive == {
         "format": "gzip", "compressed_bytes": asset["bytes"], "compressed_sha256": asset["sha256"]}
 
 
@@ -136,10 +148,7 @@ def inspect_artifact(site: Path) -> dict:
                         if not stream.read(1):
                             raise ValueError("empty_map")
                         continue
-                    expected = metadata.get("bytes")
-                    if type(expected) is not int or expected <= 0:
-                        raise ValueError("map_size")
-                    size, digest = _measure(stream, limit=expected)
+                    size, digest = _measure(stream, limit=metadata["bytes"])
                 if not size:
                     raise ValueError("empty_map")
                 region = {"compressed_bytes": sizes[name], "expanded_bytes": size, "sha256": digest}

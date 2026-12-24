@@ -28,7 +28,8 @@ class ArtifactTest(unittest.TestCase):
         self.raw = b"fictional-map" * 73
         (self.site / "kitakyushu.sqlite.gz").write_bytes(gzip.compress(self.raw))
         self.version = {"tag": "v1.5.1", "commit": "a" * 40,
-                        "map": {"edition": "2026-10-20", "bytes": len(self.raw),
+                        "map": {"edition": "2026-10-20", "center": [130.8, 33.8], "radius": 25,
+                                "lines": 12, "arcs": 24, "bytes": len(self.raw),
                                 "digest": hashlib.sha256(self.raw).hexdigest()}}
         (self.site / "version.json").write_text(json.dumps(self.version), encoding="utf-8")
         self.office = {"map.json": json.dumps(self.version["map"]).encode(), "fictional.db": b"private-test-body",
@@ -158,6 +159,22 @@ class ArtifactTest(unittest.TestCase):
             self.assertEqual(report["cloudflare"]["eligible"], level != 0)
             self.assertEqual(report["cloudflare"]["map_split_required"], level == 0)
             self.assertEqual(report["cloudflare"]["oversized_files"], [inspector.MAP_FILE] if not level else [])
+
+    def test_registration_requires_complete_metadata_even_when_both_copies_agree(self):
+        data = (self.site / inspector.MAP_FILE).read_bytes()
+        base = self.version["map"]
+        formats = (base, {**base, "format": "gzip", "compressed_bytes": len(data),
+                          "compressed_sha256": hashlib.sha256(data).hexdigest()})
+        for region in formats:
+            for field in base:
+                with self.subTest(missing=field, layout=region.get("format")):
+                    self.update_map({k: v for k, v in region.items() if k != field})
+                    self.assertFalse(inspector.inspect_artifact(self.site)["cloudflare"]["eligible"])
+        for field, value in (("center", [33.8]), ("center", ["", 33]), ("center", [130, 91]),
+                             ("radius", None), ("lines", False), ("arcs", 0), ("arcs", 1.5)):
+            with self.subTest(field=field, value=value):
+                self.update_map({**base, field: value})
+                self.assertFalse(inspector.inspect_artifact(self.site)["cloudflare"]["eligible"])
 
     def test_single_map_manifest_and_transport_must_match(self):
         path = self.site / inspector.MAP_FILE
