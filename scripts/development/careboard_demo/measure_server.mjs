@@ -1,12 +1,9 @@
 // HTTP fixture for browser measurements. Serve a snapshot so each digest describes the bytes sent.
 import {createHash} from "node:crypto";
 import {once} from "node:events";
-import {constants, lstatSync, readdirSync, readFileSync} from "node:fs";
 import {createServer} from "node:http";
-import {join, resolve} from "node:path";
+import {assetName, siteBase, stagedSite} from "./asset_types.mjs";
 
-const mimeTypes = JSON.parse(readFileSync(new URL("./artifact_files.json", import.meta.url), "utf8"));
-const prefix = "/hermes-mcs/";
 const cacheControl = "public, max-age=0, must-revalidate";
 
 function asset(bytes) {
@@ -14,24 +11,9 @@ function asset(bytes) {
   return {bytes, sha256, etag: '"' + sha256 + '"'};
 }
 
-function snapshot(site) {
-  if (!lstatSync(site).isDirectory()) throw new Error("Expected a regular site directory");
-  const files = new Map();
-  for (const file of readdirSync(site, {withFileTypes: true})) {
-    if (!file.isFile() || !Object.hasOwn(mimeTypes, file.name)) throw new Error("Unexpected site entry");
-    const bytes = readFileSync(join(site, file.name), {flag: constants.O_RDONLY | constants.O_NOFOLLOW});
-    if (!bytes.length) throw new Error("Empty site file");
-    files.set(file.name, asset(bytes));
-  }
-  if (!files.has("index.html")) throw new Error("Missing site index");
-  return files;
-}
-
 // Only record known static names and outcomes, never raw URLs, validators, cookies or request bodies.
-function serve(req, res, files, host, entries) {
-  const path = req.url.split("?", 1)[0];
-  const key = path.startsWith(prefix) ? path.slice(prefix.length) || "index.html" : null;
-  const name = Object.hasOwn(mimeTypes, key) ? key : null;
+function serve(req, res, {files, types, prefix, host, entries}) {
+  const name = assetName(req.url, prefix, types);
   const method = ["GET", "HEAD"].includes(req.method) ? req.method : "OTHER";
   const file = req.headers.host === host && method !== "OTHER" && files.get(name);
   const condition = req.headers["if-none-match"];
@@ -42,7 +24,7 @@ function serve(req, res, files, host, entries) {
   const status = req.headers.host !== host ? 421 : method === "OTHER" ? 405 : !file ? 404 : matched ? 304 : 200;
   const entry = {
     name, method, status, outcome: "pending", bodyBytes: null,
-    mime: file ? mimeTypes[name] : null, sha256: file ? file.sha256 : null,
+    mime: file ? types.get(name) : null, sha256: file ? file.sha256 : null,
     cacheControl: file ? cacheControl : "no-store", ifNoneMatch: condition !== undefined, matched,
   };
   entries.push(entry);
@@ -68,13 +50,18 @@ function serve(req, res, files, host, entries) {
   res.end(body);
 }
 
-export async function startServer(site, {port = 0} = {}) {
+export async function startServer(site, {port = 0, basePath} = {}) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("Invalid HTTP port");
-  const files = snapshot(resolve(site)), entries = [];
-  const css = files.get("workspace.css");
+  const prefix = siteBase(basePath), {version, types, snapshot} = stagedSite(site);
+  const files = new Map(), entries = [];
+  for (const [name, bytes] of snapshot()) files.set(name, asset(bytes));
+  // Only change the release UI, never the fixed demo.css wrapper.
+  const stylesheet = files.has("workspace.css") ? "workspace.css"
+    : Object.keys(version?.bundle?.ui ?? {}).find(name => types.get(name) === "text/css");
+  const css = files.get(stylesheet);
   const pending = new Set();
   const server = createServer((req, res) => {
-    serve(req, res, files, host, entries);
+    serve(req, res, {files, types, prefix, host, entries});
     const settled = new Promise(done => res.once("close", done));
     pending.add(settled);
     settled.then(() => pending.delete(settled));
@@ -89,9 +76,14 @@ export async function startServer(site, {port = 0} = {}) {
     },
     updateUI() {
       if (!css) throw new Error("Missing workspace stylesheet");
-      const changed = files.get("workspace.css") === css;
-      files.set("workspace.css", changed ? asset(Buffer.concat([css.bytes, Buffer.from("\n/* UI update */\n")])) : css);
+      const changed = files.get(stylesheet) === css;
+      files.set(stylesheet, changed ? asset(Buffer.concat([css.bytes, Buffer.from("\n/* UI update */\n")])) : css);
       return changed;
+    },
+    uiDownloaded(requests) {
+      const updated = files.get(stylesheet);
+      return updated !== css && requests.some(entry => entry.name === stylesheet && entry.sha256 === updated.sha256 &&
+        entry.outcome === "completed" && entry.status === 200 && entry.method === "GET" && entry.bodyBytes === updated.bytes.length);
     },
     async close() {
       if (!server.listening) return;

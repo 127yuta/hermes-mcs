@@ -1,18 +1,35 @@
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import {mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync} from "node:fs";
+import {linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync} from "node:fs";
 import {request, ServerResponse} from "node:http";
 import {tmpdir} from "node:os";
-import {join} from "node:path";
+import {dirname, join} from "node:path";
 import test from "node:test";
 import {gzipSync} from "node:zlib";
+import {assetName, assetTypes, stagedSite} from "./asset_types.mjs";
 import {startServer} from "./measure_server.mjs";
 
 function fixture(t, files = {}) {
   const dir = mkdtempSync(join(tmpdir(), "measure-site-"));
   t.after(() => rmSync(dir, {recursive: true, force: true}));
-  for (const [name, data] of Object.entries(files)) writeFileSync(join(dir, name), data);
+  for (const [name, data] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, name)), {recursive: true});
+    writeFileSync(join(dir, name), data);
+  }
   return dir;
+}
+
+const legacy = JSON.parse(readFileSync(new URL("./artifact_files.json", import.meta.url)));
+const fixed = {...legacy};
+for (const key of ["workspace.js", "workspace.css", "mcs-reactions.png"]) delete fixed[key];
+const ui = {"workspace.js": "text/javascript", "workspace.css": "text/css", "visit_audio.js": "text/javascript",
+  "theme/compact.css": "text/css", "theme/fonts/text.woff2": "font/woff2", "img/icon.PNG": "image/png"};
+const split = {"workspace.js": "text/javascript", "theme/page.css": "text/css", "modules/view.mjs": "text/javascript"};
+const hashes = Object.fromEntries(["application", "seed", "map", "map_metadata", "runtime", "shell"].map(key => [key, "a".repeat(64)]));
+const bundle = {format: "office-v1", ui, hashes};
+function officeFiles(assets = ui) {
+  const files = Object.fromEntries(Object.keys({...fixed, ...assets}).map(name => [name, "合成 " + name]));
+  return {...files, "version.json": JSON.stringify({bundle: {...bundle, ui: assets}})};
 }
 
 async function open(t, site, options) {
@@ -97,6 +114,26 @@ test("changing only the stylesheet is reversible, also across a same-port restar
   assert.equal((await read(next, "workspace.css", options)).status, 304);
 });
 
+test("ui-only verifies the updated declared stylesheet, preferring workspace.css over split styles", async t => {
+  for (const [assets, path] of [[split, "theme/page.css"], [{...split, "workspace.css": "text/css"}, "workspace.css"]]) {
+    const server = await open(t, fixture(t, officeFiles(assets)));
+    const original = server.files;
+    const first = await read(server, path);
+    assert.equal(server.updateUI(), true);
+    assert.deepEqual(server.files.filter((file, i) => file.sha256 !== original[i].sha256).map(file => file.path), [path]);
+    await read(server, "demo.css");
+    await read(server, path, {method: "HEAD"});
+    assert.equal(server.uiDownloaded(server.entries), false);
+    const changed = await read(server, path, {headers: {"If-None-Match": first.headers.etag}});
+    assert.equal(changed.status, 200);
+    assert.equal(server.uiDownloaded(server.entries.slice(-1)), true);
+    assert.equal(server.updateUI(), false);
+    assert.deepEqual(server.files, original);
+  }
+  const scriptOnly = await open(t, fixture(t, officeFiles({"workspace.js": "text/javascript"})));
+  assert.throws(() => scriptOnly.updateUI(), /Missing workspace stylesheet/);
+});
+
 test("the journal distinguishes unavailable files and never includes raw URL or header values", async t => {
   const server = await open(t, fixture(t, {"index.html": "demo"}));
   const held = "synthetic-unlogged";
@@ -141,7 +178,7 @@ test("a partial server send has no known complete body count", {timeout: 5000}, 
   assert.equal(server.entries[0].bodyBytes, null);
 });
 
-test("only a flat regular site can start", async t => {
+test("unversioned fixtures only accept a flat regular site", async t => {
   await assert.rejects(startServer(fixture(t)), /Missing site index/);
   await assert.rejects(startServer(fixture(t, {"index.html": ""})), /Empty site file/);
   await assert.rejects(startServer(fixture(t, {"index.html": "ok", "other.txt": "skip"})), /Unexpected site entry/);
@@ -155,4 +192,84 @@ test("only a flat regular site can start", async t => {
   mkdirSync(join(site, "nested"));
   await assert.rejects(startServer(site), /Unexpected site entry/);
   await assert.rejects(startServer(site, {port: "1234"}), /Invalid HTTP port/);
+});
+
+test("a legacy site keeps all 17 original names and types", async t => {
+  const files = Object.fromEntries(Object.keys(legacy).map(name => [name, "legacy " + name]));
+  files["version.json"] = JSON.stringify({tag: "v1.5.1"});
+  const server = await open(t, fixture(t, files));
+  assert.equal(server.files.length, 17);
+  for (const [name, mime] of Object.entries(legacy)) assert.equal((await read(server, name)).headers["content-type"], mime);
+  await assert.rejects(startServer(fixture(t, {...files, "visit_audio.js": "not declared"})), /Unexpected site entry/);
+});
+
+test("office-v1 replaces only the three old UI entries and keeps all fixed MIME types", () => {
+  assert.deepEqual(Object.fromEntries(assetTypes({bundle: {...bundle, ui: split}})), {...fixed, ...split});
+  for (const value of [null, {}, {...bundle, other: true}, {...bundle, format: "office-v2"}, {...bundle, ui: []}, {...bundle, ui: {}},
+    {...bundle, hashes: {...hashes, map: "invalid"}}, {...bundle, hashes: {}}]) {
+    assert.throws(() => assetTypes({bundle: value}), /Invalid site bundle/);
+  }
+});
+
+test("the UI cannot declare private files, other origins, path aliases, conflicting names or incorrect types", () => {
+  const types = extra => assetTypes({bundle: {...bundle, ui: {...ui, ...extra}}});
+  for (const name of ["https://example.invalid/a.js", "//example.invalid/a.js", "/a.js", "../a.js", "lib/../a.js",
+    "lib/./a.js", "lib//a.js", "lib\\a.js", "%2e%2e/a.js", "a?x.js", "a#x.js", ".hidden/a.js",
+    "Developer-ui.js", "lib/admin.js", "ENROLL/form.js", "lib/enroll_test.js", "a.txt", "index.html",
+    "Demo.js", "worker.js", "PYODIDE.MJS", "visit_AUDIO.js", "demo.css/a.js", "office.zip/a.js"]) {
+    assert.throws(() => types({[name]: "text/javascript"}), /UI asset/, name);
+  }
+  for (const extra of [{"x.js": "text/css"}, {"x.css": "text/css;charset=utf-8"}, {"x.png": null},
+    {"x.js": "text/javascript", "X.js/y.js": "text/javascript"}, {"x.js/y.js": "text/javascript", "X.js": "text/javascript"}]) {
+    assert.throws(() => types(extra), /UI asset/);
+  }
+});
+
+test("both static and HTTP checks use the staged bytes and only the selected base path", async t => {
+  for (const basePath of ["/", "/hermes-mcs/"]) {
+    const site = fixture(t, officeFiles()), {types, snapshot} = stagedSite(site);
+    const files = snapshot(), home = "https://demo.invalid" + basePath;
+    const server = await open(t, site, {basePath});
+    assert.equal(new URL(server.home).pathname, basePath);
+    assert.equal(assetName(home, home, types), "index.html");
+    assert.equal(assetName("https://other.invalid" + basePath + "workspace.js", home, types), null);
+    assert.equal((await read(server)).status, 200);
+    writeFileSync(join(site, "img/icon.PNG"), "changed after startup");
+    for (const [path, mime] of Object.entries(ui)) {
+      const name = assetName(home + path + "?v=1", home, types);
+      assert.equal(name, path);
+      const result = await read(server, path + "?v=1");
+      assert.equal(result.status, 200);
+      assert.equal(result.headers["content-type"], mime);
+      assert.deepEqual(result.body, files.get(name));
+      assert.equal(result.body.toString(), "合成 " + path);
+      assert.equal(server.entries.at(-1).name, path);
+    }
+    for (const path of ["mcs-reactions.png", "img/../workspace.js", "%2e%2e/worker.js", "theme/", "img/unknown.png"]) {
+      assert.equal(assetName(home + path, home, types), null);
+      assert.equal((await read(server, path)).status, 404);
+      assert.equal(server.entries.at(-1).name, null);
+    }
+    const other = basePath === "/" ? "/hermes-mcs/" : "/";
+    assert.equal((await read(server, "", {path: other})).status, 404);
+  }
+  await assert.rejects(startServer(fixture(t), {basePath: "/other/"}), /Invalid site base path/);
+});
+
+test("missing, unlisted or linked bundle inputs fail before serving any file", async t => {
+  const files = officeFiles();
+  const missing = {...files};
+  delete missing["theme/compact.css"];
+  await assert.rejects(startServer(fixture(t, missing)), /Missing site file/);
+  for (const path of ["mcs-reactions.png", "theme/unlisted.css"]) {
+    await assert.rejects(startServer(fixture(t, {...files, [path]: "extra"})), /Unexpected site entry/);
+  }
+  const outside = fixture(t, files);
+  for (const [name, link] of [["version.json", symlinkSync], ["img", symlinkSync],
+    ["theme/fonts/text.woff2", symlinkSync], ["img/icon.PNG", linkSync]]) {
+    const site = fixture(t, files);
+    rmSync(join(site, name), {recursive: true});
+    link(join(outside, name), join(site, name));
+    await assert.rejects(startServer(site), /Unexpected site entry/);
+  }
 });

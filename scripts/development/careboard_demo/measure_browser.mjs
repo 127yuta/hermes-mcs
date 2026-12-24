@@ -54,11 +54,7 @@ async function runSession(profile, server, config, report, prior, trial, first) 
       const row = await navigateAndObserve(page, navigate);
       const entries = server.entries.slice(from);
       const counts = traffic(entries, cache.slice(event), server.files);
-      if (scenario === "ui-only") {
-        const css = server.files.find(file => file.path === "workspace.css");
-        row.uiDownloaded = entries.some(entry => entry.name === css.path && entry.sha256 === css.sha256 &&
-          entry.outcome === "completed" && entry.status === 200 && entry.method === "GET" && entry.bodyBytes === css.bytes);
-      }
+      if (scenario === "ui-only") row.uiDownloaded = server.uiDownloaded(entries);
       report.samples.push({trial, scenario, ...row, traffic: counts});
       assert.equal(row.startup, "ready", scenario + " startup: " + row.startup);
       assert.equal(row.map, "ready", scenario + " map: " + row.map);
@@ -107,7 +103,7 @@ export async function measureBrowser(config) {
   };
   const output = openSync(test.report, "wx", 0o600);
   try {
-    const server = await startServer(site, {port: prior?.port});
+    const server = await startServer(site, {port: prior?.port, basePath: values["base-path"]});
     try {
       report.environment.cacheControl = server.cacheControl;
       for (let trial = 1; trial <= test.trials; trial++) {
