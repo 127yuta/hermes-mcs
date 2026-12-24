@@ -2603,15 +2603,20 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
 :is(.pharmacy-document, .care-paper) th, :is(.pharmacy-document, .care-paper) td { border: 1px solid var(--line-strong); padding: 9px 12px; vertical-align: top; text-align: left; white-space: pre-wrap; }
 :is(.pharmacy-document, .care-paper) col:first-child { width: 30%; }
 :is(.pharmacy-document, .care-paper) thead th { font-size: var(--fs-sm); color: var(--muted); }
-.care-paper .paper-office { text-align: end; font-size: var(--fs-sm); }
-.care-paper .paper-office p, .care-paper .paper-drafter { margin: 0; }
-.care-paper .paper-drafter { text-align: end; }
+/* The first page's heading stays tight so the body starts at once: plain lines, no frame of its own. */
+.care-paper .paper-heading { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 4px 16px; margin-top: 8px; font-size: var(--fs-sm); }
+.care-paper .paper-office { grid-column: 2; grid-row: 1 / span 2; text-align: end; }
+.care-paper .paper-patient { grid-column: 1; }
+.care-paper :is(.paper-heading, .paper-closing) p { margin: 0; white-space: pre-wrap; }
+.care-paper .paper-closing { font-size: var(--fs-sm); }
 :is(.pharmacy-document, .care-paper) .draft-label { color: var(--warn-ink); background: var(--warn-bg); font-size: 1rem; }
 .draft-watermark { position: absolute; inset: 36% 0 auto; width: max-content; max-width: 80%; margin-inline: auto; text-align: center; transform: rotate(-15deg); pointer-events: none; font-size: 3.5rem; opacity: .09; }
 @media screen and (max-width: 560px) {
   :is(.pharmacy-document, .care-paper) col:first-child { width: 38%; }
   :is(.pharmacy-document, .care-paper) th, :is(.pharmacy-document, .care-paper) td { padding: 9px 6px; }
   :is(.pharmacy-document, .care-paper) tbody th { font-size: var(--fs-sm); }
+  .care-paper .paper-heading { grid-template-columns: minmax(0, 1fr); }
+  .care-paper .paper-office { grid-column: auto; grid-row: auto; text-align: start; }
 }
 @media print {
   :is(.pharmacy-document, .care-paper) { max-width: none; font-size: 11pt; }
@@ -2622,6 +2627,8 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
   :is(.pharmacy-document, .care-paper) .draft-watermark { position: fixed; }
 }
 :is(.pharmacy-document, .care-paper) .paper-group th { color: var(--ink); background: var(--bg-soft); font-weight: 650; }
+/* The lead item reads first and heavier than the rows under it, with the same rules and colours. */
+:is(.pharmacy-document, .care-paper) .paper-lead-body td { padding-block: 12px; font-size: 1.05em; font-weight: 600; }
 /* Documents print on A4 portrait. The head rows repeat on each sheet; a page number appears where the browser
    supports margin boxes, and the patient and document number do not depend on it. */
 @page care-document {
@@ -2632,10 +2639,18 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
 @media print {
   .print-sheet:has(.care-paper) { page: care-document; }
   .care-paper .paper-group { break-after: avoid; }
+  .care-paper .paper-lead-body { break-inside: avoid; }
   .care-paper tbody tr { break-inside: auto; }
   .care-paper + .care-paper { break-before: page; margin-top: 0; }
 }
 .document-editor { display: grid; gap: 12px; min-width: 0; }
+/* Making the visit reports of one visit record: one column, the recipients and results as plain lists. */
+.visit-report-form > * { grid-column: 1 / -1; }
+.visit-report-form :is(.visit-report-recipients ul, .visit-report-prescriptions), .visit-report-results { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.visit-report-recipient > p { margin: 2px 0 0 32px; }
+.visit-report-key-held { white-space: pre-wrap; color: var(--ink); }
+.visit-report-result { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.visit-report-result > p { flex-basis: 100%; margin: 0; }
 .document-head { display: grid; gap: 4px; }
 .document-head h3 { margin: 0; }
 .document-layout { display: grid; grid-template-columns: minmax(14rem, 1fr) minmax(0, 2fr); gap: 16px; align-items: start; }
@@ -4001,9 +4016,10 @@ button.is-loading > .icon { display: none; }
 .dt-track > * { position: absolute; left: calc(var(--from) * 1%); width: calc(var(--span) * 1%); box-sizing: border-box; }
 .dt-month { top: 0; padding-inline: 4px; border-left: 1px solid var(--line-strong); font-size: var(--fs-xs); font-weight: 550; white-space: nowrap; overflow: hidden; }
 /* The fill is drawn with its true width (days); the press target is a separate transparent button of at least
-   2.75rem over the fill's start. The lane comes from the server as --lane on both. */
+   2.75rem over the fill's start, but never past the next mark of its lane (--room, set by the screen). The lane
+   comes from the server as --lane on both. */
 .dt-fill { top: calc(var(--lane, 0) * var(--lane-h) + 4px); min-height: 40px; padding: 2px 4px; overflow: hidden; font-size: var(--fs-xs); line-height: 1.2; white-space: nowrap; text-overflow: ellipsis; border-radius: 5px; color: var(--ink); pointer-events: none; }
-.dt-hit { top: calc(var(--lane, 0) * var(--lane-h) + 2px); z-index: 1; min-width: 2.75rem; min-height: 44px; padding: 0; border: 0; border-radius: 5px; background: transparent; cursor: pointer; }
+.dt-hit { top: calc(var(--lane, 0) * var(--lane-h) + 2px); z-index: 1; min-width: min(2.75rem, calc(var(--room, 100) * 1%)); min-height: 44px; padding: 0; border: 0; border-radius: 5px; background: transparent; cursor: pointer; }
 .dt-period { border: 2px solid var(--accent); background: var(--accent-soft); color: var(--accent-ink); }
 .dt-period.dt-estimated { border-style: dotted; }
 .dt-temporary { border-color: var(--warn-line); background: var(--warn-bg); color: var(--warn-ink); }
@@ -4038,6 +4054,7 @@ button.is-loading > .icon { display: none; }
 .dt-day { display: grid; gap: 6px; margin-top: 10px; }
 .dt-day .field { display: inline-grid; gap: 2px; max-width: 14rem; }
 .dt-day input { min-height: 44px; }
+.dt-day .text-button { min-height: 44px; text-align: left; }
 .dt-legend-box { margin-top: 10px; }
 .dt-legend-box summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; }
 .dt-change { padding: 8px 0; border-bottom: 1px solid var(--line); }
@@ -4057,15 +4074,17 @@ button.is-loading > .icon { display: none; }
   .dt-print .dt-scroll { overflow: visible; max-height: none; border: 0; }
   .dt-print .dt-grid { width: 100%; font-size: 8pt; }
   .dt-print .dt-grid thead { display: table-header-group; }
-  .dt-print .dt-grid thead th, .dt-print .dt-grid tbody th { position: static; width: 7rem; background: none; }
+  .dt-print .dt-grid thead th, .dt-print .dt-grid tbody th { position: static; background: none; }
   .dt-print .dt-grid tr { break-inside: avoid; }
-  /* One A4 landscape sheet for 6 months and 20 drugs, by arithmetic (the sheet count is checked in a browser
-     separately): the printable height is 210mm - 20mm = 190mm, about 718px at 96dpi. Title 20px, patient line 14px,
-     notes up to 24px, month head 16px, the absence/visit/inquiry/dispensing row 45px (three heights of 14px and
-     its border), 20 drug rows of 17px (14px lane, 1px padding twice, 1px border) 340px, legend heading 14px and the
-     legend in four columns (14 items, four lines) 48px, the list heading 14px: about 535px. That leaves about 183px
-     for the list of visits, inquiries and dispensing changes (two columns of 12px lines, about 30 entries) and for
-     rows that stack more than one lane; a longer list or more lanes continue on a second sheet. */
+  /* One A4 landscape sheet for 6 months and 20 drugs, by arithmetic with the fixed sizes below (the sheet count is
+     checked in a browser separately): the printable height is 210mm - 20mm = 190mm, about 718px at 96dpi. Title
+     20px, patient line 14px, notes up to 24px, month head 16px, the absence/visit/inquiry/dispensing row 45px, legend
+     heading 14px, the legend in four columns (14 items, four lines) 48px, the list heading 14px: about 195px. That
+     leaves about 523px for the drug rows and the list (pharmacy_drug_timeline.js DT_PRINT_SPACE, which adds them up
+     and says when it takes a second sheet). A drug row is the larger of its lanes (14px each) and its name's lines
+     (12px each, 9 full-width characters a line in a 9em column at 7pt), plus 3px of padding and border; 20 one-lane
+     rows with short names are 340px. A list line is 12px, in two columns. */
+  .dt-print .dt-grid tbody th, .dt-print .dt-grid thead th:first-child { width: 9em; padding: 1px 2px; font-size: 7pt; line-height: 12px; white-space: normal; overflow-wrap: anywhere; }
   .dt-print h1 { margin: 0 0 2mm; font-size: 12pt; }
   .dt-print h2 { margin: 2mm 0 1mm; font-size: 9pt; }
   .dt-print .dt-print-head { display: flex; flex-wrap: wrap; gap: 0 4mm; font-size: 8pt; }
@@ -4079,7 +4098,7 @@ button.is-loading > .icon { display: none; }
   .dt-print .dt-context .dt-track { min-height: 42px; }
   .dt-print .dt-inquiry { bottom: 14px; }
   .dt-print .dt-prep { bottom: 27px; border-width: 3px; }
-  .dt-print .dt-events { font-size: 7.5pt; }
+  .dt-print .dt-events { font-size: 7.5pt; line-height: 12px; }
   .dt-print .dt-events ul { columns: 2; column-gap: 6mm; }
   .dt-print .dt-today { display: none; }
   .dt-print .dt-print-head { margin-bottom: 4px; }

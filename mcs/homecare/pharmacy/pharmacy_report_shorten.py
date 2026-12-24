@@ -2,6 +2,7 @@
 import homecare_document_checks as checks
 from homecare_document_pipeline import CandidateUnavailable
 from homecare_inference_contract import Purpose
+from homecare_store import Conflict
 import pharmacy_cloud_sources
 from mcs_util import canonical, positive
 from pharmacy_memo_draft import sentences
@@ -21,7 +22,7 @@ def collect(db, ids):
         "FROM pharmacy_visit_records r JOIN visits v ON v.visit_id=r.visit_id AND v.patient_id=r.patient_id "
         "WHERE r.record_id=? AND r.status='confirmed' AND v.status='done'", (ids["id"],)).fetchone()
     if row is None:
-        raise ValueError("not_confirmed")
+        raise Conflict("not_confirmed")
     return {key: row[key] or "" for key in FIELDS}, [ids["id"], row["version"], row["visit_version"]]
 
 

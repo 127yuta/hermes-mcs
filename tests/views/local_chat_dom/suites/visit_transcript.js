@@ -140,6 +140,13 @@ async function checkStatementsArePagedAndMarked() {
     assert.equal(button(box, "続きの発言を読む"), null);
     assert.deepEqual(reads.filter(read => read.path === "hc/transcript-segments").map(read => read.query.after), [null, 99, 199]);
     box.remove();
+    // The board counts characters, so a name written outside the basic plane does not move the marks after it.
+    sandbox.__marks = async () => ({0: [{start: 5, end: 8, kind: "drug", match: true}]});
+    run("visitTranscriptMarks = __marks");
+    fakeBoard(reads, {segments: [{n: 0, start_sample: 0, end_sample: 16000, text: "𠮷野さんは合成薬を朝に"}]});
+    const wide = await shown();
+    assert.equal(find(wide.box, node => node.tagName === "mark").textContent, "合成薬");
+    wide.box.remove();
     // Marks that fail leave the text as it is.
     sandbox.__marks = async () => {throw new Error("合成の失敗");};
     run("visitTranscriptMarks = __marks");

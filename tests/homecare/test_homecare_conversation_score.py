@@ -73,7 +73,7 @@ def _check_cases(data):
     assert data["version"] == 1 and data["synthetic"] is True
     assert data["purpose"] == "visit_conversation"
     cases = data["cases"]
-    assert len(cases) == len({case["id"] for case in cases}) >= 70
+    assert len(cases) == len({case["id"] for case in cases}) >= 80
     counts = Counter(tag for case in cases for tag in set(case["tags"]))
     assert all(counts[tag] >= 10 for tag in TAGS)
     fields = set()
@@ -161,3 +161,10 @@ def test_duplicate_is_not_a_substitution():
     for token in ("drug", "number"):
         assert result[token + "_substitutions"] == 0
         assert result[token + "_insertions"] == result[token + "_deletions"] == 1
+
+def test_verbatim_is_covered_but_not_summarized():
+    result = score_summary(EXPECT, [dict(ITEM, verbatim=True)])
+    assert result["verbatim"] == 1 and result["missing"] == result["matched"] == 0
+    assert result["recall"] == 0
+    fake = score_summary(EXPECT, [dict(ITEM, verbatim=True, text="違う発言")])
+    assert fake["verbatim"] == 0 and fake["missing"] == fake["review"] == 1

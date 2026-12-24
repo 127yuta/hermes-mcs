@@ -221,7 +221,10 @@ def _rp(first, rows, number, divided):
     _require(_count(first[0]) == number and first[1] in _FORMS)
     form, quantity = first[1], _count(first[3])
     _require(form == "9" or not first[2])
-    usage = {"form": _FORMS[form], "quantity": quantity, "unit": {"1": "日分", "2": "回分"}.get(form)}
+    # 内服と頓服のほかは単位の欄が無い。共通の変換が使う手帳の形（1調剤）で渡し、1 でない数は下の unresolved_quantity で出す。
+    # 剤形を決められない 9 は、読んだ数のまま渡して確かめる所に出させる。
+    unit = {"1": "日分", "2": "回分", "9": ""}.get(form, "調剤")
+    usage = {"form": _FORMS[form], "quantity": 1 if unit == "調剤" else quantity, "unit": unit}
     block = {"usage": usage, "drugs": [], "instructions": []}
     notes, split, covered = set(), False, 0
     next_rp = None
@@ -275,7 +278,7 @@ def _rp(first, rows, number, divided):
             elif n == 281:
                 _supplement(f[2:], {"1": "一包化", "2": "粉砕"}, drug_notes, drug["instructions"])
     _require(block["drugs"] and divided == split)
-    if form not in ("1", "2") and (quantity != 1 or form == "9"):
+    if unit == "調剤" and quantity != 1:
         block["unresolved_quantity"] = str(quantity)
     return block, next_rp, covered
 
@@ -305,13 +308,6 @@ def _key(value):
     return "".join(unicodedata.normalize("NFKC", value or "").split())
 
 
-def _patient_match(read, ledger):
-    names = [_key(row.get("name")) for row in (read, ledger)]
-    if all(re.search(r"[㐀-鿿々]", name) for name in names) and names[0] != names[1]:
-        return "mismatch"
-    return draft.patient_match(read, ledger)
-
-
 def _instructions(checks, item, **target):
     if item["instructions"]:
         checks.append({"kind": "instruction", **target, "read": "、".join(item["instructions"])})
@@ -320,8 +316,8 @@ def _instructions(checks, item, **target):
 def build(parsed, patient, known, mappings, excluded=frozenset()):
     """処方箋用の下書き。手帳の調剤日と自局照合は適用せず、患者・薬・用法の確認を残す。"""
     _require(parsed.get("format") == "rx")
-    match = _patient_match(parsed["patient"], patient)
-    result = {"patient": match, "blocked": None, "drafts": [], "digest": parsed["digest"]}
+    match, differs = draft.patient_match(parsed["patient"], patient)
+    result = {"patient": match, "mismatch": list(differs), "blocked": None, "drafts": [], "digest": parsed["digest"]}
     if match == "mismatch":
         result["blocked"] = "patient_mismatch"
         return result
@@ -346,7 +342,9 @@ def build(parsed, patient, known, mappings, excluded=frozenset()):
                 drug = {**drug, "code_type": "none"}
             items.append(drug)
         blocks.append({**block, "drugs": items})
-    record, checks = draft._draft({**rx, "dispensed_on": None, "rps": blocks}, known, excluded, mappings)
+    # 患者を確かめられないことも、共通の変換がどの行でも出す力価の確認も、ここで足し直さない。
+    record, checks = draft._draft({**rx, "dispensed_on": None, "rps": blocks}, known, excluded, mappings,
+                                  [{"kind": "patient"}] if match == "unknown" else [])
     record["issued_on"] = rx["issued_on"]
     for check in checks:
         if check["kind"] == "issued_on":
@@ -354,8 +352,6 @@ def build(parsed, patient, known, mappings, excluded=frozenset()):
             check["issued_on"] = rx["issued_on"]
         elif check["kind"] == "drug" and check["line"] in conflicts:
             check.update(kind="drug_conflict", master=conflicts[check["line"]], code_type="receipt")
-    if match == "unknown":
-        checks.append({"kind": "patient"})
     _instructions(checks, rx)
     for number, block in enumerate(rx["rps"], 1):
         _instructions(checks, block, rp=number)
@@ -364,8 +360,6 @@ def build(parsed, patient, known, mappings, excluded=frozenset()):
     masters = {}
     for position, drug in enumerate(drugs, 1):
         _instructions(checks, drug, line=position)
-        if drug["potency"]:
-            checks.append({"kind": "potency", "line": position})
         code = record["lines"][position - 1]["direction"]["code"]
         if code:
             masters[code] = master.get(code)

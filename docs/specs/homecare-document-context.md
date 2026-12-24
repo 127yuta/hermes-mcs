@@ -21,7 +21,7 @@
 - actor は active な職員に限る（`unknown_actor`）。
 - 期間は実在する日付の対で、終了は開始以降に限る（`invalid_period`）。
 - 訪問は患者本人のものに限り（`unknown_visit`・`visit_other_patient`）、期間と併用するときは期間の内側に限る（`visit_outside_period`）。
-- 提供先は存在し active な関係事業所に限り（`unknown_recipient`・`inactive_recipient`）、担当者はその事業所のものに限る。患者との現在の結びつき（`started_on` に達し `ended_on` を過ぎていないもの）が無ければ拒む（`unlinked_recipient`）。
+- 提供先は存在し active な関係事業所に限り（`unknown_recipient`・`inactive_recipient`）、担当者はその事業所のものに限る。患者との現在の結びつき（`started_on` に達し `ended_on` を過ぎていないもの）が無ければ拒む（`unlinked_recipient`）。提供先に担当者があるときは、その結びつきの担当者が同じ人か未登録（NULL）でなければ、同じ事業所の中の担当交代とみなして同じく拒む。
 
 ## 根拠ピンの規則
 
@@ -74,7 +74,7 @@
 
 - セッションは `open_session` が用途の検証をすべて通してから開く。期限は生成の開始から終了までの幅で、8時間（`SESSION_TTL`）を超える束縛は作らない（`invalid_context`）。生成の流れ（B02）はこの幅を15分に取り、終了した束縛を下書きに写したあとは期限を見ない（`homecare-document-pipeline.md`）。
 - 束縛の点検（`inspect_session`）は問題の符号の並びを返し、空なら束縛は保たれている。生成の終了と下書きの読取り（B02）が使い、確定（B04、`homecare-document-lifecycle.md`）も確定の前に使う。`verify_session` は問題があれば最初の符号で拒否し、`close_session` は検証を通ったセッションだけを出力 digest で閉じる。
-- 点検で区別するもの: 閉じ済み（`session_closed`）・期限切れ（`session_expired`）・結びつきの変更（`link_changed`）・対象の訪問の変更（`visit_changed`。中止や日付の変更を含む）・範囲外（`project_not_allowed`）・actor の失効（`unknown_actor`）・提供先の結びつきの変化（`unlinked_recipient` 等、開くときと同じ検証の符号）・根拠の訂正（`evidence_corrected`）と消失（`evidence_missing`）・根拠の持ち主の変化（`evidence_other_patient`）。部屋の投稿では、共有の部屋（`evidence_patient_unconfirmed`）・使えない部屋（`evidence_room_unavailable`）・未取得（`evidence_not_acquired`）・古い写し（`source_snapshot_unsupported`）も区別する。
+- 点検で区別するもの: 閉じ済み（`session_closed`）・期限切れ（`session_expired`）・結びつきの変更（`link_changed`）・対象の訪問の変更（`visit_changed`。中止や日付の変更を含む。根拠の読み手が `covers_visit` を持ち、その読み手で文書の訪問を固定してある束縛では、訪問の版が進んだだけでは出さない。書面に関わる変化は、その読み手の内容の違い（`evidence_corrected`）として出る）・範囲外（`project_not_allowed`）・actor の失効（`unknown_actor`）・提供先の結びつきの変化（`unlinked_recipient` 等、開くときと同じ検証の符号）・根拠の訂正（`evidence_corrected`）と消失（`evidence_missing`）・根拠の持ち主の変化（`evidence_other_patient`）。部屋の投稿では、共有の部屋（`evidence_patient_unconfirmed`）・使えない部屋（`evidence_room_unavailable`）・未取得（`evidence_not_acquired`）・古い写し（`source_snapshot_unsupported`）も区別する。
 - ピンに現れた符号の記述子が点検に渡されなければ `unknown_evidence_source` として明示する（黙って通さない）。
 - 出力の digest（`digest_output`）は、確定（B04）が同じ計算をできるよう、文字列は utf-8 のまま、辞書・リストは正準な JSON にしてから求める。計算できない値は拒む（`invalid_output`）。
 

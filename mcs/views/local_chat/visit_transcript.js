@@ -82,16 +82,18 @@ function visitTranscriptFor(visitId) {
 // Text with marks at character ranges; a range that overlaps an earlier one is left out.
 function transcriptText(text, ranges) {
   const out = el("span", null, "transcript-text");
+  // Positions count characters as the board counts them, so one outside the basic plane (𠮷) is one, not two.
+  const chars = Array.from(text), cut = (from, to) => chars.slice(from, to).join("");
   const taken = [];
   for (const range of ranges) {
-    const start = Math.max(0, range.start | 0), end = Math.min(text.length, range.end | 0);
+    const start = Math.max(0, range.start | 0), end = Math.min(chars.length, range.end | 0);
     if (end > start && !taken.some(item => item.start < end && start < item.end)) taken.push({...range, start, end});
   }
   taken.sort((a, b) => a.start - b.start);
   let at = 0;
   for (const range of taken) {
-    if (range.start > at) out.append(text.slice(at, range.start));
-    const part = text.slice(range.start, range.end);
+    if (range.start > at) out.append(cut(at, range.start));
+    const part = cut(range.start, range.end);
     if (range.focus) out.append(el("mark", part, "transcript-focus"));
     else {
       const unmatched = range.match === false;
@@ -102,7 +104,7 @@ function transcriptText(text, ranges) {
     }
     at = range.end;
   }
-  if (at < text.length) out.append(text.slice(at));
+  if (at < chars.length) out.append(cut(at));
   return out;
 }
 

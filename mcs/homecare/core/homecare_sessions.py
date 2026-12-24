@@ -18,6 +18,15 @@ def _digest(raw: str) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
+def recording_tag(raw):
+    """What ties a visit recording to one sign-in (one device), without the session's hash leaving this module.
+
+    The caller has already resolved the same session; this never says whether it is still valid."""
+    if not isinstance(raw, str) or not raw:
+        return None
+    return hashlib.sha256(f"visit-audio/{_digest(raw)}".encode()).hexdigest()[:32]
+
+
 def _now(now):
     return time.time() if now is None else now
 
@@ -138,9 +147,7 @@ def resolve(db, raw, login, now=None, *, peer=None, activity=False, delay_ms=0):
         if (policy.shared != shared or shared and not row["passkey_hash"]
                 or not shared and policy.staff_id != row["staff_id"]):
             return None
-    # The tag ties a visit recording to this sign-in (one device) without the session's hash leaving this module.
-    result = {"staff_id": row["staff_id"], "name": row["name"], "admin": bool(row["admin"]),
-              "session_tag": hashlib.sha256(f"visit-audio/{digest}".encode()).hexdigest()[:32]}
+    result = {"staff_id": row["staff_id"], "name": row["name"], "admin": bool(row["admin"])}
     last_used = row["last_used_at"]
     if shared:
         deadline = row["idle_deadline"]

@@ -6,6 +6,7 @@
 例外と監査には ID・版・digest・項目名・符号だけを入れ、項目の値・氏名・訂正の理由は入れない。
 """
 import time
+from dataclasses import replace
 
 import homecare_auth
 import homecare_document_context as context
@@ -132,6 +133,28 @@ def start_correction_tx(db, registry, document_id, reason, *, expected_version, 
     _update(db, row, now, status="correcting", draft_json=latest["values_json"],
             binding_json=latest["binding_json"], correction_reason=reason)
     _audit_status(db, actor, "document.correct", row, "correcting")
+    return documents.get(db, registry, document_id, allowed=allowed, today=today)
+
+
+def retarget_draft_tx(db, registry, document_id, contact_id, *, expected_version, actor, allowed=None, today=None):
+    """まだ確定していない下書きの担当者を、同じ事業所・関係の今の担当者に替える（担当の交代）。
+
+    人が書いた項目は残し、束縛を外して根拠を作り直させる。新しい宛先は今の結びつきで確かめる。その文書で動いている
+    生成は無効にする。版を1つ進め、監査には担当者の番号だけを残す。"""
+    row, _schema = documents.operable(db, registry, document_id, actor=actor, allowed=allowed)
+    records.require_same_version(row, expected_version)
+    if row["status"] != "draft":
+        raise Conflict("document_not_editable")
+    request = documents.request_of(row)
+    if request.recipient is None:
+        raise ContextError("invalid_context", "recipient")
+    target = replace(request, recipient=replace(request.recipient, contact_id=contact_id))
+    context.validate_request(db, registry.document_contract, target, actor=actor, allowed=allowed, today=today)
+    now = time.time()
+    pipeline.retire_running_tx(db, document_id, now)
+    _update(db, row, now, recipient_contact_id=contact_id, binding_json=None)
+    audit(db, actor, "document.retarget", document_id, {"contact_id": row["recipient_contact_id"]},
+          {"contact_id": contact_id, "version": row["version"] + 1})
     return documents.get(db, registry, document_id, allowed=allowed, today=today)
 
 
