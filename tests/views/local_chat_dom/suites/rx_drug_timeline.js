@@ -53,7 +53,7 @@ function dtHarness(answers) {
   const realNow = vm.runInContext("Date.now", sandbox);
   vm.runInContext(`Date.now = () => ${DT_NOW}`, sandbox);
   const read = (kind, params) => {
-    requests.push({kind, params});
+    requests.push({kind, params: {...params}});
     const next = answers.shift();
     return typeof next === "function" ? next() : next instanceof Error ? Promise.reject(next) : Promise.resolve({timeline: next});
   };
@@ -626,7 +626,12 @@ async function checkNotebookRegistrationReachesTheTimeline() {
   try {
     let heard = 0, onDraft = null, afterSave = null;
     h.answers["hc/settings"] = {settings: {"pharmacy.read.enabled": {value: true}}};
-    sandbox.openScan = (_patient, draft) => {onDraft = draft; return document.createElement("section");};
+    sandbox.openScan = (_patient, draft) => {
+      onDraft = draft;
+      const panel = document.createElement("section");
+      panel.append(document.createElement("button"));
+      return panel;
+    };
     sandbox.rxReadQueue = (...args) => {afterSave = args[args.length - 1];};
     const section = h.run("rxHistory")(1, () => true, () => {heard += 1;});
     document.body.append(section);
@@ -678,7 +683,7 @@ async function checkDrugTimelineColumnsAndLinesFollowTheIssueDay() {
     const later = marks(h.box).find(node => kind(node, "dt-later"));
     assert.ok(later, "a course starting after the window is marked");
     assert.equal(later.dataset.start, "2026-12-20");
-    assert.match(later.fill.textContent, new RegExp(`→${day("2027-01-05")}開始`));
+    assert.ok(later.fill.textContent.includes(`→${day("2027-01-05")}開始`));
     assert.match(label(later), /この期間の後に服用開始/);
     // The day list names it on its issue day, with its start, and opens the same detail.
     const input = find(h.box, node => node.tagName === "input" && node.type === "date");
@@ -686,12 +691,14 @@ async function checkDrugTimelineColumnsAndLinesFollowTheIssueDay() {
     input.onchange();
     const dayList = find(h.box, node => node.className === "dt-day-list");
     const long = vm.runInContext("longDay", sandbox);
-    assert.match(content(dayList), new RegExp(`この日に交付し、表示期間の後に服用を始める薬[\\s\\S]*合成薬A錠.*（開始は${long("2027-01-05")}）`));
+    assert.ok(content(dayList).includes("この日に交付し、表示期間の後に服用を始める薬"));
+    assert.ok(find(dayList, node => node.tagName === "button" && node.textContent.startsWith("合成薬A錠")
+      && node.textContent.includes(`（開始は${long("2027-01-05")}）`)));
     input.value = "2027-01-05";
     input.onchange();
     assert.ok(!content(dayList).includes("表示期間の後に服用を始める薬"));
     const compare = find(h.box, node => node.className === "dt-compare");
-    const cells = findAll(compare, node => node.tagName === "tr").find(tr => content(tr).startsWith("合成薬A錠"));
+    const cells = findAll(compare, node => node.tagName === "tr").find(tr => tr.firstChild.textContent === "合成薬A錠");
     assert.match(content(cells), /2錠/, "the line of prescription 12 is read by its drug, not by a drawn bar");
   } finally {h.leave();}
 }
@@ -862,7 +869,7 @@ async function checkDrugTimelineSaysWhereInquiriesWereCutAndReadsAChangesOwn() {
       await settle();
       const long = vm.runInContext("longDay", sandbox);
       const events = find(h.box, node => node.className === "dt-events");
-      assert.match(content(events), new RegExp(`照会・提案が多いため、${long("2026-08-20")}までを示しています。`));
+      assert.ok(content(events).includes(`照会・提案が多いため、${long("2026-08-20")}までを示しています。`));
       const changes = find(h.box, node => node.className === "dt-changes");
       const entry = findAll(changes, node => node.className === "dt-change").find(node => content(node.firstChild).startsWith(long("2026-09-01")));
       assert.ok(!content(entry).includes("照会の記録は見つかりません"), "a cut span is never read as empty");
