@@ -310,7 +310,8 @@ function visitTranscript(visit, patient) {
     const turn = ++opening;
     const back = document.activeElement;
     const drawn = await (loaded || reload());
-    if (turn !== opening) return false;
+    // Not read (no sign-in, or the read failed): what the list says stays as it is.
+    if (turn !== opening || !drawn) return false;
     const item = drawn?.find(entry => entry.row.audio_id === ref.audio_id);
     if (!item || item.row.state !== "ready" || item.row.version !== ref.version) {
       say(TRANSCRIPT_CHANGED);

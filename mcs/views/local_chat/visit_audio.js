@@ -483,6 +483,7 @@ function visitRecorder(visit, patient) {
       }
     }
     if (!stopped || stopped.has_gap) text = broken;
+    current.over = true;
     closedId = current.audioId;
     if (live === current) live = null;
     if (audioOwner?.visitId === visit.visit_id) audioOwner = null;
@@ -516,6 +517,17 @@ function visitRecorder(visit, patient) {
     if (!current.sending) {
       if (current.pending.length) send(); else finish(current);
     }
+    // A piece whose answer never comes does not hold the end: past the wait what is left is given up, and whoever
+    // waits on the end (the band's withdrawal) goes on while the stop is still being sent.
+    const giveUp = () => {
+      if (current.over) return;
+      const left = current.deadline - audioNow();
+      if (left > 0) {setTimeout(giveUp, left); return;}
+      current.pending = [];
+      finish(current, true);
+      current.done();
+    };
+    setTimeout(giveUp, AUDIO_WAIT_MS);
     return current.finished;
   }
   // Locking the screen, switching apps or leaving the page stops the microphone; what was not sent is a gap.

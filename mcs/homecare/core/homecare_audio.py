@@ -161,9 +161,10 @@ def _write_mark(directory, text):
 
 
 def save_mark(db):
-    """Write the ledger's mark into the audio folder, after the transaction that changed it closed. A failure is left
-    for the next consent, refusal or the periodic purge; it never stops the write that called it. A held mark stays
-    until a person turned recording on again (``restored``)."""
+    """Write the ledger's mark into the audio folder, after the transaction that changed it closed. A failure never
+    stops the write that called it. A later write fixes a stale count, but when no mark was ever written the next
+    check reads the ledger as moved and holds recording (``_put_back``): failing safe, a person turns it on again.
+    A held mark stays until then (``restored``)."""
     try:
         if restored(db):
             return

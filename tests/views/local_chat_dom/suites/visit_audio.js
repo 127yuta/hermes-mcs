@@ -408,6 +408,27 @@ async function checkAStopWithoutAConnectionStillEnds() {
     lose(new TypeError("Failed to fetch"));
     await settle();
     assert.deepEqual(posts.map(post => post.op).filter(op => op !== "audio.start"), ["audio.piece", "audio.stop"]);
+    // A piece whose answer never comes does not hold the end either: past the wait it ends with a gap.
+    posts.length = 0;
+    sandbox.audioNow = () => Date.now();
+    sandbox.hcPost = async (op, body) => {
+      if (op === "audio.piece") {posts.push({op}); return new Promise(() => {});}
+      return answer(op, body);
+    };
+    const hung = run("visitRecorder")(VISIT, PATIENT);
+    await settle();
+    await opened(hung);
+    made.nodes[2].port.onmessage({data: second()});
+    await settle();
+    let over = false;
+    button(band(), "録音を止める").onclick().then(() => {over = true;});
+    await settle();
+    assert.equal(posts.filter(post => post.op === "audio.stop").length, 0, "within the wait it waits for the answer");
+    sandbox.audioNow = () => Date.now() + 60000;
+    await runTimers();
+    assert.deepEqual(posts.filter(post => post.op === "audio.stop").map(post => post.body.reason), ["interrupted"]);
+    assert.equal(over, true, "the stop goes on");
+    assert.equal(run("audioOwner"), null);
   } finally {
     restore(saved);
   }

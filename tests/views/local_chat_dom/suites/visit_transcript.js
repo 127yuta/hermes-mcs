@@ -246,6 +246,10 @@ async function checkSoundThatMayNotBeHeard() {
       assert.equal(find(signedOut.box, node => node.tagName === "button"), null, code);
       assert.equal(find(signedOut.box, node => node.tagName === "li"), null, code);
       assert.deepEqual(reads.map(read => read.path), ["hc/transcript"], code);
+      // A pointer from another part of the page leaves that line as it is.
+      assert.equal(await signedOut.open({audio_id: 5, version: 2, segment: 1}), false, code);
+      assert.match(content(signedOut.box), /職員認証でサインインした端末で見られます。/, code);
+      assert.doesNotMatch(content(signedOut.box), /会話の文字が新しくなりました。/, code);
       signedOut.box.remove();
     }
     reads.length = 0;
