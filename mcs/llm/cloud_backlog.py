@@ -611,7 +611,7 @@ def _context_worker(ledger, initial, index):
                     and cloud_backlog_pool._backlog_open(HOME, cfg, settings, ledger)):
                 _event("cloud_worker_retired", reason="capacity_reduced")
                 return False, None, False
-        sig = (settings["mode"], settings["max_concurrency"], settings["provider"],
+        sig = (settings["mode"], settings["max_concurrency"], settings.get("provider"),
                bool(patient_context_refresh.options(cfg)["enabled"]))
         return True, sig, False
 
@@ -660,7 +660,7 @@ def _context_worker(ledger, initial, index):
                     return
                 delay, empty_streak = _context_empty_scan_delay(
                     result, pass_s,
-                    has_completed=ledger.__dict__.get("_patient_context_completed") is not None,
+                    has_completed=getattr(ledger, "__dict__", {}).get("_patient_context_completed") is not None,
                     consecutive_empty=empty_streak)
                 if not _sleep_checked(delay, cfg_sig):
                     return
