@@ -392,6 +392,56 @@ const rxDoSourceKey = source => source.effective_source_id != null ? `source:${s
 const sameDoSource = (a, b) => a.prescription_id === b.prescription_id && a.version === b.version &&
   rxDoSourceKey(a) === rxDoSourceKey(b);
 
+// Positions count submitted drugs, excluding spare rows. Shared instructions can cover several changes.
+function rxDrawMarks(grid, data) {
+  for (const node of grid.diffNodes || []) node.remove();
+  grid.diffNodes = [];
+  const marks = data?.previous && data.marks;
+  if (!marks) return;
+  const rows = grid.rows().filter(row => row.inputs.drug_name.value.trim());
+  const seen = new Map();
+  const show = (target, state, text) => {
+    if (!target) return;
+    const labels = seen.get(target) || new Set();
+    if (labels.has(text)) return;
+    labels.add(text);
+    seen.set(target, labels);
+    const node = el("span", text, "rx-diff chip chip-" + (state === "uncertain" || state === "missing" ? "warn" : "info"));
+    target.append(node);
+    grid.diffNodes.push(node);
+  };
+  const states = {changed: "変更", added: "追加", uncertain: "対応未確定", missing: "今回の処方に記載なし"};
+  const describe = field => field.key === "drug_code" ? "薬剤コード" : field.label + " " + field.before + " → " + field.after;
+  for (const mark of marks.lines) {
+    const row = rows[mark.position - 1];
+    if (!row) continue;
+    const rp = grid.rpOf(row), name = row.querySelector(".rx-c-name");
+    if (!mark.fields.length) show(name, mark.state, states[mark.state]);
+    for (const field of mark.fields) {
+      const key = field.key;
+      const target = ["drug_name", "drug_code"].includes(key) ? name :
+        key === "pack_exclusion" ? row.parts.prep :
+        key === "potency" ? row.querySelector(".rx-c-potency") :
+        ["dose", "daily", "conversion", "portions", "total"].includes(key) ? row.querySelector(".rx-c-qty") :
+        ["days", "times"].includes(key) ? rp.inputs[rp.inputs.form.value === "2" ? "times" : "days"].parentNode :
+        rp.querySelector(".rx-c-usagefield");
+      show(target, mark.state, "変更 " + describe(field));
+    }
+  }
+  for (const mark of marks.missing) show(grid.missing, mark.state, "前回" + mark.position + "行目　" + mark.text);
+  for (const [kind, items] of [["prep_groups", marks.groups], ["mixes", marks.mixes]]) {
+    for (const mark of items) {
+      const label = (kind === "mixes" ? "混合" : "調剤グループ") + (mark.number || mark.previous_number);
+      const text = [label, states[mark.state], ...mark.fields.map(describe)].join("　");
+      if (!mark.number) show(grid.missing, mark.state, "前回" + mark.previous_positions.join("・") + "行目　" + text);
+      else {
+        show(grid.prepTarget(kind, mark.number), mark.state, text);
+        for (const pos of mark.positions) show(rows[pos - 1]?.parts.prep, mark.state, text);
+      }
+    }
+  }
+}
+
 // The prescription workspace. ``options``: copiedFrom {id, version, issued_on, patient} for a draft from a saved
 // prescription; origin {kind, label} for a draft read from elsewhere; doFrom, a source of 前回Do to start with;
 // used, the source keys and prescription IDs already saved in this sitting.
@@ -410,6 +460,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     message: text => {message.dataset.tone = "warn"; message.textContent = text;}, advance: target => advance(target),
     excludeId: () => current?.prescription_id ?? null});
   form.grid = grid;
+  grid.missing = el("div", null, "rx-missing", {"aria-live": "polite"});
   const menu = rxMenu(form);
   grid.menu = menu;
 
@@ -455,7 +506,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const memo = el("details", null, "rx-note", el("summary", "メモ"), rxLabeled("メモ（500字まで）", note));
   memo.open = Boolean(note.value);
   const sourcePicker = rxSourcePicker(form, patientId);
-  const main = el("div", null, "rx-main-area", band, grid.legend, grid.prepPanel, grid.count, el("div", null, "rx-grid-scroll", sheet, grid.table), grid.undoBar,
+  const main = el("div", null, "rx-main-area", band, grid.legend, grid.prepPanel, grid.count, el("div", null, "rx-grid-scroll", sheet, grid.table), grid.missing, grid.undoBar,
     sourcePicker, el("div", null, "rx-options", memo,
       el("details", null, "rx-keys hc-quiet", el("summary", "キー操作"), el("p", RX_KEY_HINTS),
         ...[kind, grid.rps()[0].inputs.form, grid.rows()[0].inputs.potency].map(select => el("p", select.title)))));
@@ -600,11 +651,16 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   const preview = async () => {
     const turn = ++previewTurn;
-    if (busy || rxProblems(form).length) {outlook.replaceChildren(); return;}
+    if (busy) return;
+    if (rxProblems(form).length) {
+      outlook.replaceChildren(el("h3", "前回との違い"), el("p", "処方日と必要な欄がそろうと、前回との違いを表示します。", "hc-quiet"));
+      return;
+    }
     const input = values();
     try {
       const data = await inspect(input);
       if (turn !== previewTurn || !form.isConnected) return;
+      rxDrawMarks(grid, data);
       outlook.replaceChildren(...comparisonParts(data));
     } catch {
       if (turn === previewTurn && form.isConnected) outlookFailed();
@@ -620,6 +676,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (!ready) return;
     if (!checked) {reset.compare(); markUnsaved();}
     refreshNext();
+    rxDrawMarks(grid);
     // An answer for the input before never stands for this one: the older comparison waits for the new answer.
     previewTurn++;
     if (outlook.children.length) outlook.replaceChildren(el("h3", "前回との違い"), el("p", "入力に合わせて計算し直しています…", "hc-quiet", {role: "status"}));
@@ -1055,6 +1112,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         message.textContent = "確認中に入力か患者情報が変わりました。もう一度確認してください。";
         lock(false); return;
       }
+      rxDrawMarks(grid, checked);
       outlook.replaceChildren(...comparisonParts(checked));
       const method = current ? current.entry_method : copiedFrom ? "copy" : options.origin?.kind || "manual";
       const rpTotal = new Set(input.lines.map(line => line.rp_no)).size;
@@ -1224,6 +1282,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   form.onsubmit = event => {event.preventDefault(); return submit();};
   ready = true;
   baseline = snapshot();
+  if (!current) changed(true);
   markUnsaved();
   refreshNext();
   return form;

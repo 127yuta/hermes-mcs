@@ -3993,6 +3993,7 @@
     "rxConfirmation",
     "rxConflictScope",
     "rxDoSourceKey",
+    "rxDrawMarks",
     "rxEqual",
     "rxForm",
     "rxMatchesReview",

@@ -10,6 +10,7 @@ function rxPrepEditor(grid, unmark) {
   const conflict = "用法の補足に「一包化」があります。同じ剤に一包化する薬を残すか、補足を確認してください。";
   const action = (text, onclick, cls = "text-button") => el("button", text, cls, {type: "button", onclick});
   const targets = new Map();
+  grid.prepTarget = (kind, number) => targets.get(kind + "." + number);
   grid.clearPrepEditor = () => {
     if (grid.prepInput) unmark?.(grid.prepInput);
     panel.replaceChildren();
