@@ -24,6 +24,7 @@ import homecare_records as records
 import homecare_scope
 import homecare_store
 import homecare_visits
+from homecare_testkit import old_row
 import ledger
 import local_chat_homecare
 import patient_channels
@@ -695,8 +696,7 @@ class PatientImportTest(unittest.TestCase):
         with closing(homecare_store.connect(db_path, [old])) as db:
             actor = records.create(db, "staff", {"name": "合成 職員"}, actor=None, registry=REGISTRY)["staff_id"]
             for project in (1, 2):
-                patient = records.create(db, "patient", {"name": "合成 既存", "phone": "000"},
-                                         actor=actor, registry=REGISTRY)["patient_id"]
+                patient = old_row(db, "patients", name="合成 既存", phone="000")
                 links.link(db, patient, project, actor=actor)
             links.unlink(db, 2, 2, actor=actor)
             self.assertEqual(links.current_rows(db, rooms=[room(1, "group", chart=None)]), [])
@@ -720,8 +720,7 @@ class PatientImportTest(unittest.TestCase):
         old = dataclasses.replace(homecare_modules.CORE, migrations=folder)
         with closing(homecare_store.connect(path, [old])) as db:
             actor = records.create(db, "staff", {"name": "合成 職員"}, actor=None, registry=REGISTRY)["staff_id"]
-            pid = records.create(db, "patient", {"name": "合成 花子", "phone": "000"},
-                                 actor=actor, registry=REGISTRY)["patient_id"]
+            pid = old_row(db, "patients", name="合成 花子", phone="000")
             db.executemany("INSERT INTO mcs_patient_channels VALUES(?,90,?,?,1.0)",
                            [(1, "medical", pid), (2, "patient", None)])
             before = links.history(db, pid)

@@ -138,7 +138,9 @@ def resolve(db, raw, login, now=None, *, peer=None, activity=False, delay_ms=0):
         if (policy.shared != shared or shared and not row["passkey_hash"]
                 or not shared and policy.staff_id != row["staff_id"]):
             return None
-    result = {"staff_id": row["staff_id"], "name": row["name"], "admin": bool(row["admin"])}
+    # The tag ties a visit recording to this sign-in (one device) without the session's hash leaving this module.
+    result = {"staff_id": row["staff_id"], "name": row["name"], "admin": bool(row["admin"]),
+              "session_tag": hashlib.sha256(f"visit-audio/{digest}".encode()).hexdigest()[:32]}
     last_used = row["last_used_at"]
     if shared:
         deadline = row["idle_deadline"]

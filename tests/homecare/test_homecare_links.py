@@ -12,6 +12,7 @@ import homecare_mcs_context
 import homecare_modules
 import homecare_records as records
 import homecare_store
+from homecare_testkit import old_row
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 ROOMS = [{"project_id": 11, "patient_name": "合成 花子", "project_type": "patient"},
@@ -152,7 +153,7 @@ def test_links_made_before_link_kinds_become_patient_rooms(tmp_path):
         shutil.copy(source, folder / source.name)
     old = homecare_store.connect(path, [dataclasses.replace(homecare_modules.CORE, migrations=folder)])
     me = _staff(old)
-    one, two = _patient(old, me), _patient(old, me, name="合成 太郎", kana="ゴウセイ タロウ")
+    one, two = (old_row(old, "patients", name=name, phone="000") for name in ("合成 花子", "合成 太郎"))
     old.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,reason,actor_staff_id,at) VALUES"
                 f"({one},11,'link','',{me},1),({two},12,'link','',{me},2),({two},12,'unlink','合成',{me},3)")
     old.close()

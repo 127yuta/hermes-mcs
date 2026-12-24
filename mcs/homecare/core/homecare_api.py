@@ -828,7 +828,14 @@ def _read_sheet_brief(db, params, ctx):
 
 def _read_meta(db, params, ctx):
     ready = [p["code"] for p in inference_runs.purposes(db, params, ctx)["purposes"] if p["state"] == "ready"]
+    open_documents = []
+    for module in ctx.registry.modules:
+        for kind in dict.fromkeys(schema.kind for schema in module.documents):
+            key = module.document_open_settings.get(kind)
+            if key is None or homecare_settings.stored_value(db, module.settings, key) is True:
+                open_documents.append(kind)
     return {**ctx.registry.describe(),
+            **({"open_documents": open_documents} if open_documents else {}),
             **({"ready_inferences": ready} if ready else {}),
             "meeting_reasons": meetings.REASONS, "meeting_attendance": meetings.ATTENDANCE,
             "facility_kinds": homecare_facilities.FACILITY_KINDS,
@@ -2840,8 +2847,9 @@ WRITES = {
     "audio-consent.revoke": homecare_registry.write(audio_routes.write_consent_revoke, transactional=False,
                                                     level="nonclinical_write"),
     # 録り始めと片の受取りは臨床の材料を作るので下書きの段階。止める・断るはいつでもできる。
+    # 足せない片は区間を「欠けあり」で閉じてから断るので、片は外側の取引で包まない（包むと閉じたことも巻き戻る）。
     "audio.start": homecare_registry.write(audio_routes.write_start, level="clinical_draft"),
-    "audio.piece": homecare_registry.write(audio_routes.write_piece, level="clinical_draft"),
+    "audio.piece": homecare_registry.write(audio_routes.write_piece, transactional=False, level="clinical_draft"),
     "audio.stop": homecare_registry.write(audio_routes.write_stop, level="nonclinical_write"),
     "audio.refuse": homecare_registry.write(audio_routes.write_refuse, transactional=False, level="nonclinical_write"),
     "notice.ack": homecare_registry.write(_write_notice_ack, level="nonclinical_write"),

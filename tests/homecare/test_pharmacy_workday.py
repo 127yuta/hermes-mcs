@@ -11,7 +11,6 @@ import homecare_visits
 import pharmacy_copy
 import pharmacy_drug_search
 import pharmacy_search
-import pharmacy_visit_report_set
 from rx_testkit import line
 from test_pharmacy_visit_report import REGISTRY, VISIT_DAY as DAY, World
 
@@ -45,6 +44,7 @@ def desk(tmp_path, monkeypatch):
     db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
     w = Desk(db)
     w.setting("core.office.name", "合成 薬局")
+    w.setting("pharmacy.report.document_form", True)
     homecare_links.link(db, w.pid, 11, actor=w.pharmacist)
     w.rx("2026-11-26")
     yield w
@@ -110,11 +110,12 @@ def record_visit(w):
 
 
 def prepare(w, visit, record):
-    # 宛先セットの経路が入ったらここだけを画面と同じ呼出しにする。
-    result = pharmacy_visit_report_set.prepare(
-        w.db, REGISTRY, record["record_id"], actor=w.clerk, expected_record_version=record["version"],
-        expected_visit_version=visit["version"], recipients=[
-            {"organization_id": w.physician, "contact_id": None, "relation": "physician"}])
+    shown = w.read("pharmacy/visit-report-materials", record_id=record["record_id"])
+    assert (shown["record"]["version"], shown["visit"]["version"]) == (record["version"], visit["version"])
+    doctor, = [entry for entry in shown["recipients"] if entry["relation"] == "physician"]
+    result = w.post("pharmacy/visit-report.prepare", record_id=record["record_id"],
+                    expected_record_version=record["version"], expected_visit_version=visit["version"],
+                    recipients=[{key: doctor[key] for key in ("organization_id", "contact_id", "relation")}])
     entry, = result["results"]
     assert entry["state"] == "created"
     return w.read("document", id=entry["document_id"])["record"]

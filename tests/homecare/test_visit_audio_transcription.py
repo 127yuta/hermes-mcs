@@ -202,3 +202,28 @@ def test_installed_report_requires_receipt_and_matching_model(tmp_path, monkeypa
     assert engine.approved(tmp_path) == MANIFEST
     put(folder / "manifest.json", dict(MANIFEST, model="c" * 64))
     assert engine.approved(tmp_path) is None
+
+
+@pytest.mark.parametrize("other_state", ["queued", "running", "failed", "unprocessed"])
+def test_partial_visit_separates_gap_from_transcription_state(queued, other_state):
+    db, actor, _, root, visit, key = queued
+    with pytest.raises(ValueError, match="not_found"):
+        conversation.collect(db, {"id": visit})
+    jobs.run_one(db, root=root)
+    db.execute("UPDATE visit_audio SET has_gap=1 WHERE audio_id=?", (key,))
+    other = recorded(db, actor, visit, now=time.time())
+    if other_state == "unprocessed":
+        db.execute("DELETE FROM visit_transcripts WHERE audio_id=?", (other,))
+    else:
+        db.execute("UPDATE visit_transcripts SET state=? WHERE audio_id=?", (other_state, other))
+    material, _ = conversation.collect(db, {"id": visit})
+    part, = conversation.PURPOSE.split(material)
+    prompt = conversation.PURPOSE.prompt_text(part)
+    assert "audio_id" not in prompt and "issues" not in prompt
+    ref = dict(turn=0, start=0, end=len(SEGMENT["text"]), quote=SEGMENT["text"])
+    value = conversation.accept(part, {"fields": [{"field": "leftover", "refs": [ref]}]})
+    merged = conversation.PURPOSE.merge([value])
+    assert merged["incomplete"] and merged["fields"][0]["refs"][0]["audio_id"] == key
+    assert merged["issues"] == [
+        dict(audio_id=key, state="gap", start_sample=16000, end_sample=None),
+        dict(audio_id=other, state=other_state, start_sample=0, end_sample=16000)]

@@ -57,6 +57,7 @@ BY_RECORD = {
     "history/visit": ("id", "visit"), "absence-visits": ("absence", "absence"),
     "pharmacy/visit-choices": ("visit", "visit"), "pharmacy/visit-tasks": ("visit", "visit"), "pharmacy/visit-candidates": ("prescription_id", "rx"),
     "pharmacy/visit-record-revisions": ("id", "record"), "pharmacy/chart-copy": ("id", "record"),
+    "pharmacy/visit-report-materials": ("record_id", "record"),
     "pharmacy/report-document": ("id", "report"),
     "pharmacy/care-plan-revisions": ("id", "plan"), "pharmacy/care-plan-review": ("id", "plan"),
     "pharmacy/prescription-copy": ("id", "rx"), "pharmacy/cooperation/case": ("id", "case"),
@@ -95,6 +96,7 @@ def _seed(db, actor, patient_id, facility_id, text):
                                                 "effective_on": "2020-01-01", "values": {"note": text}}, actor=actor)
     homecare_carryovers.add(db, visit, {"body": text}, actor=actor)
     rx = historical(db, {"patient_id": patient_id, "issued_on": TODAY, "institution": text, "prescriber": text,
+                         "prescription_kind": "regular",
                          "lines": [{"drug_name": text, "days": 7}]}, actor=actor)["prescription_id"]
     # Linking a receipt below raises the prescription's version, so the order is opened first.
     order = pharmacy_api.write(db, "dispensing.create", {"prescription": rx, "expected_version": 1},
@@ -111,6 +113,13 @@ def _seed(db, actor, patient_id, facility_id, text):
         "category": "other", "kind": "proposal" if text == MARK else "inquiry", "prescription_id": rx}}, actor=actor)["record"]
     pharmacy_api.write(db, "inquiry.send", {"id": inquiry["inquiry_id"], "expected_version": 1,
                                            "sent_at": TODAY + "T09:00"}, actor=actor, registry=REGISTRY)
+    # The visit and the inquiry joined as causes of the prescription's change, as the drug timeline lists them.
+    for key, target, table in (("visit_id", visit, "visits"), ("inquiry_id", inquiry["inquiry_id"], "pharmacy_inquiries")):
+        current = {name: db.execute(f"SELECT version FROM {name} WHERE {column}=?", (ident,)).fetchone()[0]
+                   for name, column, ident in (("pharmacy_prescriptions", "prescription_id", rx), (table, key, target))}
+        pharmacy_api.write(db, "change-cause.create", {
+            "prescription_id": rx, "expected_prescription_version": current["pharmacy_prescriptions"], key: target,
+            "expected_target_version": current[table]}, actor=actor, registry=REGISTRY)
     facilities.start_residency(db, {"patient_id": patient_id, "facility_id": facility_id, "started_on": TODAY},
                                actor=actor)
     absence = absences.create(db, {"patient_id": patient_id, "kind": "hospital", "started_on": TODAY, "note": text},

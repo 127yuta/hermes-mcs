@@ -36,6 +36,7 @@ def world(tmp_path, monkeypatch):
     def ask(db, registry, code, data, cfg, **kw):
         assert data == {"part": "合成抜粋"} and not db.in_transaction
         return "done", "合成結果"
+    actual_ask = runs.inference.ask
     monkeypatch.setattr(runs.inference, "ask", ask)
     manager = runs.Runs(path, registry, root=tmp_path)
     shared = dict(registry=registry, inference_runs=manager, allowed={11})
@@ -86,3 +87,57 @@ def test_cancel_keeps_capacity_and_daily_count(world, monkeypatch):
     w.manager.close()
     w.queue.pop()()
     assert not w.manager.jobs and w.post()["state"] == "unavailable"
+
+
+@pytest.mark.parametrize("change,expected", [("none", "done"), ("revision", "stale"),
+                                              ("refused", "stale"), ("invalid", "invalid"), ("cancel", "gone")])
+def test_parts_share_one_request_and_never_publish_partial_results(world, monkeypatch, change, expected):
+    from dataclasses import replace
+    w = world
+    monkeypatch.setattr(runs.inference, "ask", w.actual_ask)
+    purpose = w.registry.inferences["sample.sort"]
+    revoked = False
+    calls = []
+    merged = []
+
+    def collect(db, ids):
+        if revoked:
+            raise ValueError("not_found")
+        return purpose.collect(db, ids)
+
+    def merge(values):
+        merged.append(values)
+        return "".join(values)
+
+    w.registry.inferences["sample.sort"] = replace(
+        purpose, collect=collect, split=lambda row: [{"part": x} for x in "甲乙丙"],
+        accept=lambda data, answer: data["part"] if answer.get("ok") else None, merge=merge)
+
+    def run(*args, input_text, **kwargs):
+        nonlocal revoked
+        status = w.read(token)
+        assert status["completed"] == len(calls) and status["total"] == 3
+        assert "value" not in status and "合成" not in str(status)
+        calls.append(json.loads(input_text)["data"]["part"])
+        if len(calls) == 2:
+            if change == "revision":
+                w.versions[0] += 1
+            if change == "refused":
+                revoked = True
+            if change == "cancel":
+                api.write(w.db, "inference.cancel", dict(patient=w.pid, actor=w.actor, run=token), **w.shared)
+        ok = len(calls) != 2 or change != "invalid"
+        return SimpleNamespace(returncode=0, stdout=json.dumps({"state": "answered", "answer": {"ok": ok}}))
+
+    monkeypatch.setattr(runs.inference, "run_owned", run)
+    token = w.post()["run"]
+    w.queue.pop()()
+    result = w.read(token)
+    assert result["state"] == expected
+    if expected == "done":
+        assert result["value"] == "甲乙丙" and result["completed"] == result["total"] == 3
+        assert merged == [["甲", "乙", "丙"]]
+    else:
+        assert calls == ["甲", "乙"] and not merged and "value" not in result
+    events = w.db.execute("SELECT after_json FROM audit_events WHERE kind LIKE 'inference.%'").fetchall()
+    assert len(events) == 2 and all("甲" not in row[0] for row in events)
