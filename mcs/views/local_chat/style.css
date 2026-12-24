@@ -894,7 +894,8 @@ body:has([aria-modal="true"]) { overflow: hidden; }
 @container app-bar (max-width: 26rem) {
   .hc-modes > button:has(.nav-badge) .icon { display: none; }
 }
-@container app-bar (max-width: 16.5rem) {
+/* Six destinations need 304px at normal size, including 44px touch targets and the bar insets. */
+@container app-bar (width < max(304px, 19rem)) {
   .hc-modes:has(> :nth-child(4)) { display: grid; grid-template-columns: 1.68fr 1.52fr 1fr; gap: 2px; }
   .hc-modes:has(> :nth-child(4):last-child) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .hc-modes > button, .nav-other > summary { min-width: 44px; padding: 3px 0; display: block; text-align: center; }
@@ -904,7 +905,7 @@ body:has([aria-modal="true"]) { overflow: hidden; }
 }
 /* Give short screens a row back when the labels fit. Counts can wrap separately. */
 @media (max-width: 699px) and (max-height: 480px) {
-  @container app-bar (min-width: 16.51rem) {
+  @container app-bar (width >= max(304px, 19rem)) {
     .hc-modes > button, .nav-other { flex-basis: auto; }
     .hc-modes > button, .nav-other > summary { display: block; text-align: center; }
     .hc-modes > button .icon, .nav-other > summary .icon { display: none; }
