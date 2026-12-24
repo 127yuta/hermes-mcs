@@ -224,7 +224,7 @@ def event_conflicts(db, registry, event_row, *, patients=None):
     # The whole stop occupies the staff member, even if the caller sees only some residents.
     since = _previous_or_first(day)
     overlaps = set()
-    for date, timed in _booking_days(db, staff, since, day):
+    for (_, date), timed in _booking_days(db, [staff], since, day):
         for start, finish, group in timed_stops(timed):
             if any(d == day and _blocks(event_row, begin, end) for d, begin, end in _daily_spans(date, start, finish)):
                 overlaps.update(row["visit_id"] for row in group)
@@ -263,23 +263,24 @@ def timed_stops(rows):
         yield start, start + sum(duration(row) for row in group), group
 
 
-def _timed_bookings(db, staff_id, day, *, include_done=False, at=None, through=None):
+def _timed_bookings(db, staff_ids, day, *, include_done=False, at=None, through=None):
     """Read staff bookings without patient names for the calendar, routing and conflict checks."""
+    marks, params = homecare_store.in_values(staff_ids)
     rows = db.execute(
-        "SELECT v.visit_id,v.patient_id,v.visit_date,v.kind,v.status,p.status AS patient_status,v.start_time,v.planned_minutes,v.round_id,"
+        "SELECT v.staff_id,v.visit_id,v.patient_id,v.visit_date,v.kind,v.status,p.status AS patient_status,v.start_time,v.planned_minutes,v.round_id,"
         "r.facility_id,v.actual_start_time,v.actual_end_time,v.actual_end_next_day "
         "FROM visits v JOIN patients p USING(patient_id) "
         "LEFT JOIN patient_residencies r ON r.patient_id=v.patient_id AND " + facilities.RESIDENT_ON_VISIT +
-        " WHERE v.staff_id=? AND v.visit_date BETWEEN ? AND ? AND ((v.status='planned' AND v.start_time IS NOT NULL)"
+        f" WHERE v.staff_id IN ({marks}) AND v.visit_date BETWEEN ? AND ? AND ((v.status='planned' AND v.start_time IS NOT NULL)"
         " OR (? AND v.status='done' AND (v.start_time IS NOT NULL OR v.actual_start_time IS NOT NULL)))"
-        " AND (? IS NULL OR v.start_time=?) ORDER BY v.visit_date,v.start_time,v.visit_id",
-        (staff_id, day, through or day, include_done, at, at))
+        " AND (? IS NULL OR v.start_time=?) ORDER BY v.visit_date,v.staff_id,v.start_time,v.visit_id",
+        (*params, day, through or day, include_done, at, at))
     return (dict(row) for row in rows)
 
 
-def _booking_days(db, staff_id, first, last, *, include_done=False):
-    rows = _timed_bookings(db, staff_id, first, through=last, include_done=include_done)
-    return itertools.groupby(rows, key=lambda row: row["visit_date"])
+def _booking_days(db, staff_ids, first, last, *, include_done=False):
+    rows = _timed_bookings(db, staff_ids, first, through=last, include_done=include_done)
+    return itertools.groupby(rows, key=lambda row: (row["staff_id"], row["visit_date"]))
 
 
 def _stop_calendar(db, visit, check_visits):
@@ -305,7 +306,7 @@ def _stop_calendar(db, visit, check_visits):
 
     if not check_visits:
         if visit["round_id"] or facility_id:
-            for row in _timed_bookings(db, staff, day, at=visit["start_time"]):
+            for row in _timed_bookings(db, [staff], day, at=visit["start_time"]):
                 part_of_stop(row)
         return minutes, []
     moving = visit.get("visit_id")
@@ -314,7 +315,7 @@ def _stop_calendar(db, visit, check_visits):
     for date, _, _ in _daily_spans(day, begin, begin + minutes):
         if date != day:
             # Read only new starts. The overnight stop itself must not become a second booking.
-            rows = _timed_bookings(db, staff, date, include_done=True)
+            rows = _timed_bookings(db, [staff], date, include_done=True)
             spans = _booking_spans(row for row in rows if row["visit_id"] != moving)
             busy.extend((1440 + start, 1440 + end) for start, end in spans)
     return minutes, busy
@@ -340,24 +341,25 @@ def _booking_spans(rows):
         yield start, end
 
 
-def _booking_calendar(db, staff_id, first, last, *, include_done, moving_visit, shared=None):
+def _booking_calendar(db, staff_ids, first, last, *, include_done, moving_visit, shared=None):
     """Read the range once, including work carried over from the preceding day."""
     spans = {}
-    for day, rows in _booking_days(db, staff_id, _previous_or_first(first), last, include_done=include_done):
+    days = _booking_days(db, staff_ids, _previous_or_first(first), last, include_done=include_done)
+    for (staff_id, day), rows in days:
         # A shared stop belongs to the day being planned, never to the preceding night.
         remaining = (row for row in rows if row["visit_id"] != moving_visit
                      and (shared is None or day != first or not shared(row)))
         for begin, end in _booking_spans(remaining):
             for date, start, finish in _daily_spans(day, begin, end):
                 if first <= date <= last:
-                    spans.setdefault(date, []).append((start, finish))
+                    spans.setdefault((staff_id, date), []).append((start, finish))
     return spans
 
 
 def booked_minutes(db, staff_id, day, *, include_done=False, moving_visit=None, shared=None):
     """Occupied spans, even outside the patient scope. Remove shared visits before summing each stop."""
-    return _booking_calendar(db, staff_id, day, day, include_done=include_done,
-                             moving_visit=moving_visit, shared=shared).get(day, [])
+    return _booking_calendar(db, [staff_id], day, day, include_done=include_done,
+                             moving_visit=moving_visit, shared=shared).get((staff_id, day), [])
 
 
 def around_stops(db, registry, staff_id, day, stops, *, tolerance, since=0):
@@ -397,30 +399,55 @@ def around_stops(db, registry, staff_id, day, stops, *, tolerance, since=0):
     return shared, busy
 
 
-def _meeting_windows(db, staff_id, day):
-    import homecare_meetings as meetings
-    for meeting in meetings.staff_busy_rows(db, staff_id, day):
-        if meeting["start_time"] and meeting["end_time"]:
-            yield meeting, (_minutes_of(meeting["start_time"]) - meeting["travel_before"],
-                            _minutes_of(meeting["end_time"]) + meeting["travel_after"])
-        else:
-            yield meeting, (0, 24 * 60)
+def _meeting_span(meeting):
+    if not meeting["start_time"] or not meeting["end_time"]:
+        return 0, 24 * 60
+    return (_minutes_of(meeting["start_time"]) - meeting["travel_before"],
+            _minutes_of(meeting["end_time"]) + meeting["travel_after"])
 
 
 def meeting_conflicts(db, staff_id, day, start_time, minutes=DEFAULT_VISIT_MINUTES):
     """Meetings that block this slot, with the same provisional duration as the availability search."""
+    import homecare_meetings as meetings
     start = _minutes_of(start_time)
-    return [meeting for date, left, right in _daily_spans(day, start, start + minutes)
-            for meeting, (begin, end) in _meeting_windows(db, staff_id, date) if left < end and begin < right]
+    conflicts = []
+    for date, left, right in _daily_spans(day, start, start + minutes):
+        for meeting in meetings.staff_busy_rows(db, staff_id, date):
+            begin, end = _meeting_span(meeting)
+            if left < end and begin < right:
+                conflicts.append(meeting)
+    return conflicts
+
+
+def _blocked_calendar(db, registry, staff_ids, first, last):
+    import homecare_meetings as meetings
+    spans = {}
+    for meeting in meetings.staff_busy_times(db, staff_ids, first, last):
+        spans.setdefault((meeting["staff_id"], meeting["meeting_date"]), []).append(_meeting_span(meeting))
+    marks, params = homecare_store.in_values(staff_ids)
+    for event in db.execute(
+            "SELECT staff_id,event_date,kind,all_day,start_time,end_time FROM staff_events "
+            f"WHERE staff_id IN ({marks}) AND event_date BETWEEN ? AND ?", (*params, first, last)):
+        if event["kind"] in registry.unavailable_events:
+            spans.setdefault((event["staff_id"], event["event_date"]), []).append(_event_span(event))
+    return spans
 
 
 def blocked_minutes(db, registry, staff_id, day):
     """Half-open meeting and non-visit commitments for the calendar and the local route planner."""
-    busy = [span for _, span in _meeting_windows(db, staff_id, day)]
-    for event in db.execute("SELECT * FROM staff_events WHERE staff_id=? AND event_date=?", (staff_id, day)):
-        if event["kind"] not in registry.unavailable_events:
-            continue
-        busy.append(_event_span(event))
+    return _blocked_calendar(db, registry, [staff_id], day, day).get((staff_id, day), [])
+
+
+def _busy_calendar(db, registry, working, *, include_done, moving_visit):
+    """Load each source once for the roster, including overnight work before members' first shifts."""
+    roster = [staff_id for staff_id, days in working.items() if days]
+    if not roster:
+        return {}
+    first = min(working[staff][0] for staff in roster)
+    last = max(working[staff][-1] for staff in roster)
+    busy = _booking_calendar(db, roster, first, last, include_done=include_done, moving_visit=moving_visit)
+    for key, spans in _blocked_calendar(db, registry, roster, first, last).items():
+        busy.setdefault(key, []).extend(spans)
     return busy
 
 
@@ -437,32 +464,22 @@ def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon
         raise ValueError("bad_request")
     horizon = min(max(horizon_days, 1), 7, (datetime.date.max - first).days + 1)
     dates = [first + datetime.timedelta(days=offset) for offset in range(horizon)]
-    qualified = None
+    needed = set()
     if kind:
-        needed = set()
         for module in registry.modules:
             needed.update(module.done_requires.get(kind, ()))
-        if needed:
-            qualified = {row["staff_id"] for row in db.execute("SELECT staff_id FROM staff WHERE active=1") if
-                         needed & set(records.qualifications(db, row["staff_id"]))}
-    staff_rows = db.execute("SELECT staff_id FROM staff WHERE active=1").fetchall()
+    hours = homecare_availability.working_hours(db, staff_ids, needed)
+    working = {}
+    for staff_id, row in hours.items():
+        days = {int(d) for d in row["weekdays"].split(",") if d != ""}
+        working[staff_id] = [current.isoformat() for current in dates if current.weekday() in days]
+    calendar = _busy_calendar(db, registry, working, include_done=include_done, moving_visit=moving_visit)
     out = {}
-    for staff_row in staff_rows:
-        staff_id = staff_row["staff_id"]
-        if staff_ids and staff_id not in staff_ids:
-            continue
-        if qualified is not None and staff_id not in qualified:
-            continue
-        availability_row = homecare_availability.of_staff(db, staff_id)
-        days = {int(d) for d in availability_row["weekdays"].split(",") if d != ""}
+    for staff_id, workdays in working.items():
+        availability_row = hours[staff_id]
         windows = []
-        workdays = [current.isoformat() for current in dates if current.weekday() in days]
-        booked = _booking_calendar(db, staff_id, workdays[0], workdays[-1],
-                                   include_done=include_done, moving_visit=moving_visit) if workdays else {}
         for day_text in workdays:
-            busy = blocked_minutes(db, registry, staff_id, day_text)
-            busy.extend(booked.get(day_text, ()))
-            busy.sort()
+            busy = sorted(calendar.get((staff_id, day_text), ()))
             cursor = _minutes_of(availability_row["start_time"])
             if not_before is not None and day_text == first.isoformat():
                 cursor = max(cursor, _minutes_of(not_before))

@@ -523,7 +523,8 @@ async function checkRunResiduals() {
 async function checkPharmacyRun() {
   const sample = require("../../../fixtures/visit_run_reply.json");
   const hc = vm.runInContext("hc", sandbox), before = {...hc};
-  const keys = ["api", "readSheetBrief", "hcPost", "reviewAction", "visitWork", "visitVoiceBorrow", "visitProposals", "visitReceipts", "indexedDB", "caches"];
+  const keys = ["api", "readSheetBrief", "hcPost", "reviewAction", "visitWork", "visitVoiceBorrow", "visitProposals", "visitReceipts",
+    "documentOpener", "openRegisterSearchHit", "setScreen", "indexedDB", "caches"];
   const saved = new Map(keys.map(key => [key, Object.getOwnPropertyDescriptor(sandbox, key)]));
   const uses = require("../runtime").storageUses, count = uses.length;
   const host = document.createElement("div");
@@ -575,6 +576,20 @@ async function checkPharmacyRun() {
     await tap("後工程へ");
     const work = [...host.querySelectorAll(".visit-run-work")].map(node => [node.tagName, content(node)]);
     assert.ok(work.some(([tag, text]) => tag === "button" && /調剤・監査\s*まだ/.test(text)));
+    const step = name => [...host.querySelectorAll(".visit-run-work")].find(node => content(node).trimStart().startsWith(name));
+    const actions = [];
+    sandbox.setScreen = (screen, options) => actions.push([screen, {...options}]);
+    await step("調剤・監査").onclick();
+    assert.deepEqual(actions.pop(), ["pharmacy.dispensing", {patient: 7, visit: 41, order: 12}]);
+    sandbox.setScreen = (screen, options) => actions.push([screen, options.patient, options.section]);
+    sandbox.openRegisterSearchHit = (item, section, context) =>
+      actions.push([item.source, item.patient_id, item.record_id, section, context?.documentsForVisit]);
+    sandbox.documentOpener = () => null;
+    await step("報告書").onclick();
+    assert.deepEqual(actions.pop(), ["patients", 7, "reports"]);
+    sandbox.documentOpener = kind => kind === "pharmacy.visit_report" ? () => {} : null;
+    await step("薬歴").onclick();
+    assert.deepEqual(actions.pop(), ["records", 7, 9, "records", null]);
     assert.match(content(host), /足りない記録/);
     assert.equal(button(host, "実施として記録").disabled, true);
     const form = button(host, "実施として記録").closest("form");
@@ -595,7 +610,33 @@ async function checkPharmacyRun() {
     assert.equal(writes[1].body.expected_episode_version, 5);
     assert.ok(!Object.hasOwn(writes[1].body.values, "status"));
     assert.match(content(host), /実施済み/);
+    await step("報告書").onclick();
+    assert.deepEqual(actions.pop(), ["records", 7, 9, "records", 41]);
     await tap("閉じる");
+    // A report can predate completion, or belong to a visit changed back to planned.
+    // Read the set for that visit even if the office has since disabled new-form creation.
+    hc.meta.documents = {"pharmacy.visit_report": [1]};
+    run = {...sample, followup: sample.followup.map(item => item.kind === "report" ? {...item, ids: [12]} : item)};
+    await open();
+    await tap("処方箋へ");
+    await tap("後工程へ");
+    for (const enabled of [false, true]) {
+      sandbox.documentOpener = () => enabled ? () => {} : null;
+      await step("報告書").onclick();
+      assert.deepEqual(actions.pop(), ["records", 7, 9, "records", 41]);
+    }
+    await tap("閉じる");
+    // Never treat an untyped report number as a document or another visit's record.
+    for (const ids of [[], [9, 10]]) {
+      run = {...sample, followup: sample.followup.map(item => item.kind === "drug_history" ? {...item, ids} :
+        item.kind === "report" ? {...item, ids: [9]} : item)};
+      await open();
+      await tap("処方箋へ");
+      await tap("後工程へ");
+      await step("報告書").onclick();
+      assert.deepEqual(actions.pop(), ["patients", 7, "records"]);
+      await tap("閉じる");
+    }
     run = {...sample, episode: null, accompany: {...sample.accompany, state: "unknown"}};
     await open();
     await tap("出発を記録して次へ");

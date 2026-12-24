@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "ブラウザーで試すときも全体検索から患者を探せます",
+  "summary": "体験版で全体検索のキーワードを入力するとエラーになっていた問題を直しました。登録した架空の患者も検索できます。",
+  "upgrade": "更新後に体験版を開き直してください。入力した内容は再読み込みで消えます。",
+  "details": [
+    "検索語はURLに含めず、タブ内で本番と同じ検索処理に渡します。検索範囲や閲覧権限は変わりません。"
+  ],
+  "refs": [
+    "scripts/development/careboard_demo/browser.py",
+    "scripts/development/careboard_demo/smoke.mjs"
+  ]
+}

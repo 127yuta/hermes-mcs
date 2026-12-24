@@ -127,6 +127,9 @@ function documentEditor(documentId, {patientId, read = params => api("hc/documen
     const current = reads.begin(() => box.isConnected && hc.actor === actor && hc.patient === patientId).current;
     const kept = typingProvision();
     const stillAllowed = suggestion && patientWriteGuard(patientId);
+    const origin = document.activeElement;
+    if (focus && origin?.isConnected && origin !== document.body && !box.contains(origin)) focus = null;
+    const follow = focus && watchActionFocus(origin, {reading: true});
     box.replaceChildren(el("p", "文書を読み込んでいます…", "hc-quiet", {role: "status"}), ...(kept ? [kept] : []));
     let record;
     try {
@@ -137,13 +140,17 @@ function documentEditor(documentId, {patientId, read = params => api("hc/documen
       if (current()) box.replaceChildren(readProblem("文書を読み込めませんでした。", error,
         () => load({focus, suggestion: stillAllowed?.() ? suggestion : null})), ...(kept ? [kept] : []));
       return;
+    } finally {
+      if (follow && !follow()) focus = null;
     }
     draw(record, focus, {kept, suggestion: stillAllowed?.() ? suggestion : null});
+    return record;
   }
   // After a save or an operation the whole editor is drawn again; the list is told the document changed.
   const changed = options => {
-    onChanged?.();
-    return load(options);
+    const reading = load(options);
+    onChanged?.({documentId, reading});
+    return reading;
   };
   function draw(record, focus, {kept, suggestion}) {
     const parts = documentEditorParts(record, {load: changed, onChanged, kept, suggestion,
@@ -157,6 +164,12 @@ function documentEditor(documentId, {patientId, read = params => api("hc/documen
     if (actor === hc.actor) return;
     if (!preserveEditors(box, () => load(), "文書")) load();
   };
+  // A batch can confirm the same paper from beside this editor. Never erase new input during that request.
+  box.refreshConfirmed = () => {
+    if (!here()) return;
+    if (!hasEditors(box.querySelector(".document-form"))) return load();
+    box.querySelector(".document-notice").textContent = "書面は確定済みです。確定中に入力した内容は保存されていません。書き留めてから書面を開き直してください。";
+  };
   load();
   return box;
 }
@@ -169,7 +182,7 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, readFre
   const facts = [[`患者`, `${patient}（ID ${record.patient_id}）`]];
   const recipient = record.header?.recipient;
   if (recipient) facts.push(["宛先", documentRecipientText(recipient)]);
-  if (record.visit_id) facts.push(["訪問", `訪問記録 ${record.visit_id}`]);
+  if (record.visit_id) facts.push(["訪問", `訪問番号 ${record.visit_id}`]);
   if (record.period) facts.push(["期間", `${record.period[0]} 〜 ${record.period[1]}`]);
   const stage = el("strong", documentStage(record), draft || record.status === "discarded" ? "hc-caution" : "hc-quiet");
   const head = el("header", null, "document-head", heading, stage, kv(facts));

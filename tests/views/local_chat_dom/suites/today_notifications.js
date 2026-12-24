@@ -394,6 +394,58 @@ async function checkSummaryScreen() {
     assert.equal(searchBox.querySelectorAll(".search-hit").length, 0);
   } finally {sandbox.openMcs = realOpen; sandbox.openLinkedMessage = realMessage; delete sandbox.searchAnswer;}
 }
+async function checkSummaryRequests() {
+  const previous = {api: sandbox.api, AbortController: sandbox.AbortController};
+  const run = code => vm.runInContext(code, sandbox);
+  const panel = document.getElementById("panel-view"), pending = [];
+  const select = text => button(panel, text).onclick();
+  try {
+    sandbox.AbortController = AbortController;
+    sandbox.api = (kind, query, options) => new Promise((resolve, reject) => {
+      pending.push({kind, query, signal: options?.signal, resolve, reject});
+    });
+    const first = run("showSummaries()");
+    select("横断新着集計");
+    select("7日");
+    select("7日");
+    select("再集計");
+    assert.deepEqual(pending.map(r => [r.kind, r.query.days]), [["summaries", undefined], ["digest", 1], ["digest", 7]]);
+    assert.equal(pending[1].signal.aborted, true);
+    assert.equal(pending[2].signal.aborted, false);
+    assert.equal(button(panel, "再集計").getAttribute("aria-disabled"), "true");
+    const reply = text => ({parts: {containers: [{type: "heading", text}]}});
+    pending[2].resolve(reply("最新の合成集計"));
+    pending[1].resolve(reply("遅れた合成集計"));
+    await tick();
+    assert.match(content(panel), /最新の合成集計/);
+    assert.doesNotMatch(content(panel), /遅れた合成集計/);
+    assert.equal(button(panel, "再集計").getAttribute("aria-busy"), null);
+    select("7日");
+    assert.equal(pending.length, 3, "selecting the same day range keeps its answer");
+    select("再集計");
+    pending[3].reject(new Error("合成 集計失敗"));
+    await tick();
+    select("もう一度読み込む");
+    assert.equal(pending[4].query.days, 7);
+    select("薬剤辞書検索");
+    const search = name => {
+      const section = find(panel, node => node.className.split(" ").includes(name));
+      section.querySelector("input").value = "合成";
+      section.querySelector("form").onsubmit({preventDefault() {}});
+    };
+    search("summary-drug-search");
+    select("全体検索");
+    search("care-search");
+    assert.deepEqual(pending.slice(4).map(r => r.kind), ["digest", "drug-search", "search-all"]);
+    run("hcTurn()");
+    for (const item of pending) assert.equal(item.signal?.aborted, true, item.kind);
+    for (const item of pending) item.resolve({items: [], next_cursor: null});
+    await first;
+    await tick();
+    assert.doesNotMatch(content(panel), /に失敗しました|読み込めませんでした/);
+  } finally {Object.assign(sandbox, previous);}
+}
+
 async function checkCareSearch() {
   const run = code => vm.runInContext(code, sandbox);
   const previous = {api: sandbox.api, workspaceFetch: sandbox.workspaceFetch, setScreen: sandbox.setScreen,
@@ -1500,6 +1552,7 @@ module.exports = [
   direct(checkDirectPatientTargets),
   direct(checkNotificationLinks),
   direct(checkSummaryScreen),
+  direct(checkSummaryRequests),
   direct(checkCareSearch),
   direct(checkCareThreadSearch),
   direct(checkModuleSearchKinds),

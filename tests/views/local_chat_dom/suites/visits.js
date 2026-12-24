@@ -993,6 +993,46 @@ async function checkVisitActualTimesDisplay() {
     });
   } finally {restore();}
 }
+async function checkVisitTargetReads() {
+  const run = code => vm.runInContext(code, sandbox);
+  const hc = run("hc"), before = {...hc}, api = sandbox.api, focus = document.activeElement;
+  const patient = {patient_id: 4, name: "合成 太郎", status: "active"};
+  const date = "2026-12-17", reads = [];
+  const visit = {visit_id: 30, patient_id: 4, visit_date: date, start_time: "09:00", kind: "core.other",
+    status: "planned", staff_id: 2, version: 1, note: ""};
+  const page = {items: [visit], more: false, next_visit: null};
+  const open = async target => {
+    await run("showHcPatient")(4, "visits", target);
+    await hc.page.querySelector(".card").registerReady;
+    return hc.page.querySelector(".hc-toggle");
+  };
+  try {
+    visitTimesSetup(run);
+    Object.assign(hc, {mode: "patients", patientView: "unified", scope: "mine", scopeResolved: {patients: [4], projects: []}});
+    sandbox.api = async (route, params) => {
+      if (route === "hc/patient" || route === "hc/visits") reads.push([route, {...params}]);
+      if (route === "hc/patient") return params.visits === "1"
+        ? {patient, register: {visits: {params: {patient: "4"}, data: page}}} : {patient};
+      return route === "hc/visits" ? page : {items: []};
+    };
+    for (const target of [undefined, {date}]) {
+      assert.equal((await open(target)).getAttribute("aria-expanded"), "false");
+      assert.deepEqual(reads.splice(0), [["hc/patient", {patient: 4, visits: "1"}]], "reuse the ordinary history page");
+    }
+    assert.equal((await open({visit: 30, date})).getAttribute("aria-expanded"), "true");
+    assert.deepEqual(reads.splice(0), [["hc/patient", {patient: 4}], ["hc/visits", {patient: 4, on: date}]]);
+    await button(hc.page.querySelector(".visit-history-filter"), "すべて").onclick();
+    assert.deepEqual(reads.splice(0), [["hc/visits", {patient: 4, on: ""}]], "clearing the day reads the complete list");
+    await run("showHcPatient")(5, "visits", {visit: 30, date});
+    assert.deepEqual(reads, [], "a shortcut cannot read a patient outside the chosen scope");
+  } finally {
+    run("stopPatientReads()");
+    sandbox.api = api;
+    Object.assign(hc, before);
+    document.activeElement = focus;
+  }
+}
+
 // Two rows that carry the same visit ID (never expected) land on the first, not the last.
 async function checkVisitTargetFirstRow() {
   const run = code => vm.runInContext(code, sandbox);
@@ -2800,6 +2840,80 @@ async function checkSuggestionKeepsInputsWhileAway() {
   });
 }
 
+async function checkConferenceFields() {
+  const home = vm.runInContext("hc", sandbox), before = {...home}, focused = document.activeElement;
+  const saved = {readPatientRows: sandbox.readPatientRows, recordActions: sandbox.recordActions};
+  try {
+    Object.assign(home, {actor: 1, scope: "all", staff: [1, 2].map(staff_id => ({staff_id, name: "合成" + staff_id, active: true})),
+      meta: {meeting_kinds: {"core.care_team_meeting": "サービス担当者会議"}}});
+    sandbox.readPatientRows = async () => [{patient_id: 5, name: "合成 花子", status: "active"}];
+    const submitted = [];
+    sandbox.recordActions = (...args) => ({...saved.recordActions(...args), submit: draft => submitted.push(draft)});
+    const form = sandbox.scheduleConference("2026-12-28", 1, () => {});
+    form.open = true;
+    await form.ontoggle();
+    form.fillSlot([1, 2], "09:00", "09:30");
+    const confirm = button(form, "会議の予定を確認");
+    const patient = form.querySelectorAll("select")[1], inputs = form.querySelectorAll("input");
+    const [start, end] = inputs.filter(input => input.type === "time");
+    const attendees = inputs.filter(input => input.name === "attendee");
+    const beforeTrip = form.querySelector('[name="travel_before"]'), afterTrip = form.querySelector('[name="travel_after"]');
+    for (const field of [beforeTrip, afterTrip]) field.reportValidity = () => true;
+    const issues = () => form.querySelector(".form-problems");
+    const edit = (field, value) => {
+      if (typeof value === "boolean") field.checked = value;
+      else field.value = value;
+      field.dispatchEvent(new StubEvent("input", {bubbles: true}));
+    };
+    confirm.onclick();
+    assert.equal(patient.getAttribute("aria-invalid"), "true");
+    assert.equal(issues().querySelectorAll("button").length, 1);
+    issues().querySelector("button").onclick();
+    assert.equal(document.activeElement, patient);
+    const search = inputs.find(input => input.type === "search");
+    edit(search, "該当なし"); search.oninput();
+    assert.equal(patient.disabled, true);
+    assert.equal(patient.getAttribute("aria-invalid"), "true");
+    issues().querySelector("button").onclick();
+    assert.equal(document.activeElement, search);
+    edit(search, "合成"); search.oninput();
+    assert.equal(patient.getAttribute("aria-invalid"), "true");
+    edit(patient, "5");
+    assert.ok(issues().hidden);
+    edit(start, ""); edit(end, "");
+    confirm.onclick();
+    edit(start, "09:00");
+    assert.equal(end.getAttribute("aria-invalid"), "true");
+    assert.equal(issues().querySelectorAll("button").length, 1);
+    edit(end, "08:45");
+    for (const box of attendees) edit(box, false);
+    confirm.onclick();
+    assert.equal(issues().querySelectorAll("button").length, 2);
+    assert.equal(end.getAttribute("aria-invalid"), "true");
+    edit(attendees[1], true);
+    edit(start, "08:15");
+    assert.ok(issues().hidden);
+    edit(beforeTrip, "496");
+    edit(afterTrip, "916");
+    confirm.onclick();
+    assert.equal(submitted.length, 0);
+    for (const field of [beforeTrip, afterTrip]) assert.equal(field.getAttribute("aria-invalid"), "true");
+    edit(start, "08:14"); edit(end, "08:46");
+    assert.equal(issues().querySelectorAll("button").length, 2);
+    edit(start, "08:15"); edit(end, "08:45");
+    edit(beforeTrip, "495");
+    edit(afterTrip, "915");
+    confirm.onclick();
+    assert.equal(submitted.length, 1);
+    const {patient: id, values} = submitted[0].body;
+    assert.deepEqual([id, values.start_time, values.end_time, ...values.staff_ids], [5, "08:15", "08:45", 2]);
+    assert.equal(submitted[0].review.accept, "会議を登録");
+    assert.equal(form.dataset.unsaved, "true");
+    submitted[0].clearDraft();
+    assert.equal(form.dataset.unsaved, undefined);
+  } finally {Object.assign(home, before); Object.assign(sandbox, saved); document.activeElement = focused;}
+}
+
 async function checkPatientPickerFailure() {
   const home = vm.runInContext("hc", sandbox), before = {...home}, saved = sandbox.readPatientRows, focused = document.activeElement;
   let fail = true;
@@ -2949,6 +3063,7 @@ module.exports = [
   whenPharmacy(collected("checkClaimHint", checkClaimHint)),
   direct(checkDayScheduleAndOutput),
   direct(checkDayAvailability),
+  direct(checkConferenceFields),
   direct(checkHistoryPages),
   direct(checkPatientVisitReview),
   direct(checkPatientLabels),
@@ -2958,6 +3073,7 @@ module.exports = [
   collected("V-3p checkPharmacyVisitActualTimes", checkPharmacyVisitActualTimes),
   whenPharmacy(collected("訪問の目的と申し送り、印の読取り失敗", checkVisitPurposeHistory)),
   collected("V-4 checkVisitActualTimesDisplay", checkVisitActualTimesDisplay),
+  direct(checkVisitTargetReads),
   collected("A2-13d checkVisitTargetFirstRow", checkVisitTargetFirstRow),
   collected("checkFirstOperatorKeepsInput", checkFirstOperatorKeepsInput),
 ];

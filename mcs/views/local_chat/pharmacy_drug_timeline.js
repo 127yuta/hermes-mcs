@@ -758,8 +758,8 @@ function dtCompare(view) {
   draw();
   return box;
 }
-// 「同じ薬の続き」: a pharmacist joins two drugs the timeline keeps apart; candidates are the other rows on screen,
-// in the order the timeline shows them, never ranked or suggested.
+// 「同じ薬の続き」: candidates need an actual prescription on screen, in display order.
+// A gap alone names no course to select.
 // One press at a time: a second press while the review or the save is open does nothing.
 async function dtBusy(button, work) {
   if (button.getAttribute("aria-busy") === "true") return;
@@ -778,7 +778,7 @@ function dtMemberNames(view, row) {
   return (row.members || [row.key]).map(key => names.get(key) || key.replace(/^(code:[^:]*:|name:)/, ""));
 }
 function dtLinkAction(view, row, item) {
-  const others = view.data.rows.filter(other => other.key !== row.key);
+  const others = view.data.rows.filter(other => other.key !== row.key && other.items.length);
   if (!others.length || item.temporary) return [];
   if (!dtCanLink()) return [el("p", "同じ薬の続きとして結ぶ操作は、薬剤師が常駐ログインして行います。", "hc-quiet")];
   const button = el("button", "同じ薬の続きとして結ぶ", "button");
@@ -870,8 +870,9 @@ function dtNotes(view) {
 }
 function dtBody(view, reload) {
   const {data} = view;
-  if (!data.rows.length) {
-    const nodes = [...dtNotes(view), el("p", data.has_history ? "この期間に処方の記録は見つかりません。" : "処方の記録はまだありません。", "hc-quiet")];
+  const nodes = dtNotes(view);
+  if (!data.rows.some(row => row.items.length)) {
+    nodes.push(el("p", data.has_history ? "この期間に処方の記録は見つかりません。" : "処方の記録はまだありません。", "hc-quiet"));
     if (data.earlier_on) {
       const back = el("button", `前の記録（${dayOf(data.earlier_on).getUTCFullYear()}年${dayOf(data.earlier_on).getUTCMonth() + 1}月）を見る`, "text-button");
       back.type = "button";
@@ -880,7 +881,7 @@ function dtBody(view, reload) {
     }
     // Joins whose drugs left every prescription stay listed, so they can still be removed; the visits, inquiries
     // and dispensing changes of the window are listed as on paper, with what could not be read.
-    return [...nodes, ...dtLinks(view), dtEvents(view)];
+    if (!data.rows.length) return [...nodes, ...dtLinks(view), dtEvents(view)];
   }
   const detail = dtDetail(view);
   const grid = dtGrid(view);
@@ -889,7 +890,7 @@ function dtBody(view, reload) {
     ["changes", "変化のあった回", [dtChanges(view)]],
     ["compare", "回ごとに比べる", [dtCompare(view)]],
   ], "timeline", {label: "年表の表示"});
-  return [...dtNotes(view), panels.node];
+  return [...nodes, panels.node];
 }
 function drugTimeline(patientId, current, readPart = api) {
   const body = el("div", null, "dt-body");

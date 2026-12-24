@@ -22,6 +22,7 @@ _SELECT = """SELECT o.*, p.name AS patient_name, e.visit_id, r.issued_on,
   FROM pharmacy_dispensing_orders o JOIN patients p USING(patient_id)
   JOIN pharmacy_prescriptions r ON r.prescription_id=o.prescription_id AND r.patient_id=o.patient_id
   LEFT JOIN pharmacy_visit_episodes e ON e.episode_id=o.episode_id"""
+_BOARD_ORDER = " ORDER BY o.priority='urgent' DESC,o.priority='high' DESC,o.due_on IS NULL,o.due_on,o.order_id"
 
 
 def content_digest(rx):
@@ -61,6 +62,17 @@ def _summaries(db, rows):
 
 def board(db, params, ctx):
     clause, values = homecare_links.scope_clause(db, ctx.allowed, "o.patient_id")
+    # A prescription link can point outside this page or to a completed order. Resolve the same
+    # first non-cancelled order as the active lookup, without reading all its lines a second time.
+    focus = {}
+    if "focus_patient" in params or "focus_prescription" in params:
+        patient = record_id(params.get("focus_patient"))
+        homecare_links.require_patient_scope(db, patient, ctx.allowed)
+        prescription = record_id(params.get("focus_prescription"))
+        row = db.execute("SELECT o.order_id FROM pharmacy_dispensing_orders o WHERE o.patient_id=? "
+                         "AND o.prescription_id=? AND o.status<>'cancelled'" + clause + _BOARD_ORDER + " LIMIT 1",
+                         (patient, prescription, *values)).fetchone()
+        focus["focus_order_id"] = row["order_id"] if row else None
     ongoing = params.get("status") == "open"
     if ongoing:
         clause += " AND (o.status='open' OR (o.status='ready' AND r.version>o.content_version))"
@@ -79,8 +91,7 @@ def board(db, params, ctx):
         clause += " AND o.status!='cancelled'"
 
     def fetch(limit, offset):
-        query = (_SELECT + " WHERE 1" + clause +
-                 " ORDER BY o.priority='urgent' DESC,o.priority='high' DESC,o.due_on IS NULL,o.due_on,o.order_id")
+        query = _SELECT + " WHERE 1" + clause + _BOARD_ORDER
         if not ongoing:
             return _summaries(db, db.execute(query + " LIMIT ? OFFSET ?", (*values, limit, offset)))
         # A newer version can be a period confirmation alone. Count only visible rows toward offset and more.
@@ -97,7 +108,7 @@ def board(db, params, ctx):
                 if len(result) == limit:
                     return result
         return result
-    return page(fetch, params, size=50)
+    return {**page(fetch, params, size=50), **focus}
 
 
 def by_visits(db, params, ctx):

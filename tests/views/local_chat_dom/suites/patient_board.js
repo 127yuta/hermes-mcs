@@ -1,7 +1,7 @@
 "use strict";
 // Office system, the patient directory and board, the ledger timeline and the patient's tabs.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {document, sandbox, content, find, button, tick, settle} = require("../runtime");
+const {document, sandbox, content, find, button, tick, settle, listeners} = require("../runtime");
 const {direct} = require("../registry");
 
 async function checkOfficeSystem() {
@@ -12,7 +12,7 @@ async function checkOfficeSystem() {
   assert.doesNotMatch(content(run('officePage("outputs")')), /統計/);
   run('hc.officeWide = true');
   // The ledger, MCS and period report remain independently accessible from the office statistics screen.
-  let mcsState = "module", ledgerReads = 0;
+  let mcsState = "module", ledgerReads = 0, mcsReads = 0;
   sandbox.api = async kind => {
     if (kind === "hc/stats") ledgerReads++;
     if (kind === "hc/stats") return {
@@ -26,6 +26,8 @@ async function checkOfficeSystem() {
       outputs: {schedules_issued_month: 2, handovers_month: 1, issued_without_handover: 0},
       notices: {open: 4, high: 1, acked: 2}};
     if (kind === "ops/statistics") {
+      mcsReads++;
+      if (mcsState === "denied") throw Object.assign(new Error("合成の拒否"), {status: 403});
       if (mcsState === "failure") throw new Error("合成の読取失敗");
       const partial = mcsState === "module" ? {unavailable_modules: [{module: "synthetic", label: "合成事業所"}]} : {};
       return {snapshot: {generated_at: 1793491200}, counts: {...partial, open: 12, overdue: 0, median: null, p90: 150, concentrated: 0.325, capture_median: 17, stamp_received: 23},
@@ -35,6 +37,14 @@ async function checkOfficeSystem() {
     throw new Error(`unexpected ${kind}`);
   };
   await vm.runInContext('showOffice({section: "stats"})', sandbox);
+  assert.deepEqual([ledgerReads, mcsReads], [1, 0]);
+  const statButtons = document.getElementById("panel-view").querySelector(".stats-nav").querySelectorAll("button");
+  const pending = statButtons[1].onclick();
+  statButtons[0].onclick();
+  await statButtons[1].onclick();
+  await pending;
+  assert.deepEqual([ledgerReads, mcsReads], [1, 1]);
+  await statButtons[0].onclick();
   run("hc").officeWide = previousWide;
   const stats = content(document.getElementById("panel-view"));
   for (const label of ["訪問の数", "今日", "今週", "今月", "今日の時刻未定　1件", "職員の負荷", "患者と登録状況",
@@ -92,6 +102,7 @@ async function checkOfficeSystem() {
   assert.equal(document.activeElement.value, chosen);
   assert.equal(ledgerReads, 1);
   statsPage.querySelector(".stats-nav").querySelectorAll("button")[0].onclick();
+  assert.deepEqual([ledgerReads, mcsReads], [1, 4]);
   const blank = content(vm.runInContext("el('div', null, '', ...overviewCards({}))", sandbox));
   assert.match(blank, /未取得/);
   assert.doesNotMatch(blank, /(?:^|\D)0[件人]|すべての終了/);
@@ -101,6 +112,24 @@ async function checkOfficeSystem() {
   assert.doesNotMatch(stats, /1\.75回/);
   // The period report panel is part of the same screen.
   assert.match(stats, /期間比較・月報・CSV/);
+  // Reopening the saved MCS tab must leave the ledger alone. Lose access during a partial-result retry.
+  run("hc").statsView = 1;
+  mcsState = "module";
+  await sandbox.showStats();
+  const restored = document.getElementById("panel-view").querySelector(".chat-statistics");
+  assert.equal(restored.hidden, false);
+  assert.deepEqual([ledgerReads, mcsReads], [1, 5]);
+  mcsState = "denied";
+  await restored.querySelector(".read-problem").querySelector("button").onclick();
+  assert.match(content(restored), /現在の接続では表示できません/);
+  assert.equal(restored.querySelector("table"), null);
+  assert.equal(restored.querySelector(".read-problem").querySelector("button"), null);
+  run("hc").statsView = 0;
+  sandbox.api = async () => {throw Object.assign(new Error("合成の拒否"), {status: 403});};
+  await sandbox.showOfficeSystem();
+  const denied = document.getElementById("panel-view").querySelector(".read-problem");
+  assert.match(content(denied), /現在の接続ではシステムの状態を表示できません/);
+  assert.equal(denied.querySelector("button"), null);
   sandbox.api = async kind => {
     assert.equal(kind, "ops/system.status");
     return {snapshot: {generated_at: 1793491200}, patients: {total: 3, not_complete: 1},
@@ -688,6 +717,120 @@ async function checkPatientDirectory() {
   run('hc.mode = "patients"; hc.patientView = "unified"');
   search.value = "";
 }
+async function checkDirectPatientDirectory() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const hc = run("hc"), shell = run("shell"), before = {...hc}, previous = {api: sandbox.api, drawPatientData: sandbox.drawPatientData,
+    notifEnabled: sandbox.notifEnabled, openQuickMessageDialog: sandbox.openQuickMessageDialog, openQuickTaskDialog: sandbox.openQuickTaskDialog};
+  const patient = {patient_id: 1, project_id: 101, name: "合成 一", link_kind: "patient_room", mcs_state: "in_scope"};
+  const direct = () => run('setScreen("patients", {patient: 1, tab: "edit", section: "records"})');
+  let lists = 0, details = 0, finish, failDirectory;
+  try {
+    Object.assign(hc, {enabled: true, scope: "all", mode: "visits", people: [{patient_id: 2, name: "合成 二"}]});
+    sandbox.api = async (kind, args) => {
+      if (kind === "people") {
+        lists++;
+        return new Promise((resolve, reject) => {
+          finish = () => resolve({items: [patient]});
+          failDirectory = () => reject(new Error("合成の読み込み失敗"));
+        });
+      }
+      if (kind === "hc/patient" && args.patient === 1 && args.register === "1") details++;
+      else assert.equal(kind, "hc/sheet-timeline");
+      return {patient};
+    };
+    sandbox.drawPatientData = ({patient}) => {hc.patientIdentity = patient;};
+    const first = direct();
+    await settle();
+    assert.equal(details, 1);
+    assert.equal(lists, 0, "an explicit register target does not need the entire directory");
+    await first;
+    assert.equal(hc.people.length, 0, "a previous operator's rows cannot be used");
+    assert.equal(run("ledgerPatient(1)").name, patient.name);
+    const prior = document.activeElement;
+    let opened = 0;
+    const show = () => run("showHcPatient")(1, "edit", "reports", () => {opened++;});
+    const wheels = () => listeners.wheel?.length || 0;
+    const count = wheels();
+    const moved = show();
+    byId("open-search-all").focus();
+    await moved;
+    assert.equal(opened, 0, "a slow register must not interrupt another action");
+    const scrolled = show();
+    for (const handler of [...(listeners.wheel || [])]) handler({type: "wheel", target: document.body});
+    await scrolled;
+    assert.equal(opened, 0, "scrolling before the section arrives cancels the jump");
+    document.activeElement = prior;
+    await show();
+    assert.equal(opened, 1);
+    assert.equal(wheels(), count, "release input listeners after each read");
+    shell.openList(true);
+    assert.equal(lists, 1);
+    shell.openList(false); shell.openList(true);
+    const search = byId("patient-search");
+    search.focus();
+    finish(); await settle();
+    assert.equal(lists, 1, "opening during the read shares it");
+    assert.equal(document.activeElement, search);
+    assert.equal(hc.people[0].patient_id, 1);
+    shell.openList(false); shell.openList(true);
+    assert.equal(lists, 1, "a loaded list is kept");
+    shell.openList(false);
+    await direct();
+    assert.equal(lists, 1);
+    const posts = run('showHcPatient(1, "timeline")');
+    assert.equal(lists, 2, "post actions need the current directory links");
+    await posts;
+    const presets = [];
+    sandbox.notifEnabled = () => true;
+    sandbox.openQuickMessageDialog = options => presets.push(["message", options.suggestedPatientId]);
+    sandbox.openQuickTaskDialog = options => presets.push(["task", options.suggestedPatientId]);
+    const actions = sandbox.postCollabButtons({project_id: 101, message_id: 1}, null);
+    document.body.append(actions);
+    const [message, task] = actions.querySelectorAll("button");
+    const pending = task.onclick();
+    await task.onclick();
+    assert.deepEqual(presets, [], "the post is readable before the link is ready, but must not lose the patient");
+    assert.match(content(actions), /患者を照合中/);
+    finish(); await pending; await settle();
+    assert.deepEqual(presets, [["task", 1]]);
+    assert.doesNotMatch(content(actions), /患者を照合中/);
+    await message.onclick();
+    assert.deepEqual(presets[1], ["message", 1]);
+    assert.equal(run("postLedgerPatient(101)"), 1);
+    await direct();
+    const refresh = run("loadHcPatients()");
+    assert.equal(lists, 3);
+    shell.openList(true);
+    assert.equal(lists, 3, "an explicit search or refresh takes over");
+    const stale = message.onclick();
+    await direct();
+    finish(); await refresh; await stale;
+    assert.equal(presets.length, 2, "never open a composer after leaving the post");
+    assert.equal(hc.people.length, 0, "a late response from the previous screen is ignored");
+    const failedRead = run("loadHcPatients()");
+    const manual = task.onclick();
+    failDirectory(); await failedRead; await manual;
+    assert.deepEqual(presets[2], ["task", null], "a failed lookup may never use an old suggestion");
+    const switchRead = run("loadHcPatients()");
+    const switched = message.onclick();
+    const actor = hc.actor;
+    hc.actor = 949;
+    finish(); await switchRead; await switched;
+    assert.equal(presets.length, 3, "do not open the previous operator's composer");
+    hc.actor = actor;
+    actions.remove();
+    const directory = run('setScreen("patients", {directory: true})');
+    assert.equal(lists, 6, "the directory itself still loads immediately");
+    finish(); await directory;
+    assert.equal(hc.people[0].patient_id, 1);
+  } finally {
+    finish?.();
+    shell.openList(false);
+    Object.assign(sandbox, previous);
+    Object.assign(hc, before);
+  }
+}
+
 async function checkPatientBoard() {
   const run = code => vm.runInContext(code, sandbox), panel = document.getElementById("panel-view");
   const day = "2026-11-03", otherDay = "2026-11-04";
@@ -1409,6 +1552,7 @@ async function checkModulePatientTab() {
 module.exports = [
   direct(checkOfficeSystem),
   direct(checkPatientDirectory),
+  direct(checkDirectPatientDirectory),
   direct(checkPatientBoard),
   direct(checkLedgerTimeline),
   direct(checkPatientChannel),

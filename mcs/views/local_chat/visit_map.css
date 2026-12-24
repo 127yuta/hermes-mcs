@@ -130,6 +130,7 @@
 .visit-map-panel .route-form > label { flex: 1 1 12rem; max-width: 24rem; }
 .map-times .map-pair { grid-template-columns: repeat(auto-fit, minmax(min(9rem, 100%), 1fr)); margin-block: 8px; }
 .map-times > summary, .route-order-box > summary { font-size: var(--fs); }
+.map-times .route-time-summary:not(:empty) { display: inline-block; margin-inline-start: 8px; font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
 .route-order { display: grid; gap: 6px; margin-block: 8px; }
 .map-order-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; border-top: 1px solid var(--line); padding-block: 8px; }
 .map-order-row > span { flex: 1 1 10rem; }
@@ -247,7 +248,11 @@
 .suggest-urgent .map-tools, .suggest-confirm, .suggest-candidates h4 { padding-block: 8px; }
 .suggest-activity .map-tools, .day-conference .map-tools, .day-conference .hc-checks { margin-block: 8px; }
 .day-conference .hc-field { min-width: 0; }
-.day-conference select, .day-conference input:not([type=checkbox]) { min-height: 40px; max-width: 100%; }
+.day-conference .conference-patient > label { flex-basis: 16rem; }
+.day-conference .map-tools > label:has(input:is([type=time], [type=number])) { flex-basis: 8rem; }
+.day-conference select, .day-conference input:not([type=checkbox]) { min-height: 44px; max-width: 100%; }
+.day-conference .form-problems { scroll-margin-block-start: max(92px, 6rem); }
+.day-conference .form-problems .text-button { min-height: 44px; }
 .suggest-activity .map-buttons { margin-top: 8px; }
 .suggest-activities:empty { display: none; }
 .suggest-selection, .suggest-new {

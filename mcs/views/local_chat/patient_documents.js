@@ -60,37 +60,53 @@ function patientDocuments(patientId, {visitId = null, read = api, covered = () =
   const bundle = el("div", null, "document-bundle");
   const owner = {generation: 0}, reads = sectionRuntime(owner, "generation");
   const empty = visitId ? "この訪問の文書はまだありません。" : "この患者の文書はまだありません。";
-  let shown = null;
+  let shown = null, selection = 0;
   const valid = () => box.isConnected && hc.patient === patientId;
+  const toggle = id => list.querySelector(`button[data-document="${id}"]`);
   function open(documentId, button) {
+    const intent = ++selection;
     leaveEditors(detail, () => {
-      const closing = shown === documentId;
+      const previous = shown, closing = previous === documentId;
       shown = closing ? null : documentId;
-      for (const other of list.querySelectorAll("button[aria-expanded]")) {
-        other.setAttribute("aria-expanded", String(Number(other.dataset.document) === shown));
-      }
+      if (previous) toggle(previous)?.syncExpanded();
+      if (shown) toggle(shown)?.syncExpanded();
       // A save or an operation in the editor reads the list again, so its stage and the bundle follow.
       detail.dataset.editingDocument = closing ? "" : String(documentId);
-      detail.replaceChildren(...(closing ? [] : [documentEditor(documentId, {patientId, onChanged: moved})]));
-      if (closing) button?.focus();
-    }).catch(fail);
+      if (closing) {
+        detail.replaceChildren();
+        button?.focus();
+        return;
+      }
+      const back = el("button", `文書 ${documentId} の行に戻る`, "text-button", {type: "button", onclick: () =>
+        focusRegisterSection(box, toggle(documentId) || list)});
+      detail.replaceChildren(back, documentEditor(documentId, {patientId, onChanged: moved}));
+      if (button) focusRegisterSection(box, detail);
+    }, {current: () => intent === selection && valid() && Boolean(toggle(documentId))}).catch(fail);
   }
   function row(item, organizations) {
-    const button = el("button", "開く", "text-button", {type: "button", "aria-expanded": String(item.document_id === shown),
-      "aria-label": `${documentTitle(item)}（文書 ${item.document_id}）を開く`, "data-document": String(item.document_id)});
+    const button = el("button", null, "text-button", {type: "button", "data-document": String(item.document_id)});
+    button.syncExpanded = () => {
+      const expanded = item.document_id === shown;
+      button.textContent = expanded ? "閉じる" : "開く";
+      button.setAttribute("aria-expanded", String(expanded));
+      button.setAttribute("aria-label", `${documentTitle(item)}（文書 ${item.document_id}）を${button.textContent}`);
+    };
+    button.syncExpanded();
     button.onclick = () => open(item.document_id, button);
     const tone = EDITABLE_DOCUMENT.includes(item.status) ? "hc-caution" : "hc-quiet";
     const summary = el("div", null, "", el("h4", documentTitle(item)), el("p", documentRowText(item, organizations), tone));
+    summary.openDocument = () => {if (shown !== item.document_id) open(item.document_id, button);};
     return el("li", null, "document-row", {"data-document-id": String(item.document_id)},
       registerRecord(summary, item, "document_id"), button);
   }
-  async function refresh() {
-    const {current} = reads.begin(valid);
+  async function refresh(created = null) {
+    const intent = selection;
+    const {current, signal} = reads.begin(valid);
     status.textContent = "文書を読み込んでいます…";
     let rows, organizations;
     try {
-      const [answer, register] = await Promise.all([read("hc/documents", {patient_id: patientId}),
-        read("hc/organizations", {picker: "1"}).catch(() => null)]);
+      const [answer, register] = await Promise.all([read("hc/documents", {patient_id: patientId}, {signal}),
+        read("hc/organizations", {picker: "1"}, {signal}).catch(() => null)]);
       if (!current()) return;
       if (!Array.isArray(answer?.documents) || answer.documents.some(item => item.patient_id !== patientId)) {
         throw new Error("患者と文書を照合できませんでした。");
@@ -108,14 +124,21 @@ function patientDocuments(patientId, {visitId = null, read = api, covered = () =
     const printable = rows.filter(item => item.confirmed_version > 0 && ["confirmed", "correcting"].includes(item.status));
     bundle.replaceChildren(...(canWriteNonclinical() && printable.length >= 2 && printable.length <= 30 && !printable.every(covered) ?
       [documentBundlePrint(printable, {load: () => refresh()})] : []));
+    // The reader may have returned to a different row while a save was refreshing this list.
+    const selected = list.contains(document.activeElement) && document.activeElement.closest(".document-row")?.dataset.documentId;
     list.replaceChildren(...(rows.length ? rows.map(item => row(item, organizations)) : [el("li", empty, "hc-quiet")]));
+    if (selected) toggle(selected)?.focus({preventScroll: true});
     if (shown != null && !rows.some(item => item.document_id === shown) && !hasEditors(detail)) {
       shown = null;
+      detail.dataset.editingDocument = "";
       detail.replaceChildren();
     }
+    if (created != null && selection === intent && shown !== created && rows.some(item => item.document_id === created)) {
+      open(created);
+    }
   }
-  const moved = () => {onChanged?.(); return refresh();};
-  const made = documentId => moved().then(() => {if (shown !== documentId) open(documentId);});
+  const moved = update => {onChanged?.(update); return refresh();};
+  const made = documentId => {onChanged?.(); return refresh(documentId);};
   const makers = documentMakers(patientId, visitId, made);
   box.append(...(makers ? [makers] : []), status, bundle, list, detail);
   const ready = refresh();
