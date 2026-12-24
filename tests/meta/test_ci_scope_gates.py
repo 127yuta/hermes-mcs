@@ -429,11 +429,11 @@ def test_matrix_slices_and_shards_agree_everywhere(lane, slices, per_slice):
     # the union of the slices is exactly the shards 1..M*P, without overlap
     covered = [i for number in range(1, slices + 1) for i in groups.slice_indexes(number, per_slice)]
     assert covered == list(range(1, slices * per_slice + 1))
-    # and the conftest partition for that total is a disjoint cover of the tests
-    nodeids = [f"tests/f{i % (slices * per_slice + 5)}.py::t{i}" for i in range(200)]
-    assignment, _ = shards.plan(nodeids, slices * per_slice)
-    assert sorted(assignment) == sorted(nodeids)
-    assert set(assignment.values()) == set(range(slices * per_slice))
+    # and the conftest partition for that total gives every file one of those shards
+    files = [f"tests/f{i}.py" for i in range(slices * per_slice + 5)]
+    owners, _ = shards.plan(files, slices * per_slice)
+    assert sorted(owners) == sorted(files)
+    assert {shard for chunks in owners.values() for shard in chunks} == set(range(slices * per_slice))
 
 
 # ---------- markers ----------
