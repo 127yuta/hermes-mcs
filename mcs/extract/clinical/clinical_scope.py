@@ -1222,21 +1222,38 @@ def source_medication_doubts(text, name, *, others=(), period=None):
 def _measurement_owners(body, left, right):
     """Find explicit owners, including dates that interrupt the ordinary owner-to-label pattern."""
     for spans in _owner_spans(body):
-        for pos, _ in spans:
+        for pos, tail in spans:
             if left <= pos < right:
-                yield pos
-    for _, pos, _ in _scope_puncts(body).dated_owners:
+                yield pos, tail
+    for _, pos, tail in _scope_puncts(body).dated_owners:
         if left <= pos < right:
-            yield pos
+            yield pos, tail
 
 
-def vital_evidence_span(body, start, end):
+def vital_evidence_span(body, start, end, *, patient_name=None):
     """Keep sentence context but never quote an adjacent owner's measurement."""
-    stops = _scope_puncts(body).sentences
+    boundaries = _scope_puncts(body)
+    stops = boundaries.sentences
     left = _sentence_start(body, start, stops)
     after = bisect.bisect_left(stops, end)
     right = stops[after] + 1 if after < len(stops) else len(body)
-    owners = sorted(set(_measurement_owners(body, left, right)))
+    # A repeated patient label still shares the date at the head of
+    # the sentence. A new dated measurement starts its own record.
+    dated = {pos for _, pos, _ in boundaries.dated_owners if left <= pos < right}
+    owners = []
+    previous_patient = False
+    previous_end = left
+    for pos, tail in sorted(set(_measurement_owners(body, left, right))):
+        patient = person_scope(body[pos:tail], patient_name) == "patient"
+        # A heading like 「2026/9/20測定で、本人の」 belongs to the
+        # following owner, including when that owner is a relative.
+        header = DATED_MEASUREMENT.search(body, previous_end, pos)
+        if header and not body[header.end():pos].strip(" \t　、,，"):
+            owners.append(header.start())
+        elif not (previous_patient and patient) or pos in dated:
+            owners.append(pos)
+        previous_patient = patient
+        previous_end = tail
     preceding = bisect.bisect_left(owners, start)
     if preceding > 1:
         left = owners[preceding - 1]
@@ -1260,7 +1277,7 @@ def patient_urgency_quotes(body, quotes, *, patient_name=None, default="patient"
             scopes.append("unknown")
             continue
         cuts = sorted({span[0], span[1], *[m.end() for m in _SCOPE_BREAK.finditer(folded, *span)],
-                       *_measurement_owners(folded, *span)})
+                       *[pos for pos, _ in _measurement_owners(folded, *span)]})
         pieces = []
         for left, right in zip(cuts, cuts[1:]):
             if not folded[left:right].strip():

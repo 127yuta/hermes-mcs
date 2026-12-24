@@ -84,6 +84,18 @@ def test_urgent_request_requires_an_independent_or_confirmed_clinical_cue(body, 
     ("本人のSpO2 88%。先ほどのSpO2は誤記です。", "SpO2 88%"),
     ("本人のSpO2 88%、未確認です。", "SpO2 88%"),
     ("本人のＳｐＯ２ ９８％で安定。", "ＳｐＯ２"),
+    ("朝のSpO2 88%は誤記です。夕方のSpO2 88%を実測しました。", "朝のSpO2 88%"),
+    ("朝のSpO2 88%は誤記です。夕方のSpO2 88%を実測しました。", "SpO2 88%"),
+    ("朝のSpO2 88%、夕方のSpO2 88%は両方とも誤記です。", "朝のSpO2 88%"),
+    ("朝のSpO2 88%と、夕方のSpO2 88%は誤記です。", "朝のSpO2 88%"),
+    ("朝のSpO2 88%を実測しました。夕方の記録で先ほどのSpO2が誤記と判明しました。", "朝のSpO2 88%"),
+    ("夕方のSpO2 88%を実測しました。先ほどの数値を訂正します。", "夕方のSpO2 88%"),
+    ("夕方のSpO2 88%を実測しました。先ほどの記録を訂正します。", "夕方のSpO2 88%"),
+    ("夕方のSpO2 88%を実測しました。先ほどの値に誤りがありました。", "夕方のSpO2 88%"),
+    ("朝のSpO2 88%は誤記です。夕方のSpO2 88%を実測しました。体温36℃。先ほどのSpO2は誤記です。", "夕方のSpO2 88%"),
+    ("夕方のSpO2 88%を実測しました。夕方の分を訂正します。", "夕方のSpO2 88%"),
+    ("夕方のSpO2 88%を実測しました。88%は未確認です。", "夕方のSpO2 88%"),
+    ("夕方のSpO2 88%を実測しました。これも誤記です。", "夕方のSpO2 88%"),
 ])
 def test_short_urgency_evidence_does_not_hide_a_retraction(body, quote):
     source = {"patient_name": "合成例甲", "body_text": body, "body_state": "full", "project_type": "patient"}
