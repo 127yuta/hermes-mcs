@@ -406,6 +406,22 @@ def test_a_stored_birth_date_out_of_range_does_not_block_other_edits(db):
     assert error.value.fields == ["birth_date"]
 
 
+def test_the_sex_is_male_female_or_left_unregistered(db):
+    me = first_staff(db)
+    row = patient(db, me["staff_id"])
+    assert row["sex"] is None  # 未登録のまま、どちらかに決め込まない
+    after = records.update(db, "patient", row["patient_id"], {"sex": "female"},
+                           expected_version=1, actor=me["staff_id"], registry=REGISTRY)
+    assert after["sex"] == "female"
+    cleared = records.update(db, "patient", row["patient_id"], {"sex": ""},
+                             expected_version=2, actor=me["staff_id"], registry=REGISTRY)
+    assert cleared["sex"] is None
+    with pytest.raises(records.InvalidFields) as error:
+        records.update(db, "patient", row["patient_id"], {"sex": "other"},
+                       expected_version=3, actor=me["staff_id"], registry=REGISTRY)
+    assert error.value.fields == ["sex"]
+
+
 def test_update_checks_version_merges_fields_and_audits(db):
     me = first_staff(db)
     row = patient(db, me["staff_id"])

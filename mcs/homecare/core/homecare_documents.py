@@ -167,11 +167,13 @@ def _office(db):
 
 
 def header(db, registry, row):
-    """見出しに出す、今の台帳の表示名。患者の氏名と生年月日、事業所の名前と連絡先、提供先の事業所・担当者の名前。
+    """見出しに出す、今の台帳の表示名。患者の氏名・生年月日・性別・住所・電話、事業所の名前と連絡先、
+    提供先の事業所・担当者の名前。性別が未登録なら「未登録」と出し、決め込まない。
 
     種別の作り手が見出しの関数（Drafter.header）を持てば、その値を drafter の下に足す。作り手が無い
     （モジュールが無効な）ときは、その分なしで返す。確定の前と後で同じ値になるよう、文書の行だけから決める。"""
-    patient = db.execute("SELECT name,birth_date FROM patients WHERE patient_id=?", (row["patient_id"],)).fetchone()
+    patient = db.execute("SELECT name,birth_date,sex,postal_code,address,phone FROM patients WHERE patient_id=?",
+                         (row["patient_id"],)).fetchone()
     recipient = None
     if row["recipient_organization_id"] is not None:
         organization = db.execute("SELECT name FROM organizations WHERE organization_id=?",
@@ -180,8 +182,10 @@ def header(db, registry, row):
                              (row["recipient_contact_id"],)).fetchone()
         recipient = {"organization": organization["name"], "contact": contact["name"] if contact else "",
                      "contact_role": contact["role"] if contact else ""}
-    shown = {"patient": {"name": patient["name"], "birth_date": patient["birth_date"] or ""}, "office": _office(db),
-             "recipient": recipient}
+    shown = {"patient": {"name": patient["name"], "birth_date": patient["birth_date"] or "",
+                         "sex": records.SEX_LABELS[patient["sex"]], "postal_code": patient["postal_code"],
+                         "address": patient["address"], "phone": patient["phone"]},
+             "office": _office(db), "recipient": recipient}
     drafter = registry.document_drafters.get(row["kind"])
     own = getattr(drafter, "header", None)
     if own is not None:

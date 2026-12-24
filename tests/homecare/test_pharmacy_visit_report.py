@@ -225,7 +225,8 @@ def test_the_header_names_the_pharmacist_the_care_manager_and_the_note(world):
     world.setting("core.office.name", "合成 薬局")
     _visit, _record, document = drafted(world)
     header = document["header"]
-    assert header["patient"] == {"name": "合成 花子", "birth_date": "1940-01-02"}
+    assert header["patient"] == {"name": "合成 花子", "birth_date": "1940-01-02", "sex": "未登録", "postal_code": "",
+                                 "address": "", "phone": "0"}
     assert header["office"]["name"] == "合成 薬局"
     assert header["drafter"] == {"pharmacist": "合成 薬剤師",
                                  "care_manager": {"organization": "合成 居宅", "contact": "合成 担当"},
