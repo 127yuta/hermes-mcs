@@ -593,7 +593,7 @@ def vital_threshold_flags(vit: dict, body: str | None,
     """Deterministic threshold crossings on validated vitals.
 
     Returns [{key, value, rule, evidence}] — the reading's own body
-    span (±20 chars) as the verbatim quote. A crossing whose reading
+    span (up to 20 chars on either side) as the verbatim quote. A crossing whose reading
     cannot be anchored to its label, is not the patient's current reading
     in its own source clause, or is bound to an unmeasurable marker in that
     clause, does not flag."""
@@ -627,13 +627,15 @@ def vital_threshold_flags(vit: dict, body: str | None,
             continue
         s, e = span
         clause = clinical_scope.source_assertion_span(folded, folded[s:e], anchor=(s, e))
-        text = folded[clause[0]:clause[1]] if clause else ""
-        if _VITAL_UNMEASURED.search(text):
+        # Reproduce the exact historical proof window for a retained answer.
+        left, right = 0, len(body)
+        if not published_v12:
+            left, right = clinical_scope.vital_evidence_span(folded, s, e)
+        if clause and _VITAL_UNMEASURED.search(folded, max(left, clause[0]), min(right, clause[1])):
             continue
         out.append({"key": key, "value": val,
                     "rule": f"{key}_{op}_{limit:g}",
-                    "evidence": body[max(0, s - 20):min(len(body), e + 20)]
-                    .strip()})
+                    "evidence": body[max(left, s - 20):min(right, e + 20)].strip()})
     return out
 
 

@@ -124,6 +124,15 @@ def test_published_threshold_does_not_use_new_registration_or_retraction_rules()
     policy = {"mode": "high", "thresholds": {"spo2_lte": 90}}
     extract_validation.apply_vital_policy(old, "本人のSpO2 88%。先ほどのSpO2は誤りです。", policy, published_v12=True)
     assert old["urgency"] == "high"
+    assert old["urgency_evidence"] == ["本人のSpO2 88%。先ほどのSpO2は誤りです。"]
+
+
+def test_threshold_quote_does_not_include_the_next_dated_owner():
+    body = "本人のＳｐＯ２ ８８％ 妻の２０２６／９／１９測定でＳｐＯ２ ９８％で安定。"
+    out = {"vitals": {"spo2": 88}, "urgency": "routine"}
+    extract_validation.apply_vital_policy(out, body, {"mode": "high", "thresholds": {"spo2_lte": 90}})
+    assert out["urgency"] == "high"
+    assert out["urgency_evidence"] == [out["vital_flags"][0]["evidence"]] == ["本人のＳｐＯ２ ８８％"]
 
 
 @pytest.mark.parametrize("vitals,expected", [

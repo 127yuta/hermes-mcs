@@ -6,8 +6,8 @@ import clinical_dates
 import clinical_labs
 import clinical_medication_text
 import clinical_values
-from clinical_scope import (CONDITION_AFTER_READING, CONDITION_LINK, DATED_MEASUREMENT, FAMILY_PERSON, OTHER_PERSON,
-                            assertion_start, patient_source_scope, source_axes)
+from clinical_scope import (CONDITION_AFTER_READING, CONDITION_LINK, DATED_MEASUREMENT, FAMILY_PERSON,
+                            MEASUREMENT_LINK, OTHER_PERSON, assertion_start, patient_source_scope, source_axes)
 
 _MAX_BODY_BYTES = 20000
 
@@ -57,18 +57,26 @@ _NO_CHANGE = (
     r"|(?:し|いたし|してい)(?:ません|ない)|しておりません)"
     r"(?:です|でした|で(?:ください|下さい))?(?=$|[\s、，,。！!;；]|ので|から|が)")
 _CORRECTION_VERB = rf"訂正(?!{_NO_CHANGE})"
+# Only a completed denial preserves the reading. 「誤りではありませんか」
+# and 「誤りではないかもしれません」 still put it in doubt.
+_DENIED_ERROR = re.compile(r"(?:誤り|誤記)(?:では|じゃ)(?:ない|ありません)(?:です)?(?=$|[、，,。！!;；]|ので|から|が)")
+_READING_ERROR = rf"(?!{_DENIED_ERROR.pattern})(?:誤り|誤記)"
 _REPLACEMENT_START = re.compile(rf"(?:正しくは|実際は|{_CORRECTION_VERB}(?=[\s:：、,，])){_NOT_TRIGGER}[\s:：、,，]*")
 # A verb closing a replacement (37℃に訂正、…) belongs to the preceding
 # value even when the next clause opens with a contact threshold.
 _CHANGE_TO = rf"(?:[ \t　]*+{_WRITTEN_UNIT})?[ \t　]*+[にへと][ \t　]*+"
 _REPLACEMENT_END = re.compile(rf"(?<!\d){_REPLACEMENT_NUMBER.pattern}{_CHANGE_TO}{_CORRECTION_VERB}", re.I)
 _DECLINED_REPLACEMENT = re.compile(rf"(?<=\d){_CHANGE_TO}訂正{_NO_CHANGE}", re.I)
+_UNCONFIRMED_READING = rf"(?:まだ)?(?:未確認|未確定|不明|未実施|{clinical_values._VITAL_UNMEASURED.pattern})"
+_VITAL_RECORD = r"(?:測定値|数値|値|結果|記録|記載|入力|測定)"
+_PAUSED_DOUBT = re.compile(
+    rf"(?<=[、,，])[ \t　]*{_UNCONFIRMED_READING}(?=です|でした|のまま|[、,，。！？!?;；\s]|$)")
 _VITAL_UNCERTAIN_TAIL = re.compile(
     rf"(?:[ \t　]*+{_WRITTEN_UNIT})?[ \t　]*+(?:(?:(?:は|が|も)(?:現在|本日)?|現在|本日)[ \t　]*+)?"
     r"(?:(?:では|じゃ|で)?(?:ありません|ない|なかった|なく|なし)|"
-    r"(?:は|が)?(?:未確認|不明|未測定|未実施)|"
+    rf"(?:の?{_VITAL_RECORD})?(?:は|が|で|と)?{_UNCONFIRMED_READING}|"
     r"(?:かもしれ|の可能性|と推測|と思われ|と推定)|"
-    rf"(?:です|でした)?(?:という|との)?(?:記載|数値|値)?(?:は|が)?(?:誤り|{_CORRECTION_VERB}{_NOT_TRIGGER}|撤回)|"
+    rf"(?:です|でした)?(?:という|との)?(?:記載|数値|値)?(?:は|が)?(?:{_READING_ERROR}|{_CORRECTION_VERB}{_NOT_TRIGGER}|撤回)|"
     r"(?:の)?測定(?:は|を)?(?:していない|していません|せず|しない|予定))", re.I)
 # In '132/80、正しくは120/75に訂正', the explicit replacement already identifies
 # an item. Do not also read its final verb as a retraction of every item in the sentence.
@@ -76,7 +84,7 @@ _SCOPED_CORRECTION = re.compile(
     rf"(?<=\d)((?:\s*{_WRITTEN_UNIT})?(?:\s*[、,])?\s*{_REPLACEMENT_START.pattern}"
     rf"{_REPLACEMENT_NUMBER.pattern}(?:\s*(?:{_WRITTEN_UNIT}|時(?:\d+分)?|:\d{{2}}))?\s*[にへと])訂正", re.I)
 _CORRECTION = re.compile(
-    r"誤り(?!では(?:ない|ありません|なく))|誤記|正しく(?:ない|ありません|なく)|"
+    rf"{_READING_ERROR}|正しく(?:ない|ありません|なく)|"
     r"間違(?!いでは(?:ない|ありません|なく)|って(?:いない|いません))|"
     rf"{_CORRECTION_VERB}{_NOT_TRIGGER}|撤回|取り消|取消|"
     r"(?:数値|値|結果|記録|記載|投稿|件|内容|測定|検査|採血)"
@@ -93,12 +101,13 @@ _CORRECTION_LABELS = {**clinical_values._VITAL_LABELS,
 _WRITTEN_READING = rf"{_REPLACEMENT_NUMBER.pattern}(?:\s*+{_WRITTEN_UNIT})?"
 _VITAL_SUBJECT_TAIL = re.compile(
     rf"(?:数|値|飽和度)?\s*+(?:[はが:]\s*+)?(?:{_WRITTEN_READING}\s*+)?"
-    r"(?:の?(?:測定値|数値|値|結果|記録|記載|入力|測定))?(?:のみ|だけ)?"
+    rf"(?:の?{_VITAL_RECORD})?(?:のみ|だけ)?"
     rf"(?:(?:を|から)\s*+{_WRITTEN_READING}\s*+[にへと]|[はがをのにへ])?", re.I)
 _REFERS_BACK = re.compile(r"先ほど|先程|上記|直前|前述|その(?:数値|値|結果)|この(?:数値|値|結果)|同じ|ではなく")
 _LIMIT_AFTER_LABEL = re.compile(
     r"(?:数|度|値)?\s*+(?:の\s*+)?(?:(?:連絡|報告|受診|通知)の?)?(?:基準値?|閾値|しきい値|目標値)")
 _OTHER_MEASUREMENT = re.compile(rf"(?:{FAMILY_PERSON}|{OTHER_PERSON})の(?:数値|値|結果|記録|測定|検査|採血)")
+_OTHER_VITAL_OWNER = re.compile(rf"(?:^|[ \t　])(?:{FAMILY_PERSON}|{OTHER_PERSON})の[ \t　]*")
 _ADJACENT_UNCERTAIN = re.compile(
     rf"{_MEASUREMENT_DOUBT}|確認(?:中|が必要|します|する)|"
     r"(?:です|ません|ない|でしょう)か(?:$|[、,。！？!?;；\n])"
@@ -107,8 +116,9 @@ _ADJACENT_UNCERTAIN = re.compile(
 _READING_CLAUSE_BREAK = re.compile(
     rf"(?<!昨日)(?<!昨日は)[、，,](?!\s*+(?:まだ|やはり)?"
     rf"(?:{_ADJACENT_UNCERTAIN.pattern}|{_CORRECTION.pattern}|{_VALUE_CORRECTION.pattern}))")
-_READING_TODAY = re.compile(r"(?:本日|今日)(?:は|の|に)?[ \t　]*+[、，,]?[ \t　]*+")
-_READING_YESTERDAY = re.compile(r"昨日(?:は|の|に)?[ \t　]*+[、，,]?[ \t　]*+")
+_READING_DAY_LINK = rf"(?:は|の|に)?[ \t　]*+[、，,]?[ \t　]*+(?:{MEASUREMENT_LINK}(?:は|の)?[ \t　]*+)?"
+_READING_TODAY = re.compile(rf"(?:本日|今日){_READING_DAY_LINK}")
+_READING_YESTERDAY = re.compile(rf"昨日{_READING_DAY_LINK}")
 _FUTURE_FOLLOWUP = re.compile(
     rf"\s*(?:(?:明日|次回)(?:も|に)?\s*(?P<before>{_FOLLOWUP_ITEM})(?:を|の値を)"
     rf"|(?P<after>{_FOLLOWUP_ITEM})(?:を|の値を)(?:明日|次回)(?:も|に)?)"
@@ -180,7 +190,13 @@ def _instrument_failure(sentence, target_class):
 def _names_another_vital(sentence, match, target_class):
     """Read only an explicit, single subject of a correction or doubt. Lists stay ambiguous."""
     start = max(0, match.start() - 192)
-    before = sentence[start:match.start()].rstrip(" \t　、,，")
+    before = sentence[start:match.start()].rstrip()
+    if before.endswith(("、", ",", "，")):
+        # 「血圧は、誤記」 binds the predicate. A bare pause after a
+        # list of readings (SpO2 88%、血圧120/80、訂正) leaves it open.
+        before = before[:-1].rstrip()
+        if not before.endswith(("は", "が", "を", "だけ", "のみ")):
+            return False
     boundary = max(before.rfind(mark) for mark in "、,，")
     if ((boundary < 0 and start > 0)
             or (boundary >= 0 and before[:boundary].rstrip().endswith(("と", "及び", "および")))):
@@ -189,6 +205,15 @@ def _names_another_vital(sentence, match, target_class):
     subject = re.sub(r"^(?:本人|患者|利用者)の\s*", "", subject)
     if not subject or _CORRECTION_LABELS[target_class].search(match[0]):
         return False
+    # An explicit relative's own reading can name the same vital. Require
+    # its complete subject and a separate predicate, never a joint list.
+    other = _OTHER_VITAL_OWNER.search(subject)
+    if other and not subject[:other.start()].rstrip().endswith(("と", "及び", "および")):
+        marker = DATED_MEASUREMENT.match(subject, other.end())
+        own = subject[marker.end() if marker else other.end():].lstrip()
+        if ((label := _CORRECTION_LABELS[target_class].match(own))
+                and _VITAL_SUBJECT_TAIL.fullmatch(own, label.end())):
+            return True
     return any(kind != target_class and (named := label.match(subject))
                and _VITAL_SUBJECT_TAIL.fullmatch(subject, named.end())
                for kind, label in _CORRECTION_LABELS.items())
@@ -197,6 +222,8 @@ def _names_another_vital(sentence, match, target_class):
 def vital_asserted(quote, key):
     """A declined correction negates the change. Doubt about a named different vital stays with it."""
     wording = _DECLINED_REPLACEMENT.sub(" ", quote) if "訂正" in quote else quote
+    if "誤" in wording:
+        wording = _DENIED_ERROR.sub(" ", wording)
     target_class = clinical_values._VITAL_CLASS[key]
     for i, match in enumerate(_UNCERTAIN.finditer(wording)):
         if (i >= 64 or match[0] in ("?", "？") or not _names_another_vital(wording, match, target_class)):
@@ -308,7 +335,10 @@ def _replacement_for(sentence, start, label, unit, *, target, before):
 
 def measurement_retracted(body, span, *, target, unit=None):
     """Hold corrected readings in summary, rollup and timeline, without inferring a new value."""
-    context = measurement_sentence(body, span)
+    if not span or not isinstance(body, str):
+        return False
+    left, right = _measurement_bounds(body, span)
+    context = body[left:right]
     if not context:
         return False
     whole = context
@@ -317,6 +347,10 @@ def measurement_retracted(body, span, *, target, unit=None):
     target_class = clinical_values._VITAL_CLASS.get(target)
     if _correction_candidate(whole, measurement_context=True, target_class=target_class):
         return True
+    if target_class in _CORRECTION_LABELS:
+        for doubt in _PAUSED_DOUBT.finditer(context, span[1] - left):
+            if not _names_another_vital(context, doubt, target_class):
+                return True
     label = _target_label(target, target_class)
     for start in _REPLACEMENT_START.finditer(context):
         if _replacement_for(context, start, label, unit, target=target,
@@ -451,14 +485,19 @@ def _adjacent_measurement_retraction(body, span, *, target=None, unit=None, read
     return _questions_reading(sentence)
 
 
+def _measurement_bounds(body, span):
+    start, end = span
+    left = max(body.rfind(mark, 0, start) for mark in _SENTENCE_ENDS) + 1
+    right = _SENTENCE.search(body, max(start, end - 1))
+    return left, right.end() if right else len(body)
+
+
 def measurement_sentence(body, span):
     """Expand a located measurement to its source sentence, including any trailing qualifier."""
     if not span or not isinstance(body, str):
         return None
-    start, end = span
-    left = max((body.rfind(mark, 0, start) for mark in "。！？!?;；\n"), default=-1) + 1
-    right = _SENTENCE.search(body, max(start, end - 1))
-    return body[left:right.end() if right else len(body)]
+    left, right = _measurement_bounds(body, span)
+    return body[left:right]
 
 
 def vital_unit_tail(text, token, key):
@@ -574,6 +613,36 @@ def _vital_source_span(folded, key, matches):
     return found
 
 
+def _checked_readings(body, folded, key, value, patient_name):
+    """Return eligible occurrences, or None if the source withholds this value."""
+    candidates = _vital_matches(folded, key, value)
+    matches, uncertain = _readings(folded, key, candidates, patient_name=patient_name)
+    if uncertain or candidates and not matches:
+        return None
+    for match in matches:
+        unit = _vital_unit(body, folded, match, key)
+        if measurement_retracted(folded, match.span(), target=key, unit=unit):
+            return None
+    return matches
+
+
+def confirmed_vital_at(folded, span: tuple[int, int], checked, *, patient_name=None):
+    """Check the exact occurrence. Share results only within one quote of this post."""
+    start, end = span
+    key = clinical_values._nearest_vital_label(folded, start, end)
+    if key == "bp":
+        key = clinical_values._bp_side(folded, start, end) or "sbp"
+    if key not in clinical_values._VITAL_CLASS or not clinical_values._written_as(folded, start, end, key):
+        return False
+    value = clinical_values._bp_number(folded[start:end])
+    name = clinical_values.fold_width(patient_name)
+    if (key, value) not in checked:
+        matches = _checked_readings(folded, folded, key, value, name)
+        checked[key, value] = {match.span() for match in matches or ()}
+    return (span in checked[key, value]
+            and patient_source_scope(folded, *span, patient_name=name, measurement=True, dated_vital=True) == "patient")
+
+
 def unretracted_vitals(body, values, *, patient_name=None, source_spans=None):
     """Keep validated readings, optionally locating them during the same correction check."""
     if not values or not isinstance(body, str):
@@ -584,17 +653,9 @@ def unretracted_vitals(body, values, *, patient_name=None, source_spans=None):
     for key, value in values.items():
         if key not in clinical_values._VITAL_CLASS or type(value) not in (int, float):
             continue
-        candidates = _vital_matches(folded, key, value)
-        matches, uncertain = _readings(folded, key, candidates, patient_name=patient_name)
-        if uncertain or candidates and not matches:
+        matches = _checked_readings(body, folded, key, value, patient_name)
+        if matches is None:
             kept.pop(key)
-            continue
-        for match in matches:
-            unit = _vital_unit(body, folded, match, key)
-            if measurement_retracted(folded, match.span(), target=key, unit=unit):
-                kept.pop(key)
-                break
-        else:
-            if source_spans is not None and (span := _vital_source_span(folded, key, matches)) is not None:
-                source_spans[key] = span
+        elif source_spans is not None and (span := _vital_source_span(folded, key, matches)) is not None:
+            source_spans[key] = span
     return kept

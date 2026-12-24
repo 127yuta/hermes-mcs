@@ -65,9 +65,10 @@ _BARE_OWNER = re.compile(
 
 _DIRECT_OWNER = re.compile(rf"(?P<person>{_COMPOUND_PERSON}|{_SELF_PERSON}|{FAMILY_PERSON}|{OTHER_PERSON}|{NAMED_PERSON})の{_OWNER_MODIFIER}[ \t　]*$")
 
+MEASUREMENT_LINK = r"(?:測定|検査|採血)(?:で|の結果|結果|時|に|は|：|:|\s)"
 DATED_MEASUREMENT = re.compile(
     r"(?<!\d)(\d{4}[-/－／年]\d{1,2}[-/－／月]\d{1,2}日?)(?!\d)\s*"
-    r"(?:に|の)?\s*(?:測定|検査|採血)(?:で|の結果|結果|時|に|は|：|:|\s)"
+    rf"(?:に|の)?\s*{MEASUREMENT_LINK}"
 )
 
 _CLINICAL_ACTOR = re.compile(r"(?:が|は)[、,\s]*[^。！？!?;；\n、,]*?を(?:開始|中止|増量|減量|変更|処方|投与|測定)")
@@ -191,9 +192,11 @@ _AXIS13_RISK_TARGET = re.compile(
     r"|^(?:が|も|は)(?:心配|懸念|不安)|^(?:が|も|は|に|を)?(?:出|起き|起こり|なり|つながり|生じ|招き)(?:やす|かね|うる|得る)"
     r"|^(?:に|へ)つなが|^を(?:防|避け)|^にならないよう|^が(?:出てきた|出た|起きた)際(?:は|に)"
     r"|^(?P<occasional>(?:る|が出る)?ことがあ(?:る|ります))")
+_AXIS13_RISK_TITLE = r"(?:注意(?:事項|点)?|リスク|予防)"
+_AXIS13_RISK_HEADING = re.compile(rf"(?:{_AXIS13_RISK_TITLE}|[【［\[]{_AXIS13_RISK_TITLE}[】］\]])[ \t　]*[:：]?")
 _AXIS13_RISK_LEAD = re.compile(
     r"今後|これから|一般(?:的)?に|場合によっては|可能性|おそれ|恐れ|"
-    r"(?:注意(?:事項|点)?|リスク|予防)[ \t　]*[:：】]")
+    rf"{_AXIS13_RISK_TITLE}[ \t　]*[:：】］\]]")
 _AXIS13_REPORT_END = re.compile(r"[ \t　]*+(?:[。．.!！;；\n]|(?:が|けど|けれども?)[、,，]|$)")
 # One listed finding: a noun with at most a short kana ending (痛み, 吐き気), a common kana-only one,
 # or either after a short kana word and の (のどの痛み).
@@ -399,6 +402,18 @@ def use_denied(body, start, end, *, name, subject, action, affirmed):
     return same_drug or (denial.end() <= end and (not affirmed or correction))
 
 
+def _under_risk_heading(body, target_end):
+    """A standalone caution heading covers the following statement, never a new field or report."""
+    line = body.rfind("\n", 0, target_end)
+    if line < 0:
+        return False
+    heading = body[body.rfind("\n", 0, line) + 1:line].strip()
+    if not _AXIS13_RISK_HEADING.fullmatch(heading):
+        return False
+    return not (_SCOPE_HEADING.match(body, line + 1, target_end)
+                or re.search(r"[。！？!?;；]", body[line + 1:target_end]))
+
+
 def risk_target(body, target_end, *, before=""):
     """Whether the words right after the target make it a risk or something guarded against (脱水に注意)."""
     tail = body[target_end:target_end + 32]
@@ -408,6 +423,7 @@ def risk_target(body, target_end, *, before=""):
     # A complete intermittent report needs no explicit 本日も. A warning,
     # a question or an open predicate (…ので注意) cannot establish it.
     return not (risk["occasional"] and not _AXIS13_RISK_LEAD.search(before)
+                and not _under_risk_heading(body, target_end)
                 and _AXIS13_REPORT_END.match(body, target_end + risk.end()))
 
 
@@ -518,7 +534,9 @@ def fold_width(text):
 CLINICAL_CUE = (r"搬送|急変|意識|反応|呼吸|SpO[2₂]|血圧|体温|発熱|高熱|疼痛|痛み|[胸腹頭背腰]痛|苦し|"
                 r"出血|転倒|死亡|逝去|心肺|酸素|けいれん|痙攣|脱水|嘔吐|吐血|血尿|冷汗|(?:BP|BS|Glu)\s*\d")
 _REASON_CUE = re.compile(r"至急|緊急|救急|" + CLINICAL_CUE, re.I)
-_URGENCY_READING = re.compile(rf"(?:{_VITAL_OWNER}|SpO₂)(?:数|飽和度)?[ \t]*(?:[はが:][ \t]*)?(?=\d)", re.I)
+URGENCY_LABEL = re.compile(rf"(?:{_VITAL_OWNER}|SpO₂)(?:数|値|飽和度)?", re.I)
+URGENCY_READING = re.compile(
+    rf"{URGENCY_LABEL.pattern}[ \t　]*+(?:[はが:][ \t　]*+)?(?:[、,][ \t　]*+)?(?=(?P<number>\d+(?:\.\d+)?))", re.I)
 
 
 def person_scope(person, patient_name):
@@ -1201,6 +1219,35 @@ def source_medication_doubts(text, name, *, others=(), period=None):
     return evidence.corrected.union({"use"}) if evidence.stopped else evidence.corrected
 
 
+def _measurement_owners(body, left, right):
+    """Find explicit owners, including dates that interrupt the ordinary owner-to-label pattern."""
+    for spans in _owner_spans(body):
+        for pos, _ in spans:
+            if left <= pos < right:
+                yield pos
+    for _, pos, _ in _scope_puncts(body).dated_owners:
+        if left <= pos < right:
+            yield pos
+
+
+def vital_evidence_span(body, start, end):
+    """Keep sentence context but never quote an adjacent owner's measurement."""
+    stops = _scope_puncts(body).sentences
+    left = _sentence_start(body, start, stops)
+    after = bisect.bisect_left(stops, end)
+    right = stops[after] + 1 if after < len(stops) else len(body)
+    owners = sorted(set(_measurement_owners(body, left, right)))
+    preceding = bisect.bisect_left(owners, start)
+    if preceding > 1:
+        left = owners[preceding - 1]
+    following = bisect.bisect_left(owners, end)
+    if following < len(owners):
+        right = owners[following]
+        while right > end and body[right - 1] in " \t　、,，":
+            right -= 1
+    return left, right
+
+
 def patient_urgency_quotes(body, quotes, *, patient_name=None, default="patient"):
     """Keep only source-located patient quotes; another person's urgency remains in the original record."""
     kept, scopes = [], []
@@ -1213,14 +1260,14 @@ def patient_urgency_quotes(body, quotes, *, patient_name=None, default="patient"
             scopes.append("unknown")
             continue
         cuts = sorted({span[0], span[1], *[m.end() for m in _SCOPE_BREAK.finditer(folded, *span)],
-                       *[m.start() for m in _PERSON.finditer(folded, *span)]})
+                       *_measurement_owners(folded, *span)})
         pieces = []
         for left, right in zip(cuts, cuts[1:]):
             if not folded[left:right].strip():
                 continue
             # The quote may start inside a name or date. Resolve the owner
             # at the reading in the full source, keeping the original quote.
-            reading = _URGENCY_READING.search(folded, left, right)
+            reading = URGENCY_READING.search(folded, left, right)
             start, end = reading.span() if reading else (left, right)
             scope = patient_source_scope(folded, start, end,
                                          patient_name=patient_name, default=default,
