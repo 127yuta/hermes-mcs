@@ -309,11 +309,13 @@ def worker(parent, *, index=None, context_only=False):
     import writer_lock
     from writer_lock import acquire_run_lock
     from ledger import Ledger
-    from mcs_util import DB, CONF_PATH, HOME, ProviderSettingsUnreadable, load_config
+    from mcs_util import DB, CONF_PATH, HOME, ProviderSettingsUnreadable, load_config, payload_hash
     initial = writer_lock.updater_state()
     semantic_first = False
     ocr_turn = True
-    _event("cloud_worker_started", parent=parent, source_digests=extract_llm._LOADED_SOURCE_DIGESTS)
+    digests = extract_llm._LOADED_SOURCE_DIGESTS
+    _event("cloud_worker_started", parent=parent,
+           source_digest=payload_hash(digests), source_count=len(digests))
     while os.getppid() == parent and writer_lock.updater_state() == initial and not initial[0]:
         if not extract_llm._context_memory_available():
             return
