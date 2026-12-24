@@ -311,7 +311,7 @@ def collect(db, ids):
     visit = ids["id"]
     patient = subject(db, ids)
     holder = consent.recording_consent(db, patient) if patient else None
-    if not holder or audio.refused(db, visit):
+    if not holder or audio.restored(db) or audio.refused(db, visit):
         raise ValueError("not_found")
     clips = db.execute(
         "SELECT a.audio_id,a.created_at,a.has_gap,a.samples,a.state AS audio_state,t.version,t.state,v.version AS visit_version FROM visit_audio a "
@@ -355,13 +355,17 @@ def collect(db, ids):
     return _material(rows, drugs, background, issues, dict(dictionary=dictionary, values=values)), versions
 
 
-def conversation_marks(db, visit, key, version):
+def conversation_marks(db, visit, key, version, *, actor_context):
+    reason = audio.caller_blocker(db, actor_context)
+    if reason:
+        raise ValueError(reason)
     rows = transcription.segments(db, visit["visit_id"], key, version)
     return {"marks": terms.display_marks(db, visit, rows)}
 
 
 @dataclass(frozen=True)
 class ConversationPurpose(Purpose):
+    caller_blocker = staticmethod(audio.caller_blocker)
     split: Callable = split
     merge: Callable = merge
 

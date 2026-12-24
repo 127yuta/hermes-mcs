@@ -222,7 +222,9 @@ def _ask(db, route, params, allowed):
     rooms = [{"project_id": 11, "patient_name": "範囲内 花子", "project_type": "patient"},
              {"project_id": 12, "patient_name": MARK + " 花子", "project_type": "patient"}]
     try:
-        answer = homecare_api.read(db, route, params, registry=REGISTRY, allowed=allowed, mcs_patients=lambda: rooms)
+        context = {"staff_id": 1, "auth_method": "session"} if route == "pharmacy/conversation-marks" else None
+        answer = homecare_api.read(db, route, params, registry=REGISTRY, allowed=allowed, mcs_patients=lambda: rooms,
+                                   actor_context=context)
     except ValueError:
         return None
     if route == "pharmacy/inquiries.timeline" and any(r["kind"] == "proposal" for r in answer["items"]):

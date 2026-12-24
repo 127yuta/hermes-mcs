@@ -132,7 +132,7 @@ def search_providers(search):
     return pharmacy_search.providers(search)
 
 
-def read(db, route, params, *, registry=None, mcs_patients=None, allowed=None):
+def read(db, route, params, *, registry=None, mcs_patients=None, allowed=None, actor_context=None):
     """GET api/hc/pharmacy/<route>; one registry entry per route (#933).
 
     ``allowed`` is the launch's set of visible MCS rooms (None for the whole office), as in the core's reads."""
@@ -140,7 +140,8 @@ def read(db, route, params, *, registry=None, mcs_patients=None, allowed=None):
     if spec is not None:
         if spec["subject"] != "self":
             homecare_links.require_params_in_scope(db, allowed, params)
-        ctx = homecare_registry.context(registry=registry, mcs_patients=mcs_patients, allowed=allowed)
+        ctx = homecare_registry.context(registry=registry, mcs_patients=mcs_patients, allowed=allowed,
+                                        actor_context=actor_context)
         return spec["handler"](db, params, ctx)
     raise ValueError("bad_request")
 
@@ -257,7 +258,8 @@ def _read_conversation_marks(db, params, ctx):
         raise ValueError("not_found")
     if "memo" in params:
         return pharmacy_memo_draft.memo_marks(db, visit, _id(params["memo"]))
-    return pharmacy_conversation.conversation_marks(db, visit, _id(params.get("audio")), _id(params.get("version")))
+    return pharmacy_conversation.conversation_marks(db, visit, _id(params.get("audio")), _id(params.get("version")),
+                                                    actor_context=ctx.actor_context)
 
 
 def _read_visit_records(db, params, ctx):

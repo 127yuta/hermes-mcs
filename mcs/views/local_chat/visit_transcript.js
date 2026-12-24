@@ -11,9 +11,10 @@ let visitTranscriptMarks = null;
 
 const TRANSCRIPT_STATE = {
   queued: "文字にする順番待ちです。",
-  unprocessed: "文字にする順番待ちです。",
+  unprocessed: "まだ文字にしていません。",
   running: "文字にしています。",
   failed: "文字にできませんでした。訪問メモを入力できます。",
+  offsite_excluded: "この Mac の外のバックアップから戻したため、会話の文字はありません。",
   silent: "会話の声は見つかりませんでした。",
   recording: "録音中です。止めたあとで文字にします。",
 };
@@ -159,9 +160,12 @@ function visitTranscript(visit, patient) {
     item.section = section;
     section.append(el("p", `${fmt(row.created_at, {month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"})} からの録音 ・ ${transcriptTime(row.samples)}`, "transcript-recording-head"));
     if (TRANSCRIPT_STATE[row.state]) section.append(el("p", TRANSCRIPT_STATE[row.state], "state-note"));
+    if (row.state === "unprocessed" && !row.retryable) {
+      section.append(el("p", "準備が整ったら「読み直す」を押し、「文字にする」を選んでください。訪問メモも入力できます。", "state-note"));
+    }
     if (row.has_gap) section.append(el("p", TRANSCRIPT_GAP, "state-note"));
     if (row.retryable) section.append(el("div", null, "schedule-buttons",
-      el("button", "もう一度文字にする", "button", {type: "button", onclick: event => retry(row, event.currentTarget)})));
+      el("button", row.state === "unprocessed" ? "文字にする" : "もう一度文字にする", "button", {type: "button", onclick: event => retry(row, event.currentTarget)})));
     if (row.state === "ready") {
       if (!row.playable) section.append(el("p", TRANSCRIPT_GONE, "state-note"));
       else if (blocked) section.append(el("p", TRANSCRIPT_LISTEN[blocked] || TRANSCRIPT_LISTEN.auth_required, "state-note"));
@@ -288,7 +292,7 @@ function visitTranscript(visit, patient) {
     button.disabled = true;
     try {
       await hcPost("audio.transcribe", {visit: visit.visit_id, audio: row.audio_id, expected_version: row.version}, {quiet: true});
-      say("もう一度文字にする順番待ちに入れました。");
+      say(row.state === "unprocessed" ? "文字にする順番待ちに入れました。" : "もう一度文字にする順番待ちに入れました。");
     } catch (error) {
       say(error.message);
     }

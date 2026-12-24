@@ -16,7 +16,7 @@ from homecare_store import Conflict, audit, transaction
 
 PAGE = 100
 CLIP_SAMPLES = 10 * audio.SAMPLE_RATE
-_LISTED = ("ready", "silent")
+_LISTED = ("ready", "silent", "offsite_excluded")
 
 
 def _visit(db, params, ctx):
@@ -63,7 +63,7 @@ def read_transcript(db, params, ctx):
             "segment_count": text["segment_count"] if text and state in _LISTED else 0,
             "created_at": row["created_at"], "samples": row["samples"], "has_gap": bool(row["has_gap"]),
             "playable": audio.playable(db, row, now=now), "message": text["message"] if text else "",
-            "retryable": state == "failed" and transcription.retryable(db, row["audio_id"])})
+            "retryable": state in ("failed", "unprocessed") and transcription.retryable(db, row["audio_id"])})
     return {"visit_id": visit_id, "patient_id": patient_id, "recordings": recordings,
             "listen_blocked": audio.caller_blocker(db, ctx.actor_context)}
 
@@ -111,21 +111,20 @@ def read_clip(db, params, ctx):
 
 
 def write_transcribe(db, body, op, ctx):
-    """A person asks once more for a recording whose text could not be made. Only a failed one is queued again,
-    and only while its sound may still be turned into text."""
+    """Queue an unprocessed recording or retry a failure after checking eligibility again."""
     actor = body.get("actor")
     with transaction(db):
         require_actor(db, actor)
         visit_id = _id(body.get("visit"))
         links.require_row_patient_scope(db, "visits", "visit_id", visit_id, ctx.allowed)
         audio_id = _id(body.get("audio"))
-        row = db.execute("SELECT t.version,t.state FROM visit_transcripts t JOIN visit_audio a USING(audio_id) "
+        row = db.execute("SELECT t.version,t.state FROM visit_audio a LEFT JOIN visit_transcripts t USING(audio_id) "
                          "WHERE a.audio_id=? AND a.visit_id=?", (audio_id, visit_id)).fetchone()
         if row is None:
             raise ValueError("not_found")
-        if body.get("expected_version") != row["version"]:
+        if "expected_version" not in body or body["expected_version"] != row["version"]:
             raise Conflict("version_conflict")
-        if row["state"] != "failed" or not transcription.enqueue(db, audio_id):
+        if row["state"] not in (None, "failed") or not transcription.enqueue(db, audio_id):
             raise Conflict("audio_not_allowed")
         audit(db, actor, "audio.transcribe", audio_id, None, {"visit_id": visit_id})
     return {"audio_id": audio_id, "queued": True}
