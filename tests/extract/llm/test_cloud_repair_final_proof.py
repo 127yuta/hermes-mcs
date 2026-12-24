@@ -338,7 +338,9 @@ def _repair_run(routed, monkeypatch, tmp_path, repair_vitals, *, new_contract=Fa
     return led, row, context, result, meta, qc_id, prior, chunks, sends
 
 
-def test_published_gen12_repair_replays_both_paid_answers_only_for_display(routed, monkeypatch, tmp_path):  # noqa: F811
+@pytest.mark.parametrize("partial", [False, True])
+def test_published_gen12_repair_replays_both_paid_answers_only_for_display(
+        routed, monkeypatch, tmp_path, partial):  # noqa: F811
     """Simulate the shipped writer, then require both settled requests under the current reader."""
     import extract_llm_context
     import extract_llm_errors
@@ -347,21 +349,33 @@ def test_published_gen12_repair_replays_both_paid_answers_only_for_display(route
     import extract_llm_prompts
     import extract_llm_proofs
     import extract_llm_qc
+    import extract_quality
     import extract_schema
     import extract_validation
+    import mcs_queries
+    import patient_context_plan
 
     head, schema = extract_llm_historical.published_scan_input_v12()
     validate = extract_validation.validate
+    issues = extract_quality.completeness_issues
 
     def written(*args, **kwargs):
         kwargs["published_v12"] = True
         return validate(*args, **kwargs)
+
+    def remaining(*args, **kwargs):
+        kwargs["published_v12"] = True
+        return issues(*args, **kwargs)
 
     def answer(_request, doc):
         # Gen 13 additionally checks the symptom label's own denial. That new
         # check must not rewrite or reclassify the old sealed answer on read.
         doc["symptoms"].append({"text": "軟便なし", "evidence": "軟便なし", "negated": False,
                                 "status": "ongoing", "subject": "patient"})
+        if partial:
+            doc["summary"] = "合成の未確認項目を含む要約"
+            doc["patient_context"] = [{"category": "observations", "subject": "patient", "details": [],
+                                       "text": "本人の血圧120/80です。", "evidence": "本人の血圧120/80です。"}]
         return doc
 
     with monkeypatch.context() as old:
@@ -374,13 +388,22 @@ def test_published_gen12_repair_replays_both_paid_answers_only_for_display(route
         old.setattr(extract_llm_prompts, "_REPAIR_HEAD", extract_llm_historical.published_repair_head_v12())
         old.setattr(extract_schema, "SCHEMA", schema)
         old.setattr(extract_validation, "validate", written)
+        old.setattr(extract_quality, "completeness_issues", remaining)
+        body = "本人に発熱と咳があります。軟便なし。本人の血圧120/80です。"
+        if partial:
+            body += "本人の脈拍72%。"
         led, row, context, result, meta, _, prior, chunks, sends = _repair_run(
             routed, old, tmp_path, {"sbp": 120, "dbp": 80}, new_contract=True, plain=True, answer_hook=answer,
-            body="本人に発熱と咳があります。軟便なし。本人の血圧120/80です。")
+            body=body)
         assert not result["symptoms"][-1].get("unverified")
         assert worker._commit_extraction_atomic(led, row, json.dumps(result, ensure_ascii=False), context,
             meta, None, None, tuple(chunks), check_current=False, expected_prior=prior) == "written"
         [final] = _current_artifacts(led)
+        if partial:
+            scanned = next(mcs_queries.patient_context_sources(led.db, 1, mid=1))
+            assert scanned["extraction_partial"] == {"chunks": 1, "remaining_hint_candidates": 1}
+            assert scanned["items"] and not scanned["derived_summaries"] and result["summary"]
+            original = patient_context_plan.source_signature(scanned)
 
     source = led.db.execute("SELECT * FROM messages WHERE message_id=1").fetchone()
     assert extract_validation.validate(result, source["body_text"])["symptoms"][-1]["unverified"]
@@ -395,6 +418,14 @@ def test_published_gen12_repair_replays_both_paid_answers_only_for_display(route
 
     assert matches()
     assert worker.progress_for_message(led.db, source, model=final["model"])["state"] == "attention"
+    if partial:
+        current = next(mcs_queries.patient_context_sources(led.db, 1, mid=1))
+        assert patient_context_plan.source_signature(current) != original
+        assert mcs_queries.retained_scan_signature(
+            led.db, current, None, scan_id=final["artifact_id"] + 1,
+            input_matches=extract_llm_progress.retained_scan_input_matches) == original
+        assert not mcs_queries.selected_artifact_proof_valid(
+            led.db, final["artifact_id"], material=True, allow_partial=True)
     first, repair = led.db.execute(
         "SELECT artifact_id FROM artifacts WHERE kind='cloud_usage_result' ORDER BY artifact_id").fetchall()
     for entry, field in ((first, "logical_request_fp"), (first, "answer_text_sha256_v1"),

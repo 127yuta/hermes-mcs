@@ -180,6 +180,13 @@ def test_display_contract_is_the_shipped_generation_12_and_cannot_authorize_mate
         assert (head, schema) not in [pair[1:] for pair in contracts]
 
 
+def _seal_local_claims(content, meta, claims):
+    content[extract_llm_source_contract._INTERNAL_LEAF_CLAIMS] = claims
+    meta['provider_provenance'] = {
+        'stage': 'extract', 'version': 1, 'providers': ['local'], 'complete': True,
+        'source_binding': meta['source_binding'], 'result_hash': provider_result_hash(json.dumps(content))}
+
+
 @pytest.mark.parametrize('seal', ['unmarked', 'leaf', 'damaged_hash', 'changed_claims', 'changed_context'])
 def test_generation_12_scan_uses_its_original_prompt_and_schema_only_for_display(runtime, seal):
     led, _, _ = runtime
@@ -189,10 +196,7 @@ def test_generation_12_scan_uses_its_original_prompt_and_schema_only_for_display
         assert meta['context_binding'] != extract_llm._chunk_context(source, extract_llm._thread_context(led.db, source))
         if seal != 'unmarked':
             claims = {} if seal == 'changed_claims' and mid == 1 else meta['integrity']['completeness']
-            content[extract_llm_source_contract._INTERNAL_LEAF_CLAIMS] = claims
-            meta['provider_provenance'] = {
-                'stage': 'extract', 'version': 1, 'providers': ['local'], 'complete': True,
-                'source_binding': meta['source_binding'], 'result_hash': provider_result_hash(json.dumps(content))}
+            _seal_local_claims(content, meta, claims)
             if mid == 1 and seal == 'damaged_hash':
                 meta['provider_provenance']['result_hash'] = 'e' * 64
             if mid == 1 and seal == 'changed_context':
@@ -206,6 +210,59 @@ def test_generation_12_scan_uses_its_original_prompt_and_schema_only_for_display
     else:
         assert view is None
     assert led.db.total_changes == before
+
+
+def test_gen12_partial_scan_restores_only_its_sealed_items_and_never_the_prose(runtime):
+    led, _, calls = runtime
+    quote = '本人の血圧120/80です。'
+    seed(led, body=quote + '本人の脈拍は72回/分です。')
+    aid, content, meta = _extraction(led, 1)
+    content['patient_context'] = [{'category': 'observations', 'subject': 'patient', 'text': quote,
+                                   'evidence': quote, 'details': []}]
+    content['vitals'] = {'sbp': 120, 'dbp': 80}
+    claims = {'0': {'state': 'unresolved', 'remaining_hint_candidates': 1}}
+    meta['integrity']['completeness'] = claims
+    _seal_local_claims(content, meta, claims)
+    _write_prior(led, aid, content, meta)
+    scanned = next(mcs_queries.patient_context_sources(led.db, 1, cfg=CFG))
+    assert scanned['extraction_partial']['remaining_hint_candidates'] == 1
+    assert any(item['text'] == quote for item in scanned['items'])
+    assert content['summary'] and all(s['kind'] != 'extract_llm' for s in scanned['derived_summaries'])
+    finish(runtime)
+    before = _view(led)
+    assert before is not None and before['facts']
+    aid, content, meta, _, _ = _prior_input(led, 1, v12=True)
+    _write_prior(led, aid, content, meta)
+    writes, sends = led.db.total_changes, len(calls)
+    shown = _view(led)
+    assert shown and shown['summary'] == before['summary'] and shown['coverage']['partial']
+    assert shown['coverage']['unreflected'] == 1 and len(calls) == sends and led.db.total_changes == writes
+    assert readiness._pending(led.db, 1, CFG, now=None)[2]['B']
+
+    # No terminal claims, no verified input. An interrupted repair cannot
+    # substitute for one that exhausted its single retry, even if sealed.
+    for state_name in ('pending', 'started', 'dispatch_unknown', 'skipped_budget'):
+        claims['0']['state'] = state_name
+        meta['integrity']['completeness'] = claims
+        _seal_local_claims(content, meta, claims)
+        _write_prior(led, aid, content, meta)
+        assert _view(led) is None
+    claims['0']['state'] = 'unresolved'
+    _seal_local_claims(content, meta, claims)
+    meta['integrity']['validation'] = {'items_dropped': 0, 'evidence_dropped': True}
+    _write_prior(led, aid, content, meta)
+    assert _view(led) is None
+    del meta['integrity']['validation']
+    # A previously unrecorded validation loss must also block a matching scan.
+    content['symptoms'] = [{'text': '頭痛', 'evidence': '頭痛', 'subject': 'patient', 'status': 'ongoing'}]
+    _seal_local_claims(content, meta, claims)
+    _write_prior(led, aid, content, meta)
+    assert _view(led) is None
+    del content['symptoms']
+    del content[extract_llm_source_contract._INTERNAL_LEAF_CLAIMS]
+    del meta['provider_provenance']
+    _write_prior(led, aid, content, meta)
+    assert _view(led) is None
 
 
 @pytest.mark.parametrize('damage', [None, 'hash', 'unreadable', 'leaf', 'version', 'context'])

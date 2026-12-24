@@ -157,6 +157,14 @@ def _leaf_claims_valid(raw, meta, leaf_claims, binding):
             and (not proof["complete"] or bool(proof["providers"])))
 
 
+def _validation_counts_valid(integrity):
+    if not isinstance(integrity, dict) or "validation" not in integrity:
+        return True
+    validation = integrity["validation"]
+    return isinstance(validation, dict) and all(
+        type(validation.get(key)) is int and validation[key] >= 0 for key in ("items_dropped", "evidence_dropped"))
+
+
 def retained_scan_input_matches(db, pid, mid, row, content, meta):
     """Verify the retained input solely for display of an older published overview.
 
@@ -166,8 +174,14 @@ def retained_scan_input_matches(db, pid, mid, row, content, meta):
     version = meta.get("extract_version")
     if (type(version) is not int or not 0 <= version < EXTRACT_VERSION
             or not row["model"] or row["model"] != meta.get("actual_model")
-            or meta.get("plan_version") != PLAN_VERSION or _fix_failed(meta)
-            or not extract_quality.completeness_resolved(meta)):
+            or meta.get("plan_version") != PLAN_VERSION or _fix_failed(meta) or meta.get("error")
+            or not _validation_counts_valid(meta.get("integrity"))):
+        return False
+    # A v12 scan could use verified items after the bounded repair ended.
+    # Require the writer's sealed claims even for a single local answer.
+    partial = not extract_quality.completeness_resolved(meta)
+    if partial and (version != 12 or _INTERNAL_LEAF_CLAIMS not in content
+                    or extract_quality.completeness_repair_exhausted(meta) is None):
         return False
     binding = inference_dependency_loss.source_binding(db, pid, mid)
     if not mcs_util.valid_hash(binding) or meta.get("source_binding") != binding:
@@ -213,6 +227,10 @@ def retained_scan_input_matches(db, pid, mid, row, content, meta):
     if _chunk_context(r, context, prompt_head=head, schema=schema) != recorded:
         return (version != 12 and inline is None and _INTERNAL_LEAF_CLAIMS in content
                 and _material_retired_binding(r, context, recorded))
+    if partial:
+        valid = extract_validation.validate(content, r["body_text"], references=_frame_refs(r), published_v12=True)
+        if valid is None or not _reread_lossless(content, valid):
+            return False
     if inline is None:
         return True
     document = {k: v for k, v in content.items() if k not in (_INTERNAL_REPAIR_PROOF, _INTERNAL_LEAF_CLAIMS)}
@@ -357,11 +375,7 @@ def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, re
         if (bound and (adverse_review or not material) and (review or _fix_failed(meta))):
             return out
         integrity = meta.get("integrity") if isinstance(meta, dict) else None
-        validation = integrity.get("validation") if isinstance(integrity, dict) else None
-        if bound and isinstance(integrity, dict) and "validation" in integrity and (
-                not isinstance(validation, dict) or any(
-                    type(validation.get(key)) is not int or validation[key] < 0
-                    for key in ("items_dropped", "evidence_dropped"))):
+        if bound and not _validation_counts_valid(integrity):
             return out
         authentic_only = material and not adverse_review
         # The authenticity reader keeps the completeness evidence's shape and claim checks and
