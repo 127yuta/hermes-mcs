@@ -557,6 +557,9 @@ def test_a_denial_must_belong_to_the_same_medication(following, denied):
     ("看護師へ、明日、", "明日", True), ("明日、念のため、", "明日", True),
     ("２０２６年１２月２５日、", "2026年12月25日", True),
     ("本日10時までに、", "本日10時までに", True),
+    ("明日までに", "明日までに", False), ("明日", "明日", False),
+    ("明日10時までに", "明日10時までに", False), ("明日までに　", "明日までに", False),
+    ("明日の午前中に", "明日の午前中に", False),
     ("明日、", None, False), ("明日、", "今日", False), ("明日の午前中、", "明日", False),
     ("2月31日、", "2月31日", False), ("解熱せず、", "解熱せず", False),
     ("血圧が160を超え、", "血圧が160を超え", False),
@@ -578,6 +581,40 @@ def test_request_condition_excludes_only_a_separately_grounded_schedule(prefix, 
             assert item["condition"] == "発熱したら" and item["due_text"] == when
         assert not extract_quality.repair_drops(drops)
         assert extract_validation.validate(copy.deepcopy(result), body) == result
+
+
+@pytest.mark.parametrize(("condition", "when", "verified"), [
+    ("明日、発熱したら", "明日", True), ("明日までに発熱したら", None, True),
+    ("明日までに発熱したら", "明日までに", False),
+])
+def test_request_condition_preserves_the_date_of_the_trigger(condition, when, verified):
+    body = condition + "医師に連絡してください。"
+    raw = dict(kind="request", action="医師に連絡", condition=condition, evidence=body, due_text=when)
+    item, = extract_validation.validate({"requests": [raw]}, body)["requests"]
+    assert (not item.get("unverified")) is verified
+    assert item["condition"] == condition
+    assert item.get("due_text") == (when if verified else None)
+
+
+@pytest.mark.parametrize(("when", "date", "verified"), [
+    (None, None, True), ("2026年12月25日までに", None, False),
+    (None, "2026-12-25", False), ("2026年12月26日までに", "2026-12-26", True),
+])
+def test_request_condition_dates_must_not_become_action_deadlines(when, date, verified):
+    import extract_quality
+
+    condition = "2026年12月25日までに発熱したら"
+    body = condition + "、2026年12月26日までに医師に連絡してください。"
+    raw = dict(kind="request", action="医師に連絡", condition=condition, evidence=body, due_text=when, due=date)
+    drops = {}
+    result = extract_validation.validate({"requests": [raw]}, body, drops)
+    item, = result["requests"]
+    assert (not item.get("unverified")) is verified
+    assert item["condition"] == condition
+    assert item.get("due") == (date if verified else None)
+    assert item.get("due_text") == (when if verified else None)
+    assert not extract_quality.repair_drops(drops)
+    assert extract_validation.validate(copy.deepcopy(result), body) == result
 
 
 @pytest.mark.parametrize("first", ["合成薬A朝食後", "合成薬Aを内服しています", "合成薬Aを朝夕に飲んでいます"])
@@ -611,6 +648,12 @@ def test_a_denial_can_correct_a_short_quote_but_only_for_an_explicit_same_drug(f
 @pytest.mark.parametrize(("continuation", "in_use"), [
     ("同薬は昨日は服用できていませんでした。", True),
     ("同薬は昨日から服用できていません。", False),
+    ("同薬は昨日も今日も服用していません。", False),
+    ("同薬は昨日も、今朝も服用していません。", False),
+    ("昨日も合成薬Aを今日も服用していません。", False),
+    ("同薬は昨日と今日、服用していません。", False),
+    ("同薬は昨日も今日も服用していませんか？", True),
+    ("同薬は昨日も今日も服用していないのは妻です。", True),
     ("同薬は内服していませんでしたが、今日は飲んでいます。", True),
     ("同薬は内服していないと思っていましたが、現在は毎朝内服中です。", True),
     ("同薬は内服していませんでしたが、今日は妻が飲んでいます。", False),
@@ -627,6 +670,28 @@ def test_a_denial_has_its_own_time_and_subject(continuation, in_use):
         raw = dict(IN_USE, name="合成薬A", evidence=quote)
         item, = extract_validation.validate({"meds": [raw]}, body)["meds"]
         assert med_is_patient_current(item) is in_use
+
+
+@pytest.mark.parametrize(("first", "action", "denial", "in_use"), [
+    ("を内服しています", "none", "追加", True), ("を本日内服しています", "none", "開始", True),
+    ("を朝夕に飲んでいます", "none", "再開", True), ("を内服しています", "none", "処方", True),
+    ("を内服しています", "none", "服用", False), ("を内服しています", "none", "内服", False),
+    ("を追加しました", "start", "追加", False), ("を開始しました", "start", "開始", False),
+])
+def test_a_denial_of_a_new_order_does_not_contradict_existing_use(first, action, denial, in_use):
+    import extract_quality
+    from medication_queries import med_is_patient_current
+
+    first = "合成薬A" + first
+    body = first + "。同薬は" + denial + "していません。"
+    for quote in (first, body):
+        drops = {}
+        raw = dict(IN_USE, name="合成薬A", action=action, evidence=quote)
+        result = extract_validation.validate({"meds": [raw]}, body, drops)
+        item, = result["meds"]
+        assert med_is_patient_current(item) is in_use
+        assert not extract_quality.repair_drops(drops)
+        assert extract_validation.validate(copy.deepcopy(result), body)["meds"] == [item]
 
 
 @pytest.mark.parametrize("owner", ["合成薬Bを", "妻が"])

@@ -120,7 +120,7 @@ REVIEWED = {
     # Request and period validation share the same numeric threshold grammar.
     # A question or condition about taking a medicine is not a correction to an earlier report.
     # Only a report of use can stand on its own before a question, not an inventory count.
-    'clinical_scope': '74f32862451104e0db0ace8e27144d280b717641bd24593aba87b64df852f00c',
+    'clinical_scope': '39b0b95954fc0139c07459f80aee717a19ea7d4c8ce6e7e9b9b1cbcccdaa38dc',
     'clinical_urgency': 'c59e4e462b761bd8e28deff1ebab62a0a52ba69fba1f9a00c5a4ba67b6f38096',
     # Generation 13: the person of a page item can leave out a provider assignment or signature field.
     'clinical_values': '1dcae39a622ae76f2ddcb6225301247340114b6e9e5c15d136acc601870d697a',
@@ -140,7 +140,7 @@ REVIEWED = {
     # A quoted medication denial is checked against the original predicate ending and owner.
     # A continued condition can span the quoted measurement and contact clauses.
     # Use the same denial check after a simple statement, a dose or a schedule.
-    'extract_field_validator': 'f1caa09071e3e729074631c63ca83e47619671387c05c85f5171d800327500d3',
+    'extract_field_validator': 'f583024e396112c7cf416ca9deecc979b0b906b06e2a2a623e27d008d68ebaf0',
     # Engine and extract_quality count validation issues even without repair. Stored results and holds agree.
     # Only the order of fully cached local OCR repairs changes. Original order still determines
     # the merged result. Completed pages, paid responses and the held-post path stay current.
@@ -166,7 +166,7 @@ REVIEWED = {
     # 体温が may precede 38.5℃以上なら, even outside the quote. Truncated numbers stay unverified.
     # A result-dependent request requires the earlier condition and the complete threshold.
     # The closing words of a request (お願いします) are no plan of the writer.
-    'extract_request_grounding': '8533f94980db19fe150c04582d9883088afa5b8a25b7128c65074837af906dbb',
+    'extract_request_grounding': 'b835cb73e5dfed2bda3eb70cca0c778d3df3f9997f52e5ef3e2b51635846997f',
     'extract_rx_actions': '4480f27bfe02f745fa87e2fdf1f99417202233da83ec2ce37e8fa261c33f9196',
     # Generation 13: status, subject and negated are required for medicines, status and subject for symptoms.
     'extract_schema': 'a6d03fb03b769a394ec5ca48bbd804522b756e1c2da52b110ae692a6bdfb4efb',

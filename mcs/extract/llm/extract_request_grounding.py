@@ -1,5 +1,6 @@
 """依頼項目が本文の依頼表現・宛先・取消しと対応しているかを判定する。"""
 import re
+import unicodedata
 
 import clinical_dates
 import clinical_scope
@@ -223,17 +224,46 @@ def _condition_bounds(body, start, action_end):
     return left, first.start(), last.end()
 
 
+def _valid_schedule(text):
+    when = _SCHEDULE.fullmatch(clinical_values.fold_width(text).strip())
+    return bool(when and (not when["date"] or clinical_dates.written_day(when["date"])))
+
+
 def _before_schedule(prefix, due_text):
-    """Remove only a time phrase actually retained in this request's evidence."""
+    """Only a separate time phrase can be omitted from a quoted condition."""
     if not due_text:
         return prefix
     span = locate_quote_span(prefix, due_text, dashes=True)
-    if not span or prefix[span[1]:].strip(" \t　、,，"):
+    if not span or not re.fullmatch(r"[ \t　]*[、,，]\s*", prefix[span[1]:]):
         return prefix
-    when = _SCHEDULE.fullmatch(clinical_values.fold_width(prefix[slice(*span)]))
-    if not when or (when["date"] and not clinical_dates.written_day(when["date"])):
+    if not _valid_schedule(prefix[slice(*span)]):
         return prefix
     return prefix[:span[0]].rstrip()
+
+
+def deadline_evidence(quote, condition, *, covered):
+    """Keep each part outside the trigger verbatim. An incomplete trigger may also own its prefix."""
+    span = locate_quote_span(quote, condition, dashes=True) if condition else None
+    if not span:
+        return (quote,)
+    start, end = span
+    if not covered:
+        return (quote[end:],)
+    # A model may repeat the separate date in both fields (明日、発熱したら).
+    separator = re.search(r"[、,，]", quote[start:end])
+    if separator and _valid_schedule(quote[start:start + separator.start()]):
+        start += separator.start()
+    return quote[:start], quote[end:]
+
+
+def deadline_dates(quote):
+    """Absolute dates explicitly used as deadlines in the request."""
+    normalized = unicodedata.normalize("NFKC", quote)
+    return {clinical_dates.absolute_date(m[0]) for m in re.finditer(
+        r"[0-9]{4}[-/年][0-9]{1,2}[-/月][0-9]{1,2}(?![0-9])", normalized)
+        if re.match(r"日?(?:まで|を期限|が期限|を締切|に(?:は)?[^、,。]{0,60}(?:確認|連絡|送付|提出|教え))",
+                    normalized[m.end():])
+        or re.search(r"(?:期限|締切|期日)(?:は|が|[:：])?\s*$", normalized[:m.start()])}
 
 
 def grounded_request_condition(body, assertion, evidence, condition, *, due_text=None, published_v12=False):

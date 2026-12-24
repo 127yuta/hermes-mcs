@@ -114,10 +114,11 @@ _CONDITIONAL_MARK = re.compile(
 # A standing order's comparator on a number (SpO2 90%以下で酸素開始) is a threshold, not a reading;
 # 以下で推移/経過/安定 still reports the patient's own course. It conditions only its own clause
 # (no break between it and the span), never a later measured value or request after a 、.
-CONDITION_THRESHOLD = (
-    r"(?<=[0-9０-９%％℃度台LgＬ分回])[ \t　]*(?:(?:以上|以下|未満|超)"
+CONDITION_AFTER_READING = (
+    r"[ \t　]*(?:(?:以上|以下|未満|超)"
     r"(?:で(?!推移|経過|安定|維持|続|変動|あ|し|す)|は|なら|の?(?:場合|時|とき))"
     r"|(?:を超え|を下回|を切)(?:る|た|った)?(?:と(?!の|こ)|なら|場合|時|とき))")
+CONDITION_THRESHOLD = r"(?<=[0-9０-９%％℃度台LgＬ分回])" + CONDITION_AFTER_READING
 _THRESHOLD_MARK = re.compile(CONDITION_THRESHOLD)
 
 _UNCERTAIN_ADDITIVE = re.compile(
@@ -223,7 +224,8 @@ _CLAUSE_PUNCTUATION = re.compile(r"[。！？!?;；\n、，,]")
 _AXIS13_BARE_DENIAL = re.compile(r"\s*(?:は|も)?\s*(?:なし|無し|不要)")
 _AXIS13_USE_DENIED = re.compile(
     r"(?:使った|飲んだ|(?:内服|服用|使用|投与)した)こと(?:が|は|も)(?:ない|ありません|ございません)"
-    r"|(?:服用|内服|服薬|使用|投与|投薬|与薬|処方|貼付|貼用|塗布|点眼|点鼻|吸入|注射|点滴|継続|再開|追加|開始|導入|頓用|頓服|屯用)(?:は|を|も)?"
+    r"|(?:服用|内服|服薬|使用|投与|投薬|与薬|貼付|貼用|塗布|点眼|点鼻|吸入|注射|点滴|継続|頓用|頓服|屯用"
+    r"|(?P<order>処方|再開|追加|開始|導入))(?:は|を|も)?"
     r"(?:(?:して|されて|できて)(?:い|お[りら])?(?:な[いく]|ません|ず)|せず|しな[いく]|しません|されず|されな[いく]|されません|でき(?:ず|な[いく]|ません)"
     r"|なし|無し|な[くい](?!な[りっる])|無[くい](?!な[りっる]))"
     r"|飲(?:んで(?:い|お[りら])?(?:な[いく]|ません|ず)|まず|まな[いく]|みません|めて(?:い|お[りら])?(?:な[いく]|ません|ず)|めず|めな[いく]|めません)"
@@ -233,7 +235,7 @@ MEDICATION_REFERENCE = re.compile(r"同薬|同剤|当該薬|この薬|その薬"
 _REPEATED_DRUG = re.compile(r"([^。！？!?;；\n、，,]{1,60}?)(?:は|も|を|が)[ \t　]*[、,，]?[ \t　]*")
 _AXIS13_CONTINUATION_LEAD = re.compile(
     rf"[ \t　]*(?:(?<!\n)\r?\n[ \t　]*)?(?:(?:(?P<drug>{MEDICATION_REFERENCE.pattern})|(?P<patient>{_SELF_PERSON})"
-    r"|(?P<now>現在|本日|今日|今朝|今|昨日(?:から|より))|(?P<past>昨日)|まだ|全く)"
+    r"|(?:(?P<now>現在|本日|今日|今朝|今|昨日(?:から|より))|(?P<past>昨日))(?:と|・|まで)?|まだ|全く)"
     r"(?:から|より|は|も|を|が)?[ \t　]*(?:[、,，][ \t　]*)?)*")
 # Only a question or condition attached to this predicate can make it
 # hypothetical. ませんから is causal; a later question may ask about next steps.
@@ -296,13 +298,20 @@ def _same_drug(target, name):
 
 def _denial_after(body, pos, name, subject):
     """A continuation may restate the medicine between its owner and time."""
+    past = current = patient = False
     for named in (False, True):
         lead = _AXIS13_CONTINUATION_LEAD.match(body, pos)
-        if not lead or lead["past"] or (lead["patient"] and subject != "patient"):
+        if not lead or (lead["patient"] and subject != "patient"):
             break
+        past |= bool(lead["past"])
+        current |= bool(lead["now"])
+        patient |= bool(lead["patient"])
         denial = _AXIS13_USE_DENIED.match(body, lead.end())
         if denial:
-            return denial, named or bool(lead["drug"]), bool(lead["now"] or lead["patient"])
+            # 昨日も今日も shares one predicate. Only a past-only denial is unrelated.
+            if past and not current:
+                break
+            return denial, named or bool(lead["drug"]), current or patient
         if named:
             break
         repeated = _REPEATED_DRUG.match(body, lead.end())
@@ -312,7 +321,7 @@ def _denial_after(body, pos, name, subject):
     return None
 
 
-def use_denied(body, start, end, *, name, subject, affirmed):
+def use_denied(body, start, end, *, name, subject, action, affirmed):
     """Check this drug's denial, including an explicit correction next to a shortened quote."""
     # Attribute evidence may span several sentences. Only an immediate continuation
     # without another subject can supply a denial after the first clause.
@@ -335,6 +344,10 @@ def use_denied(body, start, end, *, name, subject, affirmed):
     if not following:
         return False
     denial, same_drug, correction = following
+    # Denying a new order does not deny an existing regimen. A claimed
+    # start or a record without its own use predicate still needs the check.
+    if denial["order"] and action != "start" and (affirmed or _reported_medication_use(body[start:stop.start()])):
+        return False
     # Read the ending on the original. Outside the evidence only an explicit
     # same-drug correction can withhold a claim, never add a fact or a dose.
     focus = _AXIS13_DENIAL_FOCUS.match(body, denial.end())

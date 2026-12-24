@@ -1,12 +1,10 @@
 """抽出結果の各項目（薬剤・症状・検査・依頼・バイタルなど）を本文に照らして検証する。"""
 import math
 import re
-import unicodedata
 
 import clinical_allergies
 import clinical_events
 import clinical_scope
-import clinical_dates
 import clinical_labs
 import clinical_medication_text
 import clinical_values
@@ -26,6 +24,8 @@ from extract_request_grounding import (
     _adjacent_request_cancellation,
     _foreign_request_target,
     _request_expression_covers,
+    deadline_dates,
+    deadline_evidence,
     grounded_request_condition,
     join_condition_lines,
     request_lead,
@@ -269,7 +269,7 @@ class Validator(EvidenceChecks):
                         # A full dose/schedule proves use only up to the end of its
                         # sentence. A following correction still applies to it.
                         if clinical_scope.use_denied(self.body, report_end or assertion[2], denial_end,
-                                                     name=item["name"], subject=item.get("subject"),
+                                                     name=item["name"], subject=item.get("subject"), action=item["action"],
                                                      affirmed=reader is False or report_end is not None):
                             self.uncertain(item, "negated")
                     if continuation is not None:
@@ -549,14 +549,10 @@ class Validator(EvidenceChecks):
                     else:
                         item["unverified"] = True
                 due_text = _clean_text(r.get("due_text"), 60)
-                if due_text and locate_quote_span(quote, due_text, dashes=True) is not None:
-                    item["due_text"] = due_text
-                elif due_text:
-                    item["unverified"] = True
                 cond = r.get("condition")
                 cond = _clean_text(cond if self.published_v12 else join_condition_lines(cond), 60)
                 condition, covered = grounded_request_condition(
-                    self.body, assertion, item["evidence"], cond, due_text=item.get("due_text"),
+                    self.body, assertion, item["evidence"], cond, due_text=due_text,
                     published_v12=self.published_v12)
                 phase = (clinical_scope.source_axes(self.body, assertion[1], assertion[2])[1] if self.published_v12
                          else self.request_period(assertion, question=kind == "question" and expressed))
@@ -570,15 +566,17 @@ class Validator(EvidenceChecks):
                 if phase == "unknown" or not covered:
                     item["unverified"] = True
                 due = _clean_text(r.get("due"), 10)
+                parts = (deadline_evidence(quote, condition, covered=covered)
+                         if not self.published_v12 and (due_text or due) else (quote,))
+                if due_text and any(locate_quote_span(part, due_text, dashes=True) is not None for part in parts):
+                    item["due_text"] = due_text
+                elif due_text:
+                    item["unverified"] = True
                 if due and _valid_date(due):
-                    normalized = unicodedata.normalize("NFKC", quote)
-                    dates = {clinical_dates.absolute_date(m[0]) for m in re.finditer(
-                        r"[0-9]{4}[-/年][0-9]{1,2}[-/月][0-9]{1,2}(?![0-9])", normalized)
-                        if re.match(r"日?(?:まで|を期限|が期限|を締切|に(?:は)?[^、,。]{0,60}(?:確認|連絡|送付|提出|教え))",
-                                    normalized[m.end():])
-                        or re.search(r"(?:期限|締切|期日)(?:は|が|[:：])?\s*$", normalized[:m.start()])}
-                    if due in dates:
+                    if any(due in deadline_dates(part) for part in parts):
                         item["due"] = due
+                    elif parts != (quote,) and due in deadline_dates(quote):
+                        item["unverified"] = True
                     else:
                         self.miss(due)
                         item["unverified"] = True
