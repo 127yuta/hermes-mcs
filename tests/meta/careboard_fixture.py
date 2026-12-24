@@ -1,16 +1,26 @@
-"""Shared, handwritten SQLite fixture for the static care-board bundle tests."""
+"""Shared, entirely synthetic inputs for the static care-board bundle tests."""
 from functools import cache
+import gzip
+import hashlib
+from io import BytesIO
 import os
 from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import zipfile
 
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO))
+try:
+    from scripts.development.careboard_demo import bundle_contract, operations, site_layout, synthetic_seed, ui_assets
+finally:
+    sys.path.pop(0)
+PAGE = f"""<!doctype html><html><head><title>元の画面名</title><link rel="stylesheet" href="{site_layout.UI}workspace.css">
+<script src="{site_layout.UI}workspace.js" defer></script></head><body><header id="site-header"></header></body></html>"""
 
-@cache
-def published_fixture():
-    """Use the generator's own fictional script for publication tests. Never open an installed snapshot."""
-    repo = Path(__file__).resolve().parents[2]
+def _generated(name, code):
+    """Return a file the generator's own code writes in a child that cannot see an installed root."""
     with TemporaryDirectory() as folder:
         root = Path(folder).resolve()
         env = {"PATH": os.environ["PATH"], "HOME": str(root), "MCS_ROOT": str(root), "TMPDIR": str(root)}
@@ -18,11 +28,86 @@ def published_fixture():
 import sys
 from pathlib import Path
 repo = Path(sys.argv[1])
-sys.path[:0] = [str(repo), str(repo / "scripts/development")]
+sys.path[:0] = [str(repo), str(repo / "mcs"), str(repo / "scripts/development")]
+import _mcs_path
+""" + code, str(REPO)], check=True, env=env, cwd=root)
+        return (root / name).read_bytes()
+
+
+@cache
+def published_fixture():
+    """Use the generator's own fictional script for publication tests. Never open an installed snapshot."""
+    return _generated("fixture/public/ledger-snapshot.db", """
 from scripts.development.careboard_demo.build import snapshot_for_demo
 snapshot_for_demo(Path.cwd() / "fixture")
-""", str(repo)], check=True, env=env, cwd=root)
-        return (root / "fixture/public/ledger-snapshot.db").read_bytes()
+""")
+
+
+@cache
+def office_archive():
+    """Pack this checkout's application as a build would, for tests that run it. It has no time zones."""
+    return _generated("office.zip", """
+from scripts.development.careboard_demo import build, bundle_contract, operations, site_layout
+table, _ = operations.select(operations.declared(repo), operations.load())
+contents = {**build.application(repo), "operations.json": site_layout.canonical(table)}
+Path("office.zip").write_bytes(bundle_contract.pack_office(contents))
+""")
+
+
+@cache
+def approved_seed():
+    with TemporaryDirectory() as folder:
+        snapshot = Path(folder) / "fixture/public/ledger-snapshot.db"
+        snapshot.parent.mkdir(parents=True)
+        snapshot.write_bytes(published_fixture())
+        return synthetic_seed.seed_bytes(snapshot)
+
+
+def zipped(contents):
+    data = BytesIO()
+    with zipfile.ZipFile(data, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name, value in contents.items():
+            archive.writestr(name, value)
+    return data.getvalue()
+
+
+def engine_files():
+    files = {name: b"synthetic engine" for name in site_layout.FOLDERS["runtime"]}
+    return {**files, "python_stdlib.zip": zipped({"runtime.py": b"synthetic-runtime"})}
+
+
+def road_region(packed, raw):
+    return {"edition": "2026-10-20", "center": [130.8, 33.8], "radius": 25, "lines": 12, "arcs": 24,
+            "bytes": len(raw), "digest": hashlib.sha256(raw).hexdigest(), "format": "gzip",
+            "compressed_bytes": len(packed), "compressed_sha256": hashlib.sha256(packed).hexdigest()}
+
+
+def office_contents():
+    table, _ = operations.select({"GET api/chats", "POST api/hc/route.map"}, operations.load())
+    return {"browser.py": b"# private-test-body", "board_gateway.py": b"gateway", "scenarios.py": b"scenes",
+            "kitakyushu.tsv": b"places", "operations.json": site_layout.canonical(table)}
+
+
+def site_parts():
+    """A small, complete site which the inspector accepts, ready to be damaged by a test."""
+    office = office_contents()
+    raw = b"fictional-map" * 73
+    road = gzip.compress(raw, mtime=0)
+    return site_layout.Parts(
+        page=ui_assets.render(PAGE, version="v1.5.1", demo="<p>案内</p>", policy="default-src 'none'").encode(),
+        top={"NOTICE.txt": b"synthetic notice", "mcs-reactions.png": b"synthetic image"},
+        folders={
+            "ui": {"workspace.js": b'img.src = "mcs-reactions.png";', "workspace.css": b'@import "parts/print.css";',
+                   "parts/print.css": b"body {background: url(icon.webp)}", "parts/icon.webp": b"synthetic icon"},
+            "shell": dict.fromkeys(site_layout.FOLDERS["shell"], b"synthetic shell"),
+            "worker": {**dict.fromkeys(site_layout.FOLDERS["worker"], b"synthetic worker"),
+                       "operations.js": operations.script(office["operations.json"])},
+            "runtime": engine_files(),
+        },
+        files={"office": bundle_contract.pack_office(office), "map": road, "seed": gzip.compress(approved_seed(), mtime=0)},
+        region=road_region(road, raw),
+        release={"tag": "v1.5.1", "commit": "a" * 40, "generator": {"commit": "b" * 40, "inputs": "c" * 64}},
+    )
 
 
 def fill_seed(db):

@@ -11,14 +11,19 @@ from time import perf_counter
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[2]))
 try:
-    from scripts.development.careboard_demo import build
+    from scripts.development.careboard_demo import build, site_layout
 finally:
     sys.path.pop(0)
+
+
+CHANGES = ("ui", "python", "seed", "map", "runtime", "tag")
 
 
 def validate(tag, level):
     if tag == "HEAD" and level in ("smoke", "map", "generator"):
         return "head"
+    if tag == "HEAD" and level == "update":
+        return "update"
     if level in ("generator", "pages") and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
         return "stable"
     raise ValueError("unexpected application revision for this check")
@@ -36,11 +41,42 @@ def _write(path, data):
         print(json.dumps(data, allow_nan=False, sort_keys=True), file=output)
 
 
+def _same_files(first, second):
+    trees = [{path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()}
+             for root in (first, second)]
+    return trees[0] == trees[1]
+
+
+def _checks(level, site, reports, variant):
+    """Name every command that must pass on a complete site. Served from memory unless a server is named."""
+    python, node = (sys.executable, "-IB"), ("node",)
+    smoke, http = (*node, HERE / "smoke.mjs", site), (*node, HERE / "http_check.mjs", "--site", site)
+    if level == "update":
+        variants = site.with_name("variants")
+        update = (*node, HERE / "update_check.mjs", site, variants)
+        return [*((f"variant_{change}", (*python, HERE / "site_variant.py", site, variants / change, "--change", change))
+                  for change in CHANGES),
+                ("update", (*update, "--output", reports / "update-browser.json")),
+                ("update_webkit", (*update, "--browser", "webkit", "--output", reports / "update-webkit-browser.json"))]
+    checks = [("acceptance", (*python, HERE / "acceptance.py", site, "--output", reports / f"{variant}-acceptance.json")),
+              ("smoke", smoke)]
+    if level in ("generator", "pages"):
+        checks.append(("http_wrangler", (*http, "--server", "wrangler")))
+    if level == "generator":
+        prefix = ("--server", "node", "--base-path", "/hermes-mcs/")
+        checks += [("smoke_wrangler", (*smoke, "--server", "wrangler")),
+                   ("http_node", (*http, *prefix)), ("smoke_node", (*smoke, *prefix)),
+                   ("smoke_webkit", (*smoke, "--browser", "webkit")),
+                   # The intercepted smoke is never a transfer measurement. Use fresh HTTP sessions separately.
+                   ("measure", (*smoke, "--measure", reports / f"{variant}-browser.json", "--trials", "1"))]
+    return checks
+
+
 def run(tag, level, temp, *, candidate, command=_call):
     variant = validate(tag, level)
     if not re.fullmatch("[a-f0-9]{40}", candidate):
         raise ValueError("invalid generator commit")
-    small = level == "smoke"
+    small = level in ("smoke", "update")
     reports = temp / "careboard-reports"
     reports.mkdir(exist_ok=True)
     site = temp / f"site-{variant}"
@@ -48,10 +84,11 @@ def run(tag, level, temp, *, candidate, command=_call):
     started = perf_counter()
     python = (sys.executable, "-IB")
     roads = ("--smoke-map",) if small else ("--map-cache", temp / "careboard-maps")
-    code, _ = command(*python, HERE / "build.py", "--tag", tag, "--output", site, "--timings", timing,
-                      "--cache", temp / "careboard-inputs", *roads)
+    building = (*python, HERE / "build.py", "--tag", tag, "--cache", temp / "careboard-inputs", *roads)
+    code, _ = command(*building, "--output", site, "--timings", timing)
     record = json.loads(timing.read_bytes()) if timing.is_file() else {}
-    problem = None
+    unclassified = (record.get("operations") or {}).get("unclassified", [])
+    problem = digest = None
     if code or record.get("status") != "success":
         problem = record.get("map_error") or record.get("failed_phase") or "build"
     else:
@@ -62,22 +99,30 @@ def run(tag, level, temp, *, candidate, command=_call):
                 or version.get("ci_only") != marker):
             problem = "wrong_revision"
         else:
-            code, _ = command(*python, HERE / "inspect_artifact.py", site, "--output", reports / f"{variant}-artifact.json")
+            digest = site_layout.site_digest(version)
+            code, _ = command(*python, HERE / "inspect_artifact.py", site, "--output", reports / f"{variant}-artifact.json",
+                              *(("--publishable",) if level == "pages" else ()))
             if code:
                 problem = "inventory"
+            elif unclassified and tag == "HEAD":
+                # A released application keeps working: the demo refuses the operations it does not know.
+                problem = "unclassified_operations"
     if not problem:
-        # The intercepted smoke is never a transfer measurement. Use fresh HTTP sessions separately.
-        smoke = ("node", HERE / "smoke.mjs", site)
-        code, elapsed = command(*smoke)
-        chrome = {"schema": 1, "smoke_seconds": elapsed, "smoke_exit": code}
+        results = {}
+        for name, check in _checks(level, site, reports, variant):
+            code, elapsed = command(*check)
+            results[name] = {"exit": code, "seconds": elapsed}
+            if code:
+                problem = problem or name
         if level == "generator":
-            http = reports / f"{variant}-browser.json"
-            chrome["http_exit"], chrome["http_seconds"] = command(*smoke, "--measure", http, "--trials", "1")
-        if code or chrome.get("http_exit"):
-            problem = "smoke" if code else "http"
-        _write(reports / f"{variant}-chrome.json", chrome)
-    result = {"schema": 1, "variant": variant, "level": level, "tag": tag, "failure": problem,
-              "seconds": round(perf_counter() - started, 3)}
+            again = temp / f"site-{variant}-again"
+            code, elapsed = command(*building, "--output", again)
+            same = not code and _same_files(site, again)
+            results["rebuild"] = {"exit": code, "seconds": elapsed, "identical": same}
+            problem = problem or (None if same else "rebuild")
+        _write(reports / f"{variant}-checks.json", {"schema": 1, "checks": results})
+    result = {"schema": 1, "variant": variant, "level": level, "tag": tag, "failure": problem, "digest": digest,
+              "unclassified": unclassified, "seconds": round(perf_counter() - started, 3)}
     for key in ("commit", "generator_commit", "map_cache", "map_input", "pbf_bytes"):
         result[key] = record.get(key)
     result["download_seconds"] = (record.get("seconds", {}).get("source_download")
@@ -96,14 +141,14 @@ def transfer(result):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--level", choices=("smoke", "map", "generator", "pages"), required=True)
+    parser.add_argument("--level", choices=("smoke", "map", "generator", "update", "pages"), required=True)
     parser.add_argument("--tag", required=True)
     parser.add_argument("--candidate")
     parser.add_argument("--map-key", action="store_true")
     args = parser.parse_args()
     validate(args.tag, args.level)
     if args.map_key:
-        if args.level == "smoke":
+        if args.level in ("smoke", "update"):
             parser.error("synthetic roads are never cached")
         print("identity=" + build.map_key(args.tag))
         return 0
@@ -117,8 +162,12 @@ def main():
               f"reruns {int(os.environ['GITHUB_RUN_ATTEMPT']) - 1}  ", file=summary)
         print(f"Road cache `{result['map_cache']}` · input `{result['map_input']}` · "
               f"{transfer(result)}", file=summary)
+        if result["unclassified"]:
+            print("\nOperations missing from operations.json, refused by the demo: "
+                  + ", ".join(f"`{name}`" for name in result["unclassified"]), file=summary)
     with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
         print(f"cache={result['map_cache']}", file=output)
+        print(f"digest={result['digest'] or ''}", file=output)
     return int(bool(result["failure"]))
 
 

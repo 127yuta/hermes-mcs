@@ -26,7 +26,8 @@ class CareBoardSelectionTest(unittest.TestCase):
         self.assertNotEqual(selection.select_with_reason([]), selection.select_with_reason(["README.md"]))
         self.check_paths("skip", "README.md", "LICENSE", "docs/development/DEVELOPMENT.md",
                          "docs/screenshots/careboard/visit.png", "docs/guides/合成 説明.md",
-                         "changes/example.json", ".github/ISSUE_TEMPLATE/bug_report.yml")
+                         "changes/example.json", ".github/ISSUE_TEMPLATE/bug_report.yml",
+                         "scripts/development/careboard_demo/README.md")
 
     def test_normal_ui_and_production_inputs_need_only_the_small_map(self):
         self.check_paths("smoke", "mcs/views/local_chat/index.html", "mcs/views/local_chat/enroll.html",
@@ -62,6 +63,8 @@ class CareBoardSelectionTest(unittest.TestCase):
         self.check_paths("generator", demo + "build.py", demo + "python_assets.py", demo + "demo.css",
                          demo + "kitakyushu.tsv", demo + "synthetic_seed.py", demo + "fixtures/schema.sql",
                          demo + "package-lock.json", demo + "ci_selection.py", "scripts/development/local_chat_demo.py",
+                         demo + "NOTICE.txt", demo + "operations.json", demo + "acceptance.py", demo + "site_layout.py",
+                         demo + "cloudflare/deploy.py", demo + "cloudflare/wrangler.jsonc", demo + "cloudflare/package-lock.json",
                          "resources/rx-usage/usage.tsv", "resources/rx-products/exclusions.json",
                          "deployment/requirements-standalone.lock", "pyproject.toml",
                          "mcs/views/local_chat/package-lock.json", ".github/workflows/careboard-demo.yml",

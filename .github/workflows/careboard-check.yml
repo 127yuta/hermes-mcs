@@ -29,73 +29,109 @@ permissions:
   pull-requests: read
 
 jobs:
-  check:
+  plan:
     if: >-
       github.event_name != 'pull_request' ||
         ((github.event.action != 'labeled' || github.event.label.name == 'full-ci') &&
         (github.event.action != 'edited' || github.event.changes.base.ref.from != '') &&
         (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci')))
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 5
     concurrency:
       group: >-
-        ${{ github.run_attempt > 1 && format('careboard-rerun-{0}', github.run_id) ||
-            (github.event.number || inputs.pr_number) && format('careboard-pr-{0}', github.event.number || inputs.pr_number) ||
-            (github.event_name == 'push' || inputs.merged_main) && 'careboard-main' ||
-            format('careboard-{0}-{1}', github.event_name, github.ref) }}
+        ${{ github.run_attempt > 1 && format('careboard-plan-rerun-{0}', github.run_id) ||
+            (github.event.number || inputs.pr_number) && format('careboard-plan-pr-{0}', github.event.number || inputs.pr_number) ||
+            (github.event_name == 'push' || inputs.merged_main) && 'careboard-plan-main' ||
+            format('careboard-plan-{0}-{1}', github.event_name, github.ref) }}
       cancel-in-progress: ${{ github.run_attempt == 1 && (github.event_name == 'pull_request' || inputs.pr_number != '') }}
-    env:
-      CANDIDATE: ${{ github.sha }}
+    outputs:
+      level: ${{ steps.plan.outputs.level }}
+      checks: ${{ steps.plan.outputs.checks }}
+      candidate: ${{ steps.plan.outputs.candidate }}
+      pr: ${{ steps.plan.outputs.pr }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          fetch-depth: ${{ (github.event.number || inputs.pr_number) && 2 || 0 }}
+          fetch-depth: ${{ github.event.number && 2 || 0 }}
           persist-credentials: false
       - name: Select coverage against the actual merge or cumulative main diff
         id: plan
         env:
+          CANDIDATE: ${{ github.sha }}
           GH_TOKEN: ${{ github.token }}
         run: python3 -IB scripts/development/careboard_demo/ci_plan.py
+      - name: Keep the selection
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: careboard-check-${{ github.run_id }}-${{ github.run_attempt }}-plan
+          path: ${{ runner.temp }}/careboard-reports/*.json
+          retention-days: 14
+          if-no-files-found: error
+
+  # The checks share nothing, so the slowest one alone decides how long a run takes.
+  check:
+    needs: plan
+    if: needs.plan.outputs.level != 'skip'
+    name: check (${{ matrix.check }})
+    strategy:
+      fail-fast: false
+      matrix:
+        check: ${{ fromJSON(needs.plan.outputs.checks) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    concurrency:
+      group: >-
+        ${{ github.run_attempt > 1 && format('careboard-rerun-{0}-{1}', github.run_id, matrix.check) ||
+            (github.event.number || inputs.pr_number) && format('careboard-pr-{0}-{1}', github.event.number || inputs.pr_number, matrix.check) ||
+            (github.event_name == 'push' || inputs.merged_main) && format('careboard-main-{0}', matrix.check) ||
+            format('careboard-{0}-{1}-{2}', github.event_name, github.ref, matrix.check) }}
+      cancel-in-progress: ${{ github.run_attempt == 1 && (github.event_name == 'pull_request' || inputs.pr_number != '') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - name: Prepare the selected check
         id: prepare
-        if: steps.plan.outputs.level != 'skip'
         uses: ./.github/actions/careboard-prepare
         with:
-          level: ${{ steps.plan.outputs.level }}
-      - name: Test the measurement harness
-        if: steps.plan.outputs.level != 'skip'
-        run: node --test scripts/development/careboard_demo/measure_*.test.mjs
+          level: ${{ matrix.check == 'update' && 'update' || needs.plan.outputs.level }}
+          release: ${{ matrix.check == 'stable' }}
+      - name: Test the browser scripts without a browser
+        if: matrix.check == 'head'
+        run: node --test scripts/development/careboard_demo/*.test.mjs scripts/development/careboard_demo/cloudflare/*.test.mjs
       - name: Exercise this candidate
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && steps.plan.outputs.level != 'skip' }}
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && matrix.check != 'stable' }}
         uses: ./.github/actions/careboard-run
         with:
           tag: HEAD
-          level: ${{ steps.plan.outputs.level }}
-          candidate: ${{ steps.plan.outputs.candidate }}
+          level: ${{ matrix.check == 'update' && 'update' || needs.plan.outputs.level }}
+          candidate: ${{ needs.plan.outputs.candidate }}
       - name: Check generator compatibility with ${{ steps.prepare.outputs.tag }} ${{ steps.prepare.outputs.tag_oid }}
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && steps.plan.outputs.level == 'generator' }}
+        if: matrix.check == 'stable'
         uses: ./.github/actions/careboard-run
         with:
           tag: ${{ steps.prepare.outputs.tag }}
           level: generator
-          candidate: ${{ steps.plan.outputs.candidate }}
+          candidate: ${{ needs.plan.outputs.candidate }}
       - name: Check public road edition metadata separately
-        if: ${{ !cancelled() && github.event_name == 'schedule' && steps.prepare.outcome == 'success' }}
+        if: ${{ !cancelled() && github.event_name == 'schedule' && matrix.check == 'head' && steps.prepare.outcome == 'success' }}
         run: |
           set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/careboard-reports"
           output="$RUNNER_TEMP/careboard-reports/edition.json"
           status=0
           python3 -IB scripts/development/careboard_demo/map_input.py > "$output" || status=$?
           cat "$output" >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
       - name: Keep only check measurements
-        if: ${{ !cancelled() && steps.plan.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
-          name: careboard-check-${{ github.run_id }}-${{ github.run_attempt }}
+          name: careboard-check-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.check }}
           path: ${{ runner.temp }}/careboard-reports/*.json
           retention-days: 14
           if-no-files-found: error
-      - name: Verified PR ${{ steps.plan.outputs.pr }} ${{ steps.plan.outputs.candidate }} ${{ steps.plan.outputs.level }}
-        if: steps.plan.outputs.pr != '0' && steps.plan.outputs.level != 'skip'
+      # Reused by ci_plan.py, and only when every job of this run has passed.
+      - name: Verified PR ${{ needs.plan.outputs.pr }} ${{ needs.plan.outputs.candidate }} ${{ needs.plan.outputs.level }}
+        if: matrix.check == 'head' && needs.plan.outputs.pr != '0'
         run: echo "Merge candidate passed"

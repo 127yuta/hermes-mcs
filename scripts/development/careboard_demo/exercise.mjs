@@ -1,0 +1,350 @@
+// What a visitor does with the demo. Every transport and browser runs exactly these actions.
+import assert from "node:assert/strict";
+import {refused} from "./http_check.mjs";
+
+// The first release whose screen has each of these. A check of HEAD always includes them.
+const since = {search: "v1.5.2", weekday: "v1.5.2", narrowNavigation: "v1.5.2", narrowLayout: "v1.5.2"};
+const number = tag => tag.slice(1).split(".").reduce((total, part) => total * 1000 + Number(part), 0);
+export const shows = (feature, tag) => tag === "HEAD" || number(tag) >= number(since[feature]);
+
+const entered = {name: "見本 つばさ", phone: "000-0000-0000", memo: "見本の訪問メモ"};
+export const contextOptions = {viewport: {width: 1366, height: 850}, locale: "ja-JP", timezoneId: "Asia/Tokyo", serviceWorkers: "block"};
+const narrow = {width: 390, height: 844};
+const startup = 95000;
+
+/** The published name of a request, or null when the demo has no business making it. */
+export function assetName(url, home, site) {
+  if (!url.startsWith(home)) return null;
+  const name = url.slice(home.length) || "index.html";
+  return name === "version.json" || site.assets.has(name) || (name !== "_headers" && Object.hasOwn(site.version.files, name)) ? name : null;
+}
+
+/** Watch every page of the context, which may use any of these releases. Never keep addresses, text or input. */
+export function observe(context, home, ...sites) {
+  const errors = [], roles = [];
+  let interrupted = false;
+  context.setDefaultTimeout(15000);
+  context.on("weberror", event => errors.push("page error " + (event.error()?.name ?? "unknown")));
+  context.on("console", message => {
+    if (message.type() === "error" && /Content Security Policy/i.test(message.text())) errors.push("content security policy");
+  });
+  context.on("dialog", dialog => {
+    errors.push("browser dialog " + dialog.type());
+    dialog.accept().catch(() => {});
+  });
+  context.on("request", request => {
+    // Object URLs are made and read inside the page.
+    if (/^(?:blob|data):/.test(request.url())) return;
+    const site = sites.find(site => assetName(request.url(), home, site) !== null);
+    if (request.method() !== "GET" || !site) errors.push("unexpected request");
+    else roles.push(site.role(assetName(request.url(), home, site)));
+  });
+  context.on("response", response => { interrupted ||= refused(response.status()); });
+  context.on("requestfailed", request => {
+    const reason = request.failure()?.errorText ?? "";
+    const own = sites.some(site => assetName(request.url(), home, site) !== null);
+    interrupted ||= own && !/abort|cancel|ERR_BLOCKED_BY_/i.test(reason);
+  });
+  return {errors, requests: role => roles.filter(item => item === role).length, get interrupted() { return interrupted; }};
+}
+
+// Name the action in a failure. Playwright's own report would repeat selectors and typed values.
+async function step(name, work) {
+  try {
+    return await work();
+  } catch (error) {
+    error.step ??= name;
+    throw error;
+  }
+}
+
+export function explain(error) {
+  const reason = String(error?.message ?? error).split("\n", 1)[0].replace(/https?:\/\/\S+/g, "(URL)");
+  const line = /\/([\w.]+\.mjs:\d+)/.exec(String(error?.stack).split("\n").filter(row => /^\s+at /.test(row))
+    .find(row => !row.includes("node_modules") && !row.includes("node:")) ?? "")?.[1];
+  const values = [error?.actual, error?.expected];
+  const compared = values.every(value => typeof value === "number") ? ` (${values[0]}、期待 ${values[1]})` : "";
+  return [error?.step, reason + compared, line].filter(Boolean).join(" / ");
+}
+
+/** `release` decides which screens to expect when a test version carries another label. */
+export function board(page, version, release = version.tag) {
+  const today = new Intl.DateTimeFormat("sv-SE", {timeZone: "Asia/Tokyo"}).format(new Date());
+  const button = name => page.getByRole("button", {name, exact: true}).first();
+  const visible = text => page.getByText(text, {exact: true}).filter({visible: true}).first();
+  const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+  const help = () => page.locator("#demo-help").click();
+  const entries = page.locator("[data-register-section=prescriptions]:visible .rx-history .rx-origin");
+  const memo = page.getByRole("textbox", {name: /の訪問メモ/});
+
+  async function ready() {
+    await page.locator("#demo-open, #demo-retry").filter({visible: true}).first().waitFor({timeout: startup});
+    assert(await page.locator("#demo-open").isVisible(), "startup failed");
+    assert((await page.title()).includes(version.tag), "wrong title");
+    assert(await fits(), "the start screen is wider than the window");
+  }
+  async function openPrescriptions(count) {
+    await page.locator("[data-path=rx]").click();
+    await prescriptions(count);
+  }
+  async function prescriptions(count) {
+    await entries.nth(count - 1).waitFor();
+    assert.equal(await entries.count(), count, "wrong number of prescriptions");
+    assert.match(await entries.first().innerText(), /みほん在宅クリニック/);
+  }
+  async function fillPatient() {
+    await page.locator("[data-path=patient]").click();
+    await page.locator("input[name=name]:visible").fill(entered.name);
+    await page.locator("input[name=phone]:visible").fill(entered.phone);
+  }
+  async function registerPatient() {
+    await fillPatient();
+    await button("登録").click();
+    await page.getByText("登録しました。", {exact: true}).first().waitFor();
+    await visible("患者ID 101").waitFor();
+  }
+  async function searchPatient() {
+    await button("全体検索").click();
+    const search = page.getByRole("dialog", {name: "全体検索"});
+    await search.getByRole("searchbox", {name: "全体検索のキーワード"}).fill(entered.name);
+    await search.locator(".search-hit").filter({hasText: entered.name}).first().waitFor();
+    await button("全体検索を閉じる").click();
+  }
+  async function addPrescription() {
+    await openPrescriptions(3);
+    await page.getByRole("button", {name: /処方を受け付ける/}).click();
+    const medicine = page.getByPlaceholder("薬品名・規格", {exact: true}).first();
+    await medicine.fill("見本");
+    await page.getByRole("listbox", {name: "薬剤の候補"}).getByRole("option").nth(7).waitFor();
+    await medicine.fill("");
+    await page.getByRole("button", {name: /前回Do/}).first().click();
+    // Copying checks the patient and prescription asynchronously. An edit during that read cancels the copy.
+    await page.locator(".rx-origin-note").filter({hasText: /^前回 .+ から作成$/}).waitFor({state: "attached"});
+    assert((await medicine.inputValue()).trim(), "previous prescription was not copied");
+    await page.getByLabel("処方日（必須）").first().fill(today);
+    await button("登録").click();
+    await button("処方を登録").click();
+    await prescriptions(4);
+  }
+  // The visit screen is used on a phone. Come back to it through the start screen each time.
+  async function openMemo(expected) {
+    await page.locator("[data-path=visit]").click();
+    await page.getByRole("button", {name: /09:30/}).first().click();
+    await visible("訪問・業務").click();
+    await page.getByRole("button", {name: /09:30/}).first().click();
+    await memo.waitFor();
+    assert((await memo.inputValue()) === expected, "the visit memo is not the expected one");
+  }
+  async function saveMemo() {
+    await page.setViewportSize(narrow);
+    await help();
+    await ready();
+    await openMemo("");
+    await memo.fill(entered.memo);
+    await button("メモを保存").click();
+    await visible("保存済み").waitFor();
+    assert(await fits(), "the visit screen is wider than the phone");
+    await help();
+    await openMemo(entered.memo);
+    await page.setViewportSize(contextOptions.viewport);
+  }
+  async function showMap() {
+    await page.locator("[data-path=visit]").click();
+    const panel = page.locator(".visit-map-panel:visible").first();
+    await panel.locator("summary").first().click();
+    // The first use fetches the roads before the screen gets its answer.
+    await panel.locator(".map-target").first().waitFor({timeout: 60000});
+    await panel.locator("select[name=staff]").selectOption({index: 0});
+    await panel.locator("select[name=population]").selectOption("patients");
+    await panel.locator(".map-target").nth(72).waitFor();
+    await panel.locator(".map-status").filter({hasText: /73地点\s+位置確認済み 73/}).waitFor();
+    const map = panel.locator(".map-drawing:visible");
+    await map.getByText(/OpenStreetMap contributors/).first().waitFor();
+    await map.getByText(/地図を読み込んでいます/).waitFor({state: "hidden"});
+    const edition = shows("weekday", release) ? new Intl.DateTimeFormat("ja-JP", {
+      year: "numeric", month: "long", day: "numeric", weekday: "short", timeZone: "UTC",
+    }).format(new Date(version.map.edition)) : version.map.edition;
+    assert((await map.locator(".map-credit").getByText(/^Geofabrik/).innerText()) === `Geofabrik · ${edition} 配布`, "wrong map credit");
+    assert.doesNotMatch(await map.innerText(), /取得できません|背景道路なし|背景の線はありません/, "the map has no roads");
+    await panel.locator("summary").first().click();
+  }
+  // Leave requests, one of them a registration, unanswered at the moment of the reset.
+  async function resetWhileWaiting() {
+    await help();
+    await fillPatient();
+    const register = await button("登録").elementHandle();
+    await page.locator("#demo-reset").evaluate(reset => reset.click());
+    await Promise.all([page.waitForEvent("load", {timeout: startup}), register.evaluate(register => {
+      for (let i = 0; i < 8; i++) fetch("api/session").catch(() => {});
+      register.click();
+      document.querySelector("#demo-confirm button[value=reset]").click();
+    })]);
+  }
+  async function reset() {
+    await page.locator("#demo-reset").click();
+    await Promise.all([page.waitForEvent("load", {timeout: startup}), button("初期化する").click({timeout: startup})]);
+  }
+  /** The start screen must be open. It is open again afterwards. */
+  async function isInitial() {
+    await openPrescriptions(3);
+    await patients(100);
+    await page.setViewportSize(narrow);
+    await help();
+    await openMemo("");
+    await page.setViewportSize(contextOptions.viewport);
+    await help();
+  }
+  async function patients(count) {
+    const people = await page.evaluate(async () => (await (await fetch("api/hc/patients?directory=1")).json()).items.length);
+    assert.equal(people, count, "wrong number of patients");
+  }
+  async function narrowLayout() {
+    await page.setViewportSize(narrow);
+    try {
+      const nav = page.getByRole("navigation", {name: "主な画面"});
+      // Document width checks real horizontal overflow without counting clip-path: inset(50%) visually hidden headers.
+      const checkFits = async label => {
+        assert(await fits(), `${label} is wider than the phone`);
+      };
+      await nav.getByRole("button", {name: /^チャット/}).click();
+      await page.getByRole("heading", {name: "チャット", exact: true}).waitFor();
+      await checkFits("chats");
+
+      await nav.getByRole("button", {name: /^患者/}).click();
+      await page.getByRole("heading", {name: "患者一覧", exact: true}).waitFor();
+      await checkFits("patients");
+
+      await help();
+      await openPrescriptions(3);
+      await checkFits("prescriptions");
+
+      await nav.getByRole("button", {name: /^訪問/}).click();
+      await page.getByRole("button", {name: /09:30/}).first().waitFor();
+      await checkFits("visits");
+
+      await nav.locator(".nav-other > summary").click();
+      const coop = nav.getByRole("button", {name: "在宅協力", exact: true});
+      if (!(await coop.isVisible())) {
+        await nav.locator(".nav-group").filter({hasText: "訪問・在宅連携"}).locator(":scope > summary").click();
+      }
+      await coop.click();
+      await page.getByRole("heading", {name: "在宅協力薬局", exact: true}).waitFor();
+      await page.getByRole("tab", {name: "精算・報告", exact: true}).click();
+      await page.getByRole("table", {name: "月次精算"}).waitFor();
+      await checkFits("cooperation settlement");
+    } finally {
+      await page.setViewportSize(contextOptions.viewport);
+    }
+  }
+  async function narrowNavigation() {
+    await page.setViewportSize({width: 280, height: 640});
+    const nav = page.getByRole("navigation", {name: "主な画面"});
+    const primary = nav.locator(":scope > button, :scope > .nav-other > summary");
+    assert.equal(await primary.count(), 6, "wrong number of main buttons");
+    // A fixed navigation bar can clip its last control without widening the document.
+    assert(await primary.evaluateAll(items => items.every(item => {
+      const rect = item.getBoundingClientRect();
+      return rect.left >= 0 && rect.right <= innerWidth && rect.width >= 44 && rect.height >= 44;
+    })), "a main button does not fit or is too small to tap");
+    await nav.locator(".nav-other > summary").click();
+    await nav.locator(".nav-other-list").waitFor({state: "visible"});
+    await page.keyboard.press("Escape");
+    await nav.locator(".nav-other-list").waitFor({state: "hidden"});
+    await page.setViewportSize(contextOptions.viewport);
+  }
+  async function refusal() {
+    const status = await page.evaluate(async () => (await fetch("api/ops/statistics")).status);
+    assert.equal(status, 403, "a closed operation was answered");
+    await page.locator("#demo-notice[data-kind=unavailable]").waitFor();
+    await page.locator("#demo-notice-close").click();
+  }
+  const actions = {ready, help, prescriptions, openPrescriptions, registerPatient, searchPatient, addPrescription, saveMemo,
+    showMap, reset, resetWhileWaiting, isInitial, narrowLayout, narrowNavigation, refusal, cancelReset: async () => {
+      await page.locator("#demo-reset").click();
+      await button("キャンセル").click();
+    }};
+  return Object.fromEntries(Object.entries(actions).map(([name, work]) => [name, (...args) => step(name, () => work(...args))]));
+}
+
+/** Nothing a visitor entered may stay on the device. Only the verified, public files may. */
+export async function storage(page, site) {
+  const state = await page.evaluate(async markers => {
+    const kept = [];
+    for (const name of await caches.keys()) {
+      const cache = await caches.open(name);
+      for (const request of await cache.keys()) {
+        const bytes = await (await cache.match(request)).arrayBuffer();
+        const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), n => n.toString(16).padStart(2, "0"));
+        kept.push({cache: name, url: request.url, sha256: digest.join("")});
+      }
+    }
+    const texts = [localStorage, sessionStorage].flatMap(area => Object.entries({...area}).flat());
+    texts.push(document.cookie, location.href, name);
+    return {kept, databases: (await indexedDB.databases()).length,
+      marked: texts.some(text => markers.some(marker => text.includes(marker) || text.includes(encodeURIComponent(marker))))};
+  }, Object.values(entered));
+  assert(!state.marked, "entered text stayed in the browser");
+  assert.equal(state.databases, 0, "an unexpected browser database");
+  assert.equal((await page.context().cookies()).length, 0, "an unexpected cookie");
+  return state.kept.map(({cache, url, sha256}) => {
+    const name = Object.keys(site.manifest.assets).find(name => url.endsWith("/" + name));
+    const {role, sha256: digest} = site.manifest.assets[name] ?? {};
+    assert(cache === "careboard-assets-1" && ["seed", "map"].includes(role) && digest === sha256, "an unexpected saved file");
+    return role;
+  }).sort();
+}
+
+/**
+ * The start screen must be ready. `reset` can wrap the restart, for example to time it.
+ * `requests` counts the requests of a role; leave it out when the map may have been opened before.
+ */
+export async function exercise(page, {site, home, reset = work => work(), requests}) {
+  const {version} = site, context = page.context(), demo = board(page, version);
+  const mapWaits = when => { if (requests) assert.equal(requests("map"), 0, "the map was fetched " + when); };
+  // The original board tells its other tabs about unread messages. Demo tabs have separate data.
+  const listener = await context.newPage();
+  await listener.goto(new URL("NOTICE.txt", home).href);
+  await listener.evaluate(() => {
+    globalThis.heard = 0;
+    globalThis.channels = ["mcs-notifications", "mcs-resident"].map(name => {
+      const channel = new BroadcastChannel(name);
+      channel.onmessage = () => { globalThis.heard++; };
+      return channel;
+    });
+  });
+
+  await demo.ready();
+  await demo.registerPatient();
+  if (shows("search", version.tag)) await demo.searchPatient();
+  await demo.help();
+  await demo.addPrescription();
+  await demo.cancelReset();
+  await demo.prescriptions(4);
+  await demo.refusal();
+  await demo.saveMemo();
+  await step("保存の範囲", () => storage(page, site));
+
+  await step("別のタブ", async () => {
+    const other = await context.newPage(), second = board(other, version);
+    await other.goto(home, {timeout: startup});
+    await second.ready();
+    await second.isInitial();
+    await other.close();
+    await demo.help();
+    await demo.openPrescriptions(4);
+  });
+
+  await reset(demo.resetWhileWaiting);
+  await demo.ready();
+  await demo.isInitial();
+  mapWaits("before it was opened");
+  await demo.showMap();
+  if (requests) assert(requests("map") > 0, "the map request was not seen");
+  if (shows("narrowLayout", version.tag)) await demo.narrowLayout();
+  if (shows("narrowNavigation", version.tag)) await demo.narrowNavigation();
+  const kept = await step("保存の範囲", () => storage(page, site));
+  assert.deepEqual(kept, ["map", "seed"], "the public files were not saved");
+
+  assert.equal(await listener.evaluate(() => globalThis.heard), 0, "one tab told another about its data");
+  await listener.close();
+}

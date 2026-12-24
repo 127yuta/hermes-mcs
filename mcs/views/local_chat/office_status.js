@@ -145,7 +145,7 @@ function configSummaryCard(summary, notes) {
       "python3 mcs/ops/mcs_setup.py settings",
       "python3 mcs/ops/mcs_setup.py check",
       "python3 mcs/ops/mcs_setup.py cloud-llm budget",
-    ].join("\n")));
+    ].join("\n"), "model-run-command"));
   if (!summary || summary.available !== true) {
     const fallbackRows = [];
     if (Number.isInteger(summary?.collection_interval_min)) fallbackRows.push(["収集間隔", `${summary.collection_interval_min}分ごと`]);

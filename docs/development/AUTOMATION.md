@@ -498,6 +498,8 @@ Issue #121 には、Settings → Actions → Policies で `allow-pull-request-ta
 対象は `agent-control.yml` と `labeler.yml` で、作成時の許可イベントは `pull_request_target`・`workflow_run`・`issues` です。現在の `agent-control.yml` には `workflow_dispatch` の許可も必要です。
 `pull_request_target` の許可がないと、PR 更新時の `merge-gate` の「実行待ち」表示と PR ラベルの自動付与が止まります。対象や起動イベントを変えたら、この設定も見直してください。
 
+ケアボード体験版の自動公開には、environment `careboard-public` と変数 `CAREBOARD_PUBLIC` を使います。設定・停止・復旧の方法は[体験版の公開と復旧](../../scripts/development/careboard_demo/cloudflare/README.md)にあります。
+
 `main-sync` の取り込みに使う `SYNC_PUSH_TOKEN` は次の手順で設定します。トークンは所有者が GitHub の Settings → Developer settings → Fine-grained tokens で作り、
 対象はこのリポジトリだけ、権限は Contents・Pull requests・Workflows の Read and write にします。期限が切れると GITHUB_TOKEN の経路に戻るので、期限前に作り直します。
 

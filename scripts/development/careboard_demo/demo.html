@@ -4,6 +4,11 @@
   <button type="button" id="demo-help" aria-haspopup="dialog" disabled>試し方</button>
   <button type="button" id="demo-reset" aria-haspopup="dialog">初期化</button>
 </div>
+<div id="demo-notice" hidden>
+  <span id="demo-notice-text" role="status" aria-live="polite" aria-atomic="true"></span>
+  <button type="button" id="demo-notice-action" hidden></button>
+  <button type="button" id="demo-notice-close" aria-label="案内を閉じる">閉じる</button>
+</div>
 <dialog id="demo-welcome" class="demo-panel" aria-labelledby="demo-title">
   <div class="demo-top"><img src="demo.svg" width="36" height="36" alt="">
     <span>ケアボード</span><span class="demo-version">体験版 {{version}}</span>
@@ -24,7 +29,7 @@
     </button>
     <button data-path="visit" type="button" disabled>
       <svg aria-hidden="true" class="icon"><use href="#i-visits"/></svg>
-      <span><strong>訪問予定と地図を見る</strong><span id="demo-map" role="status">訪問先と道路の地図を準備しています…</span></span>
+      <span><strong>訪問予定と地図を見る</strong><span id="demo-map" data-state="idle">道路の地図は「訪問マップ・ルート」を開くと読み込みます</span></span>
     </button>
   </div>
   <div id="demo-status" role="status">
@@ -33,9 +38,13 @@
   </div>
   <button id="demo-open" type="button" hidden>チャットから自由に試す</button>
   <button id="demo-retry" type="button" hidden>再読み込み</button>
-  <div class="demo-notice">
+  <div class="demo-note">
     <strong>実際の氏名や連絡先は入力しないでください。</strong>
     <span>入力はこのタブにだけ残り、再読み込みで消えます。実際のMCSとは連携しません。</span>
+    <details>
+      <summary>体験版で使えない操作</summary>
+      <p>ログインが必要な訪問記録・報告書・文書の確定、録音、ファイルの追加、外部への送信は使えません。</p>
+    </details>
     <details>
       <summary>デモ薬局の所在地と地図について</summary>
       <p>〒803-8510 北九州市小倉北区大手町1番1号（小倉北区役所）。住所は公共施設の所在地です。薬局、患者、施設、処方はすべて架空です。車の出発点と乗降地点は体験用の仮設定です。実際の訪問には使わないでください。</p>
@@ -45,7 +54,7 @@
 </dialog>
 <dialog id="demo-confirm" class="demo-panel" aria-labelledby="demo-confirm-title">
   <h2 id="demo-confirm-title">初期のデータに戻しますか？</h2>
-  <p>この画面で追加・変更した内容はすべて消えます。</p>
+  <p>入力した内容は消えます。読み込み済みの見本データと地図は端末に残り、次は速く始められます。</p>
   <form method="dialog"><button value="cancel" autofocus>キャンセル</button><button value="reset">初期化する</button></form>
 </dialog>
 <noscript>体験版にはJavaScriptとWebAssemblyが使えるブラウザが必要です。</noscript>

@@ -1,0 +1,709 @@
+"""Drive the delivery of the demo against synthetic GitHub, Cloudflare and HTTP answers. Nothing leaves this machine."""
+import contextlib
+import dataclasses
+import importlib.util
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve()
+spec = importlib.util.spec_from_file_location("careboard_fixture", HERE.with_name("careboard_fixture.py"))
+fixture = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(fixture)
+SCRIPT = HERE.parents[2] / "scripts/development/careboard_demo/cloudflare/deploy.py"
+spec = importlib.util.spec_from_file_location("careboard_deploy", SCRIPT)
+delivery = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = delivery  # dataclasses look their module up while it loads
+spec.loader.exec_module(delivery)
+layout = delivery.site_layout
+
+REPO, URL = "example/board", "https://careboard-demo.example.workers.dev/"
+OLD_COMMIT, COMMIT, OLD_GENERATOR, GENERATOR = (letter * 40 for letter in "abcd")
+OLD_INPUTS, INPUTS = "1" * 64, "2" * 64
+PRIVATE = ("synthetic-token", "0123456789abcdef0123456789abcdef", "owner@example.invalid")
+CI = {"GITHUB_ACTIONS": "true", "GITHUB_REF": "refs/heads/main", "GITHUB_REPOSITORY": REPO, "GITHUB_SHA": GENERATOR,
+      "GITHUB_RUN_ID": "9", "GITHUB_SERVER_URL": "https://github.com", "CAREBOARD_PUBLIC": "on"}
+LOCAL = {"GH_REPO": REPO}
+
+
+def version_file(tag="v1.5.2", commit=COMMIT, generator=GENERATOR, inputs=INPUTS, page="new", **extra):
+    version = {"format": layout.FORMAT, "tag": tag, "commit": commit, "generator": {"commit": generator, "inputs": inputs},
+               "manifest": f"assets/manifest/{'a' * 64}.json", "files": {"index.html": layout.digest(page.encode())},
+               "map": {"edition": "2026-12-23"}, **extra}
+    return layout.canonical(version) + b"\n"
+
+
+OLD = version_file("v1.5.1", OLD_COMMIT, OLD_GENERATOR, OLD_INPUTS, "old")
+NEW = version_file()
+
+
+def digest(body):
+    return layout.site_digest(json.loads(body))
+
+
+class World:
+    """One GitHub repository, one Worker and its visitors. Every answer of a service also carries private details."""
+    def __init__(self, *live):
+        self.versions, self.history, self.commands = {}, [], []
+        self.release, self.commit, self.tag_object, self.order = "v1.5.2", COMMIT, "commit", "ahead"
+        self.issues, self.runs, self.now = [], [], 0
+        self.checkout = GENERATOR, INPUTS
+        self.github = self.network = True
+        self.refused, self.ignored = set(), set()
+        self.checks = {}     # (script, live tag) -> exit code, or a list of them in order
+        self.before = lambda arguments: None
+        for body in live:
+            self.history.append(self.upload(body))
+
+    def upload(self, body, tag=None):
+        version = f"{len(self.versions) + 1:08x}-0000-4000-8000-000000000000"
+        self.versions[version] = (body, tag or f"cb-{digest(body)[:16]}")
+        return version
+
+    @property
+    def live(self):
+        return self.versions[self.history[-1]][0] if self.history else None
+
+    @property
+    def changes(self):
+        """Commands that change what is stored or shown."""
+        return [command[:2] for command in self.commands
+                if command[0] == "deploy" and "--dry-run" not in command or command[:2] in (("versions", "upload"), ("versions", "deploy"))]
+
+    def api(self, *arguments):
+        path = arguments[-1]
+        if not self.github:
+            raise delivery.GitHubError("rate limit for " + " ".join(PRIVATE))
+        if path.endswith("/releases/latest"):
+            return {"tag_name": self.release, "id": 7, "draft": False, "prerelease": False}
+        if "/git/ref/tags/" in path:
+            if self.commit is None:
+                raise delivery.GitHubError("Not Found")
+            return {"ref": f"refs/tags/{self.release}", "object": {"type": "commit", "sha": self.commit}}
+        if "/issues?" in path:
+            return [self.issues]
+        if "/compare/" in path:
+            return {"status": self.order}
+        if "/runs?" in path:
+            return {"workflow_runs": self.runs}
+        raise AssertionError(path)
+
+    def fetch(self, url):
+        if not self.network:
+            raise OSError("no route for " + " ".join(PRIVATE))
+        if url == URL + "version.json" and self.live:
+            return 200, {}, self.live
+        return 404, {}, b""
+
+    def wrangler(self, folder, *arguments, dry_run=False):
+        self.commands.append(arguments)
+        self.before(arguments)
+        private = {"type": "wrangler-session", "log_file_path": " ".join(PRIVATE)}
+        name = arguments[:2]
+        if name in self.refused:
+            return delivery.Reply(1, [private, {"type": "command-failed", "code": 9106, "message": " ".join(PRIVATE)}])
+        if name in self.ignored:
+            return delivery.Reply(None, [private])
+        records, data = [private], None
+        if name == ("deployments", "status"):
+            if not self.history:
+                return delivery.Reply(1, [private, {"type": "command-failed", "code": 10007, "message": " ".join(PRIVATE)}])
+            data = self.deployment(self.history[-1])
+        elif name == ("deployments", "list"):
+            data = [self.deployment(version) for version in self.history]
+        elif name == ("versions", "view"):
+            data = {"id": arguments[2], "metadata": {"author_email": PRIVATE[2]},
+                    "annotations": {"workers/tag": self.versions[arguments[2]][1]}}
+        elif name == ("versions", "upload"):
+            version = self.upload((folder / "site/version.json").read_bytes())
+            records.append({"type": "version-upload", "version_id": version})
+        elif name == ("versions", "deploy"):
+            self.history.append(arguments[2].removesuffix("@100"))
+            records.append({"type": "version-deploy", "version_traffic": {}})
+        elif arguments[0] == "deploy" and not dry_run:
+            self.history.append(self.upload((folder / "site/version.json").read_bytes()))
+            records.append({"type": "deploy", "version_id": self.history[-1], "targets": [URL.rstrip("/")]})
+        elif arguments[0] != "deploy":
+            raise AssertionError(arguments)
+        return delivery.Reply(0, records, data)
+
+    @staticmethod
+    def deployment(version):
+        return {"versions": [{"version_id": version, "percentage": 100}], "author_email": PRIVATE[2]}
+
+    def node(self, script, *arguments):
+        self.now += 20
+        answer = self.checks.get((script, json.loads(self.live)["tag"]), 0)
+        return answer.pop(0) if isinstance(answer, list) else answer
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def tools(self, **changes):
+        tools = delivery.Tools(self.api, self.fetch, self.wrangler, self.node, lambda site: True, lambda: self.checkout,
+                               clock=lambda: self.now, sleep=self.sleep)
+        return dataclasses.replace(tools, **changes)
+
+
+class DeliveryTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.folder = self.settings(URL)
+
+    def new_folder(self):
+        return Path(tempfile.mkdtemp(dir=self.root))
+
+    def settings(self, url, **changes):
+        folder = self.new_folder()
+        config = {**json.loads((SCRIPT.parent / "wrangler.jsonc").read_bytes()), **changes}
+        (folder / "wrangler.jsonc").write_text(json.dumps(config))
+        (folder / "site.json").write_text(json.dumps({"worker": "careboard-demo", "url": url}))
+        return folder
+
+    def run_command(self, world, name, *arguments, env=CI, folder=None, **tools):
+        output = self.new_folder()
+        report, printed = output / "report.json", io.StringIO()
+        notice_file, fallback_file = output / "notice.json", output / "fallback.json"
+        env = {**env, "GITHUB_OUTPUT": str(output / "outputs")} if env.get("GITHUB_ACTIONS") else env
+        extra = ["--notice", str(notice_file)] if env.get("GITHUB_ACTIONS") else []
+        if env.get("GITHUB_ACTIONS") and name == "plan":
+            extra += ["--fallback-notice", str(fallback_file)]
+        with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
+            code = delivery.main([name, *map(str, arguments), "--output" if name == "plan" else "--evidence",
+                                  str(report), *extra],
+                                 tools=world.tools(**tools), env=env, folder=folder or self.folder)
+        outputs = (output / "outputs").read_text() if "GITHUB_OUTPUT" in env else ""
+        notice_text = notice_file.read_text() if notice_file.is_file() else ""
+        fallback_text = fallback_file.read_text() if fallback_file.is_file() else ""
+        for private in PRIVATE:
+            self.assertNotIn(private, printed.getvalue() + report.read_text() + outputs + notice_text + fallback_text)
+        result = json.loads(report.read_text())
+        self.assertNotIn("error", result)
+        self.assertEqual(code, delivery.EXIT[result["state"]])
+        result["outputs"] = dict(line.split("=", 1) for line in outputs.splitlines())
+        result["notice"] = json.loads(result["outputs"].get("notice", "null"))
+        if notice_text:
+            self.assertEqual(json.loads(notice_text), result["notice"])
+            result["notice_file"] = json.loads(notice_text)
+        if fallback_text:
+            self.assertEqual(json.loads(fallback_text), json.loads(result["outputs"]["fallback"]))
+            result["fallback_file"] = json.loads(fallback_text)
+        return result
+
+    def plan(self, world, **options):
+        return self.run_command(world, "plan", **options)
+
+    def deliver(self, world, plan, body=NEW, *, route="ci", extra=(), site=None, expected=None, **options):
+        if site is None:
+            site = self.new_folder()
+            (site / "version.json").write_bytes(body)
+        path = self.new_folder() / "plan.json"
+        path.write_text(json.dumps(plan))
+        return self.run_command(world, "deploy", "--site", site, "--plan", path, "--digest", expected or digest(body),
+                                "--route", route, *extra, **options)
+
+    def assertEnd(self, result, state, reason):
+        self.assertEqual((result["state"], result["reason"]), (state, reason))
+
+
+class ConvergenceTest(DeliveryTest):
+    def test_a_missed_event_is_made_up_once_by_the_next_comparison(self):
+        world = World(OLD)
+        plan = self.plan(world)
+        self.assertEnd(plan, "needed", "outdated")
+        self.assertEqual((plan["outputs"]["needed"], plan["outputs"]["tag"]), ("true", "v1.5.2"))
+        result = self.deliver(world, plan)
+        self.assertEnd(result, "deployed", "verified")
+        self.assertEqual(world.live, NEW)
+        self.assertEqual(world.changes, [("versions", "upload"), ("versions", "deploy")])
+        self.assertEqual((result["version"], result["previous_version"]), (world.history[1], world.history[0]))
+        self.assertEqual(result["candidate"]["map_edition"], "2026-12-23")
+        again = self.plan(world)
+        self.assertEnd(again, "noop", "current")
+        self.assertEqual(again["outputs"]["needed"], "false")
+
+    def test_two_requests_for_one_release_deliver_it_once(self):
+        world = World(OLD)
+        first, second = self.plan(world), self.plan(world)
+        self.assertEnd(self.deliver(world, first), "deployed", "verified")
+        self.assertEnd(self.deliver(world, second), "noop", "current")
+        self.assertEqual(world.changes.count(("versions", "deploy")), 1)
+
+    def test_a_changed_generator_that_makes_the_same_site_is_recorded_once(self):
+        world = World(NEW)
+        world.checkout = "e" * 40, "3" * 64
+        body = version_file(generator="e" * 40, inputs="3" * 64)
+        self.assertEqual(digest(body), digest(NEW))
+        plan = self.plan(world)
+        self.assertEnd(plan, "needed", "outdated")
+        self.assertEnd(self.deliver(world, plan, body, env={**CI, "GITHUB_SHA": "e" * 40}), "deployed", "verified")
+        self.assertEnd(self.plan(world), "noop", "current")
+
+    def test_an_unrelated_commit_on_main_needs_no_delivery(self):
+        world = World(NEW)
+        world.checkout = "e" * 40, INPUTS
+        self.assertEnd(self.plan(world), "noop", "current")
+
+    def test_an_old_run_never_replaces_a_newer_release_or_generator(self):
+        world = World(OLD)
+        plan = self.plan(world)
+        world.release, world.commit = "v1.5.3", "e" * 40
+        self.assertEnd(self.deliver(world, plan), "superseded", "newer_release")
+        world = World(OLD)
+        plan = self.plan(world)
+        world.history.append(world.upload(version_file(generator="e" * 40, inputs="3" * 64)))
+        self.assertEnd(self.deliver(world, plan), "superseded", "public_changed")
+        world.order = "behind"
+        self.assertEnd(self.plan(world), "superseded", "newer_generator")
+        self.assertEqual(world.changes, [])
+
+    def test_branches_that_split_do_not_block_the_generator_on_main(self):
+        world = World(OLD)
+        world.order = "diverged"
+        self.assertEnd(self.plan(world), "needed", "outdated")
+
+    def test_a_release_during_the_upload_stops_before_visitors_are_moved(self):
+        world = World(OLD)
+        plan = self.plan(world)
+
+        def publish(arguments):
+            if arguments[:2] == ("versions", "upload"):
+                world.release, world.commit = "v1.5.3", "e" * 40
+        world.before = publish
+        self.assertEnd(self.deliver(world, plan), "superseded", "newer_release")
+        self.assertEqual(world.live, OLD)
+
+
+class RefusalTest(DeliveryTest):
+    def test_nothing_happens_until_the_owner_switches_delivery_on(self):
+        for value, state, reason in (("", "disabled", "not_enabled"), ("yes", "disabled", "not_enabled"), ("frozen", "frozen", "frozen")):
+            world = World(OLD)
+            plan = self.plan(world, env={**CI, "CAREBOARD_PUBLIC": value})
+            self.assertEnd(plan, state, reason)
+            self.assertEqual((plan["outputs"]["needed"], plan["notice"]), ("false", {"action": "none"}))
+            result = self.deliver(world, self.plan(world), env={**CI, "CAREBOARD_PUBLIC": value})
+            self.assertEnd(result, state, "not_enabled")
+            if value != "frozen":
+                self.assertEnd(self.run_command(world, "rollback", env={**CI, "CAREBOARD_PUBLIC": value}), "refused", "not_enabled")
+            self.assertEqual(world.commands, [])
+
+    def test_playwright_must_be_installed_before_wrangler_runs(self):
+        world = World(OLD)
+        plan = self.plan(world)
+        empty_demo = self.new_folder()
+        with patch.object(delivery, "DEMO", empty_demo):
+            for extra in ((), ("--dry-run",)):
+                with self.subTest(extra=extra):
+                    result = self.deliver(world, plan, extra=extra, node=delivery._node)
+                    self.assertEnd(result, "refused", "playwright_not_installed")
+        self.assertEqual(world.commands, [])
+
+    def test_moved_deleted_and_older_tags_wait_for_a_person(self):
+        same_tag = version_file("v1.5.2", OLD_COMMIT, OLD_GENERATOR, OLD_INPUTS)
+        for live, reason in ((same_tag, "tag_moved"), (version_file("v1.10.0", OLD_COMMIT), "older_release")):
+            result = self.plan(World(live))
+            self.assertEnd(result, "held", reason)
+            self.assertEqual(result["notice"]["action"], "create")
+        world = World(OLD)
+        plan = self.plan(world)
+        world.commit = "e" * 40
+        self.assertEnd(self.deliver(world, plan), "held", "tag_moved")
+        world.commit = None
+        self.assertEnd(self.deliver(world, plan), "refused", "github_unavailable")
+        self.assertEqual(world.changes, [])
+
+    def test_an_unanswered_question_changes_nothing(self):
+        world = World(OLD)
+        plan = self.plan(world)
+        world.github = False
+        self.assertEnd(self.plan(world), "refused", "github_unavailable")
+        self.assertEnd(self.deliver(world, plan), "refused", "github_unavailable")
+        world.github, world.network = True, False
+        self.assertEnd(self.plan(world), "unknown", "public_unreachable")
+        self.assertEnd(self.deliver(world, plan), "unknown", "public_unreachable")
+        world.network, world.refused = True, {("deployments", "status")}
+        result = self.deliver(world, plan)
+        self.assertEnd(result, "refused", "cloudflare_unavailable")
+        self.assertEqual(result["cloudflare_codes"], [9106])
+        self.assertEqual(world.changes, [])
+
+    def test_only_the_planned_candidate_from_this_run_is_delivered(self):
+        world = World(OLD)
+        plan = self.plan(world)
+        other = version_file(inputs="3" * 64)
+        self.assertEnd(self.deliver(world, plan, other), "refused", "candidate_mismatch")
+        self.assertEnd(self.deliver(world, plan, env={**CI, "GITHUB_SHA": "e" * 40}), "refused", "candidate_mismatch")
+        self.assertEnd(self.deliver(world, plan, expected="0" * 64), "refused", "digest_mismatch")
+        self.assertEnd(self.deliver(world, plan, version_file(ci_only="synthetic_roads")), "refused", "artifact_invalid")
+        self.assertEnd(self.deliver(world, plan, version_file(tag="HEAD")), "refused", "artifact_invalid")
+        self.assertEnd(self.deliver(world, {**plan, "state": "held"}), "refused", "plan_not_needed")
+        for env in ({**CI, "GITHUB_REF": "refs/heads/feature"}, LOCAL):
+            self.assertEnd(self.deliver(world, plan, env=env), "refused", "wrong_route")
+        self.assertEqual(world.commands, [])
+
+    def test_a_changed_missing_or_extra_file_is_found_before_wrangler_starts(self):
+        parts = dataclasses.replace(fixture.site_parts(), release={
+            "tag": "v1.5.2", "commit": COMMIT, "generator": {"commit": GENERATOR, "inputs": INPUTS}})
+        world = World(OLD)
+        plan = self.plan(world)
+
+        def damage(site, change):
+            asset = next(site.glob("assets/worker/*/worker.js"))
+            if change == "changed":
+                asset.write_bytes(b"synthetic change")
+            elif change == "missing":
+                asset.unlink()
+            elif change == "extra":
+                (site / "extra.js").write_bytes(b"synthetic")
+        for change in ("changed", "missing", "extra", "none"):
+            with self.subTest(change):
+                site = self.new_folder() / "site"
+                layout.assemble(parts, site)
+                body = (site / "version.json").read_bytes()
+                damage(site, change)
+                result = self.deliver(world, plan, body, site=site, inspect=delivery._inspect)
+                if change == "none":
+                    self.assertEnd(result, "deployed", "verified")
+                else:
+                    self.assertEnd(result, "refused", "artifact_invalid")
+                    self.assertEqual(world.commands, [])
+
+    def test_settings_that_could_cost_money_or_run_code_are_refused(self):
+        for change in ({"main": "worker.js"}, {"cache": {"enabled": True}}, {"preview_urls": True}, {"routes": ["example.invalid/*"]},
+                       {"observability": {"enabled": True}}, {"assets": {"directory": "."}}, {"name": "another"}):
+            with self.subTest(change):
+                self.assertEnd(self.plan(World(OLD), folder=self.settings(URL, **change)), "refused", "wrangler_settings")
+        for url in ("http://example.invalid/", "https://example.invalid", "https://example.invalid/demo/", ""):
+            with self.subTest(url):
+                self.assertEnd(self.plan(World(OLD), folder=self.settings(url)), "refused", "site_settings")
+
+    def test_a_worker_somebody_else_manages_is_left_alone(self):
+        world = World()
+        world.history = [world.upload(OLD, "made-by-hand")]
+        self.assertEnd(self.deliver(world, self.plan(world)), "refused", "unmanaged_worker")
+        shared = World(OLD)
+        plan = self.plan(shared)
+        shared.deployment = lambda version: {"versions": [{"version_id": version, "percentage": 50},
+                                                          {"version_id": shared.upload(NEW), "percentage": 50}]}
+        self.assertEnd(self.deliver(shared, plan), "refused", "shared_traffic")
+        self.assertEqual(world.changes + shared.changes, [])
+
+
+class FirstDeliveryTest(DeliveryTest):
+    def setUp(self):
+        super().setUp()
+        self.folder = self.settings(None)
+
+    def test_the_first_delivery_is_made_by_hand_and_reports_the_address(self):
+        world = World()
+        self.assertEnd(self.deliver(world, self.plan(world)), "refused", "first_delivery_is_manual")
+        plan = self.plan(world, env=LOCAL)
+        self.assertEnd(plan, "needed", "absent")
+        result = self.deliver(world, plan, route="local", env=LOCAL)
+        self.assertEnd(result, "deployed", "verified")
+        self.assertEqual((result["url"], result["route"], result["previous_version"]), (URL, "local", None))
+        self.assertEqual([command[0] for command in world.changes], ["deploy"])
+
+    def test_a_rehearsal_stops_before_the_account_is_asked(self):
+        world = World()
+        result = self.deliver(world, self.plan(world, env=LOCAL), route="local", env=LOCAL, extra=("--dry-run",))
+        self.assertEnd(result, "checked", "dry_run")
+        self.assertEqual([command[:2] for command in world.commands], [("deploy", "--dry-run")])
+
+    def test_a_broken_first_delivery_has_nothing_to_return_to(self):
+        world = World()
+        world.checks = {("smoke.mjs", "v1.5.2"): 1}
+        result = self.deliver(world, self.plan(world, env=LOCAL), route="local", env=LOCAL)
+        self.assertEnd(result, "restore_failed", "no_previous_version")
+        self.assertEqual(result["hold"][0], digest(NEW)[:16])
+
+
+class RecoveryTest(DeliveryTest):
+    def attempt(self, world, **options):
+        return self.deliver(world, self.plan(world), **options)
+
+    def test_a_failure_before_the_switch_leaves_the_live_version(self):
+        for refused, reason in ((("versions", "upload"), "upload"), (("versions", "deploy"), "switch")):
+            world = World(OLD)
+            world.refused = {refused}
+            result = self.attempt(world)
+            self.assertEnd(result, "failed", reason)
+            self.assertNotIn("hold", result)
+            self.assertEqual(world.live, OLD)
+
+    def test_a_command_that_timed_out_is_judged_by_what_is_live(self):
+        world = World(OLD)
+        world.ignored = {("versions", "deploy")}
+        self.assertEnd(self.attempt(world), "failed", "switch")
+
+        def finish(arguments):
+            if arguments[:2] == ("versions", "deploy"):
+                world.history.append(arguments[2].removesuffix("@100"))
+        world.before = finish
+        self.assertEnd(self.attempt(world), "deployed", "verified")
+
+    def test_a_slow_change_over_is_given_time(self):
+        world = World(OLD)
+        world.checks = {("http_check.mjs", "v1.5.2"): [1, 75, 1, 0]}
+        self.assertEnd(self.attempt(world), "deployed", "verified")
+
+    def test_a_broken_version_is_replaced_once_and_not_delivered_again(self):
+        for script, reason in (("http_check.mjs", "http_check"), ("smoke.mjs", "smoke")):
+            world = World(OLD)
+            world.checks = {(script, "v1.5.2"): 1}
+            result = self.attempt(world)
+            self.assertEnd(result, "restored", reason)
+            self.assertEqual(world.live, OLD)
+            self.assertEqual(result["restored_version"], world.history[0])
+            self.assertEqual(world.changes.count(("versions", "deploy")), 2)
+
+            notice = result["notice"]
+            self.assertEqual(notice["action"], "create")
+            world.issues = [{"number": 5, "body": notice["body"], "user": {"login": "github-actions[bot]"}}]
+            waiting = self.plan(world)
+            self.assertEnd(waiting, "held", "hold")
+            self.assertEqual(waiting["notice"], {"action": "none"})
+            # Another generator may proceed, but not with the very site that failed.
+            world.checkout = "e" * 40, "3" * 64
+            plan = self.plan(world)
+            self.assertEnd(plan, "needed", "outdated")
+            env = {**CI, "GITHUB_SHA": "e" * 40}
+            same = version_file(generator="e" * 40, inputs="3" * 64)
+            self.assertEnd(self.deliver(world, plan, same, env=env), "held", "hold")
+            world.checks = {}
+            fixed = self.deliver(world, plan, version_file(generator="e" * 40, inputs="3" * 64, page="fixed"), env=env)
+            self.assertEnd(fixed, "deployed", "verified")
+            self.assertEqual((fixed["notice"]["action"], fixed["notice"]["number"]), ("close", 5))
+            # Closing the issue is the owner's permission to try the same version again.
+            world.issues, world.checkout, world.order = [], (GENERATOR, INPUTS), "ahead"
+            self.assertEnd(self.plan(world), "needed", "outdated")
+
+    def test_an_undecided_check_never_moves_visitors_back(self):
+        world = World(OLD)
+        world.checks = {("smoke.mjs", "v1.5.2"): delivery.UNDECIDED}
+        self.assertEnd(self.attempt(world), "unknown", "check_undecided")
+        self.assertEqual(world.live, NEW)
+
+    def test_a_failed_return_is_reported_as_such(self):
+        world = World(OLD)
+        world.checks = {("smoke.mjs", "v1.5.2"): 1, ("smoke.mjs", "v1.5.1"): 1}
+        result = self.attempt(world)
+        self.assertEnd(result, "restore_failed", "smoke")
+        self.assertEqual(result["notice"]["action"], "create")
+
+    def test_a_newer_delivery_during_the_check_is_not_undone(self):
+        world = World(OLD)
+        world.checks = {("smoke.mjs", "v1.5.2"): 1}
+        newer = world.upload(version_file("v1.5.3", "e" * 40, page="newer"))
+        plan = self.plan(world)
+
+        def smoke(script, *arguments):
+            code = World.node(world, script, *arguments)
+            if code and world.now > delivery.SETTLE_SECONDS:
+                world.history.append(newer)
+            return code
+        self.assertEnd(self.deliver(world, plan, node=smoke), "unknown", "live_changed")
+        self.assertEqual(world.history[-1], newer)
+
+    def test_failed_commands_still_write_notice_files_with_holds(self):
+        world = World(OLD)
+        world.checks = {("smoke.mjs", "v1.5.2"): 1}
+        plan = self.plan(world)
+        self.assertEqual(plan["fallback_file"]["action"], "create")
+        site = self.new_folder()
+        (site / "version.json").write_bytes(NEW)
+        plan_path = self.new_folder() / "plan.json"
+        plan_path.write_text(json.dumps(plan))
+        evidence_path = self.new_folder() / "evidence.json"
+        notice_path = self.new_folder() / "notices/deploy.json"
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = delivery.main(
+                ["deploy", "--site", str(site), "--plan", str(plan_path), "--digest", digest(NEW),
+                 "--route", "ci", "--evidence", str(evidence_path), "--notice", str(notice_path)],
+                tools=world.tools(), env=CI, folder=self.folder,
+            )
+        self.assertEqual(code, delivery.EXIT["restored"])
+        written = json.loads(notice_path.read_text())
+        self.assertEqual(written["action"], "create")
+        self.assertIn(digest(NEW)[:16], written["body"])
+
+
+class RollbackTest(DeliveryTest):
+    def test_the_last_good_version_returns_and_the_left_one_is_held(self):
+        world = World(OLD, NEW)
+        result = self.run_command(world, "rollback")
+        self.assertEnd(result, "rolled_back", "requested")
+        self.assertEqual(world.live, OLD)
+        world.issues = [{"number": 5, "body": result["notice"]["body"], "user": {"login": "github-actions[bot]"}}]
+        self.assertEnd(self.plan(world), "held", "hold")
+        # The version that was just left is not a good one to return to.
+        self.assertEnd(self.run_command(world, "rollback"), "refused", "no_previous_version")
+
+    def test_a_named_version_works_without_github_but_only_if_it_is_ours(self):
+        world = World(OLD, NEW)
+        world.github = False
+        result = self.run_command(world, "rollback", "--version", world.history[0])
+        self.assertEnd(result, "rolled_back", "requested")
+        foreign = world.upload(NEW, "made-by-hand")
+        self.assertEnd(self.run_command(world, "rollback", "--version", foreign), "refused", "no_previous_version")
+        self.assertEnd(self.run_command(world, "rollback", "--version", "latest"), "refused", "version_id")
+
+    def test_a_return_that_does_not_happen_or_help_is_not_a_success(self):
+        world = World(OLD, NEW)
+        world.refused = {("versions", "deploy")}
+        result = self.run_command(world, "rollback")
+        self.assertEnd(result, "failed", "switch")
+        self.assertIsNone(result["hold"])
+        world.refused, world.checks = set(), {("smoke.mjs", "v1.5.1"): 1}
+        self.assertEnd(self.run_command(world, "rollback"), "restore_failed", "smoke")
+
+    def test_manual_rollback_is_allowed_while_frozen(self):
+        world = World(OLD, NEW)
+        frozen = {**CI, "CAREBOARD_PUBLIC": "frozen"}
+        self.assertEnd(self.deliver(world, self.plan(World(OLD)), env=frozen), "frozen", "not_enabled")
+        result = self.run_command(world, "rollback", env=frozen)
+        self.assertEnd(result, "rolled_back", "requested")
+        self.assertEqual(world.live, OLD)
+        self.assertEqual(result["notice_file"]["action"], "create")
+
+
+class WatchTest(DeliveryTest):
+    def setUp(self):
+        super().setUp()
+        self.site = layout.render(fixture.site_parts())
+        self.version = json.loads(self.site["version.json"])
+        self.answers = {name.replace("index.html", ""): (200, self.headers(name), body) for name, body in self.site.items()}
+
+    @staticmethod
+    def headers(name):
+        return {"content-security-policy": "frame-ancestors 'none'", "x-content-type-options": "nosniff",
+                "cache-control": "public, max-age=31536000, immutable" if name.startswith("assets/")
+                else "public, max-age=0, must-revalidate, no-transform"}
+
+    def check(self, world=None, *arguments, answers=None, **options):
+        world = world or World(OLD)
+        answers = {**self.answers, **(answers or {})}
+        world.checked = []
+
+        def fetch(url):
+            world.checked.append(url)
+            return answers.get(url.removeprefix(URL), (404, {}, b""))
+        return self.run_command(world, "check", *arguments, fetch=fetch, **options)
+
+    def test_a_healthy_demo_is_recognized_without_credentials_or_the_large_files(self):
+        world = World(OLD)
+        self.assertEnd(self.check(world), "healthy", "verified")
+        self.assertEqual(world.commands, [])
+        self.assertFalse([url for url in world.checked if "/map/" in url or "/seed/" in url])
+
+    def test_every_mixture_of_versions_is_a_fault(self):
+        page, manifest = self.answers[""], self.version["manifest"]
+        assets = json.loads(self.site[manifest])["assets"]
+        smallest = min(assets, key=lambda name: assets[name]["bytes"])
+        long_lived = {"cache-control": "public, max-age=31536000, immutable"}
+        for change, reason in (
+                ({"version.json": (404, {}, b"")}, "public_version"), ({"version.json": (200, {}, b"<html>")}, "public_version"),
+                ({"": (200, page[1], page[2] + b"<script>")}, "page"),
+                ({"": (200, {**page[1], "content-security-policy": ""}, page[2])}, "headers"),
+                ({manifest: (404, {}, b"")}, "manifest"), ({manifest: (200, {}, self.site[manifest])}, "headers"),
+                ({smallest: (200, {}, b"synthetic change")}, "asset"),
+                ({"api/x": (200, {}, page[2])}, "missing_page"), ({"api/x": (404, long_lived, b"")}, "missing_page")):
+            with self.subTest(reason=reason, change=list(change)):
+                result = self.check(answers=change)
+                self.assertEnd(result, "broken", reason)
+                self.assertEqual(result["notice"]["action"], "create")
+
+    def test_a_refusal_by_the_platform_is_not_a_fault_and_is_reported_the_second_time(self):
+        for status in (403, 429, 503):
+            world = World(OLD)
+            result = self.check(world, answers={"": (status, {}, b"")})
+            self.assertEnd(result, "unknown", "public_unreachable")
+            self.assertEqual(result["notice"], {"action": "none"})
+            for conclusion, action in (("success", "none"), ("failure", "create")):
+                world.runs = [{"id": 9, "conclusion": "failure"}, {"id": 8, "conclusion": "cancelled"},
+                              {"id": 7, "conclusion": conclusion}]
+                self.assertEqual(self.check(world, answers={"": (status, {}, b"")})["notice"]["action"], action)
+            self.assertEqual(world.commands, [])
+
+    def test_the_full_check_also_works_through_the_screens(self):
+        for code, state, reason in ((0, "healthy", "verified"), (1, "broken", "smoke"), (75, "unknown", "check_undecided")):
+            world = World(OLD)
+            world.checks = {("smoke.mjs", "v1.5.1"): code}
+            self.assertEnd(self.check(world, "--full"), state, reason)
+
+    def test_one_problem_is_one_issue_until_the_latest_release_is_healthy(self):
+        world = World(OLD)
+        broken = {"": (200, {}, b"synthetic")}
+        first = self.check(world, answers=broken)["notice"]
+        self.assertEqual(first["action"], "create")
+        world.issues = [{"number": 5, "body": first["body"].replace("\n", "\r\n"), "user": {"login": "github-actions[bot]"}}]
+        self.assertEqual(self.check(world, answers=broken)["notice"], {"action": "none"})
+        other = self.check(world, answers={self.version["manifest"]: (404, {}, b"")})["notice"]
+        self.assertEqual((other["action"], other["number"]), ("edit", 5))
+        plan = self.new_folder() / "plan.json"
+        for state, action in (("held", "none"), ("frozen", "none"), ("noop", "close")):
+            plan.write_text(json.dumps({"state": state}))
+            self.assertEqual(self.check(world, "--plan", plan)["notice"]["action"], action, state)
+
+    def test_only_the_bots_own_issue_counts_and_a_damaged_one_stops_delivery(self):
+        world = World(OLD)
+        body = delivery.MARKER + "\nedited by hand"
+        world.issues = [{"number": 4, "body": body, "user": {"login": "someone"}},
+                        {"number": 5, "body": body, "user": {"login": "github-actions[bot]"}, "pull_request": {}}]
+        self.assertEnd(self.plan(world), "needed", "outdated")
+        world.issues.append({"number": 6, "body": body, "user": {"login": "github-actions[bot]"}})
+        self.assertEnd(self.plan(world), "held", "issue_unreadable")
+
+    def test_a_build_without_a_result_still_has_a_report(self):
+        fallback = json.loads(self.plan(World(OLD))["outputs"]["fallback"])
+        self.assertEqual(fallback["action"], "create")
+        self.assertIn("`failed`", fallback["body"])
+
+
+class CredentialTest(unittest.TestCase):
+    def test_only_a_real_wrangler_command_receives_the_credentials(self):
+        secret = {"CLOUDFLARE_API_TOKEN": PRIVATE[0], "CLOUDFLARE_ACCOUNT_ID": PRIVATE[1], "GH_TOKEN": PRIVATE[0],
+                  "WRANGLER_API_ENVIRONMENT": "staging"}
+        seen = []
+
+        def run(command, *, env, **options):
+            seen.append(env)
+            return 0, b"{}"
+        with patch.dict(delivery.os.environ, secret), patch.object(delivery, "_run", run), \
+                patch.object(delivery, "_wrangler_script", lambda: Path("wrangler.js")):
+            delivery._wrangler(Path("."), "deployments", "status", "--json")
+            delivery._wrangler(Path("."), "deploy", "--dry-run", dry_run=True)
+            delivery._node("smoke.mjs")
+            delivery._inspect(Path("site"))
+        self.assertEqual(seen[0].keys() & secret.keys(), {"CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"})
+        for env in seen[1:]:
+            self.assertEqual(env.keys() & secret.keys(), set())
+        self.assertNotEqual(seen[1]["HOME"], delivery.os.environ["HOME"])
+
+    def test_a_command_that_hangs_is_stopped_with_its_children(self):
+        with tempfile.TemporaryDirectory() as folder:
+            child = "import time; time.sleep(60)"
+            parent = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {child!r}])"
+            # The child holds the pipe open. Returning at all shows that it was stopped too.
+            code, output = delivery._run((sys.executable, "-c", parent), cwd=folder, env=delivery._environment(), timeout=1)
+        self.assertEqual((code, output), (None, b""))
+
+    def test_truncated_wrangler_ndjson_line_does_not_crash(self):
+        def run(command, *, env, **options):
+            Path(env["WRANGLER_OUTPUT_FILE_PATH"]).write_text(
+                '{"type": "wrangler-session"}\n{"type": "version-deploy", "trunc\n', encoding="utf-8",
+            )
+            return None, b""
+        with patch.object(delivery, "_run", run), patch.object(delivery, "_wrangler_script", lambda: Path("wrangler.js")):
+            reply = delivery._wrangler(Path("."), "versions", "deploy", "1@100")
+        self.assertEqual(reply, delivery.Reply(None, [{"type": "wrangler-session"}], None))
+
+
+if __name__ == "__main__":
+    unittest.main()

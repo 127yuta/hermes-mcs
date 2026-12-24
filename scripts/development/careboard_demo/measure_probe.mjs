@@ -2,7 +2,7 @@
 export function observeStartup() {
   const sample = {
     startedAt: new Date(performance.timeOrigin).toISOString(), startMs: 0,
-    workerReadyMs: null, chatsMs: null, interactiveMs: null, mapReadyMs: null,
+    workerReadyMs: null, chatsMs: null, interactiveMs: null, mapMs: null,
     startup: "pending", map: "pending", failureMs: null,
   };
   const now = () => Math.round(performance.now());
@@ -11,23 +11,28 @@ export function observeStartup() {
     sample.startup = reason;
     sample.failureMs = now();
   };
+  let mapStart;
   window.__boardSample = sample;
   window.Worker = class extends Worker {
     #requests;
 
     constructor(...args) {
       super(...args);
-      if (new URL(args[0], location.href).href !== new URL("worker.js", location.href).href) return;
+      if (!/\/assets\/worker\/[0-9a-f]{64}\/worker\.js$/.test(new URL(args[0], location.href).pathname)) return;
       this.#requests = new Set();
       this.addEventListener("error", () => fail("worker_failed"));
       this.addEventListener("message", ({data}) => {
-        if (data?.stage === "ready") sample.workerReadyMs ??= now();
-        if (data?.stage === "failed") fail("worker_failed");
-        if (data?.stage === "map") {
-          sample.map = data.loaded ? "ready" : "failed";
-          if (data.loaded) sample.mapReadyMs ??= now();
+        if (data?.type === "ready") sample.workerReadyMs ??= now();
+        if (data?.type === "failed") fail("worker_failed");
+        if (data?.type === "map") {
+          // The map is fetched when a visitor first needs it, so time the fetch and not the page.
+          if (data.state === "loading") mapStart = performance.now();
+          else {
+            sample.map = data.state;
+            if (data.state === "ready") sample.mapMs = Math.round(performance.now() - mapStart);
+          }
         }
-        if (this.#requests.delete(data?.id) && sample.chatsMs === null) {
+        if (data?.type === "response" && this.#requests.delete(data.id) && sample.chatsMs === null) {
           if (data.result?.status === 200) sample.chatsMs = now();
           else fail("chats_failed");
         }
@@ -35,7 +40,7 @@ export function observeStartup() {
     }
 
     postMessage(message, ...rest) {
-      if (this.#requests && sample.chatsMs === null && typeof message?.target === "string" &&
+      if (this.#requests && sample.chatsMs === null && message?.type === "request" &&
           message.target.split("?", 1)[0] === "api/chats") this.#requests.add(message.id);
       return super.postMessage(message, ...rest);
     }
@@ -43,8 +48,6 @@ export function observeStartup() {
   const watcher = new MutationObserver(() => {
     const start = document.getElementById("demo-start");
     const open = document.getElementById("demo-open");
-    const retry = document.getElementById("demo-retry");
-    if (retry && !retry.hidden) fail(performance.now() >= 90000 ? "startup_timeout" : "startup_failed");
     if (sample.startup === "pending" && open && !open.hidden && start?.getAttribute("aria-busy") === "false" &&
         start.querySelector("button:enabled")) {
       sample.interactiveMs = now();
@@ -55,7 +58,8 @@ export function observeStartup() {
   watcher.observe(document, {childList: true, subtree: true, attributes: true, attributeFilter: ["aria-busy", "hidden", "disabled"]});
 }
 
-export async function navigateAndObserve(page, navigate) {
+/** `useMap` opens the map on the screen, because the demo does not fetch it before that. */
+export async function navigateAndObserve(page, navigate, useMap) {
   const start = Date.now();
   try {
     await navigate();
@@ -65,20 +69,17 @@ export async function navigateAndObserve(page, navigate) {
       startedAt: new Date(start).toISOString(), startMs: 0, failureMs: Date.now() - start,
       startup: error.name === "TimeoutError" ? "navigation_timeout" : "navigation_failed",
       map: "unobserved", workerReadyMs: null, chatsMs: null, interactiveMs: null,
-      mapReadyMs: null, memoryBytes: null,
+      mapMs: null, memoryBytes: null,
     };
   }
-  return observation(page);
+  return observation(page, useMap);
 }
 
-export async function observation(page) {
-  // The board itself has a 90 s boot timeout. A map can still be loading after interaction is available.
-  await page.waitForFunction(() => window.__boardSample && window.__boardSample.startup !== "pending", undefined, {timeout: 100000})
+export async function observation(page, useMap) {
+  // A slow connection may take longer than the 90 s after which the demo offers a reload.
+  await page.waitForFunction(() => window.__boardSample && window.__boardSample.startup !== "pending", undefined, {timeout: 120000})
     .catch(error => {if (error.name !== "TimeoutError") throw error;});
-  if (await page.evaluate(() => window.__boardSample?.startup === "ready")) {
-    await page.waitForFunction(() => window.__boardSample.map !== "pending", undefined, {timeout: 60000})
-      .catch(error => {if (error.name !== "TimeoutError") throw error;});
-  }
+  if (await page.evaluate(() => window.__boardSample?.startup === "ready")) await useMap();
   return page.evaluate(async () => {
     const sample = {...window.__boardSample};
     if (!sample.startup || sample.startup === "pending") sample.startup = "observer_timeout";
