@@ -1051,9 +1051,17 @@ function checkVisitReportOpensTheCitedRow() {
     const evidence = run('documentKinds["pharmacy.visit_report"].evidence');
     evidence["pharmacy.visit_record"].open(7, {patient_id: 3});
     evidence["pharmacy.prescription"].open(9, {patient_id: 3});
+    evidence["pharmacy.coverage"].open(5, {patient_id: 3});
+    const record = {patient_id: 3, values: {visit_date: "2026-12-10"}};
+    evidence["pharmacy.visit_day"].open(11, record);
+    evidence["pharmacy.visit_purpose"].open(11, record);
+    evidence["pharmacy.visit_day"].open(11, {patient_id: 3, values: {}});  // the day is not on the document: the tab only
+    const visit = ["patients", {patient: 3, tab: "visits", section: {visit: 11, date: "2026-12-10"}, onShown: "undefined"}];
     assert.equal(JSON.stringify(moves), JSON.stringify([
       ["patients", {patient: 3, tab: "edit", section: "records", onShown: "function"}],
-      ["patients", {patient: 3, tab: "edit", section: "prescriptions", onShown: "function"}]]));
+      ["patients", {patient: 3, tab: "edit", section: "prescriptions", onShown: "function"}],
+      ["patients", {patient: 3, tab: "edit", section: "coverage", onShown: "function"}],
+      visit, visit, ["patients", {patient: 3, tab: "visits", onShown: "undefined"}]]));
   } finally {sandbox.setScreen = saved;}
 }
 async function checkOldReportEntryStepsAside() {
@@ -1177,7 +1185,7 @@ async function checkVisitReportMakerDrawsAndSends() {
     const text = content(box);
     for (const part of [/2026年6月10日[\s\S]*合成の訪問[\s\S]*訪問番号 40/, /介護保険（要介護1）/, /一番伝えたいこと（任意）/,
       /新しい下書きすべての先頭に入ります/, /介護保険のため、主治医とケアマネジャーを選んでいます。/, /主治医　合成 診療所（合成 医師）/,
-      /下書きの文書が既にあります（文書 15）。この宛先の文書は変わりません。/, /先頭の文　合成の先頭の文/,
+      /下書きの文書が既にあります（文書 15）。この下書きを使います。人が書いた欄（「一番伝えたいこと」を含む）は変えません。/, /先頭の文　合成の先頭の文/,
       /前の担当（合成 担当）あての確定済みの文書があります（文書 14）/, /旧い様式で作った主治医あての報告があります: 報告 31（確定）/,
       /訪問看護あての報告書は、この版では作れません。/, /前の訪問（2026-05-27）の後に出た処方/, /2026-06-01 ・ 合成 診療所 ・ 内科 ・ 定期/]) {
       assert.match(text, part);
@@ -1265,6 +1273,7 @@ async function checkVisitReportMakerEdges() {
     await settle();
     assert.match(content(box), /訪問か記録が変わりました。最新の内容を読み直したので/);
     assert.equal(find(box, node => node.name === "key_message").value, "合成の残す文");
+    assert.equal(reportForm(box).dataset.unsaved, "true", "the kept text was never sent, so it counts as unsaved");
     assert.equal(h.reads.filter(([path]) => path === "hc/pharmacy/visit-report-materials").length, 2);
 
     const again = reportForm(box);
@@ -1273,7 +1282,16 @@ async function checkVisitReportMakerEdges() {
       {organization_id: 5, contact_id: 8, relation: "physician", document_id: 16, state: "failed", status: "draft", code: "selection_changed"}]}});
     await again.onsubmit({preventDefault() {}});
     await settle();
-    assert.match(content(box), /主治医　合成 診療所：作れませんでした（/);
+    // A recipient's line says what changed without claiming a re-read, and how to go on; going on reads again.
+    const failedLine = content(find(box, node => node.className === "visit-report-results"));
+    assert.match(failedLine, /主治医　合成 診療所：作れませんでした（下書きを作った後に、この訪問で載せない処方の選び方が変わりました。）/);
+    assert.match(failedLine, /下書きは残っています。下の「材料を読み直して続きを作る」/);
+    assert.doesNotMatch(failedLine, /読み直したので/);
+    const readsBefore = h.reads.filter(([path]) => path === "hc/pharmacy/visit-report-materials").length;
+    await button(box, "材料を読み直して続きを作る").onclick();
+    await settle();
+    assert.equal(h.reads.filter(([path]) => path === "hc/pharmacy/visit-report-materials").length, readsBefore + 1);
+    assert.equal(find(box, node => node.className === "visit-report-results"), null);
 
     // The patient changes while prepare runs: its answer is not drawn.
     const late = await maker(h);

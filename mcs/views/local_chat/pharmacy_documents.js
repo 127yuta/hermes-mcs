@@ -2,12 +2,20 @@
 // The visit report (pharmacy.visit_report): the records it cites and what its first version cannot make.
 // Its opener (open, visitReportMaker below) is registered with the form switch (documentOpener), so the old
 // 「報告を作る」 and the new entry never show together.
-// A cited visit record or prescription opens that very row in the patient's register, as a search hit does.
+// A cited visit record, prescription or insurance period opens that very row in the patient's register, as a search
+// hit does; the visit day and its purpose open that visit on the patient's visits tab (its day from the document).
+const visitReportOpenVisit = (row, record) => {
+  const date = record.values?.visit_date;
+  return setScreen("patients", {patient: record.patient_id, tab: "visits",
+    ...(typeof date === "string" && date ? {section: {visit: row, date}} : {})});
+};
 documentKinds["pharmacy.visit_report"] = {
-  evidence: {"pharmacy.visit_day": {label: "訪問"},
+  evidence: {"pharmacy.visit_day": {label: "訪問", open: visitReportOpenVisit},
     "pharmacy.visit_record": {label: "訪問記録", open: (row, record) =>
       openRegisterSearchHit({source: "records", patient_id: record.patient_id, record_id: row}, "records")},
-    "pharmacy.coverage": {label: "保険の別"}, "pharmacy.visit_purpose": {label: "訪問の目的と依頼"},
+    "pharmacy.coverage": {label: "保険の別", open: (row, record) =>
+      openRegisterSearchHit({source: "coverage", patient_id: record.patient_id, coverage_id: row}, "coverage")},
+    "pharmacy.visit_purpose": {label: "訪問の目的と依頼", open: visitReportOpenVisit},
     "pharmacy.visit_report_selection": {label: "この訪問で選んだ処方と保険"},
     "pharmacy.prescription": {label: "処方", open: (row, record) =>
       openRegisterSearchHit({source: "prescriptions", patient_id: record.patient_id, prescription_id: row}, "prescriptions")}},
@@ -53,12 +61,22 @@ const VISIT_REPORT_STATES = {created: "作成しました", regenerated: "作り
 const VISIT_REPORT_STAGES = {draft: "下書き", correcting: "訂正中", confirmed: "確定済み"};
 const visitReportStage = doc => VISIT_REPORT_STAGES[doc.status] || "状態を確認できない";
 const VISIT_REPORT_KINDS = {regular: "定期", temporary: "臨時", "": "定期・臨時の区分は未入力"};
+// A recipient's line in the answer: nothing was read again here, so these never say so. The line also says how to go on.
+const VISIT_REPORT_RESULT_PROBLEMS = {
+  version_conflict: "作っている途中に訪問か記録が変わりました。",
+  selection_changed: "下書きを作った後に、この訪問で載せない処方の選び方が変わりました。",
+  evidence_corrected: "下書きを作った後に元の記録（処方・保険の登録など）が変わりました。",
+  evidence_missing: "下書きの元の記録が見つかりません。",
+};
+const visitReportResultProblem = code => VISIT_REPORT_RESULT_PROBLEMS[code] || DOCUMENT_PROBLEMS[code] || HC_ERRORS[code] ||
+  "作れませんでした。";
 const visitReportProblem = code => VISIT_REPORT_PROBLEMS[code] || DOCUMENT_PROBLEMS[code] || HC_ERRORS[code] ||
   "作れませんでした。画面を読み直してください。";
 
 function visitReportPrescriptions(chosen) {
   const lead = chosen.state === "since_previous" ? `前の訪問（${chosen.previous_visit_on}）の後に出た処方を載せます。` :
-    chosen.state === "latest" ? "前の訪問の後に出た処方が無いため、この訪問日までのいちばん新しい定期の処方を載せます。" :
+    chosen.state === "latest" ? (chosen.previous_visit_on ? "前の訪問の後に出た処方が無いため、" : "前の訪問の記録が無いため、") +
+      "この訪問日までのいちばん新しい定期の処方を載せます。" :
     "載せる処方の記録がありません。報告書には、何を探して見つからなかったかを書きます。";
   const list = el("ul", null, "visit-report-prescriptions");
   for (const item of chosen.items || []) {
@@ -80,7 +98,8 @@ function visitReportRecipient(entry, index) {
       el("span", `${VISIT_REPORT_RELATIONS[entry.relation]}　${entry.organization}${contact}`)));
   const held = entry.document;
   if (held) {
-    item.append(el("p", `${visitReportStage(held)}の文書が既にあります（文書 ${held.document_id}）。この宛先の文書は変わりません。`, "hc-quiet"));
+    item.append(el("p", `${visitReportStage(held)}の文書が既にあります（文書 ${held.document_id}）。` + (held.status === "draft" ?
+      "この下書きを使います。人が書いた欄（「一番伝えたいこと」を含む）は変えません。" : "この文書には触れません。"), "hc-quiet"));
     if (held.key_message) item.append(el("p", `先頭の文　${held.key_message}`, "visit-report-key-held"));
     if (held.status === "draft" && held.problems?.length) {
       item.append(el("p", "作った後に元の記録（処方・保険の登録など）が変わりました。「下書きを作る」で今の内容に作り直します。", "hc-caution"));
@@ -88,7 +107,8 @@ function visitReportRecipient(entry, index) {
   }
   for (const former of entry.former || []) {
     item.append(el("p", `前の担当（${former.contact || "担当者未登録"}）あての${visitReportStage(former)}の文書があります（文書 ${former.document_id}）。` +
-      "読むことはできますが、訂正はできません。選ぶと今の担当者あてに新しく作ります。", "hc-quiet"));
+      (former.status === "draft" ? "選ぶと、この下書きの宛先を今の担当者に替えて使います。人が書いた欄は残り、記録から作る欄は作り直します。" :
+        "読むことはできますが、訂正はできません。選ぶと今の担当者あてに新しく作ります。"), "hc-quiet"));
   }
   let seen = null;
   if (entry.old_reports?.length) {
@@ -104,15 +124,19 @@ function visitReportRecipient(entry, index) {
 // What prepare answered, one line per recipient. 「書面を開く」 draws that document's editor inside its line, so the
 // other lines stay readable, and closing it returns focus to the button. 「作成を終える」 hands the first document to
 // done, which closes this form and reads the patient's list again.
-function visitReportResults(patientId, results, recipients, done, visit) {
+function visitReportResults(patientId, results, recipients, done, visit, retry) {
   const heading = el("h4", "作成の結果", "", {tabIndex: -1});
   const list = el("ul", null, "visit-report-results");
   for (const result of results) {
     const recipient = recipients.find(entry => entry.relation === result.relation);
     const name = `${VISIT_REPORT_RELATIONS[result.relation]}　${recipient?.organization || `事業所ID ${result.organization_id}`}`;
     const outcome = VISIT_REPORT_STATES[result.state] || result.state;
-    const text = result.state === "failed" ? `${outcome}（${visitReportProblem(result.code)}）` : outcome;
+    const text = result.state === "failed" ? `${outcome}（${visitReportResultProblem(result.code)}）` : outcome;
     const row = el("li", null, "visit-report-result", el("span", `${name}：${text}`, result.state === "failed" ? "hc-caution" : ""));
+    if (result.state === "failed" && result.document_id) {
+      row.append(el("p", "下書きは残っています。下の「材料を読み直して続きを作る」で今の内容から作り直すか、書面を開いて" +
+        "「下書きを作り直す」を押してください。", "hc-quiet"));
+    }
     if (result.state === "kept") {
       row.append(el("p", "既にある文書なので、「一番伝えたいこと」を含めて中身は変えていません。", "hc-quiet"));
       const held = recipient?.document?.key_message;
@@ -138,10 +162,15 @@ function visitReportResults(patientId, results, recipients, done, visit) {
   }
   const section = el("section", null, "visit-report-result-list", {"aria-label": "作成の結果"}, heading, list,
     visitReportSet({patientId, visitId: visit.visit_id, visitDate: visit.visit_date}));
+  if (results.some(result => result.state === "failed")) {
+    const again = el("button", "材料を読み直して続きを作る", "button", {type: "button"});
+    again.onclick = () => leaveEditors(section, retry, {closing: true}).catch(fail);
+    section.append(again);
+  }
   const made = results.find(result => result.document_id)?.document_id;
   if (made) {
     const finish = el("button", "作成を終える", "button", {type: "button"});
-    finish.onclick = () => leaveEditors(list, () => done(made), {closing: true}).catch(fail);
+    finish.onclick = () => leaveEditors(section, () => done(made), {closing: true}).catch(fail);
     section.append(finish);
   }
   return {node: section, heading};
@@ -174,7 +203,6 @@ function visitReportForm(patientId, materials, {reread, done, kept = ""}) {
 
   const keyId = `visit-report-key-${++recordControlId}`;
   const key = el("textarea", null, "", {id: keyId, name: "key_message", rows: 4, maxLength: 1000});
-  key.value = kept;
   const writer = rxProfession();
   key.readOnly = !writer;
   form.append(el("div", null, "hc-field visit-report-key", el("label", "一番伝えたいこと（任意）", "", {htmlFor: keyId}), key,
@@ -202,6 +230,8 @@ function visitReportForm(patientId, materials, {reread, done, kept = ""}) {
   if (!blockers.length && recipients.length) form.append(make);
   form.append(status);
   const reset = guardForm(form, "報告書の作成");
+  // Text kept across a re-read was never sent: it starts as unsaved input, so leaving still asks first.
+  if (kept) {key.value = kept; reset.compare();}
   let busy = false;
   form.onsubmit = async event => {
     event.preventDefault();
@@ -247,7 +277,8 @@ function visitReportForm(patientId, materials, {reread, done, kept = ""}) {
       return;
     }
     make.hidden = true;
-    const shown = visitReportResults(patientId, answer.record.results, materials.recipients || [], done, visit);
+    const shown = visitReportResults(patientId, answer.record.results, materials.recipients || [], done, visit,
+      () => reread());
     result.replaceChildren(shown.node);
     shown.heading.focus();
   };
