@@ -67,9 +67,9 @@ async function rxPaperChoices(patient, visits = false) {
   return choices;
 }
 
-function rxPaperList(title, route, patient, current, render, create = null, params = {}) {
+function rxPaperList(title, route, patient, current, render, create = null, params = {}, count = null) {
   const root = el("details", null, "rx-estimate-source");
-  const summary = el("summary", title);
+  const summary = el("summary", count == null ? title : title + "（" + count + "件）");
   summary.style.minHeight = "44px";
   root.append(summary);
   root.ontoggle = () => {

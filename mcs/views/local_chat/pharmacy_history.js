@@ -515,7 +515,8 @@ function rxEntry(rx, reload, initial = "read") {
     const readable = !rx.lines.some(line => line.unreadable_direction);
     const panels = new Map([["read", ["内容", () => {
       const view = rxReadView(rx);
-      view.append(rxInquiryLinks(rx));
+      view.append(rxInquiryLinks(rx), rxPaperList("この処方の受取", "receipts.of-prescription", rx.patient_id,
+        () => true, receiptEntry, null, {prescription: rx.prescription_id}));
       if (readable && !rx.voided_at && !rx.period_confirmed_at) view.append(rxConfirmation(rx.patient_id, rx, reload, view, null, openLatest));
       return view;
     }]]]);

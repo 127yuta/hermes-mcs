@@ -90,6 +90,15 @@ def link_tx(db, receipt_id, prescription_id, *, expected_version, actor):
                                          "expected_version": expected_version}, actor=actor)
 
 
+def _set_reception(db, rx, received, actor, now):
+    if rx["received_at"] == received:
+        return
+    ident = rx["prescription_id"]
+    db.execute("UPDATE pharmacy_prescriptions SET received_at=?,version=version+1,updated_at=? "
+               "WHERE prescription_id=?", (received, now, ident))
+    audit(db, actor, "pharmacy.prescription.update", ident, rx, prescriptions.prescription(db, ident, for_review=True))
+
+
 def change_tx(db, op, body, *, actor):
     if not db.in_transaction:
         raise RuntimeError("receipt outside transaction")
@@ -109,10 +118,8 @@ def change_tx(db, op, body, *, actor):
         rx_id = record_id(body.get("prescription"))
         rx = active_prescription(db, before["patient_id"], rx_id)
         if rx["received_at"] is None and not db.execute(
-                "SELECT 1 FROM pharmacy_rx_receipts WHERE prescription_id=?", (rx_id,)).fetchone():
-            db.execute("UPDATE pharmacy_prescriptions SET received_at=?,version=version+1,updated_at=? "
-                       "WHERE prescription_id=?", (before["received_at"], now, rx_id))
-            audit(db, actor, "pharmacy.prescription.update", rx_id, rx, prescriptions.prescription(db, rx_id))
+                "SELECT 1 FROM pharmacy_rx_receipts WHERE prescription_id=? AND cancelled_at IS NULL", (rx_id,)).fetchone():
+            _set_reception(db, rx, before["received_at"], actor, now)
     else:
         bad = []
         extra["reason"] = text_field(body, bad, "reason", 200, required=True)
@@ -126,12 +133,18 @@ def change_tx(db, op, body, *, actor):
             raise Conflict("bad_transition")
     db.execute("UPDATE pharmacy_rx_receipts SET prescription_id=?,cancelled_at=?,cancelled_by=?,"
                "version=version+1,updated_at=? WHERE receipt_id=?", (rx_id, cancelled, cancelled_by, now, ident))
+    if op in ("receipt.unlink", "receipt.cancel") and before["prescription_id"]:
+        old = prescriptions.prescription(db, before["prescription_id"], for_review=True)
+        if old["received_at"] == before["received_at"]:
+            earliest = db.execute("SELECT MIN(received_at) FROM pharmacy_rx_receipts WHERE prescription_id=? "
+                                  "AND cancelled_at IS NULL", (old["prescription_id"],)).fetchone()[0]
+            _set_reception(db, old, earliest, actor, now)
     after = _get(db, ident)
     audit(db, actor, "pharmacy." + op, ident, before, {**after, **extra})
     return after
 
 
-def listing(db, params, *, allowed, pending):
+def listing(db, params, *, allowed, pending, prescription=None):
     clause, args = homecare_links.scope_clause(db, allowed, "r.patient_id")
     if pending:
         where = "r.prescription_id IS NULL AND r.cancelled_at IS NULL"
@@ -139,6 +152,9 @@ def listing(db, params, *, allowed, pending):
     else:
         where = "r.patient_id=?"
         args = (record_id(params.get("patient")), *args)
+        if prescription is not None:
+            where += " AND r.prescription_id=?"
+            args = (args[0], prescription, *args[1:])
         order = "r.received_at DESC,r.receipt_id DESC"
 
     def fetch(limit, offset):

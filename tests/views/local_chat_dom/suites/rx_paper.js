@@ -28,6 +28,8 @@ async function inquiryStates() {
   const answered = draw({answered_at: "2026-12-10T09:30", answer: "合成の回答"});
   assert.ok(button(answered, "回答を訂正"));
   assert.ok(button(answered, "結果を確定"));
+  assert.match(content(sandbox.rxInquiryLinks({patient_id: 1, prescription_id: 2, inquiry_count: 3})), /3件/);
+  assert.match(content(draw({reflected_voided_at: 1})), /反映先の処方は取消済み/);
   const final = draw({status: "partial", reflected_prescription_id: 2, reflected_scope: "合成薬A"});
   assert.match(content(final), /一部反映/);
   assert.ok(button(final, "反映した処方を開く"));

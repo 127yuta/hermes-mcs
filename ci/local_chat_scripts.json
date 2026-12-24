@@ -4143,6 +4143,12 @@
     "app.js": [
      "api"
     ],
+    "record_forms.js": [
+     "restrictToActor"
+    ],
+    "homecare.js": [
+     "hc"
+    ],
     "pharmacy_lines.js": [
      "rxNotify"
     ],
@@ -4152,6 +4158,7 @@
     ],
     "pharmacy_editor.js": [
      "rxPatient",
+     "rxProfession",
      "rxReceivedNow"
     ],
     "pharmacy_receipts.js": [
@@ -4278,6 +4285,10 @@
      "rxPatientMatches",
      "rxPatientReview",
      "rxSourceLabel"
+    ],
+    "pharmacy_receipts.js": [
+     "receiptEntry",
+     "rxPaperList"
     ],
     "pharmacy_inquiries.js": [
      "rxInquiryLinks"

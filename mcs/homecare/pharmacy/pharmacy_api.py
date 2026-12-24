@@ -332,14 +332,24 @@ def _read_inquiries(db, params, ctx):
     return inquiries.listing(db, _id(params.get("patient")), params)
 
 
-def _read_rx_inquiries(db, params, ctx):
+def _paper_rx(db, params, ctx):
     rx = _id(params.get("prescription"))
     homecare_links.require_row_patient_scope(db, "pharmacy_prescriptions", "prescription_id", rx, ctx.allowed)
     patient = _id(params.get("patient"))
     if not db.execute("SELECT 1 FROM pharmacy_prescriptions WHERE prescription_id=? AND patient_id=?",
                       (rx, patient)).fetchone():
         raise ValueError("not_found")
+    return patient, rx
+
+
+def _read_rx_inquiries(db, params, ctx):
+    patient, rx = _paper_rx(db, params, ctx)
     return inquiries.listing(db, patient, params, rx)
+
+
+def _read_rx_receipts(db, params, ctx):
+    _, rx = _paper_rx(db, params, ctx)
+    return receipts.listing(db, params, allowed=ctx.allowed, pending=False, prescription=rx)
 
 
 def _read_inquiry_timeline(db, params, ctx):
@@ -469,6 +479,7 @@ def _read_prescriptions(db, params, ctx):
         result["history_revision"] = str(db.execute(
             "SELECT COALESCE(SUM(version),0) FROM pharmacy_prescriptions WHERE patient_id=?",
             (patient_id,)).fetchone()[0])
+    inquiries.attach_counts(db, patient_id, result["items"])
     rx_products.attach_product_units(result["items"])
     # Keep the original lines round-trippable. Do not attach hints to the saved instruction.
     for record in result["items"]:
@@ -704,6 +715,7 @@ READS = {
     "inquiries.of-prescription": homecare_registry.read(_read_rx_inquiries, subject="patient"),
     "inquiries.timeline": homecare_registry.read(_read_inquiry_timeline, subject="patient"),
     "receipts": homecare_registry.read(_read_receipts, subject="patient"),
+    "receipts.of-prescription": homecare_registry.read(_read_rx_receipts, subject="patient"),
     "receipts.pending": homecare_registry.read(_read_pending_receipts, subject="office"),
     "prescriptions": homecare_registry.read(_read_prescriptions, subject="patient"),
     "prescription-copy": homecare_registry.read(_read_prescription_copy, subject="patient"),
