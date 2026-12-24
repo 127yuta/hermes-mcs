@@ -1,0 +1,102 @@
+name: careboard-check
+run-name: >-
+  ${{ (github.event.number || inputs.pr_number) &&
+      format('careboard-pr-{0}-{1}', github.event.number || inputs.pr_number, github.event.pull_request.head.sha || github.sha) ||
+      (github.event_name == 'push' || inputs.merged_main) && format('careboard-main-{0}', github.sha) ||
+      format('careboard-{0}-{1}', github.event_name, github.sha) }}
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled, edited]
+  push:
+    branches: [main]
+  schedule:
+    - cron: '37 17 * * 2'
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: For main sync only. Leave empty to force a full check on this ref.
+        type: string
+        required: false
+      merged_main:
+        description: Check the cumulative main diff after a merge made with the repository token.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+
+jobs:
+  check:
+    if: >-
+      github.event_name != 'pull_request' ||
+        ((github.event.action != 'labeled' || github.event.label.name == 'full-ci') &&
+        (github.event.action != 'edited' || github.event.changes.base.ref.from != '') &&
+        (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    concurrency:
+      group: >-
+        ${{ github.run_attempt > 1 && format('careboard-rerun-{0}', github.run_id) ||
+            (github.event.number || inputs.pr_number) && format('careboard-pr-{0}', github.event.number || inputs.pr_number) ||
+            (github.event_name == 'push' || inputs.merged_main) && 'careboard-main' ||
+            format('careboard-{0}-{1}', github.event_name, github.ref) }}
+      cancel-in-progress: ${{ github.run_attempt == 1 && (github.event_name == 'pull_request' || inputs.pr_number != '') }}
+    env:
+      CANDIDATE: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ inputs.pr_number && format('refs/pull/{0}/merge', inputs.pr_number) || env.CANDIDATE }}
+          fetch-depth: ${{ (github.event.number || inputs.pr_number) && 2 || 0 }}
+          persist-credentials: false
+      - name: Select coverage against the actual merge or cumulative main diff
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -IB scripts/development/careboard_demo/ci_plan.py
+      - name: Prepare the selected check
+        id: prepare
+        if: steps.plan.outputs.level != 'skip'
+        uses: ./.github/actions/careboard-prepare
+        with:
+          level: ${{ steps.plan.outputs.level }}
+      - name: Test the measurement harness
+        if: steps.plan.outputs.level != 'skip'
+        run: node --test scripts/development/careboard_demo/measure_*.test.mjs
+      - name: Exercise this candidate
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && steps.plan.outputs.level != 'skip' }}
+        uses: ./.github/actions/careboard-run
+        with:
+          tag: HEAD
+          level: ${{ steps.plan.outputs.level }}
+          candidate: ${{ steps.plan.outputs.candidate }}
+      - name: Check generator compatibility with ${{ steps.prepare.outputs.tag }} ${{ steps.prepare.outputs.tag_oid }}
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && steps.plan.outputs.level == 'generator' }}
+        uses: ./.github/actions/careboard-run
+        with:
+          tag: ${{ steps.prepare.outputs.tag }}
+          level: generator
+          candidate: ${{ steps.plan.outputs.candidate }}
+      - name: Check public road edition metadata separately
+        if: ${{ !cancelled() && github.event_name == 'schedule' && steps.prepare.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          output="$RUNNER_TEMP/careboard-reports/edition.json"
+          status=0
+          python3 -IB scripts/development/careboard_demo/map_input.py > "$output" || status=$?
+          cat "$output" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: Keep only check measurements
+        if: ${{ !cancelled() && steps.plan.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: careboard-check-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/careboard-reports/*.json
+          retention-days: 14
+          if-no-files-found: error
+      - name: Verified PR ${{ steps.plan.outputs.pr }} ${{ steps.plan.outputs.candidate }} ${{ steps.plan.outputs.level }}
+        if: steps.plan.outputs.pr != '0' && steps.plan.outputs.level != 'skip'
+        run: echo "Merge candidate passed"

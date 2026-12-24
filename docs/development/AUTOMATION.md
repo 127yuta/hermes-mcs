@@ -303,7 +303,8 @@ PR どうしの衝突を減らすため、`.github/workflows/main-sync.yml` が 
   優先ラベル付きの候補がない場合、`release`（リリース準備）と `full-ci` があり、安定版の版ラベル（v1.5.0以降）が1つだけある PR のうち、数値で最も若い版に候補が1件だけあれば `main-sync:priority` を自動追加します。同じ版に候補が複数、または最も若い候補に `要オーナー対応`・失敗保留ラベルがある場合は自動指定せず、後続版も飛び越えません。既存の優先ラベルは削除・変更しません。
   ラベルを付けるだけでは CI は起動しません。次の main 更新まで待つか、所有者が main の `main-sync` を手動実行してください。取り込み順が変わったら不要な優先ラベルを外します。自動選定も止めたい PR は、優先ラベルを外して `main-sync:hold` を付けます。 `full-ci` は変更しません。
   他の PR の新規 push による通常の CI、古い CI の整理、必須テスト、マージ条件は変わりません。マージ直前には最新 main への追従と現在の head の必須チェックを引き続き確認してください。
-  rebase や force-push はしません。GITHUB_TOKEN で作った commit では PR の CI が起動しないため、続けて CI と、`release-notes.yml` の読み取りだけの PR 検査（`action=pr_check`、変更記録の検査を含む）を `workflow_dispatch` で起動し、
+  rebase や force-push はしません。GITHUB_TOKEN で更新した PR では [GitHub の承認待ち](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow) が生じるため、`ci.yml` と `release-notes.yml` の読み取り専用の PR 検査（`action=pr_check`、変更記録の検査を含む）を `workflow_dispatch` で起動します。
+  同じリポジトリ内の作業ブランチで CI を起動できた場合は、`careboard-check.yml` にも PR 番号を渡し、統合候補を検査します。この追加検査の起動に失敗した場合はログに警告を残します。必須チェックと自動マージの判定には加えません。
   CI の最後のジョブ（`merge-gate-request`）が `agent-control.yml` を `workflow_dispatch` で起動して、`merge-gate` を出します。
   GITHUB_TOKEN で起動した実行は、完了しても `workflow_run` を起こさないためです。人が起動した CI は、これまでどおり `workflow_run` で判定します。
   この依頼は `merge-gate` を出すだけで、CI が失敗しても試行回数は数えず、自動修正も起動しません。判定は check runs を自分で読みますが、どの CI 試行の失敗かを1つに決められないためです。
@@ -315,7 +316,7 @@ PR どうしの衝突を減らすため、`.github/workflows/main-sync.yml` が 
 - **所有者のトークンでの取り込み（`SYNC_PUSH_TOKEN`）**: GitHub は 2026年6月11日から、GITHUB_TOKEN で作成・更新した PR の `pull_request` ワークフローを、すべて保守管理者の承認待ちで作ります。
   リポジトリの設定（fork からの実行の承認）では外せません。environment `main-sync` に所有者の fine-grained PAT を `SYNC_PUSH_TOKEN` として置くと、Update branch だけをそのトークンで行います。
   そのときは人の push と同じ扱いになり、PR のワークフローがすべて承認なしで動き、`merge-gate` も `workflow_run` で出ます。CI の `workflow_dispatch` はしません（同じ CI を二重に動かさないためです）。
-  `.github/workflows/` を変えた main も取り込めます。トークンが未設定の間は上の GITHUB_TOKEN の経路で動き、`ci.yml` と `release-notes.yml` 以外の PR ワークフローは承認待ちのまま残ります。
+  `.github/workflows/` を変えた main も取り込めます。トークンが未設定の間は上の GITHUB_TOKEN の経路で検査します。`workflow_dispatch` で別途検査しても、元の `pull_request` の実行は承認待ちのままです。
   environment `main-sync` は main だけに使わせるので、PR が足したワークフローからはトークンを読めません。
 
 生成表の commit は、environment `main-docs` に置いた deploy key で push します。environment は main だけに使わせるので、
@@ -427,6 +428,8 @@ gh pr list --repo $R --search "is:open auto-merge:enabled" --json number --jq '.
 - GitHub の判定（`mergeable_state`）が clean であること。main の最新を取り込み済みかどうかは調べません。main-protect も取り込みを必須にしていないため、遅れている PR も clean になることがあります。
 
 マージは merge commit で、現在の head を指定して行います（head が変わっていればしません）。マージ後は `main-sync` と `main-check` を起動します。片方の起動に失敗しても、もう片方は起動し、失敗は PR のコメントで知らせます。`.github/labels.json` を変えた PR が自動マージされたときは、`labels-sync` は始まらないので手動で実行します。
+
+この2件の起動を試みた後に、`careboard-check.yml` を `merged_main=true` で起動します。既定ブランチに入った変更を前回の検査成功時からまとめて調べます。追加の検査を起動できなかった場合はログに警告を残し、`main-sync` と `main-check` の結果や通知には影響しません。
 この直接マージは、パスや PR の種類では絞りません（`merge-ready` の判定とは別の経路です）。
 
 有効にする前に、次の8項目を完全合成の Issue・PR で確かめます。実データ・実機は使いません。

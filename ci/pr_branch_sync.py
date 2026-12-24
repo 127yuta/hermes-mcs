@@ -17,10 +17,12 @@ imports nothing from the application. Standard library only.
 - A merge GitHub refuses (a conflict, or a change to .github/workflows that
   GITHUB_TOKEN may not write) gets one comment on the PR, edited in place on
   later runs, saying how to merge by hand. A later success edits it again.
-- A commit made with GITHUB_TOKEN starts no pull_request workflow, so the
-  required checks would never report on the new head. CI is started with
+- A commit made with GITHUB_TOKEN cannot rely on automatic pull_request
+  checks on the new head. CI is started with
   workflow_dispatch on the head branch instead (GITHUB_TOKEN may do that),
   with release-notes.yml's read-only pr_check for the change-record check.
+  The separate care-board check follows a successful CI dispatch on that
+  same branch. Its availability does not affect the required workflows.
   A run started that way raises no workflow_run either, so ci.yml's last job
   (merge-gate-request) dispatches agent-control.yml, which publishes
   merge-gate for that head.
@@ -155,11 +157,34 @@ class Sync:
                 return pr
         return None
 
-    def dispatch_ci(self, ref: str, workflows=None, pr_number: int | None = None) -> None:
-        for workflow in workflows or DISPATCHES:
-            inputs = ("-f", f"inputs[pr_number]={pr_number}") if workflow == "ci.yml" and pr_number else ()
-            self.api("-X", "POST", f"repos/{self.repo}/actions/workflows/{workflow}/dispatches",
-                     "-f", f"ref={ref}", *inputs, *DISPATCHES[workflow])
+    def dispatch_ci(self, ref: str, workflows=None, pr_number: int | None = None, *, recovery_sha=None) -> None:
+        sent_ci = False
+        try:
+            for workflow in workflows or DISPATCHES:
+                inputs = ("-f", f"inputs[pr_number]={pr_number}") if workflow == "ci.yml" and pr_number else ()
+                self.api("-X", "POST", f"repos/{self.repo}/actions/workflows/{workflow}/dispatches",
+                         "-f", f"ref={ref}", *inputs, *DISPATCHES[workflow])
+                if workflow == "ci.yml":
+                    sent_ci = True
+        finally:
+            # A release-notes dispatch failure still propagates. Its retry alone
+            # will not run CI or this companion check a second time.
+            if sent_ci and pr_number and not self.push_api and ref not in (self.base, f"refs/heads/{self.base}"):
+                self.dispatch_careboard(ref, pr_number, recovery_sha)
+
+    def dispatch_careboard(self, ref: str, pr_number: int, recovery_sha: str | None) -> None:
+        path = f"repos/{self.repo}/actions/workflows/careboard-check.yml"
+        try:
+            if recovery_sha:
+                runs = self.api(f"{path}/runs?head_sha={recovery_sha}&branch={quote(ref, safe='')}"
+                                "&event=workflow_dispatch&per_page=1")
+                if not isinstance(runs, dict) or type(runs.get("total_count")) is not int:
+                    raise GitHubError("unavailable run count")
+                if runs["total_count"]:
+                    return
+            self.api("-X", "POST", f"{path}/dispatches", "-f", f"ref={ref}", "-f", f"inputs[pr_number]={pr_number}")
+        except (GitHubError, OSError, ValueError, subprocess.SubprocessError):
+            print("warning: could not start the care-board check", file=sys.stderr)
 
     def cancel_obsolete_dispatched_ci(self, ref: str, current_sha: str, pr_number: int) -> None:
         path = (f"repos/{self.repo}/actions/workflows/ci.yml/runs"
@@ -218,7 +243,7 @@ class Sync:
                 # an earlier run merged but a dispatch failed or timed out
                 if "ci.yml" in missing:
                     self.cancel_obsolete_dispatched_ci(head["ref"], head["sha"], number)
-                self.dispatch_ci(head["ref"], missing, pr_number=number)
+                self.dispatch_ci(head["ref"], missing, pr_number=number, recovery_sha=head["sha"])
                 return f"up to date; re-dispatched {', '.join(missing)} for an unchecked sync merge"
             return "skip: up to date"
         if pr.get("auto_merge"):

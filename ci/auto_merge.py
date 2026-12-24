@@ -529,6 +529,13 @@ def merge_pr(api, repo: str, default_branch: str, number: int, target_head: str 
               "dispatched": [workflow for workflow in POST_MERGE_WORKFLOWS if workflow not in errors]}
     if errors:
         result["reason"] = "; ".join(f"{workflow}: {error}" for workflow, error in errors.items())
+    # GITHUB_TOKEN cannot rely on a second push or workflow_run. Keep this optional check
+    # separate from the existing post-merge reports, including their failure notifications.
+    try:
+        api.post(_repo_path(repo, "actions/workflows/careboard-check.yml/dispatches"),
+                 {"ref": default_branch, "inputs": {"merged_main": "true"}})
+    except (GitHubAPIError, OSError, ValueError):
+        print("warning: could not start the independent care-board check", file=sys.stderr)
     return result
 
 

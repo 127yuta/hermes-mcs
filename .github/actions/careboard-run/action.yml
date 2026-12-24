@@ -1,0 +1,52 @@
+name: Exercise a care board revision
+description: Build and verify one revision without promoting a pull request artifact.
+inputs:
+  candidate:
+    description: Checked-out generator commit selected for this run
+    required: true
+  tag:
+    description: HEAD or the resolved stable release
+    required: true
+  level:
+    description: smoke, map, generator or pages
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Identify the pinned road input and converter
+      if: inputs.level != 'smoke'
+      id: map
+      shell: bash
+      env:
+        TAG: ${{ inputs.tag }}
+        LEVEL: ${{ inputs.level }}
+      run: python3 -IB scripts/development/careboard_demo/ci_run.py --level "$LEVEL" --tag "$TAG" --map-key >> "$GITHUB_OUTPUT"
+    - name: Look for a converted road file
+      if: steps.map.outputs.identity != ''
+      continue-on-error: true
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0
+      with:
+        # Immutable entries. Only an exact identity prefix can match a previous, verified run.
+        key: careboard-map-${{ steps.map.outputs.identity }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: careboard-map-${{ steps.map.outputs.identity }}-
+        path: ${{ runner.temp }}/careboard-maps/${{ steps.map.outputs.identity }}
+    - name: Build and exercise the care board
+      id: exercise
+      shell: bash
+      env:
+        EXPECTED: ${{ inputs.candidate }}
+        TAG: ${{ inputs.tag }}
+        LEVEL: ${{ inputs.level }}
+      run: python3 -IB scripts/development/careboard_demo/ci_run.py --level "$LEVEL" --tag "$TAG" --candidate "$EXPECTED"
+    - name: Save validated roads from default-branch checks only
+      if: >-
+        (github.event_name == 'push' || github.event_name == 'schedule' ||
+         (github.event_name == 'workflow_dispatch' && github.event.inputs.merged_main == 'true' &&
+          !github.event.inputs.pr_number && inputs.level != 'pages')) &&
+        github.ref == 'refs/heads/main' && steps.map.outputs.identity != '' &&
+        (steps.exercise.outputs.cache == 'miss' || steps.exercise.outputs.cache == 'invalid')
+      continue-on-error: true
+      uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0
+      with:
+        key: careboard-map-${{ steps.map.outputs.identity }}-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/careboard-maps/${{ steps.map.outputs.identity }}

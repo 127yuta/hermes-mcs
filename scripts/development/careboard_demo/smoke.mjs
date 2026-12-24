@@ -152,6 +152,17 @@ async function isolatedSmoke() {
     observeErrors(page, errors);
     await page.goto(home, {timeout: 95000});
     await exercise(page, action => action());
+    // A print preview hides the address, including the project prefix, until the user closes it.
+    const icon = await page.evaluate(() => {
+      const original = location.href;
+      history.replaceState(null, "", "/");
+      try {
+        return document.querySelector('link[rel="icon"]').href;
+      } finally {
+        history.replaceState(null, "", original);
+      }
+    });
+    assert.equal(icon, new URL("demo.svg", home).href);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();
