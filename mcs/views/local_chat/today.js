@@ -661,9 +661,10 @@ function noticeRow(card, row, undo) {
     const ack = row.ack;
     info.append(el("p", [ack.until && `${dayLabel(ack.until)}まで`, ack.note].filter(Boolean).join("　"), "hc-quiet"));
   }
+  const actions = el("div", null, "notice-actions");
   // An acknowledgement does not settle this one: the row leads to where the visit is planned.
   if (!undo && row.rule === NO_NEXT_VISIT && row.patient_id && !hc.readOnly) {
-    info.append(el("button", "訪問を予定する", "text-button notice-plan", {type: "button",
+    actions.append(el("button", "訪問を予定する", "text-button notice-plan", {type: "button",
       "aria-label": `訪問を予定する　${patient}`,
       onclick: () => setScreen("patients", {patient: row.patient_id, tab: "visits"})}));
   }
@@ -671,7 +672,8 @@ function noticeRow(card, row, undo) {
   act.type = "button";
   act.setAttribute("aria-label", `${undo ? "確認を取り消す" : "確認を記録"}　${patient}　${description || ""}`);
   const outcome = el("div", null, "notice-outcome", {role: "status"});
-  line.append(info, act, outcome);
+  actions.append(act);
+  line.append(info, actions, outcome);
   act.onclick = async () => {
     if (act.disabled || card.saving) return;
     const actor = hc.actor, scope = hc.scope;
@@ -718,6 +720,14 @@ function noticeList(card, rows, undo) {
   const list = el("ul", null, "hc-notice-list");
   for (const row of rows) list.append(noticeRow(card, row, undo));
   return list;
+}
+
+function noticeToolbar(card, title = "台帳のお知らせ") {
+  const bar = el("div", null, "notice-toolbar", el("h3", title));
+  if (card.toQueue) bar.append(el("button", null, "text-button today-return", icon("list"), el("span", "確認項目へ"), {
+    type: "button", "aria-label": "MCSの確認項目へ戻る", onclick: card.toQueue,
+  }));
+  return bar;
 }
 
 function focusNoticeTitle(card, reveal) {
@@ -767,10 +777,17 @@ function noticeGroups(card, rows) {
   for (const [key, members] of groups) {
     if (members.length === 1) {singles.push(members[0]); continue;}
     flush();
-    const group = el("details", null, "hc-details notice-group", {open: opened.has(key)},
-      el("summary", null, "", members[0].priority === "high" ? chip("要対応", "warn") : chip("要確認"),
-        el("span", `${members[0].label} ${members.length}件`)), noticeList(card, members, false));
-    group.ontoggle = () => {if (group.open) opened.add(key); else opened.delete(key);};
+    const summary = el("summary", null, "", members[0].priority === "high" ? chip("要対応", "warn") : chip("要確認"),
+      el("span", `${members[0].label} ${members.length}件`));
+    const group = el("details", null, "hc-details notice-group", {open: opened.has(key)}, summary, noticeList(card, members, false));
+    let reveal = false;
+    summary.onclick = () => {reveal = !group.open;};
+    group.ontoggle = () => {
+      if (group.open) opened.add(key); else opened.delete(key);
+      // Opening a group at the bottom should reveal its rows. A redraw must not move the reader.
+      if (reveal && group.open && group.isConnected) group.scrollIntoView?.({block: "nearest"});
+      reveal = false;
+    };
     nodes.push(group);
   }
   flush();
@@ -803,8 +820,7 @@ async function loadNotices(card, {showAcked = false, message = "", from = null, 
     const rows = [...high, ...items.filter(row => row.priority !== "high")];
     const partial = Boolean(Array.isArray(data.unavailable) && data.unavailable.length);
     card.highCount?.(high.length, partial);
-    const heading = el("h3", partial ? `台帳のお知らせ（取得分 ${total}件）` : `台帳のお知らせ ${total}件`);
-    const tools = el("div", null, "notice-toolbar", heading);
+    const tools = noticeToolbar(card, partial ? `台帳のお知らせ（取得分 ${total}件）` : `台帳のお知らせ ${total}件`);
     const result = message && el("p", message, "notice-result", {role: "status", tabIndex: -1});
     if (result) replace(result, tools);
     else replace(tools);
@@ -836,7 +852,7 @@ async function loadNotices(card, {showAcked = false, message = "", from = null, 
     if (!current()) return;
     // An unread count is unknown, not zero: the band goes away and the card says what failed.
     card.highCount?.(0);
-    replace(el("h3", "台帳のお知らせ"), readProblem(
+    replace(noticeToolbar(card), readProblem(
       message ? `${message} 一覧を更新できませんでした。` : "お知らせを読み込めませんでした。",
       null, () => loadNotices(card, {showAcked, message})));
   } finally {
@@ -847,9 +863,11 @@ async function loadNotices(card, {showAcked = false, message = "", from = null, 
   }
 }
 
-function noticesCard(highCount = null, signal = null, read = api) {
-  const card = el("section", null, "card hc-notices", el("h3", "台帳のお知らせ"), el("p", "お知らせを読み込んでいます…", "hc-quiet"));
+function noticesCard({highCount, toQueue, signal, read}) {
+  const card = el("section", null, "card hc-notices");
   card.highCount = highCount;
+  card.toQueue = toQueue;
+  card.append(noticeToolbar(card), el("p", "お知らせを読み込んでいます…", "hc-quiet"));
   card.loaded = loadNotices(card, {read, screenSignal: signal});
   return card;
 }
@@ -1056,11 +1074,19 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   filter.id = "followup-filter";
   filter.setAttribute("aria-label", "確認項目の種類");
   const kindFilter = el("label", null, "today-filter", el("span", "種類"), filter);
+  let notices = null;
   const carry = el("section", null, "hc-card-list");
   queue.append(carry);
+  // Also keep the focused notice in place if the page was too short for native scroll anchoring.
+  function updateQueue(render) {
+    const active = document.activeElement;
+    const anchor = notices?.contains(active) ? visibleListAnchor(notices, [active], node => node) : null;
+    const result = render();
+    anchor?.restore(active, scroller());
+    return result;
+  }
   // Each post is named by patient and post time; the room's ID only tells two same-named patients apart.
-  const readCarry = () => header.read("ops/closing.carryover", {}, {signal}).then(data => {
-    if (!current() || !carry.isConnected) return;
+  function showCarry(data) {
     carry.replaceChildren();
     const items = scopedRows(data.items || [], "project");
     if (!items.length) return;
@@ -1077,14 +1103,19 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     }
     card.append(list, el("p", "前の締めに確認の記録がない投稿です。投稿を開いて対応状況を確かめてください。", "hc-quiet"));
     carry.append(card);
-  }).catch(error => {
-    if (!current() || !carry.isConnected) return;
-    if (error?.initialSnapshotPending) {
-      carry.replaceChildren();
-      return;
+  }
+  async function readCarry() {
+    try {
+      const data = await header.read("ops/closing.carryover", {}, {signal});
+      if (current() && carry.isConnected) updateQueue(() => showCarry(data));
+    } catch (error) {
+      if (!current() || !carry.isConnected) return;
+      updateQueue(() => {
+        if (error?.initialSnapshotPending) carry.replaceChildren();
+        else carry.replaceChildren(readProblem("前の締めで未確認の投稿を読み込めませんでした。", error, readCarry));
+      });
     }
-    carry.replaceChildren(readProblem("前の締めで未確認の投稿を読み込めませんでした。", error, readCarry));
-  });
+  }
   if (opsAvailable()) readCarry();
   const roundStart = el("button", "巡回をはじめる", "button");
   roundStart.hidden = !opsAvailable();
@@ -1123,23 +1154,27 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     tools.open = true;
     filter.focus({preventScroll: true});
   }
-  let jump = null, notices = null;
   if (hc.enabled) {
     // The narrow layout needs a way past the queue even before the notice count arrives.
-    jump = el("button", "お知らせへ", "text-button today-jump", {type: "button"});
+    const jump = el("button", "お知らせへ", "text-button today-jump", {type: "button"});
     jump.onclick = () => focusNoticeTitle(notices, true);
     const band = el("span", null, "today-notice-band", {hidden: true});
     const priority = el("button", null, "text-button", {type: "button", onclick: jump.onclick});
     const partialNote = chip("一部未取得", "warn");
     band.append(partialNote, priority);
-    notices = noticesCard((count, partial) => {
+    const highCount = (count, partial) => {
       const focused = document.activeElement === jump || document.activeElement === priority;
       band.hidden = !count && !partial;
       jump.hidden = !band.hidden;
       partialNote.hidden = !partial;
       priority.textContent = count ? `要対応のお知らせ ${count}件` : "お知らせを確認";
       if (focused) (band.hidden ? jump : priority).focus({preventScroll: true});
-    }, signal, header.read);
+    };
+    const toQueue = () => {
+      heading.tabIndex = -1;
+      focusReadingStart(heading, queue);
+    };
+    notices = noticesCard({highCount, toQueue, signal, read: header.read});
     controls.append(jump, band);
     host.append(notices);
   }
@@ -1173,11 +1208,11 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     if (!initial && nav === hc.navRequest && !closingSession) showFollowupCount(data);
     if (!host.isConnected) return;
     let preview;
-    if (!cursor) {
+    if (!cursor) updateQueue(() => {
       showOverview(data);
       preview = drawRows(data);
       if (preview.length) loading.textContent = "確認と巡回の記録を照合しています…";
-    }
+    });
     const warnings = [];
     const itemIds = data.items.map(item => item.item_id).filter(Boolean);
     const messageIds = data.items.map(item => item.message_id).filter(Boolean);
@@ -1358,17 +1393,23 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     const page = await readItems();
     if (!page || !host.isConnected) return;
     const {data} = page;
-    appendPage(page);
-    if (cursor && sameReader() && place.pages > 1) loading.textContent = "続きの確認項目を読み込んでいます…";
+    updateQueue(() => {
+      appendPage(page);
+      if (cursor && sameReader() && place.pages > 1) loading.textContent = "続きの確認項目を読み込んでいます…";
+    });
     // Coming back reads again the pages that were shown (fresh records, not a stored copy), up to ten.
     let reread = null;
     while (cursor && sameReader() && pages < Math.min(place.pages, 10)) {
       let next;
       try {next = await readItems();} catch (error) {reread = error; break;}
       if (!next) return;
-      appendPage(next);
+      updateQueue(() => appendPage(next));
       pages++;
     }
+    updateQueue(() => finishList(data, reread));
+  }
+
+  function finishList(data, reread) {
     // A failed re-read is said so, and the pages to read stay as they were for the next try.
     if (reread) list.append(readProblem("続きを読み直せませんでした。", reread, showToday));
     else if (sameReader()) place.pages = pages;
@@ -1381,7 +1422,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     more.setAttribute("aria-label", "確認項目をさらに表示");
     paging.append(feedback, more);
     listContinuation({more, feedback, valid: current}, readItems, next => {
-      const first = appendPage(next);
+      const first = updateQueue(() => appendPage(next));
       pages++;
       next.reader.pages = pages;
       if (!cursor) more.remove();
@@ -1432,24 +1473,21 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   }
   queue.append(uncounted);
 
+  // The statistics shortcut can reveal the notices before the follow-ups or their marks arrive.
+  const noticeJump = focusNotices && notices && notices.loaded.then(() => {
+    if (current() && notices.isConnected && focusUntouched()) focusNoticeTitle(notices, true);
+  });
   let loaded = false;
   try {await load(); loaded = true;}
   catch (error) {
     if (!current()) return;
-    if (error?.initialSnapshotPending || (initialSnapshotPending() && error?.code === "snapshot_unavailable")) {
-      list.replaceChildren(el("p", INITIAL_SNAPSHOT_NOTE, "empty", {role: "status"}));
-    } else {
-      list.replaceChildren(readProblem("確認項目を読み込めませんでした。", error, showToday));
-    }
+    const pending = error?.initialSnapshotPending || (initialSnapshotPending() && error?.code === "snapshot_unavailable");
+    updateQueue(() => list.replaceChildren(pending ? el("p", INITIAL_SNAPSHOT_NOTE, "empty", {role: "status"})
+      : readProblem("確認項目を読み込めませんでした。", error, showToday)));
   }
-  finally {loading.remove();}
+  finally {updateQueue(() => loading.remove());}
   if (!current()) return;
-  // Opened from the statistics' unread notices: once they have drawn, the same move as 「お知らせへ」.
-  if (focusNotices && jump) {
-    await notices.loaded;
-    if (current() && notices.isConnected && focusUntouched()) jump.onclick();
-    return;
-  }
+  if (noticeJump) return noticeJump;
   // Opened from a count of rooms with posts not yet collected. A failed read already says so in the list.
   if (focusUncounted) {
     if (!loaded || !focusUntouched()) return;

@@ -23,12 +23,13 @@ async function checkDailyWorkUx() {
   let notices = {items: [{notice_id: 1, patient_id: 7, patient_name: "合成 一郎", priority: "high", label: "合成の知らせ"},
     {notice_id: 2, patient_id: 8, patient_name: "合成 二郎", priority: "normal", label: "合成の知らせ"}], acked_items: []};
   const reads = [];
-  let failSecondPage = false;
+  let failSecondPage = false, waiting = null;
   sandbox.api = async (kind, params = {}) => {
     reads.push([kind, params.cursor || null]);
     if (kind === "ops/closing.carryover") {if (carry instanceof Error) throw carry; return carry;}
     if (kind === "hc/notices") {if (notices instanceof Error) throw notices; return notices;}
     if (kind === "hc/schedule") return {visits: [], events: []};
+    if (kind === "followups" && waiting) await waiting;
     if (kind === "followups" && failSecondPage && params.cursor === "p2") throw new Error("合成の失敗");
     if (kind === "followups") return params.cursor === "p2" ? {items: [item("b")], next_cursor: "p3", not_counted: []}
       : params.cursor === "p3" ? {items: [item("c")], next_cursor: null, not_counted: []}
@@ -53,6 +54,12 @@ async function checkDailyWorkUx() {
     const toNotices = button(band, "要対応のお知らせ 1件");
     toNotices.onclick();
     assert.equal(document.activeElement.textContent, "台帳のお知らせ 2件");
+    const beforeJump = reads.length;
+    const toQueue = page.querySelector(".today-return");
+    assert.equal(toQueue.getAttribute("aria-label"), "MCSの確認項目へ戻る");
+    toQueue.onclick();
+    assert.equal(document.activeElement, page.querySelector(".today-queue").querySelector("h3"));
+    assert.equal(reads.length, beforeJump, "switching sections must not fetch the page again");
     // Opening an item after reading three pages, then coming back, reads the same pages again and refocuses that item.
     await button(page, "さらに表示").onclick(); await tick();
     await button(page, "さらに表示").onclick(); await tick();
@@ -72,8 +79,17 @@ async function checkDailyWorkUx() {
     await run("showToday()"); await tick();
     assert.equal(document.activeElement, null);
     // Opened from the statistics' unread notices: the notices, once drawn, take the focus like 「お知らせへ」.
-    await run("showToday({focusNotices: true})"); await tick(); await tick();
-    assert.equal(document.activeElement?.textContent, "台帳のお知らせ 2件");
+    let finishItems;
+    waiting = new Promise(resolve => {finishItems = resolve;});
+    const reading = run("showToday({focusNotices: true})");
+    await tick();
+    assert.equal(document.activeElement?.textContent, "台帳のお知らせ 2件", "notices do not wait for follow-ups");
+    const noticeHeading = document.activeElement;
+    waiting = null;
+    finishItems();
+    await reading; await tick();
+    assert.equal(document.activeElement, noticeHeading);
+    assert.equal(document.activeElement.textContent, "台帳のお知らせ 2件");
     // A re-read that fails part way says so and offers to read again; the pages to read again are kept.
     failSecondPage = true;
     await run("showToday()"); await tick(); await tick();
@@ -116,6 +132,9 @@ async function checkDailyWorkUx() {
     assert.equal(byId("panel-view").querySelector(".read-problem")?.problemLabel?.textContent?.includes("前の締め") ?? false, false);
     assert.equal(byId("panel-view").querySelector(".today-notice-band").hidden, true);
     assert.equal(byId("panel-view").querySelector(".today-jump").hidden, false);
+    byId("panel-view").querySelector(".today-jump").onclick();
+    byId("panel-view").querySelector(".today-return").onclick();
+    assert.equal(document.activeElement.textContent, "MCSの確認項目", "a failed notice read has the same way back");
     // A jump while loading stays on the notice heading when it is replaced.
     let finishNotices;
     notices = new Promise(resolve => {finishNotices = resolve;});
@@ -127,6 +146,15 @@ async function checkDailyWorkUx() {
     assert.notEqual(document.activeElement, pendingHeading);
     assert.equal(document.activeElement, byId("panel-view").querySelector(".hc-notices").querySelector("h3"));
     assert.equal(document.activeElement.textContent, "台帳のお知らせ 1件");
+    notices = new Promise(resolve => {finishNotices = resolve;});
+    await run("showToday()");
+    byId("panel-view").querySelector(".today-jump").onclick();
+    byId("panel-view").querySelector(".today-return").onclick();
+    const backToQueue = document.activeElement;
+    const refreshed = {items: [{priority: "high", patient_id: 7, label: "合成のお知らせ"}], acked_items: []};
+    finishNotices(refreshed);
+    await tick();
+    assert.equal(document.activeElement, backToQueue, "a late read must not pull focus away from the queue");
     const noticeList = byId("panel-view").querySelector(".hc-notices");
     const area = run("scroller()"), before = area.scrollTop, measure = sandbox.postStart;
     try {

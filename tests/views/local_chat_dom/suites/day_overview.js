@@ -209,10 +209,12 @@ async function checkNoticeGroups() {
     assert.equal(groups[0].querySelectorAll(".notice-row").length, 3);
     assert.equal(card.querySelectorAll(".notice-row").length, 4, "folding drops no notice");
     assert.equal(card.querySelectorAll(".notice-plan").length, 3, "only a missing next visit leads to planning one");
+    groups[0].querySelector("summary").onclick();
+    groups[0].open = true; groups[0].ontoggle();
+    assert.equal(groups[0].scrollOptions?.block, "nearest", "reveal rows opened at the bottom of the screen");
     groups[0].querySelector(".notice-plan").onclick();
     assert.deepEqual(moves, [["patients", 1, "visits"]]);
     // Recording one leaves the group open with the rest.
-    groups[0].open = true; groups[0].ontoggle();
     sandbox.reviewAction = async () => ({notice_id: "n1", note: "合成の理由"});
     const written = [];
     sandbox.hcPost = async (op, body) => {written.push([op, body.values.notice_id]); items = items.slice(1); return {};};
@@ -223,6 +225,8 @@ async function checkNoticeGroups() {
     const after = card.querySelector(".notice-group");
     assert.match(content(after.querySelector("summary")), /2件/);
     assert.equal(after.open, true);
+    after.ontoggle();
+    assert.equal(after.scrollOptions, undefined, "restoring an open group must not scroll past the receipt");
     home.readOnly = true;
     await run("loadNotices")(card);
     assert.equal(card.querySelector(".notice-plan"), null);

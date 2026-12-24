@@ -462,9 +462,13 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
 }
 
 /* Patient follow-ups and ledger reminders have independent counts and filters. */
+.hc-page:has(> .hc-today) { container: today-board / inline-size; }
 .hc-today { display: grid; gap: 12px 16px; grid-template-columns: minmax(0, 1fr); align-items: start; margin-inline: auto; }
 .today-queue, .hc-notices { min-width: 0; }
 .today-queue { container: followups / inline-size; }
+.hc-notices { container: ledger-notices / inline-size; }
+/* When reading notices, a late batch above them must not become the scroll anchor. */
+.hc-today:has(.hc-notices:focus-within) > :not(.hc-notices) { overflow-anchor: none; }
 .today-toolbar, .notice-toolbar, .notice-title, .today-filter {
   display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px;
 }
@@ -538,12 +542,21 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
 }
 .hc-today .card-actions [role="status"]:not(:empty) { flex-basis: 100%; }
 .hc-notice-list { padding: 0; margin: 0; list-style: none; }
-.notice-toolbar { margin-bottom: 6px; }
+.notice-toolbar { row-gap: 0; margin-bottom: 6px; }
+.notice-toolbar h3 { margin-inline-end: auto; text-wrap: balance; }
+.today-return .icon { width: 16px; }
+.hc-notices .notice-group { padding-block: 2px; }
+.hc-notices .notice-group > summary { align-items: center; min-height: 44px; padding-block: 4px; }
+.notice-group > summary::before, .notice-group > summary .chip { flex: none; }
+.notice-group > summary .chip { white-space: nowrap; }
+.notice-group > summary span:last-child { min-width: 0; overflow-wrap: anywhere; text-wrap: balance; }
 .notice-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 8px; padding-block: 6px; border-top: 1px solid var(--line); }
 .notice-row:last-child { padding-bottom: 0; }
-.notice-patient { font-weight: 700; min-height: var(--control); padding: 0; text-align: left; overflow-wrap: anywhere; }
-.notice-row p { margin: 0; font-size: var(--fs-sm); color: var(--ink-2); }
+.notice-row button, .notice-toolbar button { min-height: max(44px, var(--control)); }
+.notice-patient { font-weight: 700; padding: 0; text-align: left; overflow-wrap: anywhere; text-wrap: balance; }
+.notice-row p { margin: 0; font-size: var(--fs-sm); color: var(--ink-2); overflow-wrap: anywhere; }
 .notice-title { gap: 2px 8px; }
+.notice-actions { display: flex; flex-direction: column; align-items: end; gap: 4px 8px; }
 .notice-action { max-width: 9em; font-size: var(--fs-sm); white-space: normal; }
 .notice-outcome { grid-column: 1 / -1; color: var(--warn-ink); font-size: var(--fs-sm); margin-top: 4px; }
 .notice-result { margin: 0 0 8px; font-size: var(--fs-sm); color: var(--done-ink); }
@@ -553,9 +566,25 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
 }
 .hc-acked-notices { padding: 6px 10px 10px; background: var(--bg-soft); border-radius: var(--radius-sm); margin-block: 10px; }
 .hc-acked-notices li:first-child { border-top: none; }
-@media (min-width: 960px) {
+@container ledger-notices (width < 25rem) {
+  .notice-row { grid-template-columns: minmax(0, 1fr); row-gap: 6px; padding-block: 5px 10px; }
+  .notice-actions { flex-flow: row wrap; align-items: center; justify-content: end; }
+  .notice-plan { margin-inline-end: auto; padding-inline: 0; }
+  .notice-action { max-width: 100%; }
+}
+@container ledger-notices (width < 15rem) {
+  .hc-notices .notice-group > summary { display: grid; grid-template-columns: 12px minmax(0, 1fr); row-gap: 4px; }
+  .notice-group > summary .chip { justify-self: start; }
+  .notice-group > summary span:last-child { grid-column: 2; }
+}
+@container ledger-notices (width < 12rem) {
+  .notice-actions { justify-content: start; }
+  .notice-action { flex-basis: 100%; }
+  .notice-toolbar button { padding-inline: 0; text-align: start; }
+}
+@container today-board (min-width: 57rem) {
   .hc-today:has(.hc-notices) { grid-template-columns: minmax(0, 1.35fr) minmax(22rem, 1fr); }
-  .hc-today .today-jump { display: none; }
+  .hc-today .today-jump, .hc-today .today-return { display: none; }
   .hc-today .today-controls:not(:has(.button, .today-quick:not([hidden]), .today-notice-band:not([hidden]))) { display: none; }
 }
 @media (max-width: 699px) {
@@ -565,9 +594,6 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
   .today-jump, .today-notice-band { margin-inline-start: auto; }
   .today-filter { order: 1; flex: 1 1 100%; }
   .hc-today .today-items > .empty { margin: 0; padding: 12px; }
-  .notice-row { padding-block: 5px 10px; }
-  .hc-acked-notices .notice-row { grid-template-columns: minmax(0, 1fr); row-gap: 6px; }
-  .hc-acked-notices .notice-action { justify-self: start; max-width: none; }
 }
 
 /* Directory and the same choices beside an open record */
@@ -3833,16 +3859,20 @@ button.is-loading > .icon { display: none; }
   .today-visit-summary { flex-direction: column; }
   .today-visit-action span { display: none; }
 }
-@media (max-width: 1120px) {
+@container today-board (width < 68rem) {
   .today-collab-banner { gap: 0 8px; padding-block: 2px 6px; }
-  .today-metrics { order: 1; flex: 1 1 100%; display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); }
+  .today-metrics { order: 1; flex: 1 1 100%; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); }
   .today-metric { padding-inline: 4px; }
   .today-metrics .state-note { grid-column: 1 / -1; }
 }
 
+@container today-board (width < 42rem) {
+  .today-metrics { grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr)); gap: 0 8px; }
+  .today-metrics .today-metric {
+    min-height: max(44px, var(--control)); padding-inline: 0; justify-content: space-between;
+  }
+}
 @media (max-width: 699px) {
-  .today-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 8px; }
-  .today-metric { min-height: max(40px, var(--control)); padding-inline: 0; }
   .notif-drawer {
     top: 52px; right: 0; left: 0; width: auto;
     max-height: calc(100dvh - 52px - var(--mobile-nav-height));
