@@ -3,6 +3,7 @@
 const assert = require("node:assert/strict"), vm = require("node:vm");
 const {StubEvent, document, sandbox, content, find, findAll, button, settle} = require("../runtime");
 const {collected, whenPharmacy} = require("../registry");
+const {rxElectronicLine, rxFillLine, rxWorkspaceHarness} = require("../rx_support");
 
 // The keys the server sends (pinned by test_pharmacy_drug_timeline): material never carries a key it does not send.
 const SHAPE = require("../../../fixtures/drug_timeline_shape.json");
@@ -544,6 +545,64 @@ async function checkDrugTimelineDrawsTwentyDrugs() {
   } finally {h.leave();}
 }
 
+// A changed prescription holds the drawn timeline at once: it cannot be pressed or printed until it is read
+// again, and a failed read says so outside it, with a retry that still works.
+async function checkDrugTimelineIsHeldUntilReadAfterAChange() {
+  const originalPost = sandbox.hcPost, posts = [];
+  sandbox.hcPost = (...args) => {posts.push(args); return Promise.resolve({});};
+  const h = dtHarness([dtData(), new Error("合成の失敗"), dtData({rows: [], prescriptions: []})]);
+  try {
+    button(h.box, "年表を開く").onclick();
+    await settle();
+    const body = find(h.box, node => node.className === "dt-body");
+    h.box.refresh();
+    assert.equal(body.inert, true, "the old timeline is held as soon as the change is heard");
+    assert.equal(body.getAttribute("aria-busy"), "true");
+    await settle();
+    assert.equal(body.inert, true, "a failed read keeps the old timeline held");
+    const failure = find(h.box, node => node.className === "dt-failure");
+    assert.match(content(failure), /処方が変わった後の年表を読み込めませんでした。/);
+    await button(h.box, "印刷").onclick();
+    await settle();
+    assert.equal(posts.length, 0, "a held timeline is never printed");
+    await button(failure, "もう一度読み込む").onclick();
+    await settle();
+    assert.equal(body.inert, false);
+    assert.equal(content(failure), "");
+    assert.equal(marks(h.box).length, 0, "the voided course is gone");
+  } finally {
+    sandbox.hcPost = originalPost;
+    h.leave();
+  }
+}
+
+// The prescription list tells the views beside it of a save at once, even while another editor holds the list.
+async function checkPrescriptionSaveReachesTheTimelineWhileAnEditorIsOpen() {
+  if (vm.runInContext("typeof rxHistory", sandbox) !== "function") return;
+  const h = rxWorkspaceHarness();
+  try {
+    let heard = 0;
+    const section = h.run("rxHistory")(1, () => true, () => {heard += 1;});
+    document.body.append(section);
+    await settle();
+    // An unsaved editor elsewhere in the list: the list itself is not redrawn while it is open.
+    const held = document.createElement("textarea");
+    section.querySelector(".hc-section-body").append(held);
+    h.run("trackEditor")(held, true, "合成の編集");
+    await button(section, "＋ 処方を受け付ける").onclick(); await settle();
+    const form = section.querySelector(".rx-workspace");
+    h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
+    h.type(form, "合成医院", form.querySelector('[name="institution"]'));
+    await rxFillLine(h, form, rxElectronicLine("合成薬B", {days: 5}));
+    h.type(form, "2026-12-20", form.querySelector('[name="start_all"]'));
+    await form.onsubmit({preventDefault() {}}); await settle();
+    assert.equal(h.created().length, 1);
+    assert.equal(heard, 1, "the save reached the timeline though the list was held");
+    h.run("trackEditor")(held, false);
+    section.remove();
+  } finally {h.restore();}
+}
+
 // A line the server flagged as unreadable says so in the detail and the compare table, never its stored text.
 async function checkDrugTimelineUnreadableUsageIsNamed() {
   const data = dtData();
@@ -606,4 +665,6 @@ module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineDrawsTwentyDrugs", checkDrugTimelineDrawsTwentyDrugs)),
   whenPharmacy(collected("1425 checkDrugTimelineUnreadableUsageIsNamed", checkDrugTimelineUnreadableUsageIsNamed)),
   whenPharmacy(collected("1425 checkDrugTimelineColumnsAndLinesFollowTheIssueDay", checkDrugTimelineColumnsAndLinesFollowTheIssueDay)),
+  whenPharmacy(collected("1425 checkDrugTimelineIsHeldUntilReadAfterAChange", checkDrugTimelineIsHeldUntilReadAfterAChange)),
+  whenPharmacy(collected("1425 checkPrescriptionSaveReachesTheTimelineWhileAnEditorIsOpen", checkPrescriptionSaveReachesTheTimelineWhileAnEditorIsOpen)),
 ];

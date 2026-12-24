@@ -557,7 +557,16 @@ function drugTimeline(patientId, current, readPart = api) {
   const status = el("p", null, "state-note");
   status.setAttribute("role", "status");
   const state = {months: 6, end: dtMonthEnd(siteToday())};
-  let generation = 0, shown = null;
+  let generation = 0, shown = null, stale = false;
+  // A failed read is reported above the timeline, outside it, so its retry stays usable while the old one is held.
+  const failure = el("div", null, "dt-failure");
+  // After a prescription changed, the drawn timeline is out of date: it cannot be pressed or printed until read again.
+  const hold = on => {
+    stale = on;
+    body.inert = on;
+    if (on) {body.setAttribute("inert", ""); body.setAttribute("aria-busy", "true");}
+    else {body.removeAttribute("inert"); body.removeAttribute("aria-busy");}
+  };
   const controls = el("div", null, "dt-controls");
   const range = el("span", null, "dt-range");
   const prev = el("button", "前の期間", "button"), next = el("button", "次の期間", "button");
@@ -579,7 +588,9 @@ function drugTimeline(patientId, current, readPart = api) {
       shown = {...view, data, byId: new Map(data.prescriptions.map(rx => [rx.prescription_id, rx]))};
       range.textContent = `${longDay(view.from)}〜${longDay(view.to)}`;
       status.textContent = "";
+      failure.replaceChildren();
       body.replaceChildren(...dtBody(shown, load));
+      hold(false);
       const scroll = body.querySelector(".dt-scroll");
       if (scroll?.dataset.todayRatio) scroll.scrollLeft = Math.max(0, Number(scroll.dataset.todayRatio) * (scroll.scrollWidth || 0) - (scroll.clientWidth || 0) / 2);
     } catch (error) {
@@ -588,8 +599,8 @@ function drugTimeline(patientId, current, readPart = api) {
       span.value = String(shown?.months || state.months);
       state.months = shown?.months || state.months;
       status.textContent = "";
-      body.querySelector(".read-problem")?.remove();
-      body.prepend(readProblem("年表を読み込めませんでした。", error, () => load(end, focusTo)));
+      failure.replaceChildren(readProblem(stale ? "処方が変わった後の年表を読み込めませんでした。表示中の年表は古いため、読み直すまで操作できません。"
+        : "年表を読み込めませんでした。", error, () => load(end, focusTo)));
     }
     if (focusTo?.isConnected) focusTo.focus();
     else if (focusTo) controls.querySelector("button")?.focus();
@@ -609,7 +620,7 @@ function drugTimeline(patientId, current, readPart = api) {
   print.type = "button";
   const problem = el("div", null, "dt-print-problem");
   print.onclick = async () => {
-    if (!shown || print.getAttribute("aria-busy") === "true") return;
+    if (!shown || stale || print.getAttribute("aria-busy") === "true") return;
     const asked = shown;
     print.setAttribute("aria-busy", "true");
     problem.replaceChildren();
@@ -634,13 +645,18 @@ function drugTimeline(patientId, current, readPart = api) {
   let opened = false;
   bindReadButton(start, async () => {
     opened = true;
-    opener.before(controls, problem, status, body);
+    opener.before(controls, problem, status, failure, body);
     opener.remove();
     await load(state.end, prev);
   }, current);
   const box = card("薬の年表", [opener], {wide: true});
   box.dataset.registerSection = "drug-timeline";
-  // Called by the prescription card after a save, void or correction; a closed timeline reads nothing.
-  box.refresh = () => {if (opened) load(state.end);};
+  // Called by the prescription card as soon as a save, void or correction succeeds; a closed timeline reads nothing.
+  box.refresh = () => {
+    if (!opened) return;
+    if (shown) hold(true);
+    load(state.end);
+    if (shown) status.textContent = "処方が変わったため、年表を読み直しています…";
+  };
   return box;
 }
