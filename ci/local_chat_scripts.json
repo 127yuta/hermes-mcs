@@ -1056,10 +1056,12 @@
      "chooseOperator",
      "hc",
      "hcPost",
-     "patientFields",
      "qualificationLabel",
      "sectionAdder",
      "showNotice"
+    ],
+    "patient_register.js": [
+     "patientFields"
     ]
    },
    "needs_at_load": {}
@@ -1172,23 +1174,25 @@
     "homecare.js": [
      "PATIENT_FORM",
      "PATIENT_GROUPS",
-     "confirmPatientDifferences",
      "hc",
      "hcMain",
-     "keypersonContact",
-     "keypersonEntries",
-     "keypersonNode",
-     "keypersonsEditor",
      "loadHcPatients",
      "openPatientTab",
      "operatorPrompt",
-     "patientDifferences",
-     "patientFields",
      "patientHeading",
      "scopeAllowsPatient",
      "showNotice",
      "telLink",
      "writeScreenHash"
+    ],
+    "patient_register.js": [
+     "confirmPatientDifferences",
+     "keypersonContact",
+     "keypersonEntries",
+     "keypersonNode",
+     "keypersonsEditor",
+     "patientDifferences",
+     "patientFields"
     ]
    },
    "needs_at_load": {}
@@ -1607,7 +1611,6 @@
      "staffOptionLabel"
     ],
     "homecare.js": [
-     "groupLabel",
      "hc",
      "loadHcPatients",
      "openPatientRoom",
@@ -1616,8 +1619,11 @@
      "recordActions",
      "refreshAssignments",
      "roleLabel",
-     "roomName",
      "showHcPatient"
+    ],
+    "patient_sheet.js": [
+     "groupLabel",
+     "roomName"
     ]
    },
    "needs_at_load": {}
@@ -1750,7 +1756,6 @@
      "hcPost",
      "historyPages",
      "kindLabel",
-     "latestPost",
      "loadHcPatients",
      "longDay",
      "notifEnabled",
@@ -1762,6 +1767,9 @@
      "siteToday",
      "visitChip",
      "visitWhen"
+    ],
+    "patient_sheet.js": [
+     "latestPost"
     ],
     "collab_composer.js": [
      "visitQuickTaskButton"
@@ -1828,11 +1836,13 @@
      "kindLabel",
      "ledgerPatient",
      "ledgerPatients",
-     "readSheetBrief",
      "recordActions",
      "scopeAllowsProject",
-     "sheetBrief",
      "visitWhen"
+    ],
+    "patient_sheet.js": [
+     "readSheetBrief",
+     "sheetBrief"
     ]
    },
    "needs_at_load": {}
@@ -3503,7 +3513,6 @@
     "HC_ERRORS",
     "KEYPERSON_FORM",
     "KEYPERSON_ROLES",
-    "LATEST_POSTS",
     "LEDGER_SEARCH_LIMIT",
     "LEGACY_MODE_MAP",
     "PARTICIPATION_PAGE_SIZE",
@@ -3512,7 +3521,6 @@
     "PATIENT_SEX",
     "PATIENT_STATUS",
     "ROUTE_LOOKUPS",
-    "SHEET_STALE_MS",
     "TASK_PRIORITIES",
     "TASK_STATUSES",
     "VISIT_STATUS",
@@ -3544,14 +3552,8 @@
     "chooseOperator",
     "clipped",
     "closePrintSheet",
-    "compareBasicInfo",
-    "completeSheet",
-    "confirmPatientDifferences",
     "confirmedTimeLabel",
     "conflictingEvent",
-    "contactChange",
-    "contactLabel",
-    "contactPairs",
     "continuePatientRows",
     "copyOrSelect",
     "currentScreenHash",
@@ -3566,7 +3568,6 @@
     "downloadBlob",
     "drawPatient",
     "drawPatientData",
-    "drawSheet",
     "emptyRow",
     "endedPatientVisits",
     "expandRow",
@@ -3575,9 +3576,7 @@
     "facilityScopeChoices",
     "focusOperator",
     "focusPatientTab",
-    "focusRegisterSection",
     "followupTotal",
-    "groupLabel",
     "hashScreenRequest",
     "hc",
     "hcMain",
@@ -3587,21 +3586,13 @@
     "hcScreens",
     "hcTurn",
     "hcViewReads",
-    "historyCard",
     "historyPages",
     "initHomecare",
     "installAccountMenu",
     "installScope",
     "invalidateNavBadges",
     "invalidatePatient",
-    "keypersonContact",
-    "keypersonEntries",
-    "keypersonNode",
-    "keypersonSection",
-    "keypersonsEditor",
     "kindLabel",
-    "latestPost",
-    "latestPosts",
     "ledgerIdentity",
     "ledgerPatient",
     "ledgerPatientScreen",
@@ -3616,8 +3607,6 @@
     "longDay",
     "markMode",
     "markPatient",
-    "mcsCard",
-    "mcsRoomNotices",
     "modulePatientTabs",
     "monthDates",
     "navBadge",
@@ -3639,13 +3628,10 @@
     "participationList",
     "patientChartOrigin",
     "patientChoice",
-    "patientDifferences",
     "patientDirectoryIndex",
-    "patientFields",
     "patientFilter",
     "patientHeading",
     "patientListTransition",
-    "patientReader",
     "patientRef",
     "patientScopeDenied",
     "patientTabs",
@@ -3654,7 +3640,6 @@
     "personText",
     "pickList",
     "plannedVisitKinds",
-    "preferredContact",
     "preparePatientScreen",
     "previousDirectoryEntry",
     "primaryIcons",
@@ -3664,29 +3649,21 @@
     "readPatientRoom",
     "readPatientRows",
     "readScope",
-    "readSheetBrief",
     "readVisitCounts",
     "recordActions",
     "refreshAfterWrite",
     "refreshAssignments",
     "refreshNavBadges",
     "registerCard",
-    "registerIndex",
-    "registerReader",
     "registerRecord",
     "registerRecordKey",
     "registerSection",
-    "registerView",
     "renderHcPatients",
-    "renderKeypersons",
     "renderNavBadges",
     "renderScreenNav",
-    "replaceSheet",
     "restoreScreenFromHash",
-    "restoreSheetDetails",
     "returnToDirectoryRow",
     "roleLabel",
-    "roomName",
     "sameAssignments",
     "sameNameLabels",
     "sameReader",
@@ -3703,12 +3680,6 @@
     "setMode",
     "setScreen",
     "sharedBoardRead",
-    "sheetBrief",
-    "sheetDetailsKey",
-    "sheetDetailsState",
-    "sheetInUse",
-    "sheetOverview",
-    "sheetStamp",
     "shiftDay",
     "showDirectory",
     "showFollowupCount",
@@ -3730,10 +3701,7 @@
     "unlinkedPatientsCard",
     "updateAccountMenu",
     "validBoardRow",
-    "visitChangeValue",
     "visitChip",
-    "visitHistoryEntry",
-    "visitItem",
     "visitWarning",
     "visitWhen",
     "warningText",
@@ -3755,12 +3723,10 @@
      "card",
      "chip",
      "concealPrintAddress",
-     "connection",
      "csrfPost",
      "csrfPostRaw",
      "el",
      "fail",
-     "fmt",
      "holdFocus",
      "icon",
      "itemRow",
@@ -3783,7 +3749,6 @@
      "api",
      "channelIds",
      "checkSnapshotGeneration",
-     "chronological",
      "clearPatientSearch",
      "clearTimeline",
      "closeDetail",
@@ -3810,11 +3775,9 @@
      "patientTitle",
      "patientUnavailable",
      "pendingSnapshotGeneration",
-     "postBody",
      "rememberedPatient",
      "revealDirectorySearch",
      "revealSidebarPatient",
-     "roomSource",
      "sameChannel",
      "scopeParams",
      "scroller",
@@ -3835,8 +3798,6 @@
     "panels.js": [
      "loadSections",
      "openPost",
-     "panelNotes",
-     "renderPanel",
      "revealTab"
     ],
     "ops.js": [
@@ -3853,62 +3814,26 @@
     ],
     "record_forms.js": [
      "directoryKey",
-     "field",
-     "formValues",
      "hasEditors",
      "leaveEditors",
-     "pageDrafts",
-     "patientRecordSection",
      "preserveEditors",
-     "recordForm",
-     "requiredField",
      "restrictToActor",
-     "staffOptionLabel",
-     "visitActualText"
-    ],
-    "clinical.js": [
-     "clinicalSections"
+     "staffOptionLabel"
     ],
     "patient_profile.js": [
      "loadProfileFields",
-     "patientAlerts",
      "patientEditor",
-     "patientProfileSections",
-     "profileMatches",
-     "reportedPatientAlerts"
+     "profileMatches"
     ],
     "visit_audio.js": [
-     "audioConsentCard",
      "audioRecheck"
     ],
-    "series.js": [
-     "patientSeries",
-     "seriesForm"
-    ],
-    "absences.js": [
-     "absenceForm",
-     "patientAbsences"
-    ],
-    "coordination.js": [
-     "externalVisitSection",
-     "preferenceSection"
-    ],
-    "organizations.js": [
-     "organizationSection",
-     "professionalSummary"
-    ],
     "relationships.js": [
-     "careTeam",
      "mcsLink",
-     "relationshipSection",
-     "teamMemberLabel"
-    ],
-    "patient_files.js": [
-     "filesCard"
+     "relationshipSection"
     ],
     "patient_visits.js": [
-     "patientVisitSection",
-     "visitPurposeText"
+     "patientVisitSection"
     ],
     "facilities.js": [
      "facilityReturnAction",
@@ -3923,9 +3848,6 @@
      "localAIAllowed",
      "showDeviceGuide"
     ],
-    "meetings.js": [
-     "meetingSection"
-    ],
     "schedule.js": [
      "showDay"
     ],
@@ -3936,9 +3858,16 @@
      "signOut",
      "watchResidentSession"
     ],
-    "patient_documents.js": [
-     "documentsEnabled",
-     "patientDocumentsCard"
+    "patient_sheet.js": [
+     "drawSheet",
+     "groupLabel",
+     "readSheetBrief",
+     "roomName"
+    ],
+    "patient_register.js": [
+     "focusRegisterSection",
+     "registerReader",
+     "registerView"
     ],
     "search_all.js": [
      "checkCareSearchScope",
@@ -3950,9 +3879,7 @@
     ],
     "collab.js": [
      "collabState",
-     "patientCollabCard",
      "patientComposeAction",
-     "readPatientCollab",
      "showCollab"
     ],
     "collab_composer.js": [
@@ -3973,6 +3900,234 @@
      "showOffice"
     ]
    }
+  },
+  {
+   "name": "patient_sheet.js",
+   "provides": [
+    "LATEST_POSTS",
+    "SHEET_STALE_MS",
+    "completeSheet",
+    "contactPairs",
+    "drawSheet",
+    "groupLabel",
+    "historyCard",
+    "latestPost",
+    "latestPosts",
+    "mcsCard",
+    "mcsRoomNotices",
+    "patientReader",
+    "preferredContact",
+    "readSheetBrief",
+    "replaceSheet",
+    "restoreSheetDetails",
+    "roomName",
+    "sheetBrief",
+    "sheetDetailsKey",
+    "sheetDetailsState",
+    "sheetInUse",
+    "sheetOverview",
+    "sheetStamp",
+    "visitChangeValue",
+    "visitHistoryEntry",
+    "visitItem"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "$",
+     "actionHelp",
+     "card",
+     "chip",
+     "connection",
+     "el",
+     "fail",
+     "fmt",
+     "icon",
+     "kv",
+     "postTime",
+     "readProblem"
+    ],
+    "app.js": [
+     "api",
+     "channelIds",
+     "checkSnapshotGeneration",
+     "chronological",
+     "closeDetail",
+     "patientApi",
+     "pendingSnapshotGeneration",
+     "postBody",
+     "roomSource",
+     "sameChannel",
+     "scopeParams",
+     "scroller",
+     "shell",
+     "startPatientReads",
+     "usePendingSnapshot"
+    ],
+    "panels.js": [
+     "panelNotes",
+     "renderPanel"
+    ],
+    "record_forms.js": [
+     "hasEditors",
+     "leaveEditors",
+     "pageDrafts",
+     "visitActualText"
+    ],
+    "patient_profile.js": [
+     "patientAlerts",
+     "patientProfileSections",
+     "reportedPatientAlerts"
+    ],
+    "visit_audio.js": [
+     "audioConsentCard"
+    ],
+    "organizations.js": [
+     "professionalSummary"
+    ],
+    "relationships.js": [
+     "teamMemberLabel"
+    ],
+    "patient_files.js": [
+     "filesCard"
+    ],
+    "patient_visits.js": [
+     "visitPurposeText"
+    ],
+    "resident_session.js": [
+     "closingSession"
+    ],
+    "homecare.js": [
+     "CONTACTS",
+     "VISIT_STATUS",
+     "appendConfirmedTime",
+     "dayLabel",
+     "drawPatient",
+     "drawPatientData",
+     "endedPatientVisits",
+     "hc",
+     "hcMain",
+     "hcTurn",
+     "historyPages",
+     "invalidateNavBadges",
+     "invalidatePatient",
+     "kindLabel",
+     "linkedRoom",
+     "longDay",
+     "openLinkedMessage",
+     "openPatientRoom",
+     "openPatientTab",
+     "patientScopeDenied",
+     "readPatientRoom",
+     "refreshNavBadges",
+     "roleLabel",
+     "scopeAllowsPatient",
+     "scopeAllowsProject",
+     "showHcPatient",
+     "telLink",
+     "visitChip",
+     "visitWhen",
+     "withPhone"
+    ],
+    "patient_register.js": [
+     "keypersonContact"
+    ],
+    "patient_documents.js": [
+     "documentsEnabled",
+     "patientDocumentsCard"
+    ],
+    "collab.js": [
+     "patientCollabCard",
+     "readPatientCollab"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "patient_register.js",
+   "provides": [
+    "compareBasicInfo",
+    "confirmPatientDifferences",
+    "contactChange",
+    "contactLabel",
+    "focusRegisterSection",
+    "keypersonContact",
+    "keypersonEntries",
+    "keypersonNode",
+    "keypersonSection",
+    "keypersonsEditor",
+    "patientDifferences",
+    "patientFields",
+    "registerIndex",
+    "registerReader",
+    "registerView",
+    "renderKeypersons"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "actionHelp",
+     "card",
+     "chip",
+     "el",
+     "icon",
+     "reviewAction"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "field",
+     "formValues",
+     "patientRecordSection",
+     "recordForm",
+     "requiredField"
+    ],
+    "clinical.js": [
+     "clinicalSections"
+    ],
+    "series.js": [
+     "patientSeries",
+     "seriesForm"
+    ],
+    "absences.js": [
+     "absenceForm",
+     "patientAbsences"
+    ],
+    "coordination.js": [
+     "externalVisitSection",
+     "preferenceSection"
+    ],
+    "organizations.js": [
+     "organizationSection"
+    ],
+    "relationships.js": [
+     "careTeam",
+     "mcsLink",
+     "relationshipSection"
+    ],
+    "patient_visits.js": [
+     "patientVisitSection"
+    ],
+    "meetings.js": [
+     "meetingSection"
+    ],
+    "homecare.js": [
+     "KEYPERSON_FORM",
+     "KEYPERSON_ROLES",
+     "PATIENT_FORM",
+     "PATIENT_GROUPS",
+     "adder",
+     "hc",
+     "loadHcPatients",
+     "patientHeading",
+     "patientRef",
+     "personText",
+     "recordActions",
+     "registerSection",
+     "scopeAllowsPatient",
+     "withPhone"
+    ]
+   },
+   "needs_at_load": {}
   },
   {
    "name": "operations.js",
@@ -4117,16 +4272,18 @@
     "homecare.js": [
      "HC_ERRORS",
      "WRITE_GUARD_MOVED",
-     "confirmPatientDifferences",
      "focusOperator",
      "hc",
      "hcPost",
-     "patientDifferences",
      "patientWriteGuard",
      "qualificationLabel",
      "recordActions",
      "scopeAllowsPatient",
      "showNotice"
+    ],
+    "patient_register.js": [
+     "confirmPatientDifferences",
+     "patientDifferences"
     ],
     "document_paper.js": [
      "documentBlank",
@@ -6010,16 +6167,18 @@
      "hcPost",
      "kindLabel",
      "longDay",
-     "mcsRoomNotices",
      "recordActions",
      "scopeAllowsProject",
      "setScreen",
-     "sheetBrief",
      "showHcPatient",
      "showNotice",
      "showPrintPreview",
      "siteToday",
      "visitWhen"
+    ],
+    "patient_sheet.js": [
+     "mcsRoomNotices",
+     "sheetBrief"
     ],
     "document_paper.js": [
      "carePaper",
@@ -6651,7 +6810,6 @@
      "VISIT_STATUS",
      "canFocusCareTarget",
      "careScopeGuard",
-     "focusRegisterSection",
      "hc",
      "hcScreens",
      "openLinkedMessage",
@@ -6663,6 +6821,9 @@
      "scopeAllowsProject",
      "scopeLabel",
      "setScreen"
+    ],
+    "patient_register.js": [
+     "focusRegisterSection"
     ]
    },
    "needs_at_load": {
