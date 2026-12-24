@@ -123,11 +123,17 @@ def _accompany(db, run, patch):
         return _EMPTY | {"state": state, "absence": data["absence"] if state == "no" else "",
                          "absence_note": data["absence_note"] if state == "no" else ""}
     ext, org = data["external_id"], data["organization_id"]
-    if ext is not None:
+    if ext is not None and not positive(ext):
+        raise InvalidFields(["external_id"])
+    # 保存済みの同行は、往診の予定が後から変わっても編集できる。
+    if ext is not None and ext != old["external_id"]:
         call = next((c for c in run["planned_calls"] if c["external_id"] == ext), None)
-        if not positive(ext) or not call or org is not None and org != call["organization_id"]:
+        requested = patch.get("organization_id")
+        if not call or requested is not None and (not positive(requested) or requested != call["organization_id"]):
             raise InvalidFields(["external_id"])
         org = data["organization_id"] = call["organization_id"]
+        if "organization" not in patch:
+            data["organization"] = call["organization"]
     if org is not None:
         name = positive(org) and org <= 2**63 - 1 and db.execute("SELECT name FROM organizations WHERE organization_id=?", (org,)).fetchone()
         if not name:

@@ -142,3 +142,45 @@ def test_unfinished_board_filters_before_paging(desk):
     assert not items(assignee="none") and items(assignee=str(w.clerk)) == [assigned]
     w.turn(assigned, "done")
     assert items() == []
+
+
+def house_call(w, name, patient=None):
+    org = organizations.create(w.db, {"kind": "medical", "name": name}, actor=w.pharmacist)
+    with store.transaction(w.db):
+        return external.create_tx(w.db, {"patient_id": patient or w.patient, "organization_id": org["organization_id"],
+                                        "kind": "house_call", "start_date": "2026-11-24"}, actor=w.pharmacist)
+
+
+@pytest.mark.parametrize("change", [{"active": False}, {"start_date": "2026-11-25"}])
+def test_edit_saved_accompaniment_after_call_removed_from_day(desk, change):
+    w = desk
+    call = house_call(w, "合成 第一医院")
+    other = records.create(w.db, "patient", {"name": "合成 別人", "phone": "000"},
+                           actor=w.pharmacist, registry=REGISTRY)
+    foreign = house_call(w, "合成 第二医院", other["patient_id"])
+    run = write(w, start(w), "save", accompany={"state": "yes", "external_id": call["external_id"]})["run"]
+    with store.transaction(w.db):
+        external.update_tx(w.db, call["external_id"], change, expected_version=call["version"], actor=w.pharmacist)
+    current = read(w, run["visit"]["visit_id"])
+    assert not current["planned_calls"]
+    edited = dict(current["accompany"], left_time="14:00")
+    saved = write(w, current, "save", accompany=edited)["run"]
+    assert saved["accompany"] == edited
+    saved = write(w, saved, "save", accompany={"doctor": "合成 医師"})["run"]
+    assert saved["accompany"] == dict(edited, doctor="合成 医師")
+    for key in (99999, foreign["external_id"], True):
+        with pytest.raises(records.InvalidFields) as problem:
+            write(w, saved, "save", accompany={"external_id": key})
+        assert problem.value.fields == ["external_id"]
+    assert read(w, run["visit"]["visit_id"]) == saved
+
+
+def test_switching_call_also_switches_the_organization_unless_named(desk):
+    first = house_call(desk, "合成 第一医院")
+    second = house_call(desk, "合成 第二医院")
+    run = write(desk, start(desk), "save", accompany={"state": "yes", "external_id": first["external_id"]})["run"]
+    run = write(desk, run, "save", accompany={"external_id": second["external_id"]})["run"]
+    assert run["accompany"]["organization_id"] == second["organization_id"]
+    assert run["accompany"]["organization"] == "合成 第二医院"
+    run = write(desk, run, "save", accompany={"external_id": first["external_id"], "organization": "合成 分院"})["run"]
+    assert run["accompany"]["organization"] == "合成 分院"
