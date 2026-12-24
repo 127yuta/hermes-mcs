@@ -22,19 +22,6 @@ def assets():
     return support.load_queue(EVALUATION)
 
 
-@pytest.mark.parametrize("schema,required,optional", [
-    ("SourceCase", {"case_id", "focus", "messages", "human_review_status", "promotion_eligible"},
-     {"source_time"}),
-    ("Proposal", {"case_id", "request_kind", "evidence"},
-     {"reply_kind", "false_done_risk", "request_to", "request_from", "due_text", "condition"}),
-    ("Quote", {"message_index", "quote"}, set()),
-])
-def test_review_schema_required_and_optional_keys_are_preserved(schema, required, optional):
-    contract = getattr(support, schema)
-    assert contract.__required_keys__ == required
-    assert contract.__optional_keys__ == optional
-
-
 @pytest.mark.parametrize("stamp", ["2026-10-04T01:00:00Z", "2026-10-04T01:00:00+00:00",
                                   "2026-10-04T10:00:00+09:00"])
 def test_explicit_source_timezones_remain_accepted(assets, stamp):

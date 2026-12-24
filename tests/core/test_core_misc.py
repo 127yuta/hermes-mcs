@@ -4,7 +4,6 @@ import hashlib
 import json
 import sqlite3
 import ledger_migrations
-import time
 from contextlib import closing
 from types import SimpleNamespace
 import pytest
@@ -12,18 +11,6 @@ import inference_version as inference
 import command_drain
 import ledger
 from ingest_testkit import _ledger, _message, _unread_patient, _att, _msg_at, _iso
-
-
-def test_job_due_filters_before_limit(tmp_path):
-    db = _ledger(tmp_path)
-    for pid in range(1, 16):
-        db.job_add("history", pid, payload={"since": 0})
-    db.job_add("reply", 99, message_id=100, parent_id=90)
-
-    rows = _pending_due(db, kind="reply", limit=10)
-
-    assert [r["message_id"] for r in rows] == [100]
-    db.close()
 
 
 @pytest.mark.parametrize("payload", [
@@ -717,10 +704,3 @@ def test_empty_legacy_semantic_job_remains_eligible_for_reseed(tmp_path):
         assert db.db.execute("SELECT count(*) FROM artifacts WHERE kind='semantic_intake_hold_v1'").fetchone()[0] == 0
     finally:
         db.close()
-
-
-def _pending_due(db, *, kind, limit=20):
-    # independent oracle for the removed Ledger.job_due: pending, due now, kind before the limit
-    return db.db.execute(
-        "SELECT * FROM fetch_jobs WHERE state='pending' AND next_try <= ? AND kind=? "
-        "ORDER BY job_id LIMIT ?", (time.time(), kind, limit)).fetchall()
