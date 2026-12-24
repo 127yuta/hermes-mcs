@@ -626,3 +626,18 @@ async function loadModelPanel(panel, current) {
     modelPolls.after(panel, latest, running ? 3000 : busy ? 10000 : 60000, poll);
   }
 }
+
+async function showLocalAI() {
+  if (!localAIAllowed()) return showOffice({section: "settings"});
+  const current = hcScreen();
+  closeDetail();
+  markPatient(null);
+  shell.heading("LLM稼働状況", "ローカルAI・クラウドLLMと患者の処理状況");
+  const models = el("div"), progress = modelProgressPanel(current), activity = llmStatusPanel(current);
+  hcMain(officePage("local-ai", activity.box, progress.box, models));
+  await Promise.all([activity.load(), progress.load(), showModelPanels(models, current)]);
+}
+
+officeScreens.register("closing", {label: "締めの履歴", order: 70, show: () => showClosingHistory()});
+officeScreens.register("local-ai", {label: "LLM稼働状況", order: 90, show: () => showLocalAI(), available: () => localAIAllowed(), fallback: "settings"});
+officeScreens.register("system", {label: "システムの状態", order: 100, show: () => showOfficeSystem()});

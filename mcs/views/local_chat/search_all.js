@@ -127,9 +127,7 @@ function searchScreenLinks(terms) {
   const visible = hcScreens.visible();
   const choices = visible.map(({key, label}) => [key, label]);
   if (hcScreens.definition("office")) {
-    for (const [key, [name]] of OFFICE_SECTIONS) {
-      if (officeSection(key) === key) choices.push(["office", name, key]);
-    }
+    for (const [key, name] of officeChoices()) choices.push(["office", name, key]);
   }
   return choices.filter(([, label]) => terms.every(term => searchLabelKey(label).includes(term)))
     .map(([screen, title, section]) => ({source: "screens", screen, title, section}));

@@ -259,3 +259,4 @@ function visitProposalReview(proposal, who, byId) {
     description: (proposal.unplaceable.length ? "対象外の患者は登録しません。" : "") +
       `訪問は1件${proposal.visit_minutes}分、移動時間は直線距離からの目安です。職員への連絡は別途行ってください。`}};
 }
+officeScreens.register("urgent", {label: "急な訪問", order: 40, show: () => showUrgentStaffing()});

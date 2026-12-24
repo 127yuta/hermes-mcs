@@ -769,3 +769,4 @@ function periodTrends(selectedSeries, currentSeries, period, seriesCoverage = {}
     el("p", "週・月・四半期では、取得範囲を確認できた項目に限り、記録のない区分を「記録なし（0件として扱っています）」と示します。期間の一部だけを含む区分には、含む日付を添えます。長い期間は月や四半期に切り替えると複数月の傾向を追えます。", "hc-quiet"), list);
   return box;
 }
+officeScreens.register("stats", {label: "統計", order: 60, show: () => showStats(), available: () => Boolean(hc.officeWide), fallback: "outputs"});

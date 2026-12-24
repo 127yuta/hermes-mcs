@@ -221,3 +221,4 @@ function monthReview(month, reload) {
   load();
   return box;
 }
+officeScreens.register("outputs", {label: "出力・実績", order: 50, show: () => showOutputs()});

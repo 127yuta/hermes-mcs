@@ -1,0 +1,14 @@
+{
+  "category": "changed",
+  "title": "「事業所」の各画面を、それぞれの画面のファイルから登録する",
+  "summary": "「事業所」の職員・候補・予定チェックなど10の画面を、画面ごとに登録する形に整理しました。表示・並び・URL・操作は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "homecare.js の一覧と事業所の枠を office_screens.js へ移し、各画面が名前・並び・開ける条件を登録する。全体検索の画面名も同じ登録を読む。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/office_screens.js",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/search_all.js"
+  ]
+}

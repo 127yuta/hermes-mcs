@@ -291,3 +291,4 @@ async function showScheduleChecks(checkReturn) {
   hcMain(officePage("checks", panel, form, content));
   await load();
 }
+officeScreens.register("checks", {label: "予定チェック", order: 30, show: ({checkReturn} = {}) => showScheduleChecks(checkReturn)});

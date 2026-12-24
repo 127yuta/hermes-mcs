@@ -220,3 +220,4 @@ async function showSuggestions(report = null) {
   if (report) page.querySelector(".suggestion-report").focus();
   await load();
 }
+officeScreens.register("suggestions", {label: "候補", order: 20, show: () => showSuggestions()});
