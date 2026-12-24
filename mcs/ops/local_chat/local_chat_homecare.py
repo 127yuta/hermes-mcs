@@ -1115,8 +1115,6 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
     try:
         if method == "GET":
             params = _read_params(route, query)
-            if route == "pharmacy/entry-stats" and actor is None:
-                raise ValueError("admin_required")
             if actor is not None:
                 params["actor"] = str(actor)
             if route in ("notifications", "notifications.poll", "handover", "tasks"):
