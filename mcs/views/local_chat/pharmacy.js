@@ -351,7 +351,7 @@ function careHoldsCard(current) {
 }
 function rxEntryStatsCard(current) {
   const title = "処方入力の集計";
-  const part = pharmacyPart(title, current, () => api("hc/pharmacy/entry-stats"), data => {
+  const part = pharmacyPart(title, current, () => api("hc/pharmacy/entry-stats", {actor: hc.actor}), data => {
     if (!data.items.length) return el("p", "集計できる記録はありません。", "hc-quiet");
     const rows = rowTable(["始め方", "件数", "時間の中央値", "打鍵数の中央値"], {label: title});
     for (const item of data.items) {
@@ -371,7 +371,7 @@ function showPharmacyOfficeScreen(options = {}) {
   const page = el("div");
   if (hc.scope !== "all") page.append(el("p", "この画面は事業所全体の記録です。選んだ患者の範囲の外の行は「全体に切り替えて開く」から開けます。", "hc-note"));
   page.append(...overdueCard(current), holidayPrepCard(current, options), careHoldsCard(current), pharmacyReceipts(null, current), missingStartsCard(current), usageReviewCard(current));
-  if (hc.resident && hc.staffAdmin === true && hc.officeWide) page.append(rxEntryStatsCard(current));
+  if ((hc.resident ? hc.staffAdmin === true : staffCanManage()) && hc.actor && hc.officeWide) page.append(rxEntryStatsCard(current));
   hcMain(page);
 }
 hcScreens.navGroups.set("medicine", ["薬局・処方", "notes"]);

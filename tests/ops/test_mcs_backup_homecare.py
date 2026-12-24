@@ -515,7 +515,7 @@ def test_inventory_before_episodes_or_without_pharmacy_accepts_the_old_table_set
 @pytest.mark.parametrize("version", [24, 25])
 def test_inventory_keeps_episode_counts_when_pharmacy_is_later_disabled(monkeypatch, tmp_path, version):
     import homecare_records
-    import homecare_visits
+    from homecare_testkit import old_row
     import pharmacy_episodes
     monkeypatch.setattr(homecare_modules, "CORE", _core_before_documents(tmp_path))
     registry = homecare_modules.Registry([_pharmacy_through(tmp_path, version)])
@@ -524,11 +524,10 @@ def test_inventory_keeps_episode_counts_when_pharmacy_is_later_disabled(monkeypa
     try:
         actor = homecare_records.create(db, "staff", {"name": "合成", "qualifications": ["pharmacy.pharmacist"]},
                                         actor=None, registry=registry)["staff_id"]
-        patient = homecare_records.create(db, "patient", {"name": "合成", "phone": "0"},
-                                          actor=actor, registry=registry)["patient_id"]
-        visit = homecare_visits.create(db, registry, {"patient_id": patient, "staff_id": actor,
-                                       "kind": "pharmacy.home_visit", "visit_date": "2026-11-24"}, actor=actor)
-        episode = pharmacy_episodes.create_episode(db, {"visit_id": visit["visit_id"]}, actor=actor)
+        patient = old_row(db, "patients", name="合成", phone="0")
+        visit = old_row(db, "visits", patient_id=patient, staff_id=actor, kind="pharmacy.home_visit",
+                        visit_date="2026-11-24")
+        episode = pharmacy_episodes.create_episode(db, {"visit_id": visit}, actor=actor)
         pharmacy_episodes.create_work_item(db, {"episode_id": episode["episode_id"], "kind": "entry",
                                                 "title": "合成"}, actor=actor)
     finally:
