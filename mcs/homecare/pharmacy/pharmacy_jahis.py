@@ -52,17 +52,19 @@ class Part:
     index: int = 0
     total: int = 1
     parity: int | None = None
+    photo: int | None = field(default=None, compare=False)
 
 
 def piece(raw, append):
     """読み取り器の 1 個を、組み立てる片にする。どちらでもなければ None（手帳の 1 個はそのまま手帳の側で読む）。
 
     構造的連接の片は、形式に関わらず片にする（連接の一部だけを 1 つのデータとして読まない）。1 枚目は手帳か処方箋の
-    印で始まるものだけ。連接でない処方箋の 1 個は 1 個だけの組にする。連接の情報が読めない（``unknown``）ものは
-    連接でないものと同じに扱う（処方箋の片なら終端の検査で拒まれる）。"""
+    印で始まるものだけ。連接情報が不明なら、終端を必ず検査できる処方箋だけを単独で読む。"""
     if not isinstance(raw, (bytes, bytearray)):
         return None
     kind = identify(raw)
+    if kind == "techo" and append == "unknown":
+        raise JahisError("split", rule="append_unknown")
     linked = (isinstance(append, tuple) and len(append) == 3 and all(type(value) is int for value in append)
               and append[1] > 1)
     if linked:
@@ -195,4 +197,4 @@ def date(value, *, partial=False):
     end = 4 + len(suffix) // 2 * 3
     if era and not era[0][:end] <= day[:end] <= era[1][:end]:
         raise JahisError("malformed", rule="era")
-    return day if len(suffix) == 4 else None
+    return day[:end]

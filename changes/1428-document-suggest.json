@@ -1,8 +1,8 @@
 {
   "category": "added",
   "title": "在宅文書の候補を別に依頼できるようにしました",
-  "summary": "通常の下書き生成では規則で埋まる項目をすぐに反映します。候補は別に依頼して後で確認する仕組みを追加しました。現在は候補を作る文書の種別がないため、画面の操作は変わりません。",
-  "upgrade": "設定変更は不要です。候補は人が保存するまで台帳に入りません。確定の条件は変わりません。",
+  "summary": "通常の下書き生成では規則で埋まる項目をすぐに反映します。候補は別に依頼して後で確認する仕組みを追加しました。ケアマネジャーへの報告では、短縮案を使える場合に薬剤師が欄ごとに案を選び、まとめて保存できます。",
+  "upgrade": "短縮案は既定では無効です。候補は人が保存するまで台帳に入りません。確定の条件は変わりません。",
   "details": ["候補の作成中に根拠や文書の版が変わった場合や、依頼を取り消した場合は、結果を反映しません。"],
-  "refs": ["mcs/homecare/core/homecare_document_pipeline.py", "mcs/homecare/core/homecare_inference_runs.py"]
+  "refs": ["mcs/homecare/core/homecare_document_pipeline.py", "mcs/homecare/core/homecare_inference_runs.py", "mcs/views/local_chat/document_editor.js"]
 }

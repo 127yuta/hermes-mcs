@@ -347,16 +347,13 @@ def _assert_sample_shape(result):
     assert all(sample_rx <= set(rx) for rx in result["prescriptions"])
 
 
-# What the screen shows of a line and of a prescription; ids, versions and stored-only fields are left out.
-SHOWN_LINE = ("position", "drug_name", "code_system", "drug_code", "dose", "usage", "days", "started_on", "ended_on",
-              "line_kind", "times", "total_quantity", "total_unit", "daily_quantity", "quantity_unit", "rp_no", "route",
-              "administration", "dosage")
-SHOWN_RX = ("issued_on", "institution", "department", "prescription_kind")
+SHOWN_RX = ("issued_on", "institution", "department", "prescription_kind", "version", "prep_groups", "mixes",
+            "course_changes")
 
 
-def test_the_sample_reply_is_what_the_server_answers_for_its_ledger(world):
-    """The sample's ledger built for real: the screen is checked against the values the server answers, not only
-    its keys (an as-needed total, a start that is entered or stands in, a confirmed period)."""
+def test_sample_prescription_headers_lines_bars_gaps_window_counts_and_absences_match_the_ledger(world):
+    """Compare selected headers, complete lines and rows, and absence dates and kind. Visits, inquiries,
+    dispensing changes, causes and links are checked for keys only against a separate ledger below."""
     db, actor, pid = world
     _rx(db, actor, pid, "2026-06-01", _drug("合成薬C錠", "690000013", days=3, started_on="2026-06-01"), kind="temporary")
     _rx(db, actor, pid, "2026-08-01", _drug("合成薬A錠", CODE_A))
@@ -381,9 +378,7 @@ def test_the_sample_reply_is_what_the_server_answers_for_its_ledger(world):
     ids[None] = None
     for rx, shown in zip(result["prescriptions"], sample["prescriptions"]):
         assert {k: rx[k] for k in SHOWN_RX} == {k: shown[k] for k in SHOWN_RX}
-        for got, want in zip(rx["lines"], shown["lines"], strict=True):
-            assert {k: got[k] for k in SHOWN_LINE} == {k: want[k] for k in SHOWN_LINE}, got["drug_name"]
-            assert got["direction"]["form"] == want["direction"]["form"]
+        assert rx["lines"] == shown["lines"]
     for row, want in zip(result["rows"], sample["rows"], strict=True):
         assert {k: v for k, v in row.items() if k != "items"} == {k: v for k, v in want.items() if k != "items"}
         for item, shown in zip(row["items"], want["items"], strict=True):
@@ -424,18 +419,31 @@ def test_the_reply_has_the_shape_of_the_sample_the_screen_is_checked_with(world)
     assert all("position" not in line for rx, *_rest in history for line in rx["lines"])
 
 
-def test_a_group_change_on_a_drug_is_read_with_the_lines_numbered_by_position(world):
+def test_dropping_one_usage_leaves_the_other_bar_unchanged(world):
+    db, actor, pid = world
+    _rx(db, actor, pid, "2026-09-01", _drug(started_on="2026-09-01", usage="合成用法朝"),
+        _drug(started_on="2026-09-01", usage="合成用法夕", rp_no=2))
+    _rx(db, actor, pid, "2026-09-15", _drug(started_on="2026-09-15", usage="合成用法朝"))
+    result = _read(db, pid, "2026-09-01", "2026-12-31")
+    assert result["rows"][0]["items"][-1]["changes"] == []
+    missing, = result["prescriptions"][-1]["course_changes"]
+    assert missing.startswith("合成薬A錠5mg：今回の処方に記載なし") and "合成用法夕" in missing
+
+
+def test_dropped_group_is_listed_only_on_the_prescription(world):
     db, actor, pid = world
     group = {"group_no": 1, "kind": "one_pack", "label": "", "timings": [], "note": "", "positions": [2]}
     _rx(db, actor, pid, "2026-09-01", _drug("合成薬B錠5mg", CODE_B, started_on="2026-09-01"),
         _drug(started_on="2026-09-01", rp_no=2), prep_groups=[group], mixes=[])
     _rx(db, actor, pid, "2026-09-15", _drug("合成薬B錠5mg", CODE_B, started_on="2026-09-15"),
         _drug(started_on="2026-09-15", rp_no=2), prep_groups=[], mixes=[])
-    _first, second = _row(_read(db, pid, "2026-09-01", "2026-12-31"), "合成薬A錠5mg")["items"]
-    assert second["comparison"] == "ok"
-    assert any("一包化" in text for text in second["changes"]), "a preparation change is never 'no difference'"
-    _b1, b2 = _row(_read(db, pid, "2026-09-01", "2026-12-31"), "合成薬B錠5mg")["items"]
-    assert b2["changes"] == [], "the other drug of the prescription is not marked by A's group"
+    result = _read(db, pid, "2026-09-01", "2026-12-31")
+    for row in result["rows"]:
+        second = row["items"][-1]
+        assert second["comparison"] == "ok" and second["changes"] == []
+    group_text, = result["prescriptions"][-1]["course_changes"]
+    assert "一包化" in group_text and "2行目 合成薬A錠5mg" in group_text
+    assert "1行目 合成薬A錠5mg" not in group_text
 
 
 def test_a_mix_ratio_change_is_read_for_the_mixed_drug(world):
@@ -555,10 +563,14 @@ def test_a_pack_partner_change_is_read_on_the_drug_that_stayed(world):
         _drug("合成薬B錠5mg", CODE_B, started_on="2026-09-01", rp_no=2), prep_groups=[_pack(1, 2)], mixes=[])
     _rx(db, actor, pid, "2026-09-15", _drug(started_on="2026-09-15"),
         _drug("合成薬C錠5mg", code_c, started_on="2026-09-15", rp_no=2), prep_groups=[_pack(1, 2)], mixes=[])
-    _first, second = _row(_read(db, pid, "2026-09-01", "2026-12-31"), "合成薬A錠5mg")["items"]
+    result = _read(db, pid, "2026-09-01", "2026-12-31")
+    _first, second = _row(result, "合成薬A錠5mg")["items"]
     assert second["comparison"] == "ok"
-    assert any("一包化" in text and "合成薬B錠5mg" in text for text in second["changes"]), second["changes"]
-    assert any("一包化" in text and "合成薬C錠5mg" in text for text in second["changes"]), second["changes"]
+    assert any("一包化" in text and "合成薬B錠5mg" in text for text in result["prescriptions"][-1]["course_changes"])
+    assert all("合成薬B錠5mg" not in text for text in second["changes"])
+    added, = _row(result, "合成薬C錠5mg")["items"]
+    assert added["added"] and added["changes"] == second["changes"]
+    assert any("一包化" in text and "合成薬C錠5mg" in text for text in second["changes"])
 
 
 def test_a_mix_order_change_with_the_same_ratio_is_a_change(world):
@@ -575,17 +587,6 @@ def test_a_mix_order_change_with_the_same_ratio_is_a_change(world):
         prep_groups=[], mixes=[{"mix_no": 1, "rp_no": 1, "ratio_text": "1:1", "note": ""}])
     items = _row(_read(db, pid, "2026-09-01", "2026-12-31"), "合成軟膏A")["items"]
     assert any("混合" in text for text in items[-1]["changes"]), items[-1]["changes"]
-
-
-def test_group_texts_keep_the_prescriptions_own_line_numbers(world):
-    db, actor, pid = world
-    _rx(db, actor, pid, "2026-09-01", _drug("合成薬B錠5mg", CODE_B, started_on="2026-09-01"),
-        _drug(started_on="2026-09-01", rp_no=2), prep_groups=[_pack(2)], mixes=[])
-    _rx(db, actor, pid, "2026-09-15", _drug("合成薬B錠5mg", CODE_B, started_on="2026-09-15"),
-        _drug(started_on="2026-09-15", rp_no=2), prep_groups=[], mixes=[])
-    _first, second = _row(_read(db, pid, "2026-09-01", "2026-12-31"), "合成薬A錠5mg")["items"]
-    assert any("2行目 合成薬A錠5mg" in text for text in second["changes"]), second["changes"]
-    assert not any("1行目 合成薬A錠5mg" in text for text in second["changes"])
 
 
 def test_each_pair_of_prescriptions_is_compared_once(world, monkeypatch):
@@ -625,6 +626,17 @@ def test_a_course_starting_after_the_window_takes_a_lane_by_its_issue_day(world)
     lanes = {item["prescription_id"]: item["lane"]
              for item in _row(_read(db, pid, "2026-12-01", "2027-01-31"), "合成薬A錠5mg")["items"]}
     assert lanes == {running["prescription_id"]: 0, later["prescription_id"]: 0}
+
+
+@pytest.mark.parametrize("start", ["2026-12-01", "2026-12-15"])
+def test_future_course_mark_avoids_the_gap_even_when_the_first_bar_is_out_of_view(world, start):
+    db, actor, pid = world
+    _rx(db, actor, pid, "2026-12-01", _drug(days=10, started_on="2026-12-01"))
+    _rx(db, actor, pid, "2026-12-20", _drug(started_on="2027-01-05"))
+    row = _row(_read(db, pid, start, "2026-12-31"), "合成薬A錠5mg")
+    gap, = row["gaps"]
+    assert (gap["from"], gap["to"]) == ("2026-12-11", "2027-01-04")
+    assert row["lanes"] == 2 and row["items"][-1]["lane"] == 1
 
 
 def test_a_change_issued_before_the_window_is_read_with_the_visits_near_its_issue_day(world):

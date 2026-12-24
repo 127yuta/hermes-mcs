@@ -360,13 +360,14 @@ function recordActions(label, reload, refreshScope = null) {
 // A reviewed text goes to the clipboard. When the browser refuses, the text is shown read-only to select by hand.
 // The output was recorded before the text arrived, so both messages say so. Shared by the prescription copy and the
 // visit record's chart copy (#1418).
-async function copyOrSelect(text, {area, message, label, done, fallback, onClose = null}) {
+async function copyOrSelect(text, {area, message, label, done, fallback, onClose = null, current = () => true}) {
   try {
     await navigator.clipboard.writeText(text);
+    if (!current()) return false;
     message.textContent = done;
     return true;
   } catch {
-    if (!area.isConnected || !area.getClientRects().length) return false;
+    if (!current() || !area.isConnected || !area.getClientRects().length) return false;
     const field = el("textarea", null, "copy-selectable", {readOnly: true, rows: 6, value: text});
     const close = el("button", "写す内容を閉じる", "text-button", {type: "button"});
     close.onclick = () => {area.replaceChildren(); onClose?.();};
@@ -1749,6 +1750,12 @@ function completeSheet({grid, overview, go, jump}, data, current, pending, colla
 const groupLabel = residents => Number.isSafeInteger(residents) ? `施設グループ（入居者${residents}名）` : "施設グループ";
 // A room whose MCS name has not been read yet is still named, never shown as "null".
 const roomName = room => room?.patient_name || "名称を確認できない部屋";
+function mcsRoomNotices(link) {
+  const notice = [];
+  if (link.kind === "facility_group") notice.push(el("p", `この MCS の部屋は${groupLabel(link.residents)}で共有しています。ほかの入居者についての投稿も含まれます。`, "state-note"));
+  if (link.on_hold) notice.push(el("p", "もう一方の部屋は患者を確認できないため、確認できた部屋の記録だけを表示します。", "state-note"));
+  return notice;
+}
 function mcsCard(link, current, patientId, pending) {
   const ids = channelIds(link);
   if (!ids.length || !ids.every(scopeAllowsProject)) return card("MCS のやりとり", [el("p", link.on_hold
@@ -1760,9 +1767,7 @@ function mcsCard(link, current, patientId, pending) {
   sheetBrief(brief, link, current, patientId, pending);
   const posts = latestPosts(link, current, patientId);
   const group = link.kind === "facility_group";
-  const notice = group ? [el("p", `この MCS の部屋は${groupLabel(link.residents)}で共有しています。ほかの入居者についての投稿も含まれます。`, "state-note")] : [];
-  if (link.on_hold) notice.push(el("p", "もう一方の部屋は患者を確認できないため、確認できた部屋の記録だけを表示します。", "state-note"));
-  return card(`MCS のやりとり · ${roomName(link)}${group ? `（${groupLabel(link.residents)}）` : ""}`, [...notice, posts, brief], {wide: true, actions: [open]});
+  return card(`MCS のやりとり · ${roomName(link)}${group ? `（${groupLabel(link.residents)}）` : ""}`, [...mcsRoomNotices(link), posts, brief], {wide: true, actions: [open]});
 }
 // The posts themselves, beside what was drawn from them. One page of the timeline carries up to 50 whole posts and is
 // a recorded view of the room, so it is read when the reader opens the section, not with every sheet.

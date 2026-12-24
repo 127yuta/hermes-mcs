@@ -45,7 +45,7 @@ async function withChecks(test) {
     sandbox.showPrintPreview = (title, trigger, ...papers) => h.printed.push(papers);
     h.start = async bundle => {
       const box = bundle ? sandbox.documentBundlePrint([version(12), version(13)], {load() {}}) :
-        sandbox.documentPrint(version(12), {load() {}});
+        sandbox.documentPrint(version(12));
       host.append(box);
       await tick();
       return button(box, bundle ? "確定した2件をまとめて印刷" : "印刷内容を確認");

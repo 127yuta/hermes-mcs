@@ -7,7 +7,7 @@
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import re
 
@@ -81,6 +81,7 @@ class Part:
     lines: tuple
     split: tuple | None  # (データ固有 ID, 分割数, データ連番)
     digest: str
+    photos: frozenset = field(default=frozenset(), compare=False)
 
 
 @dataclass(frozen=True)
@@ -90,6 +91,7 @@ class Document:
     output_class: str
     lines: tuple
     digest: str
+    photos: frozenset = field(default=frozenset(), compare=False)
 
 
 def is_techo(raw) -> bool:
@@ -194,11 +196,11 @@ def read_part(raw, *, limit=MAX_PART_BYTES) -> Part:
     return Part(version, output_class, tuple(body), split, digest)
 
 
-def _document(version, output_class, lines):
+def _document(version, output_class, lines, photos):
     canonical = "\r\n".join((version, output_class, *lines)).encode("utf-8")
     if len(canonical) > MAX_TEXT_BYTES or len(lines) > MAX_LINES:
         raise TechoError("too_large", rule="size")
-    return Document(version, output_class, tuple(lines), hashlib.sha256(canonical).hexdigest())
+    return Document(version, output_class, tuple(lines), hashlib.sha256(canonical).hexdigest(), frozenset(photos))
 
 
 def assemble(parts) -> dict:
@@ -212,7 +214,7 @@ def assemble(parts) -> dict:
     for part in parts:
         if part.split is None:
             try:
-                document = _document(part.version, part.output_class, part.lines)
+                document = _document(part.version, part.output_class, part.lines, part.photos)
             except TechoError:
                 too_large.append(part.digest)  # つないだ QR が全体の上限を超えた
                 continue
@@ -220,7 +222,8 @@ def assemble(parts) -> dict:
                 documents.append(document)
             continue
         data_id, total, seq = part.split
-        group = groups.setdefault(data_id, {"head": (part.version, part.output_class, total), "parts": {}})
+        group = groups.setdefault(data_id, {"head": (part.version, part.output_class, total), "parts": {}, "photos": set()})
+        group["photos"].update(part.photos)
         # 同じ片の撮り直しは数えず、同じ連番で中身が違う・分割数や版が食い違う組は使わない（処方箋と同じ判定）。
         if not jahis.add_part(group, (part.version, part.output_class, total), seq, part.lines):
             rejected.add(data_id)
@@ -235,7 +238,7 @@ def assemble(parts) -> dict:
         # 3.2.9 (3) ②: どの片も先頭に版の行を持つ。組んだ本文には 1 回だけ置く。
         lines = [line for seq in range(1, total + 1) for line in group["parts"][seq]]
         try:
-            documents.append(_document(version, output_class, lines))
+            documents.append(_document(version, output_class, lines, group["photos"]))
         except TechoError:
             rejected.add(data_id)  # 組んだ全体が上限を超えた
     return {"documents": documents, "missing": missing, "rejected": len(rejected) + len(too_large),

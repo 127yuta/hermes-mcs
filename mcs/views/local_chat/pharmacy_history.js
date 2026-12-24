@@ -665,7 +665,7 @@ function rxHistory(patientId, current, refreshBrief, readPart = api) {
         registered = null;
       }
       const afterEntry = (rx, options) => {
-        saved(rx, options?.registered);
+        saved(rx, options?.registered === true);
         return reload();
       };
       list.append(el("p", section.scanEnabled ? "手入力と前回Doは、画面の広い端末で行えます。" : RX_MOBILE_NOTE, "rx-mobile-note hc-quiet"));

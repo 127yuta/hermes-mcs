@@ -147,7 +147,7 @@ def test_database_is_private_migrated_per_module_and_reopenable(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
     again = homecare_store.connect(path, REGISTRY.modules)
     assert [tuple(row) for row in again.execute("SELECT module, number FROM schema_migrations")] == [
-        (module, number) for module, last in (("core", 66), ("pharmacy", 47)) for number in range(1, last + 1)
+        (module, number) for module, last in (("core", 66), ("pharmacy", 48)) for number in range(1, last + 1)
     ]
     again.close()
 
@@ -726,6 +726,7 @@ def test_api_scopes_links_and_returns_browser_safe_errors(db):
                              mcs_patients=scope)["items"][0]["project_id"] == 11
     meta = homecare_api.read(db, "meta", {}, registry=REGISTRY, mcs_patients=scope)
     assert meta == {**REGISTRY.describe(), "facility_kinds": dict(facilities.FACILITY_KINDS),
+                    "write_level": "clinical_confirm",
                     "meeting_reasons": dict(meetings.REASONS), "meeting_attendance": dict(meetings.ATTENDANCE),
                     "specified_labels": dict(facilities.SPECIFIED_LABELS),
                     "specified_kinds": list(facilities.SPECIFIED_KINDS),

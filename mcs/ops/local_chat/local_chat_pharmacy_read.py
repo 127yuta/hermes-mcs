@@ -83,6 +83,15 @@ def scan(handler):
     except (OSError, sqlite3.Error):
         handler._error(503, "storage_unavailable")
         return
+    try:
+        with read_session.STORE.reserve(requested, staff_id=staff_id, patient_id=patient_id,
+                                        allowed=server.allowed) as (scan_id, reservation):
+            _receive(handler, length, patient_id, staff_id, scan_id, reservation)
+    except ContractError as exc:
+        _refuse(handler, server.homecare_registry, exc)
+
+
+def _receive(handler, length, patient_id, staff_id, scan_id, reservation):
     image = handler.rfile.read(length)
     if len(image) != length:
         handler._error(400, "bad_request")
@@ -94,7 +103,8 @@ def scan(handler):
         return
     finally:
         image = None  # 写真はここで手放す
-    body = {"patient_id": patient_id, "scan_id": requested, "unreadable": unreadable, "actor": staff_id,
+    body = {"patient_id": patient_id, "scan_id": scan_id, "_reservation": reservation,
+            "unreadable": unreadable, "actor": staff_id,
             "symbols": [(symbol.data, symbol.append) for symbol in symbols]}
     symbols = None
     local_chat_homecare.handle(handler, "POST", OP, body=body)

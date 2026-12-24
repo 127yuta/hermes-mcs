@@ -68,6 +68,7 @@ function patientDocuments(patientId, {visitId = null, read = api, covered = () =
         other.setAttribute("aria-expanded", String(Number(other.dataset.document) === shown));
       }
       // A save or an operation in the editor reads the list again, so its stage and the bundle follow.
+      detail.dataset.editingDocument = closing ? "" : String(documentId);
       detail.replaceChildren(...(closing ? [] : [documentEditor(documentId, {patientId, onChanged: moved})]));
       if (closing) button?.focus();
     }).catch(fail);

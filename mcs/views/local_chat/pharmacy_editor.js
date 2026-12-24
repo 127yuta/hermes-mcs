@@ -204,18 +204,18 @@ function rxProblems(form, serverFields = []) {
     if (!named.length) return;
     const carry = rp.checkInstructions();
     if (carry) mark(carry, "前の指示を確認してください。");
-    const form = get("form").value;
-    if (!form) mark(get("form"), "剤形を選んでください。");
+    const dosageForm = get("form").value;
+    if (!dosageForm) mark(get("form"), "剤形を選んでください。");
     const direction = rp.values().direction;
     const entry = rp.directions.selected();
     if (!direction.code) mark(get("usage"), "用法を候補から選んでください。");
-    else if (form && entry?.forms?.length && !entry.forms.includes(form)) mark(get("form"), RX_EP_ERRORS["direction.form"]);
-    if (form !== "9" && get("form_name").value.trim()) mark(get("form_name"), RX_EP_ERRORS["direction.form_name"]);
-    if (form === "1" && !get("days").value) mark(get("days"), "日数を入力してください。");
-    if (form === "2" && !get("times").value) mark(get("times"), "回数を入力してください。");
-    if (form === "2" && get("days").value) mark(get("days"), "頓服の日数は空にし、回数を入力してください。");
-    if (form !== "2" && get("times").value) mark(get("times"), "回数を入力するのは頓服だけです。");
-    if (form !== "5") for (const name of ["route", "administration"]) {
+    else if (dosageForm && entry?.forms?.length && !entry.forms.includes(dosageForm)) mark(get("form"), RX_EP_ERRORS["direction.form"]);
+    if (dosageForm !== "9" && get("form_name").value.trim()) mark(get("form_name"), RX_EP_ERRORS["direction.form_name"]);
+    if (dosageForm === "1" && !get("days").value) mark(get("days"), "日数を入力してください。");
+    if (dosageForm === "2" && !get("times").value) mark(get("times"), "回数を入力してください。");
+    if (dosageForm === "2" && get("days").value) mark(get("days"), "頓服の日数は空にし、回数を入力してください。");
+    if (dosageForm !== "2" && get("times").value) mark(get("times"), "回数を入力するのは頓服だけです。");
+    if (dosageForm !== "5") for (const name of ["route", "administration"]) {
       if (get(name).value.trim()) mark(get(name), "注射の投与経路・方法が残っています。");
     }
     for (const {input} of rp.directions.supplements.fields) {

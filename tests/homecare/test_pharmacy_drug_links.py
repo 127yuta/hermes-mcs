@@ -254,17 +254,33 @@ def test_a_row_changed_since_it_was_confirmed_is_refused(world):
 
 # --- second review (#1425): a switch is named only when its drug is the one dropped ------------------------------
 
-def test_two_dropped_drugs_name_no_switch_and_read_as_stopped_and_started(world):
+def test_dropped_joined_drug_is_listed_on_the_prescription_only(world):
+    db, actor, pid = world
+    _rx(db, actor, pid, "2026-09-01", _drug("合成薬A錠5mg", CODE_A, "2026-09-01"),
+        _drug("合成薬B錠5mg", CODE_B, "2026-09-01", rp_no=2))
+    _rx(db, actor, pid, "2026-09-15", _drug("合成薬A錠5mg", CODE_A, "2026-09-15"))
+    _link(db, actor, pid, KEY_A, KEY_B)
+    data = _rows(db, pid)
+    assert data["rows"][0]["items"][-1]["changes"] == []
+    missing, = data["prescriptions"][-1]["course_changes"]
+    assert missing.startswith("合成薬B錠5mg：今回の処方に記載なし")
+
+
+def test_two_dropped_drugs_are_listed_separately_from_the_new_drug(world):
     db, actor, pid = world
     _rx(db, actor, pid, "2026-09-01", _drug("合成薬A錠5mg", CODE_A, "2026-09-01"),
         _drug("合成薬B錠5mg", CODE_B, "2026-09-01", rp_no=2))
     _rx(db, actor, pid, "2026-09-15", _drug("合成薬C錠5mg", CODE_C, "2026-09-15"))
     _link(db, actor, pid, KEY_A, KEY_B)
     _link(db, actor, pid, KEY_A, KEY_C)
-    (row,) = _rows(db, pid)["rows"]
+    data = _rows(db, pid)
+    (row,) = data["rows"]
     late = next(item for item in row["items"] if item["drug_key"] == KEY_C)
     assert late["switched_from"] is None and late["added"]
-    assert sum("今回の処方に記載なし" in text for text in late["changes"]) == 2, late["changes"]
+    assert late["changes"] == []
+    a, b = data["prescriptions"][-1]["course_changes"]
+    assert a.startswith("合成薬A錠5mg：今回の処方に記載なし")
+    assert b.startswith("合成薬B錠5mg：今回の処方に記載なし")
 
 
 def test_the_switch_and_its_comparison_name_the_same_earlier_drug(world):

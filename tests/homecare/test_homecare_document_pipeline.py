@@ -632,10 +632,11 @@ def test_candidates_are_never_stored(world):
 HEARSAY = "娘より、最近は食欲がないと聞いた。"
 
 
-def checking(*names, **kwargs):
-    """assessment が names の検査を名指しする登録。"""
+def checking(*names, document_checks=(), **kwargs):
+    """assessment が names の検査を名指しする登録。もう一つの文書の検査（CHECKS）は残す。"""
     fields = tuple(dataclasses.replace(f, checks=names) if f.item == "assessment" else f for f in NOTE.fields)
-    return registry_with(documents=(dataclasses.replace(NOTE, fields=fields), LETTER), **kwargs)
+    return registry_with(documents=(dataclasses.replace(NOTE, fields=fields), LETTER),
+                         document_checks={**CHECKS, **dict(document_checks)}, **kwargs)
 
 
 def collect_text(*texts):

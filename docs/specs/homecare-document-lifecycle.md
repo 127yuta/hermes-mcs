@@ -191,7 +191,7 @@
 - `missing` は、確定までに要る未記入の項目である。直せない状態（`confirmed`・`discarded`）では空になる。
 - `form` は、返した値を読む様式の版の項目の定義（`homecare-document-contract.md` の「画面へ渡す項目の定義」）で、`items` と同じ項目を同じ順に持つ。確定した文書では確定版の様式の版で返す。後から新しい版を登録しても、前の版で確定した文書は前の版の表示名で返る。無効なモジュールの文書でも返す。digest には入らない。`version` と出力の応答も同じ `form` を持つ。
 - `version` は確定版1件を、`versions` は確定版の一覧（値を含まない）を返す。どちらも、返す版の digest を確かめる。`version` は番号を省くと最新の確定版を返す。一度も確定していない文書と、指定した番号の確定版が無い文書では `not_found` になる。返す値の `status` と `version` は確定版のものでなく、文書の行の今の値である。
-- `provisions` は提供の記録の一覧（古い順）を返す。打ち消した記録と打ち消しの行も含む。各行は渡した確定版の見出しの宛先（`recipient`。確定のときのまま、無ければ `null`）を持つ。
+- `provisions` は提供の記録の一覧（古い順）を返す。打ち消した記録と打ち消しの行も含む。各行は渡した確定版の見出しの宛先（`recipient`。`confirmed_row` で照合した確定時の値。宛先がない場合や確定版の欠落・改変で照合できない場合は、行を残して `null`）を持つ。
 
 ### 訪問ごとの報告書の確認（薬局）
 
@@ -211,7 +211,7 @@
 | --- | --- | --- |
 | `documents` | `patient_id` | `documents`（`of_patient` の値） |
 | `document` | `id` | `record`（`get` の値） |
-| `document-review` | `id`、`confirmed_version`（省くと編集中の内容、確定済みなら最新版） | `issues`・`notices`・`unread_dates`・`table`・`digest` |
+| `document-review` | `id`、`confirmed_version`（省くと編集中の内容、確定済みなら最新版）、`expected_version`（任意。`confirmed_version` を省いたときだけ表示中の文書の版と照合し、不一致は `version_conflict`） | `issues`・`notices`・`unread_dates`・`table`・`digest` |
 | `document-version` | `id`、`confirmed_version`（省くと最新） | `record`（`version` の値） |
 | `document-versions` | `id` | `versions` |
 | `document-provisions` | `id` | `provisions`、`methods`（提供の方法の符号と表示名）、`note_limit`（備考の上限の文字数） |

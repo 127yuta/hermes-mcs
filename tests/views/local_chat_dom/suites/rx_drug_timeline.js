@@ -5,8 +5,7 @@ const {StubEvent, document, sandbox, content, find, findAll, button, settle} = r
 const {collected, whenPharmacy} = require("../registry");
 const {rxElectronicLine, rxFillLine, rxWorkspaceHarness} = require("../rx_support");
 
-// One reply of the server, shared with test_pharmacy_drug_timeline (which checks the server's reply has its keys at
-// every level): the material is built from it, so it never carries a key or a shape the server does not send.
+// Shared with test_pharmacy_drug_timeline. The ledger checks the lines and bars by value, the overlays by shape.
 const SAMPLE = require("../../../fixtures/drug_timeline_reply.json");
 const dtSample = () => JSON.parse(JSON.stringify(SAMPLE.reply));
 // The drug keys as the server spells them for dtLine's codes (code:<system>:<code>), so lines and rows agree.
@@ -53,7 +52,7 @@ function dtHarness(answers) {
   const realNow = vm.runInContext("Date.now", sandbox);
   vm.runInContext(`Date.now = () => ${DT_NOW}`, sandbox);
   const read = (kind, params) => {
-    requests.push({kind, params});
+    requests.push({kind, params: {...params}});
     const next = answers.shift();
     return typeof next === "function" ? next() : next instanceof Error ? Promise.reject(next) : Promise.resolve({timeline: next});
   };
@@ -199,7 +198,7 @@ async function checkDrugTimelineEmptyAndFailed() {
     assert.match(content(events), /実施した訪問・目的/);
     assert.match(content(events), /疑義照会・結果は未確定/);
     assert.match(content(events), /調剤方法の変更・BOX/);
-    assert.match(content(events), /照会・提案が多いため、.*までを示しています。/);
+    assert.ok(content(events).includes("の途中までを示しています。残りは「提案・照会」の一覧で確かめてください。"));
   } finally {quiet.leave();}
   const h = dtHarness([dtData({rows: [], prescriptions: []}), dtData(), new Error("合成の失敗")]);
   try {
@@ -626,7 +625,12 @@ async function checkNotebookRegistrationReachesTheTimeline() {
   try {
     let heard = 0, onDraft = null, afterSave = null;
     h.answers["hc/settings"] = {settings: {"pharmacy.read.enabled": {value: true}}};
-    sandbox.openScan = (_patient, draft) => {onDraft = draft; return document.createElement("section");};
+    sandbox.openScan = (_patient, draft) => {
+      onDraft = draft;
+      const panel = document.createElement("section");
+      panel.append(document.createElement("button"));
+      return panel;
+    };
     sandbox.rxReadQueue = (...args) => {afterSave = args[args.length - 1];};
     const section = h.run("rxHistory")(1, () => true, () => {heard += 1;});
     document.body.append(section);
@@ -678,7 +682,7 @@ async function checkDrugTimelineColumnsAndLinesFollowTheIssueDay() {
     const later = marks(h.box).find(node => kind(node, "dt-later"));
     assert.ok(later, "a course starting after the window is marked");
     assert.equal(later.dataset.start, "2026-12-20");
-    assert.match(later.fill.textContent, new RegExp(`→${day("2027-01-05")}開始`));
+    assert.ok(later.fill.textContent.includes(`→${day("2027-01-05")}開始`));
     assert.match(label(later), /この期間の後に服用開始/);
     // The day list names it on its issue day, with its start, and opens the same detail.
     const input = find(h.box, node => node.tagName === "input" && node.type === "date");
@@ -686,12 +690,14 @@ async function checkDrugTimelineColumnsAndLinesFollowTheIssueDay() {
     input.onchange();
     const dayList = find(h.box, node => node.className === "dt-day-list");
     const long = vm.runInContext("longDay", sandbox);
-    assert.match(content(dayList), new RegExp(`この日に交付し、表示期間の後に服用を始める薬[\\s\\S]*合成薬A錠.*（開始は${long("2027-01-05")}）`));
+    assert.ok(content(dayList).includes("この日に交付し、表示期間の後に服用を始める薬"));
+    assert.ok(find(dayList, node => node.tagName === "button" && node.textContent.startsWith("合成薬A錠")
+      && node.textContent.includes(`（開始は${long("2027-01-05")}）`)));
     input.value = "2027-01-05";
     input.onchange();
     assert.ok(!content(dayList).includes("表示期間の後に服用を始める薬"));
     const compare = find(h.box, node => node.className === "dt-compare");
-    const cells = findAll(compare, node => node.tagName === "tr").find(tr => content(tr).startsWith("合成薬A錠"));
+    const cells = findAll(compare, node => node.tagName === "tr").find(tr => tr.firstChild.textContent === "合成薬A錠");
     assert.match(content(cells), /2錠/, "the line of prescription 12 is read by its drug, not by a drawn bar");
   } finally {h.leave();}
 }
@@ -734,11 +740,11 @@ async function checkDrugTimelineTargetsStopAtTheNextMarkAndTheDayListOpensThem()
 // The paper counts each drug row by its lanes or its name's wrapped lines, never shortening the name.
 async function checkDrugTimelinePrintCountsWrappedNamesIntoTheSheets() {
   const answer = data => ({timeline: data, patient_name: "合成 花子", printed_on: "2026-12-24"});
-  const note = sheet => /2枚以上になります/.test(content(sheet));
+  const note = sheet => content(sheet).includes("2枚以上になる場合があります");
   assert.ok(!note(sandbox.dtPrintSheet(answer(dtData()), 1)), "two short rows fit one sheet");
   const rows = (name, count) => Array.from({length: count}, (_, d) => dtRow(`name:${name}${d}`, `${name}${d}`,
     [dtItem(11, 1, "2026-08-01", "2026-08-14", {drug_key: `name:${name}${d}`, drug_name: `${name}${d}`})]));
-  // Twenty one-line names (17px each) fit; the same twenty with names of four lines (51px each) do not.
+  // Twenty one-line names (17px each) fit. Long names must wrap, never disappear.
   assert.ok(!note(sandbox.dtPrintSheet(answer(dtData({rows: rows("合成薬", 20)})), 1)));
   const long = "合成の長い名前の薬剤合成の長い名前の薬剤合成の長い名前の薬剤合成";
   const sheet = sandbox.dtPrintSheet(answer(dtData({rows: rows(long, 20)})), 1);
@@ -749,6 +755,12 @@ async function checkDrugTimelinePrintCountsWrappedNamesIntoTheSheets() {
   const changes = reason => Array.from({length: 16}, (_, d) => ({...dtSample().prep_changes[1],
     date: `2026-10-${String(d + 1).padStart(2, "0")}`, text: "BOX", reason}));
   assert.ok(!note(sandbox.dtPrintSheet(answer(dtData({rows: rows("合成薬", 20), prep_changes: changes("合成")})), 1)));
+  const nine = Array.from({length: 20}, (_, d) => {
+    const name = "合成薬の名前見本" + String.fromCharCode(0xff21 + d);
+    return dtRow(`name:${name}`, name, [dtItem(11, 1, "2026-08-01", "2026-08-14", {drug_key: `name:${name}`, drug_name: name})]);
+  });
+  assert.ok(note(sandbox.dtPrintSheet(answer(dtData({rows: nine, prep_changes: changes("合成")})), 1)),
+    "the 9em column includes padding and border, so nine full-width characters wrap");
   assert.ok(note(sandbox.dtPrintSheet(answer(dtData({rows: rows("合成薬", 20), prep_changes: changes("合成の理由".repeat(40))})), 1)));
   // A joined row names each drug's run under its name, by the days its bars are drawn on; the runs count as lines.
   const label = vm.runInContext("dayLabel", sandbox);
@@ -759,6 +771,19 @@ async function checkDrugTimelinePrintCountsWrappedNamesIntoTheSheets() {
   const head = find(joined, node => node.tagName === "th" && node.textContent.startsWith("合成薬B錠"));
   assert.deepEqual(findAll(head, node => node.className === "dt-print-drug").map(node => node.textContent),
     [`合成薬A錠 ${label("2026-08-01")}〜${label("2026-08-14")}`, `合成薬B錠 ${label("2026-09-01")}〜${label("2026-09-14")}`]);
+  const separate = {...switched, items: [
+    dtItem(10, 1, "2026-06-01", null, {mark: "unknown", derivation: null}),
+    dtItem(11, 1, "2026-08-01", "2026-08-07"), dtItem(14, 1, "2026-08-20", "2026-08-26"),
+    switched.items[1], dtItem(15, 1, "2027-01-05", "2027-01-18", {issued_on: "2026-12-20"}),
+  ]};
+  const courses = sandbox.dtPrintSheet(answer(dtData({rows: [separate]})), 1);
+  assert.deepEqual(findAll(courses, node => node.className === "dt-print-drug").map(node => node.textContent), [
+    `合成薬A錠 ${label("2026-06-01")}〜終わり不明`,
+    `合成薬A錠 ${label("2026-08-01")}〜${label("2026-08-07")}`,
+    `合成薬A錠 ${label("2026-08-20")}〜${label("2026-08-26")}`,
+    `合成薬B錠 ${label("2026-09-01")}〜${label("2026-09-14")}`,
+    `合成薬A錠 ${label("2026-12-20")}交付・開始予定 ${label("2027-01-05")}〜${label("2027-01-18")}`,
+  ]);
   const plain = sandbox.dtPrintSheet(answer(dtData({rows: rows("合成薬", 1)})), 1);
   assert.equal(findAll(plain, node => node.className === "dt-print-drug").length, 0, "a row of one drug names nothing more");
   // Each run wraps to two lines (three when the dates carry the year): five such rows fit, nine do not, though
@@ -828,6 +853,40 @@ async function checkDrugTimelineMarksCarryPurposeStateAndReason() {
   });
 }
 
+async function checkDrugTimelineSeparatesMissingLinesAndKeepsNewDrugChanges() {
+  const data = dtData();
+  const missing = "合成薬B錠：今回の処方に記載なし 1日量 1錠 合成用法夕";
+  const prep = "今回の別包 2行目 合成頓服";
+  data.prescriptions[1].course_changes = [missing];
+  data.rows[1].items[0].changes = [prep];
+  const h = dtHarness([data]);
+  try {
+    button(h.box, "年表を開く").onclick();
+    await settle();
+    const changes = find(h.box, node => node.className === "dt-changes");
+    assert.ok(content(changes).includes(missing));
+    assert.ok(content(changes).includes(`合成頓服：この処方元で新しく出た薬、${prep}`));
+    marks(h.box).find(node => kind(node, "dt-point")).onclick();
+    const detail = content(find(h.box, node => node.className === "dt-detail"));
+    assert.ok(detail.includes("前回の同じ処方元の処方にはない薬です。") && detail.includes(prep));
+    assert.ok(detail.includes(missing));
+  } finally {h.leave();}
+
+  const only = dtData();
+  only.prescriptions[1].course_changes = [missing];
+  only.rows[0].items[1].changes = [];
+  only.rows.pop();
+  only.prescriptions[1].lines.pop();
+  const single = dtHarness([only]);
+  try {
+    button(single.box, "年表を開く").onclick();
+    await settle();
+    const entry = find(single.box, node => node.className === "dt-change");
+    assert.deepEqual(findAll(entry, node => node.tagName === "li").map(content), [missing]);
+    assert.ok(!marks(single.box).some(node => kind(node, "dt-changed")));
+  } finally {single.leave();}
+}
+
 // A text that reaches several drugs of one prescription (a preparation group they share) is listed once.
 async function checkDrugTimelineListsAChangeSharedByTwoDrugsOnce() {
   const data = dtData();
@@ -862,7 +921,10 @@ async function checkDrugTimelineSaysWhereInquiriesWereCutAndReadsAChangesOwn() {
       await settle();
       const long = vm.runInContext("longDay", sandbox);
       const events = find(h.box, node => node.className === "dt-events");
-      assert.match(content(events), new RegExp(`照会・提案が多いため、${long("2026-08-20")}までを示しています。`));
+      const warning = `照会・提案が多いため、${long("2026-08-20")}の途中までを示しています。残りは「提案・照会」の一覧で確かめてください。`;
+      assert.ok(content(events).includes(warning));
+      const sheet = sandbox.dtPrintSheet({timeline: data, patient_name: "合成 花子", printed_on: "2026-12-24"}, 1);
+      assert.ok(content(sheet).includes(warning));
       const changes = find(h.box, node => node.className === "dt-changes");
       const entry = findAll(changes, node => node.className === "dt-change").find(node => content(node.firstChild).startsWith(long("2026-09-01")));
       assert.ok(!content(entry).includes("照会の記録は見つかりません"), "a cut span is never read as empty");
@@ -876,6 +938,19 @@ async function checkDrugTimelineSaysWhereInquiriesWereCutAndReadsAChangesOwn() {
       assert.match(content(entry), /前後14日の照会・提案をすべて読みました。/);
       assert.ok(!button(entry, "この回の前後14日の照会・提案を読む"), "nothing is left to read");
     } finally {h.leave();}
+    const partial = dtHarness([data, () => Promise.resolve({day: "2026-09-01", inquiries: [near], inquiries_through: "2026-08-28"})]);
+    try {
+      button(partial.box, "年表を開く").onclick();
+      await settle();
+      const entry = find(partial.box, node => node.className === "dt-change");
+      const read = "この回の前後14日の照会・提案を読む";
+      await button(entry, read).onclick();
+      await settle();
+      const long = vm.runInContext("longDay", sandbox);
+      assert.ok(content(entry).includes(`${long("2026-08-28")}の途中までを示しています。残りは「提案・照会」の一覧で確かめてください。`));
+      assert.ok(content(entry).includes("疑義照会・結果は未確定・合成薬A錠"));
+      assert.ok(!button(entry, read), "repeating the same read cannot fetch the rest");
+    } finally {partial.leave();}
   });
 }
 
@@ -913,7 +988,7 @@ async function checkDrugTimelineJoinsACauseOnlyWhenPicked() {
       await settle();
       assert.equal(reviews[1].title, "きっかけとして結びますか？");
       assert.equal(reviews[1].fields[0][0], "患者");
-      assert.deepEqual(posts, [["pharmacy/change-cause.create", {prescription_id: 12, expected_prescription_version: 1,
+      assert.deepEqual(posts, [["pharmacy/change-cause.create", {prescription_id: 12, expected_prescription_version: 2,
         visit_id: 7, expected_target_version: 1}]]);
       assert.equal(h.requests.length, 2, "the timeline is read again after a join");
       const after = findAll(find(h.box, node => node.className === "dt-changes"), node => node.className === "dt-change")[0];
@@ -965,5 +1040,6 @@ module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineMarksCarryPurposeStateAndReason", checkDrugTimelineMarksCarryPurposeStateAndReason)),
   whenPharmacy(collected("1425 checkDrugTimelineJoinsACauseOnlyWhenPicked", checkDrugTimelineJoinsACauseOnlyWhenPicked)),
   whenPharmacy(collected("1425 checkDrugTimelineListsAChangeSharedByTwoDrugsOnce", checkDrugTimelineListsAChangeSharedByTwoDrugsOnce)),
+  whenPharmacy(collected("1425 checkDrugTimelineSeparatesMissingLinesAndKeepsNewDrugChanges", checkDrugTimelineSeparatesMissingLinesAndKeepsNewDrugChanges)),
   whenPharmacy(collected("1425 checkDrugTimelineSaysWhereInquiriesWereCutAndReadsAChangesOwn", checkDrugTimelineSaysWhereInquiriesWereCutAndReadsAChangesOwn)),
 ];

@@ -1,8 +1,8 @@
 {
   "category": "added",
   "title": "ケアマネジャーへの報告で原文から短い案を作成",
-  "summary": "医師と同じ項目を残し、確定した訪問記録の指導内容・相談事項・今後の留意点だけから文を選びます。薬剤師が編集画面で案を採用すると下書きを作り直し、選択を外すと全文に戻します。",
+  "summary": "医師と同じ項目を残し、確定した訪問記録の指導内容・相談事項・今後の留意点だけから文を選びます。薬剤師が欄ごとに短縮案の採用か全文に戻すかを選んでまとめて保存すると、下書きを作り直します。選ばなかった欄はそのままです。",
   "upgrade": "追加操作は不要です。既定は無効で、合格基準の決定と評価の承認が必要です。",
   "details": ["一意に照合できない文は採用せず、元の欄を残します。相互作用の確認も両方の宛先に載せます。"],
-  "refs": ["mcs/homecare/pharmacy/pharmacy_report_shorten.py"]
+  "refs": ["mcs/homecare/pharmacy/pharmacy_report_shorten.py", "mcs/views/local_chat/document_editor.js"]
 }

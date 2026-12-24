@@ -26,14 +26,15 @@ function openScan(patientId, onDraft, current, onClose) {
     video.hidden = true;
     camera.textContent = "コードを撮る";
   };
-  const close = focus => {
+  const close = (focus, pagehide = false) => {
     if (closed) return;
     closed = true;
     generation++;
     observer?.disconnect();
     globalThis.removeEventListener?.("pagehide", leave);
     document.removeEventListener?.("visibilitychange", pause);
-    controller?.abort();
+    // 1枚目は応答で初めて番号が分かる。閉じた後も番号を受け取り、下の !active() で捨てる。
+    if (scan || pagehide) controller?.abort();
     stop();
     file.value = "";
     discard(scan);
@@ -41,7 +42,7 @@ function openScan(patientId, onDraft, current, onClose) {
     root.remove();
     onClose(focus);
   };
-  const leave = () => close(false);
+  const leave = event => close(false, event?.type === "pagehide");
   const pause = () => {if (document.hidden) {generation++; stop();}};
   const observer = typeof MutationObserver === "function" ? new MutationObserver(() => {if (!active()) leave();}) : null;
   observer?.observe(document.body, {childList: true, subtree: true});

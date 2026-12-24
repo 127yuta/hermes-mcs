@@ -92,11 +92,17 @@ async function checkReadRows() {
   try {
     const d = draft();
     d.checks[2].source = null;
+    d.checks.push({kind: "potency", line: 2});
     d.record.lines.push(rxElectronicLine("合成錠B", {drug_code: "690000002"}));
     const form = h.run("rxForm")(1, d.record, () => {});
     const grid = form.grid, review = h.run("rxReadReview")(form, d, () => review.remaining());
     const [a, b] = grid.rows();
     review.remaining();
+    assert.equal(review.request().checks.length, 0);
+    const potency = review.panel.querySelectorAll("input")[4];
+    potency.checked = true;
+    potency.onchange();
+    assert.deepEqual(Array.from(review.request().checks, c => [c.kind, c.line]), [["potency", 2]]);
     const remember = review.panel.querySelectorAll("input")[3];
     assert.deepEqual(Array.from(review.request().remember), [1]);
     remember.checked = false; remember.onchange();
@@ -107,11 +113,13 @@ async function checkReadRows() {
     grid.removeRow(b);
     review.remaining();
     assert.deepEqual(Array.from(review.request().excluded), [2]);
+    assert.equal(review.request().checks.length, 0);
     assert.match(content(review.panel), /2行目を外すことを確認/);
     grid.undo();
     review.remaining();
     assert.deepEqual(Array.from(review.request().row_ids), [null, 2, 1]);
     assert.equal(review.request().excluded.length, 0);
+    assert.equal(review.request().checks.length, 0);
   } finally {h.restore();}
 }
 
@@ -133,6 +141,19 @@ async function checkReadQuantity() {
     assert.equal(review.request().checks[2].kind, "unknown");
     form.grid.rps()[0].inputs.form.value = "1";
     assert.equal(review.remaining(), 1);
+    assert.deepEqual(Array.from(review.request().checks, c => c.kind), ["issued_on", "unknown"]);
+    d.checks = [{kind: "issued_on"}, {kind: "amount", line: 1, read: "用量不明 × 3 ＝ 総量を入力してください"}];
+    const amount = form.grid.rows()[0].inputs.amount;
+    amount.value = "";
+    const total = h.run("rxReadReview")(form, d, () => {});
+    total.remaining();
+    const box = total.panel.querySelectorAll("input")[1];
+    assert.ok(box.disabled);
+    amount.value = "30";
+    total.remaining();
+    assert.ok(!box.disabled);
+    box.checked = true;
+    assert.equal(total.request().checks[0].kind, "amount");
   } finally {h.restore();}
 }
 
@@ -189,18 +210,43 @@ async function checkPrescriptionCodeReview() {
     const item = draft("rx");
     Object.assign(item, {dispensed_on: null, can_remember: false});
     item.record.prep_groups = [{group_no: 1, kind: "one_pack", label: "", timings: [], note: "", positions: [1]}];
-    item.checks = [{kind: "issued_on", issued_on: "2026-12-20"}, {kind: "usage", rp: 1, read: "合成の用法", source: null},
-      {kind: "drug_name", line: 1, read: "合成錠B", master: "合成錠"}, {kind: "instruction", read: "一包化"}];
-    h.run("rxReadQueue")(area, [item], () => {}, () => true, 1);
+    item.checks = [{kind: "issued_on", issued_on: "2026-12-20"}, {kind: "usage", rp: 1, read: "合成の用法", source: "mapping", per_day: 1},
+      {kind: "drug_name", line: 1, read: "合成錠B", master: "合成錠"}, {kind: "same_paper", count: 2},
+      {kind: "instruction", read: "一包化"}];
+    item.record.direction_masters = {[RX_TEST_AM.code]: RX_TEST_AM};
+    let closed = false;
+    h.run("rxReadQueue")(area, [item], () => {closed = true;}, () => true, 1);
     await settle();
     const panel = area.querySelector(".rx-read-review");
     assert.match(content(panel), /交付日（コードの値）/);
     assert.doesNotMatch(content(panel), /この用法を覚える|調剤日を仮に/);
     assert.match(content(panel), /読んだ薬名とマスターの薬名を見比べる.*読取 合成錠B.*マスター 合成錠/s);
     assert.match(content(panel), /処方の指示（一包化・粉砕・分割など）を確かめる.*読取 一包化/s);
+    assert.match(content(panel), /読取 1日1回/);
+    assert.match(content(panel), /2枚の写真のコードが同じ紙のものか/);
     assert.equal(panel.querySelectorAll("input").length, item.checks.length);
-    assert.deepEqual(area.querySelector("form").grid.collect().prep_groups.map(group => [group.kind, group.positions]),
+    const form = area.querySelector("form");
+    assert.deepEqual(Array.from(form.grid.collect().prep_groups, group => [group.kind, Array.from(group.positions)]),
       [["one_pack", [1]]]);
+    const boxes = [...panel.querySelectorAll("input")];
+    for (const box of boxes.slice(0, -1)) {
+      assert.ok(!box.disabled);
+      box.checked = true;
+      box.onchange();
+    }
+    assert.ok(button(form, "内容を確認").disabled);
+    const instruction = boxes.at(-1);
+    assert.ok(!instruction.disabled);
+    instruction.checked = true;
+    instruction.onchange();
+    assert.match(content(panel), /確認が済みました/);
+    h.writes["pharmacy/prescription.create"] = ({values}) => ({ok: true, data: {record: {...values,
+      prescription_id: 101, version: 1, entry_method: "read", dispensed_on: null, rp_numbers: [1]}}});
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(h.created().length, 1);
+    assert.deepEqual(h.created()[0][1].read.checks.slice(-2), [{kind: "same_paper"}, {kind: "instruction"}]);
+    assert.ok(closed);
   } finally {h.restore();}
 }
 

@@ -3484,6 +3484,7 @@
     "markMode",
     "markPatient",
     "mcsCard",
+    "mcsRoomNotices",
     "modulePatientTabs",
     "monthDates",
     "navBadge",
@@ -5867,6 +5868,7 @@
      "hcPost",
      "kindLabel",
      "longDay",
+     "mcsRoomNotices",
      "recordActions",
      "scopeAllowsProject",
      "setScreen",
@@ -6338,8 +6340,10 @@
    ],
    "needs": {
     "ui_kit.js": [
+     "chip",
      "el",
-     "fmt"
+     "fmt",
+     "kv"
     ],
     "app.js": [
      "api",
@@ -6353,6 +6357,7 @@
     ],
     "homecare.js": [
      "HC_ERRORS",
+     "dayLabel",
      "hc",
      "hcMain",
      "hcScreen",
@@ -6360,7 +6365,8 @@
      "pickList",
      "recordActions",
      "scopeAllowsPatient",
-     "showPrintPreview"
+     "showPrintPreview",
+     "siteToday"
     ],
     "pharmacy_receipts.js": [
      "rxPagedChoices",

@@ -114,14 +114,15 @@ function documentEditor(documentId, {patientId, read = params => api("hc/documen
   // A provision being typed or sent lives in its own form. It is taken out before the editor shows 「読み込んでいます」
   // and put back after the read, failed or not; the part reads the confirmed version again when it sends, so it never
   // records against what the redraw replaced.
-  const typingDelivery = () => {
-    const typing = box.querySelector(".document-delivery");
+  const typingProvision = () => {
+    const typing = box.querySelector(".document-provision-sheet");
     return typing && (hasEditors(typing) || typing.querySelector("form[aria-busy]")) ? typing : null;
   };
   async function load({focus = null, suggestion = null} = {}) {
     actor = hc.actor;
     const current = reads.begin(() => box.isConnected && hc.actor === actor && hc.patient === patientId).current;
-    const kept = typingDelivery();
+    const kept = typingProvision();
+    const stillAllowed = suggestion && patientWriteGuard(patientId);
     box.replaceChildren(el("p", "文書を読み込んでいます…", "hc-quiet", {role: "status"}), ...(kept ? [kept] : []));
     let record;
     try {
@@ -129,10 +130,11 @@ function documentEditor(documentId, {patientId, read = params => api("hc/documen
       if (!current()) return;
       if (!belongs(record)) throw new Error("表示を始めた後に文書の対象が変わりました。");
     } catch (error) {
-      if (current()) box.replaceChildren(readProblem("文書を読み込めませんでした。", error, () => load()), ...(kept ? [kept] : []));
+      if (current()) box.replaceChildren(readProblem("文書を読み込めませんでした。", error,
+        () => load({focus, suggestion: stillAllowed?.() ? suggestion : null})), ...(kept ? [kept] : []));
       return;
     }
-    draw(record, focus, {kept, suggestion});
+    draw(record, focus, {kept, suggestion: stillAllowed?.() ? suggestion : null});
   }
   // After a save or an operation the whole editor is drawn again; the list is told the document changed.
   const changed = options => {
@@ -140,11 +142,8 @@ function documentEditor(documentId, {patientId, read = params => api("hc/documen
     return load(options);
   };
   function draw(record, focus, {kept, suggestion}) {
-    const parts = documentEditorParts(record, {load: changed, suggestion, readFresh: () => read({id: documentId}), belongs, here});
-    if (kept) {
-      const at = parts.nodes.findIndex(node => node.className === "document-delivery");
-      if (at >= 0) parts.nodes[at] = kept; else parts.nodes.push(kept);
-    }
+    const parts = documentEditorParts(record, {load: changed, onChanged, kept, suggestion,
+      readFresh: () => read({id: documentId}), belongs, here});
     box.replaceChildren(...parts.nodes);
     if (focus === "heading") parts.heading.focus();
     else if (focus === "save") parts.save?.focus();
@@ -158,7 +157,7 @@ function documentEditor(documentId, {patientId, read = params => api("hc/documen
   return box;
 }
 
-function documentEditorParts(record, {load, suggestion, readFresh, belongs, here = () => true}) {
+function documentEditorParts(record, {load, onChanged, kept, suggestion, readFresh, belongs, here = () => true}) {
   const editable = EDITABLE_DOCUMENT.includes(record.status);
   const heading = el("h3", documentTitle(record), "", {tabIndex: -1});
   const patient = record.header?.patient?.name || "";
@@ -248,8 +247,8 @@ function documentEditorParts(record, {load, suggestion, readFresh, belongs, here
   nodes.push(action.box);
   // A document confirmed at least once can be printed and handed over, also while its next version is being written.
   if (record.confirmed_version > 0 && ["confirmed", "correcting"].includes(record.status)) {
-    nodes.push(documentDelivery(record, {load: () => load()}));
-  }
+    nodes.push(documentDelivery(record, {kept, onChanged}));
+  } else if (kept) nodes.push(kept);
   return {nodes, heading, save};
 }
 
@@ -362,7 +361,7 @@ function documentSaving({live, form, editors, save, problems, outputs, load, onD
       if (!form.isConnected) return;
       message.dataset.tone = "warn";
       if (error.code === "version_conflict" || error.code === "outcome_unknown") {
-        compareBeforeSaving({form, spec, record: current, save, message, lock, resetDraft: reset,
+        compareBeforeSaving({form, spec, record: current, save, message, lock, fill, resetDraft: reset,
           uncertain: error.code === "outcome_unknown",
           compare: (held, draft, active) => documentCompare(held, draft, original, texts, readFresh, shown,
             () => active() && here()),
@@ -430,6 +429,7 @@ function documentOperations(live, {action, readFresh, belongs, load, markMissing
       next?.();
     });
   };
+  let suggestionPanel;
   const definition = documentKinds[record.kind]?.suggestion;
   const fields = record.form.filter(entry => entry.method === "llm_candidate" && entry.paper === "none");
   if (definition && fields.length && EDITABLE_DOCUMENT.includes(record.status) &&
@@ -440,8 +440,10 @@ function documentOperations(live, {action, readFresh, belongs, load, markMissing
     const current = () => panel.isConnected && here() && actor === hc.actor && live.record.version === record.version;
     const run = task => guarded(async () => {
       if (!current() || dirty()) {status.textContent = unsaved; return;}
+      panel.inert = true;
       try {await task();}
       catch (error) {if (current()) status.textContent = documentProblem(error);}
+      finally {panel.inert = false;}
     });
     if (hc.meta?.ready_inferences?.includes(definition.purpose)) {
       const request = button("短縮案を作る");
@@ -462,26 +464,48 @@ function documentOperations(live, {action, readFresh, belongs, load, markMissing
       });
       panel.append(request);
     }
-    const proposed = suggestion?.document?.version === record.version ? suggestion.candidates : null;
-    if (proposed) status.textContent = Object.keys(proposed).length ? "紙面に残す文を選んでください。" : "短縮案はありません。";
+    const source = suggestion?.document;
+    const proposed = belongs(source) && source.kind === record.kind && source.version === record.version &&
+      source.digest === record.digest ? suggestion.candidates : null;
+    if (proposed) status.textContent = Object.keys(proposed).length ? "紙面に残す文を欄ごとに選んでください。" : "短縮案はありません。";
+    else if (suggestion) status.textContent = "文書が変わりました。短縮案を作り直してください。";
+    const choices = [];
     for (const entry of fields) {
       const key = entry.item, value = proposed?.[key];
-      const select = (label, text) => {
-        const apply = button(documentLabel(entry) + "を" + label);
-        apply.onclick = run(async () => {
-          status.textContent = "選択を保存しています…";
-          await hcPost("document.save", {id, expected_version: record.version, values: {[key]: text}}, {quiet: true});
-          if (!current()) return;
-          try {await hcPost("document.generate", {id}, {quiet: true});}
-          catch {showNotice("選択を保存しました。下書きを作り直してください。", "warn");}
-          if (current()) await load({focus: "heading"});
-        });
-        panel.append(apply);
-      };
-      if (value) {panel.append(el("p", value, "document-value")); select("採用する", value);}
-      if (record.values[key]) select("全文に戻す", "");
+      if (!value && !record.values[key]) continue;
+      const select = el("select", null, "", {name: key}, el("option", "変更しない", "", {value: ""}));
+      const label = el("label", null, "hc-field", el("span", documentLabel(entry)));
+      if (value) {
+        label.append(el("span", value, "document-value"));
+        select.append(el("option", "短縮案を採用する", "", {value: "shorten"}));
+      }
+      if (record.values[key]) select.append(el("option", "全文に戻す", "", {value: "full"}));
+      label.append(select);
+      panel.append(label);
+      choices.push({key, value, select});
     }
-    if (panel.children.length > 1) action.controls.append(panel);
+    if (choices.length) {
+      const apply = button("選択をまとめて保存");
+      apply.onclick = run(async () => {
+        const values = {};
+        for (const {key, value, select} of choices) {
+          if (select.value === "shorten" && value) values[key] = value;
+          if (select.value === "full" && record.values[key]) values[key] = "";
+        }
+        if (!Object.keys(values).length) {status.textContent = "変更する欄を選んでください。"; return;}
+        status.textContent = "選択を保存しています…";
+        await hcPost("document.save", {id, expected_version: record.version, values}, {quiet: true});
+        if (!current()) return;
+        try {await hcPost("document.generate", {id}, {quiet: true});}
+        catch {showNotice("選択を保存しました。下書きを作り直してください。", "warn");}
+        if (current()) await load({focus: "heading"});
+      });
+      panel.append(apply);
+    }
+    if (panel.children.length > 1) {
+      suggestionPanel = panel;
+      action.controls.append(panel);
+    }
   }
   const generate = button(record.generated ? "下書きを作り直す" : "記録から下書きを作る", !record.generated);
   generate.onclick = guarded(() => action.submit(() => dirty() ? {notice: unsaved} : {op: "document.generate", body: {id},
@@ -545,6 +569,8 @@ function documentOperations(live, {action, readFresh, belongs, load, markMissing
   else if (record.status === "confirmed") controls.push(correct);
   // Confirming and making the draft again read the stored draft. Unsaved input must be saved first.
   const sync = blocked => {
+    // A comparison can move the draft to a newer version without redrawing the editor.
+    if (live.record.version !== record.version) suggestionPanel?.remove();
     for (const control of [confirm, generate]) control.disabled = blocked;
     waitForSave.textContent = blocked ? unsaved : "";
   };

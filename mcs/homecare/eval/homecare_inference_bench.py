@@ -293,18 +293,17 @@ VISIT_SCORES = {"pharmacy.visit_conversation", "core.visit_transcription"}
 
 def conversation_parts():
     import homecare_audio_bench as audio
-    import pharmacy_conversation as conversation
 
+    purpose = homecare_catalog.registry(homecare_catalog.AVAILABLE).inferences["pharmacy.visit_conversation"]
     parts = []
     for row in audio._cases():
         turns = [dict(n=i, text=t["text"], start_sample=t["start_ms"] * 16, end_sample=t["end_ms"] * 16)
                  for i, t in enumerate(row["expect"]["turns"])]
-        parts.extend(dict(id=row["id"], material=part) for part in conversation.split(turns))
-    return conversation.PURPOSE, parts, payload_hash(parts)
+        parts.extend(dict(id=row["id"], material=part) for part in purpose.split(turns))
+    return purpose, parts, payload_hash(parts)
 
 
 def run_summary(*, confirm, reason):
-    import pharmacy_conversation as conversation
     human(confirm, reason)
     code = "pharmacy.visit_conversation"
     purpose, parts, digest = conversation_parts()
@@ -314,7 +313,7 @@ def run_summary(*, confirm, reason):
         state, value = invoke(code, index, purpose, row, digest, endpoint, confirm=confirm, reason=reason)
         require(state == "done")
         results.setdefault(row["id"], []).append(value)
-    return score_visits(code, {key: conversation.merge(values)["fields"] for key, values in results.items()})
+    return score_visits(code, {key: purpose.merge(values)["fields"] for key, values in results.items()})
 
 
 def score_visits(code, values=None, *, mock=False):

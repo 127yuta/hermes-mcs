@@ -92,7 +92,7 @@ def test_finish_without_departure_leaves_unobserved_times_empty(desk, kind):
     assert result["record"]["status"] == "done" and result["record"]["actual_start_time"] == "10:00"
     episode = result["run"]["episode"]
     assert episode["phase"] == "visit_finished" and episode["departed_at"] is episode["onsite_at"] is None
-    assert result["run"]["followup"][2]["state"] == "open"
+    assert result["run"]["followup"][2] == {"kind": "delivery", "state": "none", "ids": []}
     with pytest.raises(store.Conflict):
         write(w, saved, "finish", values={})
 
@@ -107,8 +107,9 @@ def test_block_resume_and_cancel_untouched_entry(desk):
     run = write(w, run, "save", receipt="no", accompany={"state": "no", "absence": "other"})["run"]
     assert run["missing"] == ["absence"]
     run = write(w, run, "save", accompany={"absence_note": "合成の理由"})["run"]
-    write(w, run, "finish", values={})
-    assert {i["kind"]: i["status"] for i in episodes.work_items(w.db)} == {"entry": "cancelled", "delivery": "open"}
+    finished = write(w, run, "finish", values={})["run"]
+    assert finished["followup"][2] == {"kind": "delivery", "state": "none", "ids": []}
+    assert {i["kind"]: i["status"] for i in episodes.work_items(w.db)} == {"entry": "cancelled", "delivery": "cancelled"}
     assert not w.db.execute("SELECT 1 FROM audit_events WHERE after_json LIKE '%合成の中断理由%'").fetchone()
 
 
@@ -124,6 +125,9 @@ def test_receipt_without_episode_and_rejected_no(desk):
     with pytest.raises(records.InvalidFields):
         write(w, run, "save", receipt="no")
     assert read(w, vid)["episode"] is None
+    run = write(w, run, "save", accompany={"state": "no", "absence": "no_house_call"})["run"]
+    finished = write(w, run, "finish", values={})["run"]
+    assert finished["followup"][2]["state"] == "open"
     assert set(start(w, "online")) == {"supported", "visit"}
 
 
@@ -142,3 +146,45 @@ def test_unfinished_board_filters_before_paging(desk):
     assert not items(assignee="none") and items(assignee=str(w.clerk)) == [assigned]
     w.turn(assigned, "done")
     assert items() == []
+
+
+def house_call(w, name, patient=None):
+    org = organizations.create(w.db, {"kind": "medical", "name": name}, actor=w.pharmacist)
+    with store.transaction(w.db):
+        return external.create_tx(w.db, {"patient_id": patient or w.patient, "organization_id": org["organization_id"],
+                                        "kind": "house_call", "start_date": "2026-11-24"}, actor=w.pharmacist)
+
+
+@pytest.mark.parametrize("change", [{"active": False}, {"start_date": "2026-11-25"}])
+def test_edit_saved_accompaniment_after_call_removed_from_day(desk, change):
+    w = desk
+    call = house_call(w, "合成 第一医院")
+    other = records.create(w.db, "patient", {"name": "合成 別人", "phone": "000"},
+                           actor=w.pharmacist, registry=REGISTRY)
+    foreign = house_call(w, "合成 第二医院", other["patient_id"])
+    run = write(w, start(w), "save", accompany={"state": "yes", "external_id": call["external_id"]})["run"]
+    with store.transaction(w.db):
+        external.update_tx(w.db, call["external_id"], change, expected_version=call["version"], actor=w.pharmacist)
+    current = read(w, run["visit"]["visit_id"])
+    assert not current["planned_calls"]
+    edited = dict(current["accompany"], left_time="14:00")
+    saved = write(w, current, "save", accompany=edited)["run"]
+    assert saved["accompany"] == edited
+    saved = write(w, saved, "save", accompany={"doctor": "合成 医師"})["run"]
+    assert saved["accompany"] == dict(edited, doctor="合成 医師")
+    for key in (99999, foreign["external_id"], True):
+        with pytest.raises(records.InvalidFields) as problem:
+            write(w, saved, "save", accompany={"external_id": key})
+        assert problem.value.fields == ["external_id"]
+    assert read(w, run["visit"]["visit_id"]) == saved
+
+
+def test_switching_call_also_switches_the_organization_unless_named(desk):
+    first = house_call(desk, "合成 第一医院")
+    second = house_call(desk, "合成 第二医院")
+    run = write(desk, start(desk), "save", accompany={"state": "yes", "external_id": first["external_id"]})["run"]
+    run = write(desk, run, "save", accompany={"external_id": second["external_id"]})["run"]
+    assert run["accompany"]["organization_id"] == second["organization_id"]
+    assert run["accompany"]["organization"] == "合成 第二医院"
+    run = write(desk, run, "save", accompany={"external_id": first["external_id"], "organization": "合成 分院"})["run"]
+    assert run["accompany"]["organization"] == "合成 分院"

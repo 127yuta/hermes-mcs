@@ -843,6 +843,7 @@ def _read_meta(db, params, ctx):
             if key is None or homecare_settings.stored_value(db, module.settings, key) is True:
                 open_documents.append(kind)
     return {**ctx.registry.describe(),
+            "write_level": launch_level(db, ctx.registry, ctx.actor_context),
             **({"open_documents": open_documents} if open_documents else {}),
             **({"ready_inferences": ready} if ready else {}),
             "meeting_reasons": meetings.REASONS, "meeting_attendance": meetings.ATTENDANCE,

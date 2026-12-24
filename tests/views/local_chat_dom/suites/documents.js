@@ -394,10 +394,57 @@ async function checkReportSuggestion() {
       await settle();
       assert.match(content(box), /合成の文。/);
       assert.equal(h.posts.length, 1);
-      await button(box, "残す文を採用する").onclick();
+      named(box, "points_excerpt").value = "shorten";
+      await button(box, "選択をまとめて保存").onclick();
       assert.deepEqual(h.posts, [["document.suggest", {id: 12}],
         ["document.save", {id: 12, expected_version: 2, values: {points_excerpt: "合成の文。"}}],
         ["document.generate", {id: 12}]]);
+      box.remove();
+    });
+  } finally {
+    sandbox.savedStaff = staff;
+    run("hc.staff = savedStaff");
+  }
+}
+
+async function checkReportSuggestionRetryAndBatch() {
+  const staff = run("hc.staff");
+  try {
+    await withEditor(async h => {
+      run('hc.staff = [{staff_id:1, qualifications:["pharmacy.pharmacist"]}]; hc.meta.ready_inferences = ["pharmacy.report_shorten"]');
+      const fields = ["points_excerpt", "guidance_excerpt", "consultation_excerpt"].map(item =>
+        ({item, method: "llm_candidate", type: "multiline", paper: "none", label: "合成の欄"}));
+      const report = synthetic({kind: "pharmacy.visit_report", form: [...FORM, ...fields],
+        values: {...synthetic().values, consultation_excerpt: "合成の保存済みの文。"}});
+      const candidates = {points_excerpt: "合成の案一。", guidance_excerpt: "合成の案二。"};
+      h.answers = [report];
+      const read = sandbox.api;
+      let fail = true;
+      sandbox.api = async (path, params) => {
+        if (path === "hc/inference-run") return {state: "done", request: 4, run: "sample", value: {document: report, candidates}};
+        if (path === "hc/document" && h.posts.length && fail) {fail = false; throw new Error("合成の読取り失敗");}
+        return read(path, params);
+      };
+      h.write = async op => {
+        if (op === "document.suggest") return {state: "running", request: 4, run: "sample"};
+        h.answers = [{...report, version: 3}];
+        return {record: h.answers[0]};
+      };
+      const box = await open(h);
+      await button(box, "短縮案を作る").onclick();
+      await button(box, "もう一度読み込む").onclick();
+      assert.match(content(box), /合成の案一。[\s\S]*合成の案二。/);
+      await button(box, "選択をまとめて保存").onclick();
+      assert.equal(h.posts.length, 1);
+      named(box, "points_excerpt").value = "shorten";
+      named(box, "guidance_excerpt").value = "shorten";
+      named(box, "consultation_excerpt").value = "full";
+      await button(box, "選択をまとめて保存").onclick();
+      assert.deepEqual(h.posts.slice(1), [["document.save", {id: 12, expected_version: 2, values: {...candidates, consultation_excerpt: ""}}],
+        ["document.generate", {id: 12}]]);
+      await button(box, "短縮案を作る").onclick();
+      assert.doesNotMatch(content(box), /合成の案一。|合成の案二。/);
+      assert.match(content(box), /文書が変わりました。短縮案を作り直してください/);
       box.remove();
     });
   } finally {
@@ -789,7 +836,7 @@ async function checkDocumentPrintRecordsThenOpens() {
     const shown = synthetic({status: "correcting", confirmed_version: 1, version: 4});
     h.routes["hc/document-version"] = () => ({record: h.version({status: "correcting", version: 4})});
     h.write = async (op, body) => ({record: {...h.version({status: "correcting", version: 4}), output_id: 7}});
-    const box = run("documentPrint")(shown, {load: () => {}});
+    const box = run("documentPrint")(shown);
     document.body.append(box);
     await button(box, "印刷内容を確認").onclick();
     await settle();
@@ -812,7 +859,7 @@ async function checkDocumentPrintRecordsThenOpens() {
     // A version that is no longer the latest is not offered for printing.
     h.routes["hc/document-version"] = () => ({record: h.version({current: false})});
     const posts = h.posts.length;
-    const fresh = run("documentPrint")(shown, {load: () => {}});
+    const fresh = run("documentPrint")(shown);
     document.body.append(fresh);
     await button(fresh, "印刷内容を確認").onclick();
     await settle();
@@ -870,7 +917,7 @@ async function checkDocumentProvisions() {
       {provision_id: 1, document_id: 12, confirmed_version: 1, method: "fax", provided_on: "2026-06-11", note: "",
         reverses: null, reversed: true, superseded: false},
       {provision_id: 2, document_id: 12, confirmed_version: 1, method: "fax", provided_on: "2026-06-11", note: "記録 1 の打ち消し",
-        reverses: 1, reversed: false, superseded: false},
+        reverses: 1, reversed: false, superseded: false, recipient: null},
       {provision_id: 3, document_id: 12, confirmed_version: 1, method: "hand", provided_on: "2026-06-12", note: "合成のメモ",
         reverses: null, reversed: false, superseded: false,
         recipient: {organization: "合成 前の名前の居宅", contact: "合成 担当", contact_role: "ケアマネジャー"}}]});
@@ -880,7 +927,7 @@ async function checkDocumentProvisions() {
     const items = findAll(box, node => node.className === "document-provision");
     assert.equal(items.length, 3);
     assert.match(content(items[0]), /FAX ・ 確定 第1版[\s\S]*打ち消し済み/);
-    assert.match(content(items[1]), /打ち消しの記録/);
+    assert.match(content(items[1]), /宛先　確かめられません[\s\S]*打ち消しの記録/);
     // Each row names the recipient in the heading of the version it handed over, as that version was confirmed.
     assert.match(content(items[2]), /手渡し ・ 確定 第1版 ・ 宛先　合成 前の名前の居宅（合成 担当・ケアマネジャー）/);
     assert.doesNotMatch(content(items[0]), /宛先/, "a row without a recipient names none");
@@ -1010,6 +1057,115 @@ async function checkEditorKeepsProvisionInputAcrossReads() {
   });
 }
 
+// Confirming a correction keeps only the provision input. Every surrounding part now describes the new edition.
+async function checkProvisionFollowsConfirmation() {
+  await withDelivery(async h => {
+    let doc = synthetic({status: "correcting", confirmed_version: 1, version: 4});
+    let changed = 0, provided = false;
+    h.routes["hc/document"] = () => ({record: doc});
+    h.routes["hc/document-version"] = () => ({record: h.version({...doc, header: {recipient: {organization: "合成 居宅"}}})});
+    h.routes["hc/document-review"] = params => ({issues: [], notices: ["合成の点検" + params.confirmed_version], digest: "a".repeat(64)});
+    h.routes["hc/document-versions"] = () => ({versions: [{confirmed_version: 1, current: false, confirmed_at: 1781049600}]});
+    h.routes["hc/document-provisions"] = () => ({methods: {fax: "FAX"}, note_limit: 200, provisions: doc.confirmed_version === 1 ? [] :
+      [{provision_id: 1, document_id: 12, confirmed_version: 1, method: "fax", provided_on: "2026-06-11",
+        note: provided ? "合成の記録済み" : "合成の旧版の記録", reversed: false, superseded: true}]});
+    h.write = async op => {
+      if (op === "document.confirm") doc = {...doc, version: 5, status: "confirmed", confirmed_version: 2};
+      if (op === "document.provided") provided = true;
+      return {record: doc};
+    };
+    const box = run("documentEditor")(12, {patientId: 3, onChanged: () => changed++});
+    document.body.append(box);
+    await settle();
+    const form = box.querySelector(".document-provision-form");
+    named(form, "method").value = "fax";
+    named(form, "note").value = "合成の書きかけ";
+    form.listeners.input({target: named(form, "note")});
+    await button(box, "確定する").onclick();
+    await settle();
+    assert.equal(box.querySelector(".document-provision-form"), form);
+    assert.equal(named(form, "note").value, "合成の書きかけ");
+    assert.match(content(form), /文書の確定版が変わりました/);
+    assert.match(content(box.querySelector(".document-delivery")), /合成の点検2[\s\S]*合成の旧版の記録[\s\S]*第1版（/);
+    h.review = () => false;
+    await form.onsubmit({preventDefault() {}});
+    assert.match(h.reviews.at(-1).title, /第2版/);
+    assert.equal(h.posts.length, 1, "the changed target must be accepted");
+    h.review = () => true;
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(h.posts.at(-1)[1].confirmed_version, 2);
+    assert.match(content(box), /合成の記録済み/);
+    assert.equal(changed, 2);
+    await button(box, "この記録を打ち消す").onclick();
+    assert.equal(changed, 3);
+    const preview = document.createElement("section");
+    sandbox.showPrintPreview = () => preview;
+    h.write = async () => ({record: {...h.routes["hc/document-version"]().record, output_id: 9}});
+    await button(box, "印刷内容を確認").onclick();
+    assert.equal(changed, 3);
+    preview.dispatchEvent({type: "close"});
+    assert.equal(changed, 4);
+    box.remove();
+  });
+}
+
+async function checkPendingProvisionRefreshesNewList() {
+  await withDelivery(async h => {
+    let doc = synthetic({status: "correcting", confirmed_version: 1, version: 4});
+    const header = {recipient: {organization: "合成 居宅"}};
+    let finish, recorded = false;
+    h.routes["hc/document"] = () => ({record: doc});
+    h.routes["hc/document-version"] = () => ({record: h.version({...doc, header})});
+    h.routes["hc/document-provisions"] = () => ({methods: {fax: "FAX"}, note_limit: 200, provisions: recorded ?
+      [{provision_id: 1, document_id: 12, confirmed_version: 1, method: "fax", provided_on: "2026-06-11"}] : []});
+    h.write = async op => {
+      if (op === "document.provided") {
+        await new Promise(resolve => {finish = resolve;});
+        recorded = true;
+      } else doc = {...doc, version: 5};
+      return {record: doc};
+    };
+    const box = await open(h);
+    const form = box.querySelector(".document-provision-form");
+    named(form, "method").value = "fax";
+    const pending = form.onsubmit({preventDefault() {}});
+    await settle();
+    type(box, "observed", "合成の訂正");
+    await button(box, "変更を保存").onclick();
+    await settle();
+    assert.equal(box.querySelector(".document-provision-form"), form);
+    finish();
+    await pending;
+    assert.match(content(box.querySelector(".document-provision-items")), /FAX ・ 確定 第1版/);
+    assert.equal(named(form, "method").value, "");
+    box.remove();
+  });
+}
+
+async function checkCorrectionSurvivesPrintReadBack() {
+  await withDelivery(async h => {
+    const doc = synthetic({status: "correcting", confirmed_version: 1, version: 4, values: {observed: "下書き10mg"}});
+    h.routes["hc/document"] = () => ({record: doc});
+    h.routes["hc/document-version"] = () => ({record: h.version({values: {observed: "確定の10mg"}})});
+    h.routes["hc/document-review"] = () => ({issues: [{kind: "amount", item: "observed", found: "10mg", start: 3, end: 7,
+      against: "5mg"}], notices: [], digest: "a".repeat(64)});
+    h.write = async () => {throw Object.assign(new Error("合成の応答不明"), {code: "outcome_unknown"});};
+    const box = await open(h);
+    const output = box.querySelector(".document-delivery");
+    const excerpt = content(output.querySelector(".document-checks"));
+    assert.match(excerpt, /確定の\s+10mg/);
+    assert.doesNotMatch(excerpt, /下書き/);
+    type(box, "observed", "合成の未保存の訂正");
+    await button(box, "印刷内容を確認").onclick();
+    await button(output, "画面を読み直す").onclick();
+    assert.equal(named(box, "observed").value, "合成の未保存の訂正");
+    assert.equal(run("hasEditors")(box), true);
+    assert.equal(h.posts.length, 1);
+    type(box, "observed", doc.values.observed);
+    box.remove();
+  });
+}
+
 // The patient shown changes while input is kept (a change of the assignment keeps it): saving, confirming, making the
 // draft again, withdrawing and correcting send nothing, and the input stays.
 async function checkEditorStopsWritesForAnotherPatient() {
@@ -1090,7 +1246,7 @@ async function checkEarlierVersionsAreReadOnly() {
     assert.deepEqual(h.printed, []);
     part.remove();
 
-    const single = run("documentDelivery")(synthetic({status: "confirmed", confirmed_version: 1, version: 3}), {load: () => {}});
+    const single = run("documentDelivery")(synthetic({status: "confirmed", confirmed_version: 1, version: 3}));
     document.body.append(single);
     await settle();
     assert.equal(find(single, node => node.className === "document-earlier"), null);
@@ -1178,8 +1334,7 @@ async function checkDocumentListOpensTheEditor() {
 }
 
 // What the editor changes reaches the list beside it: after confirming and after starting a correction the list reads
-// again and the row shows the new stage. A provision does not change the row (the list names no provision), so it
-// does not read the list again.
+// again and the row shows the new stage. The visit report list also follows output and provision changes.
 async function checkDocumentListFollowsTheEditor() {
   await withList(async h => {
     const saved = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction, showNotice: sandbox.showNotice};
@@ -1377,7 +1532,7 @@ function reportMaterials(overrides = {}) {
 async function withReportMaker(test) {
   const saved = {api: sandbox.api, hcPost: sandbox.hcPost, setScreen: sandbox.setScreen, showHcPatient: sandbox.showHcPatient,
     reviewAction: sandbox.reviewAction};
-  const before = run("({patient: hc.patient, actor: hc.actor, meta: hc.meta, staff: hc.staff})");
+  const before = run("({patient: hc.patient, actor: hc.actor, scope: hc.scope, meta: hc.meta, staff: hc.staff})");
   const h = {records: [{record_id: 70, patient_id: 3, visit_id: 40, status: "confirmed", visit_date: "2026-06-10", start_time: "10:00"},
     {record_id: 71, patient_id: 3, visit_id: 41, status: "draft", visit_date: "2026-06-17", start_time: null},
     {record_id: 72, patient_id: 4, visit_id: 42, status: "confirmed", visit_date: "2026-06-10", start_time: null}],
@@ -1410,15 +1565,15 @@ async function withReportMaker(test) {
   sandbox.reviewAction = async review => {h.reviews.push(review); return h.review(review);};
   sandbox.setScreen = (...args) => h.screens.push(["screen", ...args]);
   sandbox.showHcPatient = (...args) => h.screens.push(["patient", ...args]);
-  run("hc.patient = 3; hc.actor = 1");
+  run("hc.patient = 3; hc.actor = 1; hc.scope = 'all'");
   run(`hc.staff = [{staff_id: 1, active: true, qualifications: ["pharmacy.pharmacist"]}, {staff_id: 2, active: true, qualifications: []}]`);
-  run(`hc.meta = Object.assign({}, hc.meta, {visit_kinds: {pharmacy_home: "合成の訪問"}, drafters: {"${KIND}": "合成の記録書"}})`);
+  run(`hc.meta = Object.assign({}, hc.meta, {write_level: "clinical_confirm", visit_kinds: {pharmacy_home: "合成の訪問"}, drafters: {"${KIND}": "合成の記録書"}})`);
   try {
     await test(h);
   } finally {
     Object.assign(sandbox, saved);
     sandbox.savedState = before;
-    run("hc.patient = savedState.patient; hc.actor = savedState.actor; hc.meta = savedState.meta; hc.staff = savedState.staff; changedEditors.clear(); syncUnloadGuard()");
+    run("hc.patient = savedState.patient; hc.actor = savedState.actor; hc.scope = savedState.scope; hc.meta = savedState.meta; hc.staff = savedState.staff; changedEditors.clear(); syncUnloadGuard()");
   }
 }
 const maker = async (h, visitId = 40) => {
@@ -1702,6 +1857,69 @@ async function checkVisitReportExcludedPrescriptionsAreChosen() {
   });
 }
 
+async function checkVisitReportLinkedContextAndRetarget() {
+  await withReportMaker(async h => {
+    const manager = h.materials.recipients[1];
+    manager.former = [];
+    manager.document.retarget = true;
+    const base = sandbox.api;
+    const link = {project_id: 11, kind: "facility_group", residents: 3, since: 1781053200};
+    let since = link.since;
+    sandbox.api = async (path, params) => {
+      if (path === "hc/sheet") return {patient: {patient_id: 3}, mcs: {...link, since: params.part === "details" ? link.since : null}};
+      if (path === "hc/sheet-brief") return {patient_id: 3, mcs: {...link, since},
+        data: {since, sections: [{key: "changes", body: "合成の変化", items: []}]}};
+      return base(path, params);
+    };
+    const box = await maker(h);
+    assert.match(content(box), /前の担当あての下書きの宛先を今の担当者に替えて使います/);
+    const context = run("visitReportContext");
+    const open = async () => {
+      const part = context(3);
+      box.append(part);
+      part.open = true;
+      await part.ontoggle();
+      return content(part);
+    };
+    const shared = await open();
+    assert.match(shared, /ほかの入居者についての投稿も含まれます/);
+    assert.match(shared, /前回の訪問からの変化[\s\S]*合成の変化/);
+    Object.assign(link, {kind: "patient_room", on_hold: true});
+    assert.match(await open(), /確認できた部屋の記録だけを表示します/);
+    since++;
+    assert.doesNotMatch(await open(), /合成の変化/);
+    box.remove();
+  });
+}
+
+async function checkExcludedAfterComparison() {
+  await withEditor(async h => {
+    const report = synthetic({kind: "pharmacy.visit_report", form: [...FORM,
+      {...FORM[4], item: "prescription_excluded", label: "載せない処方"}],
+      evidence: {observed: [["pharmacy.visit_record", 70]]}});
+    const read = sandbox.api;
+    sandbox.api = async (path, params) => path === "hc/pharmacy/visit-report-materials" ?
+      {record: {record_id: 70}, prescriptions: {items: [{prescription_id: 21}, {prescription_id: 22}]}} : read(path, params);
+    h.answers = [report];
+    h.write = async () => {throw Object.assign(new Error("更新済み"), {code: "version_conflict"});};
+    const box = await open(h);
+    type(box, "observed", "合成の所見を更新");
+    await button(box, "変更を保存").onclick();
+    h.answers = [{...report, version: 3, values: {...report.values, prescription_excluded: ["21"]}}];
+    await button(box, "最新の記録と比べる").onclick();
+    const pick = key => find(box, node => node.type === "checkbox" && node.value === key);
+    assert.equal(pick("21").checked, true);
+    type(box, "observed", report.values.observed);
+    assert.equal(run("hasEditors")(box), false, "the other operator's choice is part of the saved baseline");
+    pick("22").checked = true;
+    pick("22").dispatchEvent({type: "change", bubbles: true});
+    assert.equal(named(box, "prescription_excluded").value, "21\n22");
+    pick("22").checked = false;
+    pick("22").dispatchEvent({type: "change", bubbles: true});
+    box.remove();
+  });
+}
+
 // ---------- The set of one visit's reports ----------
 function setRow(overrides) {
   return {visit_id: 40, visit_date: "2026-06-10", patient_id: 3, patient_name: "合成 花子", record_id: 70, report_id: null,
@@ -1715,6 +1933,82 @@ const reportSet = async (changed = () => {}) => {
   await settle();
   return box;
 };
+
+async function checkVisitReportSetWaitsForEditor() {
+  await withReportMaker(async h => {
+    h.status = [setRow()];
+    const box = run("visitReportResults")(3, madeAnswer({record_id: 70}).record.results,
+      h.materials.recipients, () => {}, h.materials.visit, () => {}).node;
+    document.body.append(box);
+    button(box, "書面を開く").onclick();
+    await settle();
+    const input = named(box, "observed");
+    input.value = "合成の書きかけ";
+    input.dispatchEvent({type: "input", bubbles: true});
+    await button(box, "1通をまとめて確定").onclick();
+    assert.match(content(box), /主治医　合成 診療所の書面に未保存の入力があります/);
+    assert.equal(h.reviews.length, 0);
+    let finish;
+    h.write = () => new Promise(resolve => {finish = resolve;});
+    const saving = button(box, "変更を保存").onclick();
+    await button(box, "1通をまとめて確定").onclick();
+    assert.deepEqual(h.posts.map(([op]) => op), ["document.save"]);
+    assert.equal(h.reviews.length, 0);
+    finish({record: synthetic({document_id: 16, version: 3})});
+    await saving;
+    await settle();
+    box.remove();
+  });
+}
+
+async function checkVisitReportSetLatestHeadingAndNotes() {
+  await withReportMaker(async h => {
+    h.status = [setRow()];
+    const box = await reportSet();
+    const confirm = button(box, "1通をまとめて確定");
+    h.drafts[16] = {digest: "合成の変更後の照合値", header: {patient: {name: "合成 変更後"}, recipient: null}};
+    await box.refresh();
+    assert.equal(button(box, "1通をまとめて確定"), confirm);
+    const base = sandbox.api;
+    sandbox.api = async (path, params) => path === "hc/document-review" ?
+      {digest: "a".repeat(64), issues: [], notices: ["合成の照合の注意"], unread_dates: 2} : base(path, params);
+    h.write = (op, body) => ({record: {document_id: body.id, status: "confirmed"}});
+    await confirm.onclick();
+    assert.equal(h.posts[0][1].expected_digest, h.drafts[16].digest);
+    const [notes, paper] = h.reviews[0].controls;
+    assert.match(content(notes), /合成の照合の注意[\s\S]*読み取れなかった日付が2件/);
+    assert.match(content(paper), /合成 変更後/);
+    box.remove();
+  });
+}
+
+async function checkVisitReportSetPermissions() {
+  await withReportMaker(async h => {
+    h.status = [setRow()];
+    const box = await reportSet();
+    const make = await maker(h);
+    const form = reportForm(make);
+    assert.ok(box.classList.contains("actor-restricted"));
+    assert.ok(button(box, "1通をまとめて確定"));
+    run("hc.actor = 2");
+    await box.refreshActor();
+    form.refreshActor();
+    assert.equal(named(form, "key_message").readOnly, true);
+    assert.equal(button(box, "1通をまとめて確定"), null);
+    assert.match(content(box), /確定は薬剤師/);
+    run('hc.actor = 1; hc.meta.write_level = "clinical_draft"');
+    await box.refreshActor();
+    assert.equal(button(box, "1通をまとめて確定"), null);
+    assert.match(content(box), /この起動方法では確定できません/);
+    run('hc.meta.write_level = "nonclinical_write"');
+    const limited = await maker(h);
+    assert.equal(button(limited, "下書きを作る"), null);
+    assert.match(content(limited), /この起動方法では下書きを作れません/);
+    limited.remove();
+    make.remove();
+    box.remove();
+  });
+}
 
 // Each recipient's stage, version and stop reasons in one row; one review shows both papers and one press confirms
 // them in order. A refusal keeps the confirmed one and names its reason; a lost answer stops the rest and asks for a
@@ -1815,6 +2109,124 @@ async function checkVisitReportSetFollowsOneDocument() {
   });
 }
 
+async function checkVisitReportSetKeepsEachProvision() {
+  await withReportMaker(async h => {
+    const confirmed = {status: "confirmed", version: 3, confirmed_version: 1, digest: "合成1", message: ""};
+    const doctor = setRow(confirmed);
+    const manager = setRow({document_id: 15, recipient_kind: "caremanager", recipient: "合成 居宅", organization_id: 6});
+    h.status = [doctor, manager];
+    const box = await reportSet();
+    const sheet = box.querySelector(".document-provision-sheet");
+    sheet.open = true;
+    await sheet.ontoggle();
+    const field = (name, index) => [...box.querySelectorAll(`[name="${name}"]`)][index];
+    const enter = (name, index, value) => {
+      const input = field(name, index);
+      input.value = value;
+      input.dispatchEvent({type: "input", bubbles: true});
+    };
+    enter("method", 0, "hand");
+    enter("provided_on", 0, "2026-06-09");
+    h.write = (op, body) => {
+      assert.equal(op, "document.confirm");
+      Object.assign(manager, confirmed, {digest: "合成2"});
+      h.status.reverse();
+      return {record: {document_id: body.id, status: "confirmed"}};
+    };
+    await button(box, "1通をまとめて確定").onclick();
+    assert.equal(field("method", 0).value, "");
+    assert.equal(field("method", 1).value, "hand");
+    assert.equal(field("provided_on", 1).value, "2026-06-09");
+    assert.ok(run("hasEditors")(box));
+    enter("method", 0, "fax");
+    h.write = (op, body) => {
+      assert.equal(op, "document.provided");
+      if (body.id === 16) throw Object.assign(new Error("合成の競合"), {code: "version_conflict"});
+      manager.provided_on = body.values.provided_on;
+      return {record: {document_id: body.id, confirmed_version: 1}};
+    };
+    await sheet.querySelector("form").onsubmit({preventDefault() {}});
+    assert.equal(field("provide", 0).checked, false);
+    assert.equal(field("method", 0).value, "");
+    assert.equal(field("method", 1).value, "hand");
+    assert.equal(field("provided_on", 1).value, "2026-06-09");
+    assert.ok(run("hasEditors")(box));
+    doctor.confirmed_version++;
+    await box.refresh();
+    assert.equal(field("method", 1).value, "", "a new confirmed version never inherits the earlier input");
+    assert.equal(run("hasEditors")(box), false);
+    box.remove();
+  });
+}
+
+async function checkVisitReportSetResumesFollow() {
+  await withReportMaker(async h => {
+    h.status = [setRow({status: "confirmed", version: 3, confirmed_version: 1, digest: "合成1", message: ""})];
+    const box = await reportSet();
+    const sheet = box.querySelector(".document-provision-sheet");
+    sheet.open = true;
+    await sheet.ontoggle();
+    const input = named(sheet, "method");
+    input.value = "fax";
+    input.dispatchEvent({type: "change", bubbles: true});
+    h.status[0].provided_on = "2026-06-09";
+    box.follow();
+    box.follow();
+    await settle();
+    assert.equal(named(sheet, "provide").checked, true);
+    input.value = "";
+    input.dispatchEvent({type: "change", bubbles: true});
+    await settle();
+    assert.equal(h.reads.filter(([path]) => path === "hc/pharmacy/report-status").length, 2);
+    assert.equal(named(sheet, "provide").checked, false);
+    assert.match(content(box), /提供した（2026-06-09）/);
+    box.remove();
+  });
+}
+
+async function checkVisitReportSetWaitsForReadBack() {
+  await withReportMaker(async h => {
+    h.status = [setRow(), setRow({document_id: 15, status: "confirmed", version: 3, confirmed_version: 1,
+      digest: "合成2", recipient_kind: "caremanager", recipient: "合成 居宅", message: ""})];
+    const box = await reportSet();
+    const tools = box.querySelector(".visit-report-set-tools");
+    const sheet = tools.querySelector(".document-provision-sheet");
+    sheet.open = true;
+    await sheet.ontoggle();
+    const form = sheet.querySelector("form");
+    const method = named(sheet, "method");
+    method.value = "hand";
+    method.dispatchEvent({type: "change", bubbles: true});
+    const submit = () => form.onsubmit({preventDefault() {}});
+    const confirm = () => button(tools, "1通をまとめて確定").onclick();
+    h.write = () => {throw Object.assign(new Error("合成の不明"), {code: "outcome_unknown"});};
+    await submit();
+    assert.equal(tools.hidden, true);
+    const base = sandbox.api;
+    sandbox.api = async (path, params) => path === "hc/pharmacy/report-status" ? null : base(path, params);
+    await button(box, "画面を読み直す").onclick();
+    assert.equal(tools.hidden, true);
+    await submit();
+    await confirm();
+    assert.equal(h.posts.length, 1);
+    sandbox.api = base;
+    await button(box, "画面を読み直す").onclick();
+    assert.equal(tools.hidden, false);
+    assert.equal(named(sheet, "method").value, "hand");
+    await confirm();
+    assert.equal(tools.hidden, true);
+    await submit();
+    await confirm();
+    assert.deepEqual(h.posts.map(([op]) => op), ["document.provided", "document.confirm"]);
+    h.status[0] = setRow({status: "confirmed", version: 3, confirmed_version: 1, digest: "合成1", message: ""});
+    await button(box, "画面を読み直す").onclick();
+    assert.equal(tools.hidden, false);
+    assert.ok(button(tools, "確定した2件をまとめて印刷"));
+    assert.equal(button(tools, "1通をまとめて確定"), null);
+    box.remove();
+  });
+}
+
 // Confirmed reports print together, and their provision is recorded per recipient with its own method and day: no
 // value is carried from one to the other, and an unchosen method stops before anything is sent.
 async function checkVisitReportSetRecordsEachProvision() {
@@ -1863,6 +2275,7 @@ module.exports = [
   each(checkPrintSheetLifetime),
   each(checkEditorDrawsTheForm),
   whenPharmacy(each(checkReportSuggestion)),
+  whenPharmacy(each(checkReportSuggestionRetryAndBatch)),
   each(checkEditorKeepsQualifiedItemsToQualifiedStaff),
   each(checkEditorSavesOnlyChanges),
   each(checkEditorKeepsInputOnConflict),
@@ -1884,14 +2297,25 @@ module.exports = [
   whenPharmacy(each(checkVisitReportMakerEdges)),
   whenPharmacy(each(checkVisitReportMakerRereadsAndAsksBeforeLeaving)),
   whenPharmacy(each(checkVisitReportExcludedPrescriptionsAreChosen)),
+  whenPharmacy(each(checkVisitReportLinkedContextAndRetarget)),
+  whenPharmacy(each(checkVisitReportSetWaitsForEditor)),
+  whenPharmacy(each(checkVisitReportSetLatestHeadingAndNotes)),
+  whenPharmacy(each(checkVisitReportSetPermissions)),
+  whenPharmacy(each(checkExcludedAfterComparison)),
   whenPharmacy(each(checkVisitReportSetConfirmsInOrder)),
   whenPharmacy(each(checkVisitReportSetFollowsOneDocument)),
+  whenPharmacy(each(checkVisitReportSetKeepsEachProvision)),
+  whenPharmacy(each(checkVisitReportSetResumesFollow)),
+  whenPharmacy(each(checkVisitReportSetWaitsForReadBack)),
   whenPharmacy(each(checkVisitReportSetRecordsEachProvision)),
   whenPharmacy(each(checkVisitReportOpensTheCitedRow)),
   each(checkDocumentPrintRecordsThenOpens),
   each(checkDocumentBundlePrint),
   each(checkDocumentProvisions),
   each(checkEditorKeepsProvisionInputAcrossReads),
+  each(checkProvisionFollowsConfirmation),
+  each(checkPendingProvisionRefreshesNewList),
+  each(checkCorrectionSurvivesPrintReadBack),
   each(checkEditorStopsWritesForAnotherPatient),
   each(checkEarlierVersionsAreReadOnly),
 ];
