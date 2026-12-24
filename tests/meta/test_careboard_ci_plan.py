@@ -31,10 +31,16 @@ def successful(sha, trigger="push", run_id=13):
                 display_title=f"careboard-main-{sha}" if trigger == "push" else f"careboard-pr-42-{HEAD}")
 
 
-def history(*proofs, event="pull_request"):
+def history(*proofs, event="pull_request", release="v1.5.1", tag_oid=OLD, checked=None):
     def api(path):
+        if path == f"repos/{REPO}/releases/latest":
+            return dict(tag_name=release, draft=False, prerelease=False)
+        if path == f"repos/{REPO}/git/ref/tags/{release}":
+            return dict(ref=f"refs/tags/{release}", object=dict(sha=tag_oid))
         if path.endswith("/jobs"):
             steps = [dict(name="Verified PR 42 " + proof, conclusion="success") for proof in proofs]
+            if checked:
+                steps.append(dict(name="Check generator compatibility with " + checked, conclusion="success"))
             return dict(jobs=[dict(steps=steps, conclusion="success")])
         return dict(workflow_runs=[successful(HEAD, event)])
     return api
@@ -69,7 +75,8 @@ class CheckPlanTest(unittest.TestCase):
     def test_ready_and_labeled_require_success_of_same_merge_and_sufficient_coverage(self):
         def level(proof, *, full=False, attempt=1, trigger="pull_request"):
             event = request("labeled" if full else "ready_for_review", full=full)
-            return checks.plan(event, env(attempt=attempt), api=history(proof, event=trigger), diff=self.diff)["level"]
+            api = history(proof, event=trigger, checked="v1.5.1 " + OLD)
+            return checks.plan(event, env(attempt=attempt), api=api, diff=self.diff)["level"]
         self.assertEqual(level(MERGE + " smoke"), "skip")
         self.assertEqual(level(MERGE + " map", trigger="workflow_dispatch"), "skip")
         self.assertEqual(level(OLD + " generator"), "smoke")
@@ -77,6 +84,37 @@ class CheckPlanTest(unittest.TestCase):
         self.assertEqual(level(MERGE + " generator", full=True), "skip")
         self.assertEqual(level(MERGE + " generator", attempt=2), "smoke")
         self.assertEqual(level(MERGE + " skip"), "smoke")
+
+    def test_generator_coverage_is_bound_to_the_fetched_release_and_tag_object(self):
+        proof = MERGE + " generator"
+        event = request("labeled", full=True)
+        for overrides, wanted in (({}, "skip"), ({"release": "v1.5.2"}, "generator"),
+                                  ({"tag_oid": HEAD}, "generator"), ({"checked": None}, "generator"),
+                                  ({"release": ""}, "generator"), ({"tag_oid": None}, "generator")):
+            with self.subTest(overrides=overrides):
+                api = history(proof, **{"checked": "v1.5.1 " + OLD, **overrides})
+                self.assertEqual(checks.plan(event, env(), api=api, diff=self.diff)["level"], wanted)
+
+        def offline(path):
+            if "/git/ref/" in path:
+                raise OSError("tag unavailable")
+            return history(proof, checked="v1.5.1 " + OLD)(path)
+        self.assertEqual(checks.plan(event, env(), api=offline, diff=self.diff)["level"], "generator")
+
+    def test_compatibility_and_candidate_must_both_have_passed_in_the_same_job(self):
+        event = request("ready_for_review", full=True)
+        previous = history(MERGE + " generator", checked="v1.5.1 " + OLD)
+        for mode in ("skipped", "separate"):
+            def api(path):
+                result = previous(path)
+                if path.endswith("/jobs"):
+                    steps = result["jobs"][0]["steps"]
+                    if mode == "skipped":
+                        steps[-1]["conclusion"] = "skipped"
+                    else:
+                        result["jobs"].append(dict(steps=[steps.pop()], conclusion="success"))
+                return result
+            self.assertEqual(checks.plan(event, env(), api=api, diff=self.diff)["level"], "generator", mode)
 
     def test_a_skip_is_not_proof_and_does_not_hide_an_earlier_success(self):
         def api(path):

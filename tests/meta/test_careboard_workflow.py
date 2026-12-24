@@ -53,6 +53,10 @@ class CheckBoundaryTest(unittest.TestCase):
         self.assertIn("steps.plan.outputs.level == 'generator'", CHECK)
         self.assertIn("inputs.level == 'generator' || inputs.level == 'pages'", PREPARE)
         self.assertIn("ci/published_release.py", PREPARE)
+        self.assertIn('git rev-parse --verify "refs/tags/$tag"', PREPARE)
+        self.assertIn('value: ${{ steps.release.outputs.tag_oid }}', PREPARE)
+        self.assertIn("Check generator compatibility with ${{ steps.prepare.outputs.tag }} "
+                      "${{ steps.prepare.outputs.tag_oid }}", CHECK)
         probe = CHECK.split("Check public road edition metadata", 1)[1].split("      - name:", 1)[0]
         self.assertIn("github.event_name == 'schedule'", probe)
         self.assertIn("map_input.py", probe)

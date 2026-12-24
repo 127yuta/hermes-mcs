@@ -73,7 +73,7 @@ jobs:
           tag: HEAD
           level: ${{ steps.plan.outputs.level }}
           candidate: ${{ steps.plan.outputs.candidate }}
-      - name: Check generator compatibility with the current release
+      - name: Check generator compatibility with ${{ steps.prepare.outputs.tag }} ${{ steps.prepare.outputs.tag_oid }}
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' && steps.plan.outputs.level == 'generator' }}
         uses: ./.github/actions/careboard-run
         with:

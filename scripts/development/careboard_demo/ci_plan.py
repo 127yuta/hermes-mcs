@@ -10,6 +10,7 @@ REPO = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(REPO), str(REPO / "ci")]
 try:
     from pr_branch_sync import GitHubError, gh_api
+    from published_release import published_release_tag
     from scripts.development.careboard_demo import ci_diff, ci_selection
 finally:
     del sys.path[:2]
@@ -35,19 +36,45 @@ def _successes(api, repo, run_id, head=None, event="push"):
         return
 
 
+def _release_step(api, repo):
+    """Match the fetched ref itself, for both lightweight and annotated release tags."""
+    tag = published_release_tag({"GITHUB_REPOSITORY": repo}, api)
+    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+        return None
+    ref = api(f"repos/{repo}/git/ref/tags/{tag}")
+    oid = ref["object"]["sha"]
+    if ref["ref"] != f"refs/tags/{tag}" or not re.fullmatch("[0-9a-f]{40}", oid):
+        return None
+    return f"Check generator compatibility with {tag} {oid}"
+
+
 def _already_verified(api, repo, run_id, number, head, candidate, level):
     # A workflow run's head_sha can refer to the PR head, not the merge. Require the explicit
     # final step of an equivalent or wider successful run for the very same two-parent commit.
     proofs = {f"Verified PR {number} {candidate} {item}" for item in LEVELS[LEVELS.index(level):]}
+    release_step = None
     for event in ("pull_request", "workflow_dispatch"):
         for run in _successes(api, repo, run_id, head, event):
             if run.get("display_title") != f"careboard-pr-{number}-{head}":
                 continue
             try:
                 jobs = api(f"repos/{repo}/actions/runs/{run['id']}/jobs")["jobs"]
-                if any(job["conclusion"] == "success" and step["name"] in proofs and step["conclusion"] == "success"
-                       for job in jobs for step in job["steps"]):
-                    return True
+                for job in jobs:
+                    if job["conclusion"] != "success":
+                        continue
+                    passed = {step["name"] for step in job["steps"] if step["conclusion"] == "success"}
+                    if not proofs.intersection(passed):
+                        continue
+                    if level != "generator":
+                        return True
+                    # A release may have shipped since this exact merge candidate passed.
+                    # Only look it up when we have a result we could actually reuse.
+                    if release_step is None:
+                        release_step = _release_step(api, repo)
+                        if not release_step:
+                            return False
+                    if release_step in passed:
+                        return True
             except (GitHubError, OSError, ValueError, TypeError, KeyError):
                 return False
     return False
