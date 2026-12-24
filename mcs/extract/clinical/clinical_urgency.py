@@ -62,6 +62,14 @@ _RESPONSE_ABSENCE_LINK = r"(?:に|へ|に対して?|に対する|を|ても|て|
 _RESPONSE_ABSENCE_TARGET = re.compile(
     r"(?:" + _RESPONSE_ABSENCE_STIMULUS.pattern + r")"
     + _RESPONSE_ABSENCE_LINK + r"$")
+# Absence of breathing is itself a report. Require its own completed
+# predicate, so a missing count, a question or 「無呼吸なし」 cannot qualify.
+_BREATHING = re.compile(r"(?:(?<![一-龥])|(?<=自発)|(?<=本人))呼吸(?!数|[ \t]*+[=:]?[ \t]*+\d)")
+_BREATHING_PROBLEM = re.compile(r"(?:困難|停止)")
+_BREATHING_ABSENCE = re.compile(
+    _BREATHING.pattern + r"[ \t]*+(?:は|が|も)?[ \t]*+[、,]?[ \t]*+"
+    r"(?:(?:ない|なし)(?:です)?|ありません|なく)(?:との(?:こと|報告)です)?"
+    r"(?=[ \t]*+(?:$|[。!！;；\n]|[、,](?![ \t]*+(?:ではなく|という|との))|ため|ので|至急))")
 _CLAUSE_BREAK_CHARS = "。！？!?;；\n"
 # A cue reported as normal or stable (意識清明, 呼吸状態安定, SpO2 98%で安定) is not an acute reason.
 _CLINICAL_NORMAL = re.compile(
@@ -71,6 +79,24 @@ _CLINICAL_NORMAL = re.compile(
     # a negated "normal" (安定していない, 清明ではない, 正常範囲外) still names an acute cue
     r"(?!していな|しておら|していません|しな|しません|せず|では|でな|じゃな|とは言え|とはいえ|範囲外)")
 
+
+
+def _supported_vital_cue(body, label, checked, patient_name):
+    """Distinguish a reading, a report of absent breathing and an unmeasured or corrected item."""
+    start = label.start()
+    if reading := clinical_scope.URGENCY_READING.match(body, start):
+        return (not _CLINICAL_NORMAL.match(body, reading.start("number"))
+                and clinical_measurements.confirmed_vital_at(
+                    body, reading.span("number"), checked, patient_name=patient_name))
+    if absence := _BREATHING_ABSENCE.match(body, start):
+        scope = clinical_scope.patient_source_scope(body, *absence.span(), patient_name=patient_name,
+                                                   measurement=True, dated_vital=True)
+        return scope == "patient" and not clinical_measurements.observation_retracted(
+            body, absence.span(), _BREATHING, target_class="rr")
+    end = label.end()
+    if label[0] == "呼吸" and (problem := _BREATHING_PROBLEM.match(body, end)):
+        end = problem.end()
+    return not (clinical_measurements.uncertain_vital_tail(body, end) or _CLINICAL_NORMAL.match(body, end))
 
 
 def clinical_urgency_quote(quote, *, symptom=None, body=None, patient_name=None):
@@ -93,19 +119,15 @@ def clinical_urgency_quote(quote, *, symptom=None, body=None, patient_name=None)
     pattern = (_CLINICAL_REASON_CUE if not isinstance(symptom, str) or not symptom.strip() else
                re.compile(_CLINICAL_REASON_CUE.pattern + "|" + re.escape(symptom), re.I))
     for match in pattern.finditer(quote):
-        tail = quote[match.end():]
-        prefix = r"(?:障害|消失|低下)" if match[0] == "意識" else r"困難" if match[0] == "呼吸" else ""
+        # A quote can end mid-label or just before a denial. Read the
+        # predicate at the located occurrence while keeping the source quote.
+        start = (offset or 0) + match.start()
+        tail = folded[(offset or 0) + match.end():]
+        prefix = r"(?:障害|消失|低下)" if match[0] == "意識" else _BREATHING_PROBLEM.pattern if match[0] == "呼吸" else ""
         if _CLINICAL_NORMAL.match(tail):
             continue
-        if label := clinical_scope.URGENCY_LABEL.match(quote, match.start()):
-            if offset is None:
-                continue
-            reading = clinical_scope.URGENCY_READING.match(folded, offset + match.start())
-            if not reading and clinical_measurements.uncertain_vital_tail(folded, offset + label.end()):
-                continue
-            if reading and (_CLINICAL_NORMAL.match(folded, reading.start("number"))
-                            or not clinical_measurements.confirmed_vital_at(
-                                folded, reading.span("number"), checked, patient_name=patient_name)):
+        if label := clinical_scope.URGENCY_LABEL.match(folded, start):
+            if offset is None or not _supported_vital_cue(folded, label, checked, patient_name):
                 continue
         if re.match(
                 prefix + r"(?:は|も|が|を)?(?:して|認めて|認め|はして)?(?:では|で|じゃ)?"
@@ -139,9 +161,10 @@ def patient_clinical_quotes(body, *, patient_name=None):
         # An unrelated routine measurement must not turn a paperwork request
         # into a clinical emergency. Cross-sentence linkage requires an
         # explicit acute event, not a new numeric severity heuristic.
-        if not re.search(r"急変|救急(?:搬送|受診)|意識(?:を失|がない|消失|障害|低下)|呼吸(?:がない|困難|停止)|心肺停止|(?:"
-                         + _RESPONSE_ABSENCE_STIMULUS.pattern + r")"
-                         + _RESPONSE_ABSENCE_LINK + r"反応", clause):
+        if not (_BREATHING_ABSENCE.search(clause)
+                or re.search(r"急変|救急(?:搬送|受診)|意識(?:を失|がない|消失|障害|低下)|呼吸(?:困難|停止)|心肺停止|(?:"
+                             + _RESPONSE_ABSENCE_STIMULUS.pattern + r")"
+                             + _RESPONSE_ABSENCE_LINK + r"反応", clause)):
             continue
         kept, _ = clinical_scope.patient_urgency_quotes(body, [clause], patient_name=patient_name)
         quotes.extend(quote for quote in kept if clinical_urgency_quote(quote, body=body, patient_name=patient_name))

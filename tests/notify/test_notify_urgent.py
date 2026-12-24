@@ -189,6 +189,11 @@ def test_current_vital_threshold_reaches_the_notice_queue_once(world, body, elig
 
 
 @pytest.mark.parametrize("body,quote,eligible", [
+    ("本人の呼吸がない。", "本人の呼吸がない。", True),
+    ("本人の呼吸がありません。呼吸数は未確認です。", "呼吸がありません", True),
+    ("本人の呼吸がない。先ほどの記載は誤りです。", "呼吸がない", False),
+    ("本人の呼吸数は未確認です。", "呼吸", False),
+    ("母の呼吸がない。", "呼吸がない", False),
     ("朝のSpO2 88%は誤記です。夕方のSpO2 88%を実測しました。", "夕方のSpO2 88%", True),
     ("本人のＳｐＯ２＝８８％です。", "本人のＳｐＯ２＝８８％です。", True),
     ("本人のＳｐＯ２＝８８％は誤記です。", "本人のＳｐＯ２＝８８％は誤記です。", False),
