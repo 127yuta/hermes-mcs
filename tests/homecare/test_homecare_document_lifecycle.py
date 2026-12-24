@@ -685,3 +685,59 @@ def test_changed_is_unknown_without_the_drafter_or_a_usable_binding(world):
     db.execute("UPDATE documents SET binding_json='{}' WHERE document_id=?", (document_id,))
     shown = get(db, document_id)
     assert (shown["changed"], shown["problems"]) == (None, ["invalid_binding"])
+
+
+# ---- 作り手が読んだ人の選択 ----
+
+def chooser(monkeypatch):
+    """memo（人が書く項目）の値を読み、tasks（規則の項目）に写す作り手。"""
+    def collect_choice(db, reading):
+        return {**collect(db, reading), "memo": reading.choice("memo")}
+
+    def compose_choice(materials, items):
+        return {**compose(materials, items), "tasks": [materials["memo"] or "未選択"]}
+
+    monkeypatch.setitem(REGISTRY.document_drafters, "nursing.note", pipeline.Drafter(
+        sources=DRAFTER.sources, collect=collect_choice, compose=compose_choice))
+
+
+def test_a_selection_changed_after_generation_stops_the_confirmation_until_regenerated(world, monkeypatch):
+    db, actor, _visit, document_id = world
+    chooser(monkeypatch)
+    draft = ready(db, actor, document_id, "合成の選択A")
+    assert (draft["values"]["tasks"], draft["problems"]) == (["合成の選択A"], [])
+    draft = save(db, actor, document_id, {"memo": "合成の選択B"})
+    assert draft["problems"] == ["selection_changed"]
+    refuse(db, lambda: confirm(db, actor, draft), ContextError, "selection_changed")
+    draft = generate(db, actor, document_id)
+    assert (draft["values"]["tasks"], draft["problems"]) == (["合成の選択B"], [])
+    document = confirm(db, actor, draft)
+    assert document["problems"] == []  # 確定版の値と、読んだ選択は同じ
+    assert documents.version(db, REGISTRY, document_id)["problems"] == []
+    assert start(db, actor, document)["problems"] == []
+
+
+def test_a_selection_saved_while_generating_is_not_taken_as_read(world, monkeypatch):
+    db, actor, _visit, document_id = world
+    chooser(monkeypatch)
+    save(db, actor, document_id, {"memo": "合成の選択A"})
+    job = pipeline.begin(db, REGISTRY, document_id, actor=actor, now=NOW)
+    save(db, actor, document_id, {"memo": "合成の選択B"})
+    drafter = REGISTRY.document_drafters["nursing.note"]
+    done = pipeline.finish(db, REGISTRY, job.session_id, drafter.compose(job.materials, job.items), actor=actor,
+                           now=NOW)["document"]
+    assert (done["values"]["tasks"], done["problems"]) == (["合成の選択A"], ["selection_changed"])
+
+
+def test_only_an_item_the_document_holds_is_read_as_a_selection(world, monkeypatch):
+    db, actor, visit, _document_id = world
+
+    def outside(db, reading):
+        reading.choice("assessment")
+
+    monkeypatch.setitem(REGISTRY.document_drafters, "nursing.letter", pipeline.Drafter(
+        sources=DRAFTER.sources, collect=outside, compose=DRAFTER.compose))
+    letter = manager_letter(db, actor, visit["patient_id"])
+    with pytest.raises(ContextError) as err:
+        generate(db, actor, letter["document_id"])
+    assert err.value.code == "item_not_allowed"

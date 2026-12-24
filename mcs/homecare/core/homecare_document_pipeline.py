@@ -42,9 +42,9 @@ class Drafter:
 
 
 class Reading:
-    """collect に渡す窓。用途と持てる項目を示し、使った行を pin で固定する。"""
+    """collect に渡す窓。用途と持てる項目を示し、使った行を pin で固定し、人の選択を choice で読む。"""
 
-    def __init__(self, db, session, request, items, sources, *, allowed, now):
+    def __init__(self, db, session, request, items, sources, *, allowed, now, values=None):
         self.request = request
         self.patient_id, self.kind, self.version = request.patient_id, request.kind, request.version
         self.visit_id, self.period, self.recipient = request.visit_id, request.period, request.recipient
@@ -52,7 +52,18 @@ class Reading:
         self.session = session
         self.evidence = {}
         self.texts = {}
+        self.choices = {}
+        self._values = values or {}
         self._db, self._sources, self._allowed, self._now = db, sources, allowed, now
+
+    def choice(self, item):
+        """人が下書きに保存した項目の値（未記入なら None）。読んだ値は束縛に残り、生成の後に人がその値を
+        変えると、読取りと確定の点検が selection_changed を返す（作り直すまで確定できない）。"""
+        if item not in self.items:
+            raise ContextError("item_not_allowed")
+        value = self._values.get(item)
+        self.choices[item] = value
+        return value
 
     def pin(self, source, row_id, *, items=(), text=None):
         """読んだ行を根拠として固定し、items の項目の根拠として残す。
@@ -123,7 +134,8 @@ def begin(db, registry, document_id, *, actor, allowed=None, now=None, today=Non
         session = context.open_session(db, registry.document_contract, request, actor=actor, allowed=allowed, now=now,
                                        ttl=timeout, today=today)
         items = documents.allowed_items(schema, request.recipient)
-        reading = Reading(db, session, request, items, drafter.sources, allowed=allowed, now=now)
+        reading = Reading(db, session, request, items, drafter.sources, allowed=allowed, now=now,
+                          values=documents.draft_values(row))
         materials = drafter.collect(db, reading)
     session = reading.session
     with homecare_store.transaction(db):
@@ -135,7 +147,8 @@ def begin(db, registry, document_id, *, actor, allowed=None, now=None, today=Non
         _require_unchanged(db, row)
         db.execute("INSERT INTO document_sessions(session_id,document_id,actor_staff_id,state,binding_json,opened_at,"
                    "expires_at) VALUES(?,?,?,'running',?,?,?)",
-                   (session.session_id, document_id, actor, documents.dump_binding(session, reading.evidence),
+                   (session.session_id, document_id, actor,
+                    documents.dump_binding(session, reading.evidence, reading.choices),
                     session.opened_at, session.expires_at))
     return Job(session.session_id, document_id, row["kind"], items, materials,
                {item: tuple(held) for item, held in reading.texts.items()})
@@ -188,8 +201,10 @@ def _accept(db, registry, held, values, *, actor, allowed, now, today):
         items = documents.allowed_items(schema, documents.request_of(row).recipient)
         values = _rule_values(registry, row, schema, items, values)
         session, evidence = documents.load_binding(held["binding_json"])
+        choices = documents.binding_choices(held["binding_json"])
         closed = context.close_session(db, session, drafter.sources, values, now=now, allowed=allowed, today=today)
-        binding = documents.apply_generation_tx(db, registry, row, values, closed, evidence, actor=actor, now=now)
+        binding = documents.apply_generation_tx(db, registry, row, values, closed, evidence, actor=actor, now=now,
+                                                choices=choices)
     except ContractError as problem:  # B01 の符号と、書く前に分かる document_too_large
         failed = problem.code in ("invalid_generation", "session_expired", "document_too_large")
         return row, {}, type(problem)(problem.code), "failed" if failed else "stale"

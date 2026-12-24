@@ -56,7 +56,7 @@ def _is_resent(latest, expected_version, expected_digest, actor):
 
 def _require_binding(db, registry, schema, row, values, *, actor, allowed, today):
     """下書きの束縛が台帳と合い、rule の値がその束縛の出力であること。"""
-    problems = documents.binding_problems(db, registry, row, actor=actor, allowed=allowed, today=today)
+    problems = documents.binding_problems(db, registry, row, actor=actor, allowed=allowed, today=today, values=values)
     if problems:
         raise ContextError(problems[0])
     rules = {f.item for f in schema.fields if schema.method(f.item) == "rule"}
