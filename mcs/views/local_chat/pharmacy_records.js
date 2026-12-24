@@ -184,10 +184,9 @@ function visitRecordForm(patientId, visit, record, limits, reload, choiceData = 
   const canDraft = !correction && (visit.visit_status || visit.status) !== "cancelled";
   const ready = purpose => canDraft && hc.meta?.ready_inferences?.includes("pharmacy." + purpose);
   const memoDraft = visitRecordDraft(visit, patientId, fields, none, limits, false, ready("visit_memo"));
-  const conversation = ready("visit_conversation")
-    ? visitRecordDraft(visit, patientId, fields, none, limits, true, true) : null;
-  actions.controls.append(memoDraft.box);
-  if (conversation) actions.controls.append(conversation.box);
+  const conversationReady = ready("visit_conversation");
+  const conversation = visitRecordDraft(visit, patientId, fields, none, limits, true, conversationReady);
+  actions.controls.append(memoDraft.box, conversation.box);
   const context = el("p", recordVisitLabel(visit), "visit-context");
   form.append(el("h4", title), rxPatientHeading(patientId), context,
     el("p", correction ? "元の記録を残します。訂正の理由を入力してください。" : "下書きは途中で保存できます。確定するには患者個別の確認結果が必要です。", "hc-quiet"),
@@ -210,7 +209,7 @@ function visitRecordForm(patientId, visit, record, limits, reload, choiceData = 
       else if (choiceData?.fields[key] && ["adherence", "storage", "support", "condition_change"].includes(key))
         group.append(el("div", null, "", pharmacyChoiceField(key, label, input, choiceData, choices), wrap));
       else group.append(wrap);
-      if (required && conversation) group.append(conversation.related);
+      if (required && conversationReady) group.append(conversation.related);
     }
     actions.controls.append(group);
   }

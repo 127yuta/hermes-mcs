@@ -1176,13 +1176,16 @@ async function checkPharmacyVisitActualTimes() {
       input.dispatchEvent(new StubEvent("input", {bubbles: true}));
     };
     for (const change of [{patient_id: 5}, {visit_id: 42}, {version: 6, visit_date: "2026-12-18", staff_id: 3}]) {
-      let answer, reloads = 0;
-      sandbox.api = () => new Promise(resolve => {answer = resolve;});
+      const answers = [];
+      let reloads = 0;
+      sandbox.api = path => path === "hc/visits"
+        ? new Promise(resolve => answers.push(resolve)) : Promise.resolve({recordings: []});
       const stale = run("visitRecordForm")(4, record, record, limits, async () => {reloads++;});
       const check = button(stale, "下書きを確認");
       type(stale, "patient_specific", "読み込み前の合成入力");
       assert.equal(check.disabled, true);
-      answer({items: [{...visit, actual_start_time: "15:40", ...change}]}); await settle();
+      answers.forEach(resolve => resolve({items: [{...visit, actual_start_time: "15:40", ...change}]}));
+      await settle();
       assert.equal(actualField(stale, "actual_start_time"), null);
       assert.equal(check.disabled, true);
       assert.match(content(stale), /記録との一致を確認できません/);
@@ -1254,6 +1257,7 @@ async function checkPharmacyVisitActualTimes() {
     assert.match(content(plannedForm), /実施済みにすると/);
   } finally {
     restore(); Object.assign(sandbox, previous);
+    run("typeof transcriptBoxes !== 'undefined' && transcriptBoxes.clear()");
   }
 }
 async function checkDayAvailability() {

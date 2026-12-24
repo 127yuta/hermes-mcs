@@ -9,14 +9,14 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
   const visitId = visit.visit_id;
   const actor = hc.actor, purpose = conversation ? "pharmacy.visit_conversation" : "pharmacy.visit_memo";
   const title = conversation ? "会話から下書きを作る" : "メモを項目に分ける";
-  const box = el("section", null, "note-memo-draft", {"aria-label": conversation ? title : "保存済みの訪問メモ"});
+  const box = el("section", null, "note-memo-draft", {"aria-label": conversation ? (ready ? title : "会話の文字") : "保存済みの訪問メモ"});
   const start = el("button", title, "button", {type: "button"});
   const stop = el("button", "やめる", "text-button", {type: "button", hidden: true});
   const status = el("p", "", "hc-quiet", {role: "status"});
   const source = el("p", "", "hc-memo-old"), list = el("div", null, "note-memo-options");
   const related = el("div", null, "note-memo-draft");
   const existing = conversation && visitTranscriptFor(visitId);
-  const transcript = conversation && (existing || visitTranscript(visit, {patient_id: patient}));
+  const transcript = conversation && (existing || visitTranscript({...visit, patient_id: visit.patient_id ?? patient}, {patient_id: patient}));
   const recording = ref => fmt(ref.created_at, {hour: "2-digit", minute: "2-digit"}) + " からの録音";
   let displayed = null;
   function display(memo) {
@@ -203,8 +203,11 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
     const outcomes = {};
     for (const [key, items] of choices) {
       const used = items.filter(item => item.added);
-      if (used.length) outcomes[key] = used.every(item => fields.get(key).value.split("\n").includes(item.text)) ? "accepted" : "edited";
-      else if (items.every(item => item.rejected)) outcomes[key] = "rejected";
+      const value = fields.get(key).value;
+      if (used.length) {
+        outcomes[key] = !value.trim() ? "rejected"
+          : used.every(item => value.split("\n").includes(item.text)) ? "accepted" : "edited";
+      } else if (items.every(item => item.rejected)) outcomes[key] = "rejected";
     }
     return Object.keys(outcomes).length ? {request, fields: outcomes} : null;
   }
@@ -221,10 +224,11 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
     }
   }
   if (ready) box.append(start, stop);
-  else status.textContent = visit.status === "confirmed" || visit.visit_status === "cancelled" || visit.status === "cancelled"
+  else if (!conversation) status.textContent = visit.status === "confirmed" || visit.visit_status === "cancelled" || visit.status === "cancelled"
     ? "確定後や中止した訪問ではメモを振り分けられません。"
     : "振り分けの設定か準備が整っていません。メモを見ながら入力できます。";
-  box.append(status, list);
+  if (!conversation || ready) box.append(status, list);
   if (transcript && !existing) box.append(transcript.box);
+  if (conversation && !ready && existing) box.hidden = true;
   return {box, related, decision};
 }

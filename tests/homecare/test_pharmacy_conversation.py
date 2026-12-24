@@ -98,7 +98,8 @@ def test_score_boundary_against_fixture():
     items = [dict(field=f["field"], text=f["allow"][0], refs=f["refs"]) for f in case["expect"]["facts"]]
     result = accepted(rows, *items)
     score = score_summary(dict(case["expect"], forbid=case["forbid"]), result["fields"])
-    assert score["recall"] == 1 and score["bad_refs"] == 0
+    # 「今日は」を落とした要約は採らず、元の発言で残す。
+    assert [score[k] for k in ("matched", "verbatim", "missing", "bad_refs")] == [1, 1, 0, 0]
 
 
 def test_long_turn_positions():
@@ -255,8 +256,9 @@ def test_omissions_and_marks_use_original_positions():
 
 def test_no_fixture_language_in_the_runtime():
     import inspect
+    import pharmacy_conversation_summary
     import pharmacy_conversation_terms
-    runtime = inspect.getsource(conversation) + inspect.getsource(pharmacy_conversation_terms)
+    runtime = "".join(map(inspect.getsource, (conversation, pharmacy_conversation_summary, pharmacy_conversation_terms)))
     assert "合成薬" not in runtime
     path = Path(__file__).resolve().parents[2] / "evaluation/homecare_visit_conversation_cases.json"
     for case in json.loads(path.read_text())["cases"]:
@@ -279,3 +281,134 @@ def test_clinical_statement_remains_available_as_a_reference_only(word):
     assert not result["fields"]
     assert result["related"] == [dict(turn=0, start=0, end=len(rows[0]["text"]), audio_id=7,
                                       version=2, segment=3, created_at=1000, start_sample=20)]
+
+
+@pytest.mark.parametrize("source", [
+    "自己判断で中止した", "前の病院で減量になった", "増量と言われた", "処方変更があった", "途中でやめた", "朝だけ抜いた",
+])
+def test_medication_change_statements_stay_in_related_references(source):
+    rows = turns(source)
+    rows[0].update(audio_id=7, version=2, segment=3, created_at=1000, start_sample=20)
+    result = accepted(rows, pick("adherence", *rows))
+    assert result["related"] == [dict(turn=0, start=0, end=len(source), audio_id=7,
+                                      version=2, segment=3, created_at=1000, start_sample=20)]
+
+
+@pytest.mark.parametrize("field, source, summary", [
+    ("adherence", "合成薬AAは飲まずに置いています。", "合成薬AAを服用している"),
+    ("adherence", "ぬるい水で合成薬AAを飲みました。", "合成薬AAを服用していない"),
+    ("adherence", "眠気はなかった。朝に合成薬AAを服用。", "朝に合成薬AAを服用していない"),
+    ("leftover", "合成薬AAが2錠、合成薬BBが5錠残っている。", "合成薬AAが5錠、合成薬BBが2錠残っている"),
+    ("leftover", "合成薬AAが2錠、合成薬BBが5錠残っている。", "合成薬AAが2錠"),
+    ("condition_change", "便秘薬を飲んでいる。", "便秘している"),
+    ("condition_change", "高血圧の薬を飲んでいる。", "血圧が高い"),
+    ("condition_change", "ヘルパーが発熱した。", "発熱した"),
+    ("adherence", "明日から合成薬AAを飲む予定です。", "合成薬AAを服用している"),
+    ("adherence", "前は合成薬AAを飲んでいました。", "合成薬AAを服用している"),
+    ("adherence", "合成薬AAは飲んだり忘れたりです。", "合成薬AAを服用している"),
+    # 発言にある言い方が一つでも落ちた要約は、どれも元の発言に戻す。
+    ("adherence", "合成薬AAはやめました。", "合成薬AAを服用"),
+    ("adherence", "合成薬AAは捨てました。", "合成薬AAを服用"),
+    ("adherence", "合成薬AAは飲んどらん。", "合成薬AAを服用"),
+    ("adherence", "合成薬AAは飲んでへん。", "合成薬AAを服用"),
+    ("adherence", "合成薬AAは飲めん。", "合成薬AAを服用"),
+    ("adherence", "合成薬AAを飲みたい。", "合成薬AAを服用"),
+    ("adherence", "合成薬AAを飲むつもりです。", "合成薬AAを服用"),
+    ("adherence", "合成薬AAを飲め。", "合成薬AAを服用"),
+    ("adherence", "合成薬AAを飲んでいるそうです。", "合成薬AAを服用している"),
+    ("adherence", "合成薬AAは飲み残しました。", "合成薬AAを服用した"),
+    ("adherence", "合成薬AAは朝だけ飲んでいます。", "合成薬AAを服用している"),
+    ("adherence", "合成薬AAは箱に入ったままです。", "合成薬AAを服用"),
+    ("adherence", "必ず朝に合成薬AAを飲みました。", "朝に合成薬AAを飲んだ"),
+    ("adherence", "合成薬AAは昼、合成薬BBは朝に飲みました。", "合成薬AAは朝、合成薬BBは昼に服用した"),
+    ("storage", "合成薬AAは棚、合成薬BBは冷蔵庫に置いています。", "合成薬AAは冷蔵庫、合成薬BBは棚に保管"),
+    ("condition_change", "頭痛の薬を飲みました。", "頭痛あり"),
+    ("condition_change", "熱はおさまりました。", "熱あり"),
+    ("leftover", "合成薬AAが2錠足りない。", "合成薬AAが2錠"),
+])
+def test_unverified_summaries_fall_back_to_verbatim(field, source, summary):
+    rows = turns(source)
+    item = dict(pick(field, *rows), text=summary)
+    value, = accepted(rows, item)["fields"]
+    assert value["verbatim"] and value["text"] == source
+
+
+@pytest.mark.parametrize("field, source, summary, drugs", [
+    ("condition_change", "眠気はありません。", "眠気なし", ()),
+    ("adherence", "朝に合成薬ABを飲みました。", "朝に合成薬ABを飲んだ", ("合成薬AB",)),
+    ("points", "1月2日に、合成薬AAの残りを数える予定です。", "1月2日に合成薬AAの残りを数える予定", ("合成薬AA",)),
+    ("concurrent", "1月2日から合成薬AAも飲んでいます。", "1月2日から合成薬AAを併用", ("合成薬AA",)),
+    ("guidance", "袋の印の見方を説明しました。", "袋の印の見方を説明した", ()),
+    ("adherence", "えっと、合成薬KA、朝は飲めてます", "朝は合成薬KAを服用", ("合成薬KA",)),
+    ("leftover", "合成薬KB、あと3包", "合成薬KBが3包", ("合成薬KB",)),
+    ("adherence", "必ず朝に合成薬AAを飲みました。", "必ず朝に合成薬AAを飲んだ", ("合成薬AA",)),
+    ("adherence", "合成薬AAは毎朝飲んでいます。", "合成薬AAを毎朝服用している", ("合成薬AA",)),
+    ("storage", "合成薬AAは冷蔵庫に入れています。", "合成薬AAを冷蔵庫に保管", ("合成薬AA",)),
+    ("leftover", "合成薬AAが2錠、合成薬BBが5錠残っています。", "合成薬AAが2錠、合成薬BBが5錠", ("合成薬AA", "合成薬BB")),
+])
+def test_verified_summaries_pass_without_verbatim(field, source, summary, drugs):
+    rows = turns(source)
+    item = dict(pick(field, *rows), text=summary)
+    value, = accepted(rows, item, drugs=list(drugs))["fields"]
+    assert not value["verbatim"] and value["text"] == summary
+
+
+def test_terms_skip_non_quantity_kanji_general_words_and_keep_space_boundaries():
+    import pharmacy_conversation_terms as terms
+
+    assert list(terms.tokens("一包化で十分に管理し、一番・一定・一緒・一部・一度に使う")) == []
+    assert list(terms.tokens("スポーツドリンク500mlとヨーグルト100g、ガーゼテープ")) == [
+        ("number", 8, "500ml"), ("number", 19, "100g")]
+    assert list(terms.tokens("残薬 10 12日分")) == [("number", 3, "10"), ("number", 6, "12日")]
+    assert list(terms.tokens("フカセリ60mgとフカセリ 5 mg")) == [
+        ("drug", 0, "フカセリ"), ("drug", 9, "フカセリ"), ("number", 4, "60mg"), ("number", 14, "5 mg")]
+    marks = terms.marks("合成薬AA 2 錠", ["合成薬AA"], (), ["2錠"])
+    assert [(m["kind"], m["match"]) for m in marks] == [("drug", True), ("number", True)]
+
+
+def test_dictionary_names_and_display_marks_with_synthetic_approved_dictionary(tmp_path, monkeypatch):
+    import hashlib
+    from medications_testkit import _source_document
+    import homecare_testkit as kit
+    import homecare_visits as visits
+    import pharmacy_conversation_terms as terms
+    import pharmacy_drug_search
+
+    def make_cfg(*, approved=True):
+        doc = _source_document()
+        if not approved:
+            doc["source"].pop("approved_by")
+        doc["entries"] = [{
+            "id": "mhlw:medicine:900000901", "kind": "product", "display": "ミホン錠5mg", "aliases": ["ミホン"],
+            "codes": {"medicine": "900000901"}, "forms": [],
+            "source_codes": [{"medicine": "900000901", "drug_price": None, "general_name": None}],
+            "products": [{"medicine": "900000901", "name": "ミホン錠5mg", "unit": "錠", "form_code": "1"}],
+        }]
+        raw = json.dumps(doc, ensure_ascii=False).encode()
+        path = tmp_path / ("approved.json" if approved else "unapproved.json")
+        path.write_bytes(raw)
+        path.chmod(0o600)
+        return {"drug_map": {"path": str(path), "sha256": hashlib.sha256(raw).hexdigest()}}
+
+    db = kit.connect(tmp_path / "homecare.db")
+    try:
+        actor = kit.first_staff(db)["staff_id"]
+        patient = kit.patient(db, actor)["patient_id"]
+        visit = visits.create(db, kit.REGISTRY, {"patient_id": patient, "staff_id": actor,
+            "kind": "pharmacy.home_visit", "visit_date": "2026-12-10", "start_time": "10:00"}, actor=actor)
+        rows = [{"n": 0, "text": "ミホン錠とミセヌ錠を飲んだ"}]
+        cfg = make_cfg(approved=True)
+        monkeypatch.setattr(pharmacy_drug_search, "config", lambda: cfg)
+        names, digest = terms.dictionary_names(rows)
+        assert "ミホン" in names and digest == cfg["drug_map"]["sha256"]
+        shown = terms.display_marks(db, visit, rows)["0"]
+        assert [(rows[0]["text"][m["start"]:m["end"]], m["kind"], m["match"]) for m in shown] == [
+            ("ミホン", "drug", True), ("ミセヌ", "drug", False)]
+        unapproved = make_cfg(approved=False)
+        monkeypatch.setattr(pharmacy_drug_search, "config", lambda: unapproved)
+        assert terms.dictionary_names(rows) == ([], None)
+        shown_unapproved = terms.display_marks(db, visit, rows)["0"]
+        assert [(rows[0]["text"][m["start"]:m["end"]], m["kind"], m["match"]) for m in shown_unapproved] == [
+            ("ミホン", "drug", False), ("ミセヌ", "drug", False)]
+    finally:
+        db.close()
