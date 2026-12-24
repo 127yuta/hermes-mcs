@@ -351,6 +351,8 @@ async function checkDrugTimelineJoinsAndRemovesDrugs() {
       await settle();
       assert.equal(reviews[0].title, "同じ薬の続きとして結びますか？");
       assert.equal(reviews[0].fields[0][0], "患者");
+      // Every drug the row already gathers is named before the join, so nothing is joined unseen.
+      assert.equal(JSON.stringify(reviews[0].fields[2]), JSON.stringify(["この行にすでに結んだ薬", "合成薬A錠、合成薬B錠"]));
       const options = findAll(reviews[0].controls[0], node => node.tagName === "option").map(node => node.textContent);
       assert.deepEqual(options, ["選んでください", `合成頓服（最新の処方日 ${day("2026-09-01")}）`], "only the other rows, unranked");
       assert.deepEqual(posts, [["pharmacy/drug-link.create", {patient: 1, a: DT_C, b: DT_B,

@@ -282,3 +282,10 @@ def test_the_switch_and_its_comparison_name_the_same_earlier_drug(world):
     assert by_key[KEY_B]["switched_from"] is None
     assert by_key[KEY_C]["switched_from"] == {"key": KEY_A, "name": "合成薬A錠5mg"}
     assert by_key[KEY_C]["changes"][0] == "薬 合成薬A錠5mg → 合成薬C錠5mg"
+
+
+def test_members_of_another_type_are_refused_as_a_changed_row_not_a_failure(world):
+    db, actor, pid = world
+    _switch(db, actor, pid)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        _link(db, actor, pid, KEY_A, KEY_B, a_members=[KEY_A, 1])

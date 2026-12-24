@@ -447,6 +447,13 @@ async function dtBusy(button, work) {
 function dtCanLink() {
   return hc.resident && rxProfession();
 }
+// Every drug a row gathers, by name: the joins name both of their sides, including a drug outside the window.
+function dtMemberNames(view, row) {
+  const names = new Map();
+  for (const link of view.data.links || []) for (const side of [link.a, link.b]) names.set(side.key, side.name);
+  for (const other of row.items) if (!names.has(other.drug_key)) names.set(other.drug_key, other.drug_name);
+  return (row.members || [row.key]).map(key => names.get(key) || key.replace(/^(code:[^:]*:|name:)/, ""));
+}
 function dtLinkAction(view, row, item) {
   const others = view.data.rows.filter(other => other.key !== row.key);
   if (!others.length || item.temporary) return [];
@@ -465,10 +472,18 @@ function dtLinkAction(view, row, item) {
       select.append(el("option", `${newest.drug_name || other.name}（最新の処方日 ${dayLabel(newest.issued_on)}）`, "",
         {value: newest.drug_key}));
     }
-    const chosen = await reviewAction({title: "同じ薬の続きとして結びますか？",
-      fields: [rxPatient(view.patientId), ["この薬", `${item.drug_name || row.name}（処方日 ${longDay(item.issued_on)}）`]],
+    const fields = [rxPatient(view.patientId), ["この薬", `${item.drug_name || row.name}（処方日 ${longDay(item.issued_on)}）`]];
+    const mine = dtMemberNames(view, row);
+    if (mine.length > 1) fields.push(["この行にすでに結んだ薬", mine.join("、")]);
+    const chosenNames = el("p", null, "hc-quiet", {"aria-live": "polite"});
+    select.onchange = () => {
+      const other = byKey.get(select.value);
+      const names = other ? dtMemberNames(view, other) : [];
+      chosenNames.textContent = names.length > 1 ? `結ぶと、${names.join("、")} がすべて同じ行にまとまります。` : "";
+    };
+    const chosen = await reviewAction({title: "同じ薬の続きとして結びますか？", fields,
       description: "結ぶと年表で1つの行にまとまり、薬が変わった所に「⇄切替」の印が出ます。外すと元の行に戻ります。結んだ人と日時は記録に残ります。",
-      controls: [reviewField("続きとして結ぶ薬", select)], accept: "結ぶ", collect: () => select.value || null});
+      controls: [reviewField("続きとして結ぶ薬", select), chosenNames], accept: "結ぶ", collect: () => select.value || null});
     if (!chosen || !view.current()) return;
     problem.replaceChildren();
     try {
