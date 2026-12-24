@@ -54,7 +54,7 @@ def test_ready_and_revoke(queued):
     material, _ = conversation.collect(db, {"id": visit})
     assert json.loads(material["turns"])[0]["text"] == SEGMENT["text"]
     ref = dict(turn=0, start=0, end=len(SEGMENT["text"]), quote=SEGMENT["text"])
-    draft = conversation.accept(material, {"fields": [{"field": "leftover", "refs": [ref]}]})
+    draft = conversation.accept(material, {"fields": [{"field": "leftover", "text": "合成薬AAが2錠", "refs": [ref]}]})
     assert draft["fields"][0]["refs"] == [dict(ref, audio_id=key, version=version, segment=0)]
     revoke(db, actor, patient)
     assert jobs.segments(db, visit, key, version) == [SEGMENT]
@@ -221,9 +221,45 @@ def test_partial_visit_separates_gap_from_transcription_state(queued, other_stat
     prompt = conversation.PURPOSE.prompt_text(part)
     assert "audio_id" not in prompt and "issues" not in prompt
     ref = dict(turn=0, start=0, end=len(SEGMENT["text"]), quote=SEGMENT["text"])
-    value = conversation.accept(part, {"fields": [{"field": "leftover", "refs": [ref]}]})
+    value = conversation.accept(part, {"fields": [{"field": "leftover", "text": "合成薬AAが2錠", "refs": [ref]}]})
     merged = conversation.PURPOSE.merge([value])
     assert merged["incomplete"] and merged["fields"][0]["refs"][0]["audio_id"] == key
     assert merged["issues"] == [
         dict(audio_id=key, state="gap", start_sample=16000, end_sample=None),
         dict(audio_id=other, state=other_state, start_sample=0, end_sample=16000)]
+
+def test_conversation_binds_current_prescription_and_previous_record(queued):
+    from rx_testkit import historical
+    import pharmacy_records_reports as reports
+    import homecare_store
+
+    db, actor, patient, root, visit, key = queued
+    jobs.run_one(db, root=root)
+    before, prior = conversation.collect(db, {"id": visit})
+    assert not json.loads(before["drugs"]) and not before["background"]
+    day = visits.site_today()
+    historical(db, {"patient_id": patient, "issued_on": day, "institution": "合成機関", "prescriber": "合成担当",
+                    "lines": [{"drug_name": "合成薬AA錠5mg「架空」", "started_on": day, "days": 7},
+                              {"drug_name": "合成薬BB", "days": 2}]}, actor=actor)
+    rx, bound = conversation.collect(db, {"id": visit})
+    assert bound != prior and "合成薬aa" in json.loads(rx["drugs"])
+    assert "合成薬BB" not in json.loads(rx["drugs"])
+    earlier = visits.create(db, REGISTRY, {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                            "visit_date": day, "start_time": "07:00", "status": "planned"},
+                            actor=actor)["visit_id"]
+    with homecare_store.transaction(db):
+        record = reports.create_tx(db, {"visit_id": earlier, "patient_id": patient, "points": "残薬を確かめる"},
+                                   actor=actor)
+        db.execute("UPDATE pharmacy_visit_records SET status='confirmed' WHERE record_id=?", (record["record_id"],))
+    final, revision = conversation.collect(db, {"id": visit})
+    assert revision != bound and final["background"] == "残薬を確かめる"
+    version = json.loads(final["turns"])[0]["version"]
+    params = dict(patient=str(patient), visit=str(visit), audio=str(key), version=str(version))
+    def read(**changes):
+        return homecare_api.read(db, "pharmacy/conversation-marks", params | changes, registry=REGISTRY, allowed={11})
+
+    marks = read()["marks"]["0"]
+    assert [(m["kind"], m["match"]) for m in marks] == [("drug", True), ("number", False)]
+    for wrong in ({"version": str(version + 1)}, {"patient": str(patient + 1)}, {"audio": str(key + 1)}):
+        with pytest.raises(ValueError):
+            read(**wrong)

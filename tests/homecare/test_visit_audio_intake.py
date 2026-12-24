@@ -4,6 +4,7 @@
 """
 import base64
 import os
+import shutil
 import stat
 
 import pytest
@@ -114,6 +115,12 @@ def stop(db, actor, visit, audio_id, last_seq, reason="stopped"):
                  context=None)["segment"]
 
 
+def sounds(db):
+    """音声のファイルの名前。台帳の行数を控えた印（.ledger-mark）は音声ではないので数えない。"""
+    root = audio.root_for(db)
+    return [name for name in sorted(os.listdir(root)) if name != ".ledger-mark"] if root.exists() else []
+
+
 def state(db, audio_id):
     return tuple(db.execute("SELECT state,has_gap FROM visit_audio WHERE audio_id=?", (audio_id,)).fetchone())
 
@@ -125,7 +132,7 @@ def test_recording_is_off_by_default_and_refused_while_off(world):
     assert (answer["recording_enabled"], answer["blocked"], answer["can_start"]) == (False, "disabled", False)
     with pytest.raises(ValueError, match="module_disabled"):
         start(db, actor, visit)
-    assert not audio.root_for(db).exists()
+    assert sounds(db) == []
 
 
 @pytest.mark.parametrize("decision", [None, "declined"])
@@ -152,7 +159,7 @@ def test_pieces_are_stored_in_order_in_a_private_file_outside_the_patient_files(
     assert (stopped["state"], stopped["has_gap"], stopped["samples"]) == ("sealed", False, 16800)
     root = audio.root_for(db)
     assert stat.S_IMODE(root.stat().st_mode) == 0o700
-    [name] = os.listdir(root)
+    [name] = sounds(db)
     assert len(name) == 32 and stat.S_IMODE((root / name).stat().st_mode) == 0o600
     assert (root / name).read_bytes() == b"\x01" * 32000 + b"\x02" * 1600
     assert not homecare_files.root_for(db).exists()
@@ -174,7 +181,7 @@ def test_the_same_last_piece_sent_again_is_not_stored_twice(ready):
     assert state(db, segment["audio_id"]) == ("interrupted", 1)
     with pytest.raises(Conflict, match="audio_out_of_order"):
         piece(db, actor, visit, segment["audio_id"], 1, pcm(100, 4))
-    [name] = os.listdir(audio.root_for(db))
+    [name] = sounds(db)
     assert (audio.root_for(db) / name).read_bytes() == b"\x03" * 200
 
 
@@ -336,6 +343,7 @@ def test_a_link_in_place_of_the_audio_directory_is_refused(ready, tmp_path):
     db, actor, _other, _patient, visit = ready
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
+    shutil.rmtree(audio.root_for(db))  # 同意を記録したときに作られている
     audio.root_for(db).symlink_to(elsewhere)
     with pytest.raises(OSError):
         start(db, actor, visit)
@@ -391,7 +399,7 @@ def test_cancelling_the_visit_closes_its_recording_in_the_same_write_and_undoing
     version = db.execute("SELECT version FROM visits WHERE visit_id=?", (visit,)).fetchone()[0]
     visits.update(db, REGISTRY, visit, {"status": "cancelled"}, expected_version=version, actor=actor)
     assert state(db, segment["audio_id"]) == ("interrupted", 1)
-    assert os.listdir(audio.root_for(db))  # the sound is kept for its period
+    assert sounds(db)  # the sound is kept for its period
     visits.update(db, REGISTRY, visit, {"status": "planned"}, expected_version=version + 1, actor=actor)
     with pytest.raises(Conflict, match="audio_out_of_order"):
         piece(db, actor, visit, segment["audio_id"], 1, pcm(10))
