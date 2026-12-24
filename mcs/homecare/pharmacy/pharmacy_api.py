@@ -234,14 +234,25 @@ def _read_expected_next(db, params, ctx):
     return {"expected": pharmacy_expected.expected_with_width(db, _id(patient_id))}
 
 
-def _read_visit_choices(db, params, ctx):
+def _pharmacy_visit(db, params, ctx):
     visit_id = _id(params.get("visit"))
     homecare_links.require_row_patient_scope(db, "visits", "visit_id", visit_id, ctx.allowed)
     visit = visits.visit(db, visit_id)
     if ("patient" in params and _id(params["patient"]) != visit["patient_id"]
             or not visit["kind"].startswith("pharmacy.") or visits.is_errand(visit["kind"])):
         raise ValueError("not_found")
-    return pharmacy_visit_choices.for_visit(db, visit)
+    return visit
+
+
+def _read_visit_choices(db, params, ctx):
+    return pharmacy_visit_choices.for_visit(db, _pharmacy_visit(db, params, ctx))
+
+
+def _read_conversation_marks(db, params, ctx):
+    visit = _pharmacy_visit(db, params, ctx)
+    if _id(params.get("patient")) != visit["patient_id"]:
+        raise ValueError("not_found")
+    return pharmacy_conversation.conversation_marks(db, visit, _id(params.get("audio")), _id(params.get("version")))
 
 
 def _read_visit_records(db, params, ctx):
@@ -787,6 +798,7 @@ READS = {
     "expected-overdue": homecare_registry.read(_read_expected_overdue, subject="office"),
     "previsit-sheet": homecare_registry.read(_read_previsit_sheet, subject="patient"),
     "expected-next": homecare_registry.read(_read_expected_next, subject="patient"),
+    "conversation-marks": homecare_registry.read(_read_conversation_marks, subject="patient"),
     "visit-choices": homecare_registry.read(_read_visit_choices, subject="patient"),
     "visit-records": homecare_registry.read(_read_visit_records, subject="patient"),
     "visit-record-revisions": homecare_registry.read(_read_visit_record_revisions, subject="patient"),
