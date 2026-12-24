@@ -2605,9 +2605,11 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
 :is(.pharmacy-document, .care-paper) col:first-child { width: 30%; }
 :is(.pharmacy-document, .care-paper) thead th { font-size: var(--fs-sm); color: var(--muted); }
 /* The first page's heading stays tight so the body starts at once: plain lines, no frame of its own. */
-.care-paper .paper-heading { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 4px 16px; margin-top: 8px; font-size: var(--fs-sm); }
-.care-paper .paper-office { grid-column: 2; grid-row: 1 / span 2; text-align: end; }
-.care-paper .paper-patient { grid-column: 1; }
+.care-paper .paper-heading { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px 16px; margin-top: 8px; font-size: var(--fs-sm); }
+.care-paper .paper-office { grid-column: 2; grid-row: 1; text-align: end; }
+/* The patient runs across the sheet: items sit side by side, and a long address or office still gets a whole line. */
+.care-paper .paper-patient { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 1.75em; }
+.care-paper .paper-patient p:first-child { font-size: var(--fs); font-weight: 650; }
 .care-paper :is(.paper-heading, .paper-closing) p { margin: 0; white-space: pre-wrap; }
 .care-paper .paper-closing { font-size: var(--fs-sm); }
 :is(.pharmacy-document, .care-paper) .draft-label { color: var(--warn-ink); background: var(--warn-bg); font-size: 1rem; }
