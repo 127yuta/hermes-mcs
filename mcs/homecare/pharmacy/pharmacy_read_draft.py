@@ -59,7 +59,7 @@ def _is_own(pharmacy, code):
 
 
 def receipt_codes(parsed) -> set:
-    """薬のマスターで引くコード: 種別がレセプト電算コードで 9 桁の数字のものだけ。材料は引かない。"""
+    """薬のマスターで引くコード: 種別がレセプト電算コードで 9 桁の数字のものだけ。材料（剤形 9）は引かない。"""
     return {drug["code"] for rx in parsed["prescriptions"] for block in rx["rps"]
             if (block["usage"] or {}).get("form") != "9"
             for drug in block["drugs"]
@@ -78,13 +78,16 @@ def _usage(block, form, mappings):
 
 
 def _drug(drug, form, known, excluded):
-    """コードが合う薬はマスターの名前にする。合わない薬は空欄にし、読んだ表示は確かめる所にだけ出す。"""
+    """コードが合う薬はマスターの名前にする。合わない薬は空欄にし、読んだ表示は確かめる所にだけ出す。
+
+    材料（台帳の剤形 6）は材料のマスターと照合していないので、コードがあっても当てない。"""
     code = drug["code"] if drug["code_type"] == "receipt" else None
-    if form == "6" and code and re.fullmatch(r"[0-9]{9}", code):
-        return {"drug_name": drug["name"], "code_system": "mhlw_material", "drug_code": code}, None, "material"
+    blank = {"drug_name": "", "code_system": "", "drug_code": ""}
+    if form == "6":
+        return blank, None, "material"
     item = known.get(code) if code and code not in excluded else None
     if item is None:
-        return {"drug_name": "", "code_system": "", "drug_code": ""}, None, "drug"
+        return blank, None, "drug"
     line = {"drug_name": item["name"], "code_system": "mhlw_medicine", "drug_code": code,
             "selection_digest": products.selection_digest("mhlw_medicine", code, item)}
     return line, products.prescription_unit(code, item.get("unit")), None
@@ -105,15 +108,18 @@ def _draft(rx, known, excluded, mappings):
         entry, source = _usage(block, form, mappings)
         checks.append({"kind": "usage", "rp": number, "read": usage.get("name") or "", "source": source})
         quantity_field, quantity_unit = _QUANTITY.get(usage.get("form") or "", (None, None))
-        if quantity_field and (usage.get("quantity") is None or usage.get("unit") != quantity_unit):
+        quantity = usage.get("quantity")
+        if quantity_field and (quantity is None or usage.get("unit") != quantity_unit):
+            # 単位が日分・回分でない数は意味が分からないので入れない。
             checks.append({"kind": "quantity", "rp": number})
+            quantity = None
         for index, drug in enumerate(block["drugs"]):
             fields, unit, problem = _drug(drug, form, known, excluded)
             position = len(lines) + 1
             if problem:
                 checks.append({"kind": problem, "line": position, "read": drug["name"],
                                "code_type": drug["code_type"], "code": drug["code"] or ""})
-            if unit and unit != unicodedata.normalize("NFKC", drug["unit"]):
+            if unit and unicodedata.normalize("NFKC", unit) != unicodedata.normalize("NFKC", drug["unit"]):
                 checks.append({"kind": "unit", "line": position, "read": drug["unit"]})
             if unit:
                 units[str(position)] = unit
@@ -127,8 +133,8 @@ def _draft(rx, known, excluded, mappings):
                                         "edition": master.EDITION, "supplements": []},
                           "dosage": {"amount": drug["amount"] or "", "unit": drug["unit"], "potency": "",
                                      "standard_unit": "", "conversion": "", "portions": [], "single": ""},
-                          "days": usage.get("quantity") if quantity_field == "days" else None,
-                          "times": usage.get("quantity") if quantity_field == "times" else None,
+                          "days": quantity if quantity_field == "days" else None,
+                          "times": quantity if quantity_field == "times" else None,
                           "comment": comment})
     # 交付日はコードに無い（#1429）。調剤した日を仮に置き、人が確かめるまで保存させない。
     record = {"issued_on": rx["dispensed_on"], "prescription_kind": "",

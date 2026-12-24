@@ -125,11 +125,13 @@ def test_receipt_codes_lists_only_nine_digit_receipt_codes_of_non_materials():
     assert draft.receipt_codes(parsed(lines)) == {"690000001"}
 
 
-def test_a_material_keeps_its_code_and_read_name_for_confirmation():
-    item = one(simple(["201,1,合成材料,60,本,2,790000001,1,,,", "301,1,,1,調剤,9,1,,1"]))
+def test_a_material_is_left_blank_with_its_read_name_and_code_for_a_person():
+    item = one(simple(["201,1,合成材料,60,本,2,690000001,1,,,", "301,1,,1,調剤,9,1,,1"]))
     [line] = item["record"]["lines"]
-    assert (line["code_system"], line["drug_code"], line["drug_name"]) == ("mhlw_material", "790000001", "合成材料")
-    assert line["direction"]["form"] == "6" and "material" in kinds(item)
+    assert (line["code_system"], line["drug_code"], line["drug_name"]) == ("", "", "")
+    assert line["direction"]["form"] == "6"
+    [check] = [check for check in item["checks"] if check["kind"] == "material"]
+    assert (check["read"], check["code"]) == ("合成材料", "690000001") and "drug" not in kinds(item)
 
 
 def test_the_official_usage_applies_only_on_an_exact_name_matching_the_form():
@@ -183,6 +185,7 @@ def test_decoction_forms_are_left_for_a_person(form):
 def test_a_quantity_in_another_unit_is_flagged():
     item = one(simple(["201,1,合成薬A錠5mg,2,錠,2,690000001,1,,,", "301,1,合成用法,14,回分,1,1,,1"]))
     assert "quantity" in kinds(item)
+    assert (item["record"]["lines"][0]["days"], item["record"]["lines"][0]["times"]) == (None, None)
 
 
 def test_the_issue_date_is_the_dispensing_date_until_a_person_confirms_it():
