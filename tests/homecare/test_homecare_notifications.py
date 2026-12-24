@@ -393,13 +393,31 @@ def test_notifications_poll_etag_304_and_invalidation(tmp_path):
     # New message changes unread_total and latest_id -> 200 OK with updated ETag or new_items
     conn = homecare_store.connect(db_path, REGISTRY.modules)
     try:
-        homecare_messages.create(conn, {"channel": "general", "body": "新着テスト"}, actor=s1)
+        older = homecare_messages.create(conn, {"channel": "general", "body": "新着テスト"}, actor=s1)
     finally:
         conn.close()
 
     third = call_poll(f"actor={s2}&after_id=0", if_none_match=etag)
     assert third["code"] == 200
     assert json.loads(json.dumps(third["body"]))["unread_total"] == 1
+
+    # An older, read notice disappears without advancing the cursor or changing unread counts.
+    conn = homecare_store.connect(db_path, REGISTRY.modules)
+    try:
+        homecare_notifications.mark_read(conn, [third["body"]["latest_id"]], actor=s2)
+        homecare_messages.create(conn, {"body": "合成の別通知"}, actor=s1)
+        cursor = homecare_notifications.listing(conn, actor=s2)["latest_id"]
+        query = f"actor={s2}&after_id={cursor}"
+        before = call_poll(query)
+        homecare_messages.archive(conn, older["message_id"], actor=s1, version=older["version"])
+        after = call_poll(query, if_none_match=before["headers"]["ETag"])
+        assert after["code"] == 200 and after["body"]["new_items"] == []
+        assert before["body"]["unread_total"] == after["body"]["unread_total"] == 1
+        assert after["body"]["latest_id"] == cursor
+        assert after["body"]["dismissal_revision"] != before["body"]["dismissal_revision"]
+        assert call_poll(query, if_none_match=after["headers"]["ETag"])["code"] == 304
+    finally:
+        conn.close()
 
 
 def test_poll_first_notification_from_zero_and_scoped_mark_all_read(db):
@@ -546,12 +564,15 @@ def test_archive_message_dismisses_unread_notifications(db):
     assert homecare_notifications.unread_counts(db, actor=s3)["total"] == 1
     # s3 reads it before archive
     s3_id = homecare_notifications.listing(db, actor=s3)["items"][0]["notification_id"]
-    homecare_notifications.mark_read(db, [s3_id], actor=s3)
+    read_at = homecare_notifications.mark_read(db, [s3_id], actor=s3)["read_at"]
 
     homecare_messages.archive(db, msg["message_id"], actor=s1, version=msg["version"])
-    # Unread notification for s2 is dismissed; already-read notification for s3 stays listed
+    # Both previews leave the inbox. Keep the read receipt and never mark s2 as read.
     assert homecare_notifications.listing(db, actor=s2)["items"] == []
-    assert [i["notification_id"] for i in homecare_notifications.listing(db, actor=s3)["items"]] == [s3_id]
+    assert homecare_notifications.listing(db, actor=s3)["items"] == []
+    assert dict(db.execute("SELECT recipient_staff_id, read_at FROM staff_notifications "
+                           "WHERE dismissed_at IS NOT NULL")) == {s2: None, s3: read_at}
+    assert db.execute("SELECT read_at FROM staff_notifications WHERE notification_id=?", (s3_id,)).fetchone()[0] == read_at
 
 
 def test_snooze_reemit_window_and_ack(db):
@@ -700,6 +721,70 @@ def test_snooze_ack_generation_token_binds_exactly(db):
     for bad in ({str(nid): "x"}, {"not-a-number": generation}, {str(nid): -3.0}, [generation], {str(nid + 99): generation}):
         with pytest.raises(homecare_records.InvalidFields):
             _saved(homecare_notifications.ack_snoozes_tx, db, [nid], actor=s2, now=due_at + 3.0, generations=bad)
+
+
+def test_read_reply_previews_leave_no_gaps_in_inbox_or_stale_bookmark_counts(db):
+    me, author, other, _ = _setup_tenant(db)
+    root = homecare_messages.create(db, {"body": "合成の親"}, actor=me)["message_id"]
+    homecare_messages.create(db, {"parent_id": root, "body": "合成の残す返信"}, actor=author)
+    kept = homecare_notifications.listing(db, actor=me)["latest_id"]
+    reply = homecare_messages.create(db, {"parent_id": root, "body": "合成の取下対象"}, actor=author)
+    edited = homecare_messages.update(db, reply["message_id"], {
+        "version": reply["version"], "body": "@全員 合成の取下対象の追記"}, actor=author)
+    inbox = homecare_notifications.listing(db, actor=me, query="取下対象")
+    edit, original = [item["notification_id"] for item in inbox["items"]]
+    homecare_notifications.mark_read(db, [edit, original], actor=me)
+    _saved(homecare_notifications.toggle_bookmark_tx, db, "notification", edit, actor=me)
+    assert homecare_notifications.listing(db, actor=me)["bookmarked_total"] == 1
+    homecare_messages.archive(db, reply["message_id"], actor=author, version=edited["version"])
+    assert db.execute("SELECT count(*) FROM staff_notifications WHERE notification_id IN (?,?) "
+                      "AND dismissed_at IS NOT NULL", (edit, original)).fetchone()[0] == 2
+    # Existing ledgers can still have undismissed read previews from older releases.
+    db.execute("UPDATE staff_notifications SET dismissed_at=NULL WHERE notification_id IN (?,?)", (edit, original))
+
+    page = homecare_notifications.listing(db, actor=me, limit=1)
+    assert [item["notification_id"] for item in page["items"]] == [kept]
+    assert page["latest_id"] == kept and page["next_before"] is None
+    assert page["bookmarked_total"] == 0 and page["unread_total"] == 1
+    assert not homecare_notifications.listing(db, actor=me, query="取下対象")["items"]
+    assert not homecare_notifications.listing(db, actor=me, bookmarked_only=True)["items"]
+    assert not homecare_notifications.poll(db, actor=me, after_id=kept)["new_items"]
+    assert not homecare_notifications.listing(db, actor=other, dismissed_only=True)["items"]
+    assert _saved(homecare_notifications.mark_unread_tx, db, [edit], actor=me)["updated"] == 0
+    with pytest.raises(ValueError, match="not_found"):
+        homecare_notifications.snooze(db, original, actor=me, minutes=5)
+    assert db.execute("SELECT count(*) FROM staff_notifications WHERE notification_id IN (?,?) "
+                      "AND read_at IS NOT NULL", (edit, original)).fetchone()[0] == 2
+    homecare_messages.archive(db, root, actor=me, version=1)
+    assert not homecare_notifications.listing(db, actor=me, dismissed_only=True)["items"]
+
+
+def test_poll_rechecks_released_snoozes_in_its_own_snapshot(db):
+    author, me, _, _ = _setup_tenant(db)
+    root = homecare_messages.create(db, {"body": "合成の再通知"}, actor=author)
+    nid = homecare_notifications.listing(db, actor=me)["latest_id"]
+    homecare_notifications.snooze(db, nid, actor=me, minutes=1, now=100)
+    due = homecare_notifications.release_due_snoozes(db, actor=me, now=161)
+
+    def delivered():
+        return homecare_notifications.poll(db, actor=me, now=161, after_id=nid, due_snoozes=due)["new_items"]
+
+    assert [item["notification_id"] for item in delivered()] == [nid]
+    homecare_messages.archive(db, root["message_id"], actor=author, version=root["version"])
+    assert not delivered()
+
+
+def test_former_direct_recipient_cannot_read_or_restore_hidden_previews(db):
+    sender, retained, revoked, _ = _setup_tenant(db)
+    root = homecare_messages.create(
+        db, {"channel": "direct", "body": "@合成職員B @合成職員C 合成の個別連絡"}, actor=sender)
+    nid = homecare_notifications.listing(db, actor=revoked)["latest_id"]
+    homecare_messages.update(db, root["message_id"], {
+        "body": "@合成職員B 共有先を更新", "version": root["version"]}, actor=sender)
+    assert not homecare_notifications.listing(db, actor=revoked, dismissed_only=True)["items"]
+    with pytest.raises(ValueError, match="not_found"):
+        homecare_notifications.undismiss(db, nid, actor=revoked)
+    assert homecare_notifications.listing(db, actor=retained)["items"]
 
 
 def test_undismiss_rejects_notifications_of_archived_messages(db):

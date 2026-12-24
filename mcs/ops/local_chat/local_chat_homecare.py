@@ -1380,7 +1380,7 @@ def handle(handler, method, route, query=None, body=None):
                 handler._send(200, result.data, result.mime, result.headers)
             elif method == "GET" and route == "notifications.poll" and not result.get("new_items"):
                 raw_tag = json.dumps([
-                    result.get("latest_id"), result.get("has_more_new"),
+                    result.get("latest_id"), result.get("has_more_new"), result.get("dismissal_revision"),
                     result.get("unread_total"), result.get("unread_urgent"),
                     result.get("snoozed_total"), result.get("bookmarked_total"),
                     sorted((result.get("unread_by_category") or {}).items()),

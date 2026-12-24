@@ -403,6 +403,35 @@ class SearchReadTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "bad_arguments"):
             page("&registered_at=2.2", route="counts")
 
+    def test_read_reply_and_edit_previews_follow_the_archived_source(self):
+        with closing(kit.connect(self.database)) as db:
+            root = homecare_messages.create(db, {"body": "架空の連絡先頭"}, actor=self.actor)["message_id"]
+            sibling = homecare_messages.create(db, {"parent_id": root, "body": "架空の別返信"}, actor=self.other)
+            reply = homecare_messages.create(db, {"parent_id": root, "body": "架空の取下前本文"}, actor=self.other)
+            edited = homecare_messages.update(db, reply["message_id"], {
+                "version": reply["version"], "body": "@全員 架空の取下後追記"}, actor=self.other)
+
+            def notices(term):
+                return [item["notification_id"] for item in self.read(term, "group=notifications")["items"]]
+
+            original, = notices("取下前本文")
+            edit, = notices("取下後追記")
+            self.assertNotEqual(original, edit)
+            homecare_notifications.mark_read(db, [original, edit], actor=self.actor)
+            self.assertEqual(notices("取下前本文"), [original])
+            self.assertEqual(notices("取下後追記"), [edit])
+            homecare_messages.archive(db, reply["message_id"], actor=self.other, version=edited["version"])
+            # Before this fix the archive left both read rows in the live inbox.
+            db.execute("UPDATE staff_notifications SET dismissed_at=NULL WHERE notification_id IN (?,?)",
+                       (original, edit))
+            self.assertEqual(notices("取下前本文"), [])
+            self.assertEqual(notices("取下後追記"), [])
+            self.assertEqual(self.read("架空の取下")["items"], [])
+            self.assertEqual(len(notices("架空の別返信")), 1)
+            self.assertEqual(self.read("架空の別返信", "group=messages")["items"][0]["root_id"], root)
+            homecare_messages.archive(db, root, actor=self.actor, version=1)
+            self.assertEqual(notices(sibling["body"]), [])
+
     def test_scope_actor_and_channel_are_all_required(self):
         thread = self.read("返信", "group=messages")["items"]
         self.assertEqual([item["root_id"] for item in thread], [self.thread])

@@ -79,6 +79,7 @@ const notifState = {
   initialized: false,
   latestId: 0,
   listLatestId: 0,
+  dismissalRevision: "",
   pollEtag: "",
   unreadTotal: 0,
   unreadUrgent: 0,
@@ -677,7 +678,7 @@ function bindActivityWatchers() {
 }
 
 function applyPollSummary(actor, data, {preserveDeliveryCursor = false} = {}) {
-  const {unreadTotal, unreadUrgent, snoozedTotal, bookmarkedTotal} = notifState;
+  const {unreadTotal, unreadUrgent, snoozedTotal, bookmarkedTotal, dismissalRevision} = notifState;
   notifState.actor = actor;
   notifState.initialized = true;
   const reportedLatest = Number(data.latest_id || 0);
@@ -689,12 +690,14 @@ function applyPollSummary(actor, data, {preserveDeliveryCursor = false} = {}) {
   notifState.unreadUrgent = Number(data.unread_urgent || 0);
   notifState.snoozedTotal = Number(data.snoozed_total || 0);
   notifState.bookmarkedTotal = Number(data.bookmarked_total || 0);
+  notifState.dismissalRevision = data.dismissal_revision || "";
   notifState.byCategory = data.unread_by_category || {};
   notifState.onDuty = Boolean(data.on_duty);
   notifState.quietActive = Boolean(data.quiet_active);
   notifState.browserNotify = Boolean(data.browser_notify);
   updateBellBadge();
-  return unreadTotal !== notifState.unreadTotal || unreadUrgent !== notifState.unreadUrgent ||
+  return dismissalRevision !== notifState.dismissalRevision ||
+    unreadTotal !== notifState.unreadTotal || unreadUrgent !== notifState.unreadUrgent ||
     snoozedTotal !== notifState.snoozedTotal || bookmarkedTotal !== notifState.bookmarkedTotal;
 }
 
@@ -762,7 +765,7 @@ async function pollNotifications({force = false, bgBadge = false} = {}) {
     }
     const nextLatest = Number(data.latest_id || 0);
     if (nextLatest !== prevAfterId) notifState.pollEtag = "";
-    const countsChanged = applyPollSummary(actor, data, {preserveDeliveryCursor: bgBadgeOnly});
+    const inboxChanged = applyPollSummary(actor, data, {preserveDeliveryCursor: bgBadgeOnly});
     const incoming = bgBadgeOnly ? [] : (Array.isArray(data.new_items) ? data.new_items : []);
     // Always surface due snooze reminders even on initial load; suppress only historical non-snooze backlog.
     const alertItems = wasInit ? incoming : incoming.filter(item => item.snoozed_due);
@@ -775,6 +778,7 @@ async function pollNotifications({force = false, bgBadge = false} = {}) {
         hasNewAlerts: alertItems.length > 0,
         summary: {
           latest_id: notifState.latestId,
+          dismissal_revision: notifState.dismissalRevision,
           unread_total: notifState.unreadTotal,
           unread_urgent: notifState.unreadUrgent,
           snoozed_total: notifState.snoozedTotal,
@@ -810,7 +814,7 @@ async function pollNotifications({force = false, bgBadge = false} = {}) {
       for (const item of regularAlerts.slice(0, 3)) showBrowserNotification(item);
       if (regularAlerts.length > 3) showAggregateBrowserNotification(regularAlerts.length - 3);
       refreshVisibleNotifViews();
-    } else if (wasInit && countsChanged) {
+    } else if (wasInit && inboxChanged) {
       refreshVisibleNotifViews();
     }
     if (!bgBadgeOnly && data.has_more_new && (!document.hidden || canDeliverBackgroundOsAlert())) {
@@ -848,6 +852,7 @@ function startNotificationCenter() {
   }
   if (!notifEnabled() || notifState.actor !== hc.actor) {
     $("notif-toasts")?.replaceChildren();
+    notifState.dismissalRevision = "";
     if (typeof collabState !== "undefined") {
       collabState.notifItems = [];
       collabState.notifNextBefore = null;
@@ -910,8 +915,8 @@ function startNotificationCenter() {
           if (Boolean(data.isInitial) && wasInitialized) {
             // Another newly opened tab performed an initial baseline poll without delivering backlog alerts;
             // keep this tab's delivery cursor intact, refresh views if counts or alerts changed, and poll unseen IDs.
-            const countsChanged = applyPollSummary(hc.actor, data.summary, {preserveDeliveryCursor: true});
-            if (Boolean(data.hasNewAlerts) || countsChanged) {
+            const inboxChanged = applyPollSummary(hc.actor, data.summary, {preserveDeliveryCursor: true});
+            if (Boolean(data.hasNewAlerts) || inboxChanged) {
               refreshVisibleNotifViews();
             }
             if (nextLatest > prevLatest) {
@@ -920,8 +925,8 @@ function startNotificationCenter() {
             }
             return;
           }
-          const countsChanged = applyPollSummary(hc.actor, data.summary);
-          if (Boolean(data.hasNewAlerts) || (wasInitialized && (countsChanged || nextLatest > prevLatest))) {
+          const inboxChanged = applyPollSummary(hc.actor, data.summary);
+          if (Boolean(data.hasNewAlerts) || (wasInitialized && (inboxChanged || nextLatest > prevLatest))) {
             refreshVisibleNotifViews();
           }
           scheduleNextNotifPoll();

@@ -2003,6 +2003,9 @@ async function checkTenantCollabAndNotifications() {
         assert.equal(apply(1, {...summary, unread_urgent: 1}), true);
         assert.equal(apply(1, {...summary, unread_urgent: 1, bookmarked_total: 1}), true);
         assert.equal(apply(1, {...summary, unread_urgent: 1, bookmarked_total: 1}), false);
+        const withdrawn = {...summary, unread_urgent: 1, bookmarked_total: 1, dismissal_revision: "withdrawn"};
+        assert.equal(apply(1, withdrawn), true, "withdrawal refreshes the inbox even with unchanged counts and latest ID");
+        assert.equal(apply(1, withdrawn), false, "unchanged withdrawal state does not reload the inbox");
         Object.assign(run("notifState"), saved);
         run("updateBellBadge()");
       }

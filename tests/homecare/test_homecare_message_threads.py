@@ -555,6 +555,7 @@ def test_inconsistent_reply_is_hidden_in_every_thread_reference(db, mismatch):
             _saved(homecare_notifications.toggle_bookmark_tx, db, "message", child, actor=actor)
         hidden = homecare_tasks.detail(db, task["task_id"], actor=actor)
         assert hidden["source_message_id"] is None and hidden["source_message_label"] is None
+    assert not homecare_notifications.listing(db, actor=author, query="合成返信")["items"]
     assert not homecare_messages.listing(db, actor=author, only_mentions=True)["items"]
     if mismatch != "cycle":
         thread = homecare_messages.detail(db, parent, actor=author)

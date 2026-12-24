@@ -245,19 +245,15 @@ class LedgerSearch:
                                   author=row["author"])
 
     def inbox(self):
-        visible, args = notifications.project_scope_sql(self.db, "n.project_id", self.allowed)
+        visible, args = notifications.notification_scope_sql(
+            self.db, self.actor, self.allowed, alias="n", require_thread=True)
         selected, values = self._selected("n")
-        # Do not resurrect withdrawn messages, even through an older notification's preview.
-        thread, thread_args = notifications.visible_threads_sql(self.db, self.actor, self.allowed)
         rows = self.rows(
             "SELECT n.notification_id, n.title, n.summary, n.created_at, n.patient_id, n.project_id, "
             "n.entity_type, n.entity_id, n.mcs_message_id, p.name AS patient_name, p.kana "
             "FROM staff_notifications n LEFT JOIN patients p ON p.patient_id=n.patient_id "
             f"WHERE n.recipient_staff_id=? AND n.dismissed_at IS NULL AND {visible} {selected} "
-            "AND (n.entity_type!='tenant_message' OR EXISTS (SELECT 1 FROM tenant_messages m "
-            "WHERE m.message_id=n.entity_id AND m.patient_id IS n.patient_id AND m.project_id IS n.project_id "
-            f"AND {thread})) ORDER BY n.notification_id DESC",
-            (self.actor, *args, *values, *thread_args))
+            "ORDER BY n.notification_id DESC", (self.actor, *args, *values))
         for row in rows:
             target = row["entity_type"]
             link = {}
