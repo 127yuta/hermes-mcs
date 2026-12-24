@@ -17,8 +17,9 @@ async function checkDispensingBoard() {
     shell.heading = () => {};
     sandbox.hcScreen = () => () => true;
     sandbox.hcMain = node => root.replaceChildren(node);
+    const today = run("siteToday()");
     const row = {order_id: 8, prescription_id: 23, patient_id: 17, patient_name: "合成 花子", issued_on: "2026-11-20", kind: "regular",
-      current_digest: "synthetic", priority: "normal", status: "open", step: "input", version: 1, events: [], workers: [1]};
+      current_digest: "synthetic", priority: "urgent", due_on: today, status: "open", step: "input", version: 1, events: [], workers: [1]};
     sandbox.api = async (route, params) => {
       reads.push([route, {...params}]);
       if (route.endsWith(".board")) return {items: [{...row}]};
@@ -36,14 +37,19 @@ async function checkDispensingBoard() {
     const select = find(root, node => node.tagName === "select");
     select.value = "input"; select.onchange(); await settle();
     assert.equal(reads.at(-1)[1].step, "input");
-    const open = () => find(root, node => node.tagName === "button" && node.textContent.includes("合成 花子"));
-    open().click(); await settle();
+    const open = () => find(root, node => node.tagName === "button" && content(node).includes("合成 花子"));
+    const first = open();
+    assert.match(content(first), /至急/);
+    assert.match(content(first), /配達 .*今日/s);
+    assert.equal(first.getAttribute("aria-current"), null);
+    first.click(); await settle();
+    assert.equal(first.getAttribute("aria-current"), "true");
     const done = button(root, "完了");
     assert.equal(done.type, "button");
     done.focus(); done.click(); await settle();
     assert.equal(posts[0][0], "pharmacy/dispensing.step");
     assert.deepEqual({...posts[0][1]}, {id: 8, expected_version: 1, expected_digest: "synthetic", step: "input", action: "done"});
-    assert.match(document.activeElement.textContent, /一包化/);
+    assert.match(content(document.activeElement), /一包化/);
     assert.ok(button(root, "一包化なし・対象外"));
     const schedule = find(root, node => node.tagName === "details" && content(node).includes("関連訪問と配達予定を変更"));
     schedule.open = true;
@@ -59,8 +65,17 @@ async function checkDispensingBoard() {
     assert.equal(posts[1][0], "pharmacy/dispensing.schedule");
     assert.equal(posts[1][1].episode_id, 42);
     assert.equal(posts[1][1].due_on, "2026-11-22");
-    row.step = "audit"; select.value = "audit"; select.onchange(); await settle();
+    // The list was rebuilt after each save, so closing returns to the same order in the new list.
+    first.isConnected = false;  // the synthetic DOM keeps replaced nodes connected
+    button(root, "一覧に戻る").click();
+    assert.notEqual(open(), first);
+    assert.equal(document.activeElement, open());
+    assert.equal(open().getAttribute("aria-current"), null);
+    Object.assign(row, {step: "audit", priority: "normal", due_on: run("shiftDay")(today, -1)});
+    select.value = "audit"; select.onchange(); await settle();
     const card = open();
+    assert.match(content(card), /予定日を過ぎています/);
+    assert.doesNotMatch(content(card), /至急|今日/);
     card.click(); await settle();
     assert.equal(findAll(root, node => node.tagName === "legend").length, 5);
     assert.match(content(root), /薬袋・ラベル/);
