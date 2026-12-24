@@ -299,12 +299,13 @@ def sweep(ledger, cfg, limit=100, now=None, deadline=None, *, observation=None) 
                            (now, card["card_id"]))
         # watchdog: live renders whose spec never published (or whose
         # file vanished) get their stored bytes republished
+        queued = {spec["delivery_id"] for spec in specs}
         specs.extend(
             json.loads(r["spec_json"])
             for r in db.execute(
                 "SELECT delivery_id,spec_json FROM notification_renders "
                 "WHERE state='queued' AND spec_published=0").fetchall()
-            if r["spec_json"])
+            if r["spec_json"] and r["delivery_id"] not in queued)
         if specs:
             mark_snapshot_dirty(db)
     if observation is not None:
