@@ -7,10 +7,12 @@ import json
 import attachment_ocr
 import attachment_extraction
 import attachment_feedback
+from attachment_inference_deferral import PageDefer
 import extract_llm
 import extract_quality
 import extract_validation
 import inference_version
+import local_llm
 from mcs_util import loads_dict, payload_hash, valid_hash
 from stats_math import finite_number
 
@@ -65,8 +67,12 @@ def _identity(source, cfg):
         'model': attachment_extraction.local_model(cfg)}
 
 
-def _repair_basis(source, cfg):
-    return payload_hash([_identity(source, cfg), source['_feedback_revision']])
+def _repair_basis(source, cfg, *, rejected=False):
+    parts = [_identity(source, cfg), source['_feedback_revision']]
+    if rejected:
+        # A different server with the same model name may accept the page. Never store its URL.
+        parts.append(local_llm.resolve(cfg)[0])
+    return payload_hash(parts)
 
 
 def _repair_rows(db, source):
@@ -83,7 +89,8 @@ def _repair_rows(db, source):
 def _retry_requested(rows, retry_failed_before):
     """The operator asked for failed work again after the newest record was written."""
     return (retry_failed_before is not None and bool(rows) and finite_number(rows[0][0])
-            and rows[0][0] < retry_failed_before)
+            and rows[0][0] < retry_failed_before
+            and (loads_dict(rows[0][1]) or {}).get('retry_open') is not True)
 
 
 def _saved_after(db, source, cfg, artifact_id):
@@ -97,19 +104,22 @@ def _saved_after(db, source, cfg, artifact_id):
 
 
 def repair_paused(db, source, cfg, *, retry_failed_before=None):
-    """Pause when the last three recorded visits left the same finished, unresolved result for this exact page.
+    """Pause after a rejected whole page or three visits with the same unresolved outcome.
 
     A replay saves no checkpoint, so a newer one is an unfinished retry: the page stays open until it ends."""
     rows = _repair_rows(db, source)
-    if len(rows) != REPAIR_LIMIT or not all(finite_number(row[0]) and row[0] >= 0 for row in rows):
-        return False
-    if _retry_requested(rows, retry_failed_before):
+    if not rows or _retry_requested(rows, retry_failed_before):
         return False
     record = loads_dict(rows[0][1])
-    return (record is not None and valid_hash(record.get('outcome'))
-            and record.get('basis') == _repair_basis(source, cfg)
-            and all(row[1] == rows[0][1] for row in rows[1:])
-            and not _saved_after(db, source, cfg, rows[0][2]))
+    if (not record or record.get('basis') != _repair_basis(source, cfg, rejected=record.get('rejected_pair') is True)
+            or not finite_number(rows[0][0]) or rows[0][0] < 0):
+        return False
+    rejected = record.get('rejected_pair') is True and set(record) == {'basis', 'rejected_pair'}
+    repeated = (len(rows) == REPAIR_LIMIT and valid_hash(record.get('outcome'))
+                and all(finite_number(row[0]) and row[0] >= 0 and row[1] == rows[0][1] for row in rows[1:]))
+    if not (rejected or repeated):
+        return False
+    return not _saved_after(db, source, cfg, rows[0][2])
 
 
 def replayed(meta):
@@ -119,25 +129,43 @@ def replayed(meta):
             and all(isinstance(entry, dict) and entry.get('state') in _finished for entry in chunks.values()))
 
 
-def record_unresolved(ledger, source, cfg, document, meta, *, write):
-    """Record a visit that ended with every unresolved chunk finished, whether or not it sent a repair.
+def _record_visit_tx(ledger, source, record):
+    ledger.artifact_add_tx(REPAIR_KIND, json.dumps(record), project_id=source['project_id'],
+                           message_id=source['parent_message_id'], meta={'source_key': source['source_key']})
 
-    Only fingerprints are kept. Interrupted, unknown and paid calls never count."""
-    proof = meta.get('_provider_evidence')
-    if (not isinstance(proof, dict) or proof.get('complete') is not True or proof.get('providers') != ['local']
-            or meta.get('_quality_hold')
-            or not extract_llm._response_has_required_fields(document)):
+
+def record_unresolved(ledger, source, cfg, document, meta, *, write):
+    """Record a completed local rejection or a visit with every unresolved chunk finished.
+
+    No answer text is kept. Interrupted, unknown and paid calls never count."""
+    if meta.get('_quality_hold'):
         return False
-    if not extract_quality.completeness_repair_exhausted(
-            {inference_version.VERSION_KEY: inference_version.CURRENT_VERSION, 'integrity': meta}):
-        return False
-    record = {'basis': _repair_basis(source, cfg),
-              'outcome': payload_hash([document, meta['completeness']])}
+    if document is None:
+        rejected = meta.get('_local_rejected_pair')
+        if (rejected not in ('page', 'piece') or meta.get('failure_reason') != 'validation'
+                or meta.get('_failed_reservations') != []):
+            return False
+        record = {'basis': _repair_basis(source, cfg, rejected=True), 'rejected_pair': True}
+        if rejected == 'piece':
+            # A single chunk cannot speak for the page. Keep siblings and let this chunk
+            # retry until the same position reaches the existing per-page limit.
+            if not isinstance(meta.get('failed_chunk'), str) or not meta['failed_chunk']:
+                return False
+            record['outcome'] = payload_hash(['rejected_piece', meta['failed_chunk']])
+    else:
+        proof = meta.get('_provider_evidence')
+        if (not isinstance(proof, dict) or proof.get('complete') is not True or proof.get('providers') != ['local']
+                or not extract_llm._response_has_required_fields(document)):
+            return False
+        if not extract_quality.completeness_repair_exhausted(
+                {inference_version.VERSION_KEY: inference_version.CURRENT_VERSION, 'integrity': meta}):
+            return False
+        record = {'basis': _repair_basis(source, cfg),
+                  'outcome': payload_hash([document, meta['completeness']])}
 
     def save():
         with ledger.db:
-            ledger.artifact_add_tx(REPAIR_KIND, json.dumps(record), project_id=source['project_id'],
-                message_id=source['parent_message_id'], meta={'source_key': source['source_key']})
+            _record_visit_tx(ledger, source, record)
         return True
 
     return write(save)
@@ -175,8 +203,11 @@ def local_checkpoints(ledger, source, cfg, *, write, retry_failed_before=None):
         if anchor is None:
             anchor = (row[1], loads_dict(row[2]) or {})
         records[key], saved_at[key] = raw, row[3]
-    reopen = (retry_failed_before is not None
-              and _retry_requested(_repair_rows(ledger.db, source), retry_failed_before))
+    visits = _repair_rows(ledger.db, source) if retry_failed_before is not None else []
+    reopen = _retry_requested(visits, retry_failed_before)
+    last = (loads_dict(visits[0][1]) or {}) if reopen else {}
+    reopen_rejection = (last.get('rejected_pair') is True
+                        and last.get('basis') == _repair_basis(source, cfg, rejected=True))
     splits, chunks, reopened = {}, {}, {}
     for key in sorted(records, key=lambda k: (str(k).count(':'), str(k))):
         raw = records[key]
@@ -212,16 +243,26 @@ def local_checkpoints(ledger, source, cfg, *, write, retry_failed_before=None):
         pos = hint.get('next') if hint.get('basis') == basis else None
         preferred['local_repair_first'] = pending[pos if type(pos) is int and 0 <= pos < len(pending) else 0]
 
-    def append(raws):
+    def append(raws, *, restarting=False):
         with ledger.db:
             for raw in raws:
                 ledger.artifact_add_tx(KIND, json.dumps(raw, ensure_ascii=False),
                     project_id=source['project_id'], message_id=source['parent_message_id'],
                     model=identity['model'],
                     meta={'source_key': source['source_key'], 'binding': payload_hash(identity)})
+            if restarting:
+                # A rejected chunk has no candidate to mark pending. Persist the operator's
+                # retry before dispatch, so a timeout cannot reinstate the old pause.
+                marker = {'basis': last['basis'], 'retry_open': True}
+                _record_visit_tx(ledger, source, marker)
+                latest = _repair_rows(ledger.db, source)
+                if not latest or latest[0][2] <= visits[0][2] or loads_dict(latest[0][1]) != marker:
+                    raise PageDefer('checkpoint_invalid', 'save_deferred')
         return True
 
-    if reopened and write(lambda: append(reopened.values())):
+    if reopened or reopen_rejection:
+        if not write(lambda: append(reopened.values(), restarting=reopen_rejection)):
+            raise PageDefer('checkpoint_invalid', 'save_deferred')
         records.update(reopened)
 
     def advance(key):
