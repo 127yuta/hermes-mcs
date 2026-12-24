@@ -160,6 +160,19 @@ def test_a_refused_context_keeps_its_own_code_and_writes_nothing(world):
     assert count(db) == 0
 
 
+def test_a_save_by_someone_who_is_not_active_staff_is_refused_like_any_ledger_write(world):
+    """人の保存は、台帳のほかの書込みと同じ符号（actor_required）で拒む。開くときと生成の unknown_actor とは別の符号。"""
+    db, actor, pid = world
+    draft = open_draft(db, actor, pid)
+    with pytest.raises(ValueError, match="actor_required") as refused:
+        save(db, 9999, draft, {"memo": "合成"})
+    assert not isinstance(refused.value, ContractError)
+    db.execute("UPDATE staff SET active=0 WHERE staff_id=?", (actor,))
+    with pytest.raises(ValueError, match="actor_required"):
+        save(db, actor, draft, {"memo": "合成"})
+    assert documents.get(db, REGISTRY, draft["document_id"])["values"] == {}
+
+
 def test_a_recipient_is_taken_only_as_the_kind_declares(world):
     db, actor, pid = world
     physician, nurse = new_recipient(db, actor, pid, "physician"), new_recipient(db, actor, pid, "nursing")
