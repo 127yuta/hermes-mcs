@@ -8,7 +8,9 @@ import sqlite3
 
 import clinical_scope
 from clinical_values import patient_item_scope
-from extraction_predicates import FACT_KINDS_SQL, current_fact_pred, json_or_null
+from extraction_predicates import (
+    FACT_KINDS_SQL, current_extract_pred, current_fact_pred, json_or_null,
+)
 from medication_queries import (
     CHANGE_ACTIONS, ITEM_CONFIRMED_SQL, JSON_OBJECT_SQL,
     iter_period_ends, med_capability_evidence, med_is_patient_current,
@@ -32,7 +34,15 @@ REQ_ACTIONABLE_SQL = (f"COALESCE(json_extract({JSON_OBJECT_SQL},'$.kind'),'') "
                       "<> 'self_plan'")
 
 
-def _request_rows(db, since, *, fields, where, params, until=None):
+def _pid_filter(project_ids, col="m.project_id"):
+    """SQL AND-predicate and bindings scoping a query to ``project_ids``."""
+    if project_ids is None:
+        return "", ()
+    marks = ",".join("?" for _ in project_ids)
+    return f" AND {col} IN ({marks})", tuple(project_ids)
+
+
+def _request_rows(db, since, *, fields, where, params, until=None, project_ids=None):
     """Stream current, confirmed requests in message order from a single statement.
 
     Requests of one message follow the artifact id, then their stored position:
@@ -42,12 +52,14 @@ def _request_rows(db, since, *, fields, where, params, until=None):
     """
     cutoff = "" if until is None else "AND m.posted_at_ts <= ?"
     window = (since,) if until is None else (since, until)
+    pid_sql, pid_params = _pid_filter(project_ids, "m.project_id")
     return db.execute(
         f"""SELECT m.project_id, m.message_id, m.posted_at_ts, {fields}
             {FACTS_BY_MESSAGE_SQL}
             CROSS JOIN json_each({json_or_null('a.content')},'$.requests') je
             WHERE a.kind IN ({FACT_KINDS_SQL})
               {current_fact_pred()}
+              {pid_sql}
               AND m.posted_at_ts IS NOT NULL
               AND m.posted_at_ts >= ?
               {cutoff}
@@ -56,18 +68,21 @@ def _request_rows(db, since, *, fields, where, params, until=None):
               AND {REQ_ACTIONABLE_SQL}
               AND ({where})
             ORDER BY m.project_id, m.message_id, a.artifact_id, je.key""",
-        (*window, *params))
+        (*pid_params, *window, *params))
 
 
-def _patient_fact_keys(db, key, horizon):
+def _patient_fact_keys(db, key, horizon, project_ids=None):
     """Source-bound item identities for SQL detectors, before latest-episode grouping."""
+    pid_sql, pid_params = _pid_filter(project_ids, "m.project_id")
     valid = []
     for aid, index, raw, body, name in db.execute(
             f"SELECT a.artifact_id,je.key,je.value,m.body_text,p.patient_name "
             f"{FACTS_BY_MESSAGE_SQL} "
             f"CROSS JOIN json_each({json_or_null('a.content')},?) je "
             f"WHERE a.kind IN ({FACT_KINDS_SQL}) {current_fact_pred()} "
-            "AND m.posted_at_ts>=? AND je.type='object'", ("$." + key, horizon)):
+            f"{pid_sql} "
+            "AND m.posted_at_ts>=? AND je.type='object'",
+            ("$." + key, *pid_params, horizon)):
         item = json.loads(raw)
         if patient_item_scope(item, body, patient_name=name, surface=item.get("name")) == "patient":
             valid.append(f"{aid}:{index}")
@@ -76,17 +91,19 @@ def _patient_fact_keys(db, key, horizon):
 
 def _patient_med_source(reads, horizon):
     """FROM/WHERE and bindings for named medication items tied to the patient's text."""
+    pid_sql, pid_params = _pid_filter(reads.project_ids, "m.project_id")
     return (f"""{FACTS_BY_MESSAGE_SQL}
             CROSS JOIN json_each({json_or_null('a.content')},'$.meds') je
             WHERE a.kind IN ({FACT_KINDS_SQL})
               {current_fact_pred()}
+              {pid_sql}
               AND (a.artifact_id || ':' || je.key) IN (SELECT value FROM json_each(?))
               AND m.posted_at_ts IS NOT NULL
               AND m.posted_at_ts >= ?
               AND COALESCE(p.is_archived,0)=0
               AND json_type({JSON_OBJECT_SQL},'$.name')='text'
               AND TRIM(json_extract({JSON_OBJECT_SQL},'$.name'))!=''""",
-            (reads.med_keys(horizon), horizon))
+            (*pid_params, reads.med_keys(horizon), horizon))
 
 
 def _member_sql(col):
@@ -256,11 +273,31 @@ def _patient_change_message(db, pid, mid):
 
 
 
-def _patient_period_ends(db):
+def _scoped_period_artifacts(db, project_ids):
+    """Current extract_v1 med_periods artifacts scoped to ``project_ids``."""
+    marks = ",".join("?" for _ in project_ids)
+    return db.execute(
+        "SELECT m.project_id, m.message_id, a.content "
+        "FROM messages m CROSS JOIN artifacts a ON a.message_id=m.message_id "
+        f"WHERE m.project_id IN ({marks}) AND a.kind='extract_v1'"
+        f"{current_extract_pred(error_check=False)} "
+        f"AND json_array_length({json_or_null('a.content')},"
+        "'$.med_periods')>0",
+        tuple(project_ids))
+
+
+def _patient_period_ends(db, project_ids=None):
     """(pid, mid, period, end date) of the patient's own period expressions in
     unarchived rooms, in the order med_period_artifacts returns them."""
     archived = _archived_pids(db)
-    for pid, mid, content in med_period_artifacts(db):
+    if project_ids is not None:
+        active = tuple(pid for pid in project_ids if pid not in archived)
+        if not active:
+            return
+        rows = _scoped_period_artifacts(db, active)
+    else:
+        rows = med_period_artifacts(db)
+    for pid, mid, content in rows:
         if pid in archived:
             continue
         for p, end_d in iter_period_ends(content):
@@ -277,8 +314,10 @@ class SharedReads:
     share reads across one; the detectors never write. Callers must not modify
     the results."""
 
-    def __init__(self, db, now, th):
+    def __init__(self, db, now, th, *, project_ids=None):
         self._db = db
+        self.project_ids = (tuple(sorted(set(project_ids)))
+                            if project_ids is not None else None)
         # the widest medication window: each detector still applies its own
         self._med_horizon = now - max(th["followup_max_age_d"], th["fyi_max_age_d"]) * DAY_S
         self._transition_window = (now - th["transition_lookback_d"] * DAY_S, now)
@@ -299,22 +338,31 @@ class SharedReads:
         detector window. When a row there cannot be read, the caller's own window
         is read instead, so an older row fails only the detector that covers it."""
         try:
-            return self._once("med_keys", _patient_fact_keys, "meds", self._med_horizon)
+            if self.project_ids is None:
+                return self._once("med_keys", _patient_fact_keys, "meds", self._med_horizon)
+            return self._once("med_keys", _patient_fact_keys, "meds", self._med_horizon,
+                              self.project_ids)
         except Exception:
             if horizon <= self._med_horizon:
                 raise
-            return _patient_fact_keys(self._db, "meds", horizon)
+            if self.project_ids is None:
+                return _patient_fact_keys(self._db, "meds", horizon)
+            return _patient_fact_keys(self._db, "meds", horizon, self.project_ids)
 
     def period_ends(self):
         """Every _patient_period_ends row, in its order."""
-        return self._once("period_ends", lambda db: list(_patient_period_ends(db)))
+        if self.project_ids is None:
+            return self._once("period_ends", lambda db: list(_patient_period_ends(db)))
+        return self._once("period_ends",
+                          lambda db: list(_patient_period_ends(db, self.project_ids)))
 
     def transitions(self):
         """transition_cooccurrences of unarchived rooms in the lookback, by any author."""
+        pid_sql, pid_params = _pid_filter(self.project_ids, "d.project_id")
         return self._once("transitions", lambda db: transition_cooccurrences(
             db, win_s=self._transition_win_s,
-            extra_where="AND d.posted_at_ts >= ? AND d.posted_at_ts <= ?",
-            params=self._transition_window, exclude_archived=True))
+            extra_where=f"{pid_sql} AND d.posted_at_ts >= ? AND d.posted_at_ts <= ?",
+            params=(*pid_params, *self._transition_window), exclude_archived=True))
 
     def patient_transition(self, pid, mid):
         return self._once(("transition", pid, mid), _patient_transition, pid, mid)

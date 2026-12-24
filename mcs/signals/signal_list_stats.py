@@ -54,6 +54,30 @@ def write_open_counts_tx(db, cfg, complete_eval_at, now=None, latest=None) -> No
         "VALUES(?,?,?,?,?,?)", rows)
 
 
+def update_open_counts_tx(db, cfg, complete_eval_at, project_ids, state_after, now=None) -> int | None:
+    """Update per-patient open-signal counts for scoped patients when existing proof matches."""
+    if complete_eval_at is None:
+        return None
+    existing = current_open_counts(db, cfg, complete_eval_at)
+    if existing is None:
+        return None
+    scoped = set(project_ids)
+    counts = {pid: 0 for pid in scoped}
+    for state in state_after.values():
+        if state is not None and state["state"] == "open":
+            pid = state["project_id"]
+            if pid in counts:
+                counts[pid] += 1
+    now = time.time() if now is None else now
+    digest = settings_digest(db, cfg)
+    db.executemany(
+        "UPDATE patient_signal_stats SET open_count=?, built_at=? "
+        "WHERE project_id=? AND schema_version=? AND complete_eval_at=? AND settings_digest=?",
+        [(counts[pid], now, pid, SCHEMA_VERSION, complete_eval_at, digest)
+         for pid in scoped if pid in existing])
+    return sum(counts[pid] if pid in counts else count for pid, count in existing.items())
+
+
 def current_open_counts(db, cfg, complete_eval_at):
     """All valid per-patient counts, or None when any patient lacks current proof."""
     if complete_eval_at is None:
