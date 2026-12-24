@@ -15,12 +15,26 @@ from mcs_queries import selected_artifact_proof_valid
 pytestmark = pytest.mark.usefixtures('audit_before_overview')
 
 
-def _unresolved_extraction(tmp_path, monkeypatch):
-    body = PREFIX + "本人の血圧120/80です。"
+DENIED = "本人は合成薬Aを内服していません。"
+NO_HEADACHE = "本人に頭痛はありません。"
+# What the answer affirms although the text denies it, by the field that holds it.
+REFUTED = {
+    "meds": (DENIED, {"name": "合成薬A", "dose": None, "status": "current", "subject": "patient", "action": "none",
+                      "negated": False, "evidence": DENIED}),
+    "symptoms": (NO_HEADACHE, {"text": "頭痛", "status": "ongoing", "subject": "patient", "negated": False,
+                               "evidence": NO_HEADACHE}),
+}
+
+
+def _unresolved_extraction(tmp_path, monkeypatch, *, lead="", meds=None, symptoms=()):
+    body = PREFIX + lead + "本人の血圧120/80です。"
     led = _ledger(tmp_path)
     led.ensure_patient(1)
     led.save_messages([_message(body=body)])
     answer = copy.deepcopy(OBSERVATIONS)
+    if meds is not None:
+        answer["meds"] = meds
+    answer["symptoms"] = [*answer["symptoms"], *copy.deepcopy(list(symptoms))]
     answer["summary"] = "合成の要約"
     answer["patient_context"] = [{
         "category": "observations", "text": "本人の血圧120/80です。",
@@ -90,5 +104,74 @@ def test_unfinished_repair_is_not_partial_material(tmp_path, monkeypatch):
         integrity = json.loads(row["meta"])["integrity"]
         assert {entry["state"] for entry in integrity["completeness"].values()} != {"unresolved"}
         assert not selected_artifact_proof_valid(led.db, row["artifact_id"], material=True, allow_partial=True)
+    finally:
+        led.close()
+
+
+def _refuted_polarity(tmp_path, monkeypatch, field="meds"):
+    """The text denies the medicine or symptom the answer affirms. The stored final keeps the item
+    without a polarity, and every later read supplies the default and removes it again."""
+    lead, item = REFUTED[field]
+    led, row = _unresolved_extraction(tmp_path, monkeypatch, lead=lead, **{field: [item]})
+    document = json.loads(row["content"])
+    assert "negated" not in document[field][-1] and document["_evidence_dropped"] >= 1
+    return led, row
+
+
+def _rewrite(led, row, change):
+    """Edit the stored result. Its seal follows the edit, so only the content itself is in question."""
+    document = json.loads(row["content"])
+    change(document)
+    content = json.dumps(document, ensure_ascii=False)
+    meta = json.loads(row["meta"])
+    meta["provider_provenance"]["result_hash"] = extract_llm._provider_result_hash(content)
+    with led.db:
+        led.db.execute("UPDATE artifacts SET content=?, meta=? WHERE artifact_id=?",
+                       (content, json.dumps(meta, ensure_ascii=False), row["artifact_id"]))
+
+
+@pytest.mark.parametrize("field", ["meds", "symptoms"])
+def test_a_loss_counted_again_at_every_read_stays_partial_material(tmp_path, monkeypatch, field):
+    led, row = _refuted_polarity(tmp_path, monkeypatch, field)
+    try:
+        assert not selected_artifact_proof_valid(led.db, row["artifact_id"], material=True)
+        assert selected_artifact_proof_valid(led.db, row["artifact_id"], material=True, allow_partial=True)
+    finally:
+        led.close()
+
+
+@pytest.mark.parametrize("fault", ["missing_count", "lower_count", "malformed_count", "restated_polarity"])
+def test_a_read_that_loses_more_than_was_recorded_is_not_partial_material(tmp_path, monkeypatch, fault):
+    led, row = _refuted_polarity(tmp_path, monkeypatch)
+    try:
+        _rewrite(led, row, {
+            "missing_count": lambda document: document.pop("_evidence_dropped"),
+            "lower_count": lambda document: document.update(_evidence_dropped=0),
+            "malformed_count": lambda document: document.update(_evidence_dropped=True),
+            "restated_polarity": lambda document: document["meds"][0].update(negated=False),
+        }[fault])
+        assert not selected_artifact_proof_valid(led.db, row["artifact_id"], material=True, allow_partial=True)
+    finally:
+        led.close()
+
+
+def test_a_recorded_count_above_the_read_keeps_partial_material(tmp_path, monkeypatch):
+    led, row = _refuted_polarity(tmp_path, monkeypatch)
+    try:
+        # A save that lost more than a later read finds again has still recorded every loss of that read.
+        _rewrite(led, row, lambda document: document.update(_evidence_dropped=document["_evidence_dropped"] + 1))
+        assert selected_artifact_proof_valid(led.db, row["artifact_id"], material=True, allow_partial=True)
+    finally:
+        led.close()
+
+
+def test_a_loss_recorded_at_save_and_not_counted_again_stays_partial_material(tmp_path, monkeypatch):
+    # The quote is not in the text. It is removed once when saved, and a later read finds nothing to remove.
+    led, row = _unresolved_extraction(tmp_path, monkeypatch, symptoms=[{
+        "text": "合成症状", "status": "ongoing", "subject": "patient", "evidence": "本文にない合成の引用"}])
+    try:
+        assert json.loads(row["content"])["_evidence_dropped"] >= 1
+        assert not selected_artifact_proof_valid(led.db, row["artifact_id"], material=True)
+        assert selected_artifact_proof_valid(led.db, row["artifact_id"], material=True, allow_partial=True)
     finally:
         led.close()
