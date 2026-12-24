@@ -49,6 +49,7 @@ import pharmacy_plan_document as plan_document
 import pharmacy_previsit as previsit
 import pharmacy_visit_choices
 import pharmacy_memo_draft
+import pharmacy_report_shorten
 import pharmacy_records_reports as records_reports
 import pharmacy_requirements as requirements
 import pharmacy_visit_marks
@@ -61,7 +62,8 @@ import pharmacy_visit_tasks as visit_tasks
 
 
 # One mapping for every inference purpose of this module: a second assignment would drop the earlier ones.
-INFERENCES = {purpose.CODE: purpose.PURPOSE for purpose in (pharmacy_memo_draft, pharmacy_conversation)}
+INFERENCES = {purpose.CODE: purpose.PURPOSE for purpose in (pharmacy_memo_draft, pharmacy_conversation,
+                                                          pharmacy_report_shorten)}
 
 
 def visit_prescription_exists(db, patient_id, prescription_id):

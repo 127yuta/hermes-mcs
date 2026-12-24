@@ -98,3 +98,12 @@ def test_closed_ledger(tmp_path):
     db = sqlite3.connect(":memory:")
     db.close()
     assert contract.readiness(db, Registry([module()]), CODE, {}, root=tmp_path) == "unavailable"
+
+
+def test_split_and_merge_are_one_contract():
+    for params in (dict(split=list), dict(merge=list), dict(split=True, merge=list)):
+        with pytest.raises(ValueError):
+            contract.declarations(module(replace(PURPOSE, **params)))
+    purpose = replace(PURPOSE, split=list, merge=list)
+    assert contract.declarations(module(purpose))[CODE] is purpose
+    assert purpose.digest() != PURPOSE.digest()
