@@ -296,9 +296,15 @@ function visitSlotPicker(visit, box, date, time, staff, feedback, resetContact) 
     pick.onclick = () => {
       if (!current() || !pick.isConnected || !open || day !== selected) return;
       if (clock.expired(day, start, render, status)) return;
-      date.value = day; staff.value = String(person.staff_id); time.value = when;
-      resetContact(); clear(); render();
-      feedback.textContent = `${dayLabel(day)}、${name}の空き時間から、開始時刻を${when}にしました。`;
+      staff.value = String(person.staff_id);
+      // The confirmation belongs to the date and time currently in the editor.
+      if (date.value !== day || time.value !== when) {
+        date.value = day; time.value = when; resetContact();
+        feedback.textContent = `${dayLabel(day)}、${name}の空き時間から、開始時刻を${when}にしました。`;
+      } else {
+        feedback.textContent = `日時は変えずに、担当欄に${name}を入力しました。`;
+      }
+      clear(); render();
       time.focus({preventScroll: true});
       feedback.scrollIntoView({block: "start", inline: "nearest"});
     };

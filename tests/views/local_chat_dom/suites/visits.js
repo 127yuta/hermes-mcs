@@ -537,6 +537,28 @@ async function checkVisitSlots() {
     assert.equal(week.querySelector("select").value, "1");
     assert.equal(week.querySelector('[name="time_confirmed"]').checked, false);
     assert.equal(results.children.length, 0); assert.equal(days.children.length, 0);
+    // A patient was told a date and time. A different staff member at that exact
+    // appointment must behave like changing just the staff dropdown.
+    for (const [offset, checked, expected] of [[0, true, true], [0, false, false], [1, true, false]]) {
+      const editor = sandbox.moveEditor({...visit, planned_minutes: 60});
+      const marker = editor.box.querySelector('[name="time_confirmed"]');
+      editor.box.querySelector('[name="visit_date"]').reportValidity = () => true;
+      marker.checked = checked;
+      const appointment = offset ? "2026-12-05" : visit.visit_date;
+      sandbox.api = async () => ({...reply, days: 7, slots: {day: visit.visit_date, minutes: 60, staff: {
+        2: [{date: appointment, start: "13:00", end: "14:00", minutes: 60}]}}});
+      const keepTime = editor.box.querySelector(".day-slot-params").querySelectorAll("input")[1];
+      keepTime.checked = true;
+      await button(editor.box, "7日間で探す").onclick();
+      editor.box.querySelector(".visit-move-slots").firstChild.onclick();
+      assert.equal(marker.checked, expected, "only a different appointment clears confirmation");
+      if (!offset) assert.match(content(editor.box.querySelector(".visit-move-feedback")), /日時は変えずに.*職員ID 2/);
+      const change = editor.collect();
+      assert.equal(change.visit_date, appointment);
+      assert.equal(change.start_time, "13:00");
+      assert.equal(change.staff_id, 2);
+      assert.equal(change.time_confirmed, expected);
+    }
     assert.equal(vm.runInContext("assignedName(2)", sandbox), "合成 一（職員ID 2）");
   } finally {
     clock.now = realNow;
