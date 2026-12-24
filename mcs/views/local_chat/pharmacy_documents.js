@@ -789,11 +789,16 @@ async function visitReportRun(targets, request, {message, here, progress, done, 
     const warning = index + 1 < targets.length ? "（画面を離れると、未送信の分は処理しません）" : "";
     message.setAttribute("aria-busy", "true");
     trackEditor(message, true, label + warning);
+    let error;
+    try {await hcPost(op, body, {quiet: true, verify});}
+    catch (failure) {error = failure || {code: "outcome_unknown"};}
     try {
-      await hcPost(op, body, {quiet: true, verify});
-      if (!here()) return null;
-    } catch (error) {
-      if (!here()) return null;
+      if (!await editorCanContinue(message) || !here()) return null;
+      if (!error) {
+        recorded?.(target);
+        lines.append(el("li", `${name}：${done}`));
+        continue;
+      }
       if (error.code === "outcome_unknown") {
         unknown(target.document_id, op);
         lines.append(el("li", `${name}：応答が届かず、記録できたかどうか分かりません`, "hc-caution"));
@@ -806,13 +811,10 @@ async function visitReportRun(targets, request, {message, here, progress, done, 
         return null;
       }
       lines.append(el("li", `${name}：できませんでした（${documentProblem(error)}）`, "hc-caution"));
-      continue;
     } finally {
       trackEditor(message, false);
       message.removeAttribute("aria-busy");
     }
-    recorded?.(target);
-    lines.append(el("li", `${name}：${done}`));
   }
   message.firstChild.textContent = `${targets.length}通の操作が終わりました。`;
   return lines;

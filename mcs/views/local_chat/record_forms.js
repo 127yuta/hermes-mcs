@@ -4,6 +4,14 @@ let recordControlId = 0;
 
 // Drafts live only on the editing controls. A different tab, patient or screen must not silently lose them.
 const changedEditors = new Map(), changedField = new WeakMap();
+const editorLeaveDecisions = new WeakMap();
+// A dialog can be visually closed before its close event resolves the choice. A batch must not
+// send its next write during either part of the decision, even if the first receipt already arrived.
+async function editorCanContinue(control) {
+  const decision = editorLeaveDecisions.get(control);
+  if (decision && await decision) return false;
+  return control.isConnected && changedEditors.has(control);
+}
 // In-memory drafts survive tab switches, but not a page reload.
 const pageDrafts = new Map();
 const closedEditors = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => {
@@ -62,12 +70,18 @@ async function leaveEditors(root, proceed, {closing = false, reloading = false, 
   const active = controls.some(control => control.getAttribute("aria-busy") === "true") || drafts.some(([draft]) => draft.pending);
   const labels = [...new Set([...controls.map(control => changedEditors.get(control)), ...drafts.map(([, label]) => label)])];
   shell.openList(false);
-  const decision = await reviewAction({
+  const review = reviewAction({
     title: active ? "保存結果を確認しています" : "未保存の入力があります",
     fields: [["入力中", labels.join("、")], ["未保存", `${controls.length + drafts.length}か所`]],
     description: active ? "送信済みの内容は取り消せません。結果を確認するには「戻る」を押してください。" : "このまま閉じると入力中の内容は失われます。「戻る」で編集を続けられます。",
     accept: active ? "結果を待たずに閉じる" : reloading ? "入力を破棄して更新" : closing ? "入力を破棄して閉じる" : "入力を破棄して移動",
   });
+  for (const control of controls) editorLeaveDecisions.set(control, review);
+  let decision;
+  try {decision = await review;}
+  finally {
+    for (const control of controls) if (editorLeaveDecisions.get(control) === review) editorLeaveDecisions.delete(control);
+  }
   if (!decision) {
     focusChangedEditor(controls);
     return false;
