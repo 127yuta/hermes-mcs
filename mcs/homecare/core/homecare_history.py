@@ -10,6 +10,7 @@ _JST = datetime.timezone(datetime.timedelta(hours=9))
 
 # 画面の語と項目の対応（#583 の語に合わせる）。知らない列は列名のまま出す（設計5）。
 FIELD_LABELS = {
+    "episode_id": "訪問エピソード", "due_on": "配達予定日",
     "receipt_id": "受取番号", "received_at": "受付日時", "received_by": "受領者", "channel": "経路",
     "residual_instruction": "残薬確認時の指示", "reception_source": "受付日時の転記元", "next_source_id": "次の転記元",
     "institution": "医療機関", "prescriber": "処方医", "issued_on": "交付日", "file_id": "添付",
@@ -69,6 +70,7 @@ KIND_LABELS = {
     "pharmacy.inquiry.answer": "提案・照会の回答記録", "pharmacy.inquiry.resolve": "提案・照会の結果確定",
     "pharmacy.inquiry.withdraw": "提案・照会の取消し",
     "pharmacy.dispensing.create": "調剤指図の作成",
+    "pharmacy.dispensing.schedule": "調剤指図の関連訪問・配達予定の変更",
     "pharmacy.dispensing.start": "調剤工程の開始",
     "pharmacy.dispensing.done": "調剤工程の完了",
     "pharmacy.dispensing.not_applicable": "一包化の対象外",

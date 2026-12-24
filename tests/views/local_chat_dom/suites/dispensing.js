@@ -22,6 +22,7 @@ async function checkDispensingBoard() {
     sandbox.api = async (route, params) => {
       reads.push([route, {...params}]);
       if (route.endsWith(".board")) return {items: [{...row}]};
+      if (route.endsWith("/episodes")) return {items: [{episode_id: 42, visit_id: 34}]};
       return {record: {...row}, prescription: {patient_id: 17, lines: []}, allow_exception: false};
     };
     sandbox.reviewAction = async () => true;
@@ -44,6 +45,20 @@ async function checkDispensingBoard() {
     assert.deepEqual({...posts[0][1]}, {id: 8, expected_version: 1, expected_digest: "synthetic", step: "input", action: "done"});
     assert.match(document.activeElement.textContent, /一包化/);
     assert.ok(button(root, "一包化なし・対象外"));
+    const schedule = find(root, node => node.tagName === "details" && content(node).includes("関連訪問と配達予定を変更"));
+    schedule.open = true;
+    await schedule.ontoggle();
+    const visit = find(schedule, node => node.tagName === "select");
+    visit.value = "42";
+    visit.selectedOptions = [visit.children[1]];
+    const delivery = find(schedule, node => node.type === "date");
+    delivery.value = "2026-11-22";
+    delivery.validity = {valid: true};
+    button(schedule, "予定を保存").click();
+    await settle();
+    assert.equal(posts[1][0], "pharmacy/dispensing.schedule");
+    assert.equal(posts[1][1].episode_id, 42);
+    assert.equal(posts[1][1].due_on, "2026-11-22");
     row.step = "audit"; select.value = "audit"; select.onchange(); await settle();
     const card = open();
     card.click(); await settle();

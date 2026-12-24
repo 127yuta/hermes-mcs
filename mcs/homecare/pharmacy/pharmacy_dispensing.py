@@ -16,8 +16,8 @@ from pharmacy_staff import require_pharmacist
 STEPS = ("input", "packaging", "audit", "stapling", "set")
 CHECKS = ("prescription", "drug", "packaging", "label", "patient")
 _SELECT = """SELECT o.*, p.name AS patient_name, e.visit_id, r.issued_on,
-  (SELECT actor_staff_id FROM pharmacy_dispensing_events x
-   WHERE x.order_id=o.order_id AND x.order_version=o.version AND x.action='start') AS assignee,
+  (SELECT CASE WHEN x.action='start' THEN x.actor_staff_id END FROM pharmacy_dispensing_events x
+   WHERE x.order_id=o.order_id ORDER BY x.order_version DESC LIMIT 1) AS assignee,
   r.voided_at IS NOT NULL AS voided
   FROM pharmacy_dispensing_orders o JOIN patients p USING(patient_id)
   JOIN pharmacy_prescriptions r ON r.prescription_id=o.prescription_id AND r.patient_id=o.patient_id
@@ -184,27 +184,46 @@ def _unique_active(db, rx, kind):
         raise Conflict("order_exists")
 
 
+def _schedule(db, body, patient):
+    episode = body.get("episode_id")
+    if episode is not None:
+        episode = record_id(episode)
+        if not db.execute("SELECT 1 FROM pharmacy_visit_episodes e JOIN visits v USING(visit_id,patient_id) "
+                          "WHERE e.episode_id=? AND e.patient_id=? AND e.phase!='cancelled' AND v.status!='cancelled'",
+                          (episode, patient)).fetchone():
+            raise InvalidFields(["episode_id"])
+    due = body.get("due_on") or None
+    if due is not None and not calendar_date(due):
+        raise InvalidFields(["due_on"])
+    return episode, due
+
+
+def _reschedule(db, body, order, actor):
+    if "episode_id" not in body or "due_on" not in body:
+        raise InvalidFields(["episode_id", "due_on"])
+    episode, due = _schedule(db, body, order["patient_id"])
+    key = order["order_id"]
+    db.execute("UPDATE pharmacy_dispensing_orders SET episode_id=?,due_on=?,version=version+1,updated_at=? "
+               "WHERE order_id=?", (episode, due, time.time(), key))
+    audit(db, actor, "pharmacy.dispensing.schedule", key,
+          {"episode_id": order["episode_id"], "due_on": order["due_on"]},
+          {"episode_id": episode, "due_on": due})
+    return _order(db, key)
+
+
 def _create(db, body, actor):
     rx = pharmacy_prescriptions.prescription(db, record_id(body.get("prescription")))
     require_same_version(rx, body.get("expected_version"))
     if rx["voided_at"] is not None:
         raise ValueError("prescription_voided")
     patient = rx["patient_id"]
-    episode = body.get("episode_id")
-    if episode is not None:
-        episode = record_id(episode)
-        if not db.execute("SELECT 1 FROM pharmacy_visit_episodes WHERE episode_id=? AND patient_id=?",
-                          (episode, patient)).fetchone():
-            raise InvalidFields(["episode_id"])
+    episode, due = _schedule(db, body, patient)
     if "patient" in body and record_id(body["patient"]) != patient:
         raise InvalidFields(["patient"])
     kind = body.get("kind", rx["prescription_kind"] or "regular")
     priority = body.get("priority", "normal")
-    due = body.get("due_on") or None
     if kind not in ("regular", "temporary", "partial") or priority not in ("normal", "high", "urgent"):
         raise InvalidFields(["kind", "priority"])
-    if due is not None and not calendar_date(due):
-        raise InvalidFields(["due_on"])
     input_done = body.get("input_done", False)
     if type(input_done) is not bool or (input_done and rx["entry_method"] not in ("import", "read")):
         raise InvalidFields(["input_done"])
@@ -324,9 +343,11 @@ def write(db, body, op, ctx):
         action = body.get("action") if op == "dispensing.step" else None
         if order["voided"] and action != "removal":
             raise Conflict("prescription_voided")
-        if order["changed"] and action not in ("restart", "remand", "removal"):
-            raise Conflict("version_conflict")
         if "expected_digest" in body and body["expected_digest"] != order["current_digest"]:
+            raise Conflict("version_conflict")
+        if op == "dispensing.schedule":
+            return {"record": _reschedule(db, body, order, ctx.actor)}
+        if order["changed"] and action not in ("restart", "remand", "removal"):
             raise Conflict("version_conflict")
         if op == "dispensing.issue":
             sheet = body.get("sheet")
