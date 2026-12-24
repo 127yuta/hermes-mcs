@@ -1,41 +1,53 @@
 "use strict";
 // A search is short-lived and belongs to the form's operator and current patient scope.
 function openComposerPatients(host, currentId, choose) {
-  const actor = hc.actor, scope = hc.scope;
+  const sameReader = careScopeGuard();
   const dialog = el("dialog", null, "action-review patient-lookup", {"aria-label": "関連患者を選ぶ"});
-  const search = el("input", null, "", {type: "search", placeholder: "氏名・フリガナ・患者ID",
-    maxLength: 100, autocomplete: "off", "aria-label": "氏名・フリガナ・患者IDで検索"});
-  const close = el("button", null, "text-button", {type: "button", onclick: () => dialog.close(), "aria-label": "閉じる"}, icon("close"));
+  const search = el("input", null, "search-input", {type: "search", placeholder: "氏名・カナ・患者ID",
+    maxLength: 100, autocomplete: "off", spellcheck: false, enterKeyHint: "search", "aria-label": "氏名・フリガナ・患者IDで検索"});
+  const clear = el("button", null, "search-clear", {type: "button", "aria-label": "検索語を消す", hidden: true}, icon("close"));
+  const field = el("div", null, "search-entry", icon("search"), search, clear);
+  const close = el("button", "閉じる", "text-button", {type: "button", onclick: () => dialog.close()});
   const list = el("div", null, "lookup-list", {role: "group", "aria-label": "患者の候補"});
   const status = el("p", "", "state-note", {role: "status"});
-  dialog.append(el("div", null, "lookup-head", el("h2", "関連患者を選ぶ"), close), search, status, list);
+  dialog.append(el("div", null, "lookup-head", el("h2", "関連患者を選ぶ"), close, field, status), list);
   const reads = sectionRuntime({turn: 0}, "turn");
-  let lookup = "", offset = 0;
+  let lookup = "", offset = 0, focusFirst = false;
   const ids = new Set();
-  const active = () => dialog.open && host.isConnected && actor === hc.actor && scope === hc.scope;
+  const active = () => {
+    if (!dialog.open) return false;
+    if (host.isConnected && sameReader()) return true;
+    dialog.close();
+    return false;
+  };
   async function load(more = null) {
     if (!active()) return;
     const {signal, current: fresh} = reads.begin(() => active() && lookup === search.value.trim());
+    const position = list.scrollTop;
+    const waiting = () => more && Math.abs(list.scrollTop - position) < 2 && !readerMoved(more);
     if (more) more.disabled = true;
     else {
       lookup = search.value.trim();
       offset = 0; ids.clear(); list.replaceChildren(); list.scrollTop = 0;
     }
     status.textContent = "検索中…";
+    list.setAttribute("aria-busy", "true");
     try {
       const page = await api("hc/patients", scopeParams({choices: 1, q: lookup, offset}), {signal});
       if (!fresh()) return;
       if (!Array.isArray(page?.items) || typeof page.more !== "boolean" || page.more && !page.items.length
           || !page.items.every(validComposerPatient)) throw new Error("invalid_choice");
+      const follow = waiting();
       more?.remove();
       const first = ids.size;
       for (const row of page.items) {
         if (ids.has(row.patient_id)) continue;
         ids.add(row.patient_id);
-        const item = el("button", null, "lookup-row", {type: "button", "aria-pressed": String(row.patient_id === currentId)},
-          el("span", null, "", el("strong", row.name), row.kana && el("small", row.kana)),
+        const selected = row.patient_id === currentId;
+        const item = el("button", null, "lookup-row", {type: "button", "aria-pressed": String(selected)},
+          el("span", null, "lookup-name", el("strong", row.name), row.kana && el("small", row.kana)),
           row.status !== "active" ? chip(PATIENT_STATUS[row.status], "muted") : null,
-          el("span", "患者ID " + row.patient_id, "lookup-id"));
+          el("span", "患者ID " + row.patient_id, "lookup-id", selected ? icon("check") : null));
         item.onclick = () => {
           if (!active() || lookup !== search.value.trim()) return;
           choose(row); dialog.close();
@@ -49,37 +61,57 @@ function openComposerPatients(host, currentId, choose) {
         list.append(next);
       }
       status.textContent = ids.size ? (page.more ? ids.size + "人を表示中" : ids.size + "人") : "該当する患者はいません。";
-      if (more) (list.children[first] || search).focus();
+      if (follow) (list.children[first] || search).focus();
+      else if (focusFirst && document.activeElement === search) list.firstElementChild?.focus();
     } catch (err) {
       if (!fresh() || err.name === "AbortError") return;
       const retry = more || el("button", null, "button", {type: "button", onclick: () => load()});
       retry.disabled = false; retry.textContent = "再試行";
       if (!more) list.append(retry);
       status.textContent = "患者の候補を取得できませんでした。";
+      if (waiting()) retry.focus();
+    } finally {
+      if (fresh()) {
+        focusFirst = false;
+        list.removeAttribute("aria-busy");
+      }
     }
   }
   search.addEventListener("input", () => {
+    clear.hidden = !search.value;
+    focusFirst = false;
     if (search.value.trim() === lookup) return;
     reads.cancel();
     lookup = null;
     list.replaceChildren();
     status.textContent = "検索中…";
   });
+  search.addEventListener("blur", () => {focusFirst = false;});
   const run = bindDebouncedSearch(search, () => lookup, () => load());
+  clear.onclick = () => {
+    if (!active()) return;
+    search.value = "";
+    search.focus();
+    search.dispatchEvent(new Event("input", {bubbles: true}));
+  };
   search.onkeydown = event => {
     if (event.isComposing || event.keyCode === 229 || run.composing()) return;
     if (event.key === "Enter" || event.key === "ArrowDown") {
       event.preventDefault();
-      if (lookup !== search.value.trim()) run();
-      else list.firstElementChild?.focus();
+      if (lookup !== search.value.trim() || !list.firstElementChild) {
+        // Enter/Down explicitly asks for the first result, even during the debounce or a slow read.
+        focusFirst = true;
+        run();
+      } else list.firstElementChild.focus();
     }
   };
   list.onkeydown = event => {
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Home" && event.key !== "End") return;
     const index = [...list.children].indexOf(event.target);
     if (index < 0) return;
     event.preventDefault();
-    const next = index + (event.key === "ArrowDown" ? 1 : -1);
+    const next = event.key === "Home" ? -1 : event.key === "End" ? list.children.length - 1 :
+      index + (event.key === "ArrowDown" ? 1 : -1);
     (next < 0 ? search : list.children[next])?.focus();
   };
   host.append(dialog);

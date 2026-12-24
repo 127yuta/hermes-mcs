@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "連絡・タスクで関連患者を探しやすく",
+  "summary": "小さい画面や文字の拡大時も、氏名・カナ・患者IDを見比べて関連患者を選べます。選択中の患者にはチェックを表示し、検索語を消すボタンを追加しました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "検索中にEnterキーか下矢印キーを押すと、結果が届いた時点で最初の候補に移動します。患者の選択は確定しません。",
+    "「さらに表示」の読み込み中に検索欄へ戻ったときは入力位置を保ちます。操作者や患者の表示範囲が変わると、前の候補からは選択できません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/collab_composer.js",
+    "mcs/views/local_chat/homecare.css"
+  ],
+  "meaning_contract": "unchanged"
+}

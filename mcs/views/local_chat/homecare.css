@@ -3567,7 +3567,7 @@ button.is-loading > .icon { display: none; }
 }
 .compose-selection { flex-wrap: nowrap; gap: 2px; }
 .compose-selection .compose-pick { min-width: 0; flex: 1; justify-content: flex-start; padding: 4px 9px; text-align: left; overflow-wrap: anywhere; }
-.compose-selection .text-button, .lookup-head .text-button { min-width: var(--control); color: var(--muted-ink); }
+.compose-selection .text-button { min-width: var(--control); color: var(--muted-ink); }
 .compose-patient.is-emphasized-field .compose-pick { border-color: var(--accent); }
 .collab-due-row { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); }
 .compose-recipients { font-size: var(--fs-sm); min-width: 0; max-width: 100%; }
@@ -3615,20 +3615,47 @@ button.is-loading > .icon { display: none; }
   .compose-title, .compose-address, .collab-due-row { grid-template-columns: minmax(0, 1fr); }
 }
 .patient-lookup[open] {
-  display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto minmax(6rem, 1fr);
-  padding: 10px 14px; height: min(38rem, var(--review-space)); min-width: 0;
+  container: lookup / size; display: grid; gap: 6px; grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(48px, 1fr); min-width: 0;
+  padding: clamp(5px, (var(--review-space) - 140px) / 14, 10px) clamp(8px, 2.5vw, 14px);
+  height: min(38rem, var(--review-space));
 }
-.lookup-head { display: flex; align-items: center; justify-content: space-between; }
-.patient-lookup > input { width: 100%; min-width: 0; }
-.patient-lookup .state-note { padding: 0; }
+.lookup-head {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "title count close" "field field field";
+  align-items: center; gap: 4px 8px;
+}
+.lookup-head h2 { grid-area: title; }
+.lookup-head .text-button { grid-area: close; padding-inline: 3px; min-height: 44px; min-width: 44px; }
+.lookup-head .search-entry { grid-area: field; }
+.lookup-head .search-input { font-size: max(16px, var(--fs-sm)); }
+.lookup-head .state-note { grid-area: count; padding: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+@container lookup (width < 20rem) {
+  .lookup-head { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "title close" "field field" "count count"; }
+  .lookup-head h2 { font-size: var(--fs-sm); }
+  .lookup-head .search-entry > .icon { display: none; }
+  .lookup-head .search-input { padding-inline-start: 10px; }
+  .lookup-head .search-input:placeholder-shown { padding-inline-end: 8px; }
+}
+/* The actual dialog, not the layout viewport, shrinks when a software keyboard opens. */
+@container lookup (height < 15rem) {
+  .lookup-head { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "field close" "count count"; }
+  .lookup-head h2 { display: none; }
+  .lookup-head .search-input { min-height: 44px; }
+}
+@container lookup (height < 12rem) and (width >= 25rem) {
+  .lookup-head { grid-template-columns: minmax(0, 1fr) fit-content(11em) auto; grid-template-areas: "field count close"; }
+}
 .lookup-list { display: flex; flex-direction: column; align-items: stretch; overflow-y: auto; min-height: 0; overscroll-behavior: contain; }
 .lookup-list button:focus-visible { outline-offset: -3px; }
 .lookup-row {
-  display: flex; align-items: center; flex: none; gap: 8px; text-align: left; padding: 6px 8px; min-height: 44px;
+  display: flex; align-items: center; flex: none; flex-wrap: wrap; gap: 2px 8px; text-align: left; padding: 6px 8px; min-height: 44px;
   border-bottom: 1px solid var(--line); font-size: var(--fs-sm);
 }
-.lookup-row > span:first-child { display: grid; gap: 2px; overflow-wrap: anywhere; flex: 1; }
+.lookup-name { display: grid; gap: 2px; overflow-wrap: anywhere; flex: 1 1 8em; min-width: 0; }
 .lookup-id, .lookup-row small { color: var(--muted-ink); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+.lookup-id { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; overflow-wrap: anywhere; }
+.lookup-id .icon { flex: none; color: var(--accent-ink); }
+.lookup-list > .button { flex: none; min-height: 44px; margin-top: 4px; }
 .lookup-row:hover { background: var(--bg-hover); }
 .lookup-row[aria-pressed=true] { background: var(--accent-soft); color: var(--accent-ink); }
 .collab-char-count.is-near-limit { color: var(--warn-ink); font-weight: 600; }
