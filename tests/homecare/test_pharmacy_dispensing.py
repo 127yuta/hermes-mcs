@@ -241,3 +241,64 @@ def test_registration_records_input_and_edit_keeps_one_order(world):
                        "values": {"issued_on": "2026-11-22"}}, actor=actor, registry=kit.REGISTRY)
     changed, = pharmacy_api.read(db, "dispensing.board", {})["items"]
     assert changed["order_id"] == order["order_id"] and changed["changed"]
+
+
+def test_registration_follows_corrections_until_work_starts(world):
+    db, actor, _, clerk, existing = world
+    values = {"patient_id": existing["patient_id"], "issued_on": "2026-11-21",
+              "prescription_kind": "temporary", "lines": [line(days=3)]}
+    rx = pharmacy_api.write(db, "prescription.create", {"values": values}, actor=actor, registry=kit.REGISTRY)["record"]
+    rid = rx["prescription_id"]
+
+    def read():
+        order, = pharmacy_api.read(db, "dispensing.board", {"status": "open"})["items"]
+        return order
+
+    original = read()
+    pharmacy_prescriptions.update(db, rid, {"issued_on": "2026-11-22"}, expected_version=1, actor=actor)
+    assert not read()["changed"]
+    pharmacy_prescriptions.update(db, rid, {"prescription_kind": "regular"}, expected_version=2, actor=actor)
+    current = read()
+    assert current["kind"] == "regular" and not current["changed"]
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        step(db, clerk, original, "start", expected_digest=original["current_digest"])
+    started = step(db, clerk, current, "start")
+    assert started["content_version"] == 3
+    pharmacy_prescriptions.update(db, rid, {"prescription_kind": "temporary"}, expected_version=3, actor=actor)
+    assert read()["changed"]
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        step(db, clerk, started)
+
+
+def test_open_pages_count_changed_ready_only(world, monkeypatch):
+    db, actor, other, clerk, rx = world
+
+    def complete(record):
+        order = create(db, actor, record)
+        audited = step(db, other, step(db, actor, step(db, actor, order)), checks=checks(clerk))
+        return step(db, clerk, step(db, clerk, audited))
+
+    def new():
+        return pharmacy_prescriptions.create(db, {"patient_id": rx["patient_id"], "issued_on": "2026-11-21",
+                                                  "lines": [line(days=3)]}, actor=actor)
+
+    complete(rx)
+    same = new()
+    complete(same)
+    pharmacy_prescriptions.update(db, same["prescription_id"], {"note": "合成メモ"}, expected_version=1, actor=actor)
+    changed = new()
+    ready = complete(changed)
+    pharmacy_prescriptions.update(db, changed["prescription_id"], {"issued_on": "2026-11-22"}, expected_version=1, actor=actor)
+    ids = [create(db, clerk, new())["order_id"] for _ in range(50)]
+    fetch = pharmacy_prescriptions.for_ids
+
+    def checked(db, keys):
+        assert rx["prescription_id"] not in keys
+        return fetch(db, keys)
+
+    monkeypatch.setattr(pharmacy_prescriptions, "for_ids", checked)
+    first = pharmacy_api.read(db, "dispensing.board", {"status": "open"})
+    assert first["more"] and first["items"][0]["changed"]
+    assert [row["order_id"] for row in first["items"]] == [ready["order_id"], *ids[:-1]]
+    last = pharmacy_api.read(db, "dispensing.board", {"status": "open", "offset": "50"})
+    assert not last["more"] and [row["order_id"] for row in last["items"]] == ids[-1:]

@@ -16,6 +16,7 @@ import pharmacy_read_mappings as read_mappings
 import pharmacy_sources as sources
 import pharmacy_checklist
 import pharmacy_staff
+import pharmacy_entry_stats
 import pharmacy_prep
 import pharmacy_supply
 import pharmacy_receipts as receipts
@@ -52,6 +53,7 @@ import pharmacy_requirements as requirements
 import pharmacy_visit_marks
 import pharmacy_visit_candidates
 import pharmacy_visit_report as visit_report
+import pharmacy_report_review
 import pharmacy_visit_tasks as visit_tasks
 
 
@@ -525,6 +527,10 @@ def _read_prescription_copy(db, params, ctx):
     return copying.review(db, prescription_id, fmt, position)
 
 
+def _read_entry_stats(db, params, ctx):
+    return {"items": pharmacy_entry_stats.summary(db, _id(params.get("actor")), ctx.allowed)}
+
+
 def _read_prep_changes(db, params, ctx):
     return {"items": pharmacy_prep.changes(db, _id(params.get("patient_id")), _id(params.get("limit", 20)))}
 
@@ -797,6 +803,7 @@ READS = {
     "cooperation/settlement": homecare_registry.read(_read_cooperation_settlement, subject="office"),
     "cooperation/performance": homecare_registry.read(_read_cooperation_performance, subject="office"),
     "cooperation/template": homecare_registry.read(_read_cooperation_template, subject="office"),
+    "entry-stats": homecare_registry.read(_read_entry_stats, subject="office", actor="required"),
     "prep-changes": homecare_registry.read(_read_prep_changes, subject="patient"),
     "prep-defaults": homecare_registry.read(_read_prep_defaults, subject="patient"),
     "residuals": homecare_registry.read(_read_residuals, subject="patient"),
@@ -1128,8 +1135,11 @@ def _allergies_review(body):
 
 def _write_prescription_create(db, body, op, ctx):
     """Recheck the caller on every attempt. Never replay a subsequently edited or voided record."""
+    # The stored retry digest must not link a sample to an identified registration.
+    body = dict(body)
+    sample = body.pop("entry_stats", None)
     if "request_key" not in body:
-        return _register_prescription(db, body, ctx)
+        return _register_prescription(db, body, ctx, sample)
     actor, staff_id = ctx.actor, ctx.staff_id
     if (staff_id is not None and (type(staff_id) is not int or staff_id != actor)
             or "actor" in body and (type(body["actor"]) is not int or body["actor"] != actor)):
@@ -1141,7 +1151,7 @@ def _write_prescription_create(db, body, op, ctx):
             require_actor(db, actor)
         answer = homecare_write_requests.once(
             db, "pharmacy/" + op, {**body, "actor": actor},
-            lambda clean: _register_prescription(db, clean, ctx), staff_id=staff_id, allowed=ctx.allowed)
+            lambda clean: _register_prescription(db, clean, ctx, sample), staff_id=staff_id, allowed=ctx.allowed)
         record = answer["record"]
         if not db.execute("SELECT 1 FROM pharmacy_prescriptions WHERE prescription_id=? AND patient_id=? "
                           "AND version=? AND voided_at IS NULL",
@@ -1151,7 +1161,7 @@ def _write_prescription_create(db, body, op, ctx):
         return _prescription_result(db, record)
 
 
-def _register_prescription(db, body, ctx):
+def _register_prescription(db, body, ctx, sample):
     """A registration; with ``confirm_periods`` a pharmacist's registration and confirmation in one transaction.
 
     The confirmation is refused as a whole (pharmacist_required, a missing start): no registration is left behind.
@@ -1171,6 +1181,7 @@ def _register_prescription(db, body, ctx):
                                                       actor=ctx.actor, registry=ctx.registry)
         pharmacy_prep.reason_tx(db, record, body, ctx.actor)
         dispensing.from_registration_tx(db, record, ctx.actor)
+        pharmacy_entry_stats.count_tx(db, sample)
         return _prescription_result(db, record)
 
 
@@ -1485,6 +1496,7 @@ def _write_drug_link_remove(db, body, op, ctx):
 
 # 文書の作り手（文書基盤 B02）。種別と表示名は pharmacy_module の documents・drafters に宣言する。
 DRAFTERS = {visit_report.KIND: visit_report.DRAFTER}
+DOCUMENT_REVIEWS = {visit_report.KIND: pharmacy_report_review.inputs}
 
 
 WRITES = {

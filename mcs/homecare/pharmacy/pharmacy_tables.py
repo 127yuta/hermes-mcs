@@ -8,6 +8,7 @@ _COOPERATION_AUDIT = "audited as pharmacy.cooperation.* through the import actor
 _ABBREVIATED_INDEXES = "indexes use an abbreviated table prefix (coop_/rx_lines), predating the <table>_* convention"
 
 TABLES = {
+    "pharmacy_rx_entry_stats": Table(PROJECTION),
     "pharmacy_prep_reasons": Table(APPEND_ONLY),
     "pharmacy_patient_prep_defaults": Table(APPEND_ONLY),
     "pharmacy_residual_uses": Table(MUTABLE_ROOT, audit="pharmacy.residual.use and cancel-use"),
@@ -99,6 +100,7 @@ BACKUP_TABLES = {
     "pharmacy_patient_prep_defaults": 40,
     "pharmacy_prep_reasons": 41,
     "pharmacy_read_usage_mappings": 42,
+    "pharmacy_rx_entry_stats": 43,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the

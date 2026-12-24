@@ -93,7 +93,7 @@ def _actual_times(values, status, bad, requested):
 
 def visit_row(row):
     """Decode a complete visit row at the storage boundary."""
-    return {**row, "purposes": json.loads(row["purposes"])}
+    return {**row, "purposes": json.loads(row["purposes"]) if "purposes" in row.keys() else []}
 
 
 def purpose_labels(registry, purposes):

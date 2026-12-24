@@ -1521,7 +1521,8 @@
     "visitHistoryFilter",
     "visitHistoryMarks",
     "visitPurposePicker",
-    "visitPurposeText"
+    "visitPurposeText",
+    "visitRequestText"
    ],
    "needs": {
     "ui_kit.js": [
@@ -1536,9 +1537,11 @@
      "api"
     ],
     "record_forms.js": [
+     "RESEND_WINDOW_MS",
      "VISIT_ACTUAL_SPEC",
      "guardForm",
      "leaveEditors",
+     "newRequestKey",
      "preserveEditors",
      "recordForm",
      "recordWrite",
@@ -4110,6 +4113,7 @@
     "rxConflictScope",
     "rxDoSourceKey",
     "rxDrawMarks",
+    "rxEntryCounter",
     "rxEqual",
     "rxForm",
     "rxMatchesReview",
@@ -4131,6 +4135,7 @@
     "rxSourceLabel",
     "rxSourceName",
     "rxSourcePicker",
+    "rxVisibleTime",
     "rxWrite",
     "sameDoSource"
    ],
@@ -5024,6 +5029,9 @@
      "showNotice",
      "visitWhen"
     ],
+    "pharmacy_rp_table.js": [
+     "rxSelect"
+    ],
     "pharmacy_editor.js": [
      "rxPatient",
      "rxPatientHeading",
@@ -5348,6 +5356,7 @@
     "pharmacyPatientCell",
     "pharmacyPatientOpen",
     "pharmacyRxLabel",
+    "rxEntryStatsCard",
     "showPharmacyOfficeScreen",
     "uncomputableList",
     "usageReviewCard"
@@ -5368,6 +5377,9 @@
     ],
     "record_forms.js": [
      "preserveEditors"
+    ],
+    "staff.js": [
+     "staffCanManage"
     ],
     "homecare.js": [
      "HC_ERRORS",

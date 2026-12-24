@@ -383,7 +383,7 @@ function rxDraftFrom(rx, reload) {
         lines: rx.lines.map(line => ({...line, started_on: null, ended_on: null}))};
       const form = rxForm(id, draft, async saved => {
         showNotice(`${patientRef(patient)[1]}に処方を登録しました。`, "done");
-        await reload(saved);
+        await reload(saved, {registered: true});
       }, {copiedFrom: {id: rx.prescription_id, version: rx.version, issued_on: rx.issued_on, patient}});
       box.replaceChildren(form);
       for (const row of form.grid.rows()) if (row.more.comment.value.trim()) {row.copiedComment = true; row.refreshMarks();}
@@ -671,8 +671,8 @@ function rxHistory(patientId, current, refreshBrief, readPart = api) {
           onclick: () => setScreen("pharmacy.dispensing", {patient: patientId, prescription})}));
         registered = null;
       }
-      const afterEntry = saved => {
-        if (saved?.patient_id === patientId && saved.copied_from) registered = saved.prescription_id;
+      const afterEntry = (saved, options) => {
+        if (options?.registered && saved?.patient_id === patientId) registered = saved.prescription_id;
         return reload();
       };
       list.append(el("p", RX_MOBILE_NOTE, "rx-mobile-note hc-quiet"));
@@ -688,7 +688,7 @@ function rxHistory(patientId, current, refreshBrief, readPart = api) {
   }, {label: "＋ 処方を受け付ける", cls: "rx-create-entry", form: added => rxForm(patientId, null, async (saved, {remaining} = {}) => {
     if (saved?.patient_id === patientId) registered = saved.prescription_id;
     if (remaining?.length && redraw) await redraw(); else await added();
-  }, {doFrom: source})});
+  }, {doFrom: source, fromList: Boolean(source)})});
   section.openPrevious = previous => {
     const area = section.querySelector(".hc-adder");
     if (!current() || !area || area.firstChild) return;
