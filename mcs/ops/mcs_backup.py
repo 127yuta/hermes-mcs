@@ -65,6 +65,7 @@ from lifecycle_io import store_keychain  # noqa: E402
 import backup_evidence  # noqa: E402
 import backup_receipt_notice  # noqa: E402
 import held_restore  # noqa: E402
+import homecare_store  # noqa: E402
 import homecare_tables  # noqa: E402
 import attachment_payloads  # noqa: E402
 import cloud_s3  # noqa: E402
@@ -301,12 +302,12 @@ def _offsite_homecare(plain: Path):
     excluded = homecare_tables.OFFSITE_EXCLUDED
     present = [name for name in excluded if inventory["migrations"]["core"] >= homecare_tables.BACKUP_TABLES[name]]
     if present:
-        with closing(sqlite3.connect(plain.as_uri() + "?mode=rw", uri=True)) as db:
+        with closing(homecare_store.connect(plain, (), migrate=False)) as db:
             # Never run a trigger supplied by a snapshot while removing private rows.
             db.set_authorizer(lambda action, a, b, schema, origin: sqlite3.SQLITE_DENY if origin else sqlite3.SQLITE_OK)
             db.execute("PRAGMA journal_mode=DELETE")
             db.execute("PRAGMA secure_delete=ON")
-            with db:
+            with homecare_store.transaction(db):
                 for name in present:
                     db.execute(f'DELETE FROM "{name}"')
                     db.execute(excluded[name])
