@@ -7,12 +7,14 @@ from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
+import ssl
 import sys
 import tarfile
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
+import urllib.error
 import zipfile
 
 
@@ -37,7 +39,7 @@ class BuildTiming(unittest.TestCase):
         self.enterContext(patch.object(build.urllib.request, "build_opener", return_value=SimpleNamespace(open=self.fetch)))
         self.enterContext(patch.object(build, "runtime_files", return_value=[]))
         self.enterContext(patch.object(build, "snapshot_for_demo", self.snapshot))
-        self.source = SimpleNamespace(editions=self.editions, download=self.download)
+        self.source = SimpleNamespace(editions=self.editions, download=self.download, MapError=RuntimeError)
         page = '<title>ケアボード</title><script src="workspace.js" defer></script><header id="site-header">'.encode()
         assets = {"": (page,), "workspace.js": (b"scripts",), "workspace.css": (b"style",)}
         self.enterContext(patch.dict(sys.modules, {
@@ -131,6 +133,50 @@ class BuildTiming(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in plain.iterdir()), sorted(p.name for p in self.output.iterdir()))
         for name in ("version.json", "index.html", "workspace.js", "worker.js"):
             self.assertEqual((plain / name).read_bytes(), (self.output / name).read_bytes())
+
+    def test_temporary_map_outage_retries_only_the_failed_read(self):
+        self.source.editions = Mock(side_effect=[RuntimeError("network"), (["kyushu"], "2026-12-01")])
+        self.source.download = Mock(side_effect=[RuntimeError("network"), BytesIO(b"roads")])
+        with patch("time.sleep") as wait:
+            build.main(self.args)
+        self.assertEqual(wait.call_args_list, [call(5), call(5)])
+        self.assertEqual(self.source.editions.call_count, 2)
+        self.assertEqual(self.source.download.call_count, 2)
+        self.assertTrue(self.output.is_dir())
+        self.assertIsNone(json.loads(self.report.read_text())["failed_phase"])
+
+    def test_persistent_map_outage_stops_in_the_original_phase(self):
+        self.source.editions = Mock(side_effect=RuntimeError("network"))
+        with patch("time.sleep") as wait, self.assertRaisesRegex(RuntimeError, "network"):
+            build.main(self.args)
+        self.assertEqual(wait.call_args_list, [call(5), call(15)])
+        self.assertEqual(self.source.editions.call_count, 3)
+        self.assertFalse(self.output.exists())
+        self.assertEqual(json.loads(self.report.read_text())["failed_phase"], "source_editions")
+
+    def test_map_integrity_and_permanent_http_errors_are_not_retried(self):
+        refused = RuntimeError("network")
+        refused.__cause__ = urllib.error.HTTPError("https://example.invalid", 403, "denied", {}, None)
+        certificate = RuntimeError("network")
+        certificate.__cause__ = urllib.error.URLError(ssl.SSLCertVerificationError("certificate"))
+        for error in (RuntimeError("checksum"), RuntimeError("format"), refused, certificate):
+            with self.subTest(error=error), patch("time.sleep") as wait:
+                self.source.download = Mock(side_effect=error)
+                with self.assertRaises(RuntimeError):
+                    build.map_assets(self.root, self.root)
+                self.source.download.assert_called_once()
+                wait.assert_not_called()
+
+    def test_road_archive_download_has_only_one_retry_and_keeps_the_edition(self):
+        unavailable = RuntimeError("network")
+        unavailable.__cause__ = urllib.error.HTTPError("https://example.invalid", 503, "busy", {}, None)
+        self.source.download = Mock(side_effect=unavailable)
+        with patch("time.sleep") as wait, self.assertRaisesRegex(RuntimeError, "network"):
+            build.main(self.args)
+        wait.assert_called_once_with(5)
+        self.assertEqual([c.args[:2] for c in self.source.download.call_args_list], [("kyushu", "2026-12-01")] * 2)
+        self.assertFalse(self.output.exists())
+        self.assertEqual(json.loads(self.report.read_text())["failed_phase"], "source_download")
 
     def test_partial_failure_preserves_the_failed_phase_and_does_not_copy_error_text(self):
         def fail(*args):
