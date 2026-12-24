@@ -119,9 +119,11 @@ def _roots(path):
 
 
 def _origin(path):
-    """The fetch remote, without the optional endings of one and the same URL."""
+    """The fetch remote, without the optional endings of one and the same URL and
+    under the current name of the GitHub account, which was renamed on 2026-12-24."""
     url = _git(path, "remote", "get-url", "origin", check=False).rstrip("/")
-    return url[:-4] if url.endswith(".git") else url
+    url = url[:-4] if url.endswith(".git") else url
+    return url.replace("https://github.com/yusuketakuma/", "https://github.com/127yuta/")
 
 
 def _same_project(source, dest):

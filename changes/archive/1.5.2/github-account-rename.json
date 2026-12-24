@@ -1,0 +1,20 @@
+{
+  "category": "changed",
+  "title": "GitHubのアカウント名の変更に対応",
+  "summary": "アカウント名が yusuketakuma から 127yuta に変わりました。旧名のURLから導入したMacでも、新しい版の確認と更新は新しい名前のURLで行います。導入の案内とリンクも新しい名前に直しました。",
+  "upgrade": "アカウント名の変更に伴う操作は不要です。ソースフォルダで git fetch を直接使う場合は、git remote set-url origin https://github.com/127yuta/hermes-mcs.git で取得元を新しい名前に直してください。",
+  "details": [
+    "更新の確認と取得で使う git に、旧名のURLを新しい名前のURLとして扱う設定（insteadOf）を渡す。https、git@、ssh:// の3つの形に対応する。ソースフォルダにある git の設定は書き換えない。",
+    "公開版の確認は転送を拒否する。読み替えなければ、旧名のURLから導入したMacでは新しい版を知らせられない。",
+    "URLに認証情報を含めている場合は読み替えない。git remote set-url で直す。",
+    "scripts/install_local.py: 履歴を省いて取得した clone どうしを比べるとき、旧名と新しい名前のURLを同じ取得元として扱う。",
+    "install.sh: Hermes の取得元も新しい名前に直した。固定した版は変わらない。",
+    "v1.5.1までの変更履歴とリリースノートのリンクは、公開時の名前のまま残す。"
+  ],
+  "refs": [
+    "install.sh",
+    "mcs/ops/update/update_discovery.py",
+    "scripts/mcs_upgrade.py",
+    "scripts/install_local.py"
+  ]
+}

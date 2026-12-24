@@ -271,7 +271,8 @@ _GIT_ENV_DENIED = {
 
 
 def _git_environment():
-    """Stdlib-only copy of scripts/mcs_upgrade.py:_git_environment."""
+    """Stdlib-only copy of scripts/mcs_upgrade.py:_git_environment, without its
+    rules for a renamed origin: recovery never contacts a remote."""
     env = {key: value for key, value in _without_git_variables().items()
            if key not in _GIT_ENV_DENIED}
     env.update({

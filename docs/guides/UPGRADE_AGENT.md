@@ -106,6 +106,9 @@ Hermesの固定版はMCS companionのcommit `2c08ca7ade8f867d07e4bff6581be54405b
 
 【実行】移行先タグ（ユーザー指定。無ければ最新リリース。以下 `$TAG`）から
 起動役を取り出し、計画を出す。`fetch` はタグを取り込むだけで checkout を変えない。
+`git -C "$REPO" remote get-url origin` の結果に旧アカウント名の `yusuketakuma` があれば、
+先に `git -C "$REPO" remote set-url origin https://github.com/127yuta/hermes-mcs.git` で取得元を直す。
+取得済みのソースとMCSの設定は変わらない。
 
 ```bash
 git -C "$REPO" fetch --tags origin

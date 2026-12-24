@@ -52,6 +52,15 @@ COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 # Self-contained copies of update_discovery's release check (pinned by test).
 GITHUB_REMOTE_RE = re.compile(
     r"^(?:https://(?:[^/@]+@)?|(?:ssh://)?git@)github\.com[:/]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$")
+RENAMED_ORIGIN_ENV = {
+    "GIT_CONFIG_COUNT": "3",
+    "GIT_CONFIG_KEY_0": "url.https://github.com/127yuta/.insteadOf",
+    "GIT_CONFIG_VALUE_0": "https://github.com/yusuketakuma/",
+    "GIT_CONFIG_KEY_1": "url.git@github.com:127yuta/.insteadOf",
+    "GIT_CONFIG_VALUE_1": "git@github.com:yusuketakuma/",
+    "GIT_CONFIG_KEY_2": "url.ssh://git@github.com/127yuta/.insteadOf",
+    "GIT_CONFIG_VALUE_2": "ssh://git@github.com/yusuketakuma/",
+}
 RELEASE_TIMEOUT_S = 15
 RELEASE_LIMIT = 1024 * 1024
 RELEASE_CHECKS = 10
@@ -168,7 +177,7 @@ def _git_environment():
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_SYSTEM": "/dev/null",
         "GIT_CONFIG_GLOBAL": "/dev/null",
-        "GIT_CONFIG_COUNT": "0",
+        **RENAMED_ORIGIN_ENV,
     })
     return env
 
