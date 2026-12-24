@@ -4244,7 +4244,11 @@
     "residualChecks",
     "residualDescription",
     "residualEntry",
-    "residualForm"
+    "residualForm",
+    "residualStepper",
+    "residualDrugRows",
+    "residualLatestRx",
+    "visitResiduals"
    ],
    "needs": {
     "ui_kit.js": [
@@ -4254,10 +4258,13 @@
      "api"
     ],
     "record_forms.js": [
-     "field"
+     "field",
+     "leaveEditors",
+     "hasEditors"
     ],
     "homecare.js": [
-     "hc"
+     "hc",
+     "visitWhen"
     ],
     "pharmacy_editor.js": [
      "rxPatient",
@@ -4272,6 +4279,9 @@
     "pharmacy_inquiries.js": [
      "inquiryDraft",
      "paperDrugSearch"
+    ],
+    "pharmacy.js": [
+     "pharmacyPart"
     ]
    },
    "needs_at_load": {}
@@ -5187,7 +5197,8 @@
      "pharmacyInquiries"
     ],
     "pharmacy_residuals.js": [
-     "pharmacyResiduals"
+     "pharmacyResiduals",
+     "visitResiduals"
     ],
     "pharmacy_history.js": [
      "rxHistory",

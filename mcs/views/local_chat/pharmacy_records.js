@@ -384,7 +384,6 @@ function pharmacyVisitRecords(patientId, current, read, changed) {
 }
 
 function pharmacyRunRecord(visit, current) {
-  if (!visit.kind.startsWith("pharmacy.")) return null;
   const patientId = visit.patient_id;
   return pharmacyPart("訪問記録", current, () => Promise.all([
     api("hc/pharmacy/visit-records", {patient_id: patientId}),

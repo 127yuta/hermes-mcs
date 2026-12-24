@@ -25,14 +25,16 @@ function rxPaperAction(label, build) {
   return el("div", null, "", add.button, add.area);
 }
 
-function rxPaperForm(label, op, spec, defaults, reload, request, context = []) {
+function rxPaperForm(label, op, spec, defaults, reload, request, context = [], inline = null) {
   const form = el("form", null, "visit-task-form"), actions = recordActions(label, reload);
   const grid = el("div", null, "work-fields", spec.map(s => field(s, defaults[s[0]], "rx-paper")));
   const submit = el("button", label, "button button-primary", {type: "submit"});
   submit.style.minHeight = "44px";
   actions.controls.append(grid, submit);
   form.append(actions.box);
-  const reset = guardForm(form, label);
+  const reset = guardForm(form, label, inline ? dirty => {
+    actions.message.textContent = dirty ? "保存できていません。" : "";
+  } : null);
   form.onsubmit = event => {
     event.preventDefault();
     const values = formValues(grid, spec);
@@ -51,7 +53,14 @@ function rxPaperForm(label, op, spec, defaults, reload, request, context = []) {
     if (typeof body === "string") {actions.message.textContent = body; return;}
     return actions.submit({op: "pharmacy/" + op, body, clearDraft: reset, saved: "保存しました。",
       review: {title: "記録内容の確認", fields, accept: label},
+      failure: inline ? error => "保存できていません。" + error.message : null,
+      onResult: inline ? ({record}) => {
+        reset();
+        actions.message.textContent = "保存しました。";
+        return inline.saved(record);
+      } : null,
       verify: ({record}) => record?.version === (body.expected_version || 0) + 1 &&
+        (!inline || inline.verify(record, body.values)) &&
         (body.item_key ? record.item_key === body.item_key : body.id ? (record.receipt_id ?? record.inquiry_id) === body.id : record.patient_id === body.values.patient_id)});
   };
   return form;

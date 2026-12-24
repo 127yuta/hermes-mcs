@@ -111,6 +111,7 @@ async function checkChoiceDraft() {
 }
 
 module.exports = [
+  whenPharmacy(collected("visit residual counts, identity and explicit none", checkRunResiduals)),
   whenPharmacy(collected("visit handovers save separately from selected prescription changes", checkVisitTodo)),
   collected("visit stages and qualification", checkVisitRun),
   whenPharmacy(collected("explicit visit choices and previous selection", checkVisitChoices)),
@@ -165,4 +166,66 @@ async function checkVisitTodo() {
       assert.match(content(box), pattern);
     }
   } finally {host.remove(); Object.assign(sandbox, old);}
+}
+
+async function checkRunResiduals() {
+  const hc = vm.runInContext("hc", sandbox), actor = hc.actor;
+  const old = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
+  const visit = {patient_id: 3, visit_id: 5, visit_date: "2026-12-20"};
+  const drug = {drug_name: "合成薬A", code_system: "synthetic", drug_code: "abc", quantity_unit: "錠"};
+  const rx = {patient_id: 3, issued_on: "2026-12-19", lines: [drug, {...drug}, {drug_name: "合成薬B", total_unit: "包"}]};
+  const rows = sandbox.residualDrugRows(visit, rx, [{...drug, item_key: 6, quantity: 0, unit: "錠"}]);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].item_key, 6);
+  assert.equal(rows[0].quantity, 0);
+  assert.equal(rows[1].quantity, null);
+  const box = sandbox.visitResiduals(visit, () => true);
+  document.body.append(box);
+  const writes = [];
+  try {
+    hc.actor = 1;
+    sandbox.api = async (route, params) => {
+      assert.equal(params.patient, 3);
+      if (route === "hc/pharmacy/prescriptions") return params.offset ?
+        {items: [rx]} : {items: [{patient_id: 3, voided_at: 1}], more: true};
+      assert.equal(params.visit, 5);
+      return {items: [], check: {...visit, state: "unchecked", declared: "unchecked", version: 0}};
+    };
+    sandbox.reviewAction = async () => true;
+    sandbox.hcPost = async (op, body, options) => {
+      writes.push({op, body});
+      const answer = {record: {...body.values, item_key: 9, version: (body.expected_version || 0) + 1}};
+      assert.ok(options.verify(answer));
+      return answer;
+    };
+    box.open = true;
+    box.ontoggle();
+    await settle();
+    assert.equal(button(box, "前回と同じ"), null);
+    const [first, second] = box.querySelectorAll("form");
+    const input = first.querySelector('[name="quantity"]');
+    assert.equal(input.value, "");
+    const submit = form => form.onsubmit({preventDefault() {}});
+    await submit(first);
+    assert.equal(writes.length, 0);
+    button(first, "＋").click();
+    assert.equal(input.value, "1");
+    button(first, "−").click();
+    assert.equal(input.value, "0");
+    button(second, "＋").click();
+    await Promise.all([submit(first), submit(first)]);
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].op, "pharmacy/residual.save");
+    assert.equal(writes[0].body.values.quantity, 0);
+    assert.equal(writes[0].body.values.drug_code, "abc");
+    assert.equal(second.querySelector('[name="quantity"]').value, "1");
+    await submit(button(box, "残薬なし").closest("form"));
+    assert.equal(writes.length, 1, "other quantities are still pending");
+    button(second, "−").click();
+    await submit(second);
+    await submit(button(box, "残薬なし").closest("form"));
+    assert.equal(writes[2].op, "pharmacy/residual.check");
+    assert.equal(writes[2].body.values.state, "none");
+    assert.equal(writes[2].body.expected_version, 0);
+  } finally {box.remove(); hc.actor = actor; Object.assign(sandbox, old);}
 }

@@ -362,7 +362,8 @@ function pharmacyPart(title, current, read, render) {
 hc.modules.pharmacy = {
   visitRun: {
     prepare: (row, current) => previsitReview(row.patient_id, current).node,
-    onsite: pharmacyRunRecord,
+    onsite: (row, current) => row.kind.startsWith("pharmacy.") ?
+      el("div", null, "", pharmacyRunRecord(row, current), visitResiduals(row, current)) : null,
   },
   visitWork: pharmacyVisitWork,
   reviewEvents: rxReviewEvents,
