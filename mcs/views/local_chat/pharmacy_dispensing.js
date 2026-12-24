@@ -27,6 +27,9 @@ function showDispensingBoard(options = {}) {
   const filter = choose([["", "進行中"], ...Object.entries(steps), ["ready", "完了"], ["cancelled", "取消済み"]]);
   const dueOn = input("date"), list = el("div"), detail = el("section", null, "dispensing-detail", {"aria-label": "指図の詳細"});
   const status = el("p", null, "hc-quiet", {role: "status"});
+  const byVisit = options.visit != null;
+  const releaseVisit = byVisit && button("訪問の絞り込みを解除", () => setScreen("pharmacy.dispensing"));
+  const linked = row => row.patient_id === options.patient && row.visit_id === options.visit && row.status !== "cancelled";
   const entries = new Map();
   let generation = 0, selection = 0, offset = 0, origin = null, shown = null;
   let pendingLeave = null;
@@ -55,7 +58,7 @@ function showDispensingBoard(options = {}) {
   function entry(row) {
     const open = el("button", null, "button dispensing-entry", {type: "button", onclick: () => leave(() => {
       origin = open;
-      return show(row.order_id);
+      return show(row.order_id, row.patient_id, row.prescription_id);
     })},
       line("dispensing-line", el("strong", row.patient_name), flag(row)),
       line("dispensing-line", tone(row) && chip(tone(row) === "info" ? "作業中" : state(row), tone(row)),
@@ -76,7 +79,7 @@ function showDispensingBoard(options = {}) {
     state(row), row.assignee && "担当 " + staffLabel(row.assignee),
     "指図 " + row.order_id].filter(Boolean).join(" ・ ");
   function close() {
-    const back = origin?.isConnected ? origin : entries.get(shown) || filter;
+    const back = origin?.isConnected ? origin : entries.get(shown) || (byVisit ? releaseVisit : filter);
     ++selection;
     shown = null;
     mark();
@@ -87,6 +90,14 @@ function showDispensingBoard(options = {}) {
     const heading = el("h2", null, "", {tabIndex: -1}, title);
     detail.replaceChildren(heading, button("一覧に戻る", () => leave(close, true)), ...nodes);
     heading.focus();
+  }
+  async function readOrders(params) {
+    if (!byVisit) return api("hc/pharmacy/dispensing.board", params);
+    // A visit includes completed orders and can have more than one prescription.
+    const {visits} = await api("hc/pharmacy/dispensing.by-visits", {visit_ids: String(options.visit)});
+    const items = visits?.[options.visit];
+    if (!Array.isArray(items) || !items.every(linked)) throw new Error("visit_mismatch");
+    return {items};
   }
   async function load(focus) {
     const turn = ++generation, key = filter.value, date = dueOn.value;
@@ -105,15 +116,24 @@ function showDispensingBoard(options = {}) {
     }
     list.replaceChildren();
     entries.clear();
+    if (byVisit && (![options.patient, options.visit].every(id => Number.isSafeInteger(id) && id > 0) ||
+        !scopeAllowsPatient(options.patient))) {
+      status.textContent = "訪問と患者の表示範囲を確認してください。";
+      return;
+    }
     status.textContent = "指図を読み込んでいます…";
     try {
-      const data = await api("hc/pharmacy/dispensing.board", params);
+      const data = await readOrders(params);
       if (!current() || turn !== generation) return;
+      if (byVisit && !scopeAllowsPatient(options.patient)) {
+        status.textContent = "表示範囲を確認してください。";
+        return;
+      }
       const rows = data.items.filter(row => scopeAllowsPatient(row.patient_id));
       const columns = el("div", null, "dispensing-columns");
       for (const [step, name] of Object.entries(steps)) {
         const items = rows.filter(row => row.step === step);
-        if (!items.length && (key || !rows.length)) continue;
+        if (!items.length && (key || !rows.length || byVisit)) continue;
         columns.append(el("section", null, "cards", el("h3", name, "", el("span", items.length + "件", "hc-quiet")),
           items.map(entry)));
       }
@@ -125,6 +145,12 @@ function showDispensingBoard(options = {}) {
       status.textContent = here + (rows.length ? rows.length + "件" : "該当する指図はありません。");
       list.append(columns, page);
       mark();
+      if (byVisit && selection === 0 && options.order != null) {
+        if (rows.length === 1 && rows[0].order_id === options.order) {
+          return show(options.order, options.patient, rows[0].prescription_id);
+        }
+        status.textContent = "訪問に関連する指図が変わりました。" + (rows.length ? "現在の一覧から選んでください。" : "現在は該当する指図がありません。");
+      }
       return data.focus_order_id;
     } catch {
       if (current() && turn === generation) status.replaceChildren("一覧を取得できませんでした。", button("再読込", () => load()));
@@ -276,14 +302,17 @@ function showDispensingBoard(options = {}) {
 
   function render(data) {
     const row = data.record, id = row.order_id;
-    const reopen = () => leave(() => show(id));
-    const refresh = async () => {
+    const reopen = () => leave(() => show(id, row.patient_id, row.prescription_id));
+    const refresh = async ({record}) => {
       const turn = selection, page = generation;
       // A receipt must not move the selection or change a filter under an open leave prompt.
       if (pendingLeave) await pendingLeave;
       if (!current()) return;
       if (page === generation) load();
-      if (turn === selection) return reopen();
+      if (turn === selection) {
+        if (byVisit && record?.order_id === id && !linked(record)) return close();
+        return reopen();
+      }
     };
     const action = recordActions("工程を記録", reopen), controls = action.controls;
     const common = {id, expected_version: row.version, expected_digest: row.current_digest};
@@ -334,7 +363,7 @@ function showDispensingBoard(options = {}) {
             body: {...common, episode_id: Number(visit.value) || null, due_on: delivery.value || null},
             review: {title: "関連訪問と配達予定を変更", accept: "予定を保存",
               fields: [...identity, ["関連訪問", visit.selectedOptions[0].textContent], ["配達予定日", delivery.value || "未定"]]},
-            onResult: () => {clearDraft(); return refresh();}})
+            onResult: result => {clearDraft(); return refresh(result);}})
             .finally(() => editor.removeAttribute("aria-busy"));
         });
         editor.append(saveSchedule);
@@ -406,6 +435,7 @@ function showDispensingBoard(options = {}) {
     const turn = ++selection;
     shown = id;
     mark();
+    if (patient && !scopeAllowsPatient(patient)) return panel("表示範囲を確認してください");
     panel("指図を読み込んでいます…");
     try {
       const data = await api("hc/pharmacy/dispensing.order", {id});
@@ -414,15 +444,20 @@ function showDispensingBoard(options = {}) {
           data.record.prescription_id !== prescription || data.prescription.patient_id !== patient ||
           data.prescription.prescription_id !== prescription)) throw new Error("order_mismatch");
       if (!scopeAllowsPatient(data.record.patient_id)) return panel("表示範囲を確認してください");
+      if (byVisit && !linked(data.record)) {
+        return panel("この訪問の指図か確認できませんでした", button("一覧を更新", reset));
+      }
       render(data);
     } catch {
       if (current() && turn === selection) panel("指図を取得できませんでした", button("再読込", () => show(id, patient, prescription)));
     }
   }
   const create = readOnly ? null : button("処方から起こす", () => leave(() => {origin = create; return begin();}));
-  hcMain(el("div", null, "dispensing-board", el("div", null, "hc-inline", field("工程・状態", filter),
-    field("配達予定日", dueOn), create, button("更新", () => leave(reset))), status, el("div", null, "dispensing-layout", list, detail)));
-  const focus = options.patient && options.prescription ? options : null;
+  const tools = byVisit ? [el("strong", "訪問ID " + options.visit + " の指図"), releaseVisit] :
+    [field("工程・状態", filter), field("配達予定日", dueOn), create];
+  hcMain(el("div", null, "dispensing-board", el("div", null, "hc-inline", ...tools,
+    button("更新", () => leave(reset))), status, el("div", null, "dispensing-layout", list, detail)));
+  const focus = !byVisit && options.patient && options.prescription ? options : null;
   const initialPage = load(focus);
   if (focus) begin(focus.patient, focus.prescription, undefined, initialPage);
 }

@@ -10,6 +10,76 @@ async function openSchedule(root) {
   return schedule;
 }
 
+async function checkVisitOrders(run, model, root, row) {
+  const saved = {api: sandbox.api, setScreen: sandbox.setScreen};
+  const prior = {enabled: model.enabled, scope: model.scope, scopeResolved: model.scopeResolved, readOnly: model.readOnly};
+  const visit = "hc/pharmacy/dispensing.by-visits", detail = "hc/pharmacy/dispensing.order", calls = [];
+  const done = {...row, visit_id: 41, step: "set", status: "ready", ready: true, changed: false, voided: false};
+  const second = {...done, order_id: 12, prescription_id: 25, step: "input", status: "open", ready: false};
+  const target = {patient: 17, visit: 41, order: 8};
+  const open = async (options = target) => {
+    calls.length = 0;
+    run("showDispensingBoard")(options);
+    await settle();
+  };
+  const panel = () => root.querySelector(".dispensing-detail");
+  let rows = [done], read = done, destination;
+  try {
+    Object.assign(model, {enabled: true, scope: "mine", scopeResolved: {patients: [17]}, readOnly: true});
+    sandbox.setScreen = (screen, options) => {destination = [screen, options];};
+    sandbox.api = async (route, params) => {
+      calls.push([route, {...params}]);
+      if (route === visit) return {visits: {"41": rows}};
+      if (route === detail) return {record: read, prescription: {patient_id: 17, prescription_id: read.prescription_id, lines: []}};
+      throw new Error("unrelated read");
+    };
+    await open();
+    assert.deepEqual(calls, [[visit, {visit_ids: "41"}], [detail, {id: 8}]]);
+    assert.match(content(panel()), /セット完了/);
+    assert.match(content(panel()), /閲覧のみ/);
+    assert.equal(button(root, "完了"), null);
+    await button(root, "一覧に戻る").onclick();
+    assert.equal(document.activeElement, root.querySelector(".dispensing-entry"));
+    await button(root, "訪問の絞り込みを解除").onclick();
+    assert.deepEqual(destination, ["pharmacy.dispensing", undefined]);
+
+    rows = [done, second];
+    await open({...target, order: null});
+    assert.equal(root.querySelectorAll(".dispensing-entry").length, 2);
+    assert.equal(calls.length, 1, "let the operator select between orders");
+    read = second;
+    const entry = root.querySelectorAll(".dispensing-entry").find(node => content(node).includes("指図 12"));
+    await entry.onclick();
+    assert.deepEqual(calls.at(-1), [detail, {id: 12}]);
+    assert.match(content(panel()), /合成 花子/);
+    rows = [second];
+    await open();
+    assert.equal(calls.length, 1, "do not auto-open a replacement order");
+    assert.match(content(root), /指図が変わりました/);
+    model.scopeResolved = {patients: []};
+    await root.querySelector(".dispensing-entry").onclick();
+    assert.equal(calls.length, 1, "a scope change must not read the prior patient's detail");
+    model.scopeResolved = {patients: [17]};
+
+    rows = [done];
+    for (const change of [{visit_id: 42}, {patient_id: 18}, {prescription_id: 27}, {status: "cancelled"}]) {
+      read = {...done, ...change, patient_name: "合成 別人"};
+      await open();
+      assert.equal(calls.length, 2);
+      assert.doesNotMatch(content(panel()), /合成 別人/);
+      assert.ok(button(panel(), "再読込") || button(panel(), "一覧を更新"));
+    }
+    rows = [{...done, patient_id: 19, patient_name: "合成 範囲外"}];
+    await open();
+    assert.equal(calls.length, 1);
+    assert.doesNotMatch(content(root), /合成 範囲外/);
+    model.scopeResolved = {patients: []};
+    await open();
+    assert.deepEqual(calls, []);
+    assert.match(content(root), /表示範囲/);
+  } finally {Object.assign(sandbox, saved); Object.assign(model, prior);}
+}
+
 async function checkScheduleDraft(root, filter, row) {
   const saved = {api: sandbox.api, reviewAction: sandbox.reviewAction, hcPost: sandbox.hcPost};
   const other = {...row, order_id: 9, prescription_id: 24, patient_id: 18, patient_name: "合成 二郎"};
@@ -375,6 +445,7 @@ async function checkDispensingBoard() {
     assert.match(content(root), /表示範囲を確認してください/);
     assert.equal(button(root, "指図を作成"), null);
     assert.equal(posts.length, 2);
+    await checkVisitOrders(run, model, root, row);
   } finally {
     root.remove(); shell.heading = heading; Object.assign(sandbox, saved); Object.assign(model, prior);
   }

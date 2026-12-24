@@ -578,6 +578,9 @@ async function checkPharmacyRun() {
     assert.ok(work.some(([tag, text]) => tag === "button" && /調剤・監査\s*まだ/.test(text)));
     const step = name => [...host.querySelectorAll(".visit-run-work")].find(node => content(node).trimStart().startsWith(name));
     const actions = [];
+    sandbox.setScreen = (screen, options) => actions.push([screen, {...options}]);
+    await step("調剤・監査").onclick();
+    assert.deepEqual(actions.pop(), ["pharmacy.dispensing", {patient: 7, visit: 41, order: 12}]);
     sandbox.setScreen = (screen, options) => actions.push([screen, options.patient, options.section]);
     sandbox.openRegisterSearchHit = (item, section, context) =>
       actions.push([item.source, item.patient_id, item.record_id, section, context?.documentsForVisit]);

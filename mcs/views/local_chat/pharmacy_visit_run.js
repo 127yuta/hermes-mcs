@@ -46,8 +46,11 @@ async function pharmacyVisitRun(row, current, stop) {
       return openRegisterSearchHit({source: "records", patient_id: row.patient_id, record_id: history.ids[0]}, "records",
         {caption: "この訪問の記録", documentsForVisit: documents ? row.visit_id : null});
     };
+    const orders = run.followup.find(item => item.kind === "dispensing")?.ids;
     const open = {entry: pharmacyPatientOpen(row.patient_id, "prescriptions"),
-      dispensing: () => setScreen("pharmacy.dispensing"), delivery: () => openVisitTasks(row),
+      dispensing: () => setScreen("pharmacy.dispensing", {patient: row.patient_id, visit: row.visit_id,
+        order: orders?.length === 1 ? orders[0] : null}),
+      delivery: () => openVisitTasks(row),
       drug_history: () => record(false), report: () => {
         const kind = "pharmacy.visit_report";
         const existing = run.followup.some(item => item.kind === "report" && item.ids.length);
