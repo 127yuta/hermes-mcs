@@ -372,3 +372,27 @@ def test_karte_block_changes_ctx_hash_and_prompt_placement(tmp_path, monkeypatch
     assert "患者連携サマリー(参照専用" in prompt
     assert "参考コンテキスト(同じスレッド" not in prompt        # no empty fence
     db.close()
+
+
+def test_thread_context_multi_thread_and_many_replies_isolation(tmp_path):
+    """Multi-thread rooms keep only the target thread's root and up to 3 latest earlier replies."""
+    db = _ledger(tmp_path)
+    db.save_messages([
+        _message(mid=1, body="スレッドA親", posted_at="2026-09-19T00:00:00+09:00", profession="看護師"),
+        _message(mid=2, body="スレッドA返信1", parent_id=1, posted_at="2026-09-19T00:10:00+09:00", profession="医師"),
+        _message(mid=3, body="スレッドA返信2", parent_id=1, posted_at="2026-09-19T00:20:00+09:00", profession="薬剤師"),
+        _message(mid=4, body="スレッドA返信3", parent_id=1, posted_at="2026-09-19T00:30:00+09:00", profession="看護師"),
+        _message(mid=5, body="スレッドA返信4", parent_id=1, posted_at="2026-09-19T00:40:00+09:00", profession="医師"),
+        _message(mid=6, body="スレッドA対象", parent_id=1, posted_at="2026-09-19T00:50:00+09:00", profession="看護師"),
+        _message(mid=10, body="スレッドB親", posted_at="2026-09-19T00:05:00+09:00", profession="医師"),
+        _message(mid=11, body="スレッドB返信", parent_id=10, posted_at="2026-09-19T00:15:00+09:00", profession="薬剤師"),
+    ])
+    target = db.db.execute("SELECT * FROM messages WHERE message_id=6").fetchone()
+    ctx = extract_llm._thread_context(db.db, target)
+    assert ctx is not None
+    assert "スレッドA親" in ctx
+    assert "スレッドA返信1" not in ctx
+    assert "スレッドA返信2" in ctx and "スレッドA返信3" in ctx and "スレッドA返信4" in ctx
+    assert "スレッドA対象" not in ctx
+    assert "スレッドB" not in ctx
+    db.close()
