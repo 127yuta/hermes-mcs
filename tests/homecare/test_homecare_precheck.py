@@ -143,10 +143,11 @@ def test_a_previous_date_is_not_compared_with_this_visit(text):
     assert not run(text, data).issues
 
 
-def test_the_next_visit_is_compared_with_the_next_plan_only():
+@pytest.mark.parametrize("label", ["次の訪問は", "次回訪問予定日は", "次回の訪問予定は"])
+def test_the_next_visit_is_compared_with_the_next_plan_only(label):
     data = check.Material(dates=(("訪問日", "2026-05-03"), ("次回訪問日", "2026-05-17")))
-    assert not run("次の訪問は5/17", data).issues
-    issue, = run("次の訪問は5/3", data).issues
+    assert not run(label + "5/17", data).issues
+    issue, = run(label + "5/3", data).issues
     assert "2026-05-17" in issue.against
 
 
@@ -159,3 +160,40 @@ def test_subtotals_and_remaining_stock_are_not_course_totals(text):
 def test_two_courses_of_the_same_drug_do_not_identify_a_total():
     data = check.Material((check.Drug("合成薬A錠", total=("28錠",)), check.Drug("合成薬A錠", total=("14錠",))))
     assert not run("合成薬A錠、計82錠", data).issues
+
+
+@pytest.mark.parametrize(("label", "count"), [
+    ("1日計", 4), ("１日合計", 4), ("1日の合計", 4), ("1日量の合計", 4), ("1回計", 2), ("1回の合計", 2), ("合計", 56)])
+def test_dose_sums_have_their_own_quantity(label, count):
+    drug = check.Drug("合成薬A錠", per_dose=("2錠",), daily_dose=("4錠",), total=("56錠",))
+    data = check.Material((drug,))
+    assert not run(f"合成薬A錠 {label}{count}錠", data).issues
+    issue, = run(f"合成薬A錠 {label}8錠", data).issues
+    assert (issue.kind, issue.found, issue.against) == ("amount", "8錠", f"{count}錠")
+
+
+@pytest.mark.parametrize("label", ["朝夕計", "朝昼夕計", "朝・夕合計", "朝と寝る前計", "朝食後合計", "朝夕の合計"])
+def test_partial_timing_sum_is_not_a_daily_or_course_total(label):
+    data = check.Material((check.Drug("合成薬A錠", daily_dose=("6錠",), total=("84錠",)),))
+    assert not run(f"合成薬A錠 {label}4錠", data).issues
+
+
+@pytest.mark.parametrize("text", ["前回訪問時（11/10）", "前回の訪問時(11/10)", "前々回（11/3）",
+                                  "前回処方時の11/10", "前回受診時（11/10）"])
+def test_previous_dates_in_a_sentence_with_this_visit(text):
+    data = check.Material(dates=(("訪問日", "2026-11-17"), ("処方日", "2026-11-16")))
+    issue, = run(text + "と今回の訪問日11/16を比較", data).issues
+    assert issue.found == "11/16" and "2026-11-17" in issue.against
+
+
+@pytest.mark.parametrize("text", ["訪問時に半錠(1/2)", "訪問時に半包（１／２）", "訪問時に半錠 （ 1/2 ）",
+                                  "訪問時に半錠(1/32)"])
+def test_fraction_in_parentheses_after_a_dose_unit_is_not_a_date(text):
+    result = run(text)
+    assert not result.issues and result.unread_dates == 0
+
+
+@pytest.mark.parametrize("text", ["訪問(1/2)", "（1/2）に訪問"])
+def test_visit_date_inside_parentheses_is_still_checked(text):
+    issue, = run(text).issues
+    assert issue.kind == "date" and issue.found == "1/2"

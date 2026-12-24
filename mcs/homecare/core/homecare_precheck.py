@@ -68,17 +68,22 @@ _CHANGE = re.compile(rf"前回|→|変更|増量|減量|中止|\d(?:{_DOSE_UNIT}
 _RATIO = re.compile(r"\s*/\s*(?:dl|ml|l|kg|g)(?![a-z])")
 _DAILY = re.compile(r"\s*/\s*日")
 _REMAINDER = re.compile(r"残(?:薬|り)?(?:は|が|の|:)?(?:あと)?(?:約|およそ)?$")
+_DOSE_SUM = re.compile(r"(?<!\d)1(日|回)量?の?合?計:?$")
+_TIMED_SUM = re.compile(r"(?:朝|昼|夕|夜|寝る前|就寝前)(?:食[前後]?)?の?合?計:?$")
 _TOTAL = re.compile(r"(?:合計|(?<![時集統会設推累小])計|全部で|総数|全量):?$")
 _COUNT_FORM = re.compile(rf"[\d半一二三四五六七八九十](?:{medication.MED_FORMS})$")
 _ROLE = re.compile(r"次回(?:の?訪問)?|変更|開始|終了|中止|処方|調剤|訪問|依頼")
 # 前回の日付は材料に無いので、今回の訪問や処方の日付とは比べない（前回だけを別の役割として扱う）。
-_BEFORE = re.compile(rf"(前回(?:の?(?:{_ROLE.pattern}))?|次の訪問|{_ROLE.pattern})(?:の日|日)?\s*(?:は|:|：|\(|（)?\s*$")
+_BEFORE = re.compile(
+    rf"(前々?回(?:の?(?:{_ROLE.pattern}|受診))?|次の訪問|{_ROLE.pattern})"
+    r"(?:の日|日|時|予定日?)?\s*(?:は|の)?\s*[:：(（]?\s*$")
 _AFTER = re.compile(rf"\s*(?:に|から)?({_ROLE.pattern})")
 _DATE = re.compile(
     r"(?<![\d./])((?:(?:(?:明治|大正|昭和|平成|令和)(?:元|\d{1,3})|\d{4})年)?\d{1,2}月\d{1,2}日"
     rf"|(?:\d{{4}}/)?\d{{1,2}}/\d{{1,2}}(?![\d/]|\s*(?:{_DOSE_UNIT}))"
     r"|\d{4}-\d{1,2}-\d{1,2}(?!\d))"
     r"\s*(?:\(([月火水木金土日])(?:曜(?:日)?)?\)|([月火水木金土日])曜(?:日)?)?", re.I)
+_FRACTION_AFTER_UNIT = re.compile(rf"(?:{_DOSE_UNIT})\s*\(\s*$", re.I)
 _WEEK = "月火水木金土日"
 
 _NAME = re.compile(r"[一-龠々ァ-ヶーa-z][一-龠々ァ-ヶーa-z0-9]{0,38}?(?:"
@@ -112,8 +117,14 @@ def _amounts(value, offset, drugs, emit, *, totals=False, totals_only=False):
                 _RATIO.match(value, match.end())):
             continue
         daily = _DAILY.match(value, match.end())
-        total = _TOTAL.search(prefix)
-        if total and unit in ("錠", "包", "枚", "カプセル"):
+        dose_sum = _DOSE_SUM.search(prefix)
+        if _TIMED_SUM.search(prefix):
+            continue
+        if dose_sum and unit not in ("回", "日"):
+            if "残" in prefix or (daily and dose_sum[1] == "回"):
+                continue
+            field = "daily_dose" if dose_sum[1] == "日" else "per_dose"
+        elif _TOTAL.search(prefix) and unit in ("錠", "包", "枚", "カプセル"):
             if not totals or daily or "残" in prefix or len(drugs) != 1:
                 continue
             field = "total"
@@ -194,7 +205,7 @@ _WIDTH = str.maketrans("ＭＧｍｇＬｌＤｄＫｋ％／－（）", "MGmgLlD
 
 
 def _date_role(label):
-    for word, role in (("前回", "前回"), ("次", "次回")):
+    for word, role in (("前回", "前回"), ("前々回", "前回"), ("次", "次回")):
         if label.startswith(word):
             return role
     role = _ROLE.search(label)
@@ -205,9 +216,13 @@ def _dates(raw, material, emit):
     if not _ROLE.search(raw):
         return 0
     unread = 0
-    for match in _DATE.finditer(raw.translate(_WIDTH)):
+    text = raw.translate(_WIDTH)
+    for match in _DATE.finditer(text):
         token, short, long = match.groups()
         if token.count("/") == 1:
+            if (_FRACTION_AFTER_UNIT.search(text, max(0, match.start() - 16), match.start())
+                    and text[match.end(1):].lstrip().startswith(")")):
+                continue
             token = token.replace("/", "月") + "日"
         parsed = written_dates(token)
         if not parsed or not parsed[0]["valid"]:

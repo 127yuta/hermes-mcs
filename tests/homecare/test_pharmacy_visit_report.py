@@ -1012,3 +1012,14 @@ def test_report_does_not_accept_an_issue_date_as_the_visit(world):
     assert [i["found"] for i in issues] == ["12/1", "12/10"]
     assert "訪問日 2026-12-10" in issues[0]["against"]
     assert "処方日 2026-12-01" in issues[1]["against"]
+
+
+@pytest.mark.parametrize("kind", ["pharmacy.physician_joint", "pharmacy.multi_staff"])
+def test_next_visit_uses_the_earliest_pharmacist_visit(world, kind):
+    world.visit("2026-12-11", status="planned", kind="pharmacy.delivery")
+    world.visit("2026-12-12", status="cancelled")
+    world.visit("2026-12-13", status="planned", kind=kind)
+    world.visit("2026-12-14", status="planned")
+    _, _, document = drafted(world, guidance="次回訪問予定日は12/13。次回訪問は12/14。")
+    issue, = reviewed(world, document)["issues"]
+    assert issue["found"] == "12/14" and "次回訪問日 2026-12-13" in issue["against"]

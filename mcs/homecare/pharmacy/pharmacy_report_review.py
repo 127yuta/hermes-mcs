@@ -6,6 +6,7 @@ import homecare_links as links
 import homecare_precheck as check
 import pharmacy_checklist_rules as rules
 import pharmacy_drug_search
+import pharmacy_episodes
 import pharmacy_prescriptions as prescriptions
 import pharmacy_visit_report as report
 from homecare_document_review import Inputs
@@ -103,9 +104,10 @@ def inputs(db, registry, document, *, allowed):
         raise ValueError("not_found")
     day = patient["visit_date"]
     drugs, dates, notices = _courses(db, pid, document["evidence"])
+    marks, args = in_values(pharmacy_episodes.EPISODE_KINDS)
     next_day = db.execute(
         "SELECT MIN(visit_date) FROM visits WHERE patient_id=? AND visit_date>? "
-        "AND kind='pharmacy.home_visit' AND status<>'cancelled'", (pid, day)).fetchone()[0]
+        f"AND kind IN ({marks}) AND status<>'cancelled'", (pid, day, *args)).fetchone()[0]
     if next_day:
         dates += (("次回訪問日", next_day),)
     compare_drugs = any(not drug.previous for drug in drugs)
