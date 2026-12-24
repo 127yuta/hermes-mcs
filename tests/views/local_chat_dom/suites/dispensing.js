@@ -3,6 +3,115 @@ const vm = require("node:vm"), assert = require("node:assert/strict");
 const {document, sandbox, content, find, findAll, button, settle} = require("../runtime");
 const {direct, whenPharmacy} = require("../registry");
 
+async function openSchedule(root) {
+  const schedule = find(root, node => node.tagName === "details" && content(node).includes("関連訪問と配達予定を変更"));
+  schedule.open = true;
+  await schedule.ontoggle();
+  return schedule;
+}
+
+async function checkScheduleDraft(root, filter, row) {
+  const saved = {api: sandbox.api, reviewAction: sandbox.reviewAction, hcPost: sandbox.hcPost};
+  const other = {...row, order_id: 9, prescription_id: 24, patient_id: 18, patient_name: "合成 二郎"};
+  const dialogs = [], opened = [];
+  let discard = false, writes = 0, visits = 0, fail;
+  try {
+    sandbox.api = async (route, params) => {
+      if (route.endsWith(".board")) return {items: [row, other]};
+      if (route.endsWith("/episodes")) visits++;
+      if (route.endsWith(".order")) {
+        opened.push(params.id);
+        if (params.id === other.order_id) return {record: other, prescription: {patient_id: 18, prescription_id: 24, lines: []}};
+      }
+      return saved.api(route, params);
+    };
+    sandbox.reviewAction = async ({title}) => {
+      dialogs.push(title);
+      return title === "関連訪問と配達予定を変更" || discard;
+    };
+    sandbox.hcPost = async () => {
+      writes++;
+      if (writes === 1) return new Promise((_, reject) => {
+        fail = () => reject(Object.assign(new Error("合成の一時エラー"), {code: "unavailable"}));
+      });
+      throw Object.assign(new Error("合成の競合"), {code: "version_conflict"});
+    };
+    await button(root, "更新").onclick();
+    await settle();
+    const [first, next] = root.querySelectorAll(".dispensing-entry");
+    await first.onclick();
+    const schedule = await openSchedule(root);
+    const visit = schedule.querySelector("select"), date = schedule.querySelector("input");
+    const change = control => control.dispatchEvent(new sandbox.Event("change", {bubbles: true}));
+    visit.value = "42";
+    visit.selectedOptions = [visit.children[1]];
+    change(visit);
+    assert.ok(sandbox.hasEditors(root));
+    date.value = "2026-11-23";
+    date.validity = {valid: true};
+    change(date);
+    schedule.open = false;
+    await schedule.ontoggle();
+    schedule.open = true;
+    await schedule.ontoggle();
+    assert.equal(visits, 1);
+    assert.equal(schedule.querySelector("input"), date);
+    assert.equal(schedule.querySelector("select").value, "42");
+    assert.deepEqual(dialogs, []);
+    const previous = filter.value, day = root.querySelector("input");
+    filter.value = "ready";
+    await filter.onchange();
+    assert.equal(filter.value, previous);
+    day.value = "2026-11-24";
+    await day.onchange();
+    assert.equal(day.value, "");
+    for (const target of [next, button(root, "一覧に戻る"), button(root, "更新"), button(root, "処方から起こす")]) {
+      await target.onclick();
+      assert.equal(document.activeElement, visit);
+      assert.equal(root.querySelector(".dispensing-detail").querySelector("input"), date);
+    }
+    assert.deepEqual(dialogs, Array(6).fill("未保存の入力があります"));
+    assert.deepEqual(opened, [8]);
+    assert.equal(first.getAttribute("aria-current"), "true");
+    await button(root, "完了").onclick();
+    assert.equal(writes, 0);
+    const pending = button(root, "予定を保存").onclick();
+    await settle();
+    assert.equal(writes, 1);
+    await button(root, "一覧に戻る").onclick();
+    assert.equal(dialogs.at(-1), "保存結果を確認しています");
+    fail();
+    await pending;
+    assert.equal(date.closest("fieldset").disabled, false);
+    assert.equal(date.value, "2026-11-23");
+    assert.ok(sandbox.hasEditors(root));
+    await button(root, "予定を保存").onclick();
+    assert.equal(writes, 2);
+    await button(root, "画面を読み直す").onclick();
+    assert.equal(dialogs.at(-1), "未保存の入力があります");
+    assert.equal(date.value, "2026-11-23");
+    assert.ok(sandbox.hasEditors(root));
+    assert.deepEqual(opened, [8]);
+    discard = true;
+    await button(root, "画面を読み直す").onclick();
+    assert.deepEqual(opened, [8, 8]);
+    assert.equal(sandbox.hasEditors(root), false);
+    const another = (await openSchedule(root)).querySelector("input");
+    assert.equal(another.value, row.due_on);
+    another.value = row.due_on ? "" : "2026-11-25";
+    change(another);
+    assert.ok(sandbox.hasEditors(root));
+    await next.onclick();
+    assert.deepEqual(opened, [8, 8, 9]);
+    assert.match(content(root.querySelector(".dispensing-detail")), /合成 二郎/);
+    assert.equal(sandbox.hasEditors(root), false);
+    const count = dialogs.length;
+    await button(root, "一覧に戻る").onclick();
+    assert.equal(dialogs.length, count);
+    assert.equal(document.activeElement, next);
+  } finally {Object.assign(sandbox, saved);}
+}
+
 async function checkDispensingBoard() {
   const run = code => vm.runInContext(code, sandbox);
   const model = run("hc"), shell = run("shell");
@@ -56,17 +165,19 @@ async function checkDispensingBoard() {
     assert.deepEqual({...posts[0][1]}, {id: 8, expected_version: 1, expected_digest: "synthetic", step: "input", action: "done"});
     assert.match(content(document.activeElement), /一包化/);
     assert.ok(button(root, "一包化なし・対象外"));
-    const schedule = find(root, node => node.tagName === "details" && content(node).includes("関連訪問と配達予定を変更"));
-    schedule.open = true;
-    await schedule.ontoggle();
+    const schedule = await openSchedule(root);
     const visit = find(schedule, node => node.tagName === "select");
     visit.value = "42";
     visit.selectedOptions = [visit.children[1]];
+    visit.dispatchEvent(new sandbox.Event("change", {bubbles: true}));
     const delivery = find(schedule, node => node.type === "date");
     delivery.value = "2026-11-22";
     delivery.validity = {valid: true};
+    delivery.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+    assert.ok(sandbox.hasEditors(root));
     button(schedule, "予定を保存").click();
     await settle();
+    assert.equal(sandbox.hasEditors(root), false);
     assert.equal(posts[1][0], "pharmacy/dispensing.schedule");
     assert.equal(posts[1][1].episode_id, 42);
     assert.equal(posts[1][1].due_on, "2026-11-22");
@@ -75,6 +186,7 @@ async function checkDispensingBoard() {
     button(root, "一覧に戻る").click();
     assert.notEqual(open(), first);
     assert.equal(document.activeElement, open());
+    await checkScheduleDraft(root, select, row);
     assert.equal(open().getAttribute("aria-current"), null);
     Object.assign(row, {step: "audit", priority: "normal", due_on: run("shiftDay")(today, -1), assignee: 1, started: true});
     select.value = "audit"; select.onchange(); await settle();

@@ -4279,6 +4279,7 @@
      "readProblem"
     ],
     "record_forms.js": [
+     "hasEditors",
      "preserveEditors"
     ],
     "homecare.js": [
@@ -6504,6 +6505,9 @@
     "record_forms.js": [
      "canConfirmClinical",
      "canWriteNonclinical",
+     "guardForm",
+     "hasEditors",
+     "leaveEditors",
      "staffLabel"
     ],
     "meetings.js": [
