@@ -12,8 +12,7 @@ function audioConsentSummary(data) {
   const row = data.consent;
   if (!row) return [["録音の同意", "未記録"]];
   const pairs = [["録音の同意", AUDIO_STATE[row.recording] || row.recording],
-    ["説明した日", longDay(row.explained_on)], ["説明した相手", data.choices.recipient[row.recipient] || row.recipient],
-    ["外の事業者へ文字を送ること", data.choices.cloud_text[row.cloud_text] || row.cloud_text]];
+    ["説明した日", longDay(row.explained_on)], ["説明した相手", data.choices.recipient[row.recipient] || row.recipient]];
   if (row.revoked_on) pairs.push(["取り消した日", longDay(row.revoked_on)]);
   return pairs;
 }
@@ -63,24 +62,14 @@ function audioConsentCard(patient, current) {
     const date = reviewDate("説明した日", siteToday(), {max: siteToday()});
     const recipient = audioChoices("説明した相手", "audio-recipient", data.choices.recipient);
     const decision = audioChoices("録音について", "audio-recording", data.choices.recording);
-    const cloud = audioChoices("外の事業者へ文字を送ること", "audio-cloud", data.choices.cloud_text,
-      {required: false, checked: "unset"});
     actions.submit({
       op: "audio-consent.record",
       body: values => ({patient: patient.patient_id, expected_version: version, values}),
       review: {title: "録音の同意を記録しますか", fields: [patientRef(patient), ["いまの記録", audioConsentSummary(data)[0][1]]],
         description: "説明した内容と、ご本人・ご家族が選んだことだけを記録してください。録音を断っても訪問は受けられます。"
           + (data.consent?.recording === "agreed" ? "「同意しない」を記録すると、この患者の録音の音声をすぐに消します。" : ""),
-        controls: [date.node, recipient.node, decision.node, cloud.node], accept: "同意の記録を保存",
-        collect: problems => {
-          if (decision.value() !== "agreed" && cloud.value() === "agreed") {
-            problems.show([{input: cloud.node.querySelector("input"),
-              text: "録音に同意しないときは、外の事業者へ文字を送ることに同意できません。"}]);
-            return null;
-          }
-          return {explained_on: date.input.value, recipient: recipient.value(), recording: decision.value(),
-            cloud_text: cloud.value() || "unset"};
-        }},
+        controls: [date.node, recipient.node, decision.node], accept: "同意の記録を保存",
+        collect: () => ({explained_on: date.input.value, recipient: recipient.value(), recording: decision.value()})},
       saved: "録音の同意を記録しました。",
     });
   }

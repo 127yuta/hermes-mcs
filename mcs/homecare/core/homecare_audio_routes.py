@@ -24,7 +24,7 @@ def read_consent(db, params, ctx):
     patient_id = _id(params.get("patient"))
     return {"patient_id": patient_id, "consent": consent.latest(db, patient_id),
             "history": consent.history(db, patient_id), "recording_enabled": audio.recording_enabled(db),
-            "choices": {"recipient": consent.RECIPIENTS, "recording": consent.DECISIONS, "cloud_text": consent.CLOUD}}
+            "choices": {"recipient": consent.RECIPIENTS, "recording": consent.DECISIONS}}
 
 
 def _withdrawn(db, row, previous, actor):

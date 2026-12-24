@@ -325,7 +325,7 @@ async function checkRecorderCallerAndConsentLine() {
 async function checkConsentFormPreselectsNothing() {
   const saved = keep(), posts = [];
   const choices = {recipient: {self: "本人", family: "家族", other: "その他"},
-    recording: {agreed: "同意する", declined: "同意しない"}, cloud_text: {unset: "未記録", agreed: "同意する", declined: "同意しない"}};
+    recording: {agreed: "同意する", declined: "同意しない"}};
   sandbox.api = async (path, query) => {
     assert.equal(path, "hc/audio-consent");
     assert.equal(query.patient, 7);
@@ -335,7 +335,7 @@ async function checkConsentFormPreselectsNothing() {
   sandbox.reviewAction = async ({controls, collect}) => {
     const radios = controls.slice(1).map(group => findAll(group, node => node.tagName === "input"));
     assert.deepEqual(radios.map(group => group.filter(radio => radio.checked).map(radio => radio.value)),
-      [[], [], ["unset"]], "only the outside service starts as not recorded");
+      [[], []], "no choice starts selected");
     pick(radios);
     const shown = [];
     return collect({show: items => {shown.push(...items); return items.length > 0;}}) ?? (shown.length ? null : false);
@@ -349,15 +349,6 @@ async function checkConsentFormPreselectsNothing() {
     assert.match(content(box), /未記録/);
     assert.match(content(box), /録音はいま設定で使わないことになっています。同意の記録と取消しはできます。/);
     assert.equal(button(box, "同意を取り消す"), null, "nothing to take back yet");
-    // Declining the recording while agreeing to send its text is refused in the form.
-    pick = ([recipient, recording, cloud]) => {
-      recipient.find(radio => radio.value === "self").checked = true;
-      recording.find(radio => radio.value === "declined").checked = true;
-      cloud.forEach(radio => {radio.checked = radio.value === "agreed";});
-    };
-    await button(box, "同意を記録する").onclick();
-    await settle();
-    assert.deepEqual(posts, []);
     pick = ([recipient, recording]) => {
       recipient.find(radio => radio.value === "family").checked = true;
       recording.find(radio => radio.value === "agreed").checked = true;
@@ -365,7 +356,7 @@ async function checkConsentFormPreselectsNothing() {
     await button(box, "同意を記録する").onclick();
     await settle();
     assert.deepEqual(posts, [{op: "audio-consent.record", body: {patient: 7, expected_version: 0,
-      values: {explained_on: run("siteToday()"), recipient: "family", recording: "agreed", cloud_text: "unset"}}}]);
+      values: {explained_on: run("siteToday()"), recipient: "family", recording: "agreed"}}}]);
   } finally {
     run(`hc.actor = ${JSON.stringify(previousActor)}`);
     restore(saved);

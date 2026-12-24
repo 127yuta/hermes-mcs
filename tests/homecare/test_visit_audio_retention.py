@@ -96,10 +96,10 @@ def test_a_new_decline_takes_the_consent_away_like_a_revocation(world):
     assert row(db, audio_id)["deleted_reason"] == "revoked" and files(db) == []
 
 
-def test_changing_only_the_cloud_item_keeps_the_sound(world):
+def test_recording_the_same_consent_again_keeps_the_sound(world):
     db, actor, patient, _ = world
     audio_id = recorded(db, actor, new_visit(db, actor, patient), now=time.time())
-    assert agree(db, actor, patient, expected=1, cloud_text="agreed")["deleted_segments"] == 0
+    assert agree(db, actor, patient, expected=1)["deleted_segments"] == 0
     assert row(db, audio_id)["state"] == "sealed" and len(files(db)) == 1
 
 
