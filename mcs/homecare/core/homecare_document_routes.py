@@ -40,6 +40,11 @@ def read_version(db, params, ctx):
 def read_review(db, params, ctx):
     document_id = _document_id(db, params, ctx)
     number = _id(params["confirmed_version"]) if "confirmed_version" in params else None
+    if number is None and "expected_version" in params:
+        observed = []
+        record = documents.get(db, ctx.registry, document_id, allowed=ctx.allowed, observations=observed)
+        records.require_same_version(record, _id(params["expected_version"]))
+        return review.inspect(db, ctx.registry, record, allowed=ctx.allowed, observations=observed)
     return review.read(db, ctx.registry, document_id, number, allowed=ctx.allowed)
 
 

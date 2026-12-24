@@ -1,0 +1,7 @@
+{
+  "category": "changed",
+  "title": "保存した下書きで確かめる箇所を表示",
+  "summary": "下書きを作った後や保存した下書きを開いたときに照合し、指摘がある場合だけ編集画面で開けます。該当する行の番号と前後の文を示し、確かめる語に印を付けます。",
+  "upgrade": "変更の保存や出力の確認は従来どおりです。",
+  "refs": ["mcs/views/local_chat/document_review.js", "mcs/views/local_chat/document_editor.js"]
+}
