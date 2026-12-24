@@ -86,6 +86,7 @@
 
 - **職員の空き時間を7日分比べて、会議や訪問を調整する**
   「訪問予定」で職員名のタブを選ぶと、薬剤師やスタッフの予定と、日ごと・7日間の訪問件数を確認できます。「空き時間」で出席者と所要時間を指定し、「7日間で探す」を押すと、全員が集まれる時刻を日ごとに比べられます。
+  空き時間を開いたまま職員タブを切り替えると、候補と予定の入力先も切り替わります。チェック欄で選んだ出席者はそのまま残ります。在籍中の職員が9人以上なら、氏名・フリガナ・職員IDで絞り込めます。
   訪問の「変更」からも7日分を探せます。同じ担当や開始時刻に絞って候補を選ぶと、日時と担当が入力欄に入ります。訪問の移動時間は含みません。別の訪問と重なる場合は、保存前と保存後にお知らせします。
   7日分を開くと、最初に空きがある日を表示します。矢印キーとEnterキーで日付を選べます。空きがない日からは、候補のある日にボタン一つで移れます。
   確認画面を開いた後に、担当職員の会議や別の訪問との重なりなど、注意事項が変わると保存が止まります。入力は残るので、新しい注意事項を確認してから保存できます。
@@ -1901,6 +1902,13 @@
 - 選んだ業務だけを読み直し、患者と訪問日、訪問の番号、業務の番号を照合します。訪問日の変更などで照合できないときは、ほかの訪問を開きません。
 - 検索しただけでは、業務の状態や訪問記録は変わりません。
 - 根拠: mcs/homecare/pharmacy/pharmacy_api.py、mcs/homecare/pharmacy/pharmacy_episodes.py、mcs/homecare/pharmacy/pharmacy_search.py、tests/views/test_care_search.py、docs/guides/LOCAL_CHAT.md、mcs/views/local_chat/homecare.css、mcs/views/local_chat/patient_visits.js、mcs/views/local_chat/pharmacy.js、mcs/views/local_chat/pharmacy_visit_tasks.js、mcs/views/local_chat/search_all.js、tests/views/local_chat_dom/suites/today_notifications.js、tests/views/local_chat_dom/suites/visit_task_reviews.js
+
+#### 空き時間を開いたまま職員を切り替えたときの入力先を修正
+
+- 空き時間を取得している途中に職員を選び直した場合も、最後に選んだ職員の候補を表示します。タブの切り替えや名前の絞り込みでは、空き時間を再取得しません。
+- 在籍中の職員が9人以上の場合は、氏名、フリガナ、職員IDで職員を絞り込めます。絞り込みで一覧から隠れた人も、選択中の職員の欄で確認できます。
+- 「全員」のタブでは操作者が在籍中ならその人を最初に選びます。「未定」や非稼働の職員のタブでは、空き時間を調べる職員を選んでください。
+- 根拠: mcs/views/local_chat/schedule.js、mcs/views/local_chat/schedule_slots.js、mcs/views/local_chat/homecare.css
 
 #### 職員の氏名とログイン名を登録前に確認
 
