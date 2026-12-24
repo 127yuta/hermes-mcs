@@ -134,11 +134,14 @@ def materials(db, registry, record_id, *, allowed=None, today=None):
             continue
         current, draft, former = _existing(db, record, visit["visit_id"], link["organization_id"], link["relation"],
                                            link["contact_id"])
-        held = None if current is None and draft is None else (current or draft)["document_id"]
+        held = current or draft
+        document = _shown(db, registry, held["document_id"], allowed=allowed, today=today) if held else None
+        if draft is not None:
+            document["retarget"] = True
         # 前の担当あての確定版があるときは、初期には選ばない（選べば今の担当者あてに新しく作る）。
         candidates.append({**link, "contact": link["contact"] or "",
                            "selected": link["relation"] in selected and not former, "former": _former(db, former),
-                           "document": None if held is None else _shown(db, registry, held, allowed=allowed, today=today),
+                           "document": document,
                            "old_reports": _old_reports(db, record["record_id"], (link["relation"],))})
     return {"record": {"record_id": record["record_id"], "version": record["version"], "status": record["status"]},
             "visit": {key: visit[key] for key in ("visit_id", "version", "visit_date", "status", "kind")}, "coverage": None if coverage is None else {

@@ -1702,6 +1702,41 @@ async function checkVisitReportExcludedPrescriptionsAreChosen() {
   });
 }
 
+async function checkVisitReportLinkedContextAndRetarget() {
+  await withReportMaker(async h => {
+    const manager = h.materials.recipients[1];
+    manager.former = [];
+    manager.document.retarget = true;
+    const base = sandbox.api;
+    const link = {project_id: 11, kind: "facility_group", residents: 3, since: 1781053200};
+    let since = link.since;
+    sandbox.api = async (path, params) => {
+      if (path === "hc/sheet") return {patient: {patient_id: 3}, mcs: {...link, since: params.part === "details" ? link.since : null}};
+      if (path === "hc/sheet-brief") return {patient_id: 3, mcs: {...link, since},
+        data: {since, sections: [{key: "changes", body: "合成の変化", items: []}]}};
+      return base(path, params);
+    };
+    const box = await maker(h);
+    assert.match(content(box), /前の担当あての下書きの宛先を今の担当者に替えて使います/);
+    const context = run("visitReportContext");
+    const open = async () => {
+      const part = context(3);
+      box.append(part);
+      part.open = true;
+      await part.ontoggle();
+      return content(part);
+    };
+    const shared = await open();
+    assert.match(shared, /ほかの入居者についての投稿も含まれます/);
+    assert.match(shared, /前回の訪問からの変化[\s\S]*合成の変化/);
+    Object.assign(link, {kind: "patient_room", on_hold: true});
+    assert.match(await open(), /確認できた部屋の記録だけを表示します/);
+    since++;
+    assert.doesNotMatch(await open(), /合成の変化/);
+    box.remove();
+  });
+}
+
 // ---------- The set of one visit's reports ----------
 function setRow(overrides) {
   return {visit_id: 40, visit_date: "2026-06-10", patient_id: 3, patient_name: "合成 花子", record_id: 70, report_id: null,
@@ -1884,6 +1919,7 @@ module.exports = [
   whenPharmacy(each(checkVisitReportMakerEdges)),
   whenPharmacy(each(checkVisitReportMakerRereadsAndAsksBeforeLeaving)),
   whenPharmacy(each(checkVisitReportExcludedPrescriptionsAreChosen)),
+  whenPharmacy(each(checkVisitReportLinkedContextAndRetarget)),
   whenPharmacy(each(checkVisitReportSetConfirmsInOrder)),
   whenPharmacy(each(checkVisitReportSetFollowsOneDocument)),
   whenPharmacy(each(checkVisitReportSetRecordsEachProvision)),

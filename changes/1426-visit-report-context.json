@@ -1,0 +1,7 @@
+{
+  "category": "fixed",
+  "title": "訪問後の患者コンテキストと担当交代時の下書きの案内を直す",
+  "summary": "訪問の報告書を作るとき、実施済みの訪問がある患者でも前回の訪問からの変化を読めます。施設で共有する部屋や片方だけを確認できた部屋には注意が出ます。前任あての下書きには、宛先を替えて使うことを示します。",
+  "upgrade": "追加の操作は不要です。",
+  "refs": ["#1426", "mcs/views/local_chat/pharmacy_documents.js", "mcs/homecare/pharmacy/pharmacy_visit_report_set.py"]
+}

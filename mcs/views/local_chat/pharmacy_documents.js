@@ -153,17 +153,17 @@ function visitReportRecipient(entry, index) {
       el("span", `${VISIT_REPORT_RELATIONS[entry.relation]}　${entry.organization}${contact}`)));
   const held = entry.document;
   if (held) {
-    item.append(el("p", `${visitReportStage(held)}の文書が既にあります（文書 ${held.document_id}）。` + (held.status === "draft" ?
+    item.append(el("p", `${visitReportStage(held)}の文書が既にあります（文書 ${held.document_id}）。` + (held.retarget ?
+      "選ぶと、前の担当あての下書きの宛先を今の担当者に替えて使います。人が書いた欄は残り、記録から作る欄は作り直します。" : held.status === "draft" ?
       "この下書きを使います。人が書いた欄（「一番伝えたいこと」を含む）は変えません。" : "この文書には触れません。"), "hc-quiet"));
     if (held.key_message) item.append(el("p", `先頭の文　${held.key_message}`, "visit-report-key-held"));
-    if (held.status === "draft" && held.problems?.length) {
+    if (!held.retarget && held.status === "draft" && held.problems?.length) {
       item.append(el("p", "作った後に元の記録（処方・保険の登録など）が変わりました。「下書きを作る」で今の内容に作り直します。", "hc-caution"));
     }
   }
   for (const former of entry.former || []) {
     item.append(el("p", `前の担当（${former.contact || "担当者未登録"}）あての${visitReportStage(former)}の文書があります（文書 ${former.document_id}）。` +
-      (former.status === "draft" ? "選ぶと、この下書きの宛先を今の担当者に替えて使います。人が書いた欄は残り、記録から作る欄は作り直します。" :
-        "読むことはできますが、訂正はできません。選ぶと今の担当者あてに新しく作ります。"), "hc-quiet"));
+      "読むことはできますが、訂正はできません。" + (held ? "" : "選ぶと今の担当者あてに新しく作ります。"), "hc-quiet"));
   }
   let seen = null;
   if (entry.old_reports?.length) {
@@ -191,7 +191,7 @@ function visitReportResults(patientId, results, recipients, done, visit, retry) 
     const row = el("li", null, "visit-report-result", el("span", `${name}：${text}`, result.state === "failed" ? "hc-caution" : ""));
     if (result.state === "failed" && result.document_id) {
       row.append(el("p", "下書きは残っています。下の「材料を読み直して続きを作る」で今の内容から作り直すか、書面を開いて" +
-        "「下書きを作り直す」を押してください。", "hc-quiet"));
+        "「記録から下書きを作る」か「下書きを作り直す」を押してください。", "hc-quiet"));
     }
     if (result.state === "kept") {
       row.append(el("p", "既にある文書なので、「一番伝えたいこと」を含めて中身は変えていません。", "hc-quiet"));
@@ -445,7 +445,7 @@ function visitReportContext(patientId) {
     body.replaceChildren(el("p", "患者コンテキストを読み込んでいます…", "hc-quiet", {role: "status"}));
     try {
       // The same read as the patient sheet, so the room carries the same last-visit mark the brief is checked against.
-      const data = await patientApi("hc/sheet", scopeParams({patient: patientId, part: "overview"}));
+      const data = await patientApi("hc/sheet", scopeParams({patient: patientId, part: "details"}));
       if (!current()) return;
       if (data?.patient?.patient_id !== patientId) throw new Error("患者を照合できませんでした。");
       const ids = data.clinical_restricted ? [] : channelIds(data.mcs);
@@ -454,7 +454,9 @@ function visitReportContext(patientId) {
           "MCS の患者と対応付けていないか閲覧範囲の外のため、患者コンテキストは読めません。", "hc-quiet"));
         return;
       }
-      await sheetBrief(body, data.mcs, current, patientId, null);
+      const brief = el("div");
+      body.replaceChildren(...mcsRoomNotices(data.mcs), brief);
+      await sheetBrief(brief, data.mcs, current, patientId, null);
     } catch (error) {
       read = false;
       if (current()) body.replaceChildren(readProblem("患者コンテキストを読み込めませんでした。", error, () => {box.ontoggle();}));
