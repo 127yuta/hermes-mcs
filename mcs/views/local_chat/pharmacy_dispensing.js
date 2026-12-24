@@ -29,9 +29,13 @@ function showDispensingBoard(options = {}) {
   const status = el("p", null, "hc-quiet", {role: "status"});
   const entries = new Map();
   let generation = 0, selection = 0, offset = 0, origin = null, shown = null;
-  const leave = (proceed, closing = false) => {
+  let pendingLeave = null;
+  const leave = async (proceed, closing = false) => {
     const turn = selection;
-    return leaveEditors(detail, proceed, {closing, current: () => current() && turn === selection});
+    const decision = leaveEditors(detail, proceed, {closing, current: () => current() && turn === selection});
+    pendingLeave = decision;
+    try {return await decision;}
+    finally {if (pendingLeave === decision) pendingLeave = null;}
   };
   const state = row => row.status === "cancelled" ? "取消済み" : row.voided ? "処方が取り消されました" :
     row.changed ? "処方の内容が変わりました" :
@@ -86,11 +90,11 @@ function showDispensingBoard(options = {}) {
   }
   async function load(focus) {
     const turn = ++generation, key = filter.value, date = dueOn.value;
-    filter.onchange = dueOn.onchange = async () => {
-      if (await leave(reset) === false && turn === generation) {
-        filter.value = key;
-        dueOn.value = date;
-      }
+    filter.onchange = dueOn.onchange = () => {
+      const next = filter.value, day = dueOn.value;
+      filter.value = key;
+      dueOn.value = date;
+      return leave(() => {filter.value = next; dueOn.value = day; reset();});
     };
     const params = {status: Object.hasOwn(steps, key) ? "open" : key || "open", offset};
     if (Object.hasOwn(steps, key)) params.step = key;
@@ -273,7 +277,14 @@ function showDispensingBoard(options = {}) {
   function render(data) {
     const row = data.record, id = row.order_id;
     const reopen = () => leave(() => show(id));
-    const refresh = () => {load(); return reopen();};
+    const refresh = async () => {
+      const turn = selection, page = generation;
+      // A receipt must not move the selection or change a filter under an open leave prompt.
+      if (pendingLeave) await pendingLeave;
+      if (!current()) return;
+      if (page === generation) load();
+      if (turn === selection) return reopen();
+    };
     const action = recordActions("工程を記録", reopen), controls = action.controls;
     const common = {id, expected_version: row.version, expected_digest: row.current_digest};
     const identity = [["患者", subject(row)], ["処方", row.issued_on + " 交付 ・ 処方 " + row.prescription_id],

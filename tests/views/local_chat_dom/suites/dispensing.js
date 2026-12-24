@@ -109,6 +109,39 @@ async function checkScheduleDraft(root, filter, row) {
     await button(root, "一覧に戻る").onclick();
     assert.equal(dialogs.length, count);
     assert.equal(document.activeElement, next);
+    // A save can finish while the operator is still deciding whether to move.
+    for (const move of ["order", "filter-cancel", "filter-accept"]) {
+      const before = filter.value;
+      const [start, destination] = root.querySelectorAll(".dispensing-entry");
+      await start.onclick();
+      const edit = await openSchedule(root);
+      const related = edit.querySelector("select");
+      related.selectedOptions = [related.children[0]];
+      const field = edit.querySelector("input");
+      field.validity = {valid: true};
+      field.value = "2026-12-19";
+      change(field);
+      let finish, answer;
+      sandbox.hcPost = () => new Promise(resolve => {finish = resolve;});
+      sandbox.reviewAction = ({title}) => title === "関連訪問と配達予定を変更" ? true :
+        new Promise(resolve => {answer = resolve;});
+      const saving = button(edit, "予定を保存").onclick();
+      await settle();
+      if (move !== "order") filter.value = "ready";
+      const switching = move === "order" ? destination.onclick() : filter.onchange();
+      assert.equal(typeof answer, "function");
+      finish({record: row});
+      await settle();
+      assert.ok(edit.isConnected, "keep the selection until the leave prompt is answered");
+      answer(move !== "filter-cancel");
+      await Promise.all([saving, switching]);
+      await settle();
+      assert.equal(filter.value, move === "filter-accept" ? "ready" : before);
+      const detail = root.querySelector(".dispensing-detail");
+      if (move === "filter-accept") assert.equal(detail.children.length, 0);
+      else assert.ok(content(detail).includes(move === "order" ? other.patient_name : row.patient_name));
+      if (button(root, "一覧に戻る")) await button(root, "一覧に戻る").onclick();
+    }
   } finally {Object.assign(sandbox, saved);}
 }
 
