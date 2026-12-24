@@ -66,7 +66,8 @@ def test_invalid_choices_roll_back_and_legacy_write_preserves_selection(world):
     vid = visit(1)
     values = {"visit_id": vid, "patient_id": pid, "storage": "適切"}
     for bad in (None, {"storage": ["unknown"]}, {"patient_specific": ["proper"]},
-                {"storage": [[]]}, {"adherence": ["often", "sometimes"]}):
+                {"storage": [[]]}, {"storage": ["proper", "scattered"]}, {"storage": ["hot_humid", "proper"]},
+                {"adherence": ["often", "sometimes"]}):
         with pytest.raises(homecare_records.InvalidFields):
             write("create", values=values, choices=bad)
         assert read(vid)["record_version"] is None

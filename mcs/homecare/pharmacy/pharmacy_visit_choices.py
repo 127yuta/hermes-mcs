@@ -14,6 +14,13 @@ FIELDS = {
 }
 SINGLE = ("adherence", "condition_change")
 REUSABLE = ("adherence", "storage", "support")
+CONFLICTS = {"storage": (("proper", "scattered"), ("proper", "hot_humid"))}
+
+
+def _consistent(key, codes):
+    # Old records may contain both. Do not guess which assessment to reuse.
+    blocked = {code for pair in CONFLICTS.get(key, ()) if all(item in codes for item in pair) for code in pair}
+    return [code for code in codes if code not in blocked]
 
 
 def save_tx(db, record, choices):
@@ -26,7 +33,7 @@ def save_tx(db, record, choices):
         if (key not in FIELDS or not isinstance(codes, list)
                 or len(codes) > (1 if key in SINGLE else len(FIELDS[key]))
                 or any(not isinstance(code, str) or code not in FIELDS[key] for code in codes)
-                or len(set(codes)) != len(codes)):
+                or len(set(codes)) != len(codes) or _consistent(key, codes) != codes):
             raise InvalidFields(["choices"])
     db.execute("INSERT INTO pharmacy_visit_record_choices(record_id,saved_version,choices_json) VALUES(?,?,?)",
                (record["record_id"], record["version"], json.dumps(choices, sort_keys=True)))
@@ -56,8 +63,8 @@ def for_visit(db, visit):
         # A correction can change the text without sending choices. Match whole lines as the editor does.
         choices = {}
         for key in REUSABLE:
-            lines = (prior[key] or "").splitlines()
-            kept = [code for code in saved.get(key, ()) if FIELDS[key].get(code) in lines]
+            lines = (prior[key] or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+            kept = _consistent(key, [code for code in saved.get(key, ()) if FIELDS[key].get(code) in lines])
             if kept:
                 choices[key] = kept
         previous = {"record_id": prior["record_id"], "visit_date": prior["visit_date"], "choices": choices}
@@ -65,4 +72,4 @@ def for_visit(db, visit):
             "record_version": current["version"] if current else None,
             "choices": _latest(db, current["record_id"]) if current else {}, "previous": previous,
             "fields": {key: [{"code": code, "label": label} for code, label in options.items()]
-                       for key, options in FIELDS.items()}, "single": list(SINGLE)}
+                       for key, options in FIELDS.items()}, "single": list(SINGLE), "conflicts": CONFLICTS}
