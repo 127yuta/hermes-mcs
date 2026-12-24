@@ -384,7 +384,8 @@ def test_unfinished_or_earlier_saved_leaf_is_repaired_once_more(page_store, stat
 
 
 @pytest.mark.parametrize('page_store', [('倦怠感あり。',)], indirect=True)
-def test_attribute_only_loss_pauses_after_three_visits_without_a_repair(page_store):
+def test_attribute_only_loss_pauses_after_three_visits_without_a_repair(page_store, monkeypatch):
+    _tick(monkeypatch)
     ledger, cfg, key, calls, cloud_calls, answers = page_store
     # The quote leaves the state open: the value is lost and a repair cannot be asked to fix it.
     answers['local'] = {'symptoms': [{'text': '倦怠感', 'negated': False, 'subject': 'patient',
@@ -395,6 +396,19 @@ def test_attribute_only_loss_pauses_after_three_visits_without_a_repair(page_sto
     assert _leaf(ledger, cfg, key)[1]['_quality_result'] == {'state': 'unresolved', 'remaining_hint_candidates': 0}
     assert _visit_local(ledger, cfg)['defer_reasons'] == {'quality_paused': 1}
     assert len(calls) == 1 and not cloud_calls and not ledger.artifacts(worker.KIND)
+    # Reconsidering a saved candidate cannot supply evidence absent from the source.
+    cutoff = time.time()
+    assert _visit_local(ledger, cfg, retry_failed_before=cutoff)['defer_reasons'] == {'quality_unresolved': 1}
+    for options in ({'retry_failed_before': cutoff}, {}):
+        assert _visit_local(ledger, cfg, **options)['defer_reasons'] == {'quality_paused': 1}
+    assert len(calls) == 1 and not cloud_calls and not ledger.artifacts(worker.KIND)
+
+    # A changed page does need a fresh extraction, with no old pause or candidate.
+    _long_page(ledger, key, '完全合成の経過記録です。')
+    answers['local'] = {'symptoms': []}
+    assert _visit_local(ledger, cfg)['done'] == 1
+    assert len(calls) == 2 and not cloud_calls
+    assert worker.current(ledger.db, 1, key, cfg=cfg)['ready']
 
 
 @pytest.mark.parametrize('page_store', [(_GAP_PAGE,)], indirect=True)
