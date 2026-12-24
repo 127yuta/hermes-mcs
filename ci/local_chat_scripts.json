@@ -3953,6 +3953,35 @@
    "needs_at_load": {}
   },
   {
+   "name": "pharmacy_prep.js",
+   "provides": [
+    "rxApplyPrep",
+    "rxPrepEditor"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el"
+    ],
+    "pharmacy_lines.js": [
+     "RX_PACK_EXCLUSIONS",
+     "RX_PREP_KINDS",
+     "RX_TIMINGS"
+    ],
+    "pharmacy_rp_table.js": [
+     "rxLabeled",
+     "rxPrepHooks",
+     "rxRowAction",
+     "rxSelect"
+    ]
+   },
+   "needs_at_load": {
+    "pharmacy_rp_table.js": [
+     "rxPrepHooks",
+     "rxRowAction"
+    ]
+   }
+  },
+  {
    "name": "pharmacy_editor.js",
    "provides": [
     "RX_EP_ERRORS",

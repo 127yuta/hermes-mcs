@@ -146,6 +146,7 @@ function rxProblems(form, serverFields = []) {
   const issue = (input, text, prefix = "") => {
     if (input && !issues.has(input)) issues.set(input, {input, text, prefix});
   };
+  grid.prepProblems?.(issue, serverFields || []);
   if (!rxInput(form, "issued_on").value) issue(rxInput(form, "issued_on"), "処方日を入力してください。");
   const band = rxInput(form, "start_all");
   if (band.validity?.badInput) issue(band, "一括入力の開始日を最後まで入力してください。");
@@ -227,6 +228,11 @@ function rxProblems(form, serverFields = []) {
     const row = top === "lines" && namedRows[Number(index) - 1];
     if (row) {
       const rp = grid.rpOf(row);
+      if (["pack_exclusion", "pack_exclusion_note", "mix_no"].includes(fields[0])) {
+        issue(row.op, fields[0] === "mix_no" ? "混合は同じ剤の薬を2つ以上選んでください。" :
+          "包外の理由と補足、一包化の指示を確認してください。", row.drugLabel + "　");
+        continue;
+      }
       const {target, text} = rxServerProblem(row, rp, fields.join("."));
       issue(target, text, rp.getAttribute("aria-label") + " 薬剤" + row.number + "　");
     } else if (RX_FORM.some(([field]) => field === top)) issue(rxInput(form, top), "入力を確認してください。");
@@ -449,7 +455,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const memo = el("details", null, "rx-note", el("summary", "メモ"), rxLabeled("メモ（500字まで）", note));
   memo.open = Boolean(note.value);
   const sourcePicker = rxSourcePicker(form, patientId);
-  const main = el("div", null, "rx-main-area", band, grid.legend, grid.count, el("div", null, "rx-grid-scroll", sheet, grid.table), grid.undoBar,
+  const main = el("div", null, "rx-main-area", band, grid.legend, grid.prepPanel, grid.count, el("div", null, "rx-grid-scroll", sheet, grid.table), grid.undoBar,
     sourcePicker, el("div", null, "rx-options", memo,
       el("details", null, "rx-keys hc-quiet", el("summary", "キー操作"), el("p", RX_KEY_HINTS),
         ...[kind, grid.rps()[0].inputs.form, grid.rows()[0].inputs.potency].map(select => el("p", select.title)))));
@@ -891,6 +897,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
       return;
     }
     if (menu.key(event)) return;
+    if (event.key === "Escape" && grid.prepInput && target?.closest?.(".rx-prep-editor")) {
+      event.preventDefault();
+      grid.cancelPrep();
+      return;
+    }
     if ((event.key === "Enter" && event.altKey) || event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
       const row = target?.closest?.(".rx-drug") || target?.closest?.(".rx-amount-row")?.drug;
       if (row && grid.rpOf(row)) {event.preventDefault(); grid.openRowMenu(row, target); return;}

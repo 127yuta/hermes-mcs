@@ -1695,6 +1695,16 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 }
 .rx-prep-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: var(--fs-sm); }
 .rx-prep-legend:empty { display: none; }
+.rx-prep-legend .rx-prep-edit { min-height: 44px; max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: start; }
+.rx-prep-editor, .rx-prep-editor fieldset { min-width: 0; margin: 0; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 8px; }
+.rx-prep-editor:not([hidden]), .rx-prep-members { display: grid; gap: 8px; }
+.rx-prep-members { max-height: 36vh; overflow: auto; }
+.rx-prep-fields { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.rx-prep-editor :is(label, button, select, input:not([type=checkbox])) { min-height: 44px; min-width: 0; max-width: 100%; }
+.rx-prep-editor label:not(.rx-field) { display: flex; gap: 8px; align-items: center; overflow-wrap: anywhere; }
+.rx-prep-editor .rx-field { flex: 1 1 14em; }
+.rx-prep-editor .hc-caution:empty { display: none; }
+.rx-grid .rx-menu-item { min-height: 44px; }
 .rx-legend-title { font-weight: 600; color: var(--ink-2); }
 .rx-count { margin: 0; font-size: var(--fs-xs); }
 .rx-grid-scroll { border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg); }
@@ -1815,7 +1825,7 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-popup { position: absolute; right: 4px; top: calc(100% - 2px); z-index: 8; width: 19em; display: grid; gap: 1px; padding: 4px; background: var(--bg);
   border: 1px solid var(--line-strong); border-radius: var(--radius-sm); box-shadow: 0 8px 22px rgb(16 47 60 / .16); font-size: var(--fs-sm); }
 .rx-do-menu, .rx-screen-menu { left: 10px; right: auto; width: min(26em, 90%); }
-.rx-do-menu { max-height: min(27em, 55vh); overflow-y: auto; }
+.rx-menu, .rx-do-menu { max-height: min(27em, 55vh); overflow-y: auto; }
 .rx-menu-item { display: flex; justify-content: space-between; gap: 12px; width: 100%; min-height: 34px; padding: 5px 8px; border-radius: 5px; text-align: start; }
 .rx-menu-item:is(:hover, :focus-visible) { background: var(--accent-soft); outline: 2px solid var(--focus); outline-offset: -2px; }
 .rx-menu-item:disabled { color: var(--muted); }

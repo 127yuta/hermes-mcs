@@ -6,9 +6,9 @@
 const RX_MAX_LINES = 60;
 const RX_ROW_ACTIONS = [];
 const RX_PREP = {};
-// Group 3 adds a row menu item: {key, label, run(row, table)}.
+// Row menu item: {keys, label, disabled(row, grid), run(row, grid)}.
 function rxRowAction(action) {RX_ROW_ACTIONS.push(action);}
-// Group 3 draws the 調剤 cell of a row and the legend above the table: {cell(row, table), legend(node, table)}.
+// Preparation hooks: init(grid, unmark), cell(row, grid), legend(node, grid, changes).
 function rxPrepHooks(hooks) {Object.assign(RX_PREP, hooks);}
 
 function rxShown(node, root) {
@@ -273,6 +273,14 @@ function rxGrid(record, options = {}) {
   // A ratio is free text. Only the original drugs, in order and still in the same rp, can take it over.
   const mixMember = row => ({key: row.dataset.key, name: row.inputs.drug_name.value.trim(),
     code: row.dataset.code, system: row.dataset.system});
+  grid.mixMember = mixMember;
+  grid.prepStarted = () => options.edited?.();
+  grid.prepEdited = () => {
+    // A removed row still carries its original instructions and local mix number.
+    dropUndo();
+    edited();
+  };
+  RX_PREP.init?.(grid, options.unmark);
   function mixChange(mix, members) {
     if (!members.length) return "対象の薬剤をすべて外しました。";
     if (members.length < 2 || members.length !== mix.members.length) return "対象の薬剤が変わりました。";
@@ -310,15 +318,7 @@ function rxGrid(record, options = {}) {
     cell.replaceChildren(...marks);
   }
   function drawLegend(changes) {
-    if (RX_PREP.legend) {RX_PREP.legend(legend, grid); return;}
-    const parts = prep.groups.map(group => {
-      const when = (group.timings || []).map(key => RX_TIMINGS[key]).filter(Boolean).join("・");
-      return `${group.label || "グループ"}　${RX_PREP_KINDS[group.kind] || ""}${when ? `（${when}）` : ""}`;
-    });
-    for (const mix of prep.mixes) parts.push(changes.has(mix.mix_no) ? `混合${mix.mix_no}　解除の確認が必要です` :
-      `混合${mix.mix_no}${mix.ratio_text ? `　${mix.ratio_text}` : ""}`);
-    legend.replaceChildren(...(parts.length ? [el("span", "調剤の指示", "rx-legend-title"), ...parts.map(text => el("span", text, "chip"))] : []));
-    legend.hidden = !parts.length;
+    RX_PREP.legend?.(legend, grid, changes);
   }
   function draw() {
     const list = rps();
@@ -643,6 +643,7 @@ function rxGrid(record, options = {}) {
   // ---- Building, adding and removing.
   grid.load = (lines, groups = [], mixes = [], rpNumbers = null) => {
     dropUndo();
+    grid.clearPrepEditor?.();
     for (const rp of rps()) removeRp(rp);
     const numbers = rpNumbers?.length === lines.length ? rpNumbers : rxRpNumbers(lines);
     const byRp = new Map();
@@ -662,6 +663,7 @@ function rxGrid(record, options = {}) {
   };
   grid.reset = () => {
     dropUndo();
+    grid.clearPrepEditor?.();
     for (const rp of rps()) removeRp(rp);
     fresh.before(rpBody([]));
     prep.groups = []; prep.mixes = [];
@@ -908,7 +910,8 @@ function rxGrid(record, options = {}) {
       {label: "ここから下を新しい剤に分ける", hint: "S", keys: ["s", "S"], disabled: index < 1, run: () => {grid.split(row); back.focus();}},
       {label: "別の剤へ移す", hint: "M", keys: ["m", "M"], run: () => openMoveMenu(row, back)},
       {label: "詳細を開く", hint: "D", keys: ["d", "D"], run: () => {row.openMore();}},
-      ...RX_ROW_ACTIONS.map(action => ({label: action.label, hint: action.hint || action.key, keys: action.key ? [action.key] : [],
+      ...RX_ROW_ACTIONS.map(action => ({label: action.label, hint: action.hint || action.key,
+        keys: action.keys || (action.key ? [action.key] : []), disabled: action.disabled?.(row, grid),
         run: () => action.run(row, grid)})),
     ];
     grid.menu.show(row.querySelector(".rx-c-op"), "rx-menu", `${rp.getAttribute("aria-label")}の薬剤の操作`, items, back, row.op);
