@@ -143,6 +143,7 @@ def test_the_pharmacy_keys_are_the_pharmacy_modules_declaration_and_keep_their_n
     declared = homecare_settings.schema_for(REGISTRY)
     pharmacy_keys = {key for key, meta in declared.items() if meta["module"] == "pharmacy"}
     assert pharmacy_keys == set(pharmacy_module.MODULE.settings) == {
+        "pharmacy.inference.visit_conversation",
         "pharmacy.visit_memo.enabled",
         "pharmacy.spacing.six_days_for_all", "pharmacy.audit.allow_same_person_exception",
         "pharmacy.audit.exception_reason_required", "pharmacy.plan.require_before_first_visit",

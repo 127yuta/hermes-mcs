@@ -491,7 +491,6 @@ function pharmacyVisitRecords(patientId, current, read, changed) {
 }
 
 function pharmacyRunRecord(visit, current) {
-  if (!visit.kind.startsWith("pharmacy.")) return null;
   const patientId = visit.patient_id;
   return pharmacyPart("訪問記録", current, () => Promise.all([
     api("hc/pharmacy/visit-records", {patient_id: patientId}),
@@ -505,6 +504,6 @@ function pharmacyRunRecord(visit, current) {
       if (record?.status === "confirmed") return el("div", null, "", el("p", "確定済み"), pharmacyRecordContents(record));
       const form = visitRecordForm(patientId, {...visit, actual_start_time: null}, record, limits, reload, data);
       if (record) form.querySelector(".record-result").textContent = "下書き保存済み";
-      return form;
+      return el("div", null, "", pharmacyRunDiff(visit, current, form), form);
     }).box;
 }

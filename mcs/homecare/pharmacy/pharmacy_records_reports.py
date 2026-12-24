@@ -22,6 +22,10 @@ TEXT_LIMITS = {"adherence": 1000, "storage": 500, "leftover": 500, "concurrent":
                "interactions": 500, "support": 500, "guidance": 1000, "consultation": 500, "points": 1000,
                "patient_specific": 1000}
 RECORD_FIELDS = tuple(TEXT_LIMITS)
+# The fields an old-form report (pharmacy_reports) copies, shows and compares. Written out rather than taken from the
+# record's fields: a column added to the record must not change the text, digest or source_changed of saved reports.
+REPORT_FIELDS = ("adherence", "storage", "leftover", "concurrent", "condition_change", "interactions", "support",
+                 "guidance", "consultation", "points", "patient_specific")
 RECIPIENT_LIMIT = 100
 PROVIDED_NOTE_LIMIT = 200
 RECIPIENTS = {"physician": "医師", "caremanager": "ケアマネジャー"}
@@ -46,7 +50,13 @@ def _clean_texts(values):
 
 
 def _snapshot(row):
+    """The record as a revision keeps it."""
     return {field: row[field] for field in (*RECORD_FIELDS, "leftover_none")}
+
+
+def _report_snapshot(row):
+    """The record as an old-form report copies and compares it."""
+    return {field: row[field] for field in (*REPORT_FIELDS, "leftover_none")}
 
 
 def _record(db, record_id):
@@ -240,7 +250,7 @@ def draft_report_tx(db, registry, record_id, recipient_kind, *, recipient="", ac
                            (record_id, recipient_kind)).fetchone()[0]
         if type(expected_report_count) is not int or count != expected_report_count:
             raise Conflict("version_conflict")
-    snapshot = _snapshot(row)
+    snapshot = _report_snapshot(row)
     now = time.time()
     cursor = db.execute(
         "INSERT INTO pharmacy_reports(record_id,patient_id,recipient_kind,recipient,snapshot_json,created_by,created_at,"
@@ -329,7 +339,7 @@ def render_report_html(db, report_id, *, patient_id=None, expected_version=None)
     source = _source(db, row["record_id"], row["patient_id"])
     title = f"訪問結果の報告（{RECIPIENTS[row['recipient_kind']]}宛）"
     fields = [("患者", patient["name"]), ("宛先", row["recipient"])]
-    for field in RECORD_FIELDS:
+    for field in REPORT_FIELDS:
         value = snapshot.get(field) or ""
         if field == "leftover" and snapshot.get("leftover_none"):
             value = "　".join(filter(None, ("残薬なし", value)))
@@ -339,7 +349,7 @@ def render_report_html(db, report_id, *, patient_id=None, expected_version=None)
         fields.append(("事業所からの連絡・注記", footer_note.strip()))
     rendered = document(title, fields, draft=row["status"] != "confirmed", missing="—")
     identity = {key: row[key] for key in ("report_id", "patient_id", "record_id", "version", "status")}
-    changed = any(snapshot.get(key) != value for key, value in _snapshot(source).items())
+    changed = any(snapshot.get(key) != value for key, value in _report_snapshot(source).items())
     result = {**rendered, **identity, "source_changed": changed, "source_version": source["version"],
               "digest": review_digest(identity, rendered)}
     # The live visit is review context only for a selected patient and report version.

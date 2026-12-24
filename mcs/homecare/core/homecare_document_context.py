@@ -345,7 +345,7 @@ def _pin_state(seen, pin):
     return PIN_UNCHANGED if (seen.version, seen.status) == (pin.version, pin.status) else PIN_CORRECTED
 
 
-def inspect_session(db, session, sources, *, now=None, allowed=None, today=None):
+def inspect_session(db, session, sources, *, now=None, allowed=None, today=None, observations=None):
     """束縛の点検: 問題の符号の並びを返す（空なら束縛は保たれている）。生成の終了・下書きの読取り・確定の前に使う。
 
     期限切れ・閉じ済み・リンク変更・対象の訪問の変更（中止や日付の変更）・範囲外・根拠の訂正と消失を区別し、actor の失効と提供先の
@@ -358,9 +358,13 @@ def inspect_session(db, session, sources, *, now=None, allowed=None, today=None)
         problems.append("session_closed")
     if now > session.expires_at:
         problems.append("session_expired")
-    if _link_generation(db, session.patient_id) != session.link_generation:
+    generation = _link_generation(db, session.patient_id)
+    visit_version = _visit_version(db, session.visit_id)
+    if observations is not None:
+        observations.extend((generation, visit_version))
+    if generation != session.link_generation:
         problems.append("link_changed")
-    if _visit_version(db, session.visit_id) != session.visit_version:
+    if visit_version != session.visit_version:
         problems.append("visit_changed")
     if not links.patient_in_scope(db, session.patient_id, allowed):
         problems.append("project_not_allowed")
@@ -386,6 +390,8 @@ def inspect_session(db, session, sources, *, now=None, allowed=None, today=None)
         if seen is not None and seen.patient_id != session.patient_id:
             problems.append("evidence_other_patient")
             continue
+        if observations is not None:
+            observations.append((pin.source, pin.row_id, None if seen is None else (seen.version, seen.status)))
         state = _pin_state(seen, pin)
         if state == PIN_MISSING:
             problems.append("evidence_missing")
