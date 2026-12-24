@@ -5376,6 +5376,51 @@
    "needs_at_load": {}
   },
   {
+   "name": "pharmacy_report_outputs.js",
+   "provides": [
+    "pharmacyReportOutputs",
+    "reportDocumentLink",
+    "reportPrintGroup"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "readProblem",
+     "reviewAction"
+    ],
+    "app.js": [
+     "api",
+     "scopeParams"
+    ],
+    "monthly_outputs.js": [
+     "outputList"
+    ],
+    "homecare.js": [
+     "careScopeGuard",
+     "hc",
+     "hcPost",
+     "monthDates",
+     "scopeAllowsPatient",
+     "setScreen",
+     "showPrintPreview",
+     "siteToday"
+    ],
+    "document_paper.js": [
+     "documentPaper"
+    ],
+    "document_editor.js": [
+     "documentProblem"
+    ],
+    "document_delivery.js": [
+     "DOCUMENT_CHANGED",
+     "DOCUMENT_PRINT_NOTE",
+     "documentPrinted",
+     "outputBody"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "pharmacy_records.js",
    "provides": [
     "PHARMACY_RECORD_FIELDS",
@@ -5872,6 +5917,9 @@
     "pharmacy_previsit.js": [
      "previsitReview"
     ],
+    "pharmacy_report_outputs.js": [
+     "pharmacyReportOutputs"
+    ],
     "pharmacy_records.js": [
      "pharmacyRunRecord",
      "pharmacyVisitRecords"
@@ -5900,6 +5948,9 @@
     ],
     "pharmacy_visit_tasks.js": [
      "pharmacyVisitWork"
+    ],
+    "pharmacy_report_outputs.js": [
+     "pharmacyReportOutputs"
     ]
    }
   },
