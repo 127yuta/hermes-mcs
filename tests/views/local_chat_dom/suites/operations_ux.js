@@ -393,6 +393,13 @@ function checkReviewViewport() {
     details.clientHeight = 200; update();
     assert.equal(reason.style.maxHeight, "128px", "the caret can reach both ends above the actions");
     assert.equal(notes.style.maxHeight, "128px", "constrain the second task field above the keyboard too");
+    details.className = "review-details";
+    const scroller = sandbox.scroller;
+    try {
+      sandbox.scroller = () => assert.fail("focusing review content must not move the page behind it");
+      sandbox.focusReadingStart(notes);
+      assert.equal(document.activeElement, notes);
+    } finally {sandbox.scroller = scroller;}
   } finally {
     document.activeElement = focused;
     if (saved) sandbox.ResizeObserver = saved; else delete sandbox.ResizeObserver;

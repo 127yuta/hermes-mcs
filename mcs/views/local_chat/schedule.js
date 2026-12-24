@@ -208,23 +208,18 @@ function weekStrip(date, days, navigate, {loading = false, hasCancelled = false}
   const summary = el("div", null, "week-summary", {role: "status", "aria-atomic": "true"});
   const labels = el("span", null, "week-key", {"aria-hidden": "true"});
   strip.append(summary, labels);
-  const buttons = days.map((day, index) => {
+  const buttons = days.map(day => {
     const selected = day.date === date, when = dayOf(day.date), month = when.getUTCMonth() + 1;
     const button = el("button", null, "week-day" + (day.date === today ? " today" : "") + (selected ? " week-selected" : ""),
-      {type: "button", "aria-current": selected ? "date" : "false", tabIndex: selected ? 0 : -1});
+      {type: "button", "aria-current": selected ? "date" : "false"});
     const compact = el("span", null, "week-compact");
     const prefix = el("span", `${month}/`, when.getUTCDate() === 1 ? "" : "week-month");
     compact.append(el("span", null, "week-md", prefix, String(when.getUTCDate())), el("span", WEEKDAYS[when.getUTCDay()], "week-wd"));
     button.append(el("span", dayLabel(day.date), "week-date"), compact);
     button.onclick = () => {if (!selected) return navigate(day.date, "week-day");};
-    button.onkeydown = event => {
-      const next = {ArrowRight: index + 1, ArrowDown: index + 1, ArrowLeft: index - 1,
-        ArrowUp: index - 1, Home: 0, End: days.length - 1}[event.key];
-      if (!buttons[next]) return;
-      event.preventDefault(); button.tabIndex = -1; buttons[next].tabIndex = 0; buttons[next].focus();
-    };
     return button;
   });
+  bindWeekDayKeys(buttons);
   strip.append(...buttons);
   // Change only the count cells. Replacing a focused or pressed day would
   // drop a keyboard selection or turn a tap into a click on the row below.

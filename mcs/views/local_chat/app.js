@@ -1203,6 +1203,8 @@ function postStart(panel, article) {
 function focusReadingStart(target, block = target) {
   if (!target) return;
   target.focus({preventScroll: true});
+  // fitReview keeps focus below the sticky dialog header. The page behind it must stay put.
+  if (target.closest?.(".review-details")) return;
   const area = scroller();
   // Include the heading above a short group if the focused row still fits above the bottom bar.
   if (target !== block && target.getBoundingClientRect && block.getBoundingClientRect) {

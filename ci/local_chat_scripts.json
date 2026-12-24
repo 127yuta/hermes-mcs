@@ -2804,10 +2804,12 @@
   {
    "name": "schedule_slots.js",
    "provides": [
+    "bindWeekDayKeys",
     "dayAvailability",
     "daySlotWeek",
     "daySlotWindows",
     "sharedDaySlots",
+    "slotButtonsBusy",
     "slotClock",
     "slotMinute",
     "slotTimeFilter",
@@ -2964,6 +2966,7 @@
      "routeCard"
     ],
     "schedule_slots.js": [
+     "bindWeekDayKeys",
      "dayAvailability",
      "slotClock",
      "slotMinute",

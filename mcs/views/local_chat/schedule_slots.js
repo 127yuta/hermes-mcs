@@ -75,6 +75,31 @@ function sharedDaySlots(open, ids, minutes, after, lunch) {
   return common;
 }
 
+// One Tab stop per week. Browsing dates must not change the draft or fetch a new schedule.
+function bindWeekDayKeys(buttons) {
+  buttons.forEach((button, index) => {
+    button.tabIndex = button.getAttribute("aria-current") === "date" ? 0 : -1;
+    button.onkeydown = event => {
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey ||
+          event.shiftKey || event.isComposing || event.keyCode === 229) return;
+      const next = {ArrowRight: index + 1, ArrowDown: index + 1, ArrowLeft: index - 1,
+        ArrowUp: index - 1, Home: 0, End: buttons.length - 1}[event.key];
+      if (!Number.isInteger(next) || !buttons[next]) return;
+      event.preventDefault();
+      for (const item of buttons) item.tabIndex = item === buttons[next] ? 0 : -1;
+      buttons[next].focus();
+    };
+  });
+}
+
+// Native disabled drops keyboard focus as soon as a read outlasts the current frame.
+function slotButtonsBusy(buttons, on) {
+  for (const button of buttons) {
+    if (on) button.setAttribute("aria-disabled", "true");
+    else button.removeAttribute("aria-disabled");
+  }
+}
+
 function daySlotWeek(week, date, slotsByDay, choose, action = "") {
   let available = 0;
   for (const [day, options] of slotsByDay) {
@@ -88,6 +113,7 @@ function daySlotWeek(week, date, slotsByDay, choose, action = "") {
     link.onclick = () => link.isConnected && choose(day);
     week.append(link);
   }
+  bindWeekDayKeys(Array.from(week.children));
   return available;
 }
 
@@ -188,7 +214,7 @@ function dayAvailability(date, selected, draft, signal) {
     if (!current()) return;
     const read = reads.begin(current);
     open = null; clear();
-    refresh.disabled = more.disabled = true;
+    slotButtonsBusy([refresh, more], true);
     info.textContent = "空き時間を調べています…";
     try {
       const days = compare ? 7 : 1;
@@ -203,11 +229,12 @@ function dayAvailability(date, selected, draft, signal) {
     } catch {
       if (read.current()) info.textContent = "空き時間を確認できませんでした。再取得するか、訪問予定を読み直してください。";
     } finally {
-      if (read.current()) refresh.disabled = more.disabled = false;
+      if (read.current()) slotButtonsBusy([refresh, more], false);
     }
   };
   const hide = restore => {
     reads.cancel(); open = null; clock.update(null);
+    slotButtonsBusy([refresh, more], false);
     panel.hidden = true; button.setAttribute("aria-expanded", "false");
     clear();
     if (restore) button.focus();
@@ -233,13 +260,14 @@ function dayAvailability(date, selected, draft, signal) {
   };
   button.onclick = () => panel.hidden ? show() : hide(true);
   more.onclick = () => {
+    if (!current() || more.getAttribute("aria-disabled") === "true") return;
     toggleWeek(!compare);
     if (!open || compare && open.size < 7) return load();
     render();
   };
   panel.addEventListener("change", event => {if (event.target !== after) render();});
   after.oninput = render;
-  refresh.onclick = load;
+  refresh.onclick = () => {if (refresh.getAttribute("aria-disabled") !== "true") return load();};
   close.onclick = () => hide(true);
   panel.onkeydown = event => {
     if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing && event.keyCode !== 229 &&
@@ -266,23 +294,20 @@ function visitSlotPicker(visit, box, date, time, staff, feedback, resetContact) 
     el("label", null, "hc-check", lunch, el("span", "12:00〜13:00を除く")), clock.label);
   const week = el("div", null, "day-slot-week", {role: "group", "aria-label": "訪問を変更できる日"});
   const status = el("p", null, "hc-quiet", {role: "status", tabIndex: -1});
+  const other = el("button", null, "button visit-slot-other", {type: "button", hidden: true});
   const slots = el("div", null, "visit-move-slots");
   box.append(el("div", null, "visit-slot-tools", search, seven),
     el("p", duration + "変更する訪問と移動時間は除きます。開始時刻が未定なら空欄にできます。", "hc-quiet"),
-    filters, week, status, slots);
+    filters, week, status, other, slots);
   const inScope = careScopeGuard(), view = hc.view;
   const reads = sectionRuntime({request: 0}, "request");
   let open = null, selected = "";
-  const busy = on => {
-    for (const button of [search, seven]) {
-      if (on) button.setAttribute("aria-disabled", "true");
-      else button.removeAttribute("aria-disabled");
-    }
-  };
+  const busy = on => slotButtonsBusy([search, seven], on);
   const clear = () => {
     reads.cancel();
     open = null; selected = ""; clock.update(null);
     slots.replaceChildren(); week.replaceChildren(); status.textContent = "";
+    other.hidden = true; other.onclick = null;
     busy(false);
     seven.hidden = date.value > "9999-12-25";
   };
@@ -310,16 +335,31 @@ function visitSlotPicker(visit, box, date, time, staff, feedback, resetContact) 
     };
     return pick;
   };
-  const show = (day, choices) => {
+  const show = (day, choices, focus = false) => {
+    if (!current()) return;
     selected = day;
     const options = choices.get(day);
     slots.replaceChildren(...options.map(option => choose(day, option)));
-    const summary = options.length ? `${options.length}件。選ぶと日時と担当が入ります。` :
-      "条件に合う変更先が見つかりませんでした。";
-    status.textContent = dayLabel(day) + "　" + summary;
-    for (const [i, key] of [...choices.keys()].entries()) {
-      week.children[i]?.setAttribute("aria-current", key === day ? "date" : "false");
+    const available = options.length ? [] : [...choices.keys()].filter(key => choices.get(key).length);
+    const alternative = available.find(key => key > day) || available.at(-1);
+    other.hidden = !alternative;
+    other.onclick = null;
+    if (options.length) {
+      status.textContent = `${dayLabel(day)}　${options.length}件。選ぶと日時と担当が入ります。`;
+    } else if (alternative) {
+      status.textContent = dayLabel(day) + "は条件に合う候補がありません。";
+      other.textContent = dayLabel(alternative) + " " + slotClock(choices.get(alternative)[0][0]) + "〜の候補を見る";
+      other.onclick = () => show(alternative, choices, true);
+    } else {
+      status.textContent = (choices.size > 1 ? "この7日間" : dayLabel(day)) + "に条件に合う変更先がありません。";
     }
+    for (const [i, key] of [...choices.keys()].entries()) {
+      const button = week.children[i];
+      if (!button) continue;
+      button.setAttribute("aria-current", key === day ? "date" : "false");
+      button.tabIndex = key === day ? 0 : -1;
+    }
+    if (focus) focusReadingStart(status);
   };
   const render = () => {
     assigned.disabled = !Number(staff.value);
@@ -356,11 +396,7 @@ function visitSlotPicker(visit, box, date, time, staff, feedback, resetContact) 
     const first = [...choices].find(([, rows]) => rows.length)?.[0];
     const day = choices.has(selected) ? selected : first || date.value;
     week.replaceChildren();
-    if (choices.size > 1) daySlotWeek(week, day, choices, key => {
-      if (!current()) return;
-      show(key, choices);
-      focusReadingStart(status);
-    }, "この日の候補を見る");
+    if (choices.size > 1) daySlotWeek(week, day, choices, key => show(key, choices, true), "この日の候補を見る");
     show(day, choices);
   };
   const load = async (button, days) => {
@@ -385,8 +421,10 @@ function visitSlotPicker(visit, box, date, time, staff, feedback, resetContact) 
       if (read.current()) {
         busy(false);
         if (document.activeElement === button) {
-          (week.firstChild || slots.firstChild || status).focus({preventScroll: true});
+          const currentDay = Array.from(week.children).find(item => item.tabIndex === 0);
+          (currentDay || slots.firstChild || status).focus({preventScroll: true});
           (week.firstChild || status).scrollIntoView({block: "start", inline: "nearest"});
+          currentDay?.scrollIntoView({block: "nearest", inline: "nearest"});
         }
       }
     }
