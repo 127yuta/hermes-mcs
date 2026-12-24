@@ -22,7 +22,7 @@ OLD, NEW, HOST = "a" * 40, "b" * 40, "c" * 32
 
 class RestartHandoff(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.enterContext(patch.dict(os.environ, HOME=str(self.root), MCS_ROOT=str(self.root)))
         self.tool = _load()
         core = self.tool.mcs_recovery_core
