@@ -51,6 +51,7 @@ import pharmacy_memo_draft
 import pharmacy_records_reports as records_reports
 import pharmacy_requirements as requirements
 import pharmacy_visit_marks
+import pharmacy_report_status
 import pharmacy_visit_candidates
 import pharmacy_visit_report as visit_report
 import pharmacy_report_review
@@ -758,6 +759,7 @@ READS = {
     "coverages": homecare_registry.read(_read_coverages, subject="patient"),
     "coverage-on": homecare_registry.read(_read_coverage_on, subject="patient"),
     "visit-marks": homecare_registry.read(pharmacy_visit_marks.read, subject="patient"),
+    "report-status": homecare_registry.read(pharmacy_report_status.read, subject="office"),
     "visits-missing-marks": homecare_registry.read(pharmacy_visit_marks.missing, subject="patient"),
     "visit-tasks": homecare_registry.read(_read_visit_tasks, subject="patient"),
     "outstanding-visits": homecare_registry.read(_read_outstanding, subject="office"),

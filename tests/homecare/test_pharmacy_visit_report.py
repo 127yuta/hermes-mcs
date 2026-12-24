@@ -519,3 +519,58 @@ def test_precheck_counts_only_confirmed_recipients_for_an_approved_row(world, mo
     assert issue["row"] == "K2" and "ケアマネジャー" in issue["found"]
     world.confirm(manager)
     assert not reviewed(world, document)["issues"]
+
+
+def test_correction_keeps_only_uncancelled_provisions_for_current_version(world, monkeypatch):
+    import homecare_document_delivery as delivery
+    import pharmacy_statistics
+
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: TODAY)
+    db = world.db
+    doc = world.confirm(drafted(world)[2])
+    did = doc["document_id"]
+
+    def first_day():
+        return db.execute(f"SELECT provided_on FROM {visit_report.report_rows(db)}").fetchone()[0]
+
+    with homecare_store.transaction(db):
+        def provide(day):
+            return delivery.provide_tx(db, REGISTRY, did, 1, {"method": "hand", "provided_on": day},
+                                       expected_version=doc["version"], actor=world.clerk)
+
+        provide(TODAY)
+        early = provide(VISIT_DAY)
+        assert first_day() == VISIT_DAY
+        delivery.reverse_provision_tx(db, REGISTRY, early["provision_id"], actor=world.clerk)
+        correction = lifecycle.start_correction_tx(db, REGISTRY, did, "合成の訂正", expected_version=doc["version"],
+                                                    actor=world.pharmacist, today=TODAY)
+    assert first_day() == TODAY
+    assert pharmacy_statistics.overview(db, TODAY, VISIT_DAY, TODAY)["records"]["rx_reports_draft"] == 1
+    world.confirm(correction)
+    assert first_day() is None
+
+
+def test_report_search_scopes_the_document_and_searches_only_displayed_values(world):
+    from unittest.mock import Mock
+
+    import homecare_search
+    import pharmacy_search
+
+    doc = world.confirm(drafted(world)[2])
+
+    def results(allowed):
+        hits = Mock()
+        search = homecare_search.LedgerSearch(world.db, hits, registry=REGISTRY, allowed=allowed, patients=None,
+                                              projects=None, actor=world.clerk)
+        pharmacy_search.providers(search)["reports"]()
+        return hits.add
+
+    results(set()).assert_not_called()
+    match = results(None)
+    match.assert_called_once()
+    fields = match.call_args.kwargs
+    assert fields["document_id"] == doc["document_id"] and "report_id" not in fields
+    assert RECORD["patient_specific"] in fields["text"] and "合成 医院" in fields["text"]
+    world.db.execute("DROP TRIGGER document_versions_append_only_update")
+    world.db.execute("UPDATE document_versions SET values_json='{}'")
+    results(None).assert_not_called()
