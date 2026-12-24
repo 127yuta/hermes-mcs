@@ -64,6 +64,7 @@
 - **薬名と規格を組み合わせて探す**
   全体検索の「薬剤辞書」や「採用薬」では別名も使えます。「処方」を含め、「5mg」「5 mg」「5.0mg」は同じ条件で探せます。「15mg」「2.5mg」「15mg/5mL」だけの薬は出ません。単位は換算しません。
   処方の見出しに出ていない規格が一致したときは、患者名と日付の下に該当箇所を抜粋します。
+  「5」のように単位なしで探したときも、一致した数字に印が付きます。薬の規格に印が付いたときは、患者IDに同じ数字があっても印を付けません。
 
 - **検索で見つけた記録や返信を直接開く**
   患者の登録内容、連絡の返信、タスクのコメント、職員の予定、採用薬を選ぶと、該当する箇所に印が付きます。処方や連携の古い履歴は、選んだ1件だけを追加で読み込みます。
@@ -94,6 +95,8 @@
 - **職員の空き時間を7日分比べて、会議や訪問を調整する**
   「訪問予定」で職員名のタブを選ぶと、薬剤師やスタッフの予定と、日ごと・7日間の訪問件数を確認できます。「空き時間」で出席者と所要時間を指定し、「7日間で探す」を押すと、全員が集まれる時刻を日ごとに比べられます。
   訪問の「変更」からも7日分を探せます。同じ担当や開始時刻に絞って候補を選ぶと、日時と担当が入力欄に入ります。訪問の移動時間は含みません。別の訪問と重なる場合は、保存前と保存後にお知らせします。
+  訪問の日時はそのままで担当だけを変えると、「時刻連絡済み」の印が残ります。日付か開始時刻を変えると印が外れます。
+  「時間表」には「時刻連絡済み」の印も表示します。開始時刻と所要時間が決まっている訪問予定では、終了予定も確認できます。職員の予定や施設の巡回を押すと一覧の該当箇所に移り、「時間表に戻る」で元の枠に戻れます。
 
 - **巡回の実施で、入居者ごとの実際の時刻をまとめて入力**
   巡回を実施にする確認画面で、入居者ごとに開始と終了の時刻を入れられます。空欄のままでも実施にできます。時刻に誤りが1件でもあれば、どの訪問も実施にせず、該当する入居者の名前を表示します。
@@ -166,6 +169,9 @@
   次のモデルは、前のモデルのプロセスが終わり、メモリの状態が落ち着いてから起動します。途中で止まったときは、画面の「元のモデルに復旧」か、端末の `llm_switch.py recover` で戻せます。元のモデルのファイルを失ったときは、本人の確認と理由を付けてQwenで再開できます。元のモデルに戻ったと確かめるまで、通常のAI処理・比較・切替・更新は保留のままです。
 
 ### 不具合修正
+
+- **アーカイブした連絡や返信の本文が通知に残る問題を修正**
+  既読の通知に残っていた本文も、全体検索や通知一覧に出なくなります。個別連絡の宛先から外れると、非表示にしていた通知も閲覧・復元できません。既読の記録は残ります。
 
 - **患者や日付を選ぶときの表示のずれを修正**
   患者一覧をスクロールした直後に別の患者が開くことがありました。訪問予定では、件数の読込み中も日付を選べます。担当で絞ったまま日付を変えたときは、出席者が未定の会議も「未定」で確認できます。
@@ -1794,6 +1800,13 @@
 - 読み込み中にスクロールや別の操作を始めると、自動で移動しません。検索から開くだけで編集や保存は行いません。
 - 根拠: mcs/homecare/pharmacy/pharmacy_api.py、mcs/homecare/pharmacy/pharmacy_cooperation.py、mcs/homecare/pharmacy/pharmacy_search.py、mcs/views/local_chat/homecare.css、mcs/views/local_chat/homecare.js、mcs/views/local_chat/meetings.js、mcs/views/local_chat/pharmacy.js、mcs/views/local_chat/pharmacy_cooperation.js、mcs/views/local_chat/pharmacy_history.js、mcs/views/local_chat/pharmacy_insurance.js、mcs/views/local_chat/pharmacy_plans.js、mcs/views/local_chat/pharmacy_records.js、mcs/views/local_chat/pharmacy_reports.js、mcs/views/local_chat/search_all.js、tests/views/local_chat_dom/suites/today_notifications.js、tests/views/test_care_search.py、docs/guides/LOCAL_CHAT.md
 
+#### 処方を単位なしの数字で検索したとき、一致した箇所に印が付くよう修正
+
+- 処方・採用薬・薬剤辞書の検索で規格の数字に印を付ける範囲を、検索したサーバー側が決めて返す。画面は受け取った範囲を描くだけにし、数字と単位の規則を画面から外した。
+- 検索語と受付コードは応答に含めない。検索結果の件数・並び・抜粋は変わらない。
+- 数字の範囲を返した結果では、検索語の数字を患者ID・MCS ID・職員IDの印に使わない。
+- 根拠: mcs/medications/drug_catalog.py、mcs/core/care_search.py、mcs/homecare/pharmacy/pharmacy_search.py、mcs/views/care_search_view.py、mcs/views/local_chat/search_all.js、mcs/views/local_chat/pharmacy.js、tests/medications/test_drug_catalog.py、tests/views/test_care_search.py、tests/views/local_chat_dom/suites/today_notifications.js
+
 #### 全体検索から一致した返信やコメントを直接表示
 
 - 検索後に該当する返信やコメントを確認できなくなった場合は、その旨を表示します。読み込み中に別の入力欄へ移ると、入力を続けられます。
@@ -1853,6 +1866,12 @@
 - 一括変更を保存している間に別の画面へ移動しても、保存が成功すると通知の更新が始まります。
 - 根拠: mcs/views/local_chat/collab_feed.js、mcs/views/local_chat/homecare.css、mcs/homecare/core/homecare_tasks.py、docs/guides/LOCAL_CHAT.md
 
+#### 時間表から職員の予定や施設巡回の詳細へ移動
+
+- 個別の訪問は患者情報を開きます。開始時刻と所要時間が決まっている訪問予定には、終了予定も表示します。翌日に終わる場合は「翌」、時刻を伝えた印がある場合は「時刻連絡済み」と表示します。
+- 会議の読み込みが後から終わっても、時間表で選んでいた予定にキーボードのフォーカスが残ります。
+- 根拠: mcs/views/local_chat/schedule.js、mcs/views/local_chat/homecare.css、ci/local_chat_scripts.json、tests/views/local_chat_dom/suites/visits.js、docs/guides/LOCAL_CHAT.md
+
 #### 「今日」で緊急の項目を見つけて絞り込めるように
 
 - 確認や巡回の記録を取得できなかったときは、一覧の手前に理由と再読み込みボタンが出ます。お知らせの読み込み中に見出しへ移動しても、読み込み後にキーボードの位置が外れません。長い一覧の末尾で確認を記録しても、結果が画面内に表示されます。緊急度の判定、集計の範囲、既読化、確認や締めの条件は変わりません。
@@ -1894,6 +1913,12 @@
 - 版以外の項目にヌル文字が含まれていても、版の判定には影響しません。版の書式や、版の項目がない旧記録の扱いは変わりません。
 - 根拠: mcs/core/inference_version.py、mcs/semantic/semantic_job_audit.py、mcs/views/extraction_audit.py
 
+#### 訪問日時を変えずに担当を交代したときは、連絡済みの印を維持
+
+- 候補を選ぶ前に自分でチェックを外していた場合は、そのままにします。日付か開始時刻を変更すると、これまでどおりチェックが外れます。
+- 「変更内容を確認」で、変更前後の担当と日時、時刻の連絡状況を確認できます。保存するまでは予定を変更しません。
+- 根拠: mcs/views/local_chat/schedule_slots.js、mcs/views/local_chat/schedule.js、mcs/homecare/core/homecare_visits.py、tests/views/local_chat_dom/suites/visits.js、docs/guides/LOCAL_CHAT.md
+
 #### 担当職員の訪問が重なるときに確認画面と保存後にお知らせ
 
 - 担当と開始時刻が決まった訪問が対象です。別の訪問の予定や実績のほか、前日から続く実績も確かめます。直前の訪問が終わる時刻に始める場合は重なりません。時刻未定の訪問と訪問の移動時間は含みません。
@@ -1905,7 +1930,7 @@
 
 - 選んだ日だけ、またはその日から7日間の空きをまとめて取得します。職員の稼働時間、訪問に必要な資格、ほかの訪問と実績、会議や休みを考慮します。訪問の移動時間は含みません。初めは12時〜13時を除きます。チェックを外すとこの時間も含めて探せます。
 - 表示範囲外の訪問も時間を確保し、患者名や訪問の内容は返しません。同じ施設への訪問が重なるときも、変更する1件以外の所要時間を残します。
-- 候補を選ぶと日付、開始時刻と担当が入り、「この日時を患者に連絡済み」のチェックが外れます。変更内容を確認して保存するまで、登録済みの予定は変わりません。
+- 候補を選ぶと日付、開始時刻と担当が入ります。変更内容を確認して保存するまで、登録済みの予定は変わりません。
 - 根拠: mcs/views/local_chat/schedule.js、mcs/views/local_chat/schedule_slots.js、mcs/homecare/core/homecare_api.py、mcs/homecare/core/homecare_schedule.py、tests/homecare/test_homecare_free_slots.py、docs/guides/LOCAL_CHAT.md
 
 #### 訪問の空き時間を選びやすくし、同じ氏名の職員を区別
@@ -1948,6 +1973,12 @@
 
 - 「2026年1月12日9時」のように日と時刻を区別できる記載は従来どおり読み取ります。添付と投稿の抽出時に使う期限の照合条件は変わりません。
 - 根拠: mcs/extract/clinical/clinical_dates.py、tests/semantic/test_source_value_contract.py、tests/extract/test_attachment_contract_generation.py
+
+#### アーカイブした連絡や返信の本文が通知から読める問題を修正
+
+- 編集で宛先に加わったときの通知も対象です。同じスレッドにあるほかの返信は、引き続き確認できます。
+- 再通知の直前にも、現在の宛先やアーカイブの状態を確かめます。開いている通知一覧は、未読件数に変化がなくても次の定期確認で更新します。
+- 根拠: mcs/homecare/core/homecare_messages.py、mcs/homecare/core/homecare_notifications.py、mcs/homecare/core/homecare_search.py、mcs/ops/local_chat/local_chat_homecare.py、mcs/views/local_chat/notifications.js、tests/homecare/test_homecare_notifications.py、tests/views/test_care_search.py、docs/guides/LOCAL_CHAT.md
 
 #### シグナルの最新状態を確かめられないときに古い候補が再表示される問題を修正
 
