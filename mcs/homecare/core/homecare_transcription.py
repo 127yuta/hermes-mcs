@@ -98,22 +98,7 @@ def _claim(db, root):
 
 
 def _pcm(db, row):
-    if not re.fullmatch("[a-f0-9]{32}", row["storage_key"]):
-        raise ValueError("invalid_fields")
-    directory = audio.open_root(db)
-    try:
-        fd = os.open(row["storage_key"], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-    finally:
-        os.close(directory)
-    with os.fdopen(fd, "rb") as stream:
-        size = row["samples"] * audio.SAMPLE_BYTES
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
-            raise ValueError("file_missing")
-        data = stream.read(size)
-        if len(data) != size:
-            raise ValueError("file_missing")
-        return data
+    return audio.read_samples(db, row, 0, row["samples"])
 
 
 def _process(db, job, root, stopped):

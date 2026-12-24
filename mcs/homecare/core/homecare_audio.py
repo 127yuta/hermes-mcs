@@ -11,6 +11,7 @@ import base64
 import binascii
 import hashlib
 import os
+import re
 import secrets
 import stat
 import time
@@ -26,6 +27,7 @@ from mcs_util import positive
 ENABLED_KEY = "core.audio.recording_enabled"
 SAMPLE_RATE = 16000
 SAMPLE_BYTES = 2
+_KEY = re.compile("[a-f0-9]{32}")
 # One piece is at most one second: its Base64 (about 43 kB) stays inside the 64 KiB JSON body of every write.
 PIECE_MAX_SAMPLES = SAMPLE_RATE
 VISIT_MAX_SAMPLES = 60 * 60 * SAMPLE_RATE
@@ -154,6 +156,45 @@ def close_idle(db, visit_id, now):
                       (now, visit_id, visit_id, now - IDLE_SECONDS)).fetchall()
     for row in rows:
         enqueue(db, row["audio_id"])
+
+
+def playable(db, row, *, now=None):
+    """May this segment's sound still be read? Only while it is kept (not deleted, not past its keeping period),
+    finished, the visit is not refused, and the patient's consent is still the one it was recorded under. The screen
+    is told only yes or no; why the sound is gone (withdrawal, refusal, expiry) is not said."""
+    now = time.time() if now is None else now
+    if row["state"] not in ("sealed", "interrupted") or row["deleted_at"] is not None or row["purged_at"] is not None:
+        return False
+    if row["delete_after"] <= now or row["samples"] <= 0 or refused(db, row["visit_id"]):
+        return False
+    holder = consent.recording_consent(db, row["patient_id"])
+    return holder is not None and holder["consent_id"] == row["consent_id"]
+
+
+def read_samples(db, row, start, count):
+    """``count`` samples of the segment's file from ``start``, read without following a link and only from the private
+    file whose size matches the ledger. A missing or changed file reads as not found, never as other content."""
+    if not (0 <= start and 0 < count and start + count <= row["samples"]) or not _KEY.fullmatch(row["storage_key"]):
+        raise ValueError("not_found")
+    directory = open_root(db)
+    try:
+        try:
+            fd = os.open(row["storage_key"], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        except FileNotFoundError:
+            raise ValueError("not_found") from None
+    finally:
+        os.close(directory)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid()
+                or info.st_size != row["samples"] * SAMPLE_BYTES):
+            raise ValueError("not_found")
+        data = os.pread(fd, count * SAMPLE_BYTES, start * SAMPLE_BYTES)
+    finally:
+        os.close(fd)
+    if len(data) != count * SAMPLE_BYTES:
+        raise ValueError("not_found")
+    return data
 
 
 def caller_blocker(db, actor_context):
