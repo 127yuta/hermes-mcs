@@ -11,6 +11,7 @@ import homecare_store
 import homecare_visits as visits
 import pharmacy_api
 import pharmacy_change_causes as change_causes
+import pharmacy_drug_links as drug_links
 import pharmacy_drug_timeline as timeline
 import pharmacy_inquiries as inquiries
 import pharmacy_prep
@@ -18,7 +19,9 @@ import pharmacy_prescriptions as prescriptions
 from rx_testkit import historical, line
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
-SHAPE = json.loads((Path(__file__).resolve().parents[1] / "fixtures" / "drug_timeline_shape.json").read_text("utf-8"))
+# One reply the screen's checks are built from (tests/views/local_chat_dom/suites/rx_drug_timeline.js): the server's
+# reply must have its keys at every level, so the screen is never checked against a shape the server does not send.
+SAMPLE = json.loads((Path(__file__).resolve().parents[1] / "fixtures" / "drug_timeline_reply.json").read_text("utf-8"))
 CODE_A, CODE_B = "690000011", "690000012"
 
 
@@ -319,36 +322,57 @@ def test_print_goes_through_the_pharmacy_write_route(world):
 
 # --- review fixes (#1425): the reply's shape, every comparison, the window edges ---------------------------------
 
-def test_the_reply_keeps_the_shape_the_screen_material_is_checked_against(world):
-    """Lines carry their stored position, so bars, groups and the compare table find their line (the DOM
-    material is refused when it has a key outside this shape); other replies keep theirs."""
+def _shapes(entries):
+    return {frozenset(entry) for entry in entries}
+
+
+def _sample_lines():
+    reply = SAMPLE["reply"]
+    return _shapes([line for rx in reply["prescriptions"] for line in rx["lines"]] + SAMPLE["variants"]["lines"])
+
+
+def _assert_sample_shape(result):
+    """Every list of the reply has exactly the key sets of the sample's entries; lines may be any sample shape
+    (the flagged one is made separately), and a prescription has at least the sample's keys."""
+    reply = SAMPLE["reply"]
+    assert set(result) == set(reply)
+    for name in ("absences", "visits", "inquiries", "prep_changes", "causes", "links", "rows"):
+        assert _shapes(result[name]) == _shapes(reply[name]), name
+    for side in ("a", "b"):
+        assert _shapes(link[side] for link in result["links"]) == _shapes(link[side] for link in reply["links"])
+    for part in ("items", "gaps"):
+        assert _shapes(e for row in result["rows"] for e in row[part]) == _shapes(e for row in reply["rows"] for e in row[part])
+    assert _shapes(line for rx in result["prescriptions"] for line in rx["lines"]) <= _sample_lines()
+    sample_rx = set().union(*(set(rx) for rx in reply["prescriptions"]))
+    assert all(sample_rx <= set(rx) for rx in result["prescriptions"])
+
+
+def test_the_reply_has_the_shape_of_the_sample_the_screen_is_checked_with(world):
+    """Lines carry their stored position, so bars, groups and the compare table find their line; a reply with
+    every layer (a gap, an absence, a visit, an inquiry, both kinds of dispensing change, causes and a join) has
+    the sample's keys. Other replies of the prescriptions keep theirs."""
     db, actor, pid = world
     saved = _rx(db, actor, pid, "2026-09-01", _drug(started_on="2026-09-01"),
                 _drug("合成薬B錠5mg", CODE_B, started_on="2026-09-01", rp_no=2))
-    _rx(db, actor, pid, "2026-09-15", _drug(started_on="2026-09-15"))
+    _rx(db, actor, pid, "2026-09-15", _drug(started_on="2026-09-15"), prep_groups=[_pack(1)], mixes=[])
+    _rx(db, actor, pid, "2026-10-15", _drug(started_on="2026-10-15"))
     absences.create(db, {"patient_id": pid, "kind": "hospital", "started_on": "2026-10-01", "ended_on": "2026-10-03"},
                     actor=actor)
     visit = visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
                                          "visit_date": "2026-10-05", "start_time": "10:00", "status": "planned",
                                          "purposes": ["pharmacy.purpose.rx_change"]}, actor=actor)
     _context(db, actor, pid, saved, visit)
+    keys = [f"code:mhlw_medicine:{code}" for code in (CODE_A, CODE_B)]
+    drug_links.create(db, {"patient_id": pid, "a": keys[0], "b": keys[1], "a_members": keys[:1], "b_members": keys[1:]},
+                      actor=actor, registry=REGISTRY)
     result = _read(db, pid, "2026-09-01", "2026-12-31")
-    assert set(result) == set(SHAPE["top"])
-    assert [set(entry) for entry in result["inquiries"]] == [set(SHAPE["inquiry"])]
-    assert [set(entry) for entry in result["causes"]] == [set(SHAPE["cause"])] * 2
-    for entry in result["prep_changes"]:
-        assert set(SHAPE["prep_change"]) <= set(entry) <= {*SHAPE["prep_change"], *SHAPE["prep_change_optional"]}
-    assert result["prep_changes"]
+    assert result["prep_state"] == "ok" and {event["kind"] for event in result["prep_changes"]} == {"default", "prescription"}
+    assert any(row["gaps"] for row in result["rows"]) and len(result["causes"]) == 2
+    _assert_sample_shape(result)
     lines = {(rx["prescription_id"], line["position"]): line for rx in result["prescriptions"] for line in rx["lines"]}
-    assert all(set(line) == set(SHAPE["line"]) for line in lines.values())
     for row in result["rows"]:
-        assert set(row) == set(SHAPE["row"])
         for item in row["items"]:
-            assert set(item) == set(SHAPE["item"])
             assert lines[item["prescription_id"], item["position"]]["drug_name"] == item["drug_name"]
-    assert all(set(gap) == set(SHAPE["gap"]) for row in result["rows"] for gap in row["gaps"])
-    assert [set(entry) for entry in result["visits"]] == [set(SHAPE["visit"])]
-    assert [set(entry) for entry in result["absences"]] == [set(SHAPE["absence"])]
     assert "position" not in prescriptions.prescription(db, saved["prescription_id"])["lines"][0]
     _total, history = prescriptions.effective_history(db, pid, 20)
     assert all("position" not in line for rx, *_rest in history for line in rx["lines"])
@@ -539,7 +563,7 @@ def test_a_direction_missing_what_the_comparison_reads_is_not_compared_and_is_fl
     (flagged,) = [line for rx in result["prescriptions"] if rx["prescription_id"] == second["prescription_id"]
                   for line in rx["lines"]]
     assert flagged["unreadable_direction"] is True
-    assert set(flagged) <= set(SHAPE["line"]) | set(SHAPE["line_optional"])
+    assert frozenset(flagged) in _sample_lines()
     # The dispensing history read through the shared comparison may fail on the same line: it is named, not raised.
     assert result["prep_state"] in ("ok", "unavailable")
 

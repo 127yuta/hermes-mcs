@@ -5,21 +5,20 @@ const {StubEvent, document, sandbox, content, find, findAll, button, settle} = r
 const {collected, whenPharmacy} = require("../registry");
 const {rxElectronicLine, rxFillLine, rxWorkspaceHarness} = require("../rx_support");
 
-// The keys the server sends (pinned by test_pharmacy_drug_timeline): material never carries a key it does not send.
-const SHAPE = require("../../../fixtures/drug_timeline_shape.json");
+// One reply of the server, shared with test_pharmacy_drug_timeline (which checks the server's reply has its keys at
+// every level): the material is built from it, so it never carries a key or a shape the server does not send.
+const SAMPLE = require("../../../fixtures/drug_timeline_reply.json");
+const dtSample = () => JSON.parse(JSON.stringify(SAMPLE.reply));
 // The drug keys as the server spells them for dtLine's codes (code:<system>:<code>), so lines and rows agree.
 const DT_A = "code:mhlw_medicine:690000011", DT_B = "code:mhlw_medicine:690000012", DT_C = "code:mhlw_medicine:690000013";
 // Fully synthetic: two drugs, one dose change, one gap, one temporary course, one as-needed drug.
 function dtLine(position, drug_name, amount, fields = {}) {
-  return {position, drug_name, code_system: "mhlw_medicine", drug_code: "69000001" + position, line_kind: "regular",
-    usage: "合成用法", days: 14, times: null, started_on: null, ended_on: null, per_day: 1, timings: [],
-    direction: {form: "1", form_name: "", code: "0X0XXXXXXXXX0000", supplements: []},
-    dosage: {amount, unit: "錠", potency: "1", standard_unit: "", conversion: "", portions: [], single: ""},
-    total_quantity: null, total_unit: "", ...fields};
+  const base = dtSample().prescriptions[0].lines[0];
+  return {...base, position, drug_name, drug_code: "69000001" + position, rp_no: position,
+    dosage: {...base.dosage, amount}, ...fields};
 }
 function dtRx(prescription_id, issued_on, lines, fields = {}) {
-  return {prescription_id, patient_id: 1, version: 1, issued_on, institution: "合成医院", department: "", prescription_kind: "",
-    lines, prep_groups: [], mixes: [], ...fields};
+  return {...dtSample().prescriptions[0], prescription_id, issued_on, prescription_kind: "", lines, ...fields};
 }
 // Every key the server sends for a bar, so the material has the reply's own shape.
 function dtItem(prescription_id, position, start, end, extra = {}) {
@@ -32,54 +31,23 @@ function dtRow(key, name, items, extra = {}) {
   return {key, name, code_system: "mhlw_medicine", drug_code: "690000011", members: [key],
     lanes: 1 + Math.max(0, ...items.map(item => item.lane)), items, gaps: [], ...extra};
 }
+// The sample without what is laid over the bars (purposes, inquiries, dispensing changes, causes and joins).
 function dtData(fields = {}) {
-  const prn = {drug_key: DT_B, drug_name: "合成頓服"};
-  return {
-    from: "2026-07-01", to: "2026-12-31", today: "2026-12-24", history_revision: "r1", earlier_on: "2026-06-01",
-    voided_count: 2, has_history: true,
-    prescriptions: [dtRx(11, "2026-08-01", [dtLine(1, "合成薬A錠", "1")]),
-      dtRx(12, "2026-09-01", [dtLine(1, "合成薬A錠", "2"), dtLine(2, "合成頓服", "1", {line_kind: "prn", days: null, times: 5,
-        direction: {form: "2", form_name: "", code: "0X0XXXXXXXXX0000", supplements: []}})]),
-      dtRx(13, "2026-09-20", [dtLine(1, "合成薬A錠", "3", {days: 3})], {prescription_kind: "temporary"})],
-    rows: [
-      dtRow(DT_A, "合成薬A錠", [dtItem(11, 1, "2026-08-01", "2026-08-14", {derivation: "issue_day_substituted", start_substituted: true}),
-        dtItem(12, 1, "2026-09-01", "2026-09-14", {changes: ["変更 合成薬A錠（1日量 1錠 → 2錠）"], comparison: "ok", compared_with: 11}),
-        dtItem(13, 1, "2026-09-20", "2026-09-22", {temporary: true, comparison: "temporary"})],
-      {gaps: [{from: "2026-08-15", to: "2026-08-31", days: 17, estimated: true}]}),
-      dtRow(DT_B, "合成頓服", [dtItem(12, 2, "2026-09-01", null, {...prn, mark: "point", line_kind: "prn", derivation: null,
-        added: true, changes: [], comparison: "ok", compared_with: 11})], {drug_code: "690000012"}),
-    ],
-    absences: [{absence_id: 1, kind: "hospital", started_on: "2026-08-20", ended_on: "2026-08-25"}],
-    visits: [dtVisit(7, "2026-09-10", "done"), dtVisit(6, "2026-08-25", "done"), dtVisit(8, "2026-11-01", "planned")],
-    inquiries: [], inquiries_more: false, prep_changes: [], prep_state: "ok", causes: [],
-    links: [],
-    ...fields};
+  return {...dtSample(), visits: [dtVisit(7, "2026-09-10", "done"), dtVisit(6, "2026-08-25", "done"),
+    dtVisit(8, "2026-11-01", "planned")], inquiries: [], prep_changes: [], causes: [], links: [], ...fields};
 }
 function dtVisit(visit_id, visit_date, status, fields = {}) {
-  return {visit_id, visit_date, kind: "pharmacy.home_visit", status, version: 1, purposes: [], purpose_note: "", ...fields};
+  return {...dtSample().visits[1], visit_id, visit_date, status, purposes: [], purpose_note: "", ...fields};
 }
 // An inquiry as the inquiry list returns it (the timeline sends the same entries, so it opens in place).
 function dtInquiry(inquiry_id, sent_at, fields = {}) {
-  return {inquiry_id, patient_id: 1, kind: "inquiry", category: "other", visit_id: null, prescription_id: 12,
-    residual_item_key: null, target_drug: "合成薬A錠", content: "合成の照会", rationale: "合成の検討", to_whom: "合成医",
-    channel: "phone", status: "sent", sent_at, sent_by: 3, answered_at: null, answer: "", answer_source: "",
-    reflected_prescription_id: null, reflected_scope: "", reason: "", version: 2, created_by: 3, created_at: 1796000000,
-    updated_at: 1796000000, reflected_version: null, sender: "合成 薬剤師", visit_date: null, target_voided_at: null,
-    reflected_voided_at: null, current_version: null, ...fields};
+  return {...dtSample().inquiries[0], inquiry_id, sent_at, ...fields};
 }
-// The marks laid over the bars: purposes, inquiries with their state, a dispensing change and one joined cause.
+// The marks laid over the bars, as the sample has them: purposes, inquiries with their state, both kinds of
+// dispensing change and one joined cause.
 function dtMarked(fields = {}) {
-  return dtData({
-    visits: [dtVisit(7, "2026-09-10", "done", {purposes: ["pharmacy.purpose.rx_change", "pharmacy.purpose.leftover"]}),
-      dtVisit(6, "2026-08-25", "done"), dtVisit(8, "2026-11-01", "planned", {purpose_note: "合成のメモ"})],
-    inquiries: [dtInquiry(21, "2026-08-28T10:00"),
-      dtInquiry(22, "2026-09-03T11:00", {kind: "proposal", status: "reflected", answered_at: "2026-09-04T09:00",
-        answer: "合成の回答", answer_source: "合成医に電話", reflected_prescription_id: 12, reflected_version: 1, current_version: 1})],
-    prep_changes: [{kind: "prescription", date: "2026-09-01", prescription_id: 12, text: "一包化 朝", reason: "合成の理由"}],
-    causes: [{cause_id: 31, version: 1, kind: "inquiry", prescription_id: 12, visit_id: null, inquiry_id: 22,
-      created_at: 1797000000, created_by_name: "合成 薬剤師", visit_date: null, visit_status: null, visit_kind: null,
-      visit_purposes: [], visit_purpose_note: null}],
-    ...fields});
+  const {visits, inquiries, prep_changes, causes} = dtSample();
+  return dtData({visits, inquiries, prep_changes, causes, ...fields});
 }
 // The clock is fixed for every harness: the windows and the short dates never depend on the day the check runs.
 const DT_NOW = Date.UTC(2026, 11, 24, 3, 0);
@@ -122,28 +90,23 @@ const day = date => {
 };
 
 async function checkDrugTimelineMaterialHasTheServersShape() {
-  const keys = object => Object.keys(object).sort();
-  const data = dtData();
-  for (const rx of data.prescriptions) for (const line of rx.lines) {
-    assert.deepEqual(Object.keys(line).filter(name => !SHAPE.line.includes(name) && !SHAPE.line_optional.includes(name)), [],
-      "a line key the server never sends");
+  const sample = dtSample();
+  const shape = object => Object.keys(object).sort().join(",");
+  const shapes = list => new Set(list.map(shape));
+  const lines = reply => reply.prescriptions.flatMap(rx => rx.lines);
+  const parts = (reply, name) => reply.rows.flatMap(row => row[name]);
+  const known = {lines: shapes([...lines(sample), ...SAMPLE.variants.lines]), prescriptions: shapes(sample.prescriptions),
+    items: shapes(parts(sample, "items")), gaps: shapes(parts(sample, "gaps"))};
+  for (const name of ["rows", "absences", "visits", "inquiries", "prep_changes", "causes", "links"]) known[name] = shapes(sample[name]);
+  for (const data of [dtData(), dtMarked(), dtJoined()]) {
+    assert.equal(shape(data), shape(sample), "the reply's own keys");
+    const lists = {lines: lines(data), prescriptions: data.prescriptions.map(({...rx}) => rx), items: parts(data, "items"),
+      gaps: parts(data, "gaps")};
+    for (const name of ["rows", "absences", "visits", "inquiries", "prep_changes", "causes", "links"]) lists[name] = data[name];
+    for (const [name, list] of Object.entries(lists)) {
+      for (const entry of list) assert.ok(known[name].has(shape(entry)), `${name}: a shape the server never sends: ${shape(entry)}`);
+    }
   }
-  for (const row of data.rows) {
-    assert.deepEqual(keys(row), [...SHAPE.row].sort());
-    for (const item of row.items) assert.deepEqual(keys(item), [...SHAPE.item].sort());
-    for (const gap of row.gaps) assert.deepEqual(keys(gap), [...SHAPE.gap].sort());
-  }
-  for (const visit of data.visits) assert.deepEqual(keys(visit), [...SHAPE.visit].sort());
-  for (const absence of data.absences) assert.deepEqual(keys(absence), [...SHAPE.absence].sort());
-  const marked = dtMarked();
-  assert.deepEqual(keys(marked), [...SHAPE.top].filter(name => name !== "today" && name !== "history_revision")
-    .concat("today", "history_revision").sort());
-  for (const inquiry of marked.inquiries) assert.deepEqual(keys(inquiry), [...SHAPE.inquiry].sort());
-  for (const cause of marked.causes) assert.deepEqual(keys(cause), [...SHAPE.cause].sort());
-  for (const change of marked.prep_changes) {
-    assert.deepEqual(Object.keys(change).filter(name => !SHAPE.prep_change.includes(name) && !SHAPE.prep_change_optional.includes(name)), []);
-  }
-  for (const link of dtJoined().links) assert.deepEqual(keys(link), [...SHAPE.link].sort());
 }
 
 async function checkDrugTimelineReadsOnlyWhenOpened() {
@@ -706,11 +669,12 @@ async function checkDrugTimelineMarksCarryPurposeStateAndReason() {
       const names = context.map(node => [node.textContent, label(node), node.getAttribute("role")]);
       assert.deepEqual(names, [
         ["訪", `実施した訪問 ${day("2026-09-10")}・処方変更後の確認`, "img"],
-        ["訪", `実施した訪問 ${day("2026-08-25")}・目的の記録なし`, "img"],
+        ["訪", `実施した訪問 ${day("2026-08-25")}・目的は未記入`, "img"],
         ["予", `予定の訪問 ${day("2026-11-01")}・合成のメモ`, "img"],
         ["照", `${day("2026-08-28")} 疑義照会・結果は未確定・合成薬A錠`, "img"],
         ["提", `${day("2026-09-03")} 処方提案・結果確定（反映）・合成薬A錠`, "img"],
-        ["調", `${day("2026-09-01")} 調剤方法の変更・一包化 朝・理由 合成の理由`, "img"]]);
+        ["調", `${day("2026-09-01")} 調剤方法の変更・一包化 朝・理由 合成の理由`, "img"],
+        ["調", `${day("2026-07-15")} 調剤方法の変更・BOX・理由 理由の記録なし`, "img"]]);
       // Told apart by their letters and their border style, not only by colour.
       assert.ok(context.some(node => String(node.className).includes("dt-inquiry")) && context.some(node => String(node.className).includes("dt-prep")));
       const events = find(h.box, node => node.className === "dt-events");
@@ -764,7 +728,7 @@ async function checkDrugTimelineJoinsACauseOnlyWhenPicked() {
       assert.match(content(joined), /処方提案・結果確定（反映）.*（結んだ人 合成 薬剤師・/);
       const candidates = findAll(entry, node => node.className === "dt-candidate");
       const long = vm.runInContext("longDay", sandbox);
-      assert.deepEqual(candidates.map(node => content(node.firstChild)), [`実施した訪問 ${long("2026-08-25")}・目的の記録なし`,
+      assert.deepEqual(candidates.map(node => content(node.firstChild)), [`実施した訪問 ${long("2026-08-25")}・目的は未記入`,
         `実施した訪問 ${long("2026-09-10")}・処方変更後の確認`, `${long("2026-08-28")} 疑義照会・結果は未確定・合成薬A錠`]);
       assert.equal(posts.length, 0, "listing candidates joins nothing");
       const join = button(candidates[1], "きっかけとして結ぶ");
