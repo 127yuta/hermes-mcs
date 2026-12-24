@@ -128,6 +128,7 @@
 
 - **患者の集計と要対応の候補を調べるときの重複を減らす**
   同じ記録を何度も読まないようにしました。集計の照合中に届いた記録は、次にその患者を調べるときに反映します。同じ投稿の依頼や服薬管理の記載は、順番が変わっただけなら却下済みの候補を再表示しません。
+  複数ページの添付では、文書全体を何度も読み込まずに解析の進み具合を集計します。原文と解析結果はこれまでどおりページごとに照合します。
 
 - **患者の一覧と統計で、未取得と0件を区別**
   確認すべき件数を取得できないときは、その旨を表示します。台帳の集計に失敗しても、取得できたMCSの統計を確認できます。
@@ -1300,6 +1301,12 @@
 - マージの判定中に同じ情報を再確認するときは、GitHub が変更なしと回答した場合に限り、同じ処理で取得した内容を使います。再確認に失敗したときは、前の承認を根拠にマージしません。
 - LLM 切替・運用・アダプター・CI: 壁時計巻き戻し時の解放確認 fail-open、retiring の不正値、owns_port の ProcessLookupError、publish の NaN、拡張子大文字小文字差、error 未生成時の代入、開発者登録削除時の設定検証、update_reservation の古い行打ち切り、update_cli の承認読取失敗、バックアップ欠落件数重複計上、統計読取失敗のサイレント握りつぶし、local_chat_developer 例外捕捉、local_chat_model_runs スレッド起動失敗時の pipe close、followup_items・local_chat_view・read_model の境界修正、Slack 408 と LINE WORKS ステータス分類、root の ~ 展開、merge_gate の 404 以外のラベル削除失敗記録を修正します。
 - 根拠: adapters/discord/standalone.py、adapters/lineworks/__main__.py、adapters/lineworks/delivery.py、adapters/slack/wire.py、ci/auto_merge.py、ci/merge_gate.py、mcs/homecare/core/homecare_api.py、mcs/homecare/core/homecare_notifications.py、mcs/homecare/core/homecare_post_suggestions.py、mcs/homecare/core/homecare_records.py、mcs/homecare/pharmacy/pharmacy_api.py、mcs/homecare/pharmacy/pharmacy_counting.py、mcs/homecare/pharmacy/pharmacy_directions.py、mcs/homecare/pharmacy/pharmacy_expected.py、mcs/homecare/pharmacy/pharmacy_module.py、mcs/homecare/pharmacy/pharmacy_prescriptions.py、mcs/homecare/pharmacy/pharmacy_previsit.py、mcs/homecare/pharmacy/pharmacy_sources.py、mcs/llm/cloud_usage_record.py、mcs/llm/transport/llm_candidates.py、mcs/llm/transport/llm_runs.py、mcs/llm/transport/llm_switch.py、mcs/llm/transport/llm_transition.py、mcs/medications/drug_alias.py、mcs/notify/notify_attachment_confirm.py、mcs/notify/notify_flush.py、mcs/notify/notify_transport_settle.py、mcs/ops/backup/restore_evidence.py、mcs/ops/local_chat/local_chat_developer.py、mcs/ops/local_chat/local_chat_model_runs.py、mcs/ops/local_chat/local_chat_system.py、mcs/ops/mcs_local_backup.py、mcs/ops/update/developer_cli.py、mcs/ops/update/update_cli.py、mcs/ops/update/update_reservation.py、mcs/patients/patient_context_quality_receipts.py、mcs/patients/patient_context_refresh_sources.py、mcs/patients/patient_context_refresh_work.py、mcs/patients/rollup_builder.py、mcs/semantic/semantic_drain.py、mcs/semantic/semantic_extraction.py、mcs/semantic/semantic_fact_stages.py、mcs/semantic/semantic_job_audit.py、mcs/semantic/semantic_store.py、mcs/signals/mcs_signals.py、mcs/views/followup_items.py、mcs/views/local_chat/coordination.js、mcs/views/local_chat/pharmacy_previsit.js、mcs/views/local_chat_view.py、mcs/views/read_model.py
+
+#### 複数ページの添付で解析の進み具合を確認するときの負荷を軽減
+
+- 同じ患者の同じ添付を集計している間だけ、検証した文書を使います。データの変更を検知したときや処理を終えたときは、読み取った内容を破棄します。患者情報を更新する前に照合の根拠を記録するときは、従来どおりその都度読み直します。
+- 文字のないページ、読み取れなかった表、取得できなかった原本は、これまでと同じ条件で数えます。
+- 根拠: mcs/core/mcs_queries.py、mcs/core/original_source_keys.py
 
 #### 監査ログでCSVに出力する範囲を確認しやすく
 
