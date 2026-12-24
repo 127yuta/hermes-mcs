@@ -2,7 +2,7 @@
 // Ledger documents: the shared paper, the print sheet's lifetime, and the shared document editor. Synthetic kinds only.
 const vm = require("node:vm"), assert = require("node:assert/strict");
 const {document, sandbox, content, find, findAll, button, settle} = require("../runtime");
-const {direct, whenPharmacy} = require("../registry");
+const {collected, whenPharmacy} = require("../registry");
 
 const run = code => vm.runInContext(code, sandbox);
 const KIND = "nursing.note";
@@ -876,7 +876,8 @@ async function checkDocumentProvisions() {
       header: {patient: {name: "合成 花子"}, recipient}});
     await button(box, "画面を読み直す").onclick();
     await settle();
-    assert.match(content(box), /文書の確定版が変わりました[\s\S]*確定 第2版/);
+    assert.match(content(box), /文書の確定版が変わりました/);
+    assert.match(content(form), /確定 第2版（宛先　合成 居宅（合成 担当・ケアマネジャー））を実際に渡した方法と日付を選びます/);
     assert.equal(find(form, node => node.name === "note").value, "  合成の備考  ", "the input stays");
     h.write = async () => ({record: {}});
     form.onsubmit({preventDefault() {}});
@@ -887,9 +888,12 @@ async function checkDocumentProvisions() {
 
     // The screen moves to another patient while the review is open: nothing is recorded.
     const sent = h.posts.length;
-    h.review = () => {run("hc.patient = 4"); return true;};
+    let asked = 0;
+    h.review = () => {asked += 1; run("hc.patient = 4"); return true;};
+    method.value = "fax";
     form.onsubmit({preventDefault() {}});
     await settle();
+    assert.equal(asked, 1, "the review was reached");
     assert.equal(h.posts.length, sent);
     run("hc.patient = 3");
     h.review = () => true;
@@ -968,7 +972,7 @@ async function checkDocumentListOpensTheEditor() {
     assert.equal(opener.getAttribute("aria-expanded"), "true");
     const editor = find(box, node => node.className?.startsWith("document-editor"));
     assert.ok(editor);
-    assert.match(content(editor), /合成の所見/);
+    assert.equal(named(editor, "observed").value, "<b>合成の所見</b>");
     opener.onclick();
     await settle();
     assert.equal(find(box, node => node.className?.startsWith("document-editor")), null);
@@ -1055,7 +1059,7 @@ function checkVisitReportOpensTheCitedRow() {
 async function checkOldReportEntryStepsAside() {
   await withList(async () => {
     const shown = async () => {
-      const node = run("pharmacyReports")(3, () => true, async () => ({records: []}),
+      const {node} = run("pharmacyReports")(3, () => true, async () => ({records: []}),
         async () => ({reports: [], methods: {}}));
       document.body.append(node);
       await node.registerReady;
@@ -1308,7 +1312,8 @@ async function checkVisitReportMakerEdges() {
     assert.match(content(blocked), /事業所の名前が設定されていないため、作れません。/);
     button(blocked, "事業所の設定を開く").onclick();
     button(blocked, "患者の関係機関を開く").onclick();
-    assert.deepEqual(h.screens, [["screen", "office", {section: "settings"}], ["patient", 3, "edit", "organizations"]]);
+    assert.equal(JSON.stringify(h.screens),
+      JSON.stringify([["screen", "office", {section: "settings"}], ["patient", 3, "edit", "organizations"]]));
     blocked.remove();
 
     // Several confirmed records of the patient offer a picker; none at all says how to get one.
@@ -1479,36 +1484,38 @@ async function checkVisitReportSetRecordsEachProvision() {
   });
 }
 
+// A failure names its check and the later ones still run: each check here puts back what it replaced.
+const each = check => collected(check.name, check);
 module.exports = [
-  direct(checkDocumentPaper),
-  direct(checkDocumentPaperLeadAndOperationItems),
-  direct(checkDocumentPaperHeading),
-  whenPharmacy(direct(checkVisitReportPaperHeading)),
-  whenPharmacy(direct(checkPharmacyPaperUnchanged)),
-  direct(checkPrintSheetLifetime),
-  direct(checkEditorDrawsTheForm),
-  direct(checkEditorKeepsQualifiedItemsToQualifiedStaff),
-  direct(checkEditorSavesOnlyChanges),
-  direct(checkEditorKeepsInputOnConflict),
-  direct(checkEditorDropsLateAnswers),
-  direct(checkEditorConfirms),
-  direct(checkEditorCorrectsAndWithdraws),
-  direct(checkEditorAsksWhenBothChangedAnItem),
-  direct(checkEditorRedrawsAfterALostSave),
-  direct(checkEditorHoldsInputDuringOperations),
-  direct(checkEditorMarksRuleItemsAndIgnoresLook),
-  direct(checkEditorOpensTheCitedRecord),
-  direct(checkDocumentListOpensTheEditor),
-  direct(checkDocumentListDropsLateAnswers),
-  direct(checkDocumentMakersFollowTheOpener),
-  whenPharmacy(direct(checkOldReportEntryStepsAside)),
-  whenPharmacy(direct(checkVisitReportMakerDrawsAndSends)),
-  whenPharmacy(direct(checkVisitReportMakerEdges)),
-  whenPharmacy(direct(checkVisitReportMakerRereadsAndAsksBeforeLeaving)),
-  whenPharmacy(direct(checkVisitReportSetConfirmsInOrder)),
-  whenPharmacy(direct(checkVisitReportSetRecordsEachProvision)),
-  whenPharmacy(direct(checkVisitReportOpensTheCitedRow)),
-  direct(checkDocumentPrintRecordsThenOpens),
-  direct(checkDocumentBundlePrint),
-  direct(checkDocumentProvisions),
+  each(checkDocumentPaper),
+  each(checkDocumentPaperLeadAndOperationItems),
+  each(checkDocumentPaperHeading),
+  whenPharmacy(each(checkVisitReportPaperHeading)),
+  whenPharmacy(each(checkPharmacyPaperUnchanged)),
+  each(checkPrintSheetLifetime),
+  each(checkEditorDrawsTheForm),
+  each(checkEditorKeepsQualifiedItemsToQualifiedStaff),
+  each(checkEditorSavesOnlyChanges),
+  each(checkEditorKeepsInputOnConflict),
+  each(checkEditorDropsLateAnswers),
+  each(checkEditorConfirms),
+  each(checkEditorCorrectsAndWithdraws),
+  each(checkEditorAsksWhenBothChangedAnItem),
+  each(checkEditorRedrawsAfterALostSave),
+  each(checkEditorHoldsInputDuringOperations),
+  each(checkEditorMarksRuleItemsAndIgnoresLook),
+  each(checkEditorOpensTheCitedRecord),
+  each(checkDocumentListOpensTheEditor),
+  each(checkDocumentListDropsLateAnswers),
+  each(checkDocumentMakersFollowTheOpener),
+  whenPharmacy(each(checkOldReportEntryStepsAside)),
+  whenPharmacy(each(checkVisitReportMakerDrawsAndSends)),
+  whenPharmacy(each(checkVisitReportMakerEdges)),
+  whenPharmacy(each(checkVisitReportMakerRereadsAndAsksBeforeLeaving)),
+  whenPharmacy(each(checkVisitReportSetConfirmsInOrder)),
+  whenPharmacy(each(checkVisitReportSetRecordsEachProvision)),
+  whenPharmacy(each(checkVisitReportOpensTheCitedRow)),
+  each(checkDocumentPrintRecordsThenOpens),
+  each(checkDocumentBundlePrint),
+  each(checkDocumentProvisions),
 ];
