@@ -96,6 +96,8 @@ KEPT_SYMPTOMS = [
     ("denied before a proposed stop", "咳がないので薬の中止を検討しています。", "咳", None,
      {"negated": True}, {**STANDS, "negated": True}),
     ("occurring again today", "本日も食事中にむせることがあります。", "むせ", None, {}, STANDS),
+    ("intermittent report", "食事中にむせることがあります。", "むせ", None, {}, STANDS),
+    ("intermittent before a follow-up", "時々むせることがあるが、食事量は変わりません。", "むせ", "時々むせることがある", {}, STANDS),
     ("occurring with a follow-up", "本日も食事中にむせることがありますが、食事量は変わりません。",
      "むせ", None, {}, STANDS),
     ("interview naming the patient", "母と面談したところ、本人に咳が出ています。", "咳", None, {}, STANDS),
@@ -329,10 +331,14 @@ def test_what_is_left_of_a_claim(field, body, term, quote, claimed, left):
     ("咳を予防するため薬の追加を検討しています。", False),
 ])
 def test_plan_does_not_change_the_finding_that_prompted_it(report, verified):
+    _assert_current_symptom(report, "咳", verified)
+
+
+def _assert_current_symptom(report, term, verified):
     import extract_quality
 
     drops = {}
-    raw = dict(STANDS, text="咳", evidence=report)
+    raw = dict(STANDS, text=term, evidence=report)
     result = extract_validation.validate({"symptoms": [raw]}, report, drops)
     finding, = result["symptoms"]
     assert (not finding.get("unverified")) is verified
@@ -340,6 +346,24 @@ def test_plan_does_not_change_the_finding_that_prompted_it(report, verified):
         assert finding["status"] == "ongoing" and finding["evidence"] == report
         assert not any(result.get(counter) for counter in DROP_COUNTERS)
         assert not extract_quality.repair_drops(drops)
+
+
+@pytest.mark.parametrize("report,verified", [
+    ("食事中にむせることがあります。", True),
+    ("ときどきむせることがある", True),
+    ("食事中にむせることがありますが、食事量は変わりません。", True),
+    ("注意事項：食事中にむせることがあります。", False),
+    ("今後むせることがあります。", False),
+    ("食事中にむせることがあるので注意。", False),
+    ("食事中にむせることがありますか。", False),
+    ("むせることがあるかもしれません。", False),
+    ("むせることがある場合は連絡してください。", False),
+    ("母は食事中にむせることがあります。", False),
+    ("以前は食事中にむせることがあると話していました。", False),
+])
+def test_intermittent_symptom_must_be_a_patient_report(report, verified):
+    for term in ("むせ", "むせる"):
+        _assert_current_symptom(report, term, verified)
 
 
 def test_current_symptom_and_proposed_drug_stand_together_without_a_repair():

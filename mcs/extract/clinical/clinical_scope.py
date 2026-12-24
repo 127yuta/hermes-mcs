@@ -190,9 +190,11 @@ _AXIS13_RISK_TARGET = re.compile(
     r"|^(?:が|も|を|に|と)[一-龥々ぁ-ん]{1,6}?(?:る|す|く|い)(?:おそれ|恐れ|可能性|リスク|危険性?)"
     r"|^(?:が|も|は)(?:心配|懸念|不安)|^(?:が|も|は|に|を)?(?:出|起き|起こり|なり|つながり|生じ|招き)(?:やす|かね|うる|得る)"
     r"|^(?:に|へ)つなが|^を(?:防|避け)|^にならないよう|^が(?:出てきた|出た|起きた)際(?:は|に)"
-    r"|^(?P<occasional>ることがあ(?:る|ります))")
-_AXIS13_REPEATED_NOW = re.compile(
-    r"(?:本日|今日|今朝|現在|今)も[、,，]?\s*(?:[一-龥々]{1,6}(?:中|時|後|前)(?:に|は)?)?(?:時々|ときどき|度々)?\s*$")
+    r"|^(?P<occasional>(?:る|が出る)?ことがあ(?:る|ります))")
+_AXIS13_RISK_LEAD = re.compile(
+    r"今後|これから|一般(?:的)?に|場合によっては|可能性|おそれ|恐れ|"
+    r"(?:注意(?:事項|点)?|リスク|予防)[ \t　]*[:：】]")
+_AXIS13_REPORT_END = re.compile(r"[ \t　]*+(?:[。．.!！;；\n]|(?:が|けど|けれども?)[、,，]|$)")
 # One listed finding: a noun with at most a short kana ending (痛み, 吐き気), a common kana-only one,
 # or either after a short kana word and の (のどの痛み).
 _AXIS13_ITEM = (r"(?:[一-龥々ァ-ヶーA-Za-z0-9]++(?:[ぁ-ゖ]{1,2}[一-龥々ァ-ヶーA-Za-z0-9]++){0,2}[ぁ-ゖ]{0,2}"
@@ -403,9 +405,10 @@ def risk_target(body, target_end, *, before=""):
     risk = _AXIS13_RISK_TARGET.match(tail)
     if not risk:
         return False
-    # A complete report of recurrence today differs from a precaution (…ので注意).
-    return not (risk["occasional"] and _AXIS13_REPEATED_NOW.search(before)
-                and re.match(r"[ \t　]*(?:[。．！!;；\n]|(?:が|けれども?)[、,，]|$)", tail[risk.end():]))
+    # A complete intermittent report needs no explicit 本日も. A warning,
+    # a question or an open predicate (…ので注意) cannot establish it.
+    return not (risk["occasional"] and not _AXIS13_RISK_LEAD.search(before)
+                and _AXIS13_REPORT_END.match(body, target_end + risk.end()))
 
 
 def _axis13_owner(body, start, end, medication):
