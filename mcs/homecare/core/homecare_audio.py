@@ -626,9 +626,6 @@ def stop_tx(db, visit_id, audio_id, last_seq, *, actor, reason, now=None):
         audit(db, actor, "audio.stop", audio_id, None, {"visit_id": visit_id, "state": "sealed" if whole else "interrupted",
                                                          "samples": row["samples"], "has_gap": not whole,
                                                          "reason": reason})
-    else:
-        from homecare_transcription import enqueue
-        enqueue(db, audio_id)  # a failed text is tried again when the screen stops an already closed segment
     return public(_row(db, visit_id, audio_id))
 
 

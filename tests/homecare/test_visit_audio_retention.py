@@ -171,6 +171,18 @@ def test_confirming_the_visit_record_starts_the_period_again_once(world):
         assert retention.mark_confirmed_tx(db, visit, confirmed["record_confirmed_at"] + 10 * DAY) == 0
 
 
+def test_confirming_a_record_does_not_extend_a_silent_microphones_deadline(world):
+    db, actor, patient, _ = world
+    visit = new_visit(db, actor, patient)
+    with transaction(db):
+        segment = begin(db, actor, visit, 1000.0)
+        assert retention.mark_confirmed_tx(db, visit, 1000.0 + audio.IDLE_SECONDS) == 1
+    retention.purge(db, now=1001.0 + audio.IDLE_SECONDS)
+    saved = whole(db, segment["audio_id"])
+    assert saved["state"] == "interrupted" and saved["has_gap"]
+    assert saved["delete_after"] == 1000.0 + audio.IDLE_SECONDS + 30 * DAY
+
+
 def test_a_confirmation_never_revives_sound_past_its_period(world):
     db, actor, patient, _ = world
     visit = new_visit(db, actor, patient)

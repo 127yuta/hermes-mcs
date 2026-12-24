@@ -132,9 +132,6 @@ def serve_clip(db, params, ctx):
     staff = (ctx.actor_context or {}).get("staff_id")
     with read_snapshot(db):
         clip = read_clip(db, params, ctx)
-        if db.execute("SELECT 1 FROM audit_events WHERE kind='audio.listen' AND entity_id=? AND actor_staff_id=? "
-                      "AND at>? LIMIT 1", (clip["audio_id"], staff, time.time() - LISTEN_WINDOW)).fetchone():
-            return clip
     with transaction(db):
         # The scope, the sign-in or the consent may have changed during the read: asked again under the write lock.
         visit_id, patient_id = _visit(db, params, ctx)
@@ -143,7 +140,11 @@ def serve_clip(db, params, ctx):
                          (clip["audio_id"], visit_id)).fetchone()
         if row is None or not audio.playable(db, row):
             raise ValueError("not_found")
-        audit(db, staff, "audio.listen", clip["audio_id"], None, {"patient_id": patient_id, "visit_id": visit_id})
+        # Another request may have recorded this listen while the file was being read.
+        now = time.time()
+        if not db.execute("SELECT 1 FROM audit_events WHERE kind='audio.listen' AND entity_id=? AND actor_staff_id=? "
+                          "AND at>? AND at<=? LIMIT 1", (clip["audio_id"], staff, now - LISTEN_WINDOW, now)).fetchone():
+            audit(db, staff, "audio.listen", clip["audio_id"], None, {"patient_id": patient_id, "visit_id": visit_id})
     return clip
 
 
