@@ -129,15 +129,18 @@ def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, re
     Publication readers never pass it."""
     out = {"state": "attention", "completed": 0, "total": 0, "backend": "legacy"}
     if not row:
+        out["why"] = 132
         return out
     # Material adoption shares ELIGIBLE_MESSAGE's legacy contract: a NULL
     # body_state is a full body, never a deletion.
     full_body = row["body_state"] == "full" or (material and row["body_state"] is None)
     if not isinstance(model, str) or not model or not full_body:
+        out["why"] = 137
         return out
     r = dict(row)
     r["_source_binding"] = yield ("binding", r["project_id"], r["message_id"])
     if not isinstance(r.get("body_text"), str) or not r["body_text"]:
+        out["why"] = 141
         return out
     r["_target"] = ("", model)
     final = db.execute("SELECT artifact_id,content,meta,model FROM artifacts WHERE kind=? AND message_id=? "
@@ -146,10 +149,12 @@ def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, re
                        + " AND COALESCE(json_extract(" + json_or_null("meta") + ",'$.invalidated'),0)=0 ORDER BY artifact_id DESC LIMIT 1",
                        (KIND, r["message_id"], r["project_id"])).fetchone()
     if expected_artifact_id is not None and (final is None or final["artifact_id"] != expected_artifact_id):
+        out["why"] = 149
         return out
     final_meta = (loads_dict(final["meta"]) or {}) if final else {}
     provider_contract = stored_provider_contract(final_meta) if final else None
     if provider_contract is False:
+        out["why"] = 153
         return out
     if provider_contract is not None:
         r["_provider_contract"] = provider_contract
@@ -170,11 +175,13 @@ def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, re
     if snapshot is not None:
         frame = extraction_context.load(db, snapshot[0], r)
         if frame is None:
+            out["why"] = 173
             return out
         r["_frame"] = frame
         context = frame["text"]
         if (required_contract is not None or material) and (
                 not _frame_references_current(db, r, frame) or not _medication_reference_current(db, r)):
+            out["why"] = 178
             return out
     else:
         context = _thread_context(db, r)
@@ -183,6 +190,7 @@ def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, re
     roots = plan_chunks(r["body_text"], size)
 
     if len(roots) > _PROGRESS_MAX_NODES:
+        out["why"] = 186
         return out
     stack = list(reversed(list(enumerate(roots))))
     completed = total = visited = 0
@@ -196,6 +204,7 @@ def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, re
             parts = plan_chunks(piece, splits[key])
             if visited + len(stack) + len(parts) > _PROGRESS_MAX_NODES:
                 # Partial traversal cannot establish a final result or counts.
+                out["why"] = 199
                 return out
             stack.extend((f"{key}:{index}", part) for index, part in reversed(list(enumerate(parts))))
         else:
@@ -207,20 +216,24 @@ def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, re
         if not queued:
             held = yield ("held", r["project_id"], r["message_id"])
             if held:
+                out["why"] = 210
                 return out
     if final:
         binding = _chunk_context(r, context)
         try:
             meta, document = json.loads(final["meta"]), json.loads(final["content"])
         except (ValueError, TypeError, RecursionError):
+            out["why"] = 216
             return out
         if not isinstance(meta, dict) or not isinstance(document, dict):
+            out["why"] = 218
             return out
         marked = (_INTERNAL_REPAIR_PROOF in document or "internal_proof_version" in meta
                   or "internal_proof_hash" in meta)
         inline = document.pop(_INTERNAL_REPAIR_PROOF, None)
         leaf_claims = document.pop(_INTERNAL_LEAF_CLAIMS, None)
         if leaf_claims is not None and not isinstance(leaf_claims, dict):
+            out["why"] = 224
             return out
         if marked and (
                 type(meta.get("internal_proof_version")) is not int or meta["internal_proof_version"] != 1
@@ -228,6 +241,7 @@ def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, re
                 or not mcs_util.valid_hash(meta.get("internal_proof_hash"))
                 or meta.get("internal_proof_hash") != _internal_proof_hash(inline)
                 or not _verify_inline_extract_proof(db, r, context, document, inline)):
+            out["why"] = 231
             return out
         versioned = (meta.get("hash") == r["content_hash"]
                      and inference.is_current(meta, target=_INFERENCE_VERSION)
@@ -242,11 +256,15 @@ def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, re
                           and _material_retired_binding(r, context, meta.get("context_binding")))))
         if "context_snapshot" in meta and _frame_meta(r) != {
                 key: meta.get(key) for key in ("context_snapshot", "context_digest", "patient_state_context")}:
+            out["why"] = 245
             return out
         valid = extract_validation.validate(document, r["body_text"], references=_frame_refs(r)) if isinstance(document, dict) else None
+        lossless = valid is not None and _reread_lossless(document, valid)
         review = (yield (("review_material" if material else "review"), r["project_id"], r["message_id"])) \
             if adverse_review or not material else False
         if (bound and (adverse_review or not material) and (review or _fix_failed(meta))):
+            out["detail"] = {"review": bool(review), "fix_failed": _fix_failed(meta), "queued": bool(queued)}
+            out["why"] = 251
             return out
         integrity = meta.get("integrity") if isinstance(meta, dict) else None
         validation = integrity.get("validation") if isinstance(integrity, dict) else None
@@ -254,6 +272,7 @@ def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, re
                 not isinstance(validation, dict) or any(
                     type(validation.get(key)) is not int or validation[key] < 0
                     for key in ("items_dropped", "evidence_dropped"))):
+            out["why"] = 258
             return out
         authentic_only = material and not adverse_review
         # The authenticity reader keeps the completeness evidence's shape and claim checks and
@@ -261,13 +280,13 @@ def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, re
         evidenced = extract_quality.completeness_shaped if authentic_only else extract_quality.completeness_resolved
         if (bound and required_contract is None and not evidenced(meta)
                 and not (allow_partial and extract_quality.completeness_shaped(meta))):
-            if (valid is not None and not valid.get("_items_dropped")
-                    and not valid.get("_evidence_dropped")
-                    and extract_quality.completeness_hint_candidates(meta)
-                    and not _fix_failed(meta)):
+            if lossless and extract_quality.completeness_hint_candidates(meta) and not _fix_failed(meta):
                 out["attention_reason"] = "completeness_unconfirmed"
+            out["detail"] = {"hints": bool(extract_quality.completeness_hint_candidates(meta)), "lossless": lossless, "fix_failed": _fix_failed(meta), "queued": bool(queued)}
+            out["why"] = 267
             return out
         if bound and authentic_only and leaf_claims is None:
+            out["why"] = 269
             return out   # every local-rebuild final is sealed: an unsealed one is not its authentic adoption
         if (bound and isinstance(integrity, dict)
                 and ("completeness" in integrity or "completeness_chunks" in integrity)):
@@ -279,6 +298,7 @@ def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, re
             if leaf_claims is not None:
                 if (completeness != leaf_claims
                         or integrity.get("completeness_chunks") != len(leaf_claims)):
+                    out["why"] = 280
                     return out
                 # The seal keeps the meta claim honest, but the document is
                 # only bound through the recorded provider evidence: content
@@ -300,6 +320,7 @@ def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, re
                                for name in proof["providers"])
                         or len(set(proof["providers"])) != len(proof["providers"])
                         or (proof["complete"] and not proof["providers"])):
+                    out["why"] = 301
                     return out
             else:
                 proof_state = None
@@ -316,14 +337,15 @@ def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, re
                 if not _verify_completeness_claim(
                         db, r, context, document, integrity, used,
                         chunk_size=size, saved_state=(ps, sv)):
+                    out["why"] = 317
                     return out
         if required_contract is not None and bound and not meta.get("error") and valid is not None:
             out["execution_verified"] = True
-        quality_clean = (not valid.get("_items_dropped") and not valid.get("_evidence_dropped")
-                         and not _fix_failed(meta)) if valid is not None else False
+        quality_clean = lossless and not _fix_failed(meta)
         if (bound and not meta.get("error") and valid is not None
                 and (authentic_only or (extract_quality.completeness_resolved(meta) and quality_clean))):
             out.update(state="complete", completed=out["total"])
+            out["why"] = 324
             return out
         if allow_partial and bound and not meta.get("error") and valid is not None and quality_clean:
             partial = extract_quality.completeness_repair_exhausted(meta)
@@ -335,11 +357,18 @@ def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, re
                 out["state"] = "processing"  # backoff and another worker's lease still mean queued
             elif superseded and not meta.get("error"):
                 out["attention_reason"] = "extraction_pending"
+            out["detail"] = {"versioned": versioned, "binding": binding_matches, "hash": meta.get("hash") == r["content_hash"], "current": inference.is_current(meta, target=_INFERENCE_VERSION), "version": meta.get("extract_version") == EXTRACT_VERSION, "model": meta.get("actual_model") == model and final["model"] == model, "plan": meta.get("plan_version") == PLAN_VERSION, "error": bool(meta.get("error")), "queued": bool(queued)}
+            out["why"] = 335
             return out
     elif queued:
         out["state"] = "processing"
     elif not material:
         out["attention_reason"] = "extraction_pending"
+    if final:
+        out["detail"] = {"valid": valid is not None, "resolved": extract_quality.completeness_resolved(meta), "lossless": lossless, "fix_failed": _fix_failed(meta), "queued": bool(queued)}
+    else:
+        out["detail"] = {"final": False, "queued": bool(queued)}
+    out["why"] = 340
     return out
 
 
@@ -351,6 +380,32 @@ def _material_retired_binding(r, context, recorded):
         return False
     return sum(_chunk_context(r, context, prompt_head=head, schema=schema) == recorded
                for _gen_id, head, schema in retired) == 1
+
+
+def _content(document) -> dict:
+    """A result's content as validate() reads it when it decides whether anything survived:
+    the keys without a leading underscore that hold a non-empty list, mapping or text."""
+    return {key: value for key, value in document.items() if not key.startswith("_") and (
+        isinstance(value, list | dict) and value or isinstance(value, str) and value.strip())}
+
+
+def _reread_lossless(document, valid) -> bool:
+    """True when reading a stored final again loses nothing it had not already lost.
+
+    The validator supplies the default polarity of a medicine or symptom whose polarity an
+    earlier read removed, and removes it again: such a final counts the same loss at every
+    read. That is the known loss only while the final carries at least the count and its
+    content reproduces exactly. A lower, missing or malformed count and any changed content
+    are a new loss."""
+    counted = {key: valid.get(key, 0) for key in ("_items_dropped", "_evidence_dropped")}
+    if not any(counted.values()):
+        return True
+    try:
+        return (all(type(document.get(key)) is int and document[key] >= count
+                    for key, count in counted.items() if count)
+                and mcs_util.canonical(_content(valid)) == mcs_util.canonical(_content(document)))
+    except (TypeError, ValueError, OverflowError, RecursionError):
+        return False
 
 
 def _fix_failed(meta) -> bool:
