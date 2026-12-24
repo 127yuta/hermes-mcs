@@ -52,9 +52,9 @@ def mark_confirmed_tx(db, visit_id, confirmed_at):
     if not db.in_transaction:
         raise RuntimeError("audio retention outside transaction")
     return db.execute(
-        "UPDATE visit_audio SET record_confirmed_at=?,delete_after=?,updated_at=? "
+        "UPDATE visit_audio SET record_confirmed_at=?,delete_after=? "
         "WHERE visit_id=? AND state<>'deleted' AND record_confirmed_at IS NULL AND delete_after>?",
-        (confirmed_at, confirmed_at + audio.KEEP_DAYS * 86400, confirmed_at, visit_id, confirmed_at)).rowcount
+        (confirmed_at, confirmed_at + audio.KEEP_DAYS * 86400, visit_id, confirmed_at)).rowcount
 
 
 def _core_registry():

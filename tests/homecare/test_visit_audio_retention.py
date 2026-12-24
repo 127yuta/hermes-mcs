@@ -171,6 +171,18 @@ def test_confirming_the_visit_record_starts_the_period_again_once(world):
         assert retention.mark_confirmed_tx(db, visit, confirmed["record_confirmed_at"] + 10 * DAY) == 0
 
 
+def test_confirming_a_record_does_not_extend_a_silent_microphones_deadline(world):
+    db, actor, patient, _ = world
+    visit = new_visit(db, actor, patient)
+    with transaction(db):
+        segment = begin(db, actor, visit, 1000.0)
+        assert retention.mark_confirmed_tx(db, visit, 1000.0 + audio.IDLE_SECONDS) == 1
+    retention.purge(db, now=1001.0 + audio.IDLE_SECONDS)
+    saved = whole(db, segment["audio_id"])
+    assert saved["state"] == "interrupted" and saved["has_gap"]
+    assert saved["delete_after"] == 1000.0 + audio.IDLE_SECONDS + 30 * DAY
+
+
 def test_a_confirmation_never_revives_sound_past_its_period(world):
     db, actor, patient, _ = world
     visit = new_visit(db, actor, patient)
@@ -301,13 +313,13 @@ def turn_off(db, actor):
                "WHERE key='core.audio.recording_enabled'", (actor, time.time() + 10))
 
 
-def admin_sets(db, actor, value):
+def admin_sets(db, actor, value, *, allowed=None):
     """An administrator saves the recording setting through the settings screen's write."""
     db.execute("UPDATE staff SET admin=1 WHERE staff_id=?", (actor,))
     version = db.execute("SELECT version FROM homecare_settings WHERE key='core.audio.recording_enabled'").fetchone()[0]
     homecare_api.write(db, "settings.update", {"actor": actor, "reason": "合成の確認", "changes": [
         {"key": "core.audio.recording_enabled", "value": value, "expected_version": version}]},
-        registry=REGISTRY, allowed=None, actor_context={**CONTEXT, "staff_id": actor})
+        registry=REGISTRY, allowed=allowed, actor_context={**CONTEXT, "staff_id": actor})
 
 
 def held(db, actor):
@@ -317,6 +329,28 @@ def held(db, actor):
     retention.purge(db)
     assert mark.read_text() == "restored" and audio.restored(db) and setting(db) == "false"
     return mark
+
+
+def test_a_failed_scoped_settings_commit_cannot_lift_the_hold(world):
+    db, actor, patient, _ = world
+    audio_id = recorded(db, actor, new_visit(db, actor, patient), now=time.time())
+    mark = held(db, actor)
+
+    def deny_commit(action, arg, *_):
+        if action == sqlite3.SQLITE_TRANSACTION and arg == "COMMIT":
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    db.set_authorizer(deny_commit)
+    try:
+        with pytest.raises(sqlite3.DatabaseError):
+            admin_sets(db, actor, True, allowed={11})
+    finally:
+        db.set_authorizer(None)
+    assert mark.read_text() == "restored" and setting(db) == "false"
+    assert not audio.playable(db, whole(db, audio_id))
+    admin_sets(db, actor, True, allowed={11})
+    assert audio.playable(db, whole(db, audio_id))
 
 
 def test_turning_recording_on_again_lifts_the_hold_so_turning_it_off_keeps_listening(world):
@@ -345,7 +379,12 @@ def test_a_count_that_cannot_be_written_back_keeps_everything_stopped_until_the_
     assert mark.read_text() == "restored"
     assert audio.restored(db) and not audio.recording_enabled(db) and not audio.playable(db, whole(db, audio_id))
     assert not any(name.startswith(".ledger-mark.") for name in os.listdir(audio.root_for(db))), "no temporary left"
-    # The next periodic purge tries again.
+    # Another failed try and a new consent must not undo the administrator's decision.
+    retention.purge(db)
+    another = records.create(db, "patient", {"name": "合成 次郎", "phone": "0"}, actor=actor,
+                             registry=REGISTRY)["patient_id"]
+    agree(db, actor, another)
+    assert setting(db) == "true" and audio.restored(db)
     monkeypatch.setattr(os, "replace", real)
     retention.purge(db)
     assert mark.read_text() == str(audio.ledger_mark(db))
@@ -411,7 +450,25 @@ def test_a_start_on_a_ledger_put_back_is_refused_and_the_hold_is_kept(world):
     assert audio.restored(db)
 
 
-def test_a_link_in_place_of_the_audio_folder_stops_recording_but_not_the_consent(world):
+def test_a_failed_hold_does_not_let_a_new_consent_hide_a_put_back(world, monkeypatch):
+    db, actor, patient, _ = world
+    audio_id = recorded(db, actor, new_visit(db, actor, patient), now=time.time())
+    another = records.create(db, "patient", {"name": "合成 次郎", "phone": "0"}, actor=actor,
+                             registry=REGISTRY)["patient_id"]
+    mark = audio.root_for(db) / ".ledger-mark"
+    mark.write_text(str(audio.ledger_mark(db) + 1))
+
+    def refuse(*args, **kwargs):
+        raise OSError("合成の失敗")
+
+    monkeypatch.setattr(os, "replace", refuse)
+    with pytest.raises(OSError, match="storage_unavailable"):
+        agree(db, actor, another)
+    assert audio.ledger_mark(db) == 1 and audio.restored(db)
+    assert not audio.playable(db, whole(db, audio_id))
+
+
+def test_a_link_in_place_of_the_audio_folder_stops_a_consent_without_a_hold(world):
     db, actor, patient, tmp_path = world
     visit = new_visit(db, actor, patient)
     root = audio.root_for(db)
@@ -421,8 +478,9 @@ def test_a_link_in_place_of_the_audio_folder_stops_recording_but_not_the_consent
     assert audio.restored(db) and audio.status(db, visit)["blocked"] == "disabled"
     another = records.create(db, "patient", {"name": "合成 次郎", "phone": "0"}, actor=actor,
                              registry=REGISTRY)["patient_id"]
-    agree(db, actor, another)
-    assert db.execute("SELECT count(*) FROM audio_consents WHERE patient_id=?", (another,)).fetchone()[0] == 1
+    with pytest.raises(OSError, match="storage_unavailable"):
+        agree(db, actor, another)
+    assert db.execute("SELECT count(*) FROM audio_consents WHERE patient_id=?", (another,)).fetchone()[0] == 0
 
 
 def test_an_update_rollback_keeps_what_was_taken_back_since_and_turns_recording_off(world, tmp_path):
@@ -510,7 +568,7 @@ def test_a_bare_connection_without_the_registry_can_purge(world):
     assert row(db, audio_id)["state"] == "deleted" and files(db) == []
 
 
-def test_an_office_without_a_consent_never_gets_an_audio_folder(tmp_path):
+def test_an_office_without_a_consent_never_gets_an_audio_folder(tmp_path, monkeypatch):
     """The periodic purge runs everywhere; only a recorded consent or refusal gives it something to remember."""
     db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
     try:
@@ -520,7 +578,19 @@ def test_an_office_without_a_consent_never_gets_an_audio_folder(tmp_path):
                                actor=None, registry=REGISTRY)["staff_id"]
         patient = records.create(db, "patient", {"name": "合成 花子", "phone": "0"}, actor=actor,
                                  registry=REGISTRY)["patient_id"]
+        # Let the periodic job take the write lock immediately after the first commit.
+        save = audio.save_mark
+        purges = []
+
+        def purge_first(db):
+            assert not db.in_transaction
+            monkeypatch.setattr(audio, "save_mark", save)
+            purges.append(retention.purge(db)["restored"])
+            save(db)
+
+        monkeypatch.setattr(audio, "save_mark", purge_first)
         agree(db, actor, patient)
+        assert purges == [False] and not audio.restored(db)
         assert (audio.root_for(db) / ".ledger-mark").read_text() == "1" and files(db) == []
     finally:
         db.close()

@@ -194,6 +194,37 @@ def test_sound_whose_listen_cannot_be_recorded_is_never_returned(world, monkeypa
     assert listens(db) == []
 
 
+@pytest.mark.parametrize("revoked", [False, True])
+def test_a_listen_rechecks_consent_and_concurrent_listens_after_reading(world, monkeypatch, revoked):
+    import homecare_transcript_routes as routes
+    db, actor, (patient, _) = world
+    visit = new_visit(db, actor, patient)
+    key = recorded(db, actor, visit)
+    params = (db, actor, patient, visit, key)
+    if revoked:
+        clip(*params)  # The next read is within the recorded hour.
+    snapshot = routes.read_snapshot
+
+    @contextlib.contextmanager
+    def between(db):
+        with snapshot(db):
+            yield db
+        monkeypatch.setattr(routes, "read_snapshot", snapshot)
+        if revoked:
+            homecare_api.write(db, "audio-consent.revoke", {"actor": actor, "patient": patient,
+                               "expected_version": 1, "revoked_on": visits.site_today()}, registry=REGISTRY, allowed=None)
+        else:
+            clip(*params)  # A second request commits its listen before this one takes the lock.
+
+    monkeypatch.setattr(routes, "read_snapshot", between)
+    if revoked:
+        with pytest.raises(ValueError, match="not_found"):
+            clip(*params)
+    else:
+        assert clip(*params)["pcm"]
+    assert len(listens(db)) == 1
+
+
 def test_another_visit_or_patient_cannot_reach_a_recording(world):
     db, actor, (patient, other) = world
     visit, elsewhere = new_visit(db, actor, patient), new_visit(db, actor, other)
@@ -296,6 +327,25 @@ def test_more_than_a_hundred_statements_come_in_pages(world):
     with pytest.raises(ValueError, match="not_found"):
         read(db, "transcript-segments", {"patient": patient, "visit": visit, "audio": audio_id, "version": 2},
              actor=actor)
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_stopping_an_already_closed_recording_never_queues_text(world, monkeypatch, failed):
+    db, actor, (patient, _) = world
+    visit = new_visit(db, actor, patient)
+    key = recorded(db, actor, visit, statements=())
+    if failed:
+        db.execute("UPDATE visit_transcripts SET state='failed' WHERE audio_id=?", (key,))
+    else:
+        db.execute("DELETE FROM visit_transcripts WHERE audio_id=?", (key,))
+    monkeypatch.setattr(homecare_transcription, "_eligible", lambda *args: ({"version": 2}, {"engine": "0" * 64}))
+    before = homecare_transcription.status(db, visit)
+    for context in ({"auth_method": "none"}, session(actor)):
+        answer = homecare_api.write(db, "audio.stop", {"actor": actor, "visit": visit, "audio": key,
+                                    "last_seq": 2, "reason": "stopped"}, registry=REGISTRY, allowed=None,
+                                    actor_context=context)
+        assert answer["segment"]["state"] == "sealed"
+        assert homecare_transcription.status(db, visit) == before
 
 
 def test_a_failed_text_is_asked_for_again_once(world, monkeypatch):
