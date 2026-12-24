@@ -108,11 +108,11 @@ def _stat_sig(path: str, st: os.stat_result | None = None) -> str | None:
         return None
     if not stat.S_ISREG(st.st_mode) or has_sqlite_sidecars(path):
         return None
-    # Recheck plain home-care copies made before migration history was checked. Compressed
+    # Recheck plain home-care copies whose marker predates the current schema checks. Compressed
     # markers attest only to the sidecar digest; restore checks the decoded database.
     prefix = ""
     if backup_class(os.path.basename(path)) == "homecare_daily":
-        prefix = "fk1 " if path.endswith(COMPRESS_SUFFIX) else "fk3 "
+        prefix = "fk1 " if path.endswith(COMPRESS_SUFFIX) else "fk4 "
     if path.endswith(COMPRESS_SUFFIX):
         # the marker fast path is only valid while the proof the compressed
         # copy is verified against is present and well-formed
@@ -156,7 +156,7 @@ def homecare_migrations(db: sqlite3.Connection) -> dict[str, int] | None:
         return None
     if "patient_files" in tables:
         columns = {row[1] for row in db.execute("PRAGMA table_info(patient_files)")}
-        if not {"sha256", "size"} <= columns:
+        if not {"sha256", "size", "withdrawn_at"} <= columns:
             return None
     return versions
 
@@ -944,24 +944,28 @@ def _copy_one_file(sha, size, deadline):
         return "failed"
 
 
-def _files_to_check(names, deadline):
-    """Copy missing files before spending the remaining time rechecking existing bytes."""
-    present = []
-    for sha, size in names.items():
-        _check_backup_deadline(deadline)
-        try:
-            info = os.lstat(os.path.join(FILES_BACKUP_DIR, sha))
-        except OSError:
-            info = None
-        if info and stat.S_ISREG(info.st_mode) and info.st_size == size:
-            present.append((sha, size))
-        else:
-            yield sha, size
-    yield from present
+def _stored(sha, size):
+    """Whether the backup store has a regular file of this name and size; its content is not read."""
+    try:
+        info = os.lstat(os.path.join(FILES_BACKUP_DIR, sha))
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_size == size
+
+
+def _copy_files(entries, deadline, counts):
+    """Copy or recheck ``entries`` in order and count the outcomes; stops when the time is up."""
+    for index, (sha, size) in enumerate(entries):
+        outcome = _copy_one_file(sha, size, deadline)
+        if outcome == "skipped_deadline":
+            counts["skipped_deadline"] = len(entries) - index
+            raise MaintenanceError("backup_deadline_exceeded")
+        counts[outcome] += 1
 
 
 def daily_homecare_files_backup(*, deadline: float | None = None):
-    """Copy the content files the newest home-care copy names, after the ledger copy; prune what no copy names.
+    """Copy the content files the kept home-care copies name, newest first, after the ledger copy; prune what
+    no copy names.
 
     Withdrawn content is pruned once no kept copy predates its withdrawal.
 
@@ -976,36 +980,38 @@ def daily_homecare_files_backup(*, deadline: float | None = None):
 
 
 def _backup_homecare_files(backups, deadline, *, prune):
-    """Verify the last snapshot's content and optionally prune against all retained snapshots."""
+    """Fill in what the snapshots name, recheck the last one's content and optionally prune against them all."""
     os.makedirs(FILES_BACKUP_DIR, mode=0o700, exist_ok=True)
     if not stat.S_ISDIR(os.lstat(FILES_BACKUP_DIR).st_mode):
         raise OSError("invalid backup store")
     os.chmod(FILES_BACKUP_DIR, 0o700)
     counts = {"copied": 0, "present": 0, "missing_source": 0, "failed": 0, "skipped_deadline": 0, "pruned": 0,
               "unreadable_copies": 0, "prune_skipped": 0}
-    keep = set()
+    keep, stored = set(), []
     try:
-        # Copy the newest files first. Old manifests are needed only for pruning.
+        # Missing files come before rechecks, the newest snapshot's first. An older snapshot can name a file
+        # an interrupted pass never copied and the newest no longer shows, because it was withdrawn since.
         for backup in reversed(backups):
             names = _referenced_file_hashes(backup, deadline=deadline)
             if names is None:
                 counts["unreadable_copies"] += 1
                 continue
+            absent = []
+            for sha, size in names.items():
+                _check_backup_deadline(deadline)
+                if not _stored(sha, size):
+                    if sha not in keep:
+                        absent.append((sha, size))
+                elif backup == backups[-1]:
+                    stored.append((sha, size))
             keep.update(names)
-            if backup != backups[-1]:
-                continue
-            for index, (sha, size) in enumerate(_files_to_check(names, deadline)):
-                outcome = _copy_one_file(sha, size, deadline)
-                if outcome == "skipped_deadline":
-                    counts["skipped_deadline"] = len(names) - index
-                    counts["prune_skipped"] = 1
-                    return counts
-                counts[outcome] += 1
+            _copy_files(absent, deadline, counts)
+        _copy_files(stored, deadline, counts)
         _check_backup_deadline(deadline)
     except MaintenanceError as error:
         if str(error) != "backup_deadline_exceeded":
             raise
-        counts["skipped_deadline"] = 1
+        counts["skipped_deadline"] = counts["skipped_deadline"] or 1
     if counts["unreadable_copies"] or counts["skipped_deadline"]:
         # A copy we could not check may be the only one naming a file.
         counts["prune_skipped"] = 1

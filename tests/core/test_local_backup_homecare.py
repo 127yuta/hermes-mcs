@@ -276,6 +276,7 @@ def test_restore_refuses_a_copy_without_the_foundation_migration(world, capsys):
     "DROP TABLE pharmacy_work_items",
     "DROP TABLE patient_files",
     "ALTER TABLE patient_files RENAME COLUMN size TO other_size",
+    "ALTER TABLE patient_files RENAME COLUMN withdrawn_at TO other_withdrawn_at",
 ])
 def test_missing_inventory_invalidates_the_old_marker_and_blocks_restore(world, monkeypatch, capsys, damage):
     homecare, backups, parent = world
@@ -287,11 +288,13 @@ def test_missing_inventory_invalidates_the_old_marker_and_blocks_restore(world, 
     copy = backups / "homecare-20261101.db"
     shutil.copyfile(homecare, copy)
     st = copy.stat()
-    copy.with_suffix(".db.ok").write_text(f"fk2 {st.st_size} {st.st_mtime_ns}")
+    copy.with_suffix(".db.ok").write_text(f"fk3 {st.st_size} {st.st_mtime_ns}")
     _stamp(monkeypatch, "20261101")
     assert not local_backup.marker_matches(str(copy))
     with pytest.raises(local_backup.MaintenanceError, match="backup_verify_failed"):
         local_backup.daily_homecare_backup()
+    [listed] = mcs_local_backup.list_backups(verify=True)
+    assert listed["check"] == "backup_homecare_schema_invalid"
     code, out = _cli(capsys, "restore", "--backup", copy.name, "--destination", str(parent / "restored"))
     assert code == 1 and out == {"error": "backup_homecare_schema_invalid"}
     assert not (parent / "restored").exists()
@@ -435,6 +438,29 @@ def test_withdrawn_content_leaves_the_store_with_the_last_copy_that_shows_it(wor
     assert (store / sha).is_file() == still_shown
     result = mcs_local_backup.restore("homecare-20261105.db", destination=str(parent / "after"))
     assert (result["files_restored"], result["files_missing"]) == (int(still_shown), 0)
+
+
+def test_a_file_withdrawn_before_its_copy_is_made_still_reaches_the_store(world, monkeypatch):
+    homecare, backups, parent = world
+    _records(homecare, "合成").close()
+    live, store = homecare.parent / "homecare_files", backups / "homecare_files"
+    sha, size = _content(live, "x")
+    withdrawn_first, other_size = _content(live, "x", b"synthetic-never-shown")
+    _file_row(homecare, sha, size)
+    _file_row(homecare, withdrawn_first, other_size, withdrawn=True)
+    _stamp(monkeypatch, "20261101")
+    with monkeypatch.context() as slow:         # the ledger copy is published, its files run out of time
+        slow.setattr(local_backup, "_copy_one_file", lambda *_: "skipped_deadline")
+        assert local_backup.daily_homecare_backup() == "skipped_files_failed"
+    assert not (store / sha).exists()
+    with closing(sqlite3.connect(homecare)) as db, db:
+        db.execute("UPDATE patient_files SET withdrawn_at=2.0, withdrawn_by=added_by WHERE withdrawn_at IS NULL")
+    _stamp(monkeypatch, "20261102")
+    assert local_backup.daily_homecare_backup() is None
+    assert os.listdir(store) == [sha]           # what no copy shows is not brought in
+    (live / sha).unlink()                       # the live store's own cleanup
+    result = mcs_local_backup.restore("homecare-20261101.db.xz", destination=str(parent / "before"))
+    assert (result["files_restored"], result["files_missing"]) == (1, 0)
 
 
 def test_a_file_list_that_named_withdrawn_rows_is_rebuilt_once(world, monkeypatch):
