@@ -172,5 +172,5 @@ def test_sources_and_transition_recipients():
     for row in rows.values():
         assert row.source.checked_on and row.source.quotation != "未確認"
     assert rows["M8"].relations == ("physician", "caremanager")
-    assert rows["M8"].insurances == ("medical", "care")
+    assert not rows["M8"].insurances
     assert [s.origin for s in rows["K2"].additional_sources] == ["一次資料"] * 3 + ["転載"] * 2

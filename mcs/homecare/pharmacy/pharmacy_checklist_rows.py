@@ -55,7 +55,7 @@ ROWS = (
     Row("M5", "緊急訪問を求めた保険医あての報告を確かめる", _MEDICAL,
         ("pharmacy.emergency_visit",), _PHYSICIAN, source=_source(_MED, "区分15の2 (1)", "当該保険医に対して訪問結果について必要な情報提供を文書で行った場合")),
     Row("M8", "在宅移行の初期の医師と介護支援専門員あての報告を確かめる",
-        ("medical", "care"), ("pharmacy.transition_initial",), ("physician", "caremanager"),
+        (), ("pharmacy.transition_initial",), ("physician", "caremanager"),
         choices=(("not_applicable", "該当しない"), ("proceed", "このまま出力する")),
         source=_source(_MED, "区分15の8 (5)", "当該患者の在宅療養を担う保険医療機関の医師及び居宅介護支援事業者の介護支援専門員に対して必要な情報提供を文書で行うこと。")),
     Row("K1", "指示を行った医師または歯科医師あての報告を確かめる", _CARE, _HOME, _PHYSICIAN, _LEVELS,

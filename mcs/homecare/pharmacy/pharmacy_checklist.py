@@ -62,7 +62,8 @@ def applicable(db, *, day, insurance, care_level, visit_kind, stage="output"):
     result = []
     for row in proposals.ROWS:
         decision = latest.get((row.code, row.edition))
-        if (_ready(row) and row.stage == stage and insurance in row.insurances and visit_kind in row.visit_kinds
+        if (_ready(row) and row.stage == stage and (not row.insurances or insurance in row.insurances)
+                and visit_kind in row.visit_kinds
                 and (not row.care_levels or care_level in row.care_levels)
                 and decision and _state(row, decision) == "approved"
                 and decision["effective_from"] <= day <= (decision["effective_until"] or "9999-12-31")):
