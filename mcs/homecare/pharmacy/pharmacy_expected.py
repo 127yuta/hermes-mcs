@@ -114,6 +114,25 @@ def _first_runout(ends):
             "prescription_id": owner["prescription_id"], "institution": owner.get("institution") or ""}
 
 
+def _forecast_rows(db, scope, args):
+    """Read the same effective prescriptions and directions for a whole history or one issue day."""
+    where = f"{scope} AND {_FORECAST}"
+    prescriptions = [dict(row, lines=[]) for row in db.execute(
+        "SELECT prescription_id,patient_id,issued_on,institution,department,source_id,period_confirmed_by,version "
+        f"FROM pharmacy_prescriptions p WHERE {where} "
+        "ORDER BY patient_id, issued_on, prescription_id", args)]
+    lines = {row["prescription_id"]: row["lines"] for row in prescriptions}
+    for line in db.execute(
+            "SELECT l.prescription_id,l.position,l.drug_name,l.started_on,l.days,l.ended_on,l.line_kind,l.interval_days,"
+            "l.direction "
+            "FROM pharmacy_prescription_lines l "
+            f"JOIN pharmacy_prescriptions p USING(prescription_id) WHERE {where}", args):
+        item = dict(line)
+        pharmacy_directions.read_line(item, allow_unreadable=True)
+        lines[item["prescription_id"]].append(item)
+    return prescriptions
+
+
 def _effective_many(db, patient_ids):
     """The forecasting history of many patients in a constant number of reads: one of prescriptions, one of
     their lines, however many patients are asked for. A temporary issue is not a refill."""
@@ -121,33 +140,16 @@ def _effective_many(db, patient_ids):
     if not ids:
         return {}
     marks = ",".join("?" * len(ids))
-    prescriptions = [dict(row) for row in db.execute(
-        "SELECT prescription_id,patient_id,issued_on,institution,department,source_id,period_confirmed_by,version "
-        f"FROM pharmacy_prescriptions WHERE patient_id IN ({marks}) AND {_FORECAST} "
-        "ORDER BY patient_id, issued_on, prescription_id", ids)]
-    lines = {row["prescription_id"]: [] for row in prescriptions}
-    for line in db.execute(
-            "SELECT l.prescription_id,l.position,l.drug_name,l.started_on,l.days,l.ended_on,l.line_kind,l.interval_days,"
-            "l.direction "
-            "FROM pharmacy_prescription_lines l "
-            f"JOIN pharmacy_prescriptions p USING(prescription_id) WHERE p.patient_id IN ({marks}) AND {_FORECAST}", ids):
-        item = dict(line)
-        pharmacy_directions.read_line(item, allow_unreadable=True)
-        lines[item["prescription_id"]].append(item)
+    prescriptions = _forecast_rows(db, f"p.patient_id IN ({marks})", ids)
     # Source merges resolve once for every patient: the grouping key follows one hop like key_of does.
     merges = {row["source_id"]: row["merged_into"] for row in db.execute(
         "SELECT source_id,merged_into FROM pharmacy_rx_sources WHERE merged_into IS NOT NULL")}
     by_patient = {patient_id: [] for patient_id in ids}
     for row in prescriptions:
         source_id = row["source_id"]
-        resolved = merges.get(source_id) or source_id if source_id is not None else None
-        by_patient[row["patient_id"]].append({**row, "lines": lines[row["prescription_id"]], "_source_key": resolved})
+        row["_source_key"] = merges.get(source_id) or source_id if source_id is not None else None
+        by_patient[row["patient_id"]].append(row)
     return by_patient
-
-
-def _effective(db, patient_id):
-    """Use the same history for the next date and the gaps. A temporary issue is not a refill."""
-    return _effective_many(db, [patient_id]).get(patient_id, [])
 
 
 def expected_after(lines, issued_on):
@@ -161,7 +163,14 @@ def expected_next(db, patient_id):
 
     Lines without a period, and as-needed, topical or injection lines, don't count. No expectation without a
     computable line."""
-    return _next(_effective(db, patient_id))
+    # Pick the day from headers, before checking lines. An unreadable or empty last day must
+    # never fall back to an older supply. All hospitals on the selected day count together.
+    patient = int(patient_id)
+    if patient != patient_id:
+        return None
+    scope = ("p.patient_id=:patient AND p.issued_on=("
+             f"SELECT max(issued_on) FROM pharmacy_prescriptions WHERE patient_id=:patient AND {_FORECAST})")
+    return _next(_forecast_rows(db, scope, {"patient": patient}))
 
 
 def _next_detail(prescriptions):
