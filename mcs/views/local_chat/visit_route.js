@@ -361,31 +361,84 @@ function routeOrderEditor(plan, applied, recalculate, invalidate) {
   return box;
 }
 
+let routeTimingSequence = 0;
 function routeTiming(fallback) {
   const slots = [["depart_time", "出発"], ["return_by", "帰着期限"], ["break_start", "休憩開始"], ["break_end", "休憩終了"]];
   const times = slots.map(([name]) => el("input", null, "", {name, type: "time"}));
+  const [, , start, end] = times;
   const lunch = el("input", null, "", {type: "checkbox", name: "lunch_return", checked: true});
   const returnChoice = el("label", null, "hc-field hc-check", lunch, el("span", "指定した休憩時刻に薬局へ戻る"));
-  const policy = el("p", null, "hc-quiet");
-  const syncBreak = () => {
-    const custom = Boolean(times[2].value || times[3].value);
-    times[2].required = times[3].required = custom;
-    returnChoice.hidden = lunch.disabled || !custom;
+  const policy = el("p", null, "hc-quiet"), selected = el("span", null, "route-time-summary");
+  const summary = el("summary", "出発・帰着・休憩の条件", "", selected);
+  const feedback = el("p", null, "hc-quiet", {role: "status", id: "route-time-hint-" + ++routeTimingSequence});
+  // These are edits to the form. Discard any previous proposal through the same input event as typing.
+  const setEnd = value => {
+    end.value = value;
+    end.dispatchEvent(new Event("input", {bubbles: true}));
+    (value ? end : start).focus();
   };
-  for (const input of times.slice(2)) input.addEventListener("input", syncBreak);
+  const hour = mapAction("", () => setEnd(slotClock(slotMinute(start.value) + 60)));
+  const clear = mapAction("休憩の指定を解除", () => {start.value = ""; setEnd("");}, "text-button");
+  const actions = el("div", null, "map-buttons", hour, clear);
+  function problem(depart, by, from, to) {
+    if (by <= depart) return [times[1], "帰着期限は出発より後の時刻を指定してください。"];
+    if (from < depart || from >= by) return [start, "休憩開始は出発から帰着期限の間に指定してください。"];
+    if (to <= from) return [end, "休憩終了は休憩開始より後の時刻を指定してください。"];
+    if (to > by) return [end, "休憩終了は帰着期限までの時刻を指定してください。"];
+    if (start.value && !end.value) return [end, "休憩終了を指定してください。"];
+    if (!start.value && end.value) return [start, "休憩開始を指定してください。"];
+    return [];
+  }
+  function syncBreak() {
+    const minutes = times.map(input => slotMinute(input.value)), from = minutes[2], to = minutes[3];
+    const custom = Boolean(start.value || end.value);
+    start.required = end.required = custom;
+    returnChoice.hidden = lunch.disabled || !custom;
+    actions.hidden = !custom;
+    const next = from + 60;
+    hour.hidden = !(next < 1440) || next > minutes[1] || from < minutes[0] || next === to;
+    hour.textContent = hour.hidden ? "" : slotClock(next) + "までの1時間にする";
+    const [invalid, message] = problem(...minutes);
+    for (const input of times) {
+      if (input === invalid) {
+        input.setAttribute("aria-invalid", "true");
+        input.setAttribute("aria-describedby", feedback.id);
+      } else {
+        input.removeAttribute("aria-invalid");
+        input.removeAttribute("aria-describedby");
+      }
+    }
+    selected.textContent = invalid ? "要確認" : custom ? `休憩 ${start.value}〜${end.value}` : "";
+    feedback.hidden = !invalid && !custom;
+    feedback.className = invalid ? "hc-caution" : "hc-quiet";
+    feedback.textContent = message || (custom ? "指定した休憩　" + travelLabel((to - from) * 60) : "");
+    return invalid;
+  }
   function explain(value, manual = false) {
     lunch.disabled = manual;
     syncBreak();
     const choice = value === "near_stop" ? "直前の訪問先付近で休憩します。" : "休憩時間をずらして薬局に戻ります。";
     policy.textContent = manual ? "移動時間を手入力する場合は、休憩の開始と終了も指定してください。休憩のための往復は計算しません。" :
       value === null ? "昼休憩の設定を読み取れません。管理者に事業所の設定の確認を依頼してください。" :
-        "昼をまたぐときは12:00〜13:00に薬局で休憩します。予定どおりに戻れないときは、" + choice;
+        "昼をまたぐ場合、指定がなければ12:00〜13:00に薬局で休憩します。戻れないときは、" + choice;
+  }
+  const timing = el("details", null, "map-times", summary,
+    policy, el("p", "指定した時刻を優先します。省略すると、出発は設定と稼働開始の遅い方、帰着期限は稼働終了です。", "hc-quiet"),
+    el("div", null, "map-pair", slots.map(([, label], i) => mapField(label, times[i]))),
+    feedback, actions, returnChoice);
+  for (const input of times) {
+    input.addEventListener("input", syncBreak);
+    input.addEventListener("invalid", () => {timing.open = true;});
   }
   explain(fallback);
-  const timing = el("details", null, "map-times", el("summary", "出発・帰着・休憩の条件"),
-    policy, el("p", "時刻を省略すると、出発は設定と稼働開始の遅い方、帰着期限は稼働終了です。休憩を変更するときは開始と終了を両方指定してください。", "hc-quiet"),
-    el("div", null, "map-pair", slots.map(([, label], i) => mapField(label, times[i]))),
-    returnChoice);
+  function check() {
+    // The order editor is a separate form and does not run the timing form's native validation.
+    const invalid = syncBreak() || times.find(input => input.validity?.valid === false);
+    if (!invalid) return true;
+    timing.open = true;
+    focusReadingStart(invalid, timing);
+    return false;
+  }
   const values = () => {
     const options = {};
     for (const [i, input] of times.entries()) if (input.value) options[slots[i][0]] = input.value;
@@ -396,7 +449,7 @@ function routeTiming(fallback) {
     timing.open = true;
     focusReadingStart(times[2], timing);
   };
-  return {timing, times, lunch, values, explain, editBreak};
+  return {timing, times, lunch, values, explain, editBreak, check};
 }
 
 // Bind the read and the confirmed write to one target, service date and patient scope. An input survives any failure
@@ -580,7 +633,7 @@ function routeTrial({date, person, refusal, snapshot, places, reset, onward}) {
   const mode = el("select", null, "", {name: "mode"}, el("option", "地域の道路で計算", "", {value: "roads"}),
     el("option", "移動時間を手入力", "", {value: "manual"}));
   mode.value = "roads";
-  const {timing, times, lunch, values, explain, editBreak} = routeTiming(), hint = el("p", null, "hc-quiet");
+  const {timing, times, lunch, values, explain, editBreak, check} = routeTiming(), hint = el("p", null, "hc-quiet");
   const make = el("button", "ルートを試算", "button button-primary", {type: "submit"});
   const form = el("form", null, "route-form",
     el("p", `${longDay(date)}　${scopeLabel()}の予定を職員ごとに試算します。住所や位置は外部に送りません。`, "route-scope"),
@@ -614,7 +667,7 @@ function routeTrial({date, person, refusal, snapshot, places, reset, onward}) {
     if (plan.choices?.length) order.append(routeOrderEditor(plan, options, calculate, invalidate));
   }
   async function calculate(extra = {}) {
-    if (make.disabled) return;
+    if (make.disabled || !check()) return;
     const live = snapshot(), read = trials.begin(live);
     calculating = read;
     const options = {mode: mode.value, ...extra, ...values()}, overview = places.overview();

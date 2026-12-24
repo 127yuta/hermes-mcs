@@ -130,6 +130,7 @@
 .visit-map-panel .route-form > label { flex: 1 1 12rem; max-width: 24rem; }
 .map-times .map-pair { grid-template-columns: repeat(auto-fit, minmax(min(9rem, 100%), 1fr)); margin-block: 8px; }
 .map-times > summary, .route-order-box > summary { font-size: var(--fs); }
+.map-times .route-time-summary:not(:empty) { display: inline-block; margin-inline-start: 8px; font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
 .route-order { display: grid; gap: 6px; margin-block: 8px; }
 .map-order-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; border-top: 1px solid var(--line); padding-block: 8px; }
 .map-order-row > span { flex: 1 1 10rem; }

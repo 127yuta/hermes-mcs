@@ -3011,6 +3011,7 @@
     "routeStop",
     "routeTable",
     "routeTiming",
+    "routeTimingSequence",
     "routeTotals",
     "routeTrial",
     "travelLabel",
@@ -3044,6 +3045,10 @@
      "visitBreakLabel",
      "visitDrawing",
      "visitPlaceEditor"
+    ],
+    "schedule_slots.js": [
+     "slotClock",
+     "slotMinute"
     ],
     "schedule.js": [
      "visitIdentity"
