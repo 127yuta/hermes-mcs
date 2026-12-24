@@ -3982,6 +3982,7 @@ button.is-loading > .icon { display: none; }
 .dt-day { display: grid; gap: 6px; margin-top: 10px; }
 .dt-day .field { display: inline-grid; gap: 2px; max-width: 14rem; }
 .dt-day input { min-height: 44px; }
+.dt-day .text-button { min-height: 44px; text-align: left; }
 .dt-legend-box { margin-top: 10px; }
 .dt-legend-box summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; }
 .dt-change { padding: 8px 0; border-bottom: 1px solid var(--line); }

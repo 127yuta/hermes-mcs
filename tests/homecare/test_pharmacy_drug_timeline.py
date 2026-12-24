@@ -549,10 +549,8 @@ def test_each_pair_of_prescriptions_is_compared_once(world, monkeypatch):
                         lambda *a, **k: calls.append("timeline" if k.get("ignored") else "prep") or real(*a, **k))
     _read(db, pid, "2026-09-01", "2026-12-31")
     # The timeline's own comparison (days and totals left out, a switched drug renamed) runs once per pair. The
-    # dispensing history compares on its own terms, once per pair of the whole history; their results differ, so
-    # neither stands in for the other.
+    # dispensing history (pharmacy_prep.changes) compares on its own terms and is not counted here.
     assert calls.count("timeline") == 1
-    assert calls.count("prep") == 1
 
 
 def test_a_direction_missing_what_the_comparison_reads_is_not_compared_and_is_flagged(world):

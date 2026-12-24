@@ -27,8 +27,6 @@ const dtPurposeLabel = code => hc.meta?.purpose_labels?.[code] || hc.meta?.visit
 // The main (first) purpose by its short name, the label before its explanation in brackets; a visit with only a
 // note is named by its note.
 const dtPurposeShort = (purposes, note) => purposes?.length ? dtPurposeLabel(purposes[0]).split("（")[0] : note || "目的は未記入";
-const dtPurposeFull = visit => [...(visit.purposes || []).map(dtPurposeLabel), visit.purpose_note].filter(Boolean).join("、")
-  || "目的は未記入";
 const dtVisitKind = status => status === "cancelled" ? "取り消した訪問" : status === "done" ? "実施した訪問" : "予定の訪問";
 const dtSentOn = inquiry => (inquiry.sent_at || "").slice(0, 10);
 function dtInquiryWords(inquiry) {
@@ -200,7 +198,7 @@ function dtEventEntries(view) {
   const inside = day => day && day >= view.from && day <= view.to;
   return [
     ...data.visits.filter(visit => inside(visit.visit_date))
-      .map(visit => [visit.visit_date, 0, `${dtVisitKind(visit.status)}・目的 ${dtPurposeFull(visit)}`]),
+      .map(visit => [visit.visit_date, 0, `${dtVisitKind(visit.status)}・目的 ${visitPurposeText(visit)}`]),
     ...(data.inquiries || []).filter(inquiry => inside(dtSentOn(inquiry)))
       .map(inquiry => [dtSentOn(inquiry), 1, dtInquiryWords(inquiry)]),
     ...(data.prep_changes || []).filter(change => inside(change.date)).map(change => [change.date, 2, dtPrepWords(change)]),
@@ -409,7 +407,7 @@ function dtOnDay(view) {
     }
     const list = (title, items) => items.length ? [el("h4", title), el("ul", null, "", items.map(text => typeof text === "string" ? el("li", text) : el("li", null, "", text)))] : [];
     const events = [
-      ...view.data.visits.filter(visit => visit.visit_date === day).map(visit => `${dtVisitKind(visit.status)}・目的 ${dtPurposeFull(visit)}`),
+      ...view.data.visits.filter(visit => visit.visit_date === day).map(visit => `${dtVisitKind(visit.status)}・目的 ${visitPurposeText(visit)}`),
       ...(view.data.inquiries || []).filter(inquiry => dtSentOn(inquiry) === day).map(dtInquiryWords),
       ...(view.data.prep_changes || []).filter(change => change.date === day).map(dtPrepWords)];
     out.replaceChildren(el("p", `${longDay(day)}`, "dt-day-head"),

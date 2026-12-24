@@ -39,10 +39,6 @@ function dtData(fields = {}) {
 function dtVisit(visit_id, visit_date, status, fields = {}) {
   return {...dtSample().visits[1], visit_id, visit_date, status, purposes: [], purpose_note: "", ...fields};
 }
-// An inquiry as the inquiry list returns it (the timeline sends the same entries, so it opens in place).
-function dtInquiry(inquiry_id, sent_at, fields = {}) {
-  return {...dtSample().inquiries[0], inquiry_id, sent_at, ...fields};
-}
 // The marks laid over the bars, as the sample has them: purposes, inquiries with their state, both kinds of
 // dispensing change and one joined cause.
 function dtMarked(fields = {}) {
@@ -512,7 +508,7 @@ async function checkDrugTimelineJoinIsPressedOnceAndRefusedWhenRowsChanged() {
 
 // A course drawn in the window is a column even when issued before it; visits just outside are listed, not drawn.
 async function checkDrugTimelineWindowEdges() {
-  const data = dtData({visits: [{visit_id: 9, visit_date: "2026-06-25", kind: "pharmacy.home_visit", status: "done"}]});
+  const data = dtData({visits: [dtVisit(9, "2026-06-25", "done")]});
   data.prescriptions.unshift(dtRx(10, "2026-06-28", [dtLine(1, "合成薬A錠", "1")]));
   data.rows[0].items.unshift(dtItem(10, 1, "2026-07-01", "2026-07-14", {comparison: "ok", changes: ["合成の変更"]}));
   const h = dtHarness([data]);
@@ -671,7 +667,9 @@ async function checkDrugTimelineTargetsStopAtTheNextMarkAndTheDayListOpensThem()
     open.onclick();
     const detail = find(h.box, node => node.className === "dt-detail");
     assert.match(content(detail), /合成薬A錠[\s\S]*前回との違い[\s\S]*1日量 1錠 → 2錠/);
-    assert.equal(document.activeElement, row[2], "the detail is the one the mark opens, and the mark takes the focus");
+    assert.equal(document.activeElement, detail, "the detail takes the focus");
+    key(detail, "Escape");
+    assert.equal(document.activeElement, row[2], "Escape returns to the mark whose detail it is");
     input.value = "2026-08-20";
     input.onchange();
     const gap = find(dayList, node => node.tagName === "button" && node.textContent.includes("処方の記録が無い期間"));

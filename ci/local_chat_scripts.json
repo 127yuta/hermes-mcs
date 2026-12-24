@@ -4573,7 +4573,6 @@
     "dtPrepWords",
     "dtPrintHeight",
     "dtPrintSheet",
-    "dtPurposeFull",
     "dtPurposeLabel",
     "dtPurposeShort",
     "dtRoom",
@@ -4601,6 +4600,9 @@
     ],
     "absences.js": [
      "ABSENCE_KINDS"
+    ],
+    "patient_visits.js": [
+     "visitPurposeText"
     ],
     "homecare.js": [
      "HC_ERRORS",
