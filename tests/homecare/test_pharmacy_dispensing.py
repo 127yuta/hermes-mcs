@@ -1,0 +1,133 @@
+"""合成処方の工程、権限、差し戻しと出力の記録。"""
+import json
+import sqlite3
+
+import pytest
+
+import homecare_settings
+import homecare_store
+import homecare_testkit as kit
+import homecare_visits
+import pharmacy_api
+import pharmacy_episodes
+import pharmacy_prescriptions
+from rx_testkit import line
+
+
+@pytest.fixture
+def world(tmp_path):
+    db = kit.connect(tmp_path / "synthetic.db")
+    actor = kit.first_staff(db, admin=True)["staff_id"]
+    other = kit.staff(db, actor, "合成 監査", ("pharmacy.pharmacist",))["staff_id"]
+    clerk = kit.staff(db, actor)["staff_id"]
+    patient = kit.patient(db, actor)["patient_id"]
+    rx = pharmacy_prescriptions.create(db, {"patient_id": patient, "issued_on": "2026-11-20",
+                                            "lines": [line(days=7)]}, actor=actor)
+    yield db, actor, other, clerk, rx
+    db.close()
+
+
+def write(db, actor, op, **body):
+    return pharmacy_api.write(db, "dispensing." + op, body, actor=actor, registry=kit.REGISTRY)["record"]
+
+
+def create(db, actor, rx, **values):
+    return write(db, actor, "create", prescription=rx["prescription_id"], expected_version=rx["version"], **values)
+
+
+def step(db, actor, order, action="done", **body):
+    return write(db, actor, "step", id=order["order_id"], expected_version=order["version"], action=action,
+                 **{"step": order["step"], **body})
+
+
+def checks(staff):
+    return {key: {"staff_id": staff, "result": "done"}
+            for key in ("prescription", "drug", "packaging", "label", "patient")}
+
+
+@pytest.mark.parametrize("kind", ["regular", "temporary", "partial"])
+def test_order_sequence_and_reaudit(world, kind):
+    db, actor, other, clerk, rx = world
+    first = create(db, actor, rx, kind=kind)
+    assert first["kind"] == kind
+    with pytest.raises(ValueError, match="bad_transition"):
+        step(db, actor, first, step="set")
+    started = step(db, actor, first, "start")
+    packaging = step(db, actor, started)
+    with pytest.raises(homecare_store.Conflict):
+        step(db, actor, started)
+    with pytest.raises(ValueError, match="invalid_fields"):
+        step(db, actor, packaging, "not_applicable", reason=" ")
+    audit = step(db, actor, packaging, "not_applicable", reason="一包化なし")
+    with pytest.raises(ValueError, match="pharmacist_required"):
+        step(db, clerk, audit, checks=checks(clerk))
+    with pytest.raises(ValueError, match="invalid_fields"):
+        step(db, other, audit, checks={})
+    items = checks(clerk)
+    items["packaging"]["result"] = "not_applicable"
+    with pytest.raises(ValueError, match="invalid_fields"):
+        step(db, other, audit, checks=items)
+    items["packaging"]["reason"] = "対象外"
+    stapling = step(db, other, audit, checks=items)
+    assert stapling["events"][-1]["actor_staff_id"] == other
+    assert stapling["events"][-1]["checks"] == items
+    assembly = step(db, clerk, stapling)
+    returned = step(db, other, assembly, "remand", step="packaging", reason="合成の再確認")
+    assert returned["step"] == "packaging"
+    again = step(db, clerk, returned)
+    with pytest.raises(ValueError, match="bad_transition"):
+        step(db, clerk, again, step="set")
+    ready = step(db, clerk, step(db, clerk, step(db, other, again, checks=checks(clerk))))
+    assert ready["status"] == "ready"
+    removal = {"drug": "合成薬A", "quantity": 1, "unit": "錠", "disposition": "store"}
+    with pytest.raises(ValueError, match="pharmacist_required"):
+        step(db, clerk, ready, "removal", reason="合成の変更", removal=removal)
+    reopened = step(db, other, ready, "removal", reason="合成の変更", removal=removal)
+    assert (reopened["status"], reopened["step"]) == ("open", "audit")
+    assert reopened["events"][-1]["removal"]["quantity"] == 1
+    assert any(e["reason"] == "合成の再確認" for e in reopened["events"])
+    with pytest.raises(sqlite3.IntegrityError, match="append_only"):
+        db.execute("DELETE FROM pharmacy_dispensing_events")
+    with pytest.raises(sqlite3.IntegrityError, match="append_only"):
+        db.execute("UPDATE pharmacy_dispensing_events SET reason=''")
+    event = db.execute("SELECT after_json FROM audit_events WHERE kind='pharmacy.dispensing.remand'").fetchone()
+    assert json.loads(event[0])["event"]["reason"] == "合成の再確認"
+
+
+def test_exception_requires_explicit_recheck(world):
+    db, actor, _, clerk, rx = world
+    order = step(db, actor, step(db, clerk, create(db, clerk, rx)))
+    body = dict(checks=checks(clerk), same_person=True, reason="合成の理由", recheck_at="2026-11-20T13:30")
+    with pytest.raises(ValueError, match="bad_transition"):
+        step(db, actor, order, **body)
+    with homecare_store.transaction(db):
+        homecare_settings.update_tx(db, kit.REGISTRY, actor, [
+            {"key": "pharmacy.audit.allow_same_person_exception", "value": True, "expected_version": 0}],
+            reason="合成の運用", admin=True, resident=True)
+    for missing in ("reason", "recheck_at", "same_person"):
+        with pytest.raises(ValueError, match="invalid_fields"):
+            step(db, actor, order, **{k: v for k, v in body.items() if k != missing})
+    event = step(db, actor, order, **body)["events"][-1]
+    assert event["same_person"] and event["recheck_at"] == body["recheck_at"]
+
+
+def test_scope_visit_board_and_issue(world):
+    db, actor, _, _, rx = world
+    def episode(patient):
+        visit = homecare_visits.create(db, kit.REGISTRY, {"patient_id": patient, "staff_id": actor,
+                                       "kind": "pharmacy.home_visit", "visit_date": "2026-11-20"}, actor=actor)
+        return pharmacy_episodes.create_episode(db, {"visit_id": visit["visit_id"]}, actor=actor)
+    foreign = episode(kit.patient(db, actor, name="合成 別人")["patient_id"])
+    with pytest.raises(ValueError, match="invalid_fields"):
+        create(db, actor, rx, episode_id=foreign["episode_id"])
+    own = episode(rx["patient_id"])
+    order = create(db, actor, rx, episode_id=own["episode_id"])
+    assert pharmacy_api.read(db, "dispensing.board", {}, allowed=set())["items"] == []
+    params = {"visit_ids": str(own["visit_id"])}
+    assert pharmacy_api.read(db, "dispensing.by-visits", params)["visits"][params["visit_ids"]][0]["step"] == "input"
+    assert pharmacy_api.read(db, "dispensing.by-visits", params, allowed=set())["visits"][params["visit_ids"]] == []
+    write(db, actor, "issue", id=order["order_id"], expected_version=1, sheet="work")
+    assert db.execute("SELECT report FROM output_events").fetchone()[0] == "dispensing-work"
+    cancelled = write(db, actor, "cancel", id=order["order_id"], expected_version=1, reason="合成の取消")
+    with pytest.raises(ValueError, match="bad_transition"):
+        step(db, actor, cancelled)

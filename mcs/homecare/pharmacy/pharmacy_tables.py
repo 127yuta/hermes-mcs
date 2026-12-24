@@ -55,12 +55,16 @@ TABLES = {
     "pharmacy_cooperation_pending_messages": Table(PROJECTION, allow=("naming.index",), note=_ABBREVIATED_INDEXES),
     "pharmacy_visit_episodes": Table(MUTABLE_ROOT, audit="audited as pharmacy.episode.*"),
     "pharmacy_episode_events": Table(APPEND_ONLY),
+    "pharmacy_dispensing_orders": Table(MUTABLE_ROOT, audit="audited as pharmacy.dispensing.*"),
+    "pharmacy_dispensing_events": Table(APPEND_ONLY),
     "pharmacy_work_items": Table(MUTABLE_ROOT, audit="audited as pharmacy.work_item.*"),
 }
 
 # The module's part of the backup inventory: table -> the pharmacy migration that introduced it.
 # homecare_backup_tables explains what listing a table here means.
 BACKUP_TABLES = {
+    "pharmacy_dispensing_orders": 31,
+    "pharmacy_dispensing_events": 31,
     "pharmacy_prescriptions": 1,
     "pharmacy_prescription_lines": 1,
     "pharmacy_prescription_prep_groups": 20,

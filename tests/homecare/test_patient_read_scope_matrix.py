@@ -40,6 +40,7 @@ PATIENT_ROUTES = {route for route, subject in ROUTES.items() if subject == "pati
 
 # A route that names its patient through a record: (the parameter, the kind of record in ``_seed``).
 BY_RECORD = {
+    "pharmacy/dispensing.order": ("id", "order"),
     "external-visit-occurrences": ("id", "external"), "visit-move-preview": ("id", "visit"),
     "visit-move-slots": ("id", "visit"),
     "history/visit": ("id", "visit"), "absence-visits": ("absence", "absence"),
@@ -91,7 +92,9 @@ def _seed(db, actor, patient_id, facility_id, text):
                                                  actor=actor)["report_id"]
         plan = care_plans.create_tx(db, {"patient_id": patient_id, "policy": text}, actor=actor)["plan_id"]
     episodes.create_episode(db, {"visit_id": visit}, actor=actor)
-    return {"patient": patient_id, "visit": visit, "rx": rx, "absence": absence, "external": outside_visit,
+    order = pharmacy_api.write(db, "dispensing.create", {"prescription": rx, "expected_version": 1},
+                               actor=actor, registry=REGISTRY)["record"]["order_id"]
+    return {"order": order, "patient": patient_id, "visit": visit, "rx": rx, "absence": absence, "external": outside_visit,
             "record": record, "report": report, "plan": plan, "case": case}
 
 

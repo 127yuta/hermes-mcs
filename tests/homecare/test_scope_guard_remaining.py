@@ -254,7 +254,9 @@ def hidden(world):
             ("documents", "document_id"): document,
             ("document_provisions JOIN documents USING(document_id)", "document_provisions.provision_id"): provision,
             ("pharmacy_visit_episodes", "episode_id"): episode}
-    links_to = {"visit_id": visit, "episode_id": episode}
+    rx = _insert(db, "pharmacy_prescriptions", patient_id=outside)
+    made["pharmacy_prescriptions", "prescription_id"] = rx
+    links_to = {"visit_id": visit, "episode_id": episode, "prescription_id": rx}
 
     def find(table, column):
         if (table, column) not in made:
@@ -292,6 +294,7 @@ def test_every_indirect_write_answers_a_missing_row_like_an_out_of_scope_one(wor
 def test_every_indirect_read_answers_a_missing_row_like_an_out_of_scope_one(world, hidden):
     db, *_ = world
     probes = (
+        ("pharmacy/dispensing.order", "id", "pharmacy_dispensing_orders", "order_id"),
         ("external-visit-occurrences", "id", "external_visits", "external_id"),
         ("history/visit", "id", "visits", "visit_id"),
         ("visit-move-preview", "id", "visits", "visit_id"),

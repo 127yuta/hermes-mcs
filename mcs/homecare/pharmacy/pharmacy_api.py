@@ -14,6 +14,7 @@ import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
 import pharmacy_staff
 import pharmacy_supply
+import pharmacy_dispensing as dispensing
 import pharmacy_usage_master as usage_master
 import pharmacy_usage_presets as usage_presets
 import pharmacy_copy as copying
@@ -625,6 +626,9 @@ def _read_work_items(db, params, ctx):
 
 
 READS = {
+    "dispensing.board": homecare_registry.read(dispensing.board, subject="office"),
+    "dispensing.order": homecare_registry.read(dispensing.detail, subject="patient"),
+    "dispensing.by-visits": homecare_registry.read(dispensing.by_visits, subject="office"),
     "requirements": homecare_registry.read(_read_requirements, subject="office"),
     "building-candidates": homecare_registry.read(_read_building_candidates, subject="office"),
     "filing": homecare_registry.read(_read_filing, subject="office"),
@@ -708,6 +712,11 @@ def write(db, op, body, *, actor, registry=None, staff_id=None, allowed=None):
 # ``op -> ((key, table, column, nested), ...)``, resolved with the same ``require_row_patient_scope``
 # the reads use. The tables and columns are fixed literals here, never request input.
 _WRITE_ROW_REFS = {
+    "dispensing.create": (("prescription", "pharmacy_prescriptions", "prescription_id", False),
+                          ("episode_id", "pharmacy_visit_episodes", "episode_id", False)),
+    "dispensing.step": (("id", "pharmacy_dispensing_orders", "order_id", False),),
+    "dispensing.cancel": (("id", "pharmacy_dispensing_orders", "order_id", False),),
+    "dispensing.issue": (("id", "pharmacy_dispensing_orders", "order_id", False),),
     "external-visit.accompany": (("id", "external_visits", "external_id", False),),
     "visit-record.create": (("visit_id", "visits", "visit_id", True),),
     "visit-record.update": (("id", "pharmacy_visit_records", "record_id", False),),
@@ -1260,6 +1269,10 @@ def _write_cooperation_incident_update(db, body, op, ctx):
 
 
 WRITES = {
+    "dispensing.create": homecare_registry.write(dispensing.write, level="nonclinical_write"),
+    "dispensing.step": homecare_registry.write(dispensing.write, level="nonclinical_write"),
+    "dispensing.cancel": homecare_registry.write(dispensing.write, level="nonclinical_write"),
+    "dispensing.issue": homecare_registry.write(dispensing.write, level="nonclinical_write"),
     "external-visit.accompany": homecare_registry.write(_write_external_visit_accompany, level="nonclinical_write"),
     "building.confirm": homecare_registry.write(_write_building_confirm, level="nonclinical_write"),
     "visit-record.create": homecare_registry.write(_write_visit_record_create, level="clinical_draft"),
