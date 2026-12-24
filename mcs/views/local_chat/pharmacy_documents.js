@@ -396,30 +396,34 @@ function visitReportMaker({patientId, visitId = null, done}) {
   const area = el("div");
   box.append(picker, area);
   async function readMaterials({notice = "", kept = ""} = {}) {
-    const {current} = reads.begin(valid);
+    const {current, signal} = reads.begin(valid);
+    // The form is temporarily absent. Its unsent text must still guard a record switch or a closed page.
+    trackEditor(area, Boolean(kept), "報告書の作成");
     area.replaceChildren(el("p", "報告書の材料を読み込んでいます…", "hc-quiet", {role: "status"}));
     let materials;
     try {
-      materials = await api("hc/pharmacy/visit-report-materials", {record_id: chosenId});
+      materials = await api("hc/pharmacy/visit-report-materials", {record_id: chosenId}, {signal});
       if (!current()) return;
       if (materials?.record?.record_id !== chosenId || !materials.visit || !Array.isArray(materials.recipients)) {
         throw new Error("読み込んだ材料が選んだ訪問記録と合いません。読み直してください。");
       }
     } catch (error) {
-      if (current()) area.replaceChildren(readProblem("報告書の材料を読み込めませんでした。", error, () => readMaterials({kept})));
+      if (current()) area.replaceChildren(readProblem("報告書の材料を読み込めませんでした。", error, () => readMaterials({notice, kept})),
+        ...(kept ? [el("p", "未保存の入力", "hc-quiet"), el("p", kept)] : []));
       return;
     }
+    trackEditor(area, false);
     const form = visitReportForm(patientId, materials, {reread: readMaterials, done, kept});
     area.replaceChildren(...(notice ? [el("p", notice, "hc-caution", {role: "alert"})] : []), form);
     if (notice || wantFocus) form.focusEntry();
     wantFocus = false;
   }
   async function readRecords() {
-    const {current} = reads.begin(valid);
+    const {current, signal} = reads.begin(valid);
     picker.replaceChildren();
     area.replaceChildren(el("p", "確定した訪問記録を確かめています…", "hc-quiet", {role: "status"}));
     try {
-      const answer = await api("hc/pharmacy/visit-records", {patient_id: patientId});
+      const answer = await api("hc/pharmacy/visit-records", {patient_id: patientId}, {signal});
       if (!current()) return;
       records = (answer?.records || []).filter(row => row.patient_id === patientId && row.status === "confirmed" &&
         (visitId == null || row.visit_id === visitId));
@@ -669,8 +673,9 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
     // The editor keeps its dirty guard until the save succeeds, including while it waits for the answer.
     const editors = id => [...document.body.querySelectorAll(`[data-editing-document="${id}"]`)]
       .map(holder => holder.querySelector(".document-editor")).filter(Boolean);
+    const unsaved = id => editors(id).some(editor => hasEditors(editor.querySelector(".document-form")));
     const editing = () => {
-      const held = targets.find(({row}) => editors(row.document_id).some(editor => hasEditors(editor.querySelector(".document-form"))));
+      const held = targets.find(({row}) => unsaved(row.document_id));
       if (!held) return false;
       message.textContent = `${visitReportSetName(held.row)}の書面に未保存の入力があります。保存してからもう一度押してください。`;
       message.focus();
@@ -719,6 +724,7 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
         {id: record.document_id, expected_version: record.version, expected_digest: record.digest},
         data => data?.record?.document_id === record.document_id && data.record.status === "confirmed"],
       {message, here, unknown, progress: "確定しています", done: "確定しました",
+        skip: record => unsaved(record.document_id) && "未保存の入力があるため、確定していません",
         recorded: record => editors(record.document_id).forEach(editor => editor.refreshConfirmed())});
       if (!outcome) return;
       changed();
@@ -742,11 +748,16 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
 // a lost answer stops the run, since whether it was written is not known, and asks for a re-read before going on.
 const visitReportRunName = target => target.name || (target.header?.recipient ? documentRecipientText(target.header.recipient) : "") ||
   `文書 ${target.document_id}`;
-async function visitReportRun(targets, request, {message, here, progress, done, unknown, recorded}) {
+async function visitReportRun(targets, request, {message, here, progress, done, unknown, recorded, skip}) {
   const lines = el("ul", null, "visit-report-run");
   message.replaceChildren(el("p", `${progress}…`), lines);
   for (const [index, target] of targets.entries()) {
     const name = visitReportRunName(target);
+    const reason = skip?.(target);
+    if (reason) {
+      lines.append(el("li", `${name}：${reason}`, "hc-caution"));
+      continue;
+    }
     message.firstChild.textContent = `${progress}（${index + 1}/${targets.length}通）…`;
     const [op, body, verify] = request(target);
     try {

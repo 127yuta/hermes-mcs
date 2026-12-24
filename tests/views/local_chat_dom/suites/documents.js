@@ -1350,6 +1350,15 @@ async function checkProvisionFollowsConfirmation() {
     assert.equal(changed, 2);
     await button(box, "この記録を打ち消す").onclick();
     assert.equal(changed, 3);
+    const current = box.querySelector(".document-provision-form");
+    named(current, "note").value = "合成の次の入力";
+    current.listeners.input({target: named(current, "note")});
+    doc = {...doc, version: 7, status: "confirmed", confirmed_version: 3};
+    await box.refreshConfirmed();
+    await settle();
+    assert.match(content(box.querySelector(".document-head")), /確定 第3版/);
+    assert.equal(box.querySelector(".document-provision-form"), current);
+    assert.equal(named(current, "note").value, "合成の次の入力");
     const preview = document.createElement("section");
     sandbox.showPrintPreview = () => preview;
     h.write = async () => ({record: {...h.routes["hc/document-version"]().record, output_id: 9}});
@@ -2202,14 +2211,23 @@ async function checkVisitReportMakerScopeAndPending() {
     assert.equal(h.posts.length, 1, "an already completed form cannot resubmit");
     box.remove();
 
-    const lost = await maker(h);
+    const lost = await maker(h, null);
     const pending = reportForm(lost);
     find(pending, node => node.name === "key_message").value = "合成の結果待ち";
     h.write = () => {throw Object.assign(new Error("合成の応答不明"), {code: "outcome_unknown"});};
     await pending.onsubmit({preventDefault() {}});
     await pending.onsubmit({preventDefault() {}});
     assert.equal(h.posts.length, 2, "do not repeat a preparation whose result is unknown");
-    await button(pending, "作成状況を読み直す").onclick();
+    let arrived;
+    h.pending = new Promise(resolve => {arrived = resolve;});
+    const reread = button(pending, "作成状況を読み直す").onclick();
+    const picker = named(lost, "record_id");
+    picker.value = "73";
+    await picker.onchange();
+    assert.equal(h.reviews.at(-1)?.title, "未保存の入力があります");
+    assert.equal(picker.value, "70");
+    arrived();
+    await reread;
     await settle();
     assert.equal(find(lost, node => node.name === "key_message").value, "合成の結果待ち");
     assert.equal(reportForm(lost).dataset.unsaved, "true");
@@ -2511,6 +2529,29 @@ async function checkVisitReportSetWaitsForEditor() {
     const editor = box.querySelector(".document-editor");
     assert.match(content(editor), /確定 第1版/);
     assert.equal(button(editor, "変更を保存"), null, "the open paper no longer offers the old draft");
+    box.remove();
+  });
+}
+
+async function checkVisitReportSetRechecksEachDraft() {
+  await withReportMaker(async h => {
+    h.status = [setRow(), setRow({document_id: 15, recipient_kind: "caremanager", organization_id: 6})];
+    const box = run("visitReportResults")(3, madeAnswer({record_id: 70}).record.results,
+      h.materials.recipients, () => {}, h.materials.visit, () => {}).node;
+    document.body.append(box);
+    const paper = findAll(box, node => node.className === "visit-report-result")[1];
+    button(paper, "書面を開く").onclick();
+    await settle();
+    const input = named(paper, "observed");
+    h.write = (op, body) => {
+      input.value = "合成の後からの変更";
+      input.dispatchEvent({type: "input", bubbles: true});
+      return {record: {document_id: body.id, status: "confirmed"}};
+    };
+    await button(box, "2通をまとめて確定").onclick();
+    assert.deepEqual(h.posts.map(([, body]) => body.id), [16]);
+    assert.match(content(box), /未保存の入力があるため、確定していません/);
+    assert.equal(named(paper, "observed").value, "合成の後からの変更");
     box.remove();
   });
 }
@@ -2952,6 +2993,7 @@ module.exports = [
   whenPharmacy(each(checkVisitReportExcludedPrescriptionsAreChosen)),
   whenPharmacy(each(checkVisitReportLinkedContextAndRetarget)),
   whenPharmacy(each(checkVisitReportSetWaitsForEditor)),
+  whenPharmacy(each(checkVisitReportSetRechecksEachDraft)),
   whenPharmacy(each(checkVisitReportSetLatestHeadingAndNotes)),
   whenPharmacy(each(checkVisitReportSetPermissions)),
   whenPharmacy(each(checkVisitReportSetLegacyOnly)),

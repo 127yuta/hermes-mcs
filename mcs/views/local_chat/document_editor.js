@@ -166,7 +166,9 @@ function documentEditor(documentId, {patientId, read = params => api("hc/documen
   };
   // A batch can confirm the same paper from beside this editor. Never erase new input during that request.
   box.refreshConfirmed = () => {
-    if (here() && !hasEditors(box)) return load();
+    if (!here()) return;
+    if (!hasEditors(box.querySelector(".document-form"))) return load();
+    box.querySelector(".document-notice").textContent = "書面は確定済みです。確定中に入力した内容は保存されていません。書き留めてから書面を開き直してください。";
   };
   load();
   return box;
