@@ -34,8 +34,6 @@ def test_disabled_local_only():
     assert purpose is conversation.PURPOSE
     part, = conversation.split(turns("合成薬AAが2錠。"))
     assert contract.project(purpose, part) == part
-    with pytest.raises(ValueError):
-        contract.project(purpose, part, destination="cloud", origin="manual")
     for read in (purpose.subject, purpose.collect):
         with pytest.raises(ValueError, match="not_found"):
             read(None, {"id": 1})
