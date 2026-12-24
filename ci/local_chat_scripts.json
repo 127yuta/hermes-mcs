@@ -1589,12 +1589,14 @@
    "name": "visit_run.js",
    "provides": [
     "visitRunButton",
-    "visitRunCompletion"
+    "visitRunCompletion",
+    "visitRunCarryovers"
    ],
    "needs": {
     "ui_kit.js": [
      "el",
-     "fail"
+     "fail",
+     "readProblem"
     ],
     "record_forms.js": [
      "canChangeDoneVisit",
@@ -1625,7 +1627,11 @@
      "kindLabel",
      "ledgerPatient",
      "recordActions",
-     "visitWhen"
+     "visitWhen",
+     "hcPost"
+    ],
+    "app.js": [
+     "api"
     ]
    },
    "needs_at_load": {}
@@ -4619,7 +4625,8 @@
    "name": "pharmacy_previsit.js",
    "provides": [
     "pharmacyEvidence",
-    "previsitReview"
+    "previsitReview",
+    "pharmacyRunDiff"
    ],
    "needs": {
     "ui_kit.js": [
@@ -4819,6 +4826,9 @@
     ],
     "pharmacy_visit_choices.js": [
      "pharmacyChoiceField"
+    ],
+    "pharmacy_previsit.js": [
+     "pharmacyRunDiff"
     ]
    },
    "needs_at_load": {}
