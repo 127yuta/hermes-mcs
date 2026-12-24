@@ -1,4 +1,5 @@
 """Search the current, visible care-board ledger using the same scope and staff checks as its lists."""
+from itertools import batched
 import json
 import sqlite3
 import time
@@ -22,7 +23,7 @@ def _text(*parts):
 class LedgerSearch:
     """One read-only ledger transaction. Both launch scope and the current patient filter apply."""
 
-    def __init__(self, db, results, *, registry, allowed, patients, projects, actor, resident=False, visible_post=None):
+    def __init__(self, db, results, *, registry, allowed, patients, projects, actor, resident=False, visible_posts=None):
         self.db = db
         self.results = results
         self.registry = registry
@@ -35,7 +36,7 @@ class LedgerSearch:
         self.patient_clause = links.patients_clause(self.patients, "p.patient_id")
         self.actor = actor
         self.resident = resident
-        self.visible_post = visible_post
+        self.visible_posts = visible_posts
         self.deadline = time.monotonic() + LEDGER_SECONDS
 
     def rows(self, sql, args=()):
@@ -244,6 +245,19 @@ class LedgerSearch:
                                   project_id=row["project_id"], kind="comment", comment_id=row["comment_id"],
                                   author=row["author"])
 
+    def _visible_notifications(self, rows):
+        """Check previews before matching their text. Keep the ledger's ordering and time limit."""
+        for batch in batched(rows, 96):
+            references = [(r["project_id"], r["mcs_message_id"]) for r in batch if r["entity_type"] == "mcs_message"]
+            if references and self.visible_posts is None:
+                self.results.problem("notifications", "incomplete")
+            visible = self.visible_posts(references) if references and self.visible_posts else set()
+            for row in batch:
+                if time.monotonic() >= self.deadline:
+                    raise sqlite3.OperationalError("interrupted")
+                if row["entity_type"] != "mcs_message" or (row["project_id"], row["mcs_message_id"]) in visible:
+                    yield row
+
     def inbox(self):
         visible, args = notifications.notification_scope_sql(
             self.db, self.actor, self.allowed, alias="n", require_thread=True)
@@ -254,15 +268,10 @@ class LedgerSearch:
             "FROM staff_notifications n LEFT JOIN patients p ON p.patient_id=n.patient_id "
             f"WHERE n.recipient_staff_id=? AND n.dismissed_at IS NULL AND {visible} {selected} "
             "ORDER BY n.notification_id DESC", (self.actor, *args, *values))
-        for row in rows:
+        for row in self._visible_notifications(rows):
             target = row["entity_type"]
             link = {}
             if target == "mcs_message":
-                if not self.visible_post:
-                    self.results.problem("notifications", "incomplete")
-                    continue
-                if not self.visible_post(row["project_id"], row["mcs_message_id"]):
-                    continue
                 link["message_id"] = row["mcs_message_id"]
             elif target in ("tenant_message", "tenant_task"):
                 link["root_id" if target == "tenant_message" else "task_id"] = row["entity_id"]
