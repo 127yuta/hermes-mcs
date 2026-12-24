@@ -1,7 +1,8 @@
 """run_check のローカル保全処理: 日次 backup、DB upkeep、prune、log rotation。
 
 このモジュールは writer Ledger を開かない。開く sqlite3 connection は、取り下げた
-在宅ケアの添付を片付けるための在宅ケア DB の読取り専用 connection だけである。
+在宅ケアの添付を片付けるための在宅ケア DB の読取り専用 connection と、期限を過ぎた訪問の録音を
+消すための在宅ケア DB の短い connection だけである。
 呼び出し元の run_check が run lock を保持したまま、既存の local_backup /
 maintenance 処理へ対象パスと期限だけを渡す。
 """
@@ -62,6 +63,24 @@ def housekeeping(result, *, db, deadline):
                 ledger.close()
     except Exception as e:
         result["errors"].append(f"homecare_files_prune: {type(e).__name__}")
+    try:
+        import os
+        from contextlib import closing
+
+        import homecare_audio_retention
+        import homecare_store
+
+        if os.path.exists(local_backup.HOMECARE_DB):
+            # The care board removes expired visit sound every pass; this catches the days it does not run.
+            # A bare connection (no migration, no module registry) only marks and removes what is due.
+            with closing(homecare_store.connect(local_backup.HOMECARE_DB, (), migrate=False)) as ledger:
+                counts = homecare_audio_retention.purge(ledger)
+                if counts["expired"] or counts["removed"] or counts["orphans"]:
+                    result["homecare_audio_purged"] = counts["removed"] + counts["orphans"]
+                if counts["failed"]:
+                    result["errors"].append("homecare_audio_purge: failed")
+    except Exception as e:
+        result["errors"].append(f"homecare_audio_purge: {type(e).__name__}")
     try:
         import recovery_postcheck
         verified = recovery_postcheck.verify_pending()

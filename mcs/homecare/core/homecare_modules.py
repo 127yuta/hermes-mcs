@@ -158,7 +158,8 @@ CORE = Module("core", "共通", Path(__file__).resolve().parent / "migrations",
               meeting_kinds=CONFERENCES,
               unavailable_events=("core.leave", "core.meeting", "core.training", *CONFERENCES),
               system_actors={"core.import": SystemActor("取込", ("import.",)),
-                             "core.suggestions": SystemActor("候補の作成", ("suggestion.",))},
+                             "core.suggestions": SystemActor("候補の作成", ("suggestion.",)),
+                             "core.audio_retention": SystemActor("録音の保存期限", ("audio.delete",))},
               tables=CORE_TABLES, transitions=homecare_states.CORE, settings=CORE_SCHEMA)
 
 

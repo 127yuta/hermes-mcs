@@ -16,6 +16,7 @@ from urllib.parse import parse_qs
 from mcs_view import View
 from access_log import AccessLogError
 import homecare_api
+import homecare_audio_retention
 import homecare_links
 import homecare_mcs_import
 import patient_channels
@@ -962,6 +963,12 @@ def background_sync(server, *, force=False):
         with closing(homecare_store.connect(server.homecare, server.homecare_registry.modules)) as db:
             db.execute("PRAGMA busy_timeout=250")
             sync_notifications(db, server.snapshot, server.allowed, homecare_path=server.homecare, server=server)
+            try:
+                # Expired or withdrawn visit sound is removed whether recording is switched on or not; a busy
+                # ledger or a file that cannot be removed now is retried on the next pass (#1421).
+                homecare_audio_retention.purge(db, registry=server.homecare_registry)
+            except (OSError, sqlite3.Error, ValueError):
+                pass
     except (OSError, sqlite3.Error, ValueError, RuntimeError):
         return False
     return True
