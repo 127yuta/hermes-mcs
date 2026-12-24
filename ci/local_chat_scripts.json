@@ -1922,6 +1922,7 @@
   {
    "name": "staff.js",
    "provides": [
+    "AUDIT_COPIES",
     "AUDIT_FIELDSETS",
     "AUDIT_FORMATS",
     "AUDIT_REPORTS",
@@ -3304,6 +3305,7 @@
     "careScopeGuard",
     "chooseOperator",
     "clipped",
+    "closePrintSheet",
     "compareBasicInfo",
     "completeSheet",
     "confirmPatientDifferences",
@@ -3312,6 +3314,7 @@
     "contactLabel",
     "contactPairs",
     "continuePatientRows",
+    "copyOrSelect",
     "currentScreenHash",
     "dayLabel",
     "dayOf",
@@ -3527,6 +3530,7 @@
      "readProblem",
      "restorePrintAddress",
      "reviewAction",
+     "reviewField",
      "rowTable",
      "screenChanged",
      "sectionRuntime",
@@ -3710,6 +3714,10 @@
      "signOut",
      "watchResidentSession"
     ],
+    "patient_documents.js": [
+     "documentsEnabled",
+     "patientDocumentsCard"
+    ],
     "search_all.js": [
      "checkCareSearchScope",
      "installCareSearch"
@@ -3819,6 +3827,195 @@
      "hcScreens"
     ]
    }
+  },
+  {
+   "name": "document_paper.js",
+   "provides": [
+    "carePaper",
+    "documentBlank",
+    "documentFinal",
+    "documentIsVersion",
+    "documentLabel",
+    "documentPaper",
+    "documentRecipientText",
+    "documentRows",
+    "documentStage",
+    "documentTitle",
+    "documentValueText"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el"
+    ],
+    "homecare.js": [
+     "hc"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "document_editor.js",
+   "provides": [
+    "DOCUMENT_PROBLEMS",
+    "EDITABLE_DOCUMENT",
+    "documentChoiceText",
+    "documentCompare",
+    "documentControl",
+    "documentControlText",
+    "documentEditor",
+    "documentEditorParts",
+    "documentInputIssue",
+    "documentInputValue",
+    "documentKinds",
+    "documentMaterials",
+    "documentNotices",
+    "documentOperations",
+    "documentProblem",
+    "documentSaving",
+    "documentSourceLink",
+    "documentSourceRow"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "fail",
+     "kv",
+     "readProblem",
+     "sectionRuntime"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "compareBeforeSaving",
+     "formProblems",
+     "guardForm",
+     "leaveEditors",
+     "preserveEditors",
+     "recordControlId"
+    ],
+    "homecare.js": [
+     "HC_ERRORS",
+     "confirmPatientDifferences",
+     "focusOperator",
+     "hc",
+     "hcPost",
+     "patientDifferences",
+     "recordActions",
+     "scopeAllowsPatient",
+     "showNotice"
+    ],
+    "document_paper.js": [
+     "documentBlank",
+     "documentLabel",
+     "documentPaper",
+     "documentRecipientText",
+     "documentStage",
+     "documentTitle",
+     "documentValueText"
+    ],
+    "document_delivery.js": [
+     "documentDelivery"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "document_delivery.js",
+   "provides": [
+    "DOCUMENT_CHANGED",
+    "DOCUMENT_PRINT_NOTE",
+    "documentBundlePrint",
+    "documentDelivery",
+    "documentFacts",
+    "documentPrint",
+    "documentPrinted",
+    "documentProvisionForm",
+    "documentProvisionRow",
+    "documentProvisions",
+    "documentVersionOf",
+    "outputBody"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "chip",
+     "el",
+     "readProblem",
+     "reviewField",
+     "sectionRuntime"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "formProblems",
+     "guardForm",
+     "hasEditors"
+    ],
+    "homecare.js": [
+     "hc",
+     "longDay",
+     "recordActions",
+     "showPrintPreview",
+     "siteToday"
+    ],
+    "document_paper.js": [
+     "documentIsVersion",
+     "documentPaper",
+     "documentRecipientText",
+     "documentTitle"
+    ],
+    "document_editor.js": [
+     "documentProblem"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "patient_documents.js",
+   "provides": [
+    "documentMakers",
+    "documentOpener",
+    "documentRowRecipient",
+    "documentRowText",
+    "documentsEnabled",
+    "patientDocuments",
+    "patientDocumentsCard"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "card",
+     "el",
+     "fail",
+     "postTime",
+     "readProblem",
+     "sectionRuntime"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "hasEditors",
+     "leaveEditors"
+    ],
+    "homecare.js": [
+     "adder",
+     "hc"
+    ],
+    "document_paper.js": [
+     "documentStage",
+     "documentTitle"
+    ],
+    "document_editor.js": [
+     "EDITABLE_DOCUMENT",
+     "documentEditor",
+     "documentKinds"
+    ],
+    "document_delivery.js": [
+     "documentBundlePrint"
+    ]
+   },
+   "needs_at_load": {}
   },
   {
    "name": "pharmacy_lines.js",
@@ -4519,6 +4716,7 @@
     ],
     "homecare.js": [
      "HC_ERRORS",
+     "copyOrSelect",
      "dayLabel",
      "dayOf",
      "focusOperator",
@@ -5030,6 +5228,41 @@
    "needs_at_load": {}
   },
   {
+   "name": "pharmacy_chart_copy.js",
+   "provides": [
+    "CHART_COPY_CHANGED",
+    "CHART_COPY_STALE",
+    "chartCopyCurrent",
+    "chartCopyMarkText",
+    "pharmacyChartCopy"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "postTime",
+     "readProblem"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "staff.js": [
+     "staffRef"
+    ],
+    "homecare.js": [
+     "copyOrSelect",
+     "hc",
+     "recordActions",
+     "refreshAfterWrite",
+     "showNotice"
+    ],
+    "pharmacy_records.js": [
+     "pharmacyRecordContents",
+     "recordOverview"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "pharmacy_records.js",
    "provides": [
     "PHARMACY_RECORD_FIELDS",
@@ -5094,6 +5327,10 @@
      "showNotice",
      "visitWhen"
     ],
+    "patient_documents.js": [
+     "documentsEnabled",
+     "patientDocuments"
+    ],
     "pharmacy_rp_table.js": [
      "rxSelect"
     ],
@@ -5107,6 +5344,9 @@
     ],
     "pharmacy_visit_choices.js": [
      "pharmacyChoiceField"
+    ],
+    "pharmacy_chart_copy.js": [
+     "pharmacyChartCopy"
     ],
     "pharmacy.js": [
      "pharmacyPart"
@@ -5130,14 +5370,28 @@
     ],
     "homecare.js": [
      "recordActions",
+     "setScreen",
      "showNotice",
      "showPrintPreview"
     ],
+    "document_paper.js": [
+     "carePaper"
+    ],
+    "document_editor.js": [
+     "documentKinds"
+    ],
     "pharmacy_editor.js": [
      "rxPatient"
+    ],
+    "pharmacy.js": [
+     "pharmacyPatientOpen"
     ]
    },
-   "needs_at_load": {}
+   "needs_at_load": {
+    "document_editor.js": [
+     "documentKinds"
+    ]
+   }
   },
   {
    "name": "pharmacy_plans.js",
@@ -5258,6 +5512,9 @@
      "showNotice",
      "siteToday",
      "visitWhen"
+    ],
+    "patient_documents.js": [
+     "documentOpener"
     ],
     "pharmacy_editor.js": [
      "rxPatient",

@@ -65,6 +65,7 @@ KIND_LABELS = {
     "audio.start": "録音の開始", "audio.stop": "録音の終了", "audio.refuse": "この訪問の録音を断る記録",
     "audio.delete": "録音の削除",
     "transcription.state": "訪問会話の文字起こし",
+    "pharmacy.chart-copy.mark": "薬歴へ写した印の記録", "pharmacy.chart-copy.reverse": "薬歴へ写した印の打ち消し",
 }
 BATCH_KIND_LABELS = {
     "core.series": "繰り返しの生成", "core.facility_visit": "施設訪問", "core.absence": "不在のまとめての取り消し",

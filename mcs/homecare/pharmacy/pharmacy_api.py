@@ -42,6 +42,7 @@ import homecare_schedule
 import homecare_visits as visits
 import pharmacy_care_plans as care_plans
 import pharmacy_care_reviews as care_reviews
+import pharmacy_chart_copy as chart_copy
 import pharmacy_expected
 import pharmacy_holiday_prep
 import pharmacy_plan_document as plan_document
@@ -244,6 +245,13 @@ def _read_visit_records(db, params, ctx):
     if not patient_id:
         raise ValueError("bad_request")
     return {"records": records_reports.of_patient(db, _id(patient_id)), "limits": records_reports.TEXT_LIMITS}
+
+
+def _read_chart_copy(db, params, ctx):
+    """訪問記録1件の薬歴への写しの状態。文は返さない（文は chart-copy.text が出力の記録と一緒に返す）。"""
+    record_id = _id(params.get("id"))
+    homecare_links.require_row_patient_scope(db, "pharmacy_visit_records", "record_id", record_id, ctx.allowed)
+    return {"record": chart_copy.state(db, record_id)}
 
 
 def _read_visit_record_revisions(db, params, ctx):
@@ -772,6 +780,7 @@ READS = {
     "visit-choices": homecare_registry.read(_read_visit_choices, subject="patient"),
     "visit-records": homecare_registry.read(_read_visit_records, subject="patient"),
     "visit-record-revisions": homecare_registry.read(_read_visit_record_revisions, subject="patient"),
+    "chart-copy": homecare_registry.read(_read_chart_copy, subject="patient"),
     "reports": homecare_registry.read(_read_reports, subject="patient"),
     "report-document": homecare_registry.read(_read_report_document, subject="patient"),
     "care-plan-document": homecare_registry.read(_read_care_plan_document, subject="patient"),
@@ -902,6 +911,9 @@ _WRITE_ROW_REFS = {
     "prescription.restore": (("id", "pharmacy_prescriptions", "prescription_id", False),),
     "prescription.confirm-periods": (("id", "pharmacy_prescriptions", "prescription_id", False),),
     "prescription.copy-text": (("id", "pharmacy_prescriptions", "prescription_id", False),),
+    "chart-copy.text": (("id", "pharmacy_visit_records", "record_id", False),),
+    "chart-copy.mark": (("id", "pharmacy_visit_records", "record_id", False),),
+    "chart-copy.reverse": (("id", "pharmacy_chart_copies", "copy_id", False),),
     "coverage.update": (("id", "pharmacy_patient_coverages", "coverage_id", False),),
     "care-review.record": (("coverage_id", "pharmacy_patient_coverages", "coverage_id", True),
                            ("certificate_id", "patient_files", "file_id", True),
@@ -1294,6 +1306,30 @@ def _write_prescription_copy_text(db, body, op, ctx):
                                         expected_digest=body.get("expected_digest"))}
 
 
+def _chart_review(body):
+    """写しの文を出す・印を付ける操作は、人が確認した文の digest を必ず受け取る（#931 と同じ決まり）。"""
+    if not isinstance(body.get("expected_digest"), str) or not body["expected_digest"]:
+        raise InvalidFields(["expected_digest"])
+    return body["expected_digest"]
+
+
+def _write_chart_copy_text(db, body, op, ctx):
+    with transaction(db):
+        return {"record": chart_copy.copy_text_tx(db, _id(body.get("id")), expected_version=body.get("expected_version"),
+                                                  expected_digest=_chart_review(body), actor=ctx.actor)}
+
+
+def _write_chart_copy_mark(db, body, op, ctx):
+    with transaction(db):
+        return {"record": chart_copy.mark_tx(db, _id(body.get("id")), expected_version=body.get("expected_version"),
+                                             expected_digest=_chart_review(body), actor=ctx.actor)}
+
+
+def _write_chart_copy_reverse(db, body, op, ctx):
+    with transaction(db):
+        return {"record": chart_copy.reverse_tx(db, _id(body.get("id")), actor=ctx.actor)}
+
+
 def _write_prescription_confirm_periods(db, body, op, ctx):
     return {"record": prescriptions.confirm_periods(db, _id(body.get("id")),
                                                     expected_allergies_digest=_allergies_review(body),
@@ -1544,6 +1580,9 @@ WRITES = {
     "count-exception.end": homecare_registry.write(_write_count_exception_end, level="nonclinical_write"),
     "coverage.update": homecare_registry.write(_write_coverage_update, level="nonclinical_write"),
     "prescription.copy-text": homecare_registry.write(_write_prescription_copy_text, level="nonclinical_write"),
+    "chart-copy.text": homecare_registry.write(_write_chart_copy_text, level="nonclinical_write"),
+    "chart-copy.mark": homecare_registry.write(_write_chart_copy_mark, level="nonclinical_write"),
+    "chart-copy.reverse": homecare_registry.write(_write_chart_copy_reverse, level="nonclinical_write"),
     "prescription.confirm-periods": homecare_registry.write(_write_prescription_confirm_periods, level="clinical_confirm"),
     "residual.preview": homecare_registry.write(_write_residual_use, level="clinical_confirm"),
     "residual.use": homecare_registry.write(_write_residual_use, level="clinical_confirm"),

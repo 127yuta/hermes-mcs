@@ -7,7 +7,7 @@ homecare_document_lifecycle）がそのまま行う。旧い様式の報告（ph
 """
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import homecare_settings
 import pharmacy_copy as copying
@@ -109,15 +109,16 @@ FIELDS = (Field("title", "text", max_length=100), Field("visit_date", "date"), F
 # ケアマネジャーあても医師あてと同じ内容にする（所有者の決定 2026-12-24）。宛先で違うのは、後で足す先頭の連絡の欄だけ。
 PHYSICIAN_ITEMS = tuple(f.item for f in FIELDS)
 CAREMANAGER_ITEMS = PHYSICIAN_ITEMS
-SCHEMA = Schema(KIND, 1, "rule", FIELDS, confirmation=Confirmation("pharmacy.pharmacist"), subjects=("encounter",),
-                audiences={"physician": PHYSICIAN_ITEMS, "caremanager": CAREMANAGER_ITEMS})
-
 LABELS = {"title": "題", "visit_date": "訪問日", "insurance": "保険の別", "consultation": "主訴・相談",
           "prescription_changes": "処方の変更", "prescription_list": "処方の内容", "prescription_omitted": "処方を載せない",
           "leftover": "残薬の状況", "adherence": "服用の状況", "storage": "保管の状況", "support": "服薬支援の措置",
           "condition_change": "体調の変化", "concurrent": "併用薬・併診", "guidance": "指導の内容",
           **{k: records_reports.LABELS[k] for k in (*records_reports.CONTACT_FIELDS, *records_reports.RECORD_CHOICES)},
           "patient_specific": "患者個別の確認結果", "interactions": "重複・相互作用の確認", "points": "今後の留意点"}
+
+SCHEMA = Schema(KIND, 1, "rule", tuple(replace(f, label=LABELS[f.item]) for f in FIELDS),
+                confirmation=Confirmation("pharmacy.pharmacist"), subjects=("encounter",),
+                audiences={"physician": PHYSICIAN_ITEMS, "caremanager": CAREMANAGER_ITEMS})
 
 
 def _allowed(reading, items):

@@ -31,6 +31,8 @@ TABLES = {
                                         note=_PREDATES_TIMESTAMPS),
     "pharmacy_care_reviews": Table(APPEND_ONLY),
     "pharmacy_visit_tasks": Table(APPEND_ONLY),
+    # 「薬歴へ写した」の印と打ち消し（0045）。文は持たない。
+    "pharmacy_chart_copies": Table(APPEND_ONLY),
     "pharmacy_count_exceptions": Table(MUTABLE_ROOT, audit="audited as pharmacy.count_exception.*",
                                        allow=("mutable_root.created_at", "mutable_root.updated_at"),
                                        note=_PREDATES_TIMESTAMPS),
@@ -101,6 +103,7 @@ BACKUP_TABLES = {
     "pharmacy_prep_reasons": 41,
     "pharmacy_read_usage_mappings": 42,
     "pharmacy_rx_entry_stats": 43,
+    "pharmacy_chart_copies": 45,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the

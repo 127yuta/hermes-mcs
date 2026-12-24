@@ -438,9 +438,10 @@ def version(db, registry, document_id, confirmed_version=None, *, allowed=None, 
     values = json.loads(found["values_json"])
     problems, changed = _binding_review(db, registry, shown, allowed=allowed, today=today, values=values,
                                          observations=observations)
+    items = allowed_items(schema, request_of(shown).recipient)
     return {**_summary(shown, shown["binding_json"] is not None), **_confirmation(found),
             "current": found["confirmed_version"] == held["confirmed_version"],
-            "items": list(allowed_items(schema, request_of(shown).recipient)), "values": values,
+            "items": list(items), "form": schema.form(items), "values": values,
             "header": json.loads(found["header_json"]), "evidence": _evidence(shown, problems), "problems": problems,
             "changed": changed}
 
@@ -474,7 +475,8 @@ def get(db, registry, document_id, *, allowed=None, today=None, observations=Non
     problems, changed = _binding_review(db, registry, shown, allowed=allowed, today=today, values=values,
                                          observations=observations)
     items = allowed_items(schema, request_of(shown).recipient)
-    return {**_summary(shown, shown["binding_json"] is not None), "items": list(items), "values": values,
+    return {**_summary(shown, shown["binding_json"] is not None), "items": list(items), "form": schema.form(items),
+            "values": values,
             "missing": missing_items(held, schema, items, values), "evidence": _evidence(shown, problems),
             "problems": problems, "changed": changed,
             "header": shown_header, "digest": digest,

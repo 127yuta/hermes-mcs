@@ -191,6 +191,10 @@ def test_record_id_writes_are_refused_outside_the_scope(world, rows):
         ("visit-record.confirm", {"actor": actor, "id": rows["record"]["record_id"], "expected_version": 1}),
         ("visit-record.correct", {"actor": actor, "id": rows["record"]["record_id"], "expected_version": 1,
                                   "values": {}, "reason": "合成"}),
+        ("chart-copy.text", {"actor": actor, "id": rows["record"]["record_id"], "expected_version": 1,
+                             "expected_digest": "x"}),
+        ("chart-copy.mark", {"actor": actor, "id": rows["record"]["record_id"], "expected_version": 1,
+                             "expected_digest": "x"}),
     )
     for op, body in probes:
         with pytest.raises(ValueError, match="project_not_allowed"):
@@ -323,6 +327,7 @@ def test_every_indirect_read_answers_a_missing_row_like_an_out_of_scope_one(worl
         ("pharmacy/receipts.of-prescription", "prescription", "pharmacy_prescriptions", "prescription_id"),
         ("pharmacy/prescription-copy", "id", "pharmacy_prescriptions", "prescription_id"),
         ("pharmacy/visit-record-revisions", "id", "pharmacy_visit_records", "record_id"),
+        ("pharmacy/chart-copy", "id", "pharmacy_visit_records", "record_id"),
         ("pharmacy/report-document", "id", "pharmacy_reports", "report_id"),
         ("pharmacy/care-plan-revisions", "id", "pharmacy_care_plans", "plan_id"),
         ("pharmacy/care-plan-review", "id", "pharmacy_care_plans", "plan_id"),
@@ -368,6 +373,21 @@ def test_handover_reverse_and_notice_ack_do_not_reveal_which_rows_exist(world, h
     # 範囲内のお知らせと、事業所全体の起動では従来どおり確認できる
     assert ack(_visit(db, actor, inside)["visit_id"], {11})[0] == "ok"
     assert ack(outside_visit, None)[0] == "ok"
+
+
+def test_a_bundled_output_refuses_a_missing_document_like_an_out_of_scope_one(world, hidden):
+    """一括の出力は文書の並びを指す。どれか1件が範囲外でも存在しなくても同じ符号で拒み、何も記録しない。"""
+    db, actor, *_ = world
+
+    def answer(document_id, allowed):
+        entry = {"id": document_id, "confirmed_version": 1, "expected_version": 1, "expected_digest": "0" * 64}
+        return _answer(lambda: homecare_api.write(db, "document.output-bundle", {"actor": actor, "documents": [entry]},
+                                                  registry=REGISTRY, allowed=allowed, mcs_patients=lambda: ROOMS))
+
+    for document_id in (hidden("documents", "document_id"), MISSING):
+        assert answer(document_id, {11}) == REFUSED
+    assert answer(MISSING, None) != REFUSED
+    assert not db.execute("SELECT 1 FROM output_events").fetchone()
 
 
 def test_incidents_without_a_patient_are_refused_by_id_in_a_restricted_launch(world):
