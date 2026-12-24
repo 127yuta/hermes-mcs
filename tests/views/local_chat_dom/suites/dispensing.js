@@ -92,30 +92,58 @@ async function checkVisitOrders(run, model, root, row) {
     await button(panel(), "セット確認表").onclick();
     assert.deepEqual(Array.from(confirmation.fields.slice(-2), pair => [...pair]),
       [["関連訪問", "訪問ID 41"], ["配達予定日", row.due_on || "未定"]]);
-    const section = await openSchedule(root);
-    const related = section.querySelector("select");
-    related.value = "52";
-    related.selectedOptions = [related.children[1]];
-    related.dispatchEvent(new sandbox.Event("change", {bubbles: true}));
-    section.querySelector("input").validity = {valid: true};
-    let finish;
-    sandbox.reviewAction = () => true;
-    sandbox.hcPost = () => new Promise(resolve => {finish = resolve;});
-    const saving = button(section, "予定を保存").onclick();
-    await settle();
-    const oldAction = panel().querySelector(".record-operations");
-    await button(panel(), "一覧に戻る").onclick();
-    assert.equal(panel().children.length, 0);
-    // The DOM shim does not disconnect descendants removed by replaceChildren().
-    oldAction.isConnected = false;
-    assert.equal(document.activeElement, root.querySelector(".dispensing-entry"));
-    rows = [];
-    finish({record: {...done, visit_id: 42}});
-    await saving;
-    await settle();
+    async function leaveWhileSaving() {
+      const section = await openSchedule(root);
+      const related = section.querySelector("select");
+      related.value = "52";
+      related.selectedOptions = [related.children[1]];
+      related.dispatchEvent(new sandbox.Event("change", {bubbles: true}));
+      section.querySelector("input").validity = {valid: true};
+      let finish;
+      sandbox.reviewAction = () => true;
+      sandbox.hcPost = () => new Promise(resolve => {finish = resolve;});
+      const saving = button(section, "予定を保存").onclick();
+      await settle();
+      const oldAction = panel().querySelector(".record-operations");
+      await button(panel(), "一覧に戻る").onclick();
+      assert.equal(panel().children.length, 0);
+      // The DOM shim does not disconnect descendants removed by replaceChildren().
+      oldAction.isConnected = false;
+      assert.equal(document.activeElement, root.querySelector(".dispensing-entry"));
+      return async () => {
+        rows = [];
+        read = {...done, visit_id: 42};
+        finish({record: read});
+        await saving;
+        await settle();
+      };
+    }
+    const complete = await leaveWhileSaving();
+    await complete();
     assert.equal(root.querySelectorAll(".dispensing-entry").length, 0);
     assert.equal(panel().children.length, 0);
     assert.equal(document.activeElement, button(root, "絞り込み解除"));
+
+    for (const closeAgain of [false, true]) {
+      rows = [done];
+      read = done;
+      await open();
+      const finish = await leaveWhileSaving();
+      const reads = () => calls.filter(([path]) => path === detail).length;
+      const before = reads();
+      const reopening = root.querySelector(".dispensing-entry").onclick();
+      await settle();
+      assert.equal(reads(), before, "do not read the old visit while its change is in flight");
+      assert.equal(button(panel(), "セット確認表"), null);
+      if (closeAgain) await button(panel(), "一覧に戻る").onclick();
+      await finish();
+      await reopening;
+      assert.equal(reads(), before + (closeAgain ? 0 : 1));
+      if (closeAgain) assert.equal(panel().children.length, 0);
+      else assert.match(content(panel()), /この訪問の指図か確認できませんでした/);
+      assert.equal(root.querySelectorAll(".dispensing-entry").length, 0);
+      assert.equal(button(panel(), "セット確認表"), null);
+    }
   } finally {Object.assign(sandbox, saved); Object.assign(model, prior);}
 }
 
@@ -188,6 +216,9 @@ async function checkScheduleDraft(root, filter, row) {
     for (const title of ["作業確認表", "セット確認表"]) await button(root, title).onclick();
     assert.deepEqual(dialogs, Array(6).fill("未保存の入力があります"), "do not offer printing stale schedules");
     const resume = "予定の変更に戻る";
+    // Real HTML elements expose uppercase tagName. The harness retains the creation spelling.
+    assert.equal(schedule.tagName.toUpperCase(), "DETAILS");
+    schedule.tagName = "DETAILS";
     assert.equal(findAll(root, node => node.tagName === "button" && node.textContent === resume).length, 1);
     assert.equal(document.activeElement, button(root, resume));
     button(root, resume).onclick();

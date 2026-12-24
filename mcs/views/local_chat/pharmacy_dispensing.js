@@ -31,7 +31,7 @@ function showDispensingBoard(options = {}) {
   const releaseVisit = byVisit && button("絞り込み解除", () => setScreen("pharmacy.dispensing"));
   if (byVisit) releaseVisit.setAttribute("aria-label", "訪問の絞り込み解除");
   const linked = row => row.patient_id === options.patient && row.visit_id === options.visit && row.status !== "cancelled";
-  const entries = new Map();
+  const entries = new Map(), pendingSchedules = new Map();
   const defaultFocus = byVisit ? releaseVisit : filter;
   let generation = 0, selection = 0, offset = 0, origin = null, shown = null;
   let pendingLeave = null;
@@ -373,18 +373,28 @@ function showDispensingBoard(options = {}) {
           if (!changed && action.message.contains(resumeSchedule)) action.message.replaceChildren();
         });
         const saveSchedule = button("予定を保存", () => {
+          if (pendingSchedules.has(id)) return;
           if (!visit.selectedOptions.length || !delivery.validity.valid) {
             action.message.textContent = "関連訪問と配達予定日を確認してください。";
             return;
           }
           const clearDraft = draft.captureSubmitted();
           editor.setAttribute("aria-busy", "true");
-          return action.submit({op: "pharmacy/dispensing.schedule",
+          const saving = action.submit({op: "pharmacy/dispensing.schedule",
             body: {...common, episode_id: Number(visit.value) || null, due_on: delivery.value || null},
             review: {title: "関連訪問と配達予定を変更", accept: "予定を保存",
               fields: [...identity, ["関連訪問", visit.selectedOptions[0].textContent], ["配達予定日", delivery.value || "未定"]]},
-            onResult: result => {clearDraft(); return refresh(result);}})
-            .finally(() => editor.removeAttribute("aria-busy"));
+            onResult: result => {
+              // A successful save reopens this same order. Do not wait for our own refresh.
+              pendingSchedules.delete(id);
+              clearDraft();
+              return refresh(result);
+            }}).finally(() => {
+              if (pendingSchedules.get(id) === saving) pendingSchedules.delete(id);
+              editor.removeAttribute("aria-busy");
+            });
+          pendingSchedules.set(id, saving);
+          return saving;
         });
         editor.append(saveSchedule);
         return editor;
@@ -457,8 +467,16 @@ function showDispensingBoard(options = {}) {
     shown = id;
     mark();
     if (patient && !scopeAllowsPatient(patient)) return panel("表示範囲を確認してください");
-    panel("指図を読み込んでいます…");
     try {
+      const pending = pendingSchedules.get(id);
+      if (pending) {
+        const sameScope = careScopeGuard();
+        panel("予定の保存結果を確認しています…");
+        await pending;
+        if (!current() || turn !== selection) return;
+        if (!sameScope() || (patient && !scopeAllowsPatient(patient))) return panel("表示範囲を確認してください");
+      }
+      panel("指図を読み込んでいます…");
       const data = await api("hc/pharmacy/dispensing.order", {id});
       if (!current() || turn !== selection) return;
       if (patient && (data.record.order_id !== id || data.record.patient_id !== patient ||
