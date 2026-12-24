@@ -1,16 +1,17 @@
 """院外処方箋の JAHIS11（26-101 第2・3章）を照合用の未保存データにする。"""
 from __future__ import annotations
 
+from decimal import Decimal
 from fractions import Fraction
 import hashlib
 import json
 import re
 
+import pharmacy_dosage as dosage
 import pharmacy_jahis as jahis
 import pharmacy_read_draft as draft
 import pharmacy_prescriptions as prescriptions
 import pharmacy_rp as rp
-import pharmacy_usage_master as master
 from pharmacy_jahis import JahisError, assemble
 
 # 表3-6〜44。手帳と同じ番号でも列・意味が異なる。
@@ -36,7 +37,7 @@ def _count(value, digits=3):
 
 
 def _date(value, *, partial=False):
-    # 表3-15・27、別表2。年月・年だけなら暦の検査だけ行い、照合用の日を作らない。
+    # 表3-15・27、別表2。年月・年だけならその範囲で照合し、欠けた日付を補わない。
     size = len(value)
     _require(size in ((3, 4, 5, 6, 7, 8) if partial else (7, 8)) and value.isascii() and value.isdecimal())
     if size % 2:
@@ -151,7 +152,10 @@ def _header(rows):
 def _drug(f, form):
     info, kind, code, name, amount, potency, unit = f[2:]
     _require(info in ("", "1", "2", "3") and kind in _CODES and potency in ("1", "2"))
-    _require(_DECIMAL.fullmatch(amount) and unit and len(unit) <= 6)
+    _require(unit and len(unit) <= 6)
+    if not _DECIMAL.fullmatch(amount):
+        # 総量を計算できないときは明細を残し、人が入力する。
+        _require(form in ("3", "4", "5", "6"))
     _require(re.fullmatch(r"[A-Za-z0-9.-]{0,13}", code))
     _require(not code if kind == "1" else (code or kind == "7"))
     if kind == "2":
@@ -188,7 +192,7 @@ def _rp(first, rows, number, divided):
     _require(_count(first[0]) == number and first[1] in _FORMS)
     form, quantity = first[1], _count(first[3])
     _require(form == "9" or not first[2])
-    # 内服と頓服のほかは単位の欄が無い。共通の変換が使う手帳の形（1調剤）で渡し、1 でない数は下の unresolved_quantity で出す。
+    # 手帳の形（1調剤）で渡し、元の調剤数量は下書きで各薬の総量に反映する。
     # 剤形を決められない 9 は、読んだ数のまま渡して確かめる所に出させる。
     unit = {"1": "日分", "2": "回分", "9": ""}.get(form, "調剤")
     usage = {"form": _FORMS[form], "quantity": 1 if unit == "調剤" else quantity, "unit": unit}
@@ -241,7 +245,8 @@ def _rp(first, rows, number, divided):
                 _require(not f[3] or (_count(f[3], 2) and usage["frequency"] in ("", f[3])))
                 if re.fullmatch(r"[0-9]+(?:[.][0-9]+|/[0-9]+)?", f[2]):
                     _require("/" not in f[2] or int(f[2].split("/")[1]) > 0)
-                    _require(Fraction(f[2]) * int(f[3] or usage["frequency"]) == Fraction(drug["amount"]))
+                    if _DECIMAL.fullmatch(drug["amount"]):
+                        _require(Fraction(f[2]) * int(f[3] or usage["frequency"]) == Fraction(drug["amount"]))
                 drug["instructions"].append("1回服用量 " + f[2])
             elif n == 281:
                 kind = _supplement(f[2:], {"1": "一包化", "2": "粉砕"}, drug_notes, drug["instructions"])
@@ -281,6 +286,24 @@ def parse_rx(parts):
 def _instructions(checks, item, **target):
     if item["instructions"]:
         checks.append({"kind": "instruction", **target, "read": "、".join(item["instructions"])})
+
+
+def _total(block, drug, line, checks, position):
+    """表3-35。内服・頓服と違い、台帳には調剤数量を掛けた総量を入れる。"""
+    if block["usage"]["unit"] != "調剤":
+        return
+    count = int(block.get("unresolved_quantity", 1))
+    amount, unit = drug["amount"], drug["unit"]
+    total = ""
+    if _DECIMAL.fullmatch(amount):
+        value = Decimal(amount) * count
+        if 0 < value < 1000000:
+            total = format(value.normalize(), "f")
+    line["dosage"]["amount"] = total
+    if amount and (count != 1 or not total):  # 用量自体が空なら共通の下書きに入力必須の項目がある。
+        read = f"{dosage.with_unit(amount, unit)} × {count} ＝ "
+        checks.append({"kind": "amount", "line": position,
+                       "read": read + (dosage.with_unit(total, unit) if total else "総量を入力してください")})
 
 
 def _prep_groups(rx):
@@ -330,17 +353,12 @@ def build(parsed, patient, known, mappings, excluded=frozenset(), candidates=Non
             check.pop("dispensed_on", None)
             check["issued_on"] = rx["issued_on"]
     _instructions(checks, rx)
+    position = 0
     for number, block in enumerate(rx["rps"], 1):
         _instructions(checks, block, rp=number)
-        if "unresolved_quantity" in block:
-            checks.append({"kind": "quantity", "rp": number, "read": block["unresolved_quantity"]})
-    masters = {}
-    for position, drug in enumerate(drugs, 1):
-        _instructions(checks, drug, line=position)
-        code = record["lines"][position - 1]["direction"]["code"]
-        if code:
-            masters[code] = master.get(code)
-    if masters:
-        record["direction_masters"] = masters
+        for drug in block["drugs"]:
+            position += 1
+            _total(block, drug, record["lines"][position - 1], checks, position)
+            _instructions(checks, drug, line=position)
     result["drafts"].append({"record": record, "dispensed_on": None, "checks": checks, "blocked": None})
     return result

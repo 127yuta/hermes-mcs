@@ -144,6 +144,24 @@ def test_partial_birth_is_not_a_mismatch_or_a_match(birth):
     assert {"kind": "patient"} in result["drafts"][0]["checks"]
 
 
+@pytest.mark.parametrize("birth", ["1997", "199708", "199809", "409", "41009"])
+def test_known_birth_year_or_month_mismatch_blocks_the_draft(birth):
+    result = build(raw().replace(b"4100817", birth.encode()))
+    assert result["patient"] == "mismatch" and result["mismatch"] == ["birth_date"]
+    assert result["drafts"] == []
+
+
+@pytest.mark.parametrize("mapped", [False, True])
+def test_explicit_daily_count_overrides_conflicting_official_or_remembered_usage(mapped):
+    text = "合成用法" if mapped else "１日２回朝夕食後　服用"
+    data = raw(HEAD + [RP[0], f"111,1,1,,{text},3", RP[2]])
+    mappings = {text: {"code": "1012040400000000"}} if mapped else {}
+    item, = paper.build(paper.parse_rx(data), PATIENT, KNOWN, mappings)["drafts"]
+    line, = item["record"]["lines"]
+    assert line["per_day"] == 3 and line["usage"] == line["direction"]["code"] == ""
+    assert {"kind": "usage", "rp": 1, "source": None, "read": text, "per_day": 3} in item["checks"]
+
+
 def test_instructions_are_scoped_checks_and_unknown_drugs_stay_empty():
     data = raw(HEAD + ["63,2,1", "81,1,1,合成の指示", RP[0], "102,1,3,8", RP[1], "181,1,1,4,合成の指示,,",
                        RP[2], "281,1,1,1,1,合成の指示,", "101,2,2,,4", "102,2,2,4", "111,2,1,,合成の用法,",
@@ -202,12 +220,32 @@ def test_same_code_different_strength_is_not_selected():
     assert (check["line"], check["read"], check["master"]) == (1, "合成薬A錠10mg", "合成薬A錠5mg")
 
 
-def test_material_and_unresolved_quantity_are_not_filled():
+def test_material_is_not_selected_but_its_total_is_filled():
     data = raw(HEAD + ["101,1,6,,5", "111,1,1,,合成用法,", "201,1,1,2,2,690000001,合成材料,1,1,本"])
     assert not draft.receipt_codes(paper.parse_rx(data))
     item, = build(data)["drafts"]
-    assert {"kind": "quantity", "rp": 1, "read": "5"} in item["checks"]
+    assert {"kind": "amount", "line": 1, "read": "1本 × 5 ＝ 5本"} in item["checks"]
+    assert item["record"]["lines"][0]["dosage"]["amount"] == "5"
     assert not item["record"]["lines"][0]["drug_name"]
+
+
+@pytest.mark.parametrize("form", ["3", "4", "5"])
+def test_each_total_is_the_exact_product_of_the_read_amount_and_count(form):
+    data = raw(HEAD + [f"101,1,{form},,3", "111,1,1,,合成用法,", "201,1,1,1,1,,合成薬A,10,1,g",
+                       "201,1,2,1,1,,合成薬B,0.15,1,mL"])
+    item, = build(data)["drafts"]
+    assert [line["dosage"]["amount"] for line in item["record"]["lines"]] == ["30", "0.45"]
+    assert [c["read"] for c in item["checks"] if c["kind"] == "amount"] == ["10g × 3 ＝ 30g", "0.15mL × 3 ＝ 0.45mL"]
+    assert not any(c["kind"] == "quantity" for c in item["checks"])
+
+
+@pytest.mark.parametrize("amount", ["", "不明", "0", "999999"])
+def test_unusable_total_requires_an_amount(amount):
+    data = raw(HEAD + ["101,1,3,,3", "111,1,1,,合成用法,", f"201,1,1,1,1,,合成薬A,{amount},1,g"])
+    item, = build(data)["drafts"]
+    assert item["record"]["lines"][0]["dosage"]["amount"] == ""
+    check, = [c for c in item["checks"] if c["kind"] == "amount"]
+    assert check["line"] == 1
 
 
 @pytest.mark.parametrize("old,new", [("5081217", "5010430"), ("5081217", "4320101"),

@@ -195,4 +195,4 @@ def date(value, *, partial=False):
     end = 4 + len(suffix) // 2 * 3
     if era and not era[0][:end] <= day[:end] <= era[1][:end]:
         raise JahisError("malformed", rule="era")
-    return day if len(suffix) == 4 else None
+    return day[:end]
