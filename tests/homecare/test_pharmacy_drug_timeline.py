@@ -129,6 +129,36 @@ def test_a_long_course_from_before_the_window_reaches_into_it(world):
     assert (item["start"], item["end"]) == ("2026-05-20", "2026-08-17")
 
 
+def test_a_window_entirely_between_courses_shows_and_prints_only_the_gap(world):
+    db, actor, pid = world
+    _rx(db, actor, pid, "2026-06-01", _drug(started_on="2026-06-01"))
+    _rx(db, actor, pid, "2027-01-01", _drug("合成薬A錠5ｍｇ", started_on="2027-01-01"))
+    start, end = "2026-07-01", "2026-12-31"
+    shown = _read(db, pid, start, end)
+    (row,) = shown["rows"]
+    assert row["name"] == "合成薬A錠5mg" and row["drug_code"] == CODE_A
+    assert row["items"] == [] and row["lanes"] == 1 and shown["prescriptions"] == []
+    assert row["gaps"] == [{"from": "2026-06-15", "to": "2026-12-31", "days": 200, "estimated": False}]
+    sheet = timeline.print_sheet(db, pid, start=start, end=end, expected_revision=shown["history_revision"], actor=actor)
+    assert sheet["timeline"]["rows"] == [row]
+    assert not _read(db, pid, "2026-01-01", "2026-05-31")["rows"]
+    assert not _read(db, pid, "2027-01-15", "2027-06-30")["rows"]
+
+
+def test_gap_alone_uses_the_last_covered_day_and_respects_unknown_ends(world):
+    db, actor, pid = world
+    _rx(db, actor, pid, "2026-06-01", _drug(started_on="2026-06-01", days=28))
+    _rx(db, actor, pid, "2026-06-10", _drug("合成薬A錠5ｍｇ", started_on="2026-06-10", days=7))
+    _rx(db, actor, pid, "2027-01-01", _drug(started_on="2027-01-01"))
+    (gap_row,) = _read(db, pid, "2026-12-31", "2026-12-31")["rows"]
+    assert gap_row["name"] == "合成薬A錠5mg" and gap_row["items"] == []
+    assert [gap["from"] for gap in gap_row["gaps"]] == ["2026-06-29"]
+    _rx(db, actor, pid, "2026-06-30", _drug(started_on="2026-06-30", interval_days=2))
+    (unknown,) = _read(db, pid, "2026-07-01", "2026-12-31")["rows"]
+    assert [item["mark"] for item in unknown["items"]] == ["unknown"]
+    assert not unknown["gaps"]
+
+
 def test_latest_unknown_course_issued_in_window_occupies_one_lane(world):
     db, actor, pid = world
     _rx(db, actor, pid, "2026-06-01", _drug(started_on="2026-06-01", interval_days=2))

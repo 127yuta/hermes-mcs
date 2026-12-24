@@ -281,7 +281,8 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
         if latest is not None and latest["mark"] == "unknown" and latest not in inside:
             # The latest course may still be active. Its issue date can already have included it.
             inside.append(latest)
-        if inside:
+        # Two courses outside the window can bracket it. Only gaps() decides whether the interval is known.
+        if inside or (before and any(i["mark"] == "period" and i["start"] > end for i in items)):
             shown[key] = inside
     wanted = {i["prescription_id"] for items in shown.values() for i in items if not i["temporary"]}
     partners = prescriptions.comparison_partners(headers, wanted)
@@ -299,18 +300,24 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
     for key, items in shown.items():
         for item in items:
             _attach_changes(item, courses, partners, joined, compared)
-        # The row is titled by the newest spelling drawn in this window, so a joined drug shown only outside it
-        # never names the row; each bar keeps its own drug's name.
-        latest = max(items, key=lambda i: (i["issued_on"], i["prescription_id"], i["position"]))
+        visible_gaps = [gap for gap in gaps(per_drug[key]) if gap["from"] <= end and gap["to"] >= start]
+        # Use the newest spelling drawn. For a gap alone use the course that ran up to the gap,
+        # without including either outside prescription in the comparison or drawing an extra bar.
+        labels = items
+        if not items:
+            if not visible_gaps:
+                continue
+            previous_end = _shift(visible_gaps[0]["from"], -1)
+            labels = [i for i in per_drug[key] if i["end"] == previous_end]
+        latest = max(labels, key=lambda i: (i["issued_on"], i["prescription_id"], i["position"]))
         kind, _sep, rest = latest["drug_key"].partition(":")
         system, code = rest.split(":", 1) if kind == "code" else ("", "")
         newest = latest["issued_on"]
-        visible_gaps = [gap for gap in gaps(per_drug[key]) if gap["from"] <= end and gap["to"] >= start]
         placed = lanes(sorted(items, key=lambda i: (i["start"], i["prescription_id"], i["position"])),
                        start, end, visible_gaps)
         rows.append({"key": key, "name": latest["drug_name"], "code_system": system, "drug_code": code,
                      "members": sorted({i["drug_key"] for i in per_drug[key]}),
-                     "lanes": 1 + max(i["lane"] for i in placed), "items": placed,
+                     "lanes": 1 + max((i["lane"] for i in placed), default=0), "items": placed,
                      "gaps": visible_gaps,
                      "_newest": newest})
     rows.sort(key=lambda row: row["name"])
