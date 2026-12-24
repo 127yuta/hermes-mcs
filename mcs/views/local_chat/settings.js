@@ -7,6 +7,8 @@ const SETTING_ENUM_LABELS = {
   read_only: "閲覧のみ",
   nonclinical_write: "非臨床の記録まで",
   clinical_draft: "臨床の下書きまで",
+  shift_return: "時間をずらして薬局に戻る",
+  near_stop: "直前の訪問先付近で休憩する",
 };
 
 function formatSettingValue(value, meta = null) {

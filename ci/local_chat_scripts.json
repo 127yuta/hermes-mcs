@@ -2681,6 +2681,8 @@
     "paintVisitMarker",
     "placeName",
     "visitBackdrop",
+    "visitBreakLabel",
+    "visitBreakPosition",
     "visitDrawing",
     "visitMapNote",
     "visitPlaceEditor"
@@ -2721,6 +2723,7 @@
     "openMapSettings",
     "openVisitLocation",
     "requestRoute",
+    "routeBreakRow",
     "routeCard",
     "routeDrag",
     "routeExclusion",
@@ -2763,6 +2766,7 @@
      "mapAction",
      "mapField",
      "placeName",
+     "visitBreakLabel",
      "visitDrawing",
      "visitPlaceEditor"
     ],
@@ -4430,6 +4434,7 @@
     "visit_map.js": [
      "mapAction",
      "mapField",
+     "visitBreakLabel",
      "visitDrawing"
     ],
     "visit_route.js": [

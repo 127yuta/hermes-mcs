@@ -254,6 +254,7 @@ function routeConfirmation(plan, request, substitute, reload, expired) {
   if (!plan.can_apply || !count) return box;
   const actions = recordActions("訪問予定に反映", reload);
   const omitted = excluded.length ? "今回追加しない候補 " + excluded.length + "件" : "";
+  const rest = plan.break_info && visitBreakLabel(plan.break_info);
   const review = () => ({
     op: "route.apply", body: {...request, confirmed: true, review: plan.review, as_of: plan.as_of,
       // Without the departure the server would choose a later one, and the plan would no longer match.
@@ -263,6 +264,7 @@ function routeConfirmation(plan, request, substitute, reload, expired) {
       title: "訪問予定に" + count + "件の変更を反映しますか",
       fields: [["訪問日", longDay(plan.date)], ["担当薬剤師", staffLabel(plan.staff_id)],
         ["移動", (plan.mode === "estimate" ? "直線距離からの概算" : "地域の道路") + " ・ " + plan.departure + "発 → " + plan.return_at + "帰着"],
+        ...(rest ? [[rest.title, rest.time + "　" + rest.place]] : []),
         ...(substitute ? [["代行元", staffLabel(substitute.primary) + "（ケアチームは変更しません）"]] : [])],
       description: "患者への連絡は行いません。" + (plan.over_target ? "担当者の1日の目安を超えます。" : ""),
       controls: [routeChangeList(plan), ...(omitted ? [el("h3", omitted), el("ul", null, "visit-review-list",
@@ -326,17 +328,52 @@ function routeDraftView(plan, {previous, request, substitute, live, reload, agai
     plan.mode === "estimate" ? "直線距離からの概算" : "地域の道路で試算"].join(" ・ "), "hc-quiet"),
     el("div", null, "map-split", map, el("div", null, "map-side", detail, result)), confirmation);
   routeTable(result, plan, highlight, previous, rows, editor);
-  let drawing = visitDrawing(map, plan.map, highlight);
+  const choices = el("div", null, "route-map-choices", {hidden: true, role: "group", "aria-label": "選んだ地点の訪問"});
+  const entries = [...(result.querySelector(".route-list")?.children || [])];
+  let drawing = visitDrawing(map, plan.map, highlight, keys => {
+    if (!live() || result.hidden) return;
+    showStops(keys);
+  });
+  // Keep the action above the touch hint. The hint reappears when the canvas loses focus.
+  if (map.querySelector("canvas")) map.insertBefore(choices, map.querySelector(".map-touch-hint"));
   drawing.draw("", null, plan);
+  function mark(index) {
+    entries.forEach((row, i) => {
+      if (index === i) row.setAttribute("aria-current", "location");
+      else row.removeAttribute("aria-current");
+    });
+  }
+  function showStops(keys, number) {
+    const matches = plan.stops.map((stop, index) => ({stop, index})).filter(({stop}) => keys.includes(stop.key));
+    mark(number ? number - 1 : matches.length === 1 ? matches[0].index : -1);
+    choices.hidden = !matches.length;
+    choices.replaceChildren(...matches.map(({stop, index}) =>
+      mapAction(`${index + 1}番　${stop.arrival} の予定へ`, () => {
+        if (!live() || result.hidden) return;
+        mark(index);
+        drawing.draw(stop.key, null, plan);
+        entries[index]?.querySelector(".map-link")?.focus({preventScroll: true});
+        entries[index]?.scrollIntoView?.({block: "center"});
+      })));
+    if (!choices.hidden && !number) choices.scrollIntoView?.({block: "nearest"});
+  }
   // Only the inputs stay in use while a place is checked: this plan is out of date once the place is saved.
-  function checking(on) {result.hidden = confirmation.hidden = editor.hidden = make.disabled = on;}
-  async function highlight(key) {
+  function checking(on) {
+    if (on) showStops([]);
+    result.hidden = confirmation.hidden = editor.hidden = make.disabled = on;
+  }
+  async function highlight(key, number) {
     if (!live() || result.hidden) return;
     const item = plan.map.items.find(item => item.key === key);
     const refused = plan.excluded.some(row => row.key === key && ROUTE_PLACE_REASONS.has(row.reason));
     if (!item || item.position && !refused) {
       drawing.draw(key, null, plan);
-      map.scrollIntoView?.({block: "nearest"});
+      showStops([key], number);
+      if (number || choices.hidden) {
+        const canvas = map.querySelector("canvas");
+        canvas?.focus({preventScroll: true});
+        (canvas || map).scrollIntoView?.({block: "nearest"});
+      }
       return;
     }
     const opener = document.activeElement;
@@ -446,7 +483,7 @@ function pharmacyRouteSuggestions(box, {date, staff, roads, current, restarted})
     const flexible = el("input", null, "", {type: "checkbox"});
     const from = pickList([["", "薬局"]]);
     if (data.previous) from.append(el("option", "直前の訪問先 ・ " + patientRef(data.previous)[1], "", {value: String(data.previous.visit_id)}));
-    const timing = routeTiming(), mode = pickList([["roads", "地域の道路で計算"], ["estimate", "直線距離で概算"]]);
+    const timing = routeTiming(data.lunch_fallback), mode = pickList([["roads", "地域の道路で計算"], ["estimate", "直線距離で概算"]]);
     mode.value = roads ? "roads" : "estimate";
     const travel = el("p", null, "hc-quiet");
     const updateTravel = () => {travel.textContent = mode.value === "estimate" ?

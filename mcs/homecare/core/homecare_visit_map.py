@@ -158,6 +158,7 @@ def overview(db, registry, settings, items):
     base = origin(db, registry, settings)
     region = getattr(settings, "region", None)
     return {"items": [_summary(item) for item in items.values()], "origin": base,
+            "lunch_fallback": homecare_settings.lunch_fallback(db, registry),
             "map_version": map_version(items, base, region), "state": getattr(settings, "state", "unconfigured"),
             "departure": getattr(settings, "depart", 32400),
             "attribution": region.attribution if region else None, "edition": region.edition if region else None}

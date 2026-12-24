@@ -9,6 +9,7 @@ import homecare_locations as locations
 import homecare_meetings as meetings
 import homecare_records as records
 import homecare_schedule as schedule
+import homecare_settings
 import homecare_store as store
 import homecare_visit_batches as batches
 import homecare_visit_map as visit_map
@@ -258,6 +259,7 @@ def find(db, body, ctx, now):
     commitments.sort(key=lambda r: r["start"] or "")
     missing = [{"patient_id": pid, "name": person["name"]} for pid, person in roster.items() if pid not in needs]
     return {"date": first, "staff_id": staff, "days": days, "items": rows, "unassigned": pending,
+            "lunch_fallback": homecare_settings.lunch_fallback(db, ctx.registry),
             "activities": list(rules["activities"]), "commitments": commitments,
             "previous": {k: previous[k] for k in ("visit_id", "patient_id", "name")} if previous else None,
             "unknown": len(missing), "missing": missing, "target": work["daily_target"],

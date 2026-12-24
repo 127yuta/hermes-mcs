@@ -13,6 +13,7 @@ import homecare_roads as roads
 import homecare_route_order
 import homecare_rounds
 import homecare_schedule as schedule
+import homecare_settings
 import homecare_store as store
 import homecare_visit_map as visit_map
 from homecare_route import MAX_STOPS, WINDOW_SECONDS, _clock, _seconds
@@ -23,6 +24,8 @@ _WAIT_SECONDS = 5
 _FIELDS = {"mode", "order", "version", "travel_minutes", "depart_time", "return_by", "break_start", "break_end",
            "lunch_return", "hold", "map_version"}
 REVIEW_SECONDS = 300
+_NOON = 12 * 3600
+_LUNCH_SECONDS = 3600
 _LOCATION_REASONS = {"missing_address", "missing", "stale", "unconnected"}
 
 
@@ -190,12 +193,14 @@ def snapshot(db, registry, settings, day, actor, staff_id, patient_scope, allowe
     jobs = [_job(db, group, weekday, draft, shared.get(key, ())) for key, group in groups.items()]
     jobs.sort(key=lambda job: (job["upper"], job["id"]))
     office = visit_map.origin(db, registry, settings)
+    lunch_fallback = homecare_settings.lunch_fallback(db, registry)
     region = getattr(settings, "region", None)
     revision = visit_map.version((day, actor, staff_id, patient_scope, staff["version"], sorted(qualified),
-                                  work, sorted(busy), sorted(revisions, key=lambda r: r[0]), jobs, office,
+                                  work, sorted(busy), sorted(revisions, key=lambda r: r[0]), jobs, office, lunch_fallback,
                                   getattr(settings, "depart", None), region.digest if region else None))
     data = {"version": revision, "jobs": jobs, "excluded": excluded, "office": office, "work": work,
             "busy": busy, "commitments": commitments, "day": day, "staff": staff_id, "total": len(rows),
+            "lunch_fallback": lunch_fallback,
             "sources": {r["visit_id"]: r for r in rows}, "map_version": visit_map.map_version(items, office, region)}
     if draft:
         data.update(items=items, draft=draft, planned_count=homecare_availability.planned_count(db, staff_id, day))
@@ -228,15 +233,21 @@ def controls(data, settings, options, *, confirming=False):
     close = _timing(options.get("return_by"), end)
     if not begin <= start < close <= end:
         raise ValueError("bad_request")
-    rest = None
     lunch = options.get("lunch_return", False)
     if type(lunch) is not bool or lunch and mode == "manual":
         raise ValueError("bad_request")
-    if "break_start" in options or "break_end" in options or lunch:
+    rest, automatic = None, False
+    if "break_start" in options or "break_end" in options:
         a, b = _timing(options.get("break_start"), -1), _timing(options.get("break_end"), -1)
         if not start <= a < b <= close or any(a < y and x < b for x, y in data["busy"]):
             raise ValueError("bad_request")
         rest = (a, b)
+    elif mode != "manual" and start < _NOON < close and _leave(start, 1, _intervals(data["busy"])) < _NOON:
+        # A manual route supplies only the selected legs, never a separate trip to the office.
+        if data["lunch_fallback"] is None:
+            raise ValueError("invalid_fields")
+        rest = (_NOON, _NOON + _LUNCH_SECONDS)
+        automatic = lunch = True
     jobs = {j["id"]: j for j in data["jobs"]}
     order, hold = options.get("order", list(jobs)), options.get("hold", [])
     for ids in (order, hold):
@@ -254,7 +265,8 @@ def controls(data, settings, options, *, confirming=False):
                 or any(type(n) is not int or not 0 <= n <= 720 for n in minutes)):
             raise ValueError("bad_request")
     return {"mode": mode, "fixed": "order" in options or mode == "manual", "start": start, "end": close,
-            "rest": rest, "lunch": lunch, "minutes": minutes, "jobs": active, "held": [jobs[i] for i in hold]}
+            "rest": rest, "lunch": lunch and bool(rest), "automatic_break": automatic,
+            "minutes": minutes, "jobs": active, "held": [jobs[i] for i in hold]}
 
 
 def _leave(cursor, seconds, unavailable):
@@ -348,7 +360,12 @@ def calculate(data, settings, options, deadline):
             reserved.append(job)
 
     def drive(order, busy):
-        return _itinerary(data, options, deadline, matrix, order, busy)
+        def run(rest, lunch):
+            return _itinerary(data, options, deadline, matrix, order, busy, rest, lunch)
+
+        if not options["automatic_break"] or not order:
+            return run(options["rest"], options["lunch"])
+        return _with_lunch(data, options, matrix, order, busy, run)
 
     def alone(job):
         """Blame the other appointments only for a visit that would fit on an otherwise free day."""
@@ -415,16 +432,92 @@ def calculate(data, settings, options, deadline):
         jobs = [job for job in jobs if job["id"] not in missed or not job["start_time"]]
 
 
-def _itinerary(data, options, deadline, matrix, order, reservations):
+def _lunch_times(data, options, matrix, direct, busy, nearby):
+    """Find break boundaries from real drives and appointment windows, not a minute-by-minute search."""
+    base = data["office"]
+    points = [(options["start"], data.get("start_point") or base)]
+    points.extend((s.leave, s.job["position"]) for s in direct.stops)
+    times = set()
+    # A meeting across noon can leave the hour before it as the only way to keep
+    # the next appointment. Check that boundary even if the appointment is much later.
+    for start, end in busy:
+        if start >= _NOON + _LUNCH_SECONDS:
+            break
+        if end > _NOON:
+            early = start // 60 * 60 - _LUNCH_SECONDS
+            if options["start"] <= early and _leave(early, _LUNCH_SECONDS, busy) == early:
+                times.add(early)
+    for index, (leave, point) in enumerate(points):
+        if not nearby:
+            back = matrix.cost(point, base)
+            if back is None:
+                continue
+            leave = _leave(leave, back[0], busy) + back[0]
+            point = base
+        begin = _leave(max(_NOON, _ceil_minute(leave)), _LUNCH_SECONDS, busy)
+        times.add(begin)
+        if index == len(direct.stops):
+            continue
+        # A fixed afternoon visit can require leaving the break location just before 13:00.
+        job = direct.stops[index].job
+        onward = matrix.cost(point, job["position"])
+        if onward is not None:
+            latest = job["upper"] - job["walk_seconds"] - onward[0]
+            early = latest // 60 * 60 - _LUNCH_SECONDS
+            if leave <= early < _NOON <= early + _LUNCH_SECONDS and _leave(early, _LUNCH_SECONDS, busy) == early:
+                times.add(early)
+    if not nearby:
+        times.discard(_NOON)
+    return sorted(times, key=lambda t: (abs(t - _NOON), t < _NOON))
+
+
+def _with_lunch(data, options, matrix, order, reservations, run):
+    """Prefer a noon return. Only a lost stop or a conflicting commitment permits the office's fallback."""
+    busy = _intervals(reservations + [span for job in order for span in job["worked"]])
+    best = run(options["rest"], True)
+    if best and best.finish > _NOON and _leave(_NOON, _LUNCH_SECONDS, busy) != _NOON:
+        best = None  # A meeting or another booking cannot count as a break.
+    if best and not best.missed:
+        return best
+
+    # A no-break pass supplies candidate times, never a plan for the user. All trials
+    # reuse the same directed travel matrix, time windows, working hours and deadline.
+    direct = run(None, False)
+    if not direct or best and len(direct.stops) <= len(best.stops):
+        return best
+    nearby = data["lunch_fallback"] == "near_stop"
+    for begin in _lunch_times(data, options, matrix, direct, busy, nearby):
+        end = begin + _LUNCH_SECONDS
+        # A return deadline controls the drive. A break at the end of the run may
+        # continue beyond it, provided the entire break still fits the shift.
+        if end > _seconds(data["work"]["end_time"]) or (end > options["end"] and nearby):
+            continue
+        candidate = run((begin, end), not nearby)
+        if not candidate:
+            continue
+        # A morning prefix may be back just in time to take lunch at the office.
+        # Never skip an afternoon break by moving it past the end of a long route.
+        if _NOON < candidate.finish <= begin:
+            first_free = _leave(_ceil_minute(candidate.finish), _LUNCH_SECONDS, busy)
+            if nearby or begin != first_free or candidate.stops[-1].begin >= _NOON + _LUNCH_SECONDS:
+                continue
+        if not candidate.missed:
+            return candidate
+        if not best or len(candidate.stops) > len(best.stops):
+            best = candidate
+    return best
+
+
+def _itinerary(data, options, deadline, matrix, order, reservations, rest, lunch):
     """Drive one given order up to the first visit that does not fit. None if the office is not reached in time."""
     if time.monotonic() >= deadline:
         raise ValueError("route_timeout")
     base, manual = data["office"], options["minutes"]
-    start, close, rest = options["start"], options["end"], options["rest"]
+    start, close = options["start"], options["end"]
     busy = _intervals(reservations + ([rest] if rest else []))
     stops, legs = [], []
     cursor, previous = start, data.get("start_point") or base
-    morning, lunch_arrival, missed = options["lunch"], None, None
+    morning, lunch_arrival, missed = lunch, None, None
 
     worked = {job["id"]: job["worked"] for job in order if job["worked"]}
 
@@ -488,7 +581,8 @@ def _itinerary(data, options, deadline, matrix, order, reservations):
     if cursor > close:
         return None
     occupied = sum(max(0, min(cursor, b) - max(start, a)) for a, b in busy)
-    return SimpleNamespace(stops=stops, legs=legs, missed=missed, finish=cursor, occupied=occupied)
+    return SimpleNamespace(stops=stops, legs=legs, missed=missed, finish=cursor, occupied=occupied,
+                           rest=rest, lunch=lunch, automatic=options["automatic_break"])
 
 
 def _score(trip, start):
@@ -496,11 +590,32 @@ def _score(trip, start):
     if trip is None or trip.missed:
         return None
     urgent_at = next((stop.begin for stop in trip.stops if stop.job["urgent"]), 0)
-    return urgent_at, trip.finish - start - trip.occupied, sum(leg.seconds for leg in trip.legs), trip.finish
+    # For equally feasible orders prefer the office at noon, even when a shortcut would be faster.
+    adjusted = bool(trip.automatic and trip.rest and (not trip.lunch or trip.rest[0] != _NOON))
+    return urgent_at, adjusted, trip.finish - start - trip.occupied, sum(leg.seconds for leg in trip.legs), trip.finish
+
+
+def _break_info(data, options, trip, pause):
+    """Describe the pause without counting a break after the last drive as time on the road."""
+    if not pause:
+        if trip.automatic and trip.lunch and trip.stops and _NOON < trip.finish <= trip.rest[0]:
+            return {"start": _clock(trip.rest[0]), "end": _clock(trip.rest[1]), "after_stop": len(trip.stops),
+                    "location": "office", "automatic": True, "after_return": True}
+        return None
+    begin = trip.rest[0]
+    after = sum(stop.leave <= begin for stop in trip.stops)
+    location = "office"
+    if not trip.lunch:
+        if after:
+            location = "stop"
+        elif data.get("start_point"):
+            location = "start"
+    return {"start": _clock(begin), "end": _clock(begin + pause), "after_stop": after, "location": location,
+            "automatic": options["automatic_break"]}
 
 
 def _report(data, options, matrix, trip, busy, excluded):
-    start, rest, mode = options["start"], options["rest"], options["mode"]
+    start, rest, mode = options["start"], trip.rest, options["mode"]
     pause = max(0, min(trip.finish, rest[1]) - rest[0]) if rest else 0
     # Restoring a missed booking can eliminate the entire afternoon.
     # Only the break actually used in the final itinerary can conflict.
@@ -536,7 +651,8 @@ def _report(data, options, matrix, trip, busy, excluded):
     return {"date": data["day"], "staff_id": data["staff"], "version": data["version"], "mode": mode,
             "ready": bool(stops) and not excluded, "targets": data["total"], "placed": len(placed),
             "departure": _clock(start), "return_at": legs[-1]["arrival"] if stops else None,
-            "stops": stops, "legs": legs, "choices": [_public(job) for job in data["jobs"]],
+            "stops": stops, "legs": legs, "break_info": _break_info(data, options, trip, pause),
+            "choices": [_public(job) for job in data["jobs"]],
             "unlocated": [r["visit_id"] for r in excluded if r["reason"] in _LOCATION_REASONS],
             "unscheduled": [r["visit_id"] for r in excluded if r["reason"] not in untimely],
             "invalid_round_visits": [r["visit_id"] for r in excluded if r["reason"] == "invalid_round"],

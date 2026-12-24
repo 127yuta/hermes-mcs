@@ -226,7 +226,7 @@ def _review(data, controls, result, body):
     result["review"] = visit_map.version((data["version"], controls["mode"], controls["start"], controls["end"],
                                          controls["rest"], controls["lunch"], body.get("substitute_for"), changes,
                                          [(s["id"], s["arrival"], s["leave"], s["travel_seconds"]) for s in result["stops"]],
-                                         result["excluded"], result["totals"]))
+                                         result["excluded"], result["totals"], result["break_info"]))
     return operations
 
 

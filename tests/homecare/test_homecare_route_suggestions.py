@@ -58,6 +58,181 @@ class SuggestionTest(VisitMapCase):
         return self.request("route.apply", **{"review": result["review"], "as_of": result["as_of"],
                                               "confirmed": True, **params})
 
+    def lunch_policy(self, value, *, version=0, actor=None):
+        return self.call("settings.update", actor=actor, changes=[{"key": "core.schedule.lunch_fallback",
+                         "value": value, "expected_version": version}], reason="合成の昼休憩設定")
+
+    def lunch_visits(self, morning="11:40", afternoon="14:00"):
+        self.save(self.a, EAST)
+        self.save(self.b, NORTH)
+        for person, start in ((self.a, morning), (self.b, afternoon)):
+            vid = self.visit(person, start, minutes=15)
+            visits.update(self.db, self.registry, vid, {"time_confirmed": True}, actor=self.actor, expected_version=1)
+
+    def test_noon_return_wins_even_with_nearby_fallback(self):
+        self.lunch_visits("11:20")
+        self.lunch_policy("near_stop")
+        for mode in ("roads", "estimate"):
+            plan = self.preview(buffer=5, options={"mode": mode})
+            self.assertEqual(plan["placed"], 2)
+            self.assertEqual(plan["break_info"], {"start": "12:00", "end": "13:00", "after_stop": 1,
+                                                   "location": "office", "automatic": True})
+            self.assertEqual([leg["to"] for leg in plan["legs"]], [1, "lunch", 2, "office"])
+            self.assertLessEqual(plan["legs"][1]["arrival"], "12:00")
+            self.assertGreaterEqual(plan["legs"][2]["departure"], "13:00")
+            self.assertEqual(plan["totals"]["break_seconds"], 3600)
+            self.assertEqual(plan["totals"]["distance_m"], sum(leg["distance_m"] for leg in plan["legs"]))
+            self.assertFalse(plan["changes"])
+
+    def test_fallback_depends_on_office_not_on_the_request_or_other_offices(self):
+        self.lunch_visits()
+        self.assertEqual(self.request()["lunch_fallback"], "shift_return")
+        shifted = self.preview(buffer=5)
+        self.assertEqual(shifted["break_info"], {"start": "12:17", "end": "13:17", "after_stop": 1,
+                                                  "location": "office", "automatic": True})
+        self.assertEqual(shifted["legs"][1]["arrival"], "12:17")
+        self.assertEqual(shifted["legs"][2]["departure"], "13:17")
+        with self.assertRaisesRegex(ValueError, "bad_request"):
+            self.preview(options={"lunch_fallback": "near_stop"})
+        with self.assertRaisesRegex(ValueError, "invalid_fields"):
+            self.lunch_policy("skip")
+        with self.assertRaisesRegex(ValueError, "admin_required"):
+            self.lunch_policy("near_stop", actor=self.clerk)
+        self.lunch_policy("near_stop")
+        self.assertEqual(self.request()["lunch_fallback"], "near_stop")
+        self.assertEqual(self.call()["lunch_fallback"], "near_stop")
+        nearby = self.preview(buffer=5)
+        self.assertEqual(nearby["break_info"], {"start": "12:00", "end": "13:00", "after_stop": 1,
+                                                 "location": "stop", "automatic": True})
+        self.assertEqual([leg["to"] for leg in nearby["legs"]], [1, 2, "office"])
+        self.assertLess(nearby["totals"]["distance_m"], shifted["totals"]["distance_m"])
+        for plan in (shifted, nearby):
+            self.assertEqual([s["arrival"] for s in plan["stops"]], ["11:40", "14:00"])
+            self.assertEqual(plan["totals"]["break_seconds"], 3600)
+            self.assertEqual(sum(v for k, v in plan["totals"].items() if k.endswith("_seconds") and k != "elapsed_seconds"),
+                             plan["totals"]["elapsed_seconds"])
+        self.assertNotEqual(nearby["version"], shifted["version"])
+        with self.assertRaises(store.Conflict):
+            self.preview(buffer=5, options={"version": shifted["version"], "order": [1, 2]})
+
+    def test_explicit_break_and_no_morning_or_afternoon(self):
+        self.save(self.a, EAST)
+        self.visit(self.a, minutes=15)
+        for options in ({}, {"return_by": "12:00"}, {"depart_time": "12:00"}, {"depart_time": "13:30"}):
+            plan = self.preview(options=options)
+            self.assertIsNone(plan["break_info"])
+            self.assertEqual(plan["totals"]["break_seconds"], 0)
+        plan = self.preview(options={"break_start": "09:00", "break_end": "09:20"})
+        self.assertEqual(plan["break_info"], {"start": "09:00", "end": "09:20", "after_stop": 0,
+                                               "location": "office", "automatic": False})
+        self.assertEqual(plan["stops"][0]["arrival"], "09:25")
+
+    def test_fallback_respects_late_visit_meeting_and_an_early_afternoon_promise(self):
+        self.lunch_visits("11:00", "14:00")
+        schedule.create(self.db, self.registry, {"kind": "core.meeting", "staff_id": self.actor,
+                        "event_date": DAY, "start_time": "11:55", "end_time": "12:30", "title": "合成会議"},
+                        actor=self.actor)
+        plan = self.preview(buffer=5)
+        self.assertEqual(plan["break_info"]["start"], "12:30")
+        self.assertEqual(plan["totals"]["blocked_seconds"], 35 * 60)
+        self.assertEqual(plan["totals"]["break_seconds"], 3600)
+        self.assertEqual(plan["placed"], 2)
+
+    def test_lunch_can_end_just_before_a_meeting_to_keep_the_next_booking(self):
+        self.lunch_visits("10:20", "14:30")
+        schedule.create(self.db, self.registry, {"kind": "core.meeting", "staff_id": self.actor,
+                        "event_date": DAY, "start_time": "12:30", "end_time": "14:00", "title": "合成会議"},
+                        actor=self.actor)
+        plan = self.preview(buffer=5)
+        self.assertEqual([s["arrival"] for s in plan["stops"]], ["10:20", "14:30"])
+        self.assertEqual(plan["break_info"], {"start": "11:30", "end": "12:30", "after_stop": 1,
+                                               "location": "office", "automatic": True})
+        self.assertEqual(plan["legs"][2]["departure"], "14:00")
+        self.assertEqual(plan["totals"]["blocked_seconds"], 90 * 60)
+        self.assertEqual(plan["totals"]["break_seconds"], 3600)
+
+    def test_earlier_lunch_can_preserve_a_fixed_thirteen_oclock_visit(self):
+        self.lunch_visits("10:30", "13:00")
+        plan = self.preview(buffer=5)
+        self.assertEqual([s["arrival"] for s in plan["stops"]], ["10:30", "13:00"])
+        self.assertEqual(plan["break_info"]["end"], "12:48")
+        self.assertEqual(plan["break_info"]["start"], "11:48")
+        self.assertEqual(plan["legs"][2]["departure"], "12:48")
+        self.assertEqual(plan["totals"]["break_seconds"], 3600)
+
+    def test_each_office_keeps_its_own_lunch_setting(self):
+        self.lunch_policy("near_stop")
+        other = VisitMapCase()
+        self.addCleanup(other.doCleanups)
+        other.setUp()
+        self.assertEqual(other.call()["lunch_fallback"], "shift_return")
+        self.assertEqual(self.call()["lunch_fallback"], "near_stop")
+
+    def test_nearby_break_can_finish_in_time_for_a_locked_visit(self):
+        self.lunch_visits("11:00", "13:00")
+        self.lunch_policy("near_stop")
+        plan = self.preview(buffer=5)
+        self.assertEqual(plan["break_info"], {"start": "11:53", "end": "12:53", "after_stop": 1,
+                                               "location": "stop", "automatic": True})
+        self.assertEqual([leg["to"] for leg in plan["legs"]], [1, 2, "office"])
+        self.assertEqual(plan["legs"][1]["departure"], "12:53")
+        self.assertEqual(plan["stops"][1]["arrival"], "13:00")
+
+    def test_delayed_break_after_the_last_return_does_not_change_the_return_deadline(self):
+        self.lunch_visits("10:15", "11:45")
+        options = {"return_by": "12:15"}
+        plan = self.preview(buffer=5, options=options)
+        self.assertEqual(plan["placed"], 2)
+        self.assertEqual(plan["return_at"], "12:15")
+        self.assertEqual(plan["break_info"], {"start": "12:15", "end": "13:15", "after_stop": 2,
+                                               "location": "office", "automatic": True, "after_return": True})
+        self.assertEqual(plan["totals"]["break_seconds"], 0)
+        self.assertEqual(plan["totals"]["elapsed_seconds"], 195 * 60)
+        repeat = self.preview(buffer=5, options=dict(options, order=[1, 2], version=plan["version"]))
+        self.assertEqual(repeat["break_info"], plan["break_info"])
+        self.assertEqual(repeat["totals"], plan["totals"])
+
+    def test_custom_lunch_overrides_policy_and_invalid_policy_never_becomes_a_default(self):
+        self.lunch_visits("11:20")
+        self.lunch_policy("near_stop")
+        options = {"break_start": "12:15", "break_end": "12:50", "lunch_return": True}
+        plan = self.preview(buffer=5, options=options)
+        self.assertEqual(plan["break_info"], {"start": "12:15", "end": "12:50", "after_stop": 1,
+                                               "location": "office", "automatic": False})
+        self.assertEqual(plan["totals"]["break_seconds"], 35 * 60)
+        self.db.execute("UPDATE homecare_settings SET value_json='null' WHERE key='core.schedule.lunch_fallback'")
+        self.assertIsNone(self.request()["lunch_fallback"])
+        with self.assertRaisesRegex(ValueError, "invalid_fields"):
+            self.preview(buffer=5)
+        self.assertEqual(self.preview(buffer=5, options=options)["break_info"], plan["break_info"])
+
+    def test_route_trial_and_suggestion_honour_the_same_office_lunch_policy(self):
+        self.lunch_visits("11:45")
+        self.lunch_policy("near_stop")
+        plan = self.plan()
+        self.assertEqual(plan["break_info"], {"start": "12:00", "end": "13:00", "after_stop": 1,
+                                               "location": "stop", "automatic": True})
+        self.assertEqual(plan["totals"]["break_seconds"], 3600)
+        self.assertEqual(self.preview(buffer=0)["break_info"], plan["break_info"])
+        manual = self.plan(version=plan["version"], mode="manual", order=[1, 2], travel_minutes=[5, 7, 10],
+                           break_start="12:00", break_end="13:00")
+        self.assertEqual(manual["break_info"], dict(plan["break_info"], automatic=False))
+        self.assertEqual([l["travel_seconds"] for l in manual["legs"]], [300, 420, 600])
+
+    def test_applying_revalidates_tenant_policy_even_when_both_would_return_at_noon(self):
+        self.lunch_visits("10:00")
+        params = {"activities": [{"kind": "pharmacy.task.collection", "patient_id": self.a, "minutes": 10}]}
+        plan = self.preview(**params)
+        self.assertTrue(plan["can_apply"])
+        self.lunch_policy("near_stop")
+        with self.assertRaises(store.Conflict):
+            self.apply(plan, **params)
+        self.assertEqual(len(visits.for_day(self.db, DAY)), 2)
+        refreshed = self.preview(**params)
+        self.assertEqual(refreshed["break_info"], plan["break_info"])
+        self.assertEqual(self.apply(refreshed, **params)["count"], 1)
+        self.assertEqual(len(visits.for_day(self.db, DAY)), 3)
+
     def test_default_hour_and_explicit_minutes_match_in_both_event_conflict_directions(self):
         event = schedule.create(self.db, self.registry, {"kind": "core.meeting", "staff_id": self.actor,
                                 "event_date": DAY, "start_time": "10:00", "end_time": "10:30", "title": "合成会議"},

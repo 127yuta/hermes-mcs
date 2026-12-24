@@ -63,6 +63,21 @@
 .map-buttons, .map-place-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .map-place-head { justify-content: space-between; }
 .map-candidate { justify-content: start; text-align: left; }
+.map-stage { position: relative; min-width: 0; container: map-stage / inline-size; }
+.map-stage .map-break-flag {
+  position: absolute; display: grid; place-items: center; min-height: 44px; gap: 1px;
+  background: #fff8e9; color: #663106; border: 2px solid #9c4b05; border-radius: var(--radius-sm);
+  padding: 4px 10px; font-size: var(--fs-sm); line-height: 1.3; font-weight: 600; cursor: pointer;
+  box-shadow: 0 1px 3px #40260528; font-variant-numeric: tabular-nums;
+}
+.map-stage .map-break-flag[hidden] { display: none; }
+.map-stage .map-break-flag b { font-size: var(--fs); }
+.map-stage .map-break-flag.docked { position: static; margin: 6px auto 0; }
+@container map-stage (width < 26rem) {
+  .map-stage .map-break-flag { padding: 2px 5px; }
+  .map-stage .map-break-flag b { font-size: var(--fs-sm); }
+}
+.map-stage .map-break-flag:hover { background: #ffedc3; }
 .visit-map-canvas {
   display: block;
   width: 100%;
@@ -72,11 +87,17 @@
   border-radius: var(--radius-sm);
   outline: 1px solid var(--line);
 }
+@media (min-width: 900px) {
+  .suggest-output .map-split:has(.route-list li:nth-child(8)) .visit-map-canvas {
+    height: clamp(16rem, min(100cqi, 100dvh - var(--head-h) - 13rem), 40rem);
+  }
+}
 /* A finger passing over the map scrolls the page. Once the map is tapped, or a position is being chosen, it moves the map. */
 .visit-map-canvas:is(:focus, .picking) { touch-action: none; }
 .map-touch-hint { display: none; }
 @media (pointer: coarse) { .map-touch-hint { display: block; } }
-.visit-map-canvas:is(:focus, .picking) + .map-touch-hint { display: none; }
+.map-stage:has(.visit-map-canvas:is(:focus, .picking)) ~ .map-touch-hint,
+.route-map-choices:not([hidden]) + .map-touch-hint { display: none; }
 .visit-map-canvas:active { cursor: grabbing; }
 .visit-map-canvas.picking { cursor: crosshair; outline: 2px solid var(--warn-ink); }
 .visit-map-canvas:focus-visible { outline: 3px solid var(--focus); }
@@ -151,6 +172,12 @@
 .route-list-tools .text-button { font-size: var(--fs-sm); }
 .visit-map-panel .route-list li { padding-block: 4px; align-items: center; }
 .route-list li:focus-within { background: var(--bg-soft); }
+.route-list li[aria-current="location"] { background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent); }
+.route-map-choices {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 5px; max-height: 10rem; overflow: auto;
+}
+.route-map-choices[hidden] { display: none; }
+.route-map-choices .button { min-height: 44px; font-variant-numeric: tabular-nums; color: var(--accent-ink); }
 .route-stop, .route-destination { min-width: 0; overflow-wrap: anywhere; }
 .route-destination { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 6px; }
 .route-journey { font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
@@ -181,6 +208,14 @@
 }
 .visit-map-panel .map-link { color: var(--accent-ink); background: transparent; padding: 3px 0; border: 0; text-decoration: underline; text-underline-offset: .18em; text-align: left; }
 .route-return { font-weight: 600; }
+.route-break {
+  grid-column: 1 / -1; margin-block: 2px; background: #fff8e9; color: #663106; border-inline-start: 4px solid #ac5505;
+  padding: 8px 12px; border-radius: var(--radius-sm); font-variant-numeric: tabular-nums; text-wrap: pretty;
+}
+.route-break:focus { outline: 3px solid var(--focus); outline-offset: 2px; }
+.route-break-title { display: flex; align-items: baseline; gap: 2px 12px; flex-wrap: wrap; }
+.route-break-times, .route-break-adjusted { font-size: var(--fs-sm); }
+.route-break-times { margin-top: 3px; }
 .map-unplaced { margin: 0; padding: 0; list-style: none; }
 .map-unplaced li { display: grid; justify-items: start; gap: 2px; padding-block: 8px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .map-unplaced li > :is(span, p) { font-size: var(--fs-sm); color: var(--ink-2); }

@@ -132,19 +132,54 @@ function overlapText(found, ordered) {
     "が重なっています。拡大するか一覧から選んでください。";
 }
 
-function visitMapNote(data, {area, hint, ordered, shared, returning}) {
+function visitBreakLabel(rest) {
+  const place = rest.location === "office" ? "薬局" : rest.location === "start" ? "出発地付近" : rest.after_stop + "番の付近";
+  return {place, time: rest.start + "〜" + rest.end, title: rest.after_return ? "帰着後の昼休憩" : rest.automatic ? "昼休憩" : "休憩"};
+}
+
+// Keep the break outside the numbered markers, including when the map is resized or panned.
+function visitBreakPosition([x, y], width, height, w, h, points) {
+  const clamp = (n, limit) => Math.max(4, Math.min(n, limit - 4));
+  const positions = [[x - w / 2, y - h - 26], [x - w / 2, y + 26],
+    [x + 26, y - h / 2], [x - w - 26, y - h / 2]];
+  // A narrow viewport may have space only along an edge, away from the anchor.
+  function fit(left, top) {
+    const a = clamp(left, width - w), b = clamp(top, height - h);
+    if (a < 44 && b < 30 || a < 110 && b + h > height - 37) return null; // north and scale
+    const distance = ([px, py]) => Math.hypot(Math.max(a - px, 0, px - a - w), Math.max(b - py, 0, py - b - h));
+    if (distance([x, y]) < 20) return null;
+    const blocked = points.filter(p => distance(p) < 20).length;
+    if (blocked) return null;
+    return {left: Math.round(a), top: Math.round(b)};
+  }
+  for (const [left, top] of positions) {
+    const spot = fit(left, top);
+    if (spot) return spot;
+  }
+  let best, shortest = Infinity;
+  for (const top of [4, height - h - 4]) for (let left = 4; left <= width - w; left += 2) {
+    const distance = Math.hypot(left + w / 2 - x, top + h / 2 - y);
+    if (distance >= shortest) continue;
+    const spot = fit(left, top);
+    if (spot) {best = spot; shortest = distance;}
+  }
+  return best;
+}
+
+function visitMapNote(data, {area, hint, ordered, shared, returning, lunch}) {
   return [area ? "保存範囲は薬局から半径 " + area.radius + " km" : data.background?.unavailable ?
     "保存した地図を検証できません。設定を確認してください" : data.roads.length ? "端末内の道路" : "地点の位置図（背景道路なし）",
     hint, data.preview ? "" : ordered ? "青い番号は訪問順" : "番号は一覧と共通",
     shared ? "同一地点は番号を併記（＋はほかの訪問件数）" : "",
     data.start_point ? "直前の訪問先から出発し、薬局へ戻ります" : data.origin && !data.preview ? "発は出発地" : "",
-    returning ? "紫の線は帰路" : "", data.roads_partial ? "一部の背景道路を省略" : "",
+    lunch ? "橙の線は休憩のための帰路" : "", returning ? "紫の線は最後の帰路" : "",
+    data.roads_partial ? "一部の背景道路を省略" : "",
     data.attribution && !area?.routing ? data.attribution + " · " + mapEdition(data.edition) : ""].filter(Boolean).join("　");
 }
 
 const MAP_MOVES = {ArrowLeft: [-.2, 0], ArrowRight: [.2, 0], ArrowUp: [0, -.2], ArrowDown: [0, .2]};
 
-function visitDrawing(box, data, choose) {
+function visitDrawing(box, data, choose, overlap = null) {
   // Operable with the keyboard, so not an image: a screen reader must hand the arrow keys over.
   const canvas = el("canvas", null, "visit-map-canvas", {tabIndex: 0, role: "application", "aria-roledescription": "地図",
     "aria-label": (data.preview ? "薬局とダウンロードした周辺地図。" : "訪問先の位置図。各地点は一覧から選べます。") +
@@ -164,7 +199,15 @@ function visitDrawing(box, data, choose) {
   const reset = mapAction(data.preview ? "薬局周辺" : "全体", () => {overall(); paint();});
   const extent = area ? mapAction("取得範囲", () => {zoom = 1; center = area.center; whole = true; paint();}) : null;
   const editHint = el("span", null, "map-edit-hint");
-  box.append(el("div", null, "map-buttons", nearer, further, reset, extent, editHint), canvas,
+  const flag = mapAction("", () => {
+    const panel = box.closest(".route-standard") || box.closest(".map-split");
+    const row = panel?.querySelector(".route-break");
+    row?.focus({preventScroll: true});
+    row?.scrollIntoView?.({block: "center"});
+  }, "map-break-flag");
+  flag.hidden = true;
+  box.append(el("div", null, "map-buttons", nearer, further, reset, extent, editHint),
+    el("div", null, "map-stage", canvas, flag),
     el("p", "地図を1回タップすると、指1本で上下にも動かせます。", "hc-quiet map-touch-hint"), note);
   if (area) box.append(el("div", null, "map-credit",
     el("span", "© OpenStreetMap contributors"), el("span", "Open Database License (ODbL) 1.0"),
@@ -173,6 +216,36 @@ function visitDrawing(box, data, choose) {
   const extentPoints = () => [...positions.map(p => p.point), data.origin, data.start_point, framed,
     ...legs().flatMap(leg => leg.line)].filter(Boolean);
   function overall() {zoom = 1; center = null; whole = false; framed = candidate;}
+  function paintBreak(xy, w, h) {
+    const rest = route?.break_info;
+    if (!rest || pickPoint || candidate) {flag.hidden = true; return;}
+    const key = route.stops[rest.after_stop - 1]?.key;
+    const point = rest.location === "office" ? data.origin : rest.location === "start" ? data.start_point :
+      positions.find(p => p.item.key === key)?.point;
+    if (!point) {flag.hidden = true; return;}
+    const [x, y] = xy(point);
+    if (x < 0 || y < 0 || x > w || y > h) {flag.hidden = true; return;}
+    const {place, time, title} = visitBreakLabel(rest);
+    const caption = `${title}　${place}`;
+    if (flag.dataset.label !== caption + time) {
+      flag.dataset.label = caption + time;
+      flag.replaceChildren(el("span", caption), el("b", time));
+      flag.setAttribute("aria-label", caption + " " + time + "　時刻表で確認");
+    }
+    flag.hidden = false;
+    const width = flag.offsetWidth || 126, height = flag.offsetHeight || 48;
+    const points = [...hits.map(hit => [hit.x, hit.y]), ...[data.origin, data.start_point].filter(Boolean).map(xy)];
+    const frame = visitBreakPosition([x, y], w, h, width, height, points);
+    flag.classList.toggle("docked", !frame);
+    context.strokeStyle = "#9c4b05"; context.lineWidth = 2.5; context.beginPath();
+    context.arc(x, y, 18, 0, Math.PI * 2); context.stroke();
+    if (!frame) return;
+    const {left, top} = frame;
+    flag.style.left = left + "px"; flag.style.top = top + "px";
+    const dx = left + width / 2 - x, dy = top + height / 2 - y, d = Math.hypot(dx, dy);
+    context.beginPath(); context.moveTo(x + 18 * dx / d, y + 18 * dy / d);
+    context.lineTo(x + dx, y + dy); context.stroke();
+  }
   function scale(factor) {
     if (!center) center = candidate || data.items.find(v => v.key === selected)?.position || null;
     zoom = Math.max(area ? 1 / 256 : 1, Math.min(128, zoom * factor));
@@ -189,6 +262,7 @@ function visitDrawing(box, data, choose) {
     hits = [];
     const points = extentPoints(), lines = legs();
     if (!points.length) {
+      flag.hidden = true;
       context.fillStyle = "#364f5c"; context.textAlign = "center"; context.font = "14px sans-serif";
       context.fillText("確認済みの地点がありません", w / 2, h / 2);
       note.textContent = "一覧から訪問先を選び、経度と緯度を確認してください。";
@@ -213,7 +287,8 @@ function visitDrawing(box, data, choose) {
       }
     } else for (const road of data.roads) paintVisitLine(context, xy, road, "#a9bcb8", 3);
     for (const leg of lines) paintVisitLine(context, xy, leg.line, "#ffffff", 7);
-    for (const leg of lines) paintVisitLine(context, xy, leg.line, typeof leg.to === "number" ? "#135eb6" : "#75508a", 3.5, true);
+    for (const leg of lines) paintVisitLine(context, xy, leg.line,
+      leg.to === "lunch" ? "#b65b06" : leg.to === "office" ? "#75508a" : "#135eb6", 3.5, true);
     const marker = (p, ...look) => paintVisitMarker(context, xy(p), ...look);
     if (data.origin) marker(data.origin, data.preview || data.start_point ? "薬局" : "発", "#142e3b");
     if (data.start_point) marker(data.start_point, "発", "#142e3b");
@@ -236,13 +311,15 @@ function visitDrawing(box, data, choose) {
       hits.push({x, y, item, index, stops: stops || []});
     }
     if (candidate) marker(candidate, "仮", "#984500", true);
+    paintBreak(xy, w, h);
     context.fillStyle = "#142e3b"; context.font = "bold 12px sans-serif"; context.textAlign = "left";
     context.fillText("↑ 北", 12, 21);
     const metres = 10 ** Math.floor(Math.log10(90 / pixels));
     context.fillRect(12, h - 13, metres * pixels, 2);
     context.fillText(metres >= 1000 ? metres / 1000 + " km" : metres + " m", 12, h - 18);
     note.textContent = visitMapNote(data, {area, hint: frame?.hint, ordered: route?.stops.length > 0,
-      shared: [...numbers.values()].some(ids => ids.length > 1), returning: lines.length > 0});
+      shared: [...numbers.values()].some(ids => ids.length > 1), returning: lines.some(l => l.to === "office"),
+      lunch: lines.some(l => l.to === "lunch")});
     nearer.disabled = zoom >= 128; further.disabled = zoom <= (area ? 1 / 256 : 1);
   }
   canvas.onpointerdown = e => {
@@ -269,7 +346,10 @@ function visitDrawing(box, data, choose) {
     if (pickPoint) return pickPoint(view.from(x, y).map(n => Number(n.toFixed(6))));
     const found = hits.filter(hit => Math.hypot(hit.x - x, hit.y - y) <= 22);
     if (found.length === 1) choose(found[0].item.key);
-    else if (found.length) note.textContent = overlapText(found, route?.stops.length > 0);
+    else if (found.length) {
+      note.textContent = overlapText(found, route?.stops.length > 0);
+      overlap?.(found.map(hit => hit.item.key));
+    } else overlap?.([]);
   };
   canvas.onkeydown = e => {
     if (!view || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -286,8 +366,14 @@ function visitDrawing(box, data, choose) {
   return {
     draw(key, point, plan) {
       const same = key === selected && plan === route, moved = point !== candidate;
+      const target = view && key && plan && plan === route && !candidate && !pickPoint && !point &&
+        positions.find(p => p.item.key === key)?.point;
       selected = key; candidate = point; route = plan;
-      if (!same || !view) overall();
+      if (target) {
+        // A marker or list choice within the current frame needs no new background request.
+        const [x, y] = view.at(target);
+        if (x < 20 || y < 20 || x > canvas.clientWidth - 20 || y > canvas.clientHeight - 20) center = target;
+      } else if (!same || !view) overall();
       else if (point && moved) {
         const [x, y] = view.at(point);
         if (x < 0 || y < 0 || x > canvas.clientWidth || y > canvas.clientHeight) center = point;
@@ -303,7 +389,7 @@ function visitDrawing(box, data, choose) {
       canvas.classList.toggle("picking", !!fn);
       return usable;
     },
-    clear() {observer?.disconnect(); backdrop?.clear(); canvas.width = 0; hits = []; route = framed = candidate = pickPoint = view = drag = null;}
+    clear() {observer?.disconnect(); backdrop?.clear(); flag.hidden = true; canvas.width = 0; hits = []; route = framed = candidate = pickPoint = view = drag = null;}
   };
 }
 

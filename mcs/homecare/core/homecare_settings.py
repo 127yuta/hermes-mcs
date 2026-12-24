@@ -72,6 +72,13 @@ CORE_SCHEMA = {
         "clinical": False, "security_sensitive": False, "resident_required": False, "admin_only": True,
         "implemented": True,
     },
+    "core.schedule.lunch_fallback": {
+        "label": "昼休憩に薬局へ戻れないとき", "type": "enum", "default": "shift_return",
+        "enum": ("shift_return", "near_stop"),
+        "description": "昼をまたぐ訪問ルートでは、原則12時〜13時に薬局で休憩します。"
+                       "訪問時刻や帰着期限を守って戻れない場合の対応を選んでください。手入力した休憩があれば優先します。",
+        "admin_only": True, "implemented": True,
+    },
     "core.schedule.generation_horizon_days": {
         "label": "繰り返し予定の生成の先読み(日)", "type": "int", "default": 28, "min": 7, "max": 180,
         "reload": False, "admin_only": True, "implemented": True,
@@ -262,6 +269,11 @@ def office_coordinates(db, registry):
     lat = value(db, registry, "core.office.lat")
     lon = value(db, registry, "core.office.lon")
     return (float(lat), float(lon)) if locations.valid_coordinates(lat, lon) else None
+
+
+def lunch_fallback(db, registry):
+    """Use only the current office's saved choice or its declared default."""
+    return value(db, registry, "core.schedule.lunch_fallback")
 
 
 def history(db, registry, *, limit=50, offset=0):

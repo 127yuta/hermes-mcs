@@ -130,7 +130,45 @@ async function checkRouteExclusions() {
   for (const reason of reasons) assert.match(run("routeExclusion")(routeVisit(1, {reason})).why, /。.+。$/);
   const home = run("hc"), meta = home.meta;
   home.meta = {...meta, visit_kinds: {}};
-  try {routeExclusionRows(run);} finally {home.meta = meta;}
+  try {routeExclusionRows(run); routeLunchRows(run);} finally {home.meta = meta;}
+}
+function routeLunchRows(run) {
+  const {timing, lunch, times, values, explain} = run("routeTiming")("near_stop");
+  assert.match(content(timing), /12:00〜13:00[\s\S]*直前の訪問先付近/);
+  assert.equal(lunch.parentNode.hidden, true);
+  assert.deepEqual({...values()}, {}, "the server decides the fallback for this office");
+  times[2].value = "12:15";
+  times[2].dispatchEvent({type: "input"});
+  assert.ok(times[3].required && !lunch.parentNode.hidden);
+  times[3].value = "13:15";
+  const custom = {break_start: "12:15", break_end: "13:15"};
+  assert.deepEqual({...values()}, {...custom, lunch_return: true});
+  lunch.checked = false;
+  assert.deepEqual({...values()}, custom);
+  lunch.checked = true;
+  explain("shift_return", true);
+  assert.deepEqual({...values()}, custom, "manual leg durations do not include a separate return trip");
+  assert.ok(lunch.disabled);
+  explain("shift_return");
+  assert.match(content(timing), /休憩時間をずらして薬局に戻ります/);
+  for (const input of times.slice(2)) input.value = "";
+  times[3].dispatchEvent({type: "input"});
+  assert.ok(!times[2].required && lunch.parentNode.hidden);
+  assert.deepEqual({...values()}, {});
+  const result = new Element("div"), table = run("routeTable"), chosen = [];
+  const rest = {start: "12:15", end: "13:15", after_stop: 1, automatic: true, location: "office"};
+  const plan = routePlan({break_info: rest, stops: [routeStopRow(1), routeStopRow(2, {arrival: "14:00"})],
+    legs: [{to: 1}, {to: "lunch", departure: "12:00", arrival: "12:10", travel_seconds: 600}, {to: 2, departure: "13:15"}]});
+  table(result, plan, (...args) => chosen.push(args));
+  const rows = result.querySelector(".route-list").children;
+  assert.equal(rows.length, 2, "the break is not numbered as a visit");
+  assert.match(content(rows[0].querySelector(".route-break")), /昼休憩[\s\S]*12:15〜13:15[\s\S]*時間を調整[\s\S]*12:10 薬局着[\s\S]*13:15 再出発/);
+  rows[1].querySelector(".map-link").onclick();
+  assert.deepEqual(chosen, [["p-2", 2]]);
+  assert.match(content(run("routeBreakRow")({...plan, legs: [], break_info: {...rest, location: "stop"}})), /1番の付近/);
+  table(result, routePlan({break_info: {...rest, after_return: true}}), () => {});
+  assert.equal(result.querySelector(".route-list").querySelector(".route-break"), null);
+  assert.match(content(result.querySelector(".route-break")), /帰着後の昼休憩[\s\S]*時間には含みません/);
 }
 function routeExclusionRows(run) {
   const result = new Element("div"), table = run("routeTable");
@@ -473,8 +511,8 @@ async function checkVisitMapView() {
     get: (target, key) => key === "fillText" ? (text, x, y) => marks.set(text, [x, y - 4.5]) : target[key] ?? (() => {}),
     set: (target, key, value) => {target[key] = value; return true;}});
   const drawings = [];
-  const make = (items, chosen = []) => {
-    const box = create("div"), drawing = run("visitDrawing")(box, {items, roads: [], origin: null}, key => chosen.push(key));
+  const make = (items, chosen = [], overlap = null) => {
+    const box = create("div"), drawing = run("visitDrawing")(box, {items, roads: [], origin: null}, key => chosen.push(key), overlap);
     drawings.push(drawing);
     return {box, drawing, canvas: box.querySelector("canvas")};
   };
@@ -485,8 +523,9 @@ async function checkVisitMapView() {
         getBoundingClientRect: () => ({left: 0, top: 0})});
       return node;
     };
+    const overlaps = [];
     const {box, drawing, canvas} = make([{key: "p-1", position: [135, 34]}, {key: "p-2", position: [135.1, 34.1]},
-      {key: "p-3", position: [135.1, 34.1]}, {key: "p-4", position: null}]);
+      {key: "p-3", position: [135.1, 34.1]}, {key: "p-4", position: null}], [], keys => overlaps.push([...keys]));
     const span = () => marks.get("2")[0] - marks.get("1")[0], press = text => box.querySelectorAll("button").find(b => b.textContent === text).onclick();
     drawing.draw("p-4", null, null);
     const whole = span();
@@ -512,12 +551,30 @@ async function checkVisitMapView() {
     tap(marks.get("2"));
     assert.match(content(box), /2・3番が重なっています/);
     assert.equal(document.activeElement, canvas, "a tap hands one-finger drags to the map");
-    drawing.draw("p-1", null, {stops: [{key: "p-2"}, {key: "p-1"}, {key: "p-3"}], legs: []});
+    const plan = {stops: [{key: "p-2"}, {key: "p-1"}, {key: "p-3"}], legs: [],
+      break_info: {after_stop: 2, location: "stop", start: "12:00", end: "13:00", automatic: true}};
+    drawing.draw("p-1", null, plan);
+    const flag = box.querySelector(".map-break-flag");
+    assert.match(content(flag), /昼休憩[\s\S]*2番の付近[\s\S]*12:00〜13:00/);
+    assert.equal(flag.hidden, false);
     tap(marks.get("1·3"));
+    assert.deepEqual(overlaps.at(-1), ["p-2", "p-3"]);
     assert.match(content(box), /1・3番が重なっています/, "a drawn route is read by its visiting order");
     assert.equal(run("overlapText")([{index: 4, stops: [2]}, {index: 6, stops: []}], true).split("が")[0], "2番と番号のない地点1か所");
 
+    // Map longitude scale depends on the new centre's latitude. Use the vertical span.
+    const distance = () => marks.get("2")[1] - marks.get("1·3")[1];
+    press("拡大");
+    const enlarged = distance();
+    close(enlarged, (300 - 90) * 1.6);
+    drawing.draw("p-2", null, plan);
+    close(distance(), enlarged);
+    close(marks.get("1·3")[0], 200);
+    drawing.draw("p-3", null, plan);
+    close(distance(), enlarged);
+    close(marks.get("1·3")[0], 200);
     drawing.draw("p-1", null, null);
+    assert.equal(flag.hidden, true);
     let handled = 0;
     const key = (name, more = {}) => canvas.onkeydown({key: name, preventDefault() {handled++;}, ...more});
     const before = marks.get("1")[0];
