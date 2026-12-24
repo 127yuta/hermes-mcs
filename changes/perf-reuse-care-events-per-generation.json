@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "公開スナップショット上で care_events の読取りを世代・設定ごとに再利用",
+  "summary": "同じ公開スナップショット上で概要・背景・訪問前確認・経過タイムラインなど複数の患者画面を続けて開くとき、出来事の記録（care_events）の読取りを同一世代・同一設定で最大60秒・最大16人まで再利用し、重複する集計とDB読取りを減らします。稼働中の台帳での読取りや、世代・設定の変更時、60秒経過時は従来どおり読み直します。",
+  "upgrade": "追加操作は不要です。保持期限（60秒）と患者上限（16人）は既存の patient_context evidence と共通の既定値を用い、新しい設定項目は追加しません。",
+  "details": [
+    "generation_store に公開スナップショット向け TTL 付き有界キャッシュ補助（projection_generation / projection_key / reuse_projection）を集約し、evidence と care_events で共通化。",
+    "care_events は evidence とは別のバケットタグ（patient_context_care_events）で保持し、最大16人の上限枠が互いに干渉しないように分離。",
+    "保存時と返却時の deepcopy により呼び出し元の変更がキャッシュに影響しないことを維持。",
+    "合成スナップショット（検証済みイベント2件）で care_events を4回連続呼出しした計測では、care_event_sources.collect が 4 回から 1 回、SQL 実行回数が 303 回から 91 回へ減少。"
+  ],
+  "refs": [
+    "mcs/views/generation_store.py",
+    "mcs/views/patient_context_view.py",
+    "mcs/views/patient_timeline_view.py"
+  ]
+}
