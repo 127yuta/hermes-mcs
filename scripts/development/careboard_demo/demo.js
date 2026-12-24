@@ -12,6 +12,8 @@ const fetch = (() => {
   const choices = start.querySelectorAll("button");
   const waiting = new Map();
   const base = new URL("./", location.href);
+  // The workspace temporarily hides the path in print footers. Keep the icon in this distribution.
+  document.querySelector('link[rel="icon"]').href = new URL("demo.svg", base).href;
   if (location.hash || location.search) history.replaceState(null, "", base.href);
   let worker, example, sequence = 0, loaded = false, complete;
   const ready = new Promise(resolve => { complete = resolve; });

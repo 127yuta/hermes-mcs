@@ -19,6 +19,7 @@ function probe(t) {
   let time = 0, notify;
   const button = {disabled: true};
   const elements = {
+    icon: {href: "demo.svg"},
     "demo-start": {
       busy: "true",
       getAttribute(name) {return name === "aria-busy" ? this.busy : null;},
@@ -31,7 +32,11 @@ function probe(t) {
   };
   const stubs = {
     window: globalThis, location: {href: "https://demo.invalid/hermes-mcs/"}, crossOriginIsolated: false,
-    document: {getElementById(id) {return elements[id] ??= {};}, addEventListener() {}},
+    document: {
+      getElementById(id) {return elements[id] ??= {};},
+      querySelector(selector) {return selector === 'link[rel="icon"]' ? elements.icon : null;},
+      addEventListener() {},
+    },
     performance: {timeOrigin: 0, now: () => time}, __boardSample: null,
     Worker: class extends EventTarget {
       postMessage() {}
@@ -104,6 +109,7 @@ test("the existing UI reveals retry only after the 90 second boot deadline", asy
   const p = probe(t);
   t.mock.timers.enable({apis: ["setTimeout"]});
   await import("./demo.js");
+  assert.equal(document.querySelector('link[rel="icon"]').href, "https://demo.invalid/hermes-mcs/demo.svg");
   p.at(89999);
   t.mock.timers.tick(89999);
   p.notify();
