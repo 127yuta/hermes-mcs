@@ -39,6 +39,8 @@ import pharmacy_usage_master as master
 SCAN_SECONDS = 10 * 60
 # 初期値を出してから登録するまで。人が全部を確かめる時間を見込む。
 READ_SECONDS = 30 * 60
+# 期限の切れた撮影・初期値を、操作がなくても捨てる間隔。
+PURGE_SECONDS = 60
 MAX_SCANS = 32
 MAX_SCANS_PER_STAFF = 3
 MAX_READS = 64
@@ -77,20 +79,20 @@ _ORDER = itertools.count()
 
 
 class _Scan:
-    __slots__ = ("staff_id", "patient_id", "allowed", "parts", "rx_parts", "reads", "busy", "expires", "order")
+    __slots__ = ("staff_id", "patient_id", "allowed", "parts", "pieces", "reads", "busy", "expires", "order")
 
     def __init__(self, staff_id, patient_id, allowed, now):
         self.staff_id, self.patient_id, self.allowed = staff_id, patient_id, allowed
-        # 手帳の片と処方箋の片（保険の欄を含む元のバイト列）は、そろって初期値を作った時点で両方とも捨てる。
-        self.parts, self.rx_parts, self.reads, self.busy, self.expires = [], [], [], False, now + SCAN_SECONDS
+        # 手帳の片と QR の構造的連接の片（処方箋は保険の欄を含む元のバイト列）は、そろって読み終えた時点で両方とも捨てる。
+        self.parts, self.pieces, self.reads, self.busy, self.expires = [], [], [], False, now + SCAN_SECONDS
         self.order = next(_ORDER)
 
     def clear(self):
         self.parts.clear()
-        self.rx_parts.clear()
+        self.pieces.clear()
 
     def holding(self):
-        return bool(self.parts or self.rx_parts)
+        return bool(self.parts or self.pieces)
 
 
 class Store:
@@ -101,6 +103,20 @@ class Store:
         self._scans: dict[str, _Scan] = {}
         self._reads: dict[str, Read] = {}
         self._clock = clock
+        self._timer = None
+
+    def _arm(self):
+        """持っているものがある間だけ、操作がなくても期限切れを捨てる小さなタイマーを回す。ロックの中で呼ぶ。"""
+        if self._timer is None and (self._scans or self._reads):
+            self._timer = threading.Timer(PURGE_SECONDS, self._tick)
+            self._timer.daemon = True
+            self._timer.start()
+
+    def _tick(self):
+        with self._lock:
+            self._timer = None
+            self._purge(self._clock())
+            self._arm()
 
     def _purge(self, now):
         for key in [key for key, scan in self._scans.items() if scan.expires <= now and not scan.busy]:
@@ -140,6 +156,7 @@ class Store:
             scan = _Scan(staff_id, patient_id, allowed, now)
             scan.busy = True
             self._scans[scan_id] = scan
+            self._arm()
             return scan_id, scan
 
     def finish(self, scan_id, scan, reads=()):
@@ -166,6 +183,7 @@ class Store:
                 ids.append(read_id)
             if reads:
                 scan.expires = now + READ_SECONDS
+            self._arm()
             return ids
 
     def abort(self, scan_id, scan):
@@ -276,33 +294,60 @@ def _read_of(scan_id, scan, parsed, index, draft, patient, code, versions, now):
 def _parts(scan, symbols, unreadable):
     """この 1 枚のコードを片にする。手帳か処方箋かは中身の形式で見分け、どちらでもないコードは中身を見ずに数える。
 
-    読めない手帳の片は数えて捨てる。処方箋の片は組がそろってから ``parse_rx`` で確かめる。"""
+    QR の構造的連接の片は形式に関わらず組がそろうまで持ち、一部だけを 1 つのデータとして読まない。同じ片の撮り直しは
+    持ち直さない。読めない手帳の片は数えて捨てる。"""
     ignored = 0
     for raw, append in symbols:
-        rx_part = paper.piece(raw, append)
-        if rx_part is None and not techo.is_techo(raw):
+        piece = jahis.piece(raw, append)
+        if piece is None and not techo.is_techo(raw):
             ignored += 1
             continue
-        if len(scan.parts) + len(scan.rx_parts) >= MAX_PARTS:
-            raise ContractError("scan_limit")
-        if rx_part is not None:
-            scan.rx_parts.append(rx_part)
+        if piece is not None:
+            if piece not in scan.pieces:
+                _hold(scan, scan.pieces, piece)
             continue
         try:
-            scan.parts.append(techo.read_part(raw))
+            part = techo.read_part(raw)
         except techo.TechoError:
             unreadable += 1
+            continue
+        if all(held.digest != part.digest for held in scan.parts):
+            _hold(scan, scan.parts, part)
     return ignored, unreadable
 
 
+def _hold(scan, held, item):
+    if len(scan.parts) + len(scan.pieces) >= MAX_PARTS:
+        raise ContractError("scan_limit")
+    held.append(item)
+
+
 def _documents(scan, unreadable):
-    """（読み終えたデータ, 足りない片の数の並び, 読めなかった数）。食い違った組の片は捨てて撮り直せるようにする。"""
+    """（読み終えたデータ, 足りない片の数の並び, 読めなかった数）。
+
+    QR の構造的連接でそろった組は ``pharmacy_jahis.assemble`` で順につなぎ、手帳なら手帳の片として、処方箋なら
+    処方箋として読む。食い違った組の片は捨てて撮り直せるようにする。すべてそろったら、読めたかどうかに関わらず
+    持っている片を捨てる（読めなかった片を次の撮影で数え直さない）。"""
+    collected = jahis.collect(scan.pieces)
+    rx_groups = []
+    for members in collected["documents"]:
+        if jahis.identify(next(part for part in members if part.index == 0).raw) != "techo":
+            rx_groups.append(members)
+            continue
+        scan.pieces[:] = [part for part in scan.pieces if part not in members]
+        try:
+            part = techo.read_part(jahis.assemble(members), limit=techo.MAX_TEXT_BYTES)
+        except jahis.JahisError:
+            unreadable += 1
+            continue
+        if all(held.digest != part.digest for held in scan.parts):
+            scan.parts.append(part)
     assembled = techo.assemble(scan.parts)
-    if assembled["rejected_ids"]:
-        rejected = set(assembled["rejected_ids"])
-        scan.parts[:] = [part for part in scan.parts if not (part.split and part.split[0] in rejected)]
-        unreadable += len(rejected)
-    collected = paper.collect(scan.rx_parts)
+    if assembled["rejected"]:
+        rejected, too_large = set(assembled["rejected_ids"]), set(assembled["rejected_digests"])
+        scan.parts[:] = [part for part in scan.parts
+                         if not ((part.split and part.split[0] in rejected) or part.digest in too_large)]
+        unreadable += assembled["rejected"]
     missing = [*assembled["missing"].values(), *collected["missing"].values()]
     if missing:
         return [], missing, unreadable
@@ -312,16 +357,16 @@ def _documents(scan, unreadable):
             parsed.append(techo.parse(document))
         except techo.TechoError:
             unreadable += 1
-    for members in collected["documents"]:
+    for members in rx_groups:
         try:
             item = paper.parse_rx(members)
         except jahis.JahisError:
-            # 食い違った組（同じ番号で中身が違う・パリティが合わない）は捨てて撮り直せるようにする。
-            scan.rx_parts[:] = [part for part in scan.rx_parts if part not in members]
+            # 食い違った組（同じ番号で中身が違う・パリティが合わない）は数えて捨てる。
             unreadable += 1
             continue
         if all(other["digest"] != item["digest"] for other in parsed):
             parsed.append(item)
+    scan.clear()
     return parsed, [], unreadable
 
 

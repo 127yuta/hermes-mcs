@@ -1,5 +1,11 @@
-"""JAHIS の手帳と院外処方箋に共通する読み取り。番号と分割の規則は形式ごとに扱う。"""
+"""JAHIS の手帳と院外処方箋に共通する読み取り。番号と分割の規則は形式ごとに扱う。
+
+QR の構造的連接（読み取り器が返す何枚目・全体の枚数・パリティ）でつなぐ組立ては、どちらの形式も同じ部品
+（``piece``・``collect``・``assemble``）を使う。手帳の分割制御（レコード 911）は手帳の側で扱う。"""
+from dataclasses import dataclass, field
 import datetime
+from functools import reduce
+from operator import xor
 import re
 
 MAX_PART_BYTES = 8192
@@ -37,6 +43,85 @@ def identify(raw):
         if re.match(rb"JAHIS[0-9]", raw):
             return "rx"
     return None
+
+
+@dataclass(frozen=True)
+class Part:
+    """QR の連結情報つきの 1 個。index は 0 始まり。単独のシンボルだけ parity がない。"""
+    raw: bytes = field(repr=False)
+    index: int = 0
+    total: int = 1
+    parity: int | None = None
+
+
+def piece(raw, append):
+    """読み取り器の 1 個を、組み立てる片にする。どちらでもなければ None（手帳の 1 個はそのまま手帳の側で読む）。
+
+    構造的連接の片は、形式に関わらず片にする（連接の一部だけを 1 つのデータとして読まない）。1 枚目は手帳か処方箋の
+    印で始まるものだけ。連接でない処方箋の 1 個は 1 個だけの組にする。連接の情報が読めない（``unknown``）ものは
+    連接でないものと同じに扱う（処方箋の片なら終端の検査で拒まれる）。"""
+    if not isinstance(raw, (bytes, bytearray)):
+        return None
+    kind = identify(raw)
+    linked = (isinstance(append, tuple) and len(append) == 3 and all(type(value) is int for value in append)
+              and append[1] > 1)
+    if linked:
+        return Part(bytes(raw), *append) if append[0] > 0 or kind else None
+    return Part(bytes(raw)) if kind == "rx" else None
+
+
+def collect(parts):
+    """撮りためた片を組ごとに分ける。{``documents``: [そろった組の片の並び], ``missing``: {組: 足りない数}}。
+
+    1 個だけの組はそれだけでそろう。連接の組は全体の枚数とパリティで分け、1 枚目を撮るまでは足りない数に数えない
+    （同じ紙のほかの QR で読み取りを止めない）。つなぎ方の検査は ``assemble`` が行う。"""
+    documents, groups = [], {}
+    for part in parts:
+        if part.total == 1:
+            if all(document != [part] for document in documents):
+                documents.append([part])
+            continue
+        groups.setdefault((part.total, part.parity), []).append(part)
+    missing = {}
+    for key, members in groups.items():
+        indexes = {part.index for part in members}
+        if 0 not in indexes:
+            continue
+        if len(indexes) < key[0]:
+            missing[key] = key[0] - len(indexes)
+        else:
+            documents.append(members)
+    return {"documents": documents, "missing": missing}
+
+
+def assemble(parts):
+    """1 組分のバイト列。構造的連接の順につなぎ、パリティを確かめる。連結情報の無い複数の断片は推測でつながない。"""
+    group = None
+    for part in parts:
+        if isinstance(part, (bytes, bytearray)):
+            part = Part(part)
+        if not isinstance(part, Part) or not isinstance(part.raw, (bytes, bytearray)) or not part.raw:
+            raise JahisError("split", rule="piece")
+        if len(part.raw) > MAX_PART_BYTES:
+            raise JahisError("too_large", rule="piece_size")
+        total, index, parity = part.total, part.index, part.parity
+        if (type(total) is not int or type(index) is not int or not 0 <= index < total <= 16
+                or (total == 1 and parity is not None)
+                or (total > 1 and (type(parity) is not int or not 0 <= parity <= 255))):
+            raise JahisError("split", rule="append_values")
+        if index and identify(part.raw):
+            raise JahisError("split", rule="append_head")
+        head = total, parity
+        if group is None:
+            group = {"head": head, "parts": {}}
+        if not add_part(group, head, index, bytes(part.raw)):
+            raise JahisError("split", rule="append_conflict")
+    if group is None or len(group["parts"]) != total:
+        raise JahisError("incomplete", rule="append_missing")
+    raw = b"".join(group["parts"][i] for i in range(total))
+    if total > 1 and reduce(xor, raw, 0) != parity:
+        raise JahisError("split", rule="parity")
+    return raw
 
 
 def fields(rest, expected):

@@ -1,12 +1,9 @@
 """院外処方箋の JAHIS11（26-101 第2・3章）を照合用の未保存データにする。"""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 from fractions import Fraction
-from functools import reduce
 import hashlib
 import json
-from operator import xor
 import re
 
 import pharmacy_jahis as jahis
@@ -14,7 +11,7 @@ import pharmacy_read_draft as draft
 import pharmacy_prescriptions as prescriptions
 import pharmacy_rp as rp
 import pharmacy_usage_master as master
-from pharmacy_jahis import JahisError
+from pharmacy_jahis import JahisError, assemble
 
 # 表3-6〜44。手帳と同じ番号でも列・意味が異なる。
 # 表3-35 → 手帳の剤形。9（不明）は人が選ぶ。
@@ -26,87 +23,6 @@ _DECIMAL = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,5})?")
 _PREP_NOTES = {"1": "one_pack", "2": "crush"}
 _PREP_USAGE = {"2": "one_pack", "4": "crush"}
 _PREP_DRUG = {"1": "one_pack", "2": "crush"}
-
-
-@dataclass(frozen=True)
-class Part:
-    """QR の連結情報。index は 0 始まり。単独のシンボルだけ parity がない。"""
-    raw: bytes = field(repr=False)
-    index: int = 0
-    total: int = 1
-    parity: int | None = None
-
-
-def assemble(parts):
-    """1組分。26-101 §2.3 は印字方法のみを定め、手帳の911に相当する行はない。
-
-    QR の構造的連接の順序でバイト列を復元する。連結情報のない複数の断片は推測でつながない。
-    """
-    group = None
-    for part in parts:
-        if isinstance(part, (bytes, bytearray)):
-            part = Part(part)
-        if not isinstance(part, Part) or not isinstance(part.raw, (bytes, bytearray)) or not part.raw:
-            raise JahisError("split")
-        if len(part.raw) > jahis.MAX_PART_BYTES:
-            raise JahisError("too_large")
-        total, index, parity = part.total, part.index, part.parity
-        if (type(total) is not int or type(index) is not int or not 0 <= index < total <= 16
-                or (total == 1 and parity is not None)
-                or (total > 1 and (type(parity) is not int or not 0 <= parity <= 255))):
-            raise JahisError("split")
-        if index and jahis.identify(part.raw):
-            raise JahisError("split")
-        head = total, parity
-        if group is None:
-            group = {"head": head, "parts": {}}
-        if not jahis.add_part(group, head, index, bytes(part.raw)):
-            raise JahisError("split")
-    if group is None or len(group["parts"]) != total:
-        raise JahisError("incomplete")
-    raw = b"".join(group["parts"][i] for i in range(total))
-    if total > 1 and reduce(xor, raw, 0) != parity:
-        raise JahisError("split")
-    return raw
-
-
-def piece(raw, append):
-    """読み取り器の 1 個を処方箋の片にする。処方箋でなければ None。
-
-    先頭が処方箋の印なら、連接の情報が無い・読めないときは 1 個のコードとして扱う（片なら終端の検査で拒まれる）。
-    先頭に印の無いコードは、構造的連接の 2 枚目以降のときだけ片の候補にする。"""
-    if not isinstance(raw, (bytes, bytearray)) or jahis.identify(raw) == "techo":
-        return None
-    linked = (isinstance(append, tuple) and len(append) == 3 and all(type(value) is int for value in append)
-              and append[1] > 1)
-    if jahis.identify(raw) == "rx":
-        return Part(bytes(raw), *append) if linked and append[0] == 0 else Part(bytes(raw))
-    return Part(bytes(raw), *append) if linked and append[0] > 0 else None
-
-
-def collect(parts):
-    """撮りためた片を組ごとに分ける（手帳の ``assemble`` と同じ形）。
-
-    {``documents``: [組の片の並び], ``missing``: {組: 足りない数}}。1 個のコードはそれだけで 1 組。連接の組は全体の
-    枚数とパリティで分け、先頭の片（印のある 1 枚目）を撮るまでは足りない数に数えない（同じ紙のほかの QR で手帳の
-    読み取りを止めない）。中身の検査とつなぎ方の検査は ``parse_rx`` が行う。"""
-    documents, groups = [], {}
-    for part in parts:
-        if part.total == 1:
-            if all(document != [part] for document in documents):
-                documents.append([part])
-            continue
-        groups.setdefault((part.total, part.parity), []).append(part)
-    missing = {}
-    for key, members in groups.items():
-        indexes = {part.index for part in members}
-        if 0 not in indexes:
-            continue
-        if len(indexes) < key[0]:
-            missing[key] = key[0] - len(indexes)
-        else:
-            documents.append(members)
-    return {"documents": documents, "missing": missing}
 
 
 def _require(valid, rule="values"):

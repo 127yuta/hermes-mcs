@@ -29,6 +29,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "mcs"))
 import _mcs_path  # noqa: E402,F401
 import local_chat_qr  # noqa: E402
+import pharmacy_jahis  # noqa: E402
 import pharmacy_jahis_rx  # noqa: E402
 import pharmacy_techo  # noqa: E402
 
@@ -140,27 +141,39 @@ def _documents(payloads, appends):
     """受付と同じ部品で組み立てて読む。1 件ごとに読めたか、足りない片の数か、読めない理由。"""
     results, parts, pieces = [], [], []
     for payload, append in zip(payloads, appends):
-        piece = pharmacy_jahis_rx.piece(payload, append)
+        piece = pharmacy_jahis.piece(payload, append)
         if piece is not None:
-            pieces.append(piece)
+            if piece not in pieces:
+                pieces.append(piece)
         elif pharmacy_techo.is_techo(payload):
             try:
                 parts.append(pharmacy_techo.read_part(payload))
             except pharmacy_techo.TechoError as error:
                 results.append({"format": "techo", **_failure(error)})
+    collected = pharmacy_jahis.collect(pieces)
+    rx_groups = []
+    for members in collected["documents"]:
+        if pharmacy_jahis.identify(next(part for part in members if part.index == 0).raw) != "techo":
+            rx_groups.append(members)
+            continue
+        try:  # QR の構造的連接でつないだ手帳は、つないだ全体を 1 片として読む
+            parts.append(pharmacy_techo.read_part(pharmacy_jahis.assemble(members),
+                                                  limit=pharmacy_techo.MAX_TEXT_BYTES))
+        except pharmacy_jahis.JahisError as error:
+            results.append({"format": "techo", **_failure(error)})
     assembled = pharmacy_techo.assemble(parts)
-    collected = pharmacy_jahis_rx.collect(pieces)
     for read, documents, missing in ((pharmacy_techo.parse, assembled["documents"], assembled["missing"]),
-                                     (pharmacy_jahis_rx.parse_rx, collected["documents"], collected["missing"])):
+                                     (pharmacy_jahis_rx.parse_rx, rx_groups, collected["missing"])):
         name = "techo" if read is pharmacy_techo.parse else "rx"
         for document in documents:
             try:
                 read(document)
                 results.append({"format": name, "read": True})
-            except pharmacy_jahis_rx.JahisError as error:
+            except pharmacy_jahis.JahisError as error:
                 results.append({"format": name, **_failure(error)})
         results.extend({"format": name, "missing": count} for count in missing.values())
-    results.extend({"format": "techo", "error": "split", "rule": "split_conflict"} for _ in range(assembled["rejected"]))
+    results.extend({"format": "techo", "error": "split", "rule": "split_conflict"} for _ in assembled["rejected_ids"])
+    results.extend({"format": "techo", "error": "too_large", "rule": "size"} for _ in assembled["rejected_digests"])
     return results
 
 

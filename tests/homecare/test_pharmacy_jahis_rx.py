@@ -77,17 +77,23 @@ def test_pieces_are_told_apart_by_content_and_grouped_only_from_their_head():
     data = raw()
     cut = data.index("空".encode("shift_jis")) + 1
     parity = reduce(xor, data, 0)
-    assert paper.piece(encode(example()), (0, 2, parity)) is None
-    assert paper.piece(b"https://example.invalid/", None) is None
-    assert paper.piece(data[cut:], None) is None and paper.piece(data[cut:], "unknown") is None
-    assert paper.piece(data, None) == paper.piece(data, "unknown") == paper.Part(data)
-    head, tail = paper.piece(data[:cut], (0, 2, parity)), paper.piece(data[cut:], (1, 2, parity))
-    assert tail == paper.Part(data[cut:], 1, 2, parity)
+    techo_data = encode(example())
+    # 手帳も構造的連接の片なら組がそろうまで持つ。連接でない手帳の 1 個は手帳の側で読む。
+    assert jahis.piece(techo_data, (0, 2, parity)) == jahis.Part(techo_data, 0, 2, parity)
+    assert jahis.piece(techo_data, None) is None
+    assert jahis.piece(b"https://example.invalid/", None) is None
+    assert jahis.piece(data[cut:], None) is None and jahis.piece(data[cut:], "unknown") is None
+    assert jahis.piece(data, None) == jahis.piece(data, "unknown") == jahis.Part(data)
+    head, tail = jahis.piece(data[:cut], (0, 2, parity)), jahis.piece(data[cut:], (1, 2, parity))
+    assert tail == jahis.Part(data[cut:], 1, 2, parity)
     # 先頭の片を撮るまでは足りない数に数えない（同じ紙のほかの QR で読み取りを止めない）
-    assert paper.collect([tail]) == {"documents": [], "missing": {}}
-    assert paper.collect([head]) == {"documents": [], "missing": {(2, parity): 1}}
-    whole, = paper.collect([tail, head, head, paper.Part(data), paper.Part(data)])["documents"][1:]
+    assert jahis.collect([tail]) == {"documents": [], "missing": {}}
+    assert jahis.collect([head]) == {"documents": [], "missing": {(2, parity): 1}}
+    whole, = jahis.collect([tail, head, head, jahis.Part(data), jahis.Part(data)])["documents"][1:]
     assert paper.parse_rx(whole) == paper.parse_rx(data)
+    with pytest.raises(jahis.JahisError) as caught:
+        paper.parse_rx([jahis.Part(techo_data)])
+    assert caught.value.reason == "not_rx"
 
 
 def test_a_refusal_names_the_rule_and_record_but_no_value():
@@ -116,7 +122,7 @@ def test_qr_join_precedes_decoding_and_never_guesses_order():
     data = raw()
     cut = data.index("空".encode("shift_jis")) + 1
     parity = reduce(xor, data, 0)
-    a, b = paper.Part(data[:cut], 0, 2, parity), paper.Part(data[cut:], 1, 2, parity)
+    a, b = jahis.Part(data[:cut], 0, 2, parity), jahis.Part(data[cut:], 1, 2, parity)
     assert paper.parse_rx([b, a, a]) == paper.parse_rx(data)
     for bad in ([a], [a.raw, b.raw], [a, replace(b, total=3)], [a, replace(b, parity=parity ^ 1)],
                 [a, replace(b, raw=b.raw + b"x")], [a, b, replace(b, raw=b"x")],

@@ -1,7 +1,9 @@
 """撮ったお薬手帳のコードをプロセスの中だけに持つ読み取り（#1429 の G5）。データ・薬・人はすべて合成。"""
 from __future__ import annotations
 
+from functools import reduce
 import json
+from operator import xor
 from pathlib import Path
 
 import pytest
@@ -16,7 +18,7 @@ import pharmacy_read_session as read_session
 import pharmacy_rx_products as products
 from homecare_document_contract import ContractError
 from homecare_records import InvalidFields
-from techo_testkit import PATIENT, encode, example, split
+from techo_testkit import PATIENT, encode, example, oral_rp, split
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 OWN = "1349000001"
@@ -113,10 +115,10 @@ def setting(db, admin, key, value):
             reason="合成の理由", admin=True, resident=True)
 
 
-def scan(world, raws, *, scan_id=None, staff=None, patient=None, allowed=None, unreadable=0):
+def scan(world, raws, *, scan_id=None, staff=None, patient=None, allowed=None, unreadable=0, appends=None):
     staff = world["clerk"] if staff is None else staff
     body = {"patient_id": world["patient"] if patient is None else patient, "scan_id": scan_id,
-            "symbols": [(raw, None) for raw in raws], "unreadable": unreadable}
+            "symbols": list(zip(raws, appends or [None] * len(raws))), "unreadable": unreadable}
     return read_session.scan(world["db"], REGISTRY, body, actor=staff, staff_id=staff, allowed=allowed,
                              store=world["store"])
 
@@ -175,6 +177,48 @@ def test_unreadable_and_rejected_parts_are_counted_and_can_be_taken_again(world)
     assert world["store"]._scans[answer["scan_id"]].parts == []
     answer = scan(world, [first, second], scan_id=answer["scan_id"])
     assert len(answer["drafts"]) == 1
+
+
+def test_a_techo_split_by_qr_append_is_joined_in_order_and_never_read_in_part(world):
+    data = encode(example())
+    cut = len(data) // 2
+    parity = reduce(xor, data, 0)
+    head, tail = data[:cut], data[cut:]
+    # 先頭だけでは 1 冊として読まず、足りない片に数える
+    answer = scan(world, [head], appends=[(0, 2, parity)])
+    assert answer["drafts"] == [] and answer["missing"] == [1] and answer["unreadable"] == 0
+    # 同じ片の撮り直しは持ち直さない
+    answer = scan(world, [head], appends=[(0, 2, parity)], scan_id=answer["scan_id"])
+    assert answer["missing"] == [1] and len(world["store"]._scans[answer["scan_id"]].pieces) == 1
+    answer = scan(world, [tail], appends=[(1, 2, parity)], scan_id=answer["scan_id"])
+    assert answer["missing"] == [] and len(answer["drafts"]) == 1
+    assert answer["drafts"][0]["record"] == scan(world, [data])["drafts"][0]["record"]
+    # パリティの合わない組は読まずに数えて捨て、撮り直せる
+    answer = scan(world, [head, tail], appends=[(0, 2, parity ^ 1), (1, 2, parity ^ 1)])
+    assert answer["drafts"] == [] and answer["unreadable"] == 1
+    assert world["store"]._scans[answer["scan_id"]].pieces == []
+
+
+def test_a_complete_code_that_cannot_be_read_is_not_counted_again(world):
+    lines = example()
+    usage, extra = lines.index(oral_rp(1)[1]), lines.index("311,1,一包化,1")
+    lines[usage], lines[extra] = lines[extra], lines[usage]
+    answer = scan(world, [encode(lines)])
+    assert answer["unreadable"] == 1 and answer["drafts"] == []
+    assert world["store"]._scans[answer["scan_id"]].parts == []
+    answer = scan(world, [b"not a techo code"], scan_id=answer["scan_id"])
+    assert answer["unreadable"] == 0
+
+
+def test_expired_scans_and_reads_are_dropped_without_another_operation(world):
+    store = world["store"]
+    scan(world, [split(example(), 4)[0]])
+    done = scan(world, [encode(example())])
+    assert store._timer is not None and done["drafts"]
+    store._timer.cancel()
+    world["clock"].now += read_session.READ_SECONDS + 1
+    store._tick()
+    assert store._scans == {} and store._reads == {} and store._timer is None
 
 
 @pytest.mark.parametrize("change", ["staff", "patient", "scope", "token"])

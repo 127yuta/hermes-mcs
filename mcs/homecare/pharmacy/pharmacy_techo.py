@@ -163,14 +163,16 @@ def _split_fields(line, version):
     return number, fields
 
 
-def read_part(raw) -> Part:
+def read_part(raw, *, limit=MAX_PART_BYTES) -> Part:
     """1 つのコードのバイト列を、版と分割制御を確かめて 1 片にする。手帳の形式でなければ ``not_techo``。
+
+    QR の構造的連接でつないだバイト列（``pharmacy_jahis.assemble``）は、``limit`` に全体の上限を渡して読む。
 
     戻り値は ``Part``。理由の符号は ``not_techo``・``encoding``・``malformed``・``split``・``too_large``・
     ``unsupported_version``。"""
     if not is_techo(raw):
         raise TechoError("not_techo", rule="prefix")
-    lines = _text_lines(raw, MAX_PART_BYTES)
+    lines = _text_lines(raw, limit)
     version, output_class = _version(lines[0])
     split = None
     body = list(lines[1:])
@@ -204,20 +206,24 @@ def assemble(parts) -> dict:
 
     同じ片を撮り直しても数えない。同じ連番で中身が違う・分割数や版が食い違う組は ``rejected`` に数え、
     そろっていない組は足りない数を ``missing`` に返す。分けていない片はそのまま 1 件になる。
-    ``rejected_ids`` は拒んだ組のデータ固有 ID（撮り直す時に、その組の片を捨てるため）。"""
-    documents, groups, rejected = [], {}, set()
+    ``rejected_ids`` は拒んだ組のデータ固有 ID（撮り直す時に、その組の片を捨てるため）。組んだ全体が上限を超えた組も
+    拒む。``rejected_digests`` は上限を超えた分けていない片（QR の構造的連接でつないだもの）。"""
+    documents, groups, rejected, too_large = [], {}, set(), []
     for part in parts:
         if part.split is None:
-            document = _document(part.version, part.output_class, part.lines)
+            try:
+                document = _document(part.version, part.output_class, part.lines)
+            except TechoError:
+                too_large.append(part.digest)  # つないだ QR が全体の上限を超えた
+                continue
             if all(doc.digest != document.digest for doc in documents):
                 documents.append(document)
             continue
         data_id, total, seq = part.split
         group = groups.setdefault(data_id, {"head": (part.version, part.output_class, total), "parts": {}})
-        held = group["parts"].get(seq)
-        if group["head"] != (part.version, part.output_class, total) or (held and held.lines != part.lines):
+        # 同じ片の撮り直しは数えず、同じ連番で中身が違う・分割数や版が食い違う組は使わない（処方箋と同じ判定）。
+        if not jahis.add_part(group, (part.version, part.output_class, total), seq, part.lines):
             rejected.add(data_id)
-        group["parts"].setdefault(seq, part)
     missing = {}
     for data_id, group in groups.items():
         if data_id in rejected:
@@ -227,9 +233,13 @@ def assemble(parts) -> dict:
             missing[data_id] = total - len(group["parts"])
             continue
         # 3.2.9 (3) ②: どの片も先頭に版の行を持つ。組んだ本文には 1 回だけ置く。
-        lines = [line for seq in range(1, total + 1) for line in group["parts"][seq].lines]
-        documents.append(_document(version, output_class, lines))
-    return {"documents": documents, "missing": missing, "rejected": len(rejected), "rejected_ids": sorted(rejected)}
+        lines = [line for seq in range(1, total + 1) for line in group["parts"][seq]]
+        try:
+            documents.append(_document(version, output_class, lines))
+        except TechoError:
+            rejected.add(data_id)  # 組んだ全体が上限を超えた
+    return {"documents": documents, "missing": missing, "rejected": len(rejected) + len(too_large),
+            "rejected_ids": sorted(rejected), "rejected_digests": too_large}
 
 
 def _date(value):
