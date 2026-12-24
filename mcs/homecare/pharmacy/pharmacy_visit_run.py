@@ -168,7 +168,7 @@ def _finish(db, ctx, episode, run, values):
                                    expected_version=episode["version"], run=True, values=values)
     if run["receipt"]["state"] == "no":
         for key, version in db.execute("SELECT work_item_id,version FROM pharmacy_work_items WHERE episode_id=? "
-                                       "AND kind='entry' AND status='open'", (eid,)).fetchall():
+                                       "AND kind IN ('entry','delivery') AND status='open'", (eid,)).fetchall():
             episodes.transition_work_item_tx(db, ctx.registry, key, "cancelled", reason="処方箋の受け取りなし",
                                              expected_version=version, actor=ctx.actor)
     elif run["receipt"]["waiting"] and not db.execute(

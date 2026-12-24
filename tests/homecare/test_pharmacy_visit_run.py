@@ -92,7 +92,7 @@ def test_finish_without_departure_leaves_unobserved_times_empty(desk, kind):
     assert result["record"]["status"] == "done" and result["record"]["actual_start_time"] == "10:00"
     episode = result["run"]["episode"]
     assert episode["phase"] == "visit_finished" and episode["departed_at"] is episode["onsite_at"] is None
-    assert result["run"]["followup"][2]["state"] == "open"
+    assert result["run"]["followup"][2] == {"kind": "delivery", "state": "none", "ids": []}
     with pytest.raises(store.Conflict):
         write(w, saved, "finish", values={})
 
@@ -107,8 +107,9 @@ def test_block_resume_and_cancel_untouched_entry(desk):
     run = write(w, run, "save", receipt="no", accompany={"state": "no", "absence": "other"})["run"]
     assert run["missing"] == ["absence"]
     run = write(w, run, "save", accompany={"absence_note": "合成の理由"})["run"]
-    write(w, run, "finish", values={})
-    assert {i["kind"]: i["status"] for i in episodes.work_items(w.db)} == {"entry": "cancelled", "delivery": "open"}
+    finished = write(w, run, "finish", values={})["run"]
+    assert finished["followup"][2] == {"kind": "delivery", "state": "none", "ids": []}
+    assert {i["kind"]: i["status"] for i in episodes.work_items(w.db)} == {"entry": "cancelled", "delivery": "cancelled"}
     assert not w.db.execute("SELECT 1 FROM audit_events WHERE after_json LIKE '%合成の中断理由%'").fetchone()
 
 
@@ -124,6 +125,9 @@ def test_receipt_without_episode_and_rejected_no(desk):
     with pytest.raises(records.InvalidFields):
         write(w, run, "save", receipt="no")
     assert read(w, vid)["episode"] is None
+    run = write(w, run, "save", accompany={"state": "no", "absence": "no_house_call"})["run"]
+    finished = write(w, run, "finish", values={})["run"]
+    assert finished["followup"][2]["state"] == "open"
     assert set(start(w, "online")) == {"supported", "visit"}
 
 
