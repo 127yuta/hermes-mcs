@@ -271,6 +271,13 @@ def _run_installer(argv, **kwargs):
             continue
 
 
+def _terminal_command(args):
+    """Quote the printed arguments for both POSIX shells and fish."""
+    # shlex quotes any word with a backslash. In fish even a single-quoted
+    # backslash can escape its neighbour or the closing quote. Quote it outside.
+    return shlex.join(args).replace("\\", "'\\\\'")
+
+
 class _Parser(argparse.ArgumentParser):
     def format_usage(self):
         return super().format_usage().replace("usage: ", "使い方: ", 1)
@@ -302,8 +309,8 @@ def main(argv=None, source=None):
         print("参考: サンドボックスの環境変数があります（" + ", ".join(env["sandbox_hints"]) + "）")
     problems = local_problems(env)
     if problems:
-        command = shlex.join(["python3", os.path.join(source, "scripts", "install_local.py"),
-                              *(argv if argv is not None else sys.argv[1:])])
+        command = _terminal_command(["python3", os.path.join(source, "scripts", "install_local.py"),
+                                     *(argv if argv is not None else sys.argv[1:])])
         print("この環境はユーザーの Mac のローカル実行ではない可能性があるため、導入しません:", file=sys.stderr)
         for problem in problems:
             print(f"  - {problem}", file=sys.stderr)
@@ -315,9 +322,11 @@ def main(argv=None, source=None):
     except Unfinished as error:
         print(f"install_local: {error}", file=sys.stderr)
         print("導入先で確認だけを行うコマンド:" if read_only else "続きを行うコマンド:", file=sys.stderr)
-        # Keep relative Hermes paths, the fixed data root and read-only flags identical to the normal launch.
-        command = shlex.join(["sh", "./install.sh", *install_args])
-        print(f'  (cd {shlex.quote(error.dest)} && MCS_ROOT="$HOME/.mcs" {command})', file=sys.stderr)
+        # Run the directory change in sh even when the terminal uses fish.
+        # Only fixed text is shell code. Pass the checkout and flags as positional arguments.
+        resume = 'cd "$1" && shift && MCS_ROOT="$HOME/.mcs" exec sh ./install.sh "$@"'
+        command = _terminal_command(["sh", "-c", resume, "sh", error.dest, *install_args])
+        print(f"  {command}", file=sys.stderr)
         return 2
     except Refused as error:
         print(f"install_local: {error}", file=sys.stderr)
