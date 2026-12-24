@@ -1501,6 +1501,23 @@ def test_days_count_a_week_of_visits_by_status_in_one_read(db, monkeypatch):
     assert week == {"days": [
         {"date": "2026-11-30", **zero, "planned": 2, "cancelled": 1}, {"date": "2026-12-01", **zero, "done": 1},
         *({"date": f"2026-12-0{n}", **zero} for n in range(2, 6)), {"date": "2026-12-06", **zero, "planned": 1}]}
+    visits.create(db, REGISTRY, visit_values(row["patient_id"], visit_date="2026-11-30"), actor=me["staff_id"])
+    params = chat.hc._read_params("days", "from=2026-11-30&view=staff")
+    queries.clear()
+    db.set_trace_callback(queries.append)
+    try:
+        split = homecare_api.read(db, "days", params, registry=REGISTRY, mcs_patients=lambda: [])["days"]
+    finally:
+        db.set_trace_callback(None)
+    assert len([q for q in queries if q.lstrip().upper().startswith("SELECT")]) == 1
+    member = str(me["staff_id"])
+    assert split[0] == {"date": "2026-11-30", "planned": 3, "done": 0, "cancelled": 1,
+                        "by_staff": {member: {"planned": 2, "cancelled": 1}, "none": {"planned": 1}}}
+    assert split[1]["by_staff"] == {member: {"done": 1}}
+    assert split[2]["by_staff"] == {}
+    badge = homecare_api.read(db, "days", {**params, "view": "badge"}, registry=REGISTRY, mcs_patients=list)
+    assert badge["days"] == [{"date": "2026-11-30", "planned": 3, "done": 0, "cancelled": 1}]
+    assert visits.week(db, "9999-12-31", days=1) == [{"date": "9999-12-31", **zero}]
     for bad in ({}, {"from": "2026-02-30"}, {"from": "2026/11/30"}, {"from": ["2026-11-30"]},
                 {"from": "9999-12-30"}):  # a week running past the last representable day
         with pytest.raises(ValueError, match="bad_request"):
@@ -1524,6 +1541,8 @@ def test_week_counts_follow_the_patient_scope_including_an_empty_scope(db):
 
     assert first_day("home") == {"date": day, "planned": 2, "done": 1, "cancelled": 1}
     assert first_day("mine", actor=str(actor)) == {"date": day, "planned": 2, "done": 1, "cancelled": 0}
+    assert first_day("mine", actor=str(actor), view="staff")["by_staff"] == {str(actor): {"planned": 2, "done": 1}}
+    assert first_day("facility:1", view="staff")["by_staff"] == {}
     assert first_day("facility:1") == {"date": day, "planned": 0, "done": 0, "cancelled": 0}
     with pytest.raises(ValueError, match="actor_required"):
         first_day("mine")

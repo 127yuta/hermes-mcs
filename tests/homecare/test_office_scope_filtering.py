@@ -66,6 +66,11 @@ def test_days_overview_counts_only_in_scope_visits(world):
     assert days[TODAY]["planned"] == 1, "件数は範囲内の患者だけを数える"
     office = {row["date"]: row for row in _read(db, "days", {"from": TODAY}, None)["days"]}
     assert office[TODAY]["planned"] == 2
+    params = {"from": TODAY, "view": "staff"}
+    assert _read(db, "days", params, {11})["days"][0]["by_staff"] == {str(actor): {"planned": 1}}
+    assert _read(db, "days", params, {13})["days"][0]["by_staff"] == {}
+    assert _read(db, "days", params, None)["days"][0]["by_staff"] == {str(actor): {"planned": 2}}
+    assert _read(db, "days", {**params, "view": "badge"}, {11})["days"] == [days[TODAY]]
 
 
 def test_meetings_on_drop_out_of_scope_rows(world):

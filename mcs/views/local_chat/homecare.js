@@ -2377,6 +2377,9 @@ function installAccountMenu() {
 }
 // The counts are read once and again after a write, not on every redraw of the bar.
 let pendingBadges = null;
+function readVisitCounts(from, view) {
+  return api("hc/days", scopeParams({from, view}));
+}
 function navBadgesStale() {
   // A write can finish before the initial counts. Supersede those reads too.
   if (hc.navLoaded || pendingBadges) refreshNavBadges(true);
@@ -2420,7 +2423,14 @@ function refreshNavBadges(options = false) {
   }
   const tasks = [];
   if (followups) tasks.push(update("today", () => api("followups", scopeParams(todayPage ? {badge: "page", kinds: todayKind} : {badge: "counts"})), followupTotal));
-  tasks.push(update("visits", () => from && api("hc/days", scopeParams({from})), data => {
+  tasks.push(update("visits", async () => {
+    if (!from) return null;
+    // Let a week opened in the same turn claim this request before sending a single-day badge read.
+    await Promise.resolve();
+    if (!current()) return null;
+    pending.visitView ||= "badge";
+    return readVisitCounts(from, pending.visitView);
+  }, data => {
     const today = data.days?.[0];
     return Number.isInteger(today?.planned) && Number.isInteger(today.done) ? today.planned + today.done : null;
   }));

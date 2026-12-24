@@ -635,7 +635,9 @@ def _read_days(db, params, ctx):
     scope, actor = _ledger_scope(params)
     patients = links.compose_scope(links.in_scope_patient_ids(db, ctx.allowed),
                                    homecare_scope.visit_filter(db, scope, actor=actor))
-    return {"days": visits.week(db, params.get("from"), patients=patients)}
+    view = params.get("view")
+    return {"days": visits.week(db, params.get("from"), patients=patients,
+                                days=1 if view == "badge" else 7, by_staff=view == "staff")}
 
 
 def _read_sheet(db, params, ctx):

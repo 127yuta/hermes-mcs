@@ -3,6 +3,26 @@
 // The shared home-care shell owns session, permissions, scope and printing.
 
 // ---------- 訪問予定 ----------
+// Only a complete breakdown can turn an absent staff member into a zero.
+function validVisitWeek(rows, dates) {
+  if (!Array.isArray(rows) || rows.length !== dates.length ||
+      !dates.every((day, i) => day.date === rows[i]?.date)) return false;
+  if (rows.every(day => day.by_staff === undefined)) return true;
+  return rows.every(day => {
+    if (!day.by_staff || typeof day.by_staff !== "object" || Array.isArray(day.by_staff)) return false;
+    const totals = {planned: 0, done: 0, cancelled: 0};
+    for (const [id, counts] of Object.entries(day.by_staff)) {
+      if (id !== "none" && !/^[1-9]\d*$/.test(id) ||
+          !counts || typeof counts !== "object" || Array.isArray(counts)) return false;
+      for (const [status, n] of Object.entries(counts)) {
+        if (!Object.hasOwn(totals, status) || !Number.isSafeInteger(n) || n <= 0) return false;
+        totals[status] += n;
+      }
+    }
+    return Object.keys(totals).every(status => day[status] === totals[status]);
+  });
+}
+
 // Replacing the day or refreshing a saved visit must protect unrelated event and round drafts.
 function changeScheduleDay(date, options) {
   return leaveEditors(hc.page, () => showDay(typeof date === "function" ? date() : date, options));
@@ -42,8 +62,7 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
   body.append(loading);
   const dates = Array.from({length: 7}, (_, i) => ({date: shiftDay(from, i)}));
   const strip = weekStrip(date, dates, navigate, {loading: true, hasCancelled: range.hasCancelled});
-  const counting = el("p", "7日分の件数を読み込んでいます。", "sr-only", {role: "status"});
-  week.append(counting, strip);
+  week.append(strip);
   hcMain(nav, week, body);
   const target = focus ? nav.querySelector(`.${focus}`) : null;
   if (target && !target.disabled) target.focus();
@@ -58,17 +77,18 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
     const problem = week.querySelector(".read-problem"), retry = problem?.querySelector("button");
     const selected = strip.querySelector(".week-selected");
     const reader = trackEarlierPage(scroller(), retry || (comparing ? selected : week), body);
-    const shared = !retry && pendingBadges?.current() && from === pendingBadges.from && pendingBadges.visits;
-    const pending = range.pending ||= shared || api("hc/days", scopeParams({from}));
+    // A badge already sent for one day is never used as a whole week.
+    const shared = !retry && !range.pending && pendingBadges?.current() && from === pendingBadges.from &&
+      pendingBadges.visitView !== "badge" && pendingBadges.visits;
+    if (shared) pendingBadges.visitView = "staff";
+    const pending = range.pending ||= shared || readVisitCounts(from, "staff");
     const result = await pending.catch(() => null);
     if (range.pending === pending) range.pending = null;
     if (!current()) return;
-    const ok = Array.isArray(result?.days) && result.days.length === dates.length &&
-      dates.every((day, index) => day.date === result.days[index]?.date);
+    const ok = validVisitWeek(result?.days, dates);
     const reading = reader();
     const restore = !reading && week.contains(document.activeElement);
     if (!ok || restore) toggle.setAttribute("aria-expanded", "true");
-    counting.remove();
     if (ok) {
       range.hasCancelled = result.days.some(day => day.cancelled);
       strip.showCounts(result.days);
@@ -109,7 +129,7 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
         event.created_at === searchTarget.created) : [];
     const found = hits.length === 1 ? hits[0] : null;
     const fromToday = todayTarget?.current() && canFocusCareTarget() && todayTarget.date === date ? todayTarget : null;
-    board = dayBoard(date, data, rounds, meetingJump, {searchedEvent: found, fromToday, signal});
+    board = dayBoard(date, data, rounds, meetingJump, {searchedEvent: found, fromToday, signal, week: strip});
     board.querySelector(".day-visits").append(meetings);
     placeMeetings();
     body.replaceChildren(board);
@@ -177,8 +197,9 @@ function dayNav(date, navigate = next => changeScheduleDay(next)) {
 }
 function weekStrip(date, days, navigate, {loading = false, hasCancelled = false} = {}) {
   const strip = el("div", null, "week-strip", {role: "group", "aria-label": "全職員の訪問件数・7日間"}), today = siteToday();
+  const summary = el("div", null, "week-summary", {role: "status", "aria-atomic": "true"});
   const labels = el("span", null, "week-key", {"aria-hidden": "true"});
-  strip.append(labels);
+  strip.append(summary, labels);
   const buttons = days.map((day, index) => {
     const selected = day.date === date, when = dayOf(day.date), month = when.getUTCMonth() + 1;
     const button = el("button", null, "week-day" + (day.date === today ? " today" : "") + (selected ? " week-selected" : ""),
@@ -200,14 +221,22 @@ function weekStrip(date, days, navigate, {loading = false, hasCancelled = false}
   // Change only the count cells. Replacing a focused or pressed day would
   // drop a keyboard selection or turn a tap into a click on the row below.
   const cells = days.map(() => []);
-  strip.showCounts = (rows, busy = false) => {
+  let rows = days, busy = loading, who = "all", name = "全員";
+  const draw = () => {
+    const detailed = who !== "all" && rows[0]?.by_staff != null;
+    const owner = detailed ? (who === "none" ? "担当未定" : name) : "全員";
+    const caption = owner + "の訪問件数・7日間";
+    strip.setAttribute("aria-label", caption);
     const counts = [["planned", "予定"], ["done", "実施"]];
     if (busy ? hasCancelled : rows.some(day => day.cancelled)) counts.push(["cancelled", "中止"]);
-    labels.replaceChildren(el("span", "全員"), ...counts.map(([, word]) => el("span", word)));
+    const keyLabel = detailed ? (who === "none" ? "未定" : who === hc.actor ? "自分" : "担当") : "全員";
+    labels.replaceChildren(el("span", keyLabel), ...counts.map(([, word]) => el("span", word)));
+    const sums = counts.map(() => 0);
     rows.forEach((day, index) => {
       const button = buttons[index], totals = [];
       for (const [i, [key, label]] of counts.entries()) {
-        const value = day[key], cell = cells[index][i] ||= el("span");
+        const value = detailed ? (day.by_staff[who]?.[key] ?? 0) : day[key], cell = cells[index][i] ||= el("span");
+        sums[i] += Number.isSafeInteger(value) ? value : NaN;
         cell.textContent = busy ? "…" : String(value ?? "—");
         cell.className = value ? `week-${key}` : "week-zero";
         if (!cell.parentNode) button.append(cell);
@@ -215,11 +244,20 @@ function weekStrip(date, days, navigate, {loading = false, hasCancelled = false}
       }
       cells[index][counts.length]?.remove();
       const when = longDay(day.date) + (day.date === today ? "（今日）" : "");
-      button.setAttribute("aria-label", `${when} ${busy ? "件数を読込中" : totals.join(" ")}`);
+      button.setAttribute("aria-label", `${when} ${owner} ${busy ? "件数を読込中" : totals.join(" ")}`);
     });
+    if (busy) summary.textContent = "7日分の件数を読み込んでいます。";
+    else if (!sums.every(Number.isSafeInteger)) summary.textContent = "7日分の件数は未取得です。";
+    else summary.replaceChildren(el("strong", owner + "の7日間"),
+      ...counts.map(([key, word], i) => el("span", word + " " + sums[i] + "件", "week-" + key)));
     strip.setAttribute("aria-busy", String(busy));
   };
-  strip.showCounts(days, loading);
+  strip.showCounts = records => {rows = records; busy = false; draw();};
+  strip.pickStaff = (key, label) => {
+    who = key; name = label;
+    if (!busy) draw();
+  };
+  draw();
   return strip;
 }
 function visitReviewList(rows, label) {
@@ -1150,7 +1188,7 @@ function dayRoundsMatch(date, visits, rounds) {
   return remaining.size === 0;
 }
 
-function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, fromToday, signal} = {}) {
+function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, fromToday, signal, week} = {}) {
   if (data) data = {...data, items: scopedRows(data.items, "patient")};
   if (roundsData) roundsData = {...roundsData, items: (roundsData.items || []).filter(roundInScope)};
   const board = el("div", null, "day-board"), list = el("section", null, "day-visits");
@@ -1354,6 +1392,7 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, fromToday
   // The output and the uncollected list follow the staff filter. Meetings arriving later leave them as the reader set them.
   const draw = () => {
     markStaff();
+    week?.pickStaff(who, staff.get(who) || "全員");
     output.pick(who, staff.get(who) || "全員", shownVisits());
     outstanding?.pick(who, staff.get(who) || "全員");
     drawEntries();

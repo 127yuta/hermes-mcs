@@ -1541,6 +1541,53 @@ async function checkDayScheduleAndOutput() {
     sandbox.AbortController = controller;
     sandbox.api = scheduleApi;
   }
+  // A delayed week must follow the current staff tab, with no new reads or replaced date buttons.
+  try {
+    run('hc.dayStaff = {actor: hc.actor, key: "all"}');
+    let finish, requests = 0;
+    const waited = new Promise(resolve => {finish = resolve;});
+    const rows = Array.from({length: 7}, (_, i) => ({date: "2026-06-" + (16 + i),
+      planned: 0, done: 0, cancelled: 0, by_staff: {}}));
+    Object.assign(rows[0], {planned: 2, done: 1, by_staff: {1: {planned: 1}, 2: {done: 1}, none: {planned: 1}}});
+    Object.assign(rows[1], {planned: 3, cancelled: 1, by_staff: {2: {planned: 3, cancelled: 1}}});
+    sandbox.api = async (kind, params) => {
+      if (kind === "hc/days") {
+        assert.equal(params.view, "staff");
+        requests++; await waited; return {days: rows};
+      }
+      if (kind === "hc/schedule") return {visits: [visit(1, "11:00", null),
+        {...visit(2, "09:00", null), staff_id: 2, staff_name: "合成 二", status: "done"},
+        {...visit(3, null, null), staff_id: null, staff_name: null}], events: []};
+      return scheduleApi(kind);
+    };
+    const shown = run('showDay("2026-06-16")');
+    await settle();
+    const summary = page().querySelector(".week-summary"), dates = page().querySelectorAll(".week-day");
+    const tabs = page().querySelector(".day-staff").querySelectorAll("button");
+    const selectTab = name => tabs.find(item => item.textContent === name).onclick();
+    await selectTab("合成 二");
+    finish(); await shown;
+    assert.match(content(summary), /合成 二の7日間.*予定 3件.*実施 1件.*中止 1件/s);
+    assert.match(dates[0].getAttribute("aria-label"), /合成 二 予定0件 実施1件/);
+    await selectTab("未定");
+    assert.match(content(summary), /担当未定の7日間.*予定 1件/s);
+    await selectTab("合成 一");
+    assert.match(dates[1].getAttribute("aria-label"), /合成 一 予定0件 実施0件 中止0件/);
+    await selectTab("全員");
+    assert.match(content(summary), /全員の7日間.*予定 5件.*実施 1件.*中止 1件/s);
+    assert.equal(requests, 1);
+    assert.equal(page().querySelectorAll(".week-day")[1], dates[1]);
+    for (const broken of [null, {}, {1: {planned: -1}}, {1: {planned: 2, done: 1, cancelled: 0.5}}]) {
+      rows[0].by_staff = broken;
+      await run('showDay("2026-06-16")');
+      const panel = page().querySelector(".day-week-content");
+      assert.match(content(panel), /7日分の件数を読み込めませんでした/);
+      assert.match(panel.querySelector(".week-day").getAttribute("aria-label"), /予定未取得/);
+      assert.equal(panel.querySelectorAll(".week-day").length, 7);
+    }
+  } finally {
+    sandbox.api = scheduleApi;
+  }
   // The order is checked across everyone: the operator chose 全員 (by default the filter starts on the operator).
   run('hc.dayStaff = {actor: hc.actor, key: "all"}');
   await run('showDay("2026-06-16")');

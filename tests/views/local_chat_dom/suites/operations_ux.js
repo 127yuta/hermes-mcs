@@ -835,7 +835,7 @@ async function checkNavBadgesAndPatientView() {
       return new Promise(resolve => finishes.push(n => resolve({items: [], counts: {signal: n}, not_counted: []})));
     }
     if (kind === "hc/days") {
-      weekReads.push(params.from);
+      weekReads.push([params.from, params.view]);
       return {days: [{date: params.from, planned: 2, done: 1}]};
     }
     return {items: []};
@@ -845,6 +845,7 @@ async function checkNavBadgesAndPatientView() {
   const week = run("showDay(siteToday())");
   await week;
   assert.equal(weekReads.length, 1, "today's visits join the pending week summary");
+  assert.deepEqual(weekReads[0], [run("siteToday()"), "staff"]);
   assert.equal(run("hc.navCounts.visits"), 3, "today's follow-ups are still pending");
   run("renderScreenNav()");
   assert.equal(finishes.length, 1, "the unfiltered landing screen shares the first page with its badge");
@@ -857,6 +858,26 @@ async function checkNavBadgesAndPatientView() {
   finishes[0](2); await Promise.all([initial, view]);
   assert.equal(run("hc.navCounts.today"), 9, "late first load cannot overwrite a newer count");
   assert.equal(run("pendingBadges"), null);
+  assert.deepEqual(weekReads.slice(1), [[run("siteToday()"), "badge"]], "badge-only refreshes read a single day");
+  // A request already sent for a badge cannot serve as the seven-day table.
+  const sent = [];
+  let completeBadge;
+  sandbox.api = async (kind, params) => {
+    if (kind === "hc/schedule") return {visits: [], events: []};
+    if (kind !== "hc/days") return {items: []};
+    sent.push(params.view);
+    if (params.view === "badge") return new Promise(resolve => {completeBadge = resolve;});
+    return {days: Array.from({length: 7}, (_, i) => ({date: run("shiftDay")(params.from, i),
+      planned: 0, done: 0, cancelled: 0, by_staff: {}}))};
+  };
+  const badgeOnly = run("refreshNavBadges({force: true, followups: false})");
+  await tick();
+  const table = run("showDay(siteToday())");
+  completeBadge({days: [{date: run("siteToday()"), planned: 2, done: 1}]});
+  await Promise.all([badgeOnly, table]);
+  assert.deepEqual(sent, ["badge", "staff"]);
+  assert.equal(run("hc.navCounts.visits"), 3);
+  assert.match(content(document.getElementById("panel-view").querySelector(".week-summary")), /予定 0件/);
   const requests = [];
   sandbox.api = async (kind, params) => {
     if (kind !== "followups") return {items: [], days: []};
