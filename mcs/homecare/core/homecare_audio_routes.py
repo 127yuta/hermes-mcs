@@ -45,6 +45,7 @@ def _after_withdrawal(db, deleted):
 def write_consent_record(db, body, op, ctx):
     actor = body.get("actor")
     with transaction(db):
+        audio.check_tx(db, ctx.registry)
         row, previous = consent.record_tx(db, _id(body.get("patient")), body.get("values"),
                                           expected_version=body.get("expected_version"), actor=actor,
                                           allowed=ctx.allowed)
@@ -55,6 +56,7 @@ def write_consent_record(db, body, op, ctx):
 def write_consent_revoke(db, body, op, ctx):
     actor = body.get("actor")
     with transaction(db):
+        audio.check_tx(db, ctx.registry)
         row, previous = consent.revoke_tx(db, _id(body.get("patient")), revoked_on=body.get("revoked_on"),
                                           expected_version=body.get("expected_version"), actor=actor,
                                           allowed=ctx.allowed)
@@ -96,6 +98,7 @@ def write_refuse(db, body, op, ctx):
     actor = body.get("actor")
     with transaction(db):
         visit_id = _visit_id(db, body, ctx)
+        audio.check_tx(db, ctx.registry)
         audio.refuse_tx(db, visit_id, actor=actor)
         deleted = retention.discard_tx(db, reason="refused", visit_id=visit_id, actor=actor)
     return {"visit_id": visit_id, "refused": True, **_after_withdrawal(db, deleted)}

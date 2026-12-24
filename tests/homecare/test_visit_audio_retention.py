@@ -225,6 +225,18 @@ def test_a_revocation_whose_file_cannot_be_removed_says_it_is_still_waiting(worl
     assert (answer["deleted_segments"], answer["pending_segments"]) == (1, 1)
 
 
+def test_a_file_the_intake_would_refuse_is_never_cut(world):
+    db, actor, patient, _ = world
+    audio_id = recorded(db, actor, new_visit(db, actor, patient), now=time.time())
+    [name] = files(db)
+    path = audio.root_for(db) / name
+    os.unlink(path)
+    path.write_bytes(b"\x09" * 64000)
+    os.chmod(path, 0o644)
+    retention.purge(db)
+    assert path.stat().st_size == 64000 and row(db, audio_id)["state"] == "sealed"
+
+
 def test_a_tail_no_piece_was_counted_for_is_cut_to_the_confirmed_length(world):
     db, actor, patient, _ = world
     audio_id = recorded(db, actor, new_visit(db, actor, patient), now=time.time())
@@ -236,29 +248,90 @@ def test_a_tail_no_piece_was_counted_for_is_cut_to_the_confirmed_length(world):
     assert row(db, audio_id)["state"] == "sealed"
 
 
-def test_a_ledger_put_back_by_hand_turns_recording_off_until_a_person_turns_it_on(world):
+def whole(db, audio_id):
+    return db.execute("SELECT * FROM visit_audio WHERE audio_id=?", (audio_id,)).fetchone()
+
+
+def turn_on(db, actor):
+    """A person turns recording on in the settings, after the hold (later than the mark was written)."""
+    db.execute("UPDATE homecare_settings SET value_json='true',updated_by=?,updated_at=? "
+               "WHERE key='core.audio.recording_enabled'", (actor, time.time() + 5))
+
+
+def setting(db):
+    return db.execute("SELECT value_json FROM homecare_settings WHERE key='core.audio.recording_enabled'").fetchone()[0]
+
+
+@pytest.mark.parametrize("ahead", [1, 2])
+def test_a_ledger_put_back_by_hand_holds_recording_and_listening_until_a_person_turns_it_on(world, ahead):
     db, actor, patient, _ = world
     visit = new_visit(db, actor, patient)
+    audio_id = recorded(db, actor, visit, now=time.time())
     assert audio.recording_enabled(db) and not audio.restored(db)
+    assert audio.playable(db, whole(db, audio_id))
     # The folder saw a newer ledger (more consent rows) than this one: an older copy was put in its place.
-    (audio.root_for(db) / ".ledger-mark").write_text(str(audio.ledger_mark(db) + 2))
+    (audio.root_for(db) / ".ledger-mark").write_text(str(audio.ledger_mark(db) + ahead))
     assert audio.restored(db) and not audio.recording_enabled(db)
     assert audio.status(db, visit)["blocked"] == "disabled"
-    # A consent recorded before the periodic purge ran must not hide that the ledger went back.
+    assert not audio.playable(db, whole(db, audio_id))  # the older ledger's consent is not trusted for listening
+    # A consent recorded before the periodic purge ran is written, but cannot make the counts look even again.
     another = records.create(db, "patient", {"name": "合成 次郎", "phone": "0"}, actor=actor,
                              registry=REGISTRY)["patient_id"]
     agree(db, actor, another)
-    assert audio.restored(db) and not audio.recording_enabled(db)
-    assert retention.purge(db)["restored"] is True
-    assert db.execute("SELECT value_json FROM homecare_settings WHERE key='core.audio.recording_enabled'"
-                      ).fetchone()[0] == "false"
-    change = db.execute("SELECT actor_staff_id,system_code,after_json FROM audit_events WHERE kind='settings.update'"
-                        ).fetchone()
+    assert db.execute("SELECT count(*) FROM audio_consents WHERE patient_id=?", (another,)).fetchone()[0] == 1
+    assert audio.restored(db) and setting(db) == "false"
+    change = db.execute("SELECT actor_staff_id,system_code FROM audit_events WHERE kind='settings.update'").fetchone()
     assert (change["actor_staff_id"], change["system_code"]) == (None, "core.audio_retention")
-    # The folder learned this ledger; recording stays off until the setting is turned on again.
-    assert not audio.restored(db) and not audio.recording_enabled(db)
+    # The hold outlives the purge and more consents; only a person turning recording on lifts it.
+    retention.purge(db)
+    agree(db, actor, another, expected=1)
+    assert audio.restored(db) and not audio.recording_enabled(db)
     db.execute("UPDATE homecare_settings SET value_json='true' WHERE key='core.audio.recording_enabled'")
-    assert audio.recording_enabled(db)
+    assert audio.restored(db), "the system's own value is not a person's decision"
+    turn_on(db, actor)
+    assert not audio.restored(db) and audio.recording_enabled(db) and audio.playable(db, whole(db, audio_id))
+    retention.purge(db)
+    assert (audio.root_for(db) / ".ledger-mark").read_text() == str(audio.ledger_mark(db))
+
+
+def test_a_ledger_with_consents_but_no_mark_is_held(world):
+    """The ledger was put on another Mac (or the folder went away): its consents are not trusted as they are."""
+    db, actor, patient, _ = world
+    visit = new_visit(db, actor, patient)
+    os.unlink(audio.root_for(db) / ".ledger-mark")
+    assert retention.purge(db)["restored"] is True
+    assert audio.restored(db) and setting(db) == "false"
+    with pytest.raises(ValueError, match="module_disabled"):
+        with transaction(db):
+            begin(db, actor, visit, time.time())
+
+
+def test_a_start_on_a_ledger_put_back_is_refused_and_the_hold_is_kept(world):
+    db, actor, patient, _ = world
+    visit = new_visit(db, actor, patient)
+    (audio.root_for(db) / ".ledger-mark").write_text(str(audio.ledger_mark(db) + 1))
+    with pytest.raises(ValueError, match="module_disabled"):
+        with transaction(db):
+            audio.start_tx(db, visit, actor=actor, actor_context={**CONTEXT, "staff_id": actor},
+                           expected_version=1, consent_id=1)
+    # The refused start rolled back, but the folder keeps the hold: adding a row cannot even the counts.
+    agree(db, actor, records.create(db, "patient", {"name": "合成 次郎", "phone": "0"}, actor=actor,
+                                    registry=REGISTRY)["patient_id"])
+    assert audio.restored(db)
+
+
+def test_a_link_in_place_of_the_audio_folder_stops_recording_but_not_the_consent(world):
+    db, actor, patient, tmp_path = world
+    visit = new_visit(db, actor, patient)
+    root = audio.root_for(db)
+    moved = tmp_path / "moved"
+    root.rename(moved)
+    root.symlink_to(moved, target_is_directory=True)
+    assert audio.restored(db) and audio.status(db, visit)["blocked"] == "disabled"
+    another = records.create(db, "patient", {"name": "合成 次郎", "phone": "0"}, actor=actor,
+                             registry=REGISTRY)["patient_id"]
+    agree(db, actor, another)
+    assert db.execute("SELECT count(*) FROM audio_consents WHERE patient_id=?", (another,)).fetchone()[0] == 1
 
 
 def test_an_update_rollback_keeps_what_was_taken_back_since_and_turns_recording_off(world, tmp_path):
@@ -288,8 +361,11 @@ def test_an_update_rollback_keeps_what_was_taken_back_since_and_turns_recording_
     assert db.execute("SELECT count(*) FROM visit_audio_refusals WHERE visit_id=?", (refused_visit,)).fetchone()[0] == 1
     assert {row(db, kept)["deleted_reason"], row(db, refused)["deleted_reason"]} <= {"revoked", "refused"}
     assert row(db, kept)["state"] == row(db, refused)["state"] == "deleted"
-    assert db.execute("SELECT value_json FROM homecare_settings WHERE key='core.audio.recording_enabled'"
-                      ).fetchone()[0] == "false"
+    assert setting(db) == "false"
+    # The ledger put back stays held after the next consent, until a person turns recording on.
+    agree(db, actor, records.create(db, "patient", {"name": "合成 次郎", "phone": "0"}, actor=actor,
+                                    registry=REGISTRY)["patient_id"])
+    assert audio.restored(db)
 
 
 def test_deletion_runs_with_recording_switched_off(world):

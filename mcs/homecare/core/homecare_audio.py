@@ -69,50 +69,85 @@ def ledger_mark(db):
                       ).fetchone()[0]
 
 
-def _saved_mark(db):
+def _mark_state(db):
+    """The mark as the audio folder holds it: ``("none", None)`` (no folder or no mark), ``("count", n)``, or
+    ``("held", since)`` when recording was stopped because the ledger went back (or the mark cannot be read). A folder
+    that cannot be opened safely (a link in its place) raises OSError."""
     try:
         directory = os.open(root_for(db), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except FileNotFoundError:
-        return None
+        return "none", None
     try:
         fd = os.open(_MARK, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
     except FileNotFoundError:
-        return None
+        return "none", None
     finally:
         os.close(directory)
     with os.fdopen(fd, "rb") as handle:
+        since = os.fstat(handle.fileno()).st_mtime
         text = handle.read(32).decode("ascii", "replace").strip()
-    # A mark that cannot be read counts as a ledger put back: recording stays off until a person turns it on.
-    return int(text) if text.isdigit() else float("inf")
+    return ("count", int(text)) if text.isdigit() else ("held", since)
+
+
+def _released(db, since):
+    """A person turned recording on in the settings after it was held: they have looked at the consents."""
+    row = db.execute("SELECT value_json,updated_by,updated_at FROM homecare_settings WHERE key=?",
+                     (ENABLED_KEY,)).fetchone()
+    return row is not None and row["value_json"] == "true" and row["updated_by"] is not None and row["updated_at"] > since
 
 
 def restored(db):
-    """Whether this ledger is older than the one the audio folder last saw. No folder or no mark: nothing to compare
-    (a new install, or recording was never used), so not restored."""
-    saved = _saved_mark(db)
-    return saved is not None and saved > ledger_mark(db)
-
-
-def save_mark(db):
-    """Write the ledger's mark into the audio folder, after the transaction that changed it closed. A failure is left
-    for the next consent, refusal or the periodic purge; it never stops the write that called it.
-
-    A ledger put back keeps the higher mark until its recording is switched off (the purge does that): a consent
-    recorded in between must not hide that the ledger went back, which would let the older consents count again."""
+    """Whether recording and listening stop because this ledger went back to an earlier state. Once seen, it stays
+    so (the folder keeps a held mark) until a person turns recording on again; a consent recorded in between cannot
+    hide it. The text kept stays readable. A folder that cannot be read safely stops recording too, nothing else."""
     try:
-        if _switched_on(db) and restored(db):
-            return
-        mark = ledger_mark(db)
-        if not mark and _saved_mark(db) is None:
-            return  # nobody has agreed or refused yet: an office that never used recording gets no audio folder
+        kind, value = _mark_state(db)
+    except OSError:
+        return True
+    if kind == "held":
+        return not _released(db, value)
+    return kind == "count" and value > ledger_mark(db)
+
+
+def _put_back(db):
+    """``restored``, or consents and refusals in a ledger whose folder has no mark (the ledger was put on another Mac,
+    or the folder went away). Asked before a consent, a refusal or a start is written, and by the periodic purge."""
+    try:
+        kind, _value = _mark_state(db)
+    except OSError:
+        return True
+    return ledger_mark(db) > 0 if kind == "none" else restored(db)
+
+
+def hold(db, registry, *, reason):
+    """Stop recording because the ledger went back: the folder keeps a held mark until a person turns recording on
+    again, and inside a transaction the setting is turned off as the system. Writing the mark may fail (the folder
+    cannot be used); recording is off either way, and the write that asked goes on. Without ``registry`` (a start,
+    which is refused and rolled back anyway) only the mark is written."""
+    if db.in_transaction and registry is not None:
+        disable_tx(db, registry, reason=reason)
+    try:
         directory = open_root(db, create=True)
     except OSError:
         return
+    _write_mark(directory, "restored")
+
+
+def check_tx(db, registry):
+    """Before a consent, a refusal or a start is written in this transaction: a ledger that went back is held first,
+    so the row about to be added cannot make the counts look even again. Whether it was."""
+    if not _put_back(db):
+        return False
+    hold(db, registry, reason="台帳が前の状態に戻ったため。同意の記録を確かめてから有効にしてください")
+    return True
+
+
+def _write_mark(directory, text):
     temporary = f"{_MARK}.{secrets.token_hex(8)}"
     try:
         fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
         with os.fdopen(fd, "wb") as handle:
-            handle.write(str(mark).encode("ascii"))
+            handle.write(text.encode("ascii"))
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary, _MARK, src_dir_fd=directory, dst_dir_fd=directory)
@@ -123,6 +158,23 @@ def save_mark(db):
             pass
     finally:
         os.close(directory)
+
+
+def save_mark(db):
+    """Write the ledger's mark into the audio folder, after the transaction that changed it closed. A failure never
+    stops the write that called it. A later write fixes a stale count, but when no mark was ever written the next
+    check reads the ledger as moved and holds recording (``_put_back``): failing safe, a person turns it on again.
+    A held mark stays until then (``restored``)."""
+    try:
+        if restored(db):
+            return
+        mark = ledger_mark(db)
+        if not mark and _mark_state(db)[0] == "none":
+            return  # nobody has agreed or refused yet: an office that never used recording gets no audio folder
+        directory = open_root(db, create=True)
+    except OSError:
+        return
+    _write_mark(directory, str(mark))
 
 
 def disable_tx(db, registry, *, reason):
@@ -301,6 +353,8 @@ def playable(db, row, *, now=None):
         return False
     if row["delete_after"] <= now or row["samples"] <= 0 or refused(db, row["visit_id"]):
         return False
+    if restored(db):
+        return False  # an older ledger's consent is not trusted until a person has looked at the consents
     holder = consent.recording_consent(db, row["patient_id"])
     return holder is not None and holder["consent_id"] == row["consent_id"]
 
@@ -389,6 +443,7 @@ def start_tx(db, visit_id, *, actor, actor_context, expected_version, consent_id
     require_actor(db, actor)
     tag = _require_session(db, actor_context, actor)
     visit = _visit(db, visit_id)
+    check_tx(db, None)
     reason = blocker(db, visit, starting=True)
     if reason == "disabled":
         raise ValueError("module_disabled")
@@ -398,9 +453,14 @@ def start_tx(db, visit_id, *, actor, actor_context, expected_version, consent_id
     if (type(expected_version) is not int or expected_version != visit["version"]
             or type(consent_id) is not int or consent_id != holder["consent_id"]):
         raise Conflict("version_conflict")
-    close_idle(db, visit_id, now)
+    close_idle(db, None, now)
     if db.execute("SELECT 1 FROM visit_audio WHERE visit_id=? AND state='recording'", (visit_id,)).fetchone():
         raise Conflict("audio_not_allowed")  # another device is recording this visit right now
+    # One sign-in (one device) records one visit at a time. The other recording is never cut here: it ends when it
+    # is stopped, or after IDLE_SECONDS without a piece (close_idle above).
+    if db.execute("SELECT 1 FROM visit_audio WHERE session_tag=? AND state='recording' AND visit_id<>?",
+                  (tag, visit_id)).fetchone():
+        raise Conflict("audio_busy")
     if _visit_samples(db, visit_id) >= VISIT_MAX_SAMPLES:
         raise Conflict("audio_too_long")
     floor = _floor(db)

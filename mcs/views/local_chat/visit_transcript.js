@@ -22,10 +22,8 @@ const TRANSCRIPT_GAP = "この録音には届いていない区間がありま�
 // Why the sound is gone is never told apart: a period that ran out and a withdrawn consent read the same.
 const TRANSCRIPT_GONE = "音声は保存期間が過ぎたか取り消されたため聞けません。";
 const TRANSCRIPT_CHANGED = "会話の文字が新しくなりました。読み直してください。";
-const TRANSCRIPT_LISTEN = {
-  auth_required: "この端末のサインインでは音声を聞けません。職員認証でサインインした端末から聞いてください。",
-  actor_required: "この職員では音声を聞けません。職員の登録を確かめてください。",
-};
+// The text and the sound are for a signed-in staff member's device (owner, 2026-12-24).
+const TRANSCRIPT_SIGN_IN = "会話の文字と音声は、職員認証でサインインした端末で見られます。";
 const TRANSCRIPT_MARK = {drug: "薬", number: "数", date: "日付"};
 const transcriptTime = sample => audioClock(Math.max(0, Math.floor(sample / AUDIO_RATE)));
 
@@ -119,7 +117,6 @@ function visitTranscript(visit, patient) {
   box.append(head, message, list);
   let generation = 0;
   let loaded = null; // Promise of the drawn recordings: [{row, items, next, rows: Map(n → li), marks}]
-  let blocked = null;
 
   // The visit names its patient; the patient object may be only what the screen had at hand.
   const params = extra => ({patient: visit.patient_id, visit: visit.visit_id, ...extra});
@@ -128,20 +125,27 @@ function visitTranscript(visit, patient) {
   async function reload() {
     const turn = ++generation;
     loaded = (async () => {
-      let data;
+      let data, refused = null;
       try {
         data = await api("hc/transcript", params());
-      } catch {
-        data = null;
+      } catch (error) {
+        data = null; refused = error?.code;
       }
       if (turn !== generation) return null;
+      if (refused === "auth_required" || refused === "actor_required") {
+        // This visit has a recording, but this device may not see it: one line says where it can be seen.
+        list.replaceChildren();
+        head.replaceChildren(el("h4", "会話の文字"));
+        say(TRANSCRIPT_SIGN_IN);
+        box.hidden = false;
+        return null;
+      }
       if (!Array.isArray(data?.recordings)) {
         // A failed read keeps what is on screen; a first read that fails shows nothing.
         if (!list.children.length) box.hidden = true;
         return null;
       }
       if (transcriptPlayer.owner && box.contains(transcriptPlayer.owner)) transcriptPlayer.stop();
-      blocked = data.listen_blocked;
       const drawn = data.recordings.map(row => ({row, items: [], next: null, rows: new Map(), marks: null}));
       list.replaceChildren(...drawn.map(drawRecording));
       box.hidden = !drawn.length;
@@ -168,7 +172,6 @@ function visitTranscript(visit, patient) {
       el("button", row.state === "unprocessed" ? "文字にする" : "もう一度文字にする", "button", {type: "button", onclick: event => retry(row, event.currentTarget)})));
     if (row.state === "ready") {
       if (!row.playable) section.append(el("p", TRANSCRIPT_GONE, "state-note"));
-      else if (blocked) section.append(el("p", TRANSCRIPT_LISTEN[blocked] || TRANSCRIPT_LISTEN.auth_required, "state-note"));
       item.legend = el("p", "波線の語は処方と辞書に見つからない語です。", "hc-quiet", {hidden: true});
       item.ol = el("ol", null, "transcript-segments");
       section.append(item.legend, item.ol);
@@ -223,7 +226,7 @@ function visitTranscript(visit, patient) {
     const li = el("li", null, "transcript-segment", {tabIndex: -1});
     li.dataset.n = String(segment.n);
     li.append(el("span", transcriptTime(segment.start_sample), "transcript-time"), transcriptText(segment.text, ranges));
-    if (item.row.playable && !blocked) {
+    if (item.row.playable) {
       const play = el("button", `${transcriptTime(segment.start_sample)} から聞く`, "text-button transcript-play", {type: "button"});
       play.onclick = () => listen(item, segment, play);
       li.append(play);
@@ -246,18 +249,20 @@ function visitTranscript(visit, patient) {
       if (play.isConnected) play.textContent = label;
     }});
     // Leaving the screen, opening another patient or another visit row removes this list; the sound stops with it.
-    transcriptPlayer.watch = setInterval(() => {if (!play.isConnected || !box.isConnected) transcriptPlayer.stop();}, 1000);
+    // Closing the visit row or the visit run only hides it: the same rule as recording (audioShown) stops the sound.
+    transcriptPlayer.watch = setInterval(() => {if (!audioShown(play)) transcriptPlayer.stop();}, 1000);
     document.addEventListener("visibilitychange", transcriptAway);
     globalThis.addEventListener?.("pagehide", transcriptAway);
     play.textContent = "止める";
     const fetchClip = offset => api("hc/audio-clip", params({audio: item.row.audio_id, version: item.row.version,
       segment: segment.n, offset}), {signal: controller.signal});
     try {
-      await context.resume?.();
+      await audioWithin(Promise.resolve(context.resume?.()));
       let at = 0, pending = fetchClip(0);
       for (;;) {
         const clip = await pending;
-        if (turn !== transcriptPlayer.turn || !box.isConnected) return;
+        if (turn !== transcriptPlayer.turn) return;
+        if (!audioShown(play)) return transcriptPlayer.stop();
         const samples = transcriptSamples(clip.pcm);
         const buffer = context.createBuffer(1, samples.length, clip.sample_rate);
         buffer.getChannelData(0).set(samples);
@@ -274,7 +279,8 @@ function visitTranscript(visit, patient) {
         }
         // The next 10 seconds are asked for shortly before these end, so at most two are held at once.
         await transcriptWait((at - context.currentTime - 2) * 1000);
-        if (turn !== transcriptPlayer.turn || !box.isConnected) return;
+        if (turn !== transcriptPlayer.turn) return;
+        if (!audioShown(play)) return transcriptPlayer.stop();
         pending = fetchClip(clip.next_offset);
       }
     } catch (error) {
@@ -300,24 +306,33 @@ function visitTranscript(visit, patient) {
     message.focus({preventScroll: true});
   }
 
-  // Opens one statement: ref is {audio_id, version, segment, start, end}. False when it is not there any more.
+  // Opens one statement: ref is {audio_id, version, segment, start, end}; without a position the whole statement is
+  // marked. False when it is not there any more. Only the latest ref draws and moves the focus: one that was still
+  // being read when a newer came is dropped.
+  let opening = 0;
   async function open(ref) {
+    const turn = ++opening;
     const back = document.activeElement;
     const drawn = await (loaded || reload());
+    // Not read (no sign-in, or the read failed): what the list says stays as it is.
+    if (turn !== opening || !drawn) return false;
     const item = drawn?.find(entry => entry.row.audio_id === ref.audio_id);
     if (!item || item.row.state !== "ready" || item.row.version !== ref.version) {
       say(TRANSCRIPT_CHANGED);
       return false;
     }
     while (!item.items.some(segment => segment.n === ref.segment) && item.next != null && item.next < ref.segment) {
-      if (!await more(item)) return false;
+      if (!await more(item) || turn !== opening) return false;
     }
+    if (turn !== opening) return false;
     const segment = item.items.find(entry => entry.n === ref.segment);
     if (!segment) {
       say(TRANSCRIPT_CHANGED);
       return false;
     }
-    const li = drawSegment(item, segment, {start: ref.start, end: ref.end});
+    const placed = Number.isInteger(ref.start) && Number.isInteger(ref.end) && ref.end > ref.start;
+    const li = drawSegment(item, segment, placed ? {start: ref.start, end: ref.end}
+      : {start: 0, end: Array.from(segment.text).length});
     if (back && back !== document.body) {
       li.append(el("button", "欄に戻る", "text-button", {type: "button", onclick: event => {
         event.currentTarget.remove();

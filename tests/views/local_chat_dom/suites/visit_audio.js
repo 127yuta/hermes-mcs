@@ -16,17 +16,23 @@ const status = (extra = {}) => ({visit_id: 41, patient_id: 7, visit_version: 3, 
 // The band fixed to the screen: one per page, so each check reads what it says now.
 const band = () => run("audioBand()").node;
 const KEYS = ["AudioContext", "AudioWorkletNode", "isSecureContext", "URL", "btoa", "setInterval", "clearInterval",
-  "navigator", "api", "hcPost", "reviewAction"];
+  "navigator", "api", "hcPost", "reviewAction", "audioNow", "visitTranscriptStop"];
 
 function keep() {
+  const hc = run("hc");
   return {values: Object.fromEntries(KEYS.filter(key => key in sandbox).map(key => [key, sandbox[key]])),
-    baseURI: document.baseURI, visibility: document.visibilityState};
+    baseURI: document.baseURI, visibility: document.visibilityState, notice: hc.notice, page: hc.page};
 }
+// A check may end with a recording still running: the page's one recording is released, so the next check starts clean.
 function restore(saved) {
   for (const key of KEYS) {
     if (key in saved.values) sandbox[key] = saved.values[key]; else delete sandbox[key];
   }
   document.baseURI = saved.baseURI; document.visibilityState = saved.visibility;
+  run("audioOwner = null");
+  const hc = run("hc");
+  hc.page?.querySelector(".hc-notice")?.remove();
+  Object.assign(hc, {notice: saved.notice, page: saved.page});
 }
 // A browser with a microphone. Everything the page does to it is written to log.
 function fakeBrowser(log, {deny = false, onPrompt = null} = {}) {
@@ -256,19 +262,173 @@ async function checkRecorderClosedRowStopsAsAPersonWould() {
   const saved = keep(), log = [], posts = [];
   const made = fakeBrowser(log);
   fakeBoard(posts);
+  const table = document.createElement("tbody");
   try {
+    // The recorder sits in a real visit row of the list; closing the row only hides it.
     const box = run("visitRecorder")(VISIT, PATIENT);
+    table.append(run("expandRow")(["合成の訪問"], () => box, 1));
+    document.body.append(table);
+    const [row, formRow] = table.children;
+    row.onclick({target: row});
     await settle();
+    assert.equal(run("audioShown")(box), true);
     await opened(box);
     made.nodes[0].port.onmessage({data: run("new Int16Array(4000)")});
-    // The visit row closes (or another patient opens): what was recorded is sent, then it stops as "closed".
-    box.isConnected = false;
-    made.clocks[0]();
+    // The visit row closes: what was recorded is sent, then it stops as "closed".
+    row.onclick({target: row});
+    assert.equal(formRow.hidden, true);
+    assert.equal(box.isConnected, true, "the row is hidden, not removed");
+    assert.equal(run("audioShown")(box), false);
+    made.clocks.at(-1)();
     await settle();
     assert.deepEqual(posts.map(post => post.op), ["audio.start", "audio.piece", "audio.stop"]);
     assert.deepEqual([posts[2].body.last_seq, posts[2].body.reason], [0, "closed"]);
     assert.equal(made.tracks[0].stopped, true);
     assert.match(content(band()), /訪問の画面を閉じたので、録音を止めました。/);
+  } finally {
+    table.remove();
+    restore(saved);
+  }
+}
+
+async function checkRecorderStartGivenUpOnceHidden() {
+  const saved = keep(), log = [], posts = [];
+  let before = null;
+  // The page goes out of sight and comes back while the permission prompt is open: the start is given up for good.
+  const made = fakeBrowser(log, {onPrompt: () => {
+    document.visibilityState = "hidden";
+    for (const handler of listeners.visibilitychange || []) if (!before.has(handler)) handler({type: "visibilitychange"});
+    document.visibilityState = "visible";
+  }});
+  fakeBoard(posts);
+  try {
+    const box = run("visitRecorder")(VISIT, PATIENT);
+    await settle();
+    before = new Set(listeners.visibilitychange || []);
+    await opened(box);
+    assert.equal(made.tracks[0].stopped, true, "a microphone granted after the page was hidden closes at once");
+    assert.equal(made.contexts[0].closed, true);
+    assert.deepEqual(posts, [], "nothing starts");
+    assert.deepEqual((listeners.visibilitychange || []).filter(handler => !before.has(handler)), [],
+      "the start stops watching once it gave up");
+    // A context that never resumes does not hold the start: it gives up after the wait and closes the microphone.
+    const stuck = fakeBrowser(log);
+    sandbox.AudioContext.prototype.resume = () => new Promise(() => {});
+    const later = run("visitRecorder")(VISIT, PATIENT);
+    await settle();
+    button(later, "録音を始める").onclick();
+    await settle();
+    await runTimers();
+    assert.equal(stuck.tracks[0].stopped, true);
+    assert.deepEqual(posts, []);
+    assert.ok(button(later, "録音を始める"), "the person can try again");
+  } finally {
+    restore(saved);
+  }
+}
+
+async function checkOneRecordingAtATimeOnThisDevice() {
+  const saved = keep(), log = [], posts = [];
+  const made = fakeBrowser(log);
+  fakeBoard(posts);
+  sandbox.api = async (path, query) => status({visit_id: query.visit});
+  try {
+    const first = run("visitRecorder")(VISIT, PATIENT);
+    const other = run("visitRecorder")({...VISIT, visit_id: 42}, PATIENT);
+    await settle();
+    await opened(first);
+    // The other visit's start was drawn before: tapping it says why and asks for no microphone.
+    await button(other, "録音を始める").onclick();
+    await settle();
+    assert.equal(log.filter(entry => entry === "getUserMedia").length, 1);
+    assert.match(content(other), /ほかの訪問を録音しています。止めてから始めてください。/);
+    // Drawn while the first records, a visit offers no start at all.
+    const third = run("visitRecorder")({...VISIT, visit_id: 43}, PATIENT);
+    await settle();
+    assert.equal(button(third, "録音を始める"), null);
+    assert.match(content(third), /ほかの訪問を録音しています。/);
+    // The first ends: another visit may start.
+    await button(band(), "録音を止める").onclick();
+    await settle();
+    const fourth = run("visitRecorder")({...VISIT, visit_id: 44}, PATIENT);
+    await settle();
+    await opened(fourth);
+    assert.equal(made.tracks.length, 2);
+    assert.deepEqual(posts.filter(post => post.op === "audio.start").map(post => post.body.visit), [41, 44]);
+  } finally {
+    restore(saved);
+  }
+}
+
+async function checkAStopWithoutAConnectionStillEnds() {
+  const saved = keep(), log = [], posts = [];
+  const made = fakeBrowser(log);
+  fakeBoard(posts);
+  const answer = sandbox.hcPost;
+  try {
+    const box = run("visitRecorder")(VISIT, PATIENT);
+    await settle();
+    await opened(box);
+    // Every piece is lost; the stop itself goes through.
+    sandbox.hcPost = async (op, body) => {
+      if (op === "audio.piece") {posts.push({op}); throw new TypeError("Failed to fetch");}
+      return answer(op, body);
+    };
+    made.nodes[0].port.onmessage({data: second()});
+    await settle();
+    button(band(), "録音を止める").onclick();
+    await settle();
+    await runTimers();
+    assert.equal(posts.filter(post => post.op === "audio.stop").length, 0, "within the wait it is sent again");
+    // Past the wait, what is left is given up and the recording ends with a gap.
+    sandbox.audioNow = () => Date.now() + 60000;
+    await runTimers();
+    assert.deepEqual(posts.filter(post => post.op === "audio.stop").map(post => post.body.reason), ["interrupted"]);
+    assert.match(content(band()), /届いていない区間があります/);
+    assert.equal(run("audioOwner"), null);
+    // Hidden with nothing left to send while the last piece is still on its way: its lost answer ends it.
+    posts.length = 0;
+    let lose;
+    sandbox.hcPost = async (op, body) => {
+      if (op === "audio.piece") {posts.push({op}); return new Promise((_resolve, reject) => {lose = reject;});}
+      return answer(op, body);
+    };
+    const away = run("visitRecorder")(VISIT, PATIENT);
+    await settle();
+    const before = new Set(listeners.visibilitychange || []);
+    await opened(away);
+    made.nodes[1].port.onmessage({data: second()});
+    await settle();
+    document.visibilityState = "hidden";
+    for (const handler of (listeners.visibilitychange || []).filter(handler => !before.has(handler))) {
+      handler({type: "visibilitychange"});
+    }
+    document.visibilityState = "visible";
+    await settle();
+    lose(new TypeError("Failed to fetch"));
+    await settle();
+    assert.deepEqual(posts.map(post => post.op).filter(op => op !== "audio.start"), ["audio.piece", "audio.stop"]);
+    // A piece whose answer never comes does not hold the end either: past the wait it ends with a gap.
+    posts.length = 0;
+    sandbox.audioNow = () => Date.now();
+    sandbox.hcPost = async (op, body) => {
+      if (op === "audio.piece") {posts.push({op}); return new Promise(() => {});}
+      return answer(op, body);
+    };
+    const hung = run("visitRecorder")(VISIT, PATIENT);
+    await settle();
+    await opened(hung);
+    made.nodes[2].port.onmessage({data: second()});
+    await settle();
+    let over = false;
+    button(band(), "録音を止める").onclick().then(() => {over = true;});
+    await settle();
+    assert.equal(posts.filter(post => post.op === "audio.stop").length, 0, "within the wait it waits for the answer");
+    sandbox.audioNow = () => Date.now() + 60000;
+    await runTimers();
+    assert.deepEqual(posts.filter(post => post.op === "audio.stop").map(post => post.body.reason), ["interrupted"]);
+    assert.equal(over, true, "the stop goes on");
+    assert.equal(run("audioOwner"), null);
   } finally {
     restore(saved);
   }
@@ -511,6 +671,55 @@ async function checkConsentFormPreselectsNothing() {
   }
 }
 
+async function checkConsentWithdrawalStopsListeningFirst() {
+  const saved = keep(), order = [];
+  sandbox.api = async () => ({patient_id: 7, consent: {version: 2, recording: "agreed", explained_on: "2026-12-01"},
+    history: [], recording_enabled: true, choices: {recipient: {self: "本人"}, recording: {agreed: "同意する"}}});
+  sandbox.reviewAction = async () => "2026-12-24";
+  // The sound could not be removed at once: the answer says it waits, and the screen warns instead of reading again.
+  sandbox.hcPost = async op => {order.push(op); return {record: {}, pending_segments: 1};};
+  sandbox.visitTranscriptStop = () => order.push("stop listening");
+  const previousActor = run("hc.actor");
+  run("hc.actor = 1");
+  try {
+    const box = run("audioConsentCard")(PATIENT, () => true);
+    await settle();
+    await button(box, "同意を取り消す").onclick();
+    await settle();
+    assert.deepEqual(order, ["audio-consent.revoke", "stop listening"]);
+    assert.match(content(box), /音声の削除待ちです。/);
+  } finally {
+    run(`hc.actor = ${JSON.stringify(previousActor)}`);
+    restore(saved);
+  }
+}
+
+async function checkARefusalIsSaidWhereItStaysReadable() {
+  const saved = keep(), log = [], posts = [];
+  fakeBrowser(log);
+  fakeBoard(posts);
+  const page = document.createElement("main");
+  document.body.append(page);
+  run("hc").page = page;
+  sandbox.reviewAction = async () => true;
+  try {
+    const box = run("visitRecorder")(VISIT, PATIENT);
+    page.append(box);
+    await settle();
+    // After the refusal the visit offers nothing more, so the part hides; the result stays on the page and holds focus.
+    sandbox.api = async () => status({blocked: "refused", can_start: false});
+    await button(box, "今回は録音しない").onclick();
+    await settle();
+    assert.equal(box.hidden, true);
+    const notice = page.querySelector(".hc-notice");
+    assert.match(content(notice), /この訪問では録音しないと記録しました。/);
+    assert.equal(document.activeElement, notice);
+  } finally {
+    page.remove();
+    restore(saved);
+  }
+}
+
 module.exports = [
   collected("V4-1 checkRecorderWaitsForTheServer", checkRecorderWaitsForTheServer),
   collected("V4-2 checkRecorderPermissionDenied", checkRecorderPermissionDenied),
@@ -518,6 +727,9 @@ module.exports = [
   collected("V4-2c checkRecorderStartReadsAgainAndWatchesTheScreen", checkRecorderStartReadsAgainAndWatchesTheScreen),
   collected("V4-3 checkRecorderSendsAndStops", checkRecorderSendsAndStops),
   collected("V4-3b checkRecorderClosedRowStopsAsAPersonWould", checkRecorderClosedRowStopsAsAPersonWould),
+  collected("S9-2 checkRecorderStartGivenUpOnceHidden", checkRecorderStartGivenUpOnceHidden),
+  collected("S9-3 checkOneRecordingAtATimeOnThisDevice", checkOneRecordingAtATimeOnThisDevice),
+  collected("S9-7 checkAStopWithoutAConnectionStillEnds", checkAStopWithoutAConnectionStillEnds),
   collected("V4-4 checkRecorderEndsWithAHole", checkRecorderEndsWithAHole),
   collected("V4-4b checkRecorderKeepsItsEndWhenTheBoardIsGone", checkRecorderKeepsItsEndWhenTheBoardIsGone),
   collected("V4-4c checkRecorderSendsAPieceAgainAfterALostAnswer", checkRecorderSendsAPieceAgainAfterALostAnswer),
@@ -525,4 +737,6 @@ module.exports = [
   collected("V4-5b checkRecorderCallerAndConsentLine", checkRecorderCallerAndConsentLine),
   collected("V4-5c checkBandRevokeStopsTheRecordingFirst", checkBandRevokeStopsTheRecordingFirst),
   collected("V4-6 checkConsentFormPreselectsNothing", checkConsentFormPreselectsNothing),
+  collected("S9-8 checkConsentWithdrawalStopsListeningFirst", checkConsentWithdrawalStopsListeningFirst),
+  collected("S9-10 checkARefusalIsSaidWhereItStaysReadable", checkARefusalIsSaidWhereItStaysReadable),
 ];

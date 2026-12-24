@@ -66,9 +66,9 @@ BY_RECORD = {
 }
 # These need the MCS snapshot, which the ledger fixture does not have; their room check has its own tests.
 NEEDS_SNAPSHOT = {"sheet-brief", "sheet-timeline", "sheet-post"}
-# The sound of a statement is given only to a signed-in staff member; its scope has its own tests
-# (test_visit_transcript.py) and the probes of test_scope_guard_remaining.py.
-NEEDS_SIGN_IN = {"audio-clip"}
+# The text and the sound of a visit's conversation are given only to a signed-in staff member; their scope has its own
+# tests (test_visit_transcript.py) and the probes of test_scope_guard_remaining.py.
+NEEDS_SIGN_IN = {"transcript", "transcript-segments", "audio-clip"}
 
 
 def _seed_transcript(db, actor, patient_id, visit, text):

@@ -1,6 +1,6 @@
 """訪問の会話の文字と、選んだ発言の音（api/hc/transcript…）の handler。登録と段階は homecare_api が持つ（#1421 #1422）。
 
-文字は同意を取り消した後も、音声を消した後も見られる（所有者 2026-12-24）。音は、まだ聞ける録音（homecare_audio.playable）
+文字と音はサインインした職員だけに返す。文字は同意を取り消した後も、音声を消した後も見られる（所有者 2026-12-24）。音は、まだ聞ける録音（homecare_audio.playable）
 の、選んだ1つの発言の中だけを最大10秒ずつ返す。範囲はサーバーが発言から決め、呼出し側の任意の範囲は受けない。
 音はサインインした職員だけに返し、応答は端末に残さない（no-store。画面は Web Audio で鳴らして捨てる）。
 話者を推測して出す処理は持たない。
@@ -30,6 +30,14 @@ def _visit(db, params, ctx):
     return visit_id, row["patient_id"]
 
 
+def _signed_in(db, ctx):
+    """The text and the sound are for a signed-in, active staff member's device only (owner, 2026-12-24), the visit's
+    staff member or not. Asked after the scope, so a restricted launch still gets one answer for every id."""
+    reason = audio.caller_blocker(db, ctx.actor_context)
+    if reason is not None:
+        raise ValueError(reason)
+
+
 def _count(value, field, *, default):
     """A non-negative whole number from the query, or ``default`` when it is left out."""
     if value in (None, ""):
@@ -47,6 +55,11 @@ def read_transcript(db, params, ctx):
     """Every recording of the visit with its text's state. A recording whose sound is gone is listed while its text
     is kept; one with neither is not listed. Why the sound cannot be heard is not said."""
     visit_id, patient_id = _visit(db, params, ctx)
+    if audio.caller_blocker(db, ctx.actor_context) is not None and db.execute(
+            "SELECT 1 FROM visit_audio WHERE visit_id=? LIMIT 1", (visit_id,)).fetchone() is None:
+        # Nothing was recorded for this visit: an empty list, so a launch without a sign-in shows nothing at all.
+        return {"visit_id": visit_id, "patient_id": patient_id, "recordings": [], "listen_blocked": None}
+    _signed_in(db, ctx)
     now = time.time()
     texts = {row["audio_id"]: row for row in transcription.status(db, visit_id)}
     recordings = []
@@ -64,14 +77,15 @@ def read_transcript(db, params, ctx):
             "created_at": row["created_at"], "samples": row["samples"], "has_gap": bool(row["has_gap"]),
             "playable": audio.playable(db, row, now=now), "message": text["message"] if text else "",
             "retryable": state in ("failed", "unprocessed") and transcription.retryable(db, row["audio_id"])})
-    return {"visit_id": visit_id, "patient_id": patient_id, "recordings": recordings,
-            "listen_blocked": audio.caller_blocker(db, ctx.actor_context)}
+    # listen_blocked stays in the answer so its shape does not change; a caller who reaches here is signed in.
+    return {"visit_id": visit_id, "patient_id": patient_id, "recordings": recordings, "listen_blocked": None}
 
 
 def read_segments(db, params, ctx):
     """One page (at most 100) of one recording's statements after ``after``. A version that is no longer the
     current one reads as not found, as every other read of a changed record does."""
     visit_id, _patient = _visit(db, params, ctx)
+    _signed_in(db, ctx)
     after = _count(params.get("after"), "after", default=-1)
     items = transcription.segments(db, visit_id, _id(params.get("audio")), _id(params.get("version")))
     later = [item for item in items if item["n"] > after]
@@ -83,9 +97,7 @@ def read_clip(db, params, ctx):
     """At most 10 seconds of one statement's sound, from ``offset`` samples into it. Only a signed-in staff member
     hears it (the visit's staff member or not); a recording that may not be heard reads as not found."""
     visit_id, _patient = _visit(db, params, ctx)
-    reason = audio.caller_blocker(db, ctx.actor_context)
-    if reason is not None:
-        raise ValueError(reason)
+    _signed_in(db, ctx)
     audio_id, version, n = _id(params.get("audio")), _id(params.get("version")), _count(
         params.get("segment"), "segment", default=None)
     if n is None:
