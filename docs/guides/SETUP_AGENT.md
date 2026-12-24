@@ -12,7 +12,7 @@ URLだけを渡されても、新規か導入途中か既存更新かを確認�
 > 実行手順書です。** 人間向けの設定リファレンス・経路説明は
 > [INSTALLATION.md](INSTALLATION.md) を参照してください。
 
-**LINE WORKS が指定された場合:** [LINEWORKS.md](LINEWORKS.md)を併読し、
+**LINE WORKS が指定された場合（非推奨・既存の接続向け）:** [LINEWORKS.md](LINEWORKS.md)を併読し、
 本体の依存導入後に MCS の `notify.interactive=lineworks` と明示した操作範囲を
 設定します。`lineworks_adapter init` は秘密値をユーザー自身の端末で入力し、
 `check`（ローカル診断）で終えます。Hermes連携でカード・操作を使う場合だけ、続けて`run`（独自プロセス）へ進みます。テキストだけなら`run`は不要です。
@@ -67,11 +67,15 @@ install.sh（`sh scripts/mcs install`・`scripts/install_local.py` も同じ）�
 
 導入にはモデルの取得（数GB以上）や Homebrew の処理が含まれ、数十分かかることがある。エージェントのコマンド実行に時間制限がある場合は、制限を延ばすかバックグラウンドで実行して出力を追い、途中で打ち切らない。
 
-install.sh が止まったときは、最後に表示される `エラー:` 行で次の操作を決める。
+install.sh が止まったときは、最後に表示される `エラー:` 行で次の操作を決める。原因の行が `エラー:` で始まらないこともある（Homebrew・uv・pip が出したエラー、引数や環境変数の誤りの案内）。その場合は下に挙げた締めの行の直前に出たエラー、締めの行が無ければ最後に出た文を、原因の `エラー:` 行として読む。
 
 - `同じコマンドを再実行すると途中から再開します`、または `同じコマンドを再実行すると初回導入を再開します` で終わる場合は、その前の `エラー:` 行に書かれた原因を直し、同じコマンドを同じ引数で再実行する。
 - `導入は保留中です。設定と記録を保持し、担当者に確認してください` の場合と、原因の `エラー:` 行が `担当者に確認してください` で終わる場合は、同じコマンドを繰り返さない。`~/.mcs` の設定ファイルや記録（`.install-claim.json`、`data/` 配下の記録など）を削除・編集せず、表示されたエラーの全文と直前に実行したコマンドを利用者に報告して判断を待つ。初回導入が途中で打ち切られた形跡などを見つけたときに、既存のデータを守るために止まる経路で、再実行しても同じ所で止まる。
 - `導入を中断しました。失敗した段階の原因を確認してください` だけで終わる場合は、その前の `エラー:` 行に書かれた対処を済ませてから、同じコマンドを同じ引数で再実行する。
+- 上の3つの場合のどれにも当たらず、原因の `エラー:` 行だけで終わる場合は、導入の段階に入る前で止まっている。その行に書かれた対処で次の操作を決める。
+  - `事前確認で導入を妨げる問題が N 件見つかりました` を含む行の場合、設定やファイルは変更されていない。上に出た `要対処` の行ごとに、Phase 1 の【失敗時】3 に従って `対処:` を済ませ、要対処がなくなったら同じコマンドを同じ引数で再実行する。Phase 1 で【ユーザー確認】とした項目と、`対処:` が担当者への確認や依頼を求める項目は、利用者に報告して判断を待つ。
+  - 対処が、進行中の導入・更新・モデルの切替が終わるのを待つこと、不足しているソフトを導入すること、`sudo` を外すこと、環境変数や引数の誤りを直すことのどれかなら、済ませてから再実行する。行が同じコマンドの再実行だけを求めている場合は、そのまま再実行する。
+  - それ以外は上の2番目の場合と同じに扱う。同じコマンドを繰り返さず、`~/.mcs` の設定ファイルや記録を削除・編集せずに、表示されたエラーの全文と直前に実行したコマンドを利用者に報告して判断を待つ。`確認できません`・`保持してください` で終わる行、対処が書かれていない行、既存の設定・ファイル・常駐サービスの確認や変更が要る対処（設定の内容を確認する、ファイルを退避する、サービスを停止する）が書かれた行がこれに当たる。`所有者または書き込み権限を確認できません` を含む行もこの扱いで、確認する内容は INSTALLATION.md §7-1 にある。
 
 ### 0-1. 秘密情報プロトコル
 
@@ -109,7 +113,7 @@ TYPESAFE_API_KEY・LINE WORKS の Client Secret / Bot Secret / Private Key**。
   接続先IDの取得手順は本書のPhase 4、[導入ガイド](INSTALLATION.md)、
   [LINE WORKS](LINEWORKS.md) の該当する導入手順を参照してください。
 - パスワードとトークンは本人の端末で非表示入力します。AIとの会話へ貼り付けません。
-- Jev・Anthropic・OpenAIのキーは `mcs setup api-keys` の「1」、利用先と予算は「5」で設定できます。初期設定では、OpenAIの用途別モデルと推論度を保存前に表示します。利用先の設定では、API別・合計の上限を保存前に、用途別モデルと推論度を保存後に表示します。本文と文脈の送信先、費用、保持条件を利用者に確認してもらいます。
+- Jev・Anthropic・OpenAIのキーは `mcs setup api-keys` の「1」、利用先と予算は「5」で設定できます。初期設定では、選択中の提供元（キーが未登録ならAnthropic）と、患者コンテキストの作成・品質修復に使うモデルと推論度を保存前に表示します。利用先の設定では、API別・合計の上限を保存前に、用途別モデルと推論度を保存後に表示します。本文と文脈の送信先、費用、保持条件を利用者に確認してもらいます。
 - 意味解析（`semantic.mode`）はウィザード上の `auto`（「未指定に戻す」＝設定ファイルに `semantic.mode` を書かない）が既定です。
   未指定時は Jev キーの有無にかかわらず、このMacのローカルAIで `mode="assist"` が動きます。
   外部Jev API（`semantic.judge=jev`）への品質確認送信は、このMCSの `.env` に `TYPESAFE_API_KEY` が登録され、
@@ -166,6 +170,12 @@ git worktree からの実行・別 checkout からの既存導入・`~/.local/bi
     そのプロセスを止めるか、`--no-llm` で自前サーバを使うか
   - 「常駐サービスは独自の HERMES_HOME（<パス>）に対応していません」 → 既定 `~/.hermes` にするか `--no-services` か
   - 「管理者 root で実行されています」 → エージェント自身が sudo/root で動いていないか確認
+  - `対処:` が既存のファイルやフォルダーの退避（`mv`）を求めている → 退避してよいか
+
+  Homebrew を導入済みなのに「Homebrew が未導入です」が出る場合は、エージェントのシェルに PATH が
+  反映されていない。事前確認と導入のそれぞれを `PATH="/opt/homebrew/bin:$PATH" ./install.sh …` の形で
+  実行する（Intel の Mac では `/usr/local/bin`）。
+
   注意は続行可。内容はユーザーに伝える（例: 「Google Chrome が未導入です（MCS ログインに必要）」 は
   stage 1 が入れない構成なら `brew install --cask google-chrome`）。
   ただし、次の3つは導入を完了できるかどうかに関わるため、続行の前に対処する:
@@ -181,7 +191,7 @@ git worktree からの実行・別 checkout からの既存導入・`~/.local/bi
     安全確認の解除で回避しない
   - 注意「Git の作業用フォルダ（<パス>）から実行しています」 → そのフォルダでは導入しない。
     §0 の一時フォルダの手順（`scripts/install_local.py`）で恒久的な置き場所へ導入する
-- 4: 初回インストールが作った空の設定ファイル、または実行方法・復旧用 Python の選択だけが入った設定ファイルは、初期設定の完了を意味しない。保存された選択を保持し、ソフトの準備が完了していれば同じ checkout の初期設定から再開する。値をチャットに出さない。不正・読取不能な場合は削除や上書きをせず調査する。
+- 4: 導入が作っただけの設定ファイル（実行方法・復旧用 Python・ローカルAIのモデル名・クラウドAIの初期予算だけが入ったもの）は、初期設定の完了を意味しない。保存された選択を保持し、ソフトの準備が完了していれば同じ checkout の初期設定から再開する。完了していなければ、§0 の分岐に従って同じ導入コマンドを同じ引数で再実行する。値をチャットに出さない。不正・読取不能な場合は削除や上書きをせず調査する。
 - 4: それ以外の既存 `~/.mcs/config.json` がある → 指示・回答から維持/再設定が
   決まっていればその方針を使う。未決の場合だけ **【ユーザー確認】**:
   「既存の MCS 設定が見つかりました。上書きせず維持して確認のみ
@@ -189,10 +199,10 @@ git worktree からの実行・別 checkout からの既存導入・`~/.local/bi
 
 ## Phase 2 — 導入形態の選択【ユーザー確認】
 
-新規のMacではMCS単独のPath Bを標準とします。Apple siliconを推奨します。外部通知は任意です。指定済みの選択は聞き直さず、既存の方式を変えません。未決の項目があれば、次の違いを説明します。
+新規のMacでは、このMacで動くケアボードを使うMCS単独のPath Bを推奨します。Hermes Agentと連携するPath Aは新規導入では推奨していません。Apple siliconを推奨します。外部通知は任意で、使う場合の推奨はSlackです（DiscordとLINE WORKSは非推奨）。指定済みの選択は聞き直さず、既存の方式を変えません。未決の項目があれば、次の違いを説明します。
 
-- **B** は、事業所のTailscale内で固定URLを使う標準構成です。最初のテナント管理者が個人端末でパスキーを登録します。Slack・Discord・LINE WORKSは後から追加できます。
-- **A** は、Hermes Agentと連携する構成です。通知の有無と、固定URLを使うかどうかは別に選べます。
+- **B**（推奨）は、事業所のTailscale内で固定URLを使う標準構成です。最初のテナント管理者が個人端末でパスキーを登録します。外部チャットは後から追加できます。
+- **A**（新規導入では非推奨）は、導入済みのHermes Agentとの連携を続ける構成です。通知の有無と、固定URLを使うかどうかは別に選べます。
 
 新規導入で固定URLを使うかどうかは事前確認の前に決めます。Path Aで使う場合は `--with-tailscale`、Path Bで使わない場合は `--without-tailscale` を付けます。事前確認、変更予定の確認、導入のすべてで同じ指定を使います。エージェントのシェルのように質問を表示できない実行では、指定がなければ新規のPath Bは固定URLを使う構成になります。
 
@@ -217,16 +227,20 @@ mode付きのpreflightは読取り専用です。mode未指定の予備確認が
 
 ## Phase 3 — Path A: 依存の自動導入
 
+Path A は新規導入では推奨していない。導入済みの Hermes との連携を続けると決まっている場合だけ、Phase 3〜5 へ進む。
+
 ### 3-1. install.sh
 
 Phase 2 で確認した `./install.sh --mode hermes --preflight` が exit 0 であることが前提。
 
-【実行】
+【実行】Phase 1 で確認した同じリポジトリルートで、1つずつ実行する。どちらにも Phase 1 の【ユーザー確認】で決めたフラグ（`--no-llm`・`--force-repo` など）を付ける。1つ目は任意で、作成・変更されるものを表示するだけで何も書き込まない。
 
 ```bash
-# Phase 1 で確認した同じリポジトリルートで実行
-./install.sh --mode hermes --dry-run   # 任意: 作成・変更されるものを確認（何も書き込まない）
-./install.sh --mode hermes             # Phase 1 の【ユーザー確認】で決めたフラグ（--no-llm / --force-repo 等）を付ける
+./install.sh --mode hermes --dry-run
+```
+
+```bash
+./install.sh --mode hermes
 ```
 
 【検証】`ソフトの準備が完了しました` と 6 ステージ分の結果が表示される。
@@ -235,19 +249,26 @@ Phase 2 で確認した `./install.sh --mode hermes --preflight` が exit 0 で�
 表示された再開コマンドと、次の確認で段階を区別する:
 
 ```bash
-~/.hermes/hermes-agent/venv/bin/python -V        # 3.14（以後の mcs_setup はこのインタプリタ）
-ls -la ~/.hermes/plugins/mcs-discord-commands    # symlink がこの checkout の hermes_plugin/ を指す
-curl -sf -m 3 http://127.0.0.1:8080/v1/models    # llama-server 応答（--no-llm なら自前サーバ）
-cat ~/.mcs-recovery/repo_path                    # この checkout の絶対パス（--no-recovery 以外）
+~/.hermes/hermes-agent/venv/bin/python -V
+ls -la ~/.hermes/plugins/mcs-discord-commands
+curl -sf -m 3 http://127.0.0.1:8080/v1/models
+cat ~/.mcs-recovery/repo_path
 ```
+
+上から順に、次のとおりであることを確かめる。
+
+1. 3.14 と表示される（以後の `mcs_setup` はこのインタプリタで実行する）。
+2. symlink がこの checkout の `hermes_plugin/` を指す。
+3. llama-server が応答する（`--no-llm` を付けた場合は自前のサーバー）。
+4. この checkout の絶対パスが表示される（`--no-recovery` を付けた場合を除く）。
 
 導入結果に続いて表示される初期設定の再開コマンド（`~/.local/bin/mcs setup` と、
 同じ設定を開く venv インタプリタ＋`mcs_setup.py` のフルパス付きの `init`）を Phase 5 で使う。
 設定がすでにそろっていれば `check` のコマンドが、`--no-services` を付けたときは
 `services` のコマンドが表示される。
 
-【失敗時】install.sh は失敗したステージで止まり、`エラー: <原因と直し方>`
-と `エラー: 導入を中断しました。失敗した段階の原因を確認してください。<段階名>の段階で止まっていました。同じコマンドを再実行すると途中から再開します` を出す（後続ステージは実行されない。更新処理の一部として動いた導入では `mcs recover` の確認を案内する）。止まった段階は `~/.mcs/data/install_progress.json` にも記録され（初回導入で bootstrap 検査が data/ を厳密に確認する区間の brew・runtime 段階は記録対象外）、`mcs setup check` の注意にも残った記録が出る（診断の注意であり、初期設定や実接続の完了を意味しない）。`エラー:` 行の指示を
+【失敗時】§0の「install.sh が止まったときは」の段落に従う。install.sh は失敗したステージで止まり、`エラー: <原因と直し方>`
+と `エラー: 導入を中断しました。失敗した段階の原因を確認してください。<段階名>の段階で止まっていました。同じコマンドを再実行すると途中から再開します` を出す（後続ステージは実行されない。更新処理の一部として動いた導入では `mcs recover` の確認を案内する）。止まった段階は `~/.mcs/data/install_progress.json` にも記録され（初回導入で bootstrap 検査が data/ を厳密に確認する区間の brew・runtime 段階は記録対象外）、`mcs setup check` の注意にも残った記録が出る（診断の注意であり、初期設定や実接続の完了を意味しない）。§0 で再実行してよい場合に限り、`エラー:` 行の指示を
 実行し、同じフラグで `./install.sh --mode hermes` を再実行する — 完了済みの部分は
 skip され、中断した clone/checkout・venv・依存導入・モデル DL
 （`.part` から再開）は続きから進み、再実行の冒頭に前回の記録が残っている段階の案内が出る（記録は実行中かどうかを証明しないため、案内は「残っています」と「実行中なら完了を待つ」形で、時間経過だけで中断とは断定しない）。よくある原因と対処は
@@ -261,7 +282,7 @@ install を止めないが、表示されたコマンドをユーザーに案内
 
 【ユーザー確認】未決の場合のみ確認。既に指定されていればその経路へ進む。
 
-> 既定では外部チャットに通知しません。希望する場合に限り、Slack（推奨）、Discord、LINE WORKSのいずれかを選びます。
+> 既定では外部チャットに通知しません。希望する場合の推奨はSlackです。DiscordとLINE WORKSは非推奨ですが、既存の接続はそのまま使えます。
 
 - `slack` → 4-2
 - `discord` → 4-3
@@ -294,6 +315,8 @@ Slackカード（`notify.interactive=slack`）とSlackのテキスト通知の�
 `mcslog`を患者情報の閲覧・操作を許可する先へ追加しない。
 
 ### 4-3. Discord の場合
+
+Discord は非推奨で、既存の接続を続ける場合の手順である。新しく追加するなら 4-2 の Slack を勧める。
 
 未取得の値をまとめて確認する。各値の取り方は
 INSTALLATION.md 付録A を案内する（Developer Portal での手順を
@@ -335,18 +358,19 @@ installer 内で初期設定を完了した場合は `init` を繰り返さず�
   を実行してもらう（`mcs_setup` は Python ≥3.14 必須 — install.sh が
   用意した venv インタプリタ）。全項目が
   説明付きで順に出る。
-- **非対話**では §0-1 の方法で本人が認証情報を用意する。新規導入で外部通知が不要なら、ログインIDを指定し、通知先は指定しない。既存環境で配信を止める場合はPhase 2に従う。次の例はSlackを明示的に選んだ場合のみ使う。
+- **非対話**では §0-1 の方法で本人が認証情報を用意する。新規導入で外部通知が不要なら、ログインIDを指定し、通知先は指定しない。既存環境で配信を止める場合はPhase 2に従う。次の例はSlackを明示的に選んだ場合のみ使う。認証情報は、§0-1 に従って同じ端末の環境変数に準備しておく。
 
   ```bash
-  # secrets は §0-1 に従って同じ端末の環境変数に準備済み
   ~/.hermes/hermes-agent/venv/bin/python mcs/ops/mcs_setup.py init --yes \
       --login-id <ID> --notify-target slack:<channel_id> \
       --set 'notify.interactive="slack"' \
-      --set 'notify.slack={"profile":"P","application_id":"A","team_id":"T","channel_id":"C"}' \
+      --set 'notify.slack={"profile":"P","application_id":"A","team_id":"T","channel_id":"C","allowed_user_ids":["<uid>"]}' \
       --plugin-profile <profile> \
       --plugin-user-ids <uid,...> \
       --plugin-project-ids <pid,...>
   ```
+
+  `allowed_user_ids` には `--plugin-user-ids` と同じIDをすべて入れる。Slackの設定では保存前にこの値を確認するため、無い場合や一致しない場合は設定が完了しない。
 
   Discord の場合は `notify.interactive="discord"` +
   `notify.discord={"profile","application_id","guild_id","channel_id"}`
@@ -368,7 +392,7 @@ modeで本人以外に書き込みが許可される場合も停止し、シン�
 アクセスが許可される場合も停止する。ACLによるアクセスは別途確認する。
 `init` は最後に `check` を自動実行する。
 
-【検証】`config`・`.env`・Keychain が書かれたこと:
+【検証】`config`・`.env`・Keychain が書かれたこと。`.env` は権限が 0600 であることだけを確かめ、中身は表示しない:
 
 ```bash
 ~/.hermes/hermes-agent/venv/bin/python - <<'PYSETUP'
@@ -378,7 +402,7 @@ cfg = json.loads((Path.home() / ".mcs/config.json").read_text())
 assert isinstance(cfg, dict)
 print("config JSON object: ok")
 PYSETUP
-ls -l ~/.mcs/.env                    # 0600・中身は見せない
+ls -l ~/.mcs/.env
 security find-generic-password -s mcs-adapter >/dev/null && echo keychain-ok
 ```
 
@@ -388,9 +412,13 @@ security find-generic-password -s mcs-adapter >/dev/null && echo keychain-ok
 
 ### 5-2. サービスの再同期（必要時のみ）
 
-通常の初回導入では install.sh が cron/launchd を登録済みで、`init` が
-gateway を同期するため、この操作は不要。`--no-services` を使った場合、
+通常の初回導入では install.sh が cron/launchd を登録済みで、Slack・Discord を
+使う場合は `init` が gateway を同期するため、この操作は不要。`--no-services` を使った場合、
 または最終チェックが配置 drift・未登録を報告した場合だけ実行する。
+
+外部通知を使わない場合と LINE WORKS を使う場合、`init` は gateway を起動しない。hermes cron の
+定期収集は gateway が動いている間だけ実行されるため、`hermes gateway install` と
+`hermes gateway start` を実行し、`hermes gateway status` に supervised が含まれることを確認する。
 
 【実行】
 
@@ -401,12 +429,14 @@ gateway を同期するため、この操作は不要。`--no-services` を使�
 【検証】cron/launchd/gateway が登録されたこと:
 
 ```bash
-hermes cron list --all | grep -iE "mcs|llamacpp"   # 定期8件登録（backup.enabled=trueなら9件）
-launchctl print gui/$(id -u) 2>/dev/null | grep -E "mcs|llamaserver" | head   # 抜粋のみ（MCS以外のLLM・復旧用の項目も出るため件数の確認には使わない）
-hermes gateway status                # "supervised" が含まれる
+hermes cron list --all | grep -iE "mcs|llamacpp"
+launchctl print gui/$(id -u) 2>/dev/null | grep -E "mcs|llamaserver" | head
+hermes gateway status
 ```
 
-MCSが所有するlaunchdの正確な範囲と件数は `mcs setup check` で確認する（Path Aの既定は7件、`sdc.enabled=false` なら `local.mcs-sdc` を除く6件）。ラベルを個別に確かめる場合:
+1つ目には定期8件が出る（`backup.enabled=true` なら9件）。2つ目は抜粋で、MCS以外のLLMや復旧用の項目も出るため、件数の確認には使わない。3つ目には supervised が含まれる。
+
+MCSが所有するlaunchdは、Path Aの既定で7件（`sdc.enabled=false` なら `local.mcs-sdc` を除く6件）。範囲と件数は次のループで確認する。`mcs setup check` は件数を表示せず、未導入・未読込などの異常だけを注意・問題として表示する:
 
 ```bash
 for l in local.mcs-cmd local.mcs-int local.mcs-health ai.mcs.extract-drainer ai.mcs.extract-drainer-2 ai.mcs.extract-drainer-night local.mcs-sdc; do
@@ -414,17 +444,17 @@ for l in local.mcs-cmd local.mcs-int local.mcs-health ai.mcs.extract-drainer ai.
 done
 ```
 
-LINE WORKSにはgateway状態の検証を適用せず、独立プロセスと公開Callback経路を
+LINE WORKSの通知はgatewayを通らないため、独立プロセスと公開Callback経路を別に
 検証します。常駐用候補の生成・配置は[専用サービス手順](LINEWORKS.md#常駐サービスの候補を作る)。
 
 ### 5-3. Slack の手動設定（`init` を使わない場合のみ）
 
 ```bash
 hermes config set plugins.entries.mcs-discord-commands.settings.slack_adapter_enabled true
-# slack_team_id / slack_application_id / slack_channel_id /
-# slack_allowed_user_ids / slack_profile / project_ids / data_root /
-# snapshot を同様に設定（INSTALLATION.md 付録B「MCS に必要な設定」参照）
 ```
+
+`slack_team_id`・`slack_application_id`・`slack_channel_id`・`slack_allowed_user_ids`・`slack_profile`・
+`project_ids`・`data_root`・`snapshot` も同様に設定する（INSTALLATION.md 付録B「MCS に必要な設定」参照）。
 
 ### 5-4. 必須条件の検証
 
@@ -550,7 +580,7 @@ Phase 2で同じ条件の事前確認を済ませていれば、2つ目のコマ
 - `Tailscaleをインストールできませんでした` → 6-1を本人に実行してもらい、同じコマンドを再実行します。固定URLを後回しにする場合は `--without-tailscale` を付けて再実行します。
 - `既存の MCS の処理または登録を検出しました` → 以前の導入で登録した常駐設定、Hermesの定期ジョブ、実行中のMCSの処理を、表示された場所で確認します。導入のコマンドとほかのコマンドを1回の実行にまとめていた場合は、単独で実行し直します。見つかった登録や処理の停止・削除は【ユーザー確認】。
 - `既存の処理や登録との競合の有無を確認できません` → Hermesを使っていないMacにHermesのフォルダー（既定は `~/.hermes`）が残っている場合などに起きます。表示された説明を利用者に伝えます。フォルダーの移動は【ユーザー確認】。
-- `/v1/models のモデル一覧を確認できません` → 表示されたログ（`~/.mcs/data/mcs.log`）で原因を確認します。モデルの読み込みが間に合わないだけなら、表示のとおり `MCS_INSTALL_LLM_WAIT_SECONDS` で待つ秒数を指定して再実行します。
+- `/v1/models のモデル一覧を確認できません` → 表示されたログ（`~/.mcs/data/mcs.log`）で原因を確認します。引数やモデルの形式に対応していない旨のエラーが出ていれば、`brew upgrade llama.cpp` を実行してから再実行します。モデルの読み込みが間に合わないだけなら、表示のとおり `MCS_INSTALL_LLM_WAIT_SECONDS` で待つ秒数を指定して再実行します。
 
 ### 6-3. 初期設定
 
@@ -569,7 +599,7 @@ Phase 2で同じ条件の事前確認を済ませていれば、2つ目のコマ
 
 1. 「必要な項目だけ設定する」を選び、MCSのログインIDを入力します。新規導入でケアボードだけを使う場合は、通知先やBotの認証情報は不要です。
 2. MCSのパスワードを非表示の入力欄に入力します。空欄のまま進めるとパスワードは登録されず、設定確認が `キーチェーンに'mcs-adapter'が見つかりません` を問題として報告します。その場合は手順3へ進まずに終わるため、`~/.local/bin/mcs setup` をもう一度実行してパスワードを入力します。
-3. 専用Chromeを開くかを尋ねられたら「1」を選びます。開いた専用ChromeのMCSのログイン画面でログインし、ターミナルに戻ってEnterを押します。続けて「このアカウントは薬局共有のMCSアカウントですか？」と尋ねられます。共有アカウントなら `y`（または `1`）を入力します。Enterだけでは共有アカウントとして登録されず、固定URLを使う構成では初期設定が終わりません。**固定URLを使わない構成では手順4と5を省き、6-4に進みます。**
+3. 専用Chromeを開くかを尋ねられたら「1」を選びます。開いた専用ChromeのMCSのログイン画面でログインし、ターミナルに戻ってEnterを押します。続けて「このアカウントは薬局共有のMCSアカウントですか？」と尋ねられます。共有アカウントなら `y`（または `1`）を入力します。Enterだけでは共有アカウントとして登録されず、固定URLを使う構成では初期設定が終わりません。**固定URLを使わない構成では手順4と5を省き、6-4に進みます。** この構成でケアボードを開く方法は[LOCAL_CHAT.mdの「起動」](LOCAL_CHAT.md#起動)にあります。
 4. **固定URLを初めて使う場合**は、配信元のMacで管理者本人がTailscaleにサインインします。MagicDNSとHTTPS証明書の設定、端末名とtailnetのDNS名が公開の証明書台帳に載ること、職員の閲覧・編集範囲を確認します。同意する場合だけ「1」を入力します。Enterだけでは有効になりません。本人が有効化を見送った場合は手順5を省き、初期設定は未完了と伝えます。後で `~/.local/bin/mcs setup accounts` から再開できます。
 5. **固定URLを有効にした場合だけ**、最初の管理者がこのMacまたは同じTailscaleアカウントのiPhoneで氏名を登録し、パスキーを作成します。登録リンクやQRコードを会話へ転記しません。登録後に `~/.local/bin/mcs setup remote --url` で応答を確認し、本人に固定URLをブックマークしてもらいます。管理者の権限変更や共用PCの承認はこの手順には含みません。
 
@@ -606,6 +636,7 @@ PY="$HOME/.mcs/venv/bin/python3"
 
 - `配信元のMacで mcs setup accounts を実行してください。` で終わる問題 → 6-3の手順3から5のどれかが済んでいません。本人のターミナルで `~/.local/bin/mcs setup accounts` を実行してもらいます。本人が固定URLの有効化を見送った場合の扱いは、7-1の表にあります。
 - `キーチェーンに'mcs-adapter'が見つかりません` → MCSのパスワードが未登録です。本人のターミナルで `~/.local/bin/mcs setup` を実行し、パスワードを入力してもらいます。
+- 2つ目のコマンドが `failed ValueError` で終わる → 常駐処理が再起動中か、停止しています。1分ほど待って再実行し、続く場合は1つ目のコマンドの結果に従います。
 
 Chromeは[両モード共通の初回準備](INSTALLATION.md#初回の専用chromeとセッション確認両モード共通)に従います。専用profile準備・本人ログイン・CDP稼働・MCSセッション・初回収集は別々に確認し、同節のPath A用Pythonではなく上の`$PY`を使います。収集・通知・既読化は承認した範囲でだけ確認します。
 
@@ -639,19 +670,19 @@ Linuxのsystemd候補は実機適用・検証済みとは報告しません。
 ~/.local/bin/mcs setup postinstall
 ```
 
-このコマンドは `check --require-accounts --offline` と `doctor --probe services --probe data --share` を最長10分、60秒間隔で繰り返し、連続2回正常なら exit 0 で終わる。収集の警告が時間切れ・先送り（初回取込の積み残し）だけなら正常と数える。初回収集がまだ記録を書いていない間（`data/health.json` 未作成など）と、警告に取得未完了の区分が含まれていても確認が必要な理由が無い間は「初回収集の完了待ち」と表示し、期限まで修正依頼を作らずに待つ（正常とは数えない）。収集の警告に自動では解消しない取得未完了の理由（`window_stalled` など）が含まれる場合は待たずに失敗とし、修正依頼にその理由コードを書く。`services` は、Hermes 形態の macOS ではローカルAIの常駐なしなどの警告を合格扱いにし、standalone では本体の常駐ホストが未導入・停止中でも警告になるため正常だけを合格とする。失敗時は `~/.mcs/data/postinstall-watch/agent-repair-brief.md` に、秘密値を貼らずに修正へ戻るためのAIエージェント向け依頼を保存する。失敗が出た場合はセッションを閉じず、briefの失敗内容と `mcs setup check` の対処行に従って修正し、`mcs setup postinstall` を再実行する。修正が実データ・稼働サービス・外部送信へ及ぶ場合は、既存の明示承認の範囲だけで行う。
+このコマンドは `check --require-accounts --offline` と `doctor --probe services --probe data --share` を最長10分、60秒間隔で繰り返し、連続2回正常なら exit 0 で終わる。収集の警告が時間切れ・先送り（初回取込の積み残し）だけなら正常と数える。次の3つの場合は「初回収集の完了待ち」と表示し、期限まで修正依頼を作らずに待つ（正常とは数えない）。(1) 初回収集がまだ記録を書いていない（`data/health.json` 未作成など）。(2) 一度も収集に成功しておらず、記録された失敗がないか、ログイン前のもの（`session_expired`・`bootstrap_error`）に限られる。(3) 警告に取得未完了の区分が含まれていても、確認が必要な理由が無い。収集の警告に自動では解消しない取得未完了の理由（`window_stalled` など）が含まれる場合は待たずに失敗とし、修正依頼にその理由コードを書く。`services` は、Hermes 形態の macOS ではローカルAIの常駐なしなどの警告を合格扱いにし、standalone では本体の常駐ホストが未導入・停止中でも警告になるため正常だけを合格とする。失敗時は `~/.mcs/data/postinstall-watch/agent-repair-brief.md` に、秘密値を貼らずに修正へ戻るためのAIエージェント向け依頼を保存する。失敗が出た場合はセッションを閉じず、briefの失敗内容と `mcs setup check` の対処行に従って修正し、`mcs setup postinstall` を再実行する。修正が実データ・稼働サービス・外部送信へ及ぶ場合は、既存の明示承認の範囲だけで行う。
 
 短く確認するときは `--once`、待つ時間や間隔は `--duration`・`--interval`・`--stable` で変えられる。exit 0 になるまでセットアップ完了とは報告しない。最長10分かかるため、エージェントのコマンド実行の時間制限がそれより短い場合は、制限を延ばすかバックグラウンドで実行する。
 
 継続確認ではコマンドの出力を保存しません。失敗したときは、修正依頼に書かれた理由を読み、該当するコマンドで詳細を確認します。設定の確認は `~/.local/bin/mcs setup check --require-accounts --offline`、常駐サービスと収集の診断は `~/.local/bin/mcs doctor --probe services --probe data` です。`--offline` では外部サービスに問い合わせず、保存済みの結果を使います。
 
-次の表の条件に当たる間は、修正を繰り返しても exit 0 にならない。当てはまる場合は修正を続けず、条件と選べる対応を利用者に報告して判断を待つ。
+次の表の条件に当たる間は、修正を繰り返しても exit 0 にならない。当てはまる場合は修正を続けず、条件と選べる対応を利用者に報告して判断を待つ。表の対応で install.sh を再実行するときは、導入時に付けた `--mode` と `--no-*` も同じように付ける。`--no-*` は次回に引き継がれず、付けないと省略していた段階も実行される。
 
 | 正常にならない条件 | 失敗する確認 | 対応 |
 |---|---|---|
-| 専用ChromeでMCSにログインしていない | `doctor`（表示は「初回収集の完了待ち」のまま期限になる） | 本人がターミナルで `~/.local/bin/mcs setup browser` を実行する |
+| 専用ChromeでMCSにログインしていない | `doctor`（表示は「初回収集の完了待ち」のまま期限になる。Path B では、ログインしないまま30分ほどたつか、定期収集が3回続けて失敗すると、`services` の失敗として「要修正」になる。このとき `~/.local/bin/mcs setup check --offline` の注意に `standalone_check_stalled` か `standalone_child_failing` が出る） | 本人がターミナルで `~/.local/bin/mcs setup browser` を実行する。Path B の `services` の注意は、ログイン後の定期収集が1回成功すると消える |
 | 初回の収集がまだ終わっていない（ログイン済みで、表示が「初回収集の完了待ち」のまま期限になった） | `doctor` | 修正はしない。時間を置いて再実行するか、`--duration 3600` のように待つ時間を延ばす（上限は3600秒） |
-| 固定URLを使う構成で、薬局共有のMCSアカウントの確認、固定URLの有効化、テナント管理者の登録のどれかが済んでいない | `check` | 本人がターミナルで `~/.local/bin/mcs setup accounts` を実行する。本人が固定URLの有効化を見送り、使わないと決めた場合は、導入時と同じ `--mode` に `--without-tailscale` を付けて install.sh を再実行する（固定URLと管理者の登録を求めなくなる）【ユーザー確認】 |
+| 固定URLを使う構成で、薬局共有のMCSアカウントの確認、固定URLの有効化、テナント管理者の登録のどれかが済んでいない | `check` | 本人がターミナルで `~/.local/bin/mcs setup accounts` を実行する。本人が固定URLの有効化を見送り、使わないと決めた場合は、導入時と同じ引数（`--mode` と、付けていれば `--no-llm`・`--no-services` など。`--with-tailscale` は除く）に `--without-tailscale` を加えて install.sh を再実行する（固定URLと管理者の登録を求めなくなる）【ユーザー確認】 |
 | Path B を `--no-recovery` で導入した（復旧監視の未導入が注意として残る） | `doctor` の `services` | `--no-recovery` を外して install.sh を再実行し、復旧監視を導入する。導入しない場合は、継続確認を未完了として報告する【ユーザー確認】 |
 | Path B で、導入の段階4が「ポート8080の既存サーバーを保持」と表示した（ローカルAIの常駐設定なしが注意として残る） | `doctor` の `services` | そのサーバーを使い続ける場合は、`--no-llm` を付けて install.sh を再実行する（利用者が管理するサーバーとして記録され、この注意は出なくなる）【ユーザー確認】 |
 | Path B を `--no-services` で導入し、常駐処理を登録していない | `doctor` の `services` | サービス起動の承認がある場合に `~/.local/bin/mcs setup services` を実行する |
@@ -659,10 +690,10 @@ Linuxのsystemd候補は実機適用・検証済みとは報告しません。
 
 ### 7-2. 外部AI送信の施設確認
 
-新規導入で Jev・Anthropic・OpenAI を使う場合に行う。新しく導入した環境は確認待ちで始まり、キーを登録しても、この確認を記録するまで外部AIへ送信しない。外部AIを使わない場合や、確認記録の目印を作る前に導入した既存環境では不要。`status` の `external_transfer.state` が `pending` なら確認待ち、`acknowledged` なら記録済み、`not_required` なら不要、`unreadable` なら確認記録が読めない状態:
+新規導入で Jev・Anthropic・OpenAI を使う場合に行う。新しく導入した環境は確認待ちで始まり、キーを登録しても、この確認を記録するまで外部AIへ送信しない。外部AIを使わない場合や、確認記録の目印を作る前に導入した既存環境では不要。`status` の `external_transfer.state` が `pending` なら確認待ち、`acknowledged` なら記録済み、`not_required` なら不要、`unreadable` なら確認記録が読めない状態。`PY` には導入形態の Python を入れておく（Path A は Hermes の venv、Path B は `~/.mcs/venv/bin/python3`）:
 
 ```bash
-"$PY" mcs/ops/mcs_compliance.py status   # PY は導入形態の Python（Path A は Hermes の venv、Path B は ~/.mcs/venv/bin/python3）
+"$PY" mcs/ops/mcs_compliance.py status
 ```
 
 確認は初回収集（`run_check`）の後に行う。保存記録 `data/ledger.db` が無いうちは記録されず、その旨が表示される。

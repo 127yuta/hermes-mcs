@@ -670,7 +670,7 @@ _CHOICE_LABELS = {
     "recommended": "必要な項目だけ設定する",
     "detailed": "すべての設定を一つずつ確認する（収集範囲や通知の表示を調整したい方）",
     "hermes": "Hermes と連携する（Hermes を導入済みの方）",
-    "standalone": "MCS だけで動かす（Hermes が不要）",
+    "standalone": "MCS だけで動かす（推奨。Hermes は不要）",
     "notify.preview_privacy=full": "患者名・発信者名を表示。要約や原文の一部も表示（full）",
     "notify.preview_privacy=initial": "患者名の各部分の先頭だけを残し、発信者名を省略（initial）。"
                                       "所属・要約や原文の一部は表示。本文中の氏名は伏せません",
@@ -1342,7 +1342,7 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
     elif mode == "standalone" and not local_only:
         _tell("  独立接続: Slack・Discord・LINE WORKSの認証情報と接続設定は、"
               "\n    利用する接続について本人用の保存先へ保存します。")
-    _tell("  接続設定を中断しても保存内容は残ります。同じ手順で再開できます。"
+    _tell("  接続設定を中断しても、それまでに保存した内容は残ります。同じ手順で再開できます。"
           "\n  この確認は個別のスタンプ操作の承認や、別サービスへの登録同意を作成しません。"
           "\n\n  空欄のまま Enter で中止します。保存するときだけ「はい」か 1 を入力します。")
     return ask("setup.save", "bool", False, "表示した送り先と保存内容で続ける", None) is True
@@ -1387,8 +1387,9 @@ def wizard_drug_map(cfg: dict, step: int, *, home) -> None:
           "\n    辞書は薬剤名の照合候補を示すだけで、成分や治療上の同等性は確定しません。")
     confirmed = ask("drug_map.confirmed_by", "req", cfg.get("mcs_login_id"),
                      "利用条件と採用方針を確認した人（氏名またはID）。次の質問で承認者を確認します", None)
+    approver = "MCS のログインID（非表示）" if confirmed == cfg.get("mcs_login_id") else terminal_value(confirmed)
     approve = ask("drug_map.approve", "bool", True,
-                   f"辞書の照合を有効にする（承認者として「{terminal_value(confirmed)}」を記録。いいえなら参照のみで照合しない）",
+                   f"辞書の照合を有効にする（承認者として「{approver}」を記録。いいえなら参照のみで照合しない）",
                    None)
     args = SimpleNamespace(terms_checked_on=checked, confirmed_by=confirmed,
                            approved_by=confirmed if approve else None, terms_record=None)
@@ -1396,11 +1397,13 @@ def wizard_drug_map(cfg: dict, step: int, *, home) -> None:
         out = mcs_drug.install_bundled(args, directory=mcs_drug.BUNDLE, home=home)
     except (ValueError, OSError) as error:
         _tell(f"  辞書を作成できませんでした（{error}）。照合は有効になっていません。"
-              "\n  設定は変更せず続行します。原因を確認してから mcs_drug.py install-bundled で再作成してください。")
+              "\n  設定は変更せず続行します。原因を確認してから ~/.local/bin/mcs setup をもう一度実行し、"
+              "医薬品辞書の質問に答えてください。")
         return
     if out["path"] is None:
         _tell(f"  辞書の作成を保留しました（{out['held']}）。照合は有効になっていません。"
-              "\n  設定は変更せず続行します。保留理由を解消してから mcs_drug.py install-bundled で再作成してください。")
+              "\n  設定は変更せず続行します。保留理由を解消してから ~/.local/bin/mcs setup をもう一度実行し、"
+              "医薬品辞書の質問に答えてください。")
         return
     cfg["drug_map"] = {"path": out["path"], "sha256": out["sha256"]}
     _tell(f"  辞書を{'作成' if out['state'] == 'written' else '再利用'}しました: {out['path']}（{out['entries']}件）"

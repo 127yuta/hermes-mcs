@@ -66,7 +66,7 @@ mcs settings apply \
 
 ケアボードはSlack、Discord、LINE WORKSのいずれとも併用できます。`--local-screen on` は `mcs setup remote` と同じ処理を行います。閲覧専用の設定は維持されます。
 
-**`--local-screen off` でケアボードを停止すると、全端末が固定URLを使えなくなります。** 1台だけで利用を終えるときは、その端末のブラウザで「サインアウト」を押してください。
+**`--local-screen off` でケアボードを停止すると、全端末が固定URLを使えなくなります。** 1台だけで利用を終えるときは、その端末のブラウザで「ログアウト」を押してください。
 
 - Tailscale Serveでは公開停止を確認してからケアボードの設定を消します。
 - Tailscale専用IPのHTTPSでは先に停止の設定を保存し、続いてサービスに反映します。端末の登録記録は残ります。停止を確認できない場合は、`mcs setup check` で状態を確認してください。
@@ -99,12 +99,12 @@ mcs settings apply --semantic-mode shadow --confirm-human --reason "意味解析
 
 朝の配信の既定の動きを個別に変える場合は、次の専用オプションを使います。4つとも既定はオンで、setup の詳細コースでも日次サマリー・まとめ配信が有効なときに確認できます。
 
-```bash
-mcs settings plan --digest-compact off          # まとめ配信と日次サマリーの重複表示を残す
-mcs settings plan --digest-skip-quiet off       # 静かな朝も日次サマリーを送る
-mcs settings plan --morning-brief off           # 朝のまとめ配信に要対応を載せない
-mcs settings plan --morning-brief-suppress-digest off  # 朝のまとめ配信と日次サマリーを両方送る
-```
+| 変えたい動き | コマンド |
+|---|---|
+| まとめ配信と日次サマリーの重複表示を残す | `mcs settings plan --digest-compact off` |
+| 静かな朝も日次サマリーを送る | `mcs settings plan --digest-skip-quiet off` |
+| 朝のまとめ配信に要対応を載せない | `mcs settings plan --morning-brief off` |
+| 朝のまとめ配信と日次サマリーを両方送る | `mcs settings plan --morning-brief-suppress-digest off` |
 
 そのほかの設定は `--set KEY=JSON` で指定します。指定できるのは `SECTION.KEY` までです。通知先の接続範囲のように階層が深い設定には専用オプションを使ってください。`--set` で現在と同じ値を指定しても変更にはなりません。
 
@@ -129,5 +129,7 @@ Tailscale、Yomitoku、llama-server、Hermes pluginの導入はインストー�
 - Tailscaleを導入対象から外す、または引き継ぎをやめる場合は `./install.sh --without-tailscale`
 - Yomitokuを導入対象にする: `./install.sh --with-yomitoku`
 - Yomitoku導入の引継ぎをやめる: `./install.sh --without-yomitoku`
+
+導入時に `--no-llm` や `--no-services` などを付けた場合は、上のコマンドにも同じ指定を付けてください。この指定は引き継がれず、付けないと省いた項目も導入されます。
 
 `--without-*` は導入済みソフトを削除しません。ケアボードの公開を止めるだけなら `mcs settings apply --local-screen off` を使います。

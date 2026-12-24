@@ -486,7 +486,10 @@ def setup_channels(root, binding):
                     raise ValueError('slack_credentials_changed')
             client, session = _client(credentials, current)
             try:
-                problem = await asyncio.wait_for(_identity(client, binding), timeout=15)
+                try:
+                    problem = await asyncio.wait_for(_identity(client, binding), timeout=15)
+                except TimeoutError:
+                    problem = 'slack_identity_unreachable'
                 if problem:
                     raise ValueError(problem)
                 # the patient/system bootstrap, then the まとめ配信 channel, each bounded at 45 s

@@ -427,6 +427,7 @@ def test_existing_hermes_operators_read_without_copying_grants(tmp_path, monkeyp
 ])
 def test_cmd_slack_channels_noops_without_pending_slack(tmp_path, monkeypatch, cfg):
     import mcs_setup
+    monkeypatch.setattr(mcs_setup, 'HOME', str(tmp_path))
     monkeypatch.setattr(mcs_setup, '_init_config_snapshot', lambda: (cfg, {}))
     monkeypatch.setattr(setup, 'run_setup',
                         lambda *a, **k: pytest.fail('run_setup called'))
@@ -595,18 +596,23 @@ def test_text_only_command_preserves_an_older_channel_intent_without_side_effect
     assert setup.path(root).read_bytes() == before
 
 
-@pytest.mark.parametrize('state', ['pending', 'applied'])
+@pytest.mark.parametrize('state', ['partly_created', 'applied'])
 def test_text_only_valid_targets_conflict_with_sealed_card_intent(tmp_path, monkeypatch, state):
     import mcs_setup
     root = tmp_path
     monkeypatch.setattr(mcs_setup, 'HOME', str(root))
     cfg = config()
     setup.prepare(root, cfg)
+    consume(root, Client(), cfg)
     if state == 'applied':
-        consume(root, Client(), cfg)
         saved = setup.candidate(root, cfg)
         setup.applied(root, cfg, saved)
         cfg = saved
+    else:
+        record = setup.read(root)
+        record['state'] = 'pending'
+        record['roles']['system'] = {'name': 'mcslog', 'id': None, 'state': 'pending'}
+        setup.save(root, record)
     before = setup.path(root).read_bytes()
     cfg.update(notify_target='slack:C000000097', notify_system_target='slack:C000000096')
     cfg['notify']['interactive'] = 'off'
@@ -903,8 +909,9 @@ def test_v1_plan_resumes_when_same_config_already_has_text_target(tmp_path):
     assert resumed['plan_hash'] == state['plan_hash']
     new_channel = deepcopy(cfg)
     new_channel['notify_target'] = 'slack:new'
-    with pytest.raises(ValueError, match='slack_setup_existing_intent_conflict'):
-        setup.prepare(tmp_path, new_channel)
+    # nothing was asked of Slack yet, so the request follows the changed settings
+    changed = setup.prepare(tmp_path, new_channel)
+    assert changed['plan'] == setup.plan(new_channel) and changed['request_id'] != state['request_id']
 
 
 def test_text_only_flags_publish_gates_completion_and_resume_converges(tmp_path, monkeypatch):
@@ -995,8 +1002,10 @@ def test_card_standalone_bootstrap_publishes_route_flags_without_hermes_worker(t
     assert flags == [saved]
 
 
-def test_card_standalone_flags_migration_allows_unrelated_config_drift(tmp_path, monkeypatch):
-    cfg, client = config(), Client()
+@pytest.mark.parametrize('stopped_after', [setup.applied, setup.stage_config])
+@pytest.mark.parametrize('surface', [config, text_config])
+def test_standalone_flags_migration_allows_unrelated_config_drift(tmp_path, monkeypatch, surface, stopped_after):
+    cfg, client = surface(), Client()
     cfg['runtime_mode'] = 'standalone'
     cfg['notify']['slack']['project_ids'] = [101]
     import notify_spool
@@ -1007,7 +1016,7 @@ def test_card_standalone_flags_migration_allows_unrelated_config_drift(tmp_path,
                         lambda root, binding: consume(root, client, cfg))
     args = SimpleNamespace(yes=True, plugin_profile=None)
     saved = setup.run_setup(tmp_path, cfg, args)
-    setup.applied(tmp_path, cfg, saved)
+    stopped_after(tmp_path, cfg, saved)     # a stop may follow the save before the record says applied
     state = setup.read(tmp_path)
     assert 'flags_ready' not in state
 
@@ -1028,7 +1037,8 @@ def test_card_standalone_flags_migration_allows_unrelated_config_drift(tmp_path,
     assert setup.read(tmp_path)['flags_ready'] is True
 
 
-def test_card_standalone_flags_migration_rejects_slack_binding_drift(tmp_path, monkeypatch):
+@pytest.mark.parametrize('stopped_after', [setup.applied, setup.stage_config])
+def test_card_standalone_flags_migration_rejects_slack_binding_drift(tmp_path, monkeypatch, stopped_after):
     cfg, client = config(), Client()
     cfg['runtime_mode'] = 'standalone'
     cfg['notify']['slack']['project_ids'] = [101]
@@ -1039,7 +1049,7 @@ def test_card_standalone_flags_migration_rejects_slack_binding_drift(tmp_path, m
                         lambda root, binding: consume(root, client, cfg))
     args = SimpleNamespace(yes=True, plugin_profile=None)
     saved = setup.run_setup(tmp_path, cfg, args)
-    setup.applied(tmp_path, cfg, saved)
+    stopped_after(tmp_path, cfg, saved)
     saved['job_budget_seconds'] = 20
     saved['notify']['slack']['team_id'] = 'T000000003'
     with pytest.raises(ValueError, match='slack_setup_existing_intent_conflict'):
@@ -1278,6 +1288,164 @@ def test_rebase_history_is_hash_chained_to_the_current_plan(tmp_path, mutate):
         setup.prepare(tmp_path, drifted)
 
 
+def test_an_unsent_request_follows_corrected_settings(tmp_path):
+    """The first setup records the request before it saves any setting, so a corrected answer must pass."""
+    wrong, client = config(), Client()
+    wrong['notify']['slack']['application_id'] = 'A000000002'
+    first = setup.prepare(tmp_path, wrong)
+    assert setup.prepare(tmp_path, wrong)['request_id'] == first['request_id']      # unchanged: resumed
+    assert setup.prepare(tmp_path, config())['plan'] == setup.plan(config())
+    setup.prepare(tmp_path, wrong)
+    assert consume(tmp_path, client, wrong)['reason'] == 'slack_setup_identity_unverified'
+    assert setup.prepare(tmp_path, config())['state'] == 'pending'                  # a failed read is no hold
+    assert consume(tmp_path, client, config())['state'] == 'verified'
+    assert client.created == ['mcs', 'mcslog']
+
+
+def _standalone_setup(client, monkeypatch):
+    """``run_setup`` of a standalone config against the synthetic client."""
+    import setup_integration
+    from adapters.slack import standalone
+    monkeypatch.setattr(setup_integration, '_apply_plugin_integration', lambda *a: True)
+    monkeypatch.setattr(standalone, 'setup_channels',
+                        lambda root, binding: asyncio.run(provision.consume(root, client, binding)))
+    cfg = config()
+    cfg['runtime_mode'] = 'standalone'
+    cfg['notify']['slack']['project_ids'] = [101]
+    return cfg, lambda root: setup.run_setup(root, cfg, SimpleNamespace(yes=True, plugin_profile=None))
+
+
+@pytest.mark.parametrize('created', [[], ['mcs']])
+def test_a_channel_the_app_had_not_joined_is_checked_again_without_a_second_create(tmp_path, monkeypatch, created):
+    client = Client()
+    cfg, run = _standalone_setup(client, monkeypatch)
+    cfg['notify_system_target'] = 'slack:C000000099'
+    if not created:
+        cfg['notify_target'] = 'slack:C000000098'
+        cfg['notify']['slack']['channel_id'] = 'C000000098'
+        cfg['notify_system_target'] = ''
+    unjoined = 'C000000099' if created else 'C000000098'
+    client.channels[unjoined] = {'id': unjoined, 'is_private': True, 'is_member': False, 'is_archived': False}
+    with pytest.raises(ValueError, match='^slack_setup_channel_unverified$'):       # the recorded reason
+        run(tmp_path)
+    assert client.created == created
+    client.channels[unjoined]['is_member'] = True
+    saved = run(tmp_path)
+    assert setup.read(tmp_path)['state'] == 'verified'
+    assert client.created == (['mcs'] if created else ['mcslog'])
+    assert saved['notify_system_target'] == ('slack:C000000099' if created else 'slack:C000000001')
+
+
+def test_a_mistyped_operator_stops_before_a_channel_nobody_could_open(tmp_path):
+    cfg, client = config(), Client()
+
+    async def users_info(user):
+        return {'ok': True} if user == 'U000000001' else {'ok': False, 'error': 'user_not_found'}
+    client.users_info = users_info
+    cfg['notify']['slack']['allowed_user_ids'] = ['U000000001', 'U000000002']
+    setup.prepare(tmp_path, cfg)
+    assert consume(tmp_path, client, cfg)['reason'] == 'slack_setup_operators_required'
+    assert client.created == []
+    cfg['notify']['slack']['allowed_user_ids'] = ['U000000001']
+    setup.prepare(tmp_path, cfg)
+    assert consume(tmp_path, client, cfg)['state'] == 'verified'
+
+
+def test_slow_operator_answers_leave_the_time_to_the_create(tmp_path, monkeypatch):
+    cfg, client = config(), Client()
+
+    async def users_info(user):
+        await asyncio.sleep(30)
+    client.users_info = users_info
+    monkeypatch.setattr(provision, 'OPERATOR_CHECK_SECONDS', 0.01)
+    setup.prepare(tmp_path, cfg)
+    assert consume(tmp_path, client, cfg)['state'] == 'verified'
+    assert client.created == ['mcs', 'mcslog']
+
+
+def test_a_late_identity_answer_is_an_outage_not_an_unknown_create(tmp_path, monkeypatch):
+    from adapters.slack import standalone
+    from mcs_standalone import config as standalone_config
+
+    class Session:
+        async def close(self):
+            pass
+
+    async def late(*_):
+        raise TimeoutError
+    monkeypatch.setattr(standalone_config, 'load_credentials', lambda *a: {})
+    monkeypatch.setattr(standalone, '_client', lambda *a: (object(), Session()))
+    monkeypatch.setattr(standalone, '_identity', late)
+    with pytest.raises(ValueError, match='^slack_identity_unreachable$'):
+        standalone.setup_channels(tmp_path, setup.plan(config())['binding'])
+
+
+@pytest.mark.parametrize('code', ['slack_identity_unverified', 'slack_identity_unreachable', 'credentials_missing',
+                                  'slack_setup_operators_required', 'slack_setup_channel_unverified'])
+def test_a_stop_before_any_create_asks_for_the_setup_again_not_for_a_discard(code, capsys):
+    assert setup.report_problem(ValueError(code), saved=False) == 1
+    text = capsys.readouterr().out
+    assert code in text and '~/.local/bin/mcs setup ' in text
+    assert '--discard-hold' not in text and 'slack-channels' not in text
+
+
+@pytest.mark.parametrize('code', ['slack_identity_unverified', 'credentials_missing', 'slack_setup_identity_required',
+                                  'slack_setup_operators_required', 'slack_setup_credentials_or_scope_required'])
+def test_an_answer_only_the_setup_asks_for_is_not_sent_to_slack_channels(code, capsys):
+    """`mcs setup slack-channels` asks nothing, so a saved wrong ID or token would stop it again."""
+    assert setup.report_problem(ValueError(code)) == 1
+    text = capsys.readouterr().out
+    assert '~/.local/bin/mcs setup ' in text and 'slack-channels' not in text and 'まだ保存していません' not in text
+
+
+def test_a_stored_token_is_not_said_to_be_replaceable(tmp_path, capsys):
+    (tmp_path / 'data').mkdir(mode=0o700)
+    setup.report_problem(ValueError('slack_identity_unverified'), root=tmp_path)
+    assert '~/.mcs/.env' in capsys.readouterr().out
+    (tmp_path / 'data' / 'slack-credentials.json').write_text('synthetic')
+    setup.report_problem(ValueError('slack_identity_unverified'), root=tmp_path)
+    text = capsys.readouterr().out
+    assert '~/.mcs/.env' not in text and '管理担当者' in text
+
+
+def test_a_stop_without_a_request_on_record_is_not_a_hold(tmp_path, capsys):
+    for error in (OSError('synthetic'), TimeoutError()):
+        assert setup.report_problem(error, root=tmp_path, saved=False) == 1         # no record
+        setup.prepare(tmp_path, config())
+        assert setup.report_problem(error, root=tmp_path, saved=False) == 1         # nothing was sent
+        setup.path(tmp_path).unlink()
+    text = capsys.readouterr().out
+    assert '--discard-hold' not in text and text.count('~/.local/bin/mcs setup ') == 4
+    _held(tmp_path)
+    setup.report_problem(TimeoutError(), root=tmp_path, saved=False)
+    assert '--discard-hold' in capsys.readouterr().out
+    setup.path(tmp_path).unlink()
+    setup.prepare(tmp_path, config())
+    assert consume(tmp_path, Client(), config())['state'] == 'verified'
+    setup.report_problem(OSError('synthetic'), root=tmp_path)       # confirmed: the same command goes on
+    assert '--discard-hold' not in capsys.readouterr().out
+
+
+def test_a_held_summary_channel_is_pointed_at_by_its_id(capsys):
+    assert setup.report_problem(ValueError('slack_setup_name_conflict'), summary=True) == 1
+    text = capsys.readouterr().out
+    assert '#mcs-matome' in text and 'periodic_summary.target' in text and '--discard-hold' not in text
+
+
+def test_slack_channels_names_a_request_whose_settings_were_never_saved(tmp_path, monkeypatch, capsys):
+    import mcs_setup
+    monkeypatch.setattr(mcs_setup, 'HOME', str(tmp_path))
+    monkeypatch.setattr(mcs_setup, '_init_config_snapshot', lambda: ({'notify_target': 'off'}, {}))
+    assert mcs_setup.cmd_slack_channels(SimpleNamespace()) == 0
+    assert capsys.readouterr().out == ''
+    setup.prepare(tmp_path, config())
+    assert mcs_setup.cmd_slack_channels(SimpleNamespace()) == 0
+    assert '~/.local/bin/mcs setup ' in capsys.readouterr().out
+    setup.path(tmp_path).write_text('{broken')
+    assert mcs_setup.cmd_slack_channels(SimpleNamespace()) == 0
+    assert capsys.readouterr().out == ''
+
+
 def _held(tmp_path):
     cfg, client = config(), Client()
     client.failure = 'lost'
@@ -1371,6 +1539,122 @@ def test_discard_refuses_another_or_settled_intent(tmp_path):
     settled = _discard(tmp_path, state['request_id'])
     assert (settled['outcome'], settled['error']) == ('rejected', 'slack_setup_not_held')
     assert setup.path(tmp_path).exists()
+
+
+@pytest.mark.parametrize('partial', [False, True])
+def test_channels_the_settings_never_used_can_be_set_aside(tmp_path, capsys, partial):
+    """A setup that stopped after its creates and before its save holds the next one; the guidance and
+    the discard agree about it."""
+    cfg, client = config(), Client()
+    setup.prepare(tmp_path, cfg)
+    state = consume(tmp_path, client, cfg)
+    if partial:
+        state.update(state='pending', reason=None)
+        state['roles']['system'] = {'name': 'mcslog', 'id': None, 'state': 'pending'}
+        setup.save(tmp_path, state)
+    changed = {**cfg, 'self_posts': True}
+    with pytest.raises(ValueError, match='slack_setup_existing_intent_conflict') as stopped:
+        setup.prepare(tmp_path, changed)
+    setup.report_problem(stopped.value, root=tmp_path, saved=False)
+    assert '--discard-hold' in capsys.readouterr().out
+    receipt = _discard(tmp_path, state['request_id'])
+    assert receipt['outcome'] == 'applied', receipt
+    assert receipt['slack_setup_discarded']['roles']['patient'] == 'verified'
+    assert setup.prepare(tmp_path, changed)['state'] == 'pending'
+
+
+def test_channels_in_use_are_kept_and_the_guidance_says_what_to_enter(tmp_path, capsys):
+    cfg, client = config(), Client()
+    setup.prepare(tmp_path, cfg)
+    consume(tmp_path, client, cfg)
+    saved = setup.candidate(tmp_path, cfg)
+    setup.applied(tmp_path, cfg, saved)
+    again = {**saved, 'notify_target': 'slack:new'}
+    with pytest.raises(ValueError, match='slack_setup_existing_intent_conflict') as stopped:
+        setup.prepare(tmp_path, again)
+    setup.report_problem(stopped.value, root=tmp_path, saved=False)
+    first = capsys.readouterr().out     # no other destination is accepted until the previous setup ends
+    assert '前回の設定のまま ~/.local/bin/mcs setup slack-channels ' in first and '--discard-hold' not in first
+    state = setup.read(tmp_path)
+    state['worker_ready'] = True
+    setup.save(tmp_path, state)
+    setup.report_problem(stopped.value, root=tmp_path)
+    text = capsys.readouterr().out
+    assert '--discard-hold' not in text and 'チャンネルID' in text and '~/.local/bin/mcs setup ' in text
+    refused = _discard(tmp_path, setup.read(tmp_path)['request_id'])
+    assert (refused['outcome'], refused['error']) == ('rejected', 'slack_setup_not_held')
+
+
+@pytest.mark.parametrize('drift', [{}, {'job_budget_seconds': 900}])
+@pytest.mark.parametrize('surface', [config, text_config])
+def test_saved_channels_are_in_use_before_the_record_says_applied(tmp_path, monkeypatch, capsys, surface, drift):
+    """Hermes sends to them with the profile this record names; without it, another bot would be asked."""
+    import mcs_util
+    import notify_sender
+    cfg, client = surface(), Client()
+    setup.prepare(tmp_path, cfg)
+    state = consume(tmp_path, client, cfg)
+    saved = setup.candidate(tmp_path, cfg)
+    setup.stage_config(tmp_path, cfg, saved)
+    on_disk = tmp_path / 'config.json'
+    on_disk.write_text(json.dumps({**saved, **drift}))
+    refused = _discard(tmp_path, state['request_id'])
+    assert (refused['outcome'], refused['error']) == ('rejected', 'slack_setup_not_held')
+    with pytest.raises(ValueError, match='slack_setup_existing_intent_conflict') as stopped:
+        setup.prepare(tmp_path, {**saved, 'notify_target': 'slack:new'})
+    setup.report_problem(stopped.value, root=tmp_path, saved=False)
+    text = capsys.readouterr().out
+    assert '前回の設定のまま ~/.local/bin/mcs setup slack-channels ' in text and '--discard-hold' not in text
+    assert setup.prepare(tmp_path, saved) is None
+    monkeypatch.setattr(mcs_util, 'hermes_exe', lambda cfg: 'synthetic-hermes')
+    argv = notify_sender.send_argv(saved, saved['notify_system_target'], str(on_disk), kind='run_failed')
+    assert argv[:3] == ['synthetic-hermes', '-p', 'synthetic']
+
+
+@pytest.mark.parametrize('on_disk,outcome', [('missing', 'applied'), ('earlier', 'applied'), ('broken', 'rejected')])
+def test_a_record_sealed_for_a_save_is_set_aside_only_when_the_settings_do_not_use_it(tmp_path, on_disk, outcome):
+    cfg, client = config(), Client()
+    cfg['notify_target'] = 'slack:C000000098'       # an existing destination does not put #mcslog in use
+    cfg['notify']['slack']['channel_id'] = 'C000000098'
+    client.channels['C000000098'] = {'id': 'C000000098', 'is_private': True, 'is_member': True, 'is_archived': False}
+    setup.prepare(tmp_path, cfg)
+    state = consume(tmp_path, client, cfg)
+    assert client.created == ['mcslog']
+    setup.stage_config(tmp_path, cfg, setup.candidate(tmp_path, cfg))
+    if on_disk != 'missing':
+        (tmp_path / 'config.json').write_text(json.dumps(cfg) if on_disk == 'earlier' else '{broken')
+    assert _discard(tmp_path, state['request_id'])['outcome'] == outcome
+    assert (setup.read(tmp_path) is None) is (outcome == 'applied')
+
+
+@pytest.mark.parametrize('runtime_mode', ['hermes', 'standalone'])
+def test_a_record_set_aside_during_the_save_is_not_taken_for_a_finished_setup(tmp_path, runtime_mode):
+    cfg, client = config(), Client()
+    cfg['runtime_mode'] = runtime_mode
+    cfg['notify']['slack']['project_ids'] = [101]
+    setup.prepare(tmp_path, cfg)
+    state = consume(tmp_path, client, cfg)
+    saved = setup.candidate(tmp_path, cfg)
+    setup.stage_config(tmp_path, cfg, saved)
+    assert _discard(tmp_path, state['request_id'])['outcome'] == 'applied'
+    (tmp_path / 'config.json').write_text(json.dumps(saved))
+    with pytest.raises(ValueError, match='slack_setup_saved_config_mismatch'):
+        setup.applied(tmp_path, cfg, saved)
+    assert setup.creation_unneeded(saved, setup.read(tmp_path)) is True     # the rerun keeps the saved channels
+
+
+def test_a_discard_before_the_first_collection_says_what_creates_the_ledger(tmp_path, monkeypatch, capsys):
+    """The approval is recorded in the ledger, which the first scheduled collection creates."""
+    import mcs_setup
+    import mcs_util
+    state = _held(tmp_path)
+    monkeypatch.setattr(mcs_util, 'HOME', str(tmp_path))
+    args = SimpleNamespace(discard_hold=True, confirm_human=True, reason='synthetic check', command_id=None,
+                           request_id=state['request_id'], actor='synthetic-human')
+    assert mcs_setup.cmd_slack_channels(args) == 1
+    text = capsys.readouterr().out
+    assert 'data/ledger.db' in text and '~/.local/bin/mcs setup services' in text and '--discard-hold' not in text
+    assert setup.read(tmp_path) == state
 
 
 def test_set_aside_restores_the_record_when_the_transaction_fails(tmp_path):

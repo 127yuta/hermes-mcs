@@ -731,6 +731,27 @@ def test_fresh_hold_binds_root_inode_and_rejects_other_root(tmp_path):
         os.close(fd)
 
 
+def test_fresh_hold_survives_a_renumbered_disk_but_not_another_directory(tmp_path):
+    """A restart before the rerun may give the same disk another st_dev; the inode still decides."""
+    import os
+    root, data, fd, _config, _token, _proof = _fresh_install_fixture(tmp_path)
+    marker = data / install_options._FRESH_MARKER
+    saved = json.loads(marker.read_text())
+
+    def record(index, change):
+        put(marker, {**saved, **{name: [change(number) if at == index else number
+                                        for at, number in enumerate(saved[name])] for name in ('root', 'data')}})
+    try:
+        record(0, lambda number: number + 1)
+        assert install_options._fresh_marker_read(root)[0]['config'] is None
+        for index, change in ((1, lambda number: number + 1), (2, lambda number: number + 1), (0, str)):
+            record(index, change)
+            with pytest.raises(ValueError, match='fresh_marker_invalid'):
+                install_options._fresh_marker_read(root)
+    finally:
+        os.close(fd)
+
+
 def test_fresh_hold_survives_before_config_creation_and_reinit_is_refused(tmp_path):
     import fcntl
     import os

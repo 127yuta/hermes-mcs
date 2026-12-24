@@ -235,6 +235,9 @@ def test_wizard_pins_the_bundled_dictionary_on_enter(tmp_path, monkeypatch, caps
     # the policy the operator confirms is shown, not implied by the prompt
     assert "変更区分 0/3/5" in out and "抹消 1・廃止 9" in out and "同等性は確定しません" in out
     assert any("drug_map.bundled" in p for p in prompts)
+    # the login id offered as the confirming person stays masked, also where the approver is named
+    assert any("drug_map.approve" in p and "非表示" in p for p in prompts)
+    assert not any("fictional-user" in p for p in prompts)
 
 
 def test_wizard_declines_the_dictionary_without_writing(tmp_path, monkeypatch):
