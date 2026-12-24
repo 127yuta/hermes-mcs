@@ -36,8 +36,10 @@ def _write(path, data):
         print(json.dumps(data, allow_nan=False, sort_keys=True), file=output)
 
 
-def run(tag, level, temp, *, command=_call):
+def run(tag, level, temp, *, candidate, command=_call):
     variant = validate(tag, level)
+    if not re.fullmatch("[a-f0-9]{40}", candidate):
+        raise ValueError("invalid generator commit")
     small = level == "smoke"
     reports = temp / "careboard-reports"
     reports.mkdir(exist_ok=True)
@@ -55,8 +57,9 @@ def run(tag, level, temp, *, command=_call):
     else:
         version = json.loads((site / "version.json").read_bytes())
         marker = "synthetic_roads" if small else None
-        if (version.get("tag") != tag or version.get("commit") != record["commit"]
-                or version.get("ci_only") != marker or (tag == "HEAD" and record["commit"] != record["generator_commit"])):
+        if (version.get("tag") != tag or record["tag"] != tag or version.get("commit") != record["commit"]
+                or record["generator_commit"] != candidate or (tag == "HEAD" and record["commit"] != candidate)
+                or version.get("ci_only") != marker):
             problem = "wrong_revision"
         else:
             code, _ = command(*python, HERE / "inspect_artifact.py", site, "--output", reports / f"{variant}-artifact.json")
@@ -77,15 +80,25 @@ def run(tag, level, temp, *, command=_call):
               "seconds": round(perf_counter() - started, 3)}
     for key in ("commit", "generator_commit", "map_cache", "map_input", "pbf_bytes"):
         result[key] = record.get(key)
-    result["download_seconds"] = record.get("seconds", {}).get("source_download")
+    result["download_seconds"] = (record.get("seconds", {}).get("source_download")
+                                  if result["map_input"] == "download" else None)
     _write(reports / f"{variant}-run.json", result)
     return result
+
+
+def transfer(result):
+    if result["map_input"] in ("unused", "hit"):
+        return "no download"
+    if result["pbf_bytes"] is None or result["download_seconds"] is None:
+        return "download size unknown"
+    return f"download {result['pbf_bytes']} bytes in {result['download_seconds']:.2f} s"
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--level", choices=("smoke", "map", "generator", "pages"), required=True)
     parser.add_argument("--tag", required=True)
+    parser.add_argument("--candidate")
     parser.add_argument("--map-key", action="store_true")
     args = parser.parse_args()
     validate(args.tag, args.level)
@@ -94,14 +107,16 @@ def main():
             parser.error("synthetic roads are never cached")
         print("identity=" + build.map_key(args.tag))
         return 0
-    result = run(args.tag, args.level, Path(os.environ["RUNNER_TEMP"]))
+    if not args.candidate:
+        parser.error("expected the planned generator commit")
+    result = run(args.tag, args.level, Path(os.environ["RUNNER_TEMP"]), candidate=args.candidate)
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as summary:
         print(f"### {result['variant']} · {args.tag} · {result['failure'] or 'passed'}\n", file=summary)
         print(f"Application `{result['commit']}` · generator `{result['generator_commit']}`  ", file=summary)
         print(f"Job `{os.environ['GITHUB_JOB']}` · {result['seconds']} s · "
               f"reruns {int(os.environ['GITHUB_RUN_ATTEMPT']) - 1}  ", file=summary)
         print(f"Road cache `{result['map_cache']}` · input `{result['map_input']}` · "
-              f"download {result['pbf_bytes'] or 0} bytes in {result['download_seconds'] or 0:.2f} s", file=summary)
+              f"{transfer(result)}", file=summary)
     with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
         print(f"cache={result['map_cache']}", file=output)
     return int(bool(result["failure"]))

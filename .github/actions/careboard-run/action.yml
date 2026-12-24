@@ -1,6 +1,9 @@
 name: Exercise a care board revision
 description: Build and verify one revision without promoting a pull request artifact.
 inputs:
+  candidate:
+    description: Checked-out generator commit selected for this run
+    required: true
   tag:
     description: HEAD or the resolved stable release
     required: true
@@ -31,12 +34,15 @@ runs:
       id: exercise
       shell: bash
       env:
+        EXPECTED: ${{ inputs.candidate }}
         TAG: ${{ inputs.tag }}
         LEVEL: ${{ inputs.level }}
-      run: python3 -IB scripts/development/careboard_demo/ci_run.py --level "$LEVEL" --tag "$TAG"
+      run: python3 -IB scripts/development/careboard_demo/ci_run.py --level "$LEVEL" --tag "$TAG" --candidate "$EXPECTED"
     - name: Save validated roads from default-branch checks only
       if: >-
-        (github.event_name == 'push' || github.event_name == 'schedule') &&
+        (github.event_name == 'push' || github.event_name == 'schedule' ||
+         (github.event_name == 'workflow_dispatch' && github.event.inputs.merged_main == 'true' &&
+          !github.event.inputs.pr_number && inputs.level != 'pages')) &&
         github.ref == 'refs/heads/main' && steps.map.outputs.identity != '' &&
         (steps.exercise.outputs.cache == 'miss' || steps.exercise.outputs.cache == 'invalid')
       continue-on-error: true

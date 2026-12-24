@@ -27,7 +27,7 @@ class CheckBoundaryTest(unittest.TestCase):
 
     def test_pr_jobs_are_read_only_for_all_bases_and_never_save_sites(self):
         events = CHECK.split("  pull_request:", 1)[1].split("  push:", 1)[0]
-        for event in ("synchronize", "ready_for_review", "reopened", "labeled"):
+        for event in ("synchronize", "ready_for_review", "reopened", "labeled", "edited"):
             self.assertIn(event, events)
         self.assertNotIn("paths:", events)
         self.assertNotIn("branches:", events)
@@ -35,6 +35,11 @@ class CheckBoundaryTest(unittest.TestCase):
                       "upload-pages", "id-token:", "repository_dispatch", "ci/gates.py", "ci/ci_scope.py"):
             self.assertNotIn(token, CHECK + PREPARE + RUN)
         self.assertIn("github.event.label.name == 'full-ci'", CHECK)
+        self.assertIn("github.event.changes.base.ref.from", CHECK)
+        self.assertIn("github.run_attempt > 1 && format('careboard-rerun-{0}', github.run_id)", CHECK)
+        self.assertEqual(CHECK.count("candidate: ${{ steps.plan.outputs.candidate }}"), 2)
+        self.assertIn("candidate: ${{ steps.generator.outputs.commit }}", PAGES)
+        self.assertIn('--candidate "$EXPECTED"', RUN)
         self.assertIn("careboard-reports/*.json", CHECK)
         self.assertIn("retention-days: 14", CHECK)
         self.assertIn("persist-credentials: false", CHECK)
@@ -60,6 +65,8 @@ class CheckBoundaryTest(unittest.TestCase):
         control = RUN.split("Save validated roads", 1)[1].split("uses: actions/cache/save", 1)[0]
         self.assertIn("github.ref == 'refs/heads/main'", control)
         self.assertIn("github.event_name == 'push' || github.event_name == 'schedule'", control)
+        self.assertIn("github.event.inputs.merged_main == 'true'", control)
+        self.assertIn("!github.event.inputs.pr_number && inputs.level != 'pages'", control)
         self.assertNotIn("always()", control)
         self.assertIn("steps.exercise.outputs.cache == 'invalid'", control)
         self.assertEqual(RUN.count("runner.temp }}/careboard-maps/"), 2)

@@ -7,7 +7,7 @@ run-name: >-
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, labeled]
+    types: [opened, synchronize, reopened, ready_for_review, labeled, edited]
   push:
     branches: [main]
   schedule:
@@ -33,15 +33,17 @@ jobs:
     if: >-
       github.event_name != 'pull_request' ||
         ((github.event.action != 'labeled' || github.event.label.name == 'full-ci') &&
+        (github.event.action != 'edited' || github.event.changes.base.ref.from != '') &&
         (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci')))
     runs-on: ubuntu-latest
     timeout-minutes: 25
     concurrency:
       group: >-
-        ${{ (github.event.number || inputs.pr_number) && format('careboard-pr-{0}', github.event.number || inputs.pr_number) ||
+        ${{ github.run_attempt > 1 && format('careboard-rerun-{0}', github.run_id) ||
+            (github.event.number || inputs.pr_number) && format('careboard-pr-{0}', github.event.number || inputs.pr_number) ||
             (github.event_name == 'push' || inputs.merged_main) && 'careboard-main' ||
             format('careboard-{0}-{1}', github.event_name, github.ref) }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' || inputs.pr_number != '' }}
+      cancel-in-progress: ${{ github.run_attempt == 1 && (github.event_name == 'pull_request' || inputs.pr_number != '') }}
     env:
       CANDIDATE: ${{ github.sha }}
     steps:
@@ -70,12 +72,14 @@ jobs:
         with:
           tag: HEAD
           level: ${{ steps.plan.outputs.level }}
+          candidate: ${{ steps.plan.outputs.candidate }}
       - name: Check generator compatibility with the current release
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' && steps.plan.outputs.level == 'generator' }}
         uses: ./.github/actions/careboard-run
         with:
           tag: ${{ steps.prepare.outputs.tag }}
           level: generator
+          candidate: ${{ steps.plan.outputs.candidate }}
       - name: Check public road edition metadata separately
         if: ${{ !cancelled() && github.event_name == 'schedule' && steps.prepare.outcome == 'success' }}
         run: |
