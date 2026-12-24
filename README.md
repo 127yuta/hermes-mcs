@@ -260,7 +260,7 @@ LINE WORKSでは共有トークルームへ連続投稿し、入力や確認は�
 
 ## 導入の流れ
 
-macOS 13以降のMac（Apple silicon推奨）、Xcode Command Line Tools、Homebrew、約12GB以上の空き容量、利用権限のあるMCSアカウントが必要です。必要な空き容量はローカルモデルによって増えます。標準構成ではMCS単独で動かし、事業所のTailscale内でケアボードを使います。
+macOS 13以降のMac（Apple silicon推奨）、Xcode Command Line Tools、Homebrew、約12GB以上の空き容量（メモリが32GB以上のMacでは約36GB以上）、利用権限のあるMCSアカウントが必要です。必要な空き容量は[ローカルモデルによって増えます](docs/guides/INSTALLATION.md#model-capacity)。標準構成ではMCS単独で動かし、事業所のTailscale内でケアボードを使います。
 
 ```bash
 git clone https://github.com/yusuketakuma/hermes-mcs.git
