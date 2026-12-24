@@ -318,7 +318,7 @@ def _carry_staff(db, newer) -> None:
     next person, and with it what is allowed to that number outside the ledger. A copy without any staff stays
     empty, because only an empty register accepts its first administrator: there the numbers start over, and
     what config.json allows to them has to be taken back by hand.
-    No audit event is written: put_back tells a used ledger from an untouched copy by its last one."""
+    These staff changes do not add a new action to the restored ledger's audit trail."""
     fields = "active,admin,tailscale_login"
     earlier = {row[0]: tuple(row)[1:] for row in db.execute(f"SELECT staff_id,{fields} FROM staff")}
     changed = [tuple(row) for row in newer.execute(f"SELECT staff_id,{fields} FROM staff")
@@ -336,6 +336,47 @@ def _carry_staff(db, newer) -> None:
         raise RuntimeError("homecare_no_administrator_left")    # only somebody registered since is one
 
 
+def _carry_qualification_ends(db, newer, present) -> None:
+    """Keep only qualifications held by the same staff member in both ledgers."""
+    query = "SELECT staff_id,code FROM staff_qualifications"
+    previous = {tuple(row) for row in db.execute(query)}
+    removed = previous.difference(tuple(row) for row in newer.execute(query))
+    if not removed:
+        return
+    db.executemany("DELETE FROM staff_qualifications WHERE staff_id=? AND code=?", removed)
+    # A staff editor opened at any point before the rollback must reload before it can save qualifications.
+    affected = {staff_id for staff_id, _ in removed}
+    db.executemany("UPDATE staff SET version=MAX(version,?)+1 WHERE staff_id=?",
+                   [(version, staff_id) for staff_id, version in newer.execute("SELECT staff_id,version FROM staff")
+                    if staff_id in affected])
+    if "care_team" in present:
+        # The person who ended an assignment may have joined since the copy.
+        _carry_disqualified_assignments(db, newer, removed, previous - removed)
+
+
+def _carry_disqualified_assignments(db, newer, removed, retained):
+    """A required handover stays ended. Never assign a successor or change a still-qualified role."""
+    import homecare_catalog
+    from homecare_modules import CORE
+
+    roles = {code: spec for module in (CORE, *homecare_catalog.AVAILABLE.values()) for code, spec in module.roles.items()}
+    assignments = db.execute("SELECT assignment_id,patient_id,staff_id,role,started_at,started_by "
+                             "FROM care_team WHERE ended_at IS NULL").fetchall()
+    for assignment in assignments:
+        assignment_id, _, staff_id, role, _, _ = assignment
+        if role not in roles:
+            continue
+        required = {(staff_id, code) for code in roles[role].requires}
+        if required.isdisjoint(removed) or not required.isdisjoint(retained):
+            continue
+        ended = newer.execute("SELECT ended_at,ended_by FROM care_team WHERE assignment_id=? AND patient_id=? "
+                              "AND staff_id=? AND role=? AND started_at=? AND started_by=? AND ended_at IS NOT NULL",
+                              tuple(assignment)).fetchone()
+        if ended is None:
+            raise RuntimeError("homecare_assignment_end_unverified")
+        db.execute("UPDATE care_team SET ended_at=?,ended_by=? WHERE assignment_id=?", (*ended, assignment_id))
+
+
 def carry_access_ends(db, newer) -> None:
     """End in ``db``, an older copy of this ledger, every access that ``newer`` had ended since.
 
@@ -351,5 +392,7 @@ def carry_access_ends(db, newer) -> None:
                 db.executemany(f"UPDATE {table} SET {column}=? WHERE {key}=? AND {column} IS NULL", newer.execute(
                     f"SELECT {column},{key} FROM {table} WHERE {column} IS NOT NULL").fetchall())
         _carry_staff(db, newer)
+        if "staff_qualifications" in present:
+            _carry_qualification_ends(db, newer, present)
         if "staff_devices" in present:
             devices.carry_changes(db, newer)
