@@ -172,12 +172,12 @@ async function checkReturningToNotice() {
     const group = home.page.querySelector(".notice-group");
     group.open = true;
     group.querySelectorAll(".notice-patient")[1].onclick();
-    const {noticeOrigin: target} = request;
+    const {chartOrigin: target} = request;
     assert.deepEqual([request.key, request.patient, target.noticeId], ["patients", 3, "test:3"]);
-    assert.deepEqual(JSON.parse(JSON.stringify(target)), {patientId: 3, noticeId: "test:3"});
-    home.noticeOrigin = target;
-    assert.equal(run("patientNoticeOrigin(3)"), target);
-    assert.equal(run("patientNoticeOrigin(2)"), null);
+    assert.deepEqual(JSON.parse(JSON.stringify(target)), {screen: "today", patientId: 3, noticeId: "test:3"});
+    home.chartOrigin = target;
+    assert.equal(run("patientChartOrigin(3)"), target);
+    assert.equal(run("patientChartOrigin(2)"), null);
     const back = () => {
       const reading = run("showToday")({noticeTarget: target, focusHeading: true});
       document.getElementById("patient-name").focus();
@@ -201,12 +201,12 @@ async function checkReturningToNotice() {
     notices = new Promise(resolve => {finish = resolve;});
     const late = back();
     home.actor = 2;
-    assert.equal(run("patientNoticeOrigin(3)"), null);
+    assert.equal(run("patientChartOrigin(3)"), null);
     finish({items: [row(3)], acked_items: []});
     await late;
     assert.equal(document.activeElement, document.getElementById("patient-name"));
   } finally {
-    if (!("noticeOrigin" in before)) delete home.noticeOrigin;
+    if (!("chartOrigin" in before)) delete home.chartOrigin;
     Object.assign(home, before);
     Object.assign(sandbox, saved);
     document.activeElement = focused;
@@ -561,6 +561,63 @@ function checkDayMeetings() {
   } finally {Object.assign(home, before);}
 }
 
+function checkScheduleChartReturn() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home};
+  const saved = sandbox.setScreen, focused = document.activeElement, area = run("scroller()"), top = area.scrollTop;
+  const date = "2026-06-16", row = {visit_id: 8, patient_id: 3, patient_name: "合成患者", start_time: "09:20",
+    status: "done", kind: "visit", staff_id: 2, created_at: 100, visit_date: date, note: "画面内のみ"};
+  const meeting = {meeting_id: 8, patient_id: 3, patient_name: row.patient_name, start_time: "11:00", created_at: 100,
+    kind: "core.care_team_meeting", staff_ids: [1, 2]};
+  const draw = (visit = row) => {
+    const board = run("dayBoard")(date, {items: [visit], events: []}, {items: []});
+    board.showMeetings([meeting]);
+    return board;
+  };
+  try {
+    Object.assign(home, {enabled: true, mode: "visits", day: date, actor: 1, scope: "all", dayStaff: {actor: 1, key: "all"},
+      staff: [1, 2].map(staff_id => ({staff_id, name: "合成 " + staff_id, active: true})),
+      meta: {qualifications: {}, roles: {}, visit_kinds: {}, event_kinds: {}, meeting_kinds: {}}});
+    let origin;
+    sandbox.setScreen = (key, options) => {
+      assert.equal(key, "patients");
+      assert.equal(options.patient, 3);
+      origin = options.chartOrigin;
+    };
+    let board = draw();
+    board.querySelector(".day-entries").querySelector(".visit-done").click();
+    assert.deepEqual(JSON.parse(JSON.stringify(origin)), {screen: "visits", visitId: 8, created: 100,
+      patientId: 3, date, staff: "all"}, "no chart text or DOM nodes are kept");
+    area.scrollTop = 0;
+    document.getElementById("patient-name").focus();
+    assert.ok(run("awaitingChartReturn")(origin));
+    area.scrollTop = 120;
+    assert.ok(!run("awaitingChartReturn")(origin), "do not move a reader already scrolling");
+    const restore = run("focusDayChartPlace");
+    board = draw({...row, start_time: "13:25"});
+    restore(board, origin);
+    assert.equal(document.activeElement, board.querySelector(".day-entries").querySelector(".visit-done"),
+      "follow the same visit even after it moves below the meeting");
+    assert.match(content(document.activeElement), /13:25/);
+    for (const other of [{patient_id: 4}, {created_at: 101}]) {
+      restore(draw({...row, ...other}), origin);
+      assert.match(document.activeElement.textContent, /元の訪問を現在の一覧で確認できません/);
+    }
+    board.querySelector(".time-grid-filter").querySelector("input").checked = true;
+    board.querySelectorAll(".time-grid-visit").find(el => el.gridKey === "meeting:8:2").click();
+    assert.equal(origin.meetingId, 8);
+    board = draw();
+    restore(board, origin);
+    assert.equal(document.activeElement.gridKey, "meeting:8:2", "the attendee's column must also match");
+    assert.equal(board.querySelector(".day-grid").hidden, false);
+    assert.equal(board.querySelector(".time-grid-filter").querySelector("input").checked, true);
+    assert.ok(board.querySelector(".time-grid-empty").hidden);
+    home.actor = 2;
+    assert.equal(origin.current(), false);
+  } finally {
+    area.scrollTop = top; document.activeElement = focused; sandbox.setScreen = saved; Object.assign(home, before);
+  }
+}
+
 function checkDayEntryForms() {
   const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home};
   try {
@@ -594,5 +651,6 @@ module.exports = [
   collected("patient picker read failure", checkPatientPickerFailure),
   collected("urgent selection without operator", checkUrgentSelectionKept),
   collected("meetings in day order", checkDayMeetings),
+  collected("return from a chart to a schedule entry", checkScheduleChartReturn),
   collected("day entry forms", checkDayEntryForms),
 ];

@@ -652,8 +652,8 @@ function noticeRow(card, row, undo) {
   line.patientId = row.patient_id;
   const open = tab => {
     if (!line.isConnected || !scopeAllowsPatient(row.patient_id)) return;
-    const noticeOrigin = row.notice_id && {noticeId: row.notice_id, patientId: row.patient_id, current: careScopeGuard()};
-    return openPatient(row.patient_id, {noticeOrigin, tab});
+    const back = row.notice_id && {screen: "today", noticeId: row.notice_id};
+    return openPatient(row.patient_id, {back, tab});
   };
   const head = el("button", patient, "text-button notice-patient");
   head.type = "button";
@@ -1504,7 +1504,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   const returning = noticeTarget && !focusRound && !focusFilter && !focusQueue && !focusUncounted && !focusNotices;
   const noticeJump = (focusNotices || returning) && notices && notices.loaded.then(total => {
     if (!current() || !notices.isConnected || !focusUntouched()) return;
-    if (returning && !noticeTarget.current()) return;
+    if (returning && !awaitingChartReturn(noticeTarget)) return;
     if (returning && total != null) focusReturnedNotice(notices, noticeTarget);
     else focusNoticeTitle(notices, true);
   });

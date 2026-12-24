@@ -68,7 +68,7 @@ function savedScheduleAction(record) {
     run: () => changeScheduleDay(date, {savedTarget})};
 }
 async function showDay(date, {from = date, focus = "", weekOpen = false, range = null, searchTarget = null,
-  visitTarget: shortcut = null, availability = null, savedTarget = null, checkReturn = null} = {}) {
+  visitTarget: shortcut = null, availability = null, savedTarget = null, checkReturn = null, chartTarget = null} = {}) {
   const current = hcScreen();
   const {signal} = current;
   closeDetail(); markPatient(null);
@@ -152,6 +152,13 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
   };
   const meetings = el("div", null, "day-meetings",
     el("p", "会議を読込中…", "hc-quiet is-loading", {role: "status"}));
+  // Visits can be opened before the separate meeting read finishes. Only a meeting needs to wait.
+  const restoreChartPlace = () => {
+    if (!board || !chartTarget || (chartTarget.meetingId && !dayMeetings && !meetings.querySelector(".read-problem"))) return;
+    const target = chartTarget;
+    chartTarget = null;
+    if (awaitingChartReturn(target)) focusDayChartPlace(board, target);
+  };
   const meetingJump = el("button", null, "day-jump day-meeting-jump", {type: "button", hidden: true});
   meetingJump.onclick = () => {
     const retry = meetings.querySelector("button");
@@ -182,7 +189,9 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
     const found = hits.length === 1 ? hits[0] : null;
     const fromList = shortcut?.current() && canFocusCareTarget() && shortcut.date === date ? shortcut : null;
     const visitTarget = saved?.visit ? {next: saved.visit, source: "saved"} : fromList;
-    board = dayBoard(date, data, groups && {items: groups}, meetingJump, {searchedEvent: found, visitTarget, signal, week: strip});
+    if (chartTarget && (chartTarget.date !== date || !awaitingChartReturn(chartTarget))) chartTarget = null;
+    board = dayBoard(date, data, groups && {items: groups}, meetingJump, {searchedEvent: found, visitTarget,
+      returnStaff: chartTarget?.staff, signal, week: strip});
     board.querySelector(".day-visits").append(meetings);
     placeUnassigned();
     placeMeetings();
@@ -190,6 +199,7 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
     board.showSelectedStaff?.();
     if (availability) board.showAvailability?.(availability);
     board.focusVisit?.();
+    restoreChartPlace();
     if ((searchTarget || saved?.event) && board.querySelector(".day-entries")) {
       const row = found && board.querySelector('.event-card[data-search-match="1"]');
       const list = board.querySelector(".day-visits");
@@ -217,6 +227,7 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
       }
       placeMeetings();
     });
+    restoreChartPlace();
     if (restore) {
       if (meetingJump.hidden) focusReadingStart(nav.querySelector(".day-today"));
       else meetingJump.onclick();
@@ -345,13 +356,45 @@ function matchDayVisit(rows, date, next) {
     visit.patient_id === next.patient_id && visit.start_time === next.start_time &&
     visit.created_at === next.created_at && visit.version === next.version ? visit : null;
 }
+// Keep only identifiers for this trip to the chart. Returning always reads the current schedule.
+function dayChartLink(button, {visit_id, meeting_id, patient_id, created_at}) {
+  button.classList.add("day-chart-link");
+  button.dayRecord = {visitId: visit_id, meetingId: meeting_id, patientId: patient_id, created: created_at};
+  button.onclick = () => {
+    const day = button.closest(".day-visits");
+    if (!day?.isConnected || hc.mode !== "visits") return;
+    const back = {screen: "visits", ...button.dayRecord, date: hc.day, staff: day.selectedStaff?.(), gridKey: button.gridKey};
+    if (button.gridKey) back.compact = day.querySelector(".time-grid-filter").querySelector("input").checked;
+    return openPatient(patient_id, {back});
+  };
+  return button;
+}
+function focusDayChartPlace(board, target) {
+  const entries = board.querySelector(".day-entries");
+  const matches = [...board.querySelectorAll("button")].filter(button => {
+    const record = button.dayRecord;
+    return record && button.gridKey === target.gridKey && record.patientId === target.patientId &&
+      record.visitId === target.visitId && record.meetingId === target.meetingId && record.created === target.created;
+  });
+  const link = matches.length === 1 ? matches[0] : null;
+  if (!link || !target.gridKey) return focusScheduleEntry(entries, link, target.meetingId ? "元の会議" : "元の訪問");
+  board.querySelector(".day-filters").querySelector(".board-options").open = true;
+  const grid = link.closest(".day-grid");
+  grid.revealField();
+  const compact = grid.querySelector(".time-grid-filter").querySelector("input");
+  compact.checked = target.compact;
+  compact.onchange();
+  focusReadingStart(link.closest(".time-grid-scroll"));
+  link.focus({preventScroll: true});
+  revealTimeCell(link);
+}
 function dayVisitButton(visit, cls, planned) {
   const button = el("button", null, planned ? cls + " day-planned-target" : cls, {type: "button"});
   if (planned) button.dataset.visitId = String(visit.visit_id);
-  return button;
+  return dayChartLink(button, visit);
 }
 function focusDayVisit(target) {
-  focusReadingStart(target, target?.closest(".round-card") || target);
+  focusReadingStart(target, target?.closest(".round-card, .meeting-card") || target);
 }
 function focusScheduleEntry(list, row, label) {
   if (row) {
@@ -396,7 +439,6 @@ function visitCard(visit) {
   if (visit.caution_note) body.append(el("span", `⚠ ${visit.caution_note}`, "visit-caution"));
   if (visit.note) body.append(el("span", visit.note.split("\n")[0], "visit-note"));
   box.append(el("span", visit.start_time || "時刻未定", visit.start_time ? "visit-time" : "visit-time visit-time-none"), body);
-  box.onclick = () => openPatient(visit.patient_id);
   return box;
 }
 
@@ -663,7 +705,6 @@ function roundCard(round, date = round.round_date) {
     link.append(person);
     if (visit.absence_kind) link.append(el("span", absentLabel(visit.absence_kind), "visit-caution"));
     link.append(visitChip(visit));
-    link.onclick = () => openPatient(visit.patient_id);
     item.append(link);
     const marks = visitWork()?.marks(visit);
     if (marks) person.append(marks);
@@ -1190,7 +1231,7 @@ function timeGrid(date, visits, rounds, events, meetings = [], cards = new Map()
         link = gridCardButton(item.card, label, staff.get(column));
       } else if (item.patient_id) {
         link = el("button", null, "time-grid-visit" + (item.status ? ` visit-${item.status}` : ""), {type: "button"});
-        link.onclick = () => openPatient(item.patient_id);
+        dayChartLink(link, item);
       } else link = el("span", null, "time-grid-event");
       link.gridKey = item.gridKey;
       if (time) link.append(el("b", time, "time-grid-range"));
@@ -1369,7 +1410,7 @@ const meetingKindName = kind => hc.meta?.meeting_kinds?.[kind] || {
 function meetingCard(row) {
   const attendance = hc.meta?.meeting_attendance || {attend: "出席", absent_with_reply: "欠席して照会に回答", absent: "欠席"};
   const who = el("button", ledgerIdentity(row.patient_name, row.patient_id), "text-button", {type: "button"});
-  who.onclick = () => openPatient(row.patient_id);
+  dayChartLink(who, row);
   const top = el("span", null, "visit-top", el("b", meetingKindName(row.kind), "visit-name"), el("span", "会議", "visit-kind"));
   if (row.attendance && attendance[row.attendance]) top.append(chip(attendance[row.attendance]));
   const span = [row.start_time, row.end_time].filter(Boolean).join("〜");
@@ -1482,7 +1523,7 @@ function dayStaffControls(staff, selected, selectStaff, entriesBox) {
   return {people, owner, shortcuts, sync, reveal};
 }
 
-function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarget, signal, week} = {}) {
+function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarget, returnStaff, signal, week} = {}) {
   if (data?.items) data = {...data, items: scopedRows(data.items, "patient")};
   if (roundsData) roundsData = {...roundsData, items: (roundsData.items || []).filter(roundInScope)};
   const board = el("div", null, "day-board"), list = el("section", null, "day-visits");
@@ -1521,7 +1562,8 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
   for (const [key, name] of booked) staff.set(key, name);
   // An explicitly chosen filter must not revert to everyone when the last visit gets an assignee.
   if (hc.dayStaff?.actor === hc.actor && hc.dayStaff?.key === "none") staff.set("none", assignedName(null));
-  let who = dayStaffStart(staff, booked);
+  let who = dayStaffStart(staff, booked, returnStaff);
+  list.selectedStaff = () => who;
   // Follow a shortcut for this day only. A count without a specific visit covers all staff.
   if (visitTarget) {
     const {source, next, allStaff} = visitTarget;
@@ -1538,7 +1580,7 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
     const current = () => hc.actor === operator && hc.view === turn;
     if (!current()) return false;
     const remember = () => {
-      searchedEvent = visitTarget = null;
+      searchedEvent = visitTarget = returnStaff = null;
       hc.dayStaff = {actor: hc.actor, key};
     };
     if (who === key) {remember(); return;}
@@ -1598,7 +1640,7 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
     // Someone may have nothing but a meeting that day. They can be chosen too, and an earlier choice of them applies.
     const joining = addStaff(rows.flatMap(meetingStaffSlots));
     if (joining) {
-      const chosen = hc.dayStaff && !searchedEvent && !visitTarget ? dayStaffStart(staff, booked) : who;
+      const chosen = (hc.dayStaff || returnStaff) && !searchedEvent && !visitTarget ? dayStaffStart(staff, booked, returnStaff) : who;
       // Redrawing the day would throw away a form being typed in, so the choice then waits.
       const typing = editingControls(entriesBox).length || editingControls(route.panel).length;
       if (chosen !== who && !typing) {who = chosen; route.pick(who); draw(); return;}
@@ -1663,8 +1705,8 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
   return board;
 }
 // Follow an explicit choice even on an empty day. Initially show one's own entries only when present.
-function dayStaffStart(staff, booked) {
-  const chosen = hc.dayStaff?.actor === hc.actor ? hc.dayStaff.key : undefined;
+function dayStaffStart(staff, booked, returnStaff) {
+  const chosen = returnStaff ?? (hc.dayStaff?.actor === hc.actor ? hc.dayStaff.key : undefined);
   if (chosen !== undefined) return chosen === "all" || staff.has(chosen) ? chosen : "all";
   return hc.actor != null && booked.has(hc.actor) ? hc.actor : "all";
 }
