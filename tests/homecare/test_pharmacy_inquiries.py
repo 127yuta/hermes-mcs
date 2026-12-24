@@ -79,7 +79,7 @@ def test_clerk_can_record_but_cannot_confirm_and_a_call_does_not_change_rx(world
     with pytest.raises(ValueError, match="invalid_fields"):
         write(db, pharmacist, "resolve", answered, status="partial", reflected_prescription_id=rid)
     assert rx.prescription(db, rid) == original
-    rx.void(db, rid, "duplicate", expected_version=1, actor=pharmacist)
+    rx.void(db, rid, "duplicate", "", expected_version=1, actor=pharmacist)
     with pytest.raises(ValueError, match="prescription_voided"):
         write(db, pharmacist, "resolve", answered, status="reflected", reflected_prescription_id=rid)
 
@@ -170,3 +170,19 @@ def test_timeline_dates_are_inclusive_scoped_and_bounded(world, monkeypatch):
     assert result["more"] and len(result["items"]) == 1
     with pytest.raises(ValueError, match="bad_request"):
         pharmacy_api.read(db, "inquiries.timeline", {**params, "patient": None})
+
+
+def test_reflection_keeps_version_after_changes_and_void(world):
+    db, actor, _, pid, _ = world
+    rid = prescription(db, actor, pid)
+    row = write(db, actor, "save", values=draft(pid, prescription_id=rid))
+    sent = write(db, actor, "send", row, sent_at=SENT)
+    answered = write(db, actor, "answer", sent, **ANSWER)
+    write(db, actor, "resolve", answered, status="reflected", reflected_prescription_id=rid)
+    assert pharmacy_api.read(db, "prescriptions", {"patient": pid})["items"][0]["inquiry_count"] == 1
+    db.execute("UPDATE pharmacy_prescriptions SET version=version+1 WHERE prescription_id=?", (rid,))
+    item = pharmacy_api.read(db, "inquiries", {"patient": pid})["items"][0]
+    assert (item["reflected_version"], item["current_version"]) == (1, 2)
+    rx.void(db, rid, "duplicate", "", expected_version=2, actor=actor)
+    item = pharmacy_api.read(db, "inquiries", {"patient": pid})["items"][0]
+    assert item["reflected_voided_at"] and item["target_voided_at"]

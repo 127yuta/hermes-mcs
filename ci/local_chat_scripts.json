@@ -4081,6 +4081,7 @@
    "name": "pharmacy_receipts.js",
    "provides": [
     "RECEIPT_CHANNELS",
+    "RECEIPT_INSTRUCTION",
     "pharmacyReceipts",
     "receiptEntry",
     "rxPaperAction",
@@ -4133,6 +4134,7 @@
     "INQUIRY_STATE",
     "inquiryDraft",
     "inquiryEntry",
+    "paperDrugSearch",
     "pharmacyInquiries",
     "rxInquiryLinks"
    ],
@@ -4143,12 +4145,62 @@
     "app.js": [
      "api"
     ],
+    "record_forms.js": [
+     "restrictToActor"
+    ],
+    "homecare.js": [
+     "hc"
+    ],
     "pharmacy_lines.js": [
      "rxNotify"
     ],
     "pharmacy_drugs.js": [
      "rxDrugChoice",
      "rxDrugCount"
+    ],
+    "pharmacy_editor.js": [
+     "rxPatient",
+     "rxProfession",
+     "rxReceivedNow"
+    ],
+    "pharmacy_receipts.js": [
+     "rxPaperAction",
+     "rxPaperChoices",
+     "rxPaperForm",
+     "rxPaperList"
+    ],
+    "pharmacy_history.js": [
+     "rxSheetEntry"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "pharmacy_residuals.js",
+   "provides": [
+    "RESIDUAL_ACTIONS",
+    "RESIDUAL_DESTINATIONS",
+    "RESIDUAL_REASONS",
+    "RESIDUAL_STATES",
+    "pharmacyResiduals",
+    "residualBase",
+    "residualChecks",
+    "residualDescription",
+    "residualEntry",
+    "residualForm"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "field"
+    ],
+    "homecare.js": [
+     "hc"
     ],
     "pharmacy_editor.js": [
      "rxPatient",
@@ -4160,8 +4212,9 @@
      "rxPaperForm",
      "rxPaperList"
     ],
-    "pharmacy_history.js": [
-     "rxSheetEntry"
+    "pharmacy_inquiries.js": [
+     "inquiryDraft",
+     "paperDrugSearch"
     ]
    },
    "needs_at_load": {}
@@ -4278,6 +4331,10 @@
      "rxPatientMatches",
      "rxPatientReview",
      "rxSourceLabel"
+    ],
+    "pharmacy_receipts.js": [
+     "receiptEntry",
+     "rxPaperList"
     ],
     "pharmacy_inquiries.js": [
      "rxInquiryLinks"
@@ -5051,6 +5108,9 @@
     ],
     "pharmacy_inquiries.js": [
      "pharmacyInquiries"
+    ],
+    "pharmacy_residuals.js": [
+     "pharmacyResiduals"
     ],
     "pharmacy_history.js": [
      "rxHistory",

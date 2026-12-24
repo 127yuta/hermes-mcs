@@ -41,7 +41,7 @@ REGISTRY = Registry([*homecare_catalog.registry(["pharmacy"]).modules[1:],
                      Module("nursing", "合成職種", documents=(LETTER,))])
 TODAY = time.strftime("%Y-%m-%d", time.localtime())
 MARK, MARK_ID = "範囲外目印", 987654321
-SHARED = {"day": TODAY, "date": TODAY, "from": TODAY, "start": TODAY, "end": TODAY, "week": TODAY, "month": TODAY[:7]}
+SHARED = {"day": TODAY, "date": TODAY, "from": TODAY, "to": TODAY, "start": TODAY, "end": TODAY, "week": TODAY, "month": TODAY[:7]}
 
 ROUTES = {name: spec["subject"] for name, spec in homecare_api.READS.items()}
 ROUTES.update({f"pharmacy/{name}": spec["subject"] for name, spec in pharmacy_api.READS.items()})
@@ -49,6 +49,7 @@ PATIENT_ROUTES = {route for route, subject in ROUTES.items() if subject == "pati
 
 # A route that names its patient through a record: (the parameter, the kind of record in ``_seed``).
 BY_RECORD = {
+    "pharmacy/residual.history": ("item_key", "residual"),
     "external-visit-occurrences": ("id", "external"), "visit-move-preview": ("id", "visit"),
     "visit-move-slots": ("id", "visit"),
     "history/visit": ("id", "visit"), "absence-visits": ("absence", "absence"),
@@ -89,6 +90,18 @@ def _seed(db, actor, patient_id, facility_id, text):
                                          "note": text}, actor=actor)["visit_id"]
     rx = historical(db, {"patient_id": patient_id, "issued_on": TODAY, "institution": text, "prescriber": text,
                          "lines": [{"drug_name": text, "days": 7}]}, actor=actor)["prescription_id"]
+    residual = pharmacy_api.write(db, "residual.save", {"values": {
+        "patient_id": patient_id, "visit_id": visit, "drug_name": text, "quantity": 1, "unit": "錠"}},
+        actor=actor)["record"]["item_key"]
+    receipt = pharmacy_api.write(db, "receipt.record", {"values": {"patient_id": patient_id, "channel": "fax",
+                                 "received_at": TODAY + "T08:00", "note": text}}, actor=actor)["record"]
+    pharmacy_api.write(db, "receipt.link", {"id": receipt["receipt_id"], "prescription": rx,
+                                          "expected_version": 1}, actor=actor)
+    inquiry = pharmacy_api.write(db, "inquiry.save", {"values": {
+        "patient_id": patient_id, "content": text, "rationale": text, "channel": "phone", "to_whom": text,
+        "category": "other", "kind": "proposal" if text == MARK else "inquiry", "prescription_id": rx}}, actor=actor)["record"]
+    pharmacy_api.write(db, "inquiry.send", {"id": inquiry["inquiry_id"], "expected_version": 1,
+                                           "sent_at": TODAY + "T09:00"}, actor=actor, registry=REGISTRY)
     facilities.start_residency(db, {"patient_id": patient_id, "facility_id": facility_id, "started_on": TODAY},
                                actor=actor)
     absence = absences.create(db, {"patient_id": patient_id, "kind": "hospital", "started_on": TODAY, "note": text},
@@ -122,7 +135,7 @@ def _seed(db, actor, patient_id, facility_id, text):
         plan = care_plans.create_tx(db, {"patient_id": patient_id, "policy": text}, actor=actor)["plan_id"]
     episodes.create_episode(db, {"visit_id": visit}, actor=actor)
     letter = _seed_letter(db, actor, patient_id, organization, text)
-    return {"patient": patient_id, "visit": visit, "rx": rx, "absence": absence, "external": outside_visit,
+    return {"patient": patient_id, "residual": residual, "visit": visit, "rx": rx, "absence": absence, "external": outside_visit,
             "record": record, "report": report, "plan": plan, "case": case, "letter": letter}
 
 
@@ -147,6 +160,8 @@ def world(tmp_path):
 
 def _named(route, ids):
     """The parameters with which a screen asks ``route`` about the patient of ``ids``."""
+    if route in ("pharmacy/inquiries.of-prescription", "pharmacy/receipts.of-prescription"):
+        return {"patient": str(ids["patient"]), "prescription": str(ids["rx"])}
     if route in BY_RECORD:
         key, kind = BY_RECORD[route]
         return {key: str(ids[kind]), **({"format": "full"} if route == "pharmacy/prescription-copy" else {})}
@@ -161,6 +176,8 @@ def _ask(db, route, params, allowed):
         answer = homecare_api.read(db, route, params, registry=REGISTRY, allowed=allowed, mcs_patients=lambda: rooms)
     except ValueError:
         return None
+    if route == "pharmacy/inquiries.timeline" and any(r["kind"] == "proposal" for r in answer["items"]):
+        return MARK
     return json.dumps(answer, ensure_ascii=False, default=str)
 
 

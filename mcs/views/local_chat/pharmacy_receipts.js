@@ -1,4 +1,6 @@
 "use strict";
+const RECEIPT_INSTRUCTION = ["residual_instruction", "残薬を確認した場合の対応", "select",
+  {"": "未確認", none: "指示なし", inquiry: "保険医療機関へ疑義照会した上で調剤", inform: "保険医療機関へ情報提供"}];
 const RECEIPT_CHANNELS = {fax: "FAX", original: "原本", visit_physician: "訪問で医師から",
   visit_family: "訪問で患者・家族から", office: "事務所で", other: "その他"};
 
@@ -42,15 +44,15 @@ function rxPaperForm(label, op, spec, defaults, reload, request, context = []) {
         input.focus();
         return;
       }
-      if (values[key]) fields.push([name, type === "select" ? options[values[key]] :
-        type === "staff" ? input.selectedOptions[0].textContent : values[key]]);
+      if (values[key] || key === "residual_instruction" || type === "checkbox") fields.push([name, type === "select" ? options[values[key]] :
+        type === "staff" ? input.selectedOptions[0].textContent : type === "checkbox" ? (values[key] ? "はい" : "いいえ") : values[key]]);
     }
     const body = request(values);
     if (typeof body === "string") {actions.message.textContent = body; return;}
     return actions.submit({op: "pharmacy/" + op, body, clearDraft: reset, saved: "保存しました。",
       review: {title: "記録内容の確認", fields, accept: label},
       verify: ({record}) => record?.version === (body.expected_version || 0) + 1 &&
-        (body.id ? (record.receipt_id ?? record.inquiry_id) === body.id : record.patient_id === body.values.patient_id)});
+        (body.item_key ? record.item_key === body.item_key : body.id ? (record.receipt_id ?? record.inquiry_id) === body.id : record.patient_id === body.values.patient_id)});
   };
   return form;
 }
@@ -67,9 +69,9 @@ async function rxPaperChoices(patient, visits = false) {
   return choices;
 }
 
-function rxPaperList(title, route, patient, current, render, create = null, params = {}) {
+function rxPaperList(title, route, patient, current, render, create = null, params = {}, count = null) {
   const root = el("details", null, "rx-estimate-source");
-  const summary = el("summary", title);
+  const summary = el("summary", count == null ? title : title + "（" + count + "件）");
   summary.style.minHeight = "44px";
   root.append(summary);
   root.ontoggle = () => {
@@ -102,9 +104,14 @@ function receiptEntry(row, reload, office) {
     row.visit_date && "訪問 " + row.visit_date, row.institution, row.prescriber,
     row.issued_on && "交付日 " + row.issued_on, row.prescription_date && "登録処方 " + row.prescription_date,
     row.note].filter(Boolean).join("・")));
+  const instruction = RECEIPT_INSTRUCTION[3][row.residual_instruction] || "未確認";
+  node.append(el("p", RECEIPT_INSTRUCTION[1] + "　" + instruction));
   if (row.cancelled_at != null) return node;
   const base = {id: row.receipt_id, expected_version: row.version};
   const context = [["患者", row.name], ["受取", label]];
+  node.append(rxPaperAction("残薬の指示を訂正", () => rxPaperForm("指示を訂正", "receipt.instruction",
+    [RECEIPT_INSTRUCTION, ["reason", "訂正理由（必須）"]], row, reload,
+    values => ({...base, ...values}), [...context, ["訂正前", instruction]])));
   const reason = (text, op) => rxPaperAction(text, () => rxPaperForm(text, op,
     [["reason", "理由（必須）"]], {}, reload, values => ({...base, ...values}), context));
   if (row.prescription_id) node.append(reason("処方との紐付けを解除", "receipt.unlink"));
@@ -132,7 +139,7 @@ function pharmacyReceipts(patient, current) {
       ["channel", "経路（必須）", "select", {"": "選択してください", ...RECEIPT_CHANNELS}],
       ["visit_id", "訪問で受け取った場合の訪問", "select", await rxPaperChoices(patient, true)],
       ["received_by", "受領者（必須）", "staff"], ["issued_on", "交付日", "date"],
-      ["institution", "医療機関"], ["prescriber", "処方医"], ["note", "メモ", "textarea"]
+      RECEIPT_INSTRUCTION, ["institution", "医療機関"], ["prescriber", "処方医"], ["note", "メモ", "textarea"]
     ], {received_at: rxReceivedNow(), received_by: hc.actor}, reload, values => {
       if (values.channel.startsWith("visit_") !== Boolean(values.visit_id)) return "訪問で受け取った場合だけ、訪問を選択してください。";
       return {values: {...values, patient_id: patient, visit_id: Number(values.visit_id) || null, issued_on: values.issued_on || null}};
