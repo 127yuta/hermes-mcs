@@ -67,6 +67,7 @@ const shell = {
     const inList = $("sidebar").contains(document.activeElement);
     fitPatientViewport(open);
     if (open) {
+      shell.loadDirectory?.();
       // Opening the drawer is navigation. Only an explicit edit should call up a keyboard.
       if (!inList) (revealSidebarPatient() || $("close-list")).focus({preventScroll: true});
     } else {

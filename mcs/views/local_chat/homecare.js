@@ -971,6 +971,7 @@ async function readPatientRows({unified = false, q = "", partialId = false, onIm
   return data.items.filter(row => row.patient_id != null ? scopeAllowsPatient(row.patient_id) : scopeAllowsProject(row.project_id));
 }
 async function loadHcPatients({searchMode, position = null} = {}) {
+  shell.loadDirectory = null;
   const unified = hc.enabled && hc.mode === "patients";
   const returning = position && directoryReader();
   const search = $("patient-search"), initial = search.value.trim(), initialPartial = partialPatientId(initial);
@@ -1086,6 +1087,8 @@ function showHcPatient(patientId, tab = defaultPatientTab(), section = "", onSho
   if (patientId != null && (!Number.isSafeInteger(patientId) || patientId <= 0 || !scopeAllowsPatient(patientId))) {
     return invalidatePatient();
   }
+  // Other tabs may use room links for actions on a post, even without opening the drawer.
+  if (tab !== "edit") shell.loadDirectory?.();
   if (patientId == null) stopPatientReads();
   else startPatientReads({defer: patientId !== hc.patient});
   hc.patient = patientId; hc.patientSection = null; hc.infoProject = null; closeDetail(); markPatient(patientId);
@@ -3508,12 +3511,20 @@ function setScreen(key, options = {}) {
   // A reload must not turn an unverified patient shortcut into an independent room link.
   else if (!options.invalidTarget) writeScreenHash({project: options.linked || options.info ? null : project});
   let listed;
+  shell.loadDirectory = null;
   if (kind === "mcs" && !options.item) {
     const reading = key !== "chats";
     listed = loadPatients(false, {project: reading ? project : null,
       selection: !reading || options.invalidTarget ? "none" : "first"});
   }
-  else if (!keep && (kind === "hc" || kind === "unified")) listed = loadHcPatients({position}).catch(fail);
+  else if (!keep && (kind === "hc" || kind === "unified")) {
+    const load = () => loadHcPatients({position}).catch(fail);
+    // A direct register link verifies its own patient. Fetch the hidden directory only on demand.
+    if (kind === "unified" && view === "unified" && hc.patient != null && options.tab === "edit") {
+      hc.people = [];
+      shell.loadDirectory = load;
+    } else listed = load();
+  }
   const shown = definition.show({...options, project});
   // Move out of the closing menu once navigation is allowed. A late read must not steal focus.
   if (options.focusHeading) $("patient-name").focus({preventScroll: true});

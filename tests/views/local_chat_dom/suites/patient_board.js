@@ -717,6 +717,69 @@ async function checkPatientDirectory() {
   run('hc.mode = "patients"; hc.patientView = "unified"');
   search.value = "";
 }
+async function checkDirectPatientDirectory() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const hc = run("hc"), shell = run("shell"), before = {...hc}, previous = {api: sandbox.api, drawPatientData: sandbox.drawPatientData};
+  const patient = {patient_id: 1, project_id: 101, name: "合成 一", link_kind: "patient_room", mcs_state: "in_scope"};
+  const direct = () => run('setScreen("patients", {patient: 1, tab: "edit", section: "records"})');
+  let lists = 0, details = 0, finish;
+  try {
+    Object.assign(hc, {enabled: true, scope: "all", mode: "visits", people: [{patient_id: 2, name: "合成 二"}]});
+    sandbox.api = async (kind, args) => {
+      if (kind === "people") {
+        lists++;
+        return new Promise(resolve => {finish = () => resolve({items: [patient]});});
+      }
+      if (kind === "hc/patient" && args.patient === 1 && args.register === "1") details++;
+      else assert.equal(kind, "hc/sheet-timeline");
+      return {patient};
+    };
+    sandbox.drawPatientData = ({patient}) => {hc.patientIdentity = patient;};
+    const first = direct();
+    await settle();
+    assert.equal(details, 1);
+    assert.equal(lists, 0, "an explicit register target does not need the entire directory");
+    await first;
+    assert.equal(hc.people.length, 0, "a previous operator's rows cannot be used");
+    assert.equal(run("ledgerPatient(1)").name, patient.name);
+    shell.openList(true);
+    assert.equal(lists, 1);
+    shell.openList(false); shell.openList(true);
+    const search = byId("patient-search");
+    search.focus();
+    finish(); await settle();
+    assert.equal(lists, 1, "opening during the read shares it");
+    assert.equal(document.activeElement, search);
+    assert.equal(hc.people[0].patient_id, 1);
+    shell.openList(false); shell.openList(true);
+    assert.equal(lists, 1, "a loaded list is kept");
+    shell.openList(false);
+    await direct();
+    assert.equal(lists, 1);
+    const posts = run('showHcPatient(1, "timeline")');
+    assert.equal(lists, 2, "post actions need the current directory links");
+    finish(); await posts; await settle();
+    assert.equal(run("postLedgerPatient(101)"), 1);
+    await direct();
+    const refresh = run("loadHcPatients()");
+    assert.equal(lists, 3);
+    shell.openList(true);
+    assert.equal(lists, 3, "an explicit search or refresh takes over");
+    await direct();
+    finish(); await refresh;
+    assert.equal(hc.people.length, 0, "a late response from the previous screen is ignored");
+    const directory = run('setScreen("patients", {directory: true})');
+    assert.equal(lists, 4, "the directory itself still loads immediately");
+    finish(); await directory;
+    assert.equal(hc.people[0].patient_id, 1);
+  } finally {
+    finish?.();
+    shell.openList(false);
+    Object.assign(sandbox, previous);
+    Object.assign(hc, before);
+  }
+}
+
 async function checkPatientBoard() {
   const run = code => vm.runInContext(code, sandbox), panel = document.getElementById("panel-view");
   const day = "2026-11-03", otherDay = "2026-11-04";
@@ -1438,6 +1501,7 @@ async function checkModulePatientTab() {
 module.exports = [
   direct(checkOfficeSystem),
   direct(checkPatientDirectory),
+  direct(checkDirectPatientDirectory),
   direct(checkPatientBoard),
   direct(checkLedgerTimeline),
   direct(checkPatientChannel),
