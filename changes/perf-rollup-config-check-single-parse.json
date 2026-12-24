@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "患者ロールアップの設定一致確認で本文の重複JSON解析を解消",
+  "summary": "患者ごとの更新判定（scan_dirty_projects）の動作と照合結果は変わりません。設定一致の確認時に本文JSONを重複してシリアライズ・再解析しないようにし、meta 側の軽い条件で不一致なら本文を解析しないことで走査時間を短縮しました。",
+  "upgrade": "追加操作は不要です。既定値・照合値・保存済みロールアップの扱いには変更ありません。",
+  "details": [
+    "rollup_coverage.content_fingerprint と _content_identity に解析済み dict をそのまま受け取る parsed=True 経路を追加し、元の dict を変更せずに generated_at のみを除いて正規化書き出しを行うようにした。",
+    "rollup_scan._config_current で meta の軽い条件（generated_at・content_fingerprint 型・config_generation）を先に判定し、不一致時は本文の strict_json 解析を省くようにした。",
+    "scan_dirty_projects の shared 辞書に config_generation(cfg) を _config_current の try 内で遅延キャッシュし、不正な設定時の False 返却契約を維持したまま再計算を省いた。"
+  ],
+  "refs": [
+    "mcs/patients/rollup_coverage.py",
+    "mcs/patients/rollup_scan.py"
+  ],
+  "meaning_contract": "unchanged"
+}
