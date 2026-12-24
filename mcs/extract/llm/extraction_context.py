@@ -9,7 +9,7 @@ import extract_quality
 import inference_dependency_loss
 from clinical_values import patient_item_scope
 from llm_retry import CLOUD_MAX_RETRIES
-from mcs_queries import (ELIGIBLE_MESSAGE, FACT_KINDS_SQL, JST, current_fact_pred, current_v4_id,
+from mcs_queries import (ELIGIBLE_MESSAGE, FACT_KINDS_SQL, JST, current_extract_pred, current_fact_pred, current_v4_id,
                          json_or_null)
 from mcs_util import loads_dict
 from mcs_util import payload_hash as _digest
@@ -79,6 +79,13 @@ def _held_sql(version):
         AND json_extract({json_or_null('h.content')},'$.prior_artifact_id')=a.artifact_id
         AND json_extract({json_or_null('h.content')},'$.target_version')={version})"""
 
+
+
+def later_attempt_sql(artifact_id):
+    """Reject a retained success superseded by another attempt on this source, including failures."""
+    return ("EXISTS(SELECT 1 FROM artifacts later WHERE later.kind='extract_llm' "
+            f"AND later.message_id=m.message_id AND later.artifact_id>{artifact_id} "
+            + current_extract_pred("later", "m", content=False, error_check=False) + ")")
 
 
 def _source_occurrence_sql(db):
@@ -167,8 +174,10 @@ def reference_current(db, target, reference, *, version, published_v12=False):
         return False
     held = _held_sql(version)
     if published_v12:
-        # A hold at publication or at upgrade invalidates the same frozen source.
-        held = f"({held} OR {_held_sql(12)})"
+        # The fact selector excludes error rows. Do not let a new failed
+        # extraction revive an older one when checking a published reference.
+        held = (f"({held} OR {_held_sql(12)} OR "
+                f"(a.kind='extract_llm' AND {later_attempt_sql('a.artifact_id')}))")
     row = db.execute(f"""SELECT m.*,a.artifact_id,a.kind,a.content,a.meta,a.model,
         {held} AS held,{occurrence} AS source_occurrence
         FROM messages m JOIN artifacts a ON a.message_id=m.message_id

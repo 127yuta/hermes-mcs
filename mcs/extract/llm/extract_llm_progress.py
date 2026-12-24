@@ -18,7 +18,7 @@ import inference_dependency_loss
 import mcs_util
 import extraction_context
 import extract_llm_historical
-from mcs_queries import current_extract_pred, json_or_null
+from mcs_queries import json_or_null
 from mcs_util import loads_dict
 
 from extract_llm_context import (
@@ -179,10 +179,8 @@ def retained_scan_input_matches(db, pid, mid, row, content, meta):
             return False
     # The aggregate selects successful extractions. A later failed attempt on this same
     # original must still prevent the display reader from reviving an older success.
-    source = db.execute("SELECT m.*, EXISTS(SELECT 1 FROM artifacts later WHERE later.kind='extract_llm' "
-                        "AND later.message_id=m.message_id AND later.artifact_id>? "
-                        + current_extract_pred("later", "m", content=False, error_check=False)
-                        + f") OR ({_qc_flagged_sql(version=version)}) IS NOT NULL "
+    source = db.execute(f"SELECT m.*, {extraction_context.later_attempt_sql('?')} "
+                        f"OR ({_qc_flagged_sql(version=version)}) IS NOT NULL "
                         f"OR ({_human_flagged_sql(version=version)}) IS NOT NULL AS flagged "
                         "FROM messages m WHERE m.project_id=? AND m.message_id=?", (row["artifact_id"], pid, mid)).fetchone()
     if source is None or source["flagged"] or source["body_state"] not in (None, "full") or not source["body_text"]:

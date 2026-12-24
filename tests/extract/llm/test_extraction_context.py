@@ -61,7 +61,10 @@ def test_prior_reports_are_bounded_dated_and_bound_to_the_exact_source(tmp_path)
         led.close()
 
 
-@pytest.mark.parametrize("change", [None, "quality", "edited", "replacement", "held12", "held13", "human", "qc"])
+@pytest.mark.parametrize("change", [
+    None, "quality", "edited", "replacement", "held12", "held13", "human", "qc",
+    "failed13", "invalidated_failure", "stale_failure", "foreign_failure",
+])
 def test_published_generation_12_frame_accepts_only_unchanged_frozen_references(tmp_path, change):
     import extract_llm_context
     import extract_llm_historical
@@ -101,6 +104,19 @@ def test_published_generation_12_frame_accepts_only_unchanged_frozen_references(
         elif change == "replacement":
             led.artifact_add("extract_llm", json.dumps({"summary": "合成の更新"}), project_id=1,
                              message_id=1, model=model, meta=prior)
+        elif change in ("failed13", "invalidated_failure", "stale_failure", "foreign_failure"):
+            failure = {**prior, "extract_version": 13, "error": True}
+            if change == "invalidated_failure":
+                failure["invalidated"] = True
+            if change == "stale_failure":
+                failure["hash"] = "b" * 64
+            pid, mid = (2, 2) if change == "foreign_failure" else (1, 1)
+            if change == "foreign_failure":
+                seed(led, mid=mid, pid=pid)
+                failure["hash"] = _hash(led, mid)
+                failure["source_binding"] = source_binding(led.db, pid, mid)
+            led.artifact_add("extract_llm", '{"_error":true}', project_id=pid,
+                             message_id=mid, model=model, meta=failure)
         elif change in ("held12", "held13"):
             led.artifact_add("extract_upgrade_v1", json.dumps({"state": "held_prior", "hash": prior["hash"],
                 "prior_artifact_id": aid, "target_version": int(change[-2:])}), project_id=1, message_id=1)
@@ -112,8 +128,9 @@ def test_published_generation_12_frame_accepts_only_unchanged_frozen_references(
                              project_id=1, message_id=1, meta={**prior, "source_artifact_id": aid})
         row = led.db.execute("SELECT * FROM artifacts WHERE artifact_id=?", (saved,)).fetchone()
         before = led.db.total_changes
+        expected = change in (None, "invalidated_failure", "stale_failure", "foreign_failure")
         assert extract_llm_progress.retained_scan_input_matches(
-            led.db, 1, 999, row, content, meta) is (change is None)
+            led.db, 1, 999, row, content, meta) is expected
         assert not extract_llm_progress._load_frame(
             led.db, source, frozen["artifact_id"], check_references=True)
         assert led.db.total_changes == before
