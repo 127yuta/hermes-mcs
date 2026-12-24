@@ -1,11 +1,23 @@
 name: check
 
-# scripts/check.sh on every pull request: the fast local gate (lint,
-# generated-doc drift, static gates, pytest smoke) so a change that breaks
-# the long-running-session hook fails here too. The full test suite stays
-# in ci.yml — this workflow never replaces it. No secrets, read-only.
+# Verify scripts/check.sh itself runs cleanly on Linux when the check script,
+# Makefile, test runner, or its smoke tests change. Full PR verification (lint,
+# hygiene, static gates, pytest) already runs in ci.yml and release-notes.yml.
+# No secrets, read-only.
 on:
   pull_request:
+    paths:
+      - "scripts/check.sh"
+      - "scripts/run_tests.sh"
+      - "conftest.py"
+      - "Makefile"
+      - "pyproject.toml"
+      - ".github/workflows/check.yml"
+      - "tests/core/test_numeric_predicate_boundaries.py"
+      - "tests/core/test_ledger_durability_order.py"
+      - "tests/core/test_bounded_http_late_result.py"
+      - "tests/core/test_maintenance_root.py"
+      - "tests/core/test_shared_text_contract.py"
 
 permissions:
   contents: read
