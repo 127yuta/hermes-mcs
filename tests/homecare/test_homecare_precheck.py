@@ -143,10 +143,11 @@ def test_a_previous_date_is_not_compared_with_this_visit(text):
     assert not run(text, data).issues
 
 
-def test_the_next_visit_is_compared_with_the_next_plan_only():
+@pytest.mark.parametrize("label", ["次の訪問は", "次回訪問予定日は", "次回の訪問予定は"])
+def test_the_next_visit_is_compared_with_the_next_plan_only(label):
     data = check.Material(dates=(("訪問日", "2026-05-03"), ("次回訪問日", "2026-05-17")))
-    assert not run("次の訪問は5/17", data).issues
-    issue, = run("次の訪問は5/3", data).issues
+    assert not run(label + "5/17", data).issues
+    issue, = run(label + "5/3", data).issues
     assert "2026-05-17" in issue.against
 
 
@@ -174,3 +175,11 @@ def test_dose_sums_have_their_own_quantity(label, count):
 def test_partial_timing_sum_is_not_a_daily_or_course_total(label):
     data = check.Material((check.Drug("合成薬A錠", daily_dose=("6錠",), total=("84錠",)),))
     assert not run(f"合成薬A錠 {label}4錠", data).issues
+
+
+@pytest.mark.parametrize("text", ["前回訪問時（11/10）", "前回の訪問時(11/10)", "前々回（11/3）",
+                                  "前回処方時の11/10", "前回受診時（11/10）"])
+def test_previous_dates_in_a_sentence_with_this_visit(text):
+    data = check.Material(dates=(("訪問日", "2026-11-17"), ("処方日", "2026-11-16")))
+    issue, = run(text + "と今回の訪問日11/16を比較", data).issues
+    assert issue.found == "11/16" and "2026-11-17" in issue.against

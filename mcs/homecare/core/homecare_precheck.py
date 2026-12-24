@@ -74,7 +74,9 @@ _TOTAL = re.compile(r"(?:合計|(?<![時集統会設推累小])計|全部で|総
 _COUNT_FORM = re.compile(rf"[\d半一二三四五六七八九十](?:{medication.MED_FORMS})$")
 _ROLE = re.compile(r"次回(?:の?訪問)?|変更|開始|終了|中止|処方|調剤|訪問|依頼")
 # 前回の日付は材料に無いので、今回の訪問や処方の日付とは比べない（前回だけを別の役割として扱う）。
-_BEFORE = re.compile(rf"(前回(?:の?(?:{_ROLE.pattern}))?|次の訪問|{_ROLE.pattern})(?:の日|日)?\s*(?:は|:|：|\(|（)?\s*$")
+_BEFORE = re.compile(
+    rf"(前々?回(?:の?(?:{_ROLE.pattern}|受診))?|次の訪問|{_ROLE.pattern})"
+    r"(?:の日|日|時|予定日?)?\s*(?:は|の)?\s*[:：(（]?\s*$")
 _AFTER = re.compile(rf"\s*(?:に|から)?({_ROLE.pattern})")
 _DATE = re.compile(
     r"(?<![\d./])((?:(?:(?:明治|大正|昭和|平成|令和)(?:元|\d{1,3})|\d{4})年)?\d{1,2}月\d{1,2}日"
@@ -202,7 +204,7 @@ _WIDTH = str.maketrans("ＭＧｍｇＬｌＤｄＫｋ％／－（）", "MGmgLlD
 
 
 def _date_role(label):
-    for word, role in (("前回", "前回"), ("次", "次回")):
+    for word, role in (("前回", "前回"), ("前々回", "前回"), ("次", "次回")):
         if label.startswith(word):
             return role
     role = _ROLE.search(label)
