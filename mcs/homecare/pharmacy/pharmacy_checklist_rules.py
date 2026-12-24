@@ -41,14 +41,8 @@ def review(db, visit_id, *, allowed=None):
         raise ValueError("not_found")
     version = db.execute("SELECT COALESCE(MAX(decision_id),0) FROM pharmacy_checklist_decisions").fetchone()[0]
     coverage = coverages.on_day(db, visit["patient_id"], visit["visit_date"]) or {}
-    insurance = coverage.get("kind")
-    if not insurance and visit["kind"] != "pharmacy.transition_initial":
-        return Review((), ("保険の別が未登録のため、確かめる事項を選べません。",), version)
-    selection = checklist.applicable(db, day=visit["visit_date"], insurance=insurance,
+    selection = checklist.applicable(db, day=visit["visit_date"], insurance=coverage.get("kind"),
                                      care_level=coverage.get("care_level"), visit_kind=visit["kind"])
-    notices = selection.notices
-    if insurance == "care" and not coverage.get("care_level") and visit["kind"] == "pharmacy.home_visit":
-        notices = ("要介護度が未登録のため、確かめる事項を選べません。",)
     confirmed = confirmed_recipients(db, visit_id, allowed=allowed) if selection.rows else ()
     issues = []
     for row in selection.rows:
@@ -56,4 +50,4 @@ def review(db, visit_id, *, allowed=None):
         if missing:
             message = "・".join(missing) + "あての確定した報告の記録が見つかりません。"
             issues.append(Issue("required", "", 0, 0, message, row.item, row.code, row.choices))
-    return Review(tuple(issues), notices, version)
+    return Review(tuple(issues), selection.notices, version)

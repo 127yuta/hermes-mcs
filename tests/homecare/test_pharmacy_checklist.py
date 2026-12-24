@@ -174,3 +174,26 @@ def test_sources_and_transition_recipients():
     assert rows["M8"].relations == ("physician", "caremanager")
     assert not rows["M8"].insurances
     assert [s.origin for s in rows["K2"].additional_sources] == ["一次資料"] * 3 + ["転載"] * 2
+
+
+@pytest.mark.parametrize(("insurance", "level", "reason"), [
+    (None, None, "保険の別"), ("", "", "保険の別"), ("care", "", "要介護度"), ("care", None, "要介護度"),
+])
+def test_missing_coverage_explains_why_selection_is_empty(world, insurance, level, reason):
+    db, _ = world
+    result = checklist.applicable(db, day="2026-05-01", insurance=insurance, care_level=level,
+                                  visit_kind="pharmacy.home_visit")
+    assert not result.rows
+    assert result.notices == (reason + "が未登録のため、確かめる事項を選べません。",)
+
+
+@pytest.mark.parametrize("removed", [True, False])
+def test_obsolete_edition_does_not_reserve_its_period(world, monkeypatch, removed):
+    db, owner = world
+    first = proposals.ROWS[0]
+    write(db, owner, approve(db))
+    new = replace(first, edition=2)
+    rows = (new,) if removed else (replace(first, item="変更された合成の事項"), new)
+    monkeypatch.setattr(proposals, "ROWS", rows)
+    write(db, owner, approve(db, edition=2))
+    assert selected(db) == ["M1"]
