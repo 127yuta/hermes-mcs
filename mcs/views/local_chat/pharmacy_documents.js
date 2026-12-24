@@ -569,13 +569,15 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
 
   function draw(rows, drafts) {
     const current = rows.filter(row => row.document_id);
-    // Without a new-form report of this visit there is nothing to move on (the form switch may be off): say nothing.
-    box.hidden = !current.length;
+    // Legacy reports keep their own register even after the office starts using the new form.
+    box.hidden = !rows.length;
     status.replaceChildren();
     list.replaceChildren(...rows.map(row => {
       if (!row.document_id) {
         return el("li", null, "visit-report-set-row", el("strong", `${visitReportSetName(row)}　旧い様式`),
-          el("p", "「医師・ケアマネジャーへの報告」で扱います。", "hc-quiet"));
+          el("button", "従来の報告を開く", "text-button", {type: "button", onclick: () =>
+            openRegisterSearchHit({source: "reports", patient_id: patientId, report_id: row.report_id}, "reports",
+              {caption: "この訪問の報告"})}));
       }
       const record = drafts.get(row.document_id);
       const version = row.confirmed_version > 0 ? `確定 第${row.confirmed_version}版` : "未確定";
@@ -595,6 +597,7 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
     if (state === drawn) return;
     drawn = state;
     tools.replaceChildren();
+    if (!current.length) return;
     if (!canWriteNonclinical()) {
       tools.append(el("p", "この起動方法では閲覧だけができます。", "hc-quiet"));
       return;

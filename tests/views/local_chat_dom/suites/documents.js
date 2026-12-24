@@ -1886,6 +1886,7 @@ async function checkOldReportEntryStepsAside() {
       const after = await shown();
       assert.equal(button(after, "＋ 報告を作る"), null);
       assert.match(content(after), /「この訪問の文書」から作ります/);
+      assert.ok(button(after, "訪問記録を開く"));
       after.remove();
     } finally {
       sandbox.savedOpen = saved;
@@ -2397,6 +2398,73 @@ async function checkVisitReportSetPermissions() {
   });
 }
 
+async function checkVisitReportSetLegacyOnly() {
+  await withReportMaker(async h => {
+    h.status = [setRow({document_id: null, report_id: 16}), setRow({patient_id: 8, report_id: 16})];
+    const box = await reportSet();
+    const previous = sandbox.openRegisterSearchHit;
+    try {
+      let target;
+      sandbox.openRegisterSearchHit = (item, section) => {target = [item.source, item.patient_id, item.report_id, item.document_id, section];};
+      assert.equal(box.hidden, false);
+      assert.equal(box.querySelectorAll(".visit-report-set-row").length, 1);
+      await button(box, "従来の報告を開く").onclick();
+      assert.deepEqual(target, ["reports", 3, 16, undefined, "reports"]);
+      assert.equal(box.querySelector(".visit-report-set-tools").childElementCount, 0);
+      assert.deepEqual([h.reviews.length, h.posts.length], [0, 0]);
+    } finally {
+      sandbox.openRegisterSearchHit = previous;
+      box.remove();
+    }
+  });
+}
+
+async function checkVisitReportRecordLink() {
+  await withReportMaker(async h => {
+    const hc = run("hc"), before = {mode: hc.mode, page: hc.page, patientIdentity: hc.patientIdentity};
+    const oldFocus = document.activeElement;
+    const data = {...h.records[0], version: 2, visit_kind: "pharmacy_home", visit_status: "done",
+      patient_specific: "合成の確認内容", updated_at: 123};
+    Object.assign(hc, {mode: "patients", patientIdentity: {patient_id: 3}});
+    hc.meta.documents = {"pharmacy.visit_report": [1]};
+    const original = {patientDocuments: sandbox.patientDocuments, visitReportSet: sandbox.visitReportSet,
+      pharmacyChartCopy: sandbox.pharmacyChartCopy};
+    const visits = [];
+    sandbox.visitReportSet = ({patientId, visitId}) => {
+      visits.push([patientId, visitId]);
+      return document.createElement("section");
+    };
+    sandbox.patientDocuments = () => ({node: document.createElement("section")});
+    sandbox.pharmacyChartCopy = () => document.createElement("section");
+    try {
+      for (const [visit, state, opens] of [[40, "confirmed", true], [41, "confirmed", false], [40, "draft", false]]) {
+        const entry = run("pharmacyRecordEntry")({...data, status: state}, {}, () => {});
+        const card = run("registerCard")("訪問の記録", [entry], Promise.resolve());
+        card.dataset.registerSection = "records";
+        hc.page = run("el")("div", null, "hc-register", card);
+        document.body.append(hc.page);
+        run("openRegisterSearchHit")({source: "records", patient_id: 3, record_id: 70}, "records",
+          {caption: "この訪問の記録", documentsForVisit: visit});
+        const options = h.screens.at(-1)[2];
+        assert.equal(options.section, "records");
+        card.querySelector("h3").focus();
+        await options.onShown("edit");
+        assert.equal(entry.open, true);
+        assert.match(content(card), /この訪問の記録/);
+        await entry.ontoggle();
+        assert.deepEqual(visits.splice(0), opens ? [[3, 40]] : []);
+        hc.page.remove();
+      }
+      assert.equal(h.posts.length, 0);
+    } finally {
+      if (hc.page !== before.page) hc.page?.remove();
+      Object.assign(sandbox, original);
+      Object.assign(hc, before);
+      oldFocus?.focus();
+    }
+  });
+}
+
 // Each recipient's stage, version and stop reasons in one row; one review shows both papers and one press confirms
 // them in order. A refusal keeps the confirmed one and names its reason; a lost answer stops the rest and asks for a
 // re-read; a clerk is told that a pharmacist confirms.
@@ -2700,6 +2768,8 @@ module.exports = [
   whenPharmacy(each(checkVisitReportSetWaitsForEditor)),
   whenPharmacy(each(checkVisitReportSetLatestHeadingAndNotes)),
   whenPharmacy(each(checkVisitReportSetPermissions)),
+  whenPharmacy(each(checkVisitReportSetLegacyOnly)),
+  whenPharmacy(each(checkVisitReportRecordLink)),
   whenPharmacy(each(checkExcludedAfterComparison)),
   whenPharmacy(each(checkVisitReportSetConfirmsInOrder)),
   whenPharmacy(each(checkVisitReportSetFollowsOneDocument)),

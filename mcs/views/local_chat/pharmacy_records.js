@@ -398,7 +398,8 @@ function pharmacyRecordEntry(record, limits, reload) {
         return el("div", null, "", set, part.node);
       }]);
     }
-    recordTasks(body, `訪問記録 ${record.record_id}`, "pharmacy-note", panels, "read", reload);
+    const documents = entry.documentsForVisit && entry.documentsForVisit === record.visit_id && panels.has("documents");
+    recordTasks(body, `訪問記録 ${record.record_id}`, "pharmacy-note", panels, documents ? "documents" : "read", reload);
   };
   return registerRecord(entry, record, "record_id");
 }

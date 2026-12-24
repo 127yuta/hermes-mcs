@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "訪問後の薬歴と報告書を同じ訪問の記録から確認",
+  "summary": "訪問後の「報告書」から該当する訪問記録の文書を開けます。従来の様式で作った報告にも移動できます。閲覧のみのときは、報告書の一括印刷を選べません。",
+  "upgrade": "更新後にケアボードを開き直してください。",
+  "details": [
+    "対象の訪問記録を一つに絞れない場合は、患者の訪問記録一覧を開きます。",
+    "一括印刷は操作者と書き込み権限を再確認し、点検中に権限が変わった場合も出力を止めます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_visit_run.js",
+    "mcs/views/local_chat/pharmacy_documents.js",
+    "mcs/views/local_chat/pharmacy_report_outputs.js"
+  ]
+}

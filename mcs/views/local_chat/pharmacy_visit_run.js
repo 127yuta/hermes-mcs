@@ -38,16 +38,27 @@ async function pharmacyVisitRun(row, current, stop) {
   function summary() {
     const names = {entry: "入力", dispensing: "調剤・監査", delivery: "配達", drug_history: "薬歴", report: "報告書"};
     const states = {none: ["なし", "muted"], open: ["まだ", ""], done: ["済み", "done"], blocked: ["中断", "warn"]};
+    // A report ID can refer to either form. The visit record identifies the right visit in both cases.
+    const history = run.followup.find(item => item.kind === "drug_history");
+    const records = pharmacyPatientOpen(row.patient_id, "records");
+    const record = documents => {
+      if (history?.ids?.length !== 1) return records();
+      return openRegisterSearchHit({source: "records", patient_id: row.patient_id, record_id: history.ids[0]}, "records",
+        {caption: "この訪問の記録", documentsForVisit: documents ? row.visit_id : null});
+    };
     const open = {entry: pharmacyPatientOpen(row.patient_id, "prescriptions"),
       dispensing: () => setScreen("pharmacy.dispensing"), delivery: () => openVisitTasks(row),
-      drug_history: pharmacyPatientOpen(row.patient_id, "records"), report: pharmacyPatientOpen(row.patient_id, "reports")};
+      drug_history: () => record(false), report: () => {
+        const kind = "pharmacy.visit_report";
+        const existing = run.followup.some(item => item.kind === "report" && item.ids.length);
+        if (documentOpener(kind) || (existing && hc.meta?.documents?.[kind])) return record(true);
+        return pharmacyPatientOpen(row.patient_id, "reports")();
+      }};
     follow.replaceChildren();
     for (const item of run.followup) {
-      const action = item.kind === "drug_history" && item.ids.length === 1 ?
-        () => openRegisterSearchHit({source: "records", patient_id: row.patient_id, record_id: item.ids[0]}, "records") : open[item.kind];
       const parts = [el("span", names[item.kind]), chip(...states[item.state])];
       follow.append(item.state === "none" ? el("div", null, "visit-run-work", ...parts) :
-        el("button", null, "button visit-run-work", {type: "button", onclick: action}, ...parts));
+        el("button", null, "button visit-run-work", {type: "button", onclick: open[item.kind]}, ...parts));
     }
     gaps.replaceChildren();
     if (!missing(run.missing) && finishButton) finishButton.disabled = false;

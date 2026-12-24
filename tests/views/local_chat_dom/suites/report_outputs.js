@@ -20,7 +20,8 @@ async function reportOutputs() {
   const reads = [], writes = [], previews = [];
   let hold = false, issues = [], unavailable = [];
   try {
-    Object.assign(hc, {actor: 1, enabled: true, readOnly: false, officeWide: true, scope: "all", printSheet: null});
+    Object.assign(hc, {actor: 1, enabled: true, readOnly: false, officeWide: true, scope: "all", printSheet: null,
+      meta: {...hc.meta, write_level: "nonclinical_write"}});
     sandbox.api = async (route, params) => {
       if (route !== "hc/document-review") return response(params, rows);
       reads.push(params.id);
@@ -128,6 +129,58 @@ async function reportOutputs() {
     assert.equal(reads.length, n);
     assert.equal(send(2), null);
     hold = false;
+    const beforeAccessChange = {checked: reads.length, submitted: writes.length};
+    const verifyReadOnly = () => {
+      assert.match(content(panel), /閲覧のみのため、印刷はできません/);
+      for (const fieldset of panel.querySelectorAll(".report-group")) {
+        for (const check of fieldset.querySelectorAll("input")) assert.ok(check.disabled && !check.checked);
+        assert.equal(button(fieldset, "まとめて印刷").disabled, true);
+      }
+      assert.equal(send(2), null);
+      assert.ok(!button(group(), "文書 1 を開く").disabled);
+    };
+    hc.meta.write_level = "read_only";
+    await inspect();
+    await settle();
+    verifyReadOnly();
+    await inspect();
+    assert.equal(reads.length, beforeAccessChange.checked);
+    await button(panel, "月の確認").onclick();
+    assert.match(content(panel), /薬歴へ写した日/);
+    assert.ok(!button(panel, "文書 1 を開く").disabled);
+    await daily.onclick();
+    verifyReadOnly();
+
+    hc.meta.write_level = "nonclinical_write";
+    await panel.refreshActor();
+    hold = true;
+    const checking = inspect();
+    assert.equal(button(group(), "まとめて印刷").getAttribute("aria-disabled"), "true");
+    hc.meta.write_level = "read_only";
+    finishCheck(); await checking; await settle();
+    assert.equal(reads.length, beforeAccessChange.checked + 1);
+    verifyReadOnly();
+
+    hold = false;
+    hc.meta.write_level = "nonclinical_write";
+    await daily.onclick();
+    await inspect();
+    const pendingPrint = send(2);
+    hc.meta.write_level = "read_only";
+    await pendingPrint.onclick();
+    await settle();
+    verifyReadOnly();
+    hc.meta.write_level = "nonclinical_write";
+    await panel.refreshActor();
+    await pendingPrint.onclick();
+    assert.equal(writes.length, beforeAccessChange.submitted);
+    for (const check of group().querySelectorAll("input")) {
+      check.checked = false; check.onchange();
+    }
+    const empty = button(group(), "まとめて印刷");
+    assert.equal(empty.disabled, true);
+    assert.equal(empty.getAttribute("aria-disabled"), "true");
+    assert.match(content(group()), /0件を選択中/);
     rows = Array.from({length: 31}, (_, i) => row(i + 1));
     await daily.onclick();
     const many = button(panel, "まとめて印刷");

@@ -5571,6 +5571,9 @@
      "hcPost",
      "setScreen"
     ],
+    "patient_documents.js": [
+     "documentOpener"
+    ],
     "pharmacy_parts.js": [
      "pharmacyPatientOpen"
     ],
@@ -5740,6 +5743,9 @@
     "app.js": [
      "api",
      "scopeParams"
+    ],
+    "record_forms.js": [
+     "canWriteNonclinical"
     ],
     "monthly_outputs.js": [
      "outputList"
@@ -6165,7 +6171,8 @@
      "documentOpener"
     ],
     "pharmacy_parts.js": [
-     "pharmacyPart"
+     "pharmacyPart",
+     "pharmacyPatientOpen"
     ],
     "pharmacy_editor.js": [
      "rxPatient",

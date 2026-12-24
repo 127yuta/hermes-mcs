@@ -9,9 +9,12 @@ function pharmacyReportOutputs(month) {
   const daily = el("button", "1日ぶんの印刷", "button", {type: "button"});
   const body = el("div"), status = el("p", "", "hc-quiet", {role: "status"});
   const valid = careScopeGuard();
-  let generation = 0, printing = false;
+  let generation = 0, printing = false, writable = canWriteNonclinical();
   const current = turn => turn === generation && valid() && root.isConnected;
-  root.refreshActor = () => {if (!valid()) {generation++; root.replaceChildren();}};
+  root.refreshActor = () => {
+    if (!valid()) {generation++; root.replaceChildren();}
+    else if (printing && writable !== canWriteNonclinical()) return load();
+  };
   root.append(el("div", null, "output-filters", monthly, daily, day),
     el("p", "確定した訪問記録と作成済みの書類を確認しています。宛先の不足は判定しません。", "hc-quiet"), status, body);
 
@@ -49,10 +52,17 @@ function pharmacyReportOutputs(month) {
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(row);
     }
+    writable = canWriteNonclinical();
     status.textContent = !groups.size ? "まとめて印刷できる確定版が見つかりません。" :
-      hc.readOnly ? "閲覧のみのため、印刷はできません。" : !hc.actor ? "印刷するには操作者を選んでください。" :
+      !writable ? "閲覧のみのため、印刷はできません。" : !hc.actor ? "印刷するには操作者を選んでください。" :
       "出力の記録がない確定版を選択しています。宛先ごとに印刷してください。";
-    for (const rows of groups.values()) body.append(reportPrintGroup(rows, () => current(turn), load));
+    // A write-level change need not change the actor. Discard the old checks before any further output.
+    const canPrint = () => {
+      if (!current(turn)) return false;
+      if (writable !== canWriteNonclinical()) {load(); return false;}
+      return writable && Boolean(hc.actor);
+    };
+    for (const rows of groups.values()) body.append(reportPrintGroup(rows, canPrint, load));
     if (other.length) body.append(el("h4", "まとめて印刷できない報告"),
       el("p", "下書き・訂正中は確定していないため印刷できません。旧様式は患者の報告書から開いてください。", "hc-quiet"),
       outputList(other, line, ""));
@@ -115,7 +125,7 @@ function reportDocumentLink(row, label = "文書 " + row.document_id + " を開�
   return open;
 }
 
-function reportPrintGroup(rows, current, reload) {
+function reportPrintGroup(rows, canPrint, reload) {
   const first = rows[0];
   const title = first.recipient + "（事業所 " + first.organization_id +
     (first.contact_id ? "・担当者 " + first.contact_id : "") + "）";
@@ -126,17 +136,22 @@ function reportPrintGroup(rows, current, reload) {
   const count = el("p", "", "hc-quiet", {role: "status"});
   let generation = 0, unknown = false;
   const print = el("button", "まとめて印刷", "button button-primary", {type: "button"});
+  const selectable = canPrint();
   const selected = () => rows.filter((row, i) => checks[i].checked);
+  const disablePrint = disabled => {
+    print.disabled = disabled;
+    print.setAttribute("aria-disabled", String(disabled));
+  };
   const update = () => {
     const n = selected().length;
     count.textContent = n + "件を選択中（1回に1〜30件）";
-    print.disabled = unknown || n > 30 || !hc.actor || hc.readOnly;
-    print.setAttribute("aria-disabled", String(!n || print.disabled));
+    disablePrint(unknown || !n || n > 30 || !selectable);
   };
   const checks = rows.map(row => {
-    const check = el("input", null, "", {type: "checkbox", checked: row.output_version !== row.confirmed_version});
+    const check = el("input", null, "", {type: "checkbox", disabled: !selectable,
+      checked: selectable && row.output_version !== row.confirmed_version});
     check.onchange = () => {
-      if (unknown) return;
+      if (unknown || !canPrint()) return;
       generation++;
       message.replaceChildren();
       print.hidden = false;
@@ -157,11 +172,11 @@ function reportPrintGroup(rows, current, reload) {
 
   print.onclick = async () => {
     const picked = selected();
-    if (!current() || print.disabled || print.hidden || !picked.length || picked.length > 30 || hc.printSheet) return;
+    if (!canPrint() || print.disabled || print.hidden || !picked.length || picked.length > 30 || hc.printSheet) return;
     const turn = ++generation;
-    const active = () => current() && turn === generation;
+    const active = () => turn === generation && canPrint();
     const ready = new Map(), separate = new Map();
-    print.disabled = true;
+    disablePrint(true);
     for (const [i, row] of picked.entries()) {
       message.replaceChildren(el("p", "点検しています（" + (i + 1) + "/" + picked.length + "件）"));
       try {
@@ -174,7 +189,7 @@ function reportPrintGroup(rows, current, reload) {
         separate.set(row, [el("p", "点検を読めませんでした。")]);
       }
     }
-    print.disabled = false;
+    disablePrint(false);
     print.hidden = true;
     const refresh = el("button", "一覧を読み直す", "text-button", {type: "button", onclick: reload});
     draw();
