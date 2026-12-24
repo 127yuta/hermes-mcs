@@ -122,7 +122,10 @@ function patientDocuments(patientId, {visitId = null, read = api, covered = () =
     const printable = rows.filter(item => item.confirmed_version > 0 && ["confirmed", "correcting"].includes(item.status));
     bundle.replaceChildren(...(canWriteNonclinical() && printable.length >= 2 && printable.length <= 30 && !printable.every(covered) ?
       [documentBundlePrint(printable, {load: () => refresh()})] : []));
+    // The reader may have returned to a different row while a save was refreshing this list.
+    const selected = list.contains(document.activeElement) && document.activeElement.closest(".document-row")?.dataset.documentId;
     list.replaceChildren(...(rows.length ? rows.map(item => row(item, organizations)) : [el("li", empty, "hc-quiet")]));
+    if (selected) toggle(selected)?.focus({preventScroll: true});
     if (shown != null && !rows.some(item => item.document_id === shown) && !hasEditors(detail)) {
       shown = null;
       detail.replaceChildren();

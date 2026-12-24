@@ -1109,6 +1109,7 @@ function showHcPatient(patientId, tab = defaultPatientTab(), section = "", onSho
   const name = keep ? $("patient-name").textContent : listed?.name || "患者";
   shell.heading(name, keep ? $("patient-meta").textContent : "患者情報", [], keep ? [strip] : [], `患者ID ${patientId}`);
   hcMain(el("p", "読込中…", "empty is-loading", {role: "status"}));
+  const follow = section && (tab === "edit" || tab === "sheet") && watchActionFocus(document.activeElement, {reading: true});
   return drawPatient(patientId, tab, current, section, listed, Boolean(answer), answer).catch(error => {
     if (!current()) return;
     if (patientScopeDenied(error)) return invalidatePatient();
@@ -1117,7 +1118,9 @@ function showHcPatient(patientId, tab = defaultPatientTab(), section = "", onSho
     hcMain(readProblem(`${subject}を読み込めませんでした。`, null,
       () => current() && openPatientTab(patientId, tab, section)));
   }).then(() => {
-    if (current() && hc.patient === patientId) onShown?.(tab);
+    if (follow && !follow() || !current() || hc.patient !== patientId) return;
+    if (tab === "edit" && section) focusRegisterSection(hc.page?.querySelector(`[data-register-section="${section}"]`));
+    onShown?.(tab);
   });
 }
 function modulePatientTabs() {
@@ -1307,7 +1310,6 @@ async function drawPatientData(data, {patientId, tab, current, section = "", sch
   if (!current()) return;
   hcMain(content);
   hc.page.reloadForActor = () => showHcPatient(patientId, tab, section);
-  if (tab === "edit" && section) focusRegisterSection(content.querySelector(`[data-register-section="${section}"]`));
 }
 async function newPatient(current) {
   shell.heading("新しい患者", "患者情報");

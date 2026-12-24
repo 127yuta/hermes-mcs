@@ -520,18 +520,20 @@ function holdFocus(container) {
 
 // Disabling or replacing a control can return focus to body. Remember any intervening
 // interaction, even if the new target also disappears before the request finishes.
-function watchActionFocus(origin) {
+function watchActionFocus(origin, {reading = false} = {}) {
+  // While reading a page the reader may scroll without moving focus, even when focus is on body.
+  const events = reading ? ["focusin", "pointerdown", "touchstart", "wheel", "keydown", "visibilitychange"]
+    : ["focusin", "pointerdown"];
   let moved = false;
   const changed = event => {
     if (event.type === "focusin" && event.target === document.body) return;
-    if (!origin.contains(event.target)) moved = true;
+    if (reading || !origin.contains(event.target)) moved = true;
   };
-  document.addEventListener("focusin", changed, true);
-  document.addEventListener("pointerdown", changed, true);
+  for (const type of events) document.addEventListener(type, changed, {capture: true, passive: true});
   return () => {
-    document.removeEventListener("focusin", changed, true);
-    document.removeEventListener("pointerdown", changed, true);
-    return !moved && (document.activeElement === origin || document.activeElement === document.body);
+    for (const type of events) document.removeEventListener(type, changed, true);
+    return !moved && (!reading || !document.hidden) &&
+      (document.activeElement === origin || document.activeElement === document.body);
   };
 }
 // Shared UI kit: every screen builds its chips, cards, key-value lists and tab strips from these.

@@ -1,7 +1,7 @@
 "use strict";
 // Office system, the patient directory and board, the ledger timeline and the patient's tabs.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {document, sandbox, content, find, button, tick, settle} = require("../runtime");
+const {document, sandbox, content, find, button, tick, settle, listeners} = require("../runtime");
 const {direct} = require("../registry");
 
 async function checkOfficeSystem() {
@@ -746,6 +746,23 @@ async function checkDirectPatientDirectory() {
     await first;
     assert.equal(hc.people.length, 0, "a previous operator's rows cannot be used");
     assert.equal(run("ledgerPatient(1)").name, patient.name);
+    const prior = document.activeElement;
+    let opened = 0;
+    const show = () => run("showHcPatient")(1, "edit", "reports", () => {opened++;});
+    const wheels = () => listeners.wheel?.length || 0;
+    const count = wheels();
+    const moved = show();
+    byId("open-search-all").focus();
+    await moved;
+    assert.equal(opened, 0, "a slow register must not interrupt another action");
+    const scrolled = show();
+    for (const handler of [...(listeners.wheel || [])]) handler({type: "wheel", target: document.body});
+    await scrolled;
+    assert.equal(opened, 0, "scrolling before the section arrives cancels the jump");
+    document.activeElement = prior;
+    await show();
+    assert.equal(opened, 1);
+    assert.equal(wheels(), count, "release input listeners after each read");
     shell.openList(true);
     assert.equal(lists, 1);
     shell.openList(false); shell.openList(true);

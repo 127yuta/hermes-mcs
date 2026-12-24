@@ -621,6 +621,7 @@ async function checkEditorSavesOnlyChanges() {
     type(box, "agreed", "true");
     type(box, "level", "1");
     type(box, "tasks", "合成の作業1\n合成の作業2\n");
+    button(box, "変更を保存").focus();
     await button(box, "変更を保存").onclick();
     await settle();
     assert.deepEqual(h.posts, [["document.save", {id: 12, expected_version: 2,
@@ -865,6 +866,7 @@ async function checkEditorConfirms() {
     const again = await open(h);
     assert.match(content(again), /合成 医院（合成 医師・主治医）/, "the role shows in the editor too");
     h.write = async () => ({record: synthetic({status: "confirmed", confirmed_version: 1, version: 3})});
+    button(again, "確定する").focus();
     await button(again, "確定する").onclick();
     await settle();
     assert.equal(h.reviews.length, 1);
@@ -1727,6 +1729,50 @@ async function checkDocumentListOpensTheEditor() {
     const none = await list({visitId: 41});
     assert.match(content(none), /この訪問の文書はまだありません。/);
     none.remove();
+  });
+}
+
+// Returning to the list after saving wins over both the editor and the list being read again, in either order.
+async function checkDocumentListKeepsReturnFocus() {
+  await withList(async h => {
+    const saved = {api: sandbox.api, hcPost: sandbox.hcPost, showNotice: sandbox.showNotice};
+    const prior = document.activeElement;
+    try {
+      sandbox.hcPost = async op => {assert.equal(op, "document.save"); return {record: synthetic({version: 3})};};
+      sandbox.showNotice = () => {};
+      for (const first of ["hc/documents", "hc/document"]) {
+        const box = await list({read: (...args) => sandbox.api(...args)});
+        button(rows(box)[0], "開く").click();
+        await settle();
+        const waiting = {};
+        sandbox.api = async (path, params) => {
+          if (path === "hc/document" || path === "hc/documents") await new Promise(resolve => {waiting[path] = resolve;});
+          return saved.api(path, params);
+        };
+        type(box, "observed", "合成の追記");
+        const save = button(box, "変更を保存");
+        save.focus();
+        const writing = save.onclick();
+        await settle();
+        assert.deepEqual(Object.keys(waiting).sort(), ["hc/document", "hc/documents"]);
+        button(box, "文書 12 の行に戻る").click();
+        assert.equal(document.activeElement, button(rows(box)[0], "閉じる"));
+        h.rows.reverse();
+        for (const route of [first, first === "hc/document" ? "hc/documents" : "hc/document"]) {
+          waiting[route]();
+          await settle();
+          const target = rows(box).find(row => row.dataset.documentId === "12");
+          assert.equal(document.activeElement === button(target, "閉じる"), true, "keep row focus after " + route);
+        }
+        await writing;
+        sandbox.api = saved.api;
+        h.rows.reverse();
+        box.remove();
+      }
+    } finally {
+      document.activeElement = prior;
+      Object.assign(sandbox, saved);
+    }
   });
 }
 
@@ -2788,6 +2834,7 @@ module.exports = [
   each(checkEditorMarksRuleItemsAndIgnoresLook),
   each(checkEditorOpensTheCitedRecord),
   each(checkDocumentListOpensTheEditor),
+  each(checkDocumentListKeepsReturnFocus),
   whenPharmacy(each(checkReportSearchDestination)),
   each(checkDocumentListLeavesCoveredPrinting),
   each(checkDocumentListDropsLateAnswers),

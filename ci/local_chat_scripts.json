@@ -3695,7 +3695,8 @@
      "setModal",
      "shortDate",
      "tabs",
-     "visibleListAnchor"
+     "visibleListAnchor",
+     "watchActionFocus"
     ],
     "app.js": [
      "api",
@@ -4061,7 +4062,8 @@
      "fail",
      "kv",
      "readProblem",
-     "sectionRuntime"
+     "sectionRuntime",
+     "watchActionFocus"
     ],
     "app.js": [
      "api"

@@ -127,6 +127,9 @@ function documentEditor(documentId, {patientId, read = params => api("hc/documen
     const current = reads.begin(() => box.isConnected && hc.actor === actor && hc.patient === patientId).current;
     const kept = typingProvision();
     const stillAllowed = suggestion && patientWriteGuard(patientId);
+    const origin = document.activeElement;
+    if (focus && origin?.isConnected && origin !== document.body && !box.contains(origin)) focus = null;
+    const follow = focus && watchActionFocus(origin, {reading: true});
     box.replaceChildren(el("p", "文書を読み込んでいます…", "hc-quiet", {role: "status"}), ...(kept ? [kept] : []));
     let record;
     try {
@@ -137,6 +140,8 @@ function documentEditor(documentId, {patientId, read = params => api("hc/documen
       if (current()) box.replaceChildren(readProblem("文書を読み込めませんでした。", error,
         () => load({focus, suggestion: stillAllowed?.() ? suggestion : null})), ...(kept ? [kept] : []));
       return;
+    } finally {
+      if (follow && !follow()) focus = null;
     }
     draw(record, focus, {kept, suggestion: stillAllowed?.() ? suggestion : null});
   }
