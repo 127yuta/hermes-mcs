@@ -1,6 +1,13 @@
 """薬局モジュールのシステム設定の宣言（形は homecare_settings の説明どおり）。registry を持たない薬局の処理も直接読む。"""
 
+DOCUMENT_FORM = "pharmacy.report.document_form"
+
 SETTINGS = {
+    DOCUMENT_FORM: {
+        "label": "訪問の報告書に新しい様式を使う", "type": "bool", "default": False,
+        "description": "有効にすると「報告を作る」が新しい様式に替わります。保存済みの報告は引き続き閲覧・確定でき、提供を記録できます。変更後は画面を再読み込みしてください。",
+        "admin_only": True, "implemented": True, "reload": True,
+    },
     "pharmacy.inference.visit_conversation": {
         "label": "訪問会話の下書きを作る", "type": "bool", "default": False, "clinical": True,
         "security_sensitive": True, "resident_required": True, "admin_only": True, "implemented": False,

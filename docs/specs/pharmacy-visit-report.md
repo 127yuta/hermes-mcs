@@ -2,7 +2,7 @@
 
 この文書は、薬局の訪問の報告書の新しい様式（種別 `pharmacy.visit_report`）について、**項目・宛先ごとの組・値の起こし方・根拠**の正本である。実装の正本は `mcs/homecare/pharmacy/pharmacy_visit_report.py` で、ここに書く規則はコードが機械的に強制する。保存・生成・確定・訂正・提供の記録は文書基盤がそのまま行う（`homecare-document-pipeline.md`・`homecare-document-lifecycle.md`）。
 
-報告書を開く経路と画面はまだ無い。今は種別と作り手を宣言しただけなので、実際の環境では報告書はできない。旧い様式の報告（`pharmacy_reports`）は変えずに残る。
+管理者が `pharmacy.report.document_form` を有効にすると、新しく作る報告がこの様式に替わる。既定は無効。切替えは新規作成だけに適用し、旧い様式の報告（`pharmacy_reports`）も、作成済みの文書も残す。閲覧・確定・提供の記録・訂正の条件は変わらない。
 
 ## 文書の単位
 
@@ -125,7 +125,11 @@
 
 ## 宛先のセット
 
-確定した訪問記録1件から、宛先ごとの下書きを1回の呼出しでそろえる処理と、その前に見せる材料の読取りは `mcs/homecare/pharmacy/pharmacy_visit_report_set.py` にある。経路（書込み・読取りの登録）はまだ無い。経路と画面（後の単位）は、次の関数をそのまま呼ぶ。
+確定した訪問記録1件から、宛先ごとの下書きを1回の呼出しでそろえる処理と、その前に見せる材料の読取りは `mcs/homecare/pharmacy/pharmacy_visit_report_set.py` にある。
+
+- `pharmacy/visit-report-materials` は `record_id` を受け、`materials` の辞書を返す。制限起動では、範囲外と存在しない番号を共通の範囲検査で同じ `project_not_allowed` として拒む。
+- `pharmacy/visit-report.prepare` は `record_id`、`expected_record_version`、`expected_visit_version`、`recipients`、`seen_old_reports` と任意の文字列 `key_message` を受け、`prepare` の結果を `record` に入れて返す。書込みの段階は `clinical_draft`。応答を受け取れなければ同じ内容を再送できる。
+- 下書きを開く取引の中で設定を確かめる。無効なら新様式の作成は `report_form_disabled`、有効なら旧様式の `pharmacy/report.draft` は `report_form_replaced` で拒む。生成は取引を終えてから行う。
 
 ### 材料の読取り `materials(db, registry, record_id, *, allowed=None, today=None)`
 
@@ -180,5 +184,5 @@
 ## 非目標（後の単位で足す）
 
 - 次回の訪問の日。
-- 新旧の様式の切替えの設定と、開く経路（W6）。画面（W7）。
+- 作成画面（W7）。
 - 施設あての報告。いまのコードに施設向けの報告の経路は無い（`pharmacy_reports` の宛先は医師とケアマネジャーだけ）。

@@ -57,6 +57,7 @@ BY_RECORD = {
     "history/visit": ("id", "visit"), "absence-visits": ("absence", "absence"),
     "pharmacy/visit-choices": ("visit", "visit"), "pharmacy/visit-tasks": ("visit", "visit"), "pharmacy/visit-candidates": ("prescription_id", "rx"),
     "pharmacy/visit-record-revisions": ("id", "record"), "pharmacy/chart-copy": ("id", "record"),
+    "pharmacy/visit-report-materials": ("record_id", "record"),
     "pharmacy/report-document": ("id", "report"),
     "pharmacy/care-plan-revisions": ("id", "plan"), "pharmacy/care-plan-review": ("id", "plan"),
     "pharmacy/prescription-copy": ("id", "rx"), "pharmacy/cooperation/case": ("id", "case"),
@@ -95,6 +96,7 @@ def _seed(db, actor, patient_id, facility_id, text):
                                                 "effective_on": "2020-01-01", "values": {"note": text}}, actor=actor)
     homecare_carryovers.add(db, visit, {"body": text}, actor=actor)
     rx = historical(db, {"patient_id": patient_id, "issued_on": TODAY, "institution": text, "prescriber": text,
+                         "prescription_kind": "regular",
                          "lines": [{"drug_name": text, "days": 7}]}, actor=actor)["prescription_id"]
     # Linking a receipt below raises the prescription's version, so the order is opened first.
     order = pharmacy_api.write(db, "dispensing.create", {"prescription": rx, "expected_version": 1},
