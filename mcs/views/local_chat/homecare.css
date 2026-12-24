@@ -4103,39 +4103,35 @@ button.is-loading > .icon { display: none; }
   .dt-print .dt-grid thead { display: table-header-group; }
   .dt-print .dt-grid thead th, .dt-print .dt-grid tbody th { position: static; background: none; }
   .dt-print .dt-grid tr { break-inside: avoid; }
-  /* One A4 landscape sheet for 6 months and 20 drugs, by arithmetic with the fixed sizes below (the sheet count is
-     checked in a browser separately): the printable height is 210mm - 20mm = 190mm, about 718px at 96dpi. Title
-     20px, patient line 14px, notes up to 24px, month head 16px, the absence/visit/inquiry/dispensing row 45px, legend
-     heading 14px, the list heading 14px: about 147px. That leaves about 571px for the drug rows, the legend and the
-     list (pharmacy_drug_timeline.js DT_PRINT_SPACE, which adds them up and says when it takes a second sheet). Every
-     text is 12px a line. A drug row is the larger of its lanes (14px each) and its name's lines (9 full-width
-     characters a line in a 9em column at 7pt; a joined row also names each drug's run under it), plus 3px of
-     padding and border; 20 one-lane rows with short names are 340px. The legend is four pairs a line, a 5.5em mark
-     (5 characters a line) and its meaning (about 20 at 7pt in the rest of a quarter of the 277mm width): its 13
-     items take 7 lines. The list is in two columns of about 48 characters at 7.5pt; the notes under it take the
-     full width, about 100 characters a line. */
+  /* Match dtPrintHeight: 12px per line, 14px per lane and 3px of vertical padding and border per row.
+     At 7pt the 9em name column leaves room for 8 full-width characters after padding and border. */
+  .dt-print { font-size: 7.5pt; line-height: 12px; }
+  .dt-print p { margin: 0; font: inherit; }
+  .dt-print .kv dt, .dt-print .kv dd { padding: 0; margin: 0; font-size: inherit; }
+  .dt-print .kv, .dt-print .dt-name, .dt-print .dt-events { line-break: anywhere; }
   .dt-print .dt-grid tbody th, .dt-print .dt-grid thead th:first-child { width: 9em; padding: 1px 2px; font-size: 7pt; line-height: 12px; white-space: normal; overflow-wrap: anywhere; }
   .dt-print .dt-print-drug { display: block; font-weight: 400; }
-  .dt-print h1 { margin: 0 0 2mm; font-size: 12pt; }
-  .dt-print h2 { margin: 2mm 0 1mm; font-size: 9pt; }
-  .dt-print .dt-print-head { display: flex; flex-wrap: wrap; gap: 0 4mm; font-size: 8pt; }
+  .dt-print h1 { margin: 0; padding-bottom: 2px; font-size: 12pt; line-height: 18px; }
+  .dt-print h2 { margin: 0; padding-top: 2px; font-size: 9pt; line-height: 14px; }
+  .dt-print .dt-print-head { grid-template-columns: 3em minmax(0, 1fr) 3em 34em 4em 17em; gap: 0 6px; margin: 0 0 4px; font-size: 8pt; }
   .dt-print .dt-grid th, .dt-print .dt-grid td { padding-block: 1px; }
   .dt-print .dt-months { min-height: 12px; }
+  .dt-print .dt-month { font-size: 7pt; line-height: 12px; }
   .dt-print .dt-track { --lane-h: 14px; }
-  .dt-print .dt-fill { top: calc(var(--lane, 0) * var(--lane-h) + 1px); min-height: 12px; padding: 0 2px; font-size: 6.5pt; line-height: 12px; border-radius: 2px; }
+  .dt-print .dt-fill { top: calc(var(--lane, 0) * var(--lane-h) + 1px); height: 12px; min-height: 0; padding: 0 2px; font-size: 6.5pt; line-height: 10px; border-width: 1px; border-radius: 2px; }
   .dt-print .dt-fill.dt-short { padding-inline: 0; }
   .dt-print .dt-period, .dt-print .dt-temporary { background: none; color: #000; }
   .dt-print .dt-absence { background: none; border-inline: 1px dashed #000; }
-  .dt-print .dt-visit { background: none; color: #000; border-color: #000; }
+  .dt-print .dt-visit { background: none; color: #000; border-color: #000; font-size: 7pt; line-height: 10px; }
   .dt-print .dt-context .dt-track { min-height: 42px; }
   .dt-print .dt-inquiry { bottom: 14px; }
-  .dt-print .dt-prep { bottom: 27px; border-width: 3px; }
-  .dt-print .dt-events { font-size: 7.5pt; line-height: 12px; }
-  .dt-print .dt-events ul { columns: 2; column-gap: 6mm; }
+  .dt-print .dt-prep { bottom: 26px; border-width: 3px; }
+  .dt-print .dt-events { margin: 0; }
+  .dt-print .dt-events ul { margin: 0; padding-left: 16px; columns: 2; column-gap: 6mm; }
+  .dt-print .dt-events li { orphans: 1; widows: 1; }
   .dt-print .dt-today { display: none; }
-  .dt-print .dt-print-head { margin-bottom: 4px; }
   .dt-print .dt-legend { display: grid; grid-template-columns: repeat(4, 5.5em 1fr); gap: 0 2mm; font-size: 7pt; line-height: 12px; }
-  .dt-print .dt-legend dt, .dt-print .dt-legend dd { margin: 0; overflow-wrap: anywhere; }
+  .dt-print .dt-legend dt, .dt-print .dt-legend dd { overflow-wrap: anywhere; }
 }
 
 .note-memo-draft, .note-memo-options, .note-memo-item { display: grid; gap: 8px; min-width: 0; }
