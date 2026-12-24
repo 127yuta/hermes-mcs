@@ -171,7 +171,7 @@ def read(db, route, params, *, registry, mcs_patients=_empty_list, identity_cand
         module, _, sub_route = route.partition("/")
         if sub_route:
             return registry.module(module).api.read(db, sub_route, params, registry=registry,
-                                                    mcs_patients=visible_rooms, allowed=allowed)
+                                                    mcs_patients=visible_rooms, allowed=allowed, actor_context=actor_context)
         raise ValueError("bad_request")
 
 

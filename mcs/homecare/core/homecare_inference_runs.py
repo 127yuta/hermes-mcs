@@ -130,7 +130,17 @@ class Runs:
             self.timer.daemon = True
             self.timer.start()
 
-    def start(self, db, actor, patient, code, target, allowed):
+    def _require_caller(self, db, code, actor, actor_context):
+        blocker = getattr(self.registry.inferences.get(code), "caller_blocker", None)
+        if blocker:
+            reason = blocker(db, actor_context)
+            if reason:
+                raise ValueError(reason)
+            if actor_context["staff_id"] != actor:
+                raise ValueError("actor_required")
+
+    def start(self, db, actor, patient, code, target, allowed, *, actor_context=None):
+        self._require_caller(db, code, actor, actor_context)
         cfg = load_config_checked(wait=False)
         if any(getattr(d, "candidate_purpose", None) == code for d in self.registry.document_drafters.values()):
             return {"state": "unavailable"}  # 文書の検査を通す用途は document.suggest からだけ呼べる。
@@ -294,7 +304,7 @@ class Runs:
             job.expires = time.monotonic() + TTL
             self._schedule()
 
-    def result(self, db, actor, patient, token, allowed, *, cancel=False):
+    def result(self, db, actor, patient, token, allowed, *, cancel=False, actor_context=None):
         records.require_actor(db, actor)
         links.require_patient_scope(db, patient, allowed)
         with self.lock:
@@ -302,6 +312,7 @@ class Runs:
             job = self.jobs.get(token)
             if not job or job.actor != actor or job.patient != patient or job.state == "gone":
                 return {"state": "gone"}
+            self._require_caller(db, job.code, actor, actor_context)
             if cancel:
                 if job.session and job.state == "running":
                     pipeline.cancel(db, job.session, actor=actor)
@@ -342,7 +353,8 @@ def read(db, params, ctx):
     patient = records.record_id(params.get("patient"))
     if not ctx.inference_runs:
         return {"state": "gone"}
-    return ctx.inference_runs.result(db, actor, patient, params.get("run"), ctx.allowed)
+    return ctx.inference_runs.result(db, actor, patient, params.get("run"), ctx.allowed,
+                                     actor_context=ctx.actor_context)
 
 
 def change(db, body, op, ctx):
@@ -355,7 +367,9 @@ def change(db, body, op, ctx):
     if op == "inference.cancel":
         if not ctx.inference_runs or not isinstance(body.get("run"), str):
             return {"state": "gone"}
-        return ctx.inference_runs.result(db, actor, patient, body["run"], ctx.allowed, cancel=True)
+        return ctx.inference_runs.result(db, actor, patient, body["run"], ctx.allowed, cancel=True,
+                                         actor_context=ctx.actor_context)
     if not ctx.inference_runs or not isinstance(body.get("purpose"), str):
         return {"state": "unavailable"}
-    return ctx.inference_runs.start(db, actor, patient, body["purpose"], records.record_id(body.get("id")), ctx.allowed)
+    return ctx.inference_runs.start(db, actor, patient, body["purpose"], records.record_id(body.get("id")), ctx.allowed,
+                                    actor_context=ctx.actor_context)

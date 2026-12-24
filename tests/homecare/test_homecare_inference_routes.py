@@ -141,3 +141,27 @@ def test_parts_share_one_request_and_never_publish_partial_results(world, monkey
         assert calls == ["甲", "乙"] and not merged and "value" not in result
     events = w.db.execute("SELECT after_json FROM audit_events WHERE kind LIKE 'inference.%'").fetchall()
     assert len(events) == 2 and all("甲" not in row[0] for row in events)
+
+
+def test_conversation_requires_the_signed_in_owner_for_start_and_result(world):
+    import pharmacy_conversation as conversation
+
+    w = world
+    body = dict(actor=w.actor, patient=w.pid, purpose=conversation.CODE, id=1)
+    with pytest.raises(ValueError, match="auth_required"):
+        api.write(w.db, "inference.start", body, **w.shared)
+
+    token = "synthetic"
+    w.manager.jobs[token] = runs.Run(w.actor, w.pid, conversation.CODE, 1, "revision", 1, 1)
+    params = dict(actor=str(w.actor), patient=str(w.pid), run=token)
+    with pytest.raises(ValueError, match="auth_required"):
+        w.read(token)
+    with pytest.raises(ValueError, match="actor_required"):
+        api.read(w.db, "inference-run", params, actor_context={"auth_method": "session", "staff_id": w.other},
+                 **w.shared)
+    session = {"auth_method": "session", "staff_id": w.actor}
+    assert api.read(w.db, "inference-run", params, actor_context=session, **w.shared)["state"] == "running"
+    w.manager.jobs[token].state = "done"
+    w.manager.jobs[token].value = "合成の要約"
+    with pytest.raises(ValueError, match="auth_required"):
+        w.read(token)
