@@ -152,8 +152,15 @@ def _seed(db, actor, patient_id, facility_id, text):
                                                  actor=actor)["report_id"]
         plan = care_plans.create_tx(db, {"patient_id": patient_id, "policy": text}, actor=actor)["plan_id"]
     episodes.create_episode(db, {"visit_id": visit}, actor=actor)
+    consent = db.execute("INSERT INTO audio_consents(patient_id,version,explained_on,recipient,recording,actor,created_at) "
+                         "VALUES(?,1,?,'self','agreed',?,1)", (patient_id, TODAY, actor)).lastrowid
+    audio = db.execute("INSERT INTO visit_audio(visit_id,patient_id,consent_id,actor,visit_date,session_tag,state,"
+                       "storage_key,created_at,updated_at,delete_after) VALUES(?,?,?,?,?,?,'sealed',?,1,1,2)",
+                       (visit, patient_id, consent, actor, TODAY, "a"*32, f"{visit:032x}")).lastrowid
+    db.execute("INSERT INTO visit_transcripts(audio_id,audio_version,model_digest,state,created_at,updated_at) "
+               "VALUES(?,1,?,'silent',1,1)", (audio, "b"*64))
     letter = _seed_letter(db, actor, patient_id, organization, text)
-    return {"patient": patient_id, "residual": residual, "visit": visit, "rx": rx, "absence": absence, "external": outside_visit,
+    return {"audio": audio, "patient": patient_id, "residual": residual, "visit": visit, "rx": rx, "absence": absence, "external": outside_visit,
             "record": record, "report": report, "plan": plan, "case": case, "letter": letter, "order": order}
 
 
@@ -180,6 +187,8 @@ def _named(route, ids):
     """The parameters with which a screen asks ``route`` about the patient of ``ids``."""
     if route in ("pharmacy/inquiries.of-prescription", "pharmacy/receipts.of-prescription"):
         return {"patient": str(ids["patient"]), "prescription": str(ids["rx"])}
+    if route == "pharmacy/conversation-marks":
+        return {k: str(ids[k]) for k in ("patient", "visit", "audio")} | {"version": "1"}
     if route == "pharmacy/visit-marks":
         return {"patient": str(ids["patient"]), "visits": str(ids["visit"])}
     if route == "inference-run":
@@ -230,7 +239,7 @@ def test_the_probe_reaches_every_patient_route(world):
     assert {route for route in asked if _ask(db, route, _named(route, outside), {11}) is not None} == set()
     # Dates, revision lists and fixed candidates carry no text of the patient; no file or event is seeded.
     assert {route for route in asked if not _marked(_ask(db, route, _named(route, outside), None))} == {
-        "inference-run", "pharmacy/visit-marks", "pharmacy/visits-missing-marks",
+        "inference-run", "pharmacy/conversation-marks", "pharmacy/visit-marks", "pharmacy/visits-missing-marks",
         "external-visit-occurrences", "files", "pharmacy/care-plan-revisions", "pharmacy/cooperation/events",
         "pharmacy/usage-candidates", "pharmacy/visit-record-revisions", "visit-move-slots", "document-review"}
 
