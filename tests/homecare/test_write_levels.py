@@ -110,6 +110,7 @@ CLINICAL_CONFIRM = {"pharmacy/checklist.decide", "pharmacy/visit-record.confirm"
                     "pharmacy/residual.preview", "pharmacy/residual.use", "pharmacy/residual.cancel-use",
                     "pharmacy/inquiry.send", "pharmacy/inquiry.resolve",
                     "pharmacy/supply.adjust", "pharmacy/supply.clear",
+                    "pharmacy/drug-link.create", "pharmacy/drug-link.remove",
                     "document.confirm", "document.correct", "document.correct-cancel"}
 
 

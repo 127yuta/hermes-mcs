@@ -1,0 +1,18 @@
+{
+  "category": "added",
+  "title": "薬の年表を A4 横で印刷できるようにした",
+  "summary": "薬の年表の「印刷」で、表示している期間の年表を A4 横で印刷できます。印刷の前に年表を読み直し、表示した後に処方・訪問・不在の記録が変わっていれば印刷を止めます。紙には患者名・期間・作成日・印の説明が入り、薬が多いときは見出しを繰り返して次の紙へ続けます。薬は省きません。",
+  "upgrade": "追加の操作は不要です。印刷するたびに出力履歴へ記録が残り、監査ログの「出力履歴」に「薬の年表」と表示されます。",
+  "details": [
+    "書込みの経路 pharmacy/drug-timeline.print を足した。権限は印刷のほかの出力と同じ nonclinical_write。",
+    "同じ取引の中で年表を読み直し、画面が持つ history_revision と違えば version_conflict で止める。出力の記録を書いてから中身を返す。",
+    "背景色が紙に出ない場合に備え、印刷では枠線・線の種類・文字だけで区別する。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_drug_timeline.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/views/local_chat/pharmacy_drug_timeline.js",
+    "mcs/views/local_chat/staff.js",
+    "mcs/views/local_chat/homecare.css"
+  ]
+}

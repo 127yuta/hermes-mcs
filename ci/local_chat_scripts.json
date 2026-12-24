@@ -4470,6 +4470,95 @@
    "needs_at_load": {}
   },
   {
+   "name": "pharmacy_drug_timeline.js",
+   "provides": [
+    "DT_COMPARE_COLUMNS",
+    "DT_DERIVATION",
+    "DT_NEAR_VISIT_DAYS",
+    "DT_POINT",
+    "DT_PRINT_ROWS",
+    "DT_SPANS",
+    "DT_UNKNOWN",
+    "drugTimeline",
+    "dtBands",
+    "dtBar",
+    "dtBody",
+    "dtBusy",
+    "dtCanLink",
+    "dtChanges",
+    "dtCompare",
+    "dtDays",
+    "dtDetail",
+    "dtGap",
+    "dtGrid",
+    "dtItemName",
+    "dtKeys",
+    "dtLegend",
+    "dtLegendList",
+    "dtLine",
+    "dtLinkAction",
+    "dtLinks",
+    "dtMark",
+    "dtMarkWords",
+    "dtMonthEnd",
+    "dtMonths",
+    "dtNotes",
+    "dtOnDay",
+    "dtPlace",
+    "dtPrintSheet",
+    "dtSource",
+    "dtSpanText",
+    "dtVisits",
+    "dtWindow"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "bindReadButton",
+     "card",
+     "el",
+     "readProblem",
+     "reviewAction",
+     "reviewField",
+     "tabbedPanels"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "absences.js": [
+     "ABSENCE_KINDS"
+    ],
+    "homecare.js": [
+     "HC_ERRORS",
+     "dayLabel",
+     "dayOf",
+     "hc",
+     "hcPost",
+     "longDay",
+     "monthDates",
+     "setScreen",
+     "showPrintPreview",
+     "siteToday"
+    ],
+    "pharmacy_editor.js": [
+     "rxPatient",
+     "rxProfession"
+    ],
+    "pharmacy_history.js": [
+     "rxComparisonLabel",
+     "rxDose",
+     "rxLineCount"
+    ],
+    "search_all.js": [
+     "openRegisterSearchHit"
+    ]
+   },
+   "needs_at_load": {
+    "homecare.js": [
+     "HC_ERRORS"
+    ]
+   }
+  },
+  {
    "name": "pharmacy_care_reviews.js",
    "provides": [
     "CARE_EFFECTS",
@@ -5264,6 +5353,9 @@
      "rxHistory",
      "rxReviewEvents",
      "rxSheetEntry"
+    ],
+    "pharmacy_drug_timeline.js": [
+     "drugTimeline"
     ],
     "pharmacy_care_reviews.js": [
      "careHoldNote",

@@ -23,6 +23,8 @@ import pharmacy_dispensing as dispensing
 import pharmacy_usage_master as usage_master
 import pharmacy_usage_presets as usage_presets
 import pharmacy_copy as copying
+import pharmacy_drug_links as drug_links
+import pharmacy_drug_timeline as drug_timeline
 import pharmacy_counting as counting
 import pharmacy_coverages as coverages
 import pharmacy_count_exceptions as count_exceptions
@@ -710,6 +712,11 @@ def _read_work_items(db, params, ctx):
     return result
 
 
+def _read_drug_timeline(db, params, ctx):
+    return {"timeline": drug_timeline.timeline(db, _id(params.get("patient")), start=params.get("from"),
+                                               end=params.get("to"))}
+
+
 READS = {
     "dispensing.board": homecare_registry.read(dispensing.board, subject="office"),
     "dispensing.order": homecare_registry.read(dispensing.detail, subject="patient"),
@@ -775,6 +782,7 @@ READS = {
     "receipts.pending": homecare_registry.read(_read_pending_receipts, subject="office"),
     "prescriptions": homecare_registry.read(_read_prescriptions, subject="patient"),
     "prescription-copy": homecare_registry.read(_read_prescription_copy, subject="patient"),
+    "drug-timeline": homecare_registry.read(_read_drug_timeline, subject="patient"),
     "episodes": homecare_registry.read(_read_episodes, subject="patient"),
     "work-items": homecare_registry.read(_read_work_items, subject="office"),
 }
@@ -867,6 +875,7 @@ _WRITE_ROW_REFS = {
     "count-exception.end": (("id", "pharmacy_count_exceptions", "exception_id", False),),
     "supply.adjust": (("basis_prescription", "pharmacy_prescriptions", "prescription_id", False),),
     "supply.clear": (("id", "pharmacy_supply_adjustments", "adjustment_id", False),),
+    "drug-link.remove": (("id", "pharmacy_drug_links", "link_id", False),),
     "episode.create": (("visit_id", "visits", "visit_id", True),),
     "episode.update": (("id", "pharmacy_visit_episodes", "episode_id", False),),
     "episode.transition": (("episode_id", "pharmacy_visit_episodes", "episode_id", False),),
@@ -1418,6 +1427,23 @@ def _write_cooperation_incident_update(db, body, op, ctx):
                                                 incident_id=_id(body.get("id")))}
 
 
+def _write_drug_timeline_print(db, body, op, ctx):
+    return drug_timeline.print_sheet(db, _id(body.get("patient")), start=body.get("from"), end=body.get("to"),
+                                     expected_revision=body.get("expected_revision"), actor=ctx.actor)
+
+
+def _write_drug_link_create(db, body, op, ctx):
+    return {"record": drug_links.create(db, {"patient_id": _id(body.get("patient")), "a": body.get("a"),
+                                             "b": body.get("b"), "a_members": body.get("a_members"),
+                                             "b_members": body.get("b_members")},
+                                        actor=ctx.actor, registry=ctx.registry)}
+
+
+def _write_drug_link_remove(db, body, op, ctx):
+    return {"record": drug_links.remove(db, _id(body.get("id")), body.get("expected_version"),
+                                        actor=ctx.actor, registry=ctx.registry)}
+
+
 # 文書の作り手（文書基盤 B02）。種別と表示名は pharmacy_module の documents・drafters に宣言する。
 DRAFTERS = {visit_report.KIND: visit_report.DRAFTER}
 
@@ -1437,6 +1463,7 @@ WRITES = {
     "report.confirm": homecare_registry.write(_write_report_confirm, level="clinical_confirm"),
     "report.provided": homecare_registry.write(_write_report_provided, level="nonclinical_write"),
     "care-plan-document.issue": homecare_registry.write(_write_care_plan_document_issue, level="nonclinical_write"),
+    "drug-timeline.print": homecare_registry.write(_write_drug_timeline_print, level="nonclinical_write"),
     "care-plan.create": homecare_registry.write(_write_care_plan_create, level="clinical_draft"),
     "care-plan.update": homecare_registry.write(_write_care_plan_update, level="clinical_draft"),
     "care-plan.confirm": homecare_registry.write(_write_care_plan_confirm, level="clinical_confirm"),
@@ -1483,6 +1510,8 @@ WRITES = {
     "receipt.cancel": homecare_registry.write(_write_receipt, level="nonclinical_write"),
     "supply.adjust": homecare_registry.write(_write_supply_adjust, level="clinical_confirm"),
     "supply.clear": homecare_registry.write(_write_supply_clear, level="clinical_confirm"),
+    "drug-link.create": homecare_registry.write(_write_drug_link_create, level="clinical_confirm"),
+    "drug-link.remove": homecare_registry.write(_write_drug_link_remove, level="clinical_confirm"),
     "source.merge": homecare_registry.write(_write_source_merge, level="nonclinical_write"),
     "source.unmerge": homecare_registry.write(_write_source_unmerge, level="nonclinical_write"),
     "source.backfill": homecare_registry.write(_write_source_backfill, level="nonclinical_write"),
