@@ -143,13 +143,18 @@ def _drawn(item, end):
     return item["start"], _shown_end(item)
 
 
-def lanes(items, end):
-    """The stacking level of each overlapping item in one row, by the days each is drawn on up to the window's
-    ``end``, decided here so every reader draws the same."""
-    ends = []
+def lanes(items, end, visible_gaps):
+    """Assign lanes by drawn date. The dashed gaps, in date order, occupy lane zero."""
+    ends = [""]
+    remaining = iter(visible_gaps)
+    gap = next(remaining, None)
     for item in sorted(items, key=lambda i: (*_drawn(i, end), i["prescription_id"], i["position"])):
         first, last_day = _drawn(item, end)
+        while gap and gap["to"] < first:
+            gap = next(remaining, None)
         for lane, last in enumerate(ends):
+            if lane == 0 and gap and gap["from"] <= last_day:
+                continue
             if last < first:
                 ends[lane] = last_day
                 item["lane"] = lane
@@ -284,11 +289,12 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
         kind, _sep, rest = latest["drug_key"].partition(":")
         system, code = rest.split(":", 1) if kind == "code" else ("", "")
         newest = latest["issued_on"]
-        placed = lanes(sorted(items, key=lambda i: (i["start"], i["prescription_id"], i["position"])), end)
+        visible_gaps = [gap for gap in gaps(per_drug[key]) if gap["from"] <= end and gap["to"] >= start]
+        placed = lanes(sorted(items, key=lambda i: (i["start"], i["prescription_id"], i["position"])), end, visible_gaps)
         rows.append({"key": key, "name": latest["drug_name"], "code_system": system, "drug_code": code,
                      "members": sorted({i["drug_key"] for i in per_drug[key]}),
                      "lanes": 1 + max(i["lane"] for i in placed), "items": placed,
-                     "gaps": [gap for gap in gaps(per_drug[key]) if gap["from"] <= end and gap["to"] >= start],
+                     "gaps": visible_gaps,
                      "_newest": newest})
     rows.sort(key=lambda row: row["name"])
     rows.sort(key=lambda row: row["_newest"], reverse=True)

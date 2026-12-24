@@ -628,6 +628,17 @@ def test_a_course_starting_after_the_window_takes_a_lane_by_its_issue_day(world)
     assert lanes == {running["prescription_id"]: 0, later["prescription_id"]: 0}
 
 
+@pytest.mark.parametrize("start", ["2026-12-01", "2026-12-15"])
+def test_future_course_mark_avoids_the_gap_even_when_the_first_bar_is_out_of_view(world, start):
+    db, actor, pid = world
+    _rx(db, actor, pid, "2026-12-01", _drug(days=10, started_on="2026-12-01"))
+    _rx(db, actor, pid, "2026-12-20", _drug(started_on="2027-01-05"))
+    row = _row(_read(db, pid, start, "2026-12-31"), "合成薬A錠5mg")
+    gap, = row["gaps"]
+    assert (gap["from"], gap["to"]) == ("2026-12-11", "2027-01-04")
+    assert row["lanes"] == 2 and row["items"][-1]["lane"] == 1
+
+
 def test_a_change_issued_before_the_window_is_read_with_the_visits_near_its_issue_day(world):
     db, actor, pid = world
     _rx(db, actor, pid, "2026-04-20", _drug(started_on="2026-04-20", days=14))
