@@ -9,7 +9,7 @@ from homecare_store import Conflict, audit
 import pharmacy_prescriptions as prescriptions
 
 CHANNELS = ("fax", "original", "visit_physician", "visit_family", "office", "other")
-INSTRUCTIONS = ("", "none", "inquiry", "inform")
+INSTRUCTIONS = ("", "none", "inquiry", "inform", "reduce_inform")
 FIELDS = ("residual_instruction", "patient_id", "channel", "received_at", "visit_id", "received_by", "institution",
           "prescriber", "issued_on", "file_id", "note")
 
@@ -146,7 +146,7 @@ def change_tx(db, op, body, *, actor):
                (rx_id, cancelled, cancelled_by, instruction, 0 if replace_source else source, now, ident))
     if replace_source:
         old = prescriptions.prescription(db, before["prescription_id"], for_review=True)
-        if old["received_at"] == before["received_at"]:
+        if old["voided_at"] is None and old["received_at"] == before["received_at"]:
             earliest = db.execute("SELECT receipt_id,received_at FROM pharmacy_rx_receipts WHERE prescription_id=? "
                                   "AND cancelled_at IS NULL ORDER BY received_at,receipt_id LIMIT 1",
                                   (old["prescription_id"],)).fetchone()

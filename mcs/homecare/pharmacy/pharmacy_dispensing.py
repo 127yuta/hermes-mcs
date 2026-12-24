@@ -24,16 +24,26 @@ _SELECT = """SELECT o.*, p.name AS patient_name, e.visit_id, r.issued_on,
   LEFT JOIN pharmacy_visit_episodes e ON e.episode_id=o.episode_id"""
 
 
-def _digest(rx):
+def content_digest(rx):
     # Bind the actual instructions, excluding receipt, confirmation, void and restore metadata.
     content = [rx[key] for key in ("issued_on", "prescription_kind", "institution", "department",
                                       "prescriber", "lines", "prep_groups", "mixes")]
     return hashlib.sha256(json.dumps(content, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def attach_content_changes(db, rows, id_field, version_field):
+    """Compare dispensing instructions in bulk only where the prescription version advanced."""
+    pending = [row for row in rows if row["prescription_digest"] and row[version_field] != row["current_version"]]
+    current = pharmacy_prescriptions.for_ids(db, list({row[id_field] for row in pending}))
+    digests = {key: content_digest(rx) for key, rx in current.items()}
+    for row in rows:
+        saved = row.pop("prescription_digest")
+        row["content_changed"] = bool(saved and saved != digests.get(row[id_field], saved))
+
+
 def _state(row, rx):
     order = dict(row)
-    digest = _digest(rx)
+    digest = content_digest(rx)
     order["current_version"] = rx["version"]
     order["current_digest"] = digest
     order["changed"] = order["content_digest"] not in (None, digest)

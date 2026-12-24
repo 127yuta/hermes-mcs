@@ -107,19 +107,56 @@ def _write_record(db, record_id, cleaned, values):
                 time.time(), record_id))
 
 
-def _memo_reference(db, actor, visit_id, request):
+def _draft_reference(db, actor, visit_id, request):
+    """旧画面の番号1つと、用途ごとに1件の採否を受ける。候補の本文は保存しない。"""
     if request is None:
         return {}
-    from pharmacy_memo_draft import CODE
-    if not positive(request) or not db.execute(
-            "SELECT 1 FROM audit_events a JOIN visit_memos m ON m.memo_id=a.entity_id "
-            "JOIN audit_events r ON r.kind='inference.result' AND r.entity_id=m.memo_id "
-            "AND r.actor_staff_id=a.actor_staff_id AND json_extract(r.after_json,'$.request')=a.event_id "
-            "WHERE a.event_id=? AND a.actor_staff_id=? AND m.visit_id=? AND a.kind='inference.request' "
-            "AND json_extract(a.after_json,'$.purpose')=? AND json_extract(r.after_json,'$.state')='done'",
-            (request, actor, visit_id, CODE)).fetchone():
+    import pharmacy_conversation as conversation
+    import pharmacy_memo_draft as memo
+
+    legacy = positive(request)
+    entries = [{"request": request, "fields": {}}] if legacy else request
+    if type(entries) is not list or not 1 <= len(entries) <= 2:
         raise records.InvalidFields(["inference_request"])
-    return {"inference_request": request}
+    decisions = {}
+    used = []
+    for entry in entries:
+        if (type(entry) is not dict or entry.keys() != {"request", "fields"} or not positive(entry["request"])
+                or type(entry["fields"]) is not dict or not (legacy or entry["fields"])
+                or any(k not in memo.FIELDS or v not in ("accepted", "edited", "rejected")
+                       for k, v in entry["fields"].items())):
+            raise records.InvalidFields(["inference_request"])
+        key = entry["request"]
+        row = db.execute(
+            "SELECT json_extract(a.after_json,'$.purpose') AS purpose,a.entity_id FROM audit_events a "
+            "JOIN audit_events r ON r.kind='inference.result' AND r.entity_id=a.entity_id "
+            "AND r.actor_staff_id=a.actor_staff_id AND json_extract(r.after_json,'$.request')=a.event_id "
+            "WHERE a.event_id=? AND a.actor_staff_id=? AND a.kind='inference.request' "
+            "AND json_extract(r.after_json,'$.state')='done'", (key, actor)).fetchone()
+        if not row or row["purpose"] in decisions:
+            raise records.InvalidFields(["inference_request"])
+        purpose = row["purpose"]
+        if purpose == memo.CODE:
+            if not db.execute("SELECT 1 FROM visit_memos WHERE memo_id=? AND visit_id=?",
+                              (row["entity_id"], visit_id)).fetchone():
+                raise records.InvalidFields(["inference_request"])
+        elif purpose != conversation.CODE or row["entity_id"] != visit_id or legacy:
+            raise records.InvalidFields(["inference_request"])
+        if legacy or any(v != "rejected" for v in entry["fields"].values()):
+            used.append(key)
+        # 同じ依頼を保存し直しても、最初の採否だけを集計に残す。
+        seen = db.execute(
+            "SELECT 1 FROM audit_events a,json_each(a.after_json,'$.inference_decisions') d "
+            "WHERE a.kind IN ('visit_record.create','visit_record.update') "
+            "AND json_extract(d.value,'$.request')=? LIMIT 1", (key,)).fetchone()
+        decisions[purpose] = None if seen or legacy else entry
+    result = {"inference_request": used[0]} if used else {}
+    if len(used) > 1:
+        result["inference_requests"] = used
+    recorded = {k: v for k, v in decisions.items() if v}
+    if recorded:
+        result["inference_decisions"] = recorded
+    return result
 
 
 def create_tx(db, values, *, actor, expected_visit_version=None, inference_request=None):
@@ -135,7 +172,7 @@ def create_tx(db, values, *, actor, expected_visit_version=None, inference_reque
             (visit_id, patient_id)).fetchone() is None:
         raise records.InvalidFields(["visit_id"])
     _visit_version(db, visit_id, expected_visit_version)
-    reference = _memo_reference(db, actor, visit_id, inference_request)
+    reference = _draft_reference(db, actor, visit_id, inference_request)
     if db.execute("SELECT 1 FROM pharmacy_visit_records WHERE visit_id=?", (visit_id,)).fetchone():
         raise Conflict("version_conflict")
     leftover_none = 1 if values.get("leftover_none") else 0
@@ -157,7 +194,7 @@ def update_tx(db, record_id, values, *, expected_version, actor, expected_visit_
     if row["status"] != "draft":
         raise Conflict("already_confirmed")
     cleaned = _clean_record(values, row)
-    reference = _memo_reference(db, actor, row["visit_id"], inference_request)
+    reference = _draft_reference(db, actor, row["visit_id"], inference_request)
     _write_record(db, record_id, cleaned, values)
     audit(db, actor, "visit_record.update", record_id, None, {"version": expected_version + 1, **reference})
     return dict(_record(db, record_id))
@@ -177,10 +214,13 @@ def confirm_tx(db, registry, record_id, *, expected_version, actor, expected_vis
     now = time.time()
     db.execute("UPDATE pharmacy_visit_records SET status='confirmed',confirmed_by=?,confirmed_at=?,version=version+1,"
                "updated_at=? WHERE record_id=?", (actor, now, now, record_id))
-    references = [r[0] for r in db.execute(
-        "SELECT DISTINCT json_extract(after_json,'$.inference_request') FROM audit_events "
-        "WHERE entity_id=? AND kind IN ('visit_record.create','visit_record.update') "
-        "AND json_type(after_json,'$.inference_request')='integer'", (record_id,))]
+    references = []
+    for event in db.execute("SELECT after_json FROM audit_events WHERE entity_id=? "
+                            "AND kind IN ('visit_record.create','visit_record.update') ORDER BY event_id", (record_id,)):
+        data = json.loads(event[0])
+        for key in data.get("inference_requests", [data.get("inference_request")]):
+            if positive(key) and key not in references:
+                references.append(key)
     audit(db, actor, "visit_record.confirm", record_id, {"status": "draft"},
           {"status": "confirmed", **({"inference_requests": references} if references else {})})
     # 訪問の録音は、記録を確定したときから保存期間を数える（#1421）。
@@ -247,10 +287,15 @@ def _source(db, record_id, patient_id=None, expected_record_version=None, expect
     return row
 
 
-def confirmed_record(db, record_id, *, patient_id=None, expected_record_version=None, expected_visit_version=None):
+def confirmed_record(db, record_id, *, patient_id=None, expected_record_version=None, expected_visit_version=None,
+                     document_form=True):
     """The confirmed record a report is made from, checked against the record and visit versions the operator saw.
 
     Shared by the old report form and the document form (pharmacy_visit_report_set)."""
+    # Both creation paths reach this check inside the transaction that opens the draft, including a retry.
+    enabled = homecare_settings.stored_value(db, pharmacy_settings.SETTINGS, pharmacy_settings.DOCUMENT_FORM) is True
+    if enabled != document_form:
+        raise Conflict("report_form_disabled" if document_form else "report_form_replaced")
     row = _source(db, record_id, patient_id, expected_record_version, expected_visit_version)
     if row["status"] != "confirmed":
         raise Conflict("not_confirmed")
@@ -269,7 +314,7 @@ def draft_report_tx(db, registry, record_id, recipient_kind, *, recipient="", ac
     if bad:
         raise records.InvalidFields(bad)
     records.require_actor(db, actor)
-    row = confirmed_record(db, record_id, patient_id=patient_id, expected_record_version=expected_record_version,
+    row = confirmed_record(db, record_id, document_form=False, patient_id=patient_id, expected_record_version=expected_record_version,
                            expected_visit_version=expected_visit_version)
     # More than one recipient of a kind is allowed. Only add to the set the operator reviewed.
     if expected_report_count is not None:

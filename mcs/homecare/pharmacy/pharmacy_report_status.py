@@ -1,11 +1,13 @@
 """確定した訪問記録ごとに、新旧の報告と現在の確定版の出力・提供を調べる。"""
-from datetime import date
+from datetime import date, datetime
 
 import homecare_document_delivery as delivery
 import homecare_links as links
 import homecare_records as records
-from homecare_visits import CARE_VISITS
+import homecare_scope
+from homecare_visits import CARE_VISITS, SITE_TIME
 import pharmacy_visit_report as visit_report
+from snapshot_access import table_exists
 
 
 def _period(params):
@@ -40,11 +42,19 @@ def _state(row):
 def read(db, params, ctx):
     """1通1行。報告がない訪問も1行残し、要確認の訪問は宛先が複数あっても1件と数える。"""
     start, end = _period(params)
-    scope, args = links.scope_clause(db, ctx.allowed, "v.patient_id")
+    actor = records.record_id(params["actor"]) if params.get("actor") is not None else None
+    patients = links.compose_scope(links.in_scope_patient_ids(db, ctx.allowed),
+                                   homecare_scope.visit_filter(db, params.get("scope", "all"), actor=actor))
+    scope, args = links.patients_clause(patients, "v.patient_id")
+    copies = table_exists(db, "pharmacy_chart_copies")
+    mark = """(SELECT c.created_at FROM pharmacy_chart_copies c
+               WHERE c.record_id=r.record_id AND c.patient_id=r.patient_id AND c.reverses IS NULL
+               AND NOT EXISTS (SELECT 1 FROM pharmacy_chart_copies x WHERE x.reverses=c.copy_id)
+               ORDER BY c.copy_id DESC LIMIT 1)""" if copies else "NULL"
     rows = db.execute(f"""
         SELECT v.visit_id,v.visit_date,v.start_time,v.patient_id,p.name AS patient_name,r.record_id,
                a.report_id,a.document_id,a.recipient_kind,a.recipient,a.organization_id,a.contact_id,
-               a.status,a.version,a.confirmed_version,a.digest,a.provided_on,o.output_version
+               a.status,a.version,a.confirmed_version,a.digest,a.provided_on,o.output_version,{mark} AS copied_at
         FROM {CARE_VISITS} v JOIN patients p ON p.patient_id=v.patient_id
         JOIN pharmacy_visit_records r ON r.visit_id=v.visit_id AND r.patient_id=v.patient_id
         LEFT JOIN {visit_report.report_rows(db)} a ON a.record_id=r.record_id AND a.patient_id=v.patient_id
@@ -58,5 +68,9 @@ def read(db, params, ctx):
         state, message = _state(row)
         if message:
             missing.add(row["visit_id"])
-        items.append({**dict(row), "state": state, "message": message})
+        item = dict(row)
+        at = item.pop("copied_at")
+        item["chart_copied"] = at is not None if copies else None
+        item["chart_copied_on"] = datetime.fromtimestamp(at, SITE_TIME).date().isoformat() if at is not None else None
+        items.append({**item, "state": state, "message": message})
     return {"from": start, "to": end, "items": items, "missing_visit_count": len(missing)}

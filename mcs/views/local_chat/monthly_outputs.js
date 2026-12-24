@@ -78,6 +78,12 @@ function showOutputs({month = hc.outputMonth || siteToday().slice(0, 7), section
   if (!scoped) panels.set("changed", ["変更一覧", reload => {
     hc.outputSection = "changed"; return changedSchedules(month, schedule, reload);
   }]);
+  for (const module of hc.meta.modules || []) {
+    const reports = hc.modules[module.name]?.reportOutputs;
+    if (reports) panels.set("reports", ["報告", () => {
+      hc.outputSection = "reports"; return reports(month);
+    }]);
+  }
   hcMain(officePage("outputs", page));
   if (!hc.officeWide) {
     page.append(el("p", "部屋を指定して起動しています。月の実績と統計は、全患者を対象に起動したときに確認できます。", "hc-quiet"));

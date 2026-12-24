@@ -99,3 +99,29 @@ def test_legacy_provision_does_not_cover_a_document_with_the_same_recipient_name
     result = read(world)
     assert {row["state"] for row in result["items"]} == {"legacy_provided", "draft"}
     assert result["missing_visit_count"] == 1
+
+
+def test_copy_status_applies_to_the_record_and_respects_the_selected_scope(world):
+    from datetime import datetime
+
+    import pharmacy_chart_copy as copies
+
+    visit, record, _ = drafted(world)
+    world.open(visit, "caremanager")
+    rid = record["record_id"]
+    assert all(row["chart_copied"] is False for row in read(world)["items"])
+    with homecare_store.transaction(world.db):
+        mark = copies.mark_tx(world.db, rid, expected_version=record["version"],
+                              expected_digest=copies.state(world.db, rid)["digest"], actor=world.pharmacist)
+    day = datetime.fromtimestamp(mark["created_at"], homecare_visits.SITE_TIME).date().isoformat()
+    items = read(world)["items"]
+    assert len(items) == 2 and all(row["chart_copied"] and row["chart_copied_on"] == day for row in items)
+    result = homecare_api.read(world.db, "pharmacy/report-status",
+                               {"from": VISIT_DAY, "to": VISIT_DAY, "scope": "mine", "actor": world.clerk},
+                               registry=REGISTRY)
+    assert result["items"] == [] and result["missing_visit_count"] == 0
+    with homecare_store.transaction(world.db):
+        copies.reverse_tx(world.db, mark["copy_id"], actor=world.pharmacist)
+    assert all(row["chart_copied"] is False and row["chart_copied_on"] is None for row in read(world)["items"])
+    world.db.execute("DROP TABLE pharmacy_chart_copies")
+    assert all(row["chart_copied"] is None for row in read(world)["items"])

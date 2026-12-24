@@ -154,3 +154,14 @@ def test_only_source_reselects_and_transfers_even_at_equal_time(world):
     assert rx.prescription(db, rid)["received_at"] == rows[3]["received_at"]
     change(db, actor, rows[3], "unlink", reason="合成の訂正")
     assert rx.prescription(db, rid)["received_at"] is None
+
+
+def test_unlink_never_updates_voided_prescription(world):
+    db, actor, pid, _ = world
+    rid = prescription(db, actor, pid)
+    linked = change(db, actor, record(db, actor, pid, residual_instruction="reduce_inform"), "link", prescription=rid)
+    assert linked["residual_instruction"] == "reduce_inform"
+    rx.void(db, rid, "duplicate", "", expected_version=2, actor=actor)
+    voided = rx.prescription(db, rid)
+    change(db, actor, linked, "unlink", reason="合成の解除")
+    assert rx.prescription(db, rid) == voided

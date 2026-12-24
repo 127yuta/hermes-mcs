@@ -63,6 +63,7 @@ TABLES = {
     "pharmacy_rx_receipts": Table(MUTABLE_ROOT, audit="audited as pharmacy.receipt.*"),
     "pharmacy_supply_adjustments": Table(MUTABLE_ROOT, audit="audited as pharmacy.supply.*"),
     "pharmacy_drug_links": Table(MUTABLE_ROOT, audit="audited as pharmacy.drug-link.*"),
+    "pharmacy_change_causes": Table(MUTABLE_ROOT, audit="audited as pharmacy.change-cause.*"),
     "pharmacy_cooperation_import_state": Table(PROJECTION),
     # The pending-message queue is transient operational state: rows are imported, matched and cleared.
     "pharmacy_cooperation_pending_messages": Table(PROJECTION, allow=("naming.index",), note=_ABBREVIATED_INDEXES),
@@ -104,6 +105,7 @@ BACKUP_TABLES = {
     "pharmacy_read_usage_mappings": 42,
     "pharmacy_rx_entry_stats": 43,
     "pharmacy_chart_copies": 45,
+    "pharmacy_change_causes": 46,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the
