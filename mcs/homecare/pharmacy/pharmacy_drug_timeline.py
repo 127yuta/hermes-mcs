@@ -278,8 +278,8 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
         inside = [i for i in items if (i["start"] <= end and _shown_end(i) >= start) or start <= i["issued_on"] <= end]
         before = [i for i in items if _shown_end(i) < start]
         latest = max(before, key=lambda i: (i["start"], i["issued_on"]), default=None)
-        if latest is not None and latest["mark"] == "unknown":
-            # Its supply may still run into the window: show it rather than drop it silently.
+        if latest is not None and latest["mark"] == "unknown" and latest not in inside:
+            # The latest course may still be active. Its issue date can already have included it.
             inside.append(latest)
         if inside:
             shown[key] = inside

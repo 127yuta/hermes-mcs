@@ -129,6 +129,20 @@ def test_a_long_course_from_before_the_window_reaches_into_it(world):
     assert (item["start"], item["end"]) == ("2026-05-20", "2026-08-17")
 
 
+def test_latest_unknown_course_issued_in_window_occupies_one_lane(world):
+    db, actor, pid = world
+    _rx(db, actor, pid, "2026-06-01", _drug(started_on="2026-06-01", interval_days=2))
+    _rx(db, actor, pid, "2026-07-01", _drug(started_on="2026-06-20", interval_days=2))
+    # The second issue is both the latest unknown course from before the window
+    # and, at either boundary, a prescription already selected by its issue date.
+    for start, end in (("2026-07-01", "2026-12-31"), ("2026-06-30", "2026-07-01"),
+                       ("2026-07-02", "2026-12-31")):
+        row = _row(_read(db, pid, start, end), "合成薬A錠5mg")
+        (item,) = row["items"]
+        assert item["mark"] == "unknown" and item["start"] == "2026-06-20"
+        assert row["lanes"] == 1 and item["lane"] == 0
+
+
 def test_an_unknown_end_is_shown_and_never_followed_by_a_gap(world):
     db, actor, pid = world
     historical(db, {"patient_id": pid, "issued_on": "2026-06-20", "institution": "合成医院",
