@@ -111,6 +111,7 @@ class ChatRecordsTest(unittest.TestCase):
                     (19, "血糖値は１２０mg/dL。", {"bs": 120}),
                     (20, "体温38℃。訂正、体温は37℃以上なら連絡してください。", {"bt": 38}),
                     (21, "体温38℃。訂正、体温は38℃以上なら連絡してください。", {"bt": 38}),
+                    (22, "P72。訂正、P72以上なら連絡。", {"hr": 72}),
                 ):
                     _seed(store, mid, body, extract_validation.validate({"vitals": readings}, body))
             snapshot = ledger.publish_snapshot(str(path), str(root / "snapshots"))
@@ -214,7 +215,7 @@ class ChatRecordsTest(unittest.TestCase):
 
     def test_measurements_link_the_written_number_of_the_matching_vital(self):
         for mid, expected in ((13, ["38"]), (14, ["１２０", "７０", "70"]), (18, ["38"]), (19, ["１２０"]),
-                              (20, ["38"]), (21, ["38"])):
+                              (20, ["38"]), (21, ["38"]), (22, ["72"])):
             with self.subTest(mid=mid):
                 with patch.object(clinical_values, "patient_current_vitals",
                                   wraps=clinical_values.patient_current_vitals) as scope:

@@ -423,6 +423,23 @@ def test_retained_split_validates_its_piece_and_whole_body_under_the_same_genera
     assert current["symptoms"][0]["unverified"] and current["requests"][0]["to"] == "医師"
 
 
+def test_retained_repair_cues_keep_the_historical_unit_reading():
+    from unittest.mock import patch
+
+    import extract_quality
+    import rules_message
+
+    body = "本人の脈拍72%。"
+    hints = rules_message.extract_message(body, "")
+    assert hints["vitals"] == {"hr": 72}
+    assert not extract_quality.completeness_issues({}, hints, body)
+    previous, = extract_quality.completeness_issues({}, hints, body, published_v12=True)
+    assert "hr=72" in previous
+    with patch.object(extract_quality, "_thin_cue_coverage_enabled", return_value=True):
+        assert not extract_quality.is_thin({}, body)
+        assert extract_quality.is_thin({}, body, published_v12=True)
+
+
 def test_retained_fewshot_reconstructs_selected_generation_12_examples():
     import extract_llm_historical
     import extract_llm_prompts

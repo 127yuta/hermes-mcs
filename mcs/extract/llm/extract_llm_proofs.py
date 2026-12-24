@@ -427,7 +427,10 @@ def _replay_repair_leaf(db, r, context, key, chunk_size, splits, repair, candida
                 return False
         protected_loss = (extract_quality.protected_lost(piece_prior, before, r["body_text"], published_v12=published_v12)
                           if piece_prior else {})
-        completeness = extract_quality.completeness_issues(before, hints, piece)
+        # These words are part of the paid repair request. Use the same
+        # reading as the original writer for both ways it could add a cue.
+        reading = {"published_v12": True} if published_v12 else {}
+        completeness = extract_quality.completeness_issues(before, hints, piece, **reading)
         if version == 1:
             if not completeness:
                 return False
@@ -436,7 +439,7 @@ def _replay_repair_leaf(db, r, context, key, chunk_size, splits, repair, candida
         issues = extract_quality.repair_issues(drops, before) + completeness
         if protected_loss:
             issues.append("保存済みの保護対象にある主体・否定・状態が欠落しています。対象本文の根拠を再確認してください")
-        if piece == r["body_text"] and extract_quality.is_thin(before, r["body_text"]):
+        if piece == r["body_text"] and extract_quality.is_thin(before, r["body_text"], **reading):
             issues.append("本文の情報量に対し抽出項目が少なすぎます — 対象本文を"
                           "再読し、症状・薬剤・依頼・バイタル・検査・今後の予定を全て抽出してください")
         medication_reference = extraction_medications.block(

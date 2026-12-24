@@ -209,14 +209,15 @@ def thin_fact_count_capped(v: dict, limit: int) -> int:
     return len(seen)
 
 
-def is_thin(v: dict | None, body: str | None) -> bool:
+def is_thin(v: dict | None, body: str | None, *, published_v12=False) -> bool:
     """Sparse output: the length rule, and with ``extract.thin_cue_coverage`` also any
     kind of source cue that has no item of its own (``thin_cue_gaps``)."""
     if v is None or body is None:
         return False
     if len(body) >= _THIN_BODY_MIN and thin_fact_count(v) < _THIN_FACTS_MIN:
         return True
-    return isinstance(v, dict) and _thin_cue_coverage_enabled() and bool(thin_cue_gaps(v, body))
+    return (isinstance(v, dict) and _thin_cue_coverage_enabled()
+            and bool(thin_cue_gaps(v, body, published_v12=published_v12)))
 
 
 def _thin_cue_coverage_enabled() -> bool:
@@ -262,7 +263,7 @@ def _items(v, key):
     return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
 
 
-def thin_cue_gaps(v: dict, body: str) -> list[str]:
+def thin_cue_gaps(v: dict, body: str, *, published_v12=False) -> list[str]:
     """Kinds of patient-current source cues with no extracted item of their kind.
 
     The cues are the rule extraction's own (rules_message vitals, medications and
@@ -275,7 +276,7 @@ def thin_cue_gaps(v: dict, body: str) -> list[str]:
     except Exception:  # pathological input: no cue is proven
         hints = {}
     vitals = v.get("vitals")
-    if clinical_values.patient_current_vitals(hints.get("vitals") or {}, body) \
+    if clinical_values.patient_current_vitals(hints.get("vitals") or {}, body, published_v12=published_v12) \
             and not (isinstance(vitals, dict) and vitals):
         gaps.append("vitals")
     if not _items(v, "labs") and _lab_cue(body):
@@ -429,7 +430,7 @@ def _current_cue(body, surface):
     return False
 
 
-def completeness_issues(v, hints, body):
+def completeness_issues(v, hints, body, *, published_v12=False):
     """Source-bound missing hints request a reread, never establish clinical facts."""
     if not isinstance(v, dict):
         return []
@@ -437,7 +438,8 @@ def completeness_issues(v, hints, body):
     if not isinstance(hints, dict):
         return issues
 
-    for key, value in clinical_values.patient_current_vitals(hints.get("vitals") or {}, body).items():
+    current = clinical_values.patient_current_vitals(hints.get("vitals") or {}, body, published_v12=published_v12)
+    for key, value in current.items():
         if key not in (v.get("vitals") or {}) and any(
                 float(match[0].replace("．", ".")) == value and _current_cue(body, match[0])
                 for match in re.finditer(clinical_values.VITAL_NUMBER_TOKEN, body)):

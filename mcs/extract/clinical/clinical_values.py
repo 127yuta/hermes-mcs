@@ -45,12 +45,12 @@ def patient_item_scope(item, body, *, patient_name=None, surface=None, default="
                                                provider_fields=provider_fields)
 
 
-def patient_current_vitals(values, body, *, patient_name=None, unmentioned=True):
+def patient_current_vitals(values, body, *, patient_name=None, unmentioned=True, published_v12=False):
     """Keep source-consistent vitals and the trusted unscoped legacy contract.
     ``unmentioned=False`` (the card) drops fields the body never names."""
     if isinstance(body, str):
         body, patient_name = fold_width(body), fold_width(patient_name)
-    kept = _patient_vitals(values, body, patient_name)
+    kept = _patient_vitals(values, body, patient_name, published_v12=published_v12)
     if isinstance(values, dict) and patient_item_scope({}, body, patient_name=patient_name) == "patient":
         # A source-labelled measurement overrides unscoped parsed compatibility.
         # Unmentioned/legacy fields keep their existing trusted-output contract.
@@ -66,6 +66,8 @@ def patient_current_vitals(values, body, *, patient_name=None, unmentioned=True)
                 # scope from the label start so an owner before it (ご家族のP72) is seen.
                 starts = [m.start() for m, cls in _labels_before(body, match.start() - _VITAL_WIN_BACK, match.start())
                           if cls == label]
+                if not published_v12 and label == "hr" and _NOT_PULSE_VALUE.match(body, match.end()):
+                    continue
                 if (type(values.get(label)) in (int, float) and values[label] == _bp_number(match[0])
                         and not _FLOW_AFTER.match(body, match.end())
                         and clinical_scope.patient_source_scope(body, max(starts) if starts else match.start(),
@@ -410,8 +412,7 @@ def _vital_numbers(body):
 _FLOW_AFTER = re.compile(r"[ \t　]*(?:[LＬlℓ](?![A-Za-z])|リットル)")
 
 
-def grounded_vitals(body: str | None, vit: dict,
-                  drops: dict | None = None) -> dict:
+def grounded_vitals(body: str | None, vit: dict, drops: dict | None = None, *, published_v12=False) -> dict:
     """Keep each vital only where the body writes its value as that same vital, else drop it.
 
     A key is never moved to another vital ('脈は48' extracted as bs:48 is dropped, not made hr:48):
@@ -447,7 +448,8 @@ def grounded_vitals(body: str | None, vit: dict,
             continue
         # Judge hit by hit, so the same value can still be a real pulse elsewhere in the body
         # (脈拍72。不整脈が72回…).
-        hits = [(s, e) for s, e in hits if _written_as(body, s, e, k)]
+        hits = [(s, e) for s, e in hits if _written_as(body, s, e, k)
+                and (k != "hr" or published_v12 or not _NOT_PULSE_VALUE.match(body, e))]
         if not hits:
             note(f"vitals.{k}={val:g} は本文で{k}の測定として書かれていません")
             continue
@@ -497,12 +499,13 @@ def patient_vitals(values, body, *, patient_name=None):
     return _possible(_patient_vitals(values, fold_width(body), fold_width(patient_name)))
 
 
-def _patient_vitals(values, body, patient_name):
+def _patient_vitals(values, body, patient_name, *, published_v12=False):
     """patient_vitals on a width-folded body and patient name."""
     if not isinstance(values, dict) or not isinstance(body, str):
         return {}
     kept = {}
-    for key, pattern in VITAL_PATTERNS.items():
+    patterns = VITAL_PATTERNS if published_v12 else STORED_VITAL_PATTERNS
+    for key, pattern in patterns.items():
         for match in re.finditer(pattern, body):
             if clinical_scope.patient_source_scope(body, match.start(), match.end(), patient_name=patient_name,
                                     measurement=True) != "patient":
@@ -517,7 +520,7 @@ def _patient_vitals(values, body, patient_name):
     # Partial LLM blood pressures still need their own label, side and patient span.
     partial = {key: values[key] for key in ("sbp", "dbp")
                if key not in kept and type(values.get(key)) in (int, float)}
-    grounded = grounded_vitals(body, partial)
+    grounded = grounded_vitals(body, partial, published_v12=published_v12)
     for match in re.finditer(r"\d+(?:[.．]\d+)?", body):
         start, end = match.span()
         if _nearest_vital_label(body, start, end) != "bp":
@@ -538,10 +541,11 @@ def _patient_vitals(values, body, patient_name):
         del kept["sbp"], kept["dbp"]  # two readings never make one pair
     return _current_only(kept, body, patient_name)  # an earlier reading is not the current one
 
+_HEART_RATE_LABEL = r"(?:脈拍|(?<!静)(?<!動)(?<!整)脈|HR|心拍数?)"
 VITAL_PATTERNS = {
     "bt":   r"(?:体温|BT)[:：は]?\s*(\d{2}(?:[.．]\d)?)(?![\d.．])\s*[℃度]?",
     # 不整脈 is a finding, not a pulse label ("不整脈は20回" ≠ HR 20)
-    "hr":   r"(?:脈拍|(?<!静)(?<!動)(?<!整)脈|HR|心拍数?)[:：は]?\s*(\d{2,3})(?![\d.．])",
+    "hr":   _HEART_RATE_LABEL + r"[:：は]?\s*(\d{2,3})(?![\d.．])",
     "rr":   r"(?:呼吸(?:数)?|RR)[:：は]?\s*(\d{1,2})(?![\d.．])",
     # 血圧 10/15 132/80: a month/day written between the label and the reading is not the reading
     "sbp":  r"(?:血圧|BP)[:：は]?\s*(?:(?:1[0-2]|0?[1-9])[/／](?:3[01]|[12]\d|0?[1-9])"
@@ -552,6 +556,18 @@ VITAL_PATTERNS = {
     "spo2": r"(?:SpO2|Spo2|SPO2|spo2|酸素)[:：は]?\s*(\d{2,3})(?![\d.．])"
             r"(?!\s*(?:[LＬlℓ]|リットル))\s*[%％]?",
     "bs":   r"(?:血糖|BS|Glu)[:：は]?\s*(\d{2,3})(?![\d.．])",
+}
+
+
+# A stored pulse may use a standalone P. Bind it to its own clause in both
+# the card and the rollup, leaving the generation-specific rule writer alone.
+_NOT_PULSE_VALUE = re.compile(
+    rf"\d|[.．]\d|[ \t]*[/／][ \t]*\d|{_NON_VITAL_AFTER.pattern}|{_FLOW_AFTER.pattern}|{_OTHER_UNIT}"
+    r"|[ \t]*(?:℃|°C|度|mmHg|%|％)", re.I)
+STORED_VITAL_PATTERNS = {
+    **VITAL_PATTERNS,
+    "hr": (rf"(?:{_HEART_RATE_LABEL}|(?<![A-Za-z])P(?![A-Za-z]))"
+           rf"[:：は]?\s*(\d{{2,3}})(?!(?i:{_NOT_PULSE_VALUE.pattern}))"),
 }
 
 

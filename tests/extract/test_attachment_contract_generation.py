@@ -123,7 +123,7 @@ REVIEWED = {
     'clinical_scope': '39b0b95954fc0139c07459f80aee717a19ea7d4c8ce6e7e9b9b1cbcccdaa38dc',
     'clinical_urgency': 'c59e4e462b761bd8e28deff1ebab62a0a52ba69fba1f9a00c5a4ba67b6f38096',
     # Generation 13: the person of a page item can leave out a provider assignment or signature field.
-    'clinical_values': '1dcae39a622ae76f2ddcb6225301247340114b6e9e5c15d136acc601870d697a',
+    'clinical_values': '18914628ef7ad1ae68b867f996503abdd171942ff986a26b0c9906b77ef20b54',
     # The dictionary binding is built by one helper. Mentions and their stored binding are unchanged.
     'drug_mentions': 'c5e11b72e142464ef48a993393eb79f3559f6102a13657b4b659cec7f895dfef',
     'extract': 'f3fe32977e776aeabaea2e2283768ae9c415a6b32b612a4e520109c5f429791c',
@@ -140,7 +140,7 @@ REVIEWED = {
     # A quoted medication denial is checked against the original predicate ending and owner.
     # A continued condition can span the quoted measurement and contact clauses.
     # Use the same denial check after a simple statement, a dose or a schedule.
-    'extract_field_validator': 'f583024e396112c7cf416ca9deecc979b0b906b06e2a2a623e27d008d68ebaf0',
+    'extract_field_validator': 'f8d3ec21fb77cffe858e1f35ef5eb61daeb617514a95e47e244846398d7c39a2',
     # Engine and extract_quality count validation issues even without repair. Stored results and holds agree.
     # Only the order of fully cached local OCR repairs changes. Original order still determines
     # the merged result. Completed pages, paid responses and the held-post path stay current.
@@ -159,7 +159,7 @@ REVIEWED = {
     # Generation 13: drop_total adds the removed descriptive attributes, so the choice between a
     # first answer and its repair weighs the same removals as before.
     # Only a published scan replays its protection check with the generation-12 validator.
-    'extract_quality': '74889ae9d4c3833f28aecb7e83cf81d3d958f1ec44e517bfa02202ba8c454048',
+    'extract_quality': '4951ab17add7e24ddec4bacb517762ea8720bd5517e1181a95a7bb824971ad1e',
     'extract_request_cues': 'cfd6e1ecd2c3b382a421c0c225e19f47f95b7ae36e6555ce9b4ef0d1d310b2de',
     # Generation 13: check the address, preceding condition and action separately.
     # 念のため、 may precede the whole condition. It cannot stand in for a missing qualifier.

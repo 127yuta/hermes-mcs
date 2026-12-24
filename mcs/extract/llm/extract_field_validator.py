@@ -729,7 +729,7 @@ class Validator(EvidenceChecks):
             else:
                 vit[k] = val
         if vit and self.body is not None:
-            vit = clinical_values.grounded_vitals(self.body, vit, self.drops)
+            vit = clinical_values.grounded_vitals(self.body, vit, self.drops, published_v12=self.published_v12)
         if vit:
             out["vitals"] = vit
 
