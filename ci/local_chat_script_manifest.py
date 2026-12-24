@@ -21,6 +21,11 @@ A page in PAGE_SCRIPTS of the asset server is a separate global scope and is not
 in the manifest. Its own script, the last one, may use only the scripts that page
 loads, may not redefine their globals, and must match the page's script tags.
 
+"max_mutual_needs" limits how many pairs of scripts need each other. Such a pair
+cannot be changed or tested apart, so new code must not add one: register a screen
+with hcScreens or officeScreens, or move the shared function to the script both
+already use. --write lowers the limit when pairs disappear and never raises it.
+
 "environment" is the allowlist of browser names. --write keeps it as it is and
 refuses to record a script with any other undefined name: add one by hand.
 
@@ -557,6 +562,26 @@ def undefined_names(environment, current: dict, scripts: dict) -> list[str]:
             if symbol in unknown and not through_global]
 
 
+def _mutual(manifest: dict) -> set[tuple[str, str]]:
+    """The pairs of scripts that need each other, each pair once in load order."""
+    needs = {row["name"]: row["needs"] for row in manifest["scripts"]}
+    order = {name: i for i, name in enumerate(needs)}
+    return {(a, b) for a in needs for b in needs[a] if b in needs and a in needs[b] and order[a] < order[b]}
+
+
+def mutual_growth(recorded: dict, current: dict) -> list[str]:
+    """The violation when more pairs of scripts need each other than the recorded limit allows."""
+    limit, pairs = recorded["max_mutual_needs"], _mutual(current)
+    if type(limit) is not int or limit < 0:
+        raise ValueError("max_mutual_needs must be a count")
+    if len(pairs) <= limit:
+        return []
+    known = {frozenset(pair) for pair in _mutual(recorded)}
+    added = sorted(f"{a} and {b}" for a, b in pairs if frozenset((a, b)) not in known)
+    return [f"{len(pairs)} pairs of scripts need each other, the limit is {limit}"
+            + (f"; new: {', '.join(added)}" if added else "")]
+
+
 def compare(recorded: dict, current: dict, scripts: dict):
     """(violations, notices) of the current scripts against the recorded manifest."""
     errors, notices = [], []
@@ -601,9 +626,12 @@ def main(argv=None, root: Path = ROOT) -> int:
         current, errors, scripts = inventory(root)
         errors += undefined_names(recorded["environment"], current, scripts)
         errors += separate_pages(root, recorded["environment"])
+        growth = mutual_growth(recorded, current)
         found, notices = [], []
-        if args.write and not errors:
-            current["environment"] = sorted(set(recorded["environment"]))
+        if args.write and not errors and not growth:
+            current = {"environment": sorted(set(recorded["environment"])),
+                       "max_mutual_needs": min(recorded["max_mutual_needs"], len(_mutual(current))),
+                       "scripts": current["scripts"]}
             path.write_text(json.dumps(current, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
         elif not args.write:
             found, notices = compare(recorded, current, scripts)
@@ -612,13 +640,17 @@ def main(argv=None, root: Path = ROOT) -> int:
         return 1
     for notice in notices:
         print(f"notice: {notice}")
-    if errors or found:
-        print(f"FAIL local_chat_script_manifest ({len(errors) + len(found)} violations)")
-        for error in errors + found:
+    if errors or growth or found:
+        print(f"FAIL local_chat_script_manifest ({len(errors) + len(growth) + len(found)} violations)")
+        for error in errors + growth + found:
             print(f"  - {error}")
         if errors:
             print(f"--write cannot record {'the first ' + str(len(errors)) if found else 'these'}: fix the scripts "
                   "or their load order. Only a real browser API may be added to \"environment\", by hand.")
+        if growth:
+            print("--write does not raise the limit. Remove one direction of a new pair: register the screen with "
+                  "hcScreens or officeScreens, or move the shared function to a script both already use. If the pair "
+                  "is needed, raise \"max_mutual_needs\" by hand and give the reason in the pull request.")
         if found:
             print("Prefer an existing dependency. If the new one is intended, record it with: "
                   "python3 ci/local_chat_script_manifest.py --write")
@@ -626,7 +658,8 @@ def main(argv=None, root: Path = ROOT) -> int:
     rows = current["scripts"]
     print(f"pass local_chat_script_manifest: {len(rows)} scripts, "
           f"{sum(len(row['provides']) for row in rows)} globals, "
-          f"{sum(len(_pairs(row['needs'])) for row in rows)} cross-file needs")
+          f"{sum(len(_pairs(row['needs'])) for row in rows)} cross-file needs, "
+          f"{len(_mutual(current))} pairs need each other (limit {recorded['max_mutual_needs']})")
     return 0
 
 

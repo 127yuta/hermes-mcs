@@ -146,7 +146,7 @@ SDKチェックは`scripts/development/`、オフライン評価の実行コー�
 | 通知のpart/再開 | `notify_parts`, `notify_part_receipts`, `notify_journal`, `notify_transport`, `notify_transport_settle` | 同一TX、receipt/冪等性、送信結果不明、commit後publish |
 | 通知操作・人承認復旧 | `notify_actions`, `notify_action_tokens`, `notify_action_context`, `notify_action_views`, `notify_recovery` | token/source/scopeの再照合、保存と公開の順序、worker証跡、結果不明の保持 |
 | MCSスタンプの追加・取消・表示 | `stamp_contract`, `stamp_read`, `stamp_format`, `stamp_write` | 確認済みの操作者とアカウント、投稿の版、receipt/TX、復元後の再送防止、未取得と0件の区別 |
-| ケアボードのscript（`mcs/views/local_chat/*.js`） | `ci/local_chat_scripts.json`, `ci/local_chat_script_manifest.py` | scriptが共有するglobal名の提供元と利用先、`_SCRIPTS`と`index.html`の読込順。意図して依存を増やしたら`--write`でmanifestを更新する。ブラウザ標準の名前（`environment`）は自動では増えないので、必要なら手で加える |
+| ケアボードのscript（`mcs/views/local_chat/*.js`） | `ci/local_chat_scripts.json`, `ci/local_chat_script_manifest.py` | scriptが共有するglobal名の提供元と利用先、`_SCRIPTS`と`index.html`の読込順。意図して依存を増やしたら`--write`でmanifestを更新する。ブラウザ標準の名前（`environment`）は自動では増えないので、必要なら手で加える。互いに必要とし合うscriptの組は`max_mutual_needs`を超えて増やさない。組が減ると`--write`が上限を下げる。増やす必要があるときは、理由をPRに書いて手で上限を上げる |
 | schema・台帳構造 | `ledger_schema`, `ledger_migrations`, `ledger_table_ddl`, `ledger_static_contract`, `ledger`, `mcs_queries` | 接続の所有、同一TX、旧updaterの数値literal読取、既存DBのmigration/backup/rollback |
 | 更新/復旧 | `mcs_update`, `update_policy`, `update_journal`, `mcs_recover` | 旧版が新treeを読むこと、journal/lock/rollback、独立復旧入口 |
 

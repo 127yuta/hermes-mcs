@@ -64,6 +64,7 @@
   "setTimeout",
   "window"
  ],
+ "max_mutual_needs": 80,
  "scripts": [
   {
    "name": "ui_kit.js",
