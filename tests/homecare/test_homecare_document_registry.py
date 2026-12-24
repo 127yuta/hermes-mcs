@@ -147,6 +147,17 @@ def test_confirmation_may_name_a_qualification_another_bundled_module_declares()
     assert registry.document_contract.versions("pharmacy.care_plan") == [1]
 
 
+def test_field_qualification_must_be_declared_by_a_bundled_module():
+    schema = Schema("pharmacy.memo", 1, "manual",
+                    (Field("memo", "multiline", qualification="nursing.nurse"),))
+    with pytest.raises(ValueError, match="unknown qualification"):
+        homecare_modules.Registry([pharmacy_like(documents=(schema,))])
+    with pytest.raises(ValueError, match="unknown qualification"):
+        homecare_modules.Registry([Module("clinic", "合成の別職種")], bundled=[pharmacy_like(documents=(schema,))])
+    registry = homecare_modules.Registry([pharmacy_like(documents=(schema,)), nursing_module()])
+    assert registry.document_contract.schema("pharmacy.memo", 1).fields[0].qualification == "nursing.nurse"
+
+
 # ---- 無効化しても読み方は残る ----
 
 def test_a_disabled_modules_documents_stay_resolvable_but_leave_describe():

@@ -239,7 +239,7 @@ def test_audit_kind_labels_never_show_the_internal_code():
 def test_every_document_operation_has_a_name():
     """文書の操作は、内部の符号でも「その他の操作」でもない名前で監査ログに出る。"""
     names = {"create": "登録", "save": "保存", "generate": "生成", "confirm": "確定", "correct": "訂正",
-             "correct_cancel": "訂正の取りやめ", "withdraw": "取下げ", "provided": "提供の記録"}
+             "correct_cancel": "訂正の取りやめ", "retarget": "担当者の変更", "withdraw": "取下げ", "provided": "提供の記録"}
     for verb, name in names.items():
         assert homecare_history.kind_label(f"document.{verb}") == f"文書の{name}"
 

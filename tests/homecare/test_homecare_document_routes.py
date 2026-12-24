@@ -501,3 +501,19 @@ def test_cloud_suggest_refusal_consumes_no_session_version_or_daily_count(deferr
     assert homecare_api.write(w.db, "document.suggest", dict(actor=w.actor, id=w.note["document_id"]),
                               registry=REGISTRY, allowed=None, inference_runs=w.manager) == {"state": "unavailable"}
     assert w.db.execute("SELECT count(*) FROM document_sessions").fetchone()[0] == 0
+
+
+def test_conflict_during_suggestion_fails_and_releases_the_session(deferred, monkeypatch):
+    w = deferred
+
+    def conflicting(day, items, *, ask):
+        raise Conflict("version_conflict")
+
+    monkeypatch.setitem(REGISTRY.document_drafters, "nursing.note",
+                        replace(REGISTRY.document_drafters["nursing.note"], candidates=conflicting))
+    token = w.start()["run"]
+    w.queue.pop()()
+    assert w.state() == "failed"
+    polled = w.poll(token)
+    assert polled["state"] == "failed" and polled["reason"] == "version_conflict" and "value" not in polled
+    assert "visit_day" not in documents.get(w.db, REGISTRY, w.note["document_id"])["values"]

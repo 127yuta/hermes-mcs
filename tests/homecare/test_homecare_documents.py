@@ -14,7 +14,7 @@ import homecare_records as records
 import homecare_store
 import homecare_visits as visits
 from homecare_document_context import ContextRequest, Recipient
-from homecare_document_contract import ContractError, Field, Schema
+from homecare_document_contract import Confirmation, ContractError, Field, Schema
 from homecare_modules import Module, Registry
 from homecare_store import Conflict
 
@@ -451,3 +451,37 @@ def test_writes_need_a_transaction(world):
     with pytest.raises(RuntimeError):
         documents.apply_generation_tx(db, REGISTRY, held, {}, None, {}, actor=actor, now=1.0)
     assert documents.get(db, REGISTRY, draft["document_id"]) == draft
+
+
+def test_saving_a_qualified_or_candidate_item_requires_the_qualification(world):
+    db, actor, pid = world
+    schema = Schema("nursing.qualified", 1, "manual", (
+        Field("memo", "multiline", required=False),
+        Field("restricted", "multiline", required=False, qualification="nursing.nurse"),
+        Field("summary", "multiline", required=False, generation="llm_candidate", checks=("core.excerpt",)),
+    ), confirmation=Confirmation(qualification="nursing.nurse"))
+    registry = Registry([Module("nursing", "合成職種", qualifications={"nursing.nurse": "合成看護職"},
+                                documents=(NOTE, LETTER, schema))])
+    draft = open_draft(db, actor, pid, kind="nursing.qualified", registry=registry)
+    clerk = records.create(db, "staff", {"name": "合成 事務"}, actor=actor, registry=registry)["staff_id"]
+    draft = save(db, clerk, draft, {"memo": "合成のメモ"}, registry=registry)
+    for blocked in ({"restricted": "合成"}, {"summary": "合成"}):
+        with pytest.raises(ValueError, match="not_qualified"):
+            save(db, clerk, draft, blocked, registry=registry)
+    draft = save(db, actor, draft, {"restricted": "合成の専門所見", "summary": "合成の要約"}, registry=registry)
+    for blocked in ({"restricted": ""}, {"summary": None}):
+        with pytest.raises(ValueError, match="not_qualified"):
+            save(db, clerk, draft, blocked, registry=registry)
+    cleared = save(db, actor, draft, {"restricted": "", "summary": None}, registry=registry)
+    assert cleared["values"] == {"memo": "合成のメモ"}
+
+
+def test_a_binding_with_malformed_choices_marks_changed_unknown(world):
+    db, actor, pid = world
+    draft = open_draft(db, actor, pid)
+    pipeline.generate(db, REGISTRY, draft["document_id"], actor=actor)
+    stored = json.loads(documents.row(db, draft["document_id"])["binding_json"])
+    stored["choices"] = ["broken"]
+    db.execute("UPDATE documents SET binding_json=? WHERE document_id=?", (json.dumps(stored), draft["document_id"]))
+    shown = documents.get(db, REGISTRY, draft["document_id"])
+    assert (shown["problems"], shown["changed"]) == (["invalid_binding"], None)

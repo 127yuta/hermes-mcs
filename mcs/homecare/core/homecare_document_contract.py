@@ -190,8 +190,7 @@ def _check_field(kind, version, seen, f):
             raise ContractError("invalid_field", f"{kind} v{version}: {f.item} の表示名か見出し")
     if f.generation not in ("", *GENERATION_METHODS):
         raise ContractError("unknown_generation", f"{kind} v{version}: {f.item} は {f.generation!r}")
-    if not isinstance(f.qualification, str) or f.qualification and (
-            not is_qualified_name(f.qualification) or f.generation != "manual"):
+    if not isinstance(f.qualification, str) or f.qualification and not is_qualified_name(f.qualification):
         raise ContractError("invalid_field", f"{kind} v{version}: {f.item} の qualification")
     if f.paper not in PAPER_LAYOUTS or f.paper == "none" and f.generation not in ("manual", "llm_candidate"):
         raise ContractError("invalid_field", f"{kind} v{version}: {f.item} の paper")
@@ -201,8 +200,11 @@ def _check_field(kind, version, seen, f):
 
 
 def _check_candidate_checks(schema, f):
-    """検査は候補に掛けるもの。rule の項目は持てず、推論の候補の項目は検査なしでは宣言できない。"""
+    """検査は候補に掛けるもの。rule の項目は持てず、推論の候補の項目は検査なしでは宣言できない。
+    項目の資格は生成方式が manual の項目だけが持てる。"""
     method = schema.method(f.item)
+    if f.qualification and method != "manual":
+        raise ContractError("invalid_field", f"{schema.kind} v{schema.version}: {f.item} の qualification")
     if method == "rule" and f.checks:
         raise ContractError("invalid_field", f"{schema.kind} v{schema.version}: {f.item} は rule なのに checks がある")
     if method == "llm_candidate" and not f.checks:
@@ -279,7 +281,7 @@ class Contract:
 
     def _versions(self, kind):
         if not isinstance(kind, str) or kind not in self._kinds:
-            raise ContractError("unknown_document_kind", repr(kind))
+            raise ContractError("unknown_document_kind")
         return self._kinds[kind]
 
     def versions(self, kind):
@@ -288,9 +290,9 @@ class Contract:
     def schema(self, kind, version):
         """確定文書の読み方: 記録された種別と版のスキーマ。未知の種別・版は拒む。"""
         if type(version) is not int:
-            raise ContractError("invalid_version", f"{kind}: 版は整数で指定する")
+            raise ContractError("invalid_version")
         if version not in self._versions(kind):
-            raise ContractError("unknown_version", f"{kind} v{version!r}")
+            raise ContractError("unknown_version", kind)
         return self._schemas[(kind, version)]
 
     def read_instance(self, kind, version, values, *, partial=False):
@@ -303,7 +305,7 @@ class Contract:
         declared = {f.item: f for f in schema.fields}
         for item in values:
             if item not in declared:
-                raise ContractError("unknown_item", f"{kind} v{version}: {item!r}")
+                raise ContractError("unknown_item", f"{kind} v{version}")
         problems = []
         for f in schema.fields:
             if f.item not in values:

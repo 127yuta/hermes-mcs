@@ -93,14 +93,16 @@ def confirm_tx(db, registry, document_id, *, expected_version, expected_digest, 
     if not states.allows(states.DOCUMENT, row["status"], "confirmed"):
         raise Conflict("document_not_editable")
     values, header = documents.draft_values(row), documents.header(db, registry, row)
-    digest = documents.content_digest(row, values, header, row["binding_json"])
+    number = row["confirmed_version"] + 1
+    digest = documents.content_digest(row, values, header, row["binding_json"],
+                                      confirmed_version=number, reason=row["correction_reason"])
     if digest != expected_digest:
         raise Conflict("version_conflict")
     context.validate_request(db, registry.document_contract, documents.request_of(row), actor=actor, allowed=allowed,
                              today=today)
     _require_binding(db, registry, schema, row, values, actor=actor, allowed=allowed, today=today)
     _require_complete(registry, schema, row, values)
-    now, number = time.time(), row["confirmed_version"] + 1
+    now = time.time()
     db.execute("INSERT INTO document_versions(document_id,confirmed_version,schema_version,values_json,header_json,"
                "binding_json,digest,draft_version,reason,confirmed_by,confirmed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                (document_id, number, row["schema_version"], row["draft_json"], canonical(header).decode("utf-8"),

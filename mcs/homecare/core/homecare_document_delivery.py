@@ -31,13 +31,14 @@ BUNDLE_FIELDS = ("id", "confirmed_version", "expected_version", "expected_digest
 def output_tx(db, registry, document_id, confirmed_version, *, expected_version, expected_digest, actor, allowed=None,
               today=None, expected_check=None, checked=None):
     """確定版1件を紙面へ出す記録を書き、その確定版に output_id を足して返す。前の版も出力できる。"""
-    row, schema = documents.operable(db, registry, document_id, actor=actor, allowed=allowed)
+    row, _schema = documents.operable(db, registry, document_id, actor=actor, allowed=allowed)
     records.require_same_version(row, expected_version)
     found = documents.confirmed_row(db, row, confirmed_version)
     if found is None:
         raise ValueError("not_found")
     if found["digest"] != expected_digest:
         raise Conflict("version_conflict")
+    schema = registry.document_contract.schema(row["kind"], found["schema_version"])
     items = documents.allowed_items(schema, documents.request_of(row).recipient)
     if any(item not in items for item in json.loads(found["values_json"])):
         raise ContractError("item_not_allowed")

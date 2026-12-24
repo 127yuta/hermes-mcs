@@ -758,3 +758,99 @@ def test_only_an_item_the_document_holds_is_read_as_a_selection(world, monkeypat
     with pytest.raises(ContextError) as err:
         generate(db, actor, letter["document_id"])
     assert err.value.code == "item_not_allowed"
+
+
+def test_the_digest_binds_the_confirmed_version_and_correction_reason(world):
+    db, actor, _visit, document_id = world
+    draft = ready(db, actor, document_id)
+    first = confirm(db, actor, draft)
+    assert first["digest"] == draft["digest"]
+    correcting = start(db, actor, first, "合成の理由1")
+    assert correcting["digest"] != first["digest"]  # 同じ値でも確定版番号と訂正理由が変わる
+    db.execute("UPDATE documents SET correction_reason='合成の改変理由' WHERE document_id=?", (document_id,))
+    refuse(db, lambda: confirm(db, actor, correcting), Conflict, "version_conflict")
+    correcting = get(db, document_id)
+    second = confirm(db, actor, correcting)
+    assert (second["confirmed_version"], second["digest"]) == (2, correcting["digest"])
+    # 訂正2回目（3版目）も確定の前後で digest が一致し、全版を読める
+    second_correction = start(db, actor, second, "合成の理由2")
+    save(db, actor, document_id, {"memo": "合成の訂正2"})
+    ready3 = generate(db, actor, document_id)
+    third = confirm(db, actor, ready3)
+    assert (third["confirmed_version"], third["digest"], third["confirmed"]["reason"]) == (3, ready3["digest"], "合成の理由2")
+    assert [row["confirmed_version"] for row in documents.versions(db, document_id)] == [3, 2, 1]
+    assert [documents.version(db, REGISTRY, document_id, n)["confirmed_version"] for n in (1, 2, 3)] == [1, 2, 3]
+    assert second_correction["digest"] != third["digest"]
+    # 確定版の訂正理由・版番号の改変は version_altered で拒む
+    db.execute("DROP TRIGGER document_versions_append_only_update")
+    db.execute("UPDATE document_versions SET reason='合成の書き換え' WHERE document_id=? AND confirmed_version=2",
+               (document_id,))
+    for read in (lambda: documents.version(db, REGISTRY, document_id, 2), lambda: documents.versions(db, document_id)):
+        refuse(db, read, ContextError, "version_altered")
+    db.execute("UPDATE document_versions SET reason='合成の改変理由' WHERE document_id=? AND confirmed_version=2",
+               (document_id,))
+    db.execute("UPDATE document_versions SET confirmed_version=4 WHERE document_id=? AND confirmed_version=3",
+               (document_id,))
+    db.execute("UPDATE documents SET confirmed_version=4 WHERE document_id=?", (document_id,))
+    for read in (lambda: get(db, document_id), lambda: documents.version(db, REGISTRY, document_id, 4),
+                 lambda: documents.versions(db, document_id), lambda: start(db, actor, third)):
+        refuse(db, read, ContextError, "version_altered")
+
+
+def test_retarget_draft_updates_contact_clears_binding_and_retires_running_generation(world):
+    db, actor, visit, document_id = world
+    pid = visit["patient_id"]
+    org = organizations.create(db, {"name": "合成 居宅", "kind": "medical"}, actor=actor)["organization_id"]
+    with homecare_store.transaction(db):
+        c1 = organizations.add_contact_tx(db, {"organization_id": org, "name": "合成 前任", "role": "ケアマネ"},
+                                          actor=actor)["contact_id"]
+        c2 = organizations.add_contact_tx(db, {"organization_id": org, "name": "合成 後任", "role": "ケアマネ"},
+                                          actor=actor)["contact_id"]
+        link = organizations.link_tx(db, {"patient_id": pid, "organization_id": org, "contact_id": c1,
+                                          "relation": "caremanager", "started_on": "2026-01-01"}, actor=actor)
+    letter = open_draft(db, actor, pid, kind="nursing.letter", recipient=Recipient(org, c1, "caremanager"))
+    letter = save(db, actor, letter["document_id"], {"memo": "合成の連絡"})
+    letter = generate(db, actor, letter["document_id"], today=TODAY)
+    assert letter["generated"]
+    running = pipeline.begin(db, REGISTRY, letter["document_id"], actor=actor, now=NOW + 60, today=TODAY)
+    db.execute("UPDATE patient_organizations SET contact_id=? WHERE link_id=?", (c2, link["link_id"]))
+    retargeted = run(db, lifecycle.retarget_draft_tx, letter["document_id"], c2,
+                     expected_version=letter["version"], actor=actor, today=TODAY)
+    assert retargeted["recipient"] == {"organization_id": org, "contact_id": c2, "relation": "caremanager"}
+    assert retargeted["values"] == {"memo": "合成の連絡"} and not retargeted["generated"]
+    assert documents.row(db, letter["document_id"])["binding_json"] is None
+    assert db.execute("SELECT state FROM document_sessions WHERE session_id=?", (running.session_id,)).fetchone()[0] == "stale"
+    event = db.execute("SELECT before_json,after_json FROM audit_events WHERE kind='document.retarget'").fetchone()
+    assert json.loads(event["before_json"]) == {"contact_id": c1}
+    assert json.loads(event["after_json"]) == {"contact_id": c2, "version": retargeted["version"]}
+    assert "前任" not in str(tuple(event)) and "後任" not in str(tuple(event))
+    # 拒否系: 版不一致・旧担当者・不明担当者・提供先なし・確定済み/訂正中/取り下げ済み
+    refuse(db, lambda: run(db, lifecycle.retarget_draft_tx, letter["document_id"], c2,
+                           expected_version=letter["version"], actor=actor, today=TODAY), Conflict, "version_conflict")
+    refuse(db, lambda: run(db, lifecycle.retarget_draft_tx, letter["document_id"], c1,
+                           expected_version=retargeted["version"], actor=actor, today=TODAY), ContextError, "unlinked_recipient")
+    refuse(db, lambda: run(db, lifecycle.retarget_draft_tx, letter["document_id"], 9999,
+                           expected_version=retargeted["version"], actor=actor, today=TODAY), ContextError, "unknown_recipient")
+    note = get(db, document_id)
+    refuse(db, lambda: run(db, lifecycle.retarget_draft_tx, document_id, c2,
+                           expected_version=note["version"], actor=actor, today=TODAY), ContextError, "invalid_context")
+    confirmed = confirm(db, actor, retargeted, today=TODAY)
+    refuse(db, lambda: run(db, lifecycle.retarget_draft_tx, letter["document_id"], c2,
+                           expected_version=confirmed["version"], actor=actor, today=TODAY), Conflict, "document_not_editable")
+    correcting = start(db, actor, confirmed, today=TODAY)
+    refuse(db, lambda: run(db, lifecycle.retarget_draft_tx, letter["document_id"], c2,
+                           expected_version=correcting["version"], actor=actor, today=TODAY), Conflict, "document_not_editable")
+    discarded = discard(db, actor, open_draft(db, actor, pid, kind="nursing.letter", recipient=Recipient(org, c2, "caremanager")))
+    refuse(db, lambda: run(db, lifecycle.retarget_draft_tx, discarded["document_id"], c2,
+                           expected_version=discarded["version"], actor=actor, today=TODAY), Conflict, "document_not_editable")
+
+
+def test_changed_evidence_lists_a_row_moved_to_another_patient(world):
+    db, actor, visit, document_id = world
+    ready(db, actor, document_id)
+    other = records.create(db, "patient", {"name": "合成 次郎", "phone": "0"}, actor=actor, registry=REGISTRY)["patient_id"]
+    db.execute("UPDATE visits SET patient_id=? WHERE visit_id=?", (other, visit["visit_id"]))
+    shown = get(db, document_id)
+    assert "evidence_other_patient" in shown["problems"]
+    assert shown["changed"] == [["core.visit", visit["visit_id"]]]
+    assert documents.changed_evidence(db, REGISTRY, documents.row(db, document_id)) == [["core.visit", visit["visit_id"]]]

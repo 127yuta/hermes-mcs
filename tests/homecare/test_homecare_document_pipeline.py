@@ -870,3 +870,39 @@ def test_generate_skips_the_candidate_function_by_default(world):
     registry = registry_with(candidates=lambda *a: pytest.fail("通常の生成が候補を呼んだ"))
     result = pipeline.generate(db, registry, document_id, actor=actor, now=NOW)
     assert result["candidate_state"] == "none" and result["document"]["values"]["visit_day"] == visit["visit_date"]
+
+
+def test_a_start_whose_patient_leaves_scope_or_changes_links_while_collecting_is_refused(world):
+    db, actor, visit, document_id = world
+    pid = visit["patient_id"]
+    links.link(db, pid, 11, actor=actor, reason="合成")
+    path = db.execute("PRAGMA database_list").fetchone()["file"]
+    started = []
+
+    def unlinking(own, reading):
+        other = homecare_store.connect(path, REGISTRY.modules)
+        try:
+            links.unlink(other, pid, 11, actor=actor, reason="合成")
+        finally:
+            other.close()
+        return collect(own, reading)
+
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        begin(db, actor, document_id, registry=registry_with(collect=unlinking), allowed={11}, on_start=started.append)
+    assert states(db) == [] and started == []
+    links.link(db, pid, 11, actor=actor, reason="合成")
+    reject(lambda: begin(db, actor, document_id, registry=registry_with(collect=unlinking), on_start=started.append),
+           "link_changed")
+    assert states(db) == [] and started == []
+
+
+def test_a_conflict_from_candidates_fails_the_session_and_is_not_swallowed(world):
+    db, actor, _visit, document_id = world
+    before = get(db, document_id)
+
+    def conflicting(materials, items):
+        raise Conflict("not_confirmed")
+
+    with pytest.raises(Conflict, match="not_confirmed"):
+        generate(db, actor, document_id, candidates=conflicting)
+    assert states(db) == ["failed"] and get(db, document_id) == before
