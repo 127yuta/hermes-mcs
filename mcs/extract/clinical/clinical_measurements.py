@@ -45,7 +45,7 @@ _FOLLOWUP_ITEM = r"(?:体温|脈拍|呼吸数|血圧|血糖|SpO2|酸素飽和度
 _TRIGGER_TAIL = re.compile(
     rf"(?:[ \t　]*+{_WRITTEN_UNIT})?(?:{CONDITION_AFTER_READING}|"
     r"[ \t　]*(?:の?場合|の?とき|(?:(?:以上|以下|未満|超)?(?:だっ|であ|になっ)"
-    rf"|を超え|を下回っ?|を切っ?)?(?:{CONDITION_LINK})))", re.I)
+    rf"|を超え|を下回っ?|を切っ?)?(?!ならびに)(?:{CONDITION_LINK})))", re.I)
 _TRIGGER_LABEL = rf"(?:{_FOLLOWUP_ITEM}|{clinical_labs._LAB_SPELLINGS})値?[ \t　]*+(?:[はが:：][ \t　]*+)?"
 _TRIGGER_START = re.compile(rf"[\s:：、,，]*+(?:{_TRIGGER_LABEL})?{_REPLACEMENT_NUMBER.pattern}{_TRIGGER_TAIL.pattern}", re.I)
 _NOT_TRIGGER = rf"(?!(?i:{_TRIGGER_START.pattern}))"
@@ -73,13 +73,14 @@ _DECLINED_REPLACEMENT = re.compile(rf"(?<=\d){_CHANGE_TO}訂正{_NO_CHANGE}", re
 _UNCONFIRMED_READING = rf"(?:まだ)?(?:未確認|未確定|不明|未実施|{clinical_values._VITAL_UNMEASURED.pattern})"
 _VITAL_RECORD = r"(?:測定値|数値|値|結果|記録|記載|入力|測定)"
 _PAUSED_DOUBT = re.compile(
-    rf"(?<=[、,，])[ \t　]*{_UNCONFIRMED_READING}(?=です|でした|のまま|[、,，。！？!?;；\s]|$)")
+    rf"(?<=[、,，も])[ \t　]*+{_UNCONFIRMED_READING}"
+    r"(?=です|でした|のまま|[、,，。！？!?;；\s]|$)")
 _VITAL_UNCERTAIN_TAIL = re.compile(
     rf"(?:[ \t　]*+{_WRITTEN_UNIT})?[ \t　]*+(?:(?:(?:は|が|も)(?:現在|本日)?|現在|本日)[ \t　]*+)?"
     r"(?:(?:では|じゃ|で)?(?:ありません|ない|なかった|なく|なし)|"
     rf"(?:の?{_VITAL_RECORD})?(?:は|が|で|と)?{_UNCONFIRMED_READING}|"
     r"(?:かもしれ|の可能性|と推測|と思われ|と推定)|"
-    rf"(?:です|でした)?(?:という|との)?(?:記載|数値|値)?(?:は|が)?(?:{_READING_ERROR}|{_CORRECTION_VERB}{_NOT_TRIGGER}|撤回)|"
+    rf"(?:です|でした)?(?:という|との)?(?:の?{_VITAL_RECORD})?(?:は|が|も)?(?:{_READING_ERROR}|{_CORRECTION_VERB}{_NOT_TRIGGER}|撤回)|"
     r"(?:の)?測定(?:は|を)?(?:していない|していません|せず|しない|予定))", re.I)
 # In '132/80、正しくは120/75に訂正', the explicit replacement already identifies
 # an item. Do not also read its final verb as a retraction of every item in the sentence.
@@ -103,11 +104,13 @@ _CORRECTION_LABELS = {**clinical_values._VITAL_LABELS,
                       "bt": re.compile(rf"{clinical_values._VITAL_LABELS['bt'].pattern}|検温の?(?:結果|値)")}
 _WRITTEN_READING = rf"{_REPLACEMENT_NUMBER.pattern}(?:\s*+{_WRITTEN_UNIT})?"
 _VITAL_SUBJECT_TAIL = re.compile(
-    rf"(?:数|値|飽和度)?\s*+(?:[はが:]\s*+)?(?:{_WRITTEN_READING}\s*+)?"
+    rf"(?:数|値|飽和度)?\s*+(?:[はが:=]\s*+)?(?:{_WRITTEN_READING}\s*+)?"
     rf"(?:の?{_VITAL_RECORD})?(?:のみ|だけ)?"
     rf"(?:(?:を|から)\s*+{_WRITTEN_READING}\s*+[にへと]|[はがをのにへ])?", re.I)
-_REFERS_BACK = re.compile(r"先ほど|先程|上記|直前|前述|その(?:数値|値|結果)|この(?:数値|値|結果)|同じ|ではなく"
-                          r"|両方|双方|どちらも|いずれも|ともに|共に|すべて|全て")
+_ADMIN_SUBJECT = re.compile(
+    rf"(?:(?:本日|今日|明日|午前|午後|次回|{FAMILY_PERSON})の){{0,2}}"
+    r"(?:面会|同意|予約|書類|日程)(?:の(?:有無|予定|日時))?[はがをも]?")
+_READING_LINKS = ("と", "や", "及び", "および", "並びに", "ならびに", "・")
 _LIMIT_AFTER_LABEL = re.compile(
     r"(?:数|度|値)?\s*+(?:の\s*+)?(?:(?:連絡|報告|受診|通知)の?)?(?:基準値?|閾値|しきい値|目標値)")
 _OTHER_MEASUREMENT = re.compile(rf"(?:{FAMILY_PERSON}|{OTHER_PERSON})の(?:数値|値|結果|記録|測定|検査|採血)")
@@ -116,10 +119,14 @@ _ADJACENT_UNCERTAIN = re.compile(
     rf"{_MEASUREMENT_DOUBT}|確認(?:中|が必要|します|する)|"
     r"(?:です|ません|ない|でしょう)か(?:$|[、,。！？!?;；\n])"
 )
+_DOUBT_PREDICATE = (rf"(?:まだ|やはり)?(?:{_ADJACENT_UNCERTAIN.pattern}|"
+                    rf"{_CORRECTION.pattern}|{_VALUE_CORRECTION.pattern})")
+# Additive 「も誤記」 can withdraw both readings, even across a change of time.
+_REFERS_BACK = re.compile(
+    r"先ほど|先程|上記|直前|前述|その(?:数値|値|結果)|この(?:数値|値|結果)|同じ|ではなく"
+    rf"|両方|双方|どちらも|いずれも|ともに|共に|すべて|全て|も[ \t　]*+[、，,]?[ \t　]*+{_DOUBT_PREDICATE}")
 # A pause after a day (昨日は、体温…) or before a predicate (体温は、まだ未確認) keeps its subject.
-_READING_CLAUSE_BREAK = re.compile(
-    rf"(?<!昨日)(?<!昨日は)[、，,](?!\s*+(?:まだ|やはり)?"
-    rf"(?:{_ADJACENT_UNCERTAIN.pattern}|{_CORRECTION.pattern}|{_VALUE_CORRECTION.pattern}))")
+_READING_CLAUSE_BREAK = re.compile(rf"(?<!昨日)(?<!昨日は)[、，,](?!\s*+{_DOUBT_PREDICATE})")
 _READING_DAY_LINK = rf"(?:は|の|に)?[ \t　]*+[、，,]?[ \t　]*+(?:{MEASUREMENT_LINK}(?:は|の)?[ \t　]*+)?"
 _READING_TODAY = re.compile(rf"(?:本日|今日){_READING_DAY_LINK}")
 _READING_YESTERDAY = re.compile(rf"昨日{_READING_DAY_LINK}")
@@ -195,7 +202,7 @@ def _instrument_failure(sentence, target_class):
     return False
 
 
-def _names_another_vital(sentence, match, target_class):
+def _has_independent_subject(sentence, match, target_class):
     """Read only an explicit, single subject of a correction or doubt. Lists stay ambiguous."""
     start = max(0, match.start() - 192)
     before = sentence[start:match.start()].rstrip()
@@ -203,20 +210,24 @@ def _names_another_vital(sentence, match, target_class):
         # 「血圧は、誤記」 binds the predicate. A bare pause after a
         # list of readings (SpO2 88%、血圧120/80、訂正) leaves it open.
         before = before[:-1].rstrip()
-        if not before.endswith(("は", "が", "を", "だけ", "のみ")):
+        if not before.endswith(("は", "が", "を", "も", "だけ", "のみ")):
             return False
     boundary = max(before.rfind(mark) for mark in "、,，")
     if ((boundary < 0 and start > 0)
-            or (boundary >= 0 and before[:boundary].rstrip().endswith(("と", "及び", "および")))):
+            or (boundary >= 0 and before[:boundary].rstrip().endswith(_READING_LINKS))):
         return False
     subject = clinical_values.fold_width(before[boundary + 1:].strip())
     subject = re.sub(r"^(?:本人|患者|利用者)の\s*", "", subject)
     if not subject or _CORRECTION_LABELS[target_class].search(match[0]):
         return False
+    # A separate administrative subject cannot withdraw a measurement.
+    # An ambiguous 「も」 or an additional reading can withdraw both.
+    if boundary >= 0 and _ADMIN_SUBJECT.fullmatch(subject):
+        return True
     # An explicit relative's own reading can name the same vital. Require
     # its complete subject and a separate predicate, never a joint list.
     other = _OTHER_VITAL_OWNER.search(subject)
-    if other and not subject[:other.start()].rstrip().endswith(("と", "及び", "および")):
+    if other and not subject[:other.start()].rstrip().endswith(_READING_LINKS):
         marker = DATED_MEASUREMENT.match(subject, other.end())
         own = subject[marker.end() if marker else other.end():].lstrip()
         if ((label := _CORRECTION_LABELS[target_class].match(own))
@@ -234,7 +245,7 @@ def vital_asserted(quote, key):
         wording = _DENIED_ERROR.sub(" ", wording)
     target_class = clinical_values._VITAL_CLASS[key]
     for i, match in enumerate(_UNCERTAIN.finditer(wording)):
-        if (i >= 64 or match[0] in ("?", "？") or not _names_another_vital(wording, match, target_class)):
+        if (i >= 64 or match[0] in ("?", "？") or not _has_independent_subject(wording, match, target_class)):
             return False
     return True
 
@@ -253,7 +264,7 @@ def _correction_candidate(body, *, measurement_context=False, target_class=None)
         if not matches:
             continue
         if (target_class in _CORRECTION_LABELS and len(matches) <= 64
-                and all(_names_another_vital(sentence, match, target_class) for match in matches)):
+                and all(_has_independent_subject(sentence, match, target_class) for match in matches)):
             continue
         if (len(matches) == 1 and other and other.start() <= matches[0].start()
                 and not re.search(r"本人|患者|利用者", sentence[:other.start()] + sentence[other.end():])
@@ -360,7 +371,7 @@ def measurement_retracted(body, span, *, target, unit=None, located=False):
         return True
     if target_class in _CORRECTION_LABELS:
         for doubt in _PAUSED_DOUBT.finditer(context, span[1] - left):
-            if not _names_another_vital(context, doubt, target_class):
+            if not _has_independent_subject(context, doubt, target_class):
                 return True
     for start in _REPLACEMENT_START.finditer(context):
         if _replacement_for(context, start, label, unit, target=target,
@@ -421,10 +432,10 @@ def _measurement_period(text, label):
 
 def _located_reading_context(text, offset, label):
     """Ignore another explicitly timed reading in this sentence, preserving the selected offset."""
-    if _REFERS_BACK.search(text) or re.search(r"(?:と|及び|および)\s*[、，,]", text):
+    if _REFERS_BACK.search(text):
         return text
     clauses = _READING_CLAUSE_BREAK.split(text)
-    if len(clauses) < 2:
+    if len(clauses) < 2 or any(part.rstrip().endswith(_READING_LINKS) for part in clauses[:-1]):
         return text
     start = 0
     for clause in clauses:
