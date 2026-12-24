@@ -41,6 +41,7 @@ PATIENT_ROUTES = {route for route, subject in ROUTES.items() if subject == "pati
 # A route that names its patient through a record: (the parameter, the kind of record in ``_seed``).
 BY_RECORD = {
     "external-visit-occurrences": ("id", "external"), "visit-move-preview": ("id", "visit"),
+    "visit-move-slots": ("id", "visit"),
     "history/visit": ("id", "visit"), "absence-visits": ("absence", "absence"),
     "pharmacy/visit-tasks": ("visit", "visit"), "pharmacy/visit-candidates": ("prescription_id", "rx"),
     "pharmacy/visit-record-revisions": ("id", "record"), "pharmacy/report-document": ("id", "report"),
@@ -153,7 +154,7 @@ def test_the_probe_reaches_every_patient_route(world):
     # Dates, revision lists and fixed candidates carry no text of the patient; no file or event is seeded.
     assert {route for route in asked if not _marked(_ask(db, route, _named(route, outside), None))} == {
         "external-visit-occurrences", "files", "pharmacy/care-plan-revisions", "pharmacy/cooperation/events",
-        "pharmacy/usage-candidates", "pharmacy/visit-record-revisions"}
+        "pharmacy/usage-candidates", "pharmacy/visit-record-revisions", "visit-move-slots"}
 
 
 def test_only_the_known_patient_routes_answer_without_a_patient(world):

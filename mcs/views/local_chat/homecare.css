@@ -2763,11 +2763,16 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 .visit-move .visit-move-feedback { color: var(--accent-ink); font-weight: 600; }
 .visit-slot-tools [aria-disabled="true"] { cursor: progress; color: var(--muted-ink); background: var(--muted-bg); }
 .visit-slot-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
-.visit-slot-tools p { flex: 1 1 13rem; margin: 0; }
-.visit-move [role="status"] { margin: 0; }
+.visit-slot-tools .button { min-height: 44px; flex: 1 1 auto; }
+.visit-move > p { margin: 0; }
+.visit-move .day-slot-week { grid-template-columns: repeat(auto-fit, minmax(min(5rem, 100%), 1fr)); }
+@container review (min-width: 31rem) {
+  .visit-move .day-slot-week { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+}
+.visit-move .day-slot-week .button { grid-template-columns: minmax(0, 1fr); min-height: 48px; }
 .visit-move-slots { display: grid; gap: 6px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); }
 .visit-move-slots:empty, .visit-move [role="status"]:empty { display: none; }
-.visit-move-slots .button { flex-wrap: wrap; gap: 0 10px; white-space: normal; }
+.visit-move-slots .button { min-height: 44px; flex-wrap: wrap; gap: 0 10px; white-space: normal; }
 .visit-move-slots .slot-range { color: var(--accent-ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .move-warnings { padding: 12px 16px 12px 32px; margin: 0; background: var(--warn-bg); color: var(--warn-ink); overflow-wrap: anywhere; }
 @media (max-width: 699px) {

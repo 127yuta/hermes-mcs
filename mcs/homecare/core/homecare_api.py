@@ -385,6 +385,13 @@ def _read_recipient_schedule_stale(db, params, ctx):
     return {"stale": found}
 
 
+def _slot_horizon(day, params):
+    horizon = params.get("days", "1")
+    if horizon not in ("1", "7") or (horizon == "7" and day > "9999-12-25"):
+        raise ValueError("bad_request")
+    return int(horizon)
+
+
 def _read_free_slots(db, params, ctx):
     day = params.get("day") or ""
     try:
@@ -396,12 +403,12 @@ def _read_free_slots(db, params, ctx):
     kind = params.get("kind") or None
     if params.get("compare") == "1":
         # An explicit horizon lets a client distinguish an older one-day answer from six busy days.
-        horizon = params.get("days", "1")
-        if kind or horizon not in ("1", "7") or (horizon == "7" and day > "9999-12-25"):
+        horizon = _slot_horizon(day, params)
+        if kind:
             raise ValueError("bad_request")
-        slots = homecare_schedule.free_slots(db, ctx.registry, day, minutes, horizon_days=int(horizon),
+        slots = homecare_schedule.free_slots(db, ctx.registry, day, minutes, horizon_days=horizon,
                                              include_done=True, include_empty=True)
-        return {"slots": slots, "compare": True, "days": int(horizon)}
+        return {"slots": slots, "compare": True, "days": horizon}
     return {"slots": homecare_schedule.free_slots(db, ctx.registry, day, minutes, kind=kind)}
 
 
@@ -420,6 +427,25 @@ def _check_day_token(db, body, record):
         raise homecare_store.Conflict("version_conflict")
 
 
+def _visit_to_move(db, params, ctx):
+    visit_id = _id(params.get("id"))
+    links.require_row_patient_scope(db, "visits", "visit_id", visit_id, ctx.allowed)
+    return visits.visit(db, visit_id)
+
+
+def _read_visit_move_slots(db, params, ctx):
+    """Offer times for one visible visit. Other patients' bookings block time without identifying them."""
+    row = _visit_to_move(db, params, ctx)
+    day = params.get("day", row["visit_date"])
+    if row["status"] != "planned" or not records.calendar_date(day):
+        raise ValueError("bad_request")
+    horizon = _slot_horizon(day, params)
+    slots = homecare_schedule.free_slots(db, ctx.registry, day, max(5, homecare_schedule.duration(row)),
+                                         kind=row["kind"], horizon_days=horizon, include_done=True,
+                                         moving_visit=row["visit_id"])
+    return {"visit_id": row["visit_id"], "version": row["version"], "days": horizon, "slots": slots}
+
+
 def _read_visit_move_preview(db, params, ctx):
     """Preview a new or existing planned visit. A note or other free text never belongs in this URL."""
     if ("id" in params) == ("patient" in params):
@@ -431,8 +457,7 @@ def _read_visit_move_preview(db, params, ctx):
         row = {"patient_id": patient_id, "visit_id": None, "version": None, "round_id": None,
                "status": "planned", "visit_date": None, "start_time": None, "staff_id": None}
     else:
-        links.require_row_patient_scope(db, "visits", "visit_id", _id(params["id"]), ctx.allowed)
-        row = visits.visit(db, _id(params["id"]))
+        row = _visit_to_move(db, params, ctx)
     day = params.get("visit_date") or row["visit_date"]
     if not records.calendar_date(day):
         raise ValueError("bad_request")
@@ -1290,6 +1315,7 @@ READS = {
     "recipient-schedule-stale": homecare_registry.read(_read_recipient_schedule_stale, subject="office"),
     "free-slots": homecare_registry.read(_read_free_slots, subject="reference"),
     "visit-move-preview": homecare_registry.read(_read_visit_move_preview, subject="patient"),
+    "visit-move-slots": homecare_registry.read(_read_visit_move_slots, subject="patient"),
     "schedule-checks": homecare_registry.read(_read_schedule_checks, subject="office"),
     "availability": homecare_registry.read(_read_availability, subject="reference"),
     "series": homecare_registry.read(_read_series, subject="patient"),

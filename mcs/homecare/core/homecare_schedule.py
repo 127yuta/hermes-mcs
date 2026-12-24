@@ -285,9 +285,12 @@ def _day_bookings(db, staff_id, day, *, include_done, shared=None):
     return actual, planned
 
 
-def booked_minutes(db, staff_id, day, *, include_done=False):
+def booked_minutes(db, staff_id, day, *, include_done=False, moving_visit=None):
     """Return occupied times only, even for staff bookings outside the current patient's scope."""
     actual, planned = _day_bookings(db, staff_id, day, include_done=include_done)
+    if moving_visit is not None:
+        # Remove just the visit being rescheduled, before summing the remaining members at a shared stop.
+        planned = [row for row in planned if row["visit_id"] != moving_visit]
     return actual + [(start, end) for start, end, _ in timed_stops(planned)]
 
 
@@ -359,7 +362,7 @@ def blocked_minutes(db, registry, staff_id, day):
 
 
 def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon_days=1, not_before=None,
-               include_done=False, include_empty=False):
+               include_done=False, include_empty=False, moving_visit=None):
     """Staff members' open windows of at least ``minutes`` on ``day`` (up to horizon_days, at most 7).
 
     Working hours come from the member's availability. Visits occupy their planned duration
@@ -397,7 +400,7 @@ def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon
                 continue
             day_text = current.isoformat()
             busy = blocked_minutes(db, registry, staff_id, day_text)
-            busy.extend(booked_minutes(db, staff_id, day_text, include_done=include_done))
+            busy.extend(booked_minutes(db, staff_id, day_text, include_done=include_done, moving_visit=moving_visit))
             busy.sort()
             cursor = _minutes_of(availability_row["start_time"])
             if not_before is not None and offset == 0:

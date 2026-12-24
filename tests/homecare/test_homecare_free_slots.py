@@ -3,7 +3,9 @@ import datetime
 
 import pytest
 
+import homecare_api
 import homecare_catalog
+import homecare_links
 import homecare_records
 import homecare_schedule
 import homecare_store
@@ -34,6 +36,48 @@ def test_windows_around_visits(world):
     assert windows[0]["start"] == "09:00" and windows[0]["end"] == "10:00"
     assert windows[1]["start"] == "11:00"
     assert actor not in homecare_schedule.free_slots(db, REGISTRY, day, 600)["staff"]
+
+
+def test_move_frees_only_this_visit_and_checks_the_full_staff_calendar(world):
+    db, actor, pid = world
+    day = "2026-12-21"
+    other = homecare_records.create(db, "patient", {"name": "合成 別人", "phone": "0"},
+                                    actor=actor, registry=REGISTRY)["patient_id"]
+    homecare_links.link(db, pid, 11, actor=actor)
+    homecare_links.link(db, other, 12, actor=actor)
+    clerk = homecare_records.create(db, "staff", {"name": "合成 事務", "qualifications": ["core.clerk"]},
+                                    actor=actor, registry=REGISTRY)["staff_id"]
+    base = {"staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": day}
+    visit = homecare_visits.create(db, REGISTRY, dict(base, patient_id=pid, start_time="09:30"), actor=actor)
+    homecare_visits.create(db, REGISTRY, dict(base, patient_id=other, start_time="11:00"), actor=actor)
+    done = homecare_visits.create(db, REGISTRY, dict(base, patient_id=other, status="done",
+                                  actual_start_time="12:15", actual_end_time="13:30"), actor=actor)
+
+    def read(allowed=None, **params):
+        return homecare_api.read(db, "visit-move-slots", {"id": str(visit["visit_id"]), **params},
+                                 registry=REGISTRY, allowed=allowed)
+
+    before = db.total_changes
+    result = read({11})
+    assert (result["version"], result["days"], result["visit_id"]) == (visit["version"], 1, visit["visit_id"])
+    assert result["slots"]["minutes"] == 60
+    assert clerk not in result["slots"]["staff"]
+    assert [(w["start"], w["end"]) for w in result["slots"]["staff"][actor]] == [
+        ("09:00", "11:00"), ("13:30", "18:00")]
+    assert "合成" not in str(result) and "patient_id" not in str(result)
+    week = read({11}, day=day, days="7")
+    assert week["days"] == 7
+    assert [w for w in week["slots"]["staff"][actor] if w["date"] == day] == result["slots"]["staff"][actor]
+    assert [w["date"] for w in week["slots"]["staff"][actor] if w["date"] != day] == [
+        "2026-12-22", "2026-12-23", "2026-12-24", "2026-12-25"]
+    for invalid in ({"days": "8"}, {"days": "7", "day": "9999-12-26"}, {"day": ""}, {"id": str(done["visit_id"])}):
+        with pytest.raises(ValueError, match="bad_request"):
+            read(**invalid)
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        read({12})
+    assert db.total_changes == before
+    # The regular search, even immediately after the preview, must still reserve the original hour.
+    assert homecare_schedule.free_slots(db, REGISTRY, day, 60)["staff"][actor][0]["start"] == "12:00"
 
 
 def test_blocking_events_close_the_day(world):

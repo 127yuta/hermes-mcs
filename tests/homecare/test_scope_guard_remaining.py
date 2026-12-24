@@ -291,6 +291,7 @@ def test_every_indirect_read_answers_a_missing_row_like_an_out_of_scope_one(worl
         ("external-visit-occurrences", "id", "external_visits", "external_id"),
         ("history/visit", "id", "visits", "visit_id"),
         ("visit-move-preview", "id", "visits", "visit_id"),
+        ("visit-move-slots", "id", "visits", "visit_id"),
         ("visit-batches", "visit", "visits", "visit_id"),
         ("visit-batches", "absence", "patient_absences", "absence_id"),
         ("absence-visits", "absence", "patient_absences", "absence_id"),

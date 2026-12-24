@@ -2801,7 +2801,10 @@
     "dayAvailability",
     "daySlotWeek",
     "daySlotWindows",
-    "sharedDaySlots"
+    "sharedDaySlots",
+    "slotClock",
+    "slotMinute",
+    "visitSlotPicker"
    ],
    "needs": {
     "ui_kit.js": [
@@ -2946,7 +2949,8 @@
      "routeCard"
     ],
     "schedule_slots.js": [
-     "dayAvailability"
+     "dayAvailability",
+     "visitSlotPicker"
     ],
     "homecare.js": [
      "HC_ERRORS",

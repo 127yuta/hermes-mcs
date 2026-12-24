@@ -459,16 +459,21 @@ class VisitMapTest(VisitMapCase):
     def test_timed_facility_stop_occupies_the_sum_of_visits_in_all_planners(self):
         fid = facilities.create_facility(self.db, {"name": "合成施設", "address": "合成施設住所"},
                                          actor=self.actor)["facility_id"]
+        members = {}
         for pid, minutes in ((self.a, 15), (self.b, 35)):
             facilities.start_residency(self.db, {"patient_id": pid, "facility_id": fid, "started_on": DAY},
                                        actor=self.actor)
-            self.visit(pid, "09:00", minutes=minutes)
+            members[pid] = self.visit(pid, "09:00", minutes=minutes)
         target = f"f-{fid}"
         self.call("route.location.save", target=target, purpose="entrance", position=EAST, confirmed=True,
                   expected_version=self.call("route.location", target=target)["version"])
         self.assertEqual(self.plan()["stops"][0]["service_seconds"], 50 * 60)
         slots = schedule.free_slots(self.db, self.registry, DAY, 15)["staff"][self.actor]
         self.assertEqual(slots[0]["start"], "09:50")
+        moving = homecare_api.read(self.db, "visit-move-slots", {"id": str(members[self.a])},
+                                    registry=self.registry, allowed={11})
+        self.assertEqual(moving["slots"]["staff"][self.actor][0]["start"], "09:35")
+        self.assertEqual(moving["slots"]["minutes"], 15)
         findings = []
         homecare_checks._staff_overlaps(findings, homecare_checks._load(self.db, DAY, DAY))
         self.assertFalse(findings)

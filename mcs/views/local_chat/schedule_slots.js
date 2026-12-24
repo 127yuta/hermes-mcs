@@ -1,21 +1,26 @@
 "use strict";
+const slotMinute = text => typeof text === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(text) ?
+  Number(text.slice(0, 2)) * 60 + Number(text.slice(3)) : NaN;
+const slotClock = min => String(Math.floor(min / 60)).padStart(2, "0") + ":" + String(min % 60).padStart(2, "0");
+
 // Only the server knows every booking. Intersect its ordered windows instead of inferring free time from visible cards.
-function daySlotWindows(reply, date, roster, days) {
+function daySlotWindows(reply, date, days, minimum) {
   const slots = reply?.slots, rows = slots?.staff;
-  const minute = text => typeof text === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(text) ?
-    Number(text.slice(0, 2)) * 60 + Number(text.slice(3)) : NaN;
-  if (reply?.compare !== true || (reply.days ?? 1) !== days || slots?.day !== date || slots.minutes !== 5 ||
-      !rows || typeof rows !== "object" || Array.isArray(rows) || Object.keys(rows).length !== roster.length) {
+  if ((reply?.days ?? 1) !== days || slots?.day !== date || slots.minutes !== minimum ||
+      !rows || typeof rows !== "object" || Array.isArray(rows)) {
     throw new Error("schedule_changed");
   }
   const open = new Map(Array.from({length: days}, (_, i) => [shiftDay(date, i), new Map()]));
-  for (const {staff_id: id} of roster) {
-    if (!Object.hasOwn(rows, id) || !Array.isArray(rows[id])) throw new Error("staff_changed");
+  for (const [key, records] of Object.entries(rows)) {
+    const id = Number(key);
+    if (!Number.isSafeInteger(id) || id <= 0 || String(id) !== key || !Array.isArray(records)) {
+      throw new Error("staff_changed");
+    }
     for (const staff of open.values()) staff.set(id, []);
-    for (const row of rows[id]) {
+    for (const row of records) {
       const windows = open.get(row.date)?.get(id);
-      const start = minute(row.start), end = minute(row.end);
-      if (!windows || !(start >= (windows.at(-1)?.[1] ?? 0) && end - start >= 5) || row.minutes !== end - start) {
+      const start = slotMinute(row.start), end = slotMinute(row.end);
+      if (!windows || !(start >= (windows.at(-1)?.[1] ?? 0) && end - start >= minimum) || row.minutes !== end - start) {
         throw new Error("bad_window");
       }
       windows.push([start, end]);
@@ -43,15 +48,14 @@ function sharedDaySlots(open, ids, minutes, after, lunch) {
   return common;
 }
 
-// Keep one schedule on screen. A date opens a fresh read, carrying the filters but no cached times.
-function daySlotWeek(week, date, slotsByDay, clock, choose) {
+function daySlotWeek(week, date, slotsByDay, choose, action = "") {
   let available = 0;
   for (const [day, options] of slotsByDay) {
     if (options.length) available++;
-    const first = options.length ? clock(options[0][0]) + "〜" : "候補なし";
+    const first = options.length ? slotClock(options[0][0]) + "〜" : "候補なし";
     const link = el("button", null, "button", {type: "button", "aria-current": day === date ? "date" : "false",
       "aria-label": longDay(day) + " " + (options.length ? options.length + "件、最初は" + first : first) +
-        (day === date ? "、表示中の候補へ" : "、この日の予定を開く")},
+        "、" + (action || (day === date ? "表示中の候補へ" : "この日の予定を開く"))},
       el("span", dayLabel(day)), el("b", first));
     if (!options.length) link.classList.add("no-opening");
     link.onclick = () => link.isConnected && choose(day);
@@ -95,7 +99,6 @@ function dayAvailability(date, selected, draft, signal) {
   const current = () => !signal?.aborted && panel.isConnected && !panel.hidden && hc.view === view &&
     hc.actor === actor && hc.user === user && hc.scope === scope;
   signal?.addEventListener?.("abort", reads.cancel, {once: true});
-  const clock = min => String(Math.floor(min / 60)).padStart(2, "0") + ":" + String(min % 60).padStart(2, "0");
   let open = null, compare = false;
   const toggleWeek = on => {
     compare = on;
@@ -108,7 +111,7 @@ function dayAvailability(date, selected, draft, signal) {
     clear();
     const ids = [...fields].filter(([, input]) => input.checked).map(([id]) => id);
     if (!ids.length) {info.textContent = "職員を1人以上選んでください。"; return;}
-    const earliest = after.value ? after.valueAsNumber / 60000 : 0, minutes = Number(duration.value);
+    const earliest = after.value ? slotMinute(after.value) : 0, minutes = Number(duration.value);
     if (after.validity?.badInput || !Number.isInteger(earliest)) {info.textContent = "開始時刻を分まで入力してください。"; return;}
     const find = day => sharedDaySlots(open.get(day), ids, minutes, earliest, lunch.checked);
     const slots = find(date);
@@ -117,7 +120,7 @@ function dayAvailability(date, selected, draft, signal) {
     if (compare) {
       const availability = {actor, user, scope, ids, minutes, after: after.value, lunch: lunch.checked};
       const rows = Array.from(open.keys(), day => [day, day === date ? slots : find(day)]);
-      const count = daySlotWeek(week, date, rows, clock, day => {
+      const count = daySlotWeek(week, date, rows, day => {
         if (!current()) return;
         if (day === date) return focusReadingStart(choices);
         return changeScheduleDay(day, {availability});
@@ -126,15 +129,15 @@ function dayAvailability(date, selected, draft, signal) {
       choices.append(el("h4", dayLabel(date) + "の候補" + summary));
     } else info.textContent = who + "空き時間" + summary;
     for (const [start, end] of slots) {
-      const times = el("div", null, "day-slot-times", el("strong", clock(start) + "〜" + clock(start + minutes)));
-      if (end > start + minutes) times.append(el("span", clock(end) + "まで空き（計" + (end - start) + "分）", "hc-quiet"));
+      const times = el("div", null, "day-slot-times", el("strong", slotClock(start) + "〜" + slotClock(start + minutes)));
+      if (end > start + minutes) times.append(el("span", slotClock(end) + "まで空き（計" + (end - start) + "分）", "hc-quiet"));
       const row = el("div", null, "day-slot", times);
       const offer = (label, meeting) => {
         const action = el("button", label + "に入力", "button", {type: "button", "aria-label":
-          clock(start) + "から" + minutes + "分で" + label + "に入力"});
+          slotClock(start) + "から" + minutes + "分で" + label + "に入力"});
         action.onclick = () => {
           if (!current() || !row.isConnected || hc.readOnly) return;
-          const result = draft(meeting, ids, clock(start), clock(start + minutes));
+          const result = draft(meeting, ids, slotClock(start), slotClock(start + minutes));
           if (result.error) {
             info.textContent = result.error;
             focusReadingStart(info);
@@ -162,7 +165,11 @@ function dayAvailability(date, selected, draft, signal) {
       const days = compare ? 7 : 1;
       const reply = await api("hc/free-slots", {day: date, minutes: 5, compare: "1", days}, {signal: read.signal});
       if (!read.current()) return;
-      open = daySlotWindows(reply, date, roster, days);
+      const windows = daySlotWindows(reply, date, days, 5), staff = windows.get(date);
+      if (reply.compare !== true || staff.size !== roster.length || roster.some(row => !staff.has(row.staff_id))) {
+        throw new Error("staff_changed");
+      }
+      open = windows;
       render();
     } catch {
       if (read.current()) info.textContent = "空き時間を確認できませんでした。再取得するか、訪問予定を読み直してください。";
@@ -209,4 +216,148 @@ function dayAvailability(date, selected, draft, signal) {
     }
   };
   return {button, panel, show};
+}
+
+// Show alternatives in the visit editor. Inspecting a day never changes the draft.
+function visitSlotPicker(visit, box, date, time, staff, feedback, resetContact) {
+  const minutes = visit.planned_minutes || 60, minimum = Math.max(5, minutes);
+  const duration = minutes < minimum ? `予定は${minutes}分です。検索は5分以上の空きが対象です。` :
+    `1件${minutes}分${visit.planned_minutes ? "" : "（目安）"}で探します。`;
+  const search = el("button", "空き時間を探す", "button", {type: "button"});
+  const seven = el("button", "7日間で探す", "button", {type: "button"});
+  const lunch = el("input", null, "", {type: "checkbox", checked: true});
+  const assigned = el("input", null, "", {type: "checkbox"});
+  const fixed = el("input", null, "", {type: "checkbox"});
+  const filters = el("div", null, "day-slot-params",
+    el("label", null, "hc-check", assigned, el("span", "選んだ担当だけ")),
+    el("label", null, "hc-check", fixed, el("span", "同じ開始時刻だけ")),
+    el("label", null, "hc-check", lunch, el("span", "12:00〜13:00を除く")));
+  const week = el("div", null, "day-slot-week", {role: "group", "aria-label": "訪問を変更できる日"});
+  const status = el("p", null, "hc-quiet", {role: "status", tabIndex: -1});
+  const slots = el("div", null, "visit-move-slots");
+  box.append(el("div", null, "visit-slot-tools", search, seven),
+    el("p", duration + "変更する訪問と移動時間は除きます。開始時刻が未定なら空欄にできます。", "hc-quiet"),
+    filters, week, status, slots);
+  const actor = hc.actor, scope = hc.scope, user = hc.user, view = hc.view;
+  const reads = sectionRuntime({request: 0}, "request");
+  let open = null, selected = "";
+  const busy = on => {
+    for (const button of [search, seven]) {
+      if (on) button.setAttribute("aria-disabled", "true");
+      else button.removeAttribute("aria-disabled");
+    }
+  };
+  const clear = () => {
+    reads.cancel();
+    open = null; selected = "";
+    slots.replaceChildren(); week.replaceChildren(); status.textContent = "";
+    busy(false);
+    seven.hidden = date.value > "9999-12-25";
+  };
+  const current = () => box.isConnected && actor === hc.actor && user === hc.user && scope === hc.scope &&
+    view === hc.view && !hc.readOnly;
+  const choose = (day, [start, end, person]) => {
+    const name = staffOptionLabel(person), when = slotClock(start);
+    const pick = el("button", null, "button", {type: "button",
+      "aria-label": longDay(day) + " " + name + " " + when + "から" + minutes + "分で入力"},
+      el("span", name), el("span", when + "〜" + slotClock(start + minutes), "slot-range"));
+    if (end > start + minutes) pick.append(el("span", slotClock(end) + "まで空き", "hc-quiet"));
+    pick.onclick = () => {
+      if (!current() || !pick.isConnected || !open || day !== selected) return;
+      date.value = day; staff.value = String(person.staff_id); time.value = when;
+      resetContact(); clear(); render();
+      feedback.textContent = `${dayLabel(day)}、${name}の空き時間から、開始時刻を${when}にしました。`;
+      time.focus({preventScroll: true});
+      feedback.scrollIntoView({block: "start", inline: "nearest"});
+    };
+    return pick;
+  };
+  const show = (day, choices) => {
+    selected = day;
+    const options = choices.get(day);
+    slots.replaceChildren(...options.map(option => choose(day, option)));
+    const summary = options.length ? `${options.length}件。選ぶと日時と担当が入ります。` :
+      "条件に合う変更先が見つかりませんでした。";
+    status.textContent = dayLabel(day) + "　" + summary;
+    for (const [i, key] of [...choices.keys()].entries()) {
+      week.children[i]?.setAttribute("aria-current", key === day ? "date" : "false");
+    }
+  };
+  const render = () => {
+    assigned.disabled = !Number(staff.value);
+    if (assigned.disabled) assigned.checked = false;
+    const atTime = slotMinute(time.value);
+    fixed.disabled = !Number.isInteger(atTime);
+    if (fixed.disabled) fixed.checked = false;
+    if (!open?.has(date.value) || !current()) return;
+    const people = new Map(hc.staff.filter(p => p.active).map(p => [p.staff_id, p]));
+    if (![...open.get(date.value).keys()].every(id => people.has(id))) {
+      clear();
+      status.textContent = "職員情報を確認できない候補があります。予定を読み直してください。";
+      return;
+    }
+    const choices = new Map();
+    for (const [day, windows] of open) {
+      const options = [];
+      for (const id of windows.keys()) {
+        if (assigned.checked && id !== Number(staff.value)) continue;
+        for (const [start, end] of sharedDaySlots(windows, [id], minimum, fixed.checked ? atTime : 0, lunch.checked)) {
+          if (fixed.checked && start !== atTime) continue;
+          let at = start;
+          if (day === visit.visit_date && id === visit.staff_id && slotClock(at) === visit.start_time) {
+            // Do not offer to save the very same appointment.
+            if (fixed.checked || end - start <= minimum) continue;
+            at += Math.min(5, end - start - minimum);
+          }
+          options.push([at, end, people.get(id)]);
+        }
+      }
+      choices.set(day, options.sort((a, b) => a[0] - b[0] || a[2].staff_id - b[2].staff_id));
+    }
+    const first = [...choices].find(([, rows]) => rows.length)?.[0];
+    const day = choices.has(selected) ? selected : first || date.value;
+    week.replaceChildren();
+    if (choices.size > 1) daySlotWeek(week, day, choices, key => {
+      if (!current()) return;
+      show(key, choices);
+      focusReadingStart(status);
+    }, "この日の候補を見る");
+    show(day, choices);
+  };
+  const load = async (button, days) => {
+    if (button.getAttribute("aria-disabled") === "true" || !current() || !date.reportValidity()) return;
+    clear();
+    const day = date.value, read = reads.begin(() => current() && date.value === day);
+    button.focus({preventScroll: true});
+    busy(true); feedback.textContent = "";
+    status.textContent = "空き時間を調べています…";
+    try {
+      const reply = await api("hc/visit-move-slots", {day, days, id: visit.visit_id}, {signal: read.signal});
+      if (!read.current()) return;
+      if (reply.visit_id !== visit.visit_id || !Number.isInteger(reply.version) || reply.version !== visit.version) {
+        status.textContent = "訪問予定が変わりました。予定を読み直してください。";
+        return;
+      }
+      open = daySlotWindows(reply, day, days, minimum);
+      render();
+    } catch {
+      if (read.current()) status.textContent = "空き時間を取得できませんでした。日付と訪問予定を確認し、もう一度お試しください。";
+    } finally {
+      if (read.current()) {
+        busy(false);
+        if (document.activeElement === button) {
+          (week.firstChild || slots.firstChild || status).focus({preventScroll: true});
+          (week.firstChild || status).scrollIntoView({block: "start", inline: "nearest"});
+        }
+      }
+    }
+  };
+  search.onclick = () => load(search, 1);
+  seven.onclick = () => load(seven, 7);
+  date.oninput = clear;
+  staff.addEventListener("change", render);
+  time.addEventListener("input", render);
+  filters.addEventListener("change", render);
+  clear(); render();
+  return clear;
 }

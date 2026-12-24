@@ -276,6 +276,7 @@ def test_indirect_id_reads_follow_the_same_rule(db, linked):
         ("pharmacy/episodes", {"visit": str(visit["visit_id"])}),
         ("history/visit", {"id": str(visit["visit_id"])}),
         ("visit-move-preview", {"id": str(visit["visit_id"])}),
+        ("visit-move-slots", {"id": str(visit["visit_id"])}),
         ("visit-batches", {"visit": str(visit["visit_id"])}),
         ("absence-visits", {"absence": str(absence["absence_id"])}),
     )

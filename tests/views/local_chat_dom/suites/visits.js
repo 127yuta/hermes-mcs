@@ -423,9 +423,9 @@ function checkPatientLabels() {
 async function checkVisitSlots() {
   const home = vm.runInContext("hc", sandbox), previous = {staff: home.staff, api: sandbox.api};
   const visit = {visit_id: 8, patient_id: 3, patient_name: "合成 三", visit_date: "2026-12-04",
-    staff_id: 1, staff_name: "合成 一", start_time: "13:00", planned_minutes: 3, time_confirmed: true, status: "planned", kind: "visit"};
-  const window = {date: visit.visit_date, start: "08:00", end: "09:00"};
-  const reply = {slots: {day: visit.visit_date, minutes: 5, staff: {1: [window], 2: [window]}}};
+    staff_id: 1, staff_name: "合成 一", start_time: "13:00", planned_minutes: 3, time_confirmed: true, status: "planned", kind: "visit", version: 3};
+  const window = {date: visit.visit_date, start: "08:00", end: "09:00", minutes: 60};
+  const reply = {visit_id: 8, version: 3, days: 1, slots: {day: visit.visit_date, minutes: 5, staff: {1: [window], 2: [window]}}};
   try {
     home.staff = [1, 2].map(staff_id => ({staff_id, name: visit.staff_name, active: true}));
     const {box, collect} = sandbox.moveEditor(visit);
@@ -437,7 +437,8 @@ async function checkVisitSlots() {
     assert.match(content(sandbox.timeGrid(visit.visit_date, [visit], [], [])), /合成 一（職員ID 1）/);
     let finish, reads = 0;
     sandbox.api = (path, query) => {
-      assert.equal(path, "hc/free-slots"); assert.equal(query.minutes, 5); reads++;
+      assert.equal(path, "hc/visit-move-slots"); assert.equal(query.id, 8);
+      assert.equal(query.day, visit.visit_date); assert.equal(query.days, 1); reads++;
       return new Promise(resolve => {finish = resolve;});
     };
     search.focus();
@@ -461,15 +462,67 @@ async function checkVisitSlots() {
     time.focus(); finish(reply); await delayed;
     assert.equal(document.activeElement, time, "a late lookup does not interrupt typing");
     const unknown = search.onclick();
-    finish({slots: {...reply.slots, staff: {7: [window]}}}); await unknown;
+    finish({...reply, slots: {...reply.slots, staff: {7: [window]}}}); await unknown;
     assert.match(content(box), /職員情報を確認できない/);
     assert.doesNotMatch(content(box), /空きは見つかりません/);
+    assert.equal(choices.children.length, 0);
+    const changed = search.onclick();
+    finish({...reply, version: 4}); await changed;
+    assert.match(content(box), /訪問予定が変わりました/);
     assert.equal(choices.children.length, 0);
     const stale = search.onclick();
     date.value = "2026-12-05"; date.oninput(); finish(reply); await stale;
     assert.equal(choices.children.length, 0);
     assert.equal(search.getAttribute("aria-disabled"), null);
     assert.equal(collect().staff_id, 2);
+    const week = sandbox.moveEditor({...visit, planned_minutes: 60}).box;
+    const days = week.querySelector(".day-slot-week"), results = week.querySelector(".visit-move-slots");
+    const day = week.querySelector('[name="visit_date"]'), start = week.querySelector('[name="start_time"]');
+    day.reportValidity = () => true;
+    let weeklyReads = 0;
+    sandbox.api = async (path, query) => {
+      assert.equal(path, "hc/visit-move-slots"); assert.equal(query.days, 7); assert.equal(query.id, 8);
+      weeklyReads++;
+      return {...reply, days: 7, slots: {day: visit.visit_date, minutes: 60, staff: {
+        1: [{date: visit.visit_date, start: "13:00", end: "14:00", minutes: 60},
+          {date: "2026-12-07", start: "11:30", end: "13:30", minutes: 120}],
+        2: [{...window, date: "2026-12-07"}, {...window, date: "2026-12-08"}]}}};
+    };
+    await button(week, "7日間で探す").onclick();
+    assert.equal(days.children.length, 7);
+    assert.match(content(days.firstChild), /候補なし/, "an unchanged visit is not an alternative");
+    assert.equal(days.children[3].getAttribute("aria-current"), "date");
+    assert.equal(results.children.length, 1);
+    days.children[4].onclick();
+    assert.equal(days.children[4].getAttribute("aria-current"), "date");
+    assert.equal(day.value, visit.visit_date);
+    assert.equal(start.value, "13:00");
+    assert.equal(week.querySelector('[name="time_confirmed"]').checked, true);
+    days.children[3].onclick();
+    const [assigned, fixed, lunch] = week.querySelector(".day-slot-params").querySelectorAll("input");
+    assigned.checked = true;
+    assigned.dispatchEvent(new StubEvent("change", {bubbles: true}));
+    assert.equal(results.children.length, 0);
+    lunch.checked = false;
+    lunch.dispatchEvent(new StubEvent("change", {bubbles: true}));
+    assert.equal(weeklyReads, 1);
+    assert.equal(results.children.length, 1);
+    assert.match(content(results.firstChild), /11:30〜12:30.*13:30まで空き/s);
+    start.value = "12:00";
+    fixed.checked = true;
+    fixed.dispatchEvent(new StubEvent("change", {bubbles: true}));
+    assert.match(content(results.firstChild), /12:00〜13:00/);
+    start.value = "12:45";
+    start.dispatchEvent(new StubEvent("input", {bubbles: true}));
+    assert.equal(results.children.length, 0, "the whole visit must fit at the chosen time");
+    start.value = "11:30";
+    start.dispatchEvent(new StubEvent("input", {bubbles: true}));
+    assert.equal(weeklyReads, 1);
+    results.firstChild.onclick();
+    assert.equal(day.value, "2026-12-07"); assert.equal(start.value, "11:30");
+    assert.equal(week.querySelector("select").value, "1");
+    assert.equal(week.querySelector('[name="time_confirmed"]').checked, false);
+    assert.equal(results.children.length, 0); assert.equal(days.children.length, 0);
     assert.equal(vm.runInContext("assignedName(2)", sandbox), "合成 一（職員ID 2）");
   } finally {
     home.staff = previous.staff; sandbox.api = previous.api;

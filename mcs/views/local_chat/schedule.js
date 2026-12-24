@@ -800,76 +800,11 @@ function moveEditor(visit) {
   box.append(field(visitTimeSpec, visit.time_confirmed, `move-${visit.visit_id}`));
   const resetContact = bindVisitTime(box);
   date.required = true;
-  const search = el("button", "空き時間を探す", "button", {type: "button"});
-  const minutes = visit.planned_minutes || 60, minimum = Math.max(5, minutes);
   const feedback = el("p", null, "visit-move-feedback", {role: "status", tabIndex: -1});
   box.prepend(feedback);
   box.addEventListener("input", () => {feedback.textContent = "";});
-  const status = el("p", null, "hc-quiet", {role: "status", tabIndex: -1}), slots = el("div", null, "visit-move-slots");
-  const duration = minutes < minimum ? `予定は${minutes}分です。検索は${minimum}分以上の空きが対象です。` :
-    `1件${minutes}分${visit.planned_minutes ? "" : "（目安）"}として空きを調べます。`;
-  const tools = el("div", null, "visit-slot-tools", search,
-    el("p", duration + "移動時間は含みません。時刻は空欄で未定にできます。", "hc-quiet"));
-  box.append(tools, status, slots);
-  let request = 0;
-  const clearSlots = () => {
-    request++; slots.replaceChildren(); search.removeAttribute("aria-disabled"); status.textContent = "";
-  };
-  date.oninput = clearSlots;
-  const choose = (person, slot) => {
-    const name = staffOptionLabel(person);
-    const pick = el("button", null, "button", {type: "button"},
-      el("span", name), el("span", `${slot.start}〜${slot.end}`, "slot-range"));
-    pick.onclick = () => {
-      if (date.value !== slot.date) return;
-      staff.value = String(person.staff_id);
-      time.value = slot.start;
-      resetContact();
-      feedback.textContent = `${name}の空き時間から、開始時刻を${slot.start}にしました。`;
-      time.focus({preventScroll: true});
-      feedback.scrollIntoView({block: "start", inline: "nearest"});
-    };
-    return pick;
-  };
-  search.onclick = async () => {
-    if (search.getAttribute("aria-disabled") === "true" || !date.reportValidity()) return;
-    const turn = ++request, day = date.value;
-    const current = () => turn === request && box.isConnected && date.value === day;
-    search.focus({preventScroll: true});
-    search.setAttribute("aria-disabled", "true");
-    feedback.textContent = "";
-    slots.replaceChildren();
-    status.textContent = "空き時間を調べています…";
-    try {
-      const response = await api("hc/free-slots", {day, minutes: minimum, kind: visit.kind});
-      if (!current()) return;
-      if (response.slots.day !== day || response.slots.minutes !== minimum) throw new Error("snapshot_changed");
-      const choices = [];
-      let missing = false;
-      for (const [key, windows] of Object.entries(response.slots.staff)) {
-        const person = hc.staff.find(row => row.active && String(row.staff_id) === key);
-        for (const slot of windows) {
-          if (slot.date !== day) continue;
-          if (person) choices.push(choose(person, slot));
-          else missing = true;
-        }
-      }
-      const summary = choices.length ? `${choices.length}件の候補があります。選ぶと開始時刻と担当が入ります。` :
-        missing ? "" : `この日に${minimum}分以上の空きは見つかりませんでした。`;
-      status.textContent = summary + (missing ? "職員情報を確認できない候補があります。予定を読み直してください。" : "");
-      slots.replaceChildren(...choices);
-    } catch {
-      if (current()) status.textContent = "空き時間を取得できませんでした。日付を確認してもう一度お試しください。";
-    } finally {
-      if (turn === request) search.removeAttribute("aria-disabled");
-      // Never move the reader out of another field while a slow lookup completes.
-      if (current() && document.activeElement === search) {
-        (slots.firstChild || status).focus({preventScroll: true});
-        status.scrollIntoView({block: "start", inline: "nearest"});
-      }
-    }
-  };
-  return {box, collect() {
+  const clearSlots = visitSlotPicker(visit, box, date, time, staff, feedback, resetContact);
+  return {box, clearSlots, collect() {
     const values = moveValues(box);
     const confirmed = box.querySelector('[name="time_confirmed"]').checked;
     if (confirmed || visit.time_confirmed) values.time_confirmed = confirmed;
@@ -926,7 +861,7 @@ async function changeVisit(visit, button, status, reload) {
     focusOperator();
     return;
   }
-  const {box, collect} = moveEditor(visit);
+  const {box, collect, clearSlots} = moveEditor(visit);
   const actor = hc.actor, current = () => button.isConnected && actor === hc.actor;
   button.disabled = true;
   let locked = false;
@@ -960,6 +895,7 @@ async function changeVisit(visit, button, status, reload) {
     status.textContent = error.code === "version_conflict" ? "確認中に予定が変わった可能性があります。変更は保存していません。最新の予定を読み直してください。" : error.message;
     if (locked) status.append(el("button", "予定を読み直す", "text-button", {type: "button", onclick: reload}));
   } finally {
+    clearSlots();
     button.disabled = locked;
     if (button.isConnected && actor !== hc.actor) {
       status.textContent = locked ? "操作者が変わりました。予定を更新して結果を確認してください。" :
