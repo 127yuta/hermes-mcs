@@ -62,6 +62,9 @@ def simple(*rps, patient=PATIENT, head="JAHISTC08,1", pharmacy=PHARMACY):
     ({"name": "合成 花子", "kana": "", "birth_date": "1955-01-01"},
      {**LEDGER, "name": "ゴウセイ ハナコ", "kana": ""}, ("unknown", ())),
     (None, LEDGER, ("unknown", ())),
+    # 読んだ氏名がカナだけなら、そのカナも台帳のカナと比べる。カナの欄が合っても氏名のカナが違えば合わない
+    ({"name": "ゴウセイ ジロウ", "kana": "ゴウセイ ハナコ", "birth_date": "1955-01-01"}, LEDGER, ("mismatch", ("name",))),
+    ({"name": "ゴウセイ ハナコ", "kana": "ｺﾞｳｾｲ ﾊﾅｺ", "birth_date": "1955-01-01"}, LEDGER, ("match", ())),
 ])
 def test_the_patient_is_compared_by_name_or_kana_and_birth_date(read, ledger, expected):
     assert draft.patient_match(read, ledger) == expected
@@ -127,6 +130,22 @@ def test_a_drug_that_cannot_be_linked_stays_blank_for_a_person_to_choose(code_ty
     assert "selection_digest" not in line
     [check] = [check for check in item["checks"] if check["kind"] == "drug"]
     assert check["read"] == "合成薬A錠5mg" and check["line"] == 1
+
+
+@pytest.mark.parametrize("read", ["合成薬A錠5mg", "合成薬Ａ錠 ５ｍｇ", "合成薬A錠5mg「合成」", "ごうせいやくA錠5mg"])
+def test_spelling_differences_of_the_same_name_are_not_asked_again(read):
+    known = {"690000001": {**ITEM, "name": "ゴウセイヤクA錠5mg"}} if read.startswith("ご") else KNOWN
+    item = one(simple(oral_rp(1, name=read)), known=known)
+    assert item["record"]["lines"][0]["drug_code"] == "690000001"
+    assert "drug_name" not in kinds(item) and "drug_conflict" not in kinds(item)
+
+
+def test_another_name_with_the_same_strength_is_filled_but_both_names_must_be_checked():
+    item = one(simple(oral_rp(1, name="合成薬B錠5mg")))
+    [line] = item["record"]["lines"]
+    assert line["drug_code"] == "690000001" and line["selection_digest"]
+    [check] = [c for c in item["checks"] if c["kind"] == "drug_name"]
+    assert (check["line"], check["read"], check["master"]) == (1, "合成薬B錠5mg", "合成薬A錠５ｍｇ")
 
 
 CANDIDATE = {"code": {"9990000F9999": ("690000001", ITEM)}, "name": {"合成薬A錠5mg": ("690000001", ITEM)}}

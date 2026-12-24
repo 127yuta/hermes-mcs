@@ -5,8 +5,8 @@ DB・設定・時計に依存しない。照合に要る値（台帳の患者・
 時点・回数は推定しない。読んだ患者の情報は照合だけに使い、結果には載せない。
 
 ``checks`` の種類: ``issued_on``・``patient``・``unknown``（版の表に無いレコードの件数）・``form``・``usage``・
-``quantity``・``drug``・``drug_conflict``・``drug_candidate``・``material``・``unit``・``amount``・``potency``・
-``comment``・``institution``・``department``・``prescriber``。明細のものは ``line``、RP のものは ``rp`` を持つ。
+``quantity``・``drug``・``drug_conflict``・``drug_candidate``・``drug_name``・``material``・``unit``・``amount``・
+``potency``・``comment``・``institution``・``department``・``prescriber``。明細のものは ``line``、RP のものは ``rp`` を持つ。
 """
 from __future__ import annotations
 
@@ -27,6 +27,9 @@ _QUANTITY = {"1": ("days", "日分"), "3": ("times", "回分")}
 _UNDECIDED = frozenset({"6", "7"})
 _FIXED_UNIT = "調剤"
 _KATAKANA = str.maketrans({i: i - 0x60 for i in range(0x30A1, 0x30F7)})
+# 薬名の表記の揺れ: 長音・ハイフン・ダッシュの類は 1 つにそろえ、「」で囲んだ屋号は比べない。
+_DASHES = str.maketrans({char: "-" for char in "ー－‐‑‒–—―−ｰ"})
+_MAKER = re.compile(r"「[^「」]*」")
 # 規格の数と単位（幅・空白・大文字小文字はそろえてから読む）。名前の言葉の違いは比べない。
 _STRENGTH = re.compile(r"([0-9]+(?:\.[0-9]+)?)(万単位|単位|mg|μg|ug|mcg|g|ml|l|%|iu|meq|mmol|cm|mm)?")
 _TEXT_LIMITS = {"institution": 100, "department": 60, "prescriber": 60}
@@ -44,6 +47,12 @@ def _name_key(text):
     return "".join(folded.split())
 
 
+def _drug_key(name):
+    """薬名を比べる形: 幅・空白・大文字小文字・かなの表記・長音やハイフン、「」の屋号の有無をそろえる。"""
+    folded = unicodedata.normalize("NFKC", name or "").translate(_DASHES)
+    return _name_key(_MAKER.sub("", folded)).casefold()
+
+
 def _kana_only(text):
     folded = unicodedata.normalize("NFKC", text or "")
     return bool(folded.strip()) and all(char.isspace() or "\u3040" <= char <= "\u30ff" for char in folded)
@@ -55,9 +64,11 @@ def _same_name(read, ledger):
     read_name, ledger_name = read.get("name") or "", ledger.get("name") or ""
     if read_name and ledger_name and not _kana_only(read_name) and not _kana_only(ledger_name):
         return _name_key(read_name) == _name_key(ledger_name)
+    # 読んだ側・台帳の側のカナ（氏名がカナだけならそれも）が、どれも同じときだけ合う。どれかが違えば合わない
+    # （氏名とカナの欄が食い違うデータを、どちらかが合えばよいとは扱わない）。
     read_kana = {_name_key(read.get("kana")), _name_key(read_name) if _kana_only(read_name) else ""} - {""}
     ledger_kana = {_name_key(ledger.get("kana")), _name_key(ledger_name) if _kana_only(ledger_name) else ""} - {""}
-    return bool(read_kana & ledger_kana) if read_kana and ledger_kana else None
+    return len(read_kana | ledger_kana) == 1 if read_kana and ledger_kana else None
 
 
 def patient_match(read, ledger) -> tuple:
@@ -161,8 +172,9 @@ def _drug(drug, form, known, excluded, candidates):
         return blank, None, "drug_conflict", item["name"], None
     line = {"drug_name": item["name"], "code_system": "mhlw_medicine", "drug_code": code,
             "selection_digest": products.selection_digest("mhlw_medicine", code, item)}
-    return (line, products.prescription_unit(code, item.get("unit")), "drug_candidate" if basis else None,
-            item["name"], basis)
+    # 規格が同じでも名前が違えば、明細は入れたまま読んだ名前とマスターの名前の両方を人に確かめさせる。
+    problem = "drug_candidate" if basis else None if _drug_key(drug["name"]) == _drug_key(item["name"]) else "drug_name"
+    return line, products.prescription_unit(code, item.get("unit")), problem, item["name"], basis
 
 
 def _quantity(usage):
@@ -200,7 +212,7 @@ def _draft(rx, known, excluded, mappings, notes, candidates=None):
         for index, drug in enumerate(block["drugs"]):
             fields, unit, problem, master_name, basis = _drug(drug, form, known, excluded, candidates or {})
             position = len(lines) + 1
-            if problem == "drug_conflict":
+            if problem in ("drug_conflict", "drug_name"):
                 checks.append({"kind": problem, "line": position, "read": drug["name"], "master": master_name})
             elif problem == "drug_candidate":
                 checks.append({"kind": problem, "line": position, "read": drug["name"], "master": master_name,

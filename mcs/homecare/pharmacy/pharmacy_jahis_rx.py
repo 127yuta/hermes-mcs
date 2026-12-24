@@ -8,7 +8,6 @@ import hashlib
 import json
 from operator import xor
 import re
-import unicodedata
 
 import pharmacy_jahis as jahis
 import pharmacy_read_draft as draft
@@ -363,10 +362,6 @@ def parse_rx(parts):
     return result
 
 
-def _key(value):
-    return "".join(unicodedata.normalize("NFKC", value or "").split())
-
-
 def _instructions(checks, item, **target):
     if item["instructions"]:
         checks.append({"kind": "instruction", **target, "read": "、".join(item["instructions"])})
@@ -406,24 +401,9 @@ def build(parsed, patient, known, mappings, excluded=frozenset(), candidates=Non
         result["drafts"].append({"record": None, "checks": [], "blocked": "too_many_lines"})
         return result
 
-    # 既存の行変換で照合する前に、表示が矛盾する行だけをマスターの選択対象から外す。
-    conflicts = {}
-    blocks = []
-    line = 0
-    for block in rx["rps"]:
-        items = []
-        for drug in block["drugs"]:
-            line += 1
-            code = drug["code"]
-            item = known.get(code) if drug["code_type"] == "receipt" and code not in excluded else None
-            if item and drug["name"] and _key(drug["name"]) != _key(item["name"]):
-                conflicts[line] = item["name"]
-                # 名前で別の候補を探さず、読んだ表示とマスターの名前の両方を確かめさせる。
-                drug = {**drug, "code_type": "conflict"}
-            items.append(drug)
-        blocks.append({**block, "drugs": items})
     # 患者を確かめられないことも、共通の変換がどの行でも出す力価の確認も、ここで足し直さない。
-    record, checks = draft._draft({**rx, "dispensed_on": None, "rps": blocks}, known, excluded, mappings,
+    # 薬名・規格の照合は手帳と同じ（pharmacy_read_draft._drug）。
+    record, checks = draft._draft({**rx, "dispensed_on": None}, known, excluded, mappings,
                                   [{"kind": "patient"}] if match == "unknown" else [], candidates)
     record["issued_on"] = rx["issued_on"]
     groups = _prep_groups(rx)
@@ -433,8 +413,6 @@ def build(parsed, patient, known, mappings, excluded=frozenset(), candidates=Non
         if check["kind"] == "issued_on":
             check.pop("dispensed_on", None)
             check["issued_on"] = rx["issued_on"]
-        elif check["kind"] == "drug" and check["line"] in conflicts:
-            check.update(kind="drug_conflict", master=conflicts[check["line"]], code_type="receipt")
     _instructions(checks, rx)
     for number, block in enumerate(rx["rps"], 1):
         _instructions(checks, block, rp=number)
