@@ -243,7 +243,7 @@ function dtMonths(view) {
 }
 // Arrow keys move inside the grid; one mark at a time is in the tab order (roving tabindex).
 function dtKeys(grid) {
-  const rows = () => [...grid.querySelectorAll(".dt-row")].map(row => [...row.querySelectorAll(".dt-mark")]
+  const markRows = () => [...grid.querySelectorAll(".dt-row")].map(row => [...row.querySelectorAll(".dt-mark")]
     .sort((a, b) => a.dataset.start < b.dataset.start ? -1 : a.dataset.start > b.dataset.start ? 1 : 0)).filter(row => row.length);
   const move = target => {
     if (!target) return;
@@ -252,7 +252,7 @@ function dtKeys(grid) {
     target.scrollIntoView({block: "nearest", inline: "nearest"});
   };
   grid.addEventListener("keydown", event => {
-    const all = rows();
+    const all = markRows();
     const at = all.findIndex(row => row.includes(event.target));
     if (at < 0) return;
     const row = all[at], index = row.indexOf(event.target);
@@ -265,7 +265,7 @@ function dtKeys(grid) {
       move(next);
     }
   });
-  const first = rows()[0]?.[0];
+  const first = markRows()[0]?.[0];
   if (first) first.tabIndex = 0;
   return move;
 }
