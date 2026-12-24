@@ -5442,8 +5442,7 @@
    "needs": {
     "ui_kit.js": [
      "el",
-     "readProblem",
-     "reviewAction"
+     "readProblem"
     ],
     "app.js": [
      "api",
@@ -5468,8 +5467,10 @@
     "document_editor.js": [
      "documentProblem"
     ],
+    "document_review.js": [
+     "documentReview"
+    ],
     "document_delivery.js": [
-     "DOCUMENT_CHANGED",
      "DOCUMENT_PRINT_NOTE",
      "documentPrinted",
      "outputBody"

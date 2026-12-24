@@ -228,7 +228,7 @@
 | `document.correct` | `clinical_confirm` | `id`・`expected_version`・`reason` | `record`（`get` の値） |
 | `document.correct-cancel` | `clinical_confirm` | `id`・`expected_version` | `record`（`get` の値） |
 | `document.output` | `nonclinical_write` | `id`・`confirmed_version`・`expected_version`・`expected_digest`、指摘があれば `expected_check`・`checked` | `record`（`version` の値に `output_id` を足したもの） |
-| `document.output-bundle` | `nonclinical_write` | `documents`（`document.output` の4つの引数を持つ要素の並び。1〜30件で、同じ文書を2回含めない） | `records`（`document.output` の `record` の並び。要求の順） |
+| `document.output-bundle` | `nonclinical_write` | `documents`（各要素に `id`・`confirmed_version`・`expected_version`・`expected_digest` が必須。`expected_check` は任意。1〜30件で、同じ文書を2回含めない） | `records`（`document.output` の `record` の並び。要求の順） |
 | `document.provided` | `nonclinical_write` | `id`・`confirmed_version`・`expected_version`・`values` | `record`（提供の記録1件） |
 | `document.provision-reverse` | `nonclinical_write` | `id`（文書でなく、打ち消す提供の記録の番号） | `record`（打ち消しの行） |
 
@@ -236,6 +236,7 @@
 - 文書を開く経路は core に置かない。開いてよい条件は職種ごとに違うので、職種のモジュールが自分の経路で条件を確かめてから `open_draft_tx` を呼ぶ。
 - `document.generate` と `document.suggest` は transaction を自分で区切る（`homecare-document-pipeline.md`）。1つの transaction の中で操作を実行する候補の採用（`suggestion.accept`）は、この経路を対象にした候補を `invalid_fields` で断る。
 - 画面は一括出力の前に各確定版を点検する。指摘がある文書は名前と番号を示し、残りの件数を明示して印刷の確認を求める。全件に指摘があるときは個別の確認を案内し、出力を要求しない。
+- 日別の報告では、点検を読めなかった文書も一括出力から外す。出力する各文書には点検の digest を `expected_check` として渡す。一括出力では回答（`checked`）を受け付けない。点検結果や版が変わったときは、`batch_index` の文書を個別の確認に回し、残りの出力には再度の操作を求める。
 - `document.output-bundle` は全件を1つの transaction で記録する。1件でも版や digest が合わない・範囲の外にある・存在しないときは、全体を拒んで何も記録しない。並びの形が合わない要求（空・31件以上・重複・引数の過不足）は `bad_request` で拒む。画面は応答の各件の版と digest を見たものと照らしてから、まとめて印刷画面に出す。
 - 起動の範囲の外にある文書と提供の記録は、ほかの経路と同じ決まりで拒む（`homecare-module-contract.md` の「起動の範囲と応答」）。
 - 拒否の応答は符号を返し、例外が持つ詳細は返さない。入力エラー（`InvalidFields`）では、合わない項目の名前も返す。一括出力で全件の閲覧範囲を確認した後、版や照合の条件などで拒んだ場合は、該当する文書の順番を1から数えて `batch_index` に返す。`homecare_api.py` の `ERRORS` に無い符号は `bad_request` になる。
