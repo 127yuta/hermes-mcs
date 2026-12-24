@@ -615,19 +615,21 @@ def verify(db, registry, read, values, *, staff_id, allowed, store=None):
     if (patient["version"] != held.patient_version or master.EDITION != held.edition
             or homecare_settings.value(db, registry, SETTING_CODE) != held.institution_code):
         raise Conflict("version_conflict")
-    confirmed = _confirmed(read.get("checks", []))
-    if held.checks - confirmed:
-        raise ContractError("read_unconfirmed")
     lines, row_ids = values.get("lines"), read.get("row_ids")
     excluded = read.get("excluded", [])
-    _rows(held, lines, row_ids, excluded)
+    used = _rows(held, lines, row_ids, excluded)
+    # 外した行と、全行を外した剤の確認は求めない。処方全体の指示は常に残す。
+    active = {"line": set(used), "rp": {held.line_rps[n - 1] for n in used}, "": {0}}
+    required = {key for key in held.checks if key[2] in active[key[1]]}
+    if required - _confirmed(read.get("checks", [])):
+        raise ContractError("read_unconfirmed")
     for index, (line, source) in enumerate(zip(lines, row_ids), 1):
         # 下書きから来た薬は、選んだ時の証跡（selection_digest）で登録の時の品目と照らす。
         if (source is not None and isinstance(line, dict) and line.get("code_system") == "mhlw_medicine"
                 and "selection_digest" not in line):
             raise InvalidFields([f"lines.{index}.selection_digest"])
     remember = _remembered(held, lines, row_ids, read.get("remember", []))
-    terms = {"checks": sorted(list(key) for key in held.checks), "row_ids": row_ids,
+    terms = {"checks": sorted(list(key) for key in required), "row_ids": row_ids,
              "excluded": sorted(excluded), "remember": [[text, code] for text, code, _ in remember],
              "dispensed_on": held.dispensed_on,
              # 同じ確認の内容でも、別の初期値（別のコード・処方）の確認として使い回させない。

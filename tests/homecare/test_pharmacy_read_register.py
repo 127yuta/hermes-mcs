@@ -108,6 +108,18 @@ def test_a_reviewed_read_registers_like_a_manual_entry_and_creates_the_dispensin
     assert homecare_api.error_body(caught.value) == {"error": "scan_expired", "request_key_unused": True}
 
 
+def test_excluding_lines_drops_only_their_checks_and_empty_rps(desk):
+    draft = scanned(desk)
+    values, read = reviewed(desk, draft, remember=())
+    read["checks"] = [c for c in draft["checks"] if c.get("line", 1) == 1 and c.get("rp", 1) == 1]
+    assert len(read["checks"]) < len(draft["checks"])
+    for kind in ("usage", "potency", "issued_on"):
+        unchecked = [c for c in read["checks"] if c["kind"] != kind]
+        with pytest.raises(ValueError, match="read_unconfirmed"):
+            preview(desk, values, {**read, "checks": unchecked})
+    assert register(desk, values, read)["record"]["entry_method"] == "read"
+
+
 def test_the_same_code_cannot_be_registered_twice(desk):
     draft = scanned(desk)
     values, read = reviewed(desk, draft)
