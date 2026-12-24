@@ -107,7 +107,7 @@ def test_every_write_op_carries_a_scope_decision():
     direct = {"building.confirm", "care-plan.create", "count-exception.create", "coverage.create",
               "cooperation/enrollment.save", "cooperation/profile.save", "cooperation/profile.apply-patient",
               "cooperation/case.create", "cooperation/contact.create", "cooperation/incident.create",
-              "prescription.preview"}
+              "prescription.preview", "prep-default.save"}
     reference = {"adopted-drug.add", "adopted-drug.remove", "adopted-drug.preview", "adopted-drug.import",
                  "usage-preset.create", "usage-preset.update", "usage-preset.remove", "usage-preset.restore",
                  "usage-preset.reorder", "usage-preset.preview", "usage-preset.import"}
@@ -126,6 +126,7 @@ def test_direct_patient_writes_are_refused_outside_the_scope(world):
                                                             "lines": [{"drug_name": "合成薬"}]}}),
         ("prescription.create", {"actor": actor, "values": {"patient_id": unlinked, "issued_on": "2026-02-01",
                                                             "lines": [{"drug_name": "合成薬"}]}}),
+        ("prep-default.save", {"actor": actor, "patient": outside}),
         ("coverage.create", {"actor": actor, "values": {"patient_id": outside, "kind": "medical",
                                                         "started_on": "2026-02-01", "confirmed_on": "2026-02-01",
                                                         "confirmed_method": "card"}}),

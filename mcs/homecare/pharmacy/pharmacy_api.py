@@ -13,6 +13,7 @@ import pharmacy_rx_products as rx_products
 import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
 import pharmacy_staff
+import pharmacy_prep
 import pharmacy_supply
 import pharmacy_usage_master as usage_master
 import pharmacy_usage_presets as usage_presets
@@ -427,6 +428,14 @@ def _read_prescription_copy(db, params, ctx):
     return copying.review(db, prescription_id, fmt, position)
 
 
+def _read_prep_defaults(db, params, ctx):
+    return {"items": pharmacy_prep.defaults(db, _id(params.get("patient_id")))}
+
+
+def _write_prep_default(db, body, op, ctx):
+    return {"record": pharmacy_prep.save(db, _id(body.get("patient")), body, actor=ctx.actor)}
+
+
 def _read_prescriptions(db, params, ctx):
     patient_id = _id(params.get("patient"))
     if "id" in params:
@@ -673,6 +682,7 @@ READS = {
     "cooperation/settlement": homecare_registry.read(_read_cooperation_settlement, subject="office"),
     "cooperation/performance": homecare_registry.read(_read_cooperation_performance, subject="office"),
     "cooperation/template": homecare_registry.read(_read_cooperation_template, subject="office"),
+    "prep-defaults": homecare_registry.read(_read_prep_defaults, subject="patient"),
     "prescriptions": homecare_registry.read(_read_prescriptions, subject="patient"),
     "prescription-copy": homecare_registry.read(_read_prescription_copy, subject="patient"),
     "episodes": homecare_registry.read(_read_episodes, subject="patient"),
@@ -1284,6 +1294,7 @@ WRITES = {
     "cooperation/contact.update": homecare_registry.write(_write_cooperation_contact_update, level="nonclinical_write"),
     "cooperation/incident.create": homecare_registry.write(_write_cooperation_incident_create, level="nonclinical_write"),
     "cooperation/incident.update": homecare_registry.write(_write_cooperation_incident_update, level="nonclinical_write"),
+    "prep-default.save": homecare_registry.write(_write_prep_default, level="nonclinical_write"),
     "prescription.create": homecare_registry.write(_write_prescription_create, level="nonclinical_write"),
     "prescription.preview": homecare_registry.write(_write_prescription_preview, actor="none", transactional=False,
                                                     idempotent=True, level="nonclinical_write"),

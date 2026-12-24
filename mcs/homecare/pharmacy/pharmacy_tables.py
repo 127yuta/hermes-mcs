@@ -8,6 +8,7 @@ _COOPERATION_AUDIT = "audited as pharmacy.cooperation.* through the import actor
 _ABBREVIATED_INDEXES = "indexes use an abbreviated table prefix (coop_/rx_lines), predating the <table>_* convention"
 
 TABLES = {
+    "pharmacy_patient_prep_defaults": Table(APPEND_ONLY),
     "pharmacy_prescriptions": Table(MUTABLE_ROOT, audit="audited as pharmacy.prescription.*"),
     "pharmacy_prescription_lines": Table(CHILD, allow=("naming.index",), note=_ABBREVIATED_INDEXES),
     # Rewritten with the lines on every save (#1084); audited inside the prescription's before/after.
@@ -61,6 +62,7 @@ TABLES = {
 # The module's part of the backup inventory: table -> the pharmacy migration that introduced it.
 # homecare_backup_tables explains what listing a table here means.
 BACKUP_TABLES = {
+    "pharmacy_patient_prep_defaults": 31,
     "pharmacy_prescriptions": 1,
     "pharmacy_prescription_lines": 1,
     "pharmacy_prescription_prep_groups": 20,
