@@ -1,0 +1,18 @@
+{
+  "category": "changed",
+  "title": "doctor用の患者コンテキスト作業件数の集計が複数ワーカーで重複しないように変更",
+  "summary": "患者コンテキストの作業件数集計で、保存行の保存時刻（created_at）をもとに鮮度と他ワーカーの保存完了を判定し、クラウドの患者コンテキストワーカーが複数ある場合は index 0 のみが集計するようにします。doctor が表示する age_s や件数の定義は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "patient_context_status.recorded_work_counts_stored_at を追加し、record_status の開始時・再開時に保存時刻から30分以内または他ワーカーの新規保存を検出したら途中経過を捨てて fresh を返すようにした。",
+    "cloud_backlog._context_worker では index 0（または単一実行）だけが record_status を実行するようにした。"
+  ],
+  "refs": [
+    "mcs/patients/patient_context_refresh.py",
+    "mcs/patients/patient_context_status.py",
+    "mcs/extract/llm/extract_llm_resident.py",
+    "mcs/llm/cloud_backlog.py",
+    "docs/specs/patient-context.md"
+  ],
+  "meaning_contract": "unchanged"
+}

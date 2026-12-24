@@ -425,7 +425,8 @@ def _context_role(ledger, *, cloud_worker, cloud_on):
     return "local_takeover"
 
 
-def _background_context_refresh(ledger, initial_state, stop=None, *, cloud_worker=False):
+def _background_context_refresh(ledger, initial_state, stop=None, *, cloud_worker=False,
+                                record_status_enabled=True):
     """Refresh one patient context in its cloud child or a local lane, with shared guards."""
     import llm_slot_schedule
     slot = extract_llm_call_context._SLOT_OVERRIDE
@@ -491,7 +492,8 @@ def _background_context_refresh(ledger, initial_state, stop=None, *, cloud_worke
                     ledger, cfg, deadline=deadline, admit=admit if cloud_enabled else local_admit,
                     **({"local_admit": local_admit} if cloud_enabled else {}),
                     **({"role": role} if role != "any" else {}),
-                    complete=functools.partial(patient_extraction_complete, ledger))
+                    complete=functools.partial(patient_extraction_complete, ledger),
+                    record_status_enabled=record_status_enabled)
             if not cloud_worker:
                 # A lane paces its context passes like the children (a cloud wait or a pass
                 # that found only other-role patients waits a minute); shorter waits keep the
