@@ -1,0 +1,161 @@
+"""Exercise the build timer without Git, network, production records or a real road extract."""
+import contextlib
+import hashlib
+import importlib.util
+from io import BytesIO, StringIO
+import json
+import os
+from pathlib import Path
+import sys
+import tarfile
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+import zipfile
+
+
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts/development/careboard_demo/build.py"
+SPEC = importlib.util.spec_from_file_location("careboard_build", SCRIPT)
+build = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(build)
+
+
+class BuildTiming(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.output = self.root / "site"
+        self.report = self.root / "timings.json"
+        self.args = ["--tag", "v1.2.3", "--output", str(self.output), "--timings", str(self.report)]
+        self.now = 0
+        self.enterContext(patch.object(build, "perf_counter", lambda: self.now))
+        self.enterContext(patch.dict(os.environ))
+        self.enterContext(patch.object(sys, "path", sys.path[:]))
+        self.enterContext(patch.object(build, "HERE", self.root))
+        self.enterContext(patch.object(build.subprocess, "check_output", self.git))
+        self.enterContext(patch.object(build.urllib.request, "build_opener", return_value=SimpleNamespace(open=self.fetch)))
+        self.enterContext(patch.object(build, "runtime_files", return_value=[]))
+        self.enterContext(patch.object(build, "snapshot_for_demo", self.snapshot))
+        self.source = SimpleNamespace(editions=self.editions, download=self.download)
+        page = '<title>ケアボード</title><script src="workspace.js" defer></script><header id="site-header">'.encode()
+        assets = {"": (page,), "workspace.js": (b"scripts",), "workspace.css": (b"style",)}
+        self.enterContext(patch.dict(sys.modules, {
+            "homecare_map_source": self.source, "homecare_map_builder": SimpleNamespace(build=self.map_build),
+            "local_chat_assets": SimpleNamespace(ASSETS=self.root, resident_page=lambda: assets),
+        }))
+        for filename in (*build.ENTRY, "demo.js", "demo.html", "demo.css", "demo.svg", "worker.js", "NOTICE.txt", "mcs-reactions.png"):
+            (self.root / filename).write_bytes(b"stub")
+        (self.root / "kitakyushu.tsv").write_text("role\tlon\tlat\noffice\t130\t33\n")
+        package, timezone = BytesIO(), BytesIO()
+        with tarfile.open(fileobj=package, mode="w") as tar:
+            for name in build.ENGINE_FILES:
+                tar.addfile(tarfile.TarInfo("package/" + name))
+        with zipfile.ZipFile(timezone, "w") as files:
+            files.writestr("tzdata/zoneinfo/Asia/Tokyo", b"synthetic")
+        self.payloads = {"engine": package.getvalue(), "timezone": timezone.getvalue(), "license": b"test"}
+        pins = {name: (name, hashlib.sha256(data).hexdigest()) for name, data in self.payloads.items()}
+        self.enterContext(patch.multiple(build, ENGINE=pins["engine"], TIMEZONE=pins["timezone"], LICENSES=[pins["license"]]))
+
+    def git(self, command, **kwargs):
+        if command[1] == "rev-parse":
+            self.now += 1
+            return {"refs/tags/v1.2.3^{commit}": "b" * 40, "HEAD^{commit}": "a" * 40}[command[-1]]
+        self.assertEqual(command[1], "archive")
+        self.now += 3
+        return self.payloads["engine"]
+
+    def fetch(self, url, timeout):
+        self.now += 2
+        return BytesIO(self.payloads[url])
+
+    def editions(self, *args):
+        self.now += 5
+        return ["kyushu"], "2026-12-01"
+
+    def download(self, *args):
+        self.now += 7
+        return BytesIO(b"roads")
+
+    def map_build(self, path, center, radius, load, progress):
+        self.now += 4
+        for stream in load():
+            self.assertEqual(stream.read(), b"roads")
+        self.now += 6
+        path.write_bytes(b"synthetic roads")
+        return 2, 1
+
+    def snapshot(self, folder):
+        self.now += 11
+        path = folder / "public/ledger-snapshot.db"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"synthetic")
+        return path
+
+    def test_lazy_download_excluded_from_conversion_and_dependency_reads_excluded_from_pack(self):
+        cache = ["--cache", str(self.root / "cache")]
+        build.main(self.args + cache)
+        result = json.loads(self.report.read_text())
+        self.assertEqual(result["status"], "success")
+        self.assertIsNone(result["failed_phase"])
+        self.assertEqual((result["tag"], result["commit"], result["generator_commit"]), ("v1.2.3", "b" * 40, "a" * 40))
+        self.assertEqual(result["seconds"], {"git_archive": 3, "source_editions": 5, "source_download": 7,
+                                            "map_convert": 10, "dependencies": 6, "pack": 11, "other": 2, "total": 44})
+        self.assertEqual(result["pbf_bytes"], 5)
+        self.assertEqual(result["cache"], {"persistent": True, "hits": 0, "misses": 3})
+        second = self.root / "head.json"
+        build.main(["--tag", "HEAD", "--output", str(self.root / "head"), "--timings", str(second)] + cache)
+        head = json.loads(second.read_text())
+        self.assertEqual(head["cache"], {"persistent": True, "hits": 3, "misses": 0})
+        self.assertEqual(head["seconds"]["dependencies"], 0)
+        self.assertEqual(head["commit"], head["generator_commit"])
+
+        plain = self.root / "plain"
+        build.main(["--tag", "v1.2.3", "--output", str(plain)] + cache)
+        self.assertEqual(sorted(p.name for p in plain.iterdir()), sorted(p.name for p in self.output.iterdir()))
+        for name in ("version.json", "index.html", "workspace.js", "worker.js"):
+            self.assertEqual((plain / name).read_bytes(), (self.output / name).read_bytes())
+
+    def test_partial_failure_preserves_the_failed_phase_and_does_not_copy_error_text(self):
+        def fail(*args):
+            self.now += 4
+            raise OSError("private-test-message")
+        self.source.download = fail
+        with self.assertRaises(OSError):
+            build.main(self.args)
+        result = json.loads(self.report.read_text())
+        self.assertEqual((result["status"], result["failed_phase"]), ("failed", "source_download"))
+        self.assertEqual(result["seconds"]["source_download"], 4)
+        self.assertIsNone(result["seconds"]["dependencies"])
+        self.assertIsNone(result["pbf_bytes"])
+        self.assertFalse(result["cache"]["persistent"])
+        self.assertNotIn("private-test-message", self.report.read_text())
+        self.assertFalse(self.output.exists())
+
+    def test_bad_dependency_still_stops_the_build(self):
+        self.payloads["license"] = b"wrong"
+        with self.assertRaisesRegex(ValueError, "unexpected dependency digest"):
+            build.main(self.args)
+        self.assertEqual(json.loads(self.report.read_text())["failed_phase"], "dependencies")
+        self.assertFalse(self.output.exists())
+
+    def test_invalid_input_is_not_copied_to_the_report(self):
+        with self.assertRaisesRegex(ValueError, "stable version tag"):
+            build.main(["--tag", "private-test-input", *self.args[2:]])
+        result = json.loads(self.report.read_text())
+        self.assertEqual(result["status"], "failed")
+        self.assertIsNone(result["tag"])
+        self.assertIsNone(result["commit"])
+        self.assertNotIn("private-test-input", self.report.read_text())
+
+    def test_report_never_overwrites_a_file_or_lands_in_the_site(self):
+        self.report.write_text("keep")
+        with self.assertRaises(FileExistsError):
+            build.main(self.args)
+        self.assertEqual(self.report.read_text(), "keep")
+        with contextlib.redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+            build.main([*self.args[:-1], str(self.output / "report.json")])
+        self.assertFalse(self.output.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,158 @@
+"""Measure an existing static care-board build, without changing its files or its publication policy."""
+import argparse
+import gzip
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+import zipfile
+import zlib
+
+REQUIRED = json.loads(Path(__file__).with_name("artifact_files.json").read_text(encoding="utf-8"))
+MIME_BY_SUFFIX = {Path(name).suffix: mime for name, mime in REQUIRED.items()}
+WARNING_BYTES = 20 * 1024 * 1024
+LIMIT_BYTES = 25 * 1024 * 1024
+MAP_FILE = "kitakyushu.sqlite.gz"
+
+
+def _measure(stream):
+    digest = hashlib.sha256()
+    size = 0
+    while chunk := stream.read(1024 * 1024):
+        size += len(chunk)
+        digest.update(chunk)
+    return size, digest.hexdigest()
+
+
+def _files(site, errors):
+    if site.is_symlink() or not site.is_dir():
+        errors.append("invalid_site")
+        return []
+    rows = []
+    for directory, _, names in site.walk(on_error=lambda _: errors.append("unreadable_directory")):
+        for name in names:
+            path = directory / name
+            relative = path.relative_to(site).as_posix()
+            if path.is_symlink() or not path.is_file():
+                errors.append("not_regular:" + relative)
+                continue
+            try:
+                with path.open("rb") as stream:
+                    size, digest = _measure(stream)
+            except OSError:
+                errors.append("unreadable:" + relative)
+                continue
+            if not size:
+                errors.append("empty:" + relative)
+            status = "too_large" if size > LIMIT_BYTES else "warning" if size >= WARNING_BYTES else "ok"
+            mime = REQUIRED.get(relative) or MIME_BY_SUFFIX.get(path.suffix.lower(), "application/octet-stream")
+            rows.append({"path": relative, "bytes": size, "mime": mime, "sha256": digest, "cloudflare": status})
+    return sorted(rows, key=lambda row: row["path"])
+
+
+def _metadata(stream):
+    # Only small build manifests are JSON. Never copy a payload, a URL or an arbitrary error message to the report.
+    data = stream.read(1024 * 1024 + 1)
+    if len(data) > 1024 * 1024:
+        raise ValueError("metadata_size")
+    manifest = json.loads(data)
+    if not isinstance(manifest, dict):
+        raise ValueError("metadata_shape")
+    return manifest
+
+
+def _version(path):
+    with path.open("rb") as stream:
+        version = _metadata(stream)
+    tag, commit = version.get("tag"), version.get("commit")
+    if not isinstance(tag, str) or not re.fullmatch(r"HEAD|v[0-9]+\.[0-9]+\.[0-9]+", tag):
+        raise ValueError("tag")
+    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError("commit")
+    return version
+
+
+def _archive(path, size):
+    with zipfile.ZipFile(path) as archive:
+        entries = archive.infolist()
+        if (not any(entry.file_size for entry in entries) or len(set(archive.namelist())) != len(entries)
+                or any(entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED) for entry in entries)
+                or archive.testzip() is not None):
+            raise ValueError("zip_integrity")
+        if path.name != "office.zip":
+            return None, None
+        for required in ("browser.py", "scenarios.py", "kitakyushu.tsv", "fictional.db"):
+            if not archive.getinfo(required).file_size:
+                raise ValueError("empty_entry")
+        with archive.open("map.json") as stream:
+            region = _metadata(stream)
+        return {"compressed_bytes": size, "expanded_bytes": sum(entry.file_size for entry in entries),
+                "entries": len(entries)}, region
+
+
+def inspect_artifact(site: Path) -> dict:
+    """Return a path-independent inventory. An oversized asset affects Cloudflare eligibility only."""
+    site = Path(site)
+    errors = []
+    files = _files(site, errors)
+    sizes = {row["path"]: row["bytes"] for row in files}
+    errors.extend("missing:" + name for name in REQUIRED.keys() - sizes.keys())
+    version = {}
+    office = embedded = region = None
+    for name in ("version.json", "office.zip", "python_stdlib.zip", MAP_FILE):
+        if not sizes.get(name):
+            continue
+        try:
+            if name == "version.json":
+                version = _version(site / name)
+            elif name == MAP_FILE:
+                with gzip.open(site / name, "rb") as stream:
+                    size, digest = _measure(stream)
+                if not size:
+                    raise ValueError("empty_map")
+                region = {"compressed_bytes": sizes[name], "expanded_bytes": size, "sha256": digest}
+            else:
+                archive, manifest = _archive(site / name, sizes[name])
+                if name == "office.zip":
+                    office, embedded = archive, manifest
+        except (OSError, ValueError, KeyError, EOFError, RuntimeError, zipfile.BadZipFile, zlib.error):
+            errors.append("invalid:" + name)
+    if version and embedded is not None and version.get("map") != embedded:
+        errors.append("map_manifest_mismatch")
+    if region and embedded is not None and (embedded.get("bytes") != region["expanded_bytes"]
+                                            or embedded.get("digest") != region["sha256"]):
+        errors.append("map_content_mismatch")
+    largest = max(sizes, key=sizes.get, default=None)
+    warnings = [row["path"] for row in files if row["cloudflare"] == "warning"]
+    oversized = [row["path"] for row in files if row["cloudflare"] == "too_large"]
+    return {
+        "schema": 1, "tag": version.get("tag"), "commit": version.get("commit"),
+        "valid": not errors, "errors": sorted(errors), "files": files, "total_bytes": sum(sizes.values()),
+        "largest_file": {"path": largest, "bytes": sizes[largest]} if largest else None,
+        "unlisted_files": sorted(sizes.keys() - REQUIRED.keys()), "office": office, "map": region,
+        "cloudflare": {"eligible": not errors and not oversized, "warning_bytes": WARNING_BYTES,
+                       "limit_bytes": LIMIT_BYTES, "warning_files": warnings, "oversized_files": oversized},
+    }
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("site", type=Path)
+    parser.add_argument("--output", type=Path, required=True, help="New JSON report outside the site")
+    args = parser.parse_args(argv)
+    try:
+        if args.output.resolve().is_relative_to(args.site.resolve()):
+            parser.error("report must be outside the site")
+        report = inspect_artifact(args.site)
+        with args.output.open("x", encoding="utf-8") as output:
+            json.dump(report, output, indent=2)
+            output.write("\n")
+    except OSError:
+        print("Cannot inspect site or create a new report.", file=sys.stderr)
+        return 2
+    return 0 if report["valid"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

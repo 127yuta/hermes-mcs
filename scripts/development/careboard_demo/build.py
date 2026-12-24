@@ -1,6 +1,7 @@
 """Build one static, self-contained care-board demo from the tracked files of a release."""
 import argparse
 import ast
+from contextlib import contextmanager
 import csv
 import gzip
 import hashlib
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from time import perf_counter
 import urllib.request
 import zipfile
 
@@ -37,15 +39,56 @@ RESOURCES = ("resources/rx-usage/usage.tsv", "resources/rx-products/exclusions.j
 ENTRY = ("browser.py", "scenarios.py")
 
 
+class Timings:
+    """Time only the innermost active phase, including the map reader's lazy download."""
+
+    def __init__(self, args):
+        self.seconds = dict.fromkeys(("git_archive", "source_editions", "source_download",
+                                      "dependencies", "map_convert", "pack", "other"))
+        self.cache = {"persistent": args.cache is not None, "hits": 0, "misses": 0}
+        self.tag = None
+        self.commit = self.generator_commit = self.failed_phase = self.pbf_bytes = None
+        self.active = "other"
+        self.started = self.last = perf_counter()
+
+    def switch(self, phase):
+        now = perf_counter()
+        self.seconds[self.active] = (self.seconds[self.active] or 0) + (now - self.last)
+        self.active, self.last = phase, now
+
+    def report(self):
+        self.switch("other")
+        return {"schema": 1, "tag": self.tag, "commit": self.commit, "generator_commit": self.generator_commit,
+                "status": "failed" if self.failed_phase else "success", "failed_phase": self.failed_phase,
+                "cache": self.cache, "pbf_bytes": self.pbf_bytes, "seconds": {**self.seconds, "total": self.last - self.started}}
+
+
+@contextmanager
+def measure(timing, phase):
+    if timing is None:
+        yield
+        return
+    previous = timing.active
+    timing.switch(phase)
+    try:
+        yield
+    except BaseException:
+        timing.failed_phase = timing.failed_phase or phase
+        raise
+    finally:
+        timing.switch(previous)
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
 
 
-def dependency(pin, cache):
+def dependency(pin, cache, timing=None):
     url, digest = pin
     path = cache / digest
-    if path.exists():
+    cached = path.exists()
+    if cached:
         raw = path.read_bytes()
     else:
         client = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
@@ -53,21 +96,28 @@ def dependency(pin, cache):
             raw = response.read(12 * 1024 * 1024)
     if hashlib.sha256(raw).hexdigest() != digest:
         raise ValueError(f"unexpected dependency digest: {url}")
+    if timing:
+        timing.cache["hits" if cached else "misses"] += 1
     if not path.exists():
         path.write_bytes(raw)
     return BytesIO(raw)
 
 
-def release(root, tag):
+def release(root, tag, timing=None):
     """Only material from the pinned tree, never an installed checkout or private input."""
     if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+|HEAD", tag):
         raise ValueError("expected a stable version tag or HEAD for a local compatibility check")
+    if timing:
+        timing.tag = tag
     ref = "HEAD" if tag == "HEAD" else "refs/tags/" + tag
     sha = subprocess.check_output(["git", "rev-parse", "--verify", ref + "^{commit}"], cwd=REPO, text=True).strip()
-    tar = subprocess.check_output(["git", "archive", "--format=tar", sha, "--",
-                                   "mcs", "adapters/common", SEED, *RESOURCES], cwd=REPO)
-    with tarfile.open(fileobj=BytesIO(tar)) as archive:
-        archive.extractall(root, filter="data")
+    if timing:
+        timing.commit = sha
+    with measure(timing, "git_archive"):
+        tar = subprocess.check_output(["git", "archive", "--format=tar", sha, "--",
+                                       "mcs", "adapters/common", SEED, *RESOURCES], cwd=REPO)
+        with tarfile.open(fileobj=BytesIO(tar)) as archive:
+            archive.extractall(root, filter="data")
     return sha
 
 
@@ -134,7 +184,7 @@ def snapshot_for_demo(folder):
         ledger.close()
 
 
-def map_assets(root, output):
+def map_assets(root, output, timing=None):
     """Build a public Kyushu extract once per release, outside the browser."""
     import homecare_map_builder as builder
     import homecare_map_source as source
@@ -148,13 +198,20 @@ def map_assets(root, output):
         if stage == "verifying" or stage == "downloading" and done == size:
             print("Kitakyushu map:", stage, size, flush=True)
 
-    regions, edition = source.editions(center, radius, progress)
-    if "kyushu" not in regions:
-        raise ValueError("the office must be in the Kyushu extract")
+    with measure(timing, "source_editions"):
+        regions, edition = source.editions(center, radius, progress)
+        if "kyushu" not in regions:
+            raise ValueError("the office must be in the Kyushu extract")
 
     def load():
         # All demo sites are in Kitakyushu. The other shore of the strait is outside the demo.
-        with source.download("kyushu", edition, root, progress) as stream:
+        with measure(timing, "source_download"):
+            downloaded = source.download("kyushu", edition, root, progress)
+        with downloaded as stream:
+            if timing:
+                position = stream.tell()
+                timing.pbf_bytes = stream.seek(0, os.SEEK_END)
+                stream.seek(position)
             yield stream
 
     path = root / "kitakyushu.sqlite"
@@ -170,7 +227,7 @@ def map_assets(root, output):
             "bytes": path.stat().st_size, "lines": lines, "arcs": arcs}
 
 
-def pack(root, output, cache):
+def pack(root, output, cache, timing=None):
     """Prepare synthetic data with the native publisher. Never give it an installed root."""
     private = root / "empty"
     private.mkdir(mode=0o700)
@@ -181,11 +238,16 @@ def pack(root, output, cache):
         raise RuntimeError("the synthetic snapshot could not be published")
     import local_chat_assets
 
-    region = map_assets(root, output)
-    with tarfile.open(fileobj=dependency(ENGINE, cache)) as archive:
+    def fetch(pin):
+        with measure(timing, "dependencies"):
+            return dependency(pin, cache, timing)
+
+    with measure(timing, "map_convert"):
+        region = map_assets(root, output, timing)
+    with tarfile.open(fileobj=fetch(ENGINE)) as archive:
         for name in ENGINE_FILES:
             (output / name).write_bytes(archive.extractfile("package/" + name).read())
-    notices = [(HERE / "NOTICE.txt").read_bytes(), *(dependency(pin, cache).read() for pin in LICENSES)]
+    notices = [(HERE / "NOTICE.txt").read_bytes(), *(fetch(pin).read() for pin in LICENSES)]
     (output / "NOTICE.txt").write_bytes(b"\n\n".join(notices))
     with zipfile.ZipFile(output / "office.zip", "w", compression=zipfile.ZIP_DEFLATED, compresslevel=7) as bundle:
         for path in sorted(runtime_files(root)):
@@ -194,7 +256,7 @@ def pack(root, output, cache):
             bundle.write(HERE / name, name)
         bundle.write(snapshot, "fictional.db")
         bundle.writestr("map.json", json.dumps(region))
-        with zipfile.ZipFile(dependency(TIMEZONE, cache)) as tz:
+        with zipfile.ZipFile(fetch(TIMEZONE)) as tz:
             for name in tz.namelist():
                 if name in ("tzdata/__init__.py", "tzdata/zoneinfo/__init__.py", "tzdata/zoneinfo/Asia/__init__.py",
                             "tzdata/zoneinfo/Asia/Tokyo") or "/licenses/" in name:
@@ -231,27 +293,48 @@ def render(page, output, version):
     (output / "index.html").write_text(page, encoding="utf-8")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--tag", required=True)
-    parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--cache", type=Path)
-    args = parser.parse_args()
-    output = args.output.resolve()
-    if output.exists():
-        parser.error("use a new output directory")
+def build(args, output, timing=None):
     with tempfile.TemporaryDirectory(prefix="careboard-") as private:
         root = Path(private).resolve()
         cache = args.cache or root / "cache"
         cache.mkdir(parents=True, exist_ok=True)
-        sha = release(root, args.tag)
+        sha = release(root, args.tag, timing)
         stage = root / "site"
         stage.mkdir()
-        page, region = pack(root, stage, cache)
-        render(page, stage, args.tag)
-        manifest = {"tag": args.tag, "commit": sha, "map": region}
-        (stage / "version.json").write_text(json.dumps(manifest) + "\n")
-        shutil.copytree(stage, output)
+        with measure(timing, "pack"):
+            page, region = pack(root, stage, cache, timing)
+            render(page, stage, args.tag)
+            manifest = {"tag": args.tag, "commit": sha, "map": region}
+            (stage / "version.json").write_text(json.dumps(manifest) + "\n")
+            shutil.copytree(stage, output)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--tag", required=True)
+    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--cache", type=Path)
+    parser.add_argument("--timings", type=Path, help="write build measurements to a new JSON file outside the site")
+    args = parser.parse_args(argv)
+    output = args.output.resolve()
+    if output.exists():
+        parser.error("use a new output directory")
+    if not args.timings:
+        return build(args, output)
+    if args.timings.resolve().is_relative_to(output):
+        parser.error("keep --timings outside the output directory")
+    with args.timings.open("x", encoding="utf-8") as report:
+        timing = Timings(args)
+        try:
+            timing.generator_commit = subprocess.check_output(
+                ["git", "rev-parse", "--verify", "HEAD^{commit}"], cwd=REPO, text=True).strip()
+            build(args, output, timing)
+        except BaseException:
+            timing.failed_phase = timing.failed_phase or "other"
+            raise
+        finally:
+            json.dump(timing.report(), report)
+            report.write("\n")
 
 
 if __name__ == "__main__":
