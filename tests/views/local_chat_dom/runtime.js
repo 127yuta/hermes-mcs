@@ -11,6 +11,7 @@ function reconnect(node) {
   node.isConnected = connectByParent ? Boolean(node.parentNode?.isConnected) : true;
   for (const child of node.children || []) reconnect(child);
 }
+const dataKey = name => name.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
 class Element {
   constructor(tag) {this.tagName = tag; this.children = []; this.className = ""; this.textContent = ""; this.hidden = false; this.value = ""; this.scrollTop = 0; this.scrollHeight = 0; this.dataset = {}; this.style = {}; this.isConnected = !connectByParent; const names = new Set(); this.classList = {add: name => names.add(name), remove: name => names.delete(name), toggle: (name, on) => on ? names.add(name) : names.delete(name), contains: name => names.has(name)};}
   append(...nodes) {for (let node of nodes) {if (typeof node === "string") {const text = new Element("#text"); text.textContent = node; node = text;} if (node.tagName === "fragment") this.append(...node.children); else {if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(x => x !== node); node.parentNode = this; reconnect(node); this.children.push(node);}}}
@@ -39,9 +40,10 @@ class Element {
   get parentElement() {return this.parentNode || null;}
   get id() {return this._id ?? "";}
   set id(value) {this._id = value; nodes.set(value, this);}
-  setAttribute(name, value) {this[name] = value;}
-  getAttribute(name) {return this[name] ?? null;}
-  removeAttribute(name) {delete this[name];}
+  // A data-* attribute and dataset are one value, as in a browser.
+  setAttribute(name, value) {this[name] = value; if (name.startsWith("data-")) this.dataset[dataKey(name)] = String(value);}
+  getAttribute(name) {return name.startsWith("data-") ? this.dataset[dataKey(name)] ?? null : this[name] ?? null;}
+  removeAttribute(name) {delete this[name]; if (name.startsWith("data-")) delete this.dataset[dataKey(name)];}
   removeEventListener(type, handler) {
     const handlers = this.handlers?.[type];
     if (handlers?.delete(handler) && !handlers.size) delete this.listeners[type];
@@ -69,6 +71,13 @@ class Element {
       const key = attr[2].replace(/-([a-z])/g, (_, c) => c.toUpperCase());
       if (this.dataset?.[key] !== attr[3]) return false;
       selector = attr[1];
+      if (!selector) return true;
+    }
+    // Only aria-* presence ([aria-expanded]): other presence selectors ([hidden], [inert]) keep their old answer.
+    const aria = selector.match(/^(.*?)\[(aria-[a-z]+)\]$/);
+    if (aria) {
+      if (this.getAttribute(aria[2]) == null) return false;
+      selector = aria[1];
       if (!selector) return true;
     }
     return selector === this.tagName || (selector.startsWith(".") && this.className.split(" ").includes(selector.slice(1))) || (selector.startsWith('[name="') && this.name === selector.slice(7, -2));}

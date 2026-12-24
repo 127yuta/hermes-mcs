@@ -1,12 +1,14 @@
 "use strict";
 // The visit report (pharmacy.visit_report): the records it cites and what its first version cannot make.
 // Its opener (open) is registered with the form switch, so the old 「報告を作る」 and the new entry never show together.
-// A cited visit record or prescription opens the patient's own screen for it.
+// A cited visit record or prescription opens that very row in the patient's register, as a search hit does.
 documentKinds["pharmacy.visit_report"] = {
   evidence: {"pharmacy.visit_day": {label: "訪問"},
-    "pharmacy.visit_record": {label: "訪問記録", open: (row, record) => setScreen("pharmacy.episode", {patient: record.patient_id})},
+    "pharmacy.visit_record": {label: "訪問記録", open: (row, record) =>
+      openRegisterSearchHit({source: "records", patient_id: record.patient_id, record_id: row}, "records")},
     "pharmacy.coverage": {label: "保険の別"},
-    "pharmacy.prescription": {label: "処方", open: (row, record) => pharmacyPatientOpen(record.patient_id, "prescriptions")()}},
+    "pharmacy.prescription": {label: "処方", open: (row, record) =>
+      openRegisterSearchHit({source: "prescriptions", patient_id: record.patient_id, prescription_id: row}, "prescriptions")}},
   note: "医師あては主治医だけに作れます。主治医以外の医師・歯科医師あての報告書は、最初の版では作れません。",
 };
 // Build the local preview as text. Reuse the print tray, so the current page and patient list stay off paper.

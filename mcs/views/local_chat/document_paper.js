@@ -44,11 +44,21 @@ function documentRecipientText(recipient) {
   const contact = [recipient.contact, recipient.contact_role].filter(Boolean).join("・");
   return `${recipient.organization}${contact ? `（${contact}）` : ""}`;
 }
+// A form that holds its own title (the visit report's title follows the insurance) names the paper with that value,
+// which a confirmed version keeps as it was confirmed; that item is then not repeated as a row. Other kinds are named
+// by their kind as the office calls it now.
+const DOCUMENT_TITLE_ITEM = "title";
+function documentPaperTitle(record) {
+  const own = (record.form || []).some(entry => entry.item === DOCUMENT_TITLE_ITEM) && record.values?.[DOCUMENT_TITLE_ITEM];
+  return typeof own === "string" && own.trim() ? own.trim() : documentTitle(record);
+}
 // Rows in the form's order, with a heading row wherever the group changes.
 function documentRows(record) {
   const rows = [];
   let group = "";
+  const titled = documentPaperTitle(record) !== documentTitle(record);
   for (const entry of record.form || []) {
+    if (titled && entry.item === DOCUMENT_TITLE_ITEM) continue;
     if (entry.group && entry.group !== group) rows.push({group: entry.group});
     group = entry.group;
     rows.push([documentLabel(entry), documentValueText(entry, record.values?.[entry.item])]);
@@ -57,12 +67,32 @@ function documentRows(record) {
 }
 // The paper of a document read through api/hc/document or document-version: only what the answer itself carries.
 // `stage` replaces the stage text, as the confirm review does for the content about to be confirmed.
+// The office that issues the paper (header.office: name, address, phone, fax) heads the first page, and the person who
+// drew it up (header.drafter: name and role) closes it. Either is printed only when the heading carries it.
+const documentText = value => typeof value === "string" ? value.trim() : "";
+function documentOffice(office) {
+  if (!office || typeof office !== "object") return null;
+  const contact = [["電話", office.phone], ["FAX", office.fax]].filter(([, value]) => documentText(value))
+    .map(([label, value]) => `${label}　${documentText(value)}`).join("　");
+  const lines = [documentText(office.name), documentText(office.address), contact].filter(Boolean);
+  return lines.length ? el("div", null, "paper-office", lines.map(line => el("p", line))) : null;
+}
+function documentDrafter(drafter) {
+  const name = typeof drafter === "string" ? documentText(drafter) : documentText(drafter?.name);
+  if (!name) return null;
+  const role = typeof drafter === "object" ? documentText(drafter.role) : "";
+  return el("p", `作成　${role ? `${role}　` : ""}${name}`, "paper-drafter");
+}
 function documentPaper(record, {stage = null} = {}) {
-  const title = documentTitle(record), patient = record.header?.patient?.name || "";
+  const title = documentPaperTitle(record), patient = record.header?.patient?.name || "";
   const recipient = record.header?.recipient, final = documentFinal(record);
   const head = [{text: `${patient}　文書 ${record.document_id}・${stage || documentStage(record)}`,
     className: final || stage ? "" : "draft-label"}];
   if (recipient) head.push({text: `宛先　${documentRecipientText(recipient)}`});
-  return carePaper({title, head, rows: documentRows(record), watermark: final || stage ? "" : "下書き",
+  const paper = carePaper({title, head, rows: documentRows(record), watermark: final || stage ? "" : "下書き",
     className: "care-paper"});
+  const office = documentOffice(record.header?.office), drafter = documentDrafter(record.header?.drafter);
+  if (office) paper.children[0].after(office);
+  if (drafter) paper.querySelector("table").after(drafter);
+  return paper;
 }

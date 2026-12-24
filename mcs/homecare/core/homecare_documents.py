@@ -404,11 +404,12 @@ def get(db, registry, document_id, *, allowed=None, today=None):
 
 
 def of_patient(db, patient_id, *, allowed=None):
-    """患者の文書の一覧（新しい順）。値と根拠は1件を開いたときに読む。"""
+    """患者の文書の一覧（新しい順）。値と根拠は1件を開いたときに読む。訪問の文書は、一覧で見分けられるよう訪問日も返す。"""
     links.require_patient_scope(db, patient_id, allowed)
     # 確定した文書の束縛は、文書の行でなく最新の確定版が持つ。
-    return [_summary(found, bool(found["generated"])) for found in db.execute(
-        "SELECT d.*,COALESCE(d.binding_json,v.binding_json) IS NOT NULL AS generated FROM documents d "
+    return [{**_summary(found, bool(found["generated"])), "visit_date": found["visit_date"]} for found in db.execute(
+        "SELECT d.*,COALESCE(d.binding_json,v.binding_json) IS NOT NULL AS generated,vi.visit_date FROM documents d "
         "LEFT JOIN document_versions v ON d.status='confirmed' AND v.document_id=d.document_id "
-        "AND v.confirmed_version=d.confirmed_version WHERE d.patient_id=? "
+        "AND v.confirmed_version=d.confirmed_version "
+        "LEFT JOIN visits vi ON vi.visit_id=d.visit_id AND vi.patient_id=d.patient_id WHERE d.patient_id=? "
         "ORDER BY d.created_at DESC,d.document_id DESC", (patient_id,))]

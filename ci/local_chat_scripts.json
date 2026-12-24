@@ -3154,6 +3154,7 @@
     "WARNING_TEXT",
     "WEEKDAYS",
     "WEEKDAY_LABELS",
+    "WRITE_GUARD_MOVED",
     "accountDisplayName",
     "adder",
     "age",
@@ -3278,6 +3279,7 @@
     "patientRef",
     "patientScopeDenied",
     "patientTabs",
+    "patientWriteGuard",
     "pendingBadges",
     "personText",
     "pickList",
@@ -3694,15 +3696,20 @@
   {
    "name": "document_paper.js",
    "provides": [
+    "DOCUMENT_TITLE_ITEM",
     "carePaper",
     "documentBlank",
+    "documentDrafter",
     "documentFinal",
     "documentIsVersion",
     "documentLabel",
+    "documentOffice",
     "documentPaper",
+    "documentPaperTitle",
     "documentRecipientText",
     "documentRows",
     "documentStage",
+    "documentText",
     "documentTitle",
     "documentValueText"
    ],
@@ -3753,6 +3760,7 @@
      "compareBeforeSaving",
      "formProblems",
      "guardForm",
+     "hasEditors",
      "leaveEditors",
      "preserveEditors",
      "recordControlId"
@@ -3788,6 +3796,7 @@
    "provides": [
     "DOCUMENT_CHANGED",
     "DOCUMENT_PRINT_NOTE",
+    "DOCUMENT_VERSION_MOVED",
     "documentBundlePrint",
     "documentDelivery",
     "documentFacts",
@@ -3818,6 +3827,7 @@
     "homecare.js": [
      "hc",
      "longDay",
+     "patientWriteGuard",
      "recordActions",
      "showPrintPreview",
      "siteToday"
@@ -3825,8 +3835,8 @@
     "document_paper.js": [
      "documentIsVersion",
      "documentPaper",
-     "documentRecipientText",
-     "documentTitle"
+     "documentPaperTitle",
+     "documentRecipientText"
     ],
     "document_editor.js": [
      "documentProblem"
@@ -3840,6 +3850,7 @@
     "documentMakers",
     "documentOpener",
     "documentRowRecipient",
+    "documentRowTarget",
     "documentRowText",
     "documentsEnabled",
     "patientDocuments",
@@ -3863,7 +3874,8 @@
     ],
     "homecare.js": [
      "adder",
-     "hc"
+     "hc",
+     "longDay"
     ],
     "document_paper.js": [
      "documentStage",
@@ -4735,15 +4747,20 @@
   {
    "name": "pharmacy_chart_copy.js",
    "provides": [
-    "CHART_COPY_CHANGED",
+    "CHART_COPY_CORRECTED",
+    "CHART_COPY_RECOPY",
+    "CHART_COPY_RENAMED",
     "CHART_COPY_STALE",
     "chartCopyCurrent",
     "chartCopyMarkText",
+    "chartCopyPairs",
+    "chartCopyReview",
     "pharmacyChartCopy"
    ],
    "needs": {
     "ui_kit.js": [
      "el",
+     "kv",
      "postTime",
      "readProblem"
     ],
@@ -4756,13 +4773,10 @@
     "homecare.js": [
      "copyOrSelect",
      "hc",
+     "patientWriteGuard",
      "recordActions",
      "refreshAfterWrite",
      "showNotice"
-    ],
-    "pharmacy_records.js": [
-     "pharmacyRecordContents",
-     "recordOverview"
     ]
    },
    "needs_at_load": {}
@@ -4863,7 +4877,6 @@
     ],
     "homecare.js": [
      "recordActions",
-     "setScreen",
      "showNotice",
      "showPrintPreview"
     ],
@@ -4876,8 +4889,8 @@
     "pharmacy_editor.js": [
      "rxPatient"
     ],
-    "pharmacy.js": [
-     "pharmacyPatientOpen"
+    "search_all.js": [
+     "openRegisterSearchHit"
     ]
    },
    "needs_at_load": {

@@ -18,7 +18,7 @@ const documentPrinted = (version, printed) => documentVersionOf(version, printed
   Number.isSafeInteger(printed.output_id);
 function documentFacts(record, number = record.confirmed_version) {
   const recipient = record.header?.recipient;
-  return [["患者", record.header?.patient?.name || `患者ID ${record.patient_id}`], ["文書", documentTitle(record)],
+  return [["患者", record.header?.patient?.name || `患者ID ${record.patient_id}`], ["文書", documentPaperTitle(record)],
     ...(recipient ? [["宛先", documentRecipientText(recipient)]] : []), ["版", `確定 第${number}版`]];
 }
 const outputBody = version => ({id: version.document_id, confirmed_version: version.confirmed_version,
@@ -37,8 +37,8 @@ function documentPrint(record, {load, read = params => api("hc/document-version"
         description: DOCUMENT_PRINT_NOTE, accept: "記録して印刷画面へ"},
       progress: "出力を記録しています…", failure: documentProblem, staleNotice: DOCUMENT_CHANGED,
       verify: ({record: printed}) => documentPrinted(version, printed),
-      onResult: ({record: printed}) => {showPrintPreview(documentTitle(printed), print, documentPaper(printed));}};
-  });
+      onResult: ({record: printed}) => {showPrintPreview(documentPaperTitle(printed), print, documentPaper(printed));}};
+  }, {guard: patientWriteGuard(record.patient_id)});
   action.controls.append(print, el("p", DOCUMENT_PRINT_NOTE, "hc-quiet"));
   return action.box;
 }
@@ -55,7 +55,7 @@ function documentBundlePrint(rows, {load, read = api}) {
     const patient = versions[0].header?.patient?.name || `患者ID ${versions[0].patient_id}`;
     return {op: "document.output-bundle", body: {documents: versions.map(outputBody)},
       review: {title: `${versions.length}件をまとめて印刷しますか`, fields: [["患者", patient], ...versions.map(version => [
-        documentTitle(version), [documentRecipientText(version.header?.recipient), `確定 第${version.confirmed_version}版`,
+        documentPaperTitle(version), [documentRecipientText(version.header?.recipient), `確定 第${version.confirmed_version}版`,
           `文書 ${version.document_id}`].filter(Boolean).join(" ・ ")])],
       description: DOCUMENT_PRINT_NOTE + "文書ごとに新しいページから印刷します。", accept: "記録して印刷画面へ"},
       progress: "出力を記録しています…", failure: documentProblem, staleNotice: DOCUMENT_CHANGED,
@@ -64,42 +64,56 @@ function documentBundlePrint(rows, {load, read = api}) {
       onResult: ({records}) => {
         showPrintPreview(`文書 ${records.length}件`, print, ...records.map(printed => documentPaper(printed)));
       }};
-  });
+  }, {guard: patientWriteGuard(rows[0].patient_id)});
   action.controls.append(print);
   return action.box;
 }
 
 // The provisions of one document: each with its method, day and version; a wrong one is reversed, never edited.
-// Method names and the note limit come with the list, so the screen keeps no table of its own.
+// Method names and the note limit come with the list, so the screen keeps no table of its own. The form records
+// against the latest confirmed version (api/hc/document-version): its heading, not the draft being corrected, names
+// the recipient that was handed the paper. The form is made once and keeps its input while the list reads again.
 function documentProvisions(record, {read = api} = {}) {
-  const box = el("section", null, "document-provisions", {"aria-label": "提供の記録"}, el("h5", "提供の記録"));
-  const body = el("div");
-  box.append(body);
+  const list = el("div", null, "document-provision-items", {tabIndex: -1});
+  const holder = el("div");
+  const box = el("section", null, "document-provisions", {"aria-label": "提供の記録"}, el("h5", "提供の記録"), list, holder);
   const owner = {generation: 0}, reads = sectionRuntime(owner, "generation");
-  async function refresh() {
+  let form = null;
+  const readVersion = async () => {
+    const {record: version} = await read("hc/document-version", {id: record.document_id});
+    if (!documentVersionOf(record, version) || version.current !== true) throw new Error("確定版を照合できませんでした。");
+    return version;
+  };
+  async function refresh({focus = false} = {}) {
     const {current} = reads.begin(() => box.isConnected && hc.patient === record.patient_id);
-    body.replaceChildren(el("p", "提供の記録を読み込んでいます…", "hc-quiet", {role: "status"}));
-    let data;
+    if (!form) list.replaceChildren(el("p", "提供の記録を読み込んでいます…", "hc-quiet", {role: "status"}));
+    let data, version;
     try {
-      data = await read("hc/document-provisions", {id: record.document_id});
+      [data, version] = await Promise.all([read("hc/document-provisions", {id: record.document_id}), readVersion()]);
       if (!current()) return;
       if (!Array.isArray(data?.provisions) || !data.methods || typeof data.methods !== "object" ||
           data.provisions.some(row => row.document_id !== record.document_id)) {
         throw new Error("提供の記録を照合できませんでした。");
       }
     } catch (error) {
-      if (current()) body.replaceChildren(readProblem("提供の記録を読み込めませんでした。", error, () => refresh()));
+      if (current()) list.replaceChildren(readProblem("提供の記録を読み込めませんでした。", error, () => refresh()));
       return;
     }
-    const form = record.header?.recipient ? documentProvisionForm(record, data, refresh) :
-      el("p", "宛先の無い文書は、提供の記録を残せません。", "hc-quiet");
-    const list = el("ul", null, "document-provision-list", data.provisions.map(row => documentProvisionRow(row, data, box, refresh)));
-    body.replaceChildren(data.provisions.length ? list : el("p", "提供の記録はまだありません。", "hc-quiet"), form);
+    const rows = data.provisions.map(row => documentProvisionRow(row, data, box, () => refresh({focus: true}), record.patient_id));
+    list.replaceChildren(rows.length ? el("ul", null, "document-provision-list", rows) : el("p", "提供の記録はまだありません。", "hc-quiet"));
+    if (!version.header?.recipient) {
+      form = null;
+      holder.replaceChildren(el("p", "宛先の無い文書は、提供の記録を残せません。", "hc-quiet"));
+    } else if (!form) {
+      form = documentProvisionForm(record, version, data, {readVersion, refresh});
+      holder.replaceChildren(form);
+    } else form.retarget(version, {tell: true});
+    if (focus) list.focus();
   }
   refresh();
   return box;
 }
-function documentProvisionRow(row, data, owner, refresh) {
+function documentProvisionRow(row, data, owner, refresh, patientId) {
   const method = data.methods[row.method] || row.method;
   const label = `${longDay(row.provided_on)} ・ ${method} ・ 確定 第${row.confirmed_version}版`;
   const item = el("li", null, "document-provision", {"data-provision-id": String(row.provision_id)},
@@ -120,29 +134,59 @@ function documentProvisionRow(row, data, owner, refresh) {
         review: {title: "この提供の記録を打ち消しますか", fields: [["渡した日", longDay(row.provided_on)], ["方法", method],
           ["版", `確定 第${row.confirmed_version}版`], ["記録番号", String(row.provision_id)]],
         description: "元の記録を残して、打ち消しの記録を足します。", accept: "記録を打ち消す"},
-        saved: "提供の記録を打ち消しました。"});
+        saved: "提供の記録を打ち消しました。"}, {guard: patientWriteGuard(patientId)});
     };
     task.controls.append(undo);
     item.append(task.box);
   }
   return item;
 }
-function documentProvisionForm(record, data, refresh) {
+const DOCUMENT_VERSION_MOVED = "文書の確定版が変わりました。表示した版と宛先を確かめてから、もう一度「記録内容を確認」を押してください。" +
+  "入力はそのまま残しています。";
+function documentProvisionForm(record, version, data, {readVersion, refresh}) {
   const root = el("details", null, "document-provision-sheet", el("summary", "提供したことを記録"));
   const form = el("form", null, "document-provision-form", {noValidate: true});
   const issues = formProblems(form);
-  const action = recordActions("提供の記録", refresh);
+  let target = version;
+  const about = el("p", "", "hc-quiet");
+  const describe = () => {
+    const recipient = target.header?.recipient;
+    about.textContent = `確定 第${target.confirmed_version}版（宛先　${documentRecipientText(recipient)}）を実際に渡した方法と日付を選びます。` +
+      "この操作で送信は行わず、相手に届いたかどうかも記録しません。";
+  };
+  // Another confirmed version becomes the target and is told; the input stays as typed. A draft saved while the
+  // document is being corrected moves only the document's version, which is taken over silently.
+  const retarget = (next, {tell = false} = {}) => {
+    const moved = next.confirmed_version !== target.confirmed_version || next.digest !== target.digest;
+    target = next;
+    describe();
+    if (moved && tell) action.message.textContent = DOCUMENT_VERSION_MOVED;
+    return moved;
+  };
+  // After a save, and from 「画面を読み直す」 after a refusal: the confirmed version is read again and the controls come back.
+  const action = recordActions("提供の記録", async () => {
+    retarget(await readVersion(), {tell: true});
+    action.controls.disabled = false;
+    await refresh();
+  });
   const method = el("select", null, "", {name: "method"});
   for (const [code, text] of [["", "方法を選ぶ"], ...Object.entries(data.methods)]) method.append(el("option", text, "", {value: code}));
   const date = el("input", null, "", {type: "date", name: "provided_on", max: siteToday(), value: siteToday()});
   const note = el("textarea", null, "", {name: "note", rows: 2, maxLength: data.note_limit});
-  action.controls.append(
-    el("p", `確定 第${record.confirmed_version}版を実際に渡した方法と日付を選びます。この操作で送信は行わず、相手に届いたかどうかも記録しません。`, "hc-quiet"),
+  describe();
+  action.controls.append(about,
     el("div", null, "output-filters", reviewField("方法（必須）", method), reviewField("渡した日（必須）", date)),
     reviewField(`メモ（任意・${data.note_limit}字まで）`, note, "病状や薬の名前は書かないでください。"),
     el("button", "記録内容を確認", "button button-primary", {type: "submit"}));
   form.append(issues.summary, action.box);
   const reset = guardForm(form, "提供の記録");
+  // A recorded provision empties the form, so the same handing over is not recorded twice by accident.
+  const cleared = () => {
+    method.value = "";
+    note.value = "";
+    date.value = siteToday();
+    reset();
+  };
   form.onsubmit = event => {
     event.preventDefault();
     const problems = [], today = siteToday();
@@ -153,14 +197,20 @@ function documentProvisionForm(record, data, refresh) {
     }
     if (issues.show(problems)) return;
     const values = {method: method.value, provided_on: date.value, note: note.value.trim()};
-    return action.submit({op: "document.provided",
-      body: {id: record.document_id, confirmed_version: record.confirmed_version, expected_version: record.version, values},
-      review: {title: "提供したことを記録しますか", fields: [...documentFacts(record), ["方法", data.methods[values.method]],
-        ["渡した日", longDay(values.provided_on)], ["メモ", values.note || "なし"]],
-      description: "記録は上書きできません。誤って記録したときは、一覧から打ち消せます。", accept: "提供を記録"},
-      failure: documentProblem, clearDraft: reset, saved: "提供したことを記録しました。"});
+    return action.submit(async () => {
+      if (retarget(await readVersion())) return {notice: DOCUMENT_VERSION_MOVED};
+      const sent = target;
+      return {op: "document.provided",
+        body: {id: record.document_id, confirmed_version: sent.confirmed_version, expected_version: sent.version, values},
+        review: {title: "提供したことを記録しますか", fields: [...documentFacts(sent), ["方法", data.methods[values.method]],
+          ["渡した日", longDay(values.provided_on)], ["メモ", values.note || "なし"]],
+        description: "記録は上書きできません。誤って記録したときは、一覧から打ち消せます。", accept: "提供を記録"},
+        failure: documentProblem, clearDraft: cleared, saved: "提供したことを記録しました。",
+        staleNotice: "確認中に文書が変わりました。記録していません。「画面を読み直す」で確定版を読み直してください。入力は残ります。"};
+    }, {guard: patientWriteGuard(record.patient_id)});
   };
   root.append(form);
+  root.retarget = retarget;
   return root;
 }
 
