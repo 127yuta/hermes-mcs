@@ -779,6 +779,36 @@ async function checkDrugTimelineMarksCarryPurposeStateAndReason() {
   });
 }
 
+// More inquiries than one read returns: a change past the last day read never says it has no near inquiry, and
+// reads its own near days on request.
+async function checkDrugTimelineSaysWhereInquiriesWereCutAndReadsAChangesOwn() {
+  await dtWithPurposes(async () => {
+    const sample = dtSample();
+    const data = dtMarked({inquiries_through: "2026-08-20", inquiries: sample.inquiries.filter(row => row.inquiry_id === 22)});
+    const near = sample.inquiries.find(row => row.inquiry_id === 21);
+    const h = dtHarness([data, () => Promise.resolve({day: "2026-09-01", inquiries: [near], inquiries_through: null})]);
+    try {
+      button(h.box, "年表を開く").onclick();
+      await settle();
+      const long = vm.runInContext("longDay", sandbox);
+      const events = find(h.box, node => node.className === "dt-events");
+      assert.match(content(events), new RegExp(`照会・提案が多いため、${long("2026-08-20")}までを示しています。`));
+      const changes = find(h.box, node => node.className === "dt-changes");
+      const entry = findAll(changes, node => node.className === "dt-change").find(node => content(node.firstChild).startsWith(long("2026-09-01")));
+      assert.ok(!content(entry).includes("照会の記録は見つかりません"), "a cut span is never read as empty");
+      assert.match(content(entry), /照会・提案が多いため、この回の前後14日の照会・提案は読み切れていません。/);
+      assert.ok(!content(entry).includes("疑義照会・結果は未確定"));
+      await button(entry, "この回の前後14日の照会・提案を読む").onclick();
+      await settle();
+      assert.deepEqual(h.requests[1], {kind: "hc/pharmacy/drug-timeline.inquiries", params: {patient: 1, day: "2026-09-01"}});
+      const listed = find(entry, node => node.className === "dt-near-inquiries");
+      assert.match(content(listed), /疑義照会・結果は未確定・合成薬A錠/);
+      assert.match(content(entry), /前後14日の照会・提案をすべて読みました。/);
+      assert.ok(!button(entry, "この回の前後14日の照会・提案を読む"), "nothing is left to read");
+    } finally {h.leave();}
+  });
+}
+
 async function checkDrugTimelineJoinsACauseOnlyWhenPicked() {
   const saved = {hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction, dtCanLink: sandbox.dtCanLink, setScreen: sandbox.setScreen};
   const posts = [], reviews = [], screens = [];
@@ -864,4 +894,5 @@ module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelinePrintCountsWrappedNamesIntoTheSheets", checkDrugTimelinePrintCountsWrappedNamesIntoTheSheets)),
   whenPharmacy(collected("1425 checkDrugTimelineMarksCarryPurposeStateAndReason", checkDrugTimelineMarksCarryPurposeStateAndReason)),
   whenPharmacy(collected("1425 checkDrugTimelineJoinsACauseOnlyWhenPicked", checkDrugTimelineJoinsACauseOnlyWhenPicked)),
+  whenPharmacy(collected("1425 checkDrugTimelineSaysWhereInquiriesWereCutAndReadsAChangesOwn", checkDrugTimelineSaysWhereInquiriesWereCutAndReadsAChangesOwn)),
 ];

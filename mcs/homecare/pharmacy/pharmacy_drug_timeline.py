@@ -297,7 +297,7 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
     changed = [i["issued_on"] for row in rows for i in row["items"]
                if i["changes"] or i["added"] or i["switched_from"] or i["prescription_id"] in joined_to]
     near_from, near_to = _shift(min([start, *changed]), -NEAR_VISIT_DAYS), _shift(end, NEAR_VISIT_DAYS)
-    asked, inquiries_more = inquiries.communicated(db, patient_id, near_from, near_to,
+    asked, inquiries_through = inquiries.communicated(db, patient_id, near_from, near_to,
                                                    [c["inquiry_id"] for c in causes if c["inquiry_id"]])
     prep = pharmacy_prep.changes(db, patient_id, PREP_CHANGES, start=start, end=end)
     earlier = [row["issued_on"] for row in headers if row["issued_on"] < start]
@@ -309,11 +309,21 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
                "prescriptions": [courses[i] for i in sorted(courses, key=lambda i: (by_id[i]["issued_on"], i))],
                "rows": rows, "absences": _absences(db, patient_id, start, end),
                "visits": _visits(db, patient_id, near_from, near_to),
-               "inquiries": asked, "inquiries_more": inquiries_more,
+               "inquiries": asked, "inquiries_through": inquiries_through,
                "prep_changes": prep["items"], "prep_state": "more" if prep["more"] else "ok",
                "prep_unreadable": prep["unreadable"], "causes": causes,
                "links": _links(links, present)}
     return {**payload, "today": today, "history_revision": _revision(payload)}
+
+
+def near_inquiries(db, patient_id, day):
+    """The inquiries communicated within NEAR_VISIT_DAYS of ``day``, for a change whose candidates the timeline's
+    own read could not reach (more than inquiries.TIMELINE_LIMIT in its window)."""
+    get(db, "patient", patient_id)
+    if not calendar_date(day):
+        raise ValueError("bad_request")
+    entries, through = inquiries.communicated(db, patient_id, _shift(day, -NEAR_VISIT_DAYS), _shift(day, NEAR_VISIT_DAYS))
+    return {"day": day, "inquiries": entries, "inquiries_through": through}
 
 
 def _attach_changes(item, key, courses, partners, joined, compared):

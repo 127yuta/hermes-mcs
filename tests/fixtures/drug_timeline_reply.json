@@ -466,7 +466,7 @@
     "content_changed": false
    }
   ],
-  "inquiries_more": false,
+  "inquiries_through": null,
   "prep_changes": [
    {
     "kind": "prescription",

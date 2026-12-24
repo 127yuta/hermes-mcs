@@ -35,6 +35,9 @@ function dtInquiryWords(inquiry) {
     inquiry.answered_at ? "回答あり・結果は未確定" : "結果は未確定";
   return [INQUIRY_KIND[inquiry.kind] || "照会", state, inquiry.target_drug].filter(Boolean).join("・");
 }
+// More inquiries than one read returns: those after ``through`` are not read, and that day may be partly read.
+const dtInquiriesCut = through => `照会・提案が多いため、${longDay(through)}までを示しています。それより後は「変化のあった回」の各回か、提案・照会の一覧で確かめてください。`;
+const dtInquiriesReach = (through, day) => !through || day < through;
 const dtPrepWords = change => `調剤方法の変更・${change.text}・理由 ${change.reason}`;
 
 const dtDays = (from, to) => Math.round((dayOf(to) - dayOf(from)) / 864e5) + 1;
@@ -210,8 +213,10 @@ function dtEvents(view) {
   const box = el("section", null, "dt-events");
   box.append(el(view.printing ? "h2" : "h4", "訪問・照会・調剤方法の変更"));
   if (events.length) box.append(el("ul", null, "", events.map(([day, , text]) => el("li", `${longDay(day)}　${text}`))));
-  else if (!data.prep_unreadable) box.append(el("p", "この期間に訪問・照会・調剤方法の変更の記録は見つかりません。", "hc-quiet"));
-  if (data.inquiries_more) box.append(el("p", "照会・提案が多いため、一部だけを示しています。すべては提案・照会の一覧で確かめてください。", "hc-quiet"));
+  else if (!data.prep_unreadable && dtInquiriesReach(data.inquiries_through, view.to)) {
+    box.append(el("p", "この期間に訪問・照会・調剤方法の変更の記録は見つかりません。", "hc-quiet"));
+  }
+  if (data.inquiries_through) box.append(el("p", dtInquiriesCut(data.inquiries_through), "hc-quiet"));
   if (data.prep_state === "more") box.append(el("p", "調剤方法の変更は表示期間内の新しいものから100件までを示しています。それより前は処方ごとに確かめてください。", "hc-quiet"));
   if (data.prep_unreadable) box.append(rxPrepWarning(data.prep_unreadable));
   const causes = data.causes || [];
@@ -409,7 +414,8 @@ function dtOnDay(view) {
     const events = [
       ...view.data.visits.filter(visit => visit.visit_date === day).map(visit => `${dtVisitKind(visit.status)}・目的 ${visitPurposeText(visit)}`),
       ...(view.data.inquiries || []).filter(inquiry => dtSentOn(inquiry) === day).map(dtInquiryWords),
-      ...(view.data.prep_changes || []).filter(change => change.date === day).map(dtPrepWords)];
+      ...(view.data.prep_changes || []).filter(change => change.date === day).map(dtPrepWords),
+      ...(dtInquiriesReach(view.data.inquiries_through, day) ? [] : [dtInquiriesCut(view.data.inquiries_through)])];
     out.replaceChildren(el("p", `${longDay(day)}`, "dt-day-head"),
       ...(covered.length ? list("服用期間がかかる薬", covered) : [el("p", "この日に服用期間がかかる薬の記録は見つかりません。", "hc-quiet")]),
       ...list("期間を数えない薬（この日に処方）", pointed),
@@ -510,10 +516,11 @@ function dtChanges(view) {
     const near = day => day && Math.abs(dtDays(rx.issued_on, day) - 1) <= DT_NEAR_VISIT_DAYS;
     const visits = view.data.visits.filter(visit => near(visit.visit_date) && !joined.some(c => c.visit_id === visit.visit_id))
       .sort((a, b) => a.visit_date < b.visit_date ? -1 : a.visit_date > b.visit_date ? 1 : a.visit_id - b.visit_id);
-    const asked = (view.data.inquiries || []).filter(inquiry => near(dtSentOn(inquiry)) && inquiry.status !== "withdrawn"
-      && !joined.some(c => c.inquiry_id === inquiry.inquiry_id));
+    const asked = dtNearInquiries(view.data.inquiries, near, joined);
+    // The timeline's own read stopped before this change's last near day: say so, and read that span on its own.
+    const cut = !dtInquiriesReach(view.data.inquiries_through, shiftDay(rx.issued_on, DT_NEAR_VISIT_DAYS));
     entry.append(el("p", "近い日の訪問・照会（選んで結ぶまでは、きっかけになりません）", "dt-near-head"));
-    if (!visits.length && !asked.length) {
+    if (!visits.length && !asked.length && !cut) {
       entry.append(el("p", `前後${DT_NEAR_VISIT_DAYS}日に訪問・照会の記録は見つかりません。`, "hc-quiet"));
     }
     for (const visit of visits) {
@@ -524,12 +531,10 @@ function dtChanges(view) {
       entry.append(el("div", null, "dt-candidate", el("p", name), go,
         ...dtCauseJoin(view, rx, {visit_id: visit.visit_id, expected_target_version: visit.version}, name)));
     }
-    for (const inquiry of asked) {
-      const name = `${longDay(dtSentOn(inquiry))} ${dtInquiryWords(inquiry)}`;
-      const slot = el("div");
-      entry.append(el("div", null, "dt-candidate", el("p", name), dtOpenInquiry(view, inquiry, slot),
-        ...dtCauseJoin(view, rx, {inquiry_id: inquiry.inquiry_id, expected_target_version: inquiry.version}, name), slot));
-    }
+    const listed = el("div", null, "dt-near-inquiries");
+    listed.append(...asked.map(inquiry => dtInquiryCandidate(view, rx, inquiry)));
+    entry.append(listed);
+    if (cut) entry.append(dtReadNearInquiries(view, rx, near, joined, listed));
     const open = el("button", "この処方を開く", "text-button");
     open.type = "button";
     open.onclick = () => openRegisterSearchHit({source: "prescriptions", patient_id: view.patientId,
@@ -537,6 +542,43 @@ function dtChanges(view) {
     entry.append(open);
     box.append(entry);
   }
+  return box;
+}
+// The inquiries a change may be read with: within its near days, communicated, not joined to it already.
+const dtNearInquiries = (inquiries, near, joined) => (inquiries || []).filter(inquiry => near(dtSentOn(inquiry))
+  && inquiry.status !== "withdrawn" && !joined.some(c => c.inquiry_id === inquiry.inquiry_id));
+function dtInquiryCandidate(view, rx, inquiry) {
+  const name = `${longDay(dtSentOn(inquiry))} ${dtInquiryWords(inquiry)}`;
+  const slot = el("div");
+  return el("div", null, "dt-candidate", el("p", name), dtOpenInquiry(view, inquiry, slot),
+    ...dtCauseJoin(view, rx, {inquiry_id: inquiry.inquiry_id, expected_target_version: inquiry.version}, name), slot);
+}
+// Reads this change's near inquiries on their own and lists them in place of the partial ones.
+function dtReadNearInquiries(view, rx, near, joined, listed) {
+  const box = el("div", null, "dt-near-more");
+  const note = el("p", `照会・提案が多いため、この回の前後${DT_NEAR_VISIT_DAYS}日の照会・提案は読み切れていません。`, "hc-quiet");
+  const go = el("button", `この回の前後${DT_NEAR_VISIT_DAYS}日の照会・提案を読む`, "text-button");
+  const status = el("div", null, "", {"aria-live": "polite"});
+  go.type = "button";
+  go.onclick = () => dtBusy(go, async () => {
+    status.replaceChildren();
+    try {
+      const answer = await view.read("hc/pharmacy/drug-timeline.inquiries", {patient: view.patientId, day: rx.issued_on});
+      if (!view.current()) return;
+      if (answer.inquiries.some(inquiry => inquiry.patient_id !== view.patientId)) throw new Error("患者と照会を照合できませんでした。");
+      const found = dtNearInquiries(answer.inquiries, near, joined);
+      listed.replaceChildren(...found.map(inquiry => dtInquiryCandidate(view, rx, inquiry)));
+      note.textContent = answer.inquiries_through ? dtInquiriesCut(answer.inquiries_through)
+        : found.length ? `前後${DT_NEAR_VISIT_DAYS}日の照会・提案をすべて読みました。` : `前後${DT_NEAR_VISIT_DAYS}日に照会・提案の記録は見つかりません。`;
+      if (!answer.inquiries_through) go.remove();
+      (listed.querySelector("button") || note).focus?.();
+    } catch (error) {
+      if (!view.current()) return;
+      status.replaceChildren(readProblem("照会・提案を読み込めませんでした。", error, () => go.onclick()));
+    }
+  });
+  note.tabIndex = -1;
+  box.append(note, go, status);
   return box;
 }
 function dtOpenVisit(view, visitId, date) {
@@ -827,7 +869,7 @@ function drugTimeline(patientId, current, readPart = api) {
   span.value = String(state.months);
   const load = async (end, focusTo, focusKey = null) => {
     const turn = ++generation;
-    const view = {patientId, months: state.months, ...dtWindow(end, state.months), current,
+    const view = {patientId, months: state.months, ...dtWindow(end, state.months), current, read: readPart,
       reload: key => load(state.end, null, key)};
     status.textContent = "年表を読み込んでいます…";
     try {

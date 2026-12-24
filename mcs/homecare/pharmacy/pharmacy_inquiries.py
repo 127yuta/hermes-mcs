@@ -197,18 +197,20 @@ def listing(db, patient, params, prescription=None):
 
 def communicated(db, patient, start, end, ids=()):
     """The list entries of one patient's inquiries communicated between two local days (both inclusive), oldest
-    first, plus the ``ids`` asked for whenever they were sent; ``(entries, more)`` with at most TIMELINE_LIMIT
-    dated ones. A draft was never communicated and makes no mark; a withdrawn one keeps its sent day."""
+    first, plus the ``ids`` asked for whenever they were sent; ``(entries, through)`` with at most TIMELINE_LIMIT
+    dated ones. ``through`` is None when every one was read, else the sent day of the last one read: later days
+    are not read and that day may be partly read. A draft was never communicated and makes no mark; a withdrawn
+    one keeps its sent day."""
     ids = sorted(set(ids))
     dated = _entries(db, "i.patient_id=? AND i.sent_at BETWEEN ? AND ?", (patient, start + "T00:00", end + "T23:59"),
                      "i.sent_at,i.inquiry_id", TIMELINE_LIMIT + 1)
-    more = len(dated) > TIMELINE_LIMIT
+    through = dated[TIMELINE_LIMIT - 1]["sent_at"][:10] if len(dated) > TIMELINE_LIMIT else None
     found = {row["inquiry_id"]: row for row in dated[:TIMELINE_LIMIT]}
     # Always one more query, so how many reads a timeline takes never depends on what was joined.
     for row in _entries(db, "i.patient_id=? AND i.inquiry_id IN (SELECT value FROM json_each(?))",
                         (patient, json.dumps(ids)), "i.inquiry_id", len(ids)):
         found[row["inquiry_id"]] = row
-    return sorted(found.values(), key=lambda row: (row["sent_at"] or "", row["inquiry_id"])), more
+    return sorted(found.values(), key=lambda row: (row["sent_at"] or "", row["inquiry_id"])), through
 
 
 def timeline(db, patient, start, end):
