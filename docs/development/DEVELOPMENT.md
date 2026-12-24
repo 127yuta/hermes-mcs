@@ -1474,7 +1474,8 @@ docs モードの `pytest-linux` はテスト本体、各ディレクトリの `
 `docs/`・README・CHANGELOG・`changes/`・`.md` への参照を探します。
 `tests/meta/` は原則として全件を含め、`test_install_*.py` だけは他の領域と同じ参照条件で選びます。
 導入ガイドと実際の案内の対応は `tests/meta/test_installation_docs.py` で検証します。
-選んだファイルをログに出し、ルートの `conftest.py` が `--mcs-only-files` で対象を絞ってから分割します。分割結果は full と同じ方法で照合します。
+選んだファイルをログに出し、ルートの `conftest.py` が `--mcs-only-files` で対象を絞ってから分割します。ほかのテストファイルは読み込みません。
+分割結果は full と同じ方法で照合します。
 
 PR は下書きにせず、最初から通常の PR として開きます（[AUTOMATION.md](AUTOMATION.md)、所有者 2026-11-17）。
 draft mode は、それでも下書きのまま届いた PR（Copilot が GitHub の仕様で作るものなど）だけに働きます。
@@ -1519,16 +1520,18 @@ macOS では毎回、`tests/extract/` の OCR サンドボックスのテスト2
 テストを分けて実行する1プロセスを shard、1台の runner で同時に動かす shard の組を slice と呼びます。
 CI では shard の総数を`ci.yml`に固定し（runner の CPU 数から決めない）、`pytest-linux`は full で9 slice×4 shard＝36、docs で1 slice×4、
 `pytest-macos`は2 slice×4 shard＝8 です。各 slice は`ci/run_pytest_groups.py <lane> --slice K/M --per-slice P`で
-全体 M×P のうち K 番目の P 個（`--mcs-shard=i/M×P`）だけを実行し、自分の shard の完了と収集集合の一致を確認します。
+全体 M×P のうち K 番目の P 個（`--mcs-shard=i/M×P`）だけを実行し、自分の shard の完了と分割計画の一致を確認します。
 各 slice は shard 報告だけを固定名の小さい artifact（`pytest-report-<lane>-<slice>`、`overwrite: true`。失敗 job だけの再実行でその slice の分を置き換える）
 に上げ、gate が`actions/download-artifact`で集めて`--verify-reports DIR --slices M --per-slice P`を実行します。
-1..M×P の報告がちょうど1つずつそろい、全 shard が同じテスト集合を収集し、選択の合計が全体と一致して各テストがちょうど1回選ばれたことを
-確認できなければ失敗です。slice 間で計画が食い違う場合や、報告が欠けている場合、読み取れない場合も失敗です。
+1..M×P の報告がちょうど1つずつそろうこと、全 shard の分割計画が同じこと、計画にある全ファイルを担当の shard が報告したこと、
+各ファイルから収集したテストがちょうど1回ずつ選ばれたことを確認できなければ失敗です。報告が欠けている場合や読み取れない場合も失敗です。
 artifact 保存の失敗はインフラ要因の失敗で、[リリース記録](RELEASE_NOTES.md#失敗項目の再検証と受入)の`ci_local.sh`による代替確認の対象です。
 gate は判定結果と照合した報告を`ci-gate-<gate>` artifact にまとめ、受入の`lint-test`・`macos` lane はこの gate job と artifact を参照できます。
 `ci/run_pytest_groups.py`が shard ごとに既存の`scripts/run_tests.sh`を起動し、一時HOMEと認証情報の隔離を shard ごとに維持します。
-各 shard は同じ範囲のテストを収集します。ルートの `conftest.py` は `--mcs-shard=I/N` と
-`ci/pytest_shards.py` の割り当てを使い、自分の担当だけを残します。各プロセス内では収集時の順序を保ちます。
+各 shard は、テストを読み込む前に対象ディレクトリのファイル名を一覧にし、`ci/pytest_shards.py` で同じ分割計画を作ります。
+ルートの `conftest.py` は `--mcs-shard=I/N` の担当ファイルだけを pytest に渡し、ほかの shard のファイルは読み込みません。
+pytest が実際に見つけたファイルが計画と違うときは、その shard を失敗にします。各プロセス内では収集時の順序を保ちます。
+テストはほかのテストファイルが先に読み込まれていることを前提にできません。必要な補助モジュールは自分で import します。
 失敗を切り分けるときは、稼働環境から隔離した環境で、同じ SHA、OS、`MCS_CI_TEST_SCOPE`、`MCS_CI_SKIP_PERF` を使います。
 通常の PR で macOS の2番目の slice を再現するには、次のコマンドを使います。
 
@@ -1542,19 +1545,20 @@ MCS_CI_TEST_SCOPE=macos-pr MCS_CI_SKIP_PERF=1 \
 `--slice`は`--shards`と併用できず、`MCS_TEST_SHARDS`を無視します（slice の shard 数は`--per-slice`が決める）。
 
 runner は全 shard の終了を待ち、1つでも失敗すればジョブを失敗にします。exit 0 でも、各 shard の報告
-（`shard-<i>.report.json`：収集総数・選択数・node id の digest）と JUnit を突き合わせ、全テストがちょうど1回選ばれて
-実行されたことを確認できなければ失敗にします。ハングガードで止まった shard は報告が完了しないため失敗になり、
-最後の出力行を表示します。ファイル数より shard が多いときだけ、空の shard の exit 5 を成功として扱います。
+（`shard-<i>.report.json`：分割計画の digest、担当ファイルごとの収集数・選択数・node id の合計値）と JUnit を突き合わせ、
+全テストがちょうど1回選ばれて実行されたことを確認できなければ失敗にします。ハングガードで止まった shard は報告が完了しないため
+失敗になり、最後の出力行を表示します。実行するテストが無い shard（ファイルより shard が多いとき、担当がモジュールごと
+スキップされるファイルだけのとき）の exit 5 は成功として扱い、gate がテストの無かったファイルの一覧を表示します。
 全選択テストの実行を報告が示している shard では、JUnit の testcase 数の不一致は警告だけにします（数え方は pytest の
 JUnit 出力に依存するため）。固定版 pytest を更新した最初の CI では、この警告が出ていないことを確認してください。
 
 割り当ては`ci/pytest_durations.<lane>.json`の実測秒（ファイル単位）を重い順に空いている shard へ配ります。
-表にないファイルは表の中央値、表が空なら各ファイルのテスト数で重み付けします（runner が
-「durations: none usable …」と1行表示します）。0.0秒と記録されたファイルも最小0.05秒として扱い、ファイルがある限り空の
-shard を作りません。有限でない値・負の値・巨大な整数は表から除きます。テスト数による配分は実行時間の近似として粗く、
+表にないファイルは表の中央値、表が空なら全ファイルを同じ重みにします（runner が
+「durations: none usable …」と1行表示します）。0.0秒と記録されたファイルも最小0.05秒として扱い、ファイルがある限り、担当ファイルの無い
+shard を作りません。有限でない値・負の値・巨大な整数は表から除きます。同じ重みでの配分は実行時間の近似として粗く、
 特に`tests/meta`（install.sh を起動する）では偏ります。1ファイルが1 shard 分を超えると
-runner が警告します。そのファイルを `split` に加えると、大きなファイル内で負荷の高いテストが連続しても偏りにくいように、
-テストの識別子（node id）を並べ替え、各組に1件ずつ順に振り分けます。
+runner が警告します。そのファイルを `split` に加えると、複数の shard がそのファイルを読み込みます。大きなファイル内で負荷の高いテストが
+連続しても偏りにくいように、テストの識別子（node id）を並べ替え、担当の shard に1件ずつ順に振り分けます。
 各 shard の所要時間は、そのプロセスの起動から終了を検知するまでを個別に計測します。
 
 時間表の更新には同じ OS で成功した全範囲の実行を使います。macOS では11ファイルも含む実行を選びます。

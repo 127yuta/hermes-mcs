@@ -343,6 +343,10 @@ def _verify_main(parser, args):
     print(f"{args.lane}: {slices} slices x {per_slice} shards = {total} shard reports;"
           f" {sum(report['selected'] for report in loaded.values())} tests in {loaded[1]['files_total']} files,"
           f" each selected and run exactly once (plan sha256 {loaded[1]['plan_digest']})", flush=True)
+    # Modules skipped on this platform, or files with perf tests only.
+    idle = sorted(name for report in loaded.values() for name, entry in report["files"].items()
+                  if not entry["total"])
+    print(f"files without a test to run: {len(idle)}{''.join(f' {name}' for name in idle)}", flush=True)
     return 0
 
 

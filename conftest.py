@@ -175,7 +175,8 @@ def pytest_collection_modifyitems(session, config, items):
         keep = {nodeid for name in wanted for nodeid in collected.get(name, ())}
     else:
         # A collection error already fails this shard, and hides the files behind it.
-        other = _shard["seen"] ^ _shard["found"] | collected.keys() - _shard["found"] - _shard["named"]
+        found, named = _shard["found"], _shard["named"]
+        other = (_shard["seen"] ^ found) | (collected.keys() - found - named)
         if other and not session.testsfailed:
             raise pytest.UsageError("--mcs-shard: pytest came across other test files than the plan has: "
                                     + ", ".join(sorted(other)[:5]))
