@@ -126,7 +126,7 @@ def _source_repair(ledger, *, prompt="synthetic repair", case=None):
 
 
 def test_a_completed_source_repair_neither_blocks_nor_gets_replaced_by_a_different_summary(ledger):
-    _settle(ledger, _source_repair(ledger), "http_200", usage=USAGE)
+    _settle(ledger, _source_repair(ledger), "http_200", usage=USAGE, answer_finish_reason_v1="stop")
     before = _financial(ledger)
     for allow in (False, True):
         assert cloud_request_guard.guard_local_fallback(ledger, **_summary_request(), allow_supersede=allow) == []
@@ -140,14 +140,18 @@ def test_a_completed_source_repair_neither_blocks_nor_gets_replaced_by_a_differe
     ("same_prompt", "repeat_success"), ("legacy", "repeat_success"), ("other_owner", "repeat_success"),
     ("unsigned", "repeat_success"), ("own_unit", "repeat_success"), ("missing", "result_missing"),
     ("timeout", "repeat_unsettled"), ("validation", "repeat_failed"),
+    ("length", "repeat_success"), ("unknown_finish", "repeat_success"),
 ])
 def test_a_local_summary_holds_on_same_unproven_or_unsettled_history(ledger, case, reason):
     prompt = _summary_prompt("a" * 64) if case == "same_prompt" else "synthetic repair"
     previous = _source_repair(ledger, prompt=prompt, case=case)
     if case == "timeout":
         _settle(ledger, previous, "timeout", "timeout")
-    elif case != "missing":
+    elif case == "unknown_finish":
         _settle(ledger, previous, "http_200", usage=USAGE)
+    elif case != "missing":
+        _settle(ledger, previous, "http_200", usage=USAGE,
+                answer_finish_reason_v1="length" if case == "length" else "stop")
     if case == "legacy":
         with ledger.db:
             ledger.db.execute("UPDATE artifacts SET meta=json_remove(meta,'$.logical_request_fp') "
@@ -167,13 +171,13 @@ def test_a_local_summary_holds_on_same_unproven_or_unsettled_history(ledger, cas
 
 @pytest.mark.parametrize("prompt", ["synthetic", _summary_prompt("f" * 64)])
 def test_a_source_repair_cannot_release_an_unverified_summary(ledger, prompt):
-    _settle(ledger, _source_repair(ledger), "http_200", usage=USAGE)
+    _settle(ledger, _source_repair(ledger), "http_200", usage=USAGE, answer_finish_reason_v1="stop")
     refused = _refusal(lambda: cloud_request_guard.guard_local_fallback(ledger, **_summary_request(prompt=prompt)))
     assert refused.history_refusal == "repeat_success" and _dispositions(ledger) == []
 
 
 def test_a_separate_repair_never_hides_a_paid_answer_to_the_summary(ledger):
-    _settle(ledger, _source_repair(ledger), "http_200", usage=USAGE)
+    _settle(ledger, _source_repair(ledger), "http_200", usage=USAGE, answer_finish_reason_v1="stop")
     old = "e" * 64
     paid = policy.usage_reserver(ledger, CFG, route="patient_context", project_id=1, message_id=None,
         unit_key="summary", owner={"source_sig": old})(_body(_summary_prompt(old)), 2)

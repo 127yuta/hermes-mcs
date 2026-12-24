@@ -841,7 +841,8 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
                           and http_class == 'http_200' and result.get('error_kind') is None)
             # A source repair cannot supply a summary signature for _request_match. Exclude
             # only its verified success. Missing or unsettled answers still guard local work.
-            if (local_fallback and settled and successful and match.kind == 'legacy_unproven'
+            if (local_fallback and settled and successful and result.get('answer_finish_reason_v1') == 'stop'
+                    and match.kind == 'legacy_unproven'
                     and _different_source_repair(previous, candidate)):
                 if summary_verified is None:
                     summary_verified = _context_summary_fallback_fp(current_body, candidate) == candidate['logical_request_fp']
