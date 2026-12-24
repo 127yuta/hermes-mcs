@@ -40,6 +40,8 @@ KIND_LABELS = {
     "route.location.save": "訪問先の位置の変更", "route.plan": "訪問ルートの試算",
     "route.candidates": "訪問候補日の確認",
     "route.suggest": "訪問ルートの提案", "route.apply": "訪問ルートの反映",
+    "pharmacy.residual.use": "残薬の活用", "pharmacy.residual.cancel-use": "残薬の活用の取消し",
+    "pharmacy.residual.balance": "残薬の残数更新",
     "pharmacy.residual.check": "残薬の確認", "pharmacy.residual.save": "薬ごとの残薬の記録",
     "pharmacy.residual.take-back": "残薬の持ち帰り・返納", "pharmacy.residual.remove": "残薬記録の取消し",
     "pharmacy.receipt.instruction": "残薬確認時の指示の訂正",

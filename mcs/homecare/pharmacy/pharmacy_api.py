@@ -794,7 +794,11 @@ def write(db, op, body, *, actor, registry=None, staff_id=None, allowed=None):
 # the reads use. The tables and columns are fixed literals here, never request input.
 _INQUIRY_REF = ("id", "pharmacy_inquiries", "inquiry_id", False)
 _RESIDUAL_REF = ("item_key", "pharmacy_residual_items", "item_key", False)
+_USE_REFS = (_RESIDUAL_REF, ("prescription", "pharmacy_prescriptions", "prescription_id", False))
 _WRITE_ROW_REFS = {
+    "residual.preview": _USE_REFS,
+    "residual.use": _USE_REFS,
+    "residual.cancel-use": _USE_REFS,
     "residual.save": (_RESIDUAL_REF, ("visit_id", "visits", "visit_id", True)),
     "residual.check": (("visit_id", "visits", "visit_id", True),),
     "residual.take-back": (_RESIDUAL_REF,),
@@ -1224,6 +1228,11 @@ def _write_prescription_confirm_periods(db, body, op, ctx):
                                                     actor=ctx.actor, registry=ctx.registry, **_prescription_review(body))}
 
 
+def _write_residual_use(db, body, op, ctx):
+    with transaction(db):
+        return residuals.use_tx(db, op, body, actor=ctx.actor, registry=ctx.registry)
+
+
 def _write_residual(db, body, op, ctx):
     with transaction(db):
         return {"record": residuals.write_tx(db, op, body, actor=ctx.actor)}
@@ -1435,6 +1444,9 @@ WRITES = {
     "coverage.update": homecare_registry.write(_write_coverage_update, level="nonclinical_write"),
     "prescription.copy-text": homecare_registry.write(_write_prescription_copy_text, level="nonclinical_write"),
     "prescription.confirm-periods": homecare_registry.write(_write_prescription_confirm_periods, level="clinical_confirm"),
+    "residual.preview": homecare_registry.write(_write_residual_use, level="clinical_confirm"),
+    "residual.use": homecare_registry.write(_write_residual_use, level="clinical_confirm"),
+    "residual.cancel-use": homecare_registry.write(_write_residual_use, level="clinical_confirm"),
     "residual.save": homecare_registry.write(_write_residual, level="nonclinical_write"),
     "residual.check": homecare_registry.write(_write_residual, level="nonclinical_write"),
     "residual.take-back": homecare_registry.write(_write_residual, level="nonclinical_write"),

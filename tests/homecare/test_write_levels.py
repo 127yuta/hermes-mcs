@@ -107,6 +107,7 @@ CLINICAL_DRAFT = {"pharmacy/visit-record.create", "pharmacy/visit-record.update"
                   "inference.start", "inference.cancel", "document.save", "document.generate", "document.discard"}
 CLINICAL_CONFIRM = {"pharmacy/visit-record.confirm", "pharmacy/visit-record.correct", "pharmacy/report.confirm",
                     "pharmacy/care-plan.confirm", "pharmacy/care-plan.revise", "pharmacy/prescription.confirm-periods",
+                    "pharmacy/residual.preview", "pharmacy/residual.use", "pharmacy/residual.cancel-use",
                     "pharmacy/inquiry.send", "pharmacy/inquiry.resolve",
                     "pharmacy/supply.adjust", "pharmacy/supply.clear",
                     "document.confirm", "document.correct", "document.correct-cancel"}
