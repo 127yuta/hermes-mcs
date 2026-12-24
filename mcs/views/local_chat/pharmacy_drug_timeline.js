@@ -87,8 +87,14 @@ function dtItemName(view, row, item) {
 }
 // A mark is two elements: the fill drawn with its true width (days), and, on screen, a press target of at least
 // 2.75rem over its start, so a 7-day course stays 7 days wide however narrow the screen is.
+// A course or gap of a few days is narrower than a fill's padding and border on a narrow screen (3px a day at 375px)
+// and on paper: it drops both, so the fill is never drawn wider than its days.
+const DT_SHORT_DAYS = 3;
 function dtMark(view, fill, start, end, lane, name, show) {
   dtPlace(fill, view, start, end);
+  if (/\bdt-(period|gap)\b/.test(fill.className) && dtDays(fill.dataset.from, fill.dataset.to) <= DT_SHORT_DAYS) {
+    fill.className += " dt-short";
+  }
   fill.style.setProperty("--lane", String(lane));
   if (view.printing) return [fill];
   fill.setAttribute("aria-hidden", "true");

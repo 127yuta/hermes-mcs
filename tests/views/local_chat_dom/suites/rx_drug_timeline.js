@@ -414,6 +414,10 @@ async function checkDrugTimelineFillsKeepTheirWidthAndTheServersLane() {
     assert.equal(temporary.fill.style["--lane"], "5");
     assert.equal(temporary.fill.style["--span"], temporary.style["--span"], "the fill is as wide as its days");
     assert.equal(temporary.fill.getAttribute("aria-hidden"), "true");
+    // Three days (9px at 375px) drop the side padding and the thick border; a fortnight keeps them.
+    assert.ok(kind(temporary, "dt-short"));
+    assert.ok(!kind(marks(h.box).find(node => kind(node, "dt-estimated")), "dt-short"));
+    assert.ok(!kind(marks(h.box).find(node => kind(node, "dt-point")), "dt-short"), "a point keeps its least width");
     const track = find(h.box, node => node.className === "dt-row").children[1].children[0];
     assert.equal(track.style["--lanes"], "6", "the stack height is the server's lane count");
   } finally {h.leave();}

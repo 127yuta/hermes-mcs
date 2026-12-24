@@ -4027,6 +4027,8 @@ button.is-loading > .icon { display: none; }
 .dt-point, .dt-unknown { min-width: 1.6rem; border: 2px solid var(--line-strong); background: var(--bg); }
 .dt-unknown { border-style: dashed; }
 .dt-gap { border: 2px dashed var(--muted-line); background: transparent; color: var(--muted-ink); }
+/* A fill of three days or fewer (9px at 375px) keeps its true width: no side padding, a 1px border. */
+.dt-fill.dt-short { padding-inline: 0; border-width: 1px; }
 .dt-hit:hover { outline: 2px solid var(--accent); outline-offset: -2px; }
 .dt-hit:focus-visible { z-index: 2; }
 .dt-absence { top: 0; bottom: 0; background: repeating-linear-gradient(135deg, var(--muted-bg) 0 4px, transparent 4px 8px); border-inline: 1px solid var(--muted-line); pointer-events: none; }
@@ -4096,6 +4098,7 @@ button.is-loading > .icon { display: none; }
   .dt-print .dt-months { min-height: 12px; }
   .dt-print .dt-track { --lane-h: 14px; }
   .dt-print .dt-fill { top: calc(var(--lane, 0) * var(--lane-h) + 1px); min-height: 12px; padding: 0 2px; font-size: 6.5pt; line-height: 12px; border-radius: 2px; }
+  .dt-print .dt-fill.dt-short { padding-inline: 0; }
   .dt-print .dt-period, .dt-print .dt-temporary { background: none; color: #000; }
   .dt-print .dt-absence { background: none; border-inline: 1px dashed #000; }
   .dt-print .dt-visit { background: none; color: #000; border-color: #000; }
