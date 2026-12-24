@@ -1121,10 +1121,19 @@ def _allergies_review(body):
     return body.get("expected_allergies_digest", prescriptions.UNREVIEWED)
 
 
+def _consume_read(db, body):
+    """読み取りからの登録が確定した後（取引の外）で、その初期値の条件を捨てる。取引の中なら期限に任せる。"""
+    read = body.get("read")
+    if isinstance(read, dict) and not db.in_transaction:
+        read_session.consume(read_session.token(read.get("id")))
+
+
 def _write_prescription_create(db, body, op, ctx):
     """Recheck the caller on every attempt. Never replay a subsequently edited or voided record."""
     if "request_key" not in body:
-        return _register_prescription(db, body, ctx)
+        answer = _register_prescription(db, body, ctx)
+        _consume_read(db, body)
+        return answer
     actor, staff_id = ctx.actor, ctx.staff_id
     if (staff_id is not None and (type(staff_id) is not int or staff_id != actor)
             or "actor" in body and (type(body["actor"]) is not int or body["actor"] != actor)):
@@ -1143,7 +1152,9 @@ def _write_prescription_create(db, body, op, ctx):
                           (record["prescription_id"], record["patient_id"], record["version"])).fetchone():
             raise Conflict("version_conflict")
         # A source merge or undo does not change the prescription's version.
-        return _prescription_result(db, record)
+        result = _prescription_result(db, record)
+    _consume_read(db, body)
+    return result
 
 
 def _register_prescription(db, body, ctx):
@@ -1155,18 +1166,31 @@ def _register_prescription(db, body, ctx):
     if type(confirm) is not bool:
         raise InvalidFields(["confirm_periods"])
     with transaction(db):
+        # お薬手帳のコードからの登録（#1429）は、撮った時の条件をこの取引の中で確かめ直す。
+        read = _verified_read(db, body, body.get("values"), ctx)
         record = prescriptions.create_tx(db, body.get("values"), actor=ctx.actor,
                                          expected_digest=body.get("expected_digest", prescriptions.UNREVIEWED),
                                          expected_source_version=body.get("expected_source_version"),
                                          expected_previous_key=body.get("expected_previous_key"),
                                          expected_allergies_digest=_allergies_review(body),
-                                         expected_patient_version=body.get("expected_patient_version"))
+                                         expected_patient_version=body.get("expected_patient_version"), read=read)
+        for text, code, version in read["remember"] if read else ():
+            # 人が選んだ用法だけを、登録と同じ取引で覚える。
+            read_mappings.remember_tx(db, text, code, actor=ctx.actor, expected_version=version,
+                                      edition=read["edition"])
         if confirm:
             record = prescriptions.confirm_periods_tx(db, record["prescription_id"], expected_version=record["version"],
                                                       actor=ctx.actor, registry=ctx.registry)
         pharmacy_prep.reason_tx(db, record, body, ctx.actor)
         dispensing.from_registration_tx(db, record, ctx.actor)
         return _prescription_result(db, record)
+
+
+def _verified_read(db, body, values, ctx):
+    read = body.get("read")
+    if read is None:
+        return None
+    return read_session.verify(db, ctx.registry, read, values, staff_id=ctx.staff_id, allowed=ctx.allowed)
 
 
 def _write_prescription_preview(db, body, op, ctx):
@@ -1180,13 +1204,17 @@ def _write_prescription_preview(db, body, op, ctx):
         homecare_links.require_patient_scope(db, values.get("patient_id"), ctx.allowed)
         homecare_links.require_row_patient_scope(db, "pharmacy_prescriptions", "prescription_id",
                                                 values.get("copied_from"), ctx.allowed)
+    if body.get("read") is not None and prescription_id is not None:
+        raise InvalidFields(["read"])
+    read = _verified_read(db, body, values, ctx)
     draft = prescriptions.draft(db, values, prescription_id=prescription_id,
                                 expected_version=body.get("expected_version", prescriptions.UNREVIEWED),
                                 expected_source_version=body.get("expected_source_version"),
-                                expected_previous_key=body.get("expected_previous_key"))
+                                expected_previous_key=body.get("expected_previous_key"), read=read)
     selection = draft["selection"]
     previous = selection["previous"]
-    return {"lines": draft["lines"], "prep_groups": draft["prep_groups"], "mixes": draft["mixes"],
+    shown = {} if read is None else {"duplicate": draft["duplicate"]}
+    return {**shown, "lines": draft["lines"], "prep_groups": draft["prep_groups"], "mixes": draft["mixes"],
             "header": {field: draft[field] for field in prescriptions.HEADER_FIELDS}, "digest": draft["digest"],
             "rp_numbers": draft["rp_numbers"], "unverified_products": draft["unverified_products"],
             "expected_next": None if draft["prescription_kind"] == "temporary"
@@ -1205,6 +1233,8 @@ def _prescription_review(body):
 
 
 def _write_prescription_update(db, body, op, ctx):
+    if "read" in body:
+        raise InvalidFields(["read"])  # 読み取りは新しい登録だけに付く
     with transaction(db):
         before = prescriptions.prescription(db, _id(body.get("id")))
         record = prescriptions.update_tx(db, before["prescription_id"], body.get("values"),

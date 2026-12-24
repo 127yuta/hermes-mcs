@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+from collections import Counter
 from contextlib import nullcontext
 from dataclasses import dataclass
 import hashlib
@@ -22,8 +23,9 @@ import time
 from homecare_document_contract import ContractError
 from homecare_records import InvalidFields, get, require_actor
 import homecare_settings
-from homecare_store import read_snapshot
+from homecare_store import Conflict, read_snapshot
 import pharmacy_read_draft as read_draft
+import pharmacy_prescriptions as prescriptions
 import pharmacy_read_mappings as read_mappings
 import pharmacy_rx_products as products
 import pharmacy_techo as techo
@@ -43,6 +45,8 @@ ERRORS = frozenset({"scan_unavailable", "scan_image_invalid", "scan_expired", "s
 SETTING_ENABLED = "pharmacy.read.enabled"
 SETTING_CODE = "pharmacy.read.institution_code"
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{22,64}")
+_READ_KEYS = frozenset({"id", "checks", "row_ids", "excluded", "remember"})
+_MAX_CHECKS = 1000
 
 
 @dataclass(frozen=True)
@@ -343,19 +347,35 @@ def scan(db, registry, body, *, actor, staff_id, allowed, store=None):
             mappings = read_mappings.applicable(db, texts)
             versions = read_mappings.versions(db, texts)
             built = [read_draft.build(item, patient, code, known, mappings, excluded) for item in parsed]
+            registered = _registered(db, [read_key(item["digest"], index) for item in parsed
+                                          for index in range(len(item["prescriptions"]))])
+            duplicates = {}
+            for item, outcome in zip(parsed, built):
+                for index, draft in enumerate(outcome["drafts"]):
+                    key = read_key(item["digest"], index)
+                    if draft["record"] is not None and key not in registered:
+                        record = draft["record"]
+                        duplicates[key] = prescriptions.duplicate(db, patient_id, record["institution"],
+                                                                  record["department"], record["issued_on"],
+                                                                  record["lines"])
         result["patient"], result["mismatch"], result["blocked"] = _combined(built)
         reads, drafts = [], []
         if result["blocked"] is None:
             now = store.now()
             for item, outcome in zip(parsed, built):
                 for index, draft in enumerate(outcome["drafts"]):
-                    if draft["record"] is None:
+                    key = read_key(item["digest"], index)
+                    if draft["record"] is None or key in registered:
+                        # 同じコードの同じ処方は 1 度だけ登録できる。別の患者の登録の番号は見せない。
+                        done = registered.get(key)
                         drafts.append({"read_id": None, "record": None, "dispensed_on": None, "checks": [],
-                                       "blocked": draft["blocked"], "duplicate": None})
+                                       "blocked": draft["blocked"] or "already_registered",
+                                       "duplicate": done["shown"] if done and done["patient_id"] == patient_id
+                                       else None})
                         continue
                     reads.append(_read_of(scan_id, held, item, index, draft, patient, code, versions, now))
                     drafts.append({"read_id": None, "record": draft["record"], "dispensed_on": draft["dispensed_on"],
-                                   "checks": draft["checks"], "blocked": None, "duplicate": None})
+                                   "checks": draft["checks"], "blocked": None, "duplicate": duplicates[key]})
         # そろったデータは初期値にしたので、片はここで捨てる（止めたときも撮り直しから）。
         held.parts.clear()
         ids = store.finish(scan_id, held, reads)
@@ -371,6 +391,110 @@ def scan(db, registry, body, *, actor, staff_id, allowed, store=None):
         # 途中で止まった撮影は片ごと捨てる。理由の符号は呼び出す側へそのまま返す。
         store.abort(scan_id, held)
         raise
+
+
+def _registered(db, keys):
+    """読み取りの鍵 → 既に登録した処方（取り消した処方も含める: 取り消しても同じコードでは登録し直さない）。"""
+    if not keys:
+        return {}
+    rows = db.execute("SELECT read_key, patient_id, prescription_id, issued_on FROM pharmacy_prescriptions "
+                      f"WHERE read_key IN ({','.join('?' * len(keys))})", keys)
+    return {row["read_key"]: {"patient_id": row["patient_id"],
+                              "shown": {"prescription_id": row["prescription_id"], "issued_on": row["issued_on"]}}
+            for row in rows}
+
+
+def _int_list(value, limit):
+    return isinstance(value, list) and len(value) <= limit and all(type(item) is int for item in value)
+
+
+def _confirmed(checks):
+    if not isinstance(checks, list) or len(checks) > _MAX_CHECKS:
+        raise InvalidFields(["read"])
+    keys = set()
+    for check in checks:
+        if not isinstance(check, dict) or not isinstance(check.get("kind"), str) or len(check["kind"]) > 40:
+            raise InvalidFields(["read"])
+        where = check.get("line", check.get("rp"))
+        if where is not None and type(where) is not int:
+            raise InvalidFields(["read"])
+        keys.add((check["kind"], where))
+    return keys
+
+
+def _rows(held, lines, row_ids, excluded):
+    """明細と下書きの対応: 下書きの明細はどれも 1 度ずつ、いまの明細に使うか、意図して外す。"""
+    count = len(held.line_rps)
+    if (not isinstance(lines, list) or not isinstance(row_ids, list) or len(row_ids) != len(lines)
+            or not all(item is None or type(item) is int for item in row_ids) or not _int_list(excluded, count)):
+        raise InvalidFields(["read"])
+    used = [item for item in row_ids if item is not None]
+    if Counter(used + excluded) != Counter(range(1, count + 1)):
+        raise ContractError("read_rows")
+    return used
+
+
+def _remembered(held, lines, row_ids, remember):
+    """覚える用法:（読んだ用法の文字, 選んだ正式なコード, 確かめた時の対応の版）。
+
+    原文指定・用法の文字が無い RP・明細を全部外した RP は覚えない。同じ RP の明細で選んだ用法が違えば止める。"""
+    if not _int_list(remember, len(held.usages)) or len(set(remember)) != len(remember):
+        raise InvalidFields(["read"])
+    chosen = []
+    for rp_no in sorted(remember):
+        if not 1 <= rp_no <= len(held.usages):
+            raise InvalidFields(["read"])
+        text = held.usages[rp_no - 1]
+        codes = {((line.get("direction") or {}).get("code") or "") if isinstance(line, dict) else ""
+                 for line, source in zip(lines, row_ids)
+                 if source is not None and held.line_rps[source - 1] == rp_no}
+        if len(codes) > 1:
+            raise InvalidFields(["read"])
+        code = next(iter(codes), "")
+        if not codes or not code or code == master.DUMMY_CODE or not read_mappings.valid_source(text):
+            continue
+        chosen.append((text, code, held.mapping_versions.get(text)))
+    return chosen
+
+
+def verify(db, registry, read, values, *, staff_id, allowed, store=None):
+    """登録・確認の ``read`` を、撮った時の条件と照らす。何も消さない（直して送り直せる）。
+
+    戻り値は {``id``, ``terms``（確認の digest に入れる値）, ``dispensed_on``, ``read_key``, ``remember``,
+    ``edition``}。撮った職員・患者・起動の範囲でなければ、または期限が切れていれば ``scan_expired``。
+    人が確かめていない項目があれば ``read_unconfirmed``、下書きの明細の使い方が合わなければ ``read_rows``。
+    撮った後に患者の台帳・設定・用法マスタの版が変われば ``version_conflict``。"""
+    store = STORE if store is None else store
+    if not isinstance(read, dict) or set(read) - _READ_KEYS or not isinstance(values, dict):
+        raise InvalidFields(["read"])
+    scope = None if allowed is None else frozenset(allowed)
+    held = store.read(token(read.get("id")), staff_id=staff_id, patient_id=values.get("patient_id"), allowed=scope)
+    patient = gate(db, registry, actor=staff_id, patient_id=held.patient_id)
+    if (patient["version"] != held.patient_version or master.EDITION != held.edition
+            or homecare_settings.value(db, registry, SETTING_CODE) != held.institution_code):
+        raise Conflict("version_conflict")
+    confirmed = _confirmed(read.get("checks", []))
+    if held.checks - confirmed:
+        raise ContractError("read_unconfirmed")
+    lines, row_ids = values.get("lines"), read.get("row_ids")
+    excluded = read.get("excluded", [])
+    _rows(held, lines, row_ids, excluded)
+    for index, (line, source) in enumerate(zip(lines, row_ids), 1):
+        # 下書きから来た薬は、選んだ時の証跡（selection_digest）で登録の時の品目と照らす。
+        if (source is not None and isinstance(line, dict) and line.get("code_system") == "mhlw_medicine"
+                and "selection_digest" not in line):
+            raise InvalidFields([f"lines.{index}.selection_digest"])
+    remember = _remembered(held, lines, row_ids, read.get("remember", []))
+    terms = {"checks": sorted([kind, where] for kind, where in held.checks), "row_ids": row_ids,
+             "excluded": sorted(excluded), "remember": [[text, code] for text, code, _ in remember],
+             "dispensed_on": held.dispensed_on}
+    return {"id": read["id"], "terms": terms, "dispensed_on": held.dispensed_on, "read_key": held.read_key,
+            "remember": remember, "edition": held.edition}
+
+
+def consume(read_id, *, store=None):
+    """登録が確定した後に、その初期値の条件を捨てる。"""
+    (STORE if store is None else store).consume(read_id)
 
 
 def discard(body, *, staff_id, store=None):
