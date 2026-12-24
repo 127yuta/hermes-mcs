@@ -1,0 +1,14 @@
+{
+  "category": "changed",
+  "title": "ログ保存ヘルパーで1回の読取りに含まれる完成行をまとめて確定し不要な初期importを遅延化",
+  "summary": "run_log.py のパイプ読取りループで、1回の read に含まれる複数の完成行を1回の確定手順でまとめて書き込むようにし、起動時・連続出力時の fsync と状態ファイル書換え回数を減らします。保存形式・回復手順・クラッシュ耐性は変わりません。",
+  "upgrade": "run_log.py の内容変更に伴いヘルパーのハッシュ名が変わるため、次回更新時に常駐サービスの定義が再配置されます。手動操作は不要です。",
+  "details": [
+    "PipeCapture._drain で 1回の read の最後の改行までをまとめて _emit し、SpooledTemporaryFile の上限を 2*BLOCK にして通常行の連続で一時ファイルへ退避しないようにした。",
+    "select・subprocess の import を exec_logged 内へ移し、一時ファイル名生成を os.urandom(16).hex() へ置き換えた。",
+    "確定失敗時は同じ塊に含まれる行がまとめて失われ、close() が失敗を返す（従来の行単位失敗と同じく子の実行は止めない）。"
+  ],
+  "refs": [
+    "mcs/core/run_log.py"
+  ]
+}

@@ -6,15 +6,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import select
 import signal
 import stat
-import subprocess
 import sys
 import tempfile
 import threading
 import time
-import uuid
 
 
 LOG = "mcs.log"
@@ -157,7 +154,7 @@ def _publish(directory, raw):
 
 
 def _write_canonical(backup, raw):
-    temporary = ".mcs-log-state-" + uuid.uuid4().hex
+    temporary = ".mcs-log-state-" + os.urandom(16).hex()
     try:
         with _file(backup, temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL) as fd:
             _write(fd, raw)
@@ -371,7 +368,7 @@ def _stage_name(name):
 
 @contextmanager
 def _new_stage(backup):
-    name = uuid.uuid4().hex + ".bin"
+    name = os.urandom(16).hex() + ".bin"
     created = False
     try:
         with _file(backup, name, os.O_RDWR | os.O_CREAT | os.O_EXCL) as fd:
@@ -768,7 +765,7 @@ def rotate(data_dir, max_bytes=5 * 1024 * 1024):
             info = os.fstat(live)
             if info.st_size <= max_bytes:
                 return {"rotated": False}
-            archive = uuid.uuid4().hex + ".bin"
+            archive = os.urandom(16).hex() + ".bin"
             os.fsync(live)
             state["pending"] = {"kind": "rotate", "archive": archive, "identity": _identity(info),
                                 "size": info.st_size, "sha256": _digest(live, info.st_size)}
@@ -817,21 +814,21 @@ class PipeCapture:
         try:
             # Huge newline-delimited records spill to a private temporary file.
             # No source bytes are silently truncated, including a final partial line.
-            with tempfile.SpooledTemporaryFile(max_size=BLOCK, mode="w+b") as record:
+            with tempfile.SpooledTemporaryFile(max_size=2 * BLOCK, mode="w+b") as record:
                 while True:
                     raw = os.read(self._read, BLOCK)
                     if not raw:
                         if record.tell():
                             self._emit(record)
                         break
-                    pieces = raw.split(b"\n")
-                    for index, piece in enumerate(pieces):
-                        record.write(piece)
-                        if index != len(pieces) - 1:
-                            record.write(b"\n")
-                            self._emit(record)
-                            record.seek(0)
-                            record.truncate()
+                    cut = raw.rfind(b"\n") + 1
+                    if cut:
+                        record.write(raw[:cut])
+                        self._emit(record)
+                        record.seek(0)
+                        record.truncate()
+                    if cut < len(raw):
+                        record.write(raw[cut:])
         except BaseException as error:
             self._error = type(error).__name__
             self.failed.set()
@@ -923,6 +920,8 @@ def exec_logged(data_dir, argv):
             or not os.path.isabs(argv[0])):
         raise ValueError("run_log_exec_argv_invalid")
     initialize(data_dir)
+    import select
+    import subprocess
     read_fd = write_fd = ready_read = ready_write = None
     saved = {}
     child = None
