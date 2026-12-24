@@ -1,16 +1,22 @@
 """訪問の報告書の新しい様式（pharmacy.visit_report）: 宣言・規則で起こす値・根拠・見出し — 完全合成。"""
 import json
+from dataclasses import replace
 
 import pytest
 
 import homecare_catalog
 import homecare_document_lifecycle as lifecycle
 import homecare_document_pipeline as pipeline
+import homecare_document_review as review
 import homecare_documents as documents
+import homecare_links as links
 import homecare_organizations as organizations
 import homecare_records
 import homecare_store
 import homecare_visits
+import pharmacy_checklist as checklist
+import pharmacy_checklist_rows as proposals
+import pharmacy_report_review as report_review
 import pharmacy_copy as copying
 import pharmacy_coverages as coverages
 import pharmacy_prescriptions as prescriptions
@@ -112,6 +118,7 @@ class World:
 @pytest.fixture
 def world(tmp_path, monkeypatch):
     monkeypatch.setattr(copying, "generic_resolver", lambda: None)
+    monkeypatch.setattr(report_review.pharmacy_drug_search, "config", lambda: {})
     db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
     yield World(db)
     db.close()
@@ -438,3 +445,77 @@ def test_confirming_the_periods_is_not_a_change_and_voiding_the_prescription_is(
     prescriptions.void(world.db, current["prescription_id"], "entry_error", "", expected_version=confirmed["version"],
                        actor=world.pharmacist)
     assert world.get(document)["changed"] == [["pharmacy.prescription", current["prescription_id"]]]
+
+
+def reviewed(world, document, **kwargs):
+    return review.read(world.db, REGISTRY, document["document_id"], **kwargs)
+
+
+def test_precheck_compares_only_the_record_text_with_the_selected_prescription(world):
+    world.rx("2026-11-20", line("合成薬A錠2mg", days=7))
+    visited_before(world)
+    world.rx("2026-12-01")
+    _, _, document = drafted(world, guidance="合成薬A錠10mg 1日2錠 7日分。訪問12月10日（金）。",
+                             concurrent="他院の合成薬B錠20mg。")
+    assert document["values"]["prescription_changes"]
+    result = reviewed(world, document)
+    assert [(i["item"], i["kind"], i["found"]) for i in result["issues"]] == [
+        ("guidance", "amount", "10mg"), ("guidance", "amount", "2錠"),
+        ("guidance", "amount", "7日分"), ("guidance", "date", "12月10日（金）")]
+    assert "5mg" in result["issues"][0]["against"] and "木" in result["issues"][-1]["against"]
+    assert any("医薬品マスター" in n for n in result["notices"])
+
+
+def test_precheck_keeps_other_courses_out_and_only_checks_names_in_scope(world):
+    other = homecare_records.create(world.db, "patient", {"name": "合成 別人", "phone": "1"},
+                                    actor=world.pharmacist, registry=REGISTRY)["patient_id"]
+    homecare_visits.create(world.db, REGISTRY, {"patient_id": other, "staff_id": world.pharmacist,
+                                                "kind": "pharmacy.home_visit", "visit_date": VISIT_DAY,
+                                                "start_time": "14:00"}, actor=world.pharmacist)
+    foreign = prescriptions.create(world.db, {"patient_id": other, "issued_on": "2026-12-01",
+                                             "institution": "合成 医院", "prescription_kind": "regular",
+                                             "lines": [line("合成薬A錠10mg", days=14)], "prep_groups": [], "mixes": []},
+                                   actor=world.clerk)
+    links.link(world.db, world.pid, 11, actor=world.pharmacist, reason="合成")
+    world.rx("2026-12-01")
+    _, _, document = drafted(world, guidance="合成 別人。合成薬A錠10mg。")
+    assert {i["kind"] for i in reviewed(world, document)["issues"]} == {"party", "amount"}
+    assert [i["kind"] for i in reviewed(world, document, allowed={11})["issues"]] == ["amount"]
+    document["evidence"]["prescription_list"].append(["pharmacy.prescription", foreign["prescription_id"]])
+    materials = report_review.inputs(world.db, REGISTRY, document, allowed=None).material
+    assert [drug.name for drug in materials.drugs] == ["合成薬A錠5mg"]
+
+
+def test_precheck_of_confirmed_version_rechecks_identity_and_prescription(world):
+    rx = world.rx("2026-12-01")
+    document = world.confirm(reported(world)[1])
+    before = reviewed(world, document, confirmed_version=1)
+    assert not before["issues"]
+    patient = world.db.execute("SELECT version FROM patients WHERE patient_id=?", (world.pid,)).fetchone()
+    homecare_records.update(world.db, "patient", world.pid, {"name": "合成 新名", "birth_date": "1940-01-03"},
+                            expected_version=patient["version"], actor=world.pharmacist, registry=REGISTRY)
+    prescriptions.void(world.db, rx["prescription_id"], "entry_error", "", expected_version=rx["version"],
+                       actor=world.pharmacist)
+    after = reviewed(world, document, confirmed_version=1)
+    assert after["digest"] != before["digest"]
+    assert {(i["kind"], i["item"]) for i in after["issues"]} == {
+        ("source_changed", ""), ("party", "header.patient.name"), ("party", "header.patient.birth_date")}
+    assert any("照合していません" in n for n in after["notices"])
+
+
+def test_precheck_counts_only_confirmed_recipients_for_an_approved_row(world, monkeypatch):
+    world.coverage()
+    visit, _, document = drafted(world)
+    world.confirm(document)
+    assert not reviewed(world, document)["issues"]
+    row = replace(next(r for r in proposals.ROWS if r.code == "K2"), effective_from="2026-01-01")
+    monkeypatch.setattr(proposals, "ROWS", (row,))
+    checklist.decide(world.db, dict(code=row.code, edition=row.edition, row_digest=checklist.digest(row),
+                                    expected_decision_id=0, state="approved", effective_from=row.effective_from),
+                     actor=world.pharmacist, staff_id=world.pharmacist, registry=REGISTRY)
+    manager = world.generate(world.open(visit, "caremanager"))
+    assert not reviewed(world, manager)["issues"]
+    issue, = reviewed(world, document)["issues"]
+    assert issue["row"] == "K2" and "ケアマネジャー" in issue["found"]
+    world.confirm(manager)
+    assert not reviewed(world, document)["issues"]
