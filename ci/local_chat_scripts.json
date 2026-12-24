@@ -1762,11 +1762,16 @@
      "visitWork"
     ],
     "homecare.js": [
+     "careScopeGuard",
      "hc",
      "hcPost",
      "kindLabel",
      "ledgerPatient",
+     "ledgerPatients",
+     "readSheetBrief",
      "recordActions",
+     "scopeAllowsProject",
+     "sheetBrief",
      "visitWhen"
     ]
    },
@@ -5357,6 +5362,39 @@
    "needs_at_load": {}
   },
   {
+   "name": "pharmacy_visit_run.js",
+   "provides": [
+    "pharmacyVisitRun"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "guardForm",
+     "hasEditors"
+    ],
+    "homecare.js": [
+     "hc",
+     "hcPost",
+     "setScreen"
+    ],
+    "pharmacy_visit_tasks.js": [
+     "openVisitTasks"
+    ],
+    "pharmacy.js": [
+     "pharmacyPatientOpen"
+    ],
+    "search_all.js": [
+     "openRegisterSearchHit"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "pharmacy_routes.js",
    "provides": [
     "SUGGEST_ERRORS",
@@ -6102,6 +6140,9 @@
     "pharmacy_previsit.js": [
      "previsitReview"
     ],
+    "pharmacy_visit_run.js": [
+     "pharmacyVisitRun"
+    ],
     "pharmacy_report_outputs.js": [
      "pharmacyReportOutputs"
     ],
@@ -6133,6 +6174,9 @@
     ],
     "pharmacy_visit_tasks.js": [
      "pharmacyVisitWork"
+    ],
+    "pharmacy_visit_run.js": [
+     "pharmacyVisitRun"
     ],
     "pharmacy_report_outputs.js": [
      "pharmacyReportOutputs"
