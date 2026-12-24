@@ -111,9 +111,10 @@ async function hcPost(op, body, {quiet = false, verify = null, signal = null} = 
 }
 // A saved write that overlaps a staff member's other plans is kept, and says so at the top of the screen: the form that
 // saved closes or redraws, so the note lives on the page (and is re-attached when the screen is rebuilt) until closed.
+const conflictingEvent = row => `${row.event_date ? dayLabel(row.event_date) + "の" : ""}「${row.title}」（${row.label}）`;
 const WARNING_TEXT = {
-  visit_overlap: row => `${row.start_time || "時刻未定"}の訪問（${row.title}・${row.label}）と重なります`,
-  staff_unavailable: row => `担当職員に「${row.title}」（${row.label}）が入っています`,
+  visit_overlap: row => `${row.visit_date ? dayLabel(row.visit_date) + " " : ""}${row.start_time || "時刻未定"}の訪問（${row.title}・${row.label}）と重なります`,
+  staff_unavailable: row => `担当職員に${conflictingEvent(row)}が入っています`,
   patient_has_visit: row => `${row.patient_name}には、この日にほかの訪問も登録されています`};
 function visitWarning(row) {
   if (Object.hasOwn(WARNING_TEXT, row.code)) return WARNING_TEXT[row.code](row);

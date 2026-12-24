@@ -34,6 +34,7 @@
 .check-visits { list-style: none; padding: 0; margin: 6px 0; }
 .check-visits li { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; padding-block: 6px; }
 .check-time { display: flex; gap: 6px 12px; align-items: baseline; font-variant-numeric: tabular-nums; flex-wrap: wrap; }
+.check-item p.check-time > span { text-wrap: balance; }
 .check-person { display: flex; align-items: baseline; gap: 2px 16px; flex-wrap: wrap; flex: 1 1 240px; }
 .check-person small { font-size: var(--fs-sm); color: var(--muted); }
 .check-more summary, .check-help summary { min-height: var(--control); padding-block: 9px; color: var(--accent-ink); }

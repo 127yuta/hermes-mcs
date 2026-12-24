@@ -246,6 +246,45 @@ def test_visit_warning_changes_need_a_fresh_review_without_losing_the_request(db
     assert db.execute("SELECT count(*) FROM visits WHERE patient_id=?", (pid,)).fetchone()[0] == 1
 
 
+def test_previous_night_preview_rechecks_tomorrows_visit_and_meeting_travel_without_identifying_anyone(db, world):
+    import homecare_api
+    import homecare_meetings
+
+    actor, pid = world
+    other = homecare_records.create(db, "patient", {"name": "合成 範囲外", "phone": "0"}, actor=actor,
+                                    registry=REGISTRY)["patient_id"]
+    homecare_links.link(db, pid, 11, actor=actor)
+    homecare_links.link(db, other, 12, actor=actor)
+    day, tomorrow = "2026-12-31", "2027-01-01"
+    base = {"staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": tomorrow}
+    moving = homecare_visits.create(db, REGISTRY, dict(base, patient_id=pid, start_time="00:25"), actor=actor)
+
+    def preview(time):
+        params = {"id": str(moving["visit_id"]), "visit_date": day, "start_time": time}
+        return homecare_api.read(db, "visit-move-preview", params, registry=REGISTRY, allowed={11})
+
+    old = preview("23:45")
+    assert not any(w["code"].endswith("_overlap") for w in old["warnings"])  # Don't count the visit being moved.
+    homecare_visits.create(db, REGISTRY, dict(base, patient_id=other, start_time="00:40"), actor=actor)
+    with homecare_store.transaction(db):
+        homecare_meetings.create_tx(db, REGISTRY, other, {"kind": "core.care_team_meeting", "meeting_date": tomorrow,
+                                    "start_time": "00:50", "end_time": "01:00", "travel_before": 10, "staff_ids": [actor]},
+                                    actor=actor)
+    assert not any(w["code"].endswith("_overlap") for w in preview("23:40")["warnings"])
+    fresh = preview("23:45")
+    assert {w["code"] for w in fresh["warnings"] if w["code"].endswith("_overlap")} == {
+        "staff_visit_overlap", "staff_meeting_overlap"}
+    assert all(text not in str(fresh) for text in ("範囲外", "00:40", "00:50"))
+    body = {"actor": actor, "id": moving["visit_id"], "expected_version": moving["version"],
+            "values": {"visit_date": day, "start_time": "23:45"}, "expected_warning_token": old["warning_token"]}
+    with pytest.raises(homecare_store.Conflict, match="visit_warnings_changed"):
+        homecare_api.write(db, "visit.update", body, registry=REGISTRY, allowed={11})
+    assert homecare_visits.visit(db, moving["visit_id"])["visit_date"] == tomorrow
+    body["expected_warning_token"] = fresh["warning_token"]
+    saved = homecare_api.write(db, "visit.update", body, registry=REGISTRY, allowed={11})
+    assert saved["warnings"] == fresh["warnings"] and saved["record"]["visit_date"] == day
+
+
 def test_patient_visit_preview_counts_new_and_reopened_plans_without_writing(db, world):
     import homecare_api
     actor, pid = world

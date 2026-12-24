@@ -468,6 +468,41 @@ def test_an_errand_is_not_the_visit_of_the_period(db, world):
     assert "no_visits_in_period" not in after and "staff_time_overlap" in after
 
 
+def test_overlapping_visits_and_commitments_across_the_year_boundary_keep_scope_and_dates(db, world):
+    import homecare_meetings
+    import homecare_schedule
+
+    actor, pid = world
+    other = homecare_records.create(db, "patient", {"name": "合成 範囲外", "phone": "0"}, actor=actor,
+                                    registry=REGISTRY)["patient_id"]
+    day, tomorrow = "2026-12-31", "2027-01-01"
+    late = _visit(db, actor, pid, day, "23:45")
+    early = _visit(db, actor, other, tomorrow, "00:30")
+    _visit(db, actor, other, tomorrow, "01:30")
+    homecare_schedule.create(db, REGISTRY, {"staff_id": actor, "kind": "core.leave", "event_date": tomorrow,
+                                            "all_day": True, "title": "合成の休み"}, actor=actor)
+    with homecare_store.transaction(db):
+        homecare_meetings.create_tx(db, REGISTRY, other, {"kind": "core.care_team_meeting", "meeting_date": tomorrow,
+                                     "staff_ids": [actor], "start_time": "00:50", "end_time": "01:00", "travel_before": 10},
+                                    actor=actor)
+    full = homecare_checks.run(db, REGISTRY, day, tomorrow)
+    conflict, = [f for f in full["findings"] if f["rule"] == "staff_time_overlap"]
+    assert conflict["visits"] == [late["visit_id"], early["visit_id"]]
+    assert conflict["target_key"] == f"staff:{actor}:{day}:{late['visit_id']}"
+    scoped = homecare_checks.run(db, REGISTRY, day, tomorrow, patient_ids={pid})
+    assert "範囲外" not in str(scoped) and set(scoped["visits"]) == {late["visit_id"]}
+    findings = {f["rule"]: f for f in scoped["findings"]}
+    overlap = findings["staff_time_overlap"]
+    assert overlap["hidden"] == 1 and "target_key" not in overlap and "review_version" not in overlap
+    for rule in ("staff_event_overlap", "staff_meeting_overlap"):
+        assert findings[rule]["detail"]["dates"] == [tomorrow]
+        assert findings[rule]["detail"]["stop_window"] == [1425, 1485]
+    reverse = homecare_checks.run(db, REGISTRY, day, tomorrow, patient_ids={other})
+    shown, = [f for f in reverse["findings"] if f["rule"] == "staff_time_overlap"]
+    assert shown["visits"] == [early["visit_id"]] and shown["hidden"] == 1
+    assert shown["detail"] == {"staff_id": actor, "date": tomorrow} and "23:45" not in str(reverse)
+
+
 def test_an_untimed_visit_is_reported_only_against_a_whole_day_commitment(db, world):
     import homecare_meetings
     import homecare_schedule

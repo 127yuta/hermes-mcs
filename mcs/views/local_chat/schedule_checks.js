@@ -31,10 +31,11 @@ function commitmentTimes(item) {
   const d = item.detail, meeting = item.rule === "staff_meeting_overlap";
   if (!d.times) return `職員の不在・業務予定が${d.events.length}件あります。`;
   const times = d.times.map(([start, end], index) => {
-    if (!start || !end) return meeting ? "時刻未定" : "終日";
+    const day = d.dates?.[index] ? dayLabel(d.dates[index]) + " " : "";
+    if (!start || !end) return day + (meeting ? "時刻未定" : "終日");
     const [before, after] = d.travel?.[index] || [0, 0];
     const travel = [before && `前${before}分`, after && `後${after}分`].filter(Boolean);
-    return `${start}〜${end}${travel.length ? "（移動 " + travel.join("・") + "）" : ""}`;
+    return `${day}${start}〜${end}${travel.length ? "（移動 " + travel.join("・") + "）" : ""}`;
   });
   return `${meeting ? "会議" : "職員の予定"} ${times.join("、")}`;
 }
@@ -75,7 +76,8 @@ function checkFinding(item, data, reload, saved) {
   if (subject) box.append(el("strong", subject[1], "check-subject"));
   if (description && item.detail.stop_window) {
     const [begin, finish] = item.detail.stop_window;
-    const end = finish <= 1440 ? "〜" + dutyTime(finish) : `から計${finish - begin}分`;
+    const end = finish <= 1440 ? "〜" + dutyTime(finish) :
+      finish <= 2880 ? "〜翌日 " + dutyTime(finish - 1440) : `から計${finish - begin}分`;
     box.append(el("p", null, "hc-quiet check-time", el("span", `訪問 ${dutyTime(begin)}${end}`), el("span", description)));
   } else if (description) box.append(el("p", description, "hc-quiet"));
   if (visits.length) box.append(checkVisits(visits, true));
@@ -108,9 +110,12 @@ function checkFinding(item, data, reload, saved) {
     task.controls.append(action);
   }
   if (patient) task.controls.append(el("button", "患者情報を開く", "text-button", {type: "button", onclick: () => openPatient(patient.patient_id)}));
-  const day = visits[0]?.visit_date;
-  if (day && visits.every(row => row.visit_date === day)) {
-    task.controls.append(el("button", "この日の訪問を見る", "text-button", {type: "button", onclick: () => setScreen("visits", {date: day})}));
+  const days = [...new Set(visits.map(row => row.visit_date))];
+  if (days.every(Boolean) && (days.length === 1 || (item.rule === "staff_time_overlap" && days.length === 2))) {
+    for (const day of days) {
+      const label = days.length === 1 ? "この日の訪問を見る" : dayLabel(day) + "の訪問を見る";
+      task.controls.append(el("button", label, "text-button", {type: "button", onclick: () => setScreen("visits", {date: day})}));
+    }
   }
   if (task.controls.childElementCount) box.append(task.box);
   return box;

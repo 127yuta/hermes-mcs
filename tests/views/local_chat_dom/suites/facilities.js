@@ -129,6 +129,29 @@ async function checkFacilityRounds() {
   await tick();
   assert.deepEqual([sent.at(-1).url, sent.at(-1).body.expected_version, sent.at(-1).body.values.start_time], ["api/hc/round.update", 3, "10:00"]);
   assert.match(content(roundBox), /保存しました。担当には「合成会議」（会議）があるため/);
+  sandbox.fetch = answer({ok: true, status: 200, json: async () => ({record: {}, warnings: [
+    {code: "staff_meeting_overlap", label: "担当職員の会議と重なります"},
+    {code: "staff_visit_overlap", label: "担当職員の別の訪問と重なります"},
+    {code: "staff_unavailable", event_date: "2026-11-25", title: "合成研修", label: "研修"}]})});
+  const lateRound = run("roundCard")({...sandbox.round, round_id: 8, start_time: "23:00"});
+  await lateRound.querySelector("form").onsubmit({preventDefault() {}});
+  await tick();
+  assert.equal(sent.at(-1).body.id, 8);
+  assert.match(content(lateRound), /担当職員の会議と重なります。担当職員の別の訪問と重なります。担当には.*11\/25\(水\)の「合成研修」/);
+  assert.match(run('visitWarning({code:"visit_overlap", visit_date:"2026-11-24", start_time:"23:00", title:"合成", label:"訪問"})'),
+    /11\/24\(火\) 23:00の訪問/);
+  const twoDays = {start: "2026-11-24", end: "2026-11-25", visits: {
+    1: {...previousAppointment, start_time: "23:45"}, 2: {...sandbox.round.visits[1], visit_date: "2026-11-25", start_time: "00:30"}}};
+  const overlap = run("checkFinding")({rule: "staff_time_overlap", visits: [1, 2], detail: {}}, twoDays);
+  const priorScreen = sandbox.setScreen, opened = [];
+  try {
+    sandbox.setScreen = (screen, {date}) => opened.push([screen, date]);
+    for (const action of overlap.querySelectorAll("button")) action.onclick();
+    assert.deepEqual(opened, [["visits", twoDays.start], ["visits", twoDays.end]]);
+  } finally {sandbox.setScreen = priorScreen;}
+  const limited = run("checkFinding")({rule: "staff_time_overlap", visits: [1], detail: {}, hidden: 1}, twoDays);
+  assert.equal(limited.querySelectorAll("button").length, 1);
+  assert.doesNotMatch(content(limited), /11\/25|00:30/);
   // A round write shows its warnings on the card only, not a second time as the screen's note.
   assert.equal(run("hc.notice"), null);
   // Every warning the server can return has its own wording; an unknown code adds nothing.

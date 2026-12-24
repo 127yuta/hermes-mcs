@@ -16,6 +16,7 @@ class Element {
   append(...nodes) {for (let node of nodes) {if (typeof node === "string") {const text = new Element("#text"); text.textContent = node; node = text;} if (node.tagName === "fragment") this.append(...node.children); else {if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(x => x !== node); node.parentNode = this; reconnect(node); this.children.push(node);}}}
   prepend(...nodes) {const items = nodes.flatMap(node => node.tagName === "fragment" ? node.children : [node]); for (const item of items) {item.parentNode = this; reconnect(item);} this.children.unshift(...items);}
   replaceChildren(...nodes) {this.children = []; this.append(...nodes);}
+  get childElementCount() {return this.children.filter(node => node.tagName !== "#text").length;}
   get firstElementChild() {return this.children[0];}
   get lastElementChild() {return this.children[this.children.length - 1] || null;}
   get firstChild() {return this.children[0];}

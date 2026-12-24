@@ -48,6 +48,8 @@ def report(db, start, end, visits, findings, patient_ids):
         if item["hidden"]:
             # A staff overlap may cross the selection boundary. Never expose the other
             # patient's record, a previous note, or a control to accept an unseen schedule.
+            if rule == "staff_time_overlap" and shown:
+                item["detail"] = {**detail, "date": visible[shown[0]]["visit_date"]}
             pending.append(item)
             continue
         rows = [by_id[i] for i in ids]

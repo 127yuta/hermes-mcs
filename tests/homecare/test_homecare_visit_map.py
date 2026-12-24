@@ -547,6 +547,34 @@ class VisitMapTest(VisitMapCase):
         self.assertFalse(schedule.event_warnings(self.db, self.registry, group[0]))
         self.assertFalse(self.call("staff-event.create", values=event)["warnings"])
 
+    def test_overnight_round_warns_in_both_orders_using_the_whole_stop_and_only_visible_names(self):
+        fid = facilities.create_facility(self.db, {"name": "合成巡回", "address": "合成施設住所"},
+                                         actor=self.actor)["facility_id"]
+        for pid in (self.a, self.b):
+            facilities.start_residency(self.db, {"patient_id": pid, "facility_id": fid, "started_on": DAY},
+                                       actor=self.actor)
+        tomorrow = "2026-12-22"
+        event = {"staff_id": self.actor, "event_date": tomorrow, "kind": "core.meeting", "title": "合成会議",
+                 "start_time": "00:45", "end_time": "01:10"}
+        self.call("staff-event.create", values=event)
+        self.call("visit.create", values={"kind": "pharmacy.home_visit", "patient_id": self.a,
+                                           "visit_date": tomorrow, "start_time": "00:40", "staff_id": self.actor})
+        self.call("meeting.create", patient=self.a, values={"kind": "core.care_team_meeting", "meeting_date": tomorrow,
+                  "staff_ids": [self.actor], "start_time": "01:05", "end_time": "01:20", "travel_before": 10})
+        made = self.call("round.create", values={"facility_id": fid, "staff_id": self.actor, "round_date": DAY,
+                         "start_time": "23:00", "kind": "pharmacy.home_visit", "patient_ids": [self.a, self.b]})
+        by_code = {w["code"]: w for w in made["warnings"]}
+        self.assertEqual(set(by_code), {"staff_unavailable", "staff_visit_overlap", "staff_meeting_overlap"})
+        self.assertEqual(by_code["staff_unavailable"]["event_date"], tomorrow)
+        warnings = self.call("staff-event.create", values=event, allowed={12})["warnings"]
+        self.assertEqual([(w["visit_date"], w["start_time"], w["title"]) for w in warnings], [(DAY, "23:00", "合成 <患者> 2")])
+        self.assertNotIn("合成 <患者> 1", str(warnings))
+        touching = event | {"start_time": "01:00"}
+        self.assertFalse(self.call("staff-event.create", values=touching, allowed={12})["warnings"])
+        self.visit(self.b)  # Yesterday's untimed visit is not carried forward.
+        leave = dict(staff_id=self.actor, event_date=tomorrow, kind="core.leave", title="合成休暇", all_day=True)
+        self.assertEqual(self.call("staff-event.create", values=leave, allowed={12})["warnings"], warnings)
+
     def test_staff_event_warning_replay_rechecks_every_patient_after_unlink(self):
         for patient in (self.a, self.b):
             self.visit(patient, "09:45", minutes=20)

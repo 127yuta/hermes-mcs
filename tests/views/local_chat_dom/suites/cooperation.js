@@ -214,6 +214,10 @@ async function checkModuleCheckRules() {
       "職員の予定 10:15〜10:45、終日");
     assert.equal(run('checkExplanation({rule:"staff_meeting_overlap", detail:{times:[["11:00","11:15"]],travel:[[10,5]]}}, {})'),
       "会議 11:00〜11:15（移動 前10分・後5分）");
+    assert.match(run('checkExplanation({rule:"staff_event_overlap", detail:{times:[[null,null]], dates:["2027-01-01"]}}, {})'),
+      /職員の予定 .*1\/1\(金\) 終日/);
+    assert.match(run('checkExplanation({rule:"staff_meeting_overlap", detail:{times:[["00:50","01:00"]], dates:["2027-01-01"], travel:[[10,0]]}}, {})'),
+      /会議 .*1\/1\(金\) 00:50〜01:00（移動 前10分）/);
     assert.equal(explain("nursing_visit_frequency"), "", "an undescribed module kind has no explanation");
     // The suite also runs without the pharmacy scripts: then no pharmacy wording is left in the shared script.
     if (!run("Boolean(hc.modules.pharmacy)")) {

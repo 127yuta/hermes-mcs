@@ -507,7 +507,10 @@ function roundNotes(data) {
   const busy = [...new Set(warnings.filter(row => row.code === "patient_has_visit").map(visitIdentity))];
   if (busy.length) notes.push(`${busy.join("、")}には、この日にほかの訪問も登録されています。`);
   const events = warnings.filter(row => row.code === "staff_unavailable");
-  if (events.length) notes.push(`担当には${events.map(row => `「${row.title}」（${row.label}）`).join("・")}があるため、時間を確かめてください。`);
+  const overlaps = warnings.filter(row => row.code !== "staff_unavailable" && row.code !== "patient_has_visit").map(visitWarning).filter(Boolean);
+  if (overlaps.length) notes.push(`${overlaps.join("。")}。`);
+  if (events.length) notes.push(`担当には${events.map(conflictingEvent).join("・")}があるため、`);
+  if (events.length || overlaps.length) notes.push("時間を確かめてください。");
   return notes.join("");
 }
 // Actual times typed for a round's completion, per operator. The review closes before the write is answered and a

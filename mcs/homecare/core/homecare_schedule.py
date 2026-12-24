@@ -149,21 +149,42 @@ def for_day(db, day):
     return {"visits": visits_for_day(db, day), "events": events_for_day(db, day)}
 
 
-def _blocks(registry, event_row, start_time, minutes=None):
-    """Whether a blocking staff event covers a visit starting at ``start_time`` (end exclusive; untimed visits always)."""
-    return event_row["kind"] in registry.unavailable_events and (
-        event_row["all_day"] or start_time is None
-        or (start_time < event_row["end_time"]
-            and _minutes_of(event_row["start_time"]) < _minutes_of(start_time) + (minutes or DEFAULT_VISIT_MINUTES)))
+def _previous_or_first(day):
+    date = datetime.date.fromisoformat(day)
+    return (date - datetime.timedelta(days=1)).isoformat() if date > datetime.date.min else day
+
+
+def _daily_spans(day, begin, end):
+    """Half-open blocks for the starting day and any portion carried over to the next morning."""
+    yield day, begin, min(end, 1440)
+    if end > 1440 and day < datetime.date.max.isoformat():
+        following = datetime.date.fromisoformat(day) + datetime.timedelta(days=1)
+        yield following.isoformat(), 0, min(end - 1440, 1440)
+
+
+def _event_span(event):
+    if event["all_day"]:
+        return 0, 1440
+    return _minutes_of(event["start_time"]), _minutes_of(event["end_time"])
+
+
+def _blocks(event, begin, end):
+    start, finish = _event_span(event)
+    return begin < finish and start < end
 
 
 def visit_conflicts(db, registry, staff_id, day, start_time, minutes=None):
     """Blocking staff events that overlap a planned visit; untimed visits conflict with any blocking event that day."""
     if staff_id is None:
         return []
-    rows = db.execute("SELECT * FROM staff_events WHERE staff_id=? AND event_date=? ORDER BY all_day DESC,start_time,event_id",
-                      (staff_id, day))
-    return [dict(row) for row in rows if _blocks(registry, row, start_time, minutes)]
+    start = _minutes_of(start_time) if start_time else 0
+    finish = start + (minutes or DEFAULT_VISIT_MINUTES) if start_time else 1440
+    conflicts = []
+    for date, begin, end in _daily_spans(day, start, finish):
+        rows = db.execute("SELECT * FROM staff_events WHERE staff_id=? AND event_date=? ORDER BY all_day DESC,start_time,event_id",
+                          (staff_id, date))
+        conflicts.extend(dict(row) for row in rows if row["kind"] in registry.unavailable_events and _blocks(row, begin, end))
+    return conflicts
 
 
 def event_warnings(db, registry, visit, *, check_visits=False):
@@ -175,7 +196,8 @@ def event_warnings(db, registry, visit, *, check_visits=False):
     if minutes == 0:  # A round without any remaining planned visits.
         return []
     warnings = [{"code": "staff_unavailable", "event_id": row["event_id"], "kind": row["kind"],
-                 "label": registry.event_kinds.get(row["kind"], row["kind"]), "title": row["title"]}
+                 "label": registry.event_kinds.get(row["kind"], row["kind"]), "title": row["title"],
+                 **({"event_date": row["event_date"]} if row["event_date"] != day else {})}
                 for row in visit_conflicts(db, registry, staff, day, start, minutes)]
     if start and meeting_conflicts(db, staff, day, start, minutes):
         warnings.append({"code": "staff_meeting_overlap", "label": "担当職員の会議と重なります"})
@@ -200,14 +222,18 @@ def event_conflicts(db, registry, event_row, *, patients=None):
         return []
     staff, day = event_row["staff_id"], event_row["event_date"]
     # The whole stop occupies the staff member, even if the caller sees only some residents.
-    timed = _timed_bookings(db, staff, day)
-    durations = {row["visit_id"]: end - start for start, end, group in timed_stops(timed) for row in group}
+    since = _previous_or_first(day)
+    overlaps = set()
+    for date, timed in _booking_days(db, staff, since, day):
+        for start, finish, group in timed_stops(timed):
+            if any(d == day and _blocks(event_row, begin, end) for d, begin, end in _daily_spans(date, start, finish)):
+                overlaps.update(row["visit_id"] for row in group)
     scope, args = links.patients_clause(patients, "v.patient_id")
-    rows = db.execute("SELECT v.visit_id,v.kind,v.start_time,v.planned_minutes,p.name AS patient_name "
+    rows = db.execute("SELECT v.visit_id,v.kind,v.visit_date,v.start_time,v.planned_minutes,p.name AS patient_name "
                       "FROM visits v JOIN patients p USING(patient_id) "
-                      "WHERE v.staff_id=? AND v.visit_date=? AND v.status='planned' " + scope +
-                      " ORDER BY v.start_time IS NULL,v.start_time,v.visit_id", (staff, day, *args))
-    return [dict(row) for row in rows if _blocks(registry, event_row, row["start_time"], durations.get(row["visit_id"]))]
+                      "WHERE v.staff_id=? AND v.visit_date BETWEEN ? AND ? AND v.status='planned' " + scope +
+                      " ORDER BY v.visit_date,v.start_time IS NULL,v.start_time,v.visit_id", (staff, since, day, *args))
+    return [dict(row) for row in rows if row["visit_id"] in overlaps or (row["visit_date"] == day and not row["start_time"])]
 
 
 DEFAULT_VISIT_MINUTES = 60
@@ -251,6 +277,11 @@ def _timed_bookings(db, staff_id, day, *, include_done=False, at=None, through=N
     return (dict(row) for row in rows)
 
 
+def _booking_days(db, staff_id, first, last, *, include_done=False):
+    rows = _timed_bookings(db, staff_id, first, through=last, include_done=include_done)
+    return itertools.groupby(rows, key=lambda row: row["visit_date"])
+
+
 def _stop_calendar(db, visit, check_visits):
     """Separate a proposed stop from the rest of the calendar. A round header adds no time of its own."""
     day, staff = visit["visit_date"], visit["staff_id"]
@@ -277,7 +308,15 @@ def _stop_calendar(db, visit, check_visits):
             for row in _timed_bookings(db, staff, day, at=visit["start_time"]):
                 part_of_stop(row)
         return minutes, []
-    busy = booked_minutes(db, staff, day, include_done=True, moving_visit=visit.get("visit_id"), shared=part_of_stop)
+    moving = visit.get("visit_id")
+    busy = booked_minutes(db, staff, day, include_done=True, moving_visit=moving, shared=part_of_stop)
+    begin = _minutes_of(visit["start_time"])
+    for date, _, _ in _daily_spans(day, begin, begin + minutes):
+        if date != day:
+            # Read only new starts. The overnight stop itself must not become a second booking.
+            rows = _timed_bookings(db, staff, date, include_done=True)
+            spans = _booking_spans(row for row in rows if row["visit_id"] != moving)
+            busy.extend((1440 + start, 1440 + end) for start, end in spans)
     return minutes, busy
 
 
@@ -303,20 +342,15 @@ def _booking_spans(rows):
 
 def _booking_calendar(db, staff_id, first, last, *, include_done, moving_visit, shared=None):
     """Read the range once, including work carried over from the preceding day."""
-    start = datetime.date.fromisoformat(first)
-    since = (start - datetime.timedelta(days=1)).isoformat() if start > datetime.date.min else first
-    bookings = _timed_bookings(db, staff_id, since, through=last, include_done=include_done)
     spans = {}
-    for day, rows in itertools.groupby(bookings, key=lambda row: row["visit_date"]):
+    for day, rows in _booking_days(db, staff_id, _previous_or_first(first), last, include_done=include_done):
         # A shared stop belongs to the day being planned, never to the preceding night.
         remaining = (row for row in rows if row["visit_id"] != moving_visit
                      and (shared is None or day != first or not shared(row)))
         for begin, end in _booking_spans(remaining):
-            if day >= first:
-                spans.setdefault(day, []).append((begin, min(end, 1440)))
-            if end > 1440 and day < last:
-                following = (datetime.date.fromisoformat(day) + datetime.timedelta(days=1)).isoformat()
-                spans.setdefault(following, []).append((0, min(end - 1440, 1440)))
+            for date, start, finish in _daily_spans(day, begin, end):
+                if first <= date <= last:
+                    spans.setdefault(date, []).append((start, finish))
     return spans
 
 
@@ -376,8 +410,8 @@ def _meeting_windows(db, staff_id, day):
 def meeting_conflicts(db, staff_id, day, start_time, minutes=DEFAULT_VISIT_MINUTES):
     """Meetings that block this slot, with the same provisional duration as the availability search."""
     start = _minutes_of(start_time)
-    return [meeting for meeting, (begin, end) in _meeting_windows(db, staff_id, day)
-            if start < end and begin < start + minutes]
+    return [meeting for date, left, right in _daily_spans(day, start, start + minutes)
+            for meeting, (begin, end) in _meeting_windows(db, staff_id, date) if left < end and begin < right]
 
 
 def blocked_minutes(db, registry, staff_id, day):
@@ -386,10 +420,7 @@ def blocked_minutes(db, registry, staff_id, day):
     for event in db.execute("SELECT * FROM staff_events WHERE staff_id=? AND event_date=?", (staff_id, day)):
         if event["kind"] not in registry.unavailable_events:
             continue
-        if event["all_day"]:
-            busy.append((0, 24 * 60))
-        elif event["start_time"] and event["end_time"]:
-            busy.append((_minutes_of(event["start_time"]), _minutes_of(event["end_time"])))
+        busy.append(_event_span(event))
     return busy
 
 

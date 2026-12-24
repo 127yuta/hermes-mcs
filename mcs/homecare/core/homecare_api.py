@@ -1464,7 +1464,8 @@ def _visit_warnings(db, ctx, event):
     """Planned visits of the same staff member that a saved blocking event overlaps, as warnings."""
     patients = links.in_scope_patient_ids(db, ctx.allowed)
     return [{"code": "visit_overlap", "visit_id": row["visit_id"], "start_time": row["start_time"],
-             "label": ctx.registry.visit_kinds.get(row["kind"], row["kind"]), "title": row["patient_name"]}
+             "label": ctx.registry.visit_kinds.get(row["kind"], row["kind"]), "title": row["patient_name"],
+             **({"visit_date": row["visit_date"]} if row["visit_date"] != event["event_date"] else {})}
             for row in homecare_schedule.event_conflicts(db, ctx.registry, event, patients=patients)]
 
 
@@ -1473,7 +1474,8 @@ def _round_answer(db, registry, record):
     as_visit = {"status": record["status"], "staff_id": record["staff_id"], "visit_date": record["round_date"],
                 "start_time": record["start_time"], "round_id": record["round_id"]}
     return {"record": record,
-            "warnings": homecare_schedule.event_warnings(db, registry, as_visit) + homecare_rounds.other_visits(db, record)}
+            "warnings": homecare_schedule.event_warnings(db, registry, as_visit, check_visits=True)
+            + homecare_rounds.other_visits(db, record)}
 
 
 
