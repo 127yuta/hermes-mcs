@@ -82,6 +82,7 @@ def test_qr_join_precedes_decoding_and_never_guesses_order():
 def test_patient_mismatch_blocks_before_drafting(key, value):
     result = build(raw(), {**PATIENT, key: value})
     assert result["blocked"] == "patient_mismatch" and result["drafts"] == []
+    assert result["patient"] == "mismatch" and result["mismatch"] == [key]
 
 
 @pytest.mark.parametrize("birth", ["1998", "41008", "199808"])
