@@ -1,7 +1,9 @@
 """実行物を起動せず、合成の音声・台帳・承認記録で文字起こしの境界を検査する。"""
 from contextlib import nullcontext
+import hashlib
 import json
 import os
+import threading
 from types import SimpleNamespace
 import time
 
@@ -305,3 +307,113 @@ def test_conversation_binds_current_prescription_and_previous_record(queued, mon
     monkeypatch.setattr(conversation.audio, "restored", lambda db: True)
     with pytest.raises(ValueError, match="not_found"):
         conversation.collect(db, {"id": visit})
+
+
+@pytest.fixture
+def installed(tmp_path, monkeypatch):
+    """A synthetic engine and model where command() looks for them, on any platform: the sandbox is an executable
+    file of the test's own, and the platform reads as macOS."""
+    sandbox = tmp_path / "sandbox-exec"
+    sandbox.write_bytes(b"#!/bin/sh\n")
+    sandbox.chmod(0o755)
+    monkeypatch.setattr(engine, "SANDBOX", str(sandbox))
+    monkeypatch.setattr(engine.sys, "platform", "darwin")
+    folder = tmp_path / "data/homecare_transcription"
+    folder.mkdir(parents=True)
+    folder.chmod(0o700)
+    manifest = {}
+    for name in ("engine", "model"):
+        (folder / name).write_bytes(f"合成の{name}".encode())
+        (folder / name).chmod(0o600)
+        manifest[name] = hashlib.sha256((folder / name).read_bytes()).hexdigest()
+    return tmp_path, folder.resolve(), manifest
+
+
+def test_the_engine_runs_only_inside_a_sandbox_that_denies_everything_else(installed):
+    root, folder, manifest = installed
+    argv = engine.command(root, manifest)
+    assert argv[0] == engine.SANDBOX and argv[1] == "-p" and argv[3:] == [str(folder / "engine"), str(folder / "model")]
+    assert argv[2].startswith("(version 1)(deny default)(deny network*)")
+    assert f'(allow process-exec (literal "{folder / "engine"}"))' in argv[2]
+
+
+@pytest.mark.parametrize("name", ["engine", "model"])
+def test_an_engine_or_model_whose_hash_is_not_the_approved_one_is_refused(installed, name):
+    root, _folder, manifest = installed
+    with pytest.raises(ValueError, match="invalid_fields"):
+        engine.command(root, {**manifest, name: "0" * 64})
+
+
+@pytest.mark.parametrize("loose", ["folder", "engine", "model"])
+def test_loose_permissions_are_refused(installed, loose):
+    root, folder, manifest = installed
+    if loose == "folder":
+        folder.chmod(0o750)
+    else:
+        (folder / loose).chmod(0o620)
+    with pytest.raises(ValueError, match="invalid_fields"):
+        engine.command(root, manifest)
+
+
+def test_links_are_refused(installed, tmp_path):
+    root, folder, manifest = installed
+    # A link in place of the model is never followed (opened with O_NOFOLLOW).
+    real = tmp_path / "real-model"
+    os.replace(folder / "model", real)
+    os.symlink(real, folder / "model")
+    with pytest.raises(OSError):
+        engine.command(root, manifest)
+    # A link in place of the folder is refused too.
+    other = tmp_path / "other"
+    other.mkdir()
+    linked = other / "data"
+    linked.mkdir()
+    linked.chmod(0o700)
+    os.symlink(folder, linked / "homecare_transcription")
+    with pytest.raises(ValueError, match="invalid_fields"):
+        engine.command(other, manifest)
+
+
+def test_no_sandbox_or_another_platform_never_runs_the_engine(installed, monkeypatch):
+    root, _folder, manifest = installed
+    monkeypatch.setattr(engine.sys, "platform", "linux")
+    with pytest.raises(ValueError, match="invalid_fields"):
+        engine.command(root, manifest)
+
+
+def worker_on(db_path, monkeypatch):
+    """A worker for the ledger at ``db_path``, taken as the site's own; its run is a stub that counts."""
+    monkeypatch.setattr(jobs.store, "default_path", lambda root: db_path)
+    runs, release = [], threading.Event()
+
+    def run_one(db, **kwargs):
+        runs.append(1)
+        release.wait(5)
+    monkeypatch.setattr(jobs, "run_one", run_one)
+    return jobs.Worker(db_path, REGISTRY), runs, release
+
+
+def test_the_worker_starts_nothing_without_a_queued_text(world, monkeypatch):
+    db, _actor, _patient, root = world
+    worker, runs, release = worker_on(root / "homecare.db", monkeypatch)
+    worker.tick(db)
+    assert worker.thread is None and runs == []
+
+
+def test_the_worker_runs_one_queued_text_at_a_time(queued, monkeypatch):
+    db, _actor, _patient, root, _visit, _key = queued
+    worker, runs, release = worker_on(root / "homecare.db", monkeypatch)
+    try:
+        worker.tick(db)
+        first = worker.thread
+        assert first is not None
+        for _ in range(250):
+            if runs:
+                break
+            time.sleep(0.02)
+        worker.tick(db)  # still running: no second run
+        assert worker.thread is first and runs == [1]
+    finally:
+        release.set()
+        worker.close()
+    assert runs == [1] and not first.is_alive()
