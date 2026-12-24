@@ -2,8 +2,8 @@
 
 期間は見込み日と同じ規則（pharmacy_expected.line_period）、比較相手は処方の詳細と同じ規則
 （同じ処方元・統合をたどる・臨時は比べない）で決める。決まった計算だけで行い、推論は使わない。
-同じ行にまとめるのはコード体系とコードが同じ薬だけ。コードの無い古い行は名前ごとに別の行にし、
-銘柄の違う薬を推定でまとめない。"""
+同じ行にまとめるのはコード体系とコードが同じ薬と、薬剤師が「同じ薬の続き」として結んだ薬だけ
+（pharmacy_drug_links）。コードの無い古い行は名前ごとに別の行にし、銘柄の違う薬を推定でまとめない。"""
 import datetime
 import hashlib
 import json
@@ -15,6 +15,7 @@ from homecare_store import Conflict, transaction
 import homecare_visits
 import pharmacy_copy
 import pharmacy_directions
+import pharmacy_drug_links as drug_links
 import pharmacy_expected
 import pharmacy_prescriptions as prescriptions
 import pharmacy_rp as rp
@@ -48,11 +49,7 @@ def window(params, today):
     return start, end
 
 
-def drug_key(line):
-    """One row per product: the code when there is one; an uncoded legacy line stays apart under its name."""
-    if line.get("drug_code"):
-        return f"code:{line.get('code_system') or ''}:{line['drug_code']}"
-    return f"name:{(line.get('drug_name') or '').strip()}"
+drug_key = drug_links.drug_key
 
 
 def _light_lines(db, patient_id):
@@ -74,6 +71,7 @@ def _item(line, header):
     """One line placed on the time axis by the rule the expectation uses."""
     found = pharmacy_expected.line_period(line, header["issued_on"])
     item = {"prescription_id": header["prescription_id"], "position": line["position"],
+            "drug_key": drug_key(line), "drug_name": line["drug_name"],
             "issued_on": header["issued_on"], "temporary": header["prescription_kind"] == "temporary",
             "line_kind": line["line_kind"] or "", "mark": found["mark"], "start": None, "end": None,
             "derivation": None, "reason": found.get("reason")}
@@ -168,6 +166,32 @@ def changes(previous_lines, previous_groups, current_lines, current_groups):
     return found
 
 
+def _switches(items):
+    """Mark where a joined row moves from one drug to another: the item takes the drug of the course before it.
+
+    Nothing about the order is stored; it is read from the bars, so three drugs or a return to the first read too."""
+    previous = None
+    for item in sorted(items, key=lambda i: (i["start"], i["issued_on"], i["prescription_id"], i["position"])):
+        item["switched_from"] = None
+        if (previous is not None and previous["prescription_id"] != item["prescription_id"]
+                and previous["drug_key"] != item["drug_key"]):
+            item["switched_from"] = {"key": previous["drug_key"], "name": previous["drug_name"]}
+        previous = item
+
+
+def _links(links, present):
+    """The live joins as the screen lists them; a side no effective prescription carries any more is marked."""
+    out = []
+    for link in links:
+        sides = {}
+        for side in ("a", "b"):
+            key = drug_links.side_key(link, side)
+            sides[side] = {"key": key, "name": link[f"{side}_name"], "found": key in present}
+        out.append({"link_id": link["link_id"], "version": link["version"], "created_by": link["created_by"],
+                    "created_at": link["created_at"], **sides})
+    return out
+
+
 def _comparison_state(partner):
     """The reason a course is not compared, as pharmacy_copy._selection_result names it."""
     key, prior, other = partner
@@ -191,11 +215,15 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
     start, end = window({"from": start, "to": end}, today)
     headers = prescriptions.history_headers(db, patient_id)
     by_id = {row["prescription_id"]: row for row in headers}
+    links = drug_links.live(db, patient_id)
+    joined = drug_links.groups(links)
     per_drug = {}
     names = {}
+    present = set()
     for line in _light_lines(db, patient_id):
         header = by_id[line["prescription_id"]]
-        key = drug_key(line)
+        present.add(drug_key(line))
+        key = joined.get(drug_key(line), drug_key(line))
         per_drug.setdefault(key, []).append(_item(line, header))
         named = (header["issued_on"], header["prescription_id"], line["drug_name"], line["code_system"],
                  line["drug_code"])
@@ -204,6 +232,7 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
             names[key] = named
     shown = {}
     for key, items in per_drug.items():
+        _switches(items)
         inside = [i for i in items if i["start"] <= end and _shown_end(i) >= start]
         before = [i for i in items if _shown_end(i) < start]
         latest = max(before, key=lambda i: (i["start"], i["issued_on"]), default=None)
@@ -220,10 +249,11 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
     rows = []
     for key, items in shown.items():
         for item in items:
-            _attach_changes(item, key, courses, partners)
+            _attach_changes(item, key, courses, partners, joined)
         _issued, _pid, name, system, code = names[key]
         newest = max(i["issued_on"] for i in items)
         rows.append({"key": key, "name": name, "code_system": system or "", "drug_code": code or "",
+                     "members": sorted({i["drug_key"] for i in per_drug[key]}),
                      "items": lanes(sorted(items, key=lambda i: (i["start"], i["prescription_id"], i["position"]))),
                      "gaps": [gap for gap in gaps(per_drug[key]) if gap["from"] <= end and gap["to"] >= start],
                      "_newest": newest})
@@ -239,11 +269,11 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
                "has_history": bool(headers),
                "prescriptions": [courses[i] for i in sorted(courses, key=lambda i: (by_id[i]["issued_on"], i))],
                "rows": rows, "absences": _absences(db, patient_id, start, end),
-               "visits": _visits(db, patient_id, start, end)}
+               "visits": _visits(db, patient_id, start, end), "links": _links(links, present)}
     return {**payload, "today": today, "history_revision": _revision(payload)}
 
 
-def _attach_changes(item, key, courses, partners):
+def _attach_changes(item, key, courses, partners, joined):
     item["changes"] = None
     item["added"] = False
     if item["temporary"]:
@@ -256,13 +286,18 @@ def _attach_changes(item, key, courses, partners):
         return
     previous = courses[partner[1]]
     item["compared_with"] = partner[1]
-    old = [line for line in previous["lines"] if drug_key(line) == key]
-    new = [line for line in current["lines"] if drug_key(line) == key]
+    old = [line for line in previous["lines"] if joined.get(drug_key(line), drug_key(line)) == key]
+    new = [line for line in current["lines"] if joined.get(drug_key(line), drug_key(line)) == key]
     if not old:
         item["added"] = True
         item["changes"] = []
         return
-    item["changes"] = changes(old, previous["prep_groups"], new, current["prep_groups"])
+    switched = []
+    if len(old) == 1 and len(new) == 1 and drug_key(old[0]) != drug_key(new[0]):
+        # A joined switch: name the drug change once and compare the rest as one drug.
+        switched = [f"薬 {old[0]['drug_name']} → {new[0]['drug_name']}"]
+        old = [{**old[0], **{field: new[0].get(field) for field in ("drug_name", "code_system", "drug_code")}}]
+    item["changes"] = switched + changes(old, previous["prep_groups"], new, current["prep_groups"])
 
 
 def _absences(db, patient_id, start, end):

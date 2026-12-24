@@ -50,6 +50,7 @@ TABLES = {
                                               "content columns are immutable while the import still updates "
                                               "patient_id/case_id/match_state as matching proceeds"),
     "pharmacy_supply_adjustments": Table(MUTABLE_ROOT, audit="audited as pharmacy.supply.*"),
+    "pharmacy_drug_links": Table(MUTABLE_ROOT, audit="audited as pharmacy.drug-link.*"),
     "pharmacy_cooperation_import_state": Table(PROJECTION),
     # The pending-message queue is transient operational state: rows are imported, matched and cleared.
     "pharmacy_cooperation_pending_messages": Table(PROJECTION, allow=("naming.index",), note=_ABBREVIATED_INDEXES),
@@ -83,7 +84,7 @@ BACKUP_UNCOUNTED = frozenset({
     "pharmacy_care_reviews", "pharmacy_cooperation_cases", "pharmacy_cooperation_direct_contacts",
     "pharmacy_cooperation_enrollments", "pharmacy_cooperation_events", "pharmacy_cooperation_import_state",
     "pharmacy_cooperation_incidents", "pharmacy_cooperation_patient_profiles",
-    "pharmacy_cooperation_pending_messages", "pharmacy_count_exceptions", "pharmacy_patient_coverages",
+    "pharmacy_cooperation_pending_messages", "pharmacy_count_exceptions", "pharmacy_drug_links", "pharmacy_patient_coverages",
     "pharmacy_reports", "pharmacy_rx_sources", "pharmacy_visit_record_revisions", "pharmacy_visit_records",
     "pharmacy_visit_tasks",
 })

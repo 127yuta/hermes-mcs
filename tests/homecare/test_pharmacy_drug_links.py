@@ -1,0 +1,204 @@
+"""「同じ薬の続き」の結び（#1425）: 結ぶ・外す・権限・版・監査と、年表の1行へのまとめ方 — 完全合成。"""
+import pytest
+
+import homecare_api
+import homecare_records
+import homecare_store
+import homecare_testkit
+import pharmacy_drug_links as drug_links
+import pharmacy_drug_timeline as timeline
+import pharmacy_prescriptions as prescriptions
+from homecare_testkit import REGISTRY
+from rx_testkit import historical, line
+
+CODE_A, CODE_B, CODE_C = "690000021", "690000022", "690000023"
+KEY_A, KEY_B, KEY_C = (f"code:mhlw_medicine:{code}" for code in (CODE_A, CODE_B, CODE_C))
+NORMAL = {"staff_id": None, "resident": False, "auth_method": "none"}
+
+
+@pytest.fixture
+def world(tmp_path):
+    db = homecare_testkit.connect(tmp_path / "homecare.db")
+    actor = homecare_testkit.first_staff(db)["staff_id"]
+    pid = homecare_testkit.patient(db, actor)["patient_id"]
+    yield db, actor, pid
+    db.close()
+
+
+def _rx(db, actor, pid, issued_on, *lines):
+    return prescriptions.create(db, {"patient_id": pid, "issued_on": issued_on, "institution": "合成医院",
+                                     "lines": list(lines)}, actor=actor)
+
+
+def _drug(name, code, started_on, *, amount="1", days=14, **fields):
+    return line(name, amount=amount, days=days, started_on=started_on, drug_code=code, **fields)
+
+
+def _switch(db, actor, pid):
+    """A brand switch: 合成薬A for two courses, then 合成薬B at a new dose."""
+    _rx(db, actor, pid, "2026-09-01", _drug("合成薬A錠5mg", CODE_A, "2026-09-01"))
+    _rx(db, actor, pid, "2026-09-15", _drug("合成薬A錠5mg", CODE_A, "2026-09-15"))
+    return _rx(db, actor, pid, "2026-09-29", _drug("合成薬B錠5mg", CODE_B, "2026-09-29", amount="2"))
+
+
+def _link(db, actor, pid, a, b):
+    return drug_links.create(db, {"patient_id": pid, "a": a, "b": b}, actor=actor, registry=REGISTRY)
+
+
+def _rows(db, pid):
+    return timeline.timeline(db, pid, start="2026-09-01", end="2026-12-31", today="2026-12-24")
+
+
+def _audit(db):
+    return [row["kind"] for row in db.execute(
+        "SELECT kind FROM audit_events WHERE kind LIKE 'pharmacy.drug-link%' ORDER BY rowid")]
+
+
+def test_brands_stay_apart_until_joined_and_split_again_when_removed(world):
+    db, actor, pid = world
+    _switch(db, actor, pid)
+    assert sorted(row["name"] for row in _rows(db, pid)["rows"]) == ["合成薬A錠5mg", "合成薬B錠5mg"]
+    link = _link(db, actor, pid, KEY_B, KEY_A)
+    # Stored in key order, whatever order the screen sent.
+    assert (link["a_code"], link["b_code"]) == (CODE_A, CODE_B) and link["created_by"] == actor
+    joined = _rows(db, pid)
+    (row,) = joined["rows"]
+    assert row["name"] == "合成薬B錠5mg" and row["members"] == [KEY_A, KEY_B]
+    first, second, third = sorted(row["items"], key=lambda item: item["start"])
+    assert first["switched_from"] is None and second["switched_from"] is None
+    assert third["switched_from"] == {"key": KEY_A, "name": "合成薬A錠5mg"}
+    # The switch is named once and the dose is compared as one drug.
+    assert third["comparison"] == "ok" and third["changes"][0] == "薬 合成薬A錠5mg → 合成薬B錠5mg"
+    assert any("→" in text and "1日量" in text for text in third["changes"][1:])
+    assert not third["added"]
+    assert joined["links"] == [{"link_id": link["link_id"], "version": 1, "created_by": actor,
+                                "created_at": link["created_at"],
+                                "a": {"key": KEY_A, "name": "合成薬A錠5mg", "found": True},
+                                "b": {"key": KEY_B, "name": "合成薬B錠5mg", "found": True}}]
+    removed = drug_links.remove(db, link["link_id"], link["version"], actor=actor, registry=REGISTRY)
+    assert removed["cancelled_by"] == actor and removed["cancelled_at"] is not None and removed["version"] == 2
+    after = _rows(db, pid)
+    assert len(after["rows"]) == 2 and after["links"] == []
+    assert after["history_revision"] != joined["history_revision"]
+    assert _audit(db) == ["pharmacy.drug-link.create", "pharmacy.drug-link.remove"]
+    assert db.execute("SELECT COUNT(*) FROM pharmacy_drug_links").fetchone()[0] == 1, "removing keeps the row"
+
+
+def test_a_chain_of_joins_and_a_return_to_the_first_drug_read_as_one_row(world):
+    db, actor, pid = world
+    _switch(db, actor, pid)
+    _rx(db, actor, pid, "2026-10-13", _drug("合成薬C錠5mg", CODE_C, "2026-10-13", amount="2"))
+    _rx(db, actor, pid, "2026-10-27", _drug("合成薬A錠5mg", CODE_A, "2026-10-27", amount="2"))
+    _link(db, actor, pid, KEY_A, KEY_B)
+    _link(db, actor, pid, KEY_C, KEY_B)
+    (row,) = _rows(db, pid)["rows"]
+    marks = [(item["drug_key"], (item["switched_from"] or {}).get("key"))
+             for item in sorted(row["items"], key=lambda item: item["start"])]
+    assert marks == [(KEY_A, None), (KEY_A, None), (KEY_B, KEY_A), (KEY_C, KEY_B), (KEY_A, KEY_C)]
+    # Already one row through the chain: a third join of the ends is refused.
+    with pytest.raises(homecare_store.Conflict, match="drug_already_linked"):
+        _link(db, actor, pid, KEY_A, KEY_C)
+
+
+def test_a_twice_joined_pair_and_a_twice_removed_join_are_refused(world):
+    db, actor, pid = world
+    _switch(db, actor, pid)
+    link = _link(db, actor, pid, KEY_A, KEY_B)
+    with pytest.raises(homecare_store.Conflict, match="drug_already_linked"):
+        _link(db, actor, pid, KEY_B, KEY_A)
+    drug_links.remove(db, link["link_id"], 1, actor=actor, registry=REGISTRY)
+    with pytest.raises(homecare_store.Conflict, match="already_cancelled"):
+        drug_links.remove(db, link["link_id"], 2, actor=actor, registry=REGISTRY)
+    again = _link(db, actor, pid, KEY_A, KEY_B)
+    assert again["link_id"] != link["link_id"], "a removed pair can be joined again as a new row"
+
+
+@pytest.mark.parametrize("shown", [None, 0, 2, "1"])
+def test_removing_needs_the_version_the_screen_showed(world, shown):
+    db, actor, pid = world
+    _switch(db, actor, pid)
+    link = _link(db, actor, pid, KEY_A, KEY_B)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        drug_links.remove(db, link["link_id"], shown, actor=actor, registry=REGISTRY)
+    assert drug_links.get_link(db, link["link_id"])["cancelled_at"] is None
+
+
+@pytest.mark.parametrize(("a", "b", "field"), [
+    (KEY_A, KEY_A, "b"),                        # the same drug
+    (KEY_A, KEY_C, "b"),                        # not on any effective prescription of the patient
+    ("name:合成薬A錠5mg", KEY_B, "a"),           # a coded drug is never named by its spelling
+    (None, KEY_B, "a"), (KEY_A, ["x"], "b"),
+])
+def test_both_drugs_must_be_on_the_patients_effective_prescriptions(world, a, b, field):
+    db, actor, pid = world
+    _switch(db, actor, pid)
+    with pytest.raises(homecare_records.InvalidFields) as caught:
+        _link(db, actor, pid, a, b)
+    assert caught.value.fields == [field]
+    assert db.execute("SELECT COUNT(*) FROM pharmacy_drug_links").fetchone()[0] == 0
+
+
+def test_another_patients_drug_cannot_be_joined(world):
+    db, actor, pid = world
+    _switch(db, actor, pid)
+    other = homecare_testkit.patient(db, actor, name="合成 次郎", kana="ゴウセイ ジロウ")["patient_id"]
+    _rx(db, actor, other, "2026-09-01", _drug("合成薬C錠5mg", CODE_C, "2026-09-01"))
+    with pytest.raises(homecare_records.InvalidFields):
+        _link(db, actor, pid, KEY_A, KEY_C)
+    with pytest.raises(homecare_records.InvalidFields):
+        _link(db, actor, other, KEY_A, KEY_C)
+
+
+def test_a_join_whose_drug_left_by_correction_stays_listed_and_can_be_removed(world):
+    db, actor, pid = world
+    rx = _switch(db, actor, pid)
+    link = _link(db, actor, pid, KEY_A, KEY_B)
+    prescriptions.void(db, rx["prescription_id"], "entry_error", "", expected_version=rx["version"], actor=actor)
+    shown = _rows(db, pid)
+    assert [(side["key"], side["found"]) for side in (shown["links"][0]["a"], shown["links"][0]["b"])] == [
+        (KEY_A, True), (KEY_B, False)]
+    assert [row["name"] for row in shown["rows"]] == ["合成薬A錠5mg"]
+    drug_links.remove(db, link["link_id"], link["version"], actor=actor, registry=REGISTRY)
+    assert _rows(db, pid)["links"] == []
+
+
+def test_only_a_pharmacist_joins_or_removes(world):
+    db, actor, pid = world
+    _switch(db, actor, pid)
+    clerk = homecare_testkit.staff(db, actor)["staff_id"]
+    with pytest.raises(ValueError, match="^pharmacist_required$"):
+        _link(db, clerk, pid, KEY_A, KEY_B)
+    link = _link(db, actor, pid, KEY_A, KEY_B)
+    with pytest.raises(ValueError, match="^pharmacist_required$"):
+        drug_links.remove(db, link["link_id"], 1, actor=clerk, registry=REGISTRY)
+    assert _audit(db) == ["pharmacy.drug-link.create"]
+
+
+def test_the_write_route_needs_a_signed_in_session(world):
+    db, actor, pid = world
+    _switch(db, actor, pid)
+    body = {"actor": actor, "patient": str(pid), "a": KEY_A, "b": KEY_B}
+    with pytest.raises(ValueError, match="^auth_required$"):
+        homecare_api.write(db, "pharmacy/drug-link.create", body, registry=REGISTRY, allowed=None,
+                           actor_context=NORMAL)
+    signed = {"staff_id": actor, "resident": True, "auth_method": "session"}
+    link = homecare_api.write(db, "pharmacy/drug-link.create", body, registry=REGISTRY, allowed=None,
+                              actor_context=signed)["record"]
+    removing = {"actor": actor, "id": link["link_id"], "expected_version": link["version"]}
+    with pytest.raises(ValueError, match="^auth_required$"):
+        homecare_api.write(db, "pharmacy/drug-link.remove", removing, registry=REGISTRY, allowed=None,
+                           actor_context=NORMAL)
+    removed = homecare_api.write(db, "pharmacy/drug-link.remove", removing, registry=REGISTRY, allowed=None,
+                                 actor_context=signed)["record"]
+    assert removed["cancelled_at"] is not None
+
+
+def test_uncoded_legacy_lines_are_joined_by_name(world):
+    db, actor, pid = world
+    historical(db, {"patient_id": pid, "issued_on": "2026-09-01", "institution": "合成医院",
+                    "lines": [{"drug_name": "合成薬A錠5mg", "days": 14, "started_on": "2026-09-01"}]}, actor=actor)
+    _rx(db, actor, pid, "2026-09-15", _drug("合成薬B錠5mg", CODE_B, "2026-09-15"))
+    link = _link(db, actor, pid, KEY_B, "name:合成薬A錠5mg")
+    assert (link["b_name"], link["b_code"]) == ("合成薬A錠5mg", "")
+    (row,) = _rows(db, pid)["rows"]
+    assert row["members"] == [KEY_B, "name:合成薬A錠5mg"]

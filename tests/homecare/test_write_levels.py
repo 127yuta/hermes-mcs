@@ -108,6 +108,7 @@ CLINICAL_DRAFT = {"pharmacy/visit-record.create", "pharmacy/visit-record.update"
 CLINICAL_CONFIRM = {"pharmacy/visit-record.confirm", "pharmacy/visit-record.correct", "pharmacy/report.confirm",
                     "pharmacy/care-plan.confirm", "pharmacy/care-plan.revise", "pharmacy/prescription.confirm-periods",
                     "pharmacy/supply.adjust", "pharmacy/supply.clear",
+                    "pharmacy/drug-link.create", "pharmacy/drug-link.remove",
                     "document.confirm", "document.correct", "document.correct-cancel"}
 
 

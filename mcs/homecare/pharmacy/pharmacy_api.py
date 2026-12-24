@@ -17,6 +17,7 @@ import pharmacy_supply
 import pharmacy_usage_master as usage_master
 import pharmacy_usage_presets as usage_presets
 import pharmacy_copy as copying
+import pharmacy_drug_links as drug_links
 import pharmacy_drug_timeline as drug_timeline
 import pharmacy_counting as counting
 import pharmacy_coverages as coverages
@@ -746,6 +747,7 @@ _WRITE_ROW_REFS = {
     "count-exception.end": (("id", "pharmacy_count_exceptions", "exception_id", False),),
     "supply.adjust": (("basis_prescription", "pharmacy_prescriptions", "prescription_id", False),),
     "supply.clear": (("id", "pharmacy_supply_adjustments", "adjustment_id", False),),
+    "drug-link.remove": (("id", "pharmacy_drug_links", "link_id", False),),
     "episode.create": (("visit_id", "visits", "visit_id", True),),
     "episode.update": (("id", "pharmacy_visit_episodes", "episode_id", False),),
     "episode.transition": (("episode_id", "pharmacy_visit_episodes", "episode_id", False),),
@@ -1271,6 +1273,16 @@ def _write_drug_timeline_print(db, body, op, ctx):
                                      expected_revision=body.get("expected_revision"), actor=ctx.actor)
 
 
+def _write_drug_link_create(db, body, op, ctx):
+    return {"record": drug_links.create(db, {"patient_id": _id(body.get("patient")), "a": body.get("a"),
+                                             "b": body.get("b")}, actor=ctx.actor, registry=ctx.registry)}
+
+
+def _write_drug_link_remove(db, body, op, ctx):
+    return {"record": drug_links.remove(db, _id(body.get("id")), body.get("expected_version"),
+                                        actor=ctx.actor, registry=ctx.registry)}
+
+
 WRITES = {
     "external-visit.accompany": homecare_registry.write(_write_external_visit_accompany, level="nonclinical_write"),
     "building.confirm": homecare_registry.write(_write_building_confirm, level="nonclinical_write"),
@@ -1312,6 +1324,8 @@ WRITES = {
     "prescription.confirm-periods": homecare_registry.write(_write_prescription_confirm_periods, level="clinical_confirm"),
     "supply.adjust": homecare_registry.write(_write_supply_adjust, level="clinical_confirm"),
     "supply.clear": homecare_registry.write(_write_supply_clear, level="clinical_confirm"),
+    "drug-link.create": homecare_registry.write(_write_drug_link_create, level="clinical_confirm"),
+    "drug-link.remove": homecare_registry.write(_write_drug_link_remove, level="clinical_confirm"),
     "source.merge": homecare_registry.write(_write_source_merge, level="nonclinical_write"),
     "source.unmerge": homecare_registry.write(_write_source_unmerge, level="nonclinical_write"),
     "source.backfill": homecare_registry.write(_write_source_backfill, level="nonclinical_write"),
