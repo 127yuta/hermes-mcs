@@ -11,6 +11,17 @@
            "compared_with", "confirmed", "comparison"],
   "gap": ["from", "to", "days", "estimated"],
   "link": ["link_id", "version", "created_by", "created_at", "a", "b"],
-  "visit": ["visit_id", "visit_date", "kind", "status"],
+  "visit": ["visit_id", "visit_date", "kind", "status", "version", "purposes", "purpose_note"],
+  "inquiry": ["inquiry_id", "patient_id", "kind", "category", "visit_id", "prescription_id", "residual_item_key",
+              "target_drug", "content", "rationale", "to_whom", "channel", "status", "sent_at", "sent_by",
+              "answered_at", "answer", "answer_source", "reflected_prescription_id", "reflected_scope", "reason",
+              "version", "created_by", "created_at", "updated_at", "reflected_version", "sender", "visit_date",
+              "target_voided_at", "reflected_voided_at", "current_version"],
+  "cause": ["cause_id", "version", "kind", "prescription_id", "visit_id", "inquiry_id", "created_at",
+            "created_by_name", "visit_date", "visit_status", "visit_kind", "visit_purposes"],
+  "prep_change": ["kind", "date", "text", "reason"],
+  "prep_change_optional": ["revision", "prescription_id"],
+  "top": ["from", "to", "earlier_on", "voided_count", "has_history", "prescriptions", "rows", "absences", "visits",
+          "inquiries", "inquiries_more", "prep_changes", "prep_state", "causes", "links", "today", "history_revision"],
   "absence": ["absence_id", "kind", "started_on", "ended_on"]
 }

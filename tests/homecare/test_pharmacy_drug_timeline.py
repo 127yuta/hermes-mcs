@@ -10,7 +10,10 @@ import homecare_records
 import homecare_store
 import homecare_visits as visits
 import pharmacy_api
+import pharmacy_change_causes as change_causes
 import pharmacy_drug_timeline as timeline
+import pharmacy_inquiries as inquiries
+import pharmacy_prep
 import pharmacy_prescriptions as prescriptions
 from rx_testkit import historical, line
 
@@ -168,7 +171,8 @@ def test_absences_and_visits_in_the_window(world):
     result = _read(db, pid, "2026-09-01", "2026-12-31")
     assert [(a["kind"], a["started_on"]) for a in result["absences"]] == [("hospital", "2026-08-25")]
     assert result["visits"] == [{"visit_id": visit["visit_id"], "visit_date": "2026-09-14",
-                                 "kind": "pharmacy.home_visit", "status": "planned"}]
+                                 "kind": "pharmacy.home_visit", "status": "planned", "version": visit["version"],
+                                 "purposes": [], "purpose_note": ""}]
 
 
 def test_empty_windows_say_whether_there_is_earlier_history(world):
@@ -214,6 +218,34 @@ def test_unreadable_direction_does_not_fail_the_whole_timeline(world):
     result = _read(db, pid, "2026-09-01", "2026-12-31")
     assert _row(result, "合成薬A錠5mg")["items"][0]["mark"] == "period"
     assert _row(result, "合成薬B錠5mg")["items"][0]["reason"] == "unreadable"
+
+
+def _visit(db, actor, pid, day):
+    return visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                        "visit_date": day, "start_time": "10:00", "status": "planned",
+                                        "purposes": ["pharmacy.purpose.rx_change"]}, actor=actor)
+
+
+def _context(db, actor, pid, saved, visit):
+    """What the timeline lays over the bars for one prescription: an inquiry sent that day, a reason for a
+    dispensing change, and both joined as its causes."""
+    day = saved["issued_on"]
+    with homecare_store.transaction(db):
+        asked = inquiries.write_tx(db, "inquiry.save", {"actor": actor, "values": {
+            "patient_id": pid, "kind": "inquiry", "category": "other", "content": "合成の照会", "rationale": "合成の検討",
+            "to_whom": "合成医", "channel": "phone"}}, actor=actor, registry=REGISTRY)
+        asked = inquiries.write_tx(db, "inquiry.send", {"actor": actor, "id": asked["inquiry_id"],
+                                                        "expected_version": asked["version"],
+                                                        "sent_at": day + "T09:00"}, actor=actor, registry=REGISTRY)
+        db.execute("INSERT INTO pharmacy_prep_reasons(prescription_id,version,reason) VALUES (?,?,?)",
+                   (saved["prescription_id"], saved["version"], "合成の理由"))
+        for key, target in (("visit_id", visit), ("inquiry_id", asked)):
+            change_causes.create_tx(db, {"prescription_id": saved["prescription_id"],
+                                         "expected_prescription_version": saved["version"], key: target[key],
+                                         "expected_target_version": target["version"]}, actor=actor, registry=REGISTRY)
+    if not db.execute("SELECT 1 FROM pharmacy_patient_prep_defaults WHERE patient_id=?", (pid,)).fetchone():
+        pharmacy_prep.save(db, pid, {"expected_revision": 0, "effective_on": day, "reason": "",
+                                     "values": {"holder": "BOX"}}, actor=actor)
 
 
 def _queries(db, pid):
@@ -296,9 +328,17 @@ def test_the_reply_keeps_the_shape_the_screen_material_is_checked_against(world)
     _rx(db, actor, pid, "2026-09-15", _drug(started_on="2026-09-15"))
     absences.create(db, {"patient_id": pid, "kind": "hospital", "started_on": "2026-10-01", "ended_on": "2026-10-03"},
                     actor=actor)
-    visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
-                                 "visit_date": "2026-10-05", "start_time": "10:00", "status": "planned"}, actor=actor)
+    visit = visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                         "visit_date": "2026-10-05", "start_time": "10:00", "status": "planned",
+                                         "purposes": ["pharmacy.purpose.rx_change"]}, actor=actor)
+    _context(db, actor, pid, saved, visit)
     result = _read(db, pid, "2026-09-01", "2026-12-31")
+    assert set(result) == set(SHAPE["top"])
+    assert [set(entry) for entry in result["inquiries"]] == [set(SHAPE["inquiry"])]
+    assert [set(entry) for entry in result["causes"]] == [set(SHAPE["cause"])]
+    for entry in result["prep_changes"]:
+        assert set(SHAPE["prep_change"]) <= set(entry) <= {*SHAPE["prep_change"], *SHAPE["prep_change_optional"]}
+    assert result["prep_changes"]
     lines = {(rx["prescription_id"], line["position"]): line for rx in result["prescriptions"] for line in rx["lines"]}
     assert all(set(line) == set(SHAPE["line"]) for line in lines.values())
     for row in result["rows"]:
@@ -390,19 +430,23 @@ def test_the_row_is_named_by_the_newest_spelling_drawn_in_the_window(world):
 
 
 def test_the_query_count_with_twenty_drugs_does_not_grow(world):
-    """The perf test is deselected on pull requests; this count runs in every CI."""
+    """The perf test is deselected on pull requests; this count runs in every CI. Each side has visits with
+    purposes, inquiries, a dispensing change with its reason and joined causes, so the marks read in bulk too."""
     db, actor, pid = world
 
-    def course(day):
-        return [_drug(f"合成薬{n:02d}錠", f"6900002{n:02d}", started_on=day, days=7, rp_no=n + 1) for n in range(20)]
+    def course(day, amount="1"):
+        return [_drug(f"合成薬{n:02d}錠", f"6900002{n:02d}", amount=amount, started_on=day, days=7, rp_no=n + 1)
+                for n in range(20)]
 
     for week in range(3):
         day = f"2026-0{7 + week}-01"
-        _rx(db, actor, pid, day, *course(day))
+        saved = _rx(db, actor, pid, day, *course(day, amount=str(1 + week % 2)))
+        _context(db, actor, pid, saved, _visit(db, actor, pid, day))
     small = _queries(db, pid)
     for week in range(3, 9):
         day = f"2026-{7 + week // 2:02d}-{1 + 14 * (week % 2):02d}"
-        _rx(db, actor, pid, day, *course(day))
+        saved = _rx(db, actor, pid, day, *course(day, amount=str(1 + week % 2)))
+        _context(db, actor, pid, saved, _visit(db, actor, pid, day))
     assert _queries(db, pid) == small
 
 
