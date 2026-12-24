@@ -492,8 +492,8 @@ def _background_context_refresh(ledger, initial_state, stop=None, *, cloud_worke
                     ledger, cfg, deadline=deadline, admit=admit if cloud_enabled else local_admit,
                     **({"local_admit": local_admit} if cloud_enabled else {}),
                     **({"role": role} if role != "any" else {}),
-                    complete=functools.partial(patient_extraction_complete, ledger),
-                    record_status_enabled=record_status_enabled)
+                    **({"record_status_enabled": False} if not record_status_enabled else {}),
+                    complete=functools.partial(patient_extraction_complete, ledger))
             if not cloud_worker:
                 # A lane paces its context passes like the children (a cloud wait or a pass
                 # that found only other-role patients waits a minute); shorter waits keep the
