@@ -188,7 +188,9 @@ def snapshot(db, registry, settings, day, actor, staff_id, patient_scope, allowe
     shared, booked = schedule.around_stops(
         db, registry, staff_id, day, {key: {r["visit_id"] for r, _ in group} for key, group in groups.items()},
         tolerance=WINDOW_SECONDS // 60, since=draft["cutoff"] // 60 if draft else 0)
-    commitments = [(a * 60, b * 60) for a, b in schedule.blocked_minutes(db, registry, staff_id, day)]
+    calendar = schedule.staff_commitments(db, registry, staff_id, day)
+    commitments = [(a * 60, b * 60) for (a, b), _ in calendar]
+    off_duty = _intervals((a * 60, b * 60) for (a, b), leave in calendar if leave)
     busy = commitments + [(a * 60, b * 60) for a, b in booked]
     jobs = [_job(db, group, weekday, draft, shared.get(key, ())) for key, group in groups.items()]
     jobs.sort(key=lambda job: (job["upper"], job["id"]))
@@ -196,11 +198,11 @@ def snapshot(db, registry, settings, day, actor, staff_id, patient_scope, allowe
     lunch_fallback = homecare_settings.lunch_fallback(db, registry)
     region = getattr(settings, "region", None)
     revision = visit_map.version((day, actor, staff_id, patient_scope, staff["version"], sorted(qualified),
-                                  work, sorted(busy), sorted(revisions, key=lambda r: r[0]), jobs, office, lunch_fallback,
+                                  work, sorted(busy), off_duty, sorted(revisions, key=lambda r: r[0]), jobs, office, lunch_fallback,
                                   getattr(settings, "depart", None), region.digest if region else None))
     data = {"version": revision, "jobs": jobs, "excluded": excluded, "office": office, "work": work,
             "busy": busy, "commitments": commitments, "day": day, "staff": staff_id, "total": len(rows),
-            "lunch_fallback": lunch_fallback,
+            "lunch_fallback": lunch_fallback, "off_duty": off_duty,
             "sources": {r["visit_id"]: r for r in rows}, "map_version": visit_map.map_version(items, office, region)}
     if draft:
         data.update(items=items, draft=draft, planned_count=homecare_availability.planned_count(db, staff_id, day))
@@ -242,8 +244,8 @@ def controls(data, settings, options, *, confirming=False):
         if not start <= a < b <= close or any(a < y and x < b for x, y in data["busy"]):
             raise ValueError("bad_request")
         rest = (a, b)
-    elif mode != "manual" and start < _NOON < close and _leave(start, 1, _intervals(data["busy"])) < _NOON:
-        # A manual route supplies only the selected legs, never a separate trip to the office.
+    elif mode != "manual" and start < _NOON < close and _leave(start, 1, data["off_duty"]) < _NOON:
+        # An entire morning of meetings is still work. Only leave can make this an afternoon shift.
         if data["lunch_fallback"] is None:
             raise ValueError("invalid_fields")
         rest = (_NOON, _NOON + _LUNCH_SECONDS)
@@ -506,18 +508,21 @@ def _lunch_times(data, options, matrix, direct, busy, nearby):
 
 
 def _with_lunch(data, options, matrix, order, reservations, run, late):
-    """Prefer a noon return. Only a lost stop or a conflicting commitment permits the office's fallback."""
+    """Prefer a noon return while preserving commitments and the first possible urgent departure."""
     busy = _intervals(reservations + [span for job in order for span in job["worked"]])
+    # When the whole morning is booked, compare lunch after the emergency visit
+    # before delaying the first available drive by an hour.
+    urgent = order[0]["urgent"] and _leave(options["start"], 1, busy) >= _NOON
     best = run(options["rest"], True)
     if best and best.finish > _NOON and _leave(_NOON, _LUNCH_SECONDS, busy) != _NOON:
         best = None  # A meeting or another booking cannot count as a break.
-    if best and not best.missed:
+    if best and not best.missed and not urgent:
         return best
 
     # This pass supplies candidate times only. A blocked preview requires a separate
     # comparison of complete routes in calculate(), including restored reservations.
     direct = run(None, False)
-    if not direct or best and len(direct.stops) <= len(best.stops):
+    if not direct or not urgent and best and len(direct.stops) <= len(best.stops):
         return best
     nearby = data["lunch_fallback"] == "near_stop"
     for begin in _lunch_times(data, options, matrix, direct, busy, nearby):
@@ -533,12 +538,16 @@ def _with_lunch(data, options, matrix, order, reservations, run, late):
         # A visit without a time never moves an afternoon break past the end of a long route.
         if _NOON < candidate.finish <= begin:
             first_free = _leave(_ceil_minute(candidate.finish), _LUNCH_SECONDS, busy)
-            afternoon = [stop.job for stop in candidate.stops if stop.begin >= _NOON + _LUNCH_SECONDS]
+            afternoon = [stop.job for stop in candidate.stops
+                         if stop.begin >= _NOON + _LUNCH_SECONDS and not (urgent and stop.job["urgent"])]
             if nearby or begin != first_free or afternoon and not (late and all(job["start_time"] for job in afternoon)):
                 continue
         if not candidate.missed:
-            return candidate
-        if not best or len(candidate.stops) > len(best.stops):
+            if not urgent:
+                return candidate
+            if not best or best.missed or _score(candidate, options["start"]) < _score(best, options["start"]):
+                best = candidate
+        elif not best or len(candidate.stops) > len(best.stops):
             best = candidate
     return best
 

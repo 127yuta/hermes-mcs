@@ -146,12 +146,28 @@ def _instructions(previous, rx, comparison):
     return texts
 
 
+def change_pairs(headers, start, end, *, also_compare=()):
+    """Resolve partners once, including any courses drawn beyond the issue-date window."""
+    issued = {row["prescription_id"] for row in headers
+              if (start is None or start <= row["issued_on"]) and (end is None or row["issued_on"] <= end)}
+    partners = prescriptions.comparison_partners(headers, issued.union(also_compare))
+    pairs = [(key, prior) for key, (_, prior, _) in partners.items() if key in issued and prior is not None]
+    return partners, pairs
+
+
 def changes(db, patient_id, limit=20, *, start=None, end=None):
     """期間内の変更を新しい順に返す。比較相手は期間外でも、読めない処方でも飛び越さない。"""
     if (type(limit) is not int or not 1 <= limit <= 100
             or any(day is not None and not calendar_date(day) for day in (start, end))
             or start and end and start > end):
         raise ValueError("bad_request")
+    _, pairs = change_pairs(prescriptions.history_headers(db, patient_id), start, end)
+    courses = prescriptions.courses_by_id(db, {key for pair in pairs for key in pair})
+    return changes_for_pairs(db, patient_id, pairs, courses, limit, start=start, end=end)
+
+
+def changes_for_pairs(db, patient_id, pairs, courses, limit, *, start, end):
+    """Read preparation history using only the supplied pairs from this patient's window."""
     missing = "理由の記録なし"
     items = [{"kind": "default", "date": row["effective_on"], "revision": row["revision"],
               "text": _default_text(row["values"]), "reason": row["reason"] or missing}
@@ -159,12 +175,6 @@ def changes(db, patient_id, limit=20, *, start=None, end=None):
     reasons = dict(db.execute(
         "SELECT r.prescription_id, r.reason FROM pharmacy_prep_reasons r JOIN pharmacy_prescriptions p "
         "ON p.prescription_id=r.prescription_id WHERE p.patient_id=? ORDER BY r.version", (patient_id,)))
-    headers = prescriptions.history_headers(db, patient_id)
-    ids = {row["prescription_id"] for row in headers
-           if (start is None or start <= row["issued_on"]) and (end is None or row["issued_on"] <= end)}
-    partners = prescriptions.comparison_partners(headers, ids)
-    pairs = [(key, prior) for key, (_, prior, _) in partners.items() if prior is not None]
-    courses = prescriptions.courses_by_id(db, {key for pair in pairs for key in pair})
     unreadable = {key for key, rx in courses.items()
                   if not rx["lines"] or not all(map(copying.comparable, rx["lines"]))}
     generics = None

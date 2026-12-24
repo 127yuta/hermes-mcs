@@ -4822,6 +4822,7 @@
    "name": "pharmacy_defaults.js",
    "provides": [
     "rxDefaultBar",
+    "rxDefaultCopy",
     "rxDefaultForm",
     "rxDefaultPlan",
     "rxDefaultText",
@@ -4837,12 +4838,19 @@
      "api"
     ],
     "record_forms.js": [
-     "guardForm"
+     "canWriteNonclinical",
+     "guardForm",
+     "hasEditors",
+     "preserveEditors"
     ],
     "homecare.js": [
      "adder",
+     "hc",
+     "patientWriteGuard",
      "recordActions",
+     "refreshAfterWrite",
      "registerSection",
+     "scopeAllowsPatient",
      "siteToday"
     ],
     "pharmacy_lines.js": [
@@ -5482,6 +5490,11 @@
     "app.js": [
      "api"
     ],
+    "record_forms.js": [
+     "hasEditors",
+     "leaveEditors",
+     "preserveEditors"
+    ],
     "absences.js": [
      "ABSENCE_KINDS"
     ],
@@ -5496,6 +5509,7 @@
      "hcPost",
      "longDay",
      "monthDates",
+     "patientWriteGuard",
      "setScreen",
      "shiftDay",
      "showPrintPreview",
@@ -7198,6 +7212,8 @@
     "buildStaffAvatar",
     "buildTaskCard",
     "buildTaskEditForm",
+    "canChangeCollabCard",
+    "cancelCollabEdit",
     "clearCollabTab",
     "collabChanged",
     "collabListReads",
@@ -7209,6 +7225,7 @@
     "escapeRegExp",
     "freshMessageDraft",
     "getActorMessageDraft",
+    "lockCollabEdit",
     "messageMatchesActiveFilters",
     "mountHandoverTab",
     "mountNotificationsTab",
@@ -7327,6 +7344,7 @@
      "replaceNodeInPlace",
      "replaceNotifications",
      "setButtonBusy",
+     "setFormControlsLocked",
      "settleNotificationGroups",
      "syncUrgentPin",
      "toggleItemBookmark",
@@ -7514,6 +7532,7 @@
      "MSG_PRIORITIES",
      "buildMessageCard",
      "buildTaskCard",
+     "canChangeCollabCard",
      "collabChanged",
      "collabListReads",
      "collabRecordLinks",

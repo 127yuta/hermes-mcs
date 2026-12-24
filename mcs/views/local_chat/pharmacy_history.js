@@ -539,11 +539,12 @@ function rxVisitCandidates(rx, reload) {
   return box;
 }
 
-function rxEntry(rx, reload, initial = "read") {
+function rxEntry(rx, reload, initial = "read", invalidate = null) {
   const item = el("details", null, "rx-record");
   // Replace this entire history entry: all its actions close over the same reviewed version.
   const openLatest = latest => {
-    const next = rxEntry(latest, reload, latest.voided_at ? "read" : "edit");
+    invalidate?.();
+    const next = rxEntry(latest, reload, latest.voided_at ? "read" : "edit", invalidate);
     item.parentNode.insertBefore(next, item);
     item.remove();
     next.open = true;
@@ -635,11 +636,12 @@ function rxSourceManagement(readPart = api) {
   return box;
 }
 
-function rxHistory(patientId, current, refreshBrief, readPart = api) {
+function rxHistory(patientId, current, refreshBrief, readPart = api, historyChanged = null) {
   const writable = canWriteNonclinical();
   // A save that leaves another source of 前回Do keeps its form open with 「続けて …をDo」 and only redraws the list.
   let redraw = null, registered = null;
   let generation = 0;
+  const invalidate = () => {generation++; historyChanged?.(null, redraw);};
   const fetchPage = async (offset, id) => {
     const data = await readPart("hc/pharmacy/prescriptions",
       id ? {patient: patientId, id} : {patient: patientId, offset, previous: offset ? null : "1"});
@@ -652,15 +654,18 @@ function rxHistory(patientId, current, refreshBrief, readPart = api) {
   // Every save path tells the views beside the list at once (the timeline reads again), even while another editor
   // holds the list back; a newly registered one is offered on the dispensing board.
   const saved = (rx, register = true) => {
+    invalidate();
     if (register && rx?.patient_id === patientId) registered = rx.prescription_id;
     refreshBrief?.();
   };
   const section = registerSection("処方", async (box, reload, initial) => {
     redraw = reload;
     const turn = ++generation;
+    if (!initial) historyChanged?.();
     try {
       const data = await fetchPage(0);
-      if (turn !== generation || !current() || preserveEditors(box, reload, "処方")) return;
+      if (turn !== generation || !current()) return;
+      if (preserveEditors(box, reload, "処方")) {invalidate(); return;}
       const list = el("div", null, "rx-history");
       if (registered) {
         const prescription = registered;
@@ -675,11 +680,19 @@ function rxHistory(patientId, current, refreshBrief, readPart = api) {
       if (writable) list.append(el("p", section.scanEnabled ? "手入力と前回Doは、画面の広い端末で行えます。" : RX_MOBILE_NOTE, "rx-mobile-note hc-quiet"));
       else list.append(el("p", "閲覧のみです。処方の登録や変更はできません。", "hc-quiet"));
       if (!data.items.length) list.append(el("p", "処方の記録はまだありません。", "hc-quiet"));
-      const more = historyPages(list, data, rx => rxEntry(rx, afterEntry), fetchPage, "以前の処方を表示",
+      // An older list can still be paged during a refresh. Only its own first page can go stale.
+      const continued = async (offset, id) => {
+        const page = await fetchPage(offset, id);
+        if (offset && turn === generation && current() && page.history_revision !== data.history_revision) invalidate();
+        return page;
+      };
+      const more = historyPages(list, data, rx => rxEntry(rx, afterEntry, "read", invalidate), continued, "以前の処方を表示",
         current, reload, "prescription_id");
       box.replaceChildren(list, more, rxSourceManagement(readPart), rxAdoptedEntry(), rxUsagePresetsEntry());
+      historyChanged?.(data, reload);
     } catch (error) {
       if (turn !== generation || !current()) return;
+      invalidate();
       if (!initial && box.querySelector(".rx-history")) throw error;
       box.replaceChildren(readProblem("処方の記録を読み込めませんでした。", error, reload));
     }

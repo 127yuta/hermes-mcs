@@ -634,7 +634,10 @@ function dtOpenInquiry(view, inquiry, slot) {
   const go = el("button", `${INQUIRY_KIND[inquiry.kind] || "照会"}を開く`, "text-button", {"aria-expanded": "false"});
   go.type = "button";
   go.onclick = () => {
-    if (slot.firstChild) {slot.replaceChildren(); go.setAttribute("aria-expanded", "false"); return;}
+    if (slot.firstChild) return leaveEditors(slot, () => {
+      slot.replaceChildren();
+      go.setAttribute("aria-expanded", "false");
+    }, {closing: true, current: view.current});
     const shown = inquiryEntry(inquiry, () => view.reload());
     shown.open = true;
     slot.replaceChildren(shown);
@@ -897,12 +900,14 @@ function drugTimeline(patientId, current, readPart = api) {
   const status = el("p", null, "state-note");
   status.setAttribute("role", "status");
   const state = {months: 6, end: dtMonthEnd(siteToday())};
-  let generation = 0, shown = null, stale = false;
+  let generation = 0, shown = null, changedSource = "", reading = false;
   // A failed read is reported above the timeline, outside it, so its retry stays usable while the old one is held.
   const failure = el("div", null, "dt-failure");
   // After a prescription changed, the drawn timeline is out of date: it cannot be pressed or printed until read again.
-  const hold = on => {
-    stale = on;
+  const hold = source => {
+    changedSource = source;
+    // An answer being entered in the timeline must remain editable even when printing is held.
+    const on = Boolean(source) && !hasEditors(body);
     body.inert = on;
     if (on) {body.setAttribute("inert", ""); body.setAttribute("aria-busy", "true");}
     else {body.removeAttribute("inert"); body.removeAttribute("aria-busy");}
@@ -914,33 +919,61 @@ function drugTimeline(patientId, current, readPart = api) {
   for (const [months, label] of DT_SPANS) span.append(el("option", label, "", {value: String(months)}));
   prev.type = next.type = "button";
   span.value = String(state.months);
-  const load = async (end, focusTo, focusKey = null) => {
+  const print = el("button", "印刷", "button");
+  print.type = "button";
+  const problem = el("div", null, "dt-print-problem");
+  const updatePrint = () => {
+    print.disabled = !shown || !!changedSource || reading || print.getAttribute("aria-busy") === "true";
+  };
+  const load = async (end, focusTo, focusKey = null, months = state.months) => {
     const turn = ++generation;
-    const view = {patientId, months: state.months, ...dtWindow(end, state.months), current, read: readPart,
+    const view = {patientId, months, ...dtWindow(end, months), current, read: readPart,
       reload: key => load(state.end, null, key)};
+    const restorePeriod = () => {
+      state.months = shown?.months || state.months;
+      span.value = String(state.months);
+      status.textContent = "";
+    };
+    // An inquiry may have been edited either before the request or while it was in flight.
+    const defer = () => {
+      if (!preserveEditors(body, () => load(end, focusTo, focusKey, months), "薬の年表")) return false;
+      restorePeriod();
+      failure.replaceChildren();
+      return true;
+    };
+    reading = true;
+    updatePrint();
+    problem.replaceChildren();
+    state.months = months;
+    span.value = String(months);
     status.textContent = "年表を読み込んでいます…";
     try {
+      if (defer()) return;
       const answer = await readPart("hc/pharmacy/drug-timeline", {patient: patientId, from: view.from, to: view.to});
-      if (turn !== generation || !current()) return;
+      if (turn !== generation || !current() || defer()) return;
       const data = answer.timeline;
       if (data.prescriptions.some(rx => rx.patient_id !== patientId)) throw new Error("患者と処方を照合できませんでした。");
+      const nextView = {...view, data, byId: new Map(data.prescriptions.map(rx => [rx.prescription_id, rx])), hits: new Map()};
+      body.replaceChildren(...dtBody(nextView, load));
+      shown = nextView;
       state.end = end;
-      shown = {...view, data, byId: new Map(data.prescriptions.map(rx => [rx.prescription_id, rx])), hits: new Map()};
       range.textContent = `${longDay(view.from)}〜${longDay(view.to)}`;
       status.textContent = "";
       failure.replaceChildren();
-      body.replaceChildren(...dtBody(shown, load));
-      hold(false);
+      hold("");
       const scroll = body.querySelector(".dt-scroll");
       if (scroll?.dataset.todayRatio) scroll.scrollLeft = Math.max(0, Number(scroll.dataset.todayRatio) * (scroll.scrollWidth || 0) - (scroll.clientWidth || 0) / 2);
     } catch (error) {
       if (turn !== generation || !current()) return;
       // Keep the last drawn timeline and its period; the failure sits above it with its own retry.
-      span.value = String(shown?.months || state.months);
-      state.months = shown?.months || state.months;
-      status.textContent = "";
-      failure.replaceChildren(readProblem(stale ? "処方が変わった後の年表を読み込めませんでした。表示中の年表は古いため、読み直すまで操作できません。"
-        : "年表を読み込めませんでした。", error, () => load(end, focusTo)));
+      restorePeriod();
+      failure.replaceChildren(readProblem(changedSource ? changedSource + "が変わった後の年表を読み込めませんでした。表示中の年表は古いため、読み直すまで操作できません。"
+        : "年表を読み込めませんでした。", error, () => load(end, focusTo, focusKey, months)));
+    } finally {
+      if (turn === generation) {
+        reading = false;
+        updatePrint();
+      }
     }
     if (focusTo?.isConnected) focusTo.focus();
     else if (focusTo) controls.querySelector("button")?.focus();
@@ -955,27 +988,28 @@ function drugTimeline(patientId, current, readPart = api) {
   };
   prev.onclick = () => shift(-1, prev);
   next.onclick = () => shift(1, next);
-  span.onchange = () => {state.months = Number(span.value); load(state.end, span);};
-  const print = el("button", "印刷", "button");
-  print.type = "button";
-  const problem = el("div", null, "dt-print-problem");
+  span.onchange = () => load(state.end, span, null, Number(span.value));
   print.onclick = async () => {
-    if (!shown || stale || print.getAttribute("aria-busy") === "true") return;
-    const asked = shown;
+    if (print.disabled || !current()) return;
+    const asked = shown, turn = generation, allowed = patientWriteGuard(patientId);
+    if (!allowed()) return;
     print.setAttribute("aria-busy", "true");
+    updatePrint();
     problem.replaceChildren();
     try {
       const answer = await hcPost("pharmacy/drug-timeline.print", {patient: patientId, from: asked.from, to: asked.to,
         expected_revision: asked.data.history_revision}, {quiet: true});
-      if (!current() || asked !== shown) return;
+      if (!current() || turn !== generation || !allowed()) return;
       showPrintPreview("薬の年表", print, dtPrintSheet(answer, patientId));
     } catch (error) {
-      if (!current()) return;
+      if (!current() || turn !== generation || !allowed()) return;
       const changed = error.code === "version_conflict";
+      if (changed) hold("記録");
       problem.replaceChildren(readProblem(changed ? "表示した後に処方・訪問・不在・照会・調剤方法・結んだ薬・きっかけの記録が変わったため、印刷を止めました。年表を読み直してから印刷してください。"
         : "印刷の準備ができませんでした。", changed ? null : error, () => load(state.end, print)));
     } finally {
       print.removeAttribute("aria-busy");
+      updatePrint();
     }
   };
   controls.append(prev, span, next, print, range);
@@ -994,9 +1028,9 @@ function drugTimeline(patientId, current, readPart = api) {
   // Called by the prescription card as soon as a save, void or correction succeeds; a closed timeline reads nothing.
   box.refresh = () => {
     if (!opened) return;
-    if (shown) hold(true);
+    if (shown) hold("処方");
     load(state.end);
-    if (shown) status.textContent = "処方が変わったため、年表を読み直しています…";
+    if (shown && reading) status.textContent = "処方が変わったため、年表を読み直しています…";
   };
   return box;
 }

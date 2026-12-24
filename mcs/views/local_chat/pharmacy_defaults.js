@@ -94,7 +94,7 @@ function rxDefaultText(v) {
     v.holder, v.print.length && "印字 " + v.print.join("・"), v.note].filter(Boolean).join("　") || "指定なし";
 }
 
-function rxDefaultForm(patientId, latest, source, reload) {
+function rxDefaultForm(patientId, latest, source, reload, guard) {
   const v = latest?.values || {packs: [], drugs: [], print: []};
   const form = el("form", null, "visit-task-form"), actions = recordActions("いつもの調剤方法", reload);
   const box = el("div", null, "rx-prep-editor");
@@ -173,13 +173,15 @@ function rxDefaultForm(patientId, latest, source, reload) {
   form.focusEntry = () => day.focus();
   form.onsubmit = event => {
     event.preventDefault();
+    const current = patientWriteGuard(patientId);
     const values = {packs: [...packs.children].map(row => row.read()), drugs: [...drugs.children].map(row => row.read()),
       holder: holder.value, print: printing(), crush_all: crush.checked, note: note.value.trim()};
     const revision = latest?.revision || 0;
     return actions.submit({op: "pharmacy/prep-default.save", clearDraft: reset, saved: "いつもの調剤方法を保存しました。",
       body: {patient: patientId, effective_on: day.value, expected_revision: revision, reason: reason.value.trim(), values},
       review: {title: "いつもの調剤方法を確認", fields: [["変更日", day.value], ["理由", reason.value], ["調剤方法", rxDefaultText(values)]], accept: "保存する"},
-      verify: ({record}) => record?.patient_id === patientId && record.revision === revision + 1});
+      verify: ({record}) => record?.patient_id === patientId && record.revision === revision + 1},
+      {guard: () => current() && guard()});
   };
   return form;
 }
@@ -188,45 +190,122 @@ function rxPrepWarning(count) {
   return el("p", `読み取れない処方が${count}件あるため、その前後の調剤方法の変更は示せません。`, "state-note");
 }
 
-function rxDefaultsSection(patientId, current, readPart) {
-  return registerSection("いつもの調剤方法", async (box, reload) => {
+// Only the first prescription page establishes the latest non-voided source. If all its rows are void,
+// previous[0] can point further back; that row has no lines, so read just that prescription by ID.
+function rxDefaultCopy(patientId, readPart, writable, editor, origin) {
+  const slot = el("div");
+  async function draw() {
+    if (!writable() || preserveEditors(slot, draw, "直近の処方")) return;
+    const held = origin();
+    slot.replaceChildren();
+    if (!held) return; // The first page is still loading.
+    const retry = () => slot.replaceChildren(readProblem("直近の処方を確認できません。履歴を先頭から読み直してください。",
+      null, () => writable() && held === origin() && refreshAfterWrite(held.reload, false)));
+    if (held.unavailable) return retry();
+    let source = held.source;
+    const previous = held.previous;
+    if (!source && !previous) return;
+    if (!source && previous?.patient_id === patientId && Number.isSafeInteger(previous.prescription_id)) {
+      slot.textContent = "直近の処方を読み込んでいます…";
+      const current = patientWriteGuard(patientId);
+      const page = await readPart("hc/pharmacy/prescriptions",
+        {patient: patientId, id: previous.prescription_id, revision: "1"}).catch(() => null);
+      if (!current() || !writable() || held !== origin()) return;
+      if (!held.revision || page?.history_revision !== held.revision) return retry();
+      if (page?.items?.length === 1 && page.more === false) source = page.items[0];
+    }
+    if (source?.patient_id !== patientId || source.voided_at != null || !Array.isArray(source.lines) ||
+        previous && (previous.prescription_id !== source.prescription_id || previous.version !== source.version)) {
+      return retry();
+    }
+    const add = editor("直近の処方から写して作る", source);
+    const toggle = add.button.onclick;
+    add.button.onclick = () => {
+      if (!writable()) return;
+      // A held draft can still be reopened, but discarding it must not offer the old source again.
+      if (!add.area.firstChild && held !== origin()) return draw();
+      toggle();
+    };
+    slot.replaceChildren(add.button, add.area);
+  }
+  slot.refresh = draw;
+  draw();
+  return slot;
+}
+
+function rxDefaultsSection(patientId, current, readPart, patient = null) {
+  let origin, copy, generation = 0;
+  const section = registerSection("いつもの調剤方法", async (box, reload, initial) => {
+    const turn = ++generation;
+    let actor = hc.actor, allowed = patientWriteGuard(patientId), history;
+    const active = () => turn === generation && current() && allowed();
+    const writable = () => active() && canWriteNonclinical();
+    box.classList.add("actor-restricted");
+    box.refreshActor = () => {
+      if (actor === hc.actor || !current() || hc.patient !== patientId || !scopeAllowsPatient(patientId)) return;
+      if (actor || !hasEditors(box)) return reload();
+      // The first operator takes over input started before anyone was selected.
+      actor = hc.actor;
+      allowed = patientWriteGuard(patientId);
+      if (history?.open) history.ontoggle();
+      if (copy && !hasEditors(copy)) return copy.refresh();
+    };
+    copy = null;
+    box.replaceChildren(el("p", "いつもの調剤方法を読み込んでいます…", "hc-quiet", {role: "status"}));
     try {
       const {items} = await readPart("hc/pharmacy/prep-defaults", {patient_id: patientId});
-      if (!current()) return;
+      if (!active()) return;
       const latest = items[0], describe = item => el("p", [item.effective_on, rxDefaultText(item.values), item.reason].filter(Boolean).join("　"));
       const nodes = [latest ? describe(latest) : el("p", "いつもの調剤方法は未登録です。")];
-      const editor = (label, source) => {
-        const add = adder(label, () => rxDefaultForm(patientId, latest, source, reload));
-        nodes.push(add.button, add.area);
-      };
+      const editor = (label, source) => adder(label, () => rxDefaultForm(patientId, latest, source, reload, writable));
       if (!latest) {
-        const [prior, info] = await Promise.all([readPart("hc/pharmacy/prescriptions", {patient: patientId}).catch(() => null),
-          readPart("hc/patient", {patient: patientId}).catch(() => null)]);
-        if (!current()) return;
-        const source = prior?.items?.find(rx => rx.patient_id === patientId && !rx.voided_at);
-        const support = info?.patient?.patient_id === patientId && info.patient.profile?.support;
-        if (support?.length) nodes.push(el("p", "プロフィールの服薬支援（参考）　" + support.map(key =>
+        const info = initial && patient?.patient_id === patientId && patient.profile ? {patient} :
+          await readPart("hc/patient", {patient: patientId, profile: "1"}).catch(() => null);
+        if (!active()) return;
+        if (info?.clinical_restricted) {
+          box.replaceChildren(el("p", "表示範囲が変わりました。患者情報を開き直してください。", "state-note"));
+          return;
+        }
+        const profile = info?.patient?.patient_id === patientId && info.patient.profile;
+        const support = profile?.support;
+        if (!profile) nodes.push(el("p", "プロフィールの服薬支援を読み込めませんでした。", "state-note"));
+        else if (Array.isArray(support) && support.length) nodes.push(el("p", "プロフィールの服薬支援（参考）　" + support.map(key =>
           ({pack: "一包化", calendar: "カレンダー", box: "BOX", crush: "粉砕", suspension: "簡易懸濁"})[key] || "その他").join("・")));
-        if (source) editor("直近の処方から写して作る", source);
+        if (writable()) {
+          copy = rxDefaultCopy(patientId, readPart, writable, editor, () => origin);
+          nodes.push(copy);
+        }
       }
-      editor(latest ? "変更する" : "新しく作る");
+      if (writable()) {
+        const add = editor(latest ? "変更する" : "新しく作る");
+        nodes.push(add.button, add.area);
+      }
       if (items.length > 1) nodes.push(el("details", null, "", el("summary", "前の版"), ...items.slice(1).map(describe)));
-      const history = el("details", null, "hc-details", el("summary", "調剤方法の変更履歴"));
+      history = el("details", null, "hc-details", el("summary", "調剤方法の変更履歴"));
       const events = el("div");
       history.append(events);
       history.ontoggle = async () => {
-        if (!history.open) return;
+        if (!history.open || !active()) return;
+        const reading = patientWriteGuard(patientId);
+        const visible = () => reading() && active() && history.isConnected;
         events.textContent = "読み込んでいます…";
         try {
           const result = await readPart("hc/pharmacy/prep-changes", {patient_id: patientId});
-          if (!current() || !history.isConnected) return;
+          if (!visible()) return;
           events.replaceChildren(...result.items.map(item => el("p", [item.date,
             item.kind === "default" ? "いつもの調剤方法" : "処方", item.text, item.reason].join("　"))));
           if (result.unreadable) events.prepend(rxPrepWarning(result.unreadable));
           else if (!result.items.length) events.textContent = "変更の記録はありません。";
-        } catch (error) {events.replaceChildren(readProblem("変更の履歴を読めませんでした。", error, history.ontoggle));}
+        } catch (error) {if (visible()) events.replaceChildren(readProblem("変更の履歴を読めませんでした。", error, history.ontoggle));}
       };
       box.replaceChildren(...nodes, history);
-    } catch (error) {box.replaceChildren(readProblem("いつもの調剤方法を読めませんでした。", error, reload));}
+    } catch (error) {if (active()) box.replaceChildren(readProblem("いつもの調剤方法を読めませんでした。", error, reload));}
   });
+  section.historyChanged = (page, reload) => {
+    origin = page === null ? {unavailable: true, reload} : page && {
+      source: page.items.find(row => row.voided_at == null), previous: page.previous?.[0],
+      revision: page.history_revision, reload};
+    copy?.refresh();
+  };
+  return section;
 }

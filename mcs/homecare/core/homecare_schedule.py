@@ -425,22 +425,26 @@ def meeting_conflicts(db, staff_id, day, start_time, minutes=DEFAULT_VISIT_MINUT
 
 
 def _blocked_calendar(db, registry, staff_ids, first, last):
+    """Yield unavailable staff periods once, keeping leave distinct from work."""
     import homecare_meetings as meetings
-    spans = {}
     for meeting in meetings.staff_busy_times(db, staff_ids, first, last):
-        spans.setdefault((meeting["staff_id"], meeting["meeting_date"]), []).append(_meeting_span(meeting))
+        yield (meeting["staff_id"], meeting["meeting_date"]), _meeting_span(meeting), False
     marks, params = homecare_store.in_values(staff_ids)
     for event in db.execute(
             "SELECT staff_id,event_date,kind,all_day,start_time,end_time FROM staff_events "
             f"WHERE staff_id IN ({marks}) AND event_date BETWEEN ? AND ?", (*params, first, last)):
         if event["kind"] in registry.unavailable_events:
-            spans.setdefault((event["staff_id"], event["event_date"]), []).append(_event_span(event))
-    return spans
+            yield (event["staff_id"], event["event_date"]), _event_span(event), event["kind"] == "core.leave"
+
+
+def staff_commitments(db, registry, staff_id, day):
+    """Return half-open intervals in minutes and whether each one is off duty."""
+    return [(span, leave) for _, span, leave in _blocked_calendar(db, registry, [staff_id], day, day)]
 
 
 def blocked_minutes(db, registry, staff_id, day):
     """Half-open meeting and non-visit commitments for the calendar and the local route planner."""
-    return _blocked_calendar(db, registry, [staff_id], day, day).get((staff_id, day), [])
+    return [span for span, _ in staff_commitments(db, registry, staff_id, day)]
 
 
 def _busy_calendar(db, registry, working, *, include_done, moving_visit):
@@ -451,8 +455,8 @@ def _busy_calendar(db, registry, working, *, include_done, moving_visit):
     first = min(working[staff][0] for staff in roster)
     last = max(working[staff][-1] for staff in roster)
     busy = _booking_calendar(db, roster, first, last, include_done=include_done, moving_visit=moving_visit)
-    for key, spans in _blocked_calendar(db, registry, roster, first, last).items():
-        busy.setdefault(key, []).extend(spans)
+    for key, span, _ in _blocked_calendar(db, registry, roster, first, last):
+        busy.setdefault(key, []).append(span)
     return busy
 
 

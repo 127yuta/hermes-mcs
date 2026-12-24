@@ -285,11 +285,16 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
         # Two courses outside the window can bracket it. Only gaps() decides whether the interval is known.
         if inside or (before and any(i["mark"] == "period" and i["start"] > end for i in items)):
             shown[key] = inside
-    wanted = {i["prescription_id"] for items in shown.values() for i in items if not i["temporary"]}
-    partners = prescriptions.comparison_partners(headers, wanted)
-    full_ids = {i["prescription_id"] for items in shown.values() for i in items}
-    full_ids |= {prior for _key, prior, _other in partners.values() if prior is not None}
-    courses = prescriptions.courses_by_id(db, full_ids, positions=True)
+    drawn = {i["prescription_id"] for items in shown.values() for i in items}
+    partners, pairs = pharmacy_prep.change_pairs(headers, start, end, also_compare=drawn)
+    full_ids = drawn | {prior for key, (_, prior, _) in partners.items() if key in drawn and prior is not None}
+    # The preparations use issue dates, even for an unreadable course with no lines to draw.
+    # A bar carried into the window can in turn need an earlier comparison just for the timeline.
+    prep_ids = {key for pair in pairs for key in pair}
+    loaded = prescriptions.courses_by_id(db, full_ids | prep_ids, positions=True)
+    prep = pharmacy_prep.changes_for_pairs(db, patient_id, pairs, {key: loaded[key] for key in prep_ids},
+                                          PREP_CHANGES, start=start, end=end)
+    courses = {key: course for key, course in loaded.items() if key in full_ids}
     for course in courses.values():
         course["course_changes"] = []
         for line in course["lines"]:
@@ -325,7 +330,6 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
     rows.sort(key=lambda row: row["_newest"], reverse=True)
     for row in rows:
         del row["_newest"]
-    drawn = {i["prescription_id"] for items in shown.values() for i in items}
     causes = _causes(db, patient_id, drawn)
     # Visits and inquiries near every listed change, by the day its prescription was issued: a course issued
     # in May and changed there is read with May's visits even in a window from July.
@@ -336,7 +340,6 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
     near_from, near_to = _shift(min([start, *changed]), -NEAR_VISIT_DAYS), _shift(end, NEAR_VISIT_DAYS)
     asked, inquiries_through = inquiries.communicated(db, patient_id, near_from, near_to,
                                                    [c["inquiry_id"] for c in causes if c["inquiry_id"]])
-    prep = pharmacy_prep.changes(db, patient_id, PREP_CHANGES, start=start, end=end)
     earlier = [row["issued_on"] for row in headers if row["issued_on"] < start]
     voided = db.execute(
         f"SELECT COUNT(*) FROM pharmacy_prescriptions WHERE patient_id=? AND NOT ({prescriptions.EFFECTIVE}) "

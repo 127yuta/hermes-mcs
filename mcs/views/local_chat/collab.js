@@ -822,8 +822,43 @@ function bindCollabReply({form, input, submit, retry, kind, id, onSaved}) {
   };
 }
 
+// Filters, card actions and opening another reply all replace the current editor.
+function canChangeCollabCard(host) {
+  const editor = host.querySelector(".collab-edit-form");
+  if (!editor) return true;
+  const thread = editor.closest("details");
+  if (thread) thread.open = true;
+  let hint = editor.querySelector(".feed-edit-hint");
+  if (!hint) {
+    hint = el("div", "先に編集内容を保存するかキャンセルしてください。", "feed-edit-hint", {role: "alert"});
+    editor.prepend(hint);
+  }
+  (editor.querySelector('input:not([type="hidden"]), textarea') || editor.querySelector("textarea"))?.focus();
+  hint.scrollIntoView({block: "nearest"});
+  return false;
+}
+
+function cancelCollabEdit(form, restore) {
+  return leaveEditors(form, () => {
+    restore();
+    return form.refreshAfterCancel?.();
+  }, {closing: true});
+}
+
+function lockCollabEdit(form, button) {
+  const controls = setFormControlsLocked(form, true);
+  form.setAttribute("aria-busy", "true");
+  setButtonBusy(button, true, "保存中…");
+  return () => {
+    setButtonBusy(button, false);
+    setFormControlsLocked(form, false, controls);
+    form.removeAttribute("aria-busy");
+  };
+}
+
 function buildMessageCard(msg, handlers) {
-  const {staffName, onRefreshSingle = null, onReloadAll = null, onArchived = null, preserveThreadOpen = null, preserveReplyDraft = ""} = handlers;
+  const {staffName, onRefreshSingle = null, onRecordPatched = null, onReloadAll = null, onArchived = null,
+    preserveThreadOpen = null, preserveReplyDraft = ""} = handlers;
   const reloadCard = (opts = {}) => (onRefreshSingle ? onRefreshSingle(msg.message_id, opts) : onReloadAll?.());
 
   const focused = collabState.focusId && collabState.focusId === msg.message_id;
@@ -924,6 +959,7 @@ function buildMessageCard(msg, handlers) {
     el("span", msg.acked_by_me ? "確認済み" : "確認しました"), {
       type: "button", disabled: msg.acked_by_me,
       onclick: async () => {
+        if (!canChangeCollabCard(card)) return;
         setButtonBusy(ackBtn, true);
         try {
           const actor = hc.actor;
@@ -945,6 +981,7 @@ function buildMessageCard(msg, handlers) {
       el("span", msg.resolved ? "未解決に戻す" : "解決済みにする"), {
         type: "button",
         onclick: async () => {
+          if (!canChangeCollabCard(card)) return;
           setButtonBusy(resBtn, true);
           try {
             await hcPost("message.resolve", {message_id: msg.message_id, resolved: !msg.resolved, version: msg.version}, {quiet: true});
@@ -966,14 +1003,16 @@ function buildMessageCard(msg, handlers) {
   const pinBtn = el("button", null, "text-button", icon("pin"), el("span", msg.pinned ? "ピン解除" : "ピン留め"), {
     type: "button",
     onclick: async () => {
+      if (!canChangeCollabCard(card)) return;
       setButtonBusy(pinBtn, true);
       try {
         await hcPost("message.pin", {message_id: msg.message_id, pinned: !msg.pinned, version: msg.version}, {quiet: true});
         // Pinning reorders the top of the feed, so revalidate list order smoothly.
-        if (onReloadAll) onReloadAll();
+        if (onReloadAll) await onReloadAll();
         else await reloadCard();
       } catch (err) {
         status.textContent = err.message || "更新できませんでした";
+      } finally {
         setButtonBusy(pinBtn, false);
       }
     },
@@ -982,6 +1021,7 @@ function buildMessageCard(msg, handlers) {
     type: "button",
     "aria-pressed": String(Boolean(msg.bookmarked)),
     onclick: async () => {
+      if (!canChangeCollabCard(card)) return;
       setButtonBusy(bmBtn, true);
       try {
         await toggleItemBookmark("message", msg.message_id);
@@ -1017,41 +1057,54 @@ function buildMessageCard(msg, handlers) {
   });
   actionRow.append(quoteBtn, taskFromMsgBtn, more);
 
+  // The write returns the saved message or reply, including the authoritative version.
+  // Apply it before another editor can open, even when a subsequent read would be offline.
+  const saveEdit = async (item, values, form, button, reset, box) => {
+    if (button.disabled) return;
+    const reply = item !== msg;
+    const unlock = lockCollabEdit(form, button);
+    let saved;
+    try {
+      const res = await hcPost("message.update", {
+        message_id: item.message_id, values: {...values, version: item.version},
+      }, {quiet: true, verify: data => {
+        const record = data?.record;
+        return record?.message_id === item.message_id && Number.isSafeInteger(record.version) &&
+          record.version > item.version && typeof record.body === "string" &&
+          (reply ? record.parent_id === msg.message_id : Array.isArray(record.replies));
+      }});
+      saved = res.record;
+    } catch (err) {
+      status.textContent = err.message || (reply ? "返信を保存できませんでした" : "保存できませんでした");
+      unlock();
+      return;
+    }
+    reset();
+    box.replaceChildren(renderRichMessageBody(saved.body, {compact: reply}));
+    collabChanged();
+    if (onRecordPatched) return onRecordPatched(msg.message_id, saved, {editedReply: reply, forceThreadOpen: reply});
+    return reloadCard({forceThreadOpen: reply});
+  };
+
   if (msg.author_staff_id === hc.actor) {
     const editBtn = el("button", null, "text-button", icon("edit"), el("span", "編集"), {
       type: "button",
       onclick: () => {
-        const editing = card.querySelector(".collab-edit-form");
-        if (editing) {editing.querySelector("textarea")?.focus(); return;}
+        if (!canChangeCollabCard(card)) return;
         const editForm = el("form", null, "collab-edit-form");
         const tIn = el("input", null, "", {type: "text", maxlength: "120", value: msg.title || "", placeholder: "件名（任意）"});
         const bIn = el("textarea", null, "", {rows: "3", maxlength: "2000", required: true, value: msg.body});
         const saveBtn = el("button", null, "button button-primary", el("span", "保存"), {type: "submit"});
         const cancelBtn = el("button", "キャンセル", "button", {
           type: "button",
-          onclick: () => leaveEditors(editForm, () => bodyBox.replaceChildren(renderRichMessageBody(msg.body)), {closing: true}),
+          onclick: () => cancelCollabEdit(editForm, () => bodyBox.replaceChildren(renderRichMessageBody(msg.body))),
         });
         editForm.append(tIn, attachMentionAutocomplete(bIn), el("div", null, "card-actions", saveBtn, cancelBtn));
         const resetEdit = guardForm(editForm, "メッセージの編集");
         bindCtrlEnterSubmit(bIn, editForm);
-        editForm.onsubmit = async ev => {
+        editForm.onsubmit = ev => {
           ev.preventDefault();
-          if (saveBtn.disabled) return;
-          setButtonBusy(saveBtn, true, "保存中…");
-          try {
-            await hcPost("message.update", {
-              message_id: msg.message_id,
-              values: {title: tIn.value.trim(), body: bIn.value.trim(), version: msg.version},
-            }, {quiet: true});
-            resetEdit();
-            notifState.pollEtag = "";
-            broadcastNotifSync();
-            pollNotifications({force: true});
-            await reloadCard();
-          } catch (err) {
-            status.textContent = err.message || "保存できませんでした";
-            setButtonBusy(saveBtn, false);
-          }
+          return saveEdit(msg, {title: tIn.value.trim(), body: bIn.value.trim()}, editForm, saveBtn, resetEdit, bodyBox);
         };
         bodyBox.replaceChildren(editForm);
         bIn.focus();
@@ -1064,12 +1117,15 @@ function buildMessageCard(msg, handlers) {
     const archiveBtn = el("button", "アーカイブ", "text-button", {
       type: "button",
       onclick: async () => {
+        if (!canChangeCollabCard(card)) return;
         setButtonBusy(archiveBtn, true);
+        card.inert = true;
         try {
           await hcPost("message.archive", {message_id: msg.message_id, version: msg.version}, {quiet: true});
           animateRemoveNode(card, () => onArchived?.(msg.message_id));
         } catch (err) {
           status.textContent = err.message || "アーカイブできませんでした";
+          card.inert = false;
           setButtonBusy(archiveBtn, false);
         }
       },
@@ -1090,36 +1146,20 @@ function buildMessageCard(msg, handlers) {
       repActions.append(el("button", "編集", "text-button", {
         type: "button",
         onclick: () => {
-          const existing = repBodyWrap.querySelector("textarea");
-          if (existing) return existing.focus();
+          if (!canChangeCollabCard(card)) return;
           const rf = el("form", null, "collab-edit-form");
           const rb = el("textarea", null, "", {rows: "2", maxlength: "2000", required: true, value: rep.body});
           const rs = el("button", null, "button button-primary", el("span", "保存"), {type: "submit"});
           const rc = el("button", "キャンセル", "button", {
             type: "button",
-            onclick: () => leaveEditors(rf, () => repBodyWrap.replaceChildren(renderRichMessageBody(rep.body, {compact: true})), {closing: true}),
+            onclick: () => cancelCollabEdit(rf, () => repBodyWrap.replaceChildren(renderRichMessageBody(rep.body, {compact: true}))),
           });
           rf.append(attachMentionAutocomplete(rb, participants), el("div", null, "card-actions", rs, rc));
           const resetRepEdit = guardForm(rf, "返信の編集");
           bindCtrlEnterSubmit(rb, rf);
-          rf.onsubmit = async ev => {
+          rf.onsubmit = ev => {
             ev.preventDefault();
-            if (rs.disabled) return;
-            setButtonBusy(rs, true, "保存中…");
-            try {
-              await hcPost("message.update", {
-                message_id: rep.message_id,
-                values: {body: rb.value.trim(), version: rep.version},
-              }, {quiet: true});
-              resetRepEdit();
-              notifState.pollEtag = "";
-              broadcastNotifSync();
-              pollNotifications({force: true});
-              await reloadCard({forceThreadOpen: true});
-            } catch (err) {
-              status.textContent = err.message || "返信を保存できませんでした";
-              setButtonBusy(rs, false);
-            }
+            return saveEdit(rep, {body: rb.value.trim()}, rf, rs, resetRepEdit, repBodyWrap);
           };
           repBodyWrap.replaceChildren(rf);
           rb.focus();
@@ -1160,11 +1200,11 @@ function buildMessageCard(msg, handlers) {
 function buildChecklistSection(task, statusLine, onRecordPatched) {
   const items = task.checklist || [];
   const box = el("div", null, "collab-checklist");
-  let currentVersion = task.version;
-  let currentItems = items.map(i => ({id: i.id, text: i.text, done: Boolean(i.done)}));
+  const actor = hc.actor;
+  let currentTask = task;
   let queue = Promise.resolve();
   let pendingCount = 0;
-  let lastRecord = null;
+  let changed = false, sentStepText = null;
   // A clear rejection proves the write never happened, so only the toggles queued before it
   // are cancelled (their epoch no longer matches) and later ones may run. An uncertain or
   // conflicted outcome leaves the version unknowable locally: the section stays blocked until
@@ -1174,22 +1214,41 @@ function buildChecklistSection(task, statusLine, onRecordPatched) {
   let interactiveLocked = false;
   const idleWaiters = [];
   const inputs = [];
+  const saved = record => {
+    // The version and checklist are one snapshot. Never apply a fresh version to old steps.
+    if (record?.task_id !== currentTask.task_id || !Number.isSafeInteger(record.version) ||
+        record.version <= currentTask.version || !Array.isArray(record.checklist) || record.checklist_total === null) {
+      throw Object.assign(new Error("手順の保存結果を確認できません。"), {code: "outcome_unknown"});
+    }
+    currentTask = record;
+    changed = true;
+    if (counterEl) counterEl.textContent = `手順 ${record.checklist_done}/${record.checklist_total} 完了`;
+  };
   const drain = () => {
     const waiters = idleWaiters.splice(0);
-    if (blocked) {
-      lastRecord = null;
-      onRecordPatched(null);
-    } else if (lastRecord) {
-      const finalRecord = lastRecord;
-      lastRecord = null;
-      onRecordPatched(finalRecord);
-    }
+    if (blocked || changed) onRecordPatched(blocked ? null : currentTask, sentStepText ? {sentStepText} : {});
+    changed = false;
+    sentStepText = null;
     for (const wake of waiters) wake();
+  };
+  // Add and toggle both use optimistic versions. Register before the first await so
+  // neither the edit form nor a completion can get ahead of a pending addition.
+  const enqueue = write => {
+    pendingCount++;
+    queue = queue.then(async () => {
+      try {
+        if (hc.actor === actor && !closingSession) await write();
+      } finally {
+        if (--pendingCount === 0) drain();
+      }
+    });
+    return queue;
   };
   const ctl = {
     pending: () => pendingCount > 0,
     blocked: () => blocked,
-    unchecked: () => currentItems.filter(i => !i.done),
+    record: () => currentTask,
+    unchecked: () => (currentTask.checklist || []).filter(i => !i.done),
     whenIdle: () => (pendingCount === 0 ? Promise.resolve() : new Promise(wake => idleWaiters.push(wake))),
     setEnabled: on => {
       interactiveLocked = !on;
@@ -1213,9 +1272,8 @@ function buildChecklistSection(task, statusLine, onRecordPatched) {
         const nextDone = cb.checked;
         cb.disabled = true;
         row.classList.toggle("is-done", nextDone);
-        pendingCount++;
         const epoch = failEpoch;
-        queue = queue.then(async () => {
+        return enqueue(async () => {
           if (blocked || epoch !== failEpoch) {
             cb.checked = !nextDone;
             row.classList.toggle("is-done", cb.checked);
@@ -1224,17 +1282,9 @@ function buildChecklistSection(task, statusLine, onRecordPatched) {
           }
           try {
             const res = await hcPost("task.toggle-check", {
-              task_id: task.task_id, item_id: entry.id, done: nextDone, version: currentVersion,
+              task_id: task.task_id, item_id: entry.id, done: nextDone, version: currentTask.version,
             }, {quiet: true});
-            if (res?.record) {
-              currentVersion = res.record.version;
-              task.version = res.record.version;
-              currentItems = (res.record.checklist || []).map(i => ({id: i.id, text: i.text, done: Boolean(i.done)}));
-              lastRecord = res.record;
-              if (counterEl) {
-                counterEl.textContent = `手順 ${res.record.checklist_done}/${res.record.checklist_total} 完了`;
-              }
-            }
+            saved(res?.record);
             cb.disabled = interactiveLocked;
           } catch (err) {
             statusLine.textContent = err.message || "チェックを更新できませんでした";
@@ -1246,9 +1296,6 @@ function buildChecklistSection(task, statusLine, onRecordPatched) {
               failEpoch++;
               cb.disabled = interactiveLocked;
             }
-          } finally {
-            pendingCount--;
-            if (pendingCount === 0) drain();
           }
         });
       };
@@ -1262,31 +1309,31 @@ function buildChecklistSection(task, statusLine, onRecordPatched) {
     inputs.push(addInput, addBtn);
     addForm.append(addInput, addBtn);
     const resetAdd = guardForm(addForm, "手順の追加");
-    addForm.onsubmit = async ev => {
+    addForm.onsubmit = ev => {
       ev.preventDefault();
       if (addBtn.disabled || interactiveLocked) return;
       const text = addInput.value.trim();
       if (!text) return;
       setButtonBusy(addBtn, true);
-      try {
-        await queue;
-        if (blocked) throw Object.assign(new Error("チェックの保存結果を確認できません。最新の状態に更新されてから追加してください。"), {code: "checklist_blocked"});
-        const nextList = [...currentItems, {text, done: false}];
-        const res = await hcPost("task.update", {
-          task_id: task.task_id, values: {checklist: nextList, version: currentVersion},
-        }, {quiet: true});
-        if (res?.record) {
-          currentVersion = res.record.version;
-          task.version = res.record.version;
-          currentItems = (res.record.checklist || []).map(i => ({id: i.id, text: i.text, done: Boolean(i.done)}));
+      return enqueue(async () => {
+        try {
+          if (blocked) throw new Error("チェックの保存結果を確認できません。最新の状態に更新されてから追加してください。");
+          const checklist = (currentTask.checklist || []).map(i => ({id: i.id, text: i.text, done: Boolean(i.done)}));
+          checklist.push({text, done: false});
+          const res = await updateCollabTask(currentTask, {checklist});
+          saved(res?.record);
+          sentStepText = text;
+          if (addInput.value.trim() === text) {
+            addInput.value = "";
+            resetAdd();
+          }
+        } catch (err) {
+          statusLine.textContent = err.message || "項目を追加できませんでした";
+          if (err.code === "outcome_unknown" || err.code === "version_conflict") blocked = true;
+          setButtonBusy(addBtn, false);
+          if (blocked) addBtn.disabled = true;
         }
-        if (addInput.value.trim() === text) addInput.value = "";
-        resetAdd();
-        onRecordPatched(res?.record || null, {sentStepText: text});
-      } catch (err) {
-        statusLine.textContent = err.message || "項目を追加できませんでした";
-        setButtonBusy(addBtn, false);
-      }
+      });
     };
     box.append(addForm);
   }
@@ -1367,8 +1414,15 @@ function buildTaskEditForm(task, statusLine, onSaved, onCancel) {
   const checkRevision = el("input", null, "", {type: "hidden", name: "checklist_rev", value: "0"});
   let revCounter = 0;
   let resetEdit = null;
-  const markChecklistChanged = () => {
+  const markChecklistChanged = (index = null, added = false) => {
     checkRevision.value = String(++revCounter);
+    if (index !== null) {
+      renderChecklistEditor();
+      const rows = checkListBox.querySelectorAll(".collab-edit-check-row");
+      const row = rows[Math.min(index, rows.length - 1)];
+      if (row) (added ? row.querySelector("input") : row).focus();
+      else checkListBox.querySelector("button")?.focus();
+    }
     resetEdit?.compare();
   };
   const renderChecklistEditor = () => {
@@ -1386,8 +1440,7 @@ function buildTaskEditForm(task, statusLine, onSaved, onCancel) {
         onclick: () => {
           if (idx <= 0) return;
           [itemsState[idx - 1], itemsState[idx]] = [itemsState[idx], itemsState[idx - 1]];
-          renderChecklistEditor();
-          markChecklistChanged();
+          markChecklistChanged(idx - 1);
         },
       });
       const downBtn = el("button", "↓", "text-button", {
@@ -1395,19 +1448,19 @@ function buildTaskEditForm(task, statusLine, onSaved, onCancel) {
         onclick: () => {
           if (idx >= itemsState.length - 1) return;
           [itemsState[idx], itemsState[idx + 1]] = [itemsState[idx + 1], itemsState[idx]];
-          renderChecklistEditor();
-          markChecklistChanged();
+          markChecklistChanged(idx + 1);
         },
       });
       const delBtn = el("button", "削除", "text-button", {
         type: "button", "aria-label": `手順 ${idx + 1} を削除`,
         onclick: () => {
           itemsState.splice(idx, 1);
-          renderChecklistEditor();
-          markChecklistChanged();
+          markChecklistChanged(idx);
         },
       });
-      checkListBox.append(el("div", null, "collab-edit-check-row", textIn, upBtn, downBtn, delBtn));
+      checkListBox.append(el("div", null, "collab-edit-check-row",
+        {role: "group", tabIndex: -1, "aria-label": `手順 ${idx + 1} / ${itemsState.length}`},
+        textIn, upBtn, downBtn, delBtn));
     });
     if (itemsState.length < 30) {
       const addItemBtn = el("button", "＋ 手順を追加", "text-button", {
@@ -1415,10 +1468,7 @@ function buildTaskEditForm(task, statusLine, onSaved, onCancel) {
         onclick: () => {
           if (itemsState.length >= 30) return;
           itemsState.push({text: "", done: false});
-          renderChecklistEditor();
-          markChecklistChanged();
-          const inputs = checkListBox.querySelectorAll('input[type="text"]');
-          inputs[inputs.length - 1]?.focus();
+          markChecklistChanged(itemsState.length - 1, true);
         },
       });
       checkListBox.append(addItemBtn);
@@ -1432,7 +1482,7 @@ function buildTaskEditForm(task, statusLine, onSaved, onCancel) {
   const saveBtn = el("button", null, "button button-primary", el("span", "保存"), {type: "submit"});
   const cancelBtn = el("button", "キャンセル", "button", {
     type: "button",
-    onclick: () => leaveEditors(editForm, onCancel, {closing: true}),
+    onclick: () => cancelCollabEdit(editForm, onCancel),
   });
   editForm.append(
     checkRevision,
@@ -1442,7 +1492,7 @@ function buildTaskEditForm(task, statusLine, onSaved, onCancel) {
       reviewField("期限日", dueDateIn),
       reviewField("期限時刻", dueTimeIn)),
     reviewField("詳細", attachMentionAutocomplete(detailIn)),
-    reviewField("チェックリスト", checkListBox),
+    el("div", null, "review-reason", el("span", "チェックリスト"), checkListBox),
     errNote,
     el("div", null, "card-actions", saveBtn, cancelBtn),
   );
@@ -1465,7 +1515,7 @@ function buildTaskEditForm(task, statusLine, onSaved, onCancel) {
       errNote.textContent = "チェックリストは30項目、各160文字までです。"; return;
     }
     errNote.textContent = "";
-    setButtonBusy(saveBtn, true, "保存中…");
+    const unlock = lockCollabEdit(editForm, saveBtn);
     try {
       const res = await updateCollabTask(task, {
         title: nextTitle,
@@ -1481,7 +1531,7 @@ function buildTaskEditForm(task, statusLine, onSaved, onCancel) {
     } catch (err) {
       errNote.textContent = err.message || "保存できませんでした。";
       statusLine.textContent = err.message || "保存できませんでした。";
-      setButtonBusy(saveBtn, false);
+      unlock();
       if (err.code === "outcome_unknown") saveBtn.disabled = true;
     }
   };
@@ -1546,11 +1596,12 @@ function buildTaskCard(task, handlers) {
   }
 
   const applyUpdate = async (patch, label, btn = null) => {
+    if (!canChangeCollabCard(card)) return false;
     if (btn) setButtonBusy(btn, true);
     statusLine.textContent = "更新しています…";
     try {
       const actor = hc.actor;
-      const res = await updateCollabTask(task, patch);
+      const res = await updateCollabTask(checklist.ctl.record(), patch);
       if (actor !== hc.actor) return true;
       collabChanged();
       await patchCard(res?.record || null, {refreshCounts: true});
@@ -1572,6 +1623,7 @@ function buildTaskCard(task, handlers) {
     : null;
 
   const completeWithPrompt = async (extraPatch, btn) => {
+    if (!canChangeCollabCard(card)) return;
     // The completion check must reflect the checklist as actually saved: queued toggles change
     // the answer, and an uncertain one makes it unknowable until the record is re-fetched.
     if (checklist.ctl.pending()) {
@@ -1644,7 +1696,7 @@ function buildTaskCard(task, handlers) {
       }
       checklist.ctl.setEnabled(false);
       const {editForm, titleIn} = buildTaskEditForm(
-        task,
+        checklist.ctl.record(),
         statusLine,
         async record => {
           editSlot.replaceChildren();
@@ -1696,6 +1748,7 @@ function buildTaskCard(task, handlers) {
     type: "button",
     "aria-pressed": String(Boolean(task.bookmarked)),
     onclick: async () => {
+      if (!canChangeCollabCard(card)) return;
       setButtonBusy(bmBtn, true);
       try {
         await toggleItemBookmark("task", task.task_id);

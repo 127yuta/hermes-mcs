@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "訪問ルートの反映結果が不明なときに再確認できるよう修正",
+  "summary": "訪問予定への反映中に通信が途切れても、タブを切り替えた後に「画面を読み直す」が残ります。反映したか確かめられない間は、古い案の再計算や再送信を防ぎます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "読み直すと、反映時に選んだ日付と担当薬剤師の予定を表示します。読み直しを取り消しても、同じ画面でもう一度確認できます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_routes.js",
+    "mcs/views/local_chat/visit_route.js",
+    "tests/views/local_chat_dom/suites/route_planning.js"
+  ]
+}

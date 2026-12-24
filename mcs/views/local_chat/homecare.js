@@ -1213,8 +1213,10 @@ function showPatientTimeline(patientId, room, current, first) {
 async function drawPatient(patientId, tab, current, section = "", listed = null, fullSheet = false, answer = null) {
   const params = {patient: patientId};
   // A dated visit opens its own day. Only the unfiltered history can reuse the bundled page.
-  if (tab === "edit") params.register = "1";
-  else if (tab === "profile" || tab === "visits" && !patientVisitTarget(section)) params[tab] = "1";
+  if (tab === "edit") {
+    params.register = "1";
+    if (hc.meta.modules?.some(({name}) => hc.modules[name]?.registerProfile)) params.profile = "1";
+  } else if (tab === "profile" || tab === "visits" && !patientVisitTarget(section)) params[tab] = "1";
   const primary = answer || (tab === "timeline" ? patientApi("hc/sheet-timeline", scopeParams(params))
     : tab === "sheet" ? patientApi("hc/sheet", scopeParams(fullSheet ? params : {...params, part: "overview"}))
     : patientApi("hc/patient", params));
@@ -2888,7 +2890,9 @@ async function initHomecare() {
         else if (hc.mode === "collab" && typeof showCollab === "function") showCollab({section: collabState.tab});
         else for (const control of hc.page?.querySelectorAll(".actor-restricted") || []) control.refreshActor();
       };
-      if (reloadPatient || !keepInput && (hc.mode === "office" || hc.mode === "visits") && hasEditors(hc.page)) {
+      // Switching the operator also rebuilds the shared messages and tasks, including open editors.
+      const rebuild = !keepInput && ["office", "visits", "collab"].includes(hc.mode);
+      if (reloadPatient || rebuild && hasEditors(hc.page)) {
         $("hc-actor").value = hc.actor || "";
         return leaveEditors(hc.page, change);
       }

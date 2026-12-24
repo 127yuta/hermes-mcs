@@ -81,13 +81,17 @@ function planMaterials(patientId, readPart = api) {
   const read = async () => {
     area.replaceChildren(el("p", "台帳の登録状況を確認しています…", "hc-quiet", {role: "status"}));
     try {
-      const {materials} = await readPart("hc/pharmacy/care-plan-materials", {patient: patientId});
+      const {available, materials} = await readPart("hc/pharmacy/care-plan-materials", {patient: patientId, summary: "1"});
       if (!area.isConnected) return;
+      // Older servers return the full materials even when only the registration status was requested.
+      const flags = available ?? {conditions: !!materials.conditions.length, prescriptions: !!materials.prescriptions.length,
+        coverage: !!materials.coverage, pharmacists: !!materials.pharmacists.length};
+      const labels = {conditions: "病名", prescriptions: "処方", coverage: "保険", pharmacists: "担当の薬剤師"};
       const missing = [];
-      if (!materials.conditions.length) missing.push("病名");
-      if (!materials.prescriptions.length) missing.push("処方");
-      if (!materials.coverage) missing.push("保険");
-      if (!materials.pharmacists.length) missing.push("担当の薬剤師");
+      for (const [key, label] of Object.entries(labels)) {
+        if (typeof flags[key] !== "boolean") throw new Error("取得できなかった項目があります。");
+        if (!flags[key]) missing.push(label);
+      }
       area.replaceChildren();
       if (missing.length) area.append(el("p", `登録内容に未登録の項目　${missing.join("、")}。計画書には「未登録」と表示します。`, "hc-quiet"));
     } catch (error) {

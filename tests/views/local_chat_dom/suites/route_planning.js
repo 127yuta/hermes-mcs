@@ -22,7 +22,7 @@ async function withRouteScreen(answer, body) {
   const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home}, hiddenBefore = document.hidden;
   const saved = {hcPost: sandbox.hcPost, visitDrawing: sandbox.visitDrawing, visitPlaceEditor: sandbox.visitPlaceEditor,
     reviewAction: sandbox.reviewAction, setScreen: sandbox.setScreen, readPatientRows: sandbox.readPatientRows,
-    changeScheduleDay: sandbox.changeScheduleDay}, focused = document.activeElement;
+    changeScheduleDay: sandbox.changeScheduleDay, fail: sandbox.fail}, focused = document.activeElement;
   const requests = [], editors = [];
   try {
     Element.prototype.reportValidity = () => true;
@@ -307,30 +307,34 @@ async function checkRoutePlaces() {
     assert.match(status(), /^位置を登録しました。読み込めませんでした/, "a saved place is still reported as saved");
     // Changing tabs hides the panel and drops its map. A returning reader gets a fresh map.
     map = () => routeMap();
-    const known = {observer: sandbox.MutationObserver, add: sandbox.addEventListener}, count = (listeners.visibilitychange ||= []).length;
-    try {
-      sandbox.MutationObserver = class {observe() {} disconnect() {}};
-      sandbox.addEventListener = () => {};
-      await panel.ontoggle();
-      const hide = listeners.visibilitychange[count];
-      document.hidden = true;
-      hide();
+    await withRouteVisibility(panel, async visibility => {
+      await visibility(true);
       assert.equal(panel.children[2].hidden, true);
       assert.equal(panel.querySelector(".map-target"), null);
-      document.hidden = false;
-      await hide();
+      await visibility(false);
       assert.equal(panel.children[2].hidden, false);
       assert.match(status(), /画面を離れたため、地図と試算を消しました/);
       assert.ok(panel.querySelector(".map-target"));
-      panel.open = false;
-      panel.ontoggle();
-    } finally {
-      listeners.visibilitychange.length = count;
-      for (const [key, value] of [["MutationObserver", known.observer], ["addEventListener", known.add]]) {
-        if (value === undefined) delete sandbox[key]; else sandbox[key] = value;
-      }
-    }
+    });
   });
+}
+
+async function withRouteVisibility(panel, body) {
+  const known = {MutationObserver: sandbox.MutationObserver, addEventListener: sandbox.addEventListener};
+  const count = (listeners.visibilitychange ||= []).length;
+  try {
+    sandbox.MutationObserver = class {observe() {} disconnect() {}};
+    sandbox.addEventListener = () => {};
+    await panel.ontoggle();
+    await body(hidden => {document.hidden = hidden; return listeners.visibilitychange[count]();});
+  } finally {
+    panel.open = false;
+    panel.ontoggle();
+    listeners.visibilitychange.length = count;
+    for (const [key, value] of Object.entries(known)) {
+      if (value === undefined) delete sandbox[key]; else sandbox[key] = value;
+    }
+  }
 }
 
 const routeCandidates = params => ({date: params.date, staff_id: 2, activities: ["pharmacy.task.collection"], history: [], commitments: [],
@@ -724,6 +728,80 @@ async function checkRouteDraftApply() {
     await settle();
     assert.match(content(panel.querySelector(".suggest-output").querySelector(".record-result")), /ほかのルートを計算中/);
     assert.ok(find("変更を確認して反映"), "a busy server leaves the plan to be sent again");
+  });
+}
+
+async function checkRouteUnknownApply() {
+  const change = {visit_id: 21, patient_id: 21, name: "合成 21", kind: "pharmacy.home_visit", before: "10:30", after: "10:00"};
+  let loseReply;
+  const answer = (op, params) => {
+    if (op === "route.map") return routeMap();
+    if (op === "route.candidates") return {...routeCandidates(params), staff_id: params.staff};
+    if (op === "route.suggest") return routePlan({staff_id: params.staff, date: params.date, review: "digest", can_apply: true, changes: [change]});
+    if (op === "route.apply") return new Promise((_, reject) => {loseReply = () => reject(routeError("outcome_unknown"));});
+    throw new Error(op);
+  };
+  for (const away of [false, true]) await withRouteScreen(answer, async view => {
+    const {card, panel, find, home, sent} = view;
+    home.staff.push({staff_id: 3, name: "合成 代行", qualifications: ["pharmacy.pharmacist"], active: true});
+    sandbox.reviewAction = async () => true;
+    const reads = [], failures = [];
+    sandbox.fail = error => failures.push(error.message);
+    sandbox.changeScheduleDay = resolve => {
+      if (!reads.length) {reads.push("cancelled"); return false;}
+      const day = resolve();
+      reads.push([day, home.dayStaff.key]);
+      if (reads.length === 2) throw new Error("合成の再取得失敗");
+    };
+    await withRouteVisibility(panel, async visibility => {
+      await openRouteDraft(view);
+      const criteria = panel.querySelector(".suggest-criteria");
+      criteria.querySelector("select").value = "3";
+      criteria.querySelector("input").value = "2099-04-03";
+      criteria.oninput(); await criteria.onchange();
+      const form = panel.querySelector(".suggest-form");
+      await form.onsubmit({preventDefault() {}});
+      const pending = find("変更を確認して反映").onclick();
+      await settle();
+      if (away) await visibility(true);
+      loseReply();
+      await pending;
+      if (!away) await visibility(true);
+      const message = panel.querySelector(".record-result");
+      assert.ok(message?.hidden, "hide the receipt as well as the map while away");
+      await visibility(false);
+      const read = () => find("画面を読み直す");
+      assert.ok(read(), "the lost write must still have a read-back after switching tabs");
+      assert.equal(message.hidden, false);
+      assert.match(content(message), /合成 代行.*反映できたか確認できません/);
+      assert.ok(form.closest(".route-auto").parentNode.hidden);
+      assert.doesNotMatch(content(panel), /まだ訪問予定には反映していません|ルートを再計算してください/);
+      assert.equal(panel.querySelector(".route-list"), null);
+      const count = sent("route.candidates").length;
+      for (let retry = 0; retry < 2; retry++) {
+        await read().onclick();
+        assert.ok(read(), "cancelling or failing the reload cannot unlock the old proposal");
+        criteria.oninput(); await criteria.onchange();
+        form.onchange(); await form.onsubmit({preventDefault() {}});
+        assert.ok(read());
+        assert.equal(sent("route.candidates").length, count);
+        assert.equal(sent("route.suggest").length, 1);
+      }
+      await card.pick(2);
+      panel.querySelector("summary").onclick({preventDefault() {assert.fail("collapsing retains the read-back");}});
+      panel.open = false; await panel.ontoggle();
+      panel.open = true; await panel.ontoggle();
+      assert.ok(read(), "a staff filter change and panel reopen are not a fresh schedule read");
+      await read().onclick();
+      assert.deepEqual(failures, ["合成の再取得失敗"]);
+      assert.deepEqual(reads, ["cancelled", ["2099-04-03", 3], ["2099-04-03", 3]]);
+      assert.equal(sent("route.apply").length, 1);
+      await visibility(true);
+      home.actor = 3;
+      await visibility(false);
+      assert.equal(read(), undefined, "never restore a previous operator's confirmation");
+      assert.equal(panel.open, false);
+    });
   });
 }
 
@@ -1137,6 +1215,7 @@ module.exports = [
   whenPharmacy(collected("route saved staff and date", checkRouteSavedStaff)),
   whenPharmacy(collected("route draft failures", checkRouteDraftFailures)),
   whenPharmacy(collected("route draft apply", checkRouteDraftApply)),
+  whenPharmacy(collected("route apply read-back", checkRouteUnknownApply)),
   collected("visit map view", checkVisitMapView),
   collected("visit place editor", checkVisitPlaceEditor),
   collected("map status polling", checkMapStatusPolling),

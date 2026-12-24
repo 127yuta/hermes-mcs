@@ -355,8 +355,10 @@ function registerView(patientId, data, current) {
   const meetings = meetingSection(data.patient, current, () => reloadAbsences?.(), () => reloadVisits?.(), readPart);
   const seriesSec = registerSection("繰り返しの訪問", (box, reload) => patientSeries(box, data.patient, async () => {await reload(); await reloadVisits?.();}, current, readPart),
     {label: "＋ 繰り返しを作る", form: added => seriesForm(data.patient, async () => {await added(); await reloadVisits?.();})});
-  const parts = hc.meta.modules.filter(module => hc.modules[module.name]?.patient)
-    .map(module => [module.label, hc.modules[module.name].patient(patientId, current, readPart)]);
+  const parts = hc.meta.modules.filter(module => hc.modules[module.name]?.patient).map(module => {
+    const entry = hc.modules[module.name];
+    return [module.label, entry.patient(patientId, current, readPart, entry.registerProfile ? data.patient : null)];
+  });
   const keypersonBody = keypersonSection(data.patient, current);
   const [conditionBody, allergyBody] = clinicalSections(data.patient, current);
   basic.dataset.registerSection = "basic";

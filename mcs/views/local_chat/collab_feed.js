@@ -319,7 +319,7 @@ function mountCollabFeed(container, section, patient = null, screenSignal = null
   // independently, including that target once it appears in a regular page.
   const pagedIds = new Set();
   let selection = null, before = null, nextButton = null, returnTop = 0;
-  let expanded = false;
+  let expanded = false, pendingOrderRefresh = false;
   const staffName = collabStaffNames();
   let countRequest = 0;
   const sameTab = () => hc.actor === actor && collabState.tab === section;
@@ -417,7 +417,10 @@ function mountCollabFeed(container, section, patient = null, screenSignal = null
     const open = openThreads.get(id) ?? (draft ? true : null);
     const handlers = {
       staffName,
-      onReloadAll: load,
+      onReloadAll: () => {
+        pendingOrderRefresh = true;
+        return load();
+      },
       onArchived: id => patch(id, null, {archived: true}),
       onRecordPatched: patch,
       onRefreshSingle: (messageId, options) => patch(messageId, null, options),
@@ -441,18 +444,16 @@ function mountCollabFeed(container, section, patient = null, screenSignal = null
   }
 
   function canChange() {
+    return canChangeCollabCard(cardHost);
+  }
+
+  // A pin can change the order while another card is being edited. A full read
+  // then supersedes any single-record refresh, on either save or cancellation.
+  function deferForEditor(afterCancel = null) {
     const editor = cardHost.querySelector(".collab-edit-form");
-    if (!editor) return true;
-    const thread = editor.closest("details");
-    if (thread) thread.open = true;
-    let hint = editor.querySelector(".feed-edit-hint");
-    if (!hint) {
-      hint = el("div", "切り替える前に、編集内容を保存するかキャンセルしてください。", "feed-edit-hint", {role: "alert"});
-      editor.prepend(hint);
-    }
-    (editor.querySelector("input:not([type=\"hidden\"]), textarea") || editor.querySelector("textarea"))?.focus();
-    hint.scrollIntoView({block: "nearest"});
-    return false;
+    if (!editor) return false;
+    editor.refreshAfterCancel = () => pendingOrderRefresh ? load() : afterCancel?.();
+    return true;
   }
 
   function select(id, control = null) {
@@ -791,12 +792,24 @@ function mountCollabFeed(container, section, patient = null, screenSignal = null
     if (opts.refreshCounts) refreshCounts();
     const current = () => active() && rows.get(id) === row && rev === row.revision;
     try {
-      const item = record || (await api("hc/" + kind, {actor, id}, {signal: screenSignal})).record;
+      let item = record || (await api("hc/" + kind, {actor, id}, {signal: screenSignal})).record;
       if (!current()) return;
+      if (opts.editedReply) {
+        // The server returns just the reply. Keep its thread, including mentions from other replies.
+        const replies = row.item.replies.map(reply => reply.message_id === item.message_id ? item : reply);
+        const mentioned = row.item.mentions?.some(person => person.staff_id === actor) || replies.some(reply => reply.mentioned_me);
+        item = {...row.item, replies, mentioned_me: mentioned};
+      }
       // The reader may have opened an editor or moved on while the steps were being fetched.
       if (retry && (!cardHost.contains(retry) || !retry.contains(document.activeElement))) return;
       if (!item || itemId(item) !== id || !inScope(item)) throw new Error("更新後の内容を取得できませんでした。");
       if (selection === id) {
+        // A write or its single-record read may finish after editing began.
+        // Saving fetches a newer record. On cancel, reuse only the latest result.
+        if (deferForEditor(() => current() && patch(id, item, {...opts, editedReply: false, refreshCounts: false}))) {
+          row.item = item;
+          return;
+        }
         const step = cardHost.querySelector(".collab-check-add")?.querySelector("input");
         if (opts.sentStepText && step?.value.trim() === opts.sentStepText) step.value = "";
         rememberEntry();
@@ -828,6 +841,8 @@ function mountCollabFeed(container, section, patient = null, screenSignal = null
         return;
       }
       if (current()) showError("操作後の" + label + "を再取得できませんでした。", () => load());
+    } finally {
+      if (pendingOrderRefresh && active() && !deferForEditor()) await load();
     }
   }
 
@@ -884,12 +899,13 @@ function mountCollabFeed(container, section, patient = null, screenSignal = null
   async function load({append = false, background = false, reset = false, created = null, reviewSlot = null} = {}) {
     // A notification refresh must not clear a selection, including one made while the read was in flight.
     const canRefresh = () => (!background || !shouldDeferCollabBackgroundRefresh(container)) &&
-      (append || canChange());
+      (append || (pendingOrderRefresh ? !deferForEditor() : canChange()));
     if (!active() || !canRefresh()) return;
     const slot = selection && reviewSlot === draftKey(selection) ? reviewSlot : null;
     const blocked = slot && collabState.pendingReplies.get(slot);
     const focus = collabState.focusId;
-    const {signal, current} = collabListReads.begin(() => active() && (append || focus === collabState.focusId));
+    const {signal, current: latest} = collabListReads.begin(active);
+    const current = () => latest() && (append || focus === collabState.focusId);
     const button = append ? nextButton : null;
     const showLoading = reset || !rows.size;
     const spinner = !showLoading && !append ? buildRevalidateBar(label + "を更新しています…") : null;
@@ -943,6 +959,7 @@ function mountCollabFeed(container, section, patient = null, screenSignal = null
       const anchor = background && expanded &&
         visibleListAnchor(index, rows, ([, row]) => row.wrap);
       if (!append) {
+        pendingOrderRefresh = false;
         pendingCollabListRefreshes.delete(list);
         rememberEntry();
         rows.clear();
@@ -1017,6 +1034,9 @@ function mountCollabFeed(container, section, patient = null, screenSignal = null
       showError(error, () => load({reset, background}));
     } finally {
       spinner?.remove();
+      // Changing the selected row invalidates its read, but the saved pin still needs
+      // a refresh in the new selection. A more recent read already owns that work.
+      if (pendingOrderRefresh && latest() && !current()) await load();
     }
   }
   container.replaceChildren(...[controls.bar, isTask ? bulkBar : null, notice, list].filter(Boolean));
