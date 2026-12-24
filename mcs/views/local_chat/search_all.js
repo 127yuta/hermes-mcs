@@ -310,7 +310,9 @@ async function focusRegisterHit(section, record, current) {
 function openRegisterSearchHit(item, section) {
   const patient = item.patient_id, field = searchRegisterField(item);
   const key = field && registerRecordKey(item, field);
-  const options = {patient, tab: "edit", section};
+  // A profession can have both register entries and shared documents with the same number.
+  const sheet = field === "document_id";
+  const options = {patient, tab: sheet ? "sheet" : "edit", section: sheet ? "documents" : section};
   if (key) {
     const current = careScopeGuard();
     const active = () => current() && hc.mode === "patients" && hc.patient === patient &&
@@ -318,8 +320,12 @@ function openRegisterSearchHit(item, section) {
     const label = MODULE_SEARCH[item.source]?.records[field] || CARE_SEARCH_GROUPS[item.source];
     const record = {key, field, label, id: item[field]};
     options.onShown = tab => {
-      if (tab !== "edit" || !active()) return;
-      const card = hc.page?.querySelector('[data-register-section="' + section + '"]');
+      if (tab !== options.tab || !active()) return;
+      const card = hc.page?.querySelector('[data-register-section="' + options.section + '"]');
+      if (sheet) {
+        if (!canFocusCareTarget()) return;
+        focusRegisterSection(card);
+      }
       return focusRegisterHit(card, record, active).catch(error => {if (active()) fail(error);});
     };
   }

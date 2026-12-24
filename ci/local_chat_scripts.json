@@ -4207,7 +4207,6 @@
    ],
    "needs": {
     "ui_kit.js": [
-     "card",
      "el",
      "fail",
      "postTime",
@@ -4224,7 +4223,9 @@
     "homecare.js": [
      "adder",
      "hc",
-     "longDay"
+     "longDay",
+     "registerCard",
+     "registerRecord"
     ],
     "document_paper.js": [
      "documentStage",

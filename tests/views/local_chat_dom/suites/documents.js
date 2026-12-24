@@ -1368,6 +1368,86 @@ const list = async (options = {}) => {
 };
 const rows = box => findAll(box, node => node.className === "document-row");
 
+// Both report formats can have the same number. Only the new format belongs to the patient sheet.
+async function checkReportSearchDestination() {
+  await withList(async h => {
+    const hc = run("hc"), before = {page: hc.page, mode: hc.mode, patientIdentity: hc.patientIdentity};
+    const setScreen = sandbox.setScreen, focus = document.activeElement;
+    const search = document.getElementById("open-search-all");
+    const kind = "pharmacy.visit_report";
+    Object.assign(hc.meta, {documents: {[kind]: [1]}, drafters: {[kind]: "訪問報告書"}});
+    h.rows[1].kind = kind;
+    const item = {source: "reports", patient_id: 3, document_id: 13};
+    const previous = {source: "reports", patient_id: 3, report_id: 13};
+    const key = run("searchHitKey"), choose = run("searchHitAction");
+    try {
+      run("installCareSearch()");
+      Object.assign(hc, {mode: "patients", patientIdentity: {patient_id: 3}});
+      let opened;
+      sandbox.setScreen = (screen, options) => {opened = options; assert.equal(screen, "patients");};
+      await choose(previous)();
+      assert.deepEqual([opened.tab, opened.section, key(previous)], ["edit", "reports", "3:report_id:13"]);
+      await choose(item)();
+      assert.deepEqual([opened.patient, opened.tab, key(item)], [3, "sheet", "3:document_id:13"]);
+      assert.equal(key({...previous, ...item}), null);
+      const show = () => {
+        const card = run("patientDocumentsCard")(3);
+        hc.page = run("el")("div", null, "hc-sheet", card);
+        document.body.append(hc.page);
+        document.getElementById("patient-name").focus();
+        return opened.onShown("sheet");
+      };
+      let release;
+      h.pending = new Promise(resolve => {release = resolve;});
+      search.rememberSearch("合成", "reports", "relevance", key(item));
+      const pending = show();
+      assert.doesNotMatch(content(hc.page), /特定できませんでした/);
+      release();
+      await pending;
+      const [other, target] = rows(hc.page);
+      assert.doesNotMatch(content(other), /検索した/);
+      assert.equal(target.dataset.documentId, "13");
+      assert.ok(target.contains(document.activeElement));
+      assert.match(content(target), /訪問報告書/);
+      assert.match(content(target), /検索した報告書/);
+      assert.match(content(target), /検索結果に戻る/);
+      assert.deepEqual(h.reads, ["hc/documents", "hc/organizations"]);
+      assert.equal(button(target, "開く").getAttribute("aria-expanded"), "false");
+      hc.page.remove();
+      h.pending = new Promise(resolve => {release = resolve;});
+      const moved = show();
+      search.focus();
+      release();
+      await moved;
+      assert.equal(document.activeElement, search);
+      assert.doesNotMatch(content(hc.page), /検索した報告書/);
+      hc.page.remove();
+      h.rows[1].patient_id = 4;
+      await show();
+      assert.match(content(hc.page), /患者と文書を照合できませんでした/);
+      assert.doesNotMatch(content(hc.page), /検索した報告書/);
+      hc.page.remove();
+      h.rows.pop();
+      await show();
+      assert.match(content(hc.page), /特定できませんでした/);
+      assert.doesNotMatch(content(rows(hc.page)[0]), /検索した/);
+      hc.page.remove();
+      h.pending = new Promise(resolve => {release = resolve;});
+      const later = show();
+      hc.actor = 2;
+      release();
+      await later;
+      assert.doesNotMatch(content(hc.page), /特定できませんでした|検索した/);
+    } finally {
+      if (hc.page !== before.page) hc.page?.remove();
+      search.takeSearch?.();
+      document.activeElement = focus;
+      sandbox.setScreen = setScreen;
+      Object.assign(hc, before);
+    }
+  });
+}
+
 // Every document of the patient is listed with its stage and recipient by name; a visit shows only its own, and a
 // row opens the shared editor under the list and closes it again. Without an opener nothing offers to make one.
 async function checkDocumentListOpensTheEditor() {
@@ -2360,6 +2440,7 @@ module.exports = [
   each(checkEditorMarksRuleItemsAndIgnoresLook),
   each(checkEditorOpensTheCitedRecord),
   each(checkDocumentListOpensTheEditor),
+  whenPharmacy(each(checkReportSearchDestination)),
   each(checkDocumentListLeavesCoveredPrinting),
   each(checkDocumentListDropsLateAnswers),
   each(checkDocumentMakersFollowTheOpener),

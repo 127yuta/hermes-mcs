@@ -78,8 +78,9 @@ function patientDocuments(patientId, {visitId = null, read = api, covered = () =
       "aria-label": `${documentTitle(item)}（文書 ${item.document_id}）を開く`, "data-document": String(item.document_id)});
     button.onclick = () => open(item.document_id, button);
     const tone = EDITABLE_DOCUMENT.includes(item.status) ? "hc-caution" : "hc-quiet";
+    const summary = el("div", null, "", el("h4", documentTitle(item)), el("p", documentRowText(item, organizations), tone));
     return el("li", null, "document-row", {"data-document-id": String(item.document_id)},
-      el("div", null, "", el("h4", documentTitle(item)), el("p", documentRowText(item, organizations), tone)), button);
+      registerRecord(summary, item, "document_id"), button);
   }
   async function refresh() {
     const {current} = reads.begin(valid);
@@ -115,11 +116,13 @@ function patientDocuments(patientId, {visitId = null, read = api, covered = () =
   const made = documentId => moved().then(() => {if (shown !== documentId) open(documentId);});
   const makers = documentMakers(patientId, visitId, made);
   box.append(...(makers ? [makers] : []), status, bundle, list, detail);
-  refresh();
-  return {node: box, refresh};
+  const ready = refresh();
+  return {node: box, refresh, ready};
 }
 // The patient sheet's card. Shown only while some enabled profession declares a document kind.
 function patientDocumentsCard(patientId) {
   const part = patientDocuments(patientId);
-  return card("作成した文書", [part.node], {wide: true});
+  const section = registerCard("作成した文書", [part.node], part.ready);
+  section.dataset.registerSection = "documents";
+  return section;
 }

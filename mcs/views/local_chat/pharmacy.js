@@ -400,7 +400,7 @@ hc.modules.pharmacy = {
     prescriptions: {label: "処方", section: "prescriptions", records: {prescription_id: "処方"},
       titleLabel: "処方薬", shortcut: true},
     records: {label: "訪問記録", section: "records", records: {record_id: "訪問記録"}},
-    reports: {label: "報告書", section: "reports", records: {report_id: "報告書"}},
+    reports: {label: "報告書", section: "reports", records: {report_id: "報告書", document_id: "報告書"}},
     plans: {label: "指導計画", section: "plans", records: {plan_id: "指導計画"}},
     work: {label: "訪問業務", section: "visits", id: "work_item_id", visitWork: true},
     cooperation: {label: "連携", section: "cooperation",
