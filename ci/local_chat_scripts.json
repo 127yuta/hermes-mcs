@@ -3868,6 +3868,7 @@
     "documentInputValue",
     "documentKinds",
     "documentMaterials",
+    "documentMayWrite",
     "documentNotices",
     "documentOperations",
     "documentProblem",
@@ -3901,6 +3902,7 @@
      "hc",
      "hcPost",
      "patientDifferences",
+     "qualificationLabel",
      "recordActions",
      "scopeAllowsPatient",
      "showNotice"
@@ -5357,31 +5359,63 @@
   {
    "name": "pharmacy_documents.js",
    "provides": [
+    "VISIT_REPORT_BLOCKERS",
+    "VISIT_REPORT_KINDS",
+    "VISIT_REPORT_PROBLEMS",
+    "VISIT_REPORT_REASONS",
+    "VISIT_REPORT_RELATIONS",
+    "VISIT_REPORT_STATES",
     "pharmacyDocument",
     "planDocumentAction",
-    "planRef"
+    "planRef",
+    "visitReportForm",
+    "visitReportMaker",
+    "visitReportPrescriptions",
+    "visitReportProblem",
+    "visitReportRecipient",
+    "visitReportResults"
    ],
    "needs": {
     "ui_kit.js": [
-     "el"
+     "el",
+     "fail",
+     "kv",
+     "readProblem",
+     "sectionRuntime"
     ],
     "app.js": [
      "api"
     ],
+    "record_forms.js": [
+     "formProblems",
+     "guardForm",
+     "leaveEditors",
+     "recordControlId"
+    ],
     "homecare.js": [
+     "HC_ERRORS",
+     "hc",
+     "hcPost",
+     "kindLabel",
+     "longDay",
      "recordActions",
      "setScreen",
+     "showHcPatient",
      "showNotice",
-     "showPrintPreview"
+     "showPrintPreview",
+     "visitWhen"
     ],
     "document_paper.js": [
-     "carePaper"
+     "carePaper",
+     "documentStage"
     ],
     "document_editor.js": [
+     "DOCUMENT_PROBLEMS",
      "documentKinds"
     ],
     "pharmacy_editor.js": [
-     "rxPatient"
+     "rxPatient",
+     "rxProfession"
     ],
     "pharmacy.js": [
      "pharmacyPatientOpen"

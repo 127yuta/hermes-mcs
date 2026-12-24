@@ -2631,6 +2631,13 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
   .care-paper + .care-paper { break-before: page; margin-top: 0; }
 }
 .document-editor { display: grid; gap: 12px; min-width: 0; }
+/* Making the visit reports of one visit record: one column, the recipients and results as plain lists. */
+.visit-report-form > * { grid-column: 1 / -1; }
+.visit-report-form :is(.visit-report-recipients ul, .visit-report-prescriptions), .visit-report-results { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.visit-report-recipient > p { margin: 2px 0 0 32px; }
+.visit-report-key-held { white-space: pre-wrap; color: var(--ink); }
+.visit-report-result { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.visit-report-result > p { flex-basis: 100%; margin: 0; }
 .document-head { display: grid; gap: 4px; }
 .document-head h3 { margin: 0; }
 .document-layout { display: grid; grid-template-columns: minmax(14rem, 1fr) minmax(0, 2fr); gap: 16px; align-items: start; }
