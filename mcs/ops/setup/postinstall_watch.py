@@ -136,7 +136,9 @@ def _doctor_result(raw: bytes) -> dict:
             if checks[name]["status"] not in statuses:
                 return {"rc": 1, "reason": name}
         collection = report["collection"]
-        if collection["status"] != "healthy" and not _collection_settling(collection):
+        if collection["status"] == "healthy":
+            return {"rc": 0, "collection_healthy": True}
+        if not _collection_settling(collection):
             attention = _collection_attention(collection)
             if attention:
                 return {"rc": 1, "reason": "collection", "attention": attention}
@@ -175,6 +177,19 @@ def _first_collection_pending(home: str, probe: dict) -> bool:
         from browser_setup import collection_never_succeeded
         return collection_never_succeeded(home) and _signed_out_only(data / "health.json")
     return False
+
+
+def _healthy_without_collection(home: str, result: dict) -> bool:
+    """Whether a healthy collection report only comes from runs that read history.
+
+    The first unread fetch can fail and a history-only run follow it: that run
+    reports no error while the record still holds no unread fetch and no
+    success. Nothing was collected yet, so it waits like a missing record. The
+    first import's own backlog is a warning and keeps passing."""
+    if result.get("collection_healthy") is not True:
+        return False
+    from browser_setup import collection_never_succeeded
+    return collection_never_succeeded(home)
 
 
 def _signed_out_only(health: Path) -> bool:
@@ -278,7 +293,7 @@ _REASON_NOTES = {
     "diagnosis_unverified": "診断結果を読み取れませんでした",
     "deadline": "確認時間内に、連続して正常になりませんでした",
     # Waiting reasons reach the brief only at the deadline: first check the sign-in, then give it time.
-    "first_collection_pending": "初回の収集がまだ結果を記録していません。専用ChromeでMCSにログイン済みか"
+    "first_collection_pending": "初回の収集がまだ完了していません。専用ChromeでMCSにログイン済みか"
                                 "（`~/.local/bin/mcs setup browser`）を確認し、ログイン済みなら時間を置いて再実行してください",
     "first_collection_converging": "初回の取込みが続いている可能性があります。時間を置いて再実行し、"
                                    "変わらなければ `~/.local/bin/mcs doctor` で収集の状態を確認してください",
@@ -358,7 +373,9 @@ def run(*, home: str, repo: str, duration: float = 600.0, interval: float = 60.0
                 probe["attention"] = list(result["attention"])
             if result.get("login_only") is True:
                 probe["login_only"] = True
-            if probe["rc"] != 0 and result.get("waiting") is True:
+            if _healthy_without_collection(home, result):
+                probe.update(rc=1, reason="first_collection_pending")
+            elif probe["rc"] != 0 and result.get("waiting") is True:
                 probe["reason"] = "first_collection_converging"
             elif probe["rc"] != 0 and _first_collection_pending(home, probe):
                 probe["reason"] = "first_collection_pending"
