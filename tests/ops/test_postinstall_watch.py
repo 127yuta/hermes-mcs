@@ -54,6 +54,21 @@ def test_failure_brief_excludes_raw_output_and_is_retired_on_recovery(tmp_path):
     assert not (tmp_path / "data/postinstall-watch/agent-repair-brief.md").exists()
 
 
+def test_failure_brief_names_the_command_that_shows_each_failure(tmp_path):
+    """The probes discard their own output, so the brief is the only lead back to
+    the details: the account-requiring check and the doctor scopes that ran."""
+    results = iter([{"rc": 1}, {"rc": 1, "reason": "services"}])
+    rc = postinstall_watch.run(home=str(tmp_path), repo="/synthetic/repo", once=True,
+                               runner=lambda argv, timeout: next(results),
+                               sleep=lambda _: None, out=lambda _: None)
+    assert rc == 1
+    brief = (tmp_path / "data/postinstall-watch/agent-repair-brief.md").read_text()
+    assert "`mcs setup check --require-accounts`" in brief
+    assert "`mcs doctor --probe services --probe data`" in brief
+    # A standalone host passes only without warnings; the brief says so instead of looping.
+    assert "注意が1件でも残る間は正常になりません" in brief
+
+
 @pytest.mark.parametrize("duration,interval", [(float("nan"), 1), (1, float("nan"))])
 def test_nonfinite_budget_rejected(tmp_path, duration, interval):
     assert postinstall_watch.run(home=str(tmp_path), repo="/synthetic", duration=duration,
@@ -257,6 +272,8 @@ def test_first_collection_wait_still_fails_at_deadline(tmp_path):
     assert status["healthy"] is False and status["reason"] == "deadline"
     brief = (tmp_path / "data/postinstall-watch/agent-repair-brief.md").read_text()
     assert "first_collection_pending" in brief and "deadline" in brief
+    # A wait that ran out names the sign-in to check instead of a repair.
+    assert "`mcs setup browser`" in brief
 
 
 def test_default_runner_does_not_accept_unverified_success(tmp_path, monkeypatch):

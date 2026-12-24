@@ -117,6 +117,79 @@ def test_installed_checkout_at_another_version_is_never_installed_over(home, sou
     assert not (home / "install-ran").exists()
 
 
+@pytest.mark.parametrize("settings_saved", [False, True])
+def test_another_version_names_the_way_out_of_an_unfinished_first_install(home, source, capsys, settings_saved):
+    """A first install that stopped before saving settings has nothing the updater
+    can work on: only the destination's own installer finishes it, so the refusal
+    prints that exact command. A finished one still goes to the update guide."""
+    import shlex
+    dest = home / ".mcs"
+    subprocess.run(["git", "clone", "-q", str(source), str(dest)], check=True)
+    if settings_saved:
+        (dest / "config.json").write_text("{}")
+    (source / "README").write_text("fictional newer revision")
+    _git(source, "commit", "-qam", "newer fictional commit")
+    assert install_local.main(["--mode", "standalone"], source=str(source)) == 2
+    err = capsys.readouterr().err
+    commands = [row for row in err.splitlines() if row.startswith("  sh ")]
+    if settings_saved:
+        assert "導入済み" in err and not commands
+    else:
+        assert "初回導入の途中" in err
+        assert [shlex.split(row) for row in commands] == [
+            ["sh", str(dest.resolve() / "install.sh"), "--mode", "standalone"]]
+    assert not (home / "install-ran").exists()
+
+
+def test_history_less_clones_of_one_project_are_not_called_another_project(home, source, tmp_path, capsys):
+    """Two --depth 1 clones end at different boundary commits and share no root;
+    the remote both were fetched from still proves the same project."""
+    def shallow(name):
+        (source / "README").write_text(f"fictional revision for {name}")
+        _git(source, "commit", "-qam", f"fictional commit for {name}")
+        path = tmp_path / name
+        subprocess.run(["git", "clone", "-q", "--depth", "1", source.as_uri(), str(path)],
+                       check=True, capture_output=True)
+        assert _git(path, "rev-parse", "--is-shallow-repository") == "true"
+        return path
+
+    dest, newer = shallow("first"), shallow("second")
+    assert install_local.main(["--dest", str(dest)], source=str(newer)) == 2
+    err = capsys.readouterr().err
+    assert "別のプロジェクト" not in err and "初回導入の途中" in err
+    _git(newer, "remote", "set-url", "origin", (tmp_path / "unrelated.git").as_uri())
+    assert install_local.main(["--dest", str(dest)], source=str(newer)) == 2
+    assert "別のプロジェクト" in capsys.readouterr().err
+    assert not (home / "install-ran").exists()
+
+
+def test_interrupt_waits_for_the_installer_to_report_and_exit(home, source, monkeypatch):
+    """Ctrl-C reaches install.sh through the terminal as well; killing it here would
+    drop its own report of how to resume."""
+    dest = home / ".mcs"
+    subprocess.run(["git", "clone", "-q", str(source), str(dest)], check=True)
+    waits = []
+
+    class Installer:
+        def wait(self):
+            waits.append(len(waits))
+            if len(waits) == 1:
+                raise KeyboardInterrupt
+            return 130
+
+        def kill(self):
+            pytest.fail("the installer was killed before it could report")
+
+    real = subprocess.Popen
+
+    def popen(argv, *args, **kwargs):
+        return Installer() if argv[0] == "sh" else real(argv, *args, **kwargs)
+
+    monkeypatch.setattr(install_local.subprocess, "Popen", popen)
+    assert install_local.main([], source=str(source)) == 130
+    assert waits == [0, 1]
+
+
 def test_recorded_install_location_wins_without_dest(home, source, tmp_path):
     previous = tmp_path / "elsewhere" / "mcs"
     subprocess.run(["git", "clone", "-q", str(source), str(previous)], check=True)

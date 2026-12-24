@@ -44,6 +44,14 @@ class DataOnly(Refused):
     """The folder holds MCS settings/data but no checkout."""
 
 
+class Unfinished(Refused):
+    """Another version's checkout whose first install has not saved any settings yet."""
+
+    def __init__(self, dest, message):
+        super().__init__(message)
+        self.dest = dest
+
+
 def _git(path, *args, check=True):
     try:
         result = subprocess.run(["git", "-C", path, *args], capture_output=True,
@@ -91,6 +99,23 @@ def _content(path):
 
 def _roots(path):
     return set(_git(path, "rev-list", "--max-parents=0", "HEAD").split())
+
+
+def _origin(path):
+    """The fetch remote, without the optional endings of one and the same URL."""
+    url = _git(path, "remote", "get-url", "origin", check=False).rstrip("/")
+    return url[:-4] if url.endswith(".git") else url
+
+
+def _same_project(source, dest):
+    """A clone without history ends at its own boundary commit, so two of them share
+    no root even for one project; only then does the remote they came from decide."""
+    if _roots(source) & _roots(dest):
+        return True
+    if not any(_git(path, "rev-parse", "--is-shallow-repository") == "true" for path in (source, dest)):
+        return False
+    origin = _origin(source)
+    return bool(origin) and origin == _origin(dest)
 
 
 def environment():
@@ -166,12 +191,19 @@ def _judge(source, dest, notes):
     if _is_checkout(dest):
         dest_head, source_head = _git(dest, "rev-parse", "HEAD"), _git(source, "rev-parse", "HEAD")
         if dest_head != source_head:
-            if not _roots(source) & _roots(dest):
+            if not _same_project(source, dest):
                 raise Refused(f"{dest} は別のプロジェクトのソースフォルダです")
+            versions = f"（導入先 {dest_head[:8]} / 取得元 {source_head[:8]}）"
             # Running the destination's own (other-version) install.sh would leave the
             # requested version uninstalled; versions change only through the target updater.
-            raise Refused(f"{dest} は導入済みで、取得元と版が違います（導入先 {dest_head[:8]} / 取得元 "
-                          f"{source_head[:8]}）。ここでは導入も版の変更もしません。"
+            if not os.path.lexists(os.path.join(os.path.expanduser(RUNTIME_ROOT), "config.json")):
+                # No settings yet means no installation the updater could work on: only the
+                # destination's own installer can finish what it started.
+                raise Unfinished(dest, f"{dest} は初回導入の途中で止まっていて（設定は未作成）、取得元と版が違います"
+                                       f"{versions}。ここでは導入も版の変更もしません。導入先の版のまま、"
+                                       "導入先の install.sh で続きを行ってください。版を変える場合は、導入が完了してから "
+                                       "docs/guides/UPGRADE_AGENT.md の手順を使います")
+            raise Refused(f"{dest} は導入済みで、取得元と版が違います{versions}。ここでは導入も版の変更もしません。"
                           "docs/guides/UPGRADE_AGENT.md の手順で移行先の版の更新ツールを使ってください")
         return "reuse", dest
     entries = _content(dest)
@@ -226,6 +258,19 @@ def clone(source, dest):
         raise
 
 
+def _run_installer(argv, **kwargs):
+    """Run install.sh to its own exit status.
+
+    Ctrl-C reaches install.sh through the terminal too, and its traps print how to
+    resume. subprocess.run would kill it 0.25 s later, before that report."""
+    process = subprocess.Popen(argv, **kwargs)
+    while True:
+        try:
+            return process.wait()
+        except KeyboardInterrupt:
+            continue
+
+
 class _Parser(argparse.ArgumentParser):
     def format_usage(self):
         return super().format_usage().replace("usage: ", "使い方: ", 1)
@@ -264,6 +309,11 @@ def main(argv=None, source=None):
         return 3
     try:
         action, dest, notes = plan(source, args.dest)
+    except Unfinished as error:
+        print(f"install_local: {error}", file=sys.stderr)
+        print("続きを行うコマンド:", file=sys.stderr)
+        print("  " + shlex.join(["sh", os.path.join(error.dest, "install.sh"), *passthrough]), file=sys.stderr)
+        return 2
     except Refused as error:
         print(f"install_local: {error}", file=sys.stderr)
         return 2
@@ -286,9 +336,9 @@ def main(argv=None, source=None):
                 return 2
             print("確認のみ: プログラムはまだ配置していません。配置後の詳細な確認は導入時に行います")
             return 0
-        return subprocess.run(["sh", os.path.join(dest, "install.sh"),
+        return _run_installer(["sh", os.path.join(dest, "install.sh"),
                                *(["--dry-run"] if args.dry_run else []), *passthrough],
-                              cwd=dest, env=child_env).returncode
+                              cwd=dest, env=child_env)
     if action == "clone":
         try:
             clone(source, dest)
@@ -300,8 +350,8 @@ def main(argv=None, source=None):
                   "途中の作業フォルダは削除しました。原因を直して再実行してください", file=sys.stderr)
             return 4
         print(f"ソースフォルダを作成しました: {dest}", flush=True)
-    return subprocess.run(["sh", os.path.join(dest, "install.sh"), *passthrough],
-                          cwd=dest, env=child_env).returncode
+    return _run_installer(["sh", os.path.join(dest, "install.sh"), *passthrough],
+                          cwd=dest, env=child_env)
 
 
 if __name__ == "__main__":

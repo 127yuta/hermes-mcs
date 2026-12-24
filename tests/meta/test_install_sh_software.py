@@ -107,8 +107,37 @@ def test_foreign_broken_venv_stops_when_inventory_is_unknown(tmp_path):
     r = _run({**env, "STUB_FRESH_WORKERS_STATE": "unknown"}, hermes_home)
     assert r.returncode == 1
     assert "競合の有無を確認できません" in r.stderr
+    # Moving the unusable checkout aside is the way out, so the stop names it.
+    assert str(hermes_home / "hermes-agent") in r.stderr and "launchctl list" in r.stderr
     assert venv.exists() and not (hermes_home / "hermes-agent" / "venv.pre-python314").exists()
     assert not (hermes_home / ".hermes-agent.venv-install-in-progress").exists()
+
+
+@pytest.mark.parametrize("leftover", [True, False])
+def test_unconfirmed_standalone_inventory_names_what_to_check(tmp_path, leftover):
+    """A rerun cannot clear an unconfirmed inventory by itself, so the stop names
+    the leftover Hermes folder when there is one and the lists it could not read."""
+    home, hermes_home, stub, env = _world(tmp_path)
+    if leftover:
+        hermes_home.mkdir()
+    result = _run({**env, "STUB_FRESH_CRON_STATE": "unknown"}, None,
+                  "--mode", "standalone", "--no-llm", "--no-brew")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "競合の有無を確認できません" in result.stderr
+    assert (str(hermes_home) in result.stderr) is leftover
+    assert "launchctl list" in result.stderr
+    assert not (home / ".mcs/config.json").exists()
+
+
+def test_registration_conflict_names_where_to_look(tmp_path):
+    home, _, stub, env = _world(tmp_path)
+    result = _run({**env, "STUB_FRESH_WORKERS_STATE": "conflict"}, None,
+                  "--mode", "standalone", "--no-llm", "--no-brew")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "既存の MCS の処理または登録を検出しました" in result.stderr
+    # A shell line chaining install.sh with another MCS command is itself matched.
+    assert "LaunchAgents" in result.stderr and "単独で実行" in result.stderr
+    assert not (home / ".mcs/config.json").exists()
 
 
 def test_fresh_pip_failure_resumes_first_install_on_rerun(tmp_path):
@@ -384,6 +413,8 @@ def test_tailscale_is_installed_only_for_a_mac_other_devices_reach(tmp_path):
     assert hint not in _run(env, hermes_home, "--preflight", "--without-tailscale").stdout
     pre = _run(env, hermes_home, "--preflight", "--with-tailscale")
     assert "Tailscale は未導入です。段階1で導入します" in pre.stdout
+    # The cask asks for the administrator password, which a run without a terminal cannot give.
+    assert "対処: ターミナル以外" in pre.stdout and "brew install --cask tailscale-app" in pre.stdout
     remote = _run(env, hermes_home, "--with-tailscale")
     assert remote.returncode == 0, remote.stderr
     assert "brew install --cask tailscale-app" in _calls(stub_root)
@@ -406,6 +437,7 @@ def test_failed_tailscale_install_explains_how_to_retry_or_defer(tmp_path):
     result = _run(env, None, "--mode", "standalone", "--no-llm", "--no-plugin", "--no-recovery", "--no-services")
     assert result.returncode == 1
     assert "Tailscaleをインストールできませんでした" in result.stderr
+    assert "brew install --cask tailscale-app" in result.stderr
     assert "--without-tailscale" in result.stderr
     assert not (home / ".mcs/config.json").exists()
     assert not any("mcs_setup.py init" in call for call in _calls(stub))

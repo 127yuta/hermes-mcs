@@ -707,6 +707,17 @@ def test_check_runtime_nothing_installed_only_warns(monkeypatch, tmp_path):
     assert any("ローカルAIの常駐設定がありません" in w for w in warnings)
 
 
+def test_check_runtime_accepts_an_ai_server_the_install_left_to_the_operator(monkeypatch, tmp_path):
+    """--no-llm records that the AI server runs elsewhere, so its missing agent is
+    the recorded choice. The recovery watchdog was not declined and still warns."""
+    _runtime_darwin(monkeypatch, tmp_path)
+    errors, warnings = service_runtime_gate.check_runtime(
+        {'hermes_bin': '/x', 'install_args': ['--no-llm']}, paths=mcs_setup._service_paths())
+    assert errors == []
+    assert not any("ローカルAIの常駐設定がありません" in w for w in warnings)
+    assert any("org.mcs.recovery" in w and "未導入" in w for w in warnings)
+
+
 def test_check_runtime_recovery_watchdog(monkeypatch, tmp_path):
     repo, loaded = _runtime_darwin(
         monkeypatch, tmp_path,

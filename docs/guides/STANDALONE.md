@@ -42,6 +42,8 @@ sh scripts/mcs install --mode standalone
 
 新規のMacで固定URLを使う場合は「1」（推奨）を選んでください。Tailscaleがない場合に限り、Homebrewでインストールします。「2」を選ぶと後回しにできます。固定URLを使わないと決めている場合は、事前確認と導入の両方に `--without-tailscale` を付けると、この質問を省けます。
 
+HomebrewがTailscaleをインストールするときは、Macの管理者パスワードを求められます。AIエージェントなどターミナル以外から導入する場合は入力できないため、導入の前に本人がターミナルで `brew install --cask tailscale-app` を実行してください。
+
 インストーラー内で設定を終えたら、下の診断へ進みます。後から基本設定を始めるには `~/.local/bin/mcs setup`、固定URLや管理者の登録を再開するには `~/.local/bin/mcs setup accounts` を使います。
 
 [初回の職員登録](EASY_SETUP.md#アカウント初期設定の分岐)では、管理者が専用ChromeでMCSへログインし、事業所のTailscale内に固定URLを設定します。個人端末で氏名とパスキーを登録し、`mcs setup remote --url` で表示したURLをブックマークします。
