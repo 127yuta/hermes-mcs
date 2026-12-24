@@ -246,7 +246,60 @@ def test_a_disabled_modules_document_is_read_but_not_written(world):
         open_draft(db, actor, pid, registry=disabled)
     with pytest.raises(ValueError, match="module_disabled"):
         save(db, actor, draft, {"memo": "合成"}, registry=disabled)
-    assert documents.get(db, disabled, draft["document_id"])["document_id"] == draft["document_id"]
+    shown = documents.get(db, disabled, draft["document_id"])
+    assert shown["document_id"] == draft["document_id"] and shown["form"] == draft["form"]
+
+
+# ---- 項目の定義（#1108）----
+
+def labelled(version, label):
+    return Schema("nursing.note", version, "manual",
+                  (Field("visit_day", "date", generation="rule", label="訪問日"),
+                   Field("memo", "multiline", max_length=200_000, label=label, group="合成の見出し")),
+                  subjects=("patient", "encounter", "period"))
+
+
+def labelled_registry(*schemas):
+    module = Module("nursing", "合成職種", qualifications={"nursing.nurse": "合成看護職"},
+                    visit_kinds={"nursing.visit": "合成の訪問"}, documents=(*schemas, LETTER),
+                    drafters={"nursing.note": "合成の下書き"}, api=SimpleNamespace(DRAFTERS={"nursing.note": DRAFTER}))
+    return Registry([module])
+
+
+def test_the_form_carries_only_the_items_of_the_recipients_relation(world):
+    db, actor, pid = world
+    manager = new_recipient(db, actor, pid, "caremanager")
+    letter = open_draft(db, actor, pid, kind="nursing.letter", recipient=Recipient(manager, relation="caremanager"))
+    assert [entry["item"] for entry in letter["form"]] == letter["items"] == ["memo"]
+    assert letter["form"][0] == {"item": "memo", "label": "", "group": "", "type": "multiline", "required": True,
+                                 "choices": [], "max_length": 500, "method": "manual"}
+
+
+def test_a_document_is_described_by_the_form_of_its_own_schema_version(world):
+    """v2 を足した後も、v1 で開いて確定した文書は v1 の表示名で返る。確定版の読取りと出力も同じ。"""
+    db, actor, pid = world
+    first = labelled_registry(labelled(1, "合成の所見"))
+    draft = open_draft(db, actor, pid, registry=first)
+    save(db, actor, draft, {"memo": "合成の所見の本文"}, registry=first)
+    ready = pipeline.generate(db, first, draft["document_id"], actor=actor)["document"]
+    with homecare_store.transaction(db):
+        lifecycle.confirm_tx(db, first, draft["document_id"], expected_version=ready["version"],
+                             expected_digest=ready["digest"], actor=actor)
+    both = labelled_registry(labelled(1, "合成の所見"), labelled(2, "合成の新しい名前"))
+    shown = documents.get(db, both, draft["document_id"])
+    assert [entry["label"] for entry in shown["form"]] == ["訪問日", "合成の所見"]
+    assert shown["form"][1]["group"] == "合成の見出し"
+    assert documents.version(db, both, draft["document_id"])["form"] == shown["form"]
+
+
+def test_labels_do_not_enter_the_digest(world):
+    """表示名は様式の版の一部で、文書の値ではない。同じ下書きは表示名が違っても同じ digest になる。"""
+    db, actor, pid = world
+    draft = save(db, actor, open_draft(db, actor, pid), {"memo": "合成の所見"})
+    renamed = labelled_registry(labelled(1, "合成の別の名前"))
+    again = documents.get(db, renamed, draft["document_id"])
+    assert again["digest"] == draft["digest"]
+    assert again["form"] != draft["form"]
 
 
 # ---- 保存 ----
@@ -373,6 +426,9 @@ def test_the_patients_list_has_no_text(world):
     listed = documents.of_patient(db, pid)
     assert [row["document_id"] for row in listed] == [second["document_id"], first["document_id"]]
     assert not {"values", "evidence", "problems", "items"} & set(listed[0])
+    # 訪問の文書は一覧で訪問日を持ち、訪問のない文書は None。
+    assert listed[0].pop("visit_date") == visits.visit(db, second["visit_id"])["visit_date"]
+    assert listed[1].pop("visit_date") is None
     assert listed[0] == {key: second[key] for key in listed[0]}
 
 

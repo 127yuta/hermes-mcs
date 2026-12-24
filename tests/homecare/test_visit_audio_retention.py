@@ -243,6 +243,11 @@ def test_a_ledger_put_back_by_hand_turns_recording_off_until_a_person_turns_it_o
     (audio.root_for(db) / ".ledger-mark").write_text(str(audio.ledger_mark(db) + 2))
     assert audio.restored(db) and not audio.recording_enabled(db)
     assert audio.status(db, visit)["blocked"] == "disabled"
+    # A consent recorded before the periodic purge ran must not hide that the ledger went back.
+    another = records.create(db, "patient", {"name": "合成 次郎", "phone": "0"}, actor=actor,
+                             registry=REGISTRY)["patient_id"]
+    agree(db, actor, another)
+    assert audio.restored(db) and not audio.recording_enabled(db)
     assert retention.purge(db)["restored"] is True
     assert db.execute("SELECT value_json FROM homecare_settings WHERE key='core.audio.recording_enabled'"
                       ).fetchone()[0] == "false"

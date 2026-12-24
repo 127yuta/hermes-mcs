@@ -55,7 +55,11 @@ _MARK = ".ledger-mark"
 def recording_enabled(db):
     """Whether the office turned recording on; a missing or broken value counts as off, and so does a ledger put
     back to an earlier state (``restored``) until a person has looked at the consents and turned it on again."""
-    return homecare_settings.stored_value(db, homecare_settings.CORE_SCHEMA, ENABLED_KEY) is True and not restored(db)
+    return _switched_on(db) and not restored(db)
+
+
+def _switched_on(db):
+    return homecare_settings.stored_value(db, homecare_settings.CORE_SCHEMA, ENABLED_KEY) is True
 
 
 def ledger_mark(db):
@@ -91,8 +95,13 @@ def restored(db):
 
 def save_mark(db):
     """Write the ledger's mark into the audio folder, after the transaction that changed it closed. A failure is left
-    for the next consent, refusal or the periodic purge; it never stops the write that called it."""
+    for the next consent, refusal or the periodic purge; it never stops the write that called it.
+
+    A ledger put back keeps the higher mark until its recording is switched off (the purge does that): a consent
+    recorded in between must not hide that the ledger went back, which would let the older consents count again."""
     try:
+        if _switched_on(db) and restored(db):
+            return
         mark = ledger_mark(db)
         directory = open_root(db, create=True)
     except OSError:

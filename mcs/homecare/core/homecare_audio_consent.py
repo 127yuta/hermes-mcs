@@ -29,6 +29,8 @@ def history(db, patient_id):
     """Every consent row of the patient, newest first."""
     return [dict(row) for row in db.execute(
         f"SELECT {_COLUMNS} FROM audio_consents WHERE patient_id=? ORDER BY version DESC", (patient_id,))]
+
+
 def recording_consent(db, patient_id):
     """The row that allows recording this patient now, or None: only the latest row counts."""
     row = latest(db, patient_id)

@@ -94,9 +94,20 @@ def rows(world):
     import pharmacy_care_plans as care_plans
     with transaction(db):
         plan_out = care_plans.create_tx(db, {"patient_id": outside}, actor=actor)
+    import pharmacy_change_causes as change_causes
+    with transaction(db):
+        # The versions as stored now: the rows above may have raised them.
+        rx_version, visit_version = (db.execute(f"SELECT version FROM {table} WHERE {key}=?", (ident,)).fetchone()[0]
+                                     for table, key, ident in (("pharmacy_prescriptions", "prescription_id",
+                                                                rx["prescription_id"]),
+                                                               ("visits", "visit_id", visit["visit_id"])))
+        cause = change_causes.create_tx(db, {"prescription_id": rx["prescription_id"],
+                                             "expected_prescription_version": rx_version,
+                                             "visit_id": visit["visit_id"], "expected_target_version": visit_version},
+                                        actor=actor, registry=REGISTRY)
     return {"rx": rx, "rx_in": rx_in, "visit": visit, "episode": episode, "item": item, "coverage": coverage,
             "case": case, "contact": contact, "incident": incident, "adjustment": adjustment, "record": record,
-            "plan": plan_out}
+            "plan": plan_out, "cause": cause}
 
 
 def test_every_write_op_carries_a_scope_decision():
@@ -186,11 +197,24 @@ def test_record_id_writes_are_refused_outside_the_scope(world, rows):
         ("care-plan.revise", {"actor": actor, "id": rows["plan"]["plan_id"], "expected_version": 1, "values": {}}),
         ("care-plan-document.issue", {"actor": actor, "patient": outside, "plan_id": rows["plan"]["plan_id"]}),
         ("report.draft", {"actor": actor, "record_id": rows["record"]["record_id"], "recipient_kind": "care_manager"}),
+        ("visit-report.prepare", {"actor": actor, "record_id": rows["record"]["record_id"]}),
         ("visit-record.update", {"actor": actor, "id": rows["record"]["record_id"], "expected_version": 1,
                                  "values": {}}),
         ("visit-record.confirm", {"actor": actor, "id": rows["record"]["record_id"], "expected_version": 1}),
         ("visit-record.correct", {"actor": actor, "id": rows["record"]["record_id"], "expected_version": 1,
                                   "values": {}, "reason": "合成"}),
+        ("chart-copy.text", {"actor": actor, "id": rows["record"]["record_id"], "expected_version": 1,
+                             "expected_digest": "x"}),
+        ("chart-copy.mark", {"actor": actor, "id": rows["record"]["record_id"], "expected_version": 1,
+                             "expected_digest": "x"}),
+        ("change-cause.create", {"actor": actor, "prescription_id": rows["rx"]["prescription_id"],
+                                 "expected_prescription_version": 1, "visit_id": rows["visit"]["visit_id"],
+                                 "expected_target_version": 1}),
+        # 範囲内の処方でも、結ぶ先の訪問が範囲外なら拒否
+        ("change-cause.create", {"actor": actor, "prescription_id": rows["rx_in"]["prescription_id"],
+                                 "expected_prescription_version": 1, "visit_id": rows["visit"]["visit_id"],
+                                 "expected_target_version": 1}),
+        ("change-cause.remove", {"actor": actor, "id": rows["cause"]["cause_id"], "expected_version": 1}),
     )
     for op, body in probes:
         with pytest.raises(ValueError, match="project_not_allowed"):
@@ -284,6 +308,7 @@ def test_every_indirect_write_answers_a_missing_row_like_an_out_of_scope_one(wor
                                                   mcs_patients=lambda: ROOMS))
 
     tables = {"": homecare_api._WRITE_ROW_REFS, "pharmacy/": pharmacy_api._WRITE_ROW_REFS}
+    assert tables[""]["document.suggest"] == tables[""]["document.generate"]
     for prefix, refs in tables.items():
         for op, keys in refs.items():
             for key, table, column, nested in keys:
@@ -322,6 +347,8 @@ def test_every_indirect_read_answers_a_missing_row_like_an_out_of_scope_one(worl
         ("pharmacy/receipts.of-prescription", "prescription", "pharmacy_prescriptions", "prescription_id"),
         ("pharmacy/prescription-copy", "id", "pharmacy_prescriptions", "prescription_id"),
         ("pharmacy/visit-record-revisions", "id", "pharmacy_visit_records", "record_id"),
+        ("pharmacy/visit-report-materials", "record_id", "pharmacy_visit_records", "record_id"),
+        ("pharmacy/chart-copy", "id", "pharmacy_visit_records", "record_id"),
         ("pharmacy/report-document", "id", "pharmacy_reports", "report_id"),
         ("pharmacy/care-plan-revisions", "id", "pharmacy_care_plans", "plan_id"),
         ("pharmacy/care-plan-review", "id", "pharmacy_care_plans", "plan_id"),
@@ -367,6 +394,21 @@ def test_handover_reverse_and_notice_ack_do_not_reveal_which_rows_exist(world, h
     # 範囲内のお知らせと、事業所全体の起動では従来どおり確認できる
     assert ack(_visit(db, actor, inside)["visit_id"], {11})[0] == "ok"
     assert ack(outside_visit, None)[0] == "ok"
+
+
+def test_a_bundled_output_refuses_a_missing_document_like_an_out_of_scope_one(world, hidden):
+    """一括の出力は文書の並びを指す。どれか1件が範囲外でも存在しなくても同じ符号で拒み、何も記録しない。"""
+    db, actor, *_ = world
+
+    def answer(document_id, allowed):
+        entry = {"id": document_id, "confirmed_version": 1, "expected_version": 1, "expected_digest": "0" * 64}
+        return _answer(lambda: homecare_api.write(db, "document.output-bundle", {"actor": actor, "documents": [entry]},
+                                                  registry=REGISTRY, allowed=allowed, mcs_patients=lambda: ROOMS))
+
+    for document_id in (hidden("documents", "document_id"), MISSING):
+        assert answer(document_id, {11}) == REFUSED
+    assert answer(MISSING, None) != REFUSED
+    assert not db.execute("SELECT 1 FROM output_events").fetchone()
 
 
 def test_incidents_without_a_patient_are_refused_by_id_in_a_restricted_launch(world):
@@ -497,7 +539,9 @@ def test_office_wide_writes_are_refused_in_a_restricted_launch(world, rows):
     for op, body in (("source.merge", {"actor": actor, "from": rx_out["source_id"], "into": other["source_id"],
                                        "expected_version": 1}),
                      ("source.unmerge", {"actor": actor, "id": rx_out["source_id"], "expected_version": 1}),
-                     ("source.backfill", {"actor": actor})):
+                     ("source.backfill", {"actor": actor}),
+                     # #1429: the office's usage mappings come from every patient's codes
+                     ("read-mapping.remove", {"actor": actor, "id": 1, "expected_version": 1})):
         with pytest.raises(ValueError, match="project_not_allowed"):
             _write(db, op, body, {11})
     # 事業所全体の起動では従来どおり動く

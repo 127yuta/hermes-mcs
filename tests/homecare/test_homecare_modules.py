@@ -1,4 +1,5 @@
 """Synthetic-only module list, its start-up checks, the system audit allow-list and the inner write guards."""
+from dataclasses import replace
 from pathlib import Path
 import re
 import shutil
@@ -312,10 +313,21 @@ def test_inner_team_functions_check_their_input(db):
 _PROFESSION = re.compile(r"薬剤師|薬局")
 
 
+def test_opening_settings_must_belong_to_the_module_and_be_boolean():
+    module = REGISTRY.module("pharmacy")
+    for kind, key in (("nursing.note", "pharmacy.report.document_form"),
+                      ("pharmacy.visit_report", "pharmacy.report.footer_note"),
+                      ("pharmacy.visit_report", "core.audio.recording_enabled")):
+        with pytest.raises(ValueError, match="opening setting"):
+            replace(module, document_open_settings={kind: key})
+
+
 PHARMACY_ERRORS = ("prescription_voided", "not_voided", "pharmacist_required", "copy_not_allowed", "coverage_overlap",
                    "source_merged", "episode_exists", "invalid_visit_kind", "visit_not_planned",
                    "billing_on_hold", "visit_settled", "bad_transition", "episode_closed",
-                   "supply_adjustment_exists", "already_cancelled", "visit_not_done", "drug_already_linked")
+                   "supply_adjustment_exists", "already_cancelled", "visit_not_done", "drug_already_linked",
+                   "order_exists", "audit_incomplete", "same_person_audit", "cause_already_linked",
+                   "office_profile_missing", "report_form_disabled", "report_form_replaced")
 
 
 @pytest.mark.parametrize("code", PHARMACY_ERRORS)

@@ -50,6 +50,7 @@ function rxDefaultBar(grid, patientId, active, edits) {
     bar.replaceChildren(el("span", text), action("いつもの調剤方法を入れる", () => bar.apply()));
   };
   bar.apply = async () => {
+    bar.review = "";
     const turn = ++generation, version = edits(), before = JSON.stringify(grid.collect());
     bar.replaceChildren(el("span", "いつもの調剤方法を読み込んでいます…"));
     try {
@@ -67,12 +68,13 @@ function rxDefaultBar(grid, patientId, active, edits) {
         return [row, {one_pack, pack_exclusion, pack_exclusion_note}];
       }))};
       rxApplyPrep(grid, plan);
-      const signature = () => JSON.stringify(grid.rows().map(row => [row.dataset.key, grid.mixMember(row)]));
+      const signature = () => JSON.stringify([grid.prep.groups, grid.rows().map(row => [
+        row.dataset.key, grid.mixMember(row), row.line.one_pack, row.line.pack_exclusion, row.line.pack_exclusion_note])]);
       const applied = signature();
       bar.review = ["いつもの調剤方法（" + item.effective_on + "の版）を入れました。", ...plan.warnings].join("　");
       bar.replaceChildren(el("span", bar.review), action("前回の調剤方法に戻す", () => {
         if (!active() || grid.prepInput || applied !== signature()) {
-          bar.replaceChildren(el("span", "薬の行や入力状態が変わったため、元に戻せません。調剤の欄を確認してください。")); return;
+          bar.replaceChildren(el("span", "薬の行や調剤の入力が変わったため、元に戻せません。調剤の欄を確認してください。")); return;
         }
         rxApplyPrep(grid, original);
         offer("入れる前の調剤方法に戻しました。");
@@ -140,8 +142,9 @@ function rxDefaultForm(patientId, latest, source, reload) {
       rxLabeled("理由", why), rxLabeled("補足（その他のとき必須）", extra));
     code.required = name.required = true;
     kind.onchange = () => {
-      exclusion.parentNode.hidden = why.required = kind.value !== "exclude";
-      why.parentNode.hidden = exclusion.required = !why.required;
+      const outside = kind.value === "exclude";
+      exclusion.parentNode.hidden = why.required = !outside;
+      why.parentNode.hidden = exclusion.required = outside;
     };
     kind.onchange();
     add(drugs, row, () => ({code_system: system.value, drug_code: code.value.trim(), drug_name: name.value.trim(),
@@ -167,6 +170,7 @@ function rxDefaultForm(patientId, latest, source, reload) {
     box.prepend(el("p", "直近の処方から区切りと薬ごとの指定を写しました。理由、収納、印字、指示を確認してください。"));
     touch();
   }
+  form.focusEntry = () => day.focus();
   form.onsubmit = event => {
     event.preventDefault();
     const values = {packs: [...packs.children].map(row => row.read()), drugs: [...drugs.children].map(row => row.read()),

@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "訪問ごとに報告書の出力と提供の記録を確認",
+  "summary": "指定した期間の確定済み訪問記録について、報告書の有無と、現在の確定版に出力や提供の記録があるかを取得できます。対象は閲覧できる患者の最長1か月分です。",
+  "upgrade": "追加の設定は不要です。",
+  "details": ["旧様式の提供の記録は新様式と分けて扱います。打ち消した提供は数えません。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_report_status.py", "docs/specs/homecare-document-lifecycle.md"]
+}

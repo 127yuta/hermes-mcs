@@ -1,0 +1,173 @@
+"use strict";
+
+// Rows are DOM nodes: moves and undo retain identity, even when a different product is chosen.
+function rxReadReview(form, draft, changed) {
+  const grid = form.grid, originals = grid.rows().slice();
+  const ids = new Map(originals.map((row, i) => [row, i + 1]));
+  const panel = el("fieldset", null, "rx-prep-editor rx-read-review", el("legend", "確かめる所"));
+  const summary = el("p", "", "hc-caution", {role: "status"});
+  panel.append(summary);
+  if (draft.duplicate) panel.append(el("p", "同じ内容の処方が登録されています。重複を確かめてください。", "hc-caution"));
+  const labels = {issued_on: "交付日（調剤日を仮に入れています）", usage: "用法を選ぶ", form: "剤形", quantity: "日数・回数",
+    drug_conflict: "薬名・規格を確かめて薬を選ぶ", drug: "薬を選ぶ", material: "材料を選ぶ", amount: "分量", unit: "単位", comment: "コメント",
+    institution: "医療機関", department: "診療科", prescriber: "処方医", potency: "力価区分", patient: "患者を確かめてください"};
+  const checks = [...draft.checks];
+  if (!checks.some(c => c.kind === "issued_on")) checks.unshift({kind: "issued_on"});
+  let visible = new Set(originals);
+  const entries = checks.map(c => {
+    const product = ["drug", "drug_conflict", "material"].includes(c.kind);
+    const affected = originals.filter((row, i) => c.line ? i + 1 === c.line : c.rp && draft.record.lines[i].rp_no === c.rp);
+    const target = () => {
+      const row = affected.find(r => visible.has(r));
+      if ((c.line || c.rp) && !affected.length) return form.firstChild;
+      if (affected.length && !row) return null;
+      if (c.line) return Object.hasOwn(labels, c.kind) && !product && (row.inputs[c.kind] || row.more[c.kind]) || row.inputs.drug_name;
+      if (c.rp) {
+        const inputs = grid.rpOf(row).inputs;
+        return Object.hasOwn(labels, c.kind) && inputs[c.kind === "quantity" ? (inputs.form.value === "2" ? "times" : "days") : c.kind] || inputs.usage;
+      }
+      return c.kind === "patient" ? form.firstChild : (Object.hasOwn(labels, c.kind) && form.querySelector('[name="' + c.kind + '"]')) || form.firstChild;
+    };
+    const label = (c.line ? "読取" + c.line + "行目 " : c.rp ? "読取剤" + c.rp + " " : "") + (Object.hasOwn(labels, c.kind) ? labels[c.kind] : "確かめてください");
+    const jump = el("button", label, "text-button", {type: "button", onclick: () => {
+      const field = target();
+      if (field) {revealEditorField(field); field.focus();}
+    }});
+    const value = el("span");
+    const confirm = el("input", null, "", {type: "checkbox"});
+    const remembered = c.kind === "usage" && c.read && c.source !== "name" ? el("input", null, "", {type: "checkbox", checked: true}) : null;
+    confirm.setAttribute("aria-label", label + "　確認した");
+    const action = el("span", "確認した");
+    const line = el("div", null, "rx-prep-fields", jump, value, el("label", null, "", confirm, action));
+    const choice = remembered && el("label", null, "", remembered, el("span", "この用法を覚える"));
+    if (choice) line.append(choice);
+    panel.append(line);
+    const present = () => affected.filter(row => visible.has(row));
+    const related = () => [...new Set(present().map(row => grid.rpOf(row)))];
+    let previous = null;
+    const update = () => {
+      const field = target(), removed = affected.length && !field;
+      line.hidden = Boolean(removed);
+      if (removed) {
+        previous = null;
+        if (remembered) remembered.disabled = true;
+        return true;
+      }
+      const rps = related();
+      const values = c.rp ? rps.map(rp => {
+        const f = rp.inputs;
+        return c.kind === "usage" ? [f.usage.value, rp.directions.direction().code, f.form.value] :
+          [c.kind === "quantity" ? (f.form.value === "2" ? f.times.value : f.days.value) : f.form.value];
+      }) : [[field?.value || ""]];
+      if (product) {
+        const row = present()[0];
+        if (row) values[0].push(row.inputs.drug_code.value, row.inputs.code_system.value);
+      }
+      const signature = JSON.stringify([removed, values, present().map(row => ids.get(row))]);
+      if (previous !== signature) confirm.checked = false;
+      previous = signature;
+      const ready = c.kind === "patient" || !Object.hasOwn(labels, c.kind) || c.kind === "comment" || field && values.every(parts => parts.every(part => part?.trim()));
+      confirm.disabled = !ready;
+      jump.disabled = !field;
+      value.textContent = [c.kind === "issued_on" && "調剤日 " + draft.dispensed_on,
+        c.read && "読取 " + c.read, c.master && "マスター " + c.master, c.candidate && "候補 " + (c.candidate.name || c.candidate),
+        c.kind === "usage" && c.source === "mapping" && "用法の対応", values.map(parts => parts[0]).filter(Boolean).join("・")].filter(Boolean).join("　");
+      if (remembered) remembered.disabled = !ready || rps.length !== 1 || values[0][1] === RX_EP_DUMMY ||
+        (c.source === "mapping" && values[0][1] === draft.record.lines[ids.get(affected[0]) - 1].direction.code);
+      if (choice) choice.hidden = remembered.disabled;
+      return ready && confirm.checked;
+    };
+    confirm.onchange = () => changed();
+    if (remembered) remembered.onchange = () => changed();
+    return {c, update, remembered};
+  });
+  const removed = el("div");
+  panel.append(removed);
+  const excluded = rows => originals.filter(row => !rows.has(row)).map(row => ids.get(row));
+  const excludedCheck = el("input", null, "", {type: "checkbox", onchange: () => changed()});
+  let last = "";
+  const remaining = () => {
+    visible = new Set(grid.rows());
+    const out = excluded(visible), key = out.join(",");
+    if (last !== key) {
+      last = key;
+      excludedCheck.checked = false;
+      removed.replaceChildren();
+      if (out.length) removed.append(el("label", null, "", excludedCheck, el("span", "読取の" + out.join("・") + "行目を外すことを確認")));
+    }
+    const count = entries.filter(entry => !entry.update()).length + Number(Boolean(out.length && !excludedCheck.checked));
+    summary.textContent = count ? "あと" + count + "か所を確かめてください。" : "確認が済みました。";
+    return count;
+  };
+  const request = () => ({
+    id: draft.read_id,
+    checks: checks.map(c => ({kind: c.kind, ...(c.line ? {line: c.line} : {}), ...(c.rp ? {rp: c.rp} : {})})),
+    row_ids: grid.rows().filter(row => row.inputs.drug_name.value.trim()).map(row => ids.get(row) || null),
+    excluded: excluded(new Set(grid.rows())),
+    remember: entries.filter(e => e.remembered?.checked && !e.remembered.disabled).map(e => e.c.rp),
+  });
+  return {panel, remaining, request};
+}
+
+function rxReadQueue(area, drafts, close, active, patientId, reload) {
+  const next = () => {
+    if (!active()) return;
+    const draft = drafts[0];
+    if (!draft) {close(); return;}
+    const count = el("p", drafts.length > 1 ? "この処方のほかに未保存の処方が" + (drafts.length - 1) + "件あります。" : "この処方は未保存です。", "state-note", {role: "status"});
+    const record = {...draft.record, lines: draft.record.lines.map((line, i) => {
+      const copy = {...line};
+      if (draft.checks.some(c => c.line === i + 1 && ["drug_conflict", "drug", "material"].includes(c.kind))) {
+        Object.assign(copy, {drug_name: "", drug_code: "", code_system: "", selection_digest: null});
+      }
+      if (draft.checks.some(c => c.line === i + 1 && c.kind === "potency")) copy.dosage = {...line.dosage, potency: ""};
+      if (draft.checks.some(c => c.kind === "usage" && c.rp === line.rp_no && !["mapping", "name"].includes(c.source))) {
+        copy.direction = {...line.direction, code: ""};
+        copy.usage = "";
+      }
+      return copy;
+    })};
+    const form = rxForm(patientId, record, async saved => {
+      if (!active() || saved?.patient_id !== patientId) return;
+      drafts.shift();
+      area.replaceChildren(el("p", "処方を登録しました。", "state-note", {role: "status"}));
+      if (drafts.length) {
+        const more = el("button", "次の処方を開く（未保存 " + drafts.length + "件）", "button", {type: "button", onclick: next});
+        area.append(more);
+        more.focus();
+      } else close();
+      await reload?.(saved);
+    }, {origin: {kind: "read", label: "お薬手帳"}, read: draft});
+    area.replaceChildren(count, form);
+    form.focusEntry();
+  };
+  next();
+}
+
+function rxReadMappings(current) {
+  const box = el("div", null, "rx-read-mappings");
+  let turn = 0;
+  const load = async () => {
+    const expected = ++turn;
+    try {
+      const data = await api("hc/pharmacy/read-mappings");
+      if (expected !== turn || !current()) return;
+      box.replaceChildren();
+      for (const row of data.items.filter(item => !item.removed_at)) {
+        const label = row.source_text + " → " + row.usage_name;
+        const actions = recordActions("用法の対応", load);
+        actions.controls.append(el("span", label + (row.current ? "" : "（版を確認）")),
+          el("button", "外す", "button", {type: "button", onclick: () => actions.submit({
+            op: "pharmacy/read-mapping.remove", body: {id: row.mapping_id, expected_version: row.version},
+            review: {title: "用法の対応を外す", fields: [["対応", label]], accept: "外す"},
+            saved: "用法の対応を外しました。", verify: ({record}) => record?.mapping_id === row.mapping_id && Boolean(record.removed_at),
+          })}));
+        box.append(actions.box);
+      }
+      if (!box.children.length) box.append(el("p", "登録した対応はありません。"));
+    } catch (error) {
+      if (expected === turn && current()) box.replaceChildren(readProblem("用法の対応を読めませんでした。", error, load));
+    }
+  };
+  return card("用法の対応", [el("button", "一覧を開く", "button", {type: "button", onclick: load}), box]);
+}

@@ -109,6 +109,16 @@ async function checkPrepUndoAndSupplement() {
       assert.equal(grid.rows().length, 3, "a removed row cannot restore obsolete instructions");
       assert.ok(grid.collect().lines.every(line => index ? !line.mixing && !line.mix_no : !line.one_pack));
     }
+    const numbered = workspace(h, rxPreviousRecord({prep_groups: [
+      {group_no: 1, kind: "one_pack", positions: [1], timings: [], label: "", note: ""},
+      {group_no: 2, kind: "one_pack", positions: [2], timings: [], label: "", note: ""},
+    ]})).grid;
+    await settle();
+    numbered.removeRow(numbered.rows()[0]);
+    assert.equal(numbered.collect().prep_groups[0].group_no, 1);
+    assert.equal(numbered.prepTarget("prep_groups", 1).textContent, "一包化1");
+    numbered.undo();
+    assert.equal(numbered.prepTarget("prep_groups", 2).textContent, "一包化2");
     const single = rxElectronicLine("合成錠", {supplements: [{kind: "2", text: "一包化"}]});
     const {grid, panel, menu, field, apply} = workspace(h, rxPreviousRecord({lines: [single], rp_numbers: [1], prep_groups: [], mixes: []}));
     await settle();

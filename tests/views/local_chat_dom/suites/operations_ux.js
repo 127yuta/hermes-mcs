@@ -680,6 +680,11 @@ async function checkElementAttributes() {
     assert.match(content(record), /見本の確認/);
     assert.match(content(record), /残薬なし/);
     assert.match(content(record), /見本の補足/);
+    assert.match(content(record), /薬物有害事象の有無\s*未記入/);
+    assert.match(content(record), /残薬の調整の要否\s*未記入/);
+    const selected = run("pharmacyRecordContents({adverse_event:'no', leftover_adjustment:'not_needed'})");
+    assert.match(content(selected), /薬物有害事象の有無\s*なし/);
+    assert.match(content(selected), /残薬の調整の要否\s*要らない/);
     const voided = run("rxVoidForm({prescription_id: 1, version: 1, issued_on: '2026-12-01'}, () => {})");
     assert.equal(voided.querySelector("select").options[0].value, "", "a reason must be chosen deliberately");
     assert.deepEqual(voided.querySelector("select").options.map(item => item.value),

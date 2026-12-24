@@ -102,6 +102,22 @@ def _by_name():
     return {labels[0]: code for code, (_, labels) in _index().items()}
 
 
+@cache
+def _by_official_name():
+    names = {}
+    for code, (row, _) in _index().items():
+        names.setdefault(row["name"], []).append(code)
+    return names
+
+
+def official_name(name: str) -> dict | None:
+    """The one entry whose official name is exactly this text, without folding width or spaces (#1429).
+
+    None when no entry or more than one has it. A read prescription uses this; ``match_name`` folds."""
+    codes = _by_official_name().get(name) if isinstance(name, str) else None
+    return get(codes[0]) if codes and len(codes) == 1 else None
+
+
 def match_name(name: str) -> dict | None:
     """For a prompt to choose a known spelling. Never change the submitted code or label implicitly."""
     return get(_by_name().get("".join(_normalize(name).split()))) if isinstance(name, str) else None

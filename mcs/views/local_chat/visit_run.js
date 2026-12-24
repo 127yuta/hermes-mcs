@@ -42,6 +42,7 @@ function visitRunButton(visit, reload, patient = null) {
       return {section, heading, label};
     });
     const modules = hc.meta.modules.map(m => hc.modules[m.name]?.visitRun).filter(Boolean);
+    const handovers = hc.meta.visit_purposes ? el("div") : null;
     const status = el("div", null, "record-result", {role: "status"});
     const show = index => {
       const {section, heading} = stages[index];
@@ -49,6 +50,7 @@ function visitRunButton(visit, reload, patient = null) {
       if (!section.dataset.ready) {
         section.dataset.ready = "true";
         if (!index) {
+          if (handovers) section.append(el("h4", "訪問の目的"), el("p", visitPurposeText(row)), handovers);
           for (const text of [place, person.phone || row.phone, row.caution_note || person.caution_note, row.note])
             if (text) section.append(el("p", text));
           const allergy = allergyNotice(row.allergies || person.allergies, "visit-caution", "visit-line");
@@ -78,6 +80,8 @@ function visitRunButton(visit, reload, patient = null) {
           section.append(visitRunCompletion(row, root, reload));
         }
       }
+      // Returning from the site may have closed a handover.
+      if (!index && handovers) handovers.replaceChildren(visitRunCarryovers(row, current, true));
       section.revealField = () => show(index);
       foot.replaceChildren(status);
       status.textContent = "";
@@ -155,7 +159,7 @@ function visitRunCompletion(row, root, reload) {
 }
 
 // A checked handover is its own write. It must never ride a draft save or dirty the clinical form.
-function visitRunCarryovers(visit, current) {
+function visitRunCarryovers(visit, current, preview = false) {
   const box = el("div", null, "visit-carryovers");
   const status = el("p", "", "hc-quiet", {role: "status", tabIndex: -1});
   const load = async () => {
@@ -167,6 +171,12 @@ function visitRunCarryovers(visit, current) {
       if (items.some(item => item.patient_id !== visit.patient_id)) throw new Error();
       const open = items.filter(item => item.state === "open" && item.from_visit_id !== visit.visit_id &&
         item.from_visit_date < visit.visit_date);
+      if (preview) {
+        box.replaceChildren();
+        if (open.length) box.append(el("h4", "前回からの申し送り"),
+          ...open.map(item => el("p", item.from_visit_date + "　" + item.body)));
+        return;
+      }
       status.textContent = open.length ? "申し送りに印を付けると、その場で「確かめた」と記録します。" : "前回までの未確認の申し送りはありません。";
       for (const item of open) {
         const input = el("input", null, "", {type: "checkbox", checked: false});

@@ -2,6 +2,8 @@
 
 import re
 from collections import Counter
+from dataclasses import dataclass
+from typing import Callable
 
 import homecare_audio as audio
 import homecare_audio_consent as consent
@@ -9,11 +11,14 @@ import homecare_transcription as transcription
 from homecare_inference_contract import Purpose
 from homecare_visits import CARE_VISITS
 from mcs_util import canonical, strict_json
+from pharmacy_records_reports import CONTACT_FIELDS
 
 CODE = "pharmacy.visit_conversation"
 SETTING = "pharmacy.inference.visit_conversation"
 _FIELDS = ("adherence", "storage", "leftover", "concurrent", "condition_change",
-           "support", "guidance", "consultation", "points")
+           "support", "guidance", "consultation", "points", *CONTACT_FIELDS)
+_CORRECTION = re.compile(r"\s*(?:いえ|いや|違|訂正|間違|ではなく|じゃなく|さっき|今のは)")
+_CONTEXT = re.compile(r"別の|家族|他人|指示|訂正|言い直")
 _UNIT = r"(?:月|日|錠|包|回|時|枚|個|mg|mL)"
 _NUMBER = re.compile(rf"\d+(?:[.．]\d+)?{_UNIT}?|[〇零一二三四五六七八九十百千]+{_UNIT}")
 _SYNTHETIC = re.compile(r"合成薬[A-Z]+")
@@ -28,27 +33,44 @@ _SCHEMA = {"type": "object", "required": ["fields"], "additionalProperties": Fal
                            "additionalProperties": False}}}}}}}
 
 
-def _material(rows, drugs, background):
-    return {"turns": canonical(rows).decode(), "drugs": canonical(drugs).decode(), "background": background}
+def _material(rows, drugs, background, issues=()):
+    return {"turns": canonical(rows).decode(), "drugs": canonical(drugs).decode(),
+            "background": background, "issues": canonical(issues).decode()}
 
 
-def split(turns, *, drugs=(), background=""):
+def split(material, *, drugs=(), background=""):
     """前後の発言を一つずつ添える。分割した発言の文字位置は元の発言を基準にする。"""
+    if isinstance(material, dict):
+        turns = strict_json(material["turns"])
+        drugs, background = strict_json(material["drugs"]), material["background"]
+        issues = strict_json(material["issues"])
+    else:
+        turns, issues = material, []
     if (not turns or type(background) is not str or not isinstance(drugs, (list, tuple))
             or any(type(d) is not str or not d.strip() for d in drugs)):
         raise ValueError("invalid_fields")
-    budget = (PURPOSE.max_chars - len(canonical(_material([], drugs, background)).decode())) // 3
+    budget = (PURPOSE.max_chars - len(canonical(_material([], drugs, background, issues)).decode())) // 3
     if budget < 160:
         raise ValueError("invalid_fields")
     rows = []
     last, end = -1, 0
-    for turn in turns:
+    for index, turn in enumerate(turns):
+        if index and isinstance(turn, dict) and turn.get("audio_id") != turns[index - 1].get("audio_id"):
+            end = 0
         if (type(turn) is not dict or type(turn.get("text")) is not str
                 or any(type(turn.get(k)) is not int for k in ("n", "start_sample", "end_sample"))
                 or turn["n"] <= last or not end <= turn["start_sample"] < turn["end_sample"]):
             raise ValueError("invalid_fields")
         last, end = turn["n"], turn["end_sample"]
         text = turn["text"]
+        tokens = [(pos, pos + len(word)) for _, pos, word in _tokens(text, drugs)]
+        metadata = {k: turn[k] for k in ("audio_id", "version", "segment") if k in turn}
+        context = _CONTEXT.search(text)
+        if index + 1 < len(turns):
+            following = turns[index + 1]
+            if (isinstance(following, dict) and following.get("audio_id") == turn.get("audio_id")
+                    and _CORRECTION.match(str(following.get("text", "")))):
+                metadata["corrected"] = True
         start = 0
         while start < len(text):
             size = min(len(text) - start, budget)
@@ -57,8 +79,16 @@ def split(turns, *, drugs=(), background=""):
                     boundary = text.rfind("。", start, start + size)
                     if boundary >= start:
                         size = boundary + 1 - start
-                row = dict(n=last, offset=start, length=len(text), text=text[start:start + size],
+                    for left, right in tokens:
+                        if left < start + size < right:
+                            size = left - start
+                            break
+                    if not size:
+                        raise ValueError("invalid_fields")
+                row = dict(metadata, n=last, offset=start, length=len(text), text=text[start:start + size],
                            sentence_start=start == 0 or text[start - 1] == "。")
+                if context and context.start() < start:
+                    row["unsafe_prefix"] = True
                 if len(canonical(canonical(row).decode()).decode()) <= budget:
                     break
                 size //= 2
@@ -73,14 +103,15 @@ def split(turns, *, drugs=(), background=""):
     while first < len(rows):
         stop = first + 1
         while stop < len(rows):
-            trial = _material(rows[max(first - 1, 0):stop + 2], drugs, background)
+            trial = _material(rows[max(first - 1, 0):stop + 2], drugs, background, issues)
             if len(canonical(trial).decode()) > PURPOSE.max_chars:
                 break
             stop += 1
-        part = _material(rows[max(first - 1, 0):stop + 1], drugs, background)
+        part = _material(rows[max(first - 1, 0):stop + 1], drugs, background, issues)
         if len(canonical(part).decode()) > PURPOSE.max_chars:
             raise ValueError("invalid_fields")
         parts.append(part)
+        issues = []
         first = stop
     return parts
 
@@ -99,15 +130,19 @@ def _evidence(rows, refs):
                     and row["text"][start:end] == ref["quote"]):
                 # 途中で切れた発言から否定や主語を落として採用しない。
                 boundary = row["text"][start - 1] == "。" if start else row.get("sentence_start", True)
-                if (not boundary or ref["end"] != row["length"] or (found and i != found[-1] + 1)
-                        or (ref["start"] and re.search(r"別の|家族|他人|指示|訂正|言い直", row["text"][:start]))):
+                if (row.get("unsafe_prefix") or row.get("corrected")
+                        or not boundary or ref["end"] != row["length"] or (found and i != found[-1] + 1)
+                        or (ref["start"] and _CONTEXT.search(row["text"][:start]))):
                     return None
                 found.append(i)
                 break
         else:
             return None
-    if found[-1] + 1 < len(rows) and re.match(
-            r"\s*(?:いえ|いや|違|訂正|間違|ではなく|じゃなく|さっき|今のは)", rows[found[-1] + 1]["text"]):
+    if rows[found[0]].get("audio_id") != rows[found[-1]].get("audio_id"):
+        return None
+    following = found[-1] + 1
+    if (following < len(rows) and rows[following].get("audio_id") == rows[found[-1]].get("audio_id")
+            and _CORRECTION.match(rows[following]["text"])):
         return None
     if len(refs) == 2 and not refs[0]["quote"].endswith("、"):
         return None
@@ -132,8 +167,16 @@ def _fact(field, source, drugs):
         "consultation": (rf"相談したいのは({drug})の保管場所です", r"\1の保管場所を相談"),
         "points": (rf"({date})に、?({drug})の残りを数える予定です", r"\1に\2の残りを数える予定"),
     }
-    if field == "consultation" and re.fullmatch(
-            rf"{drug}の(?:減量|増量|中止|変更|処方変更)を処方医に相談します", source):
+    if field == "adherence" and re.fullmatch(rf"(?:{drug}は|薬は)?飲めて(?:いる|いない|います|いません)", source):
+        return source
+    if field == "contact_team":
+        recipient = r"(?:ケアマネジャー|訪問看護師|看護師|介護職員)"
+        topic = r"(?:残薬|服薬状況|保管場所|体調の変化)"
+        return source if re.fullmatch(rf"{recipient}に{topic}を(?:連絡|共有)し(?:ます|ました)", source) else None
+    if field == "contact_physician":
+        if not re.fullmatch(
+                rf"{drug}の(?:減量|増量|中止|変更|処方変更)を処方医に相談します", source):
+            return None
         return f"処方医へ相談する事項「{source}」"
     pattern, template = patterns[field]
     match = re.fullmatch(pattern, source)
@@ -148,7 +191,7 @@ def _tokens(text, drugs):
         yield "drug", match.start(), match.group()
 
 
-def _result(rows, drugs, fields, incomplete):
+def _used(fields, drugs):
     used = set()
     for item in fields:
         remaining = Counter((kind, word) for kind, _, word in _tokens(item["text"], drugs))
@@ -157,6 +200,11 @@ def _result(rows, drugs, fields, incomplete):
                 if remaining[kind, word]:
                     used.add((ref["turn"], ref["start"] + start, kind))
                     remaining[kind, word] -= 1
+    return used
+
+
+def _result(rows, drugs, fields, incomplete):
+    used = _used(fields, drugs)
     omissions = []
     for row in rows:
         for kind, pos, word in sorted(_tokens(row["text"], drugs), key=lambda t: t[1]):
@@ -171,7 +219,9 @@ def accept(material, answer):
     if type(answer) is not dict or answer.keys() != {"fields"} or type(answer["fields"]) is not list:
         return None
     rows, drugs = strict_json(material["turns"]), strict_json(material["drugs"])
-    result = _checked(rows, drugs, answer["fields"], False)
+    issues = strict_json(material["issues"])
+    result = _checked(rows, drugs, answer["fields"], bool(issues))
+    result["issues"] = issues
     sources = {row["n"]: row for row in rows if "audio_id" in row}
     if sources:
         for field in result["fields"]:
@@ -197,18 +247,37 @@ def _checked(rows, drugs, candidates, incomplete):
 
 def draft(turns, ask, *, drugs=(), background=""):
     """ask は共通の推論入口に用途と1片を渡し、状態と検査済みの値を返す。"""
-    candidates = []
+    results = []
     incomplete = False
     for part in split(turns, drugs=drugs, background=background):
         state, value = ask(CODE, part)
-        if state != "done" or value is None or value["incomplete"]:
+        if state != "done" or value is None:
             incomplete = True
-            continue
-        for field in value["fields"]:
-            candidates.append({"field": field["field"], "refs": field["refs"]})
-    # 重なりの端にある発言は、次の片の訂正を含めて照合し直す。
-    rows = [dict(n=t["n"], text=t["text"], offset=0, length=len(t["text"])) for t in turns]
-    return _checked(rows, drugs, candidates, incomplete)
+            value = accept(part, {"fields": []})
+        results.append(value)
+    result = merge(results)
+    result["incomplete"] |= incomplete
+    return result
+
+
+def merge(results):
+    """重なった根拠は1回だけ数え、異なる発言は食い違っても両方残す。"""
+    if not results:
+        raise ValueError("invalid_fields")
+    fields, omissions = {}, {}
+    issues = []
+    for result in results:
+        issues.extend(result["issues"])
+        for item in result["fields"]:
+            spans = tuple((r["turn"], r["start"], r["end"]) for r in item["refs"])
+            fields[item["field"], spans] = item
+        for item in result["omissions"]:
+            omissions[item["turn"], item["start"], item["kind"]] = item
+    ordered = sorted(fields.values(), key=lambda f: (f["refs"][0]["turn"], f["refs"][0]["start"]))
+    drugs = {item["quote"] for item in omissions.values() if item["kind"] == "drug"}
+    used = _used(ordered, drugs)
+    return dict(fields=ordered, omissions=[omissions[k] for k in sorted(omissions) if k not in used],
+                issues=issues, incomplete=any(r["incomplete"] for r in results))
 
 
 def subject(db, ids):
@@ -224,29 +293,48 @@ def collect(db, ids):
     if not holder or audio.refused(db, visit):
         raise ValueError("not_found")
     clips = db.execute(
-        "SELECT a.audio_id,a.has_gap,t.version,t.state,v.version AS visit_version FROM visit_audio a "
+        "SELECT a.audio_id,a.has_gap,a.samples,a.state AS audio_state,t.version,t.state,v.version AS visit_version FROM visit_audio a "
         "JOIN visits v USING(visit_id) LEFT JOIN visit_transcripts t USING(audio_id) "
         "WHERE a.visit_id=? AND a.patient_id=? AND a.consent_id=? AND v.status!='cancelled' "
-        "AND (a.samples>0 OR a.state='recording') ORDER BY a.audio_id",
+        "AND (a.samples>0 OR a.has_gap OR a.state='recording') ORDER BY a.audio_id",
         (visit, patient, holder["consent_id"])).fetchall()
-    rows, versions = [], [holder["consent_id"]]
+    rows, issues, versions = [], [], [holder["consent_id"]]
     for clip in clips:
-        if clip["state"] not in ("ready", "silent") or clip["has_gap"]:
-            raise ValueError("not_found")
         key, version = clip["audio_id"], clip["version"]
-        versions.append([clip["visit_version"], key, version])
+        versions.append([clip["visit_version"], key, version, clip["state"], clip["has_gap"]])
+        if clip["has_gap"]:
+            issues.append(dict(audio_id=key, state="gap", start_sample=clip["samples"], end_sample=None))
+        if clip["state"] not in ("ready", "silent"):
+            if not clip["samples"] and clip["has_gap"]:
+                continue
+            state = clip["state"] or ("recording" if clip["audio_state"] == "recording" else "unprocessed")
+            issues.append(dict(audio_id=key, state=state, start_sample=0, end_sample=clip["samples"]))
+            continue
         for segment in transcription.segments(db, visit, key, version):
             text = segment["text"]
             rows.append(dict(n=len(rows), offset=0, length=len(text), text=text,
-                             audio_id=key, version=version, segment=segment["n"]))
+                             audio_id=key, version=version, segment=segment["n"],
+                             start_sample=segment["start_sample"], end_sample=segment["end_sample"]))
     if not rows:
         raise ValueError("not_found")
-    return _material(rows, [], ""), versions
+    return _material(rows, [], "", issues), versions
 
 
-PURPOSE = Purpose(
-    "訪問会話の下書き", SETTING, {"turns": str, "drugs": str, "background": str},
+@dataclass(frozen=True)
+class ConversationPurpose(Purpose):
+    split: Callable = split
+    merge: Callable = merge
+
+    def prompt_text(self, data):
+        # 録音の番号や欠けの位置は、推論後にサーバーで付ける。
+        turns = [{k: row[k] for k in ("n", "offset", "text")} for row in strict_json(data["turns"])]
+        return canonical(dict(turns=turns, drugs=strict_json(data["drugs"]), background=data["background"])).decode()
+
+
+PURPOSE = ConversationPurpose(
+    "訪問会話の下書き", SETTING, {"turns": str, "drugs": str, "background": str, "issues": str},
     subject, collect,
-    "本人の訪問記録に必要な事実を欄ごとに選ぶ。背景だけの情報、別人、否定、訂正、診断や治療の勧めは除く。"
+    "本人の訪問記録に必要な事実を欄ごとに選ぶ。背景だけの情報、別人、訂正、診断や治療の勧めは除く。服用の肯定と否定は別々に残す。"
+    "処方医への相談はcontact_physician、他職種への連絡はcontact_team。"
     "turn は n、start と end は offset を含む元の発言内の位置。quote は末尾の完結した文。連続する発言は2件まで。",
-    _SCHEMA, 700, 4000, 2, accept)
+    _SCHEMA, 700, 4000, 3, accept)

@@ -229,7 +229,17 @@ async function refreshAfterWrite(reload, saved = true) {
   try {await reload();} catch (error) {fail(saved ? {message: "保存しました。画面を読み直せませんでした。更新して確認してください。"} : error);}
 }
 
+// A write started from one patient's screen goes on only while the screen still shows that patient, in the scope and as
+// the operator it began with. A change of the assignment keeps unsaved input (preserveEditors), but stops these writes.
+function patientWriteGuard(patientId) {
+  const inScope = careScopeGuard();
+  return () => inScope() && hc.patient === patientId && scopeAllowsPatient(patientId);
+}
+const WRITE_GUARD_MOVED = "表示する患者や範囲が変わったため、操作を止めました。変更はありません。";
+
 // One write per decision. A lost response or stale version leaves only the read-back action available.
+// ``submit(decision, {guard})``: a guard (patientWriteGuard) is checked before the review, after it and before the
+// answer is drawn; a write that has committed by then is only left undrawn.
 function recordActions(label, reload, refreshScope = null) {
   const readCurrent = !refreshScope ? reload : async () => {
     if (!await refreshScope()) return reload();
@@ -242,8 +252,10 @@ function recordActions(label, reload, refreshScope = null) {
     message.focus();
   };
   let busy = false;
-  const submit = async decision => {
+  const submit = async (decision, {guard = null} = {}) => {
     if (busy || controls.disabled || !box.isConnected) return;
+    const allowed = () => !guard || guard();
+    if (!allowed()) {message.textContent = WRITE_GUARD_MOVED; return;}
     if (!hc.actor) {message.textContent = HC_ERRORS.actor_required; focusOperator(); return;}
     const actor = hc.actor;
     busy = true;
@@ -260,6 +272,7 @@ function recordActions(label, reload, refreshScope = null) {
         }
         controls.inert = false;
         if (!box.isConnected || actor !== hc.actor) return;
+        if (!allowed()) {message.textContent = WRITE_GUARD_MOVED; return;}
         message.textContent = request.notice || "";
         if (request.notice) {
           if (request.stale) {controls.disabled = true; readBack();}
@@ -268,7 +281,9 @@ function recordActions(label, reload, refreshScope = null) {
       }
       const {op, body, review, saved, warning, failure, onResult} = request;
       const choice = await reviewAction({...review, owner: box});
+      if (!choice && box.isConnected && actor === hc.actor) request.cancelFocus?.focus();
       if (!choice || !box.isConnected || actor !== hc.actor) return;
+      if (!allowed()) {message.textContent = WRITE_GUARD_MOVED; return;}
       controls.disabled = true;
       message.textContent = request.progress || "保存しています…";
       box.closest("form")?.setAttribute("aria-busy", "true");
@@ -281,10 +296,18 @@ function recordActions(label, reload, refreshScope = null) {
           await refreshAfterWrite(refreshScope, false);
         }
         if (!box.isConnected || actor !== hc.actor) return;
+        if (request.onReviewChanged && ["version_conflict", "check_required"].includes(error.code)) {
+          const notice = await request.onReviewChanged();
+          if (!box.isConnected || actor !== hc.actor) return;
+          controls.disabled = false;
+          message.textContent = notice;
+          message.focus();
+          return;
+        }
         const stale = ["version_conflict", "team_changed", "already_linked", "not_linked", "already_assigned",
           "round_not_planned", "already_reversed", "not_reversible", "not_found", "allergy_rows_exist", "batch_stale",
           "batch_already_reverted", "batch_nothing_to_revert", "already_ended", "already_decided", "overlapping_period",
-          "already_confirmed", "not_confirmed", "already_provided"].includes(error.code) ||
+          "already_confirmed", "not_confirmed", "already_provided", "document_not_editable", "not_correcting"].includes(error.code) ||
           error.code === "invalid_fields" && error.fields.includes("expected_digest");
         message.textContent = stale ? request.staleNotice || "確認中に内容が変わりました。変更は保存していません。最新の記録を読み直してください。" :
           failure ? failure(error) : error.message;
@@ -294,9 +317,12 @@ function recordActions(label, reload, refreshScope = null) {
       }
       // A draft held outside the screen is settled by the save itself, wherever the operator is now.
       request.clearPageDraft?.();
-      if (!box.isConnected || actor !== hc.actor) {
+      if (!box.isConnected || actor !== hc.actor || !allowed()) {
         // The assignment can commit after navigation. Invalidate the reading scope even then.
         if (refreshScope) await refreshAfterWrite(refreshScope);
+        if (box.isConnected && actor === hc.actor) {
+          message.textContent = "記録しました。表示する患者や範囲が変わったため、画面には反映していません。";
+        }
         return;
       }
       if (onResult) {
@@ -328,6 +354,26 @@ function recordActions(label, reload, refreshScope = null) {
     }
   };
   return {box, controls, message, submit};
+}
+
+// A reviewed text goes to the clipboard. When the browser refuses, the text is shown read-only to select by hand.
+// The output was recorded before the text arrived, so both messages say so. Shared by the prescription copy and the
+// visit record's chart copy (#1418).
+async function copyOrSelect(text, {area, message, label, done, fallback, onClose = null}) {
+  try {
+    await navigator.clipboard.writeText(text);
+    message.textContent = done;
+    return true;
+  } catch {
+    if (!area.isConnected || !area.getClientRects().length) return false;
+    const field = el("textarea", null, "copy-selectable", {readOnly: true, rows: 6, value: text});
+    const close = el("button", "写す内容を閉じる", "text-button", {type: "button"});
+    close.onclick = () => {area.replaceChildren(); onClose?.();};
+    area.replaceChildren(reviewField(label, field), close);
+    message.textContent = fallback;
+    field.focus(); field.select();
+    return false;
+  }
 }
 
 // ---------- Shared layout: expandable record tables and "＋ …" forms ----------
@@ -477,6 +523,7 @@ function historyPages(list, first, render, fetchPage, label, current, reload = n
 // and a save made on a screen refreshes or moves on only while that screen is still the one shown.
 const hcViewReads = sectionRuntime(hc, "view");
 function hcScreen() {
+  closePrintSheet();
   // Navigation closes the drawer. A later paint of this screen must not
   // interrupt a search that the reader has opened in the meantime.
   shell.openList(false);
@@ -967,6 +1014,7 @@ function patientScopeDenied(error) {
   return ["bad_scope", "project_not_allowed"].includes(error?.code);
 }
 function invalidatePatient() {
+  closePrintSheet();
   hcViewReads.cancel();
   hc.patientIdentity = hc.patientSection = hc.infoProject = hc.notice = null;
   stopPatientReads();
@@ -1689,6 +1737,7 @@ function completeSheet({grid, overview, go, jump}, data, current, pending, colla
   }
   const tools = el("div", null, "sheet-tools",
     filesCard(patient, data.files, data.file_rules, current), historyCard(patient.patient_id, current));
+  if (documentsEnabled()) tools.append(patientDocumentsCard(patient.patient_id));
   tools.append(audioConsentCard(patient, current));
   related.append(tools);
   grid.append(related);
@@ -2066,15 +2115,18 @@ function showPrintPreview(label, trigger, ...parts) {
     if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
     event.preventDefault(); close.click();
   };
-  close.onclick = () => {
+  // A screen change shuts the sheet without the "close" event: whoever opened it must not redraw over the new screen.
+  sheet.shut = ({navigating = false} = {}) => {
     document.removeEventListener("keydown", escape);
     window.removeEventListener?.("afterprint", restore);
     restorePrintAddress();
     setModal(sheet, false);
     sheet.remove(); hc.printSheet = null; document.body.classList.remove("printing");
+    if (navigating) return;
     if (trigger?.isConnected) trigger.focus();
     sheet.dispatchEvent?.(new Event("close"));
   };
+  close.onclick = () => sheet.shut();
   document.addEventListener("keydown", escape);
   window.addEventListener?.("afterprint", restore);
   tools.append(again, close);
@@ -2083,6 +2135,8 @@ function showPrintPreview(label, trigger, ...parts) {
   setModal(sheet, true); close.focus();
   return sheet;
 }
+// No paper outlives the screen beneath it: a later patient or scope must not inherit the earlier patient's sheet.
+function closePrintSheet() {hc.printSheet?.shut({navigating: true});}
 function printSheet(result, staffName, patientScope, trigger) {
   const {table, body} = rowTable(result.columns, {label: result.title, className: "output-table"});
   for (const values of result.rows) {
@@ -2614,6 +2668,7 @@ async function refreshAssignments() {
   if (!resolved) scopeNote("担当範囲を確認できませんでした。「更新」で読み直してください。");
   const redraw = () => setScreen(hc.mode, hc.mode === "patients" && hc.patient != null ? {patient: hc.patient} : {});
   if (preserveEditors(hc.page, redraw, "担当範囲")) {
+    closePrintSheet();
     hcViewReads.cancel();
     stopPatientReads();
     if (hc.mode === "patients") await loadHcPatients();
@@ -3335,7 +3390,16 @@ function watchScreenLinks() {
   });
 }
 async function restoreScreenFromHash({sameTab = false} = {}) {
-  if (closingSession || printReturn) return;
+  if (closingSession) return;
+  // 「戻る」 while a sheet is open closes the sheet and stays: the address returns to the screen still shown beneath.
+  // A reread (「更新」, a restored connection) leaves an open sheet as it is.
+  if (printReturn) {
+    if (sameTab) {
+      if (hc.printSheet) hc.printSheet.shut();
+      else restorePrintAddress();
+    }
+    return;
+  }
   const params = hashParams();
   if (sameTab && !["item", "screen", "mode", "project", "patient", "id"].some(key => params.has(key))) return;
   const {screen, options} = hashScreenRequest(params);

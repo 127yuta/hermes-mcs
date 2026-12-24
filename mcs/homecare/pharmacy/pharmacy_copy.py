@@ -569,8 +569,12 @@ def compare_lines(previous, current, generics=None, **prep):
 
 
 def compare_details(previous, current, generics=None, *, previous_mixes=(), current_mixes=(),
-                    previous_groups=(), current_groups=()):
+                    previous_groups=(), current_groups=(), ignored=()):
     """Line-level difference: added / not written this time / changed (before → after).
+
+    ``ignored`` names compared fields (keys of ``_COMPARED``) a caller reads elsewhere — the drug timeline draws
+    days and totals as the bar's length — so they neither block a match nor make a change. Lines are never
+    rewritten for it: an added or missing line is still described with everything it records.
 
     Match identical rows first, then reserve the same official code before matching unchanged
     rows across systems. What remains pairs by the same generic name in the approved dictionary (``generics``, a brand
@@ -651,6 +655,8 @@ def compare_details(previous, current, generics=None, *, previous_mixes=(), curr
 
     def differs(old, line, field):
         """One compared field under its own rule: the free-text dose and usage fold, structured values compare as shown."""
+        if field in ignored:
+            return False
         if field == "supplements":
             return (old.get("direction") or {}).get("supplements", []) != (line.get("direction") or {}).get("supplements", [])
         if field == "dose" and id(old) in single_keys and id(line) in single_keys:
@@ -811,10 +817,11 @@ def compare_details(previous, current, generics=None, *, previous_mixes=(), curr
             member_uncertain_before.add(i)
             member_uncertain_after.add(j)
 
-    def record(bucket):
-        left = {i + 1 for i in member_uncertain_before}
-        right = {j + 1 for j in member_uncertain_after}
+    # Both marks include interchangeable members. Preserve the original wording for the review digest.
+    left = {i + 1 for i in member_uncertain_before}
+    right = {j + 1 for j in member_uncertain_after}
 
+    def record(bucket):
         def add(old, new, fields, ambiguous=False):
             marks[bucket].append(_prep_mark(old, new, fields, left, right, ambiguous))
         return add

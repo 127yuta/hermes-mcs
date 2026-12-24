@@ -828,7 +828,14 @@ def _read_sheet_brief(db, params, ctx):
 
 def _read_meta(db, params, ctx):
     ready = [p["code"] for p in inference_runs.purposes(db, params, ctx)["purposes"] if p["state"] == "ready"]
+    open_documents = []
+    for module in ctx.registry.modules:
+        for kind in dict.fromkeys(schema.kind for schema in module.documents):
+            key = module.document_open_settings.get(kind)
+            if key is None or homecare_settings.stored_value(db, module.settings, key) is True:
+                open_documents.append(kind)
     return {**ctx.registry.describe(),
+            **({"open_documents": open_documents} if open_documents else {}),
             **({"ready_inferences": ready} if ready else {}),
             "meeting_reasons": meetings.REASONS, "meeting_attendance": meetings.ATTENDANCE,
             "facility_kinds": homecare_facilities.FACILITY_KINDS,
@@ -1610,7 +1617,7 @@ _WRITE_ROW_REFS = {
     "visit.update": (("id", "visits", "visit_id", False),),
     "patient.update": (("id", "patients", "patient_id", False),),
     "team.end": (("assignment", "care_team", "assignment_id", False),),
-    "document.save": _DOCUMENT, "document.generate": _DOCUMENT, "document.discard": _DOCUMENT,
+    "document.save": _DOCUMENT, "document.generate": _DOCUMENT, "document.suggest": _DOCUMENT, "document.discard": _DOCUMENT,
     "document.confirm": _DOCUMENT, "document.correct": _DOCUMENT, "document.correct-cancel": _DOCUMENT,
     "document.output": _DOCUMENT, "document.provided": _DOCUMENT,
     "audio.start": _AUDIO_VISIT, "audio.piece": _AUDIO_VISIT, "audio.stop": _AUDIO_VISIT, "audio.refuse": _AUDIO_VISIT,
@@ -1645,6 +1652,8 @@ _DIRECT_OR_NO_PATIENT_WRITES = frozenset({
     "message.create", "message.update", "message.react", "message.resolve", "message.ack", "message.pin",
     "message.archive", "task.create", "task.update", "task.toggle-check", "task.comment", "task.bulk-update",
     "audio-consent.record", "audio-consent.revoke",
+    # 文書の並びを指す。範囲は経路が1件ずつ確かめる（document_routes.write_output_bundle）。
+    "document.output-bundle",
 })
 
 
@@ -2818,6 +2827,8 @@ WRITES = {
     "file.withdraw": homecare_registry.write(_write_file_withdraw, level="nonclinical_write"),
     "document.save": homecare_registry.write(document_routes.write_save, level="clinical_draft"),
     # Runs the module's drafter between two short transactions of its own.
+    "document.suggest": homecare_registry.write(document_routes.write_suggest, transactional=False,
+                                                level="clinical_draft"),
     "document.generate": homecare_registry.write(document_routes.write_generate, transactional=False,
                                                  level="clinical_draft"),
     "document.discard": homecare_registry.write(document_routes.write_discard, level="clinical_draft"),
@@ -2826,6 +2837,7 @@ WRITES = {
     "document.correct": homecare_registry.write(document_routes.write_correct, level="clinical_confirm"),
     "document.correct-cancel": homecare_registry.write(document_routes.write_correct_cancel, level="clinical_confirm"),
     "document.output": homecare_registry.write(document_routes.write_output, level="nonclinical_write"),
+    "document.output-bundle": homecare_registry.write(document_routes.write_output_bundle, level="nonclinical_write"),
     "document.provided": homecare_registry.write(document_routes.write_provided, level="nonclinical_write"),
     "document.provision-reverse": homecare_registry.write(document_routes.write_provision_reverse,
                                                           level="nonclinical_write"),
