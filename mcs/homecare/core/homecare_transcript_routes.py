@@ -148,12 +148,16 @@ def serve_clip(db, params, ctx):
 
 
 def write_transcribe(db, body, op, ctx):
-    """Queue an unprocessed recording or retry a failure after checking eligibility again."""
+    """Queue an unprocessed recording or retry a failure after checking eligibility again. Like reading the text, it
+    is for the signed-in staff member only, and the body's actor is that member itself."""
     actor = body.get("actor")
     with transaction(db):
         require_actor(db, actor)
         visit_id = _id(body.get("visit"))
         links.require_row_patient_scope(db, "visits", "visit_id", visit_id, ctx.allowed)
+        _signed_in(db, ctx)
+        if ctx.actor_context.get("staff_id") != actor:
+            raise ValueError("auth_required")
         audio_id = _id(body.get("audio"))
         row = db.execute("SELECT t.version,t.state FROM visit_audio a LEFT JOIN visit_transcripts t USING(audio_id) "
                          "WHERE a.audio_id=? AND a.visit_id=?", (audio_id, visit_id)).fetchone()
