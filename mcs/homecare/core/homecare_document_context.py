@@ -2,7 +2,7 @@
 
 文書を生成するときに読む台帳の行（根拠）を、患者・目的・期間・訪問・提供先の検証に通したうえで、
 原本ID・版・観測時点・確認状態を持つ根拠ピンとして固定する語彙と仕組み。生成セッションは actor・
-対象・目的・入力/出力 digest・期限に束縛し、確定の経路（B04）が「生成時と同じ入力か」を確かめられる
+対象・目的・入力/出力 digest・期限に束縛し、確定（homecare_document_lifecycle）が「生成時と同じ入力か」を確かめられる
 ようにする。MCS の部屋の投稿を根拠にする読み手は homecare_document_rooms が持つ。
 
 このモジュールは A02 の文書契約の上に乗るが、DB・API・画面は持たない。セッションの永続化と生成の
@@ -261,7 +261,7 @@ def input_digest(session):
 
 
 def digest_output(output):
-    """生成された内容の digest。確定の経路が同じ計算をできるよう、文字列は utf-8 のまま、
+    """生成された内容の digest。確定（homecare_document_lifecycle）が同じ計算をできるよう、文字列は utf-8 のまま、
     辞書・リストは正準な JSON にしてから求める。"""
     if isinstance(output, (dict, list)):
         output = json.dumps(output, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -394,7 +394,7 @@ def verify_session(db, session, sources, *, now=None, allowed=None, today=None):
 
 def close_session(db, session, sources, output, *, now=None, allowed=None, today=None):
     """生成セッションを閉じ、出力の digest を束縛に加える。束縛の保たれないセッションは閉じられない。
-    確定の経路（B04）は閉じたセッションの出力 digest と確かめてから確定する。"""
+    確定（homecare_document_lifecycle.confirm_tx）は、閉じたセッションの出力 digest と確かめてから確定する。"""
     now = time.time() if now is None else now
     verify_session(db, session, sources, now=now, allowed=allowed, today=today)
     return replace(session, output_digest=digest_output(output), closed_at=now)

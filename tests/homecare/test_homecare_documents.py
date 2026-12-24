@@ -1,9 +1,12 @@
 """文書の下書きの保存（documents B02, #1104）。合成の職種モジュールと一時台帳だけを使う。"""
 import json
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
+import homecare_document_lifecycle as lifecycle
+import homecare_document_pipeline as pipeline
 import homecare_documents as documents
 import homecare_links as links
 import homecare_organizations as organizations
@@ -26,8 +29,12 @@ LETTER = Schema("nursing.letter", 1, "manual",
                  Field("private_note", "multiline", required=False)),
                 subjects=("patient", "encounter"),
                 audiences={"physician": ("memo", "visit_day"), "caremanager": ("memo",)})
+# 確定まで進められるように、必須の rule の項目を起こす最小の作り手を持つ。
+DRAFTER = pipeline.Drafter(sources=(), collect=lambda db, reading: None,
+                           compose=lambda materials, items: {"visit_day": "2026-06-10"})
 NURSING = Module("nursing", "合成職種", qualifications={"nursing.nurse": "合成看護職"},
-                 visit_kinds={"nursing.visit": "合成の訪問"}, documents=(NOTE, LETTER))
+                 visit_kinds={"nursing.visit": "合成の訪問"}, documents=(NOTE, LETTER),
+                 drafters={"nursing.note": "合成の下書き"}, api=SimpleNamespace(DRAFTERS={"nursing.note": DRAFTER}))
 REGISTRY = Registry([NURSING])
 
 
@@ -81,10 +88,25 @@ def count(db):
     return db.execute("SELECT count(*) FROM documents").fetchone()[0]
 
 
-def set_status(db, document, status):
-    confirmed = 0 if status in ("draft", "discarded") else 1
-    db.execute("UPDATE documents SET status=?,confirmed_version=?,draft_json=CASE WHEN ?='confirmed' THEN NULL "
-               "ELSE '{}' END WHERE document_id=?", (status, confirmed, status, document["document_id"]))
+def discard(db, actor, document):
+    with homecare_store.transaction(db):
+        return lifecycle.discard_tx(db, REGISTRY, document["document_id"], expected_version=document["version"],
+                                    actor=actor)
+
+
+def confirm(db, actor, document):
+    """必須の項目を埋めて確定する。"""
+    save(db, actor, document, {"memo": "合成の所見"})
+    ready = pipeline.generate(db, REGISTRY, document["document_id"], actor=actor)["document"]
+    with homecare_store.transaction(db):
+        return lifecycle.confirm_tx(db, REGISTRY, document["document_id"], expected_version=ready["version"],
+                                    expected_digest=ready["digest"], actor=actor)
+
+
+def start_correction(db, actor, document):
+    with homecare_store.transaction(db):
+        return lifecycle.start_correction_tx(db, REGISTRY, document["document_id"], "合成の理由",
+                                             expected_version=document["version"], actor=actor)
 
 
 # ---- 開く ----
@@ -98,7 +120,7 @@ def test_a_visit_document_is_opened_once(world):
     assert (first["patient_id"], first["visit_id"], first["period"], first["recipient"]) == (pid, visit, None, None)
     assert first["items"] == ["visit_day", "memo", "tasks", "count", "agreed"]
     assert open_draft(db, actor, pid, visit_id=visit) == first
-    set_status(db, first, "confirmed")
+    confirm(db, actor, first)
     assert open_draft(db, actor, pid, visit_id=visit)["document_id"] == first["document_id"]
     assert count(db) == 1
 
@@ -107,7 +129,7 @@ def test_a_discarded_visit_document_makes_room_for_a_new_one(world):
     db, actor, pid = world
     visit = new_visit(db, actor, pid)
     first = open_draft(db, actor, pid, visit_id=visit)
-    set_status(db, first, "discarded")
+    discard(db, actor, first)
     assert open_draft(db, actor, pid, visit_id=visit)["document_id"] != first["document_id"]
 
 
@@ -123,7 +145,7 @@ def test_a_document_without_visit_or_period_has_one_draft_at_a_time(world):
     db, actor, pid = world
     first = open_draft(db, actor, pid)
     assert open_draft(db, actor, pid) == first
-    set_status(db, first, "confirmed")
+    confirm(db, actor, first)
     second = open_draft(db, actor, pid)
     assert second["document_id"] != first["document_id"] and count(db) == 2
 
@@ -144,7 +166,7 @@ def test_the_ledger_itself_refuses_a_second_document_for_one_purpose(world):
         with pytest.raises(sqlite3.IntegrityError):
             add_draft_like(document)
     assert count(db) == 2
-    set_status(db, bound, "discarded")
+    discard(db, actor, bound)
     add_draft_like(bound)  # 取り下げた文書は場所を空ける
     assert count(db) == 3
 
@@ -250,9 +272,12 @@ def test_unfilled_required_items_are_listed_while_the_draft_is_open(world):
     draft = open_draft(db, actor, pid)
     assert draft["missing"] == ["visit_day", "memo"]  # スキーマの順。必須でない項目は挙げない
     assert save(db, actor, draft, {"memo": "合成"})["missing"] == ["visit_day"]
-    for status, missing in (("correcting", ["visit_day", "memo"]), ("confirmed", []), ("discarded", [])):
-        set_status(db, draft, status)
-        assert documents.get(db, REGISTRY, draft["document_id"])["missing"] == missing
+    confirmed = confirm(db, actor, documents.get(db, REGISTRY, draft["document_id"]))
+    assert confirmed["missing"] == []
+    correcting = start_correction(db, actor, confirmed)
+    assert save(db, actor, correcting, {"memo": ""})["missing"] == ["memo"]  # 訂正中も挙げる
+    unfilled = open_draft(db, actor, pid, visit_id=new_visit(db, actor, pid))
+    assert unfilled["missing"] and discard(db, actor, unfilled)["missing"] == []  # 未記入のままでも、もう直せない
 
 
 def test_an_item_outside_the_recipients_set_is_not_missing(world):
@@ -306,13 +331,13 @@ def test_a_draft_over_the_size_limit_is_refused(world):
     assert documents.get(db, REGISTRY, draft["document_id"]) == draft
 
 
-@pytest.mark.parametrize("status", ["confirmed", "discarded"])
-def test_only_an_open_draft_is_editable(world, status):
+@pytest.mark.parametrize("close", [confirm, discard])
+def test_only_an_open_draft_is_editable(world, close):
     db, actor, pid = world
-    draft = open_draft(db, actor, pid)
-    set_status(db, draft, status)
+    closed = close(db, actor, open_draft(db, actor, pid))
     with pytest.raises(Conflict, match="document_not_editable"):
-        save(db, actor, draft, {"memo": "合成"})
+        save(db, actor, closed, {"memo": "合成"})
+    assert documents.get(db, REGISTRY, closed["document_id"]) == closed
 
 
 def test_the_audit_names_items_without_their_values(world):

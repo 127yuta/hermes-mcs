@@ -10,6 +10,7 @@ VISIT = {"planned": frozenset({"done", "cancelled"}), "done": frozenset({"planne
          "cancelled": frozenset({"planned", "done"})}
 SUGGESTION = {"pending": frozenset({"adopted", "rejected"}), "adopted": frozenset(), "rejected": frozenset()}
 # 文書は確定すると下書きへ戻らない。直すときは確定版を残したまま訂正（correcting）に入り、新しい版として確定する。
+# 訂正をやめると、版を増やさずに確定へ戻る。
 # 取り下げ（discarded）は一度も確定していない下書きだけで、元へは戻さない。
 DOCUMENT = {"draft": frozenset({"confirmed", "discarded"}), "confirmed": frozenset({"correcting"}),
             "correcting": frozenset({"confirmed"}), "discarded": frozenset()}

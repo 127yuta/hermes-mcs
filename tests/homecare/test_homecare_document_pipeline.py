@@ -8,6 +8,7 @@ import pytest
 
 import homecare_document_checks as checks
 import homecare_document_context as context
+import homecare_document_lifecycle as lifecycle
 import homecare_document_pipeline as pipeline
 import homecare_documents as documents
 import homecare_links as links
@@ -312,7 +313,8 @@ def test_evidence_corrected_during_generation_discards_the_result(world):
 def test_a_document_closed_during_generation_discards_the_result(world):
     db, actor, _visit, document_id = world
     job = begin(db, actor, document_id)
-    db.execute("UPDATE documents SET status='discarded' WHERE document_id=?", (document_id,))
+    with homecare_store.transaction(db):
+        lifecycle.discard_tx(db, REGISTRY, document_id, expected_version=1, actor=actor)
     for refused in (lambda: finish(db, actor, job), lambda: begin(db, actor, document_id)):
         with pytest.raises(Conflict, match="document_not_editable"):
             refused()
@@ -376,7 +378,13 @@ def test_a_restricted_launch_generates_only_for_its_patients(world):
 
 def test_a_document_under_correction_is_written_like_a_draft(world):
     db, actor, visit, document_id = world
-    db.execute("UPDATE documents SET status='correcting',confirmed_version=1 WHERE document_id=?", (document_id,))
+    save(db, actor, document_id, {"memo": "確定した所見"})
+    draft = generate(db, actor, document_id)["document"]
+    with homecare_store.transaction(db):
+        confirmed = lifecycle.confirm_tx(db, REGISTRY, document_id, expected_version=draft["version"],
+                                         expected_digest=draft["digest"], actor=actor)
+        lifecycle.start_correction_tx(db, REGISTRY, document_id, "合成の理由", expected_version=confirmed["version"],
+                                      actor=actor)
     save(db, actor, document_id, {"memo": "訂正の追記"})
     document = generate(db, actor, document_id)["document"]
     assert document["status"] == "correcting"
