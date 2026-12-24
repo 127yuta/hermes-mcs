@@ -638,10 +638,18 @@ async function checkVisitMove() {
     }
     return collect();
   };
-  sandbox.hcPost = async (op, body) => {
+  sandbox.hcPost = async (op, body, {verify}) => {
     writes.push({op, body});
     if (unknown) throw Object.assign(new Error("結果不明"), {code: "outcome_unknown"});
-    return {record: body.values, warnings: []};
+    const record = {...visit, ...body.values, time_confirmed: 0, version: 3};
+    assert.equal(verify({record, warnings: []}), true);
+    assert.equal(verify({ok: true}), false, "a generic acknowledgment cannot confirm a move");
+    assert.equal(verify({record, warnings: "?"}), false);
+    for (const change of [{version: 2}, {version: 4}, {patient_id: 1}, {visit_id: 4}, {staff_id: 9},
+      {status: "done"}, {visit_date: "2026-12-05"}, {start_time: "09:30"}, {time_confirmed: 1}]) {
+      assert.equal(verify({record: {...record, ...change}}), false, "only the approved visit and time count");
+    }
+    return {record, warnings: []};
   };
   try {
     await button(wrap(), "変更").onclick();
@@ -1393,7 +1401,52 @@ async function checkDayScheduleAndOutput() {
     assert.equal(await follow([planned], {move: true}), page().querySelector(".day-today"));
     assert.equal(await follow([planned], {target: {...todayTarget, current: () => false}}), document.body);
     assert.equal(page().querySelector(".day-planned-target").dataset.visitId, "1");
+    // The saved card may be on another day, under another staff tab. A deleted event's ID can be reused.
+    const tomorrow = run("shiftDay")(today, 1), savedVisit = {...planned, visit_date: tomorrow};
+    const savedEvent = {...selected, event_date: tomorrow};
+    const noticeButton = label => page().querySelector(".hc-notice").querySelectorAll("button").find(b => b.textContent === label);
+    const jump = async (saved, row, move = false) => {
+      const action = run("savedScheduleAction")(saved);
+      let reads = 0;
+      sandbox.api = async (kind, query) => {
+        if (kind === "hc/schedule") {
+          assert.equal(query.date, tomorrow);
+          reads++;
+          return {visits: row.visit_id ? [row] : [], events: row.event_id ? [row] : []};
+        }
+        if (kind === "hc/rounds" || kind === "hc/meetings-on") return {items: []};
+        return scheduleApi(kind);
+      };
+      run("showNotice")("合成の重なりを確認", "warn", action);
+      const target = noticeButton(action.label);
+      document.body.focus();
+      const viewing = target.onclick();
+      if (move) page().querySelector(".day-today").focus();
+      await viewing;
+      assert.equal(reads, 1);
+      assert.equal(run("hc.day"), tomorrow);
+      assert.equal(run("hc.dayStaff.key"), 1);
+      assert.match(content(page().querySelector(".hc-notice")), /合成の重なり/);
+      assert.equal(page().querySelector(".hc-notice").querySelectorAll("button").length, 1);
+      return document.activeElement;
+    };
+    assert.equal((await jump(savedVisit, savedVisit)).dataset.visitId, "21");
+    assert.equal((await jump(savedEvent, savedEvent)).querySelector(".event-editor").id, "event-form-9");
+    assert.match(content(await jump(savedVisit, {...savedVisit, version: 2})), /変更した訪問を現在の一覧で確認できません/);
+    assert.match(content(await jump(savedEvent, {...savedEvent, version: 2})), /保存した職員の予定を現在の一覧で確認できません/);
+    assert.match(content(await jump(savedEvent, {...savedEvent, created_at: 124})), /保存した職員の予定を現在の一覧で確認できません/);
+    assert.equal(await jump(savedVisit, savedVisit, true), page().querySelector(".day-today"));
+    const action = run("savedScheduleAction")(savedVisit);
+    run("showNotice")("保存しました。", "done", action);
+    const jumpButton = noticeButton(action.label);
+    const before = run("hc.actor"), previousDay = run("hc.view");
+    try {
+      run("hc.actor = 2");
+      await jumpButton.onclick();
+      assert.equal(run("hc.view"), previousDay, "the next operator cannot follow a previous receipt");
+    } finally {run("hc").actor = before;}
   } finally {
+    run("hc.notice = null");
     sandbox.api = scheduleApi;
     document.activeElement = originalFocus;
     run("hc").dayStaff = originalStaff;
@@ -1895,18 +1948,45 @@ async function checkDayScheduleAndOutput() {
   let posted = [];
   sandbox.fetch = async (route, options) => {
     posted.push([route, JSON.parse(options.body)]);
-    return reply({record: {event_id: 10, version: 1, event_date: "2026-06-16"}, warnings: [{code: "visit_overlap", visit_id: 1, start_time: "10:00", label: "訪問", title: "合成 患者1"}]});
+    return reply({record: {event_id: 10, version: 1, created_at: 868, staff_id: 2, kind: "core.leave",
+      all_day: 1, start_time: null, end_time: null, event_date: "2026-06-16"},
+      warnings: [{code: "visit_overlap", visit_id: 1, start_time: "10:00", label: "訪問", title: "合成 患者1"}]});
   };
   const create = run('staffEventForm("2026-06-16", null, () => showDay("2026-06-16"))');
+  create.querySelector('[name="staff_id"]').value = "2";
+  create.querySelector('[name="kind"]').value = "core.leave";
+  create.querySelector('[name="all_day"]').checked = true;
+  create.querySelector('[name="title"]').value = "合成の休み";
   await create.onsubmit({preventDefault() {}}); await settle();
   assert.equal(posted[0][0], "api/hc/staff-event.create");
   assert.equal(posted[0][1].values.event_date, "2026-06-16");
   const notice = page().querySelector(".hc-page").children[0];
   assert.match(notice.className, /hc-notice/);
   assert.match(content(notice), /保存しました。10:00の訪問（合成 患者1・訪問）と重なります。時間を確かめてください。/);
+  assert.match(content(notice), /保存した予定を見る/);
   notice.querySelectorAll("button").find(node => node.textContent === "閉じる").onclick();
   await run('showDay("2026-06-16")');
   assert.equal(page().querySelector(".hc-notice"), null);
+  {
+    // A valid-looking receipt for a different day or staff member must not become the next edit's baseline.
+    const held = {...events[0], event_date: "2026-06-16", created_at: 333};
+    const valid = {...held, version: 2};
+    let accepted = 0;
+    const checkReply = async change => {
+      sandbox.fetch = async () => reply({record: {...valid, ...change}, warnings: []});
+      const edit = run("staffEventForm")(held.event_date, held, () => {accepted++;});
+      await edit.onsubmit({preventDefault() {}});
+      return edit;
+    };
+    for (const diff of [{created_at: 334}, {staff_id: 1}, {event_date: "2026-06-17"}, {kind: "core.meeting"},
+      {all_day: 0}, {start_time: "08:00"}, {end_time: "09:00"}]) {
+      assert.match(content(await checkReply(diff)), /保存結果を確認できません/);
+      assert.equal(accepted, 0);
+    }
+    await checkReply({});
+    assert.equal(accepted, 1);
+    run("showNotice(null)");
+  }
   // An overnight event is refused with a message that says how to enter it: two rows split at midnight.
   sandbox.fetch = async () => reply({error: "event_crosses_midnight", fields: ["end_time", "start_time"]}, false);
   const overnight = run('staffEventForm("2026-06-16", null, () => {})');

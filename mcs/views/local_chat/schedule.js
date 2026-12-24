@@ -28,10 +28,21 @@ function validVisitWeek(rows, dates) {
 
 // Replacing the day or refreshing a saved visit must protect unrelated event and round drafts.
 function changeScheduleDay(date, options) {
-  return leaveEditors(hc.page, () => showDay(typeof date === "function" ? date() : date, options));
+  return leaveEditors(hc.page, () => showDay(typeof date === "function" ? date() : date, options),
+    {current: options?.savedTarget?.current});
+}
+// Keep a small receipt, not the patient card or the editor. Jump only on request.
+function savedScheduleAction({visit_id, patient_id, start_time, event_id, visit_date, event_date, created_at, version}) {
+  const date = visit_date || event_date;
+  if (!date || !Number.isSafeInteger(visit_id || event_id) || !Number.isFinite(created_at) || !Number.isSafeInteger(version)) return null;
+  const current = careScopeGuard();
+  const savedTarget = {current, date, visit: visit_id ? {visit_id, patient_id, start_time, created_at, version} : null,
+    event: event_id ? {id: event_id, created: created_at, version} : null};
+  return {label: visit_id ? "変更した訪問を見る" : "保存した予定を見る", current,
+    run: () => changeScheduleDay(date, {savedTarget})};
 }
 async function showDay(date, {from = date, focus = "", weekOpen = false, range = null, searchTarget = null,
-  todayTarget = null, availability = null} = {}) {
+  todayTarget = null, availability = null, savedTarget = null} = {}) {
   const current = hcScreen();
   const {signal} = current;
   closeDetail(); markPatient(null);
@@ -43,6 +54,7 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
     return;
   }
   hc.day = date;
+  if (savedTarget && hc.notice) hc.notice.action = null;
   if (hc.mode === "visits") writeScreenHash();
   shell.heading("訪問予定", "", [], [], longDay(date) + (date === siteToday() ? "・今日" : ""));
   // Keep all seven targets in place while comparing dates inside the same strip.
@@ -131,22 +143,27 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
     ]);
     if (!current()) return;
     const data = Array.isArray(schedule?.visits) ? {items: schedule.visits, events: schedule.events} : null;
-    const hits = searchTarget?.active() && Array.isArray(data?.events) ?
-      data.events.filter(event => event.event_date === date && event.event_id === searchTarget.id &&
-        event.created_at === searchTarget.created) : [];
+    const saved = savedTarget?.current() && canFocusCareTarget() && savedTarget.date === date ? savedTarget : null;
+    const eventTarget = searchTarget?.active() ? searchTarget : saved?.event;
+    const hits = eventTarget && Array.isArray(data?.events) ?
+      data.events.filter(event => event.event_date === date && event.event_id === eventTarget.id &&
+        event.created_at === eventTarget.created && (eventTarget.version == null || event.version === eventTarget.version)) : [];
     const found = hits.length === 1 ? hits[0] : null;
     const fromToday = todayTarget?.current() && canFocusCareTarget() && todayTarget.date === date ? todayTarget : null;
-    board = dayBoard(date, data, rounds, meetingJump, {searchedEvent: found, fromToday, signal, week: strip});
+    const visitTarget = saved?.visit ? {next: saved.visit, saved: true} : fromToday;
+    board = dayBoard(date, data, rounds, meetingJump, {searchedEvent: found, visitTarget, signal, week: strip});
     board.querySelector(".day-visits").append(meetings);
     placeUnassigned();
     placeMeetings();
     body.replaceChildren(board);
     board.showSelectedStaff?.();
     if (availability) board.showAvailability?.(availability);
-    board.focusTodayVisit?.();
-    if (searchTarget && board.querySelector(".day-entries")) {
+    board.focusVisit?.();
+    if ((searchTarget || saved?.event) && board.querySelector(".day-entries")) {
       const row = found && board.querySelector('.event-card[data-search-match="1"]');
-      searchTarget.show(board.querySelector(".day-visits"), row, row?.querySelector(".visit-body"));
+      const list = board.querySelector(".day-visits");
+      if (searchTarget) searchTarget.show(list, row, row?.querySelector(".visit-body"));
+      else focusScheduleEntry(list, row, "保存した職員の予定");
     }
   };
   const readMeetings = async () => {
@@ -289,7 +306,7 @@ function scheduledStaffName({staff_id, staff_name}) {
   return staffOptionLabel(person || {staff_id, name: staff_name, active: true});
 }
 function matchDayVisit(rows, date, next) {
-  if (date !== siteToday() || !Number.isSafeInteger(next.visit_id) || next.visit_id < 1) return null;
+  if (!Number.isSafeInteger(next.visit_id) || next.visit_id < 1) return null;
   const matches = rows.filter(row => row.visit_id === next.visit_id);
   const visit = matches[0];
   return matches.length === 1 && visit.status === "planned" && visit.visit_date === date &&
@@ -303,6 +320,16 @@ function dayVisitButton(visit, cls, planned) {
 }
 function focusDayVisit(target) {
   focusReadingStart(target, target?.closest(".round-card") || target);
+}
+function focusScheduleEntry(list, row, label) {
+  if (row) {
+    if (row.tagName.toLowerCase() !== "button") row.tabIndex = -1;
+    return focusDayVisit(row);
+  }
+  const note = el("p", label + "を現在の一覧で確認できません。日時や担当を確認してください。", "state-note",
+    {role: "status", tabIndex: -1});
+  list.prepend(note);
+  focusReadingStart(note);
 }
 function visitCard(visit) {
   const box = dayVisitButton(visit, `visit-card visit-${visit.status}`, visit.status === "planned");
@@ -750,7 +777,15 @@ function staffEventForm(date, record, saved) {
   const spec = [["staff_id", "職員（必須）", "staff"], ["kind", "種類（必須）", "select", kinds], ["event_date", "日付（必須）", "date"],
                 ["all_day", "終日", "checkbox"], ["start_time", "開始", "time"], ["end_time", "終了", "time"],
                 ["title", "予定名（必須）", "text"], ["note", "メモ", "textarea"]];
-  const form = recordForm("staff-event", spec, record, saved, {idField: "event_id", defaults: {event_date: date}});
+  const view = hc.view;
+  const form = recordForm("staff-event", spec, record, row => {
+    if (!form.isConnected || hc.view !== view) return;
+    const time = row.all_day ? "終日" : `${row.start_time}〜${row.end_time}`;
+    const summary = `${dayLabel(row.event_date)} ${time}、${scheduledStaffName(row)}の予定を保存しました。`;
+    const warning = hc.notice?.tone === "warn" && hc.notice.text;
+    showNotice(warning || summary, warning ? "warn" : "done", savedScheduleAction(row));
+    return saved(row);
+  }, {idField: "event_id", defaults: {event_date: date}});
   const title = form.querySelector('[name="title"]'), note = form.querySelector('[name="note"]');
   if (!record) {
     const kind = form.querySelector('[name="kind"]');
@@ -953,8 +988,11 @@ async function changeVisit(visit, button, status, reload) {
       status.textContent = "変更を保存しています…";
       let response;
       try {
-        response = await hcPost("visit.update", {id: visit.visit_id, expected_version: plan.preview.version, values,
-          ...visitReviewTokens(plan, true)}, {quiet: true});
+        const body = {id: visit.visit_id, expected_version: plan.preview.version, values, ...visitReviewTokens(plan, true)};
+        const confirmed = values.time_confirmed ?? false;
+        response = await saveRecord("visit.update", body, "visit_id", visit, visit.patient_id, row =>
+          row.status === "planned" && sameMove(row, values) && row.version === visit.version + 1 &&
+          (row.time_confirmed === confirmed || row.time_confirmed === Number(confirmed)));
       } catch (error) {
         if (error.code !== "visit_warnings_changed") throw error;
         feedback.replaceChildren(el("span", HC_ERRORS.visit_warnings_changed, "state-note"));
@@ -963,7 +1001,8 @@ async function changeVisit(visit, button, status, reload) {
       locked = true;
       if (!current()) return;
       const note = warningText(response.record, response.warnings || []);
-      showNotice(note || `訪問予定を変更しました。${moveSummary(values)}`, note ? "warn" : "done");
+      showNotice(note || `訪問予定を変更しました。${moveSummary(values)}`, note ? "warn" : "done",
+        savedScheduleAction(response.record));
       await refreshAfterWrite(reload);
       return;
     }
@@ -1258,7 +1297,7 @@ function dayRoundsMatch(date, visits, rounds) {
   return remaining.size === 0;
 }
 
-function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, fromToday, signal, week} = {}) {
+function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarget, signal, week} = {}) {
   if (data) data = {...data, items: scopedRows(data.items, "patient")};
   if (roundsData) roundsData = {...roundsData, items: (roundsData.items || []).filter(roundInScope)};
   const board = el("div", null, "day-board"), list = el("section", null, "day-visits");
@@ -1295,16 +1334,12 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, fromToday
   if (hc.dayStaff?.actor === hc.actor && hc.dayStaff?.key === "none") staff.set("none", assignedName(null));
   let who = dayStaffStart(staff, booked);
   // Follow a shortcut for this day only. A count without a specific visit covers all staff.
-  if (fromToday) {
-    const visit = fromToday.next && matchDayVisit(data.items, date, fromToday.next);
+  if (visitTarget) {
+    const visit = visitTarget.next && (visitTarget.saved || date === siteToday()) && matchDayVisit(data.items, date, visitTarget.next);
     if (who !== "all") who = visit ? (visit.staff_id ?? "none") : "all";
-    if (fromToday.next) board.focusTodayVisit = () => {
+    if (visitTarget.next) board.focusVisit = () => {
       const row = visit && entriesBox.querySelector(`.day-planned-target[data-visit-id="${visit.visit_id}"]`);
-      if (row) return focusDayVisit(row);
-      const note = el("p", "「今日の対応」で選んだ訪問予定を現在の一覧で確認できません。日時や担当を確認してください。", "state-note",
-        {role: "status", tabIndex: -1});
-      entriesBox.prepend(note);
-      focusReadingStart(note);
+      focusScheduleEntry(entriesBox, row, visitTarget.saved ? "変更した訪問" : "「今日の対応」で選んだ訪問予定");
     };
   }
   if (searchedEvent && who !== "all") who = searchedEvent.staff_id;
@@ -1313,7 +1348,7 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, fromToday
     const current = () => hc.actor === operator && hc.view === turn;
     if (!current()) return false;
     const remember = () => {
-      searchedEvent = fromToday = null;
+      searchedEvent = visitTarget = null;
       hc.dayStaff = {actor: hc.actor, key};
     };
     if (who === key) {remember(); return;}
@@ -1391,7 +1426,7 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, fromToday
     // Someone may have nothing but a meeting that day. They can be chosen too, and an earlier choice of them applies.
     const joining = addStaff(rows.flatMap(meetingStaffSlots));
     if (joining) {
-      const chosen = hc.dayStaff && !searchedEvent && !fromToday ? dayStaffStart(staff, booked) : who;
+      const chosen = hc.dayStaff && !searchedEvent && !visitTarget ? dayStaffStart(staff, booked) : who;
       // Redrawing the day would throw away a form being typed in, so the choice then waits.
       const typing = editingControls(entriesBox).length || editingControls(route.panel).length;
       if (chosen !== who && !typing) {who = chosen; route.pick(who); draw(); return;}

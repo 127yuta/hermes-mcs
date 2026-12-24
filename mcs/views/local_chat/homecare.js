@@ -124,13 +124,23 @@ function warningText(record, warnings) {
 }
 function noticeBar() {
   const box = el("div", null, "hc-notice state-note"), close = el("button", "閉じる", "text-button"); close.type = "button";
-  box.dataset.tone = hc.notice.tone;
+  const notice = hc.notice, action = notice.action;
+  box.dataset.tone = notice.tone;
   box.setAttribute("role", "status"); close.onclick = () => {hc.notice = null; box.remove();};
-  box.append(el("span", hc.notice.text), close);
+  box.append(el("span", notice.text));
+  if (action?.current()) {
+    const open = el("button", action.label, "text-button", {type: "button"});
+    open.onclick = () => {
+      if (box.isConnected && hc.notice === notice && action.current()) return action.run();
+    };
+    box.classList.add("has-action");
+    box.append(open);
+  }
+  box.append(close);
   return box;
 }
-function showNotice(text, tone = "warn") {
-  hc.notice = text ? {text, tone} : null;
+function showNotice(text, tone = "warn", action = null) {
+  hc.notice = text ? {text, tone, action} : null;
   hc.page?.querySelector(".hc-notice")?.remove();
   if (text) hc.page?.prepend(noticeBar());
 }

@@ -218,7 +218,8 @@ function recordTasks(content, owner, kind, panels, initial, reload) {
 const RECORD_NAMES = {patient: "患者情報", keyperson: "キーパーソン", condition: "病名", allergy: "アレルギー", visit: "訪問",
   organization: "関係機関", "organization-contact": "機関の担当者",
   "patient-preferences": "患者の都合", "external-visit": "他の事業所の訪問", "external-visit.accompany": "往診同行",
-  absence: "不在期間", meeting: "会議", series: "繰り返しの訪問", facility: "施設", "facility-contact": "施設の連絡先", staff: "職員"};
+  absence: "不在期間", meeting: "会議", series: "繰り返しの訪問", facility: "施設", "facility-contact": "施設の連絡先",
+  staff: "職員", "staff-event": "職員の予定"};
 
 
 // Keep the add form mounted when a list changes. Never turn a failed read into a claim of no records.
@@ -590,6 +591,13 @@ function saveRecord(op, body, key, current, patientId = null, matchesReview = nu
     if (warnings != null && (!Array.isArray(warnings) || warnings.some(item => !item || typeof item !== "object"))) return false;
     const id = record?.[key];
     if (!Number.isSafeInteger(id) || id < 1 || (current && current[key] !== id)) return false;
+    if (key === "event_id") {
+      const event = body.values;
+      if (!Number.isFinite(record.created_at) || current && current.created_at !== record.created_at ||
+          record.staff_id !== event.staff_id || record.event_date !== event.event_date || record.kind !== event.kind ||
+          record.all_day !== Number(event.all_day) || record.start_time !== (event.start_time || null) ||
+          record.end_time !== (event.end_time || null)) return false;
+    }
     if (["organization.create", "organization-contact.create"].includes(op) && !sameDirectoryValues(record, body.values)) return false;
     if (op === "series.create") return Number.isSafeInteger(record.created) && record.created >= 0;
     if ((op === "patient.create" || op === "patient.update") && !patientFields(record)) return false;
