@@ -190,6 +190,7 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
     const pair = expandRow([key, kindLabel(visit.kind), visitChip(visit), staffLabel(visit.staff_id), clipped(visit.note)],
       () => {
         const editor = el("div", null, "visit-edit", memoEditor(visit, null, changed), patientVisitForm(patient, visit, reload));
+        editor.prepend(visitRecorder(visit, patient));
         const tasks = visitWork()?.control({...visit, patient_name: patient.name}, reload);
         if (tasks) {
           editor.prepend(tasks);

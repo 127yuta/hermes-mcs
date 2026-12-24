@@ -3,6 +3,9 @@
   "AbortController",
   "AbortSignal",
   "Array",
+  "AudioContext",
+  "AudioWorkletNode",
+  "AudioWorkletProcessor",
   "BigInt",
   "Blob",
   "Boolean",
@@ -12,6 +15,7 @@
   "Error",
   "Event",
   "HTMLSelectElement",
+  "Int16Array",
   "IntersectionObserver",
   "Intl",
   "JSON",
@@ -34,8 +38,10 @@
   "TypeError",
   "URL",
   "URLSearchParams",
+  "Uint8Array",
   "WeakMap",
   "WeakSet",
+  "btoa",
   "clearInterval",
   "clearTimeout",
   "document",
@@ -48,8 +54,11 @@
   "location",
   "navigator",
   "parseFloat",
+  "registerProcessor",
   "requestAnimationFrame",
   "requestIdleCallback",
+  "sampleRate",
+  "setInterval",
   "setTimeout",
   "window"
  ],
@@ -1191,6 +1200,47 @@
    "needs_at_load": {}
   },
   {
+   "name": "visit_audio.js",
+   "provides": [
+    "AUDIO_ENDED",
+    "AUDIO_RATE",
+    "AUDIO_STATE",
+    "audioBase64",
+    "audioChoices",
+    "audioClock",
+    "audioConsentCard",
+    "audioConsentSummary",
+    "audioRecorderSupported",
+    "audioRevokeRequest",
+    "visitRecorder"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "card",
+     "el",
+     "fail",
+     "fmt",
+     "kv",
+     "readProblem",
+     "reviewAction",
+     "reviewDate"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "homecare.js": [
+     "HC_ERRORS",
+     "hcPost",
+     "longDay",
+     "patientRef",
+     "recordActions",
+     "siteToday",
+     "visitWhen"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "series.js",
    "provides": [
     "SERIES_RULES",
@@ -1543,6 +1593,9 @@
     ],
     "visit_memos.js": [
      "memoEditor"
+    ],
+    "visit_audio.js": [
+     "visitRecorder"
     ],
     "schedule.js": [
      "bindVisitTime",
@@ -3494,6 +3547,9 @@
      "patientProfileSections",
      "profileMatches",
      "reportedPatientAlerts"
+    ],
+    "visit_audio.js": [
+     "audioConsentCard"
     ],
     "series.js": [
      "patientSeries",
