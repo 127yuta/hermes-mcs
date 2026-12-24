@@ -70,11 +70,11 @@ drug_key = drug_links.drug_key
 
 
 def _light_lines(db, patient_id):
-    """Every effective line's period columns in one query; the direction only where it can set a spacing."""
+    """Read the period columns in one query. A recorded end cannot repair an unreadable direction."""
     rows = []
     for row in db.execute(
             "SELECT l.prescription_id,l.position,l.drug_name,l.code_system,l.drug_code,l.started_on,l.days,"
-            "l.ended_on,l.line_kind,l.interval_days,CASE WHEN l.ended_on IS NULL THEN l.direction END AS direction "
+            "l.ended_on,l.line_kind,l.interval_days,l.direction "
             "FROM pharmacy_prescription_lines l JOIN pharmacy_prescriptions p USING(prescription_id) "
             f"WHERE p.patient_id=? AND p.{prescriptions.EFFECTIVE} ORDER BY l.prescription_id,l.position",
             (patient_id,)):

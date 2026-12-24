@@ -44,12 +44,20 @@ class SnapshotSearch:
 
     def visible_post(self, project_id, message_id):
         """A saved preview does not confer access to a deleted post or a revoked room."""
-        if self.allowed is not None and project_id not in self.allowed:
-            return False
-        return self.view.db.execute(
-            "SELECT 1 FROM messages m JOIN patients p ON p.project_id=m.project_id "
-            "WHERE m.project_id=? AND m.message_id=? AND m.body_state IS NOT 'deleted' AND "
-            + patient_available_sql("p"), (project_id, message_id)).fetchone() is not None
+        return bool(self.visible_posts(((project_id, message_id),)))
+
+    def visible_posts(self, references):
+        """Check a bounded batch on this snapshot. Room and message always travel as a pair."""
+        pairs = {(pid, mid) for pid, mid in references if self.allowed is None or pid in self.allowed}
+        if not pairs:
+            return set()
+        values = ",".join("(?,?)" for _ in pairs)
+        return {tuple(row) for row in self.view.db.execute(
+            f"WITH wanted(pid,mid) AS (VALUES {values}) "
+            "SELECT m.project_id,m.message_id FROM wanted w JOIN messages m "
+            "ON m.message_id=w.mid AND m.project_id=w.pid JOIN patients p ON p.project_id=m.project_id "
+            "WHERE m.body_state IS NOT 'deleted' AND " + patient_available_sql("p"),
+            tuple(value for pair in pairs for value in pair))}
 
     def _attachments(self):
         scope = scope_temp.project_filter(self.view.db, self.rooms, "m.project_id")

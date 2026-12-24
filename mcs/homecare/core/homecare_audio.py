@@ -128,6 +128,11 @@ def hold(db, registry, *, reason):
     (a start, which is refused and rolled back anyway) only the mark is written."""
     if db.in_transaction and registry is not None:
         disable_tx(db, registry, reason=reason)
+    return hold_mark(db)
+
+
+def hold_mark(db):
+    """Hold playback and recording in the audio folder, also when the ledger was prepared separately."""
     try:
         if _mark_state(db)[0] == "held":
             return True

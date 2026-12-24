@@ -1,4 +1,5 @@
 """薬局や患者の座標を送らず、Geofabrik の日本向け公開データだけを取得する。"""
+from contextlib import suppress
 from datetime import date, timedelta, timezone, datetime
 import hashlib
 import http.client
@@ -6,6 +7,7 @@ import math
 import re
 import shutil
 import tempfile
+import urllib.error
 import urllib.request
 
 import homecare_locations as locations
@@ -81,6 +83,10 @@ def _open(region, name):
             raise MapError("source")
         return response
     except (OSError, http.client.HTTPException) as error:
+        # HTTPError owns the response stream. Keep its status available for retry decisions.
+        if isinstance(error, urllib.error.HTTPError):
+            with suppress(OSError, http.client.HTTPException):
+                error.close()
         raise MapError("network") from error
 
 

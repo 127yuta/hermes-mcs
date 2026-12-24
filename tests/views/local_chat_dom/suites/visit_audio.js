@@ -16,7 +16,7 @@ const status = (extra = {}) => ({visit_id: 41, patient_id: 7, visit_version: 3, 
 // The band fixed to the screen: one per page, so each check reads what it says now.
 const band = () => run("audioBand()").node;
 const KEYS = ["AudioContext", "AudioWorkletNode", "isSecureContext", "URL", "btoa", "setInterval", "clearInterval",
-  "navigator", "api", "hcPost", "reviewAction", "audioNow", "visitTranscriptStop", "AbortController"];
+  "navigator", "api", "hcPost", "reviewAction", "audioNow", "visitTranscriptStop", "AbortController", "setTimeout", "clearTimeout"];
 
 function keep() {
   const hc = run("hc");
@@ -73,7 +73,8 @@ function fakeBoard(posts, {piece = null} = {}) {
   };
   sandbox.hcPost = async (op, body) => {
     posts.push({op, body: {...body}});
-    if (op === "audio.start") return {segment: {audio_id: 5, state: "recording"}};
+    if (op === "audio.start") return {segment: {audio_id: 5, visit_id: body.visit, patient_id: PATIENT.patient_id,
+      state: "recording", samples: 0, next_seq: 0}};
     if (op === "audio.piece") {
       if (piece) piece(body);
       return {audio_id: 5, next_seq: body.seq + 1};
@@ -348,6 +349,118 @@ async function checkRecorderFailedHandoffReleasesMicrophone() {
   } finally {
     restore(saved);
   }
+}
+
+// In the browser a rejected request resumes before the next timer runs, even at the same deadline.
+function audioTimers() {
+  const pending = new Set();
+  let now = 0;
+  sandbox.audioNow = () => now;
+  sandbox.setTimeout = (step, ms) => {
+    const ticket = {step, due: now + ms};
+    pending.add(ticket);
+    return ticket;
+  };
+  sandbox.clearTimeout = ticket => pending.delete(ticket);
+  return {pending, async advance(ms) {
+    now += ms;
+    for (const ticket of [...pending]) {
+      if (ticket.due > now || !pending.delete(ticket)) continue;
+      ticket.step();
+      await settle();
+    }
+  }};
+}
+
+async function checkStopDeadline() {
+  const saved = keep(), posts = [];
+  try {
+    fakeBrowser([]);
+    fakeBoard(posts);
+    const timers = audioTimers(), answer = sandbox.hcPost;
+    const box = run("visitRecorder")(VISIT, PATIENT);
+    await settle();
+    await opened(box);
+    await button(band(), "録音を止める").onclick();
+    await settle();
+    const deadlines = timers.pending.size;
+    await opened(box);
+    sandbox.hcPost = (op, body) => {
+      if (op !== "audio.stop") return answer(op, body);
+      posts.push({op, body});
+      return new Promise(() => {});
+    };
+    const stop = button(band(), "録音を止める").onclick();
+    await timers.advance(10000);
+    await stop;
+    assert.equal(posts.filter(p => p.op === "audio.stop").length, 2, "one stop per recording, none past its deadline");
+    assert.equal(deadlines, 0, "a completed stop releases the deadline");
+    assert.equal(run("audioOwner"), null);
+    assert.match(content(band()), /届いていない区間/);
+  } finally {restore(saved);}
+}
+
+async function checkMicrophoneLostBeforeStart() {
+  const saved = keep(), posts = [];
+  try {
+    const made = fakeBrowser([]);
+    fakeBoard(posts);
+    const answer = sandbox.hcPost;
+    let started;
+    sandbox.hcPost = (op, body) => op === "audio.start" ?
+      new Promise(resolve => {started = () => resolve(answer(op, body));}) : answer(op, body);
+    const box = run("visitRecorder")(VISIT, PATIENT);
+    await settle();
+    const starting = opened(box);
+    await settle();
+    made.tracks[0].onended?.();
+    assert.equal(made.contexts[0].closed, true, "a disconnected microphone closes before the receipt");
+    assert.equal(run("audioOwner"), null);
+    started();
+    await starting;
+    assert.deepEqual(posts.map(p => p.op), ["audio.start", "audio.stop"]);
+    assert.equal(posts[1].body.reason, "interrupted");
+    assert.equal(run("audioWatches.size"), 0);
+  } finally {restore(saved);}
+}
+
+async function checkLateStartReceipt() {
+  const saved = keep(), posts = [], hc = run("hc"), actor = hc.actor;
+  try {
+    const made = fakeBrowser([]);
+    fakeBoard(posts);
+    const answer = sandbox.hcPost, timers = audioTimers();
+    const box = run("visitRecorder")(VISIT, PATIENT);
+    await settle();
+    const original = {audio_id: 4, visit_id: 41, patient_id: 7, state: "recording", samples: 0, next_seq: 0};
+    for (const [segment, switched] of [[original], [{...original, audio_id: 5}], [{...original, visit_id: 42}],
+      [{...original, patient_id: 8}], [{...original, samples: 400, next_seq: 1}], [original, true]]) {
+      let release;
+      sandbox.hcPost = (op, body) => op === "audio.start" ?
+        new Promise(resolve => {release = resolve;}) : answer(op, body);
+      const start = opened(box);
+      await settle();
+      await timers.advance(10000);
+      await start;
+      assert.equal(run("audioOwner"), null);
+      assert.equal(made.tracks.at(-1).stopped, true);
+      sandbox.hcPost = answer;
+      await opened(box);
+      const owner = run("audioOwner");
+      assert.ok(owner);
+      posts.length = 0;
+      if (switched) hc.actor = actor === 2 ? 1 : 2;
+      release({segment});
+      await settle();
+      hc.actor = actor;
+      assert.deepEqual(posts.map(p => [p.op, p.body.visit, p.body.audio, p.body.last_seq, p.body.reason]),
+        segment === original && !switched ? [["audio.stop", 41, 4, -1, "interrupted"]] : []);
+      assert.equal(run("audioOwner"), owner);
+      assert.ok(!made.tracks.at(-1).stopped);
+      await button(band(), "録音を止める").onclick();
+      await settle();
+    }
+  } finally {hc.actor = actor; restore(saved);}
 }
 
 async function checkRunStopsBeforeReturningToAnOpenRow() {
@@ -898,10 +1011,14 @@ async function checkARefusalIsSaidWhereItStaysReadable() {
 }
 
 async function checkRecorderLeftThePageIsForgotten() {
-  const saved = keep(), posts = [];
+  const saved = keep(), posts = [], signals = [];
   fakeBrowser([]);
   fakeBoard(posts);
-  sandbox.api = async (path, query) => status({visit_id: query.visit});
+  sandbox.AbortController = AbortController;
+  sandbox.api = async (path, query, {signal}) => {
+    signals.push(signal);
+    return status({visit_id: query.visit});
+  };
   const holder = document.createElement("div");
   try {
     document.body.append(holder);
@@ -909,10 +1026,14 @@ async function checkRecorderLeftThePageIsForgotten() {
     holder.append(first);
     await settle();
     first.remove();
+    run("audioRecheck()");
+    assert.equal(run("audioRecorders.size"), 0, "the previous patient is released without opening another visit");
     // A response after removal must not put the old controls back on the page's list.
     const late = run("visitRecorder")({...VISIT, visit_id: 43}, PATIENT);
     holder.append(late);
     late.remove();
+    run("audioRecheck()");
+    assert.equal(signals.at(-1).aborted, true);
     await settle();
     assert.equal(run("audioRecorders.size"), 0);
     const second = run("visitRecorder")({...VISIT, visit_id: 42}, PATIENT);
@@ -932,6 +1053,9 @@ module.exports = [
   collected("V4-2 checkRecorderPermissionDenied", checkRecorderPermissionDenied),
   collected("V4-2b checkRecorderStartRefused", checkRecorderStartRefused),
   collected("V4-2c checkRecorderStartReadsAgainAndWatchesTheScreen", checkRecorderStartReadsAgainAndWatchesTheScreen),
+  collected("V4-2d checkMicrophoneLostBeforeStart", checkMicrophoneLostBeforeStart),
+  collected("V4-2e checkLateStartReceipt", checkLateStartReceipt),
+  collected("V4-3c checkStopDeadline", checkStopDeadline),
   collected("V4-3 checkRecorderSendsAndStops", checkRecorderSendsAndStops),
   collected("V4-3b checkRecorderClosedRowStopsAsAPersonWould", checkRecorderClosedRowStopsAsAPersonWould),
   collected("S11-1 checkRecorderStartGoesOnWhileShown", checkRecorderStartGoesOnWhileShown),

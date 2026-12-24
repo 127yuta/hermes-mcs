@@ -604,23 +604,23 @@ def test_correction_keeps_only_uncancelled_provisions_for_current_version(world,
     assert first_day() is None
 
 
-def test_report_search_scopes_the_document_and_searches_only_displayed_values(world):
+def report_search(world, *, allowed=None, patients=None):
     from unittest.mock import Mock
 
     import homecare_search
     import pharmacy_search
 
+    hits = Mock()
+    search = homecare_search.LedgerSearch(world.db, hits, registry=REGISTRY, allowed=allowed, patients=patients,
+                                          projects=None if patients is None else set(), actor=world.clerk)
+    pharmacy_search.providers(search)["reports"]()
+    return hits
+
+
+def test_report_search_scopes_the_document_and_searches_only_displayed_values(world):
     doc = world.confirm(drafted(world)[2])
-
-    def results(allowed):
-        hits = Mock()
-        search = homecare_search.LedgerSearch(world.db, hits, registry=REGISTRY, allowed=allowed, patients=None,
-                                              projects=None, actor=world.clerk)
-        pharmacy_search.providers(search)["reports"]()
-        return hits.add
-
-    results(set()).assert_not_called()
-    match = results(None)
+    report_search(world, allowed=set()).add.assert_not_called()
+    match = report_search(world).add
     match.assert_called_once()
     fields = match.call_args.kwargs
     assert fields["document_id"] == doc["document_id"] and "report_id" not in fields
@@ -629,7 +629,100 @@ def test_report_search_scopes_the_document_and_searches_only_displayed_values(wo
     assert RECORD["patient_specific"] in fields["text"] and "合成 医院" in fields["text"]
     world.db.execute("DROP TRIGGER document_versions_append_only_update")
     world.db.execute("UPDATE document_versions SET values_json='{}'")
-    results(None).assert_not_called()
+    hidden = report_search(world, patients=set())
+    hidden.add.assert_not_called()
+    hidden.problem.assert_not_called()
+    changed = report_search(world)
+    changed.add.assert_not_called()
+    changed.problem.assert_called_once_with("reports", "incomplete")
+
+
+def test_report_search_reads_confirmed_versions_together_in_the_original_order(world):
+    ids = []
+    for day in range(1, 9):
+        visit = world.visit(f"2026-12-{day:02d}")
+        world.record(visit)
+        ids.append(world.confirm(world.generate(world.open(visit)))["document_id"])
+    world.db.execute("UPDATE documents SET created_at=1")  # ties must follow the document number, not the batch query
+    reads = []
+    world.db.set_trace_callback(lambda sql: reads.append(sql) if sql.lstrip().upper().startswith("SELECT") else None)
+    try:
+        hits = report_search(world, patients={world.pid})
+    finally:
+        world.db.set_trace_callback(None)
+    hits.problem.assert_not_called()
+    assert [call.kwargs["document_id"] for call in hits.add.call_args_list] == ids[::-1]
+    assert len(reads) <= 4  # schema, scoped rows and a single batch of versions; no lookups per report
+
+
+def test_report_search_skips_only_unverified_versions_and_keeps_drafts_and_old_reports(world):
+    visit, record, draft = drafted(world)
+    confirmed = world.confirm(draft)
+    with homecare_store.transaction(world.db):
+        old = records_reports.draft_report_tx(world.db, REGISTRY, record["record_id"], "physician",
+                                              recipient="合成 旧様式", actor=world.clerk)
+    manager = world.generate(world.open(visit, "caremanager"))
+    extra = world.visit("2026-12-11")
+    world.record(extra)
+    missing = world.confirm(world.generate(world.open(extra)))
+    intact = world.confirm(world.generate(world.open(extra, "caremanager")))
+    with homecare_store.transaction(world.db):
+        correction = lifecycle.start_correction_tx(world.db, REGISTRY, intact["document_id"], "合成の訂正",
+                                                    expected_version=intact["version"], actor=world.pharmacist, today=TODAY)
+    world.confirm(world.save(correction, {"key_message": "合成の訂正後の文"}))
+    world.db.execute("DROP TRIGGER document_versions_append_only_update")
+    world.db.execute("UPDATE document_versions SET header_json='{}' WHERE document_id=?", (confirmed["document_id"],))
+    world.db.execute("DROP TRIGGER document_versions_append_only_delete")
+    world.db.execute("DELETE FROM document_versions WHERE document_id=?", (missing["document_id"],))
+    hits = report_search(world)
+    hits.problem.assert_called_with("reports", "incomplete")
+    items = [call.kwargs for call in hits.add.call_args_list]
+    assert [item.get("document_id") for item in items] == [intact["document_id"], manager["document_id"], None]
+    assert "合成の訂正後の文" in items[0]["text"]
+    assert items[1]["status"] == "draft" and items[2]["report_id"] == old["report_id"]
+
+
+def test_report_search_stops_before_verifying_the_next_report_when_time_runs_out(world):
+    from unittest.mock import patch
+
+    import care_search
+    import homecare_search
+
+    visit, _, draft = drafted(world)
+    world.confirm(draft)
+    newer = world.confirm(world.generate(world.open(visit, "caremanager")))
+    hits = care_search.Results("合成", group="reports")
+    search = homecare_search.LedgerSearch(world.db, hits, registry=REGISTRY, allowed=None, patients=None,
+                                          projects=None, actor=world.clerk)
+    add = search.patient_item
+
+    def stop_after_one(*args, **kwargs):
+        add(*args, **kwargs)
+        search.deadline = 0
+
+    search.patient_item = stop_after_one
+    with (homecare_store.read_snapshot(world.db),
+          patch.object(documents, "content_digest", wraps=documents.content_digest) as digest):
+        search.run()
+    digest.assert_called_once()
+    result = hits.response()
+    assert [item["document_id"] for item in result["items"]] == [newer["document_id"]]
+    assert result["groups"] == [{"source": "reports", "count": 1, "more": False, "problem": "interrupted"}]
+
+
+def test_report_search_keeps_the_old_form_without_document_tables(world):
+    record = world.record(world.visit())
+    with homecare_store.transaction(world.db):
+        old = records_reports.draft_report_tx(world.db, REGISTRY, record["record_id"], "physician",
+                                              recipient="合成 旧様式", actor=world.clerk)
+        records_reports.confirm_report_tx(world.db, REGISTRY, old["report_id"],
+                                          expected_version=old["version"], actor=world.pharmacist)
+    world.db.execute("DROP TABLE documents")
+    world.db.execute("DROP TABLE document_versions")
+    hits = report_search(world)
+    hits.problem.assert_not_called()
+    hits.add.assert_called_once()
+    assert hits.add.call_args.kwargs["report_id"] == old["report_id"]
 
 
 # ---- 訪問の目的と依頼 ----

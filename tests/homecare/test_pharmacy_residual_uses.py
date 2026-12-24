@@ -104,6 +104,39 @@ def test_name_fallback_without_daily_quantity_has_no_plan(world):
     assert use(db, actor, saved, old, used_quantity=1)["record"]["uses"][0]["suggested_days"] is None
 
 
+def test_adding_a_product_code_does_not_let_a_recount_charge_the_same_prescription_again(world):
+    db, actor, clerk, row, _ = world
+    pid = row["patient_id"]
+    drug = "合成薬B"
+    old = historical(db, {"patient_id": pid, "issued_on": "2026-12-11", "lines": [{"drug_name": drug}]}, actor=actor)
+    values = {"patient_id": pid, "drug_name": drug, "quantity": 3, "unit": "錠", "reuse": True}
+    saved = pharmacy_api.write(db, "residual.save", {"values": values}, actor=clerk)["record"]
+    used = use(db, actor, saved, old, used_quantity=1)["record"]
+    updated = rx.update(db, old["prescription_id"], {"lines": [line(drug, days=3)], "prep_groups": [], "mixes": []},
+                        expected_version=old["version"], actor=actor)
+    counted = pharmacy_api.write(db, "residual.save", {"values": {**values, "quantity": 2}}, actor=clerk)["record"]
+    for op in ("preview", "use"):
+        with pytest.raises(ValueError, match="residual_duplicate"):
+            use(db, actor, counted, updated, op, used_quantity=1)
+    assert db.execute("SELECT count(*) FROM pharmacy_residual_uses WHERE cancelled_at IS NULL").fetchone()[0] == 1
+    use(db, actor, used, updated, "cancel-use", reason="合成の訂正")
+    assert use(db, actor, counted, updated, used_quantity=1)["record"]["remaining"] == 1
+
+
+def test_two_coded_products_with_the_same_name_still_have_separate_balances(world):
+    db, actor, clerk, row, record = world
+    name = row["drug_name"]
+    other = line(name, rp_no=2, days=7, drug_code="690000002")
+    target = rx.update(db, record["prescription_id"],
+                       {"lines": [line(name, days=7), other], "prep_groups": [], "mixes": []},
+                       expected_version=record["version"], actor=actor)
+    values = {key: row[key] for key in ("patient_id", "drug_name", "code_system", "quantity", "reuse", "unit")}
+    second = pharmacy_api.write(db, "residual.save", {"values": {**values, "drug_code": other["drug_code"]}},
+                                actor=clerk)["record"]
+    assert use(db, actor, row, target, used_quantity=2)["record"]["remaining"] == 12
+    assert use(db, actor, second, target, used_quantity=1)["record"]["remaining"] == 13
+
+
 def test_recount_supersedes_without_visit_and_cannot_charge_same_rx_again(world):
     db, actor, clerk, row, record = world
     used = use(db, actor, row, record, days=1)["record"]

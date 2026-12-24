@@ -370,14 +370,16 @@ def write(db, body, op, ctx):
         require_same_version(order, body.get("expected_version"))
         if order["status"] == "cancelled":
             raise ValueError("bad_transition")
-        if op == "dispensing.cancel":
-            return {"record": _append(db, order, ctx.actor, order["step"], "cancel", order["step"], "cancelled",
-                                      reason=_text(body, "reason"))}
+        cancelling = op == "dispensing.cancel"
         action = body.get("action") if op == "dispensing.step" else None
-        if order["voided"] and action != "removal":
+        if order["voided"] and not cancelling and action != "removal":
             raise Conflict("prescription_voided")
+        # A prescription correction can change the instructions without advancing the order version.
         if "expected_digest" in body and body["expected_digest"] != order["current_digest"]:
             raise Conflict("version_conflict")
+        if cancelling:
+            return {"record": _append(db, order, ctx.actor, order["step"], "cancel", order["step"], "cancelled",
+                                      reason=_text(body, "reason"))}
         if op == "dispensing.schedule":
             return {"record": _reschedule(db, body, order, ctx.actor)}
         if order["changed"] and action not in ("restart", "remand", "removal"):

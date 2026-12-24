@@ -42,6 +42,17 @@ function documentStage(record) {
   return {draft: "下書き", correcting: "訂正中", discarded: "取り下げ済み"}[record.status] || "状態を確認できません";
 }
 const documentFinal = record => documentIsVersion(record) || record.status === "confirmed";
+// Which visit or period a document is about, in the words of the screen: the visit day first, its number as well.
+function documentRowTarget(row) {
+  const visit = row.visit_id == null ? "" :
+    row.visit_date ? `訪問　${longDay(row.visit_date)}（訪問番号 ${row.visit_id}）` : `訪問番号 ${row.visit_id}`;
+  const period = Array.isArray(row.period) ? `対象期間　${longDay(row.period[0])}〜${longDay(row.period[1])}` : "";
+  return [visit, period];
+}
+// The report maker and the editor identify a recipient by the same three fields, even for namesakes.
+const documentRecipientKey = recipient => recipient && JSON.stringify([
+  recipient.relation, recipient.organization_id, recipient.contact_id ?? null]);
+
 // The recipient as the paper names it: office, then the contact person and role.
 function documentRecipientText(recipient) {
   if (!recipient) return "";

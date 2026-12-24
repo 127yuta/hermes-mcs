@@ -1692,6 +1692,79 @@ async function checkIncompleteDay(visit, staffEvent, scheduleApi) {
   } finally {sandbox.api = scheduleApi; run("hc").dayStaff = previous;}
 }
 
+// A staff tab repaints the visit cards, but a save that has already been submitted still belongs to this day.
+async function checkMoveWhileSwitchingStaff(visit) {
+  const run = code => vm.runInContext(code, sandbox), hc = run("hc");
+  const previous = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
+  const keep = {dayStaff: hc.dayStaff, notice: hc.notice, actor: hc.actor, assignmentRevision: hc.assignmentRevision};
+  try {
+    for (const move of ["staff", "page", "operator", "range", "lost"]) {
+      hc.actor = 1; hc.dayStaff = {actor: 1, key: 1}; hc.notice = null;
+      let latest = {...visit, version: 1, created_at: 10}, finish, reads = 0;
+      sandbox.api = async (kind, query) => {
+        if (kind === "hc/visit-move-preview") return {preview: {...latest, start_time: query.start_time,
+          staff_id: query.staff_id}, warnings: [], day_token: "day"};
+        if (kind === "hc/days") return {days: Array.from({length: 7}, (_, i) => ({date: "2026-06-" + (16 + i),
+          planned: i ? 0 : 1, done: 0, cancelled: 0, by_staff: i ? {} : {[latest.staff_id]: {planned: 1}}}))};
+        if (kind === "hc/schedule") {reads++; return {visits: [latest], events: []};}
+        if (kind === "hc/rounds" || kind === "hc/meetings-on") return {items: []};
+        return previous.api(kind, query);
+      };
+      sandbox.reviewAction = async ({controls, collect}) => {
+        if (!collect) return true;
+        controls[0].querySelector("select").value = "2";
+        controls[0].querySelector('[name="start_time"]').value = "13:00";
+        return collect();
+      };
+      sandbox.hcPost = (op, body) => new Promise((resolve, reject) => {
+        assert.equal(op, "visit.update");
+        finish = () => {
+          if (move === "lost") return reject(Object.assign(new Error("保存結果は不明です"), {code: "outcome_unknown"}));
+          latest = {...latest, ...body.values, staff_name: "合成 二", time_confirmed: 0, version: 2};
+          resolve({record: latest, warnings: []});
+        };
+      });
+      await run("showDay")(visit.visit_date);
+      const trigger = hc.page.querySelector(".visit-move-toggle");
+      const moving = trigger.onclick();
+      await settle();
+      assert.equal(typeof finish, "function");
+      const tab = name => hc.page.querySelector(".day-staff").querySelectorAll("button").find(b => b.textContent === name);
+      await tab("合成 二").onclick();
+      assert.equal(hc.page.querySelector(".visit-card"), null);
+      assert.equal(hc.page.querySelector(".visit-move-toggle"), null);
+      trigger.isConnected = false;  // the test DOM does not detach descendants on replaceChildren
+      if (move === "operator") hc.actor = 2;
+      if (move === "range") hc.assignmentRevision = "changed";
+      if (move === "page") run("hcScreen()");   // a different page is still loading
+      finish();
+      await moving;
+      if (move === "lost") {
+        assert.equal(reads, 1);
+        assert.match(content(hc.page.querySelector(".hc-notice")), /保存結果は不明です/);
+        await button(hc.page, "予定を読み直す").onclick();
+        assert.equal(reads, 2);
+        continue;
+      }
+      if (move !== "staff") {
+        assert.equal(reads, 1, move);
+        assert.equal(hc.notice, null);
+        continue;
+      }
+      assert.equal(reads, 2, "save after a staff switch must refresh the day");
+      assert.equal(hc.dayStaff.key, 2);
+      assert.match(content(hc.page.querySelector(".visit-card")), /13:00/);
+      assert.match(content(hc.page.querySelector(".week-summary")), /合成 二の7日間.*予定 1件/s);
+      await tab("合成 一").onclick();
+      assert.equal(hc.page.querySelector(".visit-card"), null);
+      assert.match(content(hc.page.querySelector(".week-summary")), /合成 一の7日間.*予定 0件/s);
+    }
+  } finally {
+    Object.assign(sandbox, previous);
+    Object.assign(hc, keep);
+  }
+}
+
 async function checkDayScheduleAndOutput() {
   const run = code => vm.runInContext(code, sandbox), page = () => document.getElementById("panel-view");
   run('hc.enabled = true; hc.routes = false; hc.actor = 1; hc.csrf = "synthetic"; hc.notice = null; hc.mode = "visits"; hc.staff = [{staff_id:1,name:"合成 一",active:true},{staff_id:2,name:"合成 二",active:true}]; hc.meta = {qualifications:{},roles:{},visit_kinds:{},event_kinds:{"core.meeting":"会議","core.leave":"休み"}}');
@@ -1709,6 +1782,7 @@ async function checkDayScheduleAndOutput() {
   // second activation and restore the selected day only if the user waited.
   const scheduleApi = sandbox.api;
   await checkIncompleteDay(visit(1, "10:00", null), events[0], scheduleApi);
+  await checkMoveWhileSwitchingStaff(visit(1, "09:00", null));
   // Follow the exact staff event without overwriting the filter for the next day.
   // The same number may be issued again after a deletion, even on the same date.
   const originalStaff = run("hc.dayStaff"), originalFocus = document.activeElement;

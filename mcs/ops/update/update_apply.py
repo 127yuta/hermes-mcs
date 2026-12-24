@@ -1289,6 +1289,9 @@ def rollback(command_id: str | None = None, *, undo: dict | None = None, accept_
                     # The care board stopped last, and the person agreed to all entered until then.
                     entry["homecare_loss"] = state["applying"]["homecare_loss"] = update_homecare.count_loss(entry)
                     journal_store.save_state(STATE_PATH, state)
+                elif audio_error := update_homecare.audio_rollback_error(prev):
+                    # Even a program-only return must not strand a segment written during quiesce.
+                    raise UpdateError(audio_error)
                 if schema_hold:
                     consent_hold = True
                 _freeze_schema_rollback(state, entry)

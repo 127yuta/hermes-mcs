@@ -109,7 +109,8 @@ function documentProvisions(record, {read = api, kept = null, onChanged} = {}) {
     return version;
   };
   async function refresh({focus = false} = {}) {
-    const {current} = reads.begin(() => box.isConnected && hc.patient === record.patient_id);
+    const allowed = patientWriteGuard(record.patient_id), view = hc.view;
+    const {current} = reads.begin(() => box.isConnected && hc.view === view && allowed());
     if (!form) list.replaceChildren(el("p", "提供の記録を読み込んでいます…", "hc-quiet", {role: "status"}));
     let data, version;
     try {
@@ -142,6 +143,7 @@ function documentProvisions(record, {read = api, kept = null, onChanged} = {}) {
     } else form.retarget(version);
     if (focus) list.focus();
   }
+  box.refresh = refresh;
   refresh();
   return box;
 }

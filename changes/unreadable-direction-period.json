@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "用法が読み取れないときに服用期間を確定していた問題を修正",
+  "summary": "保存した用法を読み取れない場合は、終了日が入力されていても薬の年表で期間を不明とし、その終了日から次の処方までの空白や次回の見込み日を計算しません。",
+  "upgrade": "追加の操作は不要です。元の処方と入力した終了日はそのまま残ります。",
+  "details": [
+    "年表と次回の見込み日で同じ条件を使います。後に登録された別の処方で期間が分かるときは、その処方の期間を表示します。"
+  ],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_drug_timeline.py", "mcs/homecare/pharmacy/pharmacy_expected.py"]
+}

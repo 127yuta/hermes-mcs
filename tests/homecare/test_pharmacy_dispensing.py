@@ -209,6 +209,30 @@ def test_content_follows_until_first_event_and_restart_never_carries_audit(world
         step(db, actor, restarted, step="set")
 
 
+def test_cancel_rechecks_the_prescription_shown_when_the_order_was_opened(world):
+    db, actor, _, clerk, rx = world
+    order = create(db, actor, rx)
+    key = order["order_id"]
+    old = order["current_digest"]
+    body = {"id": key, "expected_version": order["version"], "reason": "合成の取消"}
+    corrected = pharmacy_prescriptions.update(db, rx["prescription_id"], {"issued_on": "2026-11-22"},
+                                              expected_version=rx["version"], actor=actor)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        write(db, clerk, "cancel", expected_digest=old, **body)
+    current = pharmacy_api.read(db, "dispensing.order", {"id": key})["record"]
+    assert current["status"] == "open" and current["version"] == order["version"]
+    assert current["events"] == order["events"] and current["current_digest"] != old
+
+    pharmacy_prescriptions.void(db, rx["prescription_id"], "other", "合成の訂正", expected_version=corrected["version"],
+                                actor=actor)
+    with pytest.raises(homecare_store.Conflict, match="prescription_voided"):
+        step(db, clerk, order, "start", expected_digest=old)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        write(db, clerk, "cancel", expected_digest=old, **body)
+    cancelled = write(db, clerk, "cancel", expected_digest=current["current_digest"], **body)
+    assert cancelled["status"] == "cancelled" and cancelled["events"][-1]["reason"] == body["reason"]
+
+
 def test_void_keeps_visit_marker_and_allows_only_removal_and_cancel(world):
     db, actor, other, clerk, rx = world
     visit = homecare_visits.create(db, kit.REGISTRY, {"patient_id": rx["patient_id"], "staff_id": actor,

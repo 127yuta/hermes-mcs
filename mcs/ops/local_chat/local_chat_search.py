@@ -58,7 +58,7 @@ def grouped(server, query, headers, *, user, projects, patients):
     read_snapshot = results.group == "all" or results.group in SNAPSHOT
     with ExitStack() as stack:
         snapshot = None
-        if read_snapshot or results.group == "notifications":
+        if (read_snapshot or results.group == "notifications") and server.snapshot is not None:
             try:
                 view = stack.enter_context(closing(View(server.snapshot)))
                 snapshot = care_search_view.SnapshotSearch(view, projects, results, resident=resident and not read_only)
@@ -68,15 +68,15 @@ def grouped(server, query, headers, *, user, projects, patients):
                     raise
             except (OSError, sqlite3.Error):
                 pass
-            if snapshot is None and read_snapshot:
-                missing.append("snapshot")
+        if snapshot is None and read_snapshot:
+            missing.append("snapshot")
         if ledger is not None and results.group not in SNAPSHOT:
             try:
                 with hc.directory_snapshot(ledger) as db:
                     homecare_search.LedgerSearch(
                         db, results, registry=server.homecare_registry, allowed=server.allowed, patients=patients,
                         projects=projects, actor=actor, resident=resident,
-                        visible_post=snapshot.visible_post if snapshot else None).run()
+                        visible_posts=snapshot.visible_posts if snapshot else None).run()
             except (OSError, sqlite3.Error):
                 missing.append("ledger")
             if actor is None and results.group == "all":

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import homecare_audio  # noqa: E402
 import homecare_audio_retention  # noqa: E402
 import homecare_sessions  # noqa: E402
 import homecare_store  # noqa: E402
@@ -120,10 +121,31 @@ def copy_error(copy, prev) -> str | None:
         return "homecare_copy_unreadable"
 
 
+def supports_audio_retention(migrations: dict) -> bool:
+    """A rollback to code before the consent and sound tables would abandon the files."""
+    core = {name for _, name, _ in migrations.get("core", ())}
+    return {"0064_audio_consent.sql", "0065_visit_audio.sql"} <= core
+
+
+def audio_rollback_error(prev: str) -> str | None:
+    """Losing later entries and deleting private audio are separate decisions. Never delete it here."""
+    blocked = homecare_audio_retention.legacy_rollback_blocker(DATA)
+    if not blocked:
+        return None
+    try:
+        if supports_audio_retention(target_migrations(prev)):
+            return None
+    except (UpdateError, ValueError, OSError):
+        blocked = "rollback_audio_unverified"
+    if blocked == "rollback_audio_retained":
+        return f"{blocked}: 訪問の録音が残っています。前の版では期限を過ぎても音声を削除できません。管理者が利用者の了承を得て対処してください"
+    return f"{blocked}: 訪問の録音の保管状況か、前の版での削除機能を確認できません。管理者に確認してください"
+
+
 def plan_restore(entry: dict) -> dict:
     """Whether returning to ``entry``'s previous version also needs its home-care copy, why that is
     impossible (``error``), and how much was entered since (``lost``, no names or contents)."""
-    error = _rollback_homecare_error(entry)
+    error = audio_rollback_error(entry["prev_sha"]) or _rollback_homecare_error(entry)
     if error is None:
         return {"needed": False, "error": None, "lost": None}
     if error.startswith(_BLOCKED):
@@ -167,14 +189,30 @@ def restore(entry: dict, replace) -> str:
     copy, path = entry["homecare_backup"], str(_ledger())
     try:
         aside = local_backup.set_aside_homecare(path)
-        record = {"path": aside, "sha256": _file_sha256(aside), "restored_last": local_backup.last_homecare_entry(copy["path"], finished=True)}
+        record = {"path": aside, "sha256": _file_sha256(aside),
+                  "restored_last": local_backup.last_homecare_entry(copy["path"], finished=True)}
         _journal_set_aside(record)
-        replace(copy["path"], copy["sha256"], lambda: None, database=path)
-        try:
-            _carry_access_ends(path, aside)
-        except (sqlite3.Error, OSError, RuntimeError):
-            replace(aside, record["sha256"], lambda: None, database=path)     # never the copy with its old access
-            raise
+        needs_hold = False
+
+        def prepare(staged):
+            # Revocations and the recording hold can add their own audit entries. Both recovery
+            # paths need the exact last one *before* this file can become the live ledger.
+            nonlocal needs_hold
+            needs_hold = _carry_access_ends(staged, aside)
+            last = local_backup.last_homecare_entry(staged, finished=True)
+            if last != record["restored_last"]:
+                record["restored_last"] = last
+                _journal_set_aside(record)
+
+        def before_replace():
+            # The audio folder is shared with the live ledger. Never touch it during staging.
+            if needs_hold:
+                with closing(_static(path)) as db:
+                    db.row_factory = sqlite3.Row
+                    if not homecare_audio.hold_mark(db):
+                        raise OSError("homecare_audio_hold_failed")
+
+        replace(copy["path"], copy["sha256"], before_replace, database=path, prepare_homecare=prepare)
         missing = local_backup.restore_homecare_files(copy["path"])
     except local_backup.MaintenanceError as error:
         raise UpdateError(f"homecare_{error}") from error
@@ -185,12 +223,17 @@ def restore(entry: dict, replace) -> str:
             + (f"。見つからない添付ファイル: {missing}件" if missing else ""))
 
 
-def _carry_access_ends(path, aside) -> None:
-    """Sign-ins, passkeys and devices ended since the update stay ended in the ledger just put back, and so do
+def _carry_access_ends(path, aside) -> bool:
+    """Sign-ins, passkeys and devices ended since the update stay ended in the staged copy, and so do
     recording consents taken back and visits refused; recording is turned off until a person turns it on again."""
     with closing(homecare_store.connect(path, (), migrate=False)) as db, closing(_static(aside)) as newer:
-        homecare_sessions.carry_access_ends(db, newer)
-        homecare_audio_retention.after_rollback(db, newer)
+        # Only the staging file is journaled by the updater. A crash must not leave a private
+        # SQLite journal beside it. The verified backup and live database are still untouched.
+        if db.execute("PRAGMA journal_mode=MEMORY").fetchone()[0] != "memory":
+            raise RuntimeError("homecare_staging_journal")
+        with homecare_store.transaction(db):
+            homecare_sessions.carry_access_ends(db, newer)
+            return homecare_audio_retention.after_rollback(db, newer, staged=True)
 
 
 def _older_program(applying) -> str | None:

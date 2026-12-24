@@ -114,10 +114,10 @@ def carry_withdrawals(db, newer):
     had taken back or declined since, nor lets a refused visit be recorded. Inside the caller's transaction, after
     the staff were carried (homecare_sessions.carry_access_ends), so every actor exists.
 
-    A patient whose consent ``newer`` ended after the version ``db`` holds (even if agreed again since: that new
-    consent is not in ``db``) gets the ending row as a new version. Rows are read by position: ``newer`` may be a
-    plain read-only connection. The patients and visits carried, with the staff member who acted, for the caller to
-    delete their sound."""
+    An existing patient with no history starts at version zero. Keep the first decline or withdrawal since the
+    copy, even if the patient agreed again later. Never import an agreement or replace an existing refusal.
+    Read rows by position because ``newer`` may be a plain read-only connection. Return the patients and visits
+    carried, with the staff member who acted, for the caller to delete their sound."""
     if not db.in_transaction:
         raise RuntimeError("consent write outside transaction")
     ended = newer.execute(
@@ -126,13 +126,16 @@ def carry_withdrawals(db, newer):
     patients = []
     for patient_id, version, explained_on, recipient, recording, revoked_on, actor, created_at in ended:
         current = latest(db, patient_id)
-        if current is None or current["recording"] != "agreed" or version <= current["version"]:
+        held_version = current["version"] if current else 0
+        if version <= held_version or (current is not None and current["recording"] != "agreed"):
+            continue
+        if current is None and db.execute("SELECT 1 FROM patients WHERE patient_id=?", (patient_id,)).fetchone() is None:
             continue
         if db.execute("SELECT 1 FROM staff WHERE staff_id=?", (actor,)).fetchone() is None:
             raise RuntimeError("homecare_consent_actor_missing")  # never leave the consent standing
         db.execute("INSERT INTO audio_consents(patient_id,version,explained_on,recipient,recording,revoked_on,actor,"
                    "created_at) VALUES(?,?,?,?,?,?,?,?)",
-                   (patient_id, current["version"] + 1, explained_on, recipient, recording, revoked_on, actor,
+                   (patient_id, held_version + 1, explained_on, recipient, recording, revoked_on, actor,
                     created_at))
         patients.append((patient_id, actor))
     visits_carried = []

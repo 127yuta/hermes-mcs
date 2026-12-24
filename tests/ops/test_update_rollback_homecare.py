@@ -139,6 +139,46 @@ def test_rollback_refuses_before_it_stops_or_changes_anything(updater, repo, tmp
     assert any("rollback_blocked_homecare_schema" in text for text in notices)
 
 
+@pytest.mark.parametrize("when", ["before", "during", "unreadable"])
+def test_losing_entries_never_allows_abandoning_audio(updater, repo, tmp_path, monkeypatch, when):
+    _prev, head, _applied, _notices = _rollback_env(updater, monkeypatch, repo, core=3, pharmacy=2)
+    _ledger(tmp_path, core=3, pharmacy=2)
+    directory = tmp_path / "data/homecare_audio"
+    source = tmp_path / "elsewhere" if when == "unreadable" else directory
+    source.mkdir()
+    (source / ".ledger-mark").write_text("restored")
+    audio = source / ("b" * 32)
+    if when == "during":
+        patch_lifecycle_lookup(monkeypatch, mcs_update, "quiesce", lambda: audio.write_bytes(b"synthetic"))
+        patch_lifecycle_lookup(monkeypatch, mcs_update, "restart_agents", lambda **kw: [])
+    else:
+        if when == "unreadable":
+            directory.symlink_to(source, target_is_directory=True)
+        audio.write_bytes(b"synthetic")
+        patch_lifecycle_lookup(monkeypatch, mcs_update, "quiesce", lambda: pytest.fail("no quiesce"))
+    assert updater.rollback("rb-1", accept_homecare_loss=True) == 1
+    state = updater.journal_store.load_state(updater.STATE_PATH)
+    reason = "rollback_audio_unverified" if when == "unreadable" else "rollback_audio_retained"
+    assert reason in state["executed"]["rb-1"]["detail"]
+    assert _git(repo, "rev-parse", "HEAD").stdout.strip() == head
+    assert audio.read_bytes() == b"synthetic"
+
+
+def test_automatic_recovery_warns_about_retained_audio_without_blocking_collection(updater, repo, tmp_path, monkeypatch):
+    prev, head, _applied, _notices = _rollback_env(updater, monkeypatch, repo, core=2, pharmacy=1)
+    ledger = _ledger(tmp_path, core=3, pharmacy=2)
+    before = ledger.read_bytes()
+    segment = tmp_path / "data/homecare_audio" / ("c" * 32)
+    segment.parent.mkdir()
+    segment.write_bytes(b"synthetic")
+    patch_lifecycle_lookup(monkeypatch, mcs_update, "_services_reconcile", lambda: None)
+    monkeypatch.setattr(service_management, "retire_to_snapshot", lambda *a, **k: [])
+    notice = updater._rollback_tree({"sha": head, "prev_sha": prev})
+    assert "rollback_audio_retained" in notice and "期限" in notice
+    assert _git(repo, "rev-parse", "HEAD").stdout.strip() == prev
+    assert ledger.read_bytes() == before and segment.read_bytes() == b"synthetic"
+
+
 def test_rollback_goes_on_when_the_ledger_matches_the_target(updater, repo, tmp_path, monkeypatch):
     class Reached(BaseException):
         """Stops the run at the first step after the checks."""

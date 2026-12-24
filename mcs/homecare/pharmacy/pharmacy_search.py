@@ -1,7 +1,9 @@
 """Read displayable pharmacy records for the care-board search, within the supplied patient scope."""
 from functools import partial
-from itertools import groupby
+from itertools import batched, groupby
 import json
+import sqlite3
+import time
 
 import homecare_documents as documents
 import pharmacy_coverages
@@ -108,26 +110,37 @@ def _records(search):
                             status=row["status"])
 
 
+def _report_values(search, rows):
+    # Keep the scoped order, including old reports and drafts. A bad version affects only its own result.
+    for batch in batched(rows, 96):
+        ids = {r["document_id"] for r in batch if r["document_id"] is not None and r["status"] == "confirmed"}
+        read = documents.confirmed_values_reader(search.rows, ids)
+        for row in batch:
+            if time.monotonic() >= search.deadline:
+                raise sqlite3.OperationalError("interrupted")
+            try:
+                if row["document_id"] in ids:
+                    saved = read(row["document_id"], row["patient_id"])
+                else:
+                    saved = json.loads(row["snapshot_json"])
+                if not isinstance(saved, dict):
+                    raise ValueError
+            except (TypeError, ValueError, RecursionError):
+                search.results.problem("reports", "incomplete")
+                continue
+            yield row, saved
+
+
 def _reports(search):
     table = visit_report.report_rows(search.db, search=True)
     off_paper = {f.item for f in visit_report.SCHEMA.fields if f.paper == "none"}
-    for row in search.patient_rows(table, "x.report_id,x.document_id,x.recipient_kind,x.recipient,x.status,x.provided_note,"
-                                   "x.snapshot_json,x.created_at,v.visit_date",
-                                   join="JOIN pharmacy_visit_records r ON r.record_id=x.record_id "
-                                        "AND r.patient_id=x.patient_id "
-                                        "JOIN visits v ON v.visit_id=r.visit_id AND v.patient_id=x.patient_id",
-                                   order="x.created_at DESC,x.report_id DESC,x.document_id DESC"):
-        try:
-            if row["document_id"] is not None and row["status"] == "confirmed":
-                document = documents.row(search.db, row["document_id"])
-                saved = json.loads(documents.latest_row(search.db, document)["values_json"])
-            else:
-                saved = json.loads(row["snapshot_json"])
-            if not isinstance(saved, dict):
-                raise ValueError
-        except (TypeError, ValueError, RecursionError):
-            search.results.problem("reports", "incomplete")
-            continue
+    rows = search.patient_rows(table, "x.report_id,x.document_id,x.recipient_kind,x.recipient,x.status,x.provided_note,"
+                               "x.snapshot_json,x.created_at,v.visit_date",
+                               join="JOIN pharmacy_visit_records r ON r.record_id=x.record_id "
+                                    "AND r.patient_id=x.patient_id "
+                                    "JOIN visits v ON v.visit_id=r.visit_id AND v.patient_id=x.patient_id",
+                               order="x.created_at DESC,x.report_id DESC,x.document_id DESC")
+    for row, saved in _report_values(search, rows):
         if row["document_id"] is None:
             fields = [saved.get(k) for k in reports.REPORT_FIELDS]
             identity = {"report_id": row["report_id"]}

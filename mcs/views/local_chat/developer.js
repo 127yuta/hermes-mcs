@@ -64,6 +64,8 @@ const UNDO_BLOCKED = {
   none: "この更新は、プログラムだけでは元に戻せません。",
   unverified: "元に戻せるかどうかを確認できませんでした。",
   recovery_tool_outdated: "Macの復旧ツールが今の版と違うため、画面からは元に戻せません。",
+  rollback_audio_retained: "訪問の録音が残っています。前の版で期限後に音声を削除できるか、管理者に確認してください。",
+  rollback_audio_unverified: "訪問の録音の保管状況を確認できません。管理者に確認してください。",
 };
 const ROLLBACK = {
   program: "プログラムだけを戻せます。",

@@ -278,8 +278,10 @@ def _plan(db, row, rx, body, uses):
         raise InvalidFields(["line_no"])
     line = lines[number]
     system, drug = line["code_system"] or "", line["drug_code"] or line["drug_name"]
-    if db.execute("SELECT 1 FROM pharmacy_residual_uses WHERE prescription_id=? AND drug_system=? AND drug_key=? "
-                  "AND cancelled_at IS NULL", (rx["prescription_id"], system, drug)).fetchone():
+    # A corrected legacy line gains a code. Its earlier use is still keyed by name until cancelled.
+    if db.execute("SELECT 1 FROM pharmacy_residual_uses WHERE prescription_id=? AND cancelled_at IS NULL "
+                  "AND ((drug_system=? AND drug_key=?) OR (drug_system='' AND drug_key=?))",
+                  (rx["prescription_id"], system, drug, line["drug_name"])).fetchone():
         raise Conflict("residual_duplicate")
     unit = line.get("quantity_unit") or line.get("total_unit")
     if unit and row["unit"] != unit:

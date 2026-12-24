@@ -423,6 +423,36 @@ class SearchReadTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "bad_arguments"):
             page("&registered_at=2.2", route="counts")
 
+    def test_notification_visibility_is_batched_without_mixing_rooms_or_reviving_deleted_posts(self):
+        directory = self.enterContext(TemporaryDirectory())
+        self.server.homecare = Path(directory) / "homecare.db"
+        with closing(kit.connect(self.database)) as original, closing(kit.connect(self.server.homecare)) as db:
+            original.backup(db)
+            with homecare_store.transaction(db):
+                for index in range(320):
+                    pid, mid = ((101, 111), (102, 112), (101, 210), (103, 113), (101, 112))[index % 5]
+                    homecare_notifications.emit_tx(
+                        db, recipients=[self.actor], category="mcs_post", title=f"合成まとめ通知{index}",
+                        entity_type="mcs_message", entity_id=mid, project_id=pid, mcs_message_id=mid,
+                        dedupe_key=f"batch-notice-{index}")
+        reads = []
+        view = local_chat_search.View
+
+        def counted(path):
+            opened = view(path)
+            opened.db.set_trace_callback(lambda sql: reads.append(1) if "messages" in sql.lower() else None)
+            return opened
+
+        with patch.object(local_chat_search, "View", counted):
+            for allowed, count, pairs in ((None, 128, {(101, 111), (102, 112)}), ({101}, 64, {(101, 111)})):
+                self.server.allowed = allowed
+                reads.clear()
+                found = self.read("合成まとめ通知", "group=notifications&limit=100")
+                self.assertEqual(found["groups"][0]["count"], count)
+                self.assertEqual(len(found["items"]), min(count, 100))
+                self.assertEqual({(item["project_id"], item["message_id"]) for item in found["items"]}, pairs)
+                self.assertLessEqual(len(reads), 6)
+
     def test_read_reply_and_edit_previews_follow_the_archived_source(self):
         with closing(kit.connect(self.database)) as db:
             root = homecare_messages.create(db, {"body": "架空の連絡先頭"}, actor=self.actor)["message_id"]
@@ -737,7 +767,8 @@ class SearchReadTest(unittest.TestCase):
         legacy = self.read(headers=[], query="q=" + quote("見本の投稿"))
         self.assertEqual([row["source"] for row in legacy["items"]], ["chat", "chat"])
         self.server.snapshot = None
-        result = self.read()
+        with patch.object(local_chat_search, "View", side_effect=AssertionError("no snapshot to open")):
+            result = self.read()
         self.assertEqual(result["missing"], ["snapshot"])
         self.assertIn("見本の返信", str(result))
         self.assertNotIn("左見本通知", str(result))

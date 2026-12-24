@@ -1045,7 +1045,9 @@ async function changeVisit(visit, button, status, reload) {
     return;
   }
   const {box, collect, clearSlots, feedback} = moveEditor(visit);
-  const actor = hc.actor, current = () => button.isConnected && actor === hc.actor;
+  const actor = hc.actor, turn = hc.view, inScope = careScopeGuard();
+  const onDay = () => hc.view === turn && inScope();
+  const current = () => button.isConnected && onDay();
   button.disabled = true;
   let locked = false;
   try {
@@ -1071,12 +1073,13 @@ async function changeVisit(visit, button, status, reload) {
           row.status === "planned" && sameMove(row, values) && row.version === visit.version + 1 &&
           (row.time_confirmed === confirmed || row.time_confirmed === Number(confirmed)));
       } catch (error) {
-        if (error.code !== "visit_warnings_changed") throw error;
+        if (error.code !== "visit_warnings_changed" || !current()) throw error;
         feedback.replaceChildren(el("span", HC_ERRORS.visit_warnings_changed, "state-note"));
         continue;
       }
       locked = true;
-      if (!current()) return;
+      // A staff switch replaces the button. The submitted change still affects the entire day and week.
+      if (!onDay()) return;
       const note = warningText(response.record, response.warnings || []);
       showNotice(note || `訪問予定を変更しました。${moveSummary(values)}`, note ? "warn" : "done",
         savedScheduleAction(response.record));
@@ -1084,9 +1087,14 @@ async function changeVisit(visit, button, status, reload) {
       return;
     }
   } catch (error) {
-    if (!current()) return;
+    if (!onDay()) return;
     locked = error.code === "outcome_unknown" || error.code === "version_conflict";
-    status.textContent = error.code === "version_conflict" ? "確認中に予定が変わった可能性があります。変更は保存していません。最新の予定を読み直してください。" : error.message;
+    const message = error.code === "version_conflict" ? "確認中に予定が変わった可能性があります。変更は保存していません。最新の予定を読み直してください。" : error.message;
+    if (!button.isConnected) {
+      showNotice(message, "warn", {label: "予定を読み直す", current: onDay, run: reload});
+      return;
+    }
+    status.textContent = message;
     if (locked) status.append(el("button", "予定を読み直す", "text-button", {type: "button", onclick: reload}));
   } finally {
     clearSlots();

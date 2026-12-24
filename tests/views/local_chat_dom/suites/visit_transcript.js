@@ -366,7 +366,37 @@ async function checkOnlyTheLatestPointerDraws() {
   }
 }
 
+async function checkTranscriptLeavesWithVisit() {
+  const saved = keep(), reads = [];
+  try {
+    sandbox.AbortController = AbortController;
+    let finish;
+    sandbox.api = (path, query, options) => {
+      reads.push({path, signal: options?.signal});
+      return new Promise(resolve => {finish = resolve;});
+    };
+    const {box} = run("visitTranscript")(VISIT, PATIENT);
+    document.body.append(box);
+    const listed = () => [...run("transcriptBoxes")].some(item => item.box === box);
+    assert.ok(listed());
+    // The visit run borrows a connected block. Moving it must not cancel the original read.
+    box.remove();
+    document.body.append(box);
+    run("audioRecheck()");
+    assert.ok(listed());
+    assert.ok(!reads[0].signal?.aborted);
+    box.remove();
+    run("audioRecheck()");
+    assert.equal(listed(), false);
+    assert.equal(reads[0].signal.aborted, true);
+    finish({recordings: [recording()]});
+    await settle();
+    assert.deepEqual(reads.map(r => r.path), ["hc/transcript"], "no statement request after leaving");
+  } finally {restore(saved);}
+}
+
 module.exports = [
+  collected("V6-6 checkTranscriptLeavesWithVisit", checkTranscriptLeavesWithVisit),
   collected("V6-1 checkStatesSayWhatIsKnown", checkStatesSayWhatIsKnown),
   collected("V6-2 checkStatementsArePagedAndMarked", checkStatementsArePagedAndMarked),
   collected("V6-3 checkOneStatementIsHeardAndStops", checkOneStatementIsHeardAndStops),

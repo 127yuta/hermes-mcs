@@ -21,7 +21,8 @@ const routeError = code => Object.assign(new Error("合成の失敗"), {code, fi
 async function withRouteScreen(answer, body) {
   const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home}, hiddenBefore = document.hidden;
   const saved = {hcPost: sandbox.hcPost, visitDrawing: sandbox.visitDrawing, visitPlaceEditor: sandbox.visitPlaceEditor,
-    reviewAction: sandbox.reviewAction, setScreen: sandbox.setScreen}, focused = document.activeElement;
+    reviewAction: sandbox.reviewAction, setScreen: sandbox.setScreen, readPatientRows: sandbox.readPatientRows,
+    changeScheduleDay: sandbox.changeScheduleDay}, focused = document.activeElement;
   const requests = [], editors = [];
   try {
     Element.prototype.reportValidity = () => true;
@@ -44,6 +45,7 @@ async function withRouteScreen(answer, body) {
     delete Element.prototype.reportValidity;
     document.hidden = hiddenBefore;
     Object.assign(home, before);
+    if (!Object.hasOwn(before, "dayStaff")) delete home.dayStaff;
     for (const [key, value] of Object.entries(saved)) sandbox[key] = value;
     document.activeElement = focused;
   }
@@ -433,10 +435,119 @@ async function checkRouteSelection() {
     button(list.box, "新規をすべて選ぶ").onclick();
     assert.deepEqual([...list.selection().patient_ids], [1, 3]);
     assert.deepEqual([...list.selection().unassigned_ids], []);
+    const changed = run("routeCandidatesList")({...data, items: [fresh(3), fresh(2), fresh(1)]}, () => {}, null, () => {});
+    changed.restore(list.choices(), 2);
+    assert.deepEqual([...changed.selection().patient_ids], [3, 1]);
+    assert.equal(changed.box.querySelectorAll("input")[1].disabled, true);
     list.prioritize(0, 2);
     assert.equal(checks[1].disabled, false);
     assert.equal(checks[1].checked, false);
     assert.equal(run("routeCandidatesList")({...data, items: [], unassigned: []}, () => {}).review, null);
+  });
+}
+
+async function checkRouteCriteria() {
+  let finish, fail = false;
+  const answer = (op, params, turn) => {
+    if (op === "route.map") return routeMap();
+    if (op === "route.candidates") {
+      if (fail) throw routeError("route_busy");
+      return {...routeCandidates(params), staff_id: params.staff};
+    }
+    if (op === "route.suggest") return turn === 1 ? new Promise(resolve => {finish = resolve;}) : routePlan();
+    throw new Error(op);
+  };
+  await withRouteScreen(answer, async view => {
+    const {home, panel, sent, run} = view;
+    home.staff.push({staff_id: 3, name: "合成 代行", qualifications: ["pharmacy.pharmacist"], active: true});
+    sandbox.readPatientRows = async () => [{patient_id: 51, name: "合成 訪問", status: "active"}];
+    const {form, propose} = await openRouteDraft(view);
+    const criteria = panel.querySelector(".suggest-criteria"), person = criteria.querySelector("select");
+    const buffer = criteria.querySelectorAll("input").filter(i => i.type === "number").at(-1);
+    const activity = form.querySelector(".suggest-activity"), urgent = form.querySelector(".suggest-urgent");
+    for (const section of [activity, urgent]) {
+      section.open = true;
+      await section.ontoggle();
+      const pick = section.querySelectorAll("select").at(-1);
+      pick.value = "51"; pick.onchange();
+      const minutes = section.querySelectorAll("input").find(i => i.type === "number");
+      minutes.valueAsNumber = 35; minutes.checkValidity = () => true;
+    }
+    activity.querySelector("select").value = "pharmacy.task.collection";
+    const time = activity.querySelectorAll("input").find(i => i.type === "time");
+    time.value = "14:15"; time.oninput(); time.checkValidity = () => true;
+    activity.querySelectorAll("input").find(i => i.type === "checkbox").checked = true;
+    button(activity, "案に追加").onclick();
+    activity.querySelectorAll("select").at(-1).value = ""; // The browser selects the placeholder on reset.
+    form.querySelector('[name="break_start"]').value = "12:10";
+    form.querySelector('[name="break_end"]').value = "13:10";
+    const planned = propose();
+    assert.equal(sent("route.suggest").length, 1);
+    const before = sent("route.suggest")[0];
+    assert.equal(before.activities[0].time_confirmed, true);
+    assert.equal(before.urgent_patient_id, 51);
+    buffer.value = "10"; buffer.valueAsNumber = 10;
+    criteria.oninput();
+    fail = true;
+    await criteria.onchange();
+    finish(routePlan());
+    await planned;
+    assert.equal(panel.querySelector(".route-order-box"), null, "a late answer cannot restore the old proposal");
+    assert.match(content(panel.querySelector(".suggest-activities") || new Element("div")), /14:15.*連絡済み/);
+    await propose();
+    assert.equal(sent("route.suggest").length, 1, "a failed lookup must not submit stale conditions");
+    fail = false;
+    await criteria.onsubmit({preventDefault() {}});
+    await panel.querySelector(".suggest-form").onsubmit({preventDefault() {}});
+    assert.deepEqual(sent("route.suggest")[1], {...before, buffer: 10});
+    let discard = false, asked = 0;
+    sandbox.reviewAction = async () => {asked++; return discard;};
+    const switchStaff = async () => {person.value = "3"; criteria.oninput(); await criteria.onchange();};
+    await switchStaff();
+    assert.equal(asked, 1); assert.equal(person.value, "2");
+    assert.match(content(panel.querySelector(".suggest-activities")), /14:15/);
+    assert.equal(panel.querySelector(".suggest-urgent").querySelector("select").value, "51");
+    discard = true;
+    await switchStaff();
+    assert.equal(asked, 2);
+    assert.equal(panel.querySelector(".suggest-activities").children.length, 0);
+    assert.equal(panel.querySelector(".suggest-urgent").querySelector("select").value, "");
+    assert.equal(run("editingControls")(panel).length, 0);
+  });
+}
+
+async function checkRouteSavedStaff() {
+  let finish;
+  const change = {visit_id: 21, patient_id: 21, name: "合成 訪問", kind: "pharmacy.home_visit", before: "10:30", after: "10:00", assigned: true};
+  await withRouteScreen((op, params) => {
+    if (op === "route.map") return routeMap();
+    if (op === "route.candidates") return {...routeCandidates(params), staff_id: params.staff};
+    if (op === "route.suggest") return routePlan({date: params.date, staff_id: params.staff, can_apply: true, review: "digest", changes: [change]});
+    if (op === "route.apply") return new Promise(resolve => {finish = resolve;});
+    throw new Error(op);
+  }, async view => {
+    const {home, panel, find, sent} = view;
+    home.staff.push({staff_id: 3, name: "合成 代行", qualifications: ["pharmacy.pharmacist"], active: true});
+    home.dayStaff = {actor: 2, key: 2};
+    const returned = [];
+    sandbox.changeScheduleDay = value => {returned.push([typeof value === "function" ? value() : value, home.dayStaff.key]);};
+    sandbox.reviewAction = async () => true;
+    await openRouteDraft(view);
+    const criteria = panel.querySelector(".suggest-criteria"), day = criteria.querySelector("input");
+    criteria.querySelector("select").value = "3";
+    day.value = "2099-04-03";
+    criteria.oninput(); await criteria.onchange();
+    await panel.querySelector(".suggest-form").onsubmit({preventDefault() {}});
+    const pending = find("変更を確認して反映").onclick();
+    await settle();
+    assert.equal(sent("route.apply")[0].staff, 3);
+    assert.ok(criteria.inert);
+    day.value = "2099-04-04";
+    criteria.oninput(); await criteria.onchange();
+    finish({ok: true, count: 1, batch_id: 3});
+    await pending;
+    assert.deepEqual(returned, [["2099-04-03", 3]]);
+    assert.equal(view.run("editingControls")(panel).length, 0);
   });
 }
 
@@ -1022,6 +1133,8 @@ module.exports = [
   collected("route positions and undo", checkRoutePositions),
   whenPharmacy(collected("discarded route reads", checkRouteReadCancellation)),
   whenPharmacy(collected("route candidate selection", checkRouteSelection)),
+  whenPharmacy(collected("route criteria and unsaved stops", checkRouteCriteria)),
+  whenPharmacy(collected("route saved staff and date", checkRouteSavedStaff)),
   whenPharmacy(collected("route draft failures", checkRouteDraftFailures)),
   whenPharmacy(collected("route draft apply", checkRouteDraftApply)),
   collected("visit map view", checkVisitMapView),
