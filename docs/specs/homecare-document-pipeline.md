@@ -2,7 +2,7 @@
 
 この文書は在宅台帳の文書について、**下書きの保存**と**生成の流れ**の正本である。実装の正本は `mcs/homecare/core/homecare_documents.py`（下書きの保存）と `mcs/homecare/core/homecare_document_pipeline.py`（生成の流れ）で、ここに書く規則はコードが機械的に強制する。種別・項目の契約（A02、`homecare-document-contract.md`）と、用途の検証・根拠の固定（B01、`homecare-document-context.md`）を前提にする。
 
-保存と生成を呼ぶ経路は `homecare-document-lifecycle.md` の「API の経路」に挙げる。文書を開く経路と、下書きを起こす作り手は職種のモジュールが足し（最初は薬局の報告書の移行、C01）、画面は共通エディター（C02）が足す。どれもまだ無いので、実際の環境では文書はできない。
+保存と生成を呼ぶ経路は `homecare-document-lifecycle.md` の「API の経路」に挙げる。画面は共通エディター（C02、`mcs/views/local_chat/document_editor.js`）で、保存では変えた項目だけを送る。文書を開く経路と、下書きを起こす作り手は職種のモジュールが足す（最初は薬局の報告書の移行、C01）。これらがまだ無いので、実際の環境では文書はできない。
 
 ## 保存するものと保存しないもの
 
@@ -69,7 +69,7 @@
 | `sources` | — | この種別が固定してよい根拠の読み手（B01 の `EvidenceReader`）の並び |
 | `collect(db, reading)` | 読取りスナップショットの中 | 台帳を読み、使った行を `reading.pin(source, row_id, items=…, text=…)` で固定して、材料を返す。材料は台帳の接続を持たない値にする |
 | `compose(materials, items)` | transaction の外 | 材料から `rule` の項目の値を作る。台帳には触れない |
-| `candidates(materials, items)`（任意） | transaction の外 | `manual`・`llm_candidate` の項目の候補を返す。職種はここから推論を呼ぶ。B02 の時点で実装する職種は無い |
+| `candidates(materials, items)`（任意） | transaction の外 | `manual`・`llm_candidate` の項目の候補を返す。推論を使う場合は下記の `ask` を受け取る |
 | `header(db, request)`（任意） | 見出しを作るとき（読取りと確定） | 種別だけが見出しに足す表示名を返す。JSON にできる値で、同じ台帳からは同じ値を返す。見出しの `drafter` に入り、確定のときに固定される（`homecare-document-lifecycle.md`） |
 
 `reading` は用途（`request`）と、この文書が持てる項目（`items`）を持つ。`pin` に `items` を渡すと、その行が項目の根拠として残り、画面が欄から元の記録を開けるようになる。`text` に行の文面を渡すと、その項目の候補を検査する原文になる（`homecare-document-checks.md`）。原文は台帳に保存しない。
@@ -81,10 +81,20 @@
 生成は3段に分かれ、台帳の書込みロックを持ったまま職種の計算や推論を待たない。
 
 1. 開始（`begin`）: 読取りスナップショットの中で、用途を検証し（B01 の `open_session`）、作り手の `collect` が根拠を固定する。続く短い transaction で、生成の束縛を `document_sessions` に `running` として保存する。読取りの後に文書の版が進んでいれば、束縛を保存せずに拒む。
-2. 生成: transaction の外で `compose` を呼ぶ。`candidates` があれば続けて呼ぶ。
+2. 生成: transaction の外で `compose` を呼ぶ。候補を依頼したときだけ、続けて `candidates` を呼ぶ。
 3. 終了（`finish`）: 短い transaction で束縛を点検し（B01 の `inspect_session`）、保たれていれば `rule` の値を下書きへ入れ、束縛を閉じて下書きに写す。項目が挙げた検査（`Field.checks`）は、commit の後に transaction の外で掛ける。
 
-`generate` はこの3段を続けて行う。`begin` と `finish` を分けて呼べば、生成の部分を別の場所で動かせる。
+`generate` はこの3段を続けて行う。既定の `suggest=False` では規則の値だけを入れ、候補の関数を呼ばない。`document.generate` は常にこの動きになる。
+
+### 候補を別に依頼する（#1428）
+
+`document.suggest` は要求の中で `begin` を済ませ、照会番号を返す。推論の依頼を扱うスレッドが別の接続を開き、生成と終了を行う。候補を作る職種はまだない。
+
+職種は作り手の `candidate_purpose` に自分のモジュールで宣言した用途を指定する。
+`candidates(materials, items, *, ask)` は宣言した項目を `ask` に渡す。1回だけ呼べて、推論を使えなければ `CandidateUnavailable` が出る。候補の検査、保留、除外は下記と同じで、候補の値は保存しない。
+
+通常の生成では途中で人が保存した項目を残す。候補の依頼では途中の保存で文書の版が進むと、古い入力から作った結果を丸ごと捨て、束縛を `stale` にする（`version_conflict`）。確定や取り下げ、訂正、根拠や職員の変更には下表の規則を使う。
+取消しは実行中の束縛を `cancelled` にする。スレッドを開始できない場合や予期しない例外では `failed` にする。例外の本文は返さない。
 
 ### 拒否とそのとき残るもの
 
@@ -153,6 +163,6 @@
 
 ## 非目標
 
-- 確定・訂正・出力・提供（B04、`homecare-document-lifecycle.md`）、候補の検査の規則（B03、`homecare-document-checks.md`）、文書を開く経路と画面（C 系列）。
+- 確定・訂正・出力・提供（B04、`homecare-document-lifecycle.md`）、候補の検査の規則（B03、`homecare-document-checks.md`）、文書を開く経路（C 系列）。
 - 推論の入口（`homecare-local-inference.md` の「入口と枠」）。`candidates` は職種が推論を呼ぶ場所を決めるだけで、渡す項目の宣言・枠・回数の上限・使ったモデルの記録は入口の側が持つ。
 - 施設・患者本人を提供先にする文書。提供先は関係事業所に限る。

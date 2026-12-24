@@ -335,24 +335,33 @@ def binding_problems(db, registry, row, *, actor=None, allowed=None, today=None,
     actor は確かめる職員。渡さなければ、下書きを作った職員が退職していても問題にしない。
     values は見せている値（下書きか確定版）。作り手が読んだ人の選択と違えば selection_changed とする。
     作り手が無い（モジュールが無効）ときは根拠を読めないので、照合せずに drafter_unavailable とする。"""
+    return _binding_review(db, registry, row, actor=actor, allowed=allowed, today=today,
+                           values=values, observations=observations)[0]
+
+
+def _binding_review(db, registry, row, *, actor=None, allowed=None, today=None, values=None, observations=None):
     if row["binding_json"] is None:
-        return []
+        return [], []
     try:
         session, _evidence = load_binding(row["binding_json"])
+    except ContextError as problem:
+        return [problem.code], None
+    try:
         choices = binding_choices(row["binding_json"])
     except ContextError as problem:
-        return [problem.code]
+        return [problem.code], changed_evidence(db, registry, row, allowed=allowed)
     drafter = registry.document_drafters.get(row["kind"])
     if drafter is None:
-        return ["drafter_unavailable"]
+        return ["drafter_unavailable"], None
+    changed = []
     probe = dataclasses.replace(session, closed_at=0.0, expires_at=math.inf,
                                 actor_staff_id=session.actor_staff_id if actor is None else actor)
     problems = [code for code in context.inspect_session(db, probe, drafter.sources, allowed=allowed, today=today,
-                                                         observations=observations)
+                                                         observations=observations, changed=changed)
                 if actor is not None or code != "unknown_actor"]
     if values is not None and any(choice_digest(values.get(item)) != chosen for item, chosen in choices.items()):
         problems.append("selection_changed")
-    return problems
+    return problems, sorted(changed)
 
 
 def changed_evidence(db, registry, row, *, allowed=None):
@@ -369,16 +378,8 @@ def changed_evidence(db, registry, row, *, allowed=None):
         session, _evidence = load_binding(row["binding_json"])
     except ContextError:
         return None
-    known = {source.code: source for source in drafter.sources}
-    changed = []
-    for pin in session.pins:
-        try:
-            state = context.revalidate_pin(db, known[pin.source], pin, allowed=allowed)
-        except (KeyError, ContextError):
-            state = context.PIN_CORRECTED
-        if state != context.PIN_UNCHANGED:
-            changed.append([pin.source, pin.row_id])
-    return sorted(changed)
+    return sorted([pin.source, pin.row_id] for pin, _, state, _error in context.observe_pins(
+        db, session, drafter.sources, allowed=allowed) if state != context.PIN_UNCHANGED)
 
 
 def _summary(row, generated):
@@ -451,13 +452,14 @@ def version(db, registry, document_id, confirmed_version=None, *, allowed=None, 
     shown = _as_confirmed(held, found)
     schema = registry.document_contract.schema(shown["kind"], shown["schema_version"])
     values = json.loads(found["values_json"])
-    problems = binding_problems(db, registry, shown, allowed=allowed, today=today, values=values,
-                                observations=observations)
+    problems, changed = _binding_review(db, registry, shown, allowed=allowed, today=today, values=values,
+                                         observations=observations)
+    items = allowed_items(schema, request_of(shown).recipient)
     return {**_summary(shown, shown["binding_json"] is not None), **_confirmation(found),
             "current": found["confirmed_version"] == held["confirmed_version"],
-            "items": list(allowed_items(schema, request_of(shown).recipient)), "values": values,
+            "items": list(items), "form": schema.form(items), "values": values,
             "header": json.loads(found["header_json"]), "evidence": _evidence(shown, problems), "problems": problems,
-            "changed": changed_evidence(db, registry, shown, allowed=allowed)}
+            "changed": changed}
 
 
 def versions(db, document_id, *, allowed=None):
@@ -486,12 +488,13 @@ def get(db, registry, document_id, *, allowed=None, today=None, observations=Non
         digest = (None if held["status"] == "discarded"
                   else content_digest(held, values, shown_header, held["binding_json"]))
     schema = registry.document_contract.schema(shown["kind"], shown["schema_version"])
-    problems = binding_problems(db, registry, shown, allowed=allowed, today=today, values=values,
-                                observations=observations)
+    problems, changed = _binding_review(db, registry, shown, allowed=allowed, today=today, values=values,
+                                         observations=observations)
     items = allowed_items(schema, request_of(shown).recipient)
-    return {**_summary(shown, shown["binding_json"] is not None), "items": list(items), "values": values,
+    return {**_summary(shown, shown["binding_json"] is not None), "items": list(items), "form": schema.form(items),
+            "values": values,
             "missing": missing_items(held, schema, items, values), "evidence": _evidence(shown, problems),
-            "problems": problems, "changed": changed_evidence(db, registry, shown, allowed=allowed),
+            "problems": problems, "changed": changed,
             "header": shown_header, "digest": digest,
             "confirmed": None if latest is None else _confirmation(latest),
             "correction_reason": held["correction_reason"]}

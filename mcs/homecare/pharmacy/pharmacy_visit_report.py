@@ -2,12 +2,12 @@
 
 確定した訪問記録・その訪問の処方・保険の別から、医師あてとケアマネジャーあての報告書の値を規則だけで起こす。推論は使わない。
 保存・生成・確定・訂正・提供の記録は文書基盤（homecare_documents・homecare_document_pipeline・
-homecare_document_lifecycle）がそのまま行う。旧い様式の報告（pharmacy_reports）には触れない。
+homecare_document_lifecycle）がそのまま行う。旧い様式の報告（pharmacy_reports）は読取りだけで扱う。
 規則の正本は docs/specs/pharmacy-visit-report.md。
 """
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import homecare_records as records
 import homecare_settings
@@ -22,6 +22,7 @@ from homecare_document_context import ContextError, EvidenceReader, EvidenceSour
 from homecare_document_contract import Confirmation, Field, Schema
 from homecare_document_pipeline import Drafter
 from homecare_store import Conflict
+from snapshot_access import table_exists
 
 KIND = "pharmacy.visit_report"
 NO_LEFTOVER = "残薬なし"
@@ -110,12 +111,15 @@ VISIT_RECORD = EvidenceSource("pharmacy.visit_record", "pharmacy_visit_records",
 COVERAGE = EvidenceSource("pharmacy.coverage", "pharmacy_patient_coverages", "coverage_id", "patient_id")
 
 # 訪問記録の欄のうち、報告書へそのまま写すもの（書面の並び）。上限は記録の列の上限。
-RECORD_ITEMS = ("consultation", "leftover", "adherence", "storage", "support", "condition_change", "concurrent",
-                "guidance", "patient_specific", "interactions", "points")
+RECORD_ITEMS = ("consultation", "leftover", "leftover_adjustment", "adherence", "storage", "support",
+                "condition_change", "adverse_event", "concurrent", "guidance", "contact_physician", "contact_team",
+                "patient_specific", "interactions", "points")
 _LIMITS = records_reports.TEXT_LIMITS
 
 
 def _record_field(item):
+    if item in records_reports.RECORD_CHOICES:
+        return Field(item, "choice", choices=tuple(records_reports.RECORD_CHOICES[item].values()))
     limit = _LIMITS[item] + (len(NO_LEFTOVER) + 1 if item == "leftover" else 0)
     return Field(item, "multiline", required=item == "patient_specific", max_length=limit)
 
@@ -133,15 +137,17 @@ FIELDS = (Field("title", "text", max_length=100), Field("visit_date", "date"), F
 # ケアマネジャーあても医師あてと同じ内容にする（所有者の決定 2026-12-24）。宛先で違うのは、後で足す先頭の連絡の欄だけ。
 PHYSICIAN_ITEMS = tuple(f.item for f in FIELDS)
 CAREMANAGER_ITEMS = PHYSICIAN_ITEMS
-SCHEMA = Schema(KIND, 1, "rule", FIELDS, confirmation=Confirmation("pharmacy.pharmacist"), subjects=("encounter",),
-                audiences={"physician": PHYSICIAN_ITEMS, "caremanager": CAREMANAGER_ITEMS})
-
 LABELS = {"title": "題", "visit_date": "訪問日", "insurance": "保険の別", "consultation": "主訴・相談",
           "prescription_changes": "処方の変更", "prescription_list": "処方の内容", "prescription_excluded": "載せない処方",
           "purposes": "訪問の目的", "purpose_note": "目的の補足", "request_on": "依頼の日", "request_note": "依頼の内容",
           "leftover": "残薬の状況", "adherence": "服用の状況", "storage": "保管の状況", "support": "服薬支援の措置",
           "condition_change": "体調の変化", "concurrent": "併用薬・併診", "guidance": "指導の内容",
+          **{k: records_reports.LABELS[k] for k in (*records_reports.CONTACT_FIELDS, *records_reports.RECORD_CHOICES)},
           "patient_specific": "患者個別の確認結果", "interactions": "重複・相互作用の確認", "points": "今後の留意点"}
+
+SCHEMA = Schema(KIND, 1, "rule", tuple(replace(f, label=LABELS[f.item]) for f in FIELDS),
+                confirmation=Confirmation("pharmacy.pharmacist"), subjects=("encounter",),
+                audiences={"physician": PHYSICIAN_ITEMS, "caremanager": CAREMANAGER_ITEMS})
 
 
 def _allowed(reading, items):
@@ -385,13 +391,14 @@ def _insurance(coverage):
 
 
 def compose(materials, items):
-    """rule の値。未記入の欄は値を返さず、書面では空として扱う（「なし」とは書かない）。"""
+    """選択欄は未記入を含めて表示名に置き換え、自由記述の空欄は空のままにする。"""
     record = materials["record"]
     coverage = materials["coverage"]
     values = {"title": TITLES[None if coverage is None else coverage["kind"]], "visit_date": materials["visit_date"],
               "insurance": _insurance(coverage)}
     for item in RECORD_ITEMS:
-        values[item] = record[item] or ""
+        options = records_reports.RECORD_CHOICES.get(item)
+        values[item] = options[record[item]] if options else record[item] or ""
     if record["leftover_none"]:
         values["leftover"] = "　".join(filter(None, (NO_LEFTOVER, values["leftover"])))
     values.update(materials["prescriptions"])
@@ -423,3 +430,36 @@ def header(db, request):
 
 DRAFTER = Drafter(sources=(VISIT_DAY, VISIT_RECORD, COVERAGE, PRESCRIPTION, VISIT_PURPOSE), collect=collect,
                   compose=compose, header=header)
+
+
+def report_rows(db, *, search=False):
+    """統計・検索・出力の確認で共有する、訪問記録にひも付く新旧の報告（1通1行）の副問合せ。"""
+    # 統計や一覧のために報告の本文を取り出さない。
+    old_text = ",snapshot_json,provided_note" if search else ""
+    old = f"""
+        SELECT record_id,patient_id,report_id,NULL AS document_id,recipient_kind,recipient,
+               NULL AS organization_id,NULL AS contact_id,status,provided_on,created_at,
+               version,0 AS confirmed_version,NULL AS digest {old_text}
+        FROM pharmacy_reports"""
+    if not table_exists(db, "documents"):
+        return f"({old})"
+    # 確定版の本文は、患者の範囲を絞った後に文書基盤で digest を確かめてから読む。
+    new_text = ",d.draft_json,''" if search else ""
+    return f"""({old}
+        UNION ALL
+        SELECT r.record_id,d.patient_id,NULL,d.document_id,d.recipient_relation,
+               CASE WHEN d.status='confirmed' AND json_valid(c.header_json) THEN
+                 trim(json_extract(c.header_json,'$.recipient.organization') || ' ' ||
+                      COALESCE(json_extract(c.header_json,'$.recipient.contact'),''))
+               ELSE trim(o.name || ' ' || COALESCE(t.name,'')) END,
+               d.recipient_organization_id,d.recipient_contact_id,d.status,
+               (SELECT MIN(p.provided_on) FROM document_provisions p
+                WHERE p.document_id=d.document_id AND p.confirmed_version=d.confirmed_version
+                AND p.reverses IS NULL AND NOT EXISTS
+                    (SELECT 1 FROM document_provisions a WHERE a.reverses=p.provision_id)),
+               d.created_at,d.version,d.confirmed_version,c.digest {new_text}
+        FROM documents d JOIN pharmacy_visit_records r ON r.visit_id=d.visit_id AND r.patient_id=d.patient_id
+        LEFT JOIN document_versions c ON c.document_id=d.document_id AND c.confirmed_version=d.confirmed_version
+        LEFT JOIN organizations o ON o.organization_id=d.recipient_organization_id
+        LEFT JOIN organization_contacts t ON t.contact_id=d.recipient_contact_id AND t.organization_id=o.organization_id
+        WHERE d.kind='{KIND}' AND d.status<>'discarded')"""

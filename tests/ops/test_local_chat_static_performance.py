@@ -26,7 +26,9 @@ def test_manual_static_bundles_keep_capability_and_no_store():
         plain, kind, _ = chat.local_chat_assets.content(route, True, [])
         assert status == 200 and mime == kind and gzip.decompress(body) == plain
         # _send defaults to no-store unless a route explicitly overrides it.
-        assert dict(headers) == {"Vary": "Accept-Encoding", "Content-Encoding": "gzip"}
+        # The page itself also lets the care board ask for the microphone (visit recording, #1421).
+        page = {"Permissions-Policy": "microphone=(self)"} if not route else {}
+        assert dict(headers) == {"Vary": "Accept-Encoding", "Content-Encoding": "gzip", **page}
     for route in ("app.js", "style.css"):
         status, body, _, headers = _get("/synthetic/" + route)
         assert status == 200 and body == (chat.ASSETS / route).read_bytes() and headers == ()

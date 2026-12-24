@@ -557,7 +557,8 @@ def test_evidence_corrected_after_the_confirmation_shows_without_changing_the_ve
     first = confirm(db, actor, ready(db, actor, document_id))
     correct_visit(db, actor, visit)
     read = get(db, document_id)
-    assert read == first | {"problems": ["visit_changed", "evidence_corrected"]}
+    assert read == first | {"problems": ["visit_changed", "evidence_corrected"],
+                            "changed": [["core.visit", visit["visit_id"]]]}
     assert documents.version(db, REGISTRY, document_id)["problems"] == ["visit_changed", "evidence_corrected"]
     correcting = start(db, actor, read)
     assert correcting["problems"] == ["visit_changed", "evidence_corrected"]
