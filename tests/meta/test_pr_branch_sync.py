@@ -16,6 +16,7 @@ REPO = "127yuta/hermes-mcs"
 MAIN = "m" * 40
 OLD = "a" * 40
 NEW = "n" * 40
+CAREBOARD = f"repos/{REPO}/actions/workflows/careboard-check.yml"
 
 
 def _pr(number=7, head_repo=REPO, auto_merge=None, *, priority=True, draft=False):
@@ -35,6 +36,7 @@ class FakeGitHub:
         self.comments = [dict(c) for c in comments]
         self.head_after = head_after
         self.workflow_runs = workflow_runs
+        self.reads = []
         self.writes = []
 
     def __call__(self, *args):
@@ -42,6 +44,8 @@ class FakeGitHub:
         path = args[2] if args[0] == "-X" else args[0]
         if method != "GET":
             self.writes.append((method, path, args[3:] if args[0] == "-X" else args[1:]))
+        else:
+            self.reads.append(path)
         if path == f"repos/{REPO}/branches/main":
             return {"commit": {"sha": MAIN}}
         if path.startswith(f"repos/{REPO}/pulls?state=open"):
@@ -57,7 +61,8 @@ class FakeGitHub:
         if path.endswith("/cancel"):
             return {}
         if path.startswith(f"repos/{REPO}/pulls/"):
-            pr = dict(self.prs[0])
+            number = int(path.rsplit("/", 1)[1])
+            pr = dict(next(item for item in self.prs if item["number"] == number))
             pr["head"] = dict(pr["head"], sha=self.head_after)
             return pr
         if path.startswith(f"repos/{REPO}/commits/"):
@@ -81,7 +86,9 @@ def test_main_sync_uses_at_most_two_ready_opted_in_prs():
     assert _run(fake) == 0
     assert [path for method, path, _ in fake.writes if method == "PUT"] == [
         f"repos/{REPO}/pulls/10/update-branch", f"repos/{REPO}/pulls/11/update-branch"]
-    assert len([path for _, path, _ in fake.writes if "/dispatches" in path]) == 4
+    assert len([path for _, path, _ in fake.writes if "/dispatches" in path and not path.startswith(CAREBOARD)]) == 4
+    assert [args for _, path, args in fake.writes if path == f"{CAREBOARD}/dispatches"] == [
+        ("-f", f"ref=feature-{number}", "-f", f"inputs[pr_number]={number}") for number in (10, 11)]
 
 
 def test_main_sync_without_priority_does_not_write_or_start_ci():
@@ -176,11 +183,14 @@ def test_behind_pr_is_merged_with_its_head_pinned_and_ci_dispatched():
     methods = [(m, p) for m, p, _ in fake.writes]
     assert methods == [("PUT", f"repos/{REPO}/pulls/7/update-branch"),
                        ("POST", f"repos/{REPO}/actions/workflows/ci.yml/dispatches"),
-                       ("POST", f"repos/{REPO}/actions/workflows/release-notes.yml/dispatches")]
+                       ("POST", f"repos/{REPO}/actions/workflows/release-notes.yml/dispatches"),
+                       ("POST", f"{CAREBOARD}/dispatches")]
     assert fake.writes[0][2] == ("-f", f"expected_head_sha={OLD}")
     assert fake.writes[1][2] == ("-f", "ref=feature-7", "-f", "inputs[pr_number]=7")
     # only the read-only PR check of release-notes.yml, never its default sync
     assert fake.writes[2][2] == ("-f", "ref=feature-7", "-f", "inputs[action]=pr_check")
+    assert fake.writes[3][2] == ("-f", "ref=feature-7", "-f", "inputs[pr_number]=7")
+    assert not any(path.startswith(CAREBOARD) for path in fake.reads)
 
 
 @pytest.mark.parametrize("pr, behind", [(_pr(head_repo="someone/fork"), 3), (_pr(), 0)])
@@ -257,8 +267,10 @@ def test_new_head_cancels_only_obsolete_same_branch_workflow_dispatch_ci():
     assert _run(fake) == 0
     cancelled = [path for method, path, _ in fake.writes if method == "POST" and path.endswith("/cancel")]
     assert cancelled == [f"repos/{REPO}/actions/runs/101/cancel"]
-    assert fake.writes[-2][1].endswith("/actions/workflows/ci.yml/dispatches")
-    assert fake.writes[-2][2] == ("-f", "ref=feature-7", "-f", "inputs[pr_number]=7")
+    assert fake.writes[-3][1].endswith("/actions/workflows/ci.yml/dispatches")
+    assert fake.writes[-3][2] == ("-f", "ref=feature-7", "-f", "inputs[pr_number]=7")
+    assert fake.writes[-2][1].endswith("/actions/workflows/release-notes.yml/dispatches")
+    assert fake.writes[-1] == ("POST", f"{CAREBOARD}/dispatches", ("-f", "ref=feature-7", "-f", "inputs[pr_number]=7"))
 
 
 def test_one_failing_pr_does_not_stop_the_others():
@@ -347,7 +359,9 @@ def test_up_to_date_sync_merge_without_ci_is_dispatched_again(author, runs, disp
     assert _run(fake) == 0
     assert [p for _, p, _ in fake.writes] == ([
         f"repos/{REPO}/actions/workflows/ci.yml/dispatches",
-        f"repos/{REPO}/actions/workflows/release-notes.yml/dispatches"] if dispatched else [])
+        f"repos/{REPO}/actions/workflows/release-notes.yml/dispatches",
+        f"{CAREBOARD}/dispatches"] if dispatched else [])
+    assert len([p for p in fake.reads if p.startswith(CAREBOARD)]) == int(dispatched)
 
 
 def test_only_the_workflow_whose_dispatch_was_lost_is_started_again():
@@ -356,6 +370,65 @@ def test_only_the_workflow_whose_dispatch_was_lost_is_started_again():
     assert _run(fake) == 0
     assert fake.writes == [("POST", f"repos/{REPO}/actions/workflows/release-notes.yml/dispatches",
                             ("-f", "ref=feature-7", "-f", "inputs[action]=pr_check"))]
+    assert not any(path.startswith(CAREBOARD) for path in fake.reads)
+
+
+@pytest.mark.parametrize("already_started", [0, 1])
+def test_recover_missing_ci_starts_at_most_one_companion_check_on_same_branch_and_sha(already_started):
+    pr = _pr()
+    pr["head"]["ref"] = "group/feature"
+    fake = FakeGitHub([pr], behind=0, head_author=sync.SYNC_AUTHOR,
+                      ci_runs={"ci.yml": 0, "release-notes.yml": 1, "careboard-check.yml": already_started})
+    assert _run(fake) == 0
+    assert [p for p in fake.reads if p.startswith(CAREBOARD)] == [
+        f"{CAREBOARD}/runs?head_sha={OLD}&branch=group%2Ffeature&event=workflow_dispatch&per_page=1"]
+    args = ("-f", "ref=group/feature", "-f", "inputs[pr_number]=7")
+    expected = [("POST", f"repos/{REPO}/actions/workflows/ci.yml/dispatches", args)]
+    if not already_started:
+        expected.append(("POST", f"{CAREBOARD}/dispatches", args))
+    assert fake.writes == expected
+
+
+@pytest.mark.parametrize("recovery", [False, True])
+def test_careboard_dispatch_or_lookup_failure_does_not_change_required_ci_or_log_response(recovery, capsys):
+    class Unavailable(FakeGitHub):
+        def __call__(self, *args):
+            result = super().__call__(*args)
+            path = args[2] if args[0] == "-X" else args[0]
+            if path.startswith(CAREBOARD):
+                raise sync.GitHubError("opaque response")
+            return result
+
+    fake = Unavailable([_pr()], behind=0 if recovery else 1, head_author=sync.SYNC_AUTHOR, ci_runs=0)
+    assert _run(fake) == 0
+    out = capsys.readouterr()
+    assert out.err == "warning: could not start the care-board check\n"
+    assert "opaque response" not in out.out
+    required = [path for _, path, _ in fake.writes if path.endswith("/dispatches") and not path.startswith(CAREBOARD)]
+    assert required == [f"repos/{REPO}/actions/workflows/{name}/dispatches" for name in ("ci.yml", "release-notes.yml")]
+    assert len([p for _, p, _ in fake.writes if p.startswith(CAREBOARD)]) == int(not recovery)
+
+
+@pytest.mark.parametrize("workflow", ["ci.yml", "release-notes.yml"])
+def test_required_dispatch_failure_still_fails_main_sync(workflow):
+    class RequiredFailure(FakeGitHub):
+        def __call__(self, *args):
+            result = super().__call__(*args)
+            if args[0] == "-X" and args[2].endswith(f"/{workflow}/dispatches"):
+                raise sync.GitHubError("required workflow unavailable")
+            return result
+
+    fake = RequiredFailure([_pr()])
+    assert _run(fake) == 1
+    assert len([p for _, p, _ in fake.writes if p.startswith(CAREBOARD)]) == int(workflow == "release-notes.yml")
+
+
+def test_careboard_never_dispatches_to_the_default_branch():
+    pr = _pr()
+    pr["head"]["ref"] = "main"
+    fake = FakeGitHub([pr])
+    assert _run(fake) == 0
+    assert not any(p.startswith(CAREBOARD) for _, p, _ in fake.writes)
 
 
 def test_maintainer_token_makes_only_the_merge_and_lets_pull_request_ci_run():
