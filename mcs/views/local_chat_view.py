@@ -1809,13 +1809,18 @@ def search_all(view, allowed, query, *, limit=50, ranked=None):
             "scan_interrupted": True, "items": [], "coverage": coverage}
 
 
-def _search_all_coverage(view, patient_sql, scope_sql, ocr_pending):
-    """Best-effort counts of material the cross-patient search could not inspect."""
+def incomplete_room_count(view, patient_sql, scope_sql):
+    """Use the same history boundary for post text, OCR and original file names."""
     patient_columns = {row[1] for row in view.db.execute("PRAGMA table_info(patients)")}
     history_sql = " OR COALESCE(p.history_floor, 0) != -1" if "history_floor" in patient_columns else ""
-    rooms_incomplete = view.db.execute(
+    return view.db.execute(
         f"SELECT count(*) FROM patients p WHERE {patient_sql}"
         f" AND (COALESCE(p.fetch_state, '') != 'complete'{history_sql}){scope_sql}").fetchone()[0]
+
+
+def _search_all_coverage(view, patient_sql, scope_sql, ocr_pending):
+    """Best-effort counts of material the cross-patient search could not inspect."""
+    rooms_incomplete = incomplete_room_count(view, patient_sql, scope_sql)
     body_unavailable = view.db.execute(
         "SELECT count(*) FROM messages m JOIN patients p ON p.project_id = m.project_id "
         "WHERE m.body_state IS NOT 'deleted' "

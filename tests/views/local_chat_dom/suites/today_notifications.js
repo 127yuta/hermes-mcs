@@ -642,6 +642,18 @@ async function checkCareSearch() {
     await submit();
     assert.match(content(output), /対象の記録を検索できませんでした/);
     assert.doesNotMatch(content(output), /一致する記録|別の表記/);
+    const fileReads = [];
+    sandbox.api = async (_kind, params) => {
+      fileReads.push(params.group);
+      return {items: [], groups: [{source: "attachments", count: 0, more: false}],
+        coverage: {range_complete: false, rooms_incomplete: 1, ocr_skipped: "disabled", body_unavailable: 2}};
+    };
+    await submit();
+    await choose("attachments");
+    assert.match(content(output), /取得が完了していない部屋1件/);
+    assert.doesNotMatch(content(output), /一致する記録はありません|添付OCR|本文を取得できていない/);
+    assert.deepEqual(fileReads, ["all"]);
+    await resetGroup();
     const attempts = [];
     sandbox.api = async (_kind, params) => {
       attempts.push([params.q, params.group, params.order]);
