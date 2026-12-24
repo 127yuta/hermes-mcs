@@ -263,8 +263,14 @@ def excerpt(value, texts):
 
 # ---- core.figures ----
 
+def figure_spans(text):
+    """原文の開始・終了位置と、core.figures と同じ十進数を返す。"""
+    for match in _NUMBER.finditer(text.translate(_NARROW)):
+        yield match.start(), match.end(), Decimal(match[0].replace(",", ""))
+
+
 def _numbers(text):
-    return {Decimal(found.replace(",", "")) for found in _figures(text)}
+    return {number for _, _, number in figure_spans(text)}
 
 
 def figures(value, texts):
