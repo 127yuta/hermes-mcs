@@ -845,8 +845,38 @@ async function checkCollabSearchConsistency(run) {
       input.listeners.compositionstart();
       form.onsubmit({preventDefault() {}});
       assert.equal(run(tasks ? "collabState.taskQuery" : "collabState.msgQuery"), "");
-      input.listeners.compositionend();
-      form.onsubmit({preventDefault() {}});
+      const serve = sandbox.api, Abort = sandbox.AbortController, reads = [];
+      try {
+        sandbox.AbortController = AbortController;
+        sandbox.api = (path, params, {signal}) => {
+          assert.equal(path, "hc/" + section);
+          return new Promise((answer, fail) => reads.push({params, signal, answer, fail}));
+        };
+        input.listeners.compositionend();
+        timers.pop()();  // The debounce fired just before Enter.
+        assert.equal(reads.length, 1);
+        form.onsubmit({preventDefault() {}});
+        assert.equal(reads.length, 1, section + ": reuse the pending search");
+        assert.equal(reads[0].signal.aborted, false);
+        input.value += " 追加";
+        input.listeners.input({});
+        form.onsubmit({preventDefault() {}});
+        assert.equal(reads.length, 2);
+        assert.equal(reads[1].params.q, input.value);
+        assert.equal(reads[0].signal.aborted, true);
+        reads[0].answer({items: []});
+        await tick();
+        form.onsubmit({preventDefault() {}});
+        assert.equal(reads.length, 2, "finishing an old read leaves the latest search pending");
+        reads[1].fail(new Error("合成の読込失敗"));
+        await tick();
+        assert.match(content(host.querySelector(".feed-notice")), /合成の読込失敗/);
+        form.onsubmit({preventDefault() {}});
+        assert.equal(reads.length, 3, "the same terms can be retried after a failure");
+        reads[2].answer({items: [], counts: {}});
+      } finally {
+        Object.assign(sandbox, {api: serve, AbortController: Abort});
+      }
       await tick();
       assert.equal(host.querySelector(".feed-result").textContent, "0件");
       assert.doesNotMatch(content(host.querySelector(".feed-applied")), /合成の未該当語/);
@@ -2784,6 +2814,7 @@ async function checkTenantCollabAndNotifications() {
     search.listeners.input({isComposing: true});
     assert.equal(readAll.disabled, true);
     search.listeners.compositionend();
+    timers.pop()();
     search.closest("form").onsubmit({preventDefault() {}});
     await tick();
     assert.deepEqual(queries.at(-1), [1, "合成患者"]);

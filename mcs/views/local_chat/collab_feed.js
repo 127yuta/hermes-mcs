@@ -8,16 +8,26 @@ function feedSearch(label, fields, key, run, canChange) {
   });
   const form = el("form", null, "collab-search-form", {role: "search"},
     input, el("button", null, "button", {type: "submit", "aria-label": "検索"}, icon("search")));
+  // Enter can follow the debounce while the same read is still in flight.
+  // A different filter, refresh or tab immediately retires that read.
+  let pending = null;
+  async function search() {
+    const result = run();
+    const current = collabListReads.follow();
+    pending = current;
+    try {return await result;}
+    finally {if (pending === current) pending = null;}
+  }
   const flush = bindDebouncedSearch(input, () => collabState[key], value => {
     if (!canChange()) {input.value = collabState[key]; return;}
     collabState[key] = value;
-    run();
+    return search();
   });
   form.onsubmit = event => {
     event.preventDefault();
     if (event.isComposing || flush.composing()) return;
-    if (input.value.trim() !== collabState[key]) flush();
-    else if (canChange()) run();
+    if (input.value.trim() !== collabState[key]) return flush();
+    if (!pending?.() && canChange()) return search();
   };
   function clear() {
     if (flush.composing()) return;
@@ -328,7 +338,7 @@ function mountCollabFeed(container, section, patient = null) {
   const controls = feedControls(isTask, composer, () => {
     if (!active()) return;
     setTarget(null);
-    load({reset: true});
+    return load({reset: true});
   }, canChange, patient);
   if (patient) {
     const name = ledgerIdentity(patient.name, patient.patient_id);
