@@ -50,3 +50,46 @@ def test_invalid_dates_and_disabled_kinds():
     assert not check.compare([check.Text("other", "併用薬", "合成薬C錠5mg", ("party",))], DATA).issues
     with pytest.raises(ValueError, match="invalid_fields"):
         run("あ" * (check.MAX_SOURCE_CHARS + 1))
+
+
+@pytest.mark.parametrize("value", ["処方変更 1回1/2錠", "開始 １／２ 包", "処方 1/2カプセル", "変更 1/2mg",
+                                   "1回半錠を服用", "1日一錠を服用", "粘着テープを使う"])
+def test_dose_words_are_neither_dates_nor_drug_names(value):
+    result = run(value)
+    assert not result.issues and result.unread_dates == 0
+
+
+@pytest.mark.parametrize("value", ["残薬は7日分", "残り7日分", "血糖120mg/dL", "血糖１２０ｍｇ／ｄＬ",
+                                   "1回量10mg", "1日量20mg"])
+def test_amounts_with_different_roles(value):
+    drug = check.Drug("合成薬A錠", ("5mg",), ("10mg",), days=("14日",), daily_dose=("20mg",))
+    assert not run("合成薬A錠、" + value, check.Material((drug,))).issues
+
+
+def test_compare_dose_in_its_own_unit():
+    assert not run("合成薬A錠、1回量10mg").issues
+    drug = check.Drug("合成薬A錠", ("5mg",), ("10mg",), daily_dose=("20mg",))
+    result = run("合成薬A錠、1回量5mg、1日量5mg", check.Material((drug,)))
+    assert [issue.against for issue in result.issues] == ["10mg", "20mg"]
+
+
+def test_time_of_day_does_not_admit_old_strength():
+    issue, = run("合成薬A錠3mgを朝から服用").issues
+    assert (issue.found, issue.against) == ("3mg", "5mg")
+    assert not run("合成薬A錠３ ｍｇから５ｍｇ").issues
+
+
+def test_drug_names_are_prepared_once_and_missing_master_is_explained(monkeypatch):
+    calls = []
+    original = check.medication.medication_surface
+
+    def count(name):
+        calls.append(name)
+        return original(name)
+
+    monkeypatch.setattr(check.medication, "medication_surface", count)
+    data = check.Material((check.Drug("合成薬A錠5mg"),))
+    result = run("合成薬A錠5mg。合成薬A錠8mg。", data)
+    assert len(calls) == 1
+    assert [issue.against for issue in result.issues] == ["5mg"]
+    assert result.notices == ("医薬品マスターが使えないため、文中の薬の名前は一部だけ照合しています。",)

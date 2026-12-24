@@ -56,6 +56,10 @@ def applicable(db, *, day, insurance, care_level, visit_kind, stage="output"):
         notices.append("要支援の方は通知を確認するまで点検の対象外です。")
     if insurance == "care" and visit_kind == "pharmacy.emergency_visit":
         notices.append("介護保険の緊急訪問は通知を確認するまで点検の対象外です。")
+    if not insurance and visit_kind != "pharmacy.transition_initial":
+        notices.append("保険の別が未登録のため、確かめる事項を選べません。")
+    if insurance == "care" and not care_level and visit_kind == "pharmacy.home_visit":
+        notices.append("要介護度が未登録のため、確かめる事項を選べません。")
     if notices:
         return Selection((), tuple(notices))
     latest = _latest(db)
@@ -95,13 +99,14 @@ def _approval(row, values, latest):
         raise InvalidFields(["source_origin"])
     if not calendar_date(source["source_checked_on"]):
         raise InvalidFields(["source_checked_on"])
-    for (code, edition), other in latest.items():
-        if code != row.code or other["state"] != "approved":
+    for candidate in proposals.ROWS:
+        if candidate.code != row.code or not _ready(candidate):
             continue
-        if edition == row.edition:
-            if other["row_digest"] == digest(row):
-                raise InvalidFields(["state"])
+        other = latest.get((candidate.code, candidate.edition))
+        if not other or _state(candidate, other) != "approved":
             continue
+        if candidate.edition == row.edition:
+            raise InvalidFields(["state"])
         if start <= (other["effective_until"] or "9999-12-31") and other["effective_from"] <= (end or "9999-12-31"):
             raise InvalidFields(["effective_from"])
     return dict(source, effective_from=start, effective_until=end)
