@@ -172,51 +172,50 @@ class CheckPlanTest(unittest.TestCase):
             self.assertEqual((result["level"], result["reruns"]), ("generator", 1))
         self.empty.assert_not_called()
 
-    def test_dispatch_cannot_select_code_for_a_default_branch_or_scheduled_run(self):
-        context = env("workflow_dispatch", HEAD, "refs/heads/feature")
-        event = dict(inputs=dict(pr_number="42"), repository=dict(default_branch="main"))
-        pr = request()["pull_request"]
-        api = Mock(return_value=pr)
-        self.assertEqual(checks.sync_candidate(event, context, api=api), MERGE)
-        api.assert_called_once_with("repos/example/board/pulls/42")
-        api.reset_mock()
-        for bad_event, bad_context in (
-                (event, dict(context, GITHUB_REF="refs/heads/main")),
-                (event, dict(context, GITHUB_EVENT_NAME="schedule")),
-                (event, dict(context, GITHUB_REF="refs/tags/v1.5.1")),
-                (dict(event, repository=dict(default_branch="feature")), context),
-                (dict(event, inputs=dict(pr_number="42", merged_main="true")), context),
-                (dict(event, inputs=dict(pr_number="42/merge")), context)):
-            with self.assertRaises(ValueError):
-                checks.sync_candidate(bad_event, bad_context, api=api)
-        api.assert_not_called()
-        for bad in (request(fork=True)["pull_request"], dict(pr, head=dict(pr["head"], sha=OLD)),
-                    dict(pr, base=dict(pr["base"], repo=dict(full_name="other/board"))),
-                    dict(pr, merge_commit_sha="refs/heads/other")):
-            with self.assertRaises(ValueError):
-                checks.sync_candidate(event, context, api=Mock(return_value=bad))
-
-    def test_sync_dispatch_checks_merge_of_the_exact_source_branch(self):
+    def test_sync_dispatch_checks_the_head_of_the_exact_source_branch(self):
         event, context = dict(inputs=dict(pr_number="42")), env("workflow_dispatch", HEAD, "refs/heads/feature")
         pr = request()["pull_request"]
 
-        def run(data):
+        def run(data=pr, event=event, **overrides):
             def api(path):
                 if path == "repos/example/board/pulls/42":
                     return data
                 return dict(workflow_runs=[])
-            return checks.plan(event, context, api=api, diff=self.diff)
+            return checks.plan(event, dict(context, **overrides), api=api, diff=self.diff)
 
-        self.assertEqual(run(pr)["candidate"], MERGE)
-        self.diff.assert_called_once_with(checks.REPO, MERGE, base=BASE, head=HEAD)
-        for row in (dict(pr, state="closed"), dict(pr, number=12), dict(pr, merge_commit_sha=None),
+        result = run()
+        self.assertEqual((result["candidate"], result["base"], result["pr"], result["level"]),
+                         (HEAD, BASE, 42, "smoke"))
+        self.diff.assert_called_once_with(checks.REPO, HEAD, base=BASE, head=None)
+        self.diff.return_value = None  # The base has moved on since the branch was synchronized.
+        self.assertEqual(run()["level"], "generator")
+        self.diff.reset_mock()
+        for row in (dict(pr, state="closed"), dict(pr, number=12),
                     request(fork=True)["pull_request"], dict(pr, head=dict(pr["head"], sha=OLD)),
-                    dict(pr, head=dict(pr["head"], ref="another"))):
+                    dict(pr, head=dict(pr["head"], ref="another")),
+                    dict(pr, base=dict(pr["base"], repo=dict(full_name="other/board")))):
             with self.assertRaises(ValueError):
                 run(row)
-        event["inputs"]["pr_number"] = "42/commits"
+        # Neither the default branch, a tag nor another checked-out commit can stand in for the PR.
+        for overrides in (dict(GITHUB_REF="refs/heads/main"), dict(GITHUB_REF="refs/tags/feature"),
+                          dict(CANDIDATE=MERGE)):
+            with self.assertRaises(ValueError):
+                run(**overrides)
         with self.assertRaises(ValueError):
-            run(pr)
+            run(dict(pr, head=dict(pr["head"], ref="main")), GITHUB_REF="refs/heads/main")
+        for inputs in (dict(pr_number="42/commits"), dict(pr_number="42", merged_main="true")):
+            with self.assertRaises(ValueError):
+                run(event=dict(inputs=inputs))
+        self.diff.assert_not_called()
+
+    def test_a_repeated_sync_dispatch_reuses_the_result_for_the_same_head(self):
+        event, context = dict(inputs=dict(pr_number="42")), env("workflow_dispatch", HEAD, "refs/heads/feature")
+        for proof, wanted in ((HEAD + " smoke", "skip"), (MERGE + " smoke", "smoke")):
+            previous = history(proof, event="workflow_dispatch")
+
+            def api(path):
+                return request()["pull_request"] if path.endswith("/pulls/42") else previous(path)
+            self.assertEqual(checks.plan(event, context, api=api, diff=self.diff)["level"], wanted)
 
 
 if __name__ == "__main__":

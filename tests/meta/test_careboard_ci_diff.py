@@ -74,6 +74,23 @@ class ChangedPathsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             diff.changed_paths(self.repo, candidate, base=branch, head=base)
 
+    def test_a_synchronized_branch_has_the_same_changes_as_the_merge_it_replaces(self):
+        origin = self.snapshot(["mcs/core/removed.py"])
+        base = self.snapshot(["README.md", "mcs/core/removed.py"], origin)
+        branch = self.snapshot(["docs/guide.md"], origin)
+        files = ["README.md", "docs/guide.md"]
+        merge = self.snapshot(files, base, branch)
+        changes = diff.changed_paths(self.repo, merge, base=base, head=branch)
+        head = self.snapshot(files, branch, base)
+        shallow = self.repo / ".git/shallow"
+        shallow.write_text(f"{base}\n{branch}\n")
+        self.assertEqual(["docs/guide.md", "mcs/core/removed.py"], changes)
+        self.assertEqual(changes, diff.changed_paths(self.repo, head, base=base))
+        shallow.unlink()
+        moved = self.snapshot(["README.md", "mcs/core/next.py"], base)
+        (self.repo / ".git/HEAD").write_text(head + "\n", encoding="ascii")
+        self.assertIsNone(diff.changed_paths(self.repo, head, base=moved))
+
     def test_wrong_checkout_or_invalid_sha_is_rejected_even_when_there_is_no_base(self):
         first = self.snapshot([])
         last = self.snapshot(["README.md"], first)

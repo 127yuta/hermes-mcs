@@ -43,15 +43,11 @@ class CheckBoundaryTest(unittest.TestCase):
         self.assertIn("careboard-reports/*.json", CHECK)
         self.assertIn("retention-days: 14", CHECK)
         self.assertIn("persist-credentials: false", CHECK)
-        # The first checkout always follows the event, not a dispatch input. Only the
-        # verified bot sync can replace it, with an immutable same-repository merge.
+        # The same job runs for main and the schedule, whose cache every branch can read. Its only
+        # checkout follows the event: no input, API answer or step output can select another commit.
         self.assertNotIn("refs/pull/", CHECK)
-        self.assertEqual(re.findall(r"^ +ref: (.+)$", CHECK, re.M), ["${{ steps.sync.outputs.merge_sha }}"])
-        self.assertEqual(CHECK.count("persist-credentials: false"), 2)
-        self.assertLess(CHECK.index("--resolve-sync"), CHECK.index("ref: ${{ steps.sync.outputs.merge_sha }}"))
-        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.pr_number != ''", CHECK)
-        self.assertIn("github.ref != format('refs/heads/{0}', github.event.repository.default_branch)", CHECK)
-        self.assertIn("steps.sync.outputs.merge_sha != ''", CHECK)
+        self.assertEqual(CHECK.count("actions/checkout@"), 1)
+        self.assertEqual(re.findall(r"^ +(?:ref|repository): (.+)$", CHECK, re.M), [])
         self.assertIn("ci_plan.py", CHECK)
         self.assertIn("github.event_name == 'pull_request' || inputs.pr_number", CHECK)
         self.assertIn("inputs.merged_main", CHECK)

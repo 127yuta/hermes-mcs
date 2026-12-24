@@ -50,7 +50,7 @@ def _release_step(api, repo):
 
 def _already_verified(api, repo, run_id, number, head, candidate, level):
     # A workflow run's head_sha can refer to the PR head, not the merge. Require the explicit
-    # final step of an equivalent or wider successful run for the very same two-parent commit.
+    # final step of an equivalent or wider successful run for the very same checked-out commit.
     proofs = {f"Verified PR {number} {candidate} {item}" for item in LEVELS[LEVELS.index(level):]}
     release_step = None
     for event in ("pull_request", "workflow_dispatch"):
@@ -88,21 +88,9 @@ def _synced_pull(api, repo, number, env):
     if (pr["number"] != int(number) or pr["state"] != "open" or pr["head"]["repo"]["full_name"] != repo
             or pr["base"]["repo"]["full_name"] != repo
             or pr["head"]["sha"] != env["GITHUB_SHA"] or env["GITHUB_REF"] != "refs/heads/" + pr["head"]["ref"]
-            or pr["head"]["ref"] == "main" or not re.fullmatch("[a-f0-9]{40}", pr["merge_commit_sha"] or "")):
+            or pr["head"]["ref"] == "main"):
         raise ValueError("unexpected synchronized PR")
     return pr
-
-
-def sync_candidate(event, env, *, api=gh_api):
-    """Resolve a merge SHA before switching away from a bot-synchronized source commit."""
-    inputs = event.get("inputs") or {}
-    default = event.get("repository", {}).get("default_branch")
-    ref = env["GITHUB_REF"]
-    if (env["GITHUB_EVENT_NAME"] != "workflow_dispatch" or not default or not ref.startswith("refs/heads/")
-            or ref in ("refs/heads/main", f"refs/heads/{default}") or inputs.get("merged_main") in ("true", True)):
-        raise ValueError("synchronized checks require a non-default source branch")
-    pr = _synced_pull(api, env["GITHUB_REPOSITORY"], inputs.get("pr_number"), env)
-    return pr["merge_commit_sha"]
 
 
 def _previous_main(api, repo, run_id):
@@ -133,13 +121,13 @@ def plan(event, env, *, root=REPO, api=gh_api, diff=ci_diff.changed_paths):
     if dispatch and merged_main:
         raise ValueError("ambiguous check target")
     if trigger == "pull_request" or dispatch:
+        if candidate != env["GITHUB_SHA"]:
+            raise ValueError("unexpected PR checkout")
         if dispatch:
             pr = _synced_pull(api, repo, dispatch, env)
-            number, candidate = pr["number"], pr["merge_commit_sha"]
+            number = pr["number"]
         else:
             pr, number = event["pull_request"], event["number"]
-            if candidate != env["GITHUB_SHA"]:
-                raise ValueError("unexpected PR checkout")
         head, base = pr["head"]["sha"], pr["base"]["sha"]
         if (type(number) is not int or number <= 0 or pr["base"]["repo"]["full_name"] != repo
                 or not all(isinstance(s, str) and re.fullmatch("[0-9a-f]{40}", s) for s in (head, base))):
@@ -152,7 +140,9 @@ def plan(event, env, *, root=REPO, api=gh_api, diff=ci_diff.changed_paths):
         base = _previous_main(api, repo, run_id)
     elif not full or candidate != env["GITHUB_SHA"]:
         raise ValueError("unexpected check trigger")
-    paths = diff(root, candidate, base=base, head=head)
+    # Synchronizing merged the base into the source branch, so its head already has the files of the
+    # PR merge. If the base moved on since, it is no ancestor: no diff, and the full check runs.
+    paths = diff(root, candidate, base=base, head=None if dispatch else head)
     level, reason = ci_selection.select_with_reason(paths, full=full)
     if (head and not pr.get("draft") and attempt == 1 and level != "skip"
             and event.get("action") != "opened" and _already_verified(api, repo, run_id, number, head, candidate, level)):
@@ -164,11 +154,6 @@ def plan(event, env, *, root=REPO, api=gh_api, diff=ci_diff.changed_paths):
 def main():
     start = perf_counter()
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
-    if sys.argv[1:] == ["--resolve-sync"]:
-        merge_sha = sync_candidate(event, os.environ)
-        with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
-            print(f"merge_sha={merge_sha}", file=output)
-        return
     result = plan(event, os.environ)
     result.update(job=os.environ["GITHUB_JOB"], plan_seconds=round(perf_counter() - start, 3))
     with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:

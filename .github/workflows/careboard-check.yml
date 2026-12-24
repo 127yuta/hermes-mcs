@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       pr_number:
-        description: For main sync only. Leave empty to force a full check on this ref.
+        description: For main sync only, on the synchronized branch. Leave empty to force a full check on this ref.
         type: string
         required: false
       merged_main:
@@ -50,22 +50,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: ${{ (github.event.number || inputs.pr_number) && 2 || 0 }}
-          persist-credentials: false
-      - name: Resolve the synchronized PR on its own branch
-        id: sync
-        if: github.event_name == 'workflow_dispatch' && inputs.pr_number != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 -IB scripts/development/careboard_demo/ci_plan.py --resolve-sync
-      - name: Check out the verified merge on the synchronized source branch only
-        if: >-
-          github.event_name == 'workflow_dispatch' && inputs.pr_number != '' &&
-          github.ref != format('refs/heads/{0}', github.event.repository.default_branch) &&
-          steps.sync.outputs.merge_sha != ''
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          ref: ${{ steps.sync.outputs.merge_sha }}
-          fetch-depth: 2
           persist-credentials: false
       - name: Select coverage against the actual merge or cumulative main diff
         id: plan
