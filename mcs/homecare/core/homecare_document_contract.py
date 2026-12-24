@@ -70,7 +70,7 @@ class Field:
 class Confirmation:
     """確定の条件。qualification は確定する人に必要な資格の符号（名前空間つき）、
     role は必要なケアチームの役割。どちらも無ければ active な職員なら確定できる。
-    実際の資格・役割の照合は確定の経路（B04）が行う。ここでは宣言の形だけを定義する。"""
+    実際の資格・役割の照合は確定（homecare_document_lifecycle.confirm_tx）が行う。ここでは宣言の形だけを定義する。"""
     qualification: str = ""
     role: str = ""
 

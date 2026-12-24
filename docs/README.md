@@ -47,6 +47,7 @@
 | 文書生成の用途の検証と根拠の固定・生成セッションの束縛を確認する | [在宅文書の用途別コンテキストと根拠参照の契約](specs/homecare-document-context.md) |
 | 文書の下書きの保存と生成の流れを確認する | [在宅文書の下書きと生成パイプラインの契約](specs/homecare-document-pipeline.md) |
 | 文書の候補の検査と共通の検証の分担を確認する | [在宅文書の共通検証と職種固有検証の契約](specs/homecare-document-checks.md) |
+| 文書の確定・訂正と、出力・提供の記録を確認する | [在宅文書の確定・訂正・出力・提供の契約](specs/homecare-document-lifecycle.md) |
 | リリースやREADMEを更新する | [変更記録の書き方](../changes/README.md) · [リリースノート規則](development/RELEASE_NOTES.md) · [README運用](development/README_MAINTENANCE.md) |
 | ローカルモデルの比較を実機で受け入れる | [Strata の比較の受入（検証表・手順・記入欄）](development/STRATA_ACCEPTANCE.md) · [比較の使い方](guides/INKLING_SWITCH.md) |
 | 受入記録を報告する | [受入記録の報告様式](development/ACCEPTANCE_REPORT.md) |

@@ -1,10 +1,12 @@
-"""在宅文書の下書きの保存と、生成のときに固定した根拠の束縛（documents B02, #1104）。
+"""在宅文書の下書きの保存と束縛、確定版の読取りと digest（documents B02・B04, #1104・#1106）。
 
 文書1件は用途（種別・患者・訪問・期間・提供先）で決まり、下書きは項目の値と束縛を持つ。人が保存できるのは
-rule でない項目だけで、rule の値は生成（homecare_document_pipeline）だけが置きかえる。規則の正本は
-docs/specs/homecare-document-pipeline.md。例外と監査には ID・項目名・符号だけを入れ、値は入れない。
+rule でない項目だけで、rule の値は生成（homecare_document_pipeline）だけが置きかえる。確定版は
+homecare_document_lifecycle が足し、ここで読む。規則の正本は docs/specs/homecare-document-pipeline.md と
+homecare-document-lifecycle.md。例外と監査には ID・項目名・符号だけを入れ、値は入れない。
 """
 import dataclasses
+import hashlib
 import json
 import math
 import time
@@ -127,8 +129,37 @@ def _draft_text(values):
     return text
 
 
-def _draft_values(row):
+def draft_values(row):
+    """下書きの値。下書きを持たない文書では空。"""
     return json.loads(row["draft_json"]) if row["draft_json"] is not None else {}
+
+
+# ---- 見出しと digest ----
+
+def header(db, row):
+    """見出しに出す、今の台帳の表示名（患者の氏名と、提供先の事業所・担当者の名前）。"""
+    patient = db.execute("SELECT name FROM patients WHERE patient_id=?", (row["patient_id"],)).fetchone()
+    recipient = None
+    if row["recipient_organization_id"] is not None:
+        organization = db.execute("SELECT name FROM organizations WHERE organization_id=?",
+                                  (row["recipient_organization_id"],)).fetchone()
+        contact = db.execute("SELECT name,role FROM organization_contacts WHERE contact_id=?",
+                             (row["recipient_contact_id"],)).fetchone()
+        recipient = {"organization": organization["name"], "contact": contact["name"] if contact else "",
+                     "contact_role": contact["role"] if contact else ""}
+    return {"patient": {"name": patient["name"]}, "recipient": recipient}
+
+
+def content_digest(row, values, header, binding):
+    """文書の用途・見出し・値・束縛（保存した文字列そのもの）の digest。確定した人と時刻は含めない。"""
+    recipient = None
+    if row["recipient_organization_id"] is not None:
+        recipient = [row["recipient_organization_id"], row["recipient_contact_id"], row["recipient_relation"]]
+    purpose = {"document_id": row["document_id"], "patient_id": row["patient_id"], "kind": row["kind"],
+               "schema_version": row["schema_version"], "visit_id": row["visit_id"],
+               "period": None if row["period_start"] is None else [row["period_start"], row["period_end"]],
+               "recipient": recipient}
+    return hashlib.sha256(_dumps([purpose, header, values, binding]).encode("utf-8")).hexdigest()
 
 
 # ---- 書込み ----
@@ -145,6 +176,15 @@ def row(db, document_id):
 def _require_transaction(db):
     if not db.in_transaction:
         raise RuntimeError("document write outside transaction")
+
+
+def operable(db, registry, document_id, *, actor, allowed=None):
+    """確定・訂正・取り下げ・出力・提供の記録に共通の最初の確認。(文書の行, スキーマ) を返す。"""
+    _require_transaction(db)
+    records.require_actor(db, actor)
+    held = row(db, document_id)
+    links.require_patient_scope(db, held["patient_id"], allowed)
+    return held, registry.document_schema(held["kind"], held["schema_version"])
 
 
 def open_draft_tx(db, registry, request, *, actor, allowed=None, today=None):
@@ -199,7 +239,7 @@ def save_draft_tx(db, registry, document_id, values, *, expected_version, actor,
             raise ContractError("locked_item", item)
         if item not in items:
             raise ContractError("item_not_allowed", item)
-    before = _draft_values(held)
+    before = draft_values(held)
     after = {item: value for item, value in before.items() if item not in values}
     after |= clean_values(registry, held, values)
     db.execute("UPDATE documents SET draft_json=?,version=version+1,updated_at=? WHERE document_id=?",
@@ -216,7 +256,7 @@ def apply_generation_tx(db, registry, row, values, session, evidence, *, actor, 
     人が書いた項目は変えない。"""
     _require_transaction(db)
     schema = registry.document_schema(row["kind"], row["schema_version"])
-    kept = {item: value for item, value in _draft_values(row).items() if schema.method(item) != "rule"}
+    kept = {item: value for item, value in draft_values(row).items() if schema.method(item) != "rule"}
     text = _draft_text(kept | values)
     binding = dump_binding(session, evidence)
     db.execute("UPDATE documents SET draft_json=?,binding_json=?,version=version+1,updated_at=? WHERE document_id=?",
@@ -230,8 +270,9 @@ def apply_generation_tx(db, registry, row, values, session, evidence, *, actor, 
 # ---- 読取り ----
 
 def binding_problems(db, registry, row, *, actor=None, allowed=None, today=None):
-    """下書きの束縛を今の台帳と照合した問題の符号。期限と閉じ済みは、終わった生成の束縛では問題にしない。
+    """束縛を今の台帳と照合した問題の符号。期限と閉じ済みは、終わった生成の束縛では問題にしない。
 
+    row は kind と binding_json を持つもの。文書の行か、確定版の束縛を当てた写しを渡す。
     actor は確かめる職員。渡さなければ、下書きを作った職員が退職していても問題にしない。
     作り手が無い（モジュールが無効）ときは根拠を読めないので、照合せずに drafter_unavailable とする。"""
     if row["binding_json"] is None:
@@ -249,7 +290,8 @@ def binding_problems(db, registry, row, *, actor=None, allowed=None, today=None)
     return [code for code in problems if actor is not None or code != "unknown_actor"]
 
 
-def _summary(row):
+def _summary(row, generated):
+    """文書の要約。generated は、見せる値（下書きか、確定した文書では最新の確定版）が生成の束縛を持つかどうか。"""
     recipient = request_of(row).recipient
     return {"document_id": row["document_id"], "patient_id": row["patient_id"], "kind": row["kind"],
             "schema_version": row["schema_version"], "visit_id": row["visit_id"],
@@ -257,32 +299,114 @@ def _summary(row):
             "recipient": None if recipient is None else dataclasses.asdict(recipient),
             "status": row["status"], "confirmed_version": row["confirmed_version"], "version": row["version"],
             "created_by": row["created_by"], "created_at": row["created_at"], "updated_at": row["updated_at"],
-            "generated": row["binding_json"] is not None}
+            "generated": generated}
 
 
-def _missing_items(row, schema, items, values):
+def missing_items(row, schema, items, values):
     """確定までに要る未記入の項目（スキーマの順）。直せない状態の文書では空。"""
     if row["status"] not in EDITABLE:
         return []
     return [f.item for f in schema.fields if f.required and f.item in items and is_blank(values.get(f.item))]
 
 
-def get(db, registry, document_id, *, allowed=None, today=None):
-    """文書1件。下書きの値、未記入の必須項目、項目ごとの根拠、束縛の問題を含む。無効なモジュールの文書も読める。"""
+def _evidence(row, problems):
+    if row["binding_json"] is None or "invalid_binding" in problems:
+        return {}
+    return load_binding(row["binding_json"])[1]
+
+
+def _as_confirmed(row, found):
+    """文書の行に、確定版 found の番号・様式の版・束縛を当てた写し。"""
+    return {**dict(row), "confirmed_version": found["confirmed_version"], "schema_version": found["schema_version"],
+            "binding_json": found["binding_json"]}
+
+
+def confirmed_row(db, row, number):
+    """文書の確定版の行。無ければ None。digest を計算し直し、合わない行は読ませない（version_altered）。"""
+    found = db.execute("SELECT * FROM document_versions WHERE document_id=? AND confirmed_version=?",
+                       (row["document_id"], number)).fetchone() if positive(number) else None
+    if found is None:
+        return None
+    try:
+        intact = found["digest"] == content_digest(_as_confirmed(row, found), json.loads(found["values_json"]),
+                                                   json.loads(found["header_json"]), found["binding_json"])
+    except ValueError:
+        intact = False
+    if not intact:
+        raise ContextError("version_altered")
+    return found
+
+
+def latest_row(db, row):
+    """最新の確定版の行。一度も確定していなければ None。文書の行が指す確定版が無ければ、書き換えとして拒む。"""
+    found = confirmed_row(db, row, row["confirmed_version"])
+    if found is None and row["confirmed_version"]:
+        raise ContextError("version_altered")
+    return found
+
+
+def _confirmation(found):
+    """確定版の要約。値と見出しは含めない。"""
+    return {key: found[key] for key in ("confirmed_version", "digest", "confirmed_by", "confirmed_at", "reason")}
+
+
+def version(db, registry, document_id, confirmed_version=None, *, allowed=None, today=None):
+    """確定版1件。番号を省くと最新。値と見出しは確定のときのまま、problems だけを今の台帳と照合する。"""
     held = row(db, document_id)
     links.require_patient_scope(db, held["patient_id"], allowed)
-    schema = registry.document_contract.schema(held["kind"], held["schema_version"])
-    problems = binding_problems(db, registry, held, allowed=allowed, today=today)
-    evidence = {}
-    if held["binding_json"] is not None and "invalid_binding" not in problems:
-        evidence = load_binding(held["binding_json"])[1]
-    items, values = allowed_items(schema, request_of(held).recipient), _draft_values(held)
-    return {**_summary(held), "items": list(items), "values": values,
-            "missing": _missing_items(held, schema, items, values), "evidence": evidence, "problems": problems}
+    found = latest_row(db, held) if confirmed_version is None else confirmed_row(db, held, confirmed_version)
+    if found is None:
+        raise ValueError("not_found")
+    shown = _as_confirmed(held, found)
+    schema = registry.document_contract.schema(shown["kind"], shown["schema_version"])
+    problems = binding_problems(db, registry, shown, allowed=allowed, today=today)
+    return {**_summary(shown, shown["binding_json"] is not None), **_confirmation(found),
+            "current": found["confirmed_version"] == held["confirmed_version"],
+            "items": list(allowed_items(schema, request_of(shown).recipient)), "values": json.loads(found["values_json"]),
+            "header": json.loads(found["header_json"]), "evidence": _evidence(shown, problems), "problems": problems}
+
+
+def versions(db, document_id, *, allowed=None):
+    """確定版の一覧（新しい順）。値は1件を開いたときに読む。"""
+    held = row(db, document_id)
+    links.require_patient_scope(db, held["patient_id"], allowed)
+    numbers = [found["confirmed_version"] for found in db.execute(
+        "SELECT confirmed_version FROM document_versions WHERE document_id=? ORDER BY confirmed_version DESC",
+        (document_id,))]
+    return [{**_confirmation(confirmed_row(db, held, number)), "current": number == held["confirmed_version"]}
+            for number in numbers]
+
+
+def get(db, registry, document_id, *, allowed=None, today=None):
+    """文書1件。確定した文書では最新の確定版、それ以外では下書きの値・見出し・根拠・束縛の問題を返す。
+
+    digest は確定に渡す値で、確定した文書では確定版の値、取り下げた文書では None。無効なモジュールの文書も読める。"""
+    held = row(db, document_id)
+    links.require_patient_scope(db, held["patient_id"], allowed)
+    latest = latest_row(db, held)
+    if held["status"] == "confirmed":
+        shown, values = _as_confirmed(held, latest), json.loads(latest["values_json"])
+        shown_header, digest = json.loads(latest["header_json"]), latest["digest"]
+    else:
+        shown, values, shown_header = held, draft_values(held), header(db, held)
+        digest = (None if held["status"] == "discarded"
+                  else content_digest(held, values, shown_header, held["binding_json"]))
+    schema = registry.document_contract.schema(shown["kind"], shown["schema_version"])
+    problems = binding_problems(db, registry, shown, allowed=allowed, today=today)
+    items = allowed_items(schema, request_of(shown).recipient)
+    return {**_summary(shown, shown["binding_json"] is not None), "items": list(items), "values": values,
+            "missing": missing_items(held, schema, items, values), "evidence": _evidence(shown, problems),
+            "problems": problems, "header": shown_header, "digest": digest,
+            "confirmed": None if latest is None else _confirmation(latest),
+            "correction_reason": held["correction_reason"]}
 
 
 def of_patient(db, patient_id, *, allowed=None):
     """患者の文書の一覧（新しい順）。値と根拠は1件を開いたときに読む。"""
     links.require_patient_scope(db, patient_id, allowed)
-    return [_summary(found) for found in db.execute(
-        "SELECT * FROM documents WHERE patient_id=? ORDER BY created_at DESC,document_id DESC", (patient_id,))]
+    # 確定した文書の束縛は、文書の行でなく最新の確定版が持つ。
+    return [_summary(found, bool(found["generated"])) for found in db.execute(
+        "SELECT d.*,COALESCE(d.binding_json,v.binding_json) IS NOT NULL AS generated FROM documents d "
+        "LEFT JOIN document_versions v ON d.status='confirmed' AND v.document_id=d.document_id "
+        "AND v.confirmed_version=d.confirmed_version WHERE d.patient_id=? "
+        "ORDER BY d.created_at DESC,d.document_id DESC", (patient_id,))]

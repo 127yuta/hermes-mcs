@@ -66,6 +66,9 @@ TABLES = {
     "patient_mcs_links": Table(APPEND_ONLY),
     "patient_mcs_link_sources": Table(APPEND_ONLY),
     "schedule_handovers": Table(APPEND_ONLY),
+    # Confirmed document versions, and the record of handing one to its recipient (corrected by reversal rows).
+    "document_versions": Table(APPEND_ONLY),
+    "document_provisions": Table(APPEND_ONLY),
     "visit_batch_items": Table(APPEND_ONLY),
     "visit_points": Table(APPEND_ONLY, note="only outdated can transition from 0 to 1 after an address change"),
     "visit_map_updates": Table(APPEND_ONLY, note="only pending requests can be cancelled or receive a final result"),
@@ -144,7 +147,7 @@ BACKUP_TABLES = {
 # Moving a table from here to BACKUP_TABLES makes backup_evidence refuse every inventory saved while the
 # table existed uncounted, unless that older shape is added to its _HOMECARE_ORIGINAL_TABLES.
 BACKUP_UNCOUNTED = frozenset({
-    "developer_links", "developer_sessions", "document_sessions", "documents",
+    "developer_links", "developer_sessions", "document_provisions", "document_sessions", "document_versions", "documents",
     "external_visits", "facility_contacts", "facility_locations", "facility_units", "followup_item_marks",
     "homecare_settings", "mcs_chart_reviews", "mcs_patient_channels", "monthly_review_marks", "notice_acks",
     "notification_sync_state", "organization_contacts", "organizations", "output_event_chain",

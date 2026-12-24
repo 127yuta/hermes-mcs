@@ -14,7 +14,7 @@
 - 人が保存した下書きは期限を持たず、訪問をまたいで残る（薬局の報告と記録の今の前提と同じ）。
 - 推論の候補は保存しない。候補は生成の応答で返すだけで、人が採って保存した値だけが下書きに残る（`homecare-local-inference.md` の「形2」）。
 - 監査（`document.create`・`document.save`・`document.generate`）には、文書の用途（ID・期間・関係）と項目の名前だけを残す。項目の値は残さない。
-- 確定版・出力・提供の記録は B04 が足す。
+- 確定版・出力・提供の記録は B04 が持つ（`homecare-document-lifecycle.md`）。
 
 ### 薬局の既存の報告との関係
 
@@ -28,7 +28,7 @@
 - 訪問も期間もない文書は用途ごとに下書きを1件に限る。確定した文書があっても、次の下書きを新しく開ける。
 - 取り下げた下書きはどちらの数にも入らない。
 
-状態は `draft`（下書き）・`confirmed`（確定）・`correcting`（確定版を残したまま訂正の下書きがある）・`discarded`（取り下げ）の4つで、遷移は `homecare_states.DOCUMENT` が持つ。B02 が作るのは `draft` だけで、ほかの状態へ進める操作は B04 が足す。
+状態は `draft`（下書き）・`confirmed`（確定）・`correcting`（確定版を残したまま訂正の下書きがある）・`discarded`（取り下げ）の4つで、遷移は `homecare_states.DOCUMENT` が持つ。B02 が作るのは `draft` だけで、ほかの状態へ進める操作は B04 が持つ（`homecare-document-lifecycle.md`）。
 
 ## 項目ごとの生成方式
 
@@ -51,7 +51,7 @@
 - 文書が持てる項目はその関係の組に挙げた項目だけになる。組にない項目は作り手に求めず、生成の結果にあれば拒み、人の保存でも拒む（`item_not_allowed`）。
 - 項目を足して組に挙げ忘れたときは、その項目はどの相手にも出ない。
 
-確定の前と出力の前の検証は、B04 が同じ組で行う。
+確定の前と出力の前の検証は、B04 が同じ組で行う（`homecare-document-lifecycle.md`）。
 
 ## 職種の宣言
 
@@ -77,7 +77,7 @@
 
 生成は3段に分かれ、台帳の書込みロックを持ったまま職種の計算や推論を待たない。
 
-1. 開始（`begin`）: 読取りスナップショットの中で、用途を検証し（B01 の `open_session`）、作り手の `collect` が根拠を固定する。続く短い transaction で、生成の束縛を `document_sessions` に `running` として保存する。
+1. 開始（`begin`）: 読取りスナップショットの中で、用途を検証し（B01 の `open_session`）、作り手の `collect` が根拠を固定する。続く短い transaction で、生成の束縛を `document_sessions` に `running` として保存する。読取りの後に文書の版が進んでいれば、束縛を保存せずに拒む。
 2. 生成: transaction の外で `compose` を呼ぶ。`candidates` があれば続けて呼ぶ。
 3. 終了（`finish`）: 短い transaction で束縛を点検し（B01 の `inspect_session`）、保たれていれば `rule` の値を下書きへ入れ、束縛を閉じて下書きに写す。項目が挙げた検査（`Field.checks`）は、commit の後に transaction の外で掛ける。
 
@@ -88,6 +88,7 @@
 | 場面 | 符号 | 残るもの |
 | --- | --- | --- |
 | 同じ文書で生成が動いている（重複した要求） | `generation_running` | 先の生成はそのまま続く |
+| 開始が根拠を読んでいる間に文書が変わった（保存・確定・訂正の開始など） | `version_conflict` | 開始は何も残さない。文書を直せる状態なら、もう一度始めれば通る |
 | 取り消した生成の結果が後から届いた | `generation_cancelled` | 結果は捨てる |
 | 期限を過ぎた生成の結果が届いた | `session_expired` | 結果は捨て、束縛は `failed` になる。次の開始は通る |
 | 開始した職員と別の職員が終了・取消しをした | `session_other_actor` | 束縛は変わらない |
@@ -95,12 +96,13 @@
 | 作り手の値が契約に合わない（知らない項目・`rule` でない項目・型の違い・保存できない値・組にない項目） | `invalid_generation` | 結果は捨て、束縛は `failed` になる |
 | 作り手の値を入れると下書きが上限を超える | `document_too_large` | 結果は捨て、束縛は `failed` になる |
 | 生成の間に文書が確定・取り下げになった | `document_not_editable` | 結果は捨て、束縛は `stale` になる |
+| 生成の間に文書の訂正が始まった（確定の前や、やめた訂正の中で始めた生成） | `session_closed` | 訂正の開始が束縛を `stale` にしている（`homecare-document-lifecycle.md`）。結果は捨てる |
 | 種別に作り手が無い（モジュールが無効になった） | `drafter_unavailable` | 開始は何も残さない。終了は結果を捨て、束縛は `stale` になる |
 | 終わった束縛・知らない束縛 | `session_closed`・`unknown_session` | —。期限を過ぎた束縛を、ほかの開始の後始末が先に `failed` にしていれば、遅れて届いた結果の符号は `session_expired` でなく `session_closed` になる |
 
 どの場合も下書きは変わらず、人の保存はそのまま通る。期限は開始から15分（`JOB_TIMEOUT`）で、B01 の上限（8時間）を超える値は取れない。
 
-`generation_running` と `document_not_editable` は状態の衝突（`Conflict`）の例外になり、ほかは契約の拒否（`ContractError` と `ContextError`）の例外になる。開始・終了・人の保存で、同じ符号は同じ型になる（次の段落の `project_not_allowed` を除く）。
+`generation_running`・`document_not_editable`・`version_conflict` は状態の衝突（`Conflict`）の例外になり、ほかは契約の拒否（`ContractError` と `ContextError`）の例外になる。開始・終了・人の保存で、同じ符号は同じ型になる（次の段落の `project_not_allowed` を除く）。
 
 台帳のほかの操作と共通の符号は、符号だけを持つ `ValueError` で返る。文書が無い（`not_found`）、無効なモジュールの文書を開く・保存する（`module_disabled`）、起動の範囲の外の患者（`project_not_allowed`）、有効な職員でない人による人の保存（`actor_required`）の4つである。このうち `project_not_allowed` は、B01 の検証が見つけたときは `ContextError` になる。文書を開くとき、`collect` が根拠を固定するとき、終了の点検のときである。終了の点検で見つかれば、束縛は `stale` になる。開始の入口・人の保存・読取りでは `ValueError` で返る。
 
@@ -147,6 +149,6 @@
 
 ## 非目標
 
-- 確定・訂正・出力・提供（B04）、候補の検査の規則（B03、`homecare-document-checks.md`）、API の経路と画面（C 系列）。
+- 確定・訂正・出力・提供（B04、`homecare-document-lifecycle.md`）、候補の検査の規則（B03、`homecare-document-checks.md`）、API の経路と画面（C 系列）。
 - 推論の入口（`homecare-local-inference.md` の「入口と枠」）。`candidates` は職種が推論を呼ぶ場所を決めるだけで、渡す項目の宣言・枠・回数の上限・使ったモデルの記録は入口の側が持つ。
 - 施設・患者本人を提供先にする文書。提供先は関係事業所に限る。
