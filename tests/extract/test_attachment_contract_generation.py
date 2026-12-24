@@ -128,7 +128,7 @@ REVIEWED = {
     'extract_evidence_checks': '63be47d1f13498527f0d59e1c3c53c478a3e7e222b2366f1358c58fe92d53212',
     # Generation 13: a stop, wish or bar bound to a medicine leaves its use unconfirmed, and a request
     # reads its address line, also where that line ends its own sentence (薬剤師さんへ。).
-    'extract_field_validator': '30ace829dff6a78ccedea235893a3b36264c8641e440bd7e8e875507f7202d9e',
+    'extract_field_validator': '8853c08d88bf24df67302c6bcf4383fc3ddd0858b9735de3dc668373c05f953e',
     # Engine and extract_quality count validation issues even without repair. Stored results and holds agree.
     # Only the order of fully cached local OCR repairs changes. Original order still determines
     # the merged result. Completed pages, paid responses and the held-post path stay current.
@@ -148,7 +148,7 @@ REVIEWED = {
     'extract_request_cues': 'cfd6e1ecd2c3b382a421c0c225e19f47f95b7ae36e6555ce9b4ef0d1d310b2de',
     # Generation 13: check the address, preceding condition and action separately.
     # The closing words of a request (お願いします) are no plan of the writer.
-    'extract_request_grounding': 'b8f3741ac3de51ef1f50d47096c2a7aeb8b94e41220baaeb6174f84393dc44b2',
+    'extract_request_grounding': 'c3ef0f5fd7d548fb5f92b161982ecc4da3264aa973d01e44ddb8a678d67b56b3',
     'extract_rx_actions': '4480f27bfe02f745fa87e2fdf1f99417202233da83ec2ce37e8fa261c33f9196',
     # Generation 13: status, subject and negated are required for medicines, status and subject for symptoms.
     'extract_schema': 'a6d03fb03b769a394ec5ca48bbd804522b756e1c2da52b110ae692a6bdfb4efb',

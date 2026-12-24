@@ -350,6 +350,42 @@ def test_the_address_belongs_to_the_request_not_the_contact_inside_it(
             assert extract_validation.validate(copy.deepcopy(result), body) == result
 
 
+@pytest.mark.parametrize("link", ["かつ", "または", "もしくは", "かつ、"])
+@pytest.mark.parametrize("address", ["", "医師へ、"])
+def test_a_partial_condition_cannot_skip_a_comparison_before_a_comma(link, address):
+    whole = "体温が38度以上、" + link + "咳が出たら"
+    question = "入浴は可能ですか。"
+    body = address + whole + question
+    for cond in (whole, link + "咳が出たら", "咳が出たら"):
+        for evidence in (body, cond + question):
+            raw = dict(kind="question", action="入浴", evidence=evidence, condition=cond)
+            result = extract_validation.validate({"requests": [raw]}, body)
+            item, = result["requests"]
+            assert item["condition"] == cond
+            assert (not item.get("unverified")) is (cond == whole)
+            assert extract_validation.validate(copy.deepcopy(result), body) == result
+
+
+@pytest.mark.parametrize(("header", "claims", "verified"), [
+    ("薬剤師さんへ", {"to": "薬剤師"}, True),
+    ("看護師より", {"from": "看護師"}, True),
+    ("看護師より\r\n薬剤師さんへ", {"to": "薬剤師", "from": "看護師"}, True),
+    ("薬剤師さんへ\n", {"to": "薬剤師"}, False),
+    ("薬剤師さんへ\n前件は完了しました。", {"to": "薬剤師"}, False),
+    ("看護師より\n前件は完了しました。", {"from": "看護師"}, False),
+    ("薬剤師さんへ\n看護師さんへ", {"to": "薬剤師"}, False),
+    ("明日から", {"from": "明日"}, False),
+])
+def test_only_an_adjacent_address_or_sender_line_belongs_to_the_request(header, claims, verified):
+    action = "残薬の確認をお願いします。"
+    body = header + "\n" + action
+    for evidence in (body, action):
+        raw = dict(kind="request", action="残薬の確認", evidence=evidence, **claims)
+        item, = extract_validation.validate({"requests": [raw]}, body)["requests"]
+        assert (not item.get("unverified")) is verified
+        assert all(item.get(key) == (value if verified else None) for key, value in claims.items())
+
+
 def test_repeated_lists_with_an_unknown_ending_are_not_evidence():
     assert not clinical_scope.denial_bound("咳" + "、食欲" * 25 + "あり。", 0, 1)
     for piece in ("朝食後", "1錠", "内服"):

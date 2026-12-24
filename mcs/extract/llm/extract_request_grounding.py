@@ -40,6 +40,32 @@ def _request_start(body, start):
 
 _STAFF_ADDRESS = re.compile(rf"\s*(?P<role>{clinical_scope.STAFF_PERSON})(?:へ|宛)[：:、,]\s*")
 _CONTACT = re.compile(r"連絡|報告|伝え|知らせ")
+_HEADER_PERSON = rf"(?:{clinical_scope.STAFF_PERSON}|{clinical_scope.FAMILY_PERSON}|[^\s:：、,，。]{{1,12}}(?:さん|様|先生))"
+_SENDER_LINE = rf"{_HEADER_PERSON}(?:より|から)[:：、,，。]?"
+_ADDRESS_LINE = rf"{_HEADER_PERSON}(?:へ|宛)(?:質問です)?[:：、,，。]?"
+_REQUEST_HEADER = re.compile(rf"(?:{_SENDER_LINE}(?:\s*{_ADDRESS_LINE})?|{_ADDRESS_LINE})")
+
+
+def request_lead(body, assertion):
+    """Read the action segment's own prefix and at most an immediately adjacent header.
+
+    Work in original offsets so including or omitting the header in the model's
+    quote makes no difference. A blank line or a line of prose breaks the link.
+    """
+    start = assertion[3] - len(assertion[0])
+    line = body.rfind("\n", 0, start) + 1
+    lead = body[line:start]
+    if not line or lead.strip():
+        return lead
+    previous = body.rfind("\n", 0, line - 1) + 1
+    header = body[previous:line - 1].strip()
+    if not _REQUEST_HEADER.fullmatch(header):
+        return lead
+    if previous and re.fullmatch(_ADDRESS_LINE, header):
+        sender = body[body.rfind("\n", 0, previous - 1) + 1:previous - 1].strip()
+        if re.fullmatch(_SENDER_LINE, sender):
+            return sender + "\n" + header
+    return header
 
 
 def _foreign_request_target(body, quote, *, addressee=None):
@@ -132,10 +158,10 @@ def request_condition_covered(body, assertion, inner):
     begin, end = offset + inner[0], offset + inner[1]
     if begin >= first.start() or end < first.end() or any(end < m.end() for m in markers):
         return False
-    prefix = body[left:begin].rstrip()
-    if prefix and body[begin].isdigit() and re.search(r"\d[,，:：]$", prefix):
-        return False
-    return not prefix or bool(re.search(r"(?:[、,，:：]|もし|(?:さん|様|先生|師|医|員)(?:へ|宛))$", prefix))
+    # A comma can join a threshold to the following condition (38度以上、かつ…).
+    # Only an independent header can be left out before the first condition.
+    prefix = body[left:begin].strip().removesuffix("もし").rstrip()
+    return not prefix or bool(_REQUEST_HEADER.fullmatch(prefix))
 
 
 def _request_expression_covers(body, assertion, action, kind):

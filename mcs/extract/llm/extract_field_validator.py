@@ -27,6 +27,7 @@ from extract_request_grounding import (
     _foreign_request_target,
     _request_expression_covers,
     request_condition_covered,
+    request_lead,
     request_recipient_supported,
 )
 from extract_validation_vocab import (
@@ -510,11 +511,7 @@ class Validator(EvidenceChecks):
                     item["unverified"] = True
                 if (kind == "request" or kind not in _REQ_KINDS) and _adjacent_request_cancellation(self.body, assertion):
                     item["unverified"] = True
-                # Who is asked and who asks may stand in the quote or as the address line right before it
-                # (薬剤師さんへ: …, 薬剤師さんへ。…).
-                # The evidence may include a separate address sentence. Use the start of
-                # the action's own segment in both the full and shortened quote.
-                lead = self.body[self.body.rfind("\n", 0, assertion[1]) + 1:assertion[3] - len(quote)]
+                lead = request_lead(self.body, assertion)
                 if recipient not in (None, "", "不明") and not request_recipient_supported(recipient, lead, quote, kind):
                     self.uncertain(item, "to", nullable=True)
                 sender = _clean_text(r.get("from"), 30)
@@ -525,7 +522,7 @@ class Validator(EvidenceChecks):
                     if (re.search(re.escape(sender) + r"(?:さん|様)?(?:から|より|が|は)", quote)
                             and not re.fullmatch(r"昨日|今日|明日|明後日|来週|来月|次回|本日|午前|午後|[0-9０-９]+(?:時|月|日)", sender)
                             or re.fullmatch(r"\s*" + re.escape(sender) + person + r"(?:より|から)[:：、,。]?\s*"
-                                            r"(?:[^\s:：、,。]{1,12}(?:さん|様)?(?:(?:へ|宛)[:：、,。]|[:：、,])\s*)?", lead)):
+                                            r"(?:[^\s:：、,。]{1,12}(?:さん|様)?(?:(?:へ|宛)[:：、,。]?|[:：、,])\s*)?", lead)):
                         item["from"] = sender
                     else:
                         item["unverified"] = True
