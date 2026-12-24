@@ -407,10 +407,14 @@ function dtCompare(view) {
 }
 // 「同じ薬の続き」: a pharmacist joins two drugs the timeline keeps apart; candidates are the other rows on screen,
 // in the order the timeline shows them, never ranked or suggested.
+// The write needs a pharmacist signed in on this device (#452); without one the action is not offered at all.
+function dtCanLink() {
+  return hc.resident && rxProfession();
+}
 function dtLinkAction(view, row, item) {
   const others = view.data.rows.filter(other => other.key !== row.key);
   if (!others.length || item.temporary) return [];
-  if (!rxProfession()) return [el("p", "同じ薬の続きとして結ぶ操作は薬剤師が行います。", "hc-quiet")];
+  if (!dtCanLink()) return [el("p", "同じ薬の続きとして結ぶ操作は、薬剤師が常駐ログインして行います。", "hc-quiet")];
   const button = el("button", "同じ薬の続きとして結ぶ", "button");
   const problem = el("div");
   button.type = "button";
@@ -445,7 +449,7 @@ function dtLinks(view) {
   heading.tabIndex = -1;
   const list = el("ul");
   const problem = el("div");
-  const pharmacist = rxProfession();
+  const pharmacist = dtCanLink();
   for (const link of links) {
     const missing = [link.a, link.b].filter(side => !side.found).map(side => `${side.name}は有効な処方に見つかりません`);
     const item = el("li");
@@ -473,7 +477,7 @@ function dtLinks(view) {
     list.append(item);
   }
   box.append(heading, list, problem);
-  if (!pharmacist) box.append(el("p", "結びを外す操作は薬剤師が行います。", "hc-quiet"));
+  if (!pharmacist) box.append(el("p", "結びを外す操作は、薬剤師が常駐ログインして行います。", "hc-quiet"));
   return [box];
 }
 function dtNotes(view) {

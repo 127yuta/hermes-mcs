@@ -100,6 +100,16 @@ def test_a_chain_of_joins_and_a_return_to_the_first_drug_read_as_one_row(world):
         _link(db, actor, pid, KEY_A, KEY_C)
 
 
+def test_two_joined_strengths_prescribed_together_are_no_switch(world):
+    db, actor, pid = world
+    for issued in ("2026-09-01", "2026-09-15"):
+        _rx(db, actor, pid, issued, _drug("合成薬A錠5mg", CODE_A, issued),
+            _drug("合成薬A錠10mg", CODE_B, issued, rp_no=2))
+    _link(db, actor, pid, KEY_A, KEY_B)
+    (row,) = _rows(db, pid)["rows"]
+    assert len(row["items"]) == 4 and all(item["switched_from"] is None for item in row["items"])
+
+
 def test_a_twice_joined_pair_and_a_twice_removed_join_are_refused(world):
     db, actor, pid = world
     _switch(db, actor, pid)

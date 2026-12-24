@@ -167,16 +167,25 @@ def changes(previous_lines, previous_groups, current_lines, current_groups):
 
 
 def _switches(items):
-    """Mark where a joined row moves from one drug to another: the item takes the drug of the course before it.
+    """Mark where a joined row moves from one drug to another: an item whose drug the previous prescription of the
+    row did not carry takes the drug that prescription had and this one dropped.
 
-    Nothing about the order is stored; it is read from the bars, so three drugs or a return to the first read too."""
-    previous = None
+    Nothing about the order is stored; it is read from the bars, so three drugs, a return to the first, or two
+    joined strengths prescribed together (no switch) all read as they are."""
+    courses = {}
     for item in sorted(items, key=lambda i: (i["start"], i["issued_on"], i["prescription_id"], i["position"])):
         item["switched_from"] = None
-        if (previous is not None and previous["prescription_id"] != item["prescription_id"]
-                and previous["drug_key"] != item["drug_key"]):
-            item["switched_from"] = {"key": previous["drug_key"], "name": previous["drug_name"]}
-        previous = item
+        courses.setdefault(item["prescription_id"], []).append(item)
+    previous = None
+    for current in courses.values():
+        if previous is not None:
+            before = {i["drug_key"] for i in previous}
+            now = {i["drug_key"] for i in current}
+            gone = next((i for i in previous if i["drug_key"] not in now), previous[0])
+            for item in current:
+                if item["drug_key"] not in before:
+                    item["switched_from"] = {"key": gone["drug_key"], "name": gone["drug_name"]}
+        previous = current
 
 
 def _links(links, present):

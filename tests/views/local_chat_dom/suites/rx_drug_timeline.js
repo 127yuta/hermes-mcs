@@ -278,62 +278,66 @@ function dtJoined() {
 }
 
 async function checkDrugTimelineJoinsAndRemovesDrugs() {
-  const saved = {hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction, rxProfession: sandbox.rxProfession};
+  const saved = {hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction, dtCanLink: sandbox.dtCanLink};
   const posts = [], reviews = [];
-  sandbox.hcPost = (op, body) => {posts.push([op, body]); return Promise.resolve({record: {}});};
+  // The body is made in the page's realm: compare a plain copy.
+  sandbox.hcPost = (op, body) => {posts.push([op, JSON.parse(JSON.stringify(body))]); return Promise.resolve({record: {}});};
   sandbox.reviewAction = async options => {
     reviews.push(options);
     const select = options.controls?.length ? find(options.controls[0], node => node.tagName === "select") : null;
     if (select) select.value = "code:b";
     return options.collect ? options.collect() : true;
   };
-  sandbox.rxProfession = () => true;
-  const h = dtHarness([dtJoined(), dtJoined(), dtJoined()]);
+  sandbox.dtCanLink = () => true;
   try {
-    button(h.box, "年表を開く").onclick();
-    await settle();
-    const switched = marks(h.box).find(node => node.textContent.includes("⇄切替"));
-    assert.ok(switched, "the bar where the drug changes carries the switch in words");
-    assert.match(label(switched), /^合成薬B錠、服用期間.*、切替$/);
-    switched.onclick();
-    const detail = find(h.box, node => node.className === "dt-detail");
-    assert.match(content(detail), /切替[\s\S]*合成薬A錠 から切り替え/);
-    await button(detail, "同じ薬の続きとして結ぶ").onclick();
-    await settle();
-    assert.equal(reviews[0].title, "同じ薬の続きとして結びますか？");
-    assert.equal(reviews[0].fields[0][0], "患者");
-    const options = findAll(reviews[0].controls[0], node => node.tagName === "option").map(node => node.textContent);
-    assert.deepEqual(options, ["選んでください", `合成頓服（最新の処方日 ${day("2026-09-01")}）`], "only the other rows, unranked");
-    assert.deepEqual(posts, [["pharmacy/drug-link.create", {patient: 1, a: "code:c", b: "code:b"}]]);
-    assert.equal(h.requests.length, 2, "the timeline is read again after a join");
-    assert.equal(document.activeElement.textContent, "合成薬B錠", "focus returns to the joined row");
-    const links = find(h.box, node => node.className === "dt-links");
-    assert.match(content(links), /結んだ薬[\s\S]*合成薬A錠 ⇄ 合成薬C錠（合成薬C錠は有効な処方に見つかりません）/);
-    const remove = button(links, "外す");
-    assert.equal(remove.getAttribute("aria-label"), "合成薬A錠 と 合成薬C錠 の結びを外す");
-    await remove.onclick();
-    await settle();
-    assert.equal(reviews[1].title, "結びを外しますか？");
-    assert.deepEqual(posts[1], ["pharmacy/drug-link.remove", {id: 5, expected_version: 1}]);
-    assert.equal(h.requests.length, 3);
-  } finally {
-    h.leave();
-  }
-  sandbox.rxProfession = () => false;
-  const other = dtHarness([dtJoined()]);
-  try {
-    button(other.box, "年表を開く").onclick();
-    await settle();
-    marks(other.box).find(node => node.textContent.includes("⇄切替")).onclick();
-    const detail = find(other.box, node => node.className === "dt-detail");
-    assert.ok(!button(detail, "同じ薬の続きとして結ぶ"));
-    assert.match(content(detail), /同じ薬の続きとして結ぶ操作は薬剤師が行います。/);
-    const links = find(other.box, node => node.className === "dt-links");
-    assert.ok(!button(links, "外す") && /結びを外す操作は薬剤師が行います。/.test(content(links)));
-    assert.equal(posts.length, 2);
+    const h = dtHarness([dtJoined(), dtJoined(), dtJoined()]);
+    try {
+      button(h.box, "年表を開く").onclick();
+      await settle();
+      const switched = marks(h.box).find(node => node.textContent.includes("⇄切替"));
+      assert.ok(switched, "the bar where the drug changes carries the switch in words");
+      assert.match(label(switched), /^合成薬B錠、服用期間.*、切替$/);
+      switched.onclick();
+      const detail = find(h.box, node => node.className === "dt-detail");
+      assert.match(content(detail), /切替[\s\S]*合成薬A錠 から切り替え/);
+      await button(detail, "同じ薬の続きとして結ぶ").onclick();
+      await settle();
+      assert.equal(reviews[0].title, "同じ薬の続きとして結びますか？");
+      assert.equal(reviews[0].fields[0][0], "患者");
+      const options = findAll(reviews[0].controls[0], node => node.tagName === "option").map(node => node.textContent);
+      assert.deepEqual(options, ["選んでください", `合成頓服（最新の処方日 ${day("2026-09-01")}）`], "only the other rows, unranked");
+      assert.deepEqual(posts, [["pharmacy/drug-link.create", {patient: 1, a: "code:c", b: "code:b"}]]);
+      assert.equal(h.requests.length, 2, "the timeline is read again after a join");
+      assert.equal(document.activeElement.textContent, "合成薬B錠", "focus returns to the joined row");
+      const links = find(h.box, node => node.className === "dt-links");
+      assert.match(content(links), /結んだ薬[\s\S]*合成薬A錠 ⇄ 合成薬C錠（合成薬C錠は有効な処方に見つかりません）/);
+      const remove = button(links, "外す");
+      assert.equal(remove.getAttribute("aria-label"), "合成薬A錠 と 合成薬C錠 の結びを外す");
+      await remove.onclick();
+      await settle();
+      assert.equal(reviews[1].title, "結びを外しますか？");
+      assert.deepEqual(posts[1], ["pharmacy/drug-link.remove", {id: 5, expected_version: 1}]);
+      assert.equal(h.requests.length, 3);
+    } finally {
+      h.leave();
+    }
+    sandbox.dtCanLink = () => false;
+    const other = dtHarness([dtJoined()]);
+    try {
+      button(other.box, "年表を開く").onclick();
+      await settle();
+      marks(other.box).find(node => node.textContent.includes("⇄切替")).onclick();
+      const detail = find(other.box, node => node.className === "dt-detail");
+      assert.ok(!button(detail, "同じ薬の続きとして結ぶ"));
+      assert.match(content(detail), /同じ薬の続きとして結ぶ操作は、薬剤師が常駐ログインして行います。/);
+      const links = find(other.box, node => node.className === "dt-links");
+      assert.ok(!button(links, "外す") && /結びを外す操作は、薬剤師が常駐ログインして行います。/.test(content(links)));
+      assert.equal(posts.length, 2);
+    } finally {
+      other.leave();
+    }
   } finally {
     Object.assign(sandbox, saved);
-    other.leave();
   }
 }
 
