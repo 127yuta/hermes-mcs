@@ -47,12 +47,13 @@ def _bounded_text(value, limit):
 
 _UNCERTAIN = re.compile(r"(?:では|じゃ|で)?(?:ない|ありません)|認めず|未確認|不明|未確定|未定|疑い|かもしれ|可能性|未実施|未測定|"
                         r"(?:採血|測定|検査)(?:は|が|を)?(?:していない|していません|されていない|せず|しない|なし|ありません)|[?？]")
-_SENTENCE = re.compile(r"[。！？!?;；\n]")
+_SENTENCE_ENDS = "。！？!?;；\n"
+_SENTENCE = re.compile(f"[{_SENTENCE_ENDS}]")
 _UNIT = re.compile(r"^(℃|mmHg|mg/dL|回/分|回／分|%|％)", re.I)
 _VALUE_CORRECTION = re.compile(
     r"正しくは(?:ない|ありません|なく)|"
     r"(?:誤入力|入力ミス|転記ミス)(?!(?:では|じゃ)(?:ない|ありません|なく)|して(?:いない|いません))")
-_REPLACEMENT_START = re.compile(r"(?:正しくは|実際は)[\s:：、,，]*")
+_REPLACEMENT_START = re.compile(r"(?:正しくは|実際は|訂正(?=[\s:：、,，]))[\s:：、,，]*")
 _REPLACEMENT_NUMBER = re.compile(r"[+＋−-]?\d+(?:[.．]\d+)?(?:\s*[/／]\s*\d+)?")
 # Read source units independently of extraction metadata. No value is inferred or converted.
 _WRITTEN_UNIT = rf"(?:℃|°C|度|mmHg|(?:(?:回|拍)\s*)?/\s*分|bpm|{clinical_labs._READING_UNIT})"
@@ -418,8 +419,35 @@ def _vital_unit(body, folded, match, key):
     return suffix[0] if suffix else None
 
 
-def unretracted_vitals(body, values):
-    """Filter a validated set without filling any missing keys from the correction."""
+_NON_VITAL_UNIT = re.compile(clinical_values._OTHER_UNIT, re.I)
+_GLUCOSE_UNIT = re.compile(r"[ \t]*mg/dL(?![a-z])", re.I)
+
+
+def _vital_source_span(folded, key, matches):
+    """Locate a single labelled reading, keeping the offsets of the original text."""
+    found = None
+    for match in matches:
+        start, end = match.span()
+        if clinical_values._FLOW_AFTER.match(folded, end):
+            continue
+        if _NON_VITAL_UNIT.match(folded, end):
+            if key != "bs" or not _GLUCOSE_UNIT.match(folded, end):
+                continue
+        # The broad label search can reach across a sentence boundary. Recheck
+        # the actual sentence, including which side of a blood pressure is cited.
+        left = max(folded.rfind(mark, 0, start) for mark in _SENTENCE_ENDS) + 1
+        right = _SENTENCE.search(folded, end)
+        sentence = folded[left:right.start() if right else len(folded)]
+        if not clinical_values._written_as(sentence, start - left, end - left, key):
+            continue
+        if found is not None:
+            return None
+        found = (start, end)
+    return found
+
+
+def unretracted_vitals(body, values, *, source_spans=None):
+    """Keep validated readings, optionally locating them during the same correction check."""
     if not values or not isinstance(body, str):
         return values
     folded = clinical_values.fold_width(body)
@@ -427,11 +455,15 @@ def unretracted_vitals(body, values):
     for key, value in values.items():
         if key not in clinical_values._VITAL_CLASS or type(value) not in (int, float):
             continue
-        for match in _vital_matches(folded, key, value):
+        matches = _vital_matches(folded, key, value)
+        for match in matches:
             unit = _vital_unit(body, folded, match, key)
             if measurement_retracted(folded, match.span(), target=key, unit=unit):
                 kept.pop(key)
                 break
+        else:
+            if source_spans is not None and (span := _vital_source_span(folded, key, matches)) is not None:
+                source_spans[key] = span
     return kept
 
 

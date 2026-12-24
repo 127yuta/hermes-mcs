@@ -36,7 +36,8 @@ import drug_map
 from mcs_queries import (FACT_KINDS_SQL, current_extract_pred, current_fact_pred,
                          med_is_patient_current, item_unverified)
 from mcs_util import loads_dict
-from clinical_display import item_scope, lab_retracted, medication_display_name, room_subject, scoped_vitals, vital_line
+from clinical_display import (format_vital_line, item_scope, lab_retracted, medication_display_name,
+                              room_subject, scoped_vitals, selected_vitals, vital_line)
 from semantic_render import FACT_ATTRIBUTE_LABELS
 import clinical_urgency
 from measurement_timeline import measurement_display_dates, measurement_sentence
@@ -805,7 +806,13 @@ def _summary(db, mid, *, drug_candidates, plain, request_first, grouped, tiered,
     # Public source-less views cannot prove a measurement. Direct helpers and
     # nullable-body legacy rows retain their parsed-only compatibility.
     vital_context = ("", patient_name, default) if db is None else context
-    if (line := vital_line(selected, v1, vital_context[0], patient_name=patient_name, default=default)) is not None:
+    checked_vitals = None
+    if (grouped or tiered) and vital_context[0] is not None:
+        checked_vitals = selected_vitals(selected, v1, vital_context)
+        line = format_vital_line(checked_vitals[0])
+    else:
+        line = vital_line(selected, v1, vital_context[0], patient_name=patient_name, default=default)
+    if line is not None:
         lines.append(line)
     vital_flags = llm.get("vital_flags") or ext.get("vital_flags") or []
     flags = [_VFLAG_LABEL.get(f["key"], f["key"]) + f" {f['value']:g}"
@@ -857,7 +864,8 @@ def _summary(db, mid, *, drug_candidates, plain, request_first, grouped, tiered,
         frame = post_summary.post_summary_from_documents(
             v1, llm, body=body or "", patient_name=patient_name, default_subject=default,
             legacy_lines=lines, selected_facts=selected is not None, extract_version=extract_version,
-            chat_records=records if shared else None)
+            checked_vitals=checked_vitals, chat_records=records if shared else None,
+            chat_original=original if shared and original is not selected else None)
         if tiered:
             import post_summary_tiers
             # the summary sentence leads; 要点 restates the rows below it, so it only stands in for a missing summary

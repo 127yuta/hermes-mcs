@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import clinical_values
 import extract_validation
 from extract_validation_vocab import SUMMARY_MAX_CHARS
 from inference_version import CURRENT_VERSION, VERSION_KEY
@@ -89,14 +90,27 @@ class ChatRecordsTest(unittest.TestCase):
                     dict(request, unverified=True, condition=None)]})
                 first = "合成薬Aを朝夕に飲んでいます"
                 correction = first + "。同薬は、服用できていません。"
-                _seed(store, 9, correction, extract_validation.validate({
+                corrected = extract_validation.validate({
                     "meds": [dict(name="合成薬A", evidence=correction, status="current",
                                   subject="patient", action="none", negated=False)],
-                    "patient_context": [_record("medication_management", first)], "summary": first}, correction))
+                    "patient_context": [_record("medication_management", first)], "summary": first}, correction)
+                _seed(store, 9, correction, corrected)
+                _seed(store, 12, correction, corrected, projection={"meds": []})
+                variant = dict(corrected["meds"][0], evidence=correction.replace("薬A", "薬 Ａ"))
+                _seed(store, 17, correction, dict(corrected, meds=[variant]), projection={"meds": []})
                 facts = ["本人は歩行できます", "本人は全量摂取しました", "本人は自宅を希望しています", "本人は会話できます"]
                 _seed(store, 10, "。".join(facts) + "。", {"summary": facts[-1] + "。合成の推測です",
                       "patient_context": [_record("course", line) for line in facts]})
                 _seed(store, 11, CONTACT, {"summary": CONTACT, "patient_context": [_record("contacts", CONTACT)]})
+                for mid, body, readings in (
+                    (13, "📌体温は38℃。体重は38.0kg。", {"bt": 38}),
+                    (14, "血圧１２０／７０、脈拍70。", {"sbp": 120, "dbp": 70, "hr": 70}),
+                    (15, "脈拍70。脈拍70。", {"hr": 70}),
+                    (16, "体温38℃。訂正、体温は37℃です。", {"bt": 38}),
+                    (18, "体温38℃、体重は38kg。", {"bt": 38}),
+                    (19, "血糖値は１２０mg/dL。", {"bs": 120}),
+                ):
+                    _seed(store, mid, body, extract_validation.validate({"vitals": readings}, body))
             snapshot = ledger.publish_snapshot(str(path), str(root / "snapshots"))
         cls.view = mcs_view.View(snapshot)
         cls.addClassCleanup(cls.view.close)
@@ -184,6 +198,40 @@ class ChatRecordsTest(unittest.TestCase):
         self.assertTrue(lead["text"].startswith("本人は会話できます"))
         self.assertNotIn("合成の推測", _summary(message))
         self.assertEqual(len(lead["spans"]), 3)
+
+    def test_projection_cannot_promote_a_corrected_medication_from_the_original_context(self):
+        for mid in (12, 17):
+            with self.subTest(mid=mid):
+                message = self.message(mid)
+                _, selected, original, _ = mcs_queries.current_summary_inputs(self.view.db, mid)
+                self.assertEqual(selected, {"meds": []})
+                self.assertTrue(original["meds"][0]["unverified"])
+                self.assertTrue(message["patient_context"])
+                self.assertEqual([z["key"] for z in message["summary_zones"]], ["unverified"])
+                self.assertEqual(len(message["summary_zones"][0]["items"]), 1)
+
+    def test_measurements_link_the_written_number_of_the_matching_vital(self):
+        for mid, expected in ((13, ["38"]), (14, ["１２０", "７０", "70"]), (18, ["38"]), (19, ["１２０"])):
+            with self.subTest(mid=mid):
+                with patch.object(clinical_values, "patient_current_vitals",
+                                  wraps=clinical_values.patient_current_vitals) as scope:
+                    message = self.message(mid)
+                scope.assert_called_once()
+                lead = message["summary_zones"][0]
+                self.assertEqual(lead["key"], "headline")
+                item, = lead["items"]
+                self.assertEqual(_quotes(item, message["body_text"]), expected)
+                if mid == 14:
+                    zone, = [z for z in message["summary_zones"] if z["key"] == "measurements"]
+                    self.assertEqual(sorted(_quotes(i, message["body_text"]) for i in zone["items"]),
+                                     [["70"], ["１２０", "７０"]])
+
+    def test_ambiguous_or_retracted_readings_supply_no_link_or_headline(self):
+        for mid in (15, 16):
+            with self.subTest(mid=mid):
+                message = self.message(mid)
+                self.assertNotIn("headline", [z["key"] for z in message["summary_zones"]])
+                self.assertFalse(any(i["spans"] for z in message["summary_zones"] for i in z["items"]))
 
     def test_a_private_only_result_does_not_look_queued_after_completion(self):
         complete = {"state": "complete", "completed": 1, "total": 1}

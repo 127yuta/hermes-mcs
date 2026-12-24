@@ -59,19 +59,19 @@ def room_subject(item, context, surface=None, subject="patient"):
     return subject
 
 
-def scoped_vitals(values, context):
+def scoped_vitals(values, context, *, source_spans=None):
     """The rollup's current-reading filter, so a changed value (98%から88%) shows its current side."""
     body, name, default = context
     if body is None:
         return values
     # a card shows only readings its own body supports
     values = clinical_values.patient_current_vitals(values, body, patient_name=name, unmentioned=False)
-    if values:
-        from measurement_sources import unretracted_vitals
-        values = unretracted_vitals(body, values)
     if default != "patient":
         values = {key: value for key, value in values.items()
                   if item_scope({}, context, str(value)) == "patient"}
+    if values:
+        from measurement_sources import unretracted_vitals
+        values = unretracted_vitals(body, values, source_spans=source_spans)
     return values
 
 
@@ -84,15 +84,24 @@ def lab_retracted(item, body, span):
     return measurement_retracted(body, span, target=item["name"], unit=item.get("unit"))
 
 
-def vital_line(llm: dict | None, v1: dict, body=None, *, patient_name=None, default="patient"):
-    selected = llm is not None
-    llm = llm or {}
-    lv = llm.get("vitals") if isinstance(llm.get("vitals"), dict) else {}
-    vv = v1.get("vitals") if isinstance(v1.get("vitals"), dict) else {}
+def selected_vitals(llm, v1, context, *, locate=True):
+    """Read one whole set of measurements for the fallback line and the linked rows."""
     # A missing LLM key may be an intentional subject/time exclusion.
     # Keep a reading intact; never construct a BP pair across sources.
-    vit = lv if selected else vv
-    vit = scoped_vitals(vit, (body, patient_name, default))
+    source = llm if llm is not None else v1
+    vit = source.get("vitals") if isinstance(source.get("vitals"), dict) else {}
+    spans = {}
+    values = scoped_vitals(vit, context, source_spans=spans if locate else None)
+    return values, spans
+
+
+def vital_line(llm: dict | None, v1: dict, body=None, *, patient_name=None, default="patient"):
+    vit, _ = selected_vitals(llm, v1, (body, patient_name, default), locate=False)
+    return format_vital_line(vit)
+
+
+def format_vital_line(vit):
+    """Render the already scoped values using the existing plain-text format."""
     if not vit:
         return None
     parts = []
