@@ -1,7 +1,9 @@
 """お薬手帳のコードから作った初期値を、通常の確認と登録で確かめて登録する（#1429 の G6）。すべて合成。"""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from threading import Barrier
 import time
 
 import pytest
@@ -250,6 +252,29 @@ def test_two_reads_of_one_code_taken_before_either_is_registered_keep_only_one(d
     assert count(desk) == count(desk, "pharmacy_dispensing_orders") == 1
 
 
+def test_concurrent_connections_register_one_copy_of_the_same_read(desk, tmp_path):
+    attempts = []
+    for _ in range(2):
+        values, read = reviewed(desk, scanned(desk), remember=())
+        attempts.append((values, read, preview(desk, values, read)["digest"], key()))
+    start = Barrier(2, timeout=10)
+
+    def submit(attempt):
+        values, read, digest, request_key = attempt
+        with closing(connect(tmp_path / "rx.db")) as db:
+            start.wait()
+            try:
+                register({**desk, "db": db}, values, read, digest=digest, request_key=request_key)
+            except InvalidFields as error:
+                assert error.fields == ["expected_digest"]
+                return "stale"
+            return "saved"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(submit, attempts)) == ["saved", "stale"]
+    assert count(desk) == count(desk, "pharmacy_dispensing_orders") == count(desk, "write_requests") == 1
+
+
 def test_a_manual_entry_of_the_same_prescription_is_shown_as_a_duplicate(desk):
     draft = scanned(desk)
     values, read = reviewed(desk, draft)
@@ -286,13 +311,18 @@ def test_a_failure_creating_the_dispensing_order_leaves_nothing_registered(desk,
         return real(*args, **kwargs)
 
     monkeypatch.setattr(pharmacy_api.dispensing, "from_registration_tx", broken)
+    request_key = key()
     with pytest.raises(RuntimeError):
-        register(desk, values, read, digest=digest)
+        register(desk, values, read, digest=digest, request_key=request_key)
     assert count(desk) == count(desk, "pharmacy_dispensing_orders") == 0
+    assert count(desk, "write_requests") == 0
     assert mappings.applicable(desk["db"], [READ_USAGE]) == {}
     # 何も残らないので、同じ初期値のまま送り直せる
     assert read["id"] in read_session.STORE._reads
-    assert register(desk, values, read, digest=digest)["record"]["entry_method"] == "read"
+    saved = register(desk, values, read, digest=digest, request_key=request_key)
+    assert saved["record"]["entry_method"] == "read"
+    assert register(desk, values, read, digest=digest, request_key=request_key) == saved
+    assert count(desk, "write_requests") == 1
     assert count(desk) == count(desk, "pharmacy_dispensing_orders") == 1
 
 
