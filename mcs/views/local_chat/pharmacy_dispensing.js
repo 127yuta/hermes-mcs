@@ -179,7 +179,7 @@ function showDispensingBoard(options = {}) {
         return null;
       }
       controls.append(el("p", "入力または一包化と同じ人が監査しています。", "hc-caution"),
-        field(data.reason_required ? "例外の理由（必須）" : "例外の理由", reason), field("再確認の時刻", recheck));
+        field("例外の理由（必須）", reason), field("再確認の時刻（必須）", recheck));
     }
     return () => {
       const values = {}, fields = [];
@@ -194,7 +194,7 @@ function showDispensingBoard(options = {}) {
       }
       const body = {checks: values};
       if (same) {
-        if (data.reason_required && !reason.value.trim()) {reason.focus(); return null;}
+        if (!reason.value.trim()) {reason.focus(); return null;}
         if (!recheck.value) {recheck.focus(); return null;}
         Object.assign(body, {same_person: true, reason: reason.value, recheck_at: recheck.value});
         fields.push(["同一者監査", reason.value + " 再確認 " + recheck.value]);

@@ -111,6 +111,11 @@ def test_exception_requires_explicit_recheck(world):
         homecare_settings.update_tx(db, kit.REGISTRY, actor, [
             {"key": "pharmacy.audit.allow_same_person_exception", "value": True, "expected_version": 0}],
             reason="合成の運用", admin=True, resident=True)
+    retired = "pharmacy.audit.exception_reason_required"
+    with homecare_store.transaction(db):
+        db.execute("INSERT INTO homecare_settings(key,module,value_json,updated_by,updated_at,created_at) "
+                   "VALUES(?,'pharmacy','false',?,1,1)", (retired, actor))
+    assert retired not in homecare_settings.read(db, kit.REGISTRY)["settings"]
     for missing in ("reason", "recheck_at", "same_person"):
         with pytest.raises(ValueError, match="invalid_fields"):
             step(db, actor, order, **{k: v for k, v in body.items() if k != missing})

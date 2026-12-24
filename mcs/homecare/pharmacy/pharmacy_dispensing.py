@@ -141,8 +141,7 @@ def detail(db, params, ctx):
     homecare_links.require_row_patient_scope(db, "pharmacy_dispensing_orders", "order_id", key, ctx.allowed)
     order = _order(db, key)
     return {"record": order, "prescription": pharmacy_prescriptions.prescription(db, order["prescription_id"], for_review=True),
-            "allow_exception": homecare_settings.stored_value(db, SETTINGS, "pharmacy.audit.allow_same_person_exception"),
-            "reason_required": homecare_settings.stored_value(db, SETTINGS, "pharmacy.audit.exception_reason_required")}
+            "allow_exception": homecare_settings.stored_value(db, SETTINGS, "pharmacy.audit.allow_same_person_exception")}
 
 
 def _text(body, key, limit=500, required=True):
@@ -302,8 +301,7 @@ def _advance(db, order, body, ctx):
                     isinstance(when, str) and len(when) == 16 and when[10] == "T"
                     and calendar_date(when[:10]) and clock_time(when[11:])):
                 raise InvalidFields(["same_person", "recheck_at"])
-            required = homecare_settings.stored_value(db, SETTINGS, "pharmacy.audit.exception_reason_required")
-            reason = _text(body, "reason", required=required)
+            reason = _text(body, "reason")
         return _append(db, order, actor, step, action, "stapling", "open", checks=_checks(db, body.get("checks")),
                        same=same, reason=reason, recheck=when)
     if step == "set":
