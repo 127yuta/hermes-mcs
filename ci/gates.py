@@ -9,7 +9,9 @@ human-readable violations; empty means pass. Run: ``python3 ci/gates.py``
 from __future__ import annotations
 
 import ast
+from concurrent.futures import ProcessPoolExecutor
 import json
+import os
 import re
 import runpy
 import sys
@@ -884,10 +886,21 @@ GATES = {
 }
 
 
+def _gate_results():
+    """Run independent checks on the four CI cores, keeping registry order and propagating errors."""
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        for name, check in GATES.items():
+            yield name, check()
+        return
+    with ProcessPoolExecutor(max_workers=4) as pool:
+        pending = {name: pool.submit(check) for name, check in GATES.items()}
+        for name, future in pending.items():
+            yield name, future.result()
+
+
 def main() -> int:
     failed = 0
-    for name, fn in GATES.items():
-        violations = fn()
+    for name, violations in _gate_results():
         if violations:
             failed += 1
             print(f"FAIL {name} ({len(violations)} violations)")

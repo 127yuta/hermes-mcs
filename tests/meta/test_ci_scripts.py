@@ -23,6 +23,42 @@ def _boom():
     raise RuntimeError("generator exploded")
 
 
+def test_parallel_gates_preserve_verdict_order_and_worker_errors(tmp_path):
+    # Top-level functions must also work with multiprocessing's spawn/forkserver.
+    script = tmp_path / "run_gates.py"
+    script.write_text("""
+import sys
+sys.path.insert(0, sys.argv[1])
+import gates
+
+def ok():
+    return []
+
+def bad():
+    return ["synthetic finding"]
+
+def broken():
+    raise RuntimeError("synthetic gate error")
+
+if __name__ == "__main__":
+    gates.GATES = {"first": ok, "second": globals()[sys.argv[2]], "last": ok}
+    sys.exit(gates.main())
+""")
+
+    def run(check, parallel):
+        return subprocess.run([sys.executable, "-I", str(script), str(ROOT / "ci"), check],
+                              env={"GITHUB_ACTIONS": "true" if parallel else "false"},
+                              text=True, capture_output=True, timeout=30)
+
+    for check, status in (("ok", 0), ("bad", 1)):
+        serial, parallel = run(check, False), run(check, True)
+        assert serial.returncode == parallel.returncode == status, parallel.stderr
+        assert parallel.stdout == serial.stdout and "pass last" in parallel.stdout
+    error = run("broken", True)
+    assert error.returncode and "synthetic gate error" in error.stderr
+    assert "3/3 gates pass" not in error.stdout
+
+
 @pytest.mark.parametrize("module_name", ["mcs_worker", "mcs_adapter"])
 @pytest.mark.parametrize("operation", ["api", "download", "cdp_json", "cdp_eval"])
 def test_mcs_worker_guard_blocks_production_child(module_name, operation):
