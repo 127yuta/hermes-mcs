@@ -1916,6 +1916,12 @@
 - 上部の「訪問」に件数を表示するためだけに取得するデータは、7日分から当日分に減らしました。
 - 根拠: mcs/homecare/core/homecare_visits.py、mcs/homecare/core/homecare_api.py、mcs/views/local_chat/schedule.js、mcs/views/local_chat/homecare.js、docs/guides/LOCAL_CHAT.md
 
+#### 担当が未定の訪問を7日間の一覧から確認
+
+- 件数の読み込み中に予定を開いても、入力欄や選択中の職員を保ちます。「全員」に戻すと、他の担当者の訪問も確認できます。
+- 職員別の内訳がない旧版でも、合計の件数に不備があれば読み直しを案内します。
+- 根拠: mcs/views/local_chat/schedule.js、docs/guides/LOCAL_CHAT.md
+
 #### 職員ごとの訪問の目安と週40件の確認結果を分けて表示
 
 - 週40件の確認結果が届いていないときは「未取得」と表示します。40件を超えた職員がいないと表示するのは、対象と期間を確認できた場合だけです。
