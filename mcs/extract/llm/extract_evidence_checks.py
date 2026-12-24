@@ -5,7 +5,7 @@ import clinical_scope
 import clinical_medication_text
 import clinical_values
 from extract_med_grounding import _med_name_spans, flat_text
-from extract_request_grounding import _direct_request_covers, _listed_request_covers, addressed_visit
+from extract_request_grounding import _direct_request_covers, _listed_request_covers, addressed_visit, follows_threshold
 from extract_validation_vocab import _KNOWN_SUBJECTS
 from mcs_util import locate_quote_span, quote_ambiguous
 
@@ -133,6 +133,8 @@ class EvidenceChecks:
                 if self.published_v12:
                     continue
                 if prefix.endswith(("場合", "とき")):
+                    return True
+                if prefix.endswith(("で", "は", "と")) and follows_threshold(text, term):
                     return True
                 if item.get("kind") == "request" and addressed_visit(prefix):
                     return True

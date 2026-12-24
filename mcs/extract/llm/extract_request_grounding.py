@@ -34,8 +34,8 @@ def _listed_request_covers(action, text):
     return wanted == combined
 
 
-def _request_start(body, start):
-    return max(body.rfind(mark, 0, start) for mark in "。！？!?;；\n") + 1
+def _request_start(body, start, floor=0):
+    return max(floor, max(body.rfind(mark, floor, start) for mark in "。！？!?;；\n") + 1)
 
 
 _STAFF_ADDRESS = re.compile(rf"\s*(?P<role>{clinical_scope.STAFF_PERSON})(?:へ|宛)[：:、,]\s*")
@@ -139,48 +139,102 @@ def request_recipient_supported(recipient, lead, quote, kind):
     return re.search(r"(?:^|[。！？!?;；\n])" + prefix + name + ending + r"\Z", lead) is not None
 
 
+# 38度以上で / 38度以上は / 38度を超えると have no separate なら or 場合.
+_THRESHOLD_LINK = rf"(?:{clinical_scope.CONDITION_THRESHOLD})(?<=[ではと])"
+_THRESHOLD_END = re.compile(_THRESHOLD_LINK + r"[ \t　]*+[、,，]?[ \t　]*$")
 _REQUEST_CONDITION = re.compile(
     rf"(?:{clinical_scope.CONDITION_TIME}|の際)"
     r"(?:以外|を除き|に限らず|に限り|に限って|でなければ|ではなく|でも)?(?=は|には|に|[、,，\s]|$)"
-    rf"|{clinical_scope.CONDITION_LINK}")
-_PRIOR_ACTION = re.compile(r"(?:連絡|報告|相談|確認|測定|記録|訪問|対応|実施)し(?:て)?[、,，]\s*")
+    rf"|{clinical_scope.CONDITION_LINK}|{_THRESHOLD_LINK}")
+_ACTION_LINK = r"(?P<verb>連絡|報告|相談|確認|測定|計測|検温|記録|訪問|対応|実施)し(?:て)?"
+_PRIOR_ACTION = re.compile(_ACTION_LINK + r"[ \t　]*(?:[、,，]|\r?\n)\s*")
+_CONTINUED_ACTION = re.compile(rf"(?P<link>{_ACTION_LINK}[、,，]?)[ \t　]*\r?\n[ \t　]*")
+_NEW_FINDING = re.compile(
+    rf"(?:もし)?(?:(?:ご?本人|患者|利用者)(?:に|が|の))?({'|'.join(map(re.escape, clinical_scope.SYMPTOMS))})"
+    r"(?:の|い|け|し|した|(?:が|も)?(?:あ|ある|出|出た|起き|出現し|続い|続く|みられ|みられる))?")
 _COURTESY_INTRO = re.compile(r"念の(?:ため|為)[、,，]\s*$")
 
 
-def request_condition_covered(body, assertion, inner):
-    """Check the condition before the action, even when the quote starts at the action.
+def follows_threshold(text, action):
+    """Check the original units and boundary, before request_action_key folds ℃ to °c."""
+    span = locate_quote_span(text, action, dashes=True)
+    return span is not None and _THRESHOLD_END.search(text, 0, span[0]) is not None
 
-    A verbatim substring can omit a negation, a comparator, or part of a number.
-    Require the condition from its clause boundary through its final qualifier.
-    Never infer a missing condition or rewrite the model's answer.
-    """
-    quote, start, action_end, right = assertion
+
+def join_condition_lines(value):
+    """Keep the field single-line and leave the verbatim multiline evidence untouched."""
+    if isinstance(value, str) and "\n" in value:
+        return _CONTINUED_ACTION.sub(r"\g<link>", value)
+    return value
+
+
+def _independent_trigger(body, left, action, following):
+    """Only detach a new trigger. A threshold or an unnamed result may depend on the preceding action."""
+    communication = action["verb"] in ("連絡", "報告", "相談")
+    if communication and re.fullmatch(r"(?:平常|通常|平熱)の?", body[action.end():following.start()]):
+        return True
+    finding = _NEW_FINDING.fullmatch(body, action.end(), following.start())
+    if not finding or body.find(finding[1], left, action.start()) >= 0:
+        return False
+    # A finding can itself be the result of taking a reading (検温して、高熱なら).
+    return communication or finding[1] not in ("発熱", "お熱", "高熱", "低血糖", "頻脈", "徐脈", "不整脈", "体重減少")
+
+
+def _condition_bounds(body, start, action_end):
+    """Locate the first and last required qualifiers, even outside a short evidence quote."""
     left = _request_start(body, start)
+    # A wrapped action (測定して、\n) continues the instruction. A blank
+    # line, a completed sentence or an unrelated line breaks the chain.
+    while left and body[left - 1] == "\n":
+        previous = _request_start(body, left - 1, body.rfind("\n", 0, left - 1) + 1)
+        if not _CONTINUED_ACTION.search(body, previous, left):
+            break
+        left = previous
     markers = _REQUEST_CONDITION.finditer(body, left, action_end)
     first = next(markers, None)
     if first is None:
-        return True
-    if inner is None:
-        return False
-    # A separate instruction ends the preceding condition only if another
-    # qualifier follows it. A comma, an omitted negative or a number never does.
+        return None
     last = first
     for following in markers:
         if following.end() <= start:
             for action in _PRIOR_ACTION.finditer(body, last.end(), following.start()):
-                left, first = action.end(), following
+                if _independent_trigger(body, left, action, following):
+                    left, first = action.end(), following
         last = following
+    return left, first.start(), last.end()
+
+
+def grounded_request_condition(body, assertion, evidence, condition, *, published_v12=False):
+    """Return the quoted condition and whether it covers the prerequisites of this action."""
+    quote, start, action_end, right = assertion
+    bounds = None if published_v12 else _condition_bounds(body, start, action_end)
+    if not condition:
+        return None, bounds is None
     offset = right - len(quote)
+    # The action finder splits 確認し、…連絡 into two segments. A single condition
+    # can span both, but only within the same sentence and the actual evidence.
+    if bounds and bounds[1] < offset < bounds[2] and len(evidence) > len(quote):
+        span = locate_quote_span(body, evidence, dashes=True)
+        if span is not None:
+            offset = max(bounds[0], span[0])
+            quote = body[offset:right]
+    inner = locate_quote_span(quote, condition, dashes=True)
+    if inner is None:
+        return None, False
     begin, end = offset + inner[0], offset + inner[1]
-    if not left <= begin < first.start() or end < last.end():
-        return False
+    value = join_condition_lines(body[begin:end])
+    if bounds is None:
+        return value, True
+    left, first, last = bounds
+    if not left <= begin < first or end < last:
+        return value, False
     # A comma can join a threshold to the following condition (38度以上、かつ…).
     # A measurement name can precede a complete numeric threshold. Check
     # the original prefix even when it is outside the evidence quote.
-    prefix = clinical_scope.condition_prefix(body[left:begin], body[begin:end])
+    prefix = clinical_scope.condition_prefix(body[left:begin], value)
     prefix = prefix.strip().removesuffix("もし").rstrip()
     prefix = _COURTESY_INTRO.sub("", prefix).rstrip()
-    return not prefix or bool(_REQUEST_HEADER.fullmatch(prefix))
+    return value, not prefix or bool(_REQUEST_HEADER.fullmatch(prefix))
 
 
 def _request_expression_covers(body, assertion, action, kind, *, published_v12=False):

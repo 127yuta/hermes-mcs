@@ -114,10 +114,11 @@ _CONDITIONAL_MARK = re.compile(
 # A standing order's comparator on a number (SpO2 90%以下で酸素開始) is a threshold, not a reading;
 # 以下で推移/経過/安定 still reports the patient's own course. It conditions only its own clause
 # (no break between it and the span), never a later measured value or request after a 、.
-_THRESHOLD_MARK = re.compile(
+CONDITION_THRESHOLD = (
     r"(?<=[0-9０-９%％℃度台LgＬ分回])[ \t　]*(?:(?:以上|以下|未満|超)"
     r"(?:で(?!推移|経過|安定|維持|続|変動|あ|し|す)|は|なら|の?(?:場合|時|とき))"
     r"|(?:を超え|を下回|を切)(?:る|た|った)?(?:と(?!の|こ)|なら|場合|時|とき))")
+_THRESHOLD_MARK = re.compile(CONDITION_THRESHOLD)
 
 _UNCERTAIN_ADDITIVE = re.compile(
     r"もし(?:て(?:下さい|ください|頂|いただ|ほしい|欲しい|くれ)|たい|たこと|"

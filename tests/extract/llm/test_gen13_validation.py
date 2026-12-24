@@ -391,21 +391,98 @@ def test_a_partial_condition_cannot_skip_a_comparison_before_a_comma(link, addre
     ("念のため、", "発熱したら", "訪問", True),
     ("発熱の場合は医師へ連絡し、", "平常の場合", "血圧を測定", True),
     ("発熱したら検温を実施して、", "息苦しい場合", "医師に連絡", True),
+    ("発熱したら体温を測定し、", "咳が出たら", "医師に連絡", True),
+    ("発熱したら検温を実施して、", "38度以上なら", "医師に連絡", False),
+    ("発熱したら体温を測定し、", "体温が38℃以上なら", "医師に連絡", False),
+    ("息苦しい場合はSpO2を測定して、", "９０％未満なら", "医師に連絡", False),
+    ("発熱したら検温を実施して、", "その結果が高ければ", "医師に連絡", False),
+    ("発熱したら検温を実施して、", "高熱の場合", "医師に連絡", False),
+    ("発熱したら体温を確認し、", "38度以上なら", "医師に連絡", False),
+    ("発熱したら検温を実施して、", "発熱が続いたら", "医師に連絡", False),
+    ("発熱したら検温を実施して、", "異常があれば", "訪問", False),
+    ("発熱したら検温を実施して、", "平常の場合", "訪問", False),
+    ("発熱したら医師に連絡し、", "返事がなければ", "家族に報告", False),
     ("発熱がなく、", "血圧が160を超えたら", "訪問", False),
     ("発熱したら、", "息苦しい場合", "訪問", False),
     ("体温が38度以上、かつ", "咳が出たら", "訪問", False),
 ])
 def test_a_second_condition_needs_a_separate_action_to_stand_alone(prefix, own, action, independent):
+    import extract_quality
     tail = ("は" if own.endswith("場合") else "") + action + "してください。"
     body = prefix + own + tail
     for quote in (body, own + tail):
         claim = dict(kind="request", action=action, evidence=quote, condition=own)
-        item, = extract_validation.validate({"requests": [claim]}, body)["requests"]
+        drops = {}
+        result = extract_validation.validate({"requests": [claim]}, body, drops)
+        item, = result["requests"]
         assert (not item.get("unverified")) is independent
+        assert item["condition"] == own
+        assert not extract_quality.repair_drops(drops)
+        assert extract_validation.validate(copy.deepcopy(result), body) == result
     if not independent:
         claim.update(evidence=body, condition=prefix + own)
-        item, = extract_validation.validate({"requests": [claim]}, body)["requests"]
+        drops = {}
+        result = extract_validation.validate({"requests": [claim]}, body, drops)
+        item, = result["requests"]
         assert not item.get("unverified")
+        assert item["condition"] == prefix + own
+        assert not extract_quality.repair_drops(drops)
+        assert extract_validation.validate(copy.deepcopy(result), body) == result
+
+
+@pytest.mark.parametrize("limit", ["38度以上なら", "38度以上で", "３８℃以上は", "38度を超えると", "38度以上の場合は"])
+@pytest.mark.parametrize("action", ["連絡", "医師に連絡"])
+@pytest.mark.parametrize("step", ["体温を確認して、", "体温を測定し、"])
+def test_a_second_condition_keeps_both_the_measurement_trigger_and_the_result(limit, action, step):
+    import extract_quality
+    before = "発熱したら"
+    whole = before + step + limit
+    tail = "医師に連絡してください。"
+    body = whole + tail
+    for condition in (before, limit, whole):
+        drops = {}
+        raw = dict(kind="request", action=action, condition=condition, evidence=body)
+        result = extract_validation.validate({"requests": [raw]}, body, drops)
+        item, = result["requests"]
+        assert item["action"] == action and item["condition"] == condition
+        assert (not item.get("unverified")) is (condition == whole)
+        assert not extract_quality.repair_drops(drops)
+        assert extract_validation.validate(copy.deepcopy(result), body) == result
+    # The model cannot supply text it left out of its own evidence.
+    raw.update(condition=whole, evidence=limit + tail)
+    item, = extract_validation.validate({"requests": [raw]}, body)["requests"]
+    assert item.get("unverified") and not item.get("condition")
+
+
+@pytest.mark.parametrize("separator", ["、\n", "、\r\n  ", "\n", "，\n"])
+def test_a_second_condition_across_a_continued_action_is_not_a_separate_request(separator):
+    import extract_quality
+    prefix = "発熱したら検温を実施して"
+    limit = "38度以上なら"
+    full = prefix + separator + limit
+    joined = prefix + separator.strip() + limit
+    tail = "医師に連絡してください。"
+    body = full + tail
+    for value, quote, verified in [(limit, body, False), (limit, limit + tail, False),
+                                   (full, body, True), (joined, body, True)]:
+        raw = dict(kind="request", action="医師に連絡", evidence=quote, condition=value)
+        drops = {}
+        result = extract_validation.validate({"requests": [raw]}, body, drops)
+        item, = result["requests"]
+        assert (not item.get("unverified")) is verified
+        assert item["condition"] == (joined if verified else limit) and item["evidence"] == quote
+        assert not extract_quality.repair_drops(drops)
+        assert extract_validation.validate(copy.deepcopy(result), body) == result
+
+
+@pytest.mark.parametrize("separator", ["。\n", "、\n\n", "、\n別の依頼です。\n"])
+def test_a_second_condition_does_not_inherit_another_request_across_a_break(separator):
+    tail = "38度以上なら医師に連絡してください。"
+    body = "発熱したら検温を実施して" + separator + tail
+    for evidence in (body, tail):
+        raw = dict(kind="request", action="医師に連絡", evidence=evidence, condition="38度以上なら")
+        item, = extract_validation.validate({"requests": [raw]}, body)["requests"]
+        assert item["condition"] == "38度以上なら" and not item.get("unverified")
 
 
 @pytest.mark.parametrize("recipient", ["看護師", "医師"])

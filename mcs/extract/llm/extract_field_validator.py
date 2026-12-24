@@ -26,7 +26,8 @@ from extract_request_grounding import (
     _adjacent_request_cancellation,
     _foreign_request_target,
     _request_expression_covers,
-    request_condition_covered,
+    grounded_request_condition,
+    join_condition_lines,
     request_lead,
     request_recipient_supported,
 )
@@ -544,18 +545,20 @@ class Validator(EvidenceChecks):
                         item["from"] = sender
                     else:
                         item["unverified"] = True
-                cond = _clean_text(r.get("condition"), 60)
-                inner = locate_quote_span(quote, cond, dashes=True) if cond else None
+                cond = r.get("condition")
+                cond = _clean_text(cond if self.published_v12 else join_condition_lines(cond), 60)
+                condition, covered = grounded_request_condition(
+                    self.body, assertion, item["evidence"], cond, published_v12=self.published_v12)
                 phase = (clinical_scope.source_axes(self.body, assertion[1], assertion[2])[1] if self.published_v12
                          else self.request_period(assertion, question=kind == "question" and expressed))
-                if inner is not None:
-                    item["condition"] = quote[inner[0]:inner[1]]
+                if condition is not None:
+                    item["condition"] = condition
                 elif cond:
                     self.miss(cond)
                     item["unverified"] = True
                 elif phase == "conditional":
                     item["unverified"] = True
-                if phase == "unknown" or (not self.published_v12 and not request_condition_covered(self.body, assertion, inner)):
+                if phase == "unknown" or not covered:
                     item["unverified"] = True
                 due_text = _clean_text(r.get("due_text"), 60)
                 if due_text and locate_quote_span(quote, due_text, dashes=True) is not None:

@@ -117,8 +117,9 @@ REVIEWED = {
     # A function whose absence is the finding (食欲なし) is read from the word on its own, not from
     # the tail of another finding's name (血尿, 副反応).
     # A numeric condition may start at the first digit after a named measurement.
+    # Request and period validation share the same numeric threshold grammar.
     # A question or condition about taking a medicine is not a correction to an earlier report.
-    'clinical_scope': 'a103e5477b827762db6daf3dc19a5cd68150ae2e3d103c720cdf238150c354a7',
+    'clinical_scope': 'd6e54b36587c1b1e277227d9388b30e876f1d975949ef578ef30110c86dace5e',
     'clinical_urgency': '92c467dd6bd8045cee6511d94ab180db6a64e527b3a0ff3cab5633935bd18364',
     # Generation 13: the person of a page item can leave out a provider assignment or signature field.
     'clinical_values': '1dcae39a622ae76f2ddcb6225301247340114b6e9e5c15d136acc601870d697a',
@@ -130,11 +131,13 @@ REVIEWED = {
     # route, as-needed use or addressee is counted as a detail and no longer as an evidence drop.
     # A presence claimed where the next words deny the label stays unconfirmed whatever the label names.
     # A denial after 同薬は、 or before the repeated drug name may qualify use, never a dose or schedule.
-    'extract_evidence_checks': '4bac06316cf4c4e2164d64ba2a394aa084c1effd86c04ddde8429521de3fc6e9',
+    # An action may follow a threshold directly (38度以上で医師に連絡).
+    'extract_evidence_checks': 'a53074b451557994af6a2e3c08ea68ce1daf5813ed3a37680fb423d267bb0ae0',
     # Generation 13: a stop, wish or bar bound to a medicine leaves its use unconfirmed, and a request
     # reads its address line, also where that line ends its own sentence (薬剤師さんへ。).
     # A quoted medication denial is checked against the original predicate ending and owner.
-    'extract_field_validator': '4874f8a21ad24b31f096339686a9715d6ceb655454f5324bb3490eab9152f723',
+    # A continued condition can span the quoted measurement and contact clauses.
+    'extract_field_validator': '3560ae23db11951486705ef072f84acbde1c1bc85051627ee429439c49cc18aa',
     # Engine and extract_quality count validation issues even without repair. Stored results and holds agree.
     # Only the order of fully cached local OCR repairs changes. Original order still determines
     # the merged result. Completed pages, paid responses and the held-post path stay current.
@@ -156,8 +159,9 @@ REVIEWED = {
     # Generation 13: check the address, preceding condition and action separately.
     # 念のため、 may precede the whole condition. It cannot stand in for a missing qualifier.
     # 体温が may precede 38.5℃以上なら, even outside the quote. Truncated numbers stay unverified.
+    # A result-dependent request requires the earlier condition and the complete threshold.
     # The closing words of a request (お願いします) are no plan of the writer.
-    'extract_request_grounding': 'eab8c9dc22b348a55155c9e9b81d6469e606c4a560c107dae2e0abc03781441a',
+    'extract_request_grounding': '66d6b790321918014900760ede89a055745aede29f14ae0824ba0020a6db360f',
     'extract_rx_actions': '4480f27bfe02f745fa87e2fdf1f99417202233da83ec2ce37e8fa261c33f9196',
     # Generation 13: status, subject and negated are required for medicines, status and subject for symptoms.
     'extract_schema': 'a6d03fb03b769a394ec5ca48bbd804522b756e1c2da52b110ae692a6bdfb4efb',
