@@ -49,6 +49,11 @@ function audioRevokeRequest(patient, data) {
 }
 // Sound that could not be removed at once is said to be waiting, never gone.
 const audioPendingNote = data => data.pending_segments ? "音声の削除待ちです。" : null;
+// A saved consent may have taken the sound away: a statement being heard stops before anything else is said or read.
+function audioSavedConsent(data) {
+  audioChanged(null, {stop: true});
+  return audioPendingNote(data);
+}
 function audioConsentCard(patient, current) {
   const body = el("div", null, "audio-consent", el("p", "録音の同意を読み込んでいます。", "state-note is-loading", {role: "status"}));
   const box = card("録音の同意", [body], {wide: true});
@@ -73,12 +78,12 @@ function audioConsentCard(patient, current) {
           + (data.consent?.recording === "agreed" ? "「同意しない」を記録すると、この患者の録音の音声をすぐに消します。" : ""),
         controls: [date.node, recipient.node, decision.node], accept: "同意の記録を保存",
         collect: () => ({explained_on: date.input.value, recipient: recipient.value(), recording: decision.value()})},
-      saved: "録音の同意を記録しました。", warning: audioPendingNote,
+      saved: "録音の同意を記録しました。", warning: audioSavedConsent,
     });
   }
   function revoke(data, actions) {
     actions.submit({...audioRevokeRequest(patient, data), saved: "録音の同意を取り消しました。音声を消しました。",
-      warning: audioPendingNote});
+      warning: audioSavedConsent});
   }
   function draw(data) {
     if (!data?.choices) {body.replaceChildren(readProblem("録音の同意を読み込めませんでした。", null, reload)); return;}
@@ -164,6 +169,26 @@ function audioChanged(visitId = null, {stop = false} = {}) {
   if (stop && typeof visitTranscriptStop === "function") visitTranscriptStop();
   else if (typeof visitTranscriptRefresh === "function") visitTranscriptRefresh(visitId);
 }
+// The one rule for recording and listening: only while the part is on the screen. A closed visit row, a closed visit
+// run (its part goes back into the closed row) and a left patient screen all hide it.
+function audioShown(node) {
+  if (!node) return false;
+  for (let at = node; at; at = at.parentNode) if (at.hidden || at.isConnected === false) return false;
+  return true;
+}
+// The time a stop may keep sending what was recorded; read through here so the checks can move it.
+function audioNow() {return Date.now();}
+// The one recording of this page, from the tap that prepares it until its end is told to the Mac. One device records
+// one visit at a time; another visit says so instead of starting.
+let audioOwner = null; // {visitId}
+const AUDIO_BUSY = "ほかの訪問を録音しています。止めてから始めてください。";
+// A refusal or a revocation is said where it stays readable even when the recording part hides after it.
+function audioTell(text, tone, box, message) {
+  showNotice(text, tone);
+  if (audioShown(box) && !box.hidden) {message.textContent = text; message.focus({preventScroll: true}); return;}
+  const notice = hc.page?.querySelector(".hc-notice");
+  if (notice) {notice.tabIndex = -1; notice.focus({preventScroll: true});}
+}
 
 // The one band fixed to the screen while a visit is recorded, and after it with how the recording ended: it stays in
 // view when the list scrolls, the visit row closes or another patient opens. One device records one visit at a time.
@@ -246,6 +271,7 @@ function visitRecorder(visit, patient) {
     if (live) return;
     if (data.blocked === null && !elsewhere) controls.append(button("今回は録音しない", "text", refuse));
     if (data.can_start && !audioRecorderSupported()) message.textContent = AUDIO_ENDED.unsupported;
+    else if (data.can_start && audioOwner && audioOwner.visitId !== visit.visit_id) message.textContent = AUDIO_BUSY;
     else if (data.can_start) {
       controls.prepend(button(kept.length ? "ここから録音を始める" : "録音を始める", "primary", start));
     } else if (AUDIO_BLOCKED[data.blocked]) {
@@ -263,14 +289,16 @@ function visitRecorder(visit, patient) {
       description: "この訪問ではこのあと録音できなくなります。この訪問で録った音声があれば消します。手入力の記録はそのまま書けます。",
       accept: "録音しないと記録する", owner: box});
     if (!choice || !box.isConnected) return;
+    let text, tone = "done";
     try {
       const answer = await hcPost("audio.refuse", {visit: visit.visit_id}, {quiet: true});
       audioChanged(visit.visit_id, {stop: true});
-      message.textContent = "この訪問では録音しないと記録しました。" + (answer.pending_segments ? AUDIO_PENDING : "");
+      text = "この訪問では録音しないと記録しました。" + (answer.pending_segments ? AUDIO_PENDING : "");
     } catch (error) {
-      message.textContent = error.message;
+      text = error.message; tone = "warn";
     }
-    await draw(true);
+    await draw();
+    audioTell(text, tone, box, message);
   }
   // Taking the consent back stops a running recording first (from the band or the row), then asks.
   async function revoke() {
@@ -280,21 +308,33 @@ function visitRecorder(visit, patient) {
     const request = audioRevokeRequest(patient, data);
     const choice = await reviewAction({...request.review, owner: box.isConnected ? box : audioBand().node});
     if (!choice) return;
-    let text;
+    let text, tone = "done";
     try {
       const answer = await hcPost(request.op, request.body(choice), {quiet: true});
       audioChanged(null, {stop: true});
       text = "録音の同意を取り消しました。" + (answer.pending_segments ? AUDIO_PENDING : "この患者の録音の音声を消しました。");
     } catch (error) {
-      text = error.message;
+      text = error.message; tone = "warn";
     }
-    if (box.isConnected) {message.textContent = text; await draw(true);} else audioBand().say(text);
+    if (box.isConnected) await draw();
+    audioBand().say(text);
+    audioTell(text, tone, box, message);
   }
-  // Whether a start that is waiting may still go on: the row is open, the page in view, no other recording.
-  const mayGoOn = () => box.isConnected && document.visibilityState !== "hidden" && !live;
   async function start() {
     if (starting || live) return;
+    if (audioOwner) {message.textContent = AUDIO_BUSY; return;}
     starting = true;
+    audioOwner = {visitId: visit.visit_id};
+    // Watched from the tap on: once the part is hidden or the page goes out of sight, this start is given up for good,
+    // even if the microphone is granted afterwards.
+    let given = false;
+    const giveUp = event => {
+      if (!event || event.type === "pagehide" || document.visibilityState === "hidden" || !audioShown(box)) given = true;
+    };
+    document.addEventListener("visibilitychange", giveUp);
+    globalThis.addEventListener?.("pagehide", giveUp);
+    const watch = setInterval(() => giveUp(), 250);
+    const mayGoOn = () => {giveUp(); return !given && !live;};
     // Made inside the tap itself: a phone's browser starts sound only from a person's action.
     const context = new AudioContext();
     let stream = null;
@@ -303,6 +343,7 @@ function visitRecorder(visit, patient) {
       context.close().catch(() => {});
       if (text) message.textContent = text;
     };
+    let recording = false;
     try {
       controls.replaceChildren();
       message.textContent = "録音の準備をしています…";
@@ -319,7 +360,7 @@ function visitRecorder(visit, patient) {
       if (!mayGoOn()) {abandon(); return draw();}
       let node, segment;
       try {
-        await context.resume();
+        await audioWithin(context.resume());
         await audioWithin(context.audioWorklet.addModule(new URL("visit_audio.js", document.baseURI)));
         if (!mayGoOn()) {abandon(); return draw();}
         node = new AudioWorkletNode(context, "visit-audio-pcm", {processorOptions: {target: AUDIO_RATE}});
@@ -338,8 +379,13 @@ function visitRecorder(visit, patient) {
         return draw();
       }
       record(stream, context, node, segment, data);
+      recording = true;
     } finally {
       starting = false;
+      clearInterval(watch);
+      document.removeEventListener("visibilitychange", giveUp);
+      globalThis.removeEventListener?.("pagehide", giveUp);
+      if (!recording && audioOwner?.visitId === visit.visit_id && !live) audioOwner = null;
     }
   }
   function record(stream, context, node, segment, data) {
@@ -358,7 +404,7 @@ function visitRecorder(visit, patient) {
     band.recording({stop: () => end("stopped"), revoke});
     live.timer = setInterval(() => {
       // The row closed or the patient's screen was left: what was recorded is sent, then it stops as a person's stop.
-      if (!box.isConnected) return end("closed");
+      if (!audioShown(box)) return end("closed");
       band.tick(Math.floor(live.samples / AUDIO_RATE));
     }, 500);
     message.textContent = "";
@@ -403,6 +449,12 @@ function visitRecorder(visit, patient) {
         current.pending = [];
         return current.closing ? finish(current, true) : end("interrupted", error.code === "audio_not_allowed" ? error.message : "");
       }
+      // While it ends, what is left is sent for at most AUDIO_WAIT_MS in all; then it ends with a gap. Nothing left
+      // to send (it ended hidden, or the queue emptied) ends it now.
+      if (current.closing && (!current.pending.length || audioNow() >= current.deadline)) {
+        current.pending = [];
+        return finish(current, true);
+      }
       // No answer: the same piece goes again shortly (the Mac answers a repeat of its last piece the same way).
       setTimeout(() => {if (live === current) send();}, 1000);
       return;
@@ -433,6 +485,7 @@ function visitRecorder(visit, patient) {
     if (!stopped || stopped.has_gap) text = broken;
     closedId = current.audioId;
     if (live === current) live = null;
+    if (audioOwner?.visitId === visit.visit_id) audioOwner = null;
     box.classList.remove("is-recording");
     // How it ended is said in the band, which stays in view even when this row is gone.
     audioBand().ended(current.note || text);
@@ -445,6 +498,7 @@ function visitRecorder(visit, patient) {
     if (!live || live.closing) return live?.finished || Promise.resolve();
     const current = live;
     current.closing = true; current.ending = reason; current.note = note;
+    current.deadline = audioNow() + AUDIO_WAIT_MS;
     current.finished = new Promise(resolve => {current.done = resolve;});
     clearInterval(current.timer);
     trackEditor(box, false);

@@ -1205,6 +1205,7 @@
    "name": "visit_audio.js",
    "provides": [
     "AUDIO_BLOCKED",
+    "AUDIO_BUSY",
     "AUDIO_CALLER",
     "AUDIO_DELETED",
     "AUDIO_ENDED",
@@ -1222,12 +1223,17 @@
     "audioConsentCard",
     "audioConsentSummary",
     "audioLost",
+    "audioNow",
+    "audioOwner",
     "audioPendingNote",
     "audioPost",
     "audioRead",
     "audioRecorderSupported",
     "audioRevokeRequest",
+    "audioSavedConsent",
+    "audioShown",
     "audioStatus",
+    "audioTell",
     "audioWithin",
     "visitRecorder"
    ],
@@ -1253,10 +1259,12 @@
      "visitTranscriptStop"
     ],
     "homecare.js": [
+     "hc",
      "hcPost",
      "longDay",
      "patientRef",
      "recordActions",
+     "showNotice",
      "siteToday",
      "visitWhen"
     ]
@@ -1269,8 +1277,8 @@
     "TRANSCRIPT_CHANGED",
     "TRANSCRIPT_GAP",
     "TRANSCRIPT_GONE",
-    "TRANSCRIPT_LISTEN",
     "TRANSCRIPT_MARK",
+    "TRANSCRIPT_SIGN_IN",
     "TRANSCRIPT_STATE",
     "transcriptAway",
     "transcriptBoxes",
@@ -1298,6 +1306,8 @@
     "visit_audio.js": [
      "AUDIO_RATE",
      "audioClock",
+     "audioShown",
+     "audioWithin",
      "visitRecorder"
     ],
     "homecare.js": [
