@@ -238,12 +238,14 @@ def _checkpoint_quality_origin(db, r, context, key, chunk_size, splits, origin, 
         if found is None:
             return None
         piece, start = found
-        qc = (_repair_qc_snapshot_feedback(r, r["_proof_qc"]) if r.get("_proof_qc") is not None else
-              _qc_feedback(SimpleNamespace(db=db), origin["qc_src"])) if origin["qc_src"] is not None else None
-        if qc is not None and qc["src"] != origin["qc_src"]:
-            return None
-        if origin["qc_src"] is not None and qc is None:
-            return None
+        qc = None
+        if origin["qc_src"] is not None:
+            if r.get("_proof_qc") is not None:
+                qc = _repair_qc_snapshot_feedback(r, r["_proof_qc"], published_v12=published_v12)
+            elif not published_v12:
+                qc = _qc_feedback(SimpleNamespace(db=db), origin["qc_src"])
+            if qc is None or qc["src"] != origin["qc_src"]:
+                return None
         references = _frame_refs(r)
         prefix, trimmed_context = _extract_prompt_context(context, references, qc["notes"] if qc else None,
                                                           example_ids=_frame_example_ids(r), published_v12=published_v12)
@@ -1013,8 +1015,9 @@ def _verify_inline_extract_proof(db, r, context, document, proof, *, retained=No
                     "version": 1, "artifact_id": record["artifact_id"],
                     "identity_sha256": mcs_util.payload_hash(record),
                     "source_binding": binding}
+        published_v12 = retained is not None and retained[0] == 12
         if proof["qc"] is not None:
-            qc = _repair_qc_snapshot_feedback(r, proof["qc"])
+            qc = _repair_qc_snapshot_feedback(r, proof["qc"], published_v12=published_v12)
             if qc is None or r.get("qc_src", qc["src"]) != qc["src"]:
                 return False
             r["qc_src"] = qc["src"]
@@ -1031,7 +1034,6 @@ def _verify_inline_extract_proof(db, r, context, document, proof, *, retained=No
         lookup = {row["artifact_id"]: row for row in rows}
         latest = {}
         extract_version, binding = retained or (EXTRACT_VERSION, _chunk_context(r, context, checkpoint=True))
-        published_v12 = retained is not None and extract_version == 12
         for row in rows:
             meta = _provider_strict_dict(row["meta"])
             key = meta.get("chunk") if meta is not None else None

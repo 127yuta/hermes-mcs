@@ -352,6 +352,10 @@ def test_temperature_correction_does_not_also_withdraw_another_vital():
     "本日はSpO2 88%。昨日のSpO2 88%は未確認です。",
     "今日のSpO2 88%。昨日は、SpO2 88%で未確認です。",
     "本日の測定でSpO2 88%。昨日のSpO2 88%は未確認です。",
+    "本人のSpO2 88%ならびに 血圧120/80を実測しました。",
+    "本人のSpO2 88%並びに 血圧120/80を実測しました。",
+    "今朝のSpO2 88%、午後の面会も未確認です。",
+    "今朝のSpO2 88%、家族の同意も、未確認です。",
     "本日のSpO2 88%。昨日の測定でSpO2 88%は未確認です。",
     "今日の測定でSpO2 88%。昨日の測定でSpO2 88%は未確認です。",
     "本日の測定ではSpO2 88%。昨日の測定時のSpO2 88%は未確認です。",
@@ -383,6 +387,17 @@ def test_distinct_item_or_day_preserves_the_current_reading_across_consumers(bod
     "本人のSpO2 88%、血圧120/80、訂正します。",
     "本人のSpO2 88%、血圧120/80、未確認です。",
     "本人のSpO2 88%と 妻のSpO2 98%は誤記です。",
+    "本人のSpO2 88%ならびに 妻のSpO2 98%は誤記です。",
+    "本人のSpO2 88%並びに 妻のSpO2 98%は誤記です。",
+    "本人のSpO2 88%や 妻のSpO2 98%は誤記です。",
+    "本人のSpO2 88%ならびに、血圧の記載は誤りです。",
+    "本人のSpO2 88%並びに、血圧120/80は誤記です。",
+    "今朝のSpO2 88%、午後のSpO2 98%も誤記です。",
+    "今朝のSpO2 88%、午後のSpO2 98%も未確認です。",
+    "今朝のSpO2 88%、午後のSpO2 98%の記載も未確認です。",
+    "今朝のSpO2 88%、午後の98%も未確認です。",
+    "今朝のSpO2 88%、その記載も、未確認です。",
+    "今朝のSpO2 88%。午後のSpO2 98%も誤記です。",
     "本人のSpO2 88%、妻のSpO2 98%、訂正します。",
     "本人のSpO2 88% 妻のSpO2 98%は誤り、本人のSpO2も誤りです。",
     "本人のSpO2 88%、まだ未確認です。",
@@ -391,11 +406,19 @@ def test_distinct_item_or_day_preserves_the_current_reading_across_consumers(bod
     "本人のSpO2 88%と測定できませんでした。",
     "本人のSpO2 88%は誤りではありませんか？",
     "本人のSpO2 88%は誤りではないかもしれません。",
+    "本人のSpO2 88%。先ほどのSpO2は誤りではなく、目標値です。",
+    "本人のSpO2 88%。先ほどのSpO2は誤りではなく、実測値ですか？",
+    "本人のSpO2 88%。先ほどのSpO2は誤りではなく、実測値かもしれません。",
+    "本人のSpO2 88%。先ほどのSpO2は誤りではなく、実測値です。ただし実測値は未確認です。",
+    "朝のSpO2 88%は誤記です。夕方のSpO2 88%を実測しました。",
+    "朝のSpO2 88%は未確認です。夕方のSpO2 88%を実測しました。",
+    "朝のSpO2 88%を実測しました。夕方のSpO2 88%は誤記です。",
     "本人のSpO2 88%, 血圧120/80, 誤記です。",
     "本人のSpO2 88%と血圧の記載は誤りです。",
     "本人のSpO2 88%と、血圧の記載は誤りです。",
     "本人のSpO2 88%、血圧とSpO2の記載は誤りです。",
     "本人のSpO2 88%、血圧の記載も誤りです。",
+    "本人のSpO2 88%、血圧の記載も未確認です。",
     "本人のSpO2 88%、血圧は誤り、SpO2も訂正します。",
     "本人のSpO2 88%を98%に訂正、血圧の記載は誤りです。",
     "本日のSpO2 88%。昨日は先ほどのSpO2が誤りと判明しました。",
@@ -416,6 +439,7 @@ def test_joint_or_ambiguous_retraction_cannot_trigger_a_patient_alert(body):
 
 @pytest.mark.parametrize("body,quote", [
     ("本人のSpO2 88% 妻の2026/9/19測定でSpO2 98%は誤記です。", "本人のSpO2 88%"),
+    ("本人のSpO2 88%、2026/9/19測定で、妻の体温36.5℃。", "本人のSpO2 88%"),
     ("妻の2026/9/19測定でSpO2 98%は誤記です 本人のSpO2 88%。", "本人のSpO2 88%。"),
     ("本人のSpO2 88% 妻の2026/9/19測定でSpO2 98%測定不能。", "本人のSpO2 88%"),
 ])
@@ -433,7 +457,32 @@ def test_measurement_does_not_inherit_a_relatives_date_or_retraction(body, quote
     assert out["urgency"] == "high" and out["urgency_evidence"] == [quote]
 
 
-@pytest.mark.parametrize("body", ["本人のSpO2 88%は誤りではありません。", "本人のSpO2 88%は誤記ではないです。"])
+@pytest.mark.parametrize("body,second_day", [
+    ("2026/9/19測定で、本人の体温36.5℃、本人のSpO2 88%。", "2026-09-19"),
+    ("2026/9/19測定で、合成例甲さんの体温36.5℃、患者本人のSpO2 88%。", "2026-09-19"),
+    ("本人の2026/9/19測定で体温36.5℃、本人の2026/9/20測定でSpO2 88%。", "2026-09-20"),
+    ("2026/9/19測定で、本人の体温36.5℃、2026/9/20測定で、本人のSpO2 88%。", "2026-09-20"),
+])
+def test_patient_measurements_share_only_their_own_date_heading(body, second_day):
+    message = {"project_id": 1, "message_id": 1, "content_hash": "a" * 64,
+               "posted_at": "2026-09-20T09:00:00+09:00", "body_text": body}
+    values = {"bt": 36.5, "spo2": 88}
+    records, invalid = measurement_sources._vitals(message, {"vitals": values}, 1, True, patient_name="合成例甲")
+    assert not invalid and len(records) == 2
+    for record in records:
+        record["patient_name"] = "合成例甲"
+        assert record["verification"] == "quote_supported"
+        assert body[slice(*record["evidence_span"])] == record["evidence"]
+    items = measurement_timeline.project_measurements(records, source_complete=True)["items"]
+    assert {r["key"]: (r["measured_on"], r["value"], r["state"]) for r in items} == {
+        "bt": ("2026-09-19", 36.5, "observed"), "spo2": (second_day, 88, "observed")}
+
+
+@pytest.mark.parametrize("body", [
+    "本人のSpO2 88%は誤りではありません。", "本人のSpO2 88%は誤記ではないです。",
+    "本人のSpO2 88%。先ほどのSpO2は誤りではなく、実測値です。",
+    "本人のSpO2 88%は誤記ではなく実測値です。",
+])
 def test_explicit_denial_of_an_error_preserves_the_measured_value(body):
     import extract_validation
 

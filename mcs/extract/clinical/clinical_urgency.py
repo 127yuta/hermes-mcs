@@ -97,10 +97,12 @@ def clinical_urgency_quote(quote, *, symptom=None, body=None, patient_name=None)
         prefix = r"(?:障害|消失|低下)" if match[0] == "意識" else r"困難" if match[0] == "呼吸" else ""
         if _CLINICAL_NORMAL.match(tail):
             continue
-        if clinical_scope.URGENCY_LABEL.match(quote, match.start()):
+        if label := clinical_scope.URGENCY_LABEL.match(quote, match.start()):
             if offset is None:
                 continue
             reading = clinical_scope.URGENCY_READING.match(folded, offset + match.start())
+            if not reading and clinical_measurements.uncertain_vital_tail(folded, offset + label.end()):
+                continue
             if reading and (_CLINICAL_NORMAL.match(folded, reading.start("number"))
                             or not clinical_measurements.confirmed_vital_at(
                                 folded, reading.span("number"), checked, patient_name=patient_name)):
