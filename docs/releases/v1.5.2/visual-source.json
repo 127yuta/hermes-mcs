@@ -10,7 +10,7 @@
     },
     {
       "path": "docs/releases/v1.5.2/kitakyushu-route-v152.png",
-      "sha256": "90e1d7ee1c162c83212c9da351325c4ae6f604d44ab408e9ff9b8850abfdacda"
+      "sha256": "729a1f782d7a7e5bb1ab28526368431a881c9a9a6f4d287775a9cc37043a665a"
     }
   ],
   "kind": "synthetic application screenshot",
@@ -29,7 +29,7 @@
     "mcs/homecare/core/homecare_route_suggestions.py"
   ],
   "renderer": "Chrome headless",
-  "visual_check": "自動提案を幅1360pxで撮影。320、390、768、1024、1360、1440pxで10件の訪問順、帰着時刻、内訳の開閉、地図の拡大と全体表示、順番の編集への移動を確認した。地図に施設名や住所は載せていない。システムのお知らせは幅390pxでも確認した。更新の管理の幅390pxは未確認。",
+  "visual_check": "自動提案の画面を幅1360pxで撮影。320、390、768、1024、1360、1440pxで、10件の訪問順、5件目の後の昼休憩、帰着時刻、地図から時刻表への移動、内訳の開閉、拡大と全体表示、順番の編集を確認した。地図に施設名や住所は載せていない。システムのお知らせは幅390pxでも確認した。更新の管理の幅390pxは未確認。",
   "publication": "リポジトリに保管し、GitHub Releaseに添付した画像をリリースノートから参照する。",
   "route_example": {
     "map": "© OpenStreetMap contributors, ODbL 1.0",
@@ -39,8 +39,8 @@
     "location": "北九州市内の5区",
     "visit_date": "2026-12-24",
     "departure": "09:00",
-    "return": "14:01",
-    "road_km": 43.5,
+    "return": "15:37",
+    "road_km": 53.0,
     "note": "出発地は「発」、訪問先は地図に1〜10、一覧に訪問先A〜Jと表示しています。公開住所に基づく例で、実際の車両入口や駐車場は示していません。",
     "places": [
       {
@@ -97,7 +97,7 @@
         "csv_row": 307,
         "lon": 130.864578,
         "lat": 33.834702,
-        "visit_start": "11:37"
+        "visit_start": "13:13"
       },
       {
         "order": 7,
@@ -105,7 +105,7 @@
         "csv_row": 411,
         "lon": 130.843491,
         "lat": 33.86375,
-        "visit_start": "12:08"
+        "visit_start": "13:44"
       },
       {
         "order": 8,
@@ -113,7 +113,7 @@
         "csv_row": 430,
         "lon": 130.817978,
         "lat": 33.874092,
-        "visit_start": "12:38"
+        "visit_start": "14:14"
       },
       {
         "order": 9,
@@ -121,7 +121,7 @@
         "csv_row": 147,
         "lon": 130.821579,
         "lat": 33.899837,
-        "visit_start": "13:07"
+        "visit_start": "14:43"
       },
       {
         "order": 10,
@@ -129,7 +129,7 @@
         "csv_row": 233,
         "lon": 130.8526,
         "lat": 33.894127,
-        "visit_start": "13:34"
+        "visit_start": "15:10"
       }
     ],
     "visit_count": 10,
@@ -142,6 +142,13 @@
       "url": "https://data.bodik.jp/dataset/401005_hinanbasyo/resource/6f74fc5e-b986-460c-ac21-82889dc2450d",
       "license": "CC BY",
       "use": "公開された住所と座標から10件を選び、表示名を仮名に変更。csv_row は見出しを1行目とした行番号。"
+    },
+    "lunch": {
+      "after_stop": 5,
+      "office_arrival": "11:40",
+      "start": "12:00",
+      "end": "13:00",
+      "restart": "13:00"
     }
   }
 }

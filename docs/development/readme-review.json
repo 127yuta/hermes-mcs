@@ -2,7 +2,7 @@
   "version": "1.5.2",
   "sections": {
     "features": {
-      "notes": "訪問順の提案と更新予約の操作を手引きと照合しました。機能表に「LLM稼働状況」で確認できる人数や通信結果と、APIキーを登録したときの影響を加えました。全体検索の範囲と絞り込み、スマホとパソコンでの連絡とタスクの作成手順を画面と照合しました。",
+      "notes": "訪問順の提案と更新予約の操作を手引きと照合しました。機能表に「LLM稼働状況」で確認できる人数や通信結果と、APIキーを登録したときの影響を加えました。全体検索の範囲と絞り込み、スマホとパソコンでの連絡とタスクの作成手順を画面と照合しました。担当者別のタブと共通の空き時間から会議を入力する手順を確認しました。",
       "sources": [
         "README.md",
         "CHANGELOG.md",
@@ -11,11 +11,13 @@
         "mcs/views/local_chat/search_all.js",
         "mcs/views/local_chat/homecare.js",
         "mcs/views/local_chat/pharmacy_routes.js",
-        "docs/guides/CLOUD_LLM.md"
+        "docs/guides/CLOUD_LLM.md",
+        "mcs/views/local_chat/schedule.js",
+        "mcs/views/local_chat/schedule_slots.js"
       ]
     },
     "demos": {
-      "notes": "北九州市の5区の実際の道路で、出発地と別に10件の訪問を試算しました。公開住所だけを使い、施設名や住所を画面や代替テキストに載せていません。「更新の管理」と「システムのお知らせ」は合成データの画面例です。ケアボードのチャット、今日、全体検索、事業所内の連絡も合成データで撮影しました。スマホの作成ボタン、検索結果の種類と件数、巡回で確認を記録する手順を画面と照合しました。外部通知の例は引き続き使います。",
+      "notes": "北九州市の5区の実際の道路で、出発地と別に10件の訪問を試算しました。公開住所だけを使い、施設名や住所を画面や代替テキストに載せていません。「更新の管理」と「システムのお知らせ」は合成データの画面例です。ケアボードのチャット、今日、全体検索、事業所内の連絡も合成データで撮影しました。スマホの作成ボタン、検索結果の種類と件数、巡回で確認を記録する手順を画面と照合しました。外部通知の例は引き続き使います。5件目を終えて薬局に戻る経路、昼休憩の場所と時刻、最終帰着時刻を試算結果と照合しました。",
       "sources": [
         "README.md",
         "docs/screenshots/careboard/README.md",
@@ -24,7 +26,9 @@
         "docs/screenshots/slack-gallery/README.md",
         "docs/screenshots/lineworks-gallery/README.md",
         "docs/releases/v1.5.2/visual-source.json",
-        "docs/releases/v1.5.2/kitakyushu-route-v152.png"
+        "docs/releases/v1.5.2/kitakyushu-route-v152.png",
+        "mcs/homecare/core/homecare_local_route.py",
+        "mcs/views/local_chat/visit_map.js"
       ]
     },
     "quickstart": {
