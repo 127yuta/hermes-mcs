@@ -1,6 +1,5 @@
 """Atomically adopt extraction and checkpoint outputs under source and lease fences."""
 import hashlib
-import itertools
 import json
 import math
 import os
@@ -300,6 +299,52 @@ def _open_cloud_attempts(db, r=None) -> list:
             for project_id, message_id, content_hash, source in rows if type(source) is int]
 
 
+def _end_withdrawn_cloud_attempts_impl(ledger, lock, per_write_lock: bool, *, deadline) -> tuple[int, bool]:
+    """Close withdrawn open QC attempts -> ``(attempts_closed, fully_checked)``.
+
+    ``fully_checked`` is True only when verified settings were read and the scan
+    completed without lock contention, writer refusal, or hitting the deadline."""
+    if ledger.db.in_transaction:
+        return 0, False
+    cfg = load_config_checked(wait=False)
+    if cfg is None:
+        return 0, False
+    found_withdrawn = False
+    for r in _open_cloud_attempts(ledger.db):
+        if time.monotonic() >= deadline:
+            return 0, False
+        if _cloud_attempt_withdrawn(ledger, cfg, r):
+            found_withdrawn = True
+            break
+    if not found_withdrawn:
+        return 0, True
+    close_by = min(deadline, time.monotonic() + _STALE_GC_BUDGET_S)
+    closed = 0
+    with lock(per_write_lock, deadline=close_by) as held:
+        if not held or not _writer_current():
+            return 0, False
+        cfg = load_config_checked(wait=False)
+        if cfg is None:
+            return 0, False
+        for r in _open_cloud_attempts(ledger.db):
+            # judged again under the run lock, outside any write transaction, and closed at once,
+            # so the budget is spent on writes as it goes rather than on judging every candidate first
+            if time.monotonic() >= close_by:
+                return closed, False
+            if not _cloud_attempt_withdrawn(ledger, cfg, r):
+                continue
+            try:
+                with _stale_gc_transaction(ledger.db, close_by):
+                    # this post only, so the re-check stays small however long the history
+                    ended = r in _open_cloud_attempts(ledger.db, r)
+                    if ended:
+                        _close_cloud_attempt_tx(ledger.db, r)
+            except _StaleGCDeadline:
+                return closed, False   # this one rolled back; it and the rest wait for the next pass
+            closed += ended
+    return closed, True
+
+
 def _end_withdrawn_cloud_attempts(ledger, lock, per_write_lock: bool, *, deadline) -> int:
     """Close each open QC second attempt that has ended for good -> attempts closed.
 
@@ -320,37 +365,7 @@ def _end_withdrawn_cloud_attempts(ledger, lock, per_write_lock: bool, *, deadlin
     keeps the ones it closed and the next pass continues; judging also stops
     at the pass deadline.
     Nothing here sends or reserves."""
-    if ledger.db.in_transaction:
-        return 0
-    def any_withdrawn(cfg):   # judging stops at the pass deadline, so selection is never delayed past it
-        return any(_cloud_attempt_withdrawn(ledger, cfg, r) for r in itertools.takewhile(
-            lambda _r: time.monotonic() < deadline, _open_cloud_attempts(ledger.db)))
-    cfg = load_config_checked(wait=False)
-    if cfg is None or not any_withdrawn(cfg):
-        return 0
-    close_by = min(deadline, time.monotonic() + _STALE_GC_BUDGET_S)
-    closed = 0
-    with lock(per_write_lock, deadline=close_by) as held:
-        if not held or not _writer_current():
-            return 0
-        cfg = load_config_checked(wait=False)
-        for r in [] if cfg is None else _open_cloud_attempts(ledger.db):
-            # judged again under the run lock, outside any write transaction, and closed at once,
-            # so the budget is spent on writes as it goes rather than on judging every candidate first
-            if time.monotonic() >= close_by:
-                break
-            if not _cloud_attempt_withdrawn(ledger, cfg, r):
-                continue
-            try:
-                with _stale_gc_transaction(ledger.db, close_by):
-                    # this post only, so the re-check stays small however long the history
-                    ended = r in _open_cloud_attempts(ledger.db, r)
-                    if ended:
-                        _close_cloud_attempt_tx(ledger.db, r)
-            except _StaleGCDeadline:
-                break   # this one rolled back; it and the rest wait for the next pass
-            closed += ended
-    return closed
+    return _end_withdrawn_cloud_attempts_impl(ledger, lock, per_write_lock, deadline=deadline)[0]
 
 
 def _mark_history_and_verify_tx(ledger, r, witness, outcome):
