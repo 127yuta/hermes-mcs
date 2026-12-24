@@ -1,11 +1,10 @@
 {
   "category": "fixed",
   "title": "Homebrew の formula で入れた Tailscale でも、固定URLを使えるように修正",
-  "summary": "Tailscale のアプリを入れず、コマンドだけ（brew install tailscale）で使うMacでは、固定URLのケアボードがHTTPSの証明書を取得できず、起動をやり直し続けていました。Homebrew の標準の場所にある tailscale コマンドも使うようにしました。",
+  "summary": "Tailscale をコマンドだけ（brew install tailscale）で使うMacでは、固定URLのケアボードがHTTPSの証明書を取得できず、起動をやり直し続けていました。Homebrew の標準の場所にある tailscale コマンドも使います。",
   "upgrade": "追加操作は不要です。Tailscale のアプリを使っているMacの動作は変わりません。",
   "details": [
-    "PATH と Tailscale.app に見つからないときだけ、/opt/homebrew/bin と /usr/local/bin を順に確認します。",
-    "Tailscale がないときの案内に、導入時の --no-llm や --no-services は引き継がれないため、install.sh にも同じ指定を付けることを加えました。証明書を確認できない状態が続くときは、確認する文書を表示します。"
+    "PATH と Tailscale.app に見つからないときだけ、/opt/homebrew/bin と /usr/local/bin を順に確認します。"
   ],
   "refs": ["mcs/ops/setup/remote_access_setup.py"]
 }
