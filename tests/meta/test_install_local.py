@@ -213,6 +213,14 @@ def test_history_less_clones_of_one_project_are_not_called_another_project(home,
     assert install_local.main(["--dest", str(dest)], source=str(newer)) == 2
     err = capsys.readouterr().err
     assert "別のプロジェクト" not in err and "初回導入の途中" in err
+    # One clone made before and one after the project's GitHub account was renamed;
+    # a local path that merely contains such an address is still its own project.
+    for host, same in (("https://github.com/", True), ("git@github.com:", True),
+                       ("ssh://git@github.com/", True), ("/build/https://github.com/", False)):
+        _git(dest, "remote", "set-url", "origin", host + "yusuketakuma/hermes-mcs.git")
+        _git(newer, "remote", "set-url", "origin", host + "127yuta/hermes-mcs")
+        assert install_local.main(["--dest", str(dest)], source=str(newer)) == 2
+        assert ("別のプロジェクト" not in capsys.readouterr().err) is same
     _git(newer, "remote", "set-url", "origin", (tmp_path / "unrelated.git").as_uri())
     assert install_local.main(["--dest", str(dest)], source=str(newer)) == 2
     assert "別のプロジェクト" in capsys.readouterr().err

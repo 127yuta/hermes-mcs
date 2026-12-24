@@ -20,7 +20,9 @@ GROUPS = {
 HEADINGS = [*GROUPS.values(), "更新時の注意", "技術詳細"]
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 IMAGES = re.compile(r"!\[(?P<alt>[^\]\n]*)\]\((?P<url>[^\s)]+)\)")
-REPOSITORY_PATH = "/yusuketakuma/hermes-mcs"
+REPOSITORY_PATH = "/127yuta/hermes-mcs"
+# 2026-12-24にアカウント名が変わる前の場所。公開済みの版の記録は、この名前のまま残す。
+FORMER_REPOSITORY_PATH = "/yusuketakuma/hermes-mcs"
 # GitHub Release本文は125,000字が上限。検査では余裕をもって12万字で止める。
 BODY_LIMIT = 120_000
 # GitHubは1MBを超えるMarkdownを描画しない。版別の詳細ファイルはこの未満に保つ。
@@ -33,6 +35,9 @@ def repository_image_path(target):
     prefix = REPOSITORY_PATH
     decoded = unquote(parsed.path).casefold()
     own = decoded == prefix or decoded.startswith(prefix + "/")
+    if (parsed.hostname in ("github.com", "raw.githubusercontent.com")
+            and decoded.startswith(FORMER_REPOSITORY_PATH + "/")):
+        raise ValueError("リポジトリ画像は現在のアカウント名のURLで指定してください")
     if own and parsed.hostname == "raw.githubusercontent.com":
         raise ValueError("非公開リポジトリの画像はraw.githubusercontent.comを直接参照できません")
     if not own or parsed.hostname != "github.com":
@@ -174,9 +179,15 @@ def check_body(body, release_version):
         raise ValueError("技術詳細は折りたたみに記載してください")
 
 
+def _repository_path(release_version):
+    """アカウント名が変わる前に公開した版（v1.5.1まで）は、公開時の名前のまま扱う。"""
+    published = tuple(map(int, release_version.split("."))) <= (1, 5, 1)
+    return FORMER_REPOSITORY_PATH if published else REPOSITORY_PATH
+
+
 def _details_file_link(release_version):
     """1MB未満で描画される版別詳細ファイルへの固定URL。"""
-    return (f"https://github.com{REPOSITORY_PATH}/blob/v{release_version}"
+    return (f"https://github.com{_repository_path(release_version)}/blob/v{release_version}"
             f"/docs/releases/v{release_version}/changelog-{release_version}.md")
 
 
@@ -277,7 +288,7 @@ def render_supplement(items, release_version):
         raise ValueError("補足の変更記録が空またはタイトルが重複しています")
     out = [f"# v{release_version} の変更記録", "",
            "以下は変更当時の記録です。現行の仕様と更新手順は"
-           f"[リリース本文](https://github.com{REPOSITORY_PATH}/releases/tag/v{release_version})"
+           f"[リリース本文](https://github.com{_repository_path(release_version)}/releases/tag/v{release_version})"
            "を参照してください。", ""]
     out += _change_sections(items, "##")
     return "\n".join(out)
@@ -385,6 +396,8 @@ def _candidate_fragments(root, base, candidate, old, current, *, supplement=Fals
     if not paths and not supplement:
         return False
     previous = section(old, candidate) if re.search(rf"^## \[{re.escape(candidate)}\]", old, re.M) else ""
+    # 公開前の版のリンクは、アカウント名の変更にだけ追従する。ほかの記述は変えられない。
+    previous = previous.replace(FORMER_REPOSITORY_PATH, REPOSITORY_PATH)
     seen_headings = set(previous.splitlines())
     body = section(current, candidate)
     sections = _sections(body)

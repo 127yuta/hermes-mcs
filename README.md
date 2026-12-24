@@ -18,7 +18,7 @@ MacやiPhoneで事業所の固定URLを開き、職員ごとのパスキーで�
 
 画面の人物・事業所・投稿・処方・測定値はすべて架空です。[画面例の作り方](docs/screenshots/careboard/README.md)
 
-> AIエージェントで導入・更新・復旧する場合は、最初に [docs/guides/AGENT_START.md](docs/guides/AGENT_START.md)（[raw](https://raw.githubusercontent.com/yusuketakuma/hermes-mcs/main/docs/guides/AGENT_START.md)）を読んでください。
+> AIエージェントで導入・更新・復旧する場合は、最初に [docs/guides/AGENT_START.md](docs/guides/AGENT_START.md)（[raw](https://raw.githubusercontent.com/127yuta/hermes-mcs/main/docs/guides/AGENT_START.md)）を読んでください。
 
 <a name="homecare"></a>
 
@@ -291,7 +291,7 @@ LINE WORKSでは共有トークルームへ連続投稿し、入力や確認は�
 macOS 13以降のMac（Apple silicon推奨）、Xcode Command Line Tools、Homebrew、約12GB以上の空き容量（メモリが32GB以上のMacでは約36GB以上）、利用権限のあるMCSアカウントが必要です。必要な空き容量は[ローカルモデルによって増えます](docs/guides/INSTALLATION.md#model-capacity)。標準構成ではMCS単独で動かし、事業所のTailscale内でケアボードを使います。
 
 ```bash
-git clone https://github.com/yusuketakuma/hermes-mcs.git
+git clone https://github.com/127yuta/hermes-mcs.git
 cd hermes-mcs
 sh scripts/mcs install --mode standalone --preflight
 sh scripts/mcs install --mode standalone
@@ -334,7 +334,7 @@ v1.5.2では、投稿と添付を通常の処理枠で順に解析し直しま�
 
 <!-- BEGIN GENERATED:release -->
 
-対象版 **v1.5.2**。[今回の変更と更新時の注意](docs/releases/v1.5.2/changelog-1.5.2.md) · [全変更履歴](CHANGELOG.md) · [GitHub Releases](https://github.com/yusuketakuma/hermes-mcs/releases)
+対象版 **v1.5.2**。[今回の変更と更新時の注意](docs/releases/v1.5.2/changelog-1.5.2.md) · [全変更履歴](CHANGELOG.md) · [GitHub Releases](https://github.com/127yuta/hermes-mcs/releases)
 
 <!-- END GENERATED:release -->
 

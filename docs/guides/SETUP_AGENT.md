@@ -51,7 +51,7 @@ plist/unit を検証します。サービス配置・起動は既存承認の範
    原因を報告してユーザー判断を待つ。自己判断でスキップしない。
 6. **完了時。** 「7-3. 完了報告」の形式で結果を出力する。
 
-導入を AI エージェントへ依頼するときは、`https://github.com/yusuketakuma/hermes-mcs`
+導入を AI エージェントへ依頼するときは、`https://github.com/127yuta/hermes-mcs`
 を読み込ませた Codex・Claude Code・Devin などのセッションで行うことを推奨する。
 ソフト導入が終わってもセッションを閉じず、初期設定・専用Chromeログイン・
 Phase 7 の継続確認が正常終了するまで同じセッションで修正と再確認を続ける。
@@ -144,7 +144,7 @@ Path B は `~/.mcs/venv/bin/python3`）。`HERMES_HOME`を変更した場合は�
 | # | チェック | コマンド | 合格条件 |
 |---|---|---|---|
 | 1 | macOS である | `uname -s` | `Darwin` |
-| 2 | 現 checkout のルート | `ls ./install.sh`。無ければ既存 clone 先へ移動する。新規取得が必要なら `git clone https://github.com/yusuketakuma/hermes-mcs.git` → `cd hermes-mcs`（git が無ければ先に `xcode-select --install`） | ルートの `./install.sh` が存在 |
+| 2 | 現 checkout のルート | `ls ./install.sh`。無ければ既存 clone 先へ移動する。新規取得が必要なら `git clone https://github.com/127yuta/hermes-mcs.git` → `cd hermes-mcs`（git が無ければ先に `xcode-select --install`） | ルートの `./install.sh` が存在 |
 | 3 | 前提一式（読取り専用の予備確認） | `./install.sh --preflight` | exit 0・最終行 `事前確認: 導入を妨げる問題 0件、注意 N件`。mode未指定のため新規導入ではstandaloneとして確認される。Path A/Bを選んだ後は、そのmodeで再確認する |
 | 4 | 既存の MCS 設定 | `ls ~/.mcs/config.json 2>/dev/null` | 有無だけでは初期設定の完了を判断しない。既存値を表示せず、保持して不足項目を確認する |
 

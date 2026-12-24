@@ -1,6 +1,6 @@
 # hermes-mcs ロードマップ
 
-現在の計画の入口は [#926](https://github.com/yusuketakuma/hermes-mcs/issues/926)（全体の実装順と受入判定）と、ラベル [`roadmap`](https://github.com/yusuketakuma/hermes-mcs/issues?q=is%3Aopen+label%3Aroadmap) の issue です。版の割当の正本は各 issue の版ラベルです。この文書は 2026-10-19 時点の調査を元にした記録で、現在の公開・配備状況や版の割当を示しません。
+現在の計画の入口は [#926](https://github.com/127yuta/hermes-mcs/issues/926)（全体の実装順と受入判定）と、ラベル [`roadmap`](https://github.com/127yuta/hermes-mcs/issues?q=is%3Aopen+label%3Aroadmap) の issue です。版の割当の正本は各 issue の版ラベルです。この文書は 2026-10-19 時点の調査を元にした記録で、現在の公開・配備状況や版の割当を示しません。
 
 ## 2026-10-19 時点の確認先と残る受入（当時の記録）
 

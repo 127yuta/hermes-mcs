@@ -19,7 +19,7 @@ Macの「ターミナル」で、画面の質問に番号を入力して進み�
 すでに導入済みなら「4. 更新する」へ進んでください。既存の設定フォルダを削除してやり直す必要はありません。
 Apple siliconのMacでは、MCS単独で固定URLからケアボードを使うのが標準です。手順5でほかの方式も選べます。既存環境では設定済みの方式を引き継ぎます。
 
-AIへ任せる場合は、[AGENT_STARTの依頼文](AGENT_START.md#利用者へ提案する依頼文)を使えます。Codex・Claude Code・Devinなどへ依頼するときは、リポジトリURL（https://github.com/yusuketakuma/hermes-mcs）を読み込ませ、初期設定と正常動作の確認が終わるまで同じセッションを維持してください。Mac上で操作する権限がないエージェントは導入を実行せず、本人の端末で行う手順を案内します。
+AIへ任せる場合は、[AGENT_STARTの依頼文](AGENT_START.md#利用者へ提案する依頼文)を使えます。Codex・Claude Code・Devinなどへ依頼するときは、リポジトリURL（https://github.com/127yuta/hermes-mcs）を読み込ませ、初期設定と正常動作の確認が終わるまで同じセッションを維持してください。Mac上で操作する権限がないエージェントは導入を実行せず、本人の端末で行う手順を案内します。
 
 1. MacのSpotlight検索（⌘＋スペース）で「ターミナル」を検索して開きます。
 2. 初めて使うMacでは、次のコマンドを入力し、表示される画面に沿って開発用の基本ツールを入れます。インストーラの完了を確認してから次へ進みます。すでに入っていると表示された場合は次へ進みます。
@@ -38,7 +38,7 @@ AIへ任せる場合は、[AGENT_STARTの依頼文](AGENT_START.md#利用者へ�
 4. 次の2行でソフトを取得し、作業用のフォルダに移ります。このフォルダは運用中も使うので、移動・削除しないでください。
 
    ```sh
-   git clone https://github.com/yusuketakuma/hermes-mcs.git ~/hermes-mcs
+   git clone https://github.com/127yuta/hermes-mcs.git ~/hermes-mcs
    cd ~/hermes-mcs
    ```
 

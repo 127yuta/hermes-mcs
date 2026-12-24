@@ -25,7 +25,7 @@ def test_readme_manual_sections_do_not_use_macos_system_python_for_mcs_commands(
     manual = text[:generated.start()] + text[generated.end():]
     assert not RAW_MCS_PYTHON.search(manual)
     assert "docs/guides/AGENT_START.md" in manual
-    assert "raw.githubusercontent.com/yusuketakuma/hermes-mcs/main/docs/guides/AGENT_START.md" in manual
+    assert "raw.githubusercontent.com/127yuta/hermes-mcs/main/docs/guides/AGENT_START.md" in manual
     agent_start = (GUIDES / "AGENT_START.md").read_text()
     assert 'PY="$HOME/.mcs/venv/bin/python3"' in agent_start
     assert '"$PY" mcs/ops/mcs_compliance.py acknowledge' in agent_start

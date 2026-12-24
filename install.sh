@@ -951,7 +951,7 @@ if [ "$RUNTIME_MODE" = standalone ]; then
 fi
 
 HERMES_DIR="$HERMES_HOME/hermes-agent"
-HERMES_REPO="https://github.com/yusuketakuma/hermes-agent.git"
+HERMES_REPO="https://github.com/127yuta/hermes-agent.git"
 # Pinned: MCS companion based on upstream v0.22.2.
 # Native context/attestation and async pre-dispatch contracts remain required.
 HERMES_PIN="2c08ca7ade8f867d07e4bff6581be54405b0c9d0"

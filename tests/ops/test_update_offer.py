@@ -149,7 +149,7 @@ def test_a_prerelease_is_offered_only_on_request(monkeypatch):
 
 def test_the_launcher_copy_matches_the_release_check():
     launcher = _grammar_launcher()
-    for name in ("RELEASE_TIMEOUT_S", "RELEASE_LIMIT", "RELEASE_CHECKS"):
+    for name in ("RELEASE_TIMEOUT_S", "RELEASE_LIMIT", "RELEASE_CHECKS", "RENAMED_ORIGIN_ENV"):
         assert getattr(launcher, name) == getattr(update_discovery, name)
     assert launcher.GITHUB_REMOTE_RE.pattern == update_discovery.GITHUB_REMOTE_RE.pattern
 
@@ -162,6 +162,21 @@ def test_the_launcher_copy_matches_the_release_check():
 def test_only_a_github_origin_names_a_repository(remote, name):
     match = update_discovery.GITHUB_REMOTE_RE.fullmatch(remote)
     assert (match and "/".join(match.groups())) == name
+
+
+@pytest.mark.parametrize("remote,name", [
+    ("https://github.com/yusuketakuma/hermes-mcs.git", "127yuta/hermes-mcs"),
+    ("git@github.com:yusuketakuma/hermes-mcs.git", "127yuta/hermes-mcs"),
+    ("ssh://git@github.com/yusuketakuma/hermes-mcs", "127yuta/hermes-mcs"),
+    ("https://github.com/yusuketakuma-synthetic/hermes-mcs.git", "yusuketakuma-synthetic/hermes-mcs"),
+])
+def test_an_origin_under_the_former_account_is_addressed_by_its_current_name(tmp_path, remote, name):
+    repo, _ = _make_repo(tmp_path)
+    _git(repo, "remote", "set-url", "origin", remote)
+    launcher = _grammar_launcher(stub_releases=False)
+    assert update_discovery.github_repository(checkout=str(repo), environment=dict(os.environ)) == name
+    assert launcher._github_repository(str(repo)) == name
+    assert _git(repo, "config", "remote.origin.url").stdout.strip() == remote  # the checkout itself is not edited
 
 
 def test_release_notes_keep_every_skipped_version_and_survive_missing_headings():

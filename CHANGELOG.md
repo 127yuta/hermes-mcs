@@ -23,7 +23,7 @@
 | 巡回を実施にした後、訪問を1件ずつ開いて実際の時刻を入れる | 実施の確認画面で、入居者ごとの時刻をまとめて入力 | 施設の巡回の記録を1つの画面で終えられます |
 | 同じ投稿を抽出し直すと、元の結果が残らないことがある | 最初に置き換えた結果と、抽出方法の更新直前に使っていた投稿の解析結果を保管 | 再処理前の記録を後から確認できます |
 
-![北九州市の地図で訪問先A〜Jを青い番号1〜10で表示。5件目の後で薬局に戻る道を橙の線で示し、右の一覧に12時〜13時の昼休憩を表示しています。](https://github.com/yusuketakuma/hermes-mcs/releases/download/v1.5.2/kitakyushu-route-v152.png)
+![北九州市の地図で訪問先A〜Jを青い番号1〜10で表示。5件目の後で薬局に戻る道を橙の線で示し、右の一覧に12時〜13時の昼休憩を表示しています。](https://github.com/127yuta/hermes-mcs/releases/download/v1.5.2/kitakyushu-route-v152.png)
 
 北九州市の5区にまたがる10か所を回る仮のルートです。9時に出発し、5件目を終えて11時40分に薬局へ戻ります。12時から1時間の昼休憩を取り、13時に再出発します。各訪問に15分、予備に5分ずつ取ると、実際の道路での走行距離は53.0km、帰着は15時37分の見込みです。
 
@@ -33,20 +33,20 @@
 
 地図は [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright/ja)（ODbL 1.0）。[Geofabrikの九州版](https://download.geofabrik.de/asia/japan/kyushu.html)（2026年12月22日配布）を使いました。訪問先の位置は、北九州市の[公開データ（2026年5月1日時点）](https://data.bodik.jp/dataset/401005_hinanbasyo/resource/6f74fc5e-b986-460c-ac21-82889dc2450d)（CC BY）から10地点を選んで使いました。
 
-![更新の管理の画面。現在の版v1.5.2と新しい版v1.6.0、更新前の確認事項、更新中の停止や戻すときの影響、更新する時刻の選択、了承した方と了承した日の入力欄が並ぶ](https://github.com/yusuketakuma/hermes-mcs/releases/download/v1.5.2/update-page-v152.png)
+![更新の管理の画面。現在の版v1.5.2と新しい版v1.6.0、更新前の確認事項、更新中の停止や戻すときの影響、更新する時刻の選択、了承した方と了承した日の入力欄が並ぶ](https://github.com/127yuta/hermes-mcs/releases/download/v1.5.2/update-page-v152.png)
 
 登録した開発者だけが開ける「更新の管理」です。影響を確かめて時刻を選びます。次の版の内容と表示中の数値は架空です。
 
-![システムの状態の画面。システムのお知らせに、新しい版があることと更新前の確認事項、以前の更新のお知らせが並ぶ](https://github.com/yusuketakuma/hermes-mcs/releases/download/v1.5.2/system-news-v152.png)
+![システムの状態の画面。システムのお知らせに、新しい版があることと更新前の確認事項、以前の更新のお知らせが並ぶ](https://github.com/127yuta/hermes-mcs/releases/download/v1.5.2/system-news-v152.png)
 
 職員は「システムの状態」で、更新の予定と結果、変わったことを読めます。表示内容は架空です。
 
-[変更ごとの説明と更新手順をすべて読む](https://github.com/yusuketakuma/hermes-mcs/blob/v1.5.2/docs/releases/v1.5.2/changes-1.5.2.md)
+[変更ごとの説明と更新手順をすべて読む](https://github.com/127yuta/hermes-mcs/blob/v1.5.2/docs/releases/v1.5.2/changes-1.5.2.md)
 
 > **更新前にご確認ください**
 >
 > - **意味解析を承認して使っている場合**は、v1.5.1からの更新でも再評価と再承認が必要です。`fact_source=canonical` では、承認が済むまで意味解析が止まります。設定を変えていなくても、投稿の読み取り方が変わるためです。
-> - **v1.5.1からこの版へ更新する場合**は、インストーラーが変わるため、Macの端末で[更新の手引き](https://github.com/yusuketakuma/hermes-mcs/blob/v1.5.2/docs/guides/UPGRADE_AGENT.md)に沿って更新計画を確認してください。経路が `reinstall` なら、前回の導入で省いた機能を確認して再導入します。ケアボードからの更新予約は、この版を導入した後に使えます。
+> - **v1.5.1からこの版へ更新する場合**は、インストーラーが変わるため、Macの端末で[更新の手引き](https://github.com/127yuta/hermes-mcs/blob/v1.5.2/docs/guides/UPGRADE_AGENT.md)に沿って更新計画を確認してください。経路が `reinstall` なら、前回の導入で省いた機能を確認して再導入します。ケアボードからの更新予約は、この版を導入した後に使えます。
 > - **チャットから更新・ロールバック・DB復元を承認している導入先**では、登録した開発者以外は承認できなくなります。更新後にMacの端末で `mcs update developers add --chat` に続けてIDを付けて実行し、登録してください。IDは、未登録の人が `/mcs` で更新を承認しようとしたときの返信に表示されます。登録が0人の間も、Macの端末からの更新と復旧は使えます。
 > - **自動適用（`update.mode=auto`）を使っている導入先**では、自動で更新されなくなり、新しい版を知らせるだけになります。設定の変更は不要です。
 > - **`update.mode` を設定に書いていない導入先**（初回設定で「新しい版を確認しない」を選んだ環境を含む）では、更新後は毎朝GitHubへ接続して新しい版を確認します。`update.mode=off` と書いてあれば確認しません。止めておく場合は「更新時の注意」のコマンドを実行してください。
@@ -114,11 +114,11 @@
   巡回を実施にする確認画面で、入居者ごとに開始と終了の時刻を入れられます。空欄のままでも実施にできます。時刻に誤りが1件でもあれば、どの訪問も実施にせず、該当する入居者の名前を表示します。
 
 - **印刷・CSVの出力記録が書き換えられていないかを検査**
-  Macの端末のコマンドで、出力記録の書き換えと途中の削除を確かめられます。末尾の削除と全消去を見つけるには、前回の検査結果を控えておき、次の検査で指定します。検査できるのは、この版で記録した分からです。手順は[法令・ガイドライン対応の手引き](https://github.com/yusuketakuma/hermes-mcs/blob/v1.5.2/docs/guides/COMPLIANCE.md)にあります。
+  Macの端末のコマンドで、出力記録の書き換えと途中の削除を確かめられます。末尾の削除と全消去を見つけるには、前回の検査結果を控えておき、次の検査で指定します。検査できるのは、この版で記録した分からです。手順は[法令・ガイドライン対応の手引き](https://github.com/127yuta/hermes-mcs/blob/v1.5.2/docs/guides/COMPLIANCE.md)にあります。
 
 - **登録した複数のローカルモデルを、ケアボードから順に比べられるように追加**
   管理者は「ローカルAI」と「システムの状態」から比較を開始・中止し、情報抽出・対応タスクと期限・要約・JSON形式のそれぞれについて、推薦と理由を確認できます。薬の用量や対象者の取り違えなど重大な誤りが1件でもあるモデルは、速くても推薦しません。採点には架空の症例だけを使います。推薦は参考の表示で、使用するモデルは変わりません。モデルは中身で見分けるため、同じ名前の別の量子化や、差し替えた重みも区別します。
-  比較は既定で無効です。使う場合は `profile.json` の `web_switch` と `web_benchmark` を有効にし、候補を登録します。比較中は、通常のAI処理と添付ファイルの読み取りが保留になり、元のモデルに戻ってから続きます。実機のMacで複数のモデルを比べる受入試験は、まだ実行していません。手順は[Inklingの手引き](https://github.com/yusuketakuma/hermes-mcs/blob/v1.5.2/docs/guides/INKLING_SWITCH.md)にあります。
+  比較は既定で無効です。使う場合は `profile.json` の `web_switch` と `web_benchmark` を有効にし、候補を登録します。比較中は、通常のAI処理と添付ファイルの読み取りが保留になり、元のモデルに戻ってから続きます。実機のMacで複数のモデルを比べる受入試験は、まだ実行していません。手順は[Inklingの手引き](https://github.com/127yuta/hermes-mcs/blob/v1.5.2/docs/guides/INKLING_SWITCH.md)にあります。
 
 ### 改善
 
@@ -170,6 +170,9 @@
 
 - **導入の案内をケアボードとSlackの推奨にそろえる**
   導入の選択画面と初期設定で、このMacで動くケアボード（MCS単独）を推奨と表示します。外部チャットはSlackを推奨し、DiscordとLINE WORKSは非推奨です。Hermes Agentとの連携は、導入済みの方が続けるための選択肢です。既存の接続と設定は変わりません。
+
+- **GitHubのアカウント名の変更に対応**
+  アカウント名が `yusuketakuma` から `127yuta` に変わりました。旧名のURLから導入したMacでも、新しい版の確認と更新は新しい名前のURLで行います。取得元のURLに認証情報を含めている場合だけは、手動で直す必要があります。導入の案内とリンクも新しい名前に直しました。
 
 - **新しい版の確認を、設定していない導入先でも開始**
   設定を書いていない導入先でも、毎朝GitHubへ接続して新しい版を確かめ、あれば知らせます。自動では適用しません。`update.mode=off` と書いてある導入先は、これまでどおり確認しません。
@@ -271,13 +274,15 @@
 
 - 更新計画が `reinstall` の場合、復旧機能を省く設定がなければ、再導入で復旧ツールも更新されます。次の項目の手動での再実行は、更新計画が `apply` で復旧ツールを別途更新する場合に限ります。以前の導入で `--no-recovery` を指定した場合は、手引きで設定を確認してください。
 
-- 復旧ツールが変わります。適用後に `install.sh` を、前回省略した項目の指定と `--no-services` を付けて再実行してください（指定の確かめ方は[更新の手引き](https://github.com/yusuketakuma/hermes-mcs/blob/v1.5.2/docs/guides/UPGRADE_AGENT.md)のとおり）。再実行するまで、在宅台帳を一緒に戻すロールバックは始められません。
+- 復旧ツールが変わります。適用後に `install.sh` を、前回省略した項目の指定と `--no-services` を付けて再実行してください（指定の確かめ方は[更新の手引き](https://github.com/127yuta/hermes-mcs/blob/v1.5.2/docs/guides/UPGRADE_AGENT.md)のとおり）。再実行するまで、在宅台帳を一緒に戻すロールバックは始められません。
 
-- 導入済みのMacでは、初回導入の修正に伴う操作は不要です。v1.5.1以前の新規導入が「Qwen4 には llama.cpp 1.1.1 以降が必要です」で止まったMacは、同じ導入コマンドに `--no-llm` を付けて再実行すると、ローカルAI以外の導入を完了できます。この版へ更新した後に `--no-llm` なしで `./install.sh` を再実行すると、ローカルAIも入ります。「常駐処理のSQLiteに安全なデータ保存の修正がありません」で止まったMacは、[インストールガイド](https://github.com/yusuketakuma/hermes-mcs/blob/v1.5.2/docs/guides/INSTALLATION.md)の対処表に従って実行環境を作り直してください。
+- 導入済みのMacでは、初回導入の修正に伴う操作は不要です。v1.5.1以前の新規導入が「Qwen4 には llama.cpp 1.1.1 以降が必要です」で止まったMacは、同じ導入コマンドに `--no-llm` を付けて再実行すると、ローカルAI以外の導入を完了できます。この版へ更新した後に `--no-llm` なしで `./install.sh` を再実行すると、ローカルAIも入ります。「常駐処理のSQLiteに安全なデータ保存の修正がありません」で止まったMacは、[インストールガイド](https://github.com/127yuta/hermes-mcs/blob/v1.5.2/docs/guides/INSTALLATION.md)の対処表に従って実行環境を作り直してください。
+
+- 通常、アカウント名の変更に伴う操作は不要です。取得元のURLに認証情報を含めている場合と、ソースフォルダで `git fetch` を直接使う場合は、[更新手引き](https://github.com/127yuta/hermes-mcs/blob/v1.5.2/docs/guides/UPGRADE_AGENT.md)の「2. 起動役の取得と計画」にあるコマンドで取得元を直してください。URLを手で入力する必要はありません。
 
 - 直前の未読取得で取得しきれなかった理由は、収集のエラーを知らせる異常通知を、すぐ送るか続くまで待つかの判定にも使います。収集と既読化の動作は変わりません。
 
-- ケアボードから更新するには、開発者の登録が必要です。Macの端末で `mcs update developers` を使います。手順は[ケアボードの手引き](https://github.com/yusuketakuma/hermes-mcs/blob/v1.5.2/docs/guides/LOCAL_CHAT.md)にあります。
+- ケアボードから更新するには、開発者の登録が必要です。Macの端末で `mcs update developers` を使います。手順は[ケアボードの手引き](https://github.com/127yuta/hermes-mcs/blob/v1.5.2/docs/guides/LOCAL_CHAT.md)にあります。
 
 - 介護保険証を確認した患者が医療保険に切り替わったときは、介護保険の期間に終了日を入れ、医療保険の期間を登録してください。保険の期間を登録していない日の請求と集金は、これまでどおり保留になります。
 
@@ -285,9 +290,9 @@
 
 - 新しい版の確認を止めておく場合は、`mcs settings apply --set 'update.mode="off"'` に `--confirm-human` と `--reason` を付けて実行してください。`mcs update` で版を指定しないときも、GitHubへの接続が必要です。接続できない場合は、公開を確認した版を `--to` で指定します。originがgithub.com以外の導入先では公開を確認できないため、新しい版を知らせません。確認を止めている間は、画面とチャットからの更新とロールバックも使えず、Macの端末で行います。
 
-- v1.5.1以前へ戻すと、開発者の登録と「更新の管理」は使えなくなり、その後の更新はMacの端末で行います。戻す直前の台帳（`data/backups/homecare-rollback-*.db`）は自動では消えません。中の記録は[バックアップの手引き](https://github.com/yusuketakuma/hermes-mcs/blob/v1.5.2/docs/guides/BACKUP.md)の手順で確かめられます。v1.5.1以前で行った更新には台帳のコピーの記録がなく、台帳は戻せません。
+- v1.5.1以前へ戻すと、開発者の登録と「更新の管理」は使えなくなり、その後の更新はMacの端末で行います。戻す直前の台帳（`data/backups/homecare-rollback-*.db`）は自動では消えません。中の記録は[バックアップの手引き](https://github.com/127yuta/hermes-mcs/blob/v1.5.2/docs/guides/BACKUP.md)の手順で確かめられます。v1.5.1以前で行った更新には台帳のコピーの記録がなく、台帳は戻せません。
 
-- チャットの更新通知には、更新を承認するための `/mcs` のコマンド例が載りません。チャットから承認する方法は[プラグインの説明](https://github.com/yusuketakuma/hermes-mcs/blob/v1.5.2/hermes_plugin/README.md)にあります。
+- チャットの更新通知には、更新を承認するための `/mcs` のコマンド例が載りません。チャットから承認する方法は[プラグインの説明](https://github.com/127yuta/hermes-mcs/blob/v1.5.2/hermes_plugin/README.md)にあります。
 
 - 部屋を指定した起動では、記録が見つからないときのエラーが `not_found` から `project_not_allowed` に変わります。
 
@@ -301,7 +306,7 @@
 
 - 患者一覧などを開いた記録は、`mcs_compliance.py access-log show --project` で患者を指定しても出ません。患者を個別に開いた記録、検索した記録、一覧を1人に絞った記録は、これまでどおり出ます。Slack・Discord・LINE WORKS の記録は変わりません。
 
-- ローカルモデルの比較の復旧記録が残っているMacでは、「元のモデルに復旧」を終えるまで更新と `install.sh` を始められません。比較を使うMacで `mcs_setup.py check` が定期処理の差分を表示した場合は、比較の前に `mcs_setup.py services` を実行してください。実行するまで、毎日4時のAIサーバーの再起動は比較中でも見送られません。v1.5.1以前へ戻す前には、Qwenに切り替えてください。順番は[Inklingの手引き](https://github.com/yusuketakuma/hermes-mcs/blob/v1.5.2/docs/guides/INKLING_SWITCH.md)にあります。
+- ローカルモデルの比較の復旧記録が残っているMacでは、「元のモデルに復旧」を終えるまで更新と `install.sh` を始められません。比較を使うMacで `mcs_setup.py check` が定期処理の差分を表示した場合は、比較の前に `mcs_setup.py services` を実行してください。実行するまで、毎日4時のAIサーバーの再起動は比較中でも見送られません。v1.5.1以前へ戻す前には、Qwenに切り替えてください。順番は[Inklingの手引き](https://github.com/127yuta/hermes-mcs/blob/v1.5.2/docs/guides/INKLING_SWITCH.md)にあります。
 
 - 追加操作は不要です。診断で警告が出た場合は、AIサーバーの起動設定と「AIモデル名」の設定を確認してください。使用するモデルや承認の条件は変わりません。
 
@@ -313,7 +318,7 @@
 
 - 投稿の抽出方法が世代12から13に、添付の解析方法が世代2から3に変わります。保留中の投稿も含めて、通常の処理枠で順に解析し直します。手動の移行コマンドは不要です。処理中も、元の投稿が変わらず表示条件を満たすときは従来の結果を読めます。添付は再解析が終わるまで旧結果を現行の結果として表示しません。
 
-- 意味解析の判定条件が変わります。`fact_source=canonical` の場合は、v1.5.1以前の承認を引き継げません。[候補の再評価と承認](https://github.com/yusuketakuma/hermes-mcs/blob/v1.5.2/docs/specs/SEALED_CANDIDATE_EVALUATION.md)を行ってください。`shadow` の場合、以前の解析結果や品質確認の合格記録は残りますが、新しい条件での結果としては使いません。
+- 意味解析の判定条件が変わります。`fact_source=canonical` の場合は、v1.5.1以前の承認を引き継げません。[候補の再評価と承認](https://github.com/127yuta/hermes-mcs/blob/v1.5.2/docs/specs/SEALED_CANDIDATE_EVALUATION.md)を行ってください。`shadow` の場合、以前の解析結果や品質確認の合格記録は残りますが、新しい条件での結果としては使いません。
 
 - 版番号について：新機能を含むため、採番の規則では機能版の番号に当たります。この版は更新とロールバックの安全対策が中心なので、例外としてv1.5.2で公開します。不具合の修正だけの版ではないため、適用する前に「更新前にご確認ください」を読んでください。
 
@@ -420,6 +425,16 @@
 - 一度適用して戻した版は、前回戻した版として記録する。
 - GitHub APIからのリリースノート本文の取得をやめた。
 - 根拠: #1307、mcs/ops/update/update_discovery.py、mcs/ops/update/update_policy.py、mcs/ops/update/update_offer.py、scripts/mcs_upgrade.py
+
+#### GitHubのアカウント名の変更に対応
+
+- 更新の確認と取得で使う git に、旧名のURLを新しい名前のURLとして扱う設定（insteadOf）を渡す。https、git@、ssh:// の3つの形に対応する。ソースフォルダにある git の設定は書き換えない。
+- 公開版の確認は転送を拒否する。読み替えなければ、旧名のURLから導入したMacでは新しい版を知らせられない。
+- URLに認証情報を含めている場合は読み替えない。更新手引き（docs/guides/UPGRADE_AGENT.md）の「2. 起動役の取得と計画」にあるコマンドで直す。
+- scripts/install_local.py: 履歴を省いて取得した clone どうしを比べるとき、旧名と新しい名前のURLを同じ取得元として扱う。
+- install.sh: Hermes の取得元も新しい名前に直した。固定した版は変わらない。
+- v1.5.1までの変更履歴とリリースノートのリンクは、公開時の名前のまま残す。
+- 根拠: install.sh、mcs/ops/update/update_discovery.py、scripts/mcs_upgrade.py、scripts/install_local.py
 
 #### ケアボードに「システムのお知らせ」を追加
 
