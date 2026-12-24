@@ -1697,6 +1697,13 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
   .rx-original-file { grid-template-columns: minmax(0, 1fr); }
   .rx-original-file .button { grid-area: auto; }
 }
+.rx-dose-table { min-width: 0; overflow-wrap: anywhere; }
+.rx-dose-table > summary { cursor: pointer; color: var(--accent-ink); min-height: 44px; padding-block: 10px; font-weight: 600; }
+.rx-dose-scroll { overflow-x: auto; max-width: 100%; }
+.rx-dose-grid { min-width: 34rem; table-layout: fixed; font-size: var(--fs-sm); }
+.rx-dose-grid :is(th,td) { white-space: normal; overflow-wrap: anywhere; }
+.rx-dose-grid th:first-child { width: 32%; position: sticky; left: 0; background: var(--bg); }
+.rx-dose-grid small { display: block; color: var(--ink-2); }
 .rx-prep-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: var(--fs-sm); }
 .rx-missing:empty { display: none; }
 .rx-main-area .rx-diff { display: block; width: fit-content; max-width: 100%; white-space: normal; overflow-wrap: anywhere; margin-block: 3px; }

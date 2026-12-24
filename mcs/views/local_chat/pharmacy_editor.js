@@ -508,7 +508,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const memo = el("details", null, "rx-note", el("summary", "メモ"), rxLabeled("メモ（500字まで）", note));
   memo.open = Boolean(note.value);
   const sourcePicker = rxSourcePicker(form, patientId);
-  const main = el("div", null, "rx-main-area", band, grid.legend, grid.prepPanel, grid.count, el("div", null, "rx-grid-scroll", sheet, grid.table), grid.missing, grid.undoBar,
+  const main = el("div", null, "rx-main-area", band, grid.legend, grid.prepPanel, grid.doseTable, grid.count, el("div", null, "rx-grid-scroll", sheet, grid.table), grid.missing, grid.undoBar,
     sourcePicker, el("div", null, "rx-options", memo,
       el("details", null, "rx-keys hc-quiet", el("summary", "キー操作"), el("p", RX_KEY_HINTS),
         ...[kind, grid.rps()[0].inputs.form, grid.rows()[0].inputs.potency].map(select => el("p", select.title)))));
@@ -679,6 +679,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (!checked) {reset.compare(); markUnsaved();}
     refreshNext();
     rxDrawMarks(grid);
+    if (grid.doseTable?.open) grid.doseTable.ontoggle();
     // An answer for the input before never stands for this one: the older comparison waits for the new answer.
     previewTurn++;
     if (outlook.children.length) outlook.replaceChildren(el("h3", "前回との違い"), el("p", "入力に合わせて計算し直しています…", "hc-quiet", {role: "status"}));

@@ -6,6 +6,15 @@ function rxPrepEditor(grid, unmark) {
   grid.prepPanel = panel;
   const groups = "prep_groups", mixes = "mixes";
   const named = () => grid.rows().filter(row => row.inputs.drug_name.value.trim());
+  grid.doseTable = rxDoseTable(() => {
+    const draft = grid.collect(), rows = named();
+    draft.lines.forEach((line, index) => {
+      const row = rows[index];
+      line.direction_master = grid.rpOf(row).directions.selected();
+      if (!line.direction.code && row.line.unreadable_direction) line.unreadable_direction = true;
+    });
+    return draft;
+  });
   const hasPack = rp => rp.directions.supplements.fields.some(field => field.kind.value === "2");
   const conflict = "用法の補足に「一包化」があります。同じ剤に一包化する薬を残すか、補足を確認してください。";
   const action = (text, onclick, cls = "text-button") => el("button", text, cls, {type: "button", onclick});

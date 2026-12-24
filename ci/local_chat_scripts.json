@@ -3972,6 +3972,9 @@
      "rxPrepHooks",
      "rxRowAction",
      "rxSelect"
+    ],
+    "pharmacy_history.js": [
+     "rxDoseTable"
     ]
    },
    "needs_at_load": {
@@ -4120,6 +4123,8 @@
     "rxCopyButtons",
     "rxDose",
     "rxDoseParts",
+    "rxDoseSlots",
+    "rxDoseTable",
     "rxDraftFrom",
     "rxEntry",
     "rxEntryInfo",
@@ -4205,6 +4210,10 @@
     ],
     "pharmacy_usage_presets.js": [
      "rxUsagePresetsEntry"
+    ],
+    "pharmacy_directions.js": [
+     "RX_EP_DUMMY",
+     "RX_EP_EDITION"
     ],
     "pharmacy_rp_table.js": [
      "rxPeriodText"
