@@ -49,6 +49,8 @@ const DT_NOW = Date.UTC(2026, 11, 24, 3, 0);
 function dtHarness(answers) {
   const requests = [];
   let live = true;
+  const model = vm.runInContext("hc", sandbox), previous = {patient: model.patient, scope: model.scope, actor: model.actor};
+  Object.assign(model, {patient: 1, scope: "all", actor: 1});
   const realNow = vm.runInContext("Date.now", sandbox);
   vm.runInContext(`Date.now = () => ${DT_NOW}`, sandbox);
   const read = (kind, params) => {
@@ -61,6 +63,7 @@ function dtHarness(answers) {
   return {box, requests, leave: () => {
     live = false;
     box.remove();
+    Object.assign(model, previous);
     sandbox.__dtNow = realNow;
     vm.runInContext("Date.now = __dtNow; delete globalThis.__dtNow", sandbox);
   }};
@@ -396,6 +399,70 @@ async function checkDrugTimelineDoesNotPrintAcrossReads() {
       h.leave();
     }
   }
+}
+
+async function checkDrugTimelineKeepsOpenInquiry() {
+  const original = {reviewAction: sandbox.reviewAction, hcPost: sandbox.hcPost};
+  let finish, discard = false, reviewed = 0;
+  const h = dtHarness([dtMarked(), () => new Promise(resolve => {finish = () => resolve({timeline: dtMarked()});}), dtMarked()]);
+  sandbox.reviewAction = async () => {reviewed++; return discard;};
+  sandbox.hcPost = async () => {throw Object.assign(new Error("合成"), {code: "version_conflict"});};
+  try {
+    button(h.box, "年表を開く").onclick();
+    await settle();
+    const body = h.box.querySelector(".dt-body"), print = button(h.box, "印刷");
+    const read = button(h.box, "前の期間").onclick();
+    const toggle = button(body, "疑義照会を開く");
+    toggle.onclick();
+    await settle();
+    await button(body, "回答を記録").onclick();
+    await settle();
+    const input = body.querySelector("textarea");
+    input.value = "入力中の合成回答";
+    input.dispatchEvent(new StubEvent("input", {bubbles: true}));
+    assert.ok(sandbox.hasEditors(body));
+    finish();
+    await read;
+    assert.equal(body.querySelector("textarea"), input, "a read started before typing must keep the answer");
+    assert.ok(button(body, "薬の年表を読み直す"));
+    await toggle.onclick();
+    assert.equal(reviewed, 1);
+    assert.equal(body.querySelector("textarea"), input, "cancelling the close keeps this inquiry");
+    await print.onclick();
+    assert.equal(print.disabled, true);
+    assert.ok(!body.inert, "a print conflict must not trap an open answer");
+    h.box.refresh();
+    await settle();
+    assert.ok(!body.inert);
+    assert.equal(h.requests.length, 2, "a save outside the timeline defers the read while editing");
+    await button(body, "薬の年表を読み直す").onclick();
+    assert.equal(body.querySelector("textarea"), input);
+    assert.equal(input.value, "入力中の合成回答");
+    discard = true;
+    await button(body, "薬の年表を読み直す").onclick();
+    await settle();
+    assert.equal(body.querySelector("textarea"), null);
+    assert.equal(h.requests.length, 3);
+    assert.equal(print.disabled, false);
+  } finally {Object.assign(sandbox, original); h.leave();}
+}
+
+async function checkDrugTimelinePrintStaysWithOperator() {
+  const original = {hcPost: sandbox.hcPost, showPrintPreview: sandbox.showPrintPreview};
+  const h = dtHarness([dtData()]);
+  let finish, previews = 0;
+  sandbox.hcPost = () => new Promise(resolve => {finish = () => resolve({timeline: dtData(),
+    patient_name: "合成 花子", printed_on: "2026-12-24"});});
+  sandbox.showPrintPreview = () => {previews++;};
+  try {
+    await button(h.box, "年表を開く").onclick();
+    await settle();
+    const pending = button(h.box, "印刷").onclick();
+    vm.runInContext("hc.actor = 2", sandbox);
+    finish();
+    await pending;
+    assert.equal(previews, 0, "an in-flight print belongs to the previous operator");
+  } finally {Object.assign(sandbox, original); h.leave();}
 }
 
 // 「同じ薬の続き」: a joined row names each drug and the switch; only a pharmacist joins or removes, after review.
@@ -1113,6 +1180,8 @@ module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineDayAndViews", checkDrugTimelineDayAndViews)),
   whenPharmacy(collected("1425 checkDrugTimelinePrintsOnlyWhatWasRecorded", checkDrugTimelinePrintsOnlyWhatWasRecorded)),
   whenPharmacy(collected("1425 checkDrugTimelineDoesNotPrintAcrossReads", checkDrugTimelineDoesNotPrintAcrossReads)),
+  whenPharmacy(collected("1425 checkDrugTimelineKeepsOpenInquiry", checkDrugTimelineKeepsOpenInquiry)),
+  whenPharmacy(collected("1425 checkDrugTimelinePrintStaysWithOperator", checkDrugTimelinePrintStaysWithOperator)),
   whenPharmacy(collected("1425 checkDrugTimelineJoinsAndRemovesDrugs", checkDrugTimelineJoinsAndRemovesDrugs)),
   whenPharmacy(collected("1425 checkDrugTimelineFillsKeepTheirWidthAndTheServersLane", checkDrugTimelineFillsKeepTheirWidthAndTheServersLane)),
   whenPharmacy(collected("1425 checkDrugTimelineNamesEachCourseAndItsState", checkDrugTimelineNamesEachCourseAndItsState)),
