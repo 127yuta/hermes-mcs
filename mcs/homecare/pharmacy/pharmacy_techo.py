@@ -50,8 +50,25 @@ _IGNORED = {"2": "02", "291": "02", "391": "02", "401": "02", "501": "02",
 FORMS = {"1": "内服", "2": "内滴", "3": "屯服", "4": "注射", "5": "外用", "6": "浸煎", "7": "湯", "9": "材料", "10": "その他"}
 # 表 3-20 の薬品コード種別。
 DRUG_CODE_TYPES = {"1": "none", "2": "receipt", "3": "mhlw", "4": "yj", "6": "hot"}
-# 別表 1 の年号区分コード。元年の西暦。
-_ERAS = {"M": 1868, "T": 1912, "S": 1926, "H": 1989, "R": 2019}
+# 別表 1 の年号区分コード。各元号の最初と最後の日（令和は終わりが無い）。
+_ERA_SPANS = {"M": (datetime.date(1868, 1, 1), datetime.date(1912, 7, 29)),
+              "T": (datetime.date(1912, 7, 30), datetime.date(1926, 12, 24)),
+              "S": (datetime.date(1926, 12, 25), datetime.date(1989, 1, 7)),
+              "H": (datetime.date(1989, 1, 8), datetime.date(2019, 4, 30)),
+              "R": (datetime.date(2019, 5, 1), None)}
+# 別表 2 の都道府県コード。
+_PREFECTURES = frozenset(f"{n:02d}" for n in range(1, 48))
+# Ver.2.0 から全部のレコード（患者情報を除く）の終わりにある「レコード作成者」。薬品だけは一般名の前にある。
+_CREATOR_AT = {"201": 6}
+# 表 3-6・3-7 の順。最初の調剤情報より前のレコードと、調剤情報の中のレコード。同じ段は続けてよく、戻れない。
+_HEAD_STAGE = {"1": 1, "2": 2, "3": 3, "31": 3, "4": 4}
+_RP_STAGE = 4
+_GROUP_STAGE = {"5": 0, "11": 1, "15": 2, "51": 3, "55": 4, "201": 4, "281": 4, "291": 4, "301": 4, "311": 4,
+                "391": 4, "401": 5, "411": 6, "421": 7, "501": 8, "601": 9}
+# 表 3-8 で 1 調剤情報に 1 レコードのもの。
+_ONCE = frozenset({"5", "11", "15", "51"})
+# 3.2.9 (2): 医薬品等を提供しない情報提供では記録できないレコード。
+_DISPENSED_ONLY = frozenset({"51", "55", "201", "281", "291", "301", "311", "391", "401"})
 
 # 表 3-20 用量: 整数 6 桁＋小数 5 桁。前後の 0 の省略は書式の決まりで、値は変わらないので受ける。
 _DECIMAL = re.compile(r"[0-9]{1,6}(\.[0-9]{1,5})?")
@@ -98,10 +115,18 @@ def _text_lines(raw, limit):
     if data.endswith(_EOF):
         data = data[:-1]
     try:
-        # レセプト電算の文字（JIS X 0201・0208）に、Windows の拡張（①・㈱など）を加えた範囲で読む。
+        # 表 3-4: 文字は JIS X 0201 と JIS X 0208 の範囲（外字は「■」に置き換えて記録される）。全角の記号を
+        # Windows と同じ字に読むため cp932 で読み、0208 に無い拡張（13 区の①・㈱、IBM 拡張、外字の領域）は拒む。
         text = data.decode("cp932")
     except UnicodeDecodeError:
         raise TechoError("encoding") from None
+    for char in set(text):
+        if ord(char) < 0x80:
+            continue
+        encoded = char.encode("cp932")
+        if len(encoded) == 1 and not 0xA1 <= encoded[0] <= 0xDF or len(encoded) == 2 and (
+                encoded[0] == 0x87 or encoded[0] >= 0xED):
+            raise TechoError("encoding")
     lines = text.split("\r\n")
     while lines and lines[-1] == "":
         lines.pop()
@@ -174,7 +199,10 @@ def _split_fields(line, version):
 
 
 def read_part(raw) -> Part:
-    """1 つのコードのバイト列を、版と分割制御を確かめて 1 片にする。手帳の形式でなければ ``not_techo``。"""
+    """1 つのコードのバイト列を、版と分割制御を確かめて 1 片にする。手帳の形式でなければ ``not_techo``。
+
+    戻り値は ``Part``。理由の符号は ``not_techo``・``encoding``・``malformed``・``split``・``too_large``・
+    ``unsupported_version``。"""
     if not is_techo(raw):
         raise TechoError("not_techo")
     lines = _text_lines(raw, MAX_PART_BYTES)
@@ -210,7 +238,8 @@ def assemble(parts) -> dict:
     """片をデータ固有 ID ごとに連番順に組む（3.2.9 (3)）。
 
     同じ片を撮り直しても数えない。同じ連番で中身が違う・分割数や版が食い違う組は ``rejected`` に数え、
-    そろっていない組は足りない数を ``missing`` に返す。分けていない片はそのまま 1 件になる。"""
+    そろっていない組は足りない数を ``missing`` に返す。分けていない片はそのまま 1 件になる。
+    ``rejected_ids`` は拒んだ組のデータ固有 ID（撮り直す時に、その組の片を捨てるため）。"""
     documents, groups, rejected = [], {}, set()
     for part in parts:
         if part.split is None:
@@ -235,16 +264,22 @@ def assemble(parts) -> dict:
         # 3.2.9 (3) ②: どの片も先頭に版の行を持つ。組んだ本文には 1 回だけ置く。
         lines = [line for seq in range(1, total + 1) for line in group["parts"][seq].lines]
         documents.append(_document(version, output_class, lines))
-    return {"documents": documents, "missing": missing, "rejected": len(rejected)}
+    return {"documents": documents, "missing": missing, "rejected": len(rejected), "rejected_ids": sorted(rejected)}
 
 
 def _date(value):
-    """表 3-15 ほか: 西暦 8 桁 YYYYMMDD か、和暦 7 桁 GYYMMDD（別表 1）。元号の終わりは確かめない。"""
+    """表 3-15 ほか: 西暦 8 桁 YYYYMMDD か、和暦 7 桁 GYYMMDD（別表 1）。
+
+    別表 1 は年号の記号だけを定める。和暦は、その元号の始まりから終わりまでの日だけを受ける（令和元年 1 月 1 日の
+    ように、その元号に無い日は拒む）。"""
     try:
         if re.fullmatch(r"[0-9]{8}", value):
             day = datetime.date(int(value[:4]), int(value[4:6]), int(value[6:]))
         elif re.fullmatch(r"[MTSHR][0-9]{6}", value) and int(value[1:3]) >= 1:
-            day = datetime.date(_ERAS[value[0]] + int(value[1:3]) - 1, int(value[3:5]), int(value[5:]))
+            first, last = _ERA_SPANS[value[0]]
+            day = datetime.date(first.year + int(value[1:3]) - 1, int(value[3:5]), int(value[5:]))
+            if day < first or (last is not None and day > last):
+                raise TechoError("malformed")
         else:
             raise TechoError("malformed")
     except ValueError:
@@ -260,124 +295,234 @@ def _code(value):
     return value
 
 
-def _text(value):
-    return value.strip(_SPACES)
-
-
-def _optional(value, pattern):
+def _value(value, pattern, *, required, size=None):
+    """X 型・9 型の 1 項目。表の桁を超える・形が違う・必須なのに空なら拒む。空なら None。"""
     value = _code(value)
-    if value and not re.fullmatch(pattern, value):
+    if not value:
+        if required:
+            raise TechoError("malformed")
+        return None
+    if (size is not None and len(value) > size) or not re.fullmatch(pattern, value):
         raise TechoError("malformed")
-    return value or None
+    return value
 
 
-def _institution(fields):
-    # 表 3-16・3-18: 名称・都道府県（別表 2）・点数表（別表 3）・医療機関等コード（7 桁固定）。
-    return {"name": _text(fields[0]), "prefecture": _optional(fields[1], r"[0-9]{2}"),
-            "table": _optional(fields[2], r"[0-9]"), "code": _optional(fields[3], r"[0-9]{7}")}
+def _text(value, size, *, required):
+    """N 型の 1 項目。表のバイト数（Shift-JIS）を超える・必須なのに空なら拒む。"""
+    value = value.strip(_SPACES)
+    if (required and not value) or len(value.encode("cp932")) > size:
+        raise TechoError("malformed")
+    return value
+
+
+def _institution(fields, tables, *, required):
+    # 表 3-16・3-18: 名称・都道府県（別表 2）・点数表（別表 3）・医療機関等コード（7 桁固定。遡及指定申請中は省略可）。
+    prefecture = _value(fields[1], r"[0-9]{2}", required=required)
+    table = _value(fields[2], r"[0-9]", required=required)
+    if (prefecture is not None and prefecture not in _PREFECTURES) or (table is not None and table not in tables):
+        raise TechoError("malformed")
+    return {"name": _text(fields[0], 120, required=True), "prefecture": prefecture, "table": table,
+            "code": _value(fields[3], r"[0-9]{7}", required=False)}
+
+
+def _patient(fields, version):
+    # 表 3-10: 氏名・性別・生年月日は必須。外字を含む氏名は全部カナで記録される。住所・電話・性別などは捨てる。
+    _value(fields[1], r"[12]", required=True)
+    return {"name": _text(fields[0], 40, required=True), "birth_date": _date(_code(fields[2])),
+            "kana": _text(fields[9], 40, required=False) if version != "02" else ""}
+
+
+def _drug(fields, version, *, required):
+    # 表 3-20: RP 番号・薬品名称・用量・単位名・薬品コード種別・薬品コード（・作成者・一般名・種別・コード）。
+    code_type = _value(fields[4], r"[0-9]", required=required) or "1"
+    if code_type not in DRUG_CODE_TYPES:
+        raise TechoError("malformed")
+    code = _value(fields[5], r"[0-9A-Za-z.\-]+", required=False, size=13)
+    if version == "08":
+        _text(fields[7], 120, required=False)
+        _value(fields[8], r"[12]", required=False)
+        _value(fields[9], r"[0-9A-Za-z.\-]+", required=False, size=12)
+    return {"name": _text(fields[1], 120, required=True),
+            "amount": _value(fields[2], _DECIMAL.pattern, required=required, size=12),
+            "unit": _text(fields[3], 12, required=required), "code_type": DRUG_CODE_TYPES[code_type],
+            # 種別「コードなし」に値が入った例が付録 1 にある。種別に従い、値は使わない。
+            "code": code if code_type != "1" else None, "supplements": []}
+
+
+def _usage(fields, *, required, named):
+    # 表 3-23: RP 番号・用法名称・調剤数量・調剤単位・剤形コード・用法コード種別・用法コード。
+    # 用法名称は、薬局が出すデータでは材料・その他の剤形を除いて必須。
+    form = _value(fields[4], r"[0-9]{1,2}", required=required)
+    if form is not None and form not in FORMS:
+        raise TechoError("malformed")
+    quantity = _value(fields[2], _COUNT.pattern, required=required)
+    return {"name": _text(fields[1], 100, required=named and form not in ("9", "10")),
+            "quantity": int(quantity) if quantity else None, "unit": _text(fields[3], 100, required=required),
+            "form": form, "code_type": _value(fields[5], r"[1-9]", required=required),
+            "code": _value(fields[6], r"[0-9A-Za-z.\-]+", required=False, size=16), "supplements": []}
+
+
+def _rp_number(text):
+    number = _code(text)
+    if not _COUNT.fullmatch(number):
+        raise TechoError("malformed")
+    return int(number)
+
+
+def _close(group, output_class):
+    """調剤情報 1 つの終わりで、表 3-8 の必須と 3.2.9 (2) の情報提供だけの例外を確かめる。"""
+    if group is None:
+        return
+    seen, provided = group["seen"], group["last_rp"] > 0
+    section = group["sections"][-1]
+    if output_class == "1" and "11" not in seen:
+        raise TechoError("malformed")
+    if not provided:
+        # 医薬品等を提供しない情報提供では、処方－医療機関から服用注意までは記録できない。
+        if seen & _DISPENSED_ONLY:
+            raise TechoError("malformed")
+        return
+    if section["prescriber"] is not None and not section["rps"]:
+        raise TechoError("malformed")  # 薬の無い医師の区切り
+    if output_class == "1":
+        if group["open"] is not None:
+            raise TechoError("malformed")  # 用法の無い RP
+        # 表 3-8 ※1: 薬局で調剤したデータには処方－医療機関が要る。
+        if (group["pharmacy"] or {}).get("table") == "4" and "51" not in seen:
+            raise TechoError("malformed")
 
 
 def parse(document: Document) -> dict:
     """組み立て済みのデータを、調剤情報（レコード 5 から）ごと、処方した医師（レコード 55）の区切りごとに分ける。
 
-    RP 番号は 1 つの調剤情報の中だけで結ぶ。薬品補足・用法補足は直前の薬品・用法に付ける。帰属のわからない
-    レコードは拒む。使わない既知のレコードは ``skipped``、版の表に無い番号は ``unknown`` に数えるだけにする。"""
-    version = document.version
+    レコードの順（表 3-6・3-7）、1 調剤情報に 1 つのレコード（表 3-8）、RP 番号は 1 調剤情報の中で 1 から順に
+    付く（3.2.9 (1)）こと、各項目の型・桁・必須（表 3-10・3-15〜3-24、別表 1〜4）を確かめ、合わなければ拒む。
+    必須は出力区分 1（医療機関等から患者等へ）の欄に従う。使わない既知のレコードは ``skipped``、版の表に無い
+    番号は ``unknown`` に数えるだけにする（中身は返さない）。"""
+    version, output_class = document.version, document.output_class
+    required = output_class == "1"
+    creators = version != "02"
     patient, dispensings, skipped, unknown = None, [], 0, 0
-    current = section = rp = None
+    head_stage, group, finished, has_doctor = 0, None, False, False
     for line in document.lines:
         number, fields = _split_fields(line, version)
-        if fields is None:
-            since = _IGNORED.get(number)
-            if since is not None and version >= since:
-                skipped += 1
-            else:
-                unknown += 1
+        if not re.fullmatch(r"[1-9][0-9]{0,2}", number) or number == "911":
+            raise TechoError("malformed")  # 壊れたレコード番号、本文の途中の分割制御
+        since = _IGNORED.get(number)
+        if fields is None and (since is None or version < since):
+            unknown += 1  # この版の表に無い番号。場所を問わず数えるだけにする
             continue
-        if number == "1":
-            # 表 3-10: 1 データに 1 件。性別・住所・電話などは読まずに捨てる。
-            if patient is not None or dispensings:
+        if fields is not None and creators and number != "1":
+            _value(fields[_CREATOR_AT.get(number, -1)], r"[1289]", required=True)
+        if number in _HEAD_STAGE:
+            # 患者基本情報・一般用医薬品・手帳メモは、最初の調剤情報より前に、この順で来る。
+            stage = _HEAD_STAGE[number]
+            if group is not None or finished or stage < head_stage or (number == "1" and patient is not None):
                 raise TechoError("malformed")
-            patient = {"name": _text(fields[0]), "birth_date": _date(_code(fields[2])) if _code(fields[2]) else None,
-                       "kana": _text(fields[9]) if version != "02" else ""}
-        elif number == "5":
-            current = {"dispensed_on": _date(_code(fields[0])), "pharmacy": None, "institution": None,
-                       "sections": [], "rps": set()}
-            section = {"prescriber": None, "department": None, "rps": []}
-            current["sections"].append(section)
-            dispensings.append(current)
-            rp = None
-        elif current is None or number == "911":
-            raise TechoError("malformed")  # 調剤等年月日より前に来た調剤のレコード、途中の分割制御
-        elif number in ("11", "51"):
-            key = "pharmacy" if number == "11" else "institution"
-            if current[key] is not None:
-                raise TechoError("malformed")  # 表 3-8: 1 調剤情報に 1 レコード
-            current[key] = _institution(fields)
+            head_stage = stage
+            if number == "1":
+                patient = _patient(fields, version)
+            else:
+                skipped += 1
+            continue
+        if number == "701":
+            # かかりつけ薬剤師は、すべての調剤情報の後に来る。
+            _close(group, output_class)
+            group, finished = None, True
+            skipped += 1
+            continue
+        if finished:
+            raise TechoError("malformed")
+        if number == "5":
+            _close(group, output_class)
+            group = {"dispensed_on": _date(_value(fields[0], r"[0-9A-Z]+", required=True)), "pharmacy": None,
+                     "institution": None, "sections": [{"prescriber": None, "department": None, "rps": []}],
+                     "seen": {"5"}, "stage": 0, "last_rp": 0, "open": None, "rp": None}
+            dispensings.append(group)
+            continue
+        if group is None:
+            raise TechoError("malformed")  # 調剤等年月日より前に来た調剤のレコード
+        stage = _GROUP_STAGE[number]
+        if stage < group["stage"] or (number in _ONCE and number in group["seen"]):
+            raise TechoError("malformed")  # 表 3-6・3-7 の順、表 3-8 の 1 調剤情報に 1 レコード
+        if stage > _RP_STAGE and group["open"] is not None and required:
+            raise TechoError("malformed")  # 用法の無いまま RP が終わった
+        group["stage"] = stage
+        group["seen"].add(number)
+        if number == "11":
+            group["pharmacy"] = _institution(fields, ("1", "3", "4"), required=required)
+        elif number == "51":
+            group["institution"] = _institution(fields, ("1", "3"), required=required)
         elif number == "15":
-            pass  # 調剤した薬剤師の氏名・連絡先は使わない
+            _text(fields[0], 40, required=True)  # 調剤した薬剤師の氏名・連絡先は使わない
         elif number == "55":
+            has_doctor = True
+            section = group["sections"][-1]
+            if group["open"] is not None and required:
+                raise TechoError("malformed")
             if section["prescriber"] is None and section["rps"]:
                 # 3.2.6 パターン 1 では全部の RP が医師の後ろに来る。医師より前の RP は帰属できない。
                 raise TechoError("malformed")
-            section = {"prescriber": _text(fields[0]), "department": _text(fields[1]), "rps": []}
-            if current["sections"][-1]["prescriber"] is None:
-                current["sections"][-1] = section
-            else:
-                current["sections"].append(section)
-            rp = None
-        else:
-            number_text = _code(fields[0])
-            if not _COUNT.fullmatch(number_text):
+            if section["prescriber"] is not None and not section["rps"]:
                 raise TechoError("malformed")
-            rp_no = int(number_text)
+            entry = {"prescriber": _text(fields[0], 40, required=True), "department": _text(fields[1], 80, required=False),
+                     "rps": []}
+            if section["prescriber"] is None:
+                group["sections"][-1] = entry
+            else:
+                group["sections"].append(entry)
+            group["rp"] = None
+        elif stage == _RP_STAGE:
+            rp_no = _rp_number(fields[0] if fields is not None else line.split(",")[1] if "," in line else "")
+            rp = group["rp"]
             if number == "201":
                 if rp is None or rp["rp_no"] != rp_no:
-                    if rp_no in current["rps"]:
-                        raise TechoError("malformed")  # 同じ RP の薬が離れて出た
-                    current["rps"].add(rp_no)
+                    if (group["open"] is not None and required) or rp_no != group["last_rp"] + 1:
+                        raise TechoError("malformed")  # 前の RP に用法が無い、RP 番号が 1 から順でない
                     rp = {"rp_no": rp_no, "drugs": [], "usage": None}
-                    section["rps"].append(rp)
+                    group["rp"] = group["open"] = rp
+                    group["last_rp"] = rp_no
+                    group["sections"][-1]["rps"].append(rp)
                 elif rp["usage"] is not None:
                     raise TechoError("malformed")  # 用法の後ろに同じ RP の薬
-                code_type = _code(fields[4])
-                if code_type not in DRUG_CODE_TYPES:
-                    raise TechoError("malformed")
-                code = _code(fields[5])
-                rp["drugs"].append({
-                    "name": _text(fields[1]), "amount": _optional(fields[2], _DECIMAL.pattern),
-                    "unit": _text(fields[3]), "code_type": DRUG_CODE_TYPES[code_type],
-                    # 種別「コードなし」に値が入った例が付録 1 にある。種別に従い、値は使わない。
-                    "code": code if code_type != "1" and code else None, "supplements": []})
+                rp["drugs"].append(_drug(fields, version, required=required))
             elif rp is None or rp["rp_no"] != rp_no:
-                raise TechoError("malformed")  # 対応する薬品の後ろに無い補足・用法
-            elif number == "281":
+                raise TechoError("malformed")  # 対応する薬品の後ろに無い補足・注意・用法
+            elif number in ("281", "291"):
                 if rp["usage"] is not None:
                     raise TechoError("malformed")
-                rp["drugs"][-1]["supplements"].append(_text(fields[1]))
+                if number == "281":
+                    rp["drugs"][-1]["supplements"].append(_text(fields[1], 100, required=True))
+                else:
+                    skipped += 1
             elif number == "301":
                 if rp["usage"] is not None:
                     raise TechoError("malformed")  # 表 3-8: 1 RP に 1 レコード
-                # 表 3-23: RP 番号・用法名称・調剤数量・調剤単位・剤形コード・用法コード種別・用法コード。
-                form = _optional(fields[4], r"[0-9]{1,2}")
-                if form is not None and form not in FORMS:
-                    raise TechoError("malformed")
-                quantity = _optional(fields[2], _COUNT.pattern)
-                rp["usage"] = {"name": _text(fields[1]), "quantity": int(quantity) if quantity else None,
-                               "unit": _text(fields[3]), "form": form, "code_type": _optional(fields[5], r"[0-9]"),
-                               "code": _code(fields[6]) or None, "supplements": []}
-            else:  # 311
+                named = required and (group["pharmacy"] or {}).get("table") == "4"
+                rp["usage"] = _usage(fields, required=required, named=named)
+                group["open"] = None
+            else:  # 311・391
                 if rp["usage"] is None:
                     raise TechoError("malformed")
-                rp["usage"]["supplements"].append(_text(fields[1]))
+                if number == "311":
+                    rp["usage"]["supplements"].append(_text(fields[1], 100, required=True))
+                else:
+                    skipped += 1
+        else:
+            skipped += 1  # 服用注意・医療機関等提供情報・残薬確認・備考・患者等記入
+    _close(group, output_class)
+    if output_class == "2" and patient is None:
+        raise TechoError("malformed")  # 表 3-8: 患者等から渡すデータでは患者情報が必須
     prescriptions = []
     for dispensing in dispensings:
         for part in dispensing["sections"]:
             if not part["rps"]:
                 continue
+            if has_doctor and part["prescriber"] is None:
+                raise TechoError("malformed")  # 表 3-8 ※3: パターン 1 では全部の処方に医師が要る
             prescriptions.append({"dispensed_on": dispensing["dispensed_on"], "pharmacy": dispensing["pharmacy"],
                                   "institution": dispensing["institution"], "prescriber": part["prescriber"],
                                   "department": part["department"], "rps": part["rps"]})
-    return {"version": version, "output_class": document.output_class, "patient": patient,
+    return {"version": version, "output_class": output_class, "patient": patient,
             "prescriptions": prescriptions, "dispensing_count": len(dispensings),
             "skipped": skipped, "unknown": unknown, "digest": document.digest}

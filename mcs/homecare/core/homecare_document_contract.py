@@ -30,6 +30,9 @@ FIELD_TYPES = ("text", "multiline", "date", "integer", "number", "boolean", "cho
 # （#664 のとおり確定は人の操作で、候補は永続化しない）。未知の生成方式は定義時に拒む。
 GENERATION_METHODS = ("rule", "manual", "llm_candidate")
 
+# 紙面での出し方。row は表示名と値の1行、lead は本文の先頭の全幅の段、none は紙面・検索に出さない操作の項目。
+PAPER_LAYOUTS = ("row", "lead", "none")
+
 # 項目の表示名と見出しの上限（文字）。
 MAX_LABEL = 100
 
@@ -55,6 +58,8 @@ class Field:
     generation はこの項目の生成方式で、空ならスキーマの生成方式を使う（Schema.method）。
     checks は候補を原文と突き合わせる検査の名前（homecare_document_checks）で、推論の候補の項目には1つ以上要る。
     qualification は人の項目（generation が manual）を保存するのに要る資格の符号で、空なら誰でも保存できる。
+    paper は紙面での出し方で PAPER_LAYOUTS のいずれか。row は表示名と値の1行、lead は本文の先頭に見出しの行と
+    全幅の本文で出し（空なら出さない）、none は操作のための項目で紙面・検索に出さない（manual の項目だけ）。
     label は画面と紙面に出す表示名、group はその項目が入る見出しで、どちらも様式の版で固定される。"""
     item: str
     type: str
@@ -64,6 +69,7 @@ class Field:
     generation: str = ""
     checks: tuple = ()
     qualification: str = ""
+    paper: str = "row"
     label: str = ""
     group: str = ""
 
@@ -129,7 +135,8 @@ class Schema:
     def form(self, items):
         """画面が入力欄と紙面を描くための項目の定義（スキーマの順）。items に挙げた項目だけを返す。"""
         return [{"item": f.item, "label": f.label, "group": f.group, "type": f.type, "required": f.required,
-                 "choices": list(f.choices), "max_length": f.max_length, "method": self.method(f.item)}
+                 "choices": list(f.choices), "max_length": f.max_length, "method": self.method(f.item),
+                 "paper": f.paper, "qualification": f.qualification}
                 for f in self.fields if f.item in items]
 
     def provided_items(self, relation):
@@ -186,6 +193,8 @@ def _check_field(kind, version, seen, f):
     if not isinstance(f.qualification, str) or f.qualification and (
             not is_qualified_name(f.qualification) or f.generation != "manual"):
         raise ContractError("invalid_field", f"{kind} v{version}: {f.item} の qualification")
+    if f.paper not in PAPER_LAYOUTS or f.paper == "none" and f.generation != "manual":
+        raise ContractError("invalid_field", f"{kind} v{version}: {f.item} の paper")
     if (not isinstance(f.checks, tuple) or any(not is_qualified_name(name) for name in f.checks)
             or len(set(f.checks)) != len(f.checks)):
         raise ContractError("invalid_field", f"{kind} v{version}: {f.item} の checks")

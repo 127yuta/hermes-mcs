@@ -125,5 +125,5 @@ const documentReview = (() => {
     };
     return request;
   }
-  return {single, bundle};
+  return {single, bundle, readCheck, details};
 })();

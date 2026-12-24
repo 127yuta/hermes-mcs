@@ -23,6 +23,11 @@ def ready(db, *, root=HOME):
     return settings.stored_value(db, settings.CORE_SCHEMA, ENABLED) is True and engine.approved(root) is not None
 
 
+def retryable(db, audio_id, *, root=HOME):
+    """失敗した録音を、いま待ち行列へ戻せるか（設定・同意・音声が残っていること・承認済みの模型）。"""
+    return _eligible(db, audio_id, root) is not None
+
+
 def _eligible(db, audio_id, root):
     if settings.stored_value(db, settings.CORE_SCHEMA, ENABLED) is not True or not audio.recording_enabled(db):
         return None

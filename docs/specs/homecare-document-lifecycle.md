@@ -8,7 +8,7 @@
 
 下書きの保存と生成（B02、`homecare-document-pipeline.md`）と、候補の検査（B03、`homecare-document-checks.md`）を前提にする。
 
-ここに書く操作と読取りを呼ぶ経路は「API の経路」に挙げる。画面は共通エディター（C02、`mcs/views/local_chat/document_editor.js`）と文書の紙面（`document_paper.js`）が、読取りの応答だけで描く。患者の画面の入口（`patient_documents.js`）は、患者の概要の「作成した文書」と、薬局の確定した訪問記録の「この訪問の文書」で、その患者（訪問）の文書を並べ、選んだ1件をエディターで開く。新しく作る入口は、種別が有効で、職種が画面に開く処理（`documentKinds[種別].open`）を登録したときだけ出る。職種はこの処理を、その種別を使う設定のときだけ登録する。薬局の訪問の報告書では、登録すると旧い「報告を作る」が出なくなり、新旧の入口が並ばない。文書を開く経路と種別の宣言は職種のモジュールが足す（最初は薬局の報告書の移行、C01）。まだ無いので、実際の環境では文書はできない。
+ここに書く操作と読取りを呼ぶ経路は「API の経路」に挙げる。画面は共通エディター（C02、`mcs/views/local_chat/document_editor.js`）と文書の紙面（`document_paper.js`）が、読取りの応答だけで描く。患者の画面の入口（`patient_documents.js`）は、患者の概要の「作成した文書」と、薬局の確定した訪問記録の「この訪問の文書」で、その患者（訪問）の文書を並べ、選んだ1件をエディターで開く。新しく作る入口は、種別が有効で、職種が画面に開く処理（`documentKinds[種別].open`）を登録したときだけ出る。職種はこの処理を、その種別を使う設定のときだけ登録する。薬局の訪問の報告書では、登録すると旧い「報告を作る」が出なくなり、新旧の入口が並ばない。文書を開く経路と種別の宣言は職種のモジュールが足す。最初の種別は薬局の訪問の報告書（`pharmacy.visit_report`、`pharmacy-visit-report.md`）で、`pharmacy/visit-report.prepare` が開く。設定 `pharmacy.report.document_form`（既定は無効）を有効にするまで、文書は新しくできない。
 
 ## 保存するもの
 
@@ -34,6 +34,7 @@
 
 - 確定版は直さない。訂正は同じ文書の次の版になり、前の版は残る。
 - 紙面は確定版の行と様式の版だけから作る。台帳の今の値を混ぜない。
+- 紙面の1ページ目の頭は題・宛先と確定した日・事業所・患者の順に、見出しの値だけで組む。確定した日は確定版の `confirmed_at`（日本時間の日付）で、下書き・訂正中・確定する内容の確認では日付を出さない。種別だけの見出しの行は、画面の種別の登録（`documentKinds[種別].paper`）が置き場所（事業所の下・患者の下・本文の後）ごとに返し、共通の紙面は `drafter` の中身を読まない。各ページで繰り返すのは患者の氏名・文書番号・版の1行だけである。
 - 書面に出す名前と注記は、項目にせず見出しに入れ、確定のときに固定する。どの種別にも入るもの（患者の氏名・生年月日・性別・住所・電話番号、事業所の名前と連絡先、提供先の名前）は core が作る。性別は患者の台帳の値（男性・女性）で、未登録なら「未登録」と出し、どちらかに決め込まない。事業所の連絡先は設定（`core.office.name`・`core.office.address`・`core.office.phone`・`core.office.fax`）から読み、未登録なら空になる。種別だけのもの（薬局の報告書の薬剤師名・担当のケアマネジャー・事業所の注記など）は、作り手の見出しの関数（`homecare-document-pipeline.md` の `header`）が返し、見出しの `drafter` に入る。作り手が無い（モジュールが無効な）ときの下書きは、その分なしで読める。
 - 見出しは digest に入る。確定の前に見出しが変われば（設定や、患者の生年月日・性別・住所・電話番号の変更を含む）、画面が見た digest と合わずに `version_conflict` で止まる。見出しは文書の行と台帳だけから決め、操作者や今日の日付に依らない。
 - 項目の表示名と並びは、種別と様式の版で決まる。登録済みの版の表示名は変えない（A02 の版の約束）。
@@ -121,6 +122,7 @@
 
 ## 訂正
 
+- 担当者を替える（`retarget_draft_tx`）: まだ確定していない下書き（`draft`）だけが対象で、ほかは `document_not_editable`。同じ事業所・関係のまま、担当者を今の結びつきの担当者に替える。新しい宛先は開くときと同じ検証で確かめる。人が書いた項目は残し、束縛を外して根拠を作り直させる。動いている生成は無効にし、版を1つ進めて監査（`document.retarget`。担当者の番号だけ）を書く。
 - 始める（`start_correction_tx`）: 文書の版、状態、用途（確定と同じ検査。担当の交代などで今の提供先でなくなった文書は `unlinked_recipient` で拒み、訂正を始めない）、理由の順に確かめる。理由は1〜200文字で（合わなければ `reason` の入力エラー）、前後の空白を除いて残す。最新の確定版の値と束縛を下書きへ写し、状態を `correcting` にする。確定版は残り、読むことも出力することもできる。その文書で動いている生成は無効にする（束縛は `stale`）。確定の前や、やめた訂正の中で始めた生成の結果が後から届いても、新しい訂正の下書きには入らない（`session_closed`）。根拠を読んでいる途中で束縛をまだ保存していない生成は、保存の時点で `version_conflict` で拒まれる（B02）。
 - 直す: 下書きの保存と生成は `draft` のときと同じに動く（B02）。写した束縛は確定のときの根拠を指すので、その後に元の記録が訂正されていれば `evidence_corrected` が出る。直すには生成をやり直す。
 - 確定する（`confirm_tx`）: 次の番号の確定版ができ、訂正の理由はその版に残る。2版目からの確定版は必ず理由を持つ。
@@ -226,7 +228,7 @@
 | `document.correct` | `clinical_confirm` | `id`・`expected_version`・`reason` | `record`（`get` の値） |
 | `document.correct-cancel` | `clinical_confirm` | `id`・`expected_version` | `record`（`get` の値） |
 | `document.output` | `nonclinical_write` | `id`・`confirmed_version`・`expected_version`・`expected_digest`、指摘があれば `expected_check`・`checked` | `record`（`version` の値に `output_id` を足したもの） |
-| `document.output-bundle` | `nonclinical_write` | `documents`（`document.output` の4つの引数を持つ要素の並び。1〜30件で、同じ文書を2回含めない） | `records`（`document.output` の `record` の並び。要求の順） |
+| `document.output-bundle` | `nonclinical_write` | `documents`（各要素に `id`・`confirmed_version`・`expected_version`・`expected_digest` が必須。`expected_check` は任意。1〜30件で、同じ文書を2回含めない） | `records`（`document.output` の `record` の並び。要求の順） |
 | `document.provided` | `nonclinical_write` | `id`・`confirmed_version`・`expected_version`・`values` | `record`（提供の記録1件） |
 | `document.provision-reverse` | `nonclinical_write` | `id`（文書でなく、打ち消す提供の記録の番号） | `record`（打ち消しの行） |
 
@@ -234,6 +236,7 @@
 - 文書を開く経路は core に置かない。開いてよい条件は職種ごとに違うので、職種のモジュールが自分の経路で条件を確かめてから `open_draft_tx` を呼ぶ。
 - `document.generate` と `document.suggest` は transaction を自分で区切る（`homecare-document-pipeline.md`）。1つの transaction の中で操作を実行する候補の採用（`suggestion.accept`）は、この経路を対象にした候補を `invalid_fields` で断る。
 - 画面は一括出力の前に各確定版を点検する。指摘がある文書は名前と番号を示し、残りの件数を明示して印刷の確認を求める。全件に指摘があるときは個別の確認を案内し、出力を要求しない。
+- 日別の報告では、点検を読めなかった文書も一括出力から外す。出力する各文書には点検の digest を `expected_check` として渡す。一括出力では回答（`checked`）を受け付けない。点検結果や版が変わったときは、`batch_index` の文書を個別の確認に回し、残りの出力には再度の操作を求める。
 - `document.output-bundle` は全件を1つの transaction で記録する。1件でも版や digest が合わない・範囲の外にある・存在しないときは、全体を拒んで何も記録しない。並びの形が合わない要求（空・31件以上・重複・引数の過不足）は `bad_request` で拒む。画面は応答の各件の版と digest を見たものと照らしてから、まとめて印刷画面に出す。
 - 起動の範囲の外にある文書と提供の記録は、ほかの経路と同じ決まりで拒む（`homecare-module-contract.md` の「起動の範囲と応答」）。
 - 拒否の応答は符号を返し、例外が持つ詳細は返さない。入力エラー（`InvalidFields`）では、合わない項目の名前も返す。一括出力で全件の閲覧範囲を確認した後、版や照合の条件などで拒んだ場合は、該当する文書の順番を1から数えて `batch_index` に返す。`homecare_api.py` の `ERRORS` に無い符号は `bad_request` になる。
@@ -245,4 +248,4 @@
 - 下書きの紙面への出力。
 - 薬局の新旧の報告書の切替えは、薬局モジュールが[訪問の報告書の仕様](pharmacy-visit-report.md)に従って行う。旧い報告（`pharmacy_reports`）の行と表示方法は変えない。確定時の氏名や注記は分からないので、後から埋めない。
 - 閲覧の記録（#453）。
-- 薬歴への写し。確定した訪問記録の要点を薬歴へ写す経路は薬局のモジュールにあり（`pharmacy_chart_copy.py`）、文書の版には付かない。読取り `pharmacy/chart-copy` は版・digest・「薬歴へ写した」の印と、確認の画面に出す項目（`review`: 見出しの患者名・訪問日・担当と、記入のある欄）を同じ読取りで返し、文そのものは返さない。担当は、今の台帳で薬剤師の資格を確かめられたときだけ「薬剤師」、ほかは「担当」と書き、別の人が確定したときは「確定した薬剤師」を別の行に書く。`chart-copy.text` は確認した版と digest を照らし、出力の記録（`report` が `pharmacy.visit-record.chart-text`）を書いてから文を返す。文は台帳に残さない。印は `chart-copy.mark` を人が押したときだけ付く。画面は写したときの版と digest を送り、今の文と違えば `version_conflict` で断って写し直しを求める。同じ版と digest の印は1つにまとめる。誤りは `chart-copy.reverse` の打ち消しの行で直し、打ち消しは1回だけで、打ち消しの行は打ち消せない。今の印は打ち消していない印のうち最後のもので、最後の印を打ち消すと、その前の印が今の印に戻る。印の後に記録が訂正されると `corrected` が、患者名・訪問日・担当の名前など文だけが変わると `text_changed` が真になり、どちらかで `changed` が真になる。
+- 薬歴への写し。確定した訪問記録の要点を薬歴へ写す経路は薬局のモジュールにあり（`pharmacy_chart_copy.py`）、文書の版には付かない。読取り `pharmacy/chart-copy` は版・digest・「薬歴へ写した」の印と、確認の画面に出す項目（`review`: 見出しの患者名・訪問日・担当と、記入のある欄。選択の欄は `RECORD_CHOICES` の表示名で、未選択は出さない）を同じ読取りで返し、文そのものは返さない。担当は、今の台帳で薬剤師の資格を確かめられたときだけ「薬剤師」、ほかは「担当」と書き、別の人が確定したときは「確定した薬剤師」を別の行に書く。`chart-copy.text` は確認した版と digest を照らし、出力の記録（`report` が `pharmacy.visit-record.chart-text`）を書いてから文を返す。文は台帳に残さない。印は `chart-copy.mark` を人が押したときだけ付く。画面は写したときの版と digest を送り、今の文と違えば `version_conflict` で断って写し直しを求める。同じ版と digest の印は1つにまとめる。誤りは `chart-copy.reverse` の打ち消しの行で直し、打ち消しは1回だけで、打ち消しの行は打ち消せない。今の印は打ち消していない印のうち最後のもので、最後の印を打ち消すと、その前の印が今の印に戻る。印の後に記録が訂正されると `corrected` が、患者名・訪問日・担当の名前など文だけが変わると `text_changed` が真になり、どちらかで `changed` が真になる。

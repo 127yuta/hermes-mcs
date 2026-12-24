@@ -45,16 +45,23 @@ def simple(*rps, patient=PATIENT, head="JAHISTC08,1", pharmacy=PHARMACY):
 
 
 @pytest.mark.parametrize("read, ledger, expected", [
-    ({"name": "合成 花子", "kana": "", "birth_date": "1955-01-01"}, LEDGER, "match"),
-    ({"name": "合成　花子", "kana": "", "birth_date": "1955-01-01"}, LEDGER, "match"),  # 全角の空白
-    ({"name": "ｺﾞｳｾｲ ﾊﾅｺ", "kana": "", "birth_date": "1955-01-01"}, LEDGER, "match"),  # 外字のため全部カナ
-    ({"name": "合成 華子", "kana": "ゴウセイ ハナコ", "birth_date": "1955-01-01"}, LEDGER, "match"),
-    ({"name": "合成 華子", "kana": "", "birth_date": "1955-01-01"}, LEDGER, "mismatch"),
-    ({"name": "合成 花子", "kana": "", "birth_date": "1955-01-02"}, LEDGER, "mismatch"),
-    ({"name": "合成 華子", "kana": "", "birth_date": None}, LEDGER, "mismatch"),
-    ({"name": "合成 花子", "kana": "", "birth_date": None}, LEDGER, "unknown"),
-    ({"name": "合成 花子", "kana": "", "birth_date": "1955-01-01"}, {**LEDGER, "birth_date": None}, "unknown"),
-    (None, LEDGER, "unknown"),
+    ({"name": "合成 花子", "kana": "", "birth_date": "1955-01-01"}, LEDGER, ("match", ())),
+    ({"name": "合成　花子", "kana": "", "birth_date": "1955-01-01"}, LEDGER, ("match", ())),  # 全角の空白
+    ({"name": "ｺﾞｳｾｲ ﾊﾅｺ", "kana": "", "birth_date": "1955-01-01"}, LEDGER, ("match", ())),  # 外字のため全部カナ
+    # 漢字の氏名が両方にあれば漢字を優先する。カナと生年月日が同じでも、字が違えば合わない（異体字も同じ）
+    ({"name": "合成 華子", "kana": "ゴウセイ ハナコ", "birth_date": "1955-01-01"}, LEDGER, ("mismatch", ("name",))),
+    ({"name": "合成 華子", "kana": "", "birth_date": "1955-01-01"}, LEDGER, ("mismatch", ("name",))),
+    ({"name": "合成 花子", "kana": "", "birth_date": "1955-01-02"}, LEDGER, ("mismatch", ("birth_date",))),
+    ({"name": "合成 華子", "kana": "", "birth_date": "1955-01-02"}, LEDGER, ("mismatch", ("name", "birth_date"))),
+    ({"name": "合成 華子", "kana": "", "birth_date": None}, LEDGER, ("mismatch", ("name",))),
+    ({"name": "合成 花子", "kana": "", "birth_date": None}, LEDGER, ("unknown", ())),
+    ({"name": "合成 花子", "kana": "", "birth_date": "1955-01-01"}, {**LEDGER, "birth_date": None}, ("unknown", ())),
+    # 台帳の氏名がカナだけなら、読んだカナと比べる
+    ({"name": "合成 花子", "kana": "ゴウセイ ハナコ", "birth_date": "1955-01-01"},
+     {**LEDGER, "name": "ゴウセイ ハナコ", "kana": ""}, ("match", ())),
+    ({"name": "合成 花子", "kana": "", "birth_date": "1955-01-01"},
+     {**LEDGER, "name": "ゴウセイ ハナコ", "kana": ""}, ("unknown", ())),
+    (None, LEDGER, ("unknown", ())),
 ])
 def test_the_patient_is_compared_by_name_or_kana_and_birth_date(read, ledger, expected):
     assert draft.patient_match(read, ledger) == expected
@@ -62,13 +69,16 @@ def test_the_patient_is_compared_by_name_or_kana_and_birth_date(read, ledger, ex
 
 def test_a_patient_who_does_not_match_stops_before_any_draft():
     result = build(example(), patient={**LEDGER, "birth_date": "1955-01-02"})
-    assert result == {"patient": "mismatch", "blocked": "patient_mismatch", "drafts": [],
+    assert result == {"patient": "mismatch", "mismatch": ["birth_date"], "blocked": "patient_mismatch", "drafts": [],
                       "digest": parsed(example())["digest"]}
 
 
 def test_without_patient_information_the_draft_is_made_and_the_patient_must_be_checked():
     result = build(simple(oral_rp(1), patient=None))
     assert result["patient"] == "unknown" and result["blocked"] is None and result["drafts"][0]["record"]
+    assert result["drafts"][0]["checks"][:2] == [{"kind": "issued_on", "dispensed_on": "2024-12-01"},
+                                                  {"kind": "patient"}]
+    assert "patient" not in kinds(one(simple(oral_rp(1))))
 
 
 def test_patient_details_read_from_the_code_never_reach_the_result():
@@ -169,22 +179,31 @@ def test_without_a_usage_the_field_is_blank_and_no_timing_is_guessed():
     ("1", "1", 14, None), ("2", "4", None, None), ("3", "2", None, 14), ("4", "5", None, None),
     ("5", "3", None, None), ("10", "9", None, None)])
 def test_dosage_forms_map_to_the_ledger_and_only_oral_and_prn_carry_a_count(form, ledger, days, times):
-    unit = {"1": "日分", "3": "回分"}.get(form, "調剤")
-    item = one(simple(["201,1,合成薬A錠5mg,2,錠,2,690000001,1,,,", f"301,1,合成用法,14,{unit},{form},1,,1"]))
+    # 表 3-23: 内服は日分、屯服は回分。ほかの剤形の調剤数量は「1」「調剤」の固定。
+    unit, quantity = {"1": ("日分", 14), "3": ("回分", 14)}.get(form, ("調剤", 1))
+    item = one(simple(["201,1,合成薬A錠5mg,2,錠,2,690000001,1,,,", f"301,1,合成用法,{quantity},{unit},{form},1,,1"]))
     [line] = item["record"]["lines"]
     assert (line["direction"]["form"], line["days"], line["times"]) == (ledger, days, times)
     assert "form" not in kinds(item) and "quantity" not in kinds(item)
 
 
-@pytest.mark.parametrize("form", ["6", "7"])
-def test_decoction_forms_are_left_for_a_person(form):
-    item = one(simple(["201,1,合成生薬,3,g,2,690000001,1,,,", f"301,1,合成用法,7,日分,{form},1,,1"]))
-    assert item["record"]["lines"][0]["direction"]["form"] == "" and "form" in kinds(item)
+@pytest.mark.parametrize("form, unit", [("6", "日分"), ("7", "日分"), ("6", "回分")])
+def test_decoction_forms_are_left_for_a_person_with_the_read_quantity(form, unit):
+    item = one(simple(["201,1,合成生薬,3,g,2,690000001,1,,,", f"301,1,合成用法,7,{unit},{form},1,,1"]))
+    [line] = item["record"]["lines"]
+    assert line["direction"]["form"] == "" and "form" in kinds(item) and (line["days"], line["times"]) == (None, None)
+    assert {"kind": "quantity", "rp": 1, "read": f"7{unit}"} in item["checks"]
+
+
+@pytest.mark.parametrize("form", ["2", "4", "5", "9", "10"])
+def test_a_fixed_quantity_other_than_one_is_flagged(form):
+    item = one(simple(["201,1,合成薬A錠5mg,2,錠,2,690000001,1,,,", f"301,1,合成用法,14,調剤,{form},1,,1"]))
+    assert {"kind": "quantity", "rp": 1, "read": "14調剤"} in item["checks"]
 
 
 def test_a_quantity_in_another_unit_is_flagged():
     item = one(simple(["201,1,合成薬A錠5mg,2,錠,2,690000001,1,,,", "301,1,合成用法,14,回分,1,1,,1"]))
-    assert "quantity" in kinds(item)
+    assert {"kind": "quantity", "rp": 1, "read": "14回分"} in item["checks"]
     assert (item["record"]["lines"][0]["days"], item["record"]["lines"][0]["times"]) == (None, None)
 
 
@@ -231,3 +250,34 @@ def test_an_unchosen_potency_is_left_for_the_editor_to_require():
     prescriptions._clean_line(line, errors, "lines.1")
     assert errors == ["lines.1.dosage.potency"]
     assert master.official_name(OFFICIAL)["code"] == "1012040400000000"
+
+
+def test_a_matching_code_with_another_strength_is_left_for_a_person_with_both_names():
+    item = one(simple(oral_rp(1, name="合成薬A錠10mg", usage=OFFICIAL)))
+    [line] = item["record"]["lines"]
+    assert (line["drug_name"], line["code_system"], line["drug_code"]) == ("", "", "")
+    assert "selection_digest" not in line and item["record"]["product_units"] == {}
+    assert {"kind": "drug_conflict", "line": 1, "read": "合成薬A錠10mg", "master": "合成薬A錠５ｍｇ"} in item["checks"]
+
+
+@pytest.mark.parametrize("name", ["合成薬A錠５ｍｇ", "合成薬Ａ錠 5 mg", "合成薬A錠5MG"])
+def test_width_space_and_case_differences_in_the_strength_are_allowed(name):
+    [line] = one(simple(oral_rp(1, name=name)))["record"]["lines"]
+    assert line["drug_code"] == "690000001"
+
+
+def test_the_potency_of_every_line_is_left_for_a_person():
+    item = one(example())
+    assert [check["line"] for check in item["checks"] if check["kind"] == "potency"] == [1, 2, 3]
+
+
+def test_unknown_records_are_counted_on_every_draft_without_their_text():
+    item = one([*example(), "998,合成の拡張,1"])
+    assert {"kind": "unknown", "count": 1} in item["checks"] and "合成の拡張" not in repr(item)
+
+
+def test_the_official_usage_hint_is_attached_like_the_saved_records():
+    record = one(simple(oral_rp(1, usage=OFFICIAL)))["record"]
+    assert record["direction_masters"] == master.direction_masters(record["lines"])
+    assert record["direction_masters"]["1012040400000000"]["name"] == OFFICIAL
+    assert "direction_masters" not in one(simple(oral_rp(1)))["record"]

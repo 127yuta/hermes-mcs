@@ -54,10 +54,12 @@ def output_tx(db, registry, document_id, confirmed_version, *, expected_version,
 
 
 def bundle_entries(entries):
-    """一括の出力の要求を確かめる。1〜30件の並びで、各件が4つの値をちょうど持ち、文書の重複が無いこと。
+    """一括の出力の要求を確かめる。各件に必須の4項目と任意の点検の digest だけを許し、回答は受け付けない。
     形の合わない要求は、1件ずつの経路と同じく bad_request で拒む（画面が件数と形を作るので、入力エラーにしない）。"""
     if (not isinstance(entries, list) or not 1 <= len(entries) <= BUNDLE_LIMIT
-            or any(not isinstance(entry, dict) or set(entry) != set(BUNDLE_FIELDS) for entry in entries)):
+            or any(not isinstance(entry, dict) or set(entry) - {"expected_check"} != set(BUNDLE_FIELDS)
+                   or ("expected_check" in entry and not isinstance(entry["expected_check"], str))
+                   for entry in entries)):
         raise ValueError("bad_request")
     parsed = [{**entry, "id": records.record_id(entry["id"]),
                "confirmed_version": records.record_id(entry["confirmed_version"])} for entry in entries]
@@ -74,7 +76,7 @@ def output_bundle_tx(db, registry, entries, *, actor, allowed=None, today=None):
         try:
             result.append(output_tx(db, registry, entry["id"], entry["confirmed_version"],
                                     expected_version=entry["expected_version"], expected_digest=entry["expected_digest"],
-                                    actor=actor, allowed=allowed, today=today))
+                                    expected_check=entry.get("expected_check"), actor=actor, allowed=allowed, today=today))
         except ValueError as error:
             # The route checks visibility of the whole bundle before entering this transaction.
             error.batch_index = index

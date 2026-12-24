@@ -12,7 +12,7 @@ _CSS = "text/css; charset=utf-8"
 # Only these files can be read. The HTML, not a directory listing, determines their order.
 _SCRIPTS = (
     "ui_kit.js", "app.js", "panels.js", "ops.js", "boot.js", "today.js", "record_forms.js", "clinical.js", "patient_profile.js",
-    "visit_memos.js", "visit_audio.js", "series.js", "absences.js", "coordination.js", "organizations.js",
+    "visit_memos.js", "visit_audio.js", "visit_transcript.js", "series.js", "absences.js", "coordination.js", "organizations.js",
     "relationships.js", "patient_files.js", "patient_visits.js", "visit_run.js", "facility_residents.js",
     "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js",
     "schedule_checks.js", "office_status.js", "llm_status.js", "llm_keys.js", "model_runs.js", "system_news.js", "map_settings.js", "settings.js", "monthly_outputs.js", "recipient_output.js",

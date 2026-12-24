@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {button, content, settle} = require("../runtime");
+const {button, content, find, settle} = require("../runtime");
 const {rxWorkspaceHarness, rxPreviousRecord} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
@@ -13,6 +13,16 @@ async function checkRxDefaults() {
       {kind: "exclude", code_system: "mhlw_material", drug_code: "690000002", reason: "size", drug_name: "合成材料"}]};
     const answer = {items: [{revision: 1, effective_on: "2020-01-01", values}]};
     const route = "hc/pharmacy/prep-defaults";
+    for (const unreadable of [0, 1]) {
+      const section = h.run("rxDefaultsSection")(1, () => true, async path => path === route ? answer :
+        {items: [{kind: "prescription", date: "2020-01-03", text: "粉砕", reason: "合成理由"}], unreadable});
+      await section.registerReady;
+      const history = find(section, node => node.tagName === "details");
+      history.open = true;
+      await history.ontoggle();
+      assert.match(content(history), /粉砕.*合成理由/);
+      assert.equal(content(history).includes("読み取れない処方"), unreadable > 0);
+    }
     h.answers["hc/pharmacy/prescriptions"] = {items: [source], previous: [source], more: false};
     const open = async result => {
       h.answers[route] = result;
