@@ -1160,7 +1160,7 @@
 {"mode":"100644","path":"scripts/evaluation/post_summary_producer.py","sha256":"276b7f3409274e69ee08e6cbe5cc777d309e0de2c92bacc7d7527abffad4973d"},
 {"mode":"100644","path":"scripts/evaluation/request_following_review.py","sha256":"34403e14a9f84f1d0e864730ac70fed337b8cfe119ed698230370e526706b6e7"},
 {"mode":"100644","path":"scripts/evaluation/semantic_shadow_e2e.py","sha256":"451337862867a20daba6ff69e7b3b8fce6a1c03fbb1de2a2373c6947a248932f"},
-{"mode":"100755","path":"scripts/install_local.py","sha256":"6f3dd4af32ccfa87a70d937861bbe948149a9f81648e7ed1b9ac190edcf1e045"},
+{"mode":"100755","path":"scripts/install_local.py","sha256":"14817566cee8bbac7d8d49d2bb9f7e98e9c765c4af60a476dd937d0685f2c836"},
 {"mode":"100755","path":"scripts/keychain_to_env.py","sha256":"3ef838304b9a22025f417661c0142b8922668bd293ea5abe039655090a504299"},
 {"mode":"100755","path":"scripts/mcs","sha256":"0f88b16cdaa5664ebf19c2ecb5cda170ec8c259386cce3ee7d763ee1a4deafb0"},
 {"mode":"100644","path":"scripts/mcs_upgrade.py","sha256":"dee627a3c36b4c205e7e7e7b8b6dcef55bd4357d8866814f8e27ae3e5814abd7"},
