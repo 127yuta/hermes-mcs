@@ -12,6 +12,7 @@ import pharmacy_drug_search as drug_search
 import pharmacy_rx_products as rx_products
 import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
+import pharmacy_checklist
 import pharmacy_staff
 import pharmacy_supply
 import pharmacy_receipts as receipts
@@ -463,6 +464,15 @@ def _read_adopted_drugs(db, params, ctx):
     return adopted.listing(db, drug_search.config())
 
 
+def _read_checklist(db, params, ctx):
+    return pharmacy_checklist.listing(db)
+
+
+def _write_checklist_decide(db, body, op, ctx):
+    return {"record": pharmacy_checklist.decide(db, body.get("values"), actor=ctx.actor,
+                                                staff_id=ctx.staff_id, registry=ctx.registry)}
+
+
 def _read_usage_presets(db, params, ctx):
     return usage_presets.listing(db, patients=homecare_links.in_scope_patient_ids(db, ctx.allowed))
 
@@ -736,6 +746,7 @@ READS = {
     "sources": homecare_registry.read(_read_sources, subject="patient"),
     "drug-search": homecare_registry.read(_read_drug_search, subject="reference"),
     "adopted-drugs": homecare_registry.read(_read_adopted_drugs, subject="reference"),
+    "checklist": homecare_registry.read(_read_checklist, subject="reference"),
     "usage-presets": homecare_registry.read(_read_usage_presets, subject="reference"),
     "usage-candidates": homecare_registry.read(_read_usage_candidates, subject="patient"),
     "cooperation/enrollment": homecare_registry.read(_read_cooperation_enrollment, subject="patient"),
@@ -1478,6 +1489,7 @@ WRITES = {
     "adopted-drug.preview": homecare_registry.write(_adopted_drug_preview, actor="none", transactional=False,
                                                    idempotent=True, level="nonclinical_write"),
     "adopted-drug.import": homecare_registry.write(_write_adopted_drug_import, level="nonclinical_write"),
+    "checklist.decide": homecare_registry.write(_write_checklist_decide, level="clinical_confirm"),
     "usage-preset.create": homecare_registry.write(_write_usage_preset_create, level="nonclinical_write"),
     "usage-preset.update": homecare_registry.write(_write_usage_preset_update, level="nonclinical_write"),
     "usage-preset.remove": homecare_registry.write(_write_usage_preset_remove, level="nonclinical_write"),

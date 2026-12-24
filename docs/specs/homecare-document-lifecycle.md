@@ -142,7 +142,12 @@
 - 描画はしない。項目の表示名と紙面の形は、種別と様式の版から職種が決める。
 - 前の版も出力できる。返す値の `current` で、最新の確定版かどうかが分かる。
 - 出力の記録は `report` が `document`、`format` が `print` で、範囲に文書ID・確定版の番号・患者・種別・digest を持つ。項目の値は持たない。
-- 確定の後に元の記録が訂正されていても、出力は止めない。確定版は確定のときの記録だからである。変わったことは、返す値の `problems` で分かる。
+- 元の記録の訂正などで `problems` があれば、出力前に確認を求める。確定版の値は変えない。
+- `document-review` は指摘、対象外の日付の数、お知らせ、点検表の版と確認用の digest を返す。指摘がなければ成功の文言を出さず、そのまま出力できる。
+- 指摘があれば `document.output` に `expected_check`（確認用の digest）と `checked` を渡す。
+  kinds は確認した種類の配列、rows は必須事項の行の符号と回答の組。出力と同じ取引内で再計算し、
+  内容が変われば version_conflict、確認が足りなければ check_required で拒む。
+  範囲の check には点検の版、種類別件数、確認した種類、点検表の版、行ごとの回答の符号だけを残す。
 
 ## 提供の記録
 
@@ -191,6 +196,7 @@
 | --- | --- | --- |
 | `documents` | `patient_id` | `documents`（`of_patient` の値） |
 | `document` | `id` | `record`（`get` の値） |
+| `document-review` | `id`、`confirmed_version`（省くと編集中の内容、確定済みなら最新版） | `issues`・`notices`・`unread_dates`・`table`・`digest` |
 | `document-version` | `id`、`confirmed_version`（省くと最新） | `record`（`version` の値） |
 | `document-versions` | `id` | `versions` |
 | `document-provisions` | `id` | `provisions` |
@@ -205,7 +211,7 @@
 | `document.confirm` | `clinical_confirm` | `id`・`expected_version`・`expected_digest` | `record`（`get` の値） |
 | `document.correct` | `clinical_confirm` | `id`・`expected_version`・`reason` | `record`（`get` の値） |
 | `document.correct-cancel` | `clinical_confirm` | `id`・`expected_version` | `record`（`get` の値） |
-| `document.output` | `nonclinical_write` | `id`・`confirmed_version`・`expected_version`・`expected_digest` | `record`（`version` の値に `output_id` を足したもの） |
+| `document.output` | `nonclinical_write` | `id`・`confirmed_version`・`expected_version`・`expected_digest`、指摘があれば `expected_check`・`checked` | `record`（`version` の値に `output_id` を足したもの） |
 | `document.provided` | `nonclinical_write` | `id`・`confirmed_version`・`expected_version`・`values` | `record`（提供の記録1件） |
 | `document.provision-reverse` | `nonclinical_write` | `id`（文書でなく、打ち消す提供の記録の番号） | `record`（打ち消しの行） |
 

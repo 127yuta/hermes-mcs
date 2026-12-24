@@ -11,6 +11,7 @@ TABLES = {
     "pharmacy_residual_uses": Table(MUTABLE_ROOT, audit="pharmacy.residual.use and cancel-use"),
     "pharmacy_residual_items": Table(MUTABLE_ROOT, audit="pharmacy.residual.save, take-back and remove"),
     "pharmacy_residual_checks": Table(MUTABLE_ROOT, audit="pharmacy.residual.check"),
+    "pharmacy_checklist_decisions": Table(APPEND_ONLY),
     "pharmacy_prescriptions": Table(MUTABLE_ROOT, audit="audited as pharmacy.prescription.*"),
     "pharmacy_prescription_lines": Table(CHILD, allow=("naming.index",), note=_ABBREVIATED_INDEXES),
     # Rewritten with the lines on every save (#1084); audited inside the prescription's before/after.
@@ -88,6 +89,7 @@ BACKUP_TABLES = {
     "pharmacy_dispensing_orders": 36,
     "pharmacy_dispensing_events": 36,
     "pharmacy_residual_uses": 37,
+    "pharmacy_checklist_decisions": 38,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the

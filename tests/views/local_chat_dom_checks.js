@@ -15,7 +15,7 @@ const SUITES = [
   "stamps_requests", "register_prescriptions", "today_notifications", "cooperation", "coordination",
   "patient_board", "patient_records", "operations_ux", "rx_paper", "rx_reception", "rx_copy_usage", "rx_periods_rows",
   "rx_prep", "rx_marks", "rx_upcoming", "rx_starts", "rx_dose_table",
-  "dispensing", "rx_review", "rx_undo_sources", "rx_saving", "collab", "model_runs",
+  "dispensing", "rx_review", "rx_undo_sources", "rx_saving", "report_checklist", "collab", "model_runs",
   "sheet_pipeline", "visit_task_reviews", "day_overview", "route_planning", "visit_run",
 ];
 // What a suite needs from an earlier one when --suite runs it without the rest (page state its checks start from).

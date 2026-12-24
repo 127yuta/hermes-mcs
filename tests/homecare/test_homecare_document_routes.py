@@ -132,7 +132,9 @@ def test_a_document_goes_through_every_route_from_the_draft_to_a_reversed_provis
                     "candidate_state": "ok"}
     assert draft["version"] == saved["version"] + 1
     assert draft["values"] == {"visit_day": "2026-06-10", "memo": "合成の連絡"}  # 候補は保存しない
+    assert show("document-review", id=document_id)["issues"] == []
     confirmed = post("document.confirm", **seen(draft, digest=True))["record"]
+    assert show("document-review", id=document_id, confirmed_version=1)["issues"] == []
     assert confirmed["status"] == "confirmed"
     printed = post("document.output", **seen(confirmed, digest=True), confirmed_version=1)["record"]
     assert printed.pop("output_id") and printed["values"] == draft["values"]
@@ -243,7 +245,7 @@ def test_an_error_body_never_carries_the_detail_of_a_document_refusal():
 def test_a_request_that_names_no_document_or_version_is_refused(world):
     db, actor, pid = world
     plan = confirmed_plan(db, actor, pid)
-    for route in ("documents", "document", "document-version", "document-versions", "document-provisions"):
+    for route in ("documents", "document", "document-review", "document-version", "document-versions", "document-provisions"):
         assert refused(ValueError, lambda: read(db, route)) == {"error": "bad_request"}, route
     for op in (op for op in homecare_api.WRITES if op.startswith("document.")):
         assert refused(ValueError, lambda: write(db, actor, op)) == {"error": "bad_request"}, op

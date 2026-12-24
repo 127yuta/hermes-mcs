@@ -82,7 +82,7 @@ import homecare_tasks
 import homecare_urgent
 
 # Fixed, non-clinical codes the browser may see; a module declares its own in ``Module.errors`` (#1025).
-ERRORS = frozenset({"version_conflict", "offboarding_changed", "already_linked", "not_linked", "already_assigned", "actor_required",
+ERRORS = frozenset({"check_required", "version_conflict", "offboarding_changed", "already_linked", "not_linked", "already_assigned", "actor_required",
                     "visit_warnings_changed",
                     "admin_required", "not_qualified", "role_not_allowed", "still_assigned", "team_changed", "visit_not_qualified", "invalid_fields", "not_found", "visit_cancelled",
                     "project_not_allowed", "patient_not_linked", "patient_link_ambiguous", "route_unavailable", "route_failed",
@@ -1356,6 +1356,7 @@ READS = {
     "files": homecare_registry.read(_read_files, subject="patient"),
     "documents": homecare_registry.read(document_routes.read_list, subject="patient"),
     "document": homecare_registry.read(document_routes.read_one, subject="patient"),
+    "document-review": homecare_registry.read(document_routes.read_review, subject="patient"),
     "document-version": homecare_registry.read(document_routes.read_version, subject="patient"),
     "document-versions": homecare_registry.read(document_routes.read_versions, subject="patient"),
     "document-provisions": homecare_registry.read(document_routes.read_provisions, subject="patient"),
