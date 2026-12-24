@@ -5,32 +5,11 @@ from datetime import date, datetime
 import clinical_scope
 from measurement_timeline import measurement_date_conflict
 from clinical_dates import written_day
-from clinical_values import VITAL_PATTERNS, vital_match_values
+from clinical_values import STORED_VITAL_PATTERNS, vital_match_values
 from mcs_queries import JST
 
 
-_DATED_MEASUREMENT = re.compile(
-    r"(?<!\d)(\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?)(?!\d)\s*"
-    r"(?:に|の)?\s*(?:測定|検査|採血)(?:で|の結果|結果|時|に|は|：|:|\s)"
-)
-
-
-_VITAL_UNCERTAIN_TAIL = re.compile(
-    # the optional lead owns its trailing blanks, so a run of blanks is read once
-    r"^\s*(?:(?:(?:は|が|も)(?:現在|本日)?|現在|本日)\s*)?"
-    r"(?:(?:では|じゃ|で)?(?:ありません|ない|なかった|なく|なし)|"
-    r"(?:は|が)?(?:未確認|不明|未測定|未実施)|"
-    r"(?:かもしれ|の可能性|と推測|と思われ|と推定)|"
-    r"(?:です|でした)?(?:という|との)?(?:記載|数値|値)?(?:は|が)?(?:誤り|訂正|撤回)|"
-    r"(?:の)?測定(?:は|を)?(?:していない|していません|せず|しない|予定))"
-)
-
-
 _VITAL_UNCERTAIN_PREFIX = re.compile(r"(?:未測定|未確認|推定|推測)(?:の|された)?\s*$")
-
-
-# Match the writer's standalone pulse label without treating BP or SpO2 as P.
-_PULSE_LABEL = r"(?<![A-Za-z])P(?![A-Za-z])[:：は]?\s*(\d{2,3})(?![\d.．])"
 
 
 def _note_post_day(m):
@@ -57,31 +36,33 @@ def _posted_measurement_day(m, value):
 
 def _dated_vitals(m, values, patient_name):
     """Return only source-bound, unretracted values and their date, if known."""
-    from measurement_sources import unretracted_vitals
+    from clinical_measurements import uncertain_vital_tail, unretracted_vitals
 
     body = m["body_text"]
-    values = unretracted_vitals(body, values)
+    source_spans = {}
+    values = unretracted_vitals(body, values, patient_name=patient_name, source_spans=source_spans)
     if not isinstance(body, str) or not values:
         return {}, None
     spans = []
     for key, value in values.items():
         pattern_key = "sbp" if key == "dbp" else key
-        pattern = VITAL_PATTERNS.get(pattern_key)
+        pattern = STORED_VITAL_PATTERNS.get(pattern_key)
         if pattern is None:
             return {}, None
-        patterns = (pattern, _PULSE_LABEL) if key == "hr" else (pattern,)
-        matches = [match for candidate in patterns for match in re.finditer(candidate, body, re.I)
+        matches = [match for match in re.finditer(pattern, body, re.I)
                    if vital_match_values(pattern_key, match).get(key) == value
+                   and (key not in source_spans or match.span(2 if key == "dbp" else 1) == source_spans[key])
                    and clinical_scope.patient_source_scope(body, *match.span(), patient_name=patient_name,
-                                                           measurement=True) == "patient"]
+                                                           measurement=True, dated_vital=True) == "patient"]
         if len(matches) != 1:
             return {}, None
-        assertion = clinical_scope.source_assertion_span(body, matches[0].group())
+        # The same text may occur again as a contact threshold. Only the
+        # single patient reading selected above can supply a measurement date.
+        assertion = clinical_scope.source_assertion_span(body, matches[0].group(), anchor=matches[0].span())
         if assertion is None:
             return {}, None
-        left, right = assertion
-        if (_VITAL_UNCERTAIN_PREFIX.search(body[left:matches[0].start()])
-                or _VITAL_UNCERTAIN_TAIL.search(body[matches[0].end():right])):
+        if (_VITAL_UNCERTAIN_PREFIX.search(body[assertion[0]:matches[0].start()])
+                or uncertain_vital_tail(body, matches[0].end())):
             return {}, None
         spans.append(matches[0].span())
     start = max((body.rfind(mark, 0, min(s for s, _ in spans)) for mark in "。！？!?;；\n"), default=-1) + 1
@@ -90,7 +71,7 @@ def _dated_vitals(m, values, patient_name):
     clause = body[start:end]
     if any(not start <= s < e <= end for s, e in spans):
         return {}, None
-    marker = list(_DATED_MEASUREMENT.finditer(clause))
+    marker = list(clinical_scope.DATED_MEASUREMENT.finditer(clause))
     day = written_day(clause)
     if (len(marker) != 1 or day is None or day[0] != "ymd"
             or clause[marker[0].end():min(s for s, _ in spans) - start].strip()
@@ -126,8 +107,8 @@ def _has_patient_vital(body, patient_name):
         return False
 
     return any(clinical_scope.patient_source_scope(body, *match.span(), patient_name=patient_name,
-                                                    measurement=True) == "patient"
-               for key, pattern in (*VITAL_PATTERNS.items(), ("pulse", _PULSE_LABEL))
+                                                    measurement=True, dated_vital=True) == "patient"
+               for key, pattern in STORED_VITAL_PATTERNS.items()
                for match in re.finditer(pattern, body, re.I)
                if written(key, match))
 
@@ -139,11 +120,11 @@ def _noncurrent_vital_reference(body, values):
     text = body.strip()
     if re.search(r"[。！？!?;；\n]\s*\S", text):
         return None
-    matches = list(re.finditer(VITAL_PATTERNS["bt"], text, re.I))
+    matches = list(re.finditer(STORED_VITAL_PATTERNS["bt"], text, re.I))
     if len(matches) != 1 or vital_match_values("bt", matches[0]).get("bt") != values["bt"]:
         return None
     # A second person or second measurement makes the sentence ambiguous.
-    if len([match for pattern in (*VITAL_PATTERNS.values(), _PULSE_LABEL)
+    if len([match for pattern in STORED_VITAL_PATTERNS.values()
             for match in re.finditer(pattern, text, re.I)]) != 1:
         return None
     if re.match(r"^家族の\d{4}[-/年]", text) and not re.search(r"本人|患者|利用者", text):

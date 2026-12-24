@@ -41,6 +41,7 @@ import cloud_send_admission
 import llm_retry
 import mcs_config
 import clinical_values
+import clinical_measurements
 import clinical_urgency
 import clinical_scope
 import clinical_events
@@ -149,6 +150,7 @@ _LOADED_SOURCE_PATHS = dict((("extract_llm", str(Path(__file__).with_name("extra
                        ("extract", extract.__file__),
                        ("intervention_schedule", intervention_schedule.__file__),
                        ("clinical_values", clinical_values.__file__),
+                       ("clinical_measurements", clinical_measurements.__file__),
                        ("clinical_urgency", clinical_urgency.__file__),
                        ("clinical_scope", clinical_scope.__file__),
                        ("clinical_events", clinical_events.__file__),
@@ -285,11 +287,11 @@ _LOADED_SOURCE_DIGESTS = {
 # the model, which ended held again. Raise HOLD_EPOCH when an edit of a source
 # below can change that outcome; tests/extract/test_attachment_contract_generation.py
 # makes every such edit state whether it does.
-HOLD_EPOCH = 3
+HOLD_EPOCH = 4
 _HOLD_SOURCES = frozenset({
     "inference_version", "extract", "extract_schema", "extract_validation", "extract_quality",
     "extract_llm_engine", "extract_llm_prompts", "extraction_medications", "drug_mentions",
-    "patient_state_context", "patient_context", "clinical_values", "clinical_urgency",
+    "patient_state_context", "patient_context", "clinical_values", "clinical_measurements", "clinical_urgency",
     "clinical_scope", "clinical_events", "clinical_allergies", "clinical_chunking", "intervention_schedule",
     "semantic_quantities", "semantic_facts",
     "clinical_medication_text", "clinical_dates", "clinical_labs", "clinical_care_detail", "rules_message",

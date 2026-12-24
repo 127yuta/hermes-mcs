@@ -6,6 +6,7 @@ import provider_registry
 import inference_version as inference
 import extract_validation
 import extract_quality
+from extract_evidence_checks import DROP_COUNTERS
 from extraction_provenance import (
     provider_strict_dict as _provider_strict_dict,
     provider_result_hash as _provider_result_hash,
@@ -17,7 +18,7 @@ import inference_dependency_loss
 import mcs_util
 import extraction_context
 import extract_llm_historical
-from mcs_queries import (json_or_null)
+from mcs_queries import json_or_null
 from mcs_util import loads_dict
 
 from extract_llm_context import (
@@ -109,14 +110,59 @@ def stored_provider_contract(meta):
     return False if "backend" in meta or "prompt" in meta else None
 
 
-def _load_frame(db, source, frame_id, *, check_references):
+def _load_frame(db, source, frame_id, *, check_references, published_v12=False):
     """Bind exactly the saved frame before comparing the extraction context."""
     frame = extraction_context.load(db, frame_id, source)
     if frame is None:
         return False
     source["_frame"] = frame
-    return not check_references or (_frame_references_current(db, source, frame)
-                                    and _medication_reference_current(db, source))
+    if not check_references:
+        return True
+    if not _frame_references_current(db, source, frame, published_v12=published_v12):
+        return False
+    if published_v12 and frame["refs"]:
+        # A source may have been withdrawn after publication. Check the original
+        # generation as well as the latest one, without following reference chains.
+        ids = {ref["message_id"] for ref in frame["refs"].values()}
+        flags = " OR ".join(f"({_qc_flagged_sql(version=v)}) IS NOT NULL OR "
+                            f"({_human_flagged_sql(version=v)}) IS NOT NULL" for v in (12, EXTRACT_VERSION))
+        if db.execute("SELECT 1 FROM messages m WHERE m.project_id=? AND m.message_id IN ("
+                      + ",".join("?" for _ in ids) + f") AND ({flags}) LIMIT 1",
+                      (source["project_id"], *ids)).fetchone():
+            return False
+    return _medication_reference_current(db, source)
+
+
+def _leaf_claims_valid(raw, meta, leaf_claims, binding):
+    """Bind the final document and its completeness to the same provider record.
+
+    This mirrors the prior's provenance shape without requiring a known provider.
+    A sealed answer edited under unchanged completeness claims must fail both readers.
+    """
+    integrity = meta.get("integrity")
+    if (not isinstance(integrity, dict) or not isinstance(leaf_claims, dict)
+            or integrity.get("completeness") != leaf_claims
+            or integrity.get("completeness_chunks") != len(leaf_claims)):
+        return False
+    proof = meta.get("provider_provenance")
+    digest = _provider_result_hash(raw)
+    return (isinstance(proof, dict) and digest is not None
+            and meta.get("source_binding") == binding
+            and type(proof.get("version")) is int and proof["version"] == 1
+            and proof.get("stage") == "extract" and proof.get("source_binding") == binding
+            and proof.get("result_hash") == digest
+            and type(proof.get("complete")) is bool and isinstance(proof.get("providers"), list)
+            and all(isinstance(name, str) and name in provider_registry.INFERENCE_PROVIDERS for name in proof["providers"])
+            and len(set(proof["providers"])) == len(proof["providers"])
+            and (not proof["complete"] or bool(proof["providers"])))
+
+
+def _validation_counts_valid(integrity):
+    if not isinstance(integrity, dict) or "validation" not in integrity:
+        return True
+    validation = integrity["validation"]
+    return isinstance(validation, dict) and all(
+        type(validation.get(key)) is int and validation[key] >= 0 for key in ("items_dropped", "evidence_dropped"))
 
 
 def retained_scan_input_matches(db, pid, mid, row, content, meta):
@@ -128,8 +174,14 @@ def retained_scan_input_matches(db, pid, mid, row, content, meta):
     version = meta.get("extract_version")
     if (type(version) is not int or not 0 <= version < EXTRACT_VERSION
             or not row["model"] or row["model"] != meta.get("actual_model")
-            or meta.get("plan_version") != PLAN_VERSION or _fix_failed(meta)
-            or not extract_quality.completeness_resolved(meta)):
+            or meta.get("plan_version") != PLAN_VERSION or _fix_failed(meta) or meta.get("error")
+            or not _validation_counts_valid(meta.get("integrity"))):
+        return False
+    # A v12 scan could use verified items after the bounded repair ended.
+    # Require the writer's sealed claims even for a single local answer.
+    partial = not extract_quality.completeness_resolved(meta)
+    if partial and (version != 12 or _INTERNAL_LEAF_CLAIMS not in content
+                    or extract_quality.completeness_repair_exhausted(meta) is None):
         return False
     binding = inference_dependency_loss.source_binding(db, pid, mid)
     if not mcs_util.valid_hash(binding) or meta.get("source_binding") != binding:
@@ -139,9 +191,12 @@ def retained_scan_input_matches(db, pid, mid, row, content, meta):
         if (not isinstance(inline, dict) or type(meta.get("internal_proof_version")) is not int
                 or meta["internal_proof_version"] != 1 or meta.get("internal_proof_hash") != _internal_proof_hash(inline)):
             return False
-    source = db.execute(f"SELECT m.*, ({_qc_flagged_sql(version=version)}) IS NOT NULL "
+    # The aggregate selects successful extractions. A later failed attempt on this same
+    # original must still prevent the display reader from reviving an older success.
+    source = db.execute(f"SELECT m.*, {extraction_context.later_attempt_sql('?')} "
+                        f"OR ({_qc_flagged_sql(version=version)}) IS NOT NULL "
                         f"OR ({_human_flagged_sql(version=version)}) IS NOT NULL AS flagged "
-                        "FROM messages m WHERE m.project_id=? AND m.message_id=?", (pid, mid)).fetchone()
+                        "FROM messages m WHERE m.project_id=? AND m.message_id=?", (row["artifact_id"], pid, mid)).fetchone()
     if source is None or source["flagged"] or source["body_state"] not in (None, "full") or not source["body_text"]:
         return False
     r = {**dict(source), "_source_binding": binding, "_target": ("", row["model"])}
@@ -151,15 +206,36 @@ def retained_scan_input_matches(db, pid, mid, row, content, meta):
             return False
         r["_provider_contract"] = provider
     if "context_snapshot" in meta:
-        if (not _load_frame(db, r, meta["context_snapshot"], check_references=True)
+        if (not _load_frame(db, r, meta["context_snapshot"], check_references=True, published_v12=version == 12)
                 or _frame_meta(r) != {key: meta.get(key) for key in _frame_meta(r)}):
             return False
         context = r["_frame"]["text"]
     else:
         context = _thread_context(db, r)
     recorded = meta.get("context_binding")
-    return (_chunk_context(r, context) == recorded
-            or isinstance(content.get(_INTERNAL_LEAF_CLAIMS), dict) and _material_retired_binding(r, context, recorded))
+    if _INTERNAL_LEAF_CLAIMS in content and not _leaf_claims_valid(
+            row["content"], meta, content[_INTERNAL_LEAF_CLAIMS], binding):
+        return False
+    # A version-only bump and a real prompt/schema migration have different bindings.
+    # Never add a display contract to the current material or paid-request allowlist.
+    head, schema = None, None
+    if version == 12:
+        try:
+            head, schema = extract_llm_historical.published_scan_input_v12()
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            return False
+    if _chunk_context(r, context, prompt_head=head, schema=schema) != recorded:
+        return (version != 12 and inline is None and _INTERNAL_LEAF_CLAIMS in content
+                and _material_retired_binding(r, context, recorded))
+    if partial:
+        valid = extract_validation.validate(content, r["body_text"], references=_frame_refs(r), published_v12=True)
+        if valid is None or not _reread_lossless(content, valid):
+            return False
+    if inline is None:
+        return True
+    document = {k: v for k, v in content.items() if k not in (_INTERNAL_REPAIR_PROOF, _INTERNAL_LEAF_CLAIMS)}
+    checkpoint = _chunk_context(r, context, checkpoint=True, prompt_head=head, schema=schema)
+    return _verify_inline_extract_proof(db, r, context, document, inline, retained=(version, checkpoint))
 
 
 def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, required_contract=None,
@@ -299,11 +375,7 @@ def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, re
         if (bound and (adverse_review or not material) and (review or _fix_failed(meta))):
             return out
         integrity = meta.get("integrity") if isinstance(meta, dict) else None
-        validation = integrity.get("validation") if isinstance(integrity, dict) else None
-        if bound and isinstance(integrity, dict) and "validation" in integrity and (
-                not isinstance(validation, dict) or any(
-                    type(validation.get(key)) is not int or validation[key] < 0
-                    for key in ("items_dropped", "evidence_dropped"))):
+        if bound and not _validation_counts_valid(integrity):
             return out
         authentic_only = material and not adverse_review
         # The authenticity reader keeps the completeness evidence's shape and claim checks and
@@ -311,8 +383,7 @@ def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, re
         evidenced = extract_quality.completeness_shaped if authentic_only else extract_quality.completeness_resolved
         if (bound and required_contract is None and not evidenced(meta)
                 and not (allow_partial and extract_quality.completeness_shaped(meta))):
-            if (valid is not None and not valid.get("_items_dropped")
-                    and not valid.get("_evidence_dropped")
+            if (valid is not None and not any(valid.get(counter) for counter in DROP_COUNTERS)
                     and extract_quality.completeness_hint_candidates(meta)
                     and not _fix_failed(meta)):
                 out["attention_reason"] = "completeness_unconfirmed"
@@ -327,29 +398,7 @@ def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, re
             # promoting progress on its own.
             completeness = integrity.get("completeness")
             if leaf_claims is not None:
-                if (completeness != leaf_claims
-                        or integrity.get("completeness_chunks") != len(leaf_claims)):
-                    return out
-                # The seal keeps the meta claim honest, but the document is
-                # only bound through the recorded provider evidence: content
-                # edited under an unchanged seal cannot keep reading as the
-                # original provider result. The provenance shape mirrors
-                # _prior_provider_evidence without the provider identity —
-                # an honestly unknown provider stays readable.
-                proof = meta.get("provider_provenance")
-                digest = _provider_result_hash(final["content"])
-                if (not isinstance(proof, dict) or digest is None
-                        or meta.get("source_binding") != r["_source_binding"]
-                        or type(proof.get("version")) is not int or proof["version"] != 1
-                        or proof.get("stage") != "extract"
-                        or proof.get("source_binding") != r["_source_binding"]
-                        or proof.get("result_hash") != digest
-                        or type(proof.get("complete")) is not bool
-                        or not isinstance(proof.get("providers"), list)
-                        or any(name not in provider_registry.INFERENCE_PROVIDERS
-                               for name in proof["providers"])
-                        or len(set(proof["providers"])) != len(proof["providers"])
-                        or (proof["complete"] and not proof["providers"])):
+                if not _leaf_claims_valid(final["content"], meta, leaf_claims, r["_source_binding"]):
                     return out
             else:
                 proof_state = None
@@ -369,7 +418,8 @@ def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, re
                     return out
         if required_contract is not None and bound and not meta.get("error") and valid is not None:
             out["execution_verified"] = True
-        quality_clean = (not valid.get("_items_dropped") and not valid.get("_evidence_dropped")
+        # Reading the stored final again must remove nothing, a descriptive attribute included.
+        quality_clean = (not any(valid.get(counter) for counter in DROP_COUNTERS)
                          and not _fix_failed(meta)) if valid is not None else False
         if (bound and not meta.get("error") and valid is not None
                 and (authentic_only or (extract_quality.completeness_resolved(meta) and quality_clean))):
@@ -421,7 +471,7 @@ def _reread_lossless(document, valid) -> bool:
     read. That is the known loss only while the final carries at least the count and its
     content reproduces exactly. A lower, missing or malformed count and any changed content
     are a new loss."""
-    counted = {key: valid.get(key, 0) for key in ("_items_dropped", "_evidence_dropped")}
+    counted = {key: valid.get(key, 0) for key in DROP_COUNTERS}
     if not any(counted.values()):
         return True
     try:

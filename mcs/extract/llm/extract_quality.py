@@ -10,6 +10,7 @@ import rules_message
 import extract_schema
 import extract_validation
 import extract_med_grounding
+from extract_evidence_checks import DROP_COUNTERS
 import extract_validation_vocab
 import inference_version as inference
 from extract_request_cues import _REQUEST_STEMS, _request_covers, _request_cues
@@ -38,7 +39,7 @@ def drop_total(v: dict | None) -> float:
     repair always wins."""
     if v is None:
         return float("inf")
-    return (v.get("_evidence_dropped", 0) + v.get("_items_dropped", 0)
+    return (sum(v.get(counter, 0) for counter in DROP_COUNTERS)
             + sum(bool(lab.get("unverified")) for lab in v.get("labs") or []))
 
 
@@ -208,14 +209,15 @@ def thin_fact_count_capped(v: dict, limit: int) -> int:
     return len(seen)
 
 
-def is_thin(v: dict | None, body: str | None) -> bool:
+def is_thin(v: dict | None, body: str | None, *, published_v12=False) -> bool:
     """Sparse output: the length rule, and with ``extract.thin_cue_coverage`` also any
     kind of source cue that has no item of its own (``thin_cue_gaps``)."""
     if v is None or body is None:
         return False
     if len(body) >= _THIN_BODY_MIN and thin_fact_count(v) < _THIN_FACTS_MIN:
         return True
-    return isinstance(v, dict) and _thin_cue_coverage_enabled() and bool(thin_cue_gaps(v, body))
+    return (isinstance(v, dict) and _thin_cue_coverage_enabled()
+            and bool(thin_cue_gaps(v, body, published_v12=published_v12)))
 
 
 def _thin_cue_coverage_enabled() -> bool:
@@ -261,7 +263,13 @@ def _items(v, key):
     return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
 
 
-def thin_cue_gaps(v: dict, body: str) -> list[str]:
+def _current_vital_hints(hints, body, *, published_v12):
+    if not published_v12:
+        hints = rules_message.scoped_vital_hints(hints, body)
+    return clinical_values.patient_current_vitals(hints.get("vitals") or {}, body, published_v12=published_v12)
+
+
+def thin_cue_gaps(v: dict, body: str, *, published_v12=False) -> list[str]:
     """Kinds of patient-current source cues with no extracted item of their kind.
 
     The cues are the rule extraction's own (rules_message vitals, medications and
@@ -274,8 +282,8 @@ def thin_cue_gaps(v: dict, body: str) -> list[str]:
     except Exception:  # pathological input: no cue is proven
         hints = {}
     vitals = v.get("vitals")
-    if clinical_values.patient_current_vitals(hints.get("vitals") or {}, body) \
-            and not (isinstance(vitals, dict) and vitals):
+    if (not (isinstance(vitals, dict) and vitals)
+            and _current_vital_hints(hints, body, published_v12=published_v12)):
         gaps.append("vitals")
     if not _items(v, "labs") and _lab_cue(body):
         gaps.append("labs")
@@ -414,12 +422,12 @@ def completeness_repair_exhausted(meta: dict):
             "remaining_hint_candidates": sum(entry["remaining_hint_candidates"] for entry in unresolved)}
 
 
-def _current_cue(body, surface):
+def _current_cue(body, surface, *, dated_vital=False):
     """A literal patient-current occurrence can invite review without confirming a fact."""
     if not isinstance(surface, str) or not surface:
         return False
     for match in re.finditer(re.escape(surface), body):
-        if clinical_scope.patient_source_scope(body, *match.span()) != "patient":
+        if clinical_scope.patient_source_scope(body, *match.span(), dated_vital=dated_vital) != "patient":
             continue
         left = re.split(r"[。！？!?;；\r\n]", body[:match.start()])[-1]
         right = re.split(r"[。！？!?;；\r\n]", body[match.end():])[0]
@@ -428,7 +436,7 @@ def _current_cue(body, surface):
     return False
 
 
-def completeness_issues(v, hints, body):
+def completeness_issues(v, hints, body, *, published_v12=False):
     """Source-bound missing hints request a reread, never establish clinical facts."""
     if not isinstance(v, dict):
         return []
@@ -436,9 +444,10 @@ def completeness_issues(v, hints, body):
     if not isinstance(hints, dict):
         return issues
 
-    for key, value in clinical_values.patient_current_vitals(hints.get("vitals") or {}, body).items():
+    current = _current_vital_hints(hints, body, published_v12=published_v12)
+    for key, value in current.items():
         if key not in (v.get("vitals") or {}) and any(
-                float(match[0].replace("．", ".")) == value and _current_cue(body, match[0])
+                float(match[0].replace("．", ".")) == value and _current_cue(body, match[0], dated_vital=not published_v12)
                 for match in re.finditer(clinical_values.VITAL_NUMBER_TOKEN, body)):
             issues.append(f"本文の測定候補 {key}={value} が未収載です。原文で再確認してください")
     names = {med.get("name") for med in v.get("meds") or []
@@ -715,7 +724,7 @@ def protected_assertions(prior, body):
     return protected
 
 
-def protected_lost(prior, candidate, body):
+def protected_lost(prior, candidate, body, *, published_v12=False):
     """Count grounded negation/nonpatient assertions lost by an automatic replacement."""
     # The stored assertion is the protection baseline, not a new candidate:
     # stricter validation must not erase an old protected assertion before
@@ -723,7 +732,9 @@ def protected_lost(prior, candidate, body):
     lost = {}
     if not isinstance(body, str):
         return lost
-    new = extract_validation.validate(candidate if isinstance(candidate, dict) else {}, body) or {}
+    document = candidate if isinstance(candidate, dict) else {}
+    new = (extract_validation.validate(document, body, published_v12=True) if published_v12
+           else extract_validation.validate(document, body)) or {}
     for field, items in protected_assertions(prior, body).items():
         for item in items:
             if not any(retains_assertion(item, other) for other in new.get(field) or []):

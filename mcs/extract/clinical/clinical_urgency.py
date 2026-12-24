@@ -49,7 +49,7 @@ _URGENT_INACTIVE = re.compile(
     r"|^の?可能性|^(?:を|は)?希望(?:され)?(?:て)?(?:い(?:ない|ません)|ない|しない|しません|せず)"
     r"|^(?:され|し)[、,]?[^、,。]{1,12}?(?:していました|していた|しました|でした)$")
 
-_CLINICAL_REASON_CUE = re.compile(r"救急(?:搬送|受診)|搬送|急変|意識|反応|呼吸|SpO2|血圧|体温|発熱|高熱|疼痛|痛み|[胸腹頭背腰]痛|苦し|出血|転倒|死亡|逝去|心肺|酸素|けいれん|痙攣|脱水|嘔吐|吐血|血尿|冷汗|(?:Cr|eGFR|K|Na|血糖|BP|BS|Glu)\s*\d", re.I)
+_CLINICAL_REASON_CUE = re.compile(rf"救急(?:搬送|受診)|{clinical_scope.CLINICAL_CUE}|(?:Cr|eGFR|K|Na|血糖)\s*\d", re.I)
 # An absent response to a call or stimulus is the acute sign itself, not a
 # symptom denial — the stimulus word must own the negated 「反応」 directly
 # (「呼びかけに反応がない」). An intervening object (「声かけをしたが、
@@ -75,6 +75,8 @@ def clinical_urgency_quote(quote, *, symptom=None):
     """A medical report/event is separate from an urgent reply request; this is not a severity threshold."""
     if not isinstance(quote, str):
         return False
+    quote = clinical_values.fold_width(quote)
+    symptom = clinical_values.fold_width(symptom)
     pattern = (_CLINICAL_REASON_CUE if not isinstance(symptom, str) or not symptom.strip() else
                re.compile(_CLINICAL_REASON_CUE.pattern + "|" + re.escape(symptom), re.I))
     for match in pattern.finditer(quote):
@@ -201,13 +203,14 @@ class _Unset:
     """Marks an omitted preloaded read; a class because the fingerprint accepts no object() constant."""
 
 
-def message_urgency_details(db, mid: int, *, facts=_Unset, rule=_Unset, source=_Unset) -> dict:
+def message_urgency_details(db, mid: int, *, facts=_Unset, rule=_Unset, source=_Unset, extraction=_Unset) -> dict:
     """Report guarded urgency separately from the model's raw verdict and preserve review holds."""
-    # facts/rule/source: preloaded reads (None included); omitted ones are read here
+    # Preloaded reads include None. Only omitted inputs are read here.
     document = (mcs_queries.current_message_facts(db, mid) if facts is _Unset else facts) or {}
     verdict = document.get("urgency")
     if verdict not in ("high", "routine", "unclear"):
-        document = mcs_queries.current_message_extract(db, "extract_llm", mid) or {}
+        document = (mcs_queries.current_message_extract(db, "extract_llm", mid)
+                    if extraction is _Unset else extraction) or {}
         verdict = document.get("urgency")
     result = {"source": None, "subject": "unknown", "reasons": [], "raw_verdict": verdict,
               "verdict": verdict, "held": False, "kind": "clinical"}

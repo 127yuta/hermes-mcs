@@ -236,6 +236,47 @@ def _period_dates(a, b, start_year, end_year, posted, context):
 
 
 
+def _vital_fields(body, *, dated_vital):
+    """Keep the stored rule format while the current model reads explicit owners on measurement dates."""
+    out = {}
+    # Width folding keeps indices one-to-one. Hints must quote the original post.
+    source = clinical_values.fold_width(body) if dated_vital else body
+    # The latest labelled reading of a vital is its current value (朝 BT36.5 夕 BT38.0 -> 38.0).
+    # A latest reading followed by an unlabelled change (98%から88%, 36.5℃→38.2℃) is not
+    # current and the rule cannot read the new value, so it keeps none for that vital.
+    latest, mentions = {}, []
+    for k, pat in clinical_values.VITAL_PATTERNS.items():
+        for m in re.finditer(pat, source):
+            scope = clinical_scope.patient_source_scope(source, m.start(), m.end(), measurement=True,
+                                                         dated_vital=dated_vital)
+            values = clinical_values.vital_match_values(k, m)
+            mentions.append({"scope": scope, "values": values, "evidence": body[m.start():m.end()]})
+            if scope == "patient":
+                superseded = bool(_VITAL_CHANGE_AFTER.match(source, m.end()))
+                for key, value in values.items():
+                    latest[key] = (value, superseded)
+    vit = {key: value for key, (value, superseded) in latest.items() if not superseded}
+    if vit:
+        out["vitals"] = vit
+    if any(mention["scope"] != "patient" for mention in mentions):
+        out["vital_mentions"] = mentions
+    return out
+
+
+def scoped_vital_hints(hints, body):
+    """Rebind only dated vital candidates for the current prompt and its completeness check."""
+    if (not body or not isinstance(hints, dict) or not ("測定" in body or "検査" in body or "採血" in body)
+            or not clinical_scope._scope_puncts(body).dated_owners):
+        return hints
+    fields = _vital_fields(body, dated_vital=True)
+    scoped = hints.copy()
+    for key in ("vitals", "vital_mentions"):
+        if key not in fields:
+            scoped.pop(key, None)
+    scoped.update(fields)
+    return scoped
+
+
 def extract_message(body: str, posted_at: str) -> dict:
     """Extract source-bound clinical events and legacy rule classification tags."""
     out: dict = {"v": 1}
@@ -361,24 +402,7 @@ def extract_message(body: str, posted_at: str) -> dict:
         out["rx_actions"] = acts[:RX_ACTIONS_CAP]
 
     # --- vitals ---
-    # The latest labelled reading of a vital is its current value (朝 BT36.5 夕 BT38.0 -> 38.0).
-    # A latest reading followed by an unlabelled change (98%から88%, 36.5℃→38.2℃) is not
-    # current and the rule cannot read the new value, so it keeps none for that vital.
-    latest, mentions = {}, []
-    for k, pat in clinical_values.VITAL_PATTERNS.items():
-        for m in re.finditer(pat, body):
-            scope = clinical_scope.patient_source_scope(body, m.start(), m.end(), measurement=True)
-            values = clinical_values.vital_match_values(k, m)
-            mentions.append({"scope": scope, "values": values, "evidence": m.group(0)})
-            if scope == "patient":
-                superseded = bool(_VITAL_CHANGE_AFTER.match(body, m.end()))
-                for key, value in values.items():
-                    latest[key] = (value, superseded)
-    vit = {key: value for key, (value, superseded) in latest.items() if not superseded}
-    if vit:
-        out["vitals"] = vit
-    if any(mention["scope"] != "patient" for mention in mentions):
-        out["vital_mentions"] = mentions
+    out.update(_vital_fields(body, dated_vital=False))
 
     # --- symptoms / adherence flags ---
     # A symptom counts when at least one mention is not directly negated (発熱なし, 吐き気は見られません)

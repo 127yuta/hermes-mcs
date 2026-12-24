@@ -1,15 +1,18 @@
 """Repair asks only for what a re-ask can fix: an unconfirmed attribute stays unverified without
 a repair, a quote the body holds twice asks for a unique quote (fully synthetic)."""
+import copy
 import json
 import re
 
 import pytest
 
+import attachment_extraction
 import extract_llm
 import extract_llm_runner
 import extract_llm_prompts
 import extract_quality
 import extract_validation
+import mcs_queries
 import mcs_util
 from extract_testkit import _message
 from test_extraction_review import db
@@ -20,6 +23,17 @@ __all__ = ["db"]
 SUSPECTED = "合成花子さんは昨夜から発熱の疑いがあります。"
 SUSPECTED_DOC = {"symptoms": [{"text": "発熱", "subject": "patient", "status": "new", "negated": False,
                                "evidence": "発熱の疑いがあります"}], "summary": "発熱の疑い"}
+
+
+_MED = {"name": "合成薬A", "status": "current", "subject": "patient", "negated": False}
+ADDRESSEE = "明日の訪問時に血圧を測ってください。"
+ADDRESSEE_DOC = {"symptoms": [], "requests": [{"to": "看護師", "action": "血圧を測って", "kind": "request",
+                                               "evidence": "明日の訪問時に血圧を測ってください"}],
+                 "summary": "血圧測定の依頼"}
+TAKING = "本人は合成薬Aを内服中です。"
+TAKING_DOC = {"symptoms": [], "meds": [{**_MED, "dose": "10mg", "evidence": "合成薬Aを内服中です"}]}
+STARTED = "本人は合成薬Aを開始しました。"
+STARTED_DOC = {"symptoms": [], "meds": [{**_MED, "action": "start", "dose": "10mg", "evidence": "合成薬Aを開始しました"}]}
 
 
 def _validate(doc, body):
@@ -50,39 +64,96 @@ def test_every_current_prompt_example_validates_with_zero_drops():
         assert not extract_quality.repair_drops(drops), (name, drops)
 
 
-@pytest.mark.parametrize("body,doc,attrs", [
-    # a paraphrased action and a recipient the quote does not name
+@pytest.mark.parametrize("body,doc,attrs,details", [
+    # a paraphrased action and a recipient the quote does not name: the recipient is a detail
     ("看護師さんへ、明日の訪問時に血圧を測ってください。",
      {"requests": [{"to": "看護師", "action": "血圧測定の依頼", "kind": "request",
                     "evidence": "明日の訪問時に血圧を測ってください"}]},
-     ["血圧測定の依頼", "看護師"]),
+     ["血圧測定の依頼", "看護師"], 1),
     # a sentence led by the patient's name, and a suspicion
-    (SUSPECTED, SUSPECTED_DOC, ["patient", "False"]),
+    (SUSPECTED, SUSPECTED_DOC, ["patient", "False"], 0),
     # the reporter is not the symptom's owner
     ("看護師が発熱を確認しました。",
      {"symptoms": [{"text": "発熱", "negated": False, "status": "new", "subject": "patient",
                     "evidence": "看護師が発熱を確認しました"}]},
-     ["patient"]),
-    # a conditional as-needed instruction is neither current nor confirmed prn
+     ["patient"], 0),
+    # a conditional as-needed instruction is neither current nor confirmed prn: prn is a detail
     ("発熱時は合成薬Aを内服してください。",
      {"symptoms": [], "meds": [{"name": "合成薬A", "status": "current", "subject": "patient", "negated": False,
                                 "prn": True, "evidence": "発熱時は合成薬Aを内服してください"}]},
-     ["current", "True"]),
+     ["current", "True"], 1),
     # a question states no status
     ("便秘は続いていますか？",
      {"symptoms": [{"text": "便秘", "negated": False, "status": "ongoing", "subject": "patient",
                     "evidence": "便秘は続いていますか"}]},
-     ["ongoing"]),
+     ["ongoing"], 0),
 ])
-def test_attribute_only_mismatch_is_attr_not_a_quote_failure(body, doc, attrs):
+def test_attribute_only_mismatch_is_attr_not_a_quote_failure(body, doc, attrs, details):
     out, drops = _validate(doc, body)
     assert drops == {"attr": attrs}
-    # the stored count is the one it always was; the item keeps its quote, unverified
-    assert out["_evidence_dropped"] == len(attrs)
+    # every removed value is counted once; the item keeps its quote, unverified
+    assert out["_evidence_dropped"] == len(attrs) - details and out.get("_details_dropped", 0) == details
     item = (out.get("requests") or out.get("meds") or out.get("symptoms"))[0]
     assert item["evidence"] in body and item["unverified"] is True
     assert not extract_quality.repair_drops(drops)
     assert extract_quality.repair_issues(drops, out) == []
+
+
+@pytest.mark.parametrize("body,doc,state", [
+    # an addressee the source never names
+    (ADDRESSEE, ADDRESSEE_DOC, "hint_gaps_resolved"),
+    # a dose the source never states, beside no change of the medicine
+    (TAKING, TAKING_DOC, "hint_gaps_resolved"),
+    # the same dose beside a stated start
+    (STARTED, STARTED_DOC, "unresolved"),
+])
+def test_descriptive_attribute_alone_is_a_detail_and_not_a_loss_of_the_result(body, doc, state):
+    out, drops = _validate(copy.deepcopy(doc), body)
+    assert set(drops) == {"attr"} and out["_details_dropped"] == 1
+    assert "_evidence_dropped" not in out and "_items_dropped" not in out
+    item = (out.get("requests") or out.get("meds"))[0]
+    assert item["unverified"] is True
+    hints = extract_llm._rule_hints({"body_text": body, "posted_at": None})
+    # No count holds the result. The open case is the hint gate's own question: the removed dose
+    # left the medicine unverified, and an unverified medicine covers no change the source states.
+    assert extract_llm_prompts._hint_coverage(out, hints, body) == {
+        "state": state, "remaining_hint_candidates": int(state == "unresolved")}
+    # Comparing candidates still sees the removal, and reading the result again removes nothing.
+    assert extract_quality.drop_total(out) == 1
+    assert extract_validation.validate(copy.deepcopy(out), body) == {
+        key: value for key, value in out.items() if key != "_details_dropped"}
+
+
+def test_detail_beside_a_loss_leaves_the_result_unresolved():
+    body = "母は合成薬Aを開始しました。"
+    out, _ = _validate({"symptoms": [], "meds": [{**_MED, "action": "start", "dose": "10mg",
+                                                  "evidence": "母は合成薬Aを開始しました"}]}, body)
+    assert (out["_evidence_dropped"], out["_details_dropped"]) == (1, 1)
+    hints = extract_llm._rule_hints({"body_text": body, "posted_at": None})
+    assert extract_llm_prompts._hint_coverage(out, hints, body) == {"state": "unresolved", "remaining_hint_candidates": 0}
+
+
+def test_details_are_carried_through_pieces_and_merged_chunks():
+    whole = TAKING + "ほかに変わりはありません。"
+    out = extract_validation.validate_piece(copy.deepcopy(TAKING_DOC), TAKING, whole)
+    assert (out["_items_dropped"], out["_evidence_dropped"], out["_details_dropped"]) == (0, 0, 1)
+    clean = extract_validation.validate_piece({"symptoms": []}, TAKING, whole)
+    assert "_details_dropped" not in clean  # a piece that removed nothing keeps its stored shape
+    merged = extract_validation.merge([out, {**clean, "_details_dropped": 2}])
+    assert merged["_details_dropped"] == 3 and not merged.get("_evidence_dropped")
+
+
+def test_stored_page_that_lost_only_a_detail_is_current_and_reproduces():
+    out, _ = _validate(copy.deepcopy(TAKING_DOC), TAKING)
+    quality = {"completeness_chunks": 1,
+               "completeness": {"0": {"state": "hint_gaps_resolved", "remaining_hint_candidates": 0}}}
+    assert attachment_extraction.validated(out, TAKING, quality)
+    assert not attachment_extraction.validated({**out, "_evidence_dropped": 1}, TAKING, quality)
+    # A stored page that still carries the dose does not reproduce: the read removes it.
+    stale = copy.deepcopy(out)
+    stale["meds"][0].update(dose="10mg")
+    del stale["meds"][0]["unverified"]
+    assert not attachment_extraction.validated(stale, TAKING, quality)
 
 
 def test_value_the_source_states_otherwise_still_asks_for_a_repair():
@@ -201,6 +272,38 @@ def test_attribute_only_first_answer_is_saved_without_a_repair_call(db, monkeypa
     content = json.loads(db.db.execute("SELECT content FROM artifacts WHERE kind='extract_llm'").fetchone()[0])
     (symptom,) = content["symptoms"]
     assert symptom["evidence"] == "発熱の疑いがあります" and symptom["unverified"] is True
+
+
+def test_first_answer_that_lost_only_an_addressee_is_saved_complete(db, monkeypatch):
+    db.save_messages([_message(body=ADDRESSEE)])
+    reply = {"status": 200, "text": json.dumps(ADDRESSEE_DOC, ensure_ascii=False), "finish_reason": "stop"}
+    calls = _fake_backend(monkeypatch, lambda piece, prompt: reply)
+    res = extract_llm.run_pending(db, limit=1, budget_s=200)
+    assert res["done"] == 1 and len(calls) == 1
+    artifact_id, content, meta = db.db.execute(
+        "SELECT artifact_id, content, meta FROM artifacts WHERE kind='extract_llm'").fetchone()
+    content, meta = json.loads(content), json.loads(meta)
+    (request,) = content["requests"]
+    assert content["_details_dropped"] == 1 and request["to"] is None and request["unverified"] is True
+    assert meta["integrity"]["validation"] == {"items_dropped": 0, "evidence_dropped": 0}
+    assert {entry["state"] for entry in meta["integrity"]["completeness"].values()} == {"hint_gaps_resolved"}
+    # Every reader takes the result as complete: progress, the upgrade count and context material.
+    source = dict(db.db.execute("SELECT * FROM messages WHERE message_id=1").fetchone())
+
+    def readers():
+        return (extract_llm.progress_for_message(db.db, source, model=meta["actual_model"])["state"],
+                extract_llm.upgrade_status(db.db, model=extract_llm.MODEL)["done_clean"],
+                mcs_queries.selected_artifact_proof_valid(db.db, artifact_id, material=True))
+    assert readers() == ("complete", 1, True)
+    # It is complete only while reading it again removes nothing. An addressee written back into
+    # the stored result is removed again at the next read, so that result is not complete.
+    request["to"] = "看護師"
+    edited = json.dumps(content, ensure_ascii=False)
+    meta["provider_provenance"]["result_hash"] = extract_llm._provider_result_hash(edited)
+    with db.db:
+        db.db.execute("UPDATE artifacts SET content=?, meta=? WHERE artifact_id=?",
+                      (edited, json.dumps(meta, ensure_ascii=False), artifact_id))
+    assert readers() == ("attention", 0, False)
 
 
 def test_batch_keeps_attribute_only_items_and_leaves_quote_failures_to_the_single_lane(monkeypatch):

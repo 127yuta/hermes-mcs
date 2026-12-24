@@ -9,6 +9,7 @@ import pytest
 import clinical_values
 import extract_llm
 import inference_dependency_loss
+import measurement_reader
 import rollup
 from extract_testkit import _message
 from common_testkit import ledger_fixture
@@ -46,6 +47,30 @@ def test_disagreeing_labelled_vital_is_still_dropped():
     # A written patient reading that differs from the stored value still overrides it.
     assert clinical_values.patient_current_vitals({"hr": 80}, "本人 P72") == {}
 
+
+@pytest.mark.parametrize(("reading", "valid"), [
+    ("P72", True), ("P72回/分", True), ("P72/分", True), ("P72/60", False),
+    ("P72mg", False), ("P72%", False), ("P72℃", False), ("P72L", False),
+    ("PM72", False), ("BP72/60", False), ("ご家族のP72", False),
+])
+def test_stored_pulse_uses_its_own_clause_and_unit_even_beside_a_threshold(reading, valid):
+    for suffix in ("。", "。訂正、P72以上なら連絡。"):
+        body = reading + suffix
+        expected = {"hr": 72} if valid else {}
+        assert clinical_values.grounded_vitals(body, {"hr": 72}) == expected
+        assert clinical_values.patient_current_vitals({"hr": 72}, body, unmentioned=False) == expected
+        assert clinical_values.patient_vitals({"hr": 72}, body) == expected
+
+
+def test_published_pulse_readback_keeps_the_old_contract_only_for_the_old_proof():
+    import extract_validation
+
+    body = "合成薬P72mg。"
+    request = {"vitals": {"hr": 72}}
+    assert "vitals" not in extract_validation.validate(request, body)
+    assert extract_validation.validate(request, body, published_v12=True)["vitals"] == {"hr": 72}
+
+
 @pytest.fixture
 def complete_store(db, monkeypatch):
     monkeypatch.setattr(extract_llm.writer_lock, "updater_state", lambda: (False, 1))
@@ -78,6 +103,62 @@ def test_rollup_latest_vitals_keeps_bare_p_pulse(complete_store):
     assert out["measurement_reports"]["items"][0]["measured_on"] == "2026-09-19"
 
 
+@pytest.mark.parametrize(("report", "vitals", "expected"), [
+    ("体温36.5℃。食事は全量摂取。家族の体温36.5℃は未確認です。", {"bt": 36.5}, True),
+    ("体温36.5℃。家族の2026-09-18測定で体温36.5℃は未確認です。", {"bt": 36.5}, True),
+    ("血圧120/72mmHg。妻の血圧120/72mmHgは未確認です。", {"sbp": 120, "dbp": 72}, True),
+    ("体温36.5℃は未確認です。家族の体温36.5℃。", {"bt": 36.5}, False),
+    ("体温36.5℃。家族の体温36.5℃。先ほどの本人の値は誤りです。", {"bt": 36.5}, False),
+    ("体温36.5℃。妻の体温36.5℃は未確認です。先ほどの本人の体温も未確認です。", {"bt": 36.5}, False),
+    ("体温36.5℃。妻の体温36.5℃。食事は全量摂取。連絡の基準値は訂正します。", {"bt": 36.5}, True),
+    ("体温38℃。訂正、体温38℃以上なら連絡してください。", {"bt": 38}, True),
+    ("体温38℃。訂正、体温は37℃以上なら連絡してください。", {"bt": 38}, True),
+    ("P72。訂正、P72以上なら連絡。", {"hr": 72}, True),
+    ("体温38℃。訂正、体温は37℃です。", {"bt": 38}, False),
+    ("体温38℃を37℃に訂正、体温37℃以上なら連絡してください。", {"bt": 38}, False),
+    ("体温38℃。37℃に訂正する必要はありません。", {"bt": 38}, True),
+    ("体温38℃を37℃に訂正はしません。", {"bt": 38}, True),
+    ("体温38℃。体温37℃に訂正はしません。", {"bt": 37}, False),
+    ("体温38℃ではありません。37℃に訂正はしません。", {"bt": 38}, False),
+    ("体温38℃。体温38℃。", {"bt": 38}, False),
+])
+def test_rollup_binds_only_a_unique_patient_reading_to_its_date(complete_store, report, vitals, expected):
+    _save_bound(complete_store, 1, "本人の2026-09-19測定で" + report, vitals)
+    out = rollup.build_rollup(complete_store.db, 1, cfg={})
+    key, value = next(iter(vitals.items()))
+    if expected:
+        assert out["latest_vitals"][key] == value
+        assert out["measurement_reports"]["items"][0]["measured_on"] == "2026-09-19"
+    else:
+        assert key not in out.get("latest_vitals", {})
+
+
+@pytest.mark.parametrize(("registered", "body", "expected"), [
+    ("合成 例甲", "合成例甲さんは2026-09-19測定で体温36.5℃。妻の体温36.5℃。", True),
+    ("合成例乙", "合成例甲さんは2026-09-19測定で体温36.5℃。妻の体温36.5℃。", False),
+    (None, "合成例甲さんは2026-09-19測定で体温36.5℃。妻の体温36.5℃。", False),
+    ("合成例甲", "妻の体温36.5℃。合成例甲さんの2026-09-19測定で体温36.5℃。", True),
+    ("合成例乙", "妻の体温36.5℃。合成例甲さんの2026-09-19測定で体温36.5℃。", False),
+    (None, "妻の体温36.5℃。本人の2026-09-19測定で体温36.5℃。", True),
+])
+def test_rollup_and_history_share_the_registered_owner_without_returning_the_name(
+        complete_store, registered, body, expected):
+    with complete_store.db as db:
+        db.execute("UPDATE patients SET patient_name=? WHERE project_id=1", (registered,))
+    _save_bound(complete_store, 1, body, {"bt": 36.5})
+    out = rollup.build_rollup(db, 1, cfg={})
+    history = measurement_reader.read_measurements(db, 1, cfg={})
+    record, = history["records"]
+    assert "patient_name" not in record and "合成" not in json.dumps(history, ensure_ascii=False)
+    if expected:
+        assert out["latest_vitals"]["bt"] == record["value"] == 36.5
+        assert out["measurement_reports"]["items"][0]["measured_on"] == record["measured_on"] == "2026-09-19"
+        assert record["verification"] == "quote_supported" and record["state"] == "observed"
+    else:
+        assert "bt" not in out.get("latest_vitals", {})
+        assert record["value"] is None and record["verification"] == "unverified"
+
+
 @pytest.mark.parametrize("body,vitals", [
     ("ご家族の2026-09-19測定でP72。", {"hr": 72}),
     ("本人の2026-09-18測定でP80。ご家族の2026-09-19測定でP72。", {"hr": 72}),
@@ -89,6 +170,9 @@ def test_rollup_latest_vitals_keeps_bare_p_pulse(complete_store):
     ("本人の2026-09-19測定でP72ではありません。", {"hr": 72}),
     ("本人の2026-09-19測定でBP72/60。", {"hr": 72}),
     ("本人の2026-09-19測定でPM72。", {"hr": 72}),
+    ("本人の2026-09-19測定でP72/60。訂正、P72以上なら連絡。", {"hr": 72}),
+    ("本人の2026-09-19測定でP72mg。訂正、P72以上なら連絡。", {"hr": 72}),
+    ("ご家族の2026-09-19測定でP72。訂正、P72以上なら連絡。", {"hr": 72}),
 ])
 def test_pulse_is_not_promoted_without_matching_dated_patient_evidence(complete_store, body, vitals):
     _save_bound(complete_store, 1, body, vitals)

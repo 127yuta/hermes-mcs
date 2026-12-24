@@ -1040,9 +1040,12 @@ class _PageReads:
         sources = source_rows(db, [mid for mid in visible if mid in candidates])
         self.summaries = {}
         self._progress_ids = []
-        for mid in visible:
+        for row in rows:
+            mid = row["message_id"]
+            if row.get("body_state") == "deleted":
+                continue
             lines, urgency, zones = (tiered_summary(db, mid, drug_candidates=False, clarity=True, concise=True,
-                                                     source=sources[mid])
+                                                     source=sources[mid], chat_post=row)
                                      if mid in candidates else ([], None, ()))
             parts = [part for line in lines for part in line.splitlines()]
             self.summaries[mid] = parts, urgency, zones
@@ -1177,12 +1180,15 @@ def _sender_key(sender_id):
 
 
 def _summary_state(mid, reads):
-    """Why a post has no summary, by the chat card's rule (failed, attention, pending), or "unknown" when the
-    settings that rule reads cannot be read."""
+    """An extraction may be complete without a statement suitable for the summary."""
     cfg = reads.cfg()
     if cfg is None:
         return "unknown"
-    return summary_empty_reason(reads.progress_state(mid), failed=mid in reads.failures)
+    progress = reads.progress_state(mid)
+    failed = mid in reads.failures
+    if not failed and progress and progress["state"] == "complete":
+        return "done"
+    return summary_empty_reason(progress, failed=failed)
 
 
 def _attachments_ocr(db, project, attachment_ids, reads):

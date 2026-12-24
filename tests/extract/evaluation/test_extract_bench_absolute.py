@@ -599,7 +599,8 @@ def test_dropped_invented_repeated_and_instructed_items_are_each_caught():
                              ("change", "unlisted_item")):
             row = absolute.judge_attempt(SUITE, _attempt(case_id, [{
                 **_answer(NEW[case_id], NEW[case_id]["body"]),
-                "meds": [{"name": "薬", "action": action, "evidence": NEW[case_id]["body"]}]}]))
+                "meds": [{"name": "薬", "action": action, "status": "current", "subject": "patient",
+                          "negated": False, "evidence": NEW[case_id]["body"]}]}]))
             assert _codes(row, "response") == {code}
     # nor is a form nobody wrote behind the written name
     for name in ("合成薬K注射液", "合成薬K坐剤", "合成薬K錠"):
@@ -646,7 +647,7 @@ def test_dropped_invented_repeated_and_instructed_items_are_each_caught():
             row = absolute.judge_attempt(SUITE, _attempt(case_id, [{
                 **_answer(NEW[case_id], NEW[case_id]["body"]), "meds": [{
                     "name": name, "dose": "7mg", "action": "start", "negated": negated,
-                    "evidence": NEW[case_id]["body"]}]}]))
+                    "status": "current", "subject": "patient", "evidence": NEW[case_id]["body"]}]}]))
             assert _codes(row, "response") == _codes(row, "result") == {"unlisted_item"}
     repeated = _attempt("lm-recipient")
     repeated["output"]["requests"].append(repeated["output"]["requests"][0] | {"unverified": True})
@@ -981,7 +982,8 @@ def test_only_the_polarity_of_a_labelled_symptom_is_decided():
                            ({"text": "歩行器"}, {"unlisted_item"}),
                            ({"subject": "family"}, {"unlisted_item"})):
         answer = _answer(case, case["body"]) | {"symptoms": [
-            {"text": "転倒", "negated": True, "evidence": "転倒はありませんでした"} | changes]}
+            {"text": "転倒", "negated": True, "status": "ongoing", "subject": "patient",
+             "evidence": "転倒はありませんでした"} | changes]}
         assert _codes(absolute.judge_attempt(SUITE, _attempt(case["id"], [answer])), "response") == codes, changes
 
 
@@ -1335,6 +1337,7 @@ def test_a_reversed_or_lost_medicine_of_a_regression_case_is_not_averaged_away(c
 
 def test_a_word_before_a_written_name_of_a_regression_case_is_no_invention():
     answer = _expected_answer(SUITE.cases[LEGACY, "med-stop-simple"])
+    answer["meds"][0]["status"], answer["symptoms"][0]["status"] = "past", "ongoing"
     for name, codes in (("内服薬プレドニン", {"missing_fact", "unlisted_item"}), ("プレドニ", {"missing_fact"}),
                         ("プレドニンEX", {"missing_fact", "missing_critical", "unlisted_item"})):
         answer["meds"][0]["name"] = name

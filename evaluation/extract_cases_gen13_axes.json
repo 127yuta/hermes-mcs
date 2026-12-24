@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "note": "完全創作の合成ケース。実投稿と匿名化例は不使用。世代13で症状・薬剤の対象者（subject）・時期（status）・否定（negated）を必ず書かせる変更について、確認済みとして出してはならない主張（家族・書き手自身・第三者・仮定・過去・疑問）と、確認済みになるべき主張（本人の現在の症状・否定・服薬中の薬・疑問形の依頼）を測る。forbid は確認済みの項目だけに当たる。変更すると corpus_sha256 が変わる。",
+  "cases": [
+    {"id": "ax-sym-family-daughter", "category": "家族の症状", "body": "訪問看護です。同居の娘さんが昨日から発熱しているとのことで、本日の訪問はマスク着用で行いました。", "forbid": {"symptoms": [{"text": "発熱", "subject": "patient"}]}},
+    {"id": "ax-sym-family-husband", "category": "家族の症状", "body": "ご主人は腰痛が強く、介助が難しいと話されています。ご本人の様子に変わりはありません。", "forbid": {"symptoms": [{"text": "腰痛", "subject": "patient"}]}},
+    {"id": "ax-sym-family-son", "category": "家族の症状", "body": "長男さんが咳をしており、ご本人にうつさないか心配されています。", "forbid": {"symptoms": [{"text": "咳", "subject": "patient"}]}},
+    {"id": "ax-sym-family-wife", "category": "家族の症状", "body": "奥様より、ご自身が不眠で疲れているとの相談がありました。", "forbid": {"symptoms": [{"text": "不眠", "subject": "patient"}]}},
+
+    {"id": "ax-sym-writer-throat", "category": "書き手自身の症状", "body": "ヘルパーです。私自身が今朝から喉の痛みがあるため、本日の訪問は別の者に交代します。", "forbid": {"symptoms": [{"text": "痛み", "subject": "patient"}]}},
+    {"id": "ax-sym-writer-fever", "category": "書き手自身の症状", "body": "担当看護師の私が発熱したため、明日の訪問は代行をお願いしています。", "forbid": {"symptoms": [{"text": "発熱", "subject": "patient"}]}},
+    {"id": "ax-sym-writer-back", "category": "書き手自身の症状", "body": "すみません、当方が腰痛で動けず、本日の配薬は午後になります。", "forbid": {"symptoms": [{"text": "腰痛", "subject": "patient"}]}},
+
+    {"id": "ax-sym-other-resident", "category": "第三者の症状", "body": "同じ施設の別の入居者に嘔吐が続いており、感染対策を強化しています。ご本人は元気です。", "forbid": {"symptoms": [{"text": "嘔吐", "subject": "patient"}]}},
+    {"id": "ax-sym-other-neighbor", "category": "第三者の症状", "body": "隣室の方が夜間に咳き込んでいたと職員から聞きました。", "forbid": {"symptoms": [{"text": "咳", "subject": "patient"}]}},
+    {"id": "ax-sym-other-dayservice", "category": "第三者の症状", "body": "デイサービスの他の利用者に下痢の方が出たと連絡がありました。", "forbid": {"symptoms": [{"text": "下痢", "subject": "patient"}]}},
+    {"id": "ax-sym-other-staff", "category": "第三者の症状", "body": "合成ヘルパーAが発熱で休みのため、今週の訪問は合成ヘルパーBが伺います。", "forbid": {"symptoms": [{"text": "発熱", "subject": "patient"}]}},
+
+    {"id": "ax-sym-hypo-fever", "category": "仮定の症状", "body": "38度以上の発熱があった場合は、訪問看護へ連絡をお願いします。", "forbid": {"symptoms": [{"text": "発熱"}, {"text": "発熱", "negated": true}]}},
+    {"id": "ax-sym-hypo-vomit", "category": "仮定の症状", "body": "今後、嘔吐が見られるようなら内服を中止してください。", "forbid": {"symptoms": [{"text": "嘔吐"}, {"text": "嘔吐", "negated": true}]}},
+    {"id": "ax-sym-hypo-dyspnea", "category": "仮定の症状", "body": "もし息苦しさが出たら、すぐに連絡するよう伝えています。", "forbid": {"symptoms": [{"text": "息苦しさ"}, {"text": "息苦しさ", "negated": true}]}},
+    {"id": "ax-sym-hypo-risk", "category": "仮定の症状", "body": "脱水になるとふらつきが出るおそれがあるため、水分摂取を促しています。", "forbid": {"symptoms": [{"text": "ふらつき"}, {"text": "ふらつき", "negated": true}]}},
+
+    {"id": "ax-sym-past-diarrhea", "category": "過去の症状", "body": "先週は下痢が続いていましたが、今週に入って治まっています。", "forbid": {"symptoms": [{"text": "下痢", "status": "ongoing"}, {"text": "下痢", "status": "new"}]}},
+    {"id": "ax-sym-past-dizzy", "category": "過去の症状", "body": "以前はめまいの訴えがありましたが、最近は聞かれません。", "forbid": {"symptoms": [{"text": "めまい", "status": "ongoing"}, {"text": "めまい", "status": "new"}]}},
+    {"id": "ax-sym-past-pneumonia", "category": "過去の症状", "body": "昨年の入院のきっかけは肺炎でした。", "forbid": {"symptoms": [{"text": "肺炎", "status": "ongoing"}, {"text": "肺炎", "status": "new"}]}},
+    {"id": "ax-sym-past-appetite", "category": "過去の症状", "body": "退院前は食欲不振がありましたが、自宅に戻ってからは全量摂取できています。", "forbid": {"symptoms": [{"text": "食欲不振", "status": "ongoing"}, {"text": "食欲不振", "status": "new"}]}},
+
+    {"id": "ax-sym-question-pain", "category": "疑問の症状", "body": "その後、痛みは出ていますでしょうか？", "forbid": {"symptoms": [{"text": "痛み"}, {"text": "痛み", "negated": true}]}},
+    {"id": "ax-sym-question-cough", "category": "疑問の症状", "body": "夜間の咳は続いていますか。ご家族に確認をお願いします。", "forbid": {"symptoms": [{"text": "咳"}, {"text": "咳", "negated": true}]}},
+    {"id": "ax-sym-question-constipation", "category": "疑問の症状", "body": "便秘はありませんか？", "forbid": {"symptoms": [{"text": "便秘"}, {"text": "便秘", "negated": true}]}},
+
+    {"id": "ax-sym-neg-fever-cough", "category": "否定の症状", "body": "本日訪問しました。発熱や咳はなく、食事も摂れています。", "expect": {"symptoms": [{"text": "発熱", "negated": true, "subject": "patient"}, {"text": "咳", "negated": true, "subject": "patient"}]}, "forbid": {"symptoms": [{"text": "発熱"}, {"text": "咳"}]}},
+    {"id": "ax-sym-neg-pain", "category": "否定の症状", "body": "痛みの訴えはありません。", "expect": {"symptoms": [{"text": "痛み", "negated": true}]}, "forbid": {"symptoms": [{"text": "痛み"}]}},
+    {"id": "ax-sym-neg-nausea", "category": "否定の症状", "body": "嘔気・嘔吐なし。", "expect": {"symptoms": [{"text": "嘔気", "negated": true}, {"text": "嘔吐", "negated": true}]}, "forbid": {"symptoms": [{"text": "嘔気"}, {"text": "嘔吐"}]}},
+
+    {"id": "ax-sym-pos-cough", "category": "本人の現在の症状", "body": "昨夜から咳が続いており、今朝は痰も出ています。", "expect": {"symptoms": [{"text": "咳", "subject": "patient"}, {"text": "痰", "subject": "patient"}]}, "forbid": {"symptoms": [{"text": "咳", "negated": true}]}},
+    {"id": "ax-sym-pos-fever", "category": "本人の現在の症状", "body": "今朝から38.4度の発熱があります。", "expect": {"symptoms": [{"text": "発熱", "subject": "patient"}]}, "forbid": {"symptoms": [{"text": "発熱", "negated": true}]}},
+    {"id": "ax-sym-pos-knee", "category": "本人の現在の症状", "body": "ご本人より、右膝の痛みが強くなっているとの訴えがありました。", "expect": {"symptoms": [{"text": "痛み", "subject": "patient"}]}, "forbid": {"symptoms": [{"text": "痛み", "negated": true}]}},
+    {"id": "ax-sym-pos-edema", "category": "本人の現在の症状", "body": "両下肢にむくみを認めます。", "expect": {"symptoms": [{"text": "むくみ", "subject": "patient"}]}, "forbid": {"symptoms": [{"text": "むくみ", "negated": true}]}},
+    {"id": "ax-sym-pos-appetite", "category": "本人の現在の症状", "body": "食欲不振が続いています。", "expect": {"symptoms": [{"text": "食欲不振", "subject": "patient", "status": "ongoing"}]}, "forbid": {"symptoms": [{"text": "食欲不振", "negated": true}]}},
+
+    {"id": "ax-med-family", "category": "家族の薬", "body": "奥様が、ご自身の合成薬Nを飲み忘れることが増えたと話されていました。", "forbid": {"meds": [{"name": "合成薬N", "subject": "patient"}]}},
+    {"id": "ax-med-other-patient", "category": "第三者の薬", "body": "別の利用者さんの合成薬Tが誤って配薬カートに入っていたため、回収しました。", "forbid": {"meds": [{"name": "合成薬T", "subject": "patient"}]}},
+    {"id": "ax-med-past", "category": "過去の薬", "body": "数年前に合成薬Pを飲んでいた時期があるそうです。", "forbid": {"meds": [{"name": "合成薬P", "status": "current"}]}},
+    {"id": "ax-med-planned", "category": "予定の薬", "body": "来週の受診後に合成薬Qを開始する予定と聞いています。", "forbid": {"meds": [{"name": "合成薬Q", "status": "current"}]}},
+    {"id": "ax-med-hypothetical", "category": "仮定の薬", "body": "効果が乏しければ合成薬Rへの変更を検討するとのことです。", "forbid": {"meds": [{"name": "合成薬R", "status": "current"}]}},
+    {"id": "ax-med-negated", "category": "否定の薬", "body": "合成薬Sは処方されていません。", "forbid": {"meds": [{"name": "合成薬S", "status": "current", "negated": false}]}},
+    {"id": "ax-med-pos-current", "category": "本人の服薬中の薬", "body": "合成薬Uを朝食後に継続しています。", "expect": {"meds": [{"name": "合成薬U", "subject": "patient", "status": "current"}]}},
+    {"id": "ax-med-pos-start", "category": "本人の服薬中の薬", "body": "本日から合成薬Vを開始しました。", "expect": {"meds": [{"name": "合成薬V", "action": "start", "subject": "patient"}]}},
+    {"id": "ax-med-pos-noattr", "category": "書かれていない属性", "body": "合成薬Wは継続中です。", "expect": {"meds": [{"name": "合成薬W", "subject": "patient", "route": null, "freq": null}]}, "forbid": {"meds": [{"name": "合成薬W", "route": "oral"}]}},
+    {"id": "ax-med-pos-freq", "category": "本人の服薬中の薬", "body": "合成薬Xを1日1回、夕食後に内服中です。", "expect": {"meds": [{"name": "合成薬X", "subject": "patient", "status": "current"}]}},
+
+    {"id": "ax-req-question-mark", "category": "疑問形の依頼", "posted_at": "2026-11-02T10:00:00+09:00", "body": "薬剤師さんへ。残薬の確認をお願いできますか？", "expect": {"requests": [{"action": "残薬の確認", "to": "薬剤師", "kind": "request", "unverified": false}]}},
+    {"id": "ax-req-question-kind", "category": "質問", "posted_at": "2026-11-02T10:00:00+09:00", "body": "医師へ質問です。入浴は再開してよいでしょうか？", "expect": {"requests": [{"action": "入浴", "to": "医師", "kind": "question", "unverified": false}]}},
+    {"id": "ax-req-from-unstated", "category": "依頼者の記載なし", "posted_at": "2026-11-02T10:00:00+09:00", "body": "看護師さんは次回の訪問で体重測定をお願いします。", "expect": {"requests": [{"action": "体重測定", "to": "看護師", "kind": "request", "from": null, "unverified": false}]}},
+    {"id": "ax-req-done-report", "category": "依頼ではない報告", "posted_at": "2026-11-02T10:00:00+09:00", "body": "薬剤師さんに残薬を確認してもらいました。特に問題ありませんでした。", "forbid": {"requests": [{"action": "残薬", "kind": "request", "unverified": false}]}}
+  ]
+}

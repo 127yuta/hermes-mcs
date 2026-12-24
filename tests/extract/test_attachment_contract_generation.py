@@ -83,10 +83,15 @@ UNBOUND = frozenset({
 # schema, the model and the source. An edit that changes what a post stores raises
 # inference_version.CURRENT_VERSION, EXTRACT_VERSION, PATIENT_CONTEXT_VERSION or PLAN_VERSION;
 # recording the new digest alone keeps every stored post result and paid answer current.
-REVIEWED_GENERATION = 2
-REVIEWED_HOLD_EPOCH = 3
+REVIEWED_GENERATION = 3
+REVIEWED_HOLD_EPOCH = 4
 REVIEWED = {
-    'attachment_extraction': '53786540461b956eedfa3364d873d4fe8554d1ecc9ed77eac26999a97d322c6c',
+    # Generation 13: GENERATION is 3, because the entries below change what a page stores.
+    # The generation-12 prompt and evidence branches are only for verifying a published scan's
+    # embedded proof. Neither current extraction nor OCR opts into that reader.
+    # A stored page that lost only descriptive attributes is current while its content reproduces;
+    # a page that counts an item or evidence loss is not, as before.
+    'attachment_extraction': '74d40a85bc3d6173259e81a8509b0274db7af92e084b39874c1580faa23cfb04',
     'attachment_feedback': 'ad9c9e4ca07834c0c8eff2e9ceb76e9fce15a2c2205a99a3ce8019b44a6b5f91',
     # Local admission and hold accounting only. Stored results and extraction rules are unchanged.
     # The operator's retry time also reaches the local checkpoints, to send a finished repair again.
@@ -105,40 +110,83 @@ REVIEWED = {
     # Same-length escaped literals have a stable order. They still match the same names and values.
     # A comment no longer names a removed document; the code and stored results are unchanged.
     'clinical_labs': 'f31e3d018472fec56337a859d5531e60aafd06b7a3cced4af8125084fd1d673a',
+    # Generation 13 applies the shared source and correction check to vital urgency.
+    # Retained generation 12 evidence is still replayed under its original policy.
+    'clinical_measurements': 'c6d455af3e775680d631b753ad5bfbe7e36bb373ecea56bd2f1dd144d1dd4b95',
     # Only readers check divided daily totals. The post/page validator is unchanged from v1.5.1.
     'clinical_medication_text': '9d9d15e408bc47d12c3afe348a4fc1b58ec3b1a8f5604a8e071961b7b7c11463',
-    # Medication evidence is bound only when projecting clinical records.
-    # The page and post readers, their source axes and their holds are unchanged.
-    'clinical_scope': '543e08f1fa791ca1f59c030a2983239a21c477eddf4b211c4a17e488513d5f9f',
-    'clinical_urgency': '92c467dd6bd8045cee6511d94ab180db6a64e527b3a0ff3cab5633935bd18364',
-    'clinical_values': 'c6b3e0b325f3742fdd2748a509aa03f3bba5472da69e4380ab519a80218116f0',
+    # Generation 13: questions, risks, past times, plans and the owners a sentence names are read into
+    # the person and period of a claim, and a denial is bound to the finding or medicine it is told of.
+    # A function whose absence is the finding (食欲なし) is read from the word on its own, not from
+    # the tail of another finding's name (血尿, 副反応).
+    # A numeric condition may start at the first digit after a named measurement.
+    # Request and period validation share the same numeric threshold grammar.
+    # A question or condition about taking a medicine is not a correction to an earlier report.
+    # Only a report of use can stand on its own before a question, not an inventory count.
+    # An explicit symptom or ongoing use can precede a separate proposal in the same sentence.
+    'clinical_scope': '5051c0de42e9742ca14690f10b946539f2a05aa87e7b7a1bc02c5334572bfc50',
+    'clinical_urgency': '1bf1f1a7eec8432ed3bde973351665ff697b0366e16af82cdcb10e89a7017487',
+    # Generation 13: the person of a page item can leave out a provider assignment or signature field.
+    'clinical_values': 'aba870d3cc6c5b027b5f888271282d3e4e5801fc6699a5cb577ea7621dd48970',
     # The dictionary binding is built by one helper. Mentions and their stored binding are unchanged.
     'drug_mentions': 'c5e11b72e142464ef48a993393eb79f3559f6102a13657b4b659cec7f895dfef',
     'extract': 'f3fe32977e776aeabaea2e2283768ae9c415a6b32b612a4e520109c5f429791c',
-    'extract_evidence_checks': 'da961ca9c31719f1ab6df1ac2075e2e3ed75aca88758dbebda23440b511c465c',
-    'extract_field_validator': '832449be27a9e8ca8da83c41ea65c28fde8e8cde75e792201440ca77d65c1511',
+    # Generation 13: subject, status and negation are checked under the generation-13 axes, and a
+    # claim whose own wording does not settle them stays unconfirmed. A removed dose, frequency,
+    # route, as-needed use or addressee is counted as a detail and no longer as an evidence drop.
+    # A presence claimed where the next words deny the label stays unconfirmed whatever the label names.
+    # A denial after 同薬は、 or before the repeated drug name may qualify use, never a dose or schedule.
+    # An action may follow a threshold directly (38度以上で医師に連絡).
+    # Keep the checked polarity and the end of a full dose/frequency statement for a later correction.
+    'extract_evidence_checks': '84fcdcb97634dc0d6a10b53b61838f0b5ed51662b4e87b0c6ea798c067de2f6a',
+    # Generation 13: a stop, wish or bar bound to a medicine leaves its use unconfirmed, and a request
+    # reads its address line, also where that line ends its own sentence (薬剤師さんへ。).
+    # A quoted medication denial is checked against the original predicate ending and owner.
+    # A continued condition can span the quoted measurement and contact clauses.
+    # Use the same denial check after a simple statement, a dose or a schedule.
+    'extract_field_validator': '9d56859a638e20a91c7bf64c47aecb53de064f471e5ef8f44ef07e32120a2cd7',
     # Engine and extract_quality count validation issues even without repair. Stored results and holds agree.
     # Only the order of fully cached local OCR repairs changes. Original order still determines
     # the merged result. Completed pages, paid responses and the held-post path stay current.
     # A private failure marker distinguishes two rejected local answers from a missed call.
-    'extract_llm_engine': '31597594ce41a69f24606449ae295d0c1e2f8bffe01ce2714a9f1e4b530ec2b7',
-    'extract_llm_prompts': 'df5c90a47ee58bcfaa184b46d8862a05a1a8e75fd569f74f88833b8c66d8c6ca',
-    'extract_med_grounding': '1a00db7c4de9708a15aa09cd180b9520205e2025f64d1d88bf79b6f913eee5c3',
-    'extract_quality': '7b6ed7082ef74fbea9781a4b0f0e9c32602f56404a1c79875f32737a357739cb',
+    # Generation 13: only an item or evidence loss demotes a replayed completeness record, and a
+    # checkpoint read again keeps the detail count it already carried.
+    'extract_llm_engine': 'f352ef8f5bdcfb3a6c73282f9493ac61bd787889cb34f7b6e5a0024520d29caf',
+    # Generation 13: the prompt asks for the subject, status and negation of every medicine and symptom.
+    # Initial and correction prompts require the measurement trigger and separate stock from use.
+    # Ask for the whole condition in a request's quote. If only descriptive attributes are lost,
+    # a stored result keeps its hint coverage.
+    'extract_llm_prompts': 'e0b938c16dce9ee89d7019284072e98e93498091eff94cf2a55624ab022b06d9',
+    # Generation 13: a medicine name is also placed where a note writes its usage or action right after it.
+    # A count of remaining stock or a wish does not establish current use.
+    'extract_med_grounding': '7732c46c993f5ad1dfa65a6e0b1dfb978f0186438d18a82325f3375865ff729a',
+    # Generation 13: drop_total adds the removed descriptive attributes, so the choice between a
+    # first answer and its repair weighs the same removals as before.
+    # Only a published scan replays its protection check with the generation-12 validator.
+    'extract_quality': '69ce85b6db142135ec10098cbfffc9a26323c8b9f56a9c4c050b8ec12188aea1',
     'extract_request_cues': 'cfd6e1ecd2c3b382a421c0c225e19f47f95b7ae36e6555ce9b4ef0d1d310b2de',
-    'extract_request_grounding': '32c9fb57c5d36f8b7a8344bb243e06ad96b839c2a2987c690ee57c6e77b59f0a',
+    # Generation 13: check the address, preceding condition and action separately.
+    # 念のため、 may precede the whole condition. It cannot stand in for a missing qualifier.
+    # 体温が may precede 38.5℃以上なら, even outside the quote. Truncated numbers stay unverified.
+    # A result-dependent request requires the earlier condition and the complete threshold.
+    # The closing words of a request (お願いします) are no plan of the writer.
+    'extract_request_grounding': 'b835cb73e5dfed2bda3eb70cca0c778d3df3f9997f52e5ef3e2b51635846997f',
     'extract_rx_actions': '4480f27bfe02f745fa87e2fdf1f99417202233da83ec2ce37e8fa261c33f9196',
-    'extract_schema': 'a52a3ef7a94a3a175727aab6b98ebd7eba600903290f0082ea5bc906e498b541',
-    'extract_validation': '32fb4b3fcb9192b4e47ec6b90286d5e58c545eda7bf02450919d633f1623c0a9',
+    # Generation 13: status, subject and negated are required for medicines, status and subject for symptoms.
+    'extract_schema': 'a6d03fb03b769a394ec5ca48bbd804522b756e1c2da52b110ae692a6bdfb4efb',
+    # Generation 13: a result records its removed descriptive attributes under _details_dropped,
+    # through its pieces and merged chunks; the key is absent while nothing was removed.
+    'extract_validation': '647da6f385b7894731cff733544650e2f55e27e6a025cbee107b7d3751331e7e',
     'extract_validation_vocab': 'a77feed976d2f0c2417b81ab680afd07691372b4605c478ae54bcb5fc8c452fa',
     'extraction_medications': '7dc4e4ee48756d850523cf4f5adf6343a21db7a84624018c86f8c1be63eca62f',
-    # Only SQL selection changed (including rejection of NUL-truncated versions).
-    # Page outputs, held-post processing and CURRENT_VERSION are unchanged.
-    'inference_version': 'dc79f8ce97d8449ebbfdcce7d67857b8017c500278028c5d745492eb57179311',
+    # Generation 13: LLM_EXTRACT_VERSION is 13. The currentness predicates are unchanged.
+    'inference_version': '21b8e06d1e92866062dea715a9936eb8a232e272d92fbf65b6c8d5b151160c85',
     'intervention_schedule': '264bb5b3c8832e45a0922900320127eee7a855a203f002285d6fa862d5cc14d6',
-    'patient_context': '9b6db02d496ff470cb5132ded74221f55c12be7e5e60c2adca9defa800ab44a2',
-    'patient_state_context': '7d8a9208ef252d4c5e41676c53a1db700272a4f7883fe2507293c22c63c5e716',
-    'rules_message': 'c8e59533738aff8c53c2fa7df90d58e7809dfe8d53c061f706c3e9a595e1f600',
+    'patient_context': '3064cc8f7279bb6f62a8196fe106aaeebbd28f338a1a69e3f238f6f01aa2ac69',
+    # Generation 13: display may check a frozen reference against its retained generation 12.
+    # The frame and the versions eligible for new work are unchanged.
+    'patient_state_context': 'fac3ff9bfaf7a1b40ef5acce4dcfe878793e6bc78749d78d1da989d69aaf6dda',
+    'rules_message': 'c62d5d6ceed3ecdfa72ea4e255bd9b468bd970f08d4ef30090338a141a73bb53',
     'semantic_facts': '476d9f760cce58459285dfb636b4685171dfc660ac11039b69cd415dc2871160',
     'semantic_quantities': '3c0c5ad5979619e1290342ebbffd2c601cbbd70cd85e57eabcca3b6e71042110',
 }

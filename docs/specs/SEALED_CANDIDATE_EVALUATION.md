@@ -37,7 +37,7 @@
 
 新トークンは完全長の `criteria_sha256:report_sha256:candidate_fingerprint`（194文字）。report hashはJSONファイルの空白を含むraw bytesではなく、`payload_hash(report)` のcanonical JSONを対象とする。起動時とdoctorの設定検査で再照合する。旧 `<criteria version>:<短いdigest>` や任意文字列は通らない。`PLAN_VERSION=1` から `2`、prompt、model、context flag、判定閾値の変更でも以前の証拠は失効する。
 
-対象モジュールからは `loaded_source_contract()` が読み込んだ定数のhashを使い、コード本体は指紋に含めない。事実の解釈が変わるときだけ `MEANING_CONTRACT_VERSION`（現在3）を上げる。指紋はモデルファイルの重み自体のhashではない。同じmodel idの重み差替え検知は、この識別契約の保証範囲外でありモデル資産管理で扱う。
+対象モジュールからは `loaded_source_contract()` が読み込んだ定数のhashを使い、コード本体は指紋に含めない。事実の解釈が変わるときだけ `MEANING_CONTRACT_VERSION`（現在4）を上げる。指紋はモデルファイルの重み自体のhashではない。同じmodel idの重み差替え検知は、この識別契約の保証範囲外でありモデル資産管理で扱う。
 
 ## 3. CLIと入力・出力境界
 

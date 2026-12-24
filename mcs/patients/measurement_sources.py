@@ -3,7 +3,6 @@ import hashlib
 import itertools
 import json
 import math
-import re
 import sqlite3
 
 import clinical_values
@@ -13,8 +12,14 @@ import clinical_medication_text
 import extract_llm
 import inference_dependency_loss
 import initial_import_state
-from measurement_timeline import ambiguous_patient_context, measurement_sentence, vital_unit_tail
-from clinical_scope import FAMILY_PERSON, OTHER_PERSON, source_assertion_span, source_axes
+from measurement_timeline import ambiguous_patient_context
+from clinical_scope import source_assertion_span, source_axes
+from clinical_measurements import (
+    _MAX_BODY_BYTES, _SENTENCE, _UNCERTAIN, _bounded_text,
+    _correction_candidate, _readings, _vital_matches, _vital_unit,
+    measurement_retracted, measurement_sentence, vital_asserted,
+    uncertain_vital_tail as uncertain_vital_tail, unretracted_vitals as unretracted_vitals,
+)
 from mcs_queries import (current_extract_pred, current_fact_pred, decode_current_extractions,
                          extraction_consumer_content, item_unverified)
 from mcs_util import locate_quote_span, loads_dict
@@ -22,7 +27,6 @@ from mcs_util import locate_quote_span, loads_dict
 _MAX_MESSAGES = 200
 _MAX_RECORDS = 400
 _MAX_PER_SOURCE = 256
-_MAX_BODY_BYTES = 20000
 _MAX_ARTIFACT_BYTES = 1000000
 _MAX_INPUT_BYTES = 32 * 1024 * 1024
 _MAX_FIELD_BYTES = 4096
@@ -30,311 +34,6 @@ _MESSAGE_FIELDS = ("message_id", "project_id", "body_text", "body_state", "conte
                    "posted_at_ts", "parent_id", "sender_id", "sender_name", "sender_type", "profession",
                    "organization")
 _ARTIFACT_KINDS = ("extract_v1", "extract_llm", "canonical_projection", "semantic_facts_v4")
-
-
-def _bounded_text(value, limit):
-    """Return UTF-8 size without encoding a value already over the limit."""
-    if value is None:
-        return 0
-    if type(value) is not str or len(value) > limit or "\0" in value:
-        return None
-    try:
-        size = len(value.encode("utf-8"))
-    except UnicodeEncodeError:
-        return None
-    return size if size <= limit else None
-
-
-_UNCERTAIN = re.compile(r"(?:では|じゃ|で)?(?:ない|ありません)|認めず|未確認|不明|未確定|未定|疑い|かもしれ|可能性|未実施|未測定|"
-                        r"(?:採血|測定|検査)(?:は|が|を)?(?:していない|していません|されていない|せず|しない|なし|ありません)|[?？]")
-_SENTENCE = re.compile(r"[。！？!?;；\n]")
-_UNIT = re.compile(r"^(℃|mmHg|mg/dL|回/分|回／分|%|％)", re.I)
-_VALUE_CORRECTION = re.compile(
-    r"正しくは(?:ない|ありません|なく)|"
-    r"(?:誤入力|入力ミス|転記ミス)(?!(?:では|じゃ)(?:ない|ありません|なく)|して(?:いない|いません))")
-_REPLACEMENT_START = re.compile(r"(?:正しくは|実際は)[\s:：、,，]*")
-_REPLACEMENT_NUMBER = re.compile(r"[+＋−-]?\d+(?:[.．]\d+)?(?:\s*[/／]\s*\d+)?")
-# Read source units independently of extraction metadata. No value is inferred or converted.
-_WRITTEN_UNIT = rf"(?:℃|°C|度|mmHg|(?:(?:回|拍)\s*)?/\s*分|bpm|{clinical_labs._READING_UNIT})"
-_SOURCE_UNIT = re.compile(rf"(?<=\d)\s*{_WRITTEN_UNIT}$", re.I)
-# In '132/80、正しくは120/75に訂正', the explicit replacement already identifies
-# an item. Do not also read its final verb as a retraction of every item in the sentence.
-_SCOPED_CORRECTION = re.compile(
-    rf"(?<=\d)((?:\s*{_WRITTEN_UNIT})?(?:\s*[、,])?\s*{_REPLACEMENT_START.pattern}"
-    rf"{_REPLACEMENT_NUMBER.pattern}(?:\s*(?:{_WRITTEN_UNIT}|時(?:\d+分)?|:\d{{2}}))?\s*[にへと])訂正", re.I)
-_CORRECTION = re.compile(
-    r"誤り(?!では(?:ない|ありません|なく))|誤記|正しく(?:ない|ありません|なく)|"
-    r"間違(?!いでは(?:ない|ありません|なく)|って(?:いない|いません))|"
-    r"訂正(?!は(?:不要|ありません)|し(?:ない|ません)|する必要はない)|撤回|取り消|取消|"
-    r"(?:数値|値|結果|記録|記載|投稿|件|内容|測定|検査|採血)"
-    r"[^。！？!?;；\n]{0,60}(?:違(?:う|います|いました|った)|異な(?:る|ります|りました|った)|"
-    r"誤っ(?:た|て(?:いました|いた|います|いる)))|"
-    r"(?:実際(?:には|は)?|事実(?:は|としては)?)\s*(?:違(?:う|います|いました|った)|異な(?:る|ります|りました|った))")
-_OTHER_MEASUREMENT = re.compile(rf"(?:{FAMILY_PERSON}|{OTHER_PERSON})の(?:数値|値|結果|記録|測定|検査|採血)")
-_ADJACENT_UNCERTAIN = re.compile(
-    r"未確認|不明|未確定|未定|疑い|かもしれ|可能性|確認(?:中|が必要|します|する)|"
-    r"(?:です|ません|ない|でしょう)か(?:$|[、,。！？!?;；\n])|[?？]"
-)
-_FOLLOWUP_ITEM = r"(?:体温|脈拍|呼吸数|血圧|血糖|SpO2|酸素飽和度|酸素飽和|[A-Za-z]+)"
-_FUTURE_FOLLOWUP = re.compile(
-    rf"\s*(?:(?:明日|次回)(?:も|に)?\s*(?P<before>{_FOLLOWUP_ITEM})(?:を|の値を)"
-    rf"|(?P<after>{_FOLLOWUP_ITEM})(?:を|の値を)(?:明日|次回)(?:も|に)?)"
-    r"(?:確認します|確認する予定です)[。！!]?\s*", re.I
-)
-_STABLE_FOLLOWUP = re.compile(
-    rf"\s*(?P<item>{_FOLLOWUP_ITEM})(?:は|が)(?:安定している|安定した|安定しております)"
-    r"(?:ので|ため|ことから)経過を(?:確認|観察)(?:します|しています|する予定です)[。！!]?\s*", re.I
-)
-_INSTRUMENT_FAILURE = re.compile(
-    r"(?P<device>体温計|血圧計|血糖測定器|パルスオキシメーター|"
-    r"測定器|測定機器|測定機|センサー)"
-    r"[^。！？!?;；\n]{0,40}?(?P<failure>故障|不良|エラー|壊れ|壊れて)"
-)
-_DEVICE_CLASS = {"体温計": "bt", "血圧計": "bp", "血糖測定器": "bs",
-                 "パルスオキシメーター": "spo2"}
-
-
-def _clearly_separate_followup(sentence, target_label):
-    if target_label is None:
-        return False
-    for pattern in (_FUTURE_FOLLOWUP, _STABLE_FOLLOWUP):
-        match = pattern.fullmatch(sentence)
-        if match:
-            item = next(value for value in match.groupdict().values() if value is not None)
-            return target_label.fullmatch(item) is not None
-    return False
-
-
-def _family_fault_is_separate(sentence, match):
-    device = match.group("device")
-    before, separator, after = sentence.rpartition("、")
-    if not separator:
-        before, separator, after = sentence.rpartition(",")
-    if separator and not re.search(
-            r"本人|患者|利用者|私|自分|共有|共用|一緒|同じ|両方|二人|使用|使",
-            before[:match.start()] + before[match.start() + len(device):]):
-        owner_only = re.fullmatch(
-            rf"\s*(?:{FAMILY_PERSON})(?:だけ|のみ)(?:が|は)(?:その|同じ)?"
-            rf"{re.escape(device)}を(?:使いました|使用しました)[。！!]?\s*", after)
-        separate_device = re.fullmatch(
-            rf"\s*(?:本人|患者|利用者)(?:は|が)別の{re.escape(device)}(?:を(?:使いました|使用しました)"
-            r"|で測定しました)[。！!]?\s*", after)
-        if owner_only or separate_device:
-            return True
-    outside_device = sentence[:match.start()] + sentence[match.start() + len(device):]
-    return not re.search(
-        r"本人|患者|利用者|私|自分|共有|共用|一緒|同じ|両方|二人|それ|これ|使用|使|測定", outside_device)
-
-
-def _instrument_failure(sentence, target_class):
-    for match in _INSTRUMENT_FAILURE.finditer(sentence):
-        device = match.group('device')
-        device_class = _DEVICE_CLASS.get(device)
-        if device_class is not None and target_class is not None and device_class != target_class:
-            continue
-        subject, _ = source_axes(sentence, match.start(), match.start() + len(device), default="unknown")
-        if subject in ("family", "other") and _family_fault_is_separate(sentence, match):
-            continue
-        tail = sentence[match.end():]
-        negated = re.match(r"(?:し(?:て)?|て)?(?:いなかった|いない|いません|なかった|なく|ではなかった|ではない|ではありません|はない|はありません|なし)", tail)
-        remainder = tail[negated.end():] if negated else tail
-        if negated and re.fullmatch(r"(?:です|でした)?[。！!]?\s*", remainder):
-            continue
-        return True
-    return False
-
-
-def _correction_candidate(body, *, measurement_context=False):
-    if not isinstance(body, str):
-        return False
-    for sentence in _SENTENCE.split(body):
-        matches = list(_CORRECTION.finditer(sentence))
-        if measurement_context:
-            matches.extend(_VALUE_CORRECTION.finditer(sentence))
-        other = _OTHER_MEASUREMENT.search(sentence)
-        if not matches:
-            continue
-        if (len(matches) == 1 and other and other.start() <= matches[0].start()
-                and not re.search(r"本人|患者|利用者", sentence[:other.start()] + sentence[other.end():])
-                and not re.search(r"[、,]", sentence[other.end():matches[0].end()])):
-            continue
-        return True
-    return False
-
-
-def _target_label(target, target_class):
-    pattern = clinical_values._VITAL_LABELS.get(target_class)
-    if pattern is None and isinstance(target, str) and 0 < len(target) <= 120:
-        left = r"(?<![A-Za-z])" if target[0].isascii() and target[0].isalpha() else ""
-        right = r"(?![A-Za-z])" if target[-1].isascii() and target[-1].isalpha() else ""
-        pattern = re.compile(left + re.escape(target) + right, re.I)
-    return pattern
-
-
-def _immediate_reading(before, label, target, unit):
-    """Identify the last reading, or return None if its name cannot be resolved."""
-    text = clinical_values.fold_width(before).rstrip(" \t\n。、,;!?")
-    text = re.sub(r"(?:でした|です|であり|と記載)$", "", text).rstrip()
-    if unit and text.casefold().endswith(unit):
-        text = text[:-len(unit)].rstrip()
-    else:
-        text = _SOURCE_UNIT.sub("", text)
-    kind = clinical_values._VITAL_CLASS.get(target)
-    numbers = clinical_values._vital_numbers(text) if kind else _REPLACEMENT_NUMBER.finditer(text)
-    number = next((m for m in numbers if m.end() == len(text)), None)
-    if not number:
-        return None
-    if kind:
-        source_kind = clinical_values._nearest_vital_label(text, *number.span())
-        return source_kind == kind if source_kind else None
-    if label and any(not text[m.end():number.start()].strip(" \t:は=値")
-                     for m in label.finditer(text, 0, number.start())):
-        return True
-    prefix = clinical_medication_text.fold_surface(text[:number.start()]).rstrip("値ハ:=")
-    return False if re.search(rf"(?:{clinical_labs._LAB_SPELLINGS})$", prefix) else None
-
-
-def _replacement_unit_matches(tail, value, kind, target):
-    """Check an explicit replacement unit when the original omitted it."""
-    if kind == "bt" and tail[value.end():].lstrip().startswith("度"):
-        return True
-    written = clinical_values._UNIT_AFTER.match(tail, value.end())
-    if written and kind:
-        return kind in clinical_values._UNIT_CLASSES[written.lastgroup]
-    suffix = tail[value.end():].lstrip().casefold()
-    analyte = "blood_glucose" if kind == "bs" else clinical_labs.lab_analyte(target)
-    return any(suffix.startswith(u) and not re.match(r"[a-z/]", suffix[len(u):])
-               for u in clinical_labs._LAB_ITEM_UNITS.get(analyte, ()))
-
-
-def _replacement_for(sentence, start, label, unit, *, target, before):
-    """A named correction identifies the item. A bare number needs a matching source reading."""
-    if not start or not isinstance(target, str):
-        return False
-    named = label.match(sentence, start.end()) if label else None
-    pos = named.end() if named else start.end()
-    tail = clinical_values.fold_width(sentence[pos:pos + 128]).lstrip("は: \t")
-    value = _REPLACEMENT_NUMBER.match(tail)
-    if not value:
-        return False
-    if named:
-        return True
-    kind = clinical_values._VITAL_CLASS.get(target)
-    if "/" in value[0] and kind != "bp":
-        return False
-    expected = clinical_values.fold_width(unit).strip().casefold() if isinstance(unit, str) and len(unit) <= 40 else ""
-    suffix = tail[value.end():].lstrip().casefold()
-    direct = _immediate_reading(before, label, target, expected)
-    if expected and suffix.startswith(expected) and not re.match(r"[a-z/]", suffix[len(expected):]):
-        return direct is not False
-    if not direct:
-        return False
-    if re.match(r"(?:[でにへとをがはの。、!?;,）)]|$)", suffix):
-        return True
-    return _replacement_unit_matches(tail, value, kind, target)
-
-
-def measurement_retracted(body, span, *, target, unit=None):
-    """Hold corrected readings in summary, rollup and timeline, without inferring a new value."""
-    context = measurement_sentence(body, span)
-    if not context:
-        return False
-    whole = context
-    if "訂正" in context:
-        whole = _SCOPED_CORRECTION.sub(r"\1", clinical_values.fold_width(context))
-    if _correction_candidate(whole, measurement_context=True):
-        return True
-    label = _target_label(target, clinical_values._VITAL_CLASS.get(target))
-    for start in _REPLACEMENT_START.finditer(context):
-        if _replacement_for(context, start, label, unit, target=target,
-                            before=context[max(0, start.start() - 192):start.start()]):
-            return True
-    return _adjacent_measurement_retraction(body, span, target=target, unit=unit)
-
-
-def _adjacent_measurement_retraction(body, span, *, target=None, unit=None):
-    """Hold a measurement when the next sentence questions that value."""
-    if not isinstance(body, str) or not span:
-        return False
-    boundary = _SENTENCE.search(body, span[0], min(len(body), span[0] + _MAX_BODY_BYTES + 1))
-    if boundary is None:
-        return len(body) - span[0] > _MAX_BODY_BYTES
-    start = boundary.end()
-    while start < len(body) and body[start].isspace() and start - boundary.end() <= _MAX_BODY_BYTES:
-        start += 1
-    if start - boundary.end() > _MAX_BODY_BYTES:
-        return True
-    end = _SENTENCE.search(body, start, min(len(body), start + _MAX_BODY_BYTES + 1))
-    if end is None and len(body) - start > _MAX_BODY_BYTES:
-        return True
-    sentence = body[start:end.end() if end else len(body)]
-    if _bounded_text(sentence, _MAX_BODY_BYTES) is None:
-        return True
-    following = sentence
-    labels = {"体温": "bt", "脈拍": "hr", "呼吸数": "rr", "血圧": "bp", "血糖": "bs",
-              "spo2": "spo2", "酸素飽和度": "spo2", "酸素飽和": "spo2"}
-    label = r"(?:体温|脈拍|呼吸数|血圧|血糖|SpO2|酸素飽和度|酸素飽和)"
-    target_class = clinical_values._VITAL_CLASS.get(target)
-    if target_class is None and isinstance(target, str):
-        analyte = clinical_labs.lab_analyte(target)
-        if analyte is not None:
-            target_class = "bs" if analyte == "blood_glucose" else "lab_other"
-    if _instrument_failure(sentence, target_class):
-        return True
-    target_label = _target_label(target, target_class)
-    if _clearly_separate_followup(sentence, target_label):
-        return False
-    if _replacement_for(sentence, _REPLACEMENT_START.match(sentence), target_label, unit, target=target,
-                        before=body[max(0, boundary.start() - 192):boundary.start()]):
-        return True
-    if target_label:
-        for clause in re.split(r"[、,]", sentence):
-            corrected = _correction_candidate(clause, measurement_context=True)
-            candidate = corrected or _REPLACEMENT_START.search(clause) or _ADJACENT_UNCERTAIN.search(clause)
-            if not candidate:
-                continue
-            matches = list(itertools.islice(target_label.finditer(clause), 65))
-            if len(matches) > 64:
-                return True
-            if (re.match(r"\s*別の日の", clause) and len(matches) == 1
-                    and not re.search(r"ではなく|ではない|ではありません|この(?:数値|値|結果)|同じ|"
-                                      r"本人|患者|利用者", clause)):
-                continue
-            for match in matches:
-                subject, _ = source_axes(clause, match.start(), match.end(), default="unknown")
-                if subject not in ("family", "other"):
-                    return True
-    named_vital = re.match(rf"(?:その|先ほどの|上記の|直前の)?({label}(?:と{label})*)"
-                           r"(?:の(?:測定値|数値|値|結果))?(?:は|が)", following, re.I)
-    named = named_vital
-    if named is None and isinstance(target, str) and 0 < len(target) <= 120:
-        named = re.match(rf"(?:その|先ほどの|上記の|直前の)?({re.escape(target)})"
-                         r"(?:の(?:測定値|数値|値|結果))?(?:は|が)", following, re.I)
-    if named_vital and target_class is not None:
-        classes = {labels[x.casefold()] for x in re.findall(label, named_vital.group(1), re.I)}
-        trailing = following[named_vital.end():]
-        if (target_class not in classes and target_label and not target_label.search(trailing)
-                and not re.search(r"本人|患者|利用者|その(?:数値|値|結果)", trailing)):
-            return False
-    reference = named or re.match(r"(?:先ほど|先程|上記|直前|その)(?:の)?(?:検査値|測定値|数値|値|結果)"
-                                  r"(?:は|が)", following)
-    if reference is None:
-        return False
-    first, *rest = re.split(r"[、,]", sentence, maxsplit=1)
-    other = re.match(rf"\s*(家族|他者|他の患者|別の日|{label})", rest[0], re.I) if rest else None
-    other_name = other.group(1).casefold() if other else None
-    distinct = (other_name in ("家族", "他者", "他の患者", "別の日")
-                or other_name in labels and target_class is not None and labels[other_name] != target_class)
-    if other_name == "別の日" and re.search(r"ではなく|ではない|ではありません|この(?:数値|値|結果)|同じ", rest[0]):
-        distinct = False
-    if (distinct and other_name != "別の日" and
-            ((target_label and target_label.search(rest[0])) or re.search(r"本人|患者|利用者", rest[0]))):
-        distinct = False
-    if (distinct and re.fullmatch(r"(?:正しい(?:です|でした|ですが)|誤りでは(?:ない|ありません)(?:が)?|"
-                                  r"間違って(?:いない|いません)(?:が)?)", first[reference.end():].strip())):
-        sentence = first
-    return bool(_correction_candidate(sentence, measurement_context=True) or _REPLACEMENT_START.search(sentence)
-                or _ADJACENT_UNCERTAIN.search(sentence))
 
 
 def _source_record(message, ref, kind, key, value, unit, evidence, span, *, name=None,
@@ -345,12 +44,13 @@ def _source_record(message, ref, kind, key, value, unit, evidence, span, *, name
     else:
         quote = None
         span = None
+    asserted = bool(quote and (vital_asserted(quote, key) if kind == "vital" else not _UNCERTAIN.search(quote)))
     return {"project_id": message["project_id"], "message_id": message["message_id"],
             "content_hash": message["content_hash"], "kind": kind, "key": key,
             "name": name, "value": value, "unit": unit, "measured_on": measured_on, "condition": condition,
             "posted_at": message["posted_at"], "subject": subject, "status": status,
-            "negated": False if quote and not _UNCERTAIN.search(quote) else None,
-            "verification": "quote_supported" if verified else "unverified",
+            "negated": False if asserted else None,
+            "verification": "quote_supported" if verified and asserted else "unverified",
             "source_body": body, "evidence": quote, "evidence_span": span,
             "source_ref": {"artifact_id": ref, "field": "labs" if kind == "lab" else "vitals",
                            **({"index": index} if kind == "lab" else {})}}
@@ -407,62 +107,34 @@ def _labs(message, doc, ref, patient_name, verified):
     return out, invalid
 
 
-def _vital_matches(folded, key, value):
-    return [m for m in clinical_values._vital_numbers(folded)
-            if clinical_values._bp_number(m[0]) == value
-            and clinical_values._nearest_vital_label(folded, *m.span()) == clinical_values._VITAL_CLASS[key]]
-
-
-def _vital_unit(body, folded, match, key):
-    suffix = _UNIT.match(vital_unit_tail(folded if key in ("sbp", "dbp") else body, match, key))
-    return suffix[0] if suffix else None
-
-
-def unretracted_vitals(body, values):
-    """Filter a validated set without filling any missing keys from the correction."""
-    if not values or not isinstance(body, str):
-        return values
-    folded = clinical_values.fold_width(body)
-    kept = dict(values)
-    for key, value in values.items():
-        if key not in clinical_values._VITAL_CLASS or type(value) not in (int, float):
-            continue
-        for match in _vital_matches(folded, key, value):
-            unit = _vital_unit(body, folded, match, key)
-            if measurement_retracted(folded, match.span(), target=key, unit=unit):
-                kept.pop(key)
-                break
-    return kept
-
-
-def _vitals(message, doc, ref, verified):
+def _vitals(message, doc, ref, verified, *, patient_name=None):
     raw = doc.get("vitals", {})
     if not isinstance(raw, dict):
         return [], 1
     body = message["body_text"] or ""
     # The person and the label are read on the width-folded body, as validation reads them; quotes are the original's.
     folded = clinical_values.fold_width(body)
+    patient_name = clinical_values.fold_width(patient_name)
     out, invalid = [], 0
     for key, value in raw.items():
         if key not in clinical_values._VITAL_CLASS or type(value) not in (int, float):
             invalid += 1
             continue
-        matches = _vital_matches(folded, key, value)
+        matches, uncertain = _readings(folded, key, _vital_matches(folded, key, value), patient_name=patient_name)
         match = matches[0] if len(matches) == 1 else None
         if match:
             left = max((m.end() for m in _SENTENCE.finditer(body, 0, match.start())), default=0)
             right = _SENTENCE.search(body, match.end())
             span = (left, right.end() if right else len(body))
             quote = body[slice(*span)]
-            subject, period = source_axes(folded, *match.span())
+            subject, period = source_axes(folded, *match.span(), patient_name=patient_name, dated_vital=True)
             date_value = clinical_dates.measurement_day(quote)
             measured = date_value[1].isoformat() if date_value and date_value[0] == "ymd" else None
             unit = _vital_unit(body, folded, match, key)
         else:
             span = quote = measured = unit = None
             subject = period = "unknown"
-        source_ok = bool(verified and match and subject == "patient" and period in ("current", "past")
-                         and quote and not _UNCERTAIN.search(quote)
+        source_ok = bool(verified and match and not uncertain and subject == "patient" and period in ("current", "past")
                          and not measurement_retracted(folded, match.span(), target=key, unit=unit)
                          and not ambiguous_patient_context(folded, match.start()))
         out.append(_source_record(message, ref, "vital", key, value, unit, quote, span,
@@ -828,7 +500,7 @@ def _collect_measurements(db, project_id, msgs, arts, refs, *, cfg=None, truncat
         if not verified:
             counts["analysis_attention"] += 1
         labs, bad_labs = _labs(message, doc, ref, patient["patient_name"], verified)
-        vitals, bad_vitals = _vitals(message, doc, ref, verified)
+        vitals, bad_vitals = _vitals(message, doc, ref, verified, patient_name=patient["patient_name"])
         produced = labs + vitals
         room = _MAX_RECORDS - len(records)
         records.extend(produced[:room])

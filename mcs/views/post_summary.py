@@ -8,11 +8,11 @@ import re
 import clinical_dates
 from measurement_timeline import measurement_display_dates, measurement_sentence
 import clinical_labs
-from clinical_display import item_scope, lab_retracted, medication_display_fields, room_subject, scoped_vitals
+from clinical_display import item_scope, lab_retracted, medication_display_fields, room_subject, selected_vitals
 from clinical_scope import axis_version_for_extraction, source_axes, source_polarity
 from patient_context import noncurrent_detail
 from medication_queries import item_unverified
-from mcs_util import locate_quote_span
+from mcs_util import locate_quote_span, search_fold
 from structured_view import (
     RX_LABEL as _RX_LABEL, REQ_LABEL as _REQ_LABEL, _FINDING_LABEL, _LAB_FLAG_JP as _LAB_FLAG_LABEL,
     _ROUTE_JP as _ROUTE_LABEL, _SEVERITY_JP as _SEVERITY_LABEL, _TIME_SCOPE_JP as _TIME_SCOPE_LABEL,
@@ -189,18 +189,19 @@ def _request_rows(llm, v1, body):
     return rows
 
 
-def _vital_rows(llm, v1, context, selected_facts=False):
-    body = context[0]
-    source = llm if selected_facts or isinstance(llm.get('vitals'), dict) else v1
-    vitals = source.get('vitals') if isinstance(source.get('vitals'), dict) else {}
-    vitals = scoped_vitals(vitals, context)
+def _vital_rows(body, vitals, spans):
     rows = []
     for index, (key, value) in enumerate(vitals.items()):
         if key not in _VITAL_LABEL or type(value) not in (int, float):
             continue
-        rows.append(_row(index, 'vitals_measurement_labs', 'measurement',
-                         {'name': _VITAL_LABEL[key], 'value': value, 'unit': _VITAL_UNIT[key]},
-                         body, (str(value),), priority=80))
+        # Never search for str(value): it can name a different measurement.
+        # A missing position also prevents promoting half a pair to the headline.
+        span = spans.get(key)
+        ref = EvidenceRef('body', body[slice(*span)], *span) if span else EvidenceRef('body', str(value))
+        row = _row(index, 'vitals_measurement_labs', 'measurement',
+                   {'name': _VITAL_LABEL[key], 'value': value, 'unit': _VITAL_UNIT[key]},
+                   body, (), priority=80)
+        rows.append(replace(row, evidence_refs=(ref,)))
     return rows
 
 
@@ -372,13 +373,42 @@ def _event_rows(llm, v1, context, selected_facts=False):
     return rows
 
 
-def _patient_context_rows(llm, context, axis_version=11):
+def _unverified_quotes(body, *documents):
+    """A projection can omit a typed claim without clearing its source's hold."""
+    quotes = {item['evidence'] for document in documents
+              for key in ('requests', 'meds', 'symptoms', 'labs', 'event_records')
+              for item in _items(document, key) if isinstance(item, dict) and item_unverified(item)
+              and isinstance(item.get('evidence'), str) and item['evidence'].strip()}
+    return [(search_fold(quote), locate_quote_span(body, quote, dashes=True)) for quote in quotes]
+
+
+def _overlaps_unverified(body, span, held):
+    """A heading can precede a held claim whose correction follows the context quote."""
+    start, end = span
+    text = search_fold(body[start:end])
+    for quote, other in held:
+        if text and (quote in text or text in quote):
+            return True
+        if other and other[0] < end and start < other[1]:
+            # Adjacent records may share punctuation but no part of a claim.
+            if body[max(start, other[0]):min(end, other[1])].strip(' \t　\r\n。、，,：:；;！？!?'):
+                return True
+    return False
+
+
+def _patient_context_rows(llm, context, axis_version=11, *, chat_records=None, chat_original=None):
     body = context[0]
     rows = []
-    for index, item in enumerate(_items(llm, 'patient_context')):
+    records = _items(llm, 'patient_context') if chat_records is None else chat_records
+    held = _unverified_quotes(body, llm, chat_original) if chat_records else ()
+    for index, item in enumerate(records):
         if not isinstance(item, dict) or item.get('category') not in _CONTEXT_DOMAIN:
             continue
         evidence = item.get('evidence') if isinstance(item.get('evidence'), str) else ''
+        if chat_records is not None and len(evidence.strip().splitlines()) != 1:
+            # The detail pane preserves multi-line sections for inspection.
+            # Their heading cannot classify every following line.
+            continue
         span = locate_quote_span(body or '', evidence) if evidence.strip() else None
         text = evidence.strip() or (item.get('text') if isinstance(item.get('text'), str) else '')
         if not text:
@@ -407,7 +437,17 @@ def _patient_context_rows(llm, context, axis_version=11):
                 negated = polarity is True
         fields = {'statement': text, 'category': item['category']}
         verification = 'candidate' if item_unverified(item) or span is None else 'confirmed'
-        rows.append(_row(2000 + index, _CONTEXT_DOMAIN[item['category']], 'patient_context', fields, body,
+        domain = _CONTEXT_DOMAIN[item['category']]
+        if chat_records is not None:
+            # A heading supplies no owner. A note about follow-up is a record,
+            # not an additional instruction competing with a validated request.
+            if item.get('subject') == 'unspecified':
+                subject = 'unknown'
+            if item['category'] == 'followup':
+                domain = 'care_service_plan'
+            if held and span is not None and _overlaps_unverified(body, span, held):
+                verification = 'candidate'
+        rows.append(_row(2000 + index, domain, 'patient_context', fields, body,
                          (evidence,), subject=subject,
                          state=_state(status, negated, None, verification), priority=42))
     return rows
@@ -474,17 +514,21 @@ def hearsay_source(row):
 
 
 def post_summary_from_documents(v1=None, llm=None, *, body='', patient_name=None, default_subject='patient',
-                                legacy_lines=(), selected_facts=None, sender=None, extract_version=None):
+                                legacy_lines=(), selected_facts=None, sender=None, extract_version=None,
+                                chat_records=None, chat_original=None, checked_vitals=None):
     """Build the grouped summary IR from already selected synthetic or current artifacts."""
     v1, llm = v1 or {}, llm or {}
     if selected_facts is None:
         selected_facts = bool(llm)
     context = (body or '', patient_name, default_subject)
     axis_version = axis_version_for_extraction(extract_version)
-    rows = [*_request_rows(llm, v1, body), *_vital_rows(llm, v1, context, selected_facts), *_lab_rows(llm, context),
+    if checked_vitals is None:
+        selected = llm if selected_facts or isinstance(llm.get('vitals'), dict) else None
+        checked_vitals = selected_vitals(selected, v1, context)
+    rows = [*_request_rows(llm, v1, body), *_vital_rows(body, *checked_vitals), *_lab_rows(llm, context),
             *_symptom_rows(llm, v1, context), *_med_rows(llm, v1, context), *_event_rows(llm, v1, context, selected_facts),
             *_plan_rows(v1, context), *_canonical_rows(llm, context),
-            *_patient_context_rows(llm, context, axis_version)]
+            *_patient_context_rows(llm, context, axis_version, chat_records=chat_records, chat_original=chat_original)]
     if isinstance(sender, str) and sender.strip():
         sender = sender.strip()
         attributed = []

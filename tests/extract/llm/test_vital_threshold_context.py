@@ -1,5 +1,7 @@
 """Audit repro: the vital threshold family-marker exclusion matches 夫 inside
 common words (大丈夫/工夫), silencing the patient's own current reading."""
+import json
+
 import extract_llm_engine
 import extract_llm_runner
 import extract_validation
@@ -7,8 +9,69 @@ import pytest
 
 import clinical_values
 import extract_llm
+from extract_testkit import _ledger, _message
 
 TH = extract_validation._VITAL_THRESHOLDS_DEFAULT
+
+
+def test_readings_within_thresholds_do_not_lookup_the_name_or_scan_the_body(monkeypatch):
+    import clinical_measurements
+    import extract_llm_proofs
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("no candidate needs source verification")
+
+    monkeypatch.setattr(clinical_measurements, "unretracted_vitals", unexpected)
+    row = {"project_id": 1, "body_text": "合成例甲さんの2026-09-19測定で体温36.5℃、脈拍72、血圧120/80、SpO2 98%、血糖110。"}
+    values = {"bt": 36.5, "hr": 72, "sbp": 120, "dbp": 80, "spo2": 98, "bs": 110}
+    out = {"vitals": values.copy(), "urgency": "routine"}
+    policy = {"mode": "high", "thresholds": TH}
+    extract_llm_proofs._apply_bound_vital_policy(None, row, out, policy)
+    extract_validation.apply_vital_policy(out, row["body_text"], policy)
+    assert out == {"vitals": values, "urgency": "routine"}
+
+
+@pytest.mark.parametrize("batch_k,mode", [(0, "high"), (2, "high"), (2, "flag"), (2, "off")])
+def test_named_measurement_checks_only_its_own_registration_after_inference(tmp_path, monkeypatch, batch_k, mode):
+    import clinical_urgency
+
+    body = "合成例甲さんの２０２６／９／１９測定でＳｐＯ２ ８８％。"
+    policy = extract_validation.vital_threshold_policy({"vital_urgency": {"mode": mode}})
+    prompts = []
+
+    def answer(prompt, **kw):
+        prompts.append(prompt)
+        doc = {"symptoms": [], "vitals": {"spo2": 88}, "urgency": "routine"}
+        return {"items": [dict(doc, i=i) for i in range(batch_k)]} if batch_k else doc
+
+    for module in (extract_llm, extract_llm_engine, extract_llm_runner):
+        monkeypatch.setattr(module, "_llm_call", answer)
+    led = _ledger(tmp_path)
+    try:
+        with led.db:
+            led.db.executemany("INSERT INTO patients(project_id,patient_name) VALUES (?,?)",
+                               [(1, "合成例甲"), (2, "合成例乙")])
+        led.save_messages([_message(mid=i, project_id=i, body=body) for i in (1, 2)])
+        report = extract_llm.run_pending(led, limit=2, budget_s=300, batch_k=batch_k, vital_policy=policy)
+        assert report["done"] == 2 and len(prompts) == (1 if batch_k else 2)
+        assert all("合成例乙" not in prompt for prompt in prompts)
+        for mid in (1, 2):
+            row, = led.artifacts("extract_llm", message_id=mid)
+            value = json.loads(row["content"])
+            assert value["urgency"] == ("high" if mid == 1 and mode == "high" else "routine")
+            details = clinical_urgency.message_urgency_details(led.db, mid)
+            if mid == 1 and mode == "high":
+                assert details["source"] == "llm" and details["reasons"] == value["urgency_evidence"]
+            else:
+                assert details["source"] is None and not details["reasons"]
+            assert "合成例乙" not in row["content"] + row["meta"]
+            if mid == 1 and mode != "off":
+                flag, = value["vital_flags"]
+                assert flag["key"] == "spo2" and flag["evidence"] in body and "８８％" in flag["evidence"]
+            else:
+                assert "vital_flags" not in value
+    finally:
+        led.close()
 
 
 def test_daijoubu_does_not_mark_reading_as_family():

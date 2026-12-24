@@ -270,7 +270,7 @@ def _read_snapshot(db, project_id, cfg, *, checkpoint=None, message_id=None):
     patient_size = _preflight(db, "patients", "project_id=?", (project_id,), columns["patients"], row_limit=1)
     if patient_size is None:
         return _unknown("resource_limit")
-    patient = db.execute("SELECT fetch_state,fetch_reason,is_archived FROM patients WHERE project_id=?",
+    patient = db.execute("SELECT fetch_state,fetch_reason,is_archived,patient_name FROM patients WHERE project_id=?",
                          (project_id,)).fetchone()
     if patient is None or patient[2] != 0 or patient[0] == "forbidden" or patient[1] in (
             "forbidden", "permission_denied", "access_revoked"):
@@ -366,7 +366,11 @@ def _read_snapshot(db, project_id, cfg, *, checkpoint=None, message_id=None):
 
     names = {identity(record): record.get("name") for record in result["records"]
              if record.get("kind") == "lab" and identity(record) is not None}
-    projected = measurement_timeline.project_measurements(result["records"], source_complete=False)
+    # Recheck vital ownership against the same registration as collection.
+    # Confine the name to the input of the projection, never its output.
+    records = [dict(record, patient_name=patient["patient_name"]) if record.get("kind") == "vital" else record
+               for record in result["records"]]
+    projected = measurement_timeline.project_measurements(records, source_complete=False)
     for item in projected["items"]:
         if item.get("state") in ("observed", "history") and item.get("verification") == "quote_supported":
             name = names.get(identity(item))

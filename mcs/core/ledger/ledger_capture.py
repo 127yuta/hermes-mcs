@@ -724,8 +724,7 @@ class LedgerCaptureMixin:
             elif old_origin is not None:
                 dependency_loss.equivalent_tx(self.db, m.project_id, m.message_id, old_origin)
             if old_extract is not None:
-                witnesses.append(inference_baseline.retain_tx(
-                    self.db, inference_baseline.EXTRACTION, m.project_id, old_extract))
+                witnesses.extend(inference_baseline.retain_extraction_tx(self.db, m.project_id, old_extract))
             witnesses.extend(self._invalidate_message_derivatives_tx(m.message_id, m.project_id))
         if existing is not None and (changes.body_edited or (
                 m.body_state in TERMINAL_BODY_STATES and existing["body_state"] != m.body_state)):
