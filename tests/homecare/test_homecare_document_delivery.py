@@ -385,3 +385,25 @@ def test_module_review_requires_the_exact_answers_and_records_only_codes(world, 
     assert len(scope) <= 1000 and "合成" not in scope
     assert json.loads(scope)["check"] == {"v": 1, "table": 42, "n": {"party": 1, "required": 1},
                                           "ok": ["party"], "rows": {"K2": "meeting"}}
+
+
+@pytest.mark.parametrize("read", [documents.get, documents.version])
+def test_review_observes_each_bound_row_once(world, read, monkeypatch):
+    db, actor, visit, note, _letter = world
+    visits.update(db, REGISTRY, visit["visit_id"], {"note": "合成の訂正"}, expected_version=visit["version"], actor=actor)
+    source = type(CORE_VISIT)
+    observe = source.observe
+    calls = []
+
+    def counted(self, db, row_id, *, allowed=None):
+        calls.append((self.code, row_id))
+        return observe(self, db, row_id, allowed=allowed)
+
+    monkeypatch.setattr(source, "observe", counted)
+    observations = []
+    record = read(db, REGISTRY, note["document_id"], observations=observations)
+    assert calls == [(CORE_VISIT.code, visit["visit_id"])]
+    assert record["changed"] == [[CORE_VISIT.code, visit["visit_id"]]]
+    assert record["problems"] == ["visit_changed", "evidence_corrected"]
+    assert observations[-1][:2] == calls[0]
+    assert record["digest"] == note["digest"]

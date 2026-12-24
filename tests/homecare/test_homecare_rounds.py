@@ -10,8 +10,10 @@ import homecare_availability as availability
 import homecare_catalog
 import homecare_facilities
 import homecare_records as records
+import homecare_rounds
 import homecare_route as route
 import homecare_store
+import homecare_visits
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 DAY = "2026-11-24"
@@ -63,6 +65,19 @@ def _residents(db, actor, facility, unit, count, prefix="合成 入居", **extra
 def _round(db, actor, facility, unit, **values):
     base = {"facility_id": facility, "unit_id": unit, "round_date": DAY, "kind": KIND}
     return _write(db, "round.create", {"values": {**base, **values}}, actor)
+
+
+def test_morning_reads_before_visit_purposes_migration(db):
+    actor = _staff(db)
+    facility, (unit,) = _facility(db, actor)
+    _residents(db, actor, facility, unit, 1)
+    made = _round(db, actor, facility, unit, start_time="10:00")["record"]
+    db.execute("ALTER TABLE visits DROP COLUMN purposes")
+    db.execute("PRAGMA query_only=ON")
+    daily, = homecare_visits.for_day(db, DAY)
+    member, = homecare_rounds._members(db, [made["round_id"]])
+    assert daily["visit_id"] == member["visit_id"]
+    assert daily["purposes"] == member["purposes"] == []
 
 
 def test_reviewed_residents_are_compared_when_creating_and_when_adding(db):

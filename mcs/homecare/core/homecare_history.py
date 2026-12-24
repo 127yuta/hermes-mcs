@@ -61,6 +61,11 @@ KIND_LABELS = {
     "pharmacy.prescription.confirm-periods": "服用期間の確定",
     "pharmacy.care-review.record": "介護保険の申請状況・証の確認",
     "pharmacy.visit-tasks.save": "訪問時の用件・集金状況の変更",
+    "audio_consent.record": "録音の同意の記録",
+    "audio.start": "録音の開始", "audio.stop": "録音の終了", "audio.refuse": "この訪問の録音を断る記録",
+    "audio.delete": "録音の削除",
+    "transcription.state": "訪問会話の文字起こし",
+    "pharmacy.chart-copy.mark": "薬歴へ写した印の記録", "pharmacy.chart-copy.reverse": "薬歴へ写した印の打ち消し",
 }
 BATCH_KIND_LABELS = {
     "core.series": "繰り返しの生成", "core.facility_visit": "施設訪問", "core.absence": "不在のまとめての取り消し",
@@ -84,6 +89,7 @@ _KIND_NOUNS = {
     # The prescription series of #1084 (the adopted drugs and usage presets come with later groups).
     "pharmacy.prescription": "処方", "pharmacy.adopted-drug": "採用薬", "pharmacy.usage-preset": "用法の候補",
     "pharmacy.drug-link": "同じ薬の結び",
+    "pharmacy.read-mapping": "読み取りの用法の対応",
 }
 _KIND_VERBS = {
     "create": "登録", "update": "変更", "end": "終了", "start": "開始", "confirm": "確定", "revise": "改訂",

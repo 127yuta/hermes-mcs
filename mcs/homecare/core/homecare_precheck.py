@@ -63,9 +63,10 @@ _SENTENCE = re.compile(r"[^。！？!?\r\n]+")
 _DOSE_UNIT = r"ミリグラム|㎎|mg|mcg|μg|g|ml|%|錠|包|枚|カプセル"
 _AMOUNT_UNIT = rf"{_DOSE_UNIT}|回|日分|日間|日"
 _UNIT = re.compile(rf"\s*({_AMOUNT_UNIT})")
-_CHANGE = re.compile(rf"前回|→|変更|増量|減量|中止|\d(?:{_AMOUNT_UNIT})から")
-_RATIO = re.compile(r"\s*/")
-_REMAINDER = re.compile(r"残(?:薬|り)?(?:は|が|の|:)?$")
+_CHANGE = re.compile(rf"前回|→|変更|増量|減量|中止|\d(?:{_DOSE_UNIT}|回|日分)から")
+_RATIO = re.compile(r"\s*/\s*(?:dl|ml|l|kg|g)(?![a-z])")
+_DAILY = re.compile(r"\s*/\s*日")
+_REMAINDER = re.compile(r"残(?:薬|り)?(?:は|が|の|:)?(?:あと)?(?:約|およそ)?$")
 _COUNT_FORM = re.compile(rf"[\d半一二三四五六七八九十](?:{medication.MED_FORMS})$")
 _ROLE = re.compile("変更|開始|中止|処方|訪問|次回")
 _DATE = re.compile(
@@ -105,7 +106,10 @@ def _amounts(value, offset, drugs, emit):
         if (_REMAINDER.search(prefix) or prefix.endswith("/") or
                 _RATIO.match(value, match.end())):
             continue
-        if unit == "日":
+        daily = _DAILY.match(value, match.end())
+        if daily and unit not in ("日", "回"):
+            field = "daily_dose"
+        elif unit == "日":
             if match[1] == "日" or prefix.endswith("月"):
                 continue
             field = "days"
@@ -124,7 +128,7 @@ def _amounts(value, offset, drugs, emit):
         if field in ("per_dose", "daily_dose"):
             expected = [v for v in expected if (q := _quantity(v)) and q[1] in (unit, "")]
         if expected and not any(_quantity(v) in ((number, unit), (number, "")) for v in expected):
-            emit("amount", offset + start, offset + match.end(), "、".join(expected))
+            emit("amount", offset + start, offset + (daily or match).end(), "、".join(expected))
 
 
 def _drug_names(drugs):
@@ -147,7 +151,7 @@ def _medicines(raw, material, drug_index, emit):
     names, pattern = drug_index
     spans = [m.span() for m in pattern.finditer(folded)] if pattern else []
     spans.extend(m.span() for m in _NAME.finditer(folded)
-                 if m[0] != "粘着テープ" and not _COUNT_FORM.search(m[0])
+                 if not m[0].endswith(("粘着テープ", "サージカルテープ")) and not _COUNT_FORM.search(m[0])
                  and not medication.GENERIC_MEDICATION_FORM.fullmatch(m[0]))
     if material.recognise:
         spans.extend(m.span() for m in medication.written_medication_mentions(folded)
@@ -168,7 +172,7 @@ def _medicines(raw, material, drug_index, emit):
         _amounts(raw[left:right].translate(_WIDTH).lower(), left, drugs, emit)
 
 
-_WIDTH = str.maketrans("ＭＧｍｇＬｌ％／－（）", "MGmgLl%/-()")
+_WIDTH = str.maketrans("ＭＧｍｇＬｌＤｄＫｋ％／－（）", "MGmgLlDdKk%/-()")
 
 
 def _dates(raw, material, emit):

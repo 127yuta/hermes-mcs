@@ -349,12 +349,29 @@ function careHoldsCard(current) {
     });
   return card(title, [part.box], {wide: true});
 }
+function rxEntryStatsCard(current) {
+  const title = "処方入力の集計";
+  const part = pharmacyPart(title, current, () => api("hc/pharmacy/entry-stats", {actor: hc.actor}), data => {
+    if (!data.items.length) return el("p", "集計できる記録はありません。", "hc-quiet");
+    const rows = rowTable(["始め方", "件数", "時間の中央値", "打鍵数の中央値"], {label: title});
+    for (const item of data.items) {
+      const row = el("tr", null, "", el("th", item.label, "", {scope: "row"}), el("td", String(item.count)));
+      if (item.count < 5) row.append(el("td", "件数が少ないため未集計", "", {colSpan: 2}));
+      else row.append(el("td", item.seconds + "秒"), el("td", item.keys + "回"));
+      rows.body.append(row);
+    }
+    return el("div", null, "", el("p", "事業所全体の累計です。確認画面を開くまでの操作を数えます。", "hc-note"), rows.table);
+  });
+  return card(title, [part.box], {wide: true});
+}
+
 function showPharmacyOfficeScreen(options = {}) {
   const current = hcScreen(); markPatient(null);
   shell.heading("薬局の確認", "事業所全体");
   const page = el("div");
   if (hc.scope !== "all") page.append(el("p", "この画面は事業所全体の記録です。選んだ患者の範囲の外の行は「全体に切り替えて開く」から開けます。", "hc-note"));
   page.append(...overdueCard(current), holidayPrepCard(current, options), careHoldsCard(current), pharmacyReceipts(null, current), missingStartsCard(current), usageReviewCard(current));
+  if ((hc.resident ? hc.staffAdmin === true : staffCanManage()) && hc.actor && hc.officeWide) page.append(rxEntryStatsCard(current));
   hcMain(page);
 }
 hcScreens.navGroups.set("medicine", ["薬局・処方", "notes"]);

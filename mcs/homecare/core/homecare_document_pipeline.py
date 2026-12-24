@@ -58,12 +58,12 @@ class Reading:
         self._db, self._sources, self._allowed, self._now = db, sources, allowed, now
 
     def choice(self, item):
-        """人が下書きに保存した項目の値（未記入なら None）。読んだ値は束縛に残り、生成の後に人がその値を
+        """人が下書きに保存した項目の値（未記入と既定の偽・空の並びは None）。読んだ値は束縛に残り、生成の後に人がその値を
         変えると、読取りと確定の点検が selection_changed を返す（作り直すまで確定できない）。"""
         if item not in self.items:
             raise ContextError("item_not_allowed")
-        value = self._values.get(item)
-        self.choices[item] = value
+        value = documents.chosen_value(self._values.get(item))
+        self.choices[item] = documents.choice_digest(value)
         return value
 
     def pin(self, source, row_id, *, items=(), text=None):

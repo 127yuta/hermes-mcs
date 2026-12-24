@@ -443,6 +443,44 @@ function rxDrawMarks(grid, data) {
   }
 }
 
+// A shared visible-time clock keeps no reference to any editor after navigation.
+const rxVisibleTime = (() => {
+  let hiddenAt = document.hidden ? Date.now() : null, hidden = 0;
+  document.addEventListener?.("visibilitychange", () => {
+    if (document.hidden) hiddenAt ??= Date.now();
+    else if (hiddenAt !== null) {hidden += Date.now() - hiddenAt; hiddenAt = null;}
+  });
+  return () => (hiddenAt ?? Date.now()) - hidden;
+})();
+
+function rxEntryCounter(form, origin, now = rxVisibleTime) {
+  let last = null, elapsed = 0, keys = 0, mode = "", stopped = false;
+  const tick = () => {
+    if (stopped || document.hidden) return;
+    const time = now();
+    if (last !== null) elapsed += Math.min(60000, Math.max(0, time - last));
+    last = time;
+  };
+  form.addEventListener("keydown", event => {
+    if (stopped || document.hidden || event.repeat ||
+        ["Shift", "Control", "Meta", "Alt", "AltGraph", "CapsLock", "Fn", "NumLock", "ScrollLock", "Symbol"].includes(event.key)) return;
+    tick();
+    keys++;
+  }, true);
+  form.addEventListener("input", event => {if (rxByStaff(event)) tick();}, true);
+  form.addEventListener("click", tick, true);
+  return {
+    previous(fromList) {origin = fromList ? "list" : "previous"; mode = ""; tick();},
+    choose(value) {mode = value; tick();},
+    review() {
+      tick();
+      last = null;
+      return {origin, mode, seconds: Math.round(elapsed / 1000), keys};
+    },
+    stop() {stopped = true;},
+  };
+}
+
 // The prescription workspace. ``options``: copiedFrom {id, version, issued_on, patient} for a draft from a saved
 // prescription; origin {kind, label} for a draft read from elsewhere; doFrom, a source of 前回Do to start with;
 // used, the source keys and prescription IDs already saved in this sitting.
@@ -454,6 +492,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const {opened, allergies} = rxSafetyBand(form, patientId, copiedFrom?.patient);
   let current = record?.prescription_id && !copiedFrom ? record : null;
   const usedSources = new Set(options.used || []);
+  const counter = current || options.origin ? null : rxEntryCounter(form, copiedFrom ? "copy" : "blank");
   // The table reports changes while it is built; the rail listens once it exists.
   let ready = false;
   const grid = rxGrid(record, {patientId, changed: () => changed(), unmark: problems.unmark, edited: () => {edits++;},
@@ -782,6 +821,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         return;
       }
       const input = el("input", null, "", {type: "number", name: "bulk_days", min: "1", max: "999", value: original});
+      counter?.choose("days");
       grid.bulkDays = input;
       const close = () => {
         problems.unmark(input);
@@ -815,9 +855,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
     });
     grid.bulkDays = null;
     starts.replaceChildren(action("同じ内容", () => {
+      counter?.choose("same");
       if (!issued.value) {message.textContent = "処方日を入力してください。"; issued.focus(); return;}
       return submit();
-    }), daysOnly, action("変わった所を直す", () => grid.rows()[0]?.inputs.drug_name.focus()), bulk);
+    }), daysOnly, action("変わった所を直す", () => {counter?.choose("edit"); grid.rows()[0]?.inputs.drug_name.focus();}), bulk);
   };
   const doFrom = async source => {
     if (!canCopy()) return;
@@ -880,6 +921,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       for (const row of grid.rows()) if (row.more.comment.value.trim()) {row.copiedComment = true; row.refreshMarks();}
       copiedFrom = {id: previous.prescription_id, version: previous.version, issued_on: previous.issued_on, patient};
       selectedSource = latest;
+      counter?.previous(options.fromList && sameDoSource(source, options.doFrom));
       showStarts();
       showSources();
       origin.textContent = `前回 ${dayLabel(previous.issued_on)} から作成`;
@@ -1223,6 +1265,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       }
       const prepReason = el("input", null, "", {name: "prep_reason", maxLength: 200});
       controls.push(rxLabeled("調剤方法を変えた理由（任意・200字まで）", prepReason));
+      const sample = !current && counter?.review();
       choice = await reviewAction({
         title: current ? "処方の変更を確認" : "処方の登録を確認", fields: details, controls,
         accept: accept(),
@@ -1244,6 +1287,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       };
       body.expected_digest = checked.digest;
       if (choice.prepReason) body.prep_reason = choice.prepReason;
+      if (sample) body.entry_stats = sample;
       if (!current && choice?.confirm) body.confirm_periods = true;
       const key = !current && newRequestKey();
       const at = Date.now();
@@ -1318,6 +1362,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       return;
     }
     starts.replaceChildren();
+    counter?.stop();
     defaults?.remove();
     grid.saved(current);
     saved();
