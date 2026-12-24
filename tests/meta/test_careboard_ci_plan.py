@@ -1,0 +1,156 @@
+"""Check the integration candidate, cumulative main baseline and prior coverage with synthetic events."""
+import importlib.util
+from pathlib import Path
+import unittest
+from unittest.mock import Mock
+
+
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts/development/careboard_demo/ci_plan.py"
+spec = importlib.util.spec_from_file_location("ci_plan", SCRIPT)
+checks = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(checks)
+REPO = "example/board"
+BASE, HEAD, MERGE, OLD = (c * 40 for c in "abcd")
+
+
+def env(trigger="pull_request", sha=MERGE, ref="refs/pull/42/merge", attempt=1):
+    return dict(GITHUB_EVENT_NAME=trigger, GITHUB_REPOSITORY=REPO, CANDIDATE=sha,
+                GITHUB_SHA=sha, GITHUB_REF=ref, GITHUB_RUN_ID="23", GITHUB_RUN_ATTEMPT=str(attempt))
+
+
+def request(action="synchronize", *, full=False, fork=False):
+    return dict(number=42, action=action, pull_request=dict(
+        base=dict(repo=dict(full_name=REPO), sha=BASE, ref="group/integration"),
+        head=dict(repo=dict(full_name="other/board" if fork else REPO), sha=HEAD, ref="feature"),
+        number=42, merge_commit_sha=MERGE, state="open", draft=False, labels=[dict(name="full-ci")] if full else []))
+
+
+def successful(sha, trigger="push", run_id=13):
+    return dict(id=run_id, event=trigger, head_repository=dict(full_name=REPO), head_branch="main",
+                head_sha=sha, conclusion="success", path=".github/workflows/careboard-check.yml",
+                display_title=f"careboard-pr-42-{HEAD}")
+
+
+def history(*proofs, event="pull_request"):
+    def api(path):
+        if path.endswith("/jobs"):
+            steps = [dict(name="Verified PR 42 " + proof, conclusion="success") for proof in proofs]
+            return dict(jobs=[dict(steps=steps, conclusion="success")])
+        return dict(workflow_runs=[successful(HEAD, event)])
+    return api
+
+
+class CheckPlanTest(unittest.TestCase):
+    def setUp(self):
+        self.diff = Mock(return_value=["mcs/views/local_chat/ledger.js"])
+        self.empty = Mock(return_value=dict(workflow_runs=[]))
+
+    def test_pr_uses_verified_merge_and_keeps_fork_and_group_coverage(self):
+        for fork in (False, True):
+            with self.subTest(fork=fork):
+                for path, level in (("README.md", "skip"), ("mcs/core/update.sql", "smoke"),
+                                    ("mcs/views/local_chat/visit_route.js", "map"),
+                                    ("scripts/development/careboard_demo/build.py", "generator")):
+                    self.diff.return_value = [path]
+                    result = checks.plan(request(fork=fork), env(), api=self.empty, diff=self.diff)
+                    self.assertEqual(result["level"], level)
+                    self.diff.assert_called_with(checks.REPO, MERGE, base=BASE, head=HEAD)
+
+    def test_changed_or_missing_pr_identity_never_falls_back_to_main(self):
+        for key in ("head", "base"):
+            event = request()
+            event["pull_request"][key]["sha"] = None
+            with self.assertRaises(ValueError):
+                checks.plan(event, env(), api=self.empty, diff=self.diff)
+        with self.assertRaises(ValueError):
+            checks.plan(request(), dict(env(), GITHUB_SHA=HEAD), api=self.empty, diff=self.diff)
+        self.diff.assert_not_called()
+
+    def test_ready_and_labeled_require_success_of_same_merge_and_sufficient_coverage(self):
+        def level(proof, *, full=False, attempt=1, trigger="pull_request"):
+            event = request("labeled" if full else "ready_for_review", full=full)
+            return checks.plan(event, env(attempt=attempt), api=history(proof, event=trigger), diff=self.diff)["level"]
+        self.assertEqual(level(MERGE + " smoke"), "skip")
+        self.assertEqual(level(MERGE + " map", trigger="workflow_dispatch"), "skip")
+        self.assertEqual(level(OLD + " generator"), "smoke")
+        self.assertEqual(level(MERGE + " map", full=True), "generator")
+        self.assertEqual(level(MERGE + " generator", full=True), "skip")
+        self.assertEqual(level(MERGE + " generator", attempt=2), "smoke")
+        self.assertEqual(level(MERGE + " skip"), "smoke")
+
+    def test_a_skip_is_not_proof_and_does_not_hide_an_earlier_success(self):
+        def api(path):
+            if path.endswith("/14/jobs"):
+                return dict(jobs=[dict(steps=[], conclusion="success")])
+            if path.endswith("/13/jobs"):
+                return history(MERGE + " generator")(path)
+            return dict(workflow_runs=[successful(HEAD, "pull_request", n) for n in (23, 14, 13)])
+        result = checks.plan(request(), env(), api=api, diff=self.diff)
+        self.assertEqual(result["level"], "skip")
+        self.assertIn("already passed", result["reason"])
+
+    def test_main_push_is_cumulative_even_when_middle_push_was_superseded(self):
+        # The event says B..C. The last successful checkout was A, so B's generator edit is in scope.
+        api = Mock(return_value=dict(workflow_runs=[
+            successful(MERGE, run_id=23), dict(successful(HEAD), conclusion="cancelled"),
+            dict(successful(HEAD), head_branch="feature"), dict(successful(HEAD), head_repository=dict(full_name="fork/x")),
+            successful(BASE)]))
+        event = dict(before=HEAD, after=MERGE)
+        self.diff.return_value = ["scripts/development/careboard_demo/worker.js", "docs/manual.md"]
+        result = checks.plan(event, env("push", MERGE, "refs/heads/main"), api=api, diff=self.diff)
+        self.diff.assert_called_once_with(checks.REPO, MERGE, base=BASE, head=None)
+        self.assertEqual(result["level"], "generator")
+        self.assertEqual(result["base"], BASE)
+
+    def test_missing_main_history_runs_both_variants_and_unrelated_triggers_fail(self):
+        self.diff.return_value = None
+        api = Mock(side_effect=checks.GitHubError("not available"))
+        result = checks.plan({}, env("push", MERGE, "refs/heads/main"), api=api, diff=self.diff)
+        self.assertEqual((result["base"], result["level"]), (None, "generator"))
+        for trigger in ("push", "pull_request_target", "release"):
+            with self.assertRaises(ValueError):
+                checks.plan({}, env(trigger), api=self.empty, diff=self.diff)
+
+    def test_main_check_dispatch_requires_matching_origin_and_never_uses_success_on_another_sha(self):
+        upstream = successful(MERGE, "workflow_dispatch")
+        runs = Mock(return_value=dict(workflow_runs=[successful(BASE)]))
+        args = dict(api=runs, diff=self.diff)
+        result = checks.plan(dict(workflow_run=upstream), env("workflow_run"), **args)
+        self.assertEqual((result["candidate"], result["base"]), (MERGE, BASE))
+        for change in (dict(event="push"), dict(head_branch="feature"), dict(head_sha=OLD),
+                       dict(head_repository=dict(full_name="fork/board"))):
+            with self.assertRaises(ValueError):
+                checks.plan(dict(workflow_run=dict(upstream, **change)), env("workflow_run"), **args)
+
+    def test_scheduled_and_manual_runs_are_full_without_history(self):
+        self.diff.return_value = []
+        for trigger in ("schedule", "workflow_dispatch"):
+            result = checks.plan({}, env(trigger, attempt=2), api=self.empty, diff=self.diff)
+            self.assertEqual((result["level"], result["reruns"]), ("generator", 1))
+        self.empty.assert_not_called()
+
+    def test_sync_dispatch_checks_merge_of_the_exact_source_branch(self):
+        event, context = dict(inputs=dict(pr_number="42")), env("workflow_dispatch", HEAD, "refs/heads/feature")
+        pr = request()["pull_request"]
+
+        def run(data):
+            def api(path):
+                if path == "repos/example/board/pulls/42":
+                    return data
+                return dict(workflow_runs=[])
+            return checks.plan(event, context, api=api, diff=self.diff)
+
+        self.assertEqual(run(pr)["candidate"], MERGE)
+        self.diff.assert_called_once_with(checks.REPO, MERGE, base=BASE, head=HEAD)
+        for row in (dict(pr, state="closed"), dict(pr, number=12), dict(pr, merge_commit_sha=None),
+                    request(fork=True)["pull_request"], dict(pr, head=dict(pr["head"], sha=OLD)),
+                    dict(pr, head=dict(pr["head"], ref="another"))):
+            with self.assertRaises(ValueError):
+                run(row)
+        event["inputs"]["pr_number"] = "42/commits"
+        with self.assertRaises(ValueError):
+            run(pr)
+
+
+if __name__ == "__main__":
+    unittest.main()
