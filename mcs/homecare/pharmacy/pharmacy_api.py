@@ -44,12 +44,16 @@ import pharmacy_holiday_prep
 import pharmacy_plan_document as plan_document
 import pharmacy_previsit as previsit
 import pharmacy_visit_choices
+import pharmacy_memo_draft
 import pharmacy_records_reports as records_reports
 import pharmacy_requirements as requirements
 import pharmacy_visit_marks
 import pharmacy_visit_candidates
 import pharmacy_visit_report as visit_report
 import pharmacy_visit_tasks as visit_tasks
+
+
+INFERENCES = {pharmacy_memo_draft.CODE: pharmacy_memo_draft.PURPOSE}
 
 
 def visit_prescription_exists(db, patient_id, prescription_id):
@@ -995,6 +999,10 @@ def _write_building_confirm(db, body, op, ctx):
 
 def _save_visit_record(db, body, actor, write, *args, **kwargs):
     with transaction(db):
+        if "inference_request" in body:
+            if write is records_reports.correct_tx:
+                raise InvalidFields(["inference_request"])
+            kwargs["inference_request"] = body["inference_request"]
         record = write(db, *args, body.get("values"), actor=actor,
                        expected_visit_version=body.get("expected_visit_version"), **kwargs)
         if "choices" in body:

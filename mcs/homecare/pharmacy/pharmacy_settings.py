@@ -5,6 +5,11 @@ SETTINGS = {
         "label": "訪問会話の下書きを作る", "type": "bool", "default": False, "clinical": True,
         "security_sensitive": True, "resident_required": True, "admin_only": True, "implemented": False,
     },
+    "pharmacy.visit_memo.enabled": {
+        "label": "訪問メモの振り分け", "type": "bool", "default": False, "clinical": True,
+        "description": "承認済みの評価と合格基準がそろうと、保存した訪問メモから文を選べます。",
+        "security_sensitive": True, "resident_required": True, "admin_only": True, "implemented": True,
+    },
     "pharmacy.spacing.six_days_for_all": {
         "label": "全員に「6日以上あける」規則を当てる", "type": "bool", "default": False, "clinical": True,
         "security_sensitive": False, "resident_required": False, "admin_only": True,

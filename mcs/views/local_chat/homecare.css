@@ -4007,3 +4007,8 @@ button.is-loading > .icon { display: none; }
   .dt-print .dt-print-head { margin-bottom: 4px; }
   .dt-print .dt-legend { display: grid; grid-template-columns: repeat(4, auto 1fr); gap: 0 2mm; font-size: 7pt; }
 }
+
+.note-memo-draft, .note-memo-options, .note-memo-item { display: grid; gap: 8px; min-width: 0; }
+.note-memo-item { border-top: 1px solid var(--line); padding-block: 12px; }
+.note-memo-draft :is(button, summary) { min-height: 44px; max-width: 100%; overflow-wrap: anywhere; }
+.note-memo-draft p:empty { display: none; }

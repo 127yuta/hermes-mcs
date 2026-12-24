@@ -4928,6 +4928,7 @@
     "recordOverview",
     "recordVisitLabel",
     "recordVisitTimes",
+    "visitMemoDraft",
     "visitRecordForm"
    ],
    "needs": {
@@ -4935,6 +4936,7 @@
      "el",
      "fail",
      "kv",
+     "pollUntil",
      "postTime",
      "readProblem",
      "reviewField"

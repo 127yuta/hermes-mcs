@@ -12,8 +12,7 @@ from mcs_util import payload_hash
 
 CODE = "sample.sort"
 PURPOSE = contract.Purpose("合成", "sample.enabled", {"number": int}, int, dict, "番号を返す",
-                           {"type": "object"}, 50, 100, 1, lambda data, answer: answer,
-                           cloud_fields=("number",))
+                           {"type": "object"}, 50, 100, 1, lambda data, answer: answer)
 
 
 def module(purpose=PURPOSE, code=CODE, default=False):
@@ -25,12 +24,12 @@ def test_registry():
     assert Registry([], bundled=[module()]).inferences == {}
     for bad in (module(code="other.sort"), module(code="sample../sort"), module(default=True),
                 module(replace(PURPOSE, setting="sample.absent")), module(replace(PURPOSE, max_tokens=1400)),
-                module(replace(PURPOSE, max_chars=16384)), module(replace(PURPOSE, accept=None))):
+                module(replace(PURPOSE, max_chars=4001)), module(replace(PURPOSE, accept=None))):
         with pytest.raises(ValueError):
             Registry([], bundled=[bad])
 
 
-def test_only_declared_scalars_and_verified_origins():
+def test_only_declared_scalars():
     private = dict(name="合成 花子", address="合成町", phone="合成", keyperson_phone="合成",
                    contact_phone="合成", contact_note="合成", access_note="合成", keyperson_note="合成")
     row = dict(private, number=1, body="合成の全文", nested={"number": 1})
@@ -40,14 +39,8 @@ def test_only_declared_scalars_and_verified_origins():
             contract.project(PURPOSE, bad)
     p = replace(PURPOSE, fields={"number": int, **dict.fromkeys(private, str)})
     assert contract.project(p, row)["phone"] == "合成"
-    for origin in ("manual", "qr"):
-        assert contract.project(p, row, destination="cloud", origin=origin) == {"number": 1}
-    for origin in ("nsips", "import", "copy", None):
-        with pytest.raises(ValueError):
-            contract.project(p, row, destination="cloud", origin=origin)
-    for key in private.keys() - {"name"}:
-        with pytest.raises(ValueError):
-            Registry([module(replace(p, cloud_fields=(key,)))])
+    with pytest.raises(TypeError):
+        contract.project(p, row, destination="cloud")
 
 
 def test_readiness(tmp_path, monkeypatch):
@@ -99,3 +92,9 @@ def test_readiness(tmp_path, monkeypatch):
         install({**record, **change})
         assert state() == expected
     db.close()
+
+
+def test_closed_ledger(tmp_path):
+    db = sqlite3.connect(":memory:")
+    db.close()
+    assert contract.readiness(db, Registry([module()]), CODE, {}, root=tmp_path) == "unavailable"

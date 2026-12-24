@@ -114,6 +114,21 @@ def _outline(text):
     return "".join(out) + text[last:]
 
 
+def sentence_spans(text):
+    """Yield original codepoint ranges, preserving punctuation and CRLF offsets."""
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        outline = _outline(_canonical(line))
+        start = 0
+        for match in _SENTENCE.finditer(outline):
+            end = match.end()
+            yield offset + start, offset + end
+            start = end
+        if line[start:].strip():
+            yield offset + start, offset + len(outline)
+        offset += len(line)
+
+
 def _open_at(outline):
     """記号で終わらない最初の行の終わり。無ければ末尾。"""
     found = _OPEN_LINE.search(outline)
