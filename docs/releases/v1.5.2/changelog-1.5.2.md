@@ -19,6 +19,8 @@
 
 北九州市の5区にまたがる10か所を回る仮のルートです。9時に出発し、5件目を終えて11時40分に薬局へ戻ります。12時から1時間の昼休憩を取り、13時に再出発します。各訪問に15分、予備に5分ずつ取ると、実際の道路での走行距離は53.0km、帰着は15時37分の見込みです。
 
+昼をまたぐときは、まず12時から薬局で1時間休む案を探します。正午に戻れないときは、薬局で休む時刻をずらすか、直前の訪問先付近で休むかを事業所ごとに選べます。1時間の休憩を入れると連絡済みの訪問が外れる場合は、その訪問を時刻表に残し、休憩を確保できないことを地図と一覧に表示します。休憩時刻やほかの予定を調整して再計算するまで、訪問予定には反映できません。
+
 出発地と訪問先には公共施設の公開住所だけを使いました。患者の住所は使っていません。訪問先A〜J、担当者、IDと予定は架空です。
 
 地図は [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright/ja)（ODbL 1.0）。[Geofabrikの九州版](https://download.geofabrik.de/asia/japan/kyushu.html)（2026年12月22日配布）を使いました。訪問先の位置は、北九州市の[公開データ（2026年5月1日時点）](https://data.bodik.jp/dataset/401005_hinanbasyo/resource/6f74fc5e-b986-460c-ac21-82889dc2450d)（CC BY）から10地点を選んで使いました。
@@ -743,6 +745,13 @@
 - 台帳のコピーごとに覚えているファイルの一覧（.files）は、更新後に一度だけ作り直す。読み取れないコピーがある回は、これまでどおり何も消さない。
 - ローカルのモデルが修復した投稿の証明の範囲（#1332）と、介護保険の例外の患者・職種共通の集計を月曜始まりで数えること（#1342）を、決定として仕様書に書いた。動作は変わらない。
 - 根拠: #1431、#1332、#1342、mcs/core/local_backup.py
+
+#### 昼休憩が取れない日の連絡済みの訪問を時刻表に残し、予定への反映を停止
+
+- 訪問ルートの自動提案と「地図・訪問順の試算」が対象です。薬局へ戻る設定と、戻れないときの事業所ごとの選択、手入力した休憩の優先は変わりません。
+- 休憩を取れる案では、連絡済みの訪問を多く残せる案を優先します。時刻未定や未連絡の訪問を増やすために休憩を外すことはありません。
+- 地図の下の「時刻表を確認」から「休憩時刻を調整」を押すと、開始時刻の入力欄に移ります。同じ訪問先に複数の予定がある場合は、件数と訪問先の数を分けて表示します。
+- 根拠: mcs/homecare/core/homecare_local_route.py、mcs/homecare/core/homecare_route_suggestions.py、mcs/views/local_chat/visit_route.js、mcs/views/local_chat/pharmacy_routes.js、mcs/views/local_chat/visit_map.js、tests/homecare/test_homecare_route_suggestions.py、tests/views/local_chat_dom/suites/route_planning.js、docs/guides/LOCAL_CHAT.md
 
 #### 閲覧記録と出力記録を点検したことを残せるようにする
 
@@ -1486,6 +1495,14 @@
 - クラウドの利用記録が見つからない場合や重複する場合も、その投稿の切り替えを保留します。ほかの投稿は引き続き処理できます。
 - 今のモデルで使えない旧モデルの分割結果は、作成元の記録に矛盾がなければ従来どおり引き継がずに処理を始められます。履歴は1件ずつ読みます。
 - 根拠: mcs/semantic/semantic_job_processor.py、mcs/semantic/semantic_chunk_cache.py、tests/semantic/test_local_model_change_drain.py、tests/semantic/test_semantic_history_memory.py、docs/specs/semantic-facts-v2-rollout.md
+
+#### 昼休憩のために時刻の決まった訪問がルートから外れる不具合を修正
+
+- 訪問ルートの自動提案と「地図・訪問順の試算」が対象です。帰着後の昼休憩は、勤務時間内に1時間休める場合に限ります。
+- 時刻未定の訪問を足すために休憩を帰着後へ遅らせることはありません。
+- 「直前の訪問先付近で休憩する」を選んだ場合や休憩時刻を手入力した場合は、帰着後にずらしません。
+- 各案で試算から外れた訪問の予約枠を戻し、訪問順を組み直します。連絡済みの訪問をより多く残せる案を優先し、同じ件数なら時刻の決まった訪問が多い案を選びます。
+- 根拠: mcs/homecare/core/homecare_local_route.py、docs/guides/LOCAL_CHAT.md、tests/homecare/test_homecare_route_suggestions.py
 
 #### 移動時間を手入力したときも、訪問を組めない理由を表示
 
