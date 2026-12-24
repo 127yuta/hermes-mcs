@@ -1377,7 +1377,7 @@ function reportMaterials(overrides = {}) {
 async function withReportMaker(test) {
   const saved = {api: sandbox.api, hcPost: sandbox.hcPost, setScreen: sandbox.setScreen, showHcPatient: sandbox.showHcPatient,
     reviewAction: sandbox.reviewAction};
-  const before = run("({patient: hc.patient, actor: hc.actor, meta: hc.meta, staff: hc.staff})");
+  const before = run("({patient: hc.patient, actor: hc.actor, scope: hc.scope, meta: hc.meta, staff: hc.staff})");
   const h = {records: [{record_id: 70, patient_id: 3, visit_id: 40, status: "confirmed", visit_date: "2026-06-10", start_time: "10:00"},
     {record_id: 71, patient_id: 3, visit_id: 41, status: "draft", visit_date: "2026-06-17", start_time: null},
     {record_id: 72, patient_id: 4, visit_id: 42, status: "confirmed", visit_date: "2026-06-10", start_time: null}],
@@ -1410,15 +1410,15 @@ async function withReportMaker(test) {
   sandbox.reviewAction = async review => {h.reviews.push(review); return h.review(review);};
   sandbox.setScreen = (...args) => h.screens.push(["screen", ...args]);
   sandbox.showHcPatient = (...args) => h.screens.push(["patient", ...args]);
-  run("hc.patient = 3; hc.actor = 1");
+  run("hc.patient = 3; hc.actor = 1; hc.scope = 'all'");
   run(`hc.staff = [{staff_id: 1, active: true, qualifications: ["pharmacy.pharmacist"]}, {staff_id: 2, active: true, qualifications: []}]`);
-  run(`hc.meta = Object.assign({}, hc.meta, {visit_kinds: {pharmacy_home: "合成の訪問"}, drafters: {"${KIND}": "合成の記録書"}})`);
+  run(`hc.meta = Object.assign({}, hc.meta, {write_level: "clinical_confirm", visit_kinds: {pharmacy_home: "合成の訪問"}, drafters: {"${KIND}": "合成の記録書"}})`);
   try {
     await test(h);
   } finally {
     Object.assign(sandbox, saved);
     sandbox.savedState = before;
-    run("hc.patient = savedState.patient; hc.actor = savedState.actor; hc.meta = savedState.meta; hc.staff = savedState.staff; changedEditors.clear(); syncUnloadGuard()");
+    run("hc.patient = savedState.patient; hc.actor = savedState.actor; hc.scope = savedState.scope; hc.meta = savedState.meta; hc.staff = savedState.staff; changedEditors.clear(); syncUnloadGuard()");
   }
 }
 const maker = async (h, visitId = 40) => {
@@ -1751,6 +1751,82 @@ const reportSet = async (changed = () => {}) => {
   return box;
 };
 
+async function checkVisitReportSetWaitsForEditor() {
+  await withReportMaker(async h => {
+    h.status = [setRow()];
+    const box = run("visitReportResults")(3, madeAnswer({record_id: 70}).record.results,
+      h.materials.recipients, () => {}, h.materials.visit, () => {}).node;
+    document.body.append(box);
+    button(box, "書面を開く").onclick();
+    await settle();
+    const input = named(box, "observed");
+    input.value = "合成の書きかけ";
+    input.dispatchEvent({type: "input", bubbles: true});
+    await button(box, "1通をまとめて確定").onclick();
+    assert.match(content(box), /主治医　合成 診療所の書面に未保存の入力があります/);
+    assert.equal(h.reviews.length, 0);
+    let finish;
+    h.write = () => new Promise(resolve => {finish = resolve;});
+    const saving = button(box, "変更を保存").onclick();
+    await button(box, "1通をまとめて確定").onclick();
+    assert.deepEqual(h.posts.map(([op]) => op), ["document.save"]);
+    assert.equal(h.reviews.length, 0);
+    finish({record: synthetic({document_id: 16, version: 3})});
+    await saving;
+    await settle();
+    box.remove();
+  });
+}
+
+async function checkVisitReportSetLatestHeadingAndNotes() {
+  await withReportMaker(async h => {
+    h.status = [setRow()];
+    const box = await reportSet();
+    const confirm = button(box, "1通をまとめて確定");
+    h.drafts[16] = {digest: "合成の変更後の照合値", header: {patient: {name: "合成 変更後"}, recipient: null}};
+    await box.refresh();
+    assert.equal(button(box, "1通をまとめて確定"), confirm);
+    const base = sandbox.api;
+    sandbox.api = async (path, params) => path === "hc/document-review" ?
+      {digest: "a".repeat(64), issues: [], notices: ["合成の照合の注意"], unread_dates: 2} : base(path, params);
+    h.write = (op, body) => ({record: {document_id: body.id, status: "confirmed"}});
+    await confirm.onclick();
+    assert.equal(h.posts[0][1].expected_digest, h.drafts[16].digest);
+    const [notes, paper] = h.reviews[0].controls;
+    assert.match(content(notes), /合成の照合の注意[\s\S]*読み取れなかった日付が2件/);
+    assert.match(content(paper), /合成 変更後/);
+    box.remove();
+  });
+}
+
+async function checkVisitReportSetPermissions() {
+  await withReportMaker(async h => {
+    h.status = [setRow()];
+    const box = await reportSet();
+    const make = await maker(h);
+    const form = reportForm(make);
+    assert.ok(box.classList.contains("actor-restricted"));
+    assert.ok(button(box, "1通をまとめて確定"));
+    run("hc.actor = 2");
+    await box.refreshActor();
+    form.refreshActor();
+    assert.equal(named(form, "key_message").readOnly, true);
+    assert.equal(button(box, "1通をまとめて確定"), null);
+    assert.match(content(box), /確定は薬剤師/);
+    run('hc.actor = 1; hc.meta.write_level = "clinical_draft"');
+    await box.refreshActor();
+    assert.equal(button(box, "1通をまとめて確定"), null);
+    assert.match(content(box), /この起動方法では確定できません/);
+    run('hc.meta.write_level = "nonclinical_write"');
+    const limited = await maker(h);
+    assert.equal(button(limited, "下書きを作る"), null);
+    assert.match(content(limited), /この起動方法では下書きを作れません/);
+    limited.remove();
+    make.remove();
+    box.remove();
+  });
+}
+
 // Each recipient's stage, version and stop reasons in one row; one review shows both papers and one press confirms
 // them in order. A refusal keeps the confirmed one and names its reason; a lost answer stops the rest and asks for a
 // re-read; a clerk is told that a pharmacist confirms.
@@ -1920,6 +1996,9 @@ module.exports = [
   whenPharmacy(each(checkVisitReportMakerRereadsAndAsksBeforeLeaving)),
   whenPharmacy(each(checkVisitReportExcludedPrescriptionsAreChosen)),
   whenPharmacy(each(checkVisitReportLinkedContextAndRetarget)),
+  whenPharmacy(each(checkVisitReportSetWaitsForEditor)),
+  whenPharmacy(each(checkVisitReportSetLatestHeadingAndNotes)),
+  whenPharmacy(each(checkVisitReportSetPermissions)),
   whenPharmacy(each(checkVisitReportSetConfirmsInOrder)),
   whenPharmacy(each(checkVisitReportSetFollowsOneDocument)),
   whenPharmacy(each(checkVisitReportSetRecordsEachProvision)),

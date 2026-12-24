@@ -201,6 +201,7 @@ function visitReportResults(patientId, results, recipients, done, visit, retry) 
     const opener = el("button", "書面を開く", "text-button", {type: "button", "aria-expanded": "false",
       "aria-label": `${name}の書面を開く`});
     const holder = el("div", null, "visit-report-paper");
+    holder.dataset.editingDocument = String(result.document_id);
     opener.onclick = () => {
       if (!holder.firstChild) {
         holder.append(documentEditor(result.document_id, {patientId, onChanged: set.follow}));
@@ -258,11 +259,17 @@ function visitReportForm(patientId, materials, {reread, done, kept = ""}) {
 
   const keyId = `visit-report-key-${++recordControlId}`;
   const key = el("textarea", null, "", {id: keyId, name: "key_message", rows: 4, maxLength: 1000});
-  const writer = rxProfession();
-  key.readOnly = !writer;
+  const writerNote = el("small", "薬剤師が書く欄です。空のままでも下書きは作れます。", "hc-quiet");
+  const canDraft = ["clinical_draft", "clinical_confirm"].includes(hc.meta.write_level);
+  form.classList.add("actor-restricted");
+  form.refreshActor = () => {
+    key.readOnly = !canDraft || !rxProfession();
+    writerNote.hidden = !canDraft || rxProfession();
+  };
+  form.refreshActor();
   form.append(el("div", null, "hc-field visit-report-key", el("label", "一番伝えたいこと（任意）", "", {htmlFor: keyId}), key,
     el("small", "ここに書いた文は、選んだ宛先の新しい下書きすべての先頭に入ります。後から宛先ごとに直せます。", "hc-quiet"),
-    ...(writer ? [] : [el("small", "薬剤師が書く欄です。空のままでも下書きは作れます。", "hc-quiet")])));
+    writerNote));
 
   const recipients = (materials.recipients || []).map(visitReportRecipient);
   const set = el("fieldset", null, "hc-group visit-report-recipients", el("legend", "宛先"));
@@ -282,7 +289,8 @@ function visitReportForm(patientId, materials, {reread, done, kept = ""}) {
 
   const make = el("button", "下書きを作る", "button button-primary", {type: "submit"});
   const result = el("div", null, "visit-report-outcome");
-  if (!blockers.length && recipients.length) form.append(make);
+  if (!canDraft) form.append(el("p", "この起動方法では下書きを作れません。サインインしてから作ってください。", "hc-quiet"));
+  else if (!blockers.length && recipients.length) form.append(make);
   form.append(status);
   const reset = guardForm(form, "報告書の作成");
   // Text kept across a re-read was never sent: it starts as unsaved input, so leaving still asks first.
@@ -290,13 +298,13 @@ function visitReportForm(patientId, materials, {reread, done, kept = ""}) {
   let busy = false;
   form.onsubmit = async event => {
     event.preventDefault();
-    if (busy) return;
+    if (busy || !canDraft) return;
     const chosen = recipients.filter(row => row.box.checked);
     const issues = chosen.length ? chosen.filter(row => row.seen && !row.seen.checked)
       .map(row => ({input: row.seen, text: "旧い様式の報告を確かめてから、印を付けてください。"})) :
       [{input: recipients[0].box, text: "宛先を1つ以上選んでください。"}];
     if (problems.show(issues)) return;
-    const text = writer ? key.value : "";
+    const text = rxProfession() ? key.value : "";
     const body = {record_id: materials.record.record_id, expected_record_version: materials.record.version,
       expected_visit_version: visit.version, key_message: text,
       recipients: chosen.map(({entry}) => ({organization_id: entry.organization_id, contact_id: entry.contact_id ?? null,
@@ -486,8 +494,9 @@ function visitReportSetReasons(row, record) {
 }
 
 // What the shared check found in a draft, shown before its paper: one press for several papers must not pass it unseen.
-const visitReportSetIssues = (record, check) => check.issues.length ? [el("section", null, "document-checks",
-  {"aria-label": `${visitReportRunName(record)}の確かめる所`}, el("h5", `${visitReportRunName(record)}：確かめる所 ${check.issues.length}件`),
+const visitReportSetIssues = (record, check) => check.issues.length || check.notices.length || check.unread_dates ? [el("section", null, "document-checks",
+  {"aria-label": `${visitReportRunName(record)}の確かめる所`}, el("h5", `${visitReportRunName(record)}：` +
+    (check.issues.length ? `確かめる所 ${check.issues.length}件` : "照合の注意")),
   ...documentReview.details(record, check))] : [];
 
 function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
@@ -499,7 +508,9 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
   box.append(status, list, tools, message);
   const owner = {generation: 0}, reads = sectionRuntime(owner, "generation");
   const valid = () => box.isConnected && hc.patient === patientId;
-  let busy = false, drawn = "";
+  let busy = false, drawn = "", ready = [];
+  box.classList.add("actor-restricted");
+  box.refreshActor = refresh;
 
   async function refresh() {
     const {current} = reads.begin(valid);
@@ -545,18 +556,24 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
         ...reasons.map(text => el("p", text, "hc-caution")));
     }));
     // The tools are drawn again only when a document moved: the focus and a provision being typed stay otherwise.
-    const state = JSON.stringify([hc.actor, current.map(row => [row.document_id, row.status, row.version, row.confirmed_version,
+    const open = current.filter(row => row.status !== "confirmed");
+    ready = open.filter(row => !visitReportSetReasons(row, drafts.get(row.document_id)).length)
+      .map(row => ({row, record: drafts.get(row.document_id)}));
+    const state = JSON.stringify([hc.actor, hc.meta.write_level, current.map(row => [row.document_id, row.status, row.version, row.confirmed_version,
       row.provided_on, visitReportSetReasons(row, drafts.get(row.document_id))])]);
     if (state === drawn) return;
     drawn = state;
     tools.replaceChildren();
-    const open = current.filter(row => row.status !== "confirmed");
-    const ready = open.filter(row => !visitReportSetReasons(row, drafts.get(row.document_id)).length);
+    if (hc.meta.write_level === "read_only") {
+      tools.append(el("p", "この起動方法では閲覧だけができます。", "hc-quiet"));
+      return;
+    }
     if (open.length) {
       if (!rxProfession()) tools.append(el("p", "確定は薬剤師が行います。", "hc-quiet"));
+      else if (hc.meta.write_level !== "clinical_confirm") tools.append(el("p", "この起動方法では確定できません。サインインしてから確定してください。", "hc-quiet"));
       else if (ready.length) {
         const confirm = el("button", `${ready.length}通をまとめて確定`, "button button-primary", {type: "button"});
-        confirm.onclick = () => confirmAll(ready.map(row => drafts.get(row.document_id)), confirm).catch(fail);
+        confirm.onclick = () => confirmAll(ready, confirm).catch(fail);
         tools.append(confirm);
       }
       if (ready.length < open.length) tools.append(el("p", "止まっている文書は、1件ずつ開いて直してください。", "hc-quiet"));
@@ -569,8 +586,18 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
 
   // One review shows every paper one after another; the pharmacist's one press confirms them in order.
   async function confirmAll(targets, trigger) {
-    if (busy || !valid()) return;
+    if (busy || !valid() || !trigger.isConnected || !rxProfession() || hc.meta.write_level !== "clinical_confirm") return;
     if (!hc.actor) {message.textContent = HC_ERRORS.actor_required; focusOperator(); return;}
+    // The editor keeps its dirty guard until the save succeeds, including while it waits for the answer.
+    const editing = () => {
+      const held = targets.find(({row}) => [...document.body.querySelectorAll(`[data-editing-document="${row.document_id}"]`)]
+        .some(holder => hasEditors(holder.querySelector(".document-form"))));
+      if (!held) return false;
+      message.textContent = `${visitReportSetName(held.row)}の書面に未保存の入力があります。保存してからもう一度押してください。`;
+      message.focus();
+      return true;
+    };
+    if (editing()) return;
     busy = true;
     const actor = hc.actor;
     const here = () => valid() && actor === hc.actor;
@@ -578,14 +605,15 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
       message.textContent = "最新の文書を確認しています…";
       let fresh;
       try {
-        fresh = await Promise.all(targets.map(target => api("hc/document", {id: target.document_id}).then(data => data?.record)));
+        fresh = await Promise.all(targets.map(({row}) => api("hc/document", {id: row.document_id}).then(data => data?.record)));
       } catch {
         if (here()) message.textContent = "最新の文書を確認できませんでした。確定していません。";
         return;
       }
       if (!here()) return;
-      if (fresh.some((record, index) => record?.document_id !== targets[index].document_id ||
-          record.version !== targets[index].version || record.digest !== targets[index].digest)) {
+      if (fresh.some((record, index) => record?.document_id !== targets[index].row.document_id || record.patient_id !== patientId ||
+          record.version !== targets[index].record.version || record.digest !== targets[index].record.digest ||
+          record.status !== targets[index].record.status || visitReportSetReasons(targets[index].row, record).length)) {
         message.textContent = "表示の後に文書が変わりました。読み直しました。確かめてからもう一度押してください。";
         await refresh();
         return;
@@ -597,7 +625,7 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
         if (here()) message.textContent = "下書きの照合結果を読み込めませんでした。確定していません。";
         return;
       }
-      if (!here()) return;
+      if (!here() || editing()) return;
       message.textContent = "";
       const choice = await reviewAction({title: `${fresh.length}通をこの内容で確定しますか`, owner: box,
         fields: fresh.map((record, index) => [visitReportRunName(record), [documentPaperTitle(record), `文書 ${record.document_id}`,
@@ -607,6 +635,7 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
         description: "宛先ごとに順に確定します。途中で断られた文書があっても、確定できた文書はそのままです。確定した版は変えられません。直すときは「訂正する」で次の版を作ります。",
         accept: `${fresh.length}通を確定する`});
       if (!choice || !here()) {if (here()) trigger.focus(); return;}
+      if (editing()) return;
       const outcome = await visitReportRun(fresh, record => ["document.confirm",
         {id: record.document_id, expected_version: record.version, expected_digest: record.digest},
         data => data?.record?.document_id === record.document_id && data.record.status === "confirmed"],
