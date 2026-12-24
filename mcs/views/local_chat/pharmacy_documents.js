@@ -4,6 +4,7 @@
 // 「報告を作る」 and the new entry never show together.
 // A cited visit record or prescription opens that very row in the patient's register, as a search hit does.
 documentKinds["pharmacy.visit_report"] = {
+  suggestion: {purpose: "pharmacy.report_shorten", qualification: "pharmacy.pharmacist"},
   evidence: {"pharmacy.visit_day": {label: "訪問"},
     "pharmacy.visit_record": {label: "訪問記録", open: (row, record) =>
       openRegisterSearchHit({source: "records", patient_id: record.patient_id, record_id: row}, "records")},

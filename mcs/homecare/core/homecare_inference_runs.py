@@ -182,13 +182,16 @@ class Runs:
                 return {"state": "busy"}
             purpose = self.registry.inferences[code]
 
+            cloud = contract.uses_cloud(db, self.registry, code)
+
             def record(session):
                 nonlocal request
                 if _limit(db, code):
                     raise pipeline.CandidateUnavailable
                 store.audit(db, actor, "inference.request", target, None, {
                     "purpose": code, "fields": sorted(purpose.fields), "contract": purpose.digest(),
-                    "session_id": session, "worker_pid": os.getpid(), "model": payload_hash(local_llm.resolve(cfg)[1])})
+                    "session_id": session, "worker_pid": os.getpid(), "destination": "cloud" if cloud else "local",
+                    "model": payload_hash(contract.resolve(db, self.registry, code, cfg, self.root)[1])})
                 request = db.execute("SELECT last_insert_rowid()").fetchone()[0]
 
             request = None
@@ -196,7 +199,8 @@ class Runs:
                 work = pipeline.begin(db, self.registry, target, actor=actor, allowed=allowed, on_start=record)
             except pipeline.CandidateUnavailable:
                 return {"state": "daily_limit"}
-            job = Run(actor, patient, code, target, "", request, time.monotonic(), session=work.session_id)
+            job = Run(actor, patient, code, target, "", request, time.monotonic(), session=work.session_id,
+                      source={} if cloud else None)
             return self._launch(db, job, (work, allowed), cfg)
 
     def _launch(self, db, job, data, cfg):
@@ -227,7 +231,16 @@ class Runs:
             if asked:
                 raise pipeline.CandidateUnavailable
             asked = True
-            state, value = inference.ask(db, self.registry, job.code, material, cfg, root=self.root)
+            source = None
+            if job.source is not None:
+                from homecare_inference_cloud import reference
+                purpose = self.registry.inferences[job.code]
+                target = work.materials["candidate_target"]
+                data, revision = _material(db, purpose, job.patient, target, allowed)
+                source = reference(db, job.patient, target, revision, allowed)
+                if not source or data != material or purpose.cloud_read(db, job.patient, target) != data:
+                    raise pipeline.CandidateUnavailable
+            state, value = inference.ask(db, self.registry, job.code, material, cfg, root=self.root, source=source)
             if state != "done":
                 raise pipeline.CandidateUnavailable
             return value

@@ -193,7 +193,7 @@ def _check_field(kind, version, seen, f):
     if not isinstance(f.qualification, str) or f.qualification and (
             not is_qualified_name(f.qualification) or f.generation != "manual"):
         raise ContractError("invalid_field", f"{kind} v{version}: {f.item} の qualification")
-    if f.paper not in PAPER_LAYOUTS or f.paper == "none" and f.generation != "manual":
+    if f.paper not in PAPER_LAYOUTS or f.paper == "none" and f.generation not in ("manual", "llm_candidate"):
         raise ContractError("invalid_field", f"{kind} v{version}: {f.item} の paper")
     if (not isinstance(f.checks, tuple) or any(not is_qualified_name(name) for name in f.checks)
             or len(set(f.checks)) != len(f.checks)):

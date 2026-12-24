@@ -139,7 +139,7 @@ def _check(report, code, purpose, model, level, *, destination="local"):
 
 def uses_cloud(db, registry, code):
     purpose = registry.inferences.get(code)
-    return bool(purpose and purpose.cloud_read and homecare_settings.value(db, registry, code + ".cloud") is True)
+    return bool(purpose and getattr(purpose, "cloud_read", None) and homecare_settings.value(db, registry, code + ".cloud") is True)
 
 
 def resolve(db, registry, code, cfg, root):
