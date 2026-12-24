@@ -745,12 +745,16 @@ def test_primary_reason_selects_its_guidance(tmp_path, code):
     assert "AI判定" not in "\n".join(rows)
 
 
-@pytest.mark.parametrize("code", ["quality_hold", "quality_paused"])
+@pytest.mark.parametrize("code", ["quality_hold", "quality_unresolved", "quality_paused"])
 def test_unaccepted_page_does_not_require_a_correction_to_a_saved_result(tmp_path, code):
     report = _local_deferred(tmp_path, local_deferred_reasons={code: 1})
-    _, action = health_alert_text._reason_rows({"attachment_ocr": report}, [report["reason"]])
+    observed, action = health_alert_text._reason_rows({"attachment_ocr": report}, [report["reason"]])
     assert "原本" in action and "訂正" not in action
+    if code != "quality_hold":
+        assert "初回と補正" in action and "3回" not in observed
     if code == "quality_paused":
+        assert "自動再処理を止めました" in observed
+        assert "再試行できます" in action and "原文で裏付けられない属性" in action
         assert "--retry-errors" in action and "ローカルLLMに送りません" in action
 
 

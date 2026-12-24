@@ -345,6 +345,29 @@ def test_two_rejected_local_answers_do_not_restart_the_page(page_store, resume):
     assert ('OCR correction report' in calls[-1]) == (resume == 'correction')
 
 
+@pytest.mark.parametrize('page_store', [('完全合成の経過記録です。', '別の合成記録。')], indirect=True)
+def test_a_rejected_pair_releases_the_slot_and_manual_retry_preserves_the_other_page(page_store):
+    import mcs_queries
+    ledger, cfg, key, calls, cloud, answers = page_store
+    answers['local'] = _unsupported_answer()
+    assert _visit_local(ledger, cfg)['defer_reasons'] == {'quality_unresolved': 1}
+    assert len(calls) == 2
+    # Revisit the first page with one call slot. The second page can still use it.
+    (attachment_ocr._data_root(ledger) / 'attachment_inference_local_cursor.json').unlink()
+    answers['local'] = {'symptoms': []}
+    assert _visit_local(ledger, cfg) == {'done': 1, 'deferred': 1, 'defer_reasons': {'quality_paused': 1}}
+    other = key[:-1] + '2'
+    saved = worker.current(ledger.db, 1, other, cfg=cfg)
+    assert saved['ready'] and len(calls) == 3
+    pages = list(mcs_queries.attachment_ocr_sources(ledger.db, 1, cfg=cfg))
+    assert [p['extraction_ready'] for p in pages] == [False, True]
+    assert not mcs_queries.attachment_ocr_coverage(ledger.db, 1, cfg)['complete']
+    assert _visit_local(ledger, cfg, retry_failed_before=time.time() + 1)['done'] == 1
+    assert worker.current(ledger.db, 1, other, cfg=cfg) == saved
+    assert mcs_queries.attachment_ocr_coverage(ledger.db, 1, cfg)['complete']
+    assert len(calls) == 4 and not cloud
+
+
 @pytest.mark.parametrize('failure', ['unanswered', 'deadline', 'missing_fields', 'unknown_provider'])
 def test_incomplete_or_unproven_repair_never_pauses_an_invalid_first_answer(page_store, monkeypatch, failure):
     ledger, cfg, key, calls, _, answers = page_store

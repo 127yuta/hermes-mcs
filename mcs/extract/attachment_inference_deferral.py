@@ -71,8 +71,8 @@ LOCAL_DEFER_REASONS = (
     "inference_lock_busy",  # another process held the page-inference lock at admission
     "local_stage_error",    # the local stage raised; the job records it as a failure
     "quality_hold",         # the engine withheld an unverified result
-    "quality_unresolved",   # every repair decision is finished and a gap is left
-    "quality_paused",       # three identical unresolved visits: skip the page, keep the gap visible
+    "quality_unresolved",   # a finished result with a gap, or two rejected local answers
+    "quality_paused",       # skip a rejected pair or a repeated gap, keeping the page incomplete
     "save_deferred",        # a returned document did not pass the save path
     # the page extraction itself returned the deferred sentinel with this engine reason
     *sorted(_LLM_STATUS_CODES),
