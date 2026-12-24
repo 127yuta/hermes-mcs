@@ -428,6 +428,18 @@ async function checkPatientDirectory() {
     run("hc.actor = 501");
     assert.equal(resume(), undefined, "a different operator cannot inherit the return target");
     assert.equal(go("patients", {openRoom: true}).keep, undefined);
+    // The first selection after choosing an operator belongs to that operator, even on an older list.
+    run('hc.patientView = "unified"; hc.patient = null; state.project = null');
+    preview("合成 ７００");
+    filter("both");
+    const open = sandbox.showHcPatient;
+    sandbox.showHcPatient = id => {run("hc").patient = id;};
+    try {visible()[0].onclick();} finally {sandbox.showHcPatient = open;}
+    assert.equal(resume().patient, 153);
+    assert.equal(resume().filter, "both");
+    assert.equal(go("patients", {openRoom: true}).keep, undefined, "refresh the original operator's rows");
+    run("hc.actor = 502");
+    assert.equal(resume(), undefined, "a selection cannot follow a subsequent operator switch");
     Object.assign(run("hc"), {actor, patientView: "unified", patient: null});
     run("state").project = previous;
     search.value = "";
@@ -467,6 +479,13 @@ async function checkPatientDirectory() {
     late({items: rows.slice(1)}); await editing;
     assert.deepEqual(ids(), [], "the old row cannot survive a change in access");
     assert.equal(document.activeElement, byId("patient-name"));
+    const actor = run("hc.actor");
+    const changing = run("loadHcPatients")({position});
+    run("hc.actor = 502");
+    late({items: rows}); await changing;
+    assert.deepEqual(ids(), ["1", "2"], "do not apply the previous operator's linkage filter after a late reply");
+    assert.equal(document.activeElement, byId("patient-name"));
+    run("hc").actor = actor;
     delete document.body.dataset.directory;
     search.value = "";
     run("renderHcPatients")(rows, true, "");

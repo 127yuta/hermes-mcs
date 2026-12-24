@@ -604,7 +604,7 @@ function directoryState(person) {
   if (person.mcs_state === "on_hold") return "held";
   return person.project_id == null ? "ledger" : "both";
 }
-function patientChoice(person, unified) {
+function patientChoice(person, unified, onChoose) {
   const id = person.patient_id, picked = id != null ? id === hc.patient : person.project_id === hc.infoProject;
   const button = el("button", null, "patient hc-patient" + (picked ? " selected" : ""));
   button.type = "button";
@@ -639,6 +639,7 @@ function patientChoice(person, unified) {
   const action = el("span", null, "patient-go", el("span", destination), icon("chevron"));
   button.append(label, numbers, notes, action);
   button.onclick = () => {
+    onChoose?.();
     const opening = id == null ? openRoomInfo(person)
       : ledgerPatientScreen() ? showHcPatient(id) : openPatient(id);
     $("patient-name").focus({preventScroll: true});
@@ -692,24 +693,27 @@ function patientDirectoryIndex(rows, unified) {
     return {person, ids, names};
   });
 }
+function directoryReader(source = state.generation) {
+  const current = careScopeGuard();
+  return () => current() && source === state.generation && !pendingSnapshotGeneration;
+}
 // Keep the existing search on a trip into a patient record. A return to the full
 // directory still refreshes the data. No name or search term goes into the URL.
 function patientListTransition(screen, options) {
   if (screen !== "patients" || hc.mode !== "patients" || !hc.enabled || options.invalidTarget || closingSession) return {};
   const directory = $("patients").querySelector(".directory-feedback")?.directory;
-  if (!directory?.unified || !directory.current() || !directory.sameReader()) return {};
+  if (!directory?.unified || !directory.current() || !directory.canReturn()) return {};
+  const position = {filter: directory.filter(), indexed: directory.indexed};
   if (options.openRoom || options.openInfo || options.fromPatient || options.section === "board") {
+    // A new operator's explicit choice can retain the filter, never the previous operator's rows.
+    if (!directory.sameReader()) return {position};
     return {keep: !$("patients").getAttribute("aria-busy") && directory.matches($("patient-search").value.trim())};
   }
   if (options.patient != null || options.project != null || options.section || options.newPatient || options.item) return {};
-  return {position: {patient: hc.patient, project: hc.patient == null ? hc.infoProject : state.project,
-    filter: directory.filter(), indexed: directory.indexed}};
+  return {position: {...position, patient: hc.patient, project: hc.patient == null ? hc.infoProject : state.project}};
 }
 function returnToDirectoryRow(target) {
-  // A reader may already have started typing or scrolling while the next batch was being drawn.
-  const active = document.activeElement;
-  if (!target || !document.body.dataset.directory || scroller().scrollTop > 2 ||
-      (active && active !== document.body && active !== $("patient-name"))) return;
+  if (!target || !document.body.dataset.directory || !canFocusCareReturn()) return;
   shell.fitReadingArea?.();
   target.focus({preventScroll: true});
   target.scrollIntoView({block: patientRowBlock(target, "center"), inline: "nearest"});
@@ -718,7 +722,10 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
   const filters = $("directory-filter"), count = $("directory-count");
   const pick = el("select"); pick.setAttribute("aria-label", "連携状態で絞り込み");
   const scope = hc.scopeResolved, user = hc.user, groups = new Map(), controls = [];
-  const source = state.generation, actor = hc.actor;
+  const source = state.generation, loadedFor = directoryReader(source);
+  // The operator may have been chosen after the directory loaded. Bind the trip to the actual click.
+  let chosenBy = loadedFor;
+  const choose = () => {chosenBy = directoryReader(source);};
   const index = query ? null : patientDirectoryIndex(loaded, unified);
   let rows = loaded, text = query, confirmed = Boolean(query), partialId = partialPatientId(query);
   function groupRows() {
@@ -731,12 +738,12 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
     }
   }
   groupRows();
-  const entry = person => patientChoice(person, unified);
+  const entry = person => patientChoice(person, unified, choose);
   const empty = el("div", null, "empty directory-feedback");
   const current = () => directory.request === hc.request && scope === hc.scopeResolved && user === hc.user &&
     !closingSession && empty.isConnected;
   const directory = {request: hc.request, preview, confirm, current, unified, indexed: !!index, filter: () => pick.value || "all",
-    sameReader: () => actor === hc.actor && source === state.generation && !pendingSnapshotGeneration,
+    sameReader: loadedFor, canReturn: () => chosenBy(),
     matches: value => value === text && partialId === partialPatientId(value)};
   empty.directory = directory;
   const reset = clearPatientSearch(() => preview(""));
@@ -783,7 +790,7 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
           items.some(item => item.getAttribute("aria-current") === "page") && !$("patients").scrollTop) {
         revealSidebarPatient();
       }
-      if (position && turn === 1 && directory.matches($("patient-search").value.trim())) {
+      if (position && turn === 1 && directory.sameReader() && directory.matches($("patient-search").value.trim())) {
         const row = people.findIndex(person => person.patient_id === position.patient &&
           (position.project == null ? position.patient != null : person.project_id === position.project));
         if (row >= 0) returnToDirectoryRow(items[row]);
@@ -871,6 +878,7 @@ async function readPatientRows({unified = false, q = "", partialId = false, onIm
 }
 async function loadHcPatients({searchMode, position = null} = {}) {
   const unified = hc.enabled && hc.mode === "patients";
+  const returning = position && directoryReader();
   const search = $("patient-search"), initial = search.value.trim(), initialPartial = partialPatientId(initial);
   // Returning to an indexed directory refreshes that same scoped list once.
   // Apply the current text locally instead of needing a second GET on the next edit.
@@ -914,9 +922,10 @@ async function loadHcPatients({searchMode, position = null} = {}) {
     if (!confirming || imported?.state === "unavailable" || imported?.deferred || !directory.confirm(q, rows)) {
       if (unified) hc.people = rows;
       else hc.patients = rows;
+      const resume = returning?.() ? position : null;
       const unchanged = typed === initial && partialPatientId(typed) === initialPartial;
-      renderHcPatients(rows, unified, q, {typed, selected: directory?.filter() || position?.filter,
-        position: unchanged ? position : null});
+      renderHcPatients(rows, unified, q, {typed, selected: directory?.filter() || resume?.filter,
+        position: unchanged ? resume : null});
     }
     $("patients").querySelector(".directory-import")?.remove();
     $("patients").querySelector(".directory-mcs-state")?.remove();
@@ -3469,8 +3478,11 @@ function patientChartOrigin(patientId) {
   return origin && origin.patientId === patientId && origin.current() ? origin : null;
 }
 function awaitingChartReturn(origin) {
+  return origin.current() && canFocusCareReturn();
+}
+function canFocusCareReturn() {
   // setScreen starts at the top. A touch scroll or a text selection need not move focus.
-  return origin.current() && canFocusCareTarget() && scroller().scrollTop < 2 &&
+  return canFocusCareTarget() && scroller().scrollTop < 2 &&
     globalThis.getSelection?.()?.isCollapsed !== false;
 }
 // The selected screen is shown by style and exposed to assistive technology.
