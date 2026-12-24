@@ -4078,6 +4078,49 @@
    "needs_at_load": {}
   },
   {
+   "name": "pharmacy_receipts.js",
+   "provides": [
+    "RECEIPT_CHANNELS",
+    "pharmacyReceipts",
+    "receiptEntry",
+    "rxPaperAction",
+    "rxPaperChoices",
+    "rxPaperForm",
+    "rxPaperList"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "card",
+     "el",
+     "readProblem"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "field",
+     "formValues",
+     "guardForm"
+    ],
+    "homecare.js": [
+     "adder",
+     "hc",
+     "historyPages",
+     "recordActions",
+     "scopeAllowsPatient"
+    ],
+    "pharmacy_editor.js": [
+     "rxReceivedNow"
+    ],
+    "pharmacy.js": [
+     "pharmacyPart",
+     "pharmacyPatientOpen",
+     "pharmacyRxLabel"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "pharmacy_history.js",
    "provides": [
     "RX_DIFF_EXCLUDED",
@@ -4953,6 +4996,9 @@
      "shiftDay",
      "showHcPatient",
      "siteToday"
+    ],
+    "pharmacy_receipts.js": [
+     "pharmacyReceipts"
     ],
     "pharmacy_history.js": [
      "rxHistory",

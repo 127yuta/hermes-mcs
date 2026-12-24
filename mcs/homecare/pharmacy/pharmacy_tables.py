@@ -49,6 +49,7 @@ TABLES = {
                                          note=_ABBREVIATED_INDEXES + "; the update guard is conditional: "
                                               "content columns are immutable while the import still updates "
                                               "patient_id/case_id/match_state as matching proceeds"),
+    "pharmacy_rx_receipts": Table(MUTABLE_ROOT, audit="audited as pharmacy.receipt.*"),
     "pharmacy_supply_adjustments": Table(MUTABLE_ROOT, audit="audited as pharmacy.supply.*"),
     "pharmacy_cooperation_import_state": Table(PROJECTION),
     # The pending-message queue is transient operational state: rows are imported, matched and cleared.
@@ -72,6 +73,7 @@ BACKUP_TABLES = {
     "pharmacy_episode_events": 24,
     "pharmacy_work_items": 24,
     "pharmacy_usage_presets": 25,
+    "pharmacy_rx_receipts": 31,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the
