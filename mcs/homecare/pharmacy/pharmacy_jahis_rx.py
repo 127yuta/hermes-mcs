@@ -198,6 +198,7 @@ def _rp(first, rows, number, divided):
     usage = {"form": _FORMS[form], "quantity": 1 if unit == "調剤" else quantity, "unit": unit}
     block = {"usage": usage, "drugs": [], "instructions": [], "prep": []}
     notes, split, covered = set(), False, 0
+    dose_counts, portion_counts = set(), set()
     next_rp = None
     for n, f in rows:
         if n == 101:
@@ -233,7 +234,7 @@ def _rp(first, rows, number, divided):
                 _require(f[2] and f[3] and all(not v or _DECIMAL.fullmatch(v) for v in f[2:7]))
                 portions = [v for v in f[2:7] if v]
                 _require(f[2:2 + len(portions)] == portions)
-                _require(not usage["frequency"] or int(usage["frequency"]) == len(portions))
+                portion_counts.add(len(portions))
                 _require(all(not code or portion for code, portion in zip(f[7:], f[2:7])))
                 unequal = True
                 drug["instructions"].append("不均等服用 " + "、".join(v for v in f[2:7] if v))
@@ -242,16 +243,24 @@ def _rp(first, rows, number, divided):
                 covered += 1
             elif n == 241:
                 _require(not unequal and f[2] and (f[3] or usage["frequency"]))
-                _require(not f[3] or (_count(f[3], 2) and usage["frequency"] in ("", f[3])))
+                count = _count(f[3] or usage["frequency"], 2)
+                dose_counts.add(count)
                 if re.fullmatch(r"[0-9]+(?:[.][0-9]+|/[0-9]+)?", f[2]):
                     _require("/" not in f[2] or int(f[2].split("/")[1]) > 0)
                     if _DECIMAL.fullmatch(drug["amount"]):
-                        _require(Fraction(f[2]) * int(f[3] or usage["frequency"]) == Fraction(drug["amount"]))
+                        _require(Fraction(f[2]) * count == Fraction(drug["amount"]))
                 drug["instructions"].append("1回服用量 " + f[2])
             elif n == 281:
                 kind = _supplement(f[2:], {"1": "一包化", "2": "粉砕"}, drug_notes, drug["instructions"])
                 _mark(drug["prep"], _PREP_DRUG.get(kind))
     _require(block["drugs"] and divided == split)
+    # 表3-43。111で省略されても241に明記された回数は同じ剤の用法に照合する。
+    if usage["frequency"]:
+        dose_counts.add(int(usage["frequency"]))
+    if dose_counts:
+        _require(len(dose_counts | portion_counts) == 1)
+        if not usage["frequency"]:
+            usage["frequency"] = str(next(iter(dose_counts)))
     if unit == "調剤" and quantity != 1:
         block["unresolved_quantity"] = str(quantity)
     return block, next_rp, covered

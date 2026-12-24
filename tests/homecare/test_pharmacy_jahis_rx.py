@@ -162,6 +162,15 @@ def test_explicit_daily_count_overrides_conflicting_official_or_remembered_usage
     assert {"kind": "usage", "rp": 1, "source": None, "read": text, "per_day": 3} in item["checks"]
 
 
+def test_daily_count_supplied_only_on_a_drug_also_requires_a_consistent_usage():
+    rows = HEAD + [RP[0], RP[1][:-1], "201,1,1,1,2,690000001,,3,1,錠", "241,1,1,1,3"]
+    item, = build(raw(rows))["drafts"]
+    line, = item["record"]["lines"]
+    assert line["per_day"] == 3 and line["direction"]["code"] == ""
+    with pytest.raises(jahis.JahisError):
+        paper.parse_rx(raw(rows + ["201,1,2,1,2,690000002,,2,1,錠", "241,1,2,1,2"]))
+
+
 def test_instructions_are_scoped_checks_and_unknown_drugs_stay_empty():
     data = raw(HEAD + ["63,2,1", "81,1,1,合成の指示", RP[0], "102,1,3,8", RP[1], "181,1,1,4,合成の指示,,",
                        RP[2], "281,1,1,1,1,合成の指示,", "101,2,2,,4", "102,2,2,4", "111,2,1,,合成の用法,",
