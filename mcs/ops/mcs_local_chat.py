@@ -740,6 +740,13 @@ class ChatServer(ThreadingHTTPServer):
         self._service_stop = threading.Event()
         self._service_thread_lock = threading.Lock()
         self._service_thread = None
+        self._activity_lock = threading.Lock()
+        self._last_activity = time.monotonic()
+        self._active_requests = 0
+        self._snapshot_missing_since = None
+        self._last_snapshot_stat = 0.0
+        self._idle_exit_triggered = False
+        self._on_idle_exit = None
         self.snapshot = Path(snapshot)
         self.allowed = None if allowed is None else frozenset(allowed)
         self.token = secrets.token_urlsafe(32)
@@ -852,6 +859,48 @@ class ChatServer(ThreadingHTTPServer):
         with self._status_lock:
             self._service_errors += 1
 
+    def mark_activity(self):
+        """Record a verified loopback request's activity timestamp."""
+        with self._activity_lock:
+            self._last_activity = time.monotonic()
+
+    def process_request_thread(self, request, client_address):
+        with self._activity_lock:
+            self._active_requests += 1
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            with self._activity_lock:
+                self._active_requests = max(0, self._active_requests - 1)
+                self._last_activity = time.monotonic()
+
+    def check_idle_exit(self, *, missing_after_s=1800.0):
+        """Exit an unattended loopback server whose snapshot has been missing for ``missing_after_s``."""
+        if self.tailnet_host or self._on_idle_exit is None or self._idle_exit_triggered:
+            return False
+        now = time.monotonic()
+        if now - self._last_snapshot_stat < 5.0:
+            return False
+        self._last_snapshot_stat = now
+        try:
+            os.stat(self.snapshot)
+        except FileNotFoundError:
+            if self._snapshot_missing_since is None:
+                self._snapshot_missing_since = now
+        except OSError:
+            return False
+        else:
+            self._snapshot_missing_since = None
+            return False
+        with self._activity_lock:
+            idle_s = now - self._last_activity
+            active = self._active_requests
+        if active == 0 and now - self._snapshot_missing_since >= missing_after_s and idle_s >= missing_after_s:
+            self._idle_exit_triggered = True
+            self._on_idle_exit("snapshot_missing")
+            return True
+        return False
+
     def service_actions(self):
         """socketserver's accept-loop hook stays empty; database work never runs beside accept()."""
 
@@ -877,6 +926,7 @@ class ChatServer(ThreadingHTTPServer):
             try:
                 self.run_service_pass()
                 local_chat_models.sample_host(self)
+                self.check_idle_exit()
             except Exception:
                 # The passes guard their own steps; this backstop guards the loop itself.
                 self.record_service_error()
@@ -1216,6 +1266,8 @@ class ChatHandler(BaseHTTPRequestHandler):
         if not hmac.compare_digest(parts.path[:len(prefix)].encode(), prefix.encode()):
             self._send(404)
             return None
+        if not resident:
+            self.server.mark_activity()
         route = parts.path[len(prefix):]
         self.user, self.login = None, None
         if landing and route not in ("", "enroll", local_chat_developer.PAGE):
@@ -1903,6 +1955,14 @@ def main(argv=None):
                 shutting_down.set()
                 # server.shutdown() waits for serve_forever() and must not run inside the signal handler thread.
                 threading.Thread(target=server.shutdown, daemon=True).start()
+
+        if not server.tailnet_host:
+            def _idle_exit(code):
+                exit_record(code)
+                print("スナップショットが30分以上見つからず操作もなかったため、端末内ケアボードを終了します。", flush=True)
+                _stop_server()
+
+            server._on_idle_exit = _idle_exit
 
         try:
             with _install_sigterm(_stop_server):
