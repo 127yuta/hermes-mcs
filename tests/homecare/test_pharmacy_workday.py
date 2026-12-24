@@ -72,7 +72,10 @@ def register(w):
 
 def dispense(w, rx):
     item, = w.read("pharmacy/dispensing.board", prescription=rx["prescription_id"], active=1)["items"]
-    order = w.read("pharmacy/dispensing.order", id=item["order_id"])["record"]
+    board = w.read("pharmacy/dispensing.board", status="open", focus_patient=w.pid,
+                   focus_prescription=rx["prescription_id"])
+    assert board["focus_order_id"] == item["order_id"]
+    order = w.read("pharmacy/dispensing.order", id=board["focus_order_id"])["record"]
     assert order["workers"] == [w.clerk] and not order["stale"]
     checks = {key: {"staff_id": w.clerk, "result": "done", "reason": ""}
               for key in ("prescription", "drug", "packaging", "label", "patient")}

@@ -2400,7 +2400,8 @@ async function checkVisitReportSetPermissions() {
 
 async function checkVisitReportSetLegacyOnly() {
   await withReportMaker(async h => {
-    h.status = [setRow({document_id: null, report_id: 16}), setRow({patient_id: 8, report_id: 16})];
+    h.status = [setRow({document_id: null, report_id: 16, organization_id: null, contact_id: null, recipient: ""}),
+      setRow({patient_id: 8, report_id: 16})];
     const box = await reportSet();
     const previous = sandbox.openRegisterSearchHit;
     try {
@@ -2408,6 +2409,11 @@ async function checkVisitReportSetLegacyOnly() {
       sandbox.openRegisterSearchHit = (item, section) => {target = [item.source, item.patient_id, item.report_id, item.document_id, section];};
       assert.equal(box.hidden, false);
       assert.equal(box.querySelectorAll(".visit-report-set-row").length, 1);
+      const [, query] = h.reads.find(([path]) => path === "hc/pharmacy/report-status");
+      assert.deepEqual([query.patient_id, query.visit_id], [3, 40]);
+      assert.match(content(box), /主治医　宛先の名称未入力　旧い様式 ・ 報告 16/);
+      assert.doesNotMatch(content(box), /null/);
+      assert.equal(button(box, "従来の報告を開く").getAttribute("aria-label"), "従来の報告を開く（報告 16）");
       await button(box, "従来の報告を開く").onclick();
       assert.deepEqual(target, ["reports", 3, 16, undefined, "reports"]);
       assert.equal(box.querySelector(".visit-report-set-tools").childElementCount, 0);

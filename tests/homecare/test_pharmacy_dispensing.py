@@ -275,6 +275,22 @@ def test_registration_follows_corrections_until_work_starts(world):
         step(db, clerk, started)
 
 
+def test_dispensing_board_query_keeps_filters_and_prescription_link():
+    import local_chat_homecare
+
+    route = "pharmacy/dispensing.board"
+    query = "status=open&offset=50&step=input&due_on=2026-11-20&focus_patient=1&focus_prescription=2"
+    assert local_chat_homecare._read_params(route, query) == {
+        "status": "open", "offset": "50", "step": "input", "due_on": "2026-11-20",
+        "focus_patient": "1", "focus_prescription": "2",
+    }
+    assert local_chat_homecare._read_params(route, "patient=1&prescription=2&active=1")["active"] == "1"
+    with pytest.raises(ValueError):
+        local_chat_homecare._read_params(route, query + "&other=3")
+    with pytest.raises(ValueError):
+        local_chat_homecare._read_params(route, query + "&focus_patient=3")
+
+
 def test_board_prescription_link_respects_scope_cancellation_and_active_order_priority(world):
     db, actor, other, clerk, rx = world
     patient, rid = rx["patient_id"], rx["prescription_id"]

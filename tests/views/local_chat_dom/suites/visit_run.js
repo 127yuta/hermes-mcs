@@ -610,6 +610,19 @@ async function checkPharmacyRun() {
     await step("報告書").onclick();
     assert.deepEqual(actions.pop(), ["records", 7, 9, "records", 41]);
     await tap("閉じる");
+    // A report can predate completion, or belong to a visit changed back to planned.
+    // Read the set for that visit even if the office has since disabled new-form creation.
+    hc.meta.documents = {"pharmacy.visit_report": [1]};
+    run = {...sample, followup: sample.followup.map(item => item.kind === "report" ? {...item, ids: [12]} : item)};
+    await open();
+    await tap("処方箋へ");
+    await tap("後工程へ");
+    for (const enabled of [false, true]) {
+      sandbox.documentOpener = () => enabled ? () => {} : null;
+      await step("報告書").onclick();
+      assert.deepEqual(actions.pop(), ["records", 7, 9, "records", 41]);
+    }
+    await tap("閉じる");
     // Never treat an untyped report number as a document or another visit's record.
     for (const ids of [[], [9, 10]]) {
       run = {...sample, followup: sample.followup.map(item => item.kind === "drug_history" ? {...item, ids} :

@@ -486,7 +486,10 @@ function visitReportSetStage(row) {
   if (row.provided_on) return `提供した（${row.provided_on}）`;
   return row.output_version === row.confirmed_version ? "出力した" : "確定済み";
 }
-const visitReportSetName = row => `${VISIT_REPORT_RELATIONS[row.recipient_kind] || "宛先"}　${row.recipient || `事業所ID ${row.organization_id}`}`;
+function visitReportSetName(row) {
+  const name = row.recipient || (row.organization_id ? `事業所ID ${row.organization_id}` : "宛先の名称未入力");
+  return `${VISIT_REPORT_RELATIONS[row.recipient_kind] || "宛先"}　${name}`;
+}
 // Why a draft cannot be confirmed yet, in the editor's words.
 function visitReportSetReasons(row, record) {
   if (!record) return row.message ? [row.message] : [];
@@ -535,7 +538,8 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
     status.replaceChildren("報告書の状態を読み込んでいます…");
     let rows, drafts;
     try {
-      const answer = await api("hc/pharmacy/report-status", {from: visitDate, to: visitDate, scope: "all"});
+      const answer = await api("hc/pharmacy/report-status",
+        {from: visitDate, to: visitDate, scope: "all", patient_id: patientId, visit_id: visitId});
       if (!current()) return;
       if (answer?.from !== visitDate || answer.to !== visitDate || !Array.isArray(answer.items)) {
         throw new Error("報告書の状態を照合できませんでした。");
@@ -574,8 +578,8 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
     status.replaceChildren();
     list.replaceChildren(...rows.map(row => {
       if (!row.document_id) {
-        return el("li", null, "visit-report-set-row", el("strong", `${visitReportSetName(row)}　旧い様式`),
-          el("button", "従来の報告を開く", "text-button", {type: "button", onclick: () =>
+        return el("li", null, "visit-report-set-row", el("strong", `${visitReportSetName(row)}　旧い様式 ・ 報告 ${row.report_id}`),
+          el("button", "従来の報告を開く", "text-button", {type: "button", "aria-label": `従来の報告を開く（報告 ${row.report_id}）`, onclick: () =>
             openRegisterSearchHit({source: "reports", patient_id: patientId, report_id: row.report_id}, "reports",
               {caption: "この訪問の報告"})}));
       }
