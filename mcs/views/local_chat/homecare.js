@@ -159,6 +159,15 @@ function plannedVisitKinds() {
 }
 const roleLabel = role => hc.meta.roles[role]?.label || role;
 const visitChip = visit => chip(VISIT_STATUS[visit.status] || visit.status, visit.status in VISIT_STATUS ? visit.status : "");
+// The contact flag belongs to this appointment, never to the whole round or to the patient.
+function confirmedTimeLabel(visit) {
+  return visit.status === "planned" && visit.start_time && (visit.time_confirmed === 1 || visit.time_confirmed === true)
+    ? "時刻連絡済み" : "";
+}
+function appendConfirmedTime(container, visit) {
+  const label = confirmedTimeLabel(visit);
+  if (label) container.append(chip(label, "info"));
+}
 const WEEKDAYS = "日月火水木金土";
 const WEEKDAY_LABELS = ["月", "火", "水", "木", "金", "土", "日"];
 const dayOf = date => new Date(`${date}T00:00:00Z`);
@@ -1437,7 +1446,7 @@ function visitItem(visit, big = false) {
   const actual = visitActualText(visit);
   if (visit.start_time) head.append(el("span", actual ? `予定 ${visit.start_time}` : visit.start_time, "sheet-visit-time"));
   head.append(visitChip(visit));
-  if (visit.time_confirmed && visit.status === "planned") head.append(chip("時刻連絡済み", "info"));
+  appendConfirmedTime(head, visit);
   item.append(head);
   if (actual) item.append(el("p", actual, "visit-actual-time"));
   item.append(el("p", [kindLabel(visit.kind), visit.staff_name ? `訪問担当 ${visit.staff_name}` : "訪問担当 未定"].join(" · "), "hc-quiet"));

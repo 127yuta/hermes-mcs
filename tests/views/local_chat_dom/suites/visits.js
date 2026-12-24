@@ -843,6 +843,19 @@ async function checkVisitActualTimesDisplay() {
     assert.equal(toggles.length, 2);
     assert.match(content(toggles[0]), /実際 23:40〜翌 00:25/, "the patient's visit list shows the actual times");
     assert.doesNotMatch(content(toggles[1]), /実際/);
+    // The flag is per appointment, even when two rows belong to the same person on the same day.
+    const planned = {...base, status: "planned", time_confirmed: 1};
+    const rows = [planned, {...planned, time_confirmed: 0}, {...planned, start_time: null},
+      {...planned, status: "done"}, {...planned, status: "cancelled"}].map((row, i) => ({...row, visit_id: 31 + i}));
+    await run("patientVisits")(box, {patient_id: 3, name: "合成 三"}, async () => {}, () => true, true, "", async () => {},
+      async () => ({items: rows, more: false, next_visit: null}));
+    const listed = box.querySelectorAll(".hc-toggle");
+    assert.equal(listed.length, rows.length);
+    rows.forEach((row, i) => {
+      for (const node of [listed[i], sandbox.visitItem(row), sandbox.visitCard(row)]) {
+        assert.equal(content(node).match(/時刻連絡済み/g)?.length || 0, i === 0 ? 1 : 0);
+      }
+    });
   } finally {restore();}
 }
 // Two rows that carry the same visit ID (never expected) land on the first, not the last.
@@ -1653,6 +1666,12 @@ async function checkDayScheduleAndOutput() {
     const sameName = {...two, patient_name: done.patient_name};
     const people = board([done, sameName], [done, sameName]).querySelectorAll(".round-patient");
     assert.deepEqual(people.map(button => content(button).match(/患者ID \d+/g)), [["患者ID 1"], ["患者ID 2"]]);
+    const confirmed = {...sameName, time_confirmed: true};
+    const members = board([one, confirmed], [confirmed, one]).querySelectorAll(".round-patient");
+    assert.match(content(members[0]), /時刻連絡済み/);
+    assert.doesNotMatch(content(members[1]), /時刻連絡済み/);
+    const closed = {...done, time_confirmed: true};
+    assert.doesNotMatch(content(board([closed], [closed]).querySelector(".round-patient")), /時刻連絡済み/);
     assert.equal(board([done, cancelled], [cancelled, done]).querySelector(".day-planned-jump"), null);
     let refreshed = false;
     sandbox.api = async (kind, params) => {

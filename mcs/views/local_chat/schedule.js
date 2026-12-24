@@ -418,7 +418,7 @@ function visitCard(visit) {
   };
   const body = el("span", null, "visit-body"), top = el("span", null, "visit-top");
   top.append(el("b", visit.patient_name || "氏名未取得", "visit-name"), el("span", `患者ID ${visit.patient_id}`, "visit-id"), visitChip(visit));
-  if (visit.time_confirmed && visit.status === "planned") top.append(chip("時刻連絡済み", "info"));
+  appendConfirmedTime(top, visit);
   const plan = el("span", null, "visit-top visit-plan", el("span", kindLabel(visit.kind), "visit-kind"),
     el("span", `担当 ${scheduledStaffName(visit)}`, "visit-line"));
   if (visit.planned_minutes) plan.append(el("span", `予定の所要時間 ${visit.planned_minutes}分`, "visit-line"));
@@ -700,6 +700,7 @@ function roundCard(round, date = round.round_date) {
     if (difference && visit.status === "planned") mismatched = true;
     const name = named(visit), where = [roundMemberLabel(visit, name), difference].filter(Boolean);
     const person = el("span", null, "round-person", el("b", name), el("small", where.join("・")));
+    appendConfirmedTime(person, visit);
     const actual = visitActualText(visit);
     if (actual) person.append(el("small", actual, "visit-actual-time"));
     link.append(person);
@@ -1174,8 +1175,7 @@ function revealTimeCell(button, block = "nearest") {
 function timeGrid(date, visits, rounds, events, meetings = [], cards = new Map(), scheduleReady = true) {
   const entries = [
     ...visits.map(v => ({...v, gridKey: "visit:" + v.visit_id, gridTime: gridVisitTime(v), label: visitIdentity(v),
-      gridState: [VISIT_STATUS[v.status] || v.status,
-        v.time_confirmed && v.status === "planned" && v.start_time ? "時刻連絡済み" : ""].filter(Boolean)})),
+      gridState: [VISIT_STATUS[v.status] || v.status, confirmedTimeLabel(v)].filter(Boolean)})),
     ...rounds.map(r => ({...r, gridKey: "round:" + r.round_id, card: cards.get(r),
       label: `巡回 ${roundPlace(r)}（${VISIT_STATUS[r.status] || acquisitionLabel("not_fetched")}）`})),
     ...events.map(e => ({...e, gridKey: "event:" + e.event_id, card: cards.get(e), label: e.title})),
