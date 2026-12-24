@@ -709,6 +709,7 @@ def test_a_selection_changed_after_generation_stops_the_confirmation_until_regen
     chooser(monkeypatch)
     draft = ready(db, actor, document_id, "合成の選択A")
     assert (draft["values"]["tasks"], draft["problems"]) == (["合成の選択A"], [])
+    assert "合成の選択A" not in documents.row(db, document_id)["binding_json"]  # 束縛は人の文面を持たない
     draft = save(db, actor, document_id, {"memo": "合成の選択B"})
     assert draft["problems"] == ["selection_changed"]
     refuse(db, lambda: confirm(db, actor, draft), ContextError, "selection_changed")

@@ -62,7 +62,7 @@ class Reading:
         if item not in self.items:
             raise ContextError("item_not_allowed")
         value = documents.chosen_value(self._values.get(item))
-        self.choices[item] = value
+        self.choices[item] = documents.choice_digest(value)
         return value
 
     def pin(self, source, row_id, *, items=(), text=None):

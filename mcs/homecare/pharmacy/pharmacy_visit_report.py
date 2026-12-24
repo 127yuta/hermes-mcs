@@ -9,6 +9,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 
+import homecare_records as records
 import homecare_settings
 import pharmacy_copy as copying
 import pharmacy_coverages as coverages
@@ -126,7 +127,8 @@ FIELDS = (Field("title", "text", max_length=100), Field("visit_date", "date"), F
           Field("prescription_changes", "lines", required=False, max_length=PRESCRIPTION_LINE_LIMIT),
           Field("prescription_list", "lines", required=False, max_length=PRESCRIPTION_LINE_LIMIT),
           # 規則が選んだ処方のうち、薬剤師が書面から外す処方の番号。既定は何も外さない。
-          Field("prescription_excluded", "lines", required=False, max_length=20, generation="manual"),
+          Field("prescription_excluded", "lines", required=False, max_length=20, generation="manual",
+                qualification="pharmacy.pharmacist"),
           *(_record_field(item) for item in RECORD_ITEMS if item != "consultation"))
 # ケアマネジャーあても医師あてと同じ内容にする（所有者の決定 2026-12-24）。宛先で違うのは、後で足す先頭の連絡の欄だけ。
 PHYSICIAN_ITEMS = tuple(f.item for f in FIELDS)
@@ -146,13 +148,43 @@ def _allowed(reading, items):
     return tuple(item for item in items if item in reading.items)
 
 
+PHARMACIST = "pharmacy.pharmacist"
+
+
+def _report_kinds():
+    """この報告書の対象の訪問の種類: 実施に薬剤師の資格が要る種類。配薬だけの訪問などは入らない。
+    作り手は登録簿を受け取らないので、薬局モジュールの宣言から直接読む。"""
+    import pharmacy_module
+    return {kind for kind, codes in pharmacy_module.MODULE.done_requires.items() if PHARMACIST in codes}
+
+
+def _is_pharmacist(db, staff_id):
+    return staff_id is not None and PHARMACIST in records.qualifications(db, staff_id)
+
+
+def visit_problem(db, visit):
+    """訪問がこの報告書の対象でない理由の符号か None。visit は kind・status・staff_id を持つ行。
+
+    対象でない種類は invalid_visit_kind、実施済みでなければ visit_not_done、訪問した職員の薬剤師の資格を
+    確かめられなければ pharmacist_required（薬剤師の訪問の報告なので作らない）。"""
+    if visit["kind"] not in _report_kinds():
+        return "invalid_visit_kind"
+    if visit["status"] != "done":
+        return "visit_not_done"
+    if not _is_pharmacist(db, visit["staff_id"]):
+        return "pharmacist_required"
+    return None
+
+
 def _visit(db, reading):
-    """報告する訪問。実施済みで、確定した訪問記録があること。"""
+    """報告する訪問。対象の種類で、実施済みで、薬剤師が訪問し、確定した訪問記録があること。"""
     if reading.visit_id is None:
         raise ContextError("unsupported_context", f"{KIND}: 訪問の文書")
-    visit = db.execute("SELECT visit_id,visit_date,status FROM visits WHERE visit_id=?", (reading.visit_id,)).fetchone()
-    if visit["status"] != "done":
-        raise Conflict("visit_not_done")
+    visit = db.execute("SELECT visit_id,visit_date,status,kind,staff_id FROM visits WHERE visit_id=?",
+                       (reading.visit_id,)).fetchone()
+    problem = visit_problem(db, visit)
+    if problem is not None:
+        raise Conflict(problem)
     record = db.execute("SELECT * FROM pharmacy_visit_records WHERE visit_id=? AND patient_id=?",
                         (reading.visit_id, reading.patient_id)).fetchone()
     if record is None or record["status"] != "confirmed":
@@ -164,8 +196,9 @@ def visit_prescriptions(db, patient_id, visit_date):
     """その訪問の処方の選び方。取り消した処方は選ばない。
 
     前の訪問の日（この訪問日より前で、確定した訪問記録がある直近の実施済みの訪問日）より後で、この訪問日までに
-    出た処方をすべて選ぶ（処方元が複数でも、臨時でも）。それが無いか前の訪問が無ければ、訪問日までのいちばん新しい
-    定期の処方を1件選ぶ（latest）。state は since_previous・latest・none。"""
+    出た処方をすべて選ぶ（処方元が複数でも、臨時でも、区分が未入力でも）。それが無いか前の訪問が無ければ、
+    訪問日までのいちばん新しい定期の処方を1件選ぶ（latest）。区分が未入力の処方は定期と決め込まない。
+    state は since_previous・latest・none。"""
     previous = db.execute(
         "SELECT MAX(v.visit_date) FROM visits v JOIN pharmacy_visit_records r ON r.visit_id=v.visit_id "
         "AND r.patient_id=v.patient_id WHERE v.patient_id=? AND v.status='done' AND r.status='confirmed' "
@@ -178,14 +211,17 @@ def visit_prescriptions(db, patient_id, visit_date):
             return {"state": "since_previous", "previous_visit_on": previous, "prescription_ids": ids}
     latest = db.execute(
         f"SELECT prescription_id FROM pharmacy_prescriptions WHERE patient_id=? AND {prescriptions.EFFECTIVE} "
-        "AND prescription_kind<>'temporary' AND issued_on<=? ORDER BY issued_on DESC,prescription_id DESC LIMIT 1",
+        "AND prescription_kind='regular' AND issued_on<=? ORDER BY issued_on DESC,prescription_id DESC LIMIT 1",
         (patient_id, visit_date)).fetchone()
     return {"state": "none" if latest is None else "latest", "previous_visit_on": previous,
             "prescription_ids": [] if latest is None else [latest[0]]}
 
 
 def _same_day_regulars(db, rx):
-    """同じ処方元（統合をたどる）・同じ処方日の、取り消していない定期の処方の数。2件以上なら互いを比べてしまう。"""
+    """同じ処方元（統合をたどる）・同じ処方日の、取り消していない定期でない処方を除いた件数。
+
+    臨時を除き、区分が未入力の処方も数える（定期かもしれないので、比べる相手を1つに決められない）。2件以上なら
+    互いを比べてしまうので、違いを載せない。"""
     key = sources.key_of(db, rx)
     if key is None or rx["prescription_kind"] == "temporary":
         return 0
@@ -193,6 +229,33 @@ def _same_day_regulars(db, rx):
         "SELECT COUNT(*) FROM pharmacy_prescriptions p LEFT JOIN pharmacy_rx_sources s ON s.source_id=p.source_id "
         "WHERE p.patient_id=? AND p.voided_at IS NULL AND p.prescription_kind<>'temporary' AND p.issued_on=? "
         "AND COALESCE(s.merged_into,p.source_id)=?", (rx["patient_id"], rx["issued_on"], key)).fetchone()[0]
+
+
+# 組（調剤の指示のグループ）にしていない、行ごとの印。今の違いの比べ方は印を見ないので、報告書の側で比べる。
+_MARKS = (("one_pack", "一包化"), ("mixing", "混合"))
+
+
+def _mark_changes(previous, rx):
+    """同じ薬（薬剤コードと薬の名前が1行ずつで対応する行）の、一包化・混合の印の変更。"""
+    def keyed(lines):
+        found = {}
+        for line in lines:
+            found.setdefault((line["drug_code"] or "", line["drug_name"]), []).append(line)
+        return {key: rows[0] for key, rows in found.items() if len(rows) == 1}
+
+    before, out = keyed(previous["lines"]), []
+    for key, line in keyed(rx["lines"]).items():
+        old = before.get(key)
+        for field, label in _MARKS if old is not None else ():
+            if bool(old.get(field)) != bool(line.get(field)):
+                shown = ["なし", "あり"]
+                out.append(f"{label}の印の変更 {line['drug_name']} {shown[bool(old.get(field))]} → "
+                           f"{shown[bool(line.get(field))]}")
+    return out
+
+
+NO_CHANGE = "前回から変わりはありません。"
+UNKNOWN_KIND = "定期・臨時の区分が未入力のため、前回の処方とは比べていません。"
 
 
 def _prescription_lines(db, reading, prescription_id, items):
@@ -206,6 +269,9 @@ def _prescription_lines(db, reading, prescription_id, items):
         return unreadable, unreadable
     listed = copying.document_lines(rx)
     head = f"処方日 {issued_on} の前回との違い"
+    if rx["prescription_kind"] == "":
+        # 区分が未入力の処方は定期と決め込まない。一覧にも区分が未入力と分かる行を添える。
+        return [head, UNKNOWN_KIND], [*listed[:1], "定期・臨時の区分は未入力です。", *listed[1:]]
     same_day = _same_day_regulars(db, rx)
     if same_day > 1:
         return [head, f"同じ処方元・同じ処方日の定期の処方が{same_day}件あるため、前回との違いは載せていません。"], listed
@@ -214,9 +280,30 @@ def _prescription_lines(db, reading, prescription_id, items):
         changes = copying.diff_lines(rx, selection)
     except directions.UnreadableDirection:
         return [head, "比べる前回の処方に用法を読めない行があるため、前回との違いは載せていません。"], listed
-    if selection["previous"] is not None and "prescription_changes" in items:
-        reading.pin(PRESCRIPTION, selection["previous"]["prescription_id"], items=("prescription_changes",))
+    previous = selection["previous"]
+    if previous is None:
+        return changes, listed
+    if "prescription_changes" in items:
+        reading.pin(PRESCRIPTION, previous["prescription_id"], items=("prescription_changes",))
+    before = f"比べる前回の処方（処方日 {previous['issued_on']}）"
+    if previous["prescription_kind"] != "regular":
+        return [head, f"{before}の定期・臨時の区分が未入力のため、前回との違いは載せていません。"], listed
+    previous_same_day = _same_day_regulars(db, previous)
+    if previous_same_day > 1:
+        return [head, f"{before}と同じ処方元・同じ処方日の定期の処方が{previous_same_day}件あるため、"
+                      "どれと比べるかを決められず、前回との違いは載せていません。"], listed
+    marks = _mark_changes(previous, rx)
+    if marks:
+        changes = [text for text in changes if text != NO_CHANGE] + marks
     return changes, listed
+
+
+def _nothing_found(chosen):
+    """何を探して無かったのかを書く。臨時や区分が未入力の処方だけがあるときも、定期の処方が無いと分かるようにする。"""
+    if chosen["previous_visit_on"] is None:
+        return "前の訪問の確定した記録が無く、この訪問日までの定期の処方の記録も見つかりません。"
+    return (f"前の訪問（{chosen['previous_visit_on']}）の後からこの訪問日までの処方と、この訪問日までの定期の処方の"
+            "記録が見つかりません。")
 
 
 def _prescriptions(db, reading, visit_date):
@@ -231,7 +318,7 @@ def _prescriptions(db, reading, visit_date):
     reading.pin(VISIT_DAY, reading.visit_id, items=items)
     chosen = visit_prescriptions(db, reading.patient_id, visit_date)
     if chosen["state"] == "none":
-        return dict.fromkeys(items, ["処方の記録が見つかりません。"])
+        return dict.fromkeys(items, [_nothing_found(chosen)])
     shown = [prescription_id for prescription_id in chosen["prescription_ids"] if str(prescription_id) not in excluded]
     if not shown:  # 処方が無かったとは読めない言い方にする
         return dict.fromkeys(items, ["処方は記載しません。"])
@@ -242,7 +329,8 @@ def _prescriptions(db, reading, visit_date):
         changes.extend(more_changes)
         listed.extend(more_listed)
     if chosen["state"] == "latest":
-        why = "前の訪問の記録が無い" if chosen["previous_visit_on"] is None else "前の訪問の後に出た処方が無い"
+        why = ("前の訪問の確定した記録が無い" if chosen["previous_visit_on"] is None
+               else f"前の訪問（{chosen['previous_visit_on']}）の後に出た処方が無い")
         day = db.execute("SELECT issued_on FROM pharmacy_prescriptions WHERE prescription_id=?",
                          (chosen["prescription_ids"][0],)).fetchone()["issued_on"]
         lead = f"{why}ため、この訪問日までのいちばん新しい定期の処方（処方日 {day}）を載せています。"
@@ -313,7 +401,7 @@ def compose(materials, items):
 
 def header(db, request):
     """書面の見出しに足す薬局の表示名: 訪問した薬剤師、訪問日に担当していたケアマネジャー、事業所の注記。"""
-    visit = db.execute("SELECT v.visit_date,s.name FROM visits v LEFT JOIN staff s ON s.staff_id=v.staff_id "
+    visit = db.execute("SELECT v.visit_date,v.staff_id,s.name FROM visits v LEFT JOIN staff s ON s.staff_id=v.staff_id "
                        "WHERE v.visit_id=?", (request.visit_id,)).fetchone() if request.visit_id else None
     care_manager = None
     if visit is not None:
@@ -327,7 +415,9 @@ def header(db, request):
         if found is not None:
             care_manager = {"organization": found["organization"], "contact": found["contact"] or ""}
     note = homecare_settings.stored_value(db, pharmacy_settings.SETTINGS, "pharmacy.report.footer_note")
-    return {"pharmacist": (visit["name"] or "") if visit is not None else "", "care_manager": care_manager,
+    # 薬剤師の名前は、訪問した職員が薬剤師の資格を持つときだけ載せる。
+    pharmacist = (visit["name"] or "") if visit is not None and _is_pharmacist(db, visit["staff_id"]) else ""
+    return {"pharmacist": pharmacist, "care_manager": care_manager,
             "footer_note": note.strip() if isinstance(note, str) else ""}
 
 

@@ -34,7 +34,8 @@ def _dumps(value):
 def dump_binding(session, evidence, choices=None):
     """束縛の保存形式。GenerationSession の全項目と、項目ごとの根拠（{項目: [[符号, 行ID], ...]}）。
 
-    choices は作り手が読んだ人の選択（{項目: 値}）で、読んだときだけ持つ。"""
+    choices は作り手が読んだ人の選択（{項目: 正準化した値の digest か None}）で、読んだときだけ持つ。
+    人の書いた文面は束縛に複製しない。"""
     stored = {"session": dataclasses.asdict(session), "evidence": evidence}
     if choices:
         stored["choices"] = choices
@@ -42,7 +43,7 @@ def dump_binding(session, evidence, choices=None):
 
 
 def binding_choices(text):
-    """束縛に記録した人の選択（{項目: 値}）。記録の無い束縛では空。形の壊れたものは invalid_binding。"""
+    """束縛に記録した人の選択（{項目: digest か None}）。記録の無い束縛では空。形の壊れたものは invalid_binding。"""
     try:
         choices = json.loads(text).get("choices", {})
     except (AttributeError, TypeError, ValueError):
@@ -130,6 +131,12 @@ def is_blank(value):
 def chosen_value(value):
     """作り手が読む人の選択の正規形。未記入と既定（偽・空の並び）は同じ None にし、選んでいないのと区別しない。"""
     return None if is_blank(value) or value is False else value
+
+
+def choice_digest(value):
+    """束縛に残す人の選択。既定で正規化し（chosen_value）、選んだ値は正準化した JSON の digest にする。"""
+    chosen = chosen_value(value)
+    return None if chosen is None else hashlib.sha256(_dumps(chosen).encode("utf-8")).hexdigest()
 
 
 def clean_values(registry, row, values):
@@ -282,11 +289,15 @@ def save_draft_tx(db, registry, document_id, values, *, expected_version, actor,
     if not isinstance(values, dict):
         raise records.InvalidFields(["values"])
     items = allowed_items(schema, request_of(held).recipient)
+    held_by = {f.item: f.qualification for f in schema.fields}
     for item in values:
         if schema.method(item) == "rule":
             raise ContractError("locked_item", item)
         if item not in items:
             raise ContractError("item_not_allowed", item)
+        # 資格を宣言した人の項目（処方を外す選択など）は、その資格を持つ職員だけが保存できる。
+        if held_by.get(item) and held_by[item] not in records.qualifications(db, actor):
+            raise ValueError("not_qualified")
     before = draft_values(held)
     after = {item: value for item, value in before.items() if item not in values}
     after |= clean_values(registry, held, values)
@@ -339,7 +350,7 @@ def binding_problems(db, registry, row, *, actor=None, allowed=None, today=None,
     problems = [code for code in context.inspect_session(db, probe, drafter.sources, allowed=allowed, today=today,
                                                          observations=observations)
                 if actor is not None or code != "unknown_actor"]
-    if values is not None and any(chosen_value(values.get(item)) != chosen for item, chosen in choices.items()):
+    if values is not None and any(choice_digest(values.get(item)) != chosen for item, chosen in choices.items()):
         problems.append("selection_changed")
     return problems
 

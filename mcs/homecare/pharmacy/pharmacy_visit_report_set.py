@@ -35,7 +35,7 @@ def _record(db, record_id, allowed):
 
 
 def _visit(db, visit_id):
-    return db.execute("SELECT visit_id,version,visit_date,status,kind FROM visits WHERE visit_id=?",
+    return db.execute("SELECT visit_id,version,visit_date,status,kind,staff_id FROM visits WHERE visit_id=?",
                       (visit_id,)).fetchone()
 
 
@@ -115,8 +115,9 @@ def materials(db, registry, record_id, *, allowed=None, today=None):
     selected, reason = _initial(registry, visit, coverage)
     chosen = visit_report.visit_prescriptions(db, record["patient_id"], visit["visit_date"])
     office = documents.office(db)
+    problem = visit_report.visit_problem(db, visit)
     blockers = [code for code, stops in (("not_confirmed", record["status"] != "confirmed"),
-                                         ("visit_not_done", visit["status"] != "done"),
+                                         (problem, problem is not None),
                                          ("office_profile_missing", not office["name"])) if stops]
     candidates, unsupported = [], [{"recipient": key, "label": label, "code": UNSUPPORTED_CODE}
                                    for key, label in UNSUPPORTED]
@@ -130,7 +131,7 @@ def materials(db, registry, record_id, *, allowed=None, today=None):
                                                                          allowed=allowed, today=today),
                            "old_reports": _old_reports(db, record["record_id"], (link["relation"],))})
     return {"record": {"record_id": record["record_id"], "version": record["version"], "status": record["status"]},
-            "visit": dict(visit), "coverage": None if coverage is None else {
+            "visit": {key: visit[key] for key in ("visit_id", "version", "visit_date", "status", "kind")}, "coverage": None if coverage is None else {
                 key: coverage[key] for key in ("coverage_id", "kind", "care_level")},
             "selection_reason": reason, "recipients": candidates, "unsupported": unsupported,
             "prescriptions": {"state": chosen["state"], "previous_visit_on": chosen["previous_visit_on"],
@@ -166,8 +167,9 @@ def _open_tx(db, registry, record_id, wanted, *, expected_record_version, expect
     records_reports.confirmed_record(db, record_id, expected_record_version=expected_record_version,
                                      expected_visit_version=expected_visit_version)
     visit = _visit(db, record["visit_id"])
-    if visit["status"] != "done":
-        raise Conflict("visit_not_done")
+    problem = visit_report.visit_problem(db, visit)
+    if problem is not None:
+        raise Conflict(problem)
     if not documents.office(db)["name"]:
         raise Conflict("office_profile_missing")
     old = _old_reports(db, record_id, tuple(recipient.relation for recipient in wanted))

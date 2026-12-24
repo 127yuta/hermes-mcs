@@ -50,7 +50,8 @@ class Field:
     required は確定のときに値が要るかどうか。choice では choices が許容値、
     text・multiline・lines では max_length が1要素の上限（既定は500文字）。
     generation はこの項目の生成方式で、空ならスキーマの生成方式を使う（Schema.method）。
-    checks は候補を原文と突き合わせる検査の名前（homecare_document_checks）で、推論の候補の項目には1つ以上要る。"""
+    checks は候補を原文と突き合わせる検査の名前（homecare_document_checks）で、推論の候補の項目には1つ以上要る。
+    qualification は人の項目（generation が manual）を保存するのに要る資格の符号で、空なら誰でも保存できる。"""
     item: str
     type: str
     required: bool = True
@@ -58,6 +59,7 @@ class Field:
     max_length: int = 500
     generation: str = ""
     checks: tuple = ()
+    qualification: str = ""
 
     def __post_init__(self):
         for name in ("choices", "checks"):
@@ -165,6 +167,9 @@ def _check_field(kind, version, seen, f):
         raise ContractError("invalid_field", f"{kind} v{version}: {f.item} の max_length")
     if f.generation not in ("", *GENERATION_METHODS):
         raise ContractError("unknown_generation", f"{kind} v{version}: {f.item} は {f.generation!r}")
+    if not isinstance(f.qualification, str) or f.qualification and (
+            not is_qualified_name(f.qualification) or f.generation != "manual"):
+        raise ContractError("invalid_field", f"{kind} v{version}: {f.item} の qualification")
     if (not isinstance(f.checks, tuple) or any(not is_qualified_name(name) for name in f.checks)
             or len(set(f.checks)) != len(f.checks)):
         raise ContractError("invalid_field", f"{kind} v{version}: {f.item} の checks")

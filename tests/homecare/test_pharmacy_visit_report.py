@@ -98,9 +98,10 @@ class World:
                                               "lines": list(lines) or [line("合成薬A錠5mg", days=14)],
                                               "prep_groups": [], "mixes": []}, actor=self.clerk)
 
-    def save(self, document, values):
+    def save(self, document, values, actor=None):
         with homecare_store.transaction(self.db):
-            return documents.save_draft_tx(self.db, REGISTRY, document["document_id"], values, actor=self.clerk,
+            return documents.save_draft_tx(self.db, REGISTRY, document["document_id"], values,
+                                           actor=actor or self.pharmacist,
                                            expected_version=documents.row(self.db, document["document_id"])["version"])
 
     def setting(self, key, value):
@@ -342,7 +343,7 @@ def test_without_a_newer_prescription_the_latest_regular_one_is_shown_with_its_d
     if previous:
         visited_before(world)
     values = reported(world)[1]["values"]
-    why = "前の訪問の後に出た処方が無い" if previous else "前の訪問の記録が無い"
+    why = f"前の訪問（{PREVIOUS_VISIT}）の後に出た処方が無い" if previous else "前の訪問の確定した記録が無い"
     lead = f"{why}ため、この訪問日までのいちばん新しい定期の処方（処方日 2026-11-01）を載せています。"
     assert values["prescription_changes"][:2] == [lead, "処方日 2026-11-01 の前回との違い"]
     assert values["prescription_list"][:2] == [lead, "処方日 2026-11-01"]
@@ -350,10 +351,13 @@ def test_without_a_newer_prescription_the_latest_regular_one_is_shown_with_its_d
         kept["prescription_id"]]
 
 
-def test_no_prescription_at_all_is_said_plainly(world):
+@pytest.mark.parametrize("temporary_only", [False, True])
+def test_no_regular_prescription_says_what_was_looked_for(world, temporary_only):
+    if temporary_only:  # 臨時の処方だけでは、代わりに載せる定期の処方にならない
+        world.rx("2026-12-01", kind="temporary")
     visit, document = reported(world)
     for item in ("prescription_changes", "prescription_list"):
-        assert document["values"][item] == ["処方の記録が見つかりません。"]
+        assert document["values"][item] == ["前の訪問の確定した記録が無く、この訪問日までの定期の処方の記録も見つかりません。"]
         assert document["evidence"][item] == [["pharmacy.visit_day", visit["visit_id"]]]
 
 
@@ -388,7 +392,7 @@ def test_the_list_leaves_out_the_pharmacys_memo(world):
 
 
 def test_sixty_long_drug_names_stay_one_line_each_and_the_report_confirms(world):
-    names = [f"合成薬{index:02d}" + "長" * 172 for index in range(60)]
+    names = [f"合成薬{index:02d}" + "長" * 56 for index in range(60)]  # 薬の名前の上限は180バイト
     drugs = [line(name, days=14, drug_code=f"6{index + 10:08d}") for index, name in enumerate(names)]
     world.rx("2026-11-01", *drugs[:30])
     visited_before(world)
@@ -475,3 +479,121 @@ def test_an_emergency_visit_carries_its_request_and_a_changed_request_is_a_chang
                            expected_version=homecare_visits.visit(world.db, visit["visit_id"])["version"],
                            actor=world.pharmacist)
     assert ["pharmacy.visit_purpose", visit["visit_id"]] in world.get(document)["changed"]
+
+
+# ---- 区分・同じ日・印・資格（レビューの指摘） ----
+
+def test_a_prescription_without_its_kind_is_not_taken_as_regular(world):
+    regular = world.rx("2026-11-01")
+    world.rx("2026-11-02", kind="")
+    assert visit_report.visit_prescriptions(world.db, world.pid, VISIT_DAY)["prescription_ids"] == [
+        regular["prescription_id"]]
+    visited_before(world)
+    world.rx("2026-12-01", kind="")
+    values = reported(world)[1]["values"]
+    assert values["prescription_changes"] == ["処方日 2026-12-01 の前回との違い", visit_report.UNKNOWN_KIND]
+    assert values["prescription_list"][:2] == ["処方日 2026-12-01", "定期・臨時の区分は未入力です。"]
+
+
+def test_a_previous_prescription_without_its_kind_is_not_compared(world):
+    world.rx("2026-11-20", kind="")
+    visited_before(world)
+    world.rx("2026-12-01")
+    assert reported(world)[1]["values"]["prescription_changes"] == [
+        "処方日 2026-12-01 の前回との違い",
+        "比べる前回の処方（処方日 2026-11-20）の定期・臨時の区分が未入力のため、前回との違いは載せていません。"]
+
+
+def test_two_previous_prescriptions_on_one_day_are_not_picked_between(world):
+    world.rx("2026-11-20", line("合成薬A錠5mg", days=14))
+    world.rx("2026-11-20", line("合成薬B錠10mg", days=14, drug_code="690000002"))
+    visited_before(world)
+    world.rx("2026-12-01", line("合成薬A錠5mg", days=14))
+    changes = reported(world)[1]["values"]["prescription_changes"]
+    assert changes[1].startswith("比べる前回の処方（処方日 2026-11-20）と同じ処方元・同じ処方日の定期の処方が2件ある")
+    assert len(changes) == 2
+
+
+def test_a_changed_one_pack_or_mixing_mark_is_written(world):
+    world.rx("2026-11-20", line("合成薬A錠5mg", days=14))
+    visited_before(world)
+    world.rx("2026-12-01", line("合成薬A錠5mg", days=14, one_pack=True, mixing=True))
+    changes = reported(world)[1]["values"]["prescription_changes"]
+    assert "一包化の印の変更 合成薬A錠5mg なし → あり" in changes
+    assert "混合の印の変更 合成薬A錠5mg なし → あり" in changes
+    assert visit_report.NO_CHANGE not in changes
+
+
+def test_a_delivery_or_a_visit_by_a_non_pharmacist_makes_no_report_and_names_no_pharmacist(world):
+    assert visit_report.visit_problem(world.db, {"kind": "pharmacy.delivery", "status": "done",
+                                                 "staff_id": world.clerk}) == "invalid_visit_kind"
+    visit, _record, document = drafted(world)
+    world.db.execute("DELETE FROM staff_qualifications WHERE staff_id=?", (world.pharmacist,))
+    assert visit_report.header(world.db, documents.request_of(documents.row(world.db, document["document_id"])))[
+        "pharmacist"] == ""
+    with pytest.raises(Conflict, match="pharmacist_required"):
+        world.generate(document)
+
+
+def test_only_a_pharmacist_can_save_which_prescriptions_to_leave_out(world):
+    dropped = world.rx("2026-12-01")
+    visit = world.visit()
+    world.record(visit)
+    document = world.open(visit)
+    with pytest.raises(ValueError, match="not_qualified"):
+        world.save(document, {"prescription_excluded": [str(dropped["prescription_id"])]}, actor=world.clerk)
+    assert world.save(document, {"prescription_excluded": [str(dropped["prescription_id"])]})["values"][
+        "prescription_excluded"] == [str(dropped["prescription_id"])]
+
+
+def test_the_binding_keeps_a_digest_of_the_selection_not_the_value(world):
+    dropped = world.rx("2026-12-01")
+    _visit, document = reported(world, excluded=[str(dropped["prescription_id"])])
+    choices = documents.binding_choices(documents.row(world.db, document["document_id"])["binding_json"])
+    assert list(choices) == ["prescription_excluded"]
+    assert len(choices["prescription_excluded"]) == 64 and int(choices["prescription_excluded"], 16) >= 0
+
+
+# ---- 選び方の境目 ----
+
+def test_after_a_source_is_unmerged_the_other_source_is_no_longer_compared(world):
+    import pharmacy_sources as sources
+    old = world.rx("2026-11-20", institution="合成 旧医院")
+    visited_before(world)
+    current = world.rx("2026-12-01", institution="合成 医院")
+    with homecare_store.transaction(world.db):
+        merged = sources.merge_tx(world.db, old["source_id"], current["source_id"], "合成の統合",
+                                  expected_version=sources.get(world.db, old["source_id"])["version"],
+                                  actor=world.pharmacist)
+    assert reported(world)[1]["values"]["prescription_changes"][1] == "前回から変わりはありません。"
+    with homecare_store.transaction(world.db):
+        sources.unmerge_tx(world.db, old["source_id"], "合成の解除", expected_version=merged["version"],
+                           actor=world.pharmacist)
+    visit = world.visit("2026-12-11")
+    world.record(visit)
+    changes = world.generate(world.open(visit))["values"]["prescription_changes"]
+    assert "同じ処方元の前回の処方はありません。処方元の違う処方とは比べていません。" in changes
+
+
+def test_a_visit_on_the_same_day_is_not_the_previous_visit(world):
+    visited_before(world)
+    world.rx("2026-12-05")
+    world.record(world.visit())  # 同じ日の別の訪問
+    chosen = visit_report.visit_prescriptions(world.db, world.pid, VISIT_DAY)
+    assert (chosen["state"], chosen["previous_visit_on"]) == ("since_previous", PREVIOUS_VISIT)
+
+
+def test_another_patients_prescription_is_never_chosen(world):
+    other = homecare_records.create(world.db, "patient", {"name": "合成 太郎", "phone": "0"}, actor=world.pharmacist,
+                                    registry=REGISTRY)["patient_id"]
+    prescriptions.create(world.db, {"patient_id": other, "issued_on": "2026-12-01", "institution": "合成 医院",
+                                    "prescription_kind": "regular", "lines": [line("合成薬Z錠", days=14)],
+                                    "prep_groups": [], "mixes": []}, actor=world.clerk)
+    assert visit_report.visit_prescriptions(world.db, world.pid, VISIT_DAY)["state"] == "none"
+
+
+def test_the_prescription_day_not_the_start_day_decides_the_visit(world):
+    before = world.rx("2026-11-25", line("合成薬A錠5mg", days=14, started_on="2026-12-01"))
+    visited_before(world)
+    chosen = visit_report.visit_prescriptions(world.db, world.pid, VISIT_DAY)
+    assert (chosen["state"], chosen["prescription_ids"]) == ("latest", [before["prescription_id"]])
