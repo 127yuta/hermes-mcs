@@ -84,6 +84,7 @@ from extract_llm_prompts import (
     _response_has_required_fields,
 )
 from extract_llm_proofs import (
+    _apply_bound_vital_policy,
     _capture_checkpoint_state,
 )
 from extract_llm_provider import (
@@ -996,7 +997,7 @@ class _ExtractPass:
                            **({"provider": provider} if provider is not None else {}),
                            chunks_in=saved,
                            chunks_out=chunks_out,
-                           vital_policy=self.vital_policy,
+                           vital_policy=None,  # the ledger owner applies it after merging the answer
                            protected_prior=(loads_dict(r["_protected_prior"]["content"])
                                if isinstance(r.get("_protected_prior"), dict) else None),
                            protected_prior_ref=r.get("_protected_prior_ref"),
@@ -1384,6 +1385,9 @@ class _ExtractPass:
             # still saw an outage; no call note at all means an answer
             if r.get("_cloud_mode") != "on":
                 self._observe(transport or "answered", at)
+            # Single and batch answers share one local check. The name never
+            # enters the worker, its model inputs, the policy or a checkpoint.
+            _apply_bound_vital_policy(self.ledger.db, r, d, self.vital_policy)
             if r["thin_src"] and qc is None and not r["human_src"]:
                 content = _thin_retry_content(self.ledger, r)
                 if content is None:
@@ -1573,7 +1577,7 @@ class _ExtractPass:
             _CALL_NOTES.medication_source_changed = False
             _CALL_NOTES.medication_guard = guard if any(_frame_medications(r) is not None for _, r, *_ in tups) else None
             try:
-                out = _run_batch_call(tups, self.target, self.deadline, self.vital_policy)
+                out = _run_batch_call(tups, self.target, self.deadline, None)
             finally:
                 _CALL_NOTES.medication_guard = previous
                 _CALL_NOTES.medication_source_changed = previous_changed
@@ -1855,7 +1859,7 @@ class _ExtractPass:
                     changed=lambda r=r: _source_provably_changed(self.ledger, r))
                 cloud_result = llm_extract(r["body_text"], context=ctx, hints=_rule_hints(r),
                     deadline=self.deadline, meta_out=comparison_meta, posted_at=r["posted_at"],
-                    vital_policy=self.vital_policy, provider=provider,
+                    provider=provider,
                     protected_prior=(loads_dict(r["_protected_prior"]["content"])
                         if isinstance(r.get("_protected_prior"), dict) else None),
                     protected_prior_ref=r.get("_protected_prior_ref"),
@@ -1871,6 +1875,8 @@ class _ExtractPass:
             except ValueError:
                 cloud_result = None
             valid = isinstance(cloud_result, dict)
+            if valid:
+                _apply_bound_vital_policy(self.ledger.db, r, cloud_result, self.vital_policy)
             with self.lock(self.per_write_lock) as held:
                 if not held:     # the audit row is a write: never without the run lock
                     continue

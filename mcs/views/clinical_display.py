@@ -70,7 +70,7 @@ def scoped_vitals(values, context, *, source_spans=None):
         values = {key: value for key, value in values.items()
                   if item_scope({}, context, str(value)) == "patient"}
     if values:
-        from measurement_sources import unretracted_vitals
+        from clinical_measurements import unretracted_vitals
         values = unretracted_vitals(body, values, patient_name=name, source_spans=source_spans)
     return values
 
@@ -79,7 +79,7 @@ def lab_retracted(item, body, span):
     """A partial quote must not override an explicit correction in the original message."""
     if not span:
         return False
-    from measurement_sources import measurement_retracted
+    from clinical_measurements import measurement_retracted
 
     return measurement_retracted(body, span, target=item["name"], unit=item.get("unit"))
 

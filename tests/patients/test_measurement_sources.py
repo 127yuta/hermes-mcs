@@ -12,6 +12,7 @@ import pytest
 import inference_dependency_loss
 import inference_version
 import mcs_queries
+import clinical_measurements
 import measurement_sources
 import measurement_timeline
 import rollup_source_pages
@@ -274,6 +275,11 @@ def test_denied_weight_cannot_discredit_the_temperature_with_the_same_number():
     ("", "妻の体温36.5℃。明日も体温を確認します。"),
     ("", "妻の体温36.5℃。本人の体温は正しいですが、妻の体温は未確認です。"),
     ("", "妻の体温36.5℃。妻の体温は、まだ未確認です。"),
+    ("", "妻の体温36.5℃。先ほどの妻の検温結果は誤りです。"),
+    ("", "妻の体温36.5℃。本人の検温結果の連絡基準値は訂正します。"),
+    ("", "妻の体温36.5℃。本人の2026-09-18測定で体温は未確認です。"),
+    ("妻の体温36.5℃。", "本人の２０２６／９／１８測定で体温は未確認です。"),
+    ("", "本人の2026年9月18日測定で検温の結果は誤りです。"),
     ("", "食事は全量摂取。家族の体温36.5℃は誤りです。"),
     ("母の体温36.5℃は未確認です。", ""),
 ])
@@ -302,6 +308,13 @@ def test_repeated_measurement_uses_only_the_patients_evidence(before, after):
     "本人の体温36.5℃。妻の体温36.5℃は未確認です。先ほどの本人の体温も未確認です。",
     "本人の体温36.5℃。妻の体温36.5℃。本人の体温は、まだ未確認です。",
     "本人の体温36.5℃。妻の体温36.5℃。先ほどの本人の値は、誤りです。",
+    "本人の体温36.5℃。妻の体温36.5℃。先ほどの本人の検温結果は誤りです。",
+    "本人の体温36.5℃。妻の体温36.5℃。先ほどの本人の検温の結果は未確認です。",
+    "本人の体温36.5℃。先ほどの本人の検温値は誤りです。",
+    "本人の2026-09-19測定で体温36.5℃。妻の体温36.5℃。本人の2026/9/19測定で体温は未確認です。",
+    "本人の2026-09-19測定で体温36.5℃。妻の体温36.5℃。本人の2026/9/31測定で体温は未確認です。",
+    "本人の2026-09-19測定で体温36.5℃。妻の体温36.5℃。本人の体温の記載は2026/9/18に訂正しました。",
+    "本人の2026-09-19測定で体温36.5℃。本人の2026/9/18測定で先ほどの体温は誤りと判明しました。",
     "本人の体温36.5℃。妻の体温36.5℃。本人の体温は測定していません。",
     "本人の体温36.5℃。妻の体温36.5℃。先ほどの実測値を訂正します。",
     "本人の体温36.5℃。妻の体温36.5℃。連絡の基準値を訂正し、本人の測定結果も未確認です。",
@@ -318,6 +331,43 @@ def test_a_repeat_cannot_confirm_an_unassigned_uncertain_or_retracted_reading(bo
     assert not spans
     [record], invalid = measurement_sources._vitals(message, {"vitals": {"bt": 36.5}}, 1, True)
     assert invalid == 0 and record["verification"] == "unverified"
+
+
+def test_temperature_correction_does_not_also_withdraw_another_vital():
+    body = "本人の体温36.5℃。本人の脈拍72。妻の体温36.5℃。妻の脈拍72。先ほどの本人の検温の結果は誤りです。"
+    assert measurement_sources.unretracted_vitals(body, {"bt": 36.5, "hr": 72}) == {"hr": 72}
+
+
+@pytest.mark.parametrize(("before", "after"), [
+    ("昨日の体温38℃は未確認です。", ""),
+    ("", "昨日の体温38℃は未確認です。"),
+    ("昨日の体温38℃でした。", ""),
+])
+def test_uncertain_historical_value_is_not_the_current_measurement(before, after):
+    import clinical_display
+
+    reading = "本日の体温38℃です。"
+    body = before + reading + after
+    message = {"project_id": 1, "message_id": 1, "content_hash": "a" * 64,
+               "posted_at": "2026-09-20T09:00:00+09:00", "body_text": body}
+    spans = {}
+    assert clinical_display.scoped_vitals({"bt": 38}, (body, None, "patient"), source_spans=spans) == {"bt": 38}
+    offset = len(before) + reading.index("38")
+    assert spans == {"bt": (offset, offset + 2)}
+    [record], invalid = measurement_sources._vitals(message, {"vitals": {"bt": 38}}, 1, True)
+    assert not invalid and record["verification"] == "quote_supported"
+    assert record["evidence"] == reading and record["status"] == "current"
+
+
+@pytest.mark.parametrize("body", [
+    "昨日の体温38℃でした。今日の体温38℃は未確認です。",
+    "本日の体温38℃です。昨日の記録を調べたところ、本日の体温38℃は未確認です。",
+    "本日の体温38℃です。昨日の記録によれば先ほどの体温は誤りです。",
+    "本日の体温38℃です。昨日の記録によると体温は誤りです。",
+    "本日の体温38℃です。昨日の体温38℃は未確認です。先ほどの本日の体温は誤りです。",
+])
+def test_past_reading_must_not_confirm_a_doubtful_current_one(body):
+    assert measurement_sources.unretracted_vitals(body, {"bt": 38}) == {}
 
 
 def test_dated_family_measurement_is_excluded_from_the_patient_history():
@@ -368,7 +418,7 @@ def test_a_trigger_alone_is_not_a_measured_value(text, values):
 ])
 def test_followup_plan_or_diagnosis_does_not_retract_prior_measurement(target, first, following):
     body = first + following
-    assert not measurement_sources._adjacent_measurement_retraction(body, (0, len(first)), target=target)
+    assert not clinical_measurements._adjacent_measurement_retraction(body, (0, len(first)), target=target)
 
 
 @pytest.mark.parametrize(('target', 'first', 'following'), [
@@ -412,7 +462,7 @@ def test_followup_plan_or_diagnosis_does_not_retract_prior_measurement(target, f
 ])
 def test_uncertain_reading_or_broken_instrument_still_holds(target, first, following):
     body = first + following
-    assert measurement_sources._adjacent_measurement_retraction(body, (0, len(first)), target=target)
+    assert clinical_measurements._adjacent_measurement_retraction(body, (0, len(first)), target=target)
 
 
 @pytest.mark.parametrize(('target', 'value', 'following'), [
@@ -639,19 +689,19 @@ def test_different_lab_name_does_not_retract_a_measurement(name, other):
 def test_adjacent_correction_bounds_repeated_target_checks(monkeypatch):
     first = "本人の採血Cr 1.1mg/dLでした。"
     checked = []
-    monkeypatch.setattr(measurement_sources, "source_axes", lambda *_args, **_kwargs: checked.append(1))
+    monkeypatch.setattr(clinical_measurements, "source_axes", lambda *_args, **_kwargs: checked.append(1))
     ordinary = first + "Cr " * 2000 + "を記録しました。"
-    assert not measurement_sources._adjacent_measurement_retraction(ordinary, (0, len(first)), target="Cr")
+    assert not clinical_measurements._adjacent_measurement_retraction(ordinary, (0, len(first)), target="Cr")
     assert checked == []
     uncertain = first + "Cr " * 65 + "は誤りです。"
-    assert measurement_sources._adjacent_measurement_retraction(uncertain, (0, len(first)), target="Cr")
-    assert measurement_sources._may_correct_patient("数値" * 65 + "は誤りです。",
-                                                    measurement_sources._MEASUREMENT_REFERENCE)
+    assert clinical_measurements._adjacent_measurement_retraction(uncertain, (0, len(first)), target="Cr")
+    assert clinical_measurements._may_correct_patient("数値" * 65 + "は誤りです。",
+                                                    clinical_measurements._MEASUREMENT_REFERENCE)
     oversized = first + "測" * 20001
-    assert measurement_sources._adjacent_measurement_retraction(oversized, (0, len(first)), target="Cr")
-    assert measurement_sources._adjacent_measurement_retraction(
+    assert clinical_measurements._adjacent_measurement_retraction(oversized, (0, len(first)), target="Cr")
+    assert clinical_measurements._adjacent_measurement_retraction(
         first + " " * 20001 + "未確認です。", (0, len(first)), target="Cr")
-    assert measurement_sources._adjacent_measurement_retraction("Cr" + "測" * 20001, (0, 2), target="Cr")
+    assert clinical_measurements._adjacent_measurement_retraction("Cr" + "測" * 20001, (0, 2), target="Cr")
     assert checked == []
 
 

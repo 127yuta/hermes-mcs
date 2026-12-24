@@ -18,7 +18,7 @@ import extract_rx_actions as rx
 import extract_schema
 import extract_validation
 from mcs_util import locate_quote_span
-import measurement_sources
+import clinical_measurements
 import patient_context_projection as projection
 import semantic_audit_rules
 from semantic_quantities import extract_quantities
@@ -492,7 +492,7 @@ def _check(body, claim, bindings):
             if not item.get("unit"):
                 yield "unit"
             if ((checked.get("normalized") or {}).get("confirmation") != "quote_supported"
-                    or measurement_sources.measurement_retracted(
+                    or clinical_measurements.measurement_retracted(
                         body, claim.anchor, target=claim.label, unit=item.get("unit"))):
                 yield "measurement"
     elif section == "event_records":

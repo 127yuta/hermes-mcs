@@ -110,6 +110,9 @@ REVIEWED = {
     # Same-length escaped literals have a stable order. They still match the same names and values.
     # A comment no longer names a removed document; the code and stored results are unchanged.
     'clinical_labs': 'f31e3d018472fec56337a859d5531e60aafd06b7a3cced4af8125084fd1d673a',
+    # Generation 13 applies the shared source and correction check to vital urgency.
+    # Retained generation 12 evidence is still replayed under its original policy.
+    'clinical_measurements': '100dbfe027d47db916bba5f31ff548fee5a4d3584314584bbd3d0ddc8fe60a9f',
     # Only readers check divided daily totals. The post/page validator is unchanged from v1.5.1.
     'clinical_medication_text': '9d9d15e408bc47d12c3afe348a4fc1b58ec3b1a8f5604a8e071961b7b7c11463',
     # Generation 13: questions, risks, past times, plans and the owners a sentence names are read into
@@ -121,10 +124,10 @@ REVIEWED = {
     # A question or condition about taking a medicine is not a correction to an earlier report.
     # Only a report of use can stand on its own before a question, not an inventory count.
     # An explicit symptom or ongoing use can precede a separate proposal in the same sentence.
-    'clinical_scope': 'af6acae1779144145ab69ada90084033124ca025bfd96c449052c31ca77ee4c5',
+    'clinical_scope': '6f9690b2423c65dee4cd9dd077d469f0aba04dc4ac9c18cc7d2af1cd4fb29903',
     'clinical_urgency': 'c59e4e462b761bd8e28deff1ebab62a0a52ba69fba1f9a00c5a4ba67b6f38096',
     # Generation 13: the person of a page item can leave out a provider assignment or signature field.
-    'clinical_values': '24e604cdd7d35c36cc564a06a1be6d7d58252bd9825fdc7f5996b8782ef77321',
+    'clinical_values': 'aad70002404b88c182b55351094a2de9967a18ab5b432ed9a8278c55d7a6e469',
     # The dictionary binding is built by one helper. Mentions and their stored binding are unchanged.
     'drug_mentions': 'c5e11b72e142464ef48a993393eb79f3559f6102a13657b4b659cec7f895dfef',
     'extract': 'f3fe32977e776aeabaea2e2283768ae9c415a6b32b612a4e520109c5f429791c',
@@ -173,7 +176,7 @@ REVIEWED = {
     'extract_schema': 'a6d03fb03b769a394ec5ca48bbd804522b756e1c2da52b110ae692a6bdfb4efb',
     # Generation 13: a result records its removed descriptive attributes under _details_dropped,
     # through its pieces and merged chunks; the key is absent while nothing was removed.
-    'extract_validation': '010a44f6fbed14f2ed10801c7da2f4ab791eb2dd848d81ed8c809e9fcdde42fb',
+    'extract_validation': '647da6f385b7894731cff733544650e2f55e27e6a025cbee107b7d3751331e7e',
     'extract_validation_vocab': 'a77feed976d2f0c2417b81ab680afd07691372b4605c478ae54bcb5fc8c452fa',
     'extraction_medications': '7dc4e4ee48756d850523cf4f5adf6343a21db7a84624018c86f8c1be63eca62f',
     # Generation 13: LLM_EXTRACT_VERSION is 13. The currentness predicates are unchanged.
@@ -183,7 +186,7 @@ REVIEWED = {
     # Generation 13: display may check a frozen reference against its retained generation 12.
     # The frame and the versions eligible for new work are unchanged.
     'patient_state_context': 'fac3ff9bfaf7a1b40ef5acce4dcfe878793e6bc78749d78d1da989d69aaf6dda',
-    'rules_message': 'db0bc8ab5eddd79109239e54902080aa77f99091e6ae97c03d7b09343b53c74f',
+    'rules_message': 'c62d5d6ceed3ecdfa72ea4e255bd9b468bd970f08d4ef30090338a141a73bb53',
     'semantic_facts': '476d9f760cce58459285dfb636b4685171dfc660ac11039b69cd415dc2871160',
     'semantic_quantities': '3c0c5ad5979619e1290342ebbffd2c601cbbd70cd85e57eabcca3b6e71042110',
 }

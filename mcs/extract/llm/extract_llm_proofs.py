@@ -969,6 +969,20 @@ def _proof_prior_record_valid(record, r):
             and bool(extract_quality.protected_assertions(content, body)))
 
 
+def _apply_bound_vital_policy(db, r, result, policy, *, published_v12=False):
+    """Resolve a named measurement locally, on the ledger owner, both at adoption and replay."""
+    if not policy or not result.get("vitals"):
+        return
+    body = r["body_text"]
+    name = None
+    if not published_v12 and body and ("さん" in body or "様" in body):
+        if not extract_validation.vital_candidates(result, policy):
+            return
+        patient = db.execute("SELECT patient_name FROM patients WHERE project_id=?", (r["project_id"],)).fetchone()
+        name = patient[0] if patient else None
+    extract_validation.apply_vital_policy(result, body, policy, patient_name=name, published_v12=published_v12)
+
+
 def _verify_inline_extract_proof(db, r, context, document, proof, *, retained=None):
     """Replay protected leaves and compare their deterministic final clinical result.
 
@@ -1087,9 +1101,7 @@ def _verify_inline_extract_proof(db, r, context, document, proof, *, retained=No
         if not leaves or required != set(ids):
             return False
         result = leaves[0] if len(leaves) == 1 else extract_validation.merge(leaves)
-        if proof["vital_policy"]:
-            extract_validation.apply_vital_policy(result, r["body_text"], proof["vital_policy"],
-                                                  published_v12=published_v12)
+        _apply_bound_vital_policy(db, r, result, proof["vital_policy"], published_v12=published_v12)
         if not context:
             result.pop("reply", None)
         if len(leaves) > 1:

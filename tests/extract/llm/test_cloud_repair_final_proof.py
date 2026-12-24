@@ -498,6 +498,35 @@ def test_only_a_retained_repair_uses_the_original_generation_12_prefix():
     assert archived == old + current.removeprefix(extract_llm_prompts._REPAIR_HEAD)
 
 
+def test_named_threshold_replays_locally_without_sealing_the_registration(routed, monkeypatch, tmp_path):  # noqa: F811
+    import extract_llm_proofs
+    import extract_validation
+
+    body = "本人に発熱と咳があります。本人の血圧120/80です。合成例甲さんの2026-09-19測定でSpO2 88%。"
+    led, row, context, result, meta, _, prior, chunks, sends = _repair_run(
+        routed, monkeypatch, tmp_path, {"sbp": 120, "dbp": 80, "spo2": 88}, new_contract=True,
+        plain=True, body=body)
+    led.ensure_patient(1)
+    with led.db:
+        led.db.execute("UPDATE patients SET patient_name='合成 例甲' WHERE project_id=1")
+    policy = extract_validation.vital_threshold_policy({"vital_urgency": {"mode": "high"}})
+    row["_proof_vital_policy"] = policy
+    extract_llm_proofs._apply_bound_vital_policy(led.db, row, result, policy)
+    assert result["urgency"] == "high" and result["vital_flags"][0]["key"] == "spo2"
+    assert worker._commit_extraction_atomic(
+        led, row, json.dumps(result, ensure_ascii=False), context, meta, None, None,
+        tuple(chunks), check_current=False, expected_prior=prior) == "written"
+    final, = _current_artifacts(led)
+    assert "合成 例甲" not in final["content"] + final["meta"]
+    inline = json.loads(final["content"])["__mcs_internal_proof_v1"]
+    assert inline["vital_policy"] == policy and set(policy) == {"mode", "thresholds"}
+    assert extract_llm_proofs._verify_inline_extract_proof(led.db, row, context, result, inline)
+    with led.db:
+        led.db.execute("UPDATE patients SET patient_name='合成例乙' WHERE project_id=1")
+    assert not extract_llm_proofs._verify_inline_extract_proof(led.db, row, context, result, inline)
+    assert len(sends) == 2
+
+
 def test_partial_repair_still_commits_as_terminal_unresolved(routed, monkeypatch, tmp_path):  # noqa: F811
     """A won repair that leaves hint gaps is a legal terminal state: the commit
     must not be rejected, progress stays attention, and nothing reselects."""

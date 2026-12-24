@@ -36,7 +36,7 @@ def _posted_measurement_day(m, value):
 
 def _dated_vitals(m, values, patient_name):
     """Return only source-bound, unretracted values and their date, if known."""
-    from measurement_sources import uncertain_vital_tail, unretracted_vitals
+    from clinical_measurements import uncertain_vital_tail, unretracted_vitals
 
     body = m["body_text"]
     source_spans = {}

@@ -4,6 +4,7 @@ import clinical_allergies
 import json
 import math
 
+import clinical_measurements
 import clinical_values
 from extract_evidence_checks import DROP_COUNTERS, LOSS_COUNTERS
 from extract_field_validator import Validator
@@ -38,14 +39,29 @@ def vital_threshold_policy(cfg) -> dict | None:
     return {"mode": raw["mode"], "thresholds": merged}
 
 
+def vital_candidates(out, policy):
+    """Only crossings can affect urgency. Keep the complete extraction intact."""
+    vitals = out.get("vitals") or {}
+    return {key: vitals[key] for key, _, _ in clinical_values.vital_threshold_crossings(vitals, policy["thresholds"])}
+
+
 def apply_vital_policy(out: dict, body: str | None,
-                        vital_policy: dict, *, published_v12=False) -> None:
+                        vital_policy: dict, *, patient_name=None, published_v12=False) -> None:
     """Deterministic vital thresholds on a finished extraction —
     applied post-merge/post-validate so single, chunked and batch
     paths agree. "flag" annotates only; "high" (explicit clinical
     policy) raises urgency with the flagged spans as its evidence."""
-    flags = clinical_values.vital_threshold_flags(out.get("vitals") or {}, body,
-                                   vital_policy["thresholds"], published_v12=published_v12)
+    values = vital_candidates(out, vital_policy)
+    if not values:
+        return
+    source_spans = {}
+    if not published_v12:
+        # A corrected or uncertain value must not raise urgency. Bind a repeated
+        # number to the same occurrence as the chat card and the rollup.
+        values = clinical_measurements.unretracted_vitals(body, values, patient_name=patient_name,
+                                                         source_spans=source_spans)
+    flags = clinical_values.vital_threshold_flags(values, body, vital_policy["thresholds"], patient_name=patient_name,
+                                                  source_spans=source_spans, published_v12=published_v12)
     if not flags:
         return
     out["vital_flags"] = flags

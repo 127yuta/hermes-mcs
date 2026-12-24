@@ -589,8 +589,18 @@ def vital_match_values(key: str, match) -> dict:
 _VITAL_UNMEASURED = re.compile(r"測定不能|測れ(?:な|ませ|ず)|測定でき(?:な|ませ|ず)|未測定")
 
 
+def vital_threshold_crossings(vit, thresholds):
+    """Select candidate values before any name lookup or search of the source text."""
+    for key, op in (("spo2", "lte"), ("sbp", "lte"), ("sbp", "gte"), ("bs", "lte")):
+        limit = thresholds.get(f"{key}_{op}")
+        if limit is None or key not in vit:
+            continue
+        if (vit[key] <= limit if op == "lte" else vit[key] >= limit):
+            yield key, op, limit
+
+
 def vital_threshold_flags(vit: dict, body: str | None,
-                           thresholds: dict, *, published_v12=False) -> list[dict]:
+                           thresholds: dict, *, patient_name=None, source_spans=None, published_v12=False) -> list[dict]:
     """Deterministic threshold crossings on validated vitals.
 
     Returns [{key, value, rule, evidence}] — the reading's own body
@@ -601,30 +611,24 @@ def vital_threshold_flags(vit: dict, body: str | None,
     if not body or not vit:
         return []
     folded = fold_width(body)  # the body grounded_vitals reads (ＳｐＯ２ 88); the evidence stays the original's
+    patient_name = None if published_v12 else fold_width(patient_name)
     toks = [(m.start(), m.end(), float(m.group().replace("．", ".")))
             for m in re.finditer(r"\d+(?:[.．]\d+)?", folded)]
-    rules = (("spo2", "lte", thresholds.get("spo2_lte")),
-             ("sbp", "lte", thresholds.get("sbp_lte")),
-             ("sbp", "gte", thresholds.get("sbp_gte")),
-             ("bs", "lte", thresholds.get("bs_lte")))
     out = []
-    for key, op, limit in rules:
-        if limit is None or key not in vit:
-            continue
+    source_spans = source_spans or {}
+    for key, op, limit in vital_threshold_crossings(vit, thresholds):
         val = vit[key]
-        if not ((op == "lte" and val <= limit)
-                or (op == "gte" and val >= limit)):
-            continue
         span = None
         for s, e, num in toks:
-            if num != val:
+            if num != val or (key in source_spans and source_spans[key] != (s, e)):
                 continue
             cls = _nearest_vital_label(folded, s, e)
             if cls == "bp":
                 cls = _bp_side(folded, s, e) or cls
             if cls != key:
                 continue
-            scope = clinical_scope.patient_source_scope(folded, s, e, measurement=True, dated_vital=not published_v12)
+            scope = clinical_scope.patient_source_scope(folded, s, e, patient_name=patient_name,
+                                                        measurement=True, dated_vital=not published_v12)
             if scope == "patient":
                 span = (s, e)
                 break

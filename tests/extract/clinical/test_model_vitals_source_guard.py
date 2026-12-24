@@ -60,6 +60,31 @@ def test_dated_family_measurement_keeps_the_original_rule_input_only_for_publish
     assert saved["urgency"] == "high"
 
 
+@pytest.mark.parametrize("day", ["２０２６／９／１９", "２０２６－０９－１９", "2026年9月19日"])
+def test_current_dated_hints_use_the_same_width_as_validation_without_rewriting_quotes(day):
+    import copy
+    import json
+
+    import extract_llm_prompts as prompts
+    import rules_message
+
+    for reading in ("SpO2 89%", "ＳｐＯ２ ８９％"):
+        body = f"本人の{reading}。妻の{day}測定でSpO2 88%。"
+        hints = rules_message.extract_message(body, "")
+        saved = copy.deepcopy(hints)
+        current = json.loads(prompts._hint_block(hints, body=body))
+        assert current["vitals"] == {"spo2": 89}
+        patient, family = current["vital_mentions"]
+        assert patient == {"scope": "patient", "evidence": reading, "values": {"spo2": 89}}
+        assert family == {"scope": "family", "evidence": "SpO2 88%", "values": {"spo2": 88}}
+        assert _validated(body, {"spo2": 89}) == {"spo2": 89}
+        assert not _validated(body, {"spo2": 88})
+        missing, = extract_quality.completeness_issues({}, hints, body)
+        assert "spo2=89" in missing
+        assert hints == saved and hints["vitals"] == {"spo2": 88}
+        assert json.loads(prompts._hint_block(hints))["vitals"] == hints["vitals"]
+
+
 def test_dated_patient_measurement_can_follow_the_same_value_in_a_family_report():
     import rules_message
 
@@ -72,6 +97,33 @@ def test_dated_patient_measurement_can_follow_the_same_value_in_a_family_report(
     assert not extract_quality.completeness_issues({"vitals": vitals}, hints, body)
     assert clinical_values.vital_threshold_flags(vitals, body, {"spo2_lte": 90})
     assert not clinical_values.vital_threshold_flags(vitals, body, {"spo2_lte": 90}, published_v12=True)
+
+
+@pytest.mark.parametrize(("body", "flagged"), [
+    ("昨日のSpO2 88%は未確認。本日のSpO2 88%。", True),
+    ("昨日のSpO2 88%。本日のSpO2 88%は未確認。", False),
+    ("合成例甲さんの2026-09-19測定でSpO2 88%は未確認です。", False),
+    ("合成例甲さんの2026-09-19測定でSpO2 88%。先ほどのSpO2は誤りです。", False),
+    ("合成例甲さんの2026-09-19測定でSpO2 88%。妻のSpO2 88%は未確認です。", True),
+    ("合成例乙さんの2026-09-19測定でSpO2 88%。合成例甲さんの2026-09-19測定でSpO2 88%。", True),
+    ("合成例甲さんの2026-09-19測定でSpO2 88%。合成例乙さんの2026-09-19測定でSpO2 88%。", True),
+    ("合成例乙さんの2026-09-19測定でSpO2 88%。", False),
+])
+def test_only_the_current_supported_reading_can_raise_urgency(body, flagged):
+    values = {"spo2": 88}
+    result = clinical_display.scoped_vitals(values, (body, "合成例甲", "patient"))
+    output = {"vitals": values, "urgency": "routine"}
+    policy = {"mode": "high", "thresholds": {"spo2_lte": 90}}
+    extract_validation.apply_vital_policy(output, body, policy, patient_name="合成例甲")
+    assert bool(result) == bool(output.get("vital_flags")) == flagged
+    assert output["urgency"] == ("high" if flagged else "routine")
+
+
+def test_published_threshold_does_not_use_new_registration_or_retraction_rules():
+    old = {"vitals": {"spo2": 88}, "urgency": "routine"}
+    policy = {"mode": "high", "thresholds": {"spo2_lte": 90}}
+    extract_validation.apply_vital_policy(old, "本人のSpO2 88%。先ほどのSpO2は誤りです。", policy, published_v12=True)
+    assert old["urgency"] == "high"
 
 
 @pytest.mark.parametrize("vitals,expected", [

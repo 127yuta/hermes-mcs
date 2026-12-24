@@ -66,7 +66,7 @@ _BARE_OWNER = re.compile(
 _DIRECT_OWNER = re.compile(rf"(?P<person>{_COMPOUND_PERSON}|{_SELF_PERSON}|{FAMILY_PERSON}|{OTHER_PERSON}|{NAMED_PERSON})の{_OWNER_MODIFIER}[ \t　]*$")
 
 DATED_MEASUREMENT = re.compile(
-    r"(?<!\d)(\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?)(?!\d)\s*"
+    r"(?<!\d)(\d{4}[-/－／年]\d{1,2}[-/－／月]\d{1,2}日?)(?!\d)\s*"
     r"(?:に|の)?\s*(?:測定|検査|採血)(?:で|の結果|結果|時|に|は|：|:|\s)"
 )
 

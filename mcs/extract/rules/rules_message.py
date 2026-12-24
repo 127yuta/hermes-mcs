@@ -239,18 +239,20 @@ def _period_dates(a, b, start_year, end_year, posted, context):
 def _vital_fields(body, *, dated_vital):
     """Keep the stored rule format while the current model reads explicit owners on measurement dates."""
     out = {}
+    # Width folding keeps indices one-to-one. Hints must quote the original post.
+    source = clinical_values.fold_width(body) if dated_vital else body
     # The latest labelled reading of a vital is its current value (朝 BT36.5 夕 BT38.0 -> 38.0).
     # A latest reading followed by an unlabelled change (98%から88%, 36.5℃→38.2℃) is not
     # current and the rule cannot read the new value, so it keeps none for that vital.
     latest, mentions = {}, []
     for k, pat in clinical_values.VITAL_PATTERNS.items():
-        for m in re.finditer(pat, body):
-            scope = clinical_scope.patient_source_scope(body, m.start(), m.end(), measurement=True,
+        for m in re.finditer(pat, source):
+            scope = clinical_scope.patient_source_scope(source, m.start(), m.end(), measurement=True,
                                                          dated_vital=dated_vital)
             values = clinical_values.vital_match_values(k, m)
-            mentions.append({"scope": scope, "values": values, "evidence": m.group(0)})
+            mentions.append({"scope": scope, "values": values, "evidence": body[m.start():m.end()]})
             if scope == "patient":
-                superseded = bool(_VITAL_CHANGE_AFTER.match(body, m.end()))
+                superseded = bool(_VITAL_CHANGE_AFTER.match(source, m.end()))
                 for key, value in values.items():
                     latest[key] = (value, superseded)
     vit = {key: value for key, (value, superseded) in latest.items() if not superseded}
@@ -263,11 +265,15 @@ def _vital_fields(body, *, dated_vital):
 
 def scoped_vital_hints(hints, body):
     """Rebind only dated vital candidates for the current prompt and its completeness check."""
-    if (not body or not isinstance(hints, dict) or not ("vitals" in hints or "vital_mentions" in hints)
+    if (not body or not isinstance(hints, dict) or not ("測定" in body or "検査" in body or "採血" in body)
             or not clinical_scope._scope_puncts(body).dated_owners):
         return hints
-    scoped = {key: value for key, value in hints.items() if key not in ("vitals", "vital_mentions")}
-    scoped.update(_vital_fields(body, dated_vital=True))
+    fields = _vital_fields(body, dated_vital=True)
+    scoped = hints.copy()
+    for key in ("vitals", "vital_mentions"):
+        if key not in fields:
+            scoped.pop(key, None)
+    scoped.update(fields)
     return scoped
 
 

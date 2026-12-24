@@ -27,6 +27,7 @@ _MODULES = ('inference_version', 'inference_dependency_loss', 'patient_context_a
 
 
 _MODULES += (
+    'clinical_measurements',
     'extract_llm_admission',
     'extract_llm_call_context',
     'extract_llm_carry',
