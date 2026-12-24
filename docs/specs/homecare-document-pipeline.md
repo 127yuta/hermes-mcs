@@ -69,7 +69,7 @@
 | `sources` | — | この種別が固定してよい根拠の読み手（B01 の `EvidenceReader`）の並び |
 | `collect(db, reading)` | 読取りスナップショットの中 | 台帳を読み、使った行を `reading.pin(source, row_id, items=…, text=…)` で固定して、材料を返す。材料は台帳の接続を持たない値にする |
 | `compose(materials, items)` | transaction の外 | 材料から `rule` の項目の値を作る。台帳には触れない |
-| `candidates(materials, items)`（任意） | transaction の外 | `manual`・`llm_candidate` の項目の候補を返す。推論を使う場合は下記の `ask` を受け取る |
+| `candidates(materials, items)`（任意） | transaction の外 | `llm_candidate` の項目だけに候補を返す。推論を使う場合は下記の `ask` を受け取る |
 | `header(db, request)`（任意） | 見出しを作るとき（読取りと確定） | 種別だけが見出しに足す表示名を返す。JSON にできる値で、同じ台帳からは同じ値を返す。見出しの `drafter` に入り、確定のときに固定される（`homecare-document-lifecycle.md`） |
 
 `reading` は用途（`request`）と、この文書が持てる項目（`items`）を持つ。`pin` に `items` を渡すと、その行が項目の根拠として残り、画面が欄から元の記録を開けるようになる。`text` に行の文面を渡すと、その項目の候補を検査する原文になる（`homecare-document-checks.md`）。原文は台帳に保存しない。
@@ -88,7 +88,7 @@
 
 ### 候補を別に依頼する（#1428）
 
-`document.suggest` は要求の中で `begin` を済ませ、照会番号を返す。推論の依頼を扱うスレッドが別の接続を開き、生成と終了を行う。候補を作る職種はまだない。
+`document.suggest` は要求の中で `begin` を済ませ、照会番号を返す。推論の依頼を扱うスレッドが別の接続を開き、生成と終了を行う。薬局では薬剤師がケアマネジャーあての報告で短縮案を求めたときに使う。
 
 職種は作り手の `candidate_purpose` に自分のモジュールで宣言した用途を指定する。
 `candidates(materials, items, *, ask)` は宣言した項目を `ask` に渡す。1回だけ呼べて、推論を使えなければ `CandidateUnavailable` が出る。候補の検査、保留、除外は下記と同じで、候補の値は保存しない。
@@ -125,7 +125,7 @@
 
 候補は次のどれかに当たる項目を落として返す。落としても生成は失敗にしない。
 
-- `manual`・`llm_candidate` でない項目、組にない項目、型の合わない値
+- 手入力（`manual`）や規則（`rule`）の項目（`not_candidate_item`）、組にない項目、型の合わない値
 - `llm_candidate` の項目で、`collect` がその項目の根拠を1行も固定していないもの
 - 項目が挙げた検査（`Field.checks`）が捨てたもの
 

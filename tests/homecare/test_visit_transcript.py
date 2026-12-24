@@ -252,3 +252,33 @@ def test_a_failed_text_is_asked_for_again_once(world, monkeypatch):
     # Only a failed one: a queued text is not asked for again.
     with pytest.raises(Conflict, match="audio_not_allowed"):
         homecare_api.write(db, "audio.transcribe", {**body, "expected_version": 2}, registry=REGISTRY, allowed=None)
+
+
+def test_first_request_checks_readiness_and_requires_an_explicit_absent_version(world, monkeypatch):
+    db, actor, (patient, _) = world
+    visit = new_visit(db, actor, patient)
+    key = recorded(db, actor, visit, statements=())
+    db.execute("DELETE FROM visit_transcripts WHERE audio_id=?", (key,))
+
+    def current():
+        return read(db, "transcript", {"patient": patient, "visit": visit}, actor=actor)["recordings"][0]
+
+    def request(**params):
+        return homecare_api.write(db, "audio.transcribe", dict(actor=actor, visit=visit, audio=key, **params),
+                                  registry=REGISTRY, allowed=None, actor_context=session(actor))
+
+    assert current()["state"] == "unprocessed" and not current()["retryable"]
+    with pytest.raises(Conflict, match="audio_not_allowed"):
+        request(expected_version=None)
+    monkeypatch.setattr(homecare_transcription, "_eligible", lambda *args: ({"version": 1}, {"engine": "0" * 64}))
+    assert current()["retryable"] and current()["version"] is None
+    with pytest.raises(Conflict, match="version_conflict"):
+        request()
+    assert request(expected_version=None)["queued"]
+    assert current()["state"] == "queued" and not current()["retryable"]
+    with pytest.raises(Conflict, match="version_conflict"):
+        request(expected_version=None)
+    db.execute("UPDATE visit_transcripts SET state='offsite_excluded' WHERE audio_id=?", (key,))
+    assert current()["state"] == "offsite_excluded" and not current()["retryable"]
+    with pytest.raises(Conflict, match="audio_not_allowed"):
+        request(expected_version=1)

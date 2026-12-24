@@ -840,6 +840,24 @@ async function checkVisitPurposeHistory() {
     assert.match(content(form), /主な目的 合成甲/);
     button(form, "目的の一言に追加").onclick();
     assert.equal(actualField(form, "purpose_note").value, "合成候補");
+    const savedScope = home.scope, savedApi = sandbox.api;
+    try {
+      home.scope = "all";
+      sandbox.api = async route => {
+        assert.equal(route, "hc/sheet-timeline");
+        return {patient: {patient_id: 4}, mcs: {kind: "patient_room", project_id: 21},
+          timeline: {project_id: 21, items: [{project_id: 21, message_id: 77, body_text: "合成のきっかけ", posted_at_ts: 1}]}};
+      };
+      const cause = actualField(form, "cause");
+      cause.value = "core.cause.mcs_post";
+      cause.dispatchEvent(new StubEvent("change", {bubbles: true}));
+      await button(form, "投稿を選ぶ").onclick();
+      form.querySelector(".sheet-post").onclick();
+      assert.equal(actualField(form, "cause_ref").value, "mcs:21:77");
+      assert.doesNotMatch(content(form), /合成のきっかけ/);
+      button(form, "投稿を外す").onclick();
+      assert.equal(actualField(form, "cause_ref").value, "");
+    } finally {home.scope = savedScope; sandbox.api = savedApi;}
     actualField(form, "cause_ref").value = "visit:1";
     actualField(form, "cause").value = "";
     actualField(form, "cause").dispatchEvent(new StubEvent("change", {bubbles: true}));

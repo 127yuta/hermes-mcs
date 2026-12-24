@@ -56,6 +56,8 @@ def record_tx(db, values, *, actor):
     get(db, "patient", patient)
     visit = patient_reference(db, patient, "visits", "visit_id", values.get("visit_id"))
     file_id = patient_reference(db, patient, "patient_files", "file_id", values.get("file_id"))
+    if file_id and not db.execute("SELECT 1 FROM patient_files WHERE file_id=? AND withdrawn_at IS NULL", (file_id,)).fetchone():
+        raise InvalidFields(["file_id"])
     receiver = record_id(values.get("received_by", actor))
     get(db, "staff", receiver)
     instruction = values.get("residual_instruction", "")
@@ -168,9 +170,11 @@ def listing(db, params, *, allowed, pending, prescription=None):
     else:
         where = "r.patient_id=?"
         args = (record_id(params.get("patient")), *args)
-        if prescription is not None:
-            where += " AND r.prescription_id=?"
-            args = (args[0], prescription, *args[1:])
+        filters = [("prescription_id", prescription), ("visit_id", record_id(params["visit"]) if "visit" in params else None)]
+        for column, value in filters:
+            if value is not None:
+                where = f"r.{column}=? AND " + where
+                args = (value, *args)
         order = "r.received_at DESC,r.receipt_id DESC"
 
     def fetch(limit, offset):

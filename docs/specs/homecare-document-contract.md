@@ -6,7 +6,7 @@
 
 - **文書種別（document kind）**: `<module>.<name>` の名前空間つきの符号（例: `pharmacy.care_plan`）。名前空間の検査は職種モジュール契約と同じ形で、Registry への搭載時に `<module>.` の接頭辞が強制される。
 - **版（version）**: 種別ごとに1から増える整数。同じ種別の複数の版は共存できる。
-- **項目（field）**: 文書の1項目。`item`（スキーマ内で一意のID）・`type`・`required`・`choices`・`max_length`・`generation`（項目ごとの生成方式。任意）・`checks`（候補の検査の名前）・`qualification`（人の項目を保存するのに要る資格の符号。任意）・`paper`（紙面での出し方。既定は `row`）・`label`（画面と紙面に出す表示名）・`group`（項目が入る見出し）を持つ。`qualification` は生成方式が `manual` の項目だけが持て、下書きの保存のときに照合する（`homecare-document-pipeline.md`）。`paper` は `row`（表示名と値の1行）・`lead`（本文の先頭に、見出しの行と全幅の本文で出す。空なら行ごと出さない）・`none`（操作のための項目。紙面・検索・紙面の比較に出さない）のどれかで、`none` は生成方式が `manual` の項目だけが持てる。応答の `form` は項目ごとに `paper` と `qualification` を返し、画面は資格を持たない職員には資格の要る項目を読取りで出す。`label` と `group` は空でもよく、改行を含まない100文字までの文字列に限る。画面と紙面は項目の符号を出さず、`label` が空の項目は「（表示名のない欄）」と出す。同梱の職種が宣言する種別は、どの項目にも `label` を持つ（`tests/homecare/test_homecare_document_registry.py` が確かめる。合成の種別を使うテストが多いので、登録の検査では強制しない）。
+- **項目（field）**: 文書の1項目。`item`（スキーマ内で一意のID）・`type`・`required`・`choices`・`max_length`・`generation`（項目ごとの生成方式。任意）・`checks`（候補の検査の名前）・`qualification`（人の項目を保存するのに要る資格の符号。任意）・`paper`（紙面での出し方。既定は `row`）・`label`（画面と紙面に出す表示名）・`group`（項目が入る見出し）を持つ。`qualification` は生成方式が `manual` の項目だけが持て、下書きの保存のときに照合する（`homecare-document-pipeline.md`）。`paper` は `row`（表示名と値の1行）・`lead`（本文の先頭に、見出しの行と全幅の本文で出す。空なら行ごと出さない）・`none`（操作のための項目。紙面・検索・紙面の比較に出さない）のどれかで、`none` は生成方式を `manual` または `llm_candidate` と明示した項目だけが持てる。応答の `form` は項目ごとに `paper` と `qualification` を返し、画面は資格を持たない職員には資格の要る項目を読取りで出す。`label` と `group` は空でもよく、改行を含まない100文字までの文字列に限る。画面と紙面は項目の符号を出さず、`label` が空の項目は「（表示名のない欄）」と出す。同梱の職種が宣言する種別は、どの項目にも `label` を持つ（`tests/homecare/test_homecare_document_registry.py` が確かめる。合成の種別を使うテストが多いので、登録の検査では強制しない）。
 - **生成方式（generation）**: 文書の内容の作られ方。`rule`（台帳から規則で起こす）・`manual`（人が書く）・`llm_candidate`（推論の候補。#664 のとおり候補は永続化せず確定は人の操作）。スキーマの値がその版の既定で、`Field.generation` を書いた項目だけはその値を使う。項目の生成方式は `Schema.method(item)` で引く。
 - **候補の検査（checks）**: 推論の候補を原文と突き合わせる検査の名前の並び。名前は `<module>.<name>` の形で、検査の登録と規則は `homecare-document-checks.md` に置く。
 - **提供先の項目の組（audiences）**: 提供先の関係ごとに、渡してよい項目を挙げた宣言。`{"physician": ("a", "b")}` のような辞書か、関係と項目の組を対にして並べた形で書き、関係の昇順にそろえて持つ。宣言の無い種別は提供先を取らない。ある関係の項目の組は `Schema.provided_items(relation)` で引き、宣言に無い関係は `None` になる。提供先と項目の組の検査は、下書きを開くとき・保存するとき・生成を入れるとき（`homecare-document-pipeline.md`）と、確定と出力の前（`homecare-document-lifecycle.md`）に行う。
@@ -37,7 +37,7 @@
 - 文字列でないか、改行を含むか、100文字を超える `label`・`group`（`invalid_field`）
 - 形の違う名前か重複のある `checks`、生成方式が `rule` の項目の `checks`（`invalid_field`）
 - 形の違う名前の `qualification`、生成方式が `manual` でない項目の `qualification`（`invalid_field`）
-- `row`・`lead`・`none` のどれでもない `paper`、生成方式が `manual` でない項目の `paper="none"`（`invalid_field`）
+- `row`・`lead`・`none` のどれでもない `paper`、生成方式を `manual` または `llm_candidate` と明示していない項目の `paper="none"`（`invalid_field`）
 - 生成方式が `llm_candidate` なのに `checks` の無い項目（`candidate_checks_required`）
 - 未知の文書対象の種類（`unknown_subject_kind`）、名前空間の無い確認条件の符号（`invalid_confirmation`）
 - 提供先の項目の組の誤り（`invalid_audience`）: 対の形でない宣言、形の不正な関係、関係の重複、空の組、組の中の項目の重複、スキーマに宣言していない項目

@@ -72,7 +72,7 @@ async function reviewPatientVisit(patient, values, record, form, reviewed = {}, 
   }
   fields.push([record ? "変更後" : "登録内容", visitDescription(values)]);
   fields.push(["目的", visitPurposeText(values)]);
-  if (values.cause) fields.push(["きっかけ", [hc.meta.visit_causes[values.cause], values.cause_ref].filter(Boolean).join("　")]);
+  if (values.cause) fields.push(["きっかけ", [hc.meta.visit_causes[values.cause], visitCauseLabel(values.cause_ref)].filter(Boolean).join("　")]);
   if (hc.meta.urgent_kinds?.includes(values.kind)) fields.push(["要請", visitRequestText(values)]);
   if (values.outcome) fields.push(["結果", values.outcome]);
   if (tasks) {
@@ -103,6 +103,71 @@ async function reviewPatientVisit(patient, values, record, form, reviewed = {}, 
   if (record?.series_id) controls.push(el("p", "繰り返しのうち、この1件だけを変更します。", "hc-quiet"));
   const action = {done: "実施として記録", cancelled: "中止として記録", planned: record ? "変更を保存" : "予定を登録"};
   return reviewAction({title: record ? "訪問の変更を確認" : "訪問の登録を確認", fields, controls, accept: action[values.status]});
+}
+
+function visitCauseLabel(ref) {
+  const post = /^mcs:(\d+):(\d+)$/.exec(ref || "");
+  return post ? "部屋 " + post[1] + " の投稿 " + post[2] : ref;
+}
+
+// Only the two numbers enter the form. Discard the visible posts when the reader or cause changes.
+function visitCausePicker(patient, cause, ref) {
+  const area = el("div", null, "hc-field actor-restricted");
+  const selected = el("p", "", "hc-quiet", {role: "status"});
+  const choose = el("button", "投稿を選ぶ", "button", {type: "button"});
+  const remove = el("button", "投稿を外す", "text-button", {type: "button"});
+  const list = el("div", null, "sheet-posts-list");
+  area.append(selected, choose, remove, list);
+  ref.closest(".hc-field").after(area);
+  let turn = 0;
+  const sync = () => {
+    ++turn;
+    list.replaceChildren();
+    area.hidden = cause.value !== "core.cause.mcs_post";
+    ref.closest(".hc-field").hidden = !area.hidden;
+    selected.textContent = visitCauseLabel(ref.value) || "投稿は未選択";
+    remove.hidden = !ref.value;
+  };
+  function select(value) {
+    ref.value = value;
+    ref.dispatchEvent(new Event("input", {bubbles: true}));
+    sync();
+    choose.focus();
+  }
+  async function load(room = null, cursor = null) {
+    const id = ++turn, guard = careScopeGuard();
+    const current = () => id === turn && area.isConnected && !area.hidden && guard() && scopeAllowsPatient(patient);
+    list.replaceChildren(el("p", "投稿を読み込んでいます…", "hc-quiet", {role: "status"}));
+    try {
+      const data = await patientApi("hc/sheet-timeline", scopeParams({patient, ...(room ? {project: room.project_id, cursor} : {})}));
+      if (!current()) return;
+      if (data.patient?.patient_id !== patient) throw new Error();
+      if (!data.mcs?.project_id || data.mcs.kind !== "patient_room") {
+        list.replaceChildren(el("p", "この患者の個人の部屋を確認できません。", "hc-quiet"));
+        return;
+      }
+      if (room && !sameChannel(room, data.mcs) || !data.timeline || !timelineMatches(data.mcs, data.timeline)) throw new Error();
+      const rows = chronological(data.timeline.items).reverse().filter(r => r.body_state !== "deleted");
+      list.replaceChildren(...rows.map(row => latestPost(row, () => {
+        if (current()) select("mcs:" + row.project_id + ":" + row.message_id);
+      })));
+      if (!rows.length) list.append(el("p", "選べる投稿が見つかりません。", "hc-quiet"));
+      if (data.timeline.next_cursor) list.append(el("button", "前の投稿を表示", "button",
+        {type: "button", onclick: () => current() && load(data.mcs, data.timeline.next_cursor)}));
+      list.append(el("button", "選択を閉じる", "text-button", {type: "button", onclick: () => {sync(); choose.focus();}}));
+      list.querySelector("button").focus();
+    } catch (error) {
+      if (current()) list.replaceChildren(readProblem("投稿を読み込めませんでした。", error, () => load(room, cursor)));
+    }
+  }
+  choose.onclick = () => load();
+  remove.onclick = () => select("");
+  area.refreshActor = sync;
+  cause.addEventListener("change", () => {
+    if (!cause.value || cause.value === "core.cause.mcs_post" || ref.value.startsWith("mcs:")) ref.value = "";
+    sync();
+  });
+  sync();
 }
 
 function visitPurposeText(visit) {
@@ -320,9 +385,7 @@ function patientVisitForm(patient, record, saved, date = "", options = {}) {
   status.closest(".hc-field").after(actual);
   const field = key => form.querySelector(`[name="${key}"]`);
   const type = field("kind");
-  field("cause").addEventListener("change", () => {
-    if (!field("cause").value) field("cause_ref").value = "";
-  });
+  visitCausePicker(patient.patient_id, field("cause"), field("cause_ref"));
   field("purpose_note").maxLength = field("outcome").maxLength = 100;
   field("request_note").maxLength = 200;
   const sync = () => {

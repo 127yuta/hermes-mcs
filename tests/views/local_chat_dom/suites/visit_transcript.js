@@ -69,6 +69,7 @@ function fakeBoard(reads, {recordings = [recording()], segments = SEGMENTS, refu
       if (refused) throw Object.assign(new Error("サインインが必要です。"), {code: refused});
       return {visit_id: 41, patient_id: 7, recordings, listen_blocked: null};
     }
+    if (path === "hc/pharmacy/conversation-marks") return {marks: {}};
     if (path === "hc/transcript-segments") {
       const after = query.after ?? -1;
       const later = segments.filter(item => item.n > after);
@@ -95,12 +96,18 @@ async function checkStatesSayWhatIsKnown() {
     fakeBoard(reads, {recordings: [recording({audio_id: 1, state: "queued", version: null, segment_count: 0}),
       recording({audio_id: 2, state: "running"}), recording({audio_id: 3, state: "failed", retryable: true}),
       recording({audio_id: 4, state: "failed", retryable: false}), recording({audio_id: 6, state: "silent", segment_count: 0}),
+      recording({audio_id: 5, state: "unprocessed", retryable: false, version: null}),
+      recording({audio_id: 7, state: "unprocessed", retryable: true, version: null}),
+      recording({audio_id: 9, state: "offsite_excluded"}),
       recording({audio_id: 8, state: "ready", has_gap: true, playable: false})]});
     const {box} = await shown();
     const text = content(box);
     for (const line of [/文字にする順番待ちです。/, /文字にしています。/, /文字にできませんでした。訪問メモを入力できます。/,
       /会話の声は見つかりませんでした。/, /この録音には届いていない区間があります。/,
       /音声は保存期間が過ぎたか取り消されたため聞けません。/]) assert.match(text, line);
+    assert.equal(text.match(/文字にする順番待ちです。/g).length, 1);
+    assert.equal(text.match(/まだ文字にしていません。/g).length, 2);
+    assert.match(text, /この Mac の外のバックアップから戻したため、会話の文字はありません/);
     assert.doesNotMatch(text, /問題なし|会話がない|記録がない|AI/);
     // Only the failed recording that may still be turned into text offers it again.
     assert.equal(findAll(box, node => node.tagName === "button" && node.textContent === "もう一度文字にする").length, 1);
@@ -113,6 +120,8 @@ async function checkStatesSayWhatIsKnown() {
     await settle();
     assert.deepEqual(posts, [{op: "audio.transcribe", body: {visit: 41, audio: 3, expected_version: 2}}]);
     assert.match(content(box), /もう一度文字にする順番待ちに入れました。/);
+    await button(box, "文字にする").onclick({currentTarget: button(box, "文字にする")});
+    assert.deepEqual(posts[1], {op: "audio.transcribe", body: {visit: 41, audio: 7, expected_version: null}});
     box.remove();
   } finally {
     restore(saved);

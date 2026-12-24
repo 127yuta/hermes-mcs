@@ -36,7 +36,7 @@ class EpisodeAssignments(unittest.TestCase):
                              actor=self.actor, registry=REGISTRY)["patient_id"]
         if project:
             homecare_links.link(self.db, pid, project, actor=self.actor)
-        visit = visits.create(self.db, REGISTRY, {"patient_id": pid, "kind": episodes.EPISODE_KIND,
+        visit = visits.create(self.db, REGISTRY, {"patient_id": pid, "kind": "pharmacy.home_visit",
                               "visit_date": "2026-12-07", "start_time": start, "staff_id": self.actor}, actor=self.actor)
         parent = episodes.create_episode(self.db, {"visit_id": visit["visit_id"]}, actor=self.actor)
         return episodes.create_work_item(self.db, {"episode_id": parent["episode_id"], "kind": "report",

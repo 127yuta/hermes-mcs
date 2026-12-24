@@ -1,4 +1,6 @@
 """訪問報告書の自由記述を同じ患者の処方・訪問と照合し、確定版には宛先の点検を加える。"""
+from decimal import Decimal
+
 import drug_map
 import homecare_links as links
 import homecare_precheck as check
@@ -35,7 +37,12 @@ def _drug(line, previous):
     daily = ()
     if line["daily_quantity"] is not None:
         daily = (with_unit(str(line["daily_quantity"]), line["quantity_unit"] or ""),)
-    return check.Drug(line["drug_name"], previous=previous, daily_dose=daily,
+    quantity, unit = line.get("total_quantity"), line.get("total_unit")
+    if quantity is None and daily and line["days"] and not line.get("times"):
+        quantity = Decimal(str(line["daily_quantity"])) * line["days"]
+        unit = line["quantity_unit"]
+    total = (with_unit(str(quantity), unit),) if quantity is not None and unit else ()
+    return check.Drug(line["drug_name"], previous=previous, daily_dose=daily, total=total,
                       per_dose=(line["dose"],) if line["dose"] else (),
                       per_day=(f"{line['per_day']}回",) if line["per_day"] else (),
                       days=(f"{line['days']}日",) if line["days"] and not line.get("times") else ())
@@ -61,6 +68,8 @@ def _courses(db, patient_id, evidence):
         previous = rx["prescription_id"] not in current
         if not previous:
             dates.append(("処方日", rx["issued_on"]))
+            if rx.get("dispensed_on"):
+                dates.append(("調剤日", rx["dispensed_on"]))
         for line in rx["lines"]:
             if line.get("unreadable_direction"):
                 notices.append("用法を読めない処方の行は照合していません。")
@@ -68,6 +77,8 @@ def _courses(db, patient_id, evidence):
             drugs.append(_drug(line, previous))
             if not previous and line["started_on"]:
                 dates.append(("開始日", line["started_on"]))
+            if not previous and line.get("ended_on"):
+                dates.append(("終了日", line["ended_on"]))
     return tuple(drugs), tuple(dict.fromkeys(dates)), tuple(dict.fromkeys(notices))
 
 
@@ -92,6 +103,11 @@ def inputs(db, registry, document, *, allowed):
         raise ValueError("not_found")
     day = patient["visit_date"]
     drugs, dates, notices = _courses(db, pid, document["evidence"])
+    next_day = db.execute(
+        "SELECT MIN(visit_date) FROM visits WHERE patient_id=? AND visit_date>? "
+        "AND kind='pharmacy.home_visit' AND status<>'cancelled'", (pid, day)).fetchone()[0]
+    if next_day:
+        dates += (("次回訪問日", next_day),)
     compare_drugs = any(not drug.previous for drug in drugs)
     if not compare_drugs:
         notices += ("照合できる処方がないため、薬の名前と用量は照合していません。",)

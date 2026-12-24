@@ -1,6 +1,6 @@
 """Visit episodes and work items (#447): where one home visit stands, and the human work hanging off it.
 
-An episode is created ``planned`` for a planned ``pharmacy.home_visit`` — one per visit at most. Its phase
+An episode is created ``planned`` for a planned pharmacist visit — one per visit at most. Its phase
 moves only through ``transition_episode`` and a work item's status only through ``transition_work_item``
 (#448); create/update/assign edit metadata and cannot confirm, complete or block either. Finishing the
 visit, and completing an audit, a drug history or a report, are a pharmacist's confirmation. The patient
@@ -46,7 +46,8 @@ EPISODE_CREATE_FIELDS = ("visit_id", "accompanying")
 EPISODE_UPDATE_FIELDS = ("accompanying",)
 WORK_ITEM_CREATE_FIELDS = ("episode_id", "kind", "title", "priority", "assignee_staff_id", "due_date")
 WORK_ITEM_UPDATE_FIELDS = ("title", "priority", "due_date")
-EPISODE_KIND = "pharmacy.home_visit"
+EPISODE_KINDS = tuple("pharmacy." + name for name in (
+    "home_visit", "emergency_visit", "physician_joint", "emergency_joint", "multi_staff", "transition_initial", "leftover_check"))
 PAGE_SIZE = 50
 _UNSTORABLE = re.compile(r"[\x00\ud800-\udfff]")
 
@@ -62,7 +63,7 @@ WORK_VISIT_JOIN = (
     "JOIN pharmacy_visit_episodes e ON e.episode_id=x.episode_id AND e.patient_id=x.patient_id " + _VISIT_JOIN)
 _WORK_PARENT = "FROM pharmacy_work_items x " + WORK_VISIT_JOIN
 _WORK_READ = (
-    f"SELECT x.*,p.name AS patient_name,a.name AS assignee_name,e.visit_id,{_VISIT_FIELDS} " + _WORK_PARENT +
+    f"SELECT x.*,p.name AS patient_name,a.name AS assignee_name,e.visit_id,v.visit_date,{_VISIT_FIELDS} " + _WORK_PARENT +
     "JOIN patients p ON p.patient_id=x.patient_id LEFT JOIN staff a ON a.staff_id=x.assignee_staff_id ")
 
 
@@ -101,7 +102,7 @@ def work_item(db, work_item_id):
 
 
 def work_items(db, *, patient_id=None, episode_id=None, status=None, assignee=None, before=None,
-               record_id=None, visit_date=None, limit=PAGE_SIZE, offset=0, patient_ids=None):
+               record_id=None, visit_date=None, through=None, limit=PAGE_SIZE, offset=0, patient_ids=None):
     clauses, args = [], []
     if patient_ids is not None:
         clauses.append("x.patient_id IN (" + ",".join("?" for _ in patient_ids) + ")" if patient_ids else "0")
@@ -112,6 +113,11 @@ def work_items(db, *, patient_id=None, episode_id=None, status=None, assignee=No
     if record_id is not None:
         clauses.append("x.work_item_id=?")
         args.append(record_id)
+    if through is not None:
+        clauses.append("v.visit_date<=? AND v.status!='cancelled' AND x.status IN (?,?,?)")
+        args.extend((through, *UNFINISHED))
+        clauses.append(f"v.kind IN ({','.join('?' * len(EPISODE_KINDS))})")
+        args.extend(EPISODE_KINDS)
     if visit_date is not None:
         clauses.append("v.visit_date=?")
         args.append(visit_date)
@@ -123,7 +129,9 @@ def work_items(db, *, patient_id=None, episode_id=None, status=None, assignee=No
             raise ValueError("bad_request")
         clauses.append("x.status=?")
         args.append(status)
-    if assignee is not None:
+    if assignee == "none":
+        clauses.append("x.assignee_staff_id IS NULL")
+    elif assignee is not None:
         clauses.append("x.assignee_staff_id=?")
         args.append(assignee)
     if before is not None:
@@ -144,16 +152,16 @@ def offboarding_work_items(db, staff_id):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pharmacy_work_items'").fetchone():
         return None
     total, editable = db.execute(
-        "SELECT count(*),count(CASE WHEN v.kind=? AND v.status!='cancelled' THEN 1 END) " + _WORK_PARENT +
+        f"SELECT count(*),count(CASE WHEN v.kind IN ({','.join('?' * len(EPISODE_KINDS))}) AND v.status!='cancelled' THEN 1 END) " + _WORK_PARENT +
         "WHERE x.assignee_staff_id=? AND x.status IN ('open','in_progress','blocked')",
-        (EPISODE_KIND, staff_id)).fetchone()
+        (*EPISODE_KINDS, staff_id)).fetchone()
     return {"open": editable, "unavailable": total - editable}
 
 
 def _check_home_visit(visit):
     if visit is None:
         raise ValueError("not_found")
-    if visit["kind"] != EPISODE_KIND:
+    if visit["kind"] not in EPISODE_KINDS:
         raise ValueError("invalid_visit_kind")
 
 
@@ -218,7 +226,7 @@ def _reason(value, target):
     return text
 
 
-def _open_phase_work(db, episode_id, phase, *, actor):
+def open_phase_work(db, episode_id, phase, *, actor):
     """Open the work the phase starts, except a kind that already has an unfinished item in this episode."""
     for kind, title in PHASE_WORK.get(phase, ()):
         if db.execute("SELECT 1 FROM pharmacy_work_items WHERE episode_id=? AND kind=? AND status IN (?,?,?)",
@@ -226,15 +234,19 @@ def _open_phase_work(db, episode_id, phase, *, actor):
             create_work_item_tx(db, {"episode_id": episode_id, "kind": kind, "title": title}, actor=actor)
 
 
-def _finish_visit(db, registry, visit_id, *, actor):
+def _finish_visit(db, registry, visit_id, *, actor, values=None):
     """Mark the visit done through the visit's own checked edit, unless someone already did."""
     visit = homecare_visits.visit(db, visit_id)
     if visit["status"] != "done":
-        homecare_visits.update_tx(db, registry, visit_id, {"status": "done"}, expected_version=visit["version"],
+        homecare_visits.update_tx(db, registry, visit_id, {**(values or {}), "status": "done"}, expected_version=visit["version"],
                                   actor=actor)
 
 
-def transition_episode_tx(db, registry, episode_id, to_phase, *, reason, expected_version, actor):
+def _audit_phase(row):
+    return {key: row[key] for key in ("visit_id", "phase", "version", "accompanying")}
+
+
+def transition_episode_tx(db, registry, episode_id, to_phase, *, reason, expected_version, actor, run=False, values=None):
     """Move an episode one phase on, with its event, the visit's completion and its work items in one transaction."""
     require_write_target(db, actor, "episode", episode_id)
     if type(expected_version) is not int:
@@ -248,7 +260,10 @@ def transition_episode_tx(db, registry, episode_id, to_phase, *, reason, expecte
         raise Conflict("version_conflict")
     if not EPISODE_TRANSITIONS[before["phase"]]:
         raise ValueError("episode_closed")
-    if not homecare_states.allows(EPISODE_TRANSITIONS, before["phase"], to_phase):
+    # The visit screen can skip unrecorded stages without inventing timestamps or events.
+    skip = run and (before["phase"], to_phase) in {
+        ("planned", "onsite"), ("planned", "visit_finished"), ("departed", "visit_finished")}
+    if not skip and not homecare_states.allows(EPISODE_TRANSITIONS, before["phase"], to_phase):
         raise ValueError("bad_transition")
     reason = _reason(reason, to_phase)
     # An episode whose visit was cancelled or became another kind can still be closed; from onsite that goes
@@ -274,14 +289,14 @@ def transition_episode_tx(db, registry, episode_id, to_phase, *, reason, expecte
         "INSERT INTO pharmacy_episode_events(episode_id,from_phase,to_phase,reason,actor_staff_id,at)"
         " VALUES(?,?,?,?,?,?)", (episode_id, before["phase"], to_phase, reason, actor, now))
     if to_phase == "visit_finished":
-        _finish_visit(db, registry, before["visit_id"], actor=actor)
-    _open_phase_work(db, episode_id, to_phase, actor=actor)
+        _finish_visit(db, registry, before["visit_id"], actor=actor, values=values)
+    open_phase_work(db, episode_id, to_phase, actor=actor)
     if to_phase == "cancelled":
         for row in db.execute("SELECT work_item_id FROM pharmacy_work_items WHERE episode_id=? AND status IN (?,?,?)"
                               " ORDER BY work_item_id", (episode_id, *UNFINISHED)).fetchall():
             _set_work_item_status(db, work_item(db, row["work_item_id"]), "cancelled", "", actor=actor)
     after = episode(db, episode_id)
-    audit(db, actor, "pharmacy.episode.transition", episode_id, before, after)
+    audit(db, actor, "pharmacy.episode.transition", episode_id, _audit_phase(before), _audit_phase(after))
     return after
 
 
@@ -308,7 +323,7 @@ def update_episode_tx(db, episode_id, values, *, expected_version, actor):
     db.execute("UPDATE pharmacy_visit_episodes SET accompanying=?,version=version+1,updated_at=?"
                " WHERE episode_id=? AND version=?", (accompanying, time.time(), episode_id, expected_version))
     after = episode(db, episode_id)
-    audit(db, actor, "pharmacy.episode.update", episode_id, before, after)
+    audit(db, actor, "pharmacy.episode.update", episode_id, _audit_phase(before), _audit_phase(after))
     return after
 
 

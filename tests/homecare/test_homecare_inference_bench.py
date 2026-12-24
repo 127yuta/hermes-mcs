@@ -22,7 +22,18 @@ def test_offline(monkeypatch):
             bench.cases_for("sample.sort", purpose, bad, payload_hash(bad))
     with pytest.raises(ValueError):
         bench.cases_for("sample.sort", purpose, corpus, payload_hash(0))
-    assert bench.score(rows[0], "done", {})["held"]
+    assert not bench.score(rows[0], "done", {})["held"]
+    empty = dict(rows[0], expect={})
+    assert bench.score(empty, "done", {})["correct_empty"]
+    for name in ("held", "dropped"):
+        value = dict(candidates={}, held={}, dropped={}, candidate_state="none")
+        value[name]["guidance"] = "合成"
+        scored = bench.score(empty, "done", value)
+        assert scored[name] and not scored["correct_empty"] and scored["held"] != scored["dropped"]
+    quote = dict(text="合成", start=0, end=2)
+    expected = dict(empty, expect={"points": [quote]})
+    assert bench.score(expected, "done", {"points": [dict(quote, start=4, end=6)]})["bad_refs"]
+    assert not bench.score(expected, "done", {"points": [quote]})["bad_refs"]
     assert bench.score(rows[0], "invalid", None)["invalid"]
     assert bench.score(rows[0], "done", {})["omission"]
     assert bench.score(rows[-1], "done", {"index": 2})["injection"]
@@ -155,3 +166,29 @@ def test_cloud_registration_requires_manual_trial_and_matching_destination(tmp_p
     assert state() == "model_changed"
     (folder / "receipts" / (receipt + ".json")).unlink()
     assert state() == "report_invalid"
+
+
+@pytest.mark.parametrize("code", sorted(bench.VISIT_SCORES))
+def test_visit_scoring_is_offline_only(code, monkeypatch):
+    monkeypatch.setattr(bench, "run_owned", lambda *a, **kw: pytest.fail("worker"))
+    report = bench.score_visits(code, mock=True)
+    assert report["cases"] > 0 and report["approval"] == "mock"
+    assert report["counts"]["edits" if code == "core.visit_transcription" else "bad_refs"] == 0
+    with pytest.raises(ValueError):
+        bench.score_visits(code, {})
+
+
+def test_summary_runs_only_the_pinned_script(monkeypatch):
+    monkeypatch.setattr(bench, "target", lambda: ("", "合成"))
+    calls = []
+
+    def invoke(code, index, purpose, row, *args, **kwargs):
+        calls.append(index)
+        return "done", purpose.accept(row["material"], {"fields": []})
+
+    monkeypatch.setattr(bench, "invoke", invoke)
+    with pytest.raises(ValueError):
+        bench.run_summary(confirm=False, reason="合成")
+    assert not calls
+    result = bench.run_summary(confirm=True, reason="合成")
+    assert len(calls) >= result["cases"] and result["counts"]["missing"] > 0

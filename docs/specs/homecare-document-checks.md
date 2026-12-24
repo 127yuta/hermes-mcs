@@ -2,7 +2,7 @@
 
 この文書は在宅台帳の文書について、**推論の候補を原文と突き合わせる検査**と、**共通の検証をどの段で行うか**の正本である。実装の正本は `mcs/homecare/core/homecare_document_checks.py`（検査）で、宣言の検査は `homecare_document_contract.py` と `homecare_modules.py`、生成への組込みは `homecare_document_pipeline.py` が持つ。種別・項目の契約（A02、`homecare-document-contract.md`）、用途の検証・根拠の固定（B01、`homecare-document-context.md`）、下書きの保存と生成の流れ（B02、`homecare-document-pipeline.md`）を前提にする。
 
-検査は、候補の経路（`document.suggest`。`homecare-document-lifecycle.md` の「API の経路」）が候補を返す前に掛かる。候補を作る作り手を持つ職種はまだ無いので、実際の環境ではまだ動かない。
+検査は、候補の経路（`document.suggest`。`homecare-document-lifecycle.md` の「API の経路」）が候補を返す前に掛かる。薬局のケアマネジャーあての報告では、短縮案を `core.excerpt` で検査する。
 
 ## 目的
 

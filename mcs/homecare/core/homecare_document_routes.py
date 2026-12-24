@@ -40,6 +40,11 @@ def read_version(db, params, ctx):
 def read_review(db, params, ctx):
     document_id = _document_id(db, params, ctx)
     number = _id(params["confirmed_version"]) if "confirmed_version" in params else None
+    if number is None and "expected_version" in params:
+        observed = []
+        record = documents.get(db, ctx.registry, document_id, allowed=ctx.allowed, observations=observed)
+        records.require_same_version(record, _id(params["expected_version"]))
+        return review.inspect(db, ctx.registry, record, allowed=ctx.allowed, observations=observed)
     return review.read(db, ctx.registry, document_id, number, allowed=ctx.allowed)
 
 
@@ -146,5 +151,11 @@ def write_suggest(db, body, op, ctx):
     drafter = ctx.registry.document_drafters.get(row["kind"])
     code = getattr(drafter, "candidate_purpose", None)
     if not ctx.inference_runs or not code or not getattr(drafter, "candidates", None):
+        return {"state": "unavailable"}
+    schema = ctx.registry.document_schema(row["kind"], row["schema_version"])
+    items = documents.allowed_items(schema, documents.request_of(row).recipient)
+    qualification = schema.confirmation.qualification
+    if (not any(schema.method(item) == "llm_candidate" for item in items)
+            or qualification and qualification not in records.qualifications(db, actor)):
         return {"state": "unavailable"}
     return ctx.inference_runs.suggest(db, actor, row["patient_id"], code, document_id, ctx.allowed)

@@ -181,12 +181,12 @@ function visitRecordForm(patientId, visit, record, limits, reload, choiceData = 
   const times = recordVisitTimes(patientId, visit, check, () => reset?.captureAdded(), readBack);
   actions.controls.append(times.box);
   const none = el("input", null, "", {type: "checkbox", name: "leftover_none", checked: !!record?.leftover_none});
-  const draftFor = purpose => !correction && (visit.visit_status || visit.status) !== "cancelled" &&
-    hc.meta?.ready_inferences?.includes("pharmacy." + purpose)
-    ? visitRecordDraft(visit, patientId, fields, none, limits, purpose === "visit_conversation") : null;
-  const memoDraft = draftFor("visit_memo");
-  const conversation = typeof visitTranscript === "function" ? draftFor("visit_conversation") : null;
-  if (memoDraft) actions.controls.append(memoDraft.box);
+  const canDraft = !correction && (visit.visit_status || visit.status) !== "cancelled";
+  const ready = purpose => canDraft && hc.meta?.ready_inferences?.includes("pharmacy." + purpose);
+  const memoDraft = visitRecordDraft(visit, patientId, fields, none, limits, false, ready("visit_memo"));
+  const conversation = ready("visit_conversation")
+    ? visitRecordDraft(visit, patientId, fields, none, limits, true, true) : null;
+  actions.controls.append(memoDraft.box);
   if (conversation) actions.controls.append(conversation.box);
   const context = el("p", recordVisitLabel(visit), "visit-context");
   form.append(el("h4", title), rxPatientHeading(patientId), context,

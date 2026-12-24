@@ -137,6 +137,14 @@ TABLES = {
 
 # The core's part of the backup inventory: table -> the core migration that introduced it.
 # homecare_backup_tables explains what listing a table here means.
+# 暗号化前の作業用の写しだけで、本文の表を空にしてから親の状態を更新する。
+OFFSITE_EXCLUDED = {
+    "visit_transcript_segments": (
+        "UPDATE visit_transcripts SET state='offsite_excluded',segment_count=0,version=version+1 "
+        "WHERE state IN ('ready','queued','running','failed')"
+    ),
+}
+
 BACKUP_TABLES = {
     "schema_migrations": 1,
     "staff": 1,

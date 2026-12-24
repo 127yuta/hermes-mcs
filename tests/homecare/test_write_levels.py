@@ -106,7 +106,7 @@ CLINICAL_DRAFT = {"pharmacy/visit-report.prepare", "pharmacy/visit-record.create
                   "pharmacy/care-plan.create", "pharmacy/care-plan.update",
                   "audio.start", "audio.piece", "inference.start", "inference.cancel",
                   "document.save", "document.generate", "document.suggest", "document.discard"}
-CLINICAL_CONFIRM = {"pharmacy/checklist.decide", "pharmacy/visit-record.confirm", "pharmacy/visit-record.correct", "pharmacy/report.confirm",
+CLINICAL_CONFIRM = {"pharmacy/visit-run.finish", "pharmacy/checklist.decide", "pharmacy/visit-record.confirm", "pharmacy/visit-record.correct", "pharmacy/report.confirm",
                     "pharmacy/care-plan.confirm", "pharmacy/care-plan.revise", "pharmacy/prescription.confirm-periods",
                     "pharmacy/residual.preview", "pharmacy/residual.use", "pharmacy/residual.cancel-use",
                     "pharmacy/inquiry.send", "pharmacy/inquiry.resolve",
@@ -124,6 +124,7 @@ def declared_writes():
 def test_every_write_declares_the_level_in_the_permission_table():
     table = declared_writes()
     assert table["pharmacy/prep-default.save"] == "nonclinical_write"
+    assert table["pharmacy/dispensing.schedule"] == "nonclinical_write"
     assert table["visit_carryover.add"] == table["visit_carryover.mark"] == table["visit.update"]
     assert {op for op, value in table.items() if value == "clinical_draft"} == CLINICAL_DRAFT
     assert {op for op, value in table.items() if value == "clinical_confirm"} == CLINICAL_CONFIRM

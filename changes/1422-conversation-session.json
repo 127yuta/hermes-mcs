@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "会話の印と要約をサインインした職員に限定",
+  "summary": "会話の薬名や数字の印を見るときと、要約を依頼して受け取るときに職員のサインインを確認します。要約を受け取れるのは依頼した職員だけです。",
+  "upgrade": "追加操作は不要です。会話の要約は既定で無効のままです。",
+  "details": ["台帳を前の状態に戻した後は、管理者が確認するまで会話を要約の材料に使いません。訪問メモの印の表示条件は変わりません。"],
+  "refs": ["mcs/homecare/core/homecare_inference_runs.py", "mcs/homecare/pharmacy/pharmacy_conversation.py"]
+}

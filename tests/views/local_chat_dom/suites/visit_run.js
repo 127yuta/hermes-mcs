@@ -3,6 +3,11 @@ const vm = require("node:vm"), assert = require("node:assert/strict");
 const {document, sandbox, content, button, settle} = require("../runtime");
 const {collected, whenPharmacy} = require("../registry");
 
+// The synthetic DOM does not mark descendants disconnected when their container is removed.
+function discardRunEditors(host) {
+  for (const editor of sandbox.editingControls(host)) sandbox.trackEditor(editor, false);
+}
+
 async function checkVisitRun() {
   const run = code => vm.runInContext(code, sandbox), hc = run("hc");
   const saved = {meta: hc.meta, staff: hc.staff, actor: hc.actor, readOnly: hc.readOnly};
@@ -50,7 +55,7 @@ async function checkVisitRun() {
     await button(box, "閉じる").onclick();
     assert.equal(document.activeElement, start);
     assert.equal(run("visitRunButton")({...visit, status: "done"}), null);
-  } finally {box.remove(); Object.assign(hc, saved); Object.assign(sandbox, savedActions);}
+  } finally {discardRunEditors(box); box.remove(); Object.assign(hc, saved); Object.assign(sandbox, savedActions);}
 }
 
 function checkVisitChoices() {
@@ -88,7 +93,7 @@ function checkVisitChoices() {
 
 async function checkChoiceDraft() {
   const run = code => vm.runInContext(code, sandbox), hc = run("hc");
-  const old = {actor: hc.actor, meta: hc.meta}, saved = {hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
+  const old = {actor: hc.actor, meta: hc.meta}, saved = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
   const formHost = document.createElement("div");
   document.body.append(formHost);
   try {
@@ -99,12 +104,13 @@ async function checkChoiceDraft() {
     const data = {fields: {support: [{code: "family", label: "家族へ説明"}]}, choices: {}, single: [],
       previous: {visit_date: "2026-12-01", choices: {support: ["family"]}}};
     const limits = Object.fromEntries(run("PHARMACY_RECORD_FIELDS").map(([key]) => [key, 500]));
+    sandbox.api = async () => ({items: [row]});
     const form = run("visitRecordForm")(4, row, null, limits, () => {}, data);
     formHost.append(form);
     const writes = [];
     sandbox.reviewAction = async () => true;
     sandbox.hcPost = async (op, body) => {writes.push({op, body}); throw new Error("合成の通信失敗");};
-    assert.equal(form.querySelectorAll("button").filter(node => node.textContent === "前回と同じ").length, 1);
+    assert.equal([...form.querySelectorAll("button")].filter(node => node.textContent === "前回と同じ").length, 1);
     button(form, "前回と同じ").click();
     const submit = () => form.onsubmit({preventDefault() {}});
     await Promise.all([submit(), submit()]);
@@ -116,7 +122,7 @@ async function checkChoiceDraft() {
     assert.equal(form.querySelector('[name="support"]').value, "家族へ説明");
     assert.match(content(form), /保存できていません/);
   } finally {
-    formHost.remove();
+    discardRunEditors(formHost); formHost.remove();
     Object.assign(hc, old);
     Object.assign(sandbox, saved);
   }
@@ -137,14 +143,22 @@ async function checkMemoDraft() {
     const limits = Object.fromEntries(run("PHARMACY_RECORD_FIELDS").map(([key]) => [key, 500]));
     const form = () => run("visitRecordForm")(4, row, null, limits, () => {});
     const label = "メモを項目に分ける";
-    assert.equal(button(form(), label), null);
+    sandbox.api = async () => ({memo_id: 8, marks: [{start: 0, end: 2, kind: "drug", match: false}]});
+    const manual = form();
+    host.append(manual);
+    await settle();
+    assert.equal(button(manual, label), null);
+    assert.match(content(manual), /メモを見ながら入力できます/);
+    assert.equal(manual.querySelector("mark").textContent, "合成");
+    assert.match(content(manual), /残り。/);
+    manual.remove();
     hc.meta.ready_inferences = ["pharmacy.visit_memo"];
     const item = {start: 0, end: 3, text: "合成。"};
     let state = "done", poll, cancelled = false, sent;
     sandbox.reviewAction = async () => true;
     sandbox.pollUntil = step => {poll = step;};
     sandbox.api = async path => path === "hc/visits" ? {items: [row]} :
-      {state, request: 2, run: "sample", value: {storage: [item], guidance: [item], unplaced: [{text: "残り。"}]}};
+      {state, request: 2, run: "sample", value: {storage: [item], guidance: [item], support: [item], points: [item], unplaced: [{text: "残り。"}]}};
     sandbox.hcPost = async (op, body) => {
       if (op === "pharmacy/visit-record.create") {sent = body; throw new Error("合成の通信失敗");}
       if (op === "inference.cancel") {cancelled = true; return {};}
@@ -154,32 +168,39 @@ async function checkMemoDraft() {
     const editor = form();
     host.append(editor);
     const storage = editor.querySelector('[name="storage"]'), guidance = editor.querySelector('[name="guidance"]');
-    storage.value = "記入済み";
     await button(editor, label).onclick();
+    storage.value = "記入済み";
+    editor.querySelector('[name="points"]').value = "あ".repeat(500);
     await poll(0);
     assert.equal(storage.value, "記入済み");
-    assert.equal(guidance.value, "");
+    assert.equal(guidance.value, "合成。");
+    assert.equal(editor.querySelector('[name="support"]').value, "合成。");
+    guidance.value = "";
     assert.match(content(editor), /振り分けていないメモ/);
     button(editor, "保管の状況に追加").click();
     assert.equal(storage.value, "記入済み\n合成。");
     assert.equal(guidance.value, "");
-    guidance.value = "あ".repeat(500);
-    button(editor, "指導の内容に追加").click();
-    assert.equal(guidance.value.length, 500);
+    button(editor, "今後の留意点に追加").click();
+    assert.equal(editor.querySelector('[name="points"]').value.length, 500);
     assert.match(content(editor), /追加できません/);
     await editor.onsubmit({preventDefault() {}});
     assert.equal(sent.inference_request[0].request, 2);
     assert.equal(sent.inference_request[0].fields.storage, "accepted");
     assert.equal(sent.values.storage, "記入済み\n合成。");
     assert.equal(storage.value, sent.values.storage);
+    assert.equal(sent.values.guidance, "");
+    assert.equal(sent.values.support, "合成。");
+    run("trackEditor")(editor, false);
     for (state of ["busy", "stale", "unavailable"]) {
       const next = form();
+      discardRunEditors(host);
       host.replaceChildren(next);
       await button(next, label).onclick();
       await poll(0);
       assert.match(content(next), state === "stale" ? /更新されました/ : /入力できます/);
     }
     const next = form();
+    discardRunEditors(host);
     host.replaceChildren(next);
     await button(next, label).onclick();
     button(next, "やめる").click();
@@ -192,7 +213,7 @@ async function checkMemoDraft() {
     assert.equal(await poll(2), true);
     assert.equal(button(next, "保管の状況に追加"), null);
   } finally {
-    host.remove(); Object.assign(hc, old); Object.assign(sandbox, saved);
+    discardRunEditors(host); host.remove(); Object.assign(hc, old); Object.assign(sandbox, saved);
   }
 }
 
@@ -200,7 +221,7 @@ async function checkConversationDraft() {
   const run = code => vm.runInContext(code, sandbox), hc = run("hc");
   const old = {actor: hc.actor, meta: hc.meta};
   const saved = {api: sandbox.api, hcPost: sandbox.hcPost, pollUntil: sandbox.pollUntil,
-    reviewAction: sandbox.reviewAction, visitTranscript: sandbox.visitTranscript};
+    reviewAction: sandbox.reviewAction, visitTranscriptFor: sandbox.visitTranscriptFor, visitTranscript: sandbox.visitTranscript};
   const host = document.createElement("div");
   document.body.append(host);
   try {
@@ -210,13 +231,15 @@ async function checkConversationDraft() {
       visit_date: "2026-12-02", version: 1, actual_start_time: null};
     const limits = Object.fromEntries(run("PHARMACY_RECORD_FIELDS").map(([key]) => [key, 500]));
     const form = record => run("visitRecordForm")(4, visit, record, limits, () => {});
+    sandbox.api = async () => ({items: [visit]});
     const label = "会話から下書きを作る";
     assert.equal(button(form(), label), null);
     hc.meta.ready_inferences = ["pharmacy.visit_conversation"];
     assert.equal(button(form({status: "confirmed"}), label), null);
-    const ref = {audio_id: 2, version: 1, segment: 3, start: 0, end: 2};
+    const ref = {created_at: 3600, start_sample: 32000, audio_id: 2, version: 1, segment: 3, start: 0, end: 2};
     let opened, origin, sent, poll, state = "running";
-    sandbox.visitTranscript = () => ({box: document.createElement("div"), open(r) {
+    sandbox.visitTranscript = () => {throw new Error("一覧の重複");};
+    sandbox.visitTranscriptFor = () => ({box: document.createElement("div"), open(r) {
       opened = r; origin = document.activeElement;
     }});
     sandbox.pollUntil = step => {poll = step;};
@@ -228,10 +251,10 @@ async function checkConversationDraft() {
       return {run: "sample", request: 8, state: "running"};
     };
     const item = {field: "storage", refs: [ref], text: "箱に保管", verbatim: true};
-    sandbox.api = async () => ({state, request: 8, run: "sample", total: 3, completed: 1,
+    sandbox.api = async path => path === "hc/visits" ? {items: [visit]} : ({state, request: 8, run: "sample", total: 3, completed: 1,
       value: {fields: [item, {...item, field: "interactions", text: "除外"}],
         omissions: [{...ref, quote: "3包"}], related: [ref], more: true, incomplete: true,
-        issues: [{audio_id: 2, state: "gap"}]}});
+        issues: [{audio_id: 2, created_at: 3600, state: "gap"}]}});
     const editor = form();
     host.append(editor);
     const storage = editor.querySelector('[name="storage"]');
@@ -244,6 +267,9 @@ async function checkConversationDraft() {
     assert.match(content(editor), /発言のまま/);
     assert.match(content(editor), /3包/);
     assert.match(content(editor), /届かなかった/);
+    assert.match(content(editor), /10:00 からの録音/);
+    assert.match(content(editor), /00:02/);
+    assert.doesNotMatch(content(editor), /録音 2/);
     assert.doesNotMatch(content(editor), /除外/);
     button(editor, "元の発言").click();
     assert.equal(opened, ref);
@@ -255,20 +281,22 @@ async function checkConversationDraft() {
     assert.equal(sent.inference_request[0].fields.storage, "edited");
     assert.equal(sent.inference_request[0].request, 8);
     state = "busy";
+    discardRunEditors(host);
     host.replaceChildren(form());
     await button(host, label).onclick();
     await poll(0);
     assert.match(content(host), /会話を見ながら入力できます/);
   } finally {
-    host.remove(); Object.assign(hc, old); Object.assign(sandbox, saved);
+    discardRunEditors(host); host.remove(); Object.assign(hc, old); Object.assign(sandbox, saved);
   }
 }
 
 module.exports = [
+  whenPharmacy(collected("visit progress, missing fields and protected writes", checkPharmacyRun)),
   whenPharmacy(collected("conversation candidates keep references and require insertion", checkConversationDraft)),
   whenPharmacy(collected("visit residual counts, identity and explicit none", checkRunResiduals)),
   whenPharmacy(collected("visit handovers save separately from selected prescription changes", checkVisitTodo)),
-  whenPharmacy(collected("saved memo sentences require explicit insertion", checkMemoDraft)),
+  whenPharmacy(collected("saved memo fills empty fields and preserves existing input", checkMemoDraft)),
   collected("visit stages and qualification", checkVisitRun),
   whenPharmacy(collected("explicit visit choices and previous selection", checkVisitChoices)),
   whenPharmacy(collected("draft survives a failed double tap", checkChoiceDraft)),
@@ -298,7 +326,7 @@ async function checkVisitTodo() {
     host.append(carry, changes, form);
     await settle();
     assert.equal(carry.querySelectorAll("input").length, 1);
-    assert.ok(host.querySelectorAll("input").every(check => !check.checked));
+    assert.ok([...host.querySelectorAll("input")].every(check => !check.checked));
     assert.equal(input.value, "");
     const mark = carry.querySelector("input");
     mark.checked = true;
@@ -321,7 +349,7 @@ async function checkVisitTodo() {
       await settle();
       assert.match(content(box), pattern);
     }
-  } finally {host.remove(); Object.assign(sandbox, old);}
+  } finally {discardRunEditors(host); host.remove(); Object.assign(sandbox, old);}
 }
 
 async function checkRunResiduals() {
@@ -383,5 +411,151 @@ async function checkRunResiduals() {
     assert.equal(writes[2].op, "pharmacy/residual.check");
     assert.equal(writes[2].body.values.state, "none");
     assert.equal(writes[2].body.expected_version, 0);
-  } finally {box.remove(); hc.actor = actor; Object.assign(sandbox, old);}
+  } finally {discardRunEditors(box); box.remove(); hc.actor = actor; Object.assign(sandbox, old);}
+}
+
+async function checkPharmacyRun() {
+  const sample = require("../../../fixtures/visit_run_reply.json");
+  const hc = vm.runInContext("hc", sandbox), before = {...hc};
+  const keys = ["api", "readSheetBrief", "hcPost", "reviewAction", "visitWork", "visitVoiceBorrow", "visitProposals", "visitReceipts", "indexedDB", "caches"];
+  const saved = new Map(keys.map(key => [key, Object.getOwnPropertyDescriptor(sandbox, key)]));
+  const uses = require("../runtime").storageUses, count = uses.length;
+  const host = document.createElement("div");
+  document.body.append(host);
+  const row = {...sample.visit, patient_id: 7, visit_date: "2026-12-23", staff_id: 1};
+  let run = sample, writes = [], failure, release, receiptChanged;
+  const open = async () => {
+    const start = sandbox.visitRunButton(row, () => {}, {name: "合成 花子", project_id: 17});
+    host.replaceChildren(start);
+    await start.onclick();
+    return host.querySelector(".visit-run");
+  };
+  const tap = label => button(host, label).onclick();
+  const submit = form => form.onsubmit({preventDefault() {}});
+  try {
+    for (const name of ["indexedDB", "caches"]) Object.defineProperty(sandbox, name, {configurable: true,
+      get() {uses.push(name); throw new Error(name);}});
+    Object.assign(hc, {readOnly: false, actor: 1, scope: "all", staff: [{staff_id: 1, active: true, qualifications: []}],
+      modules: {pharmacy: {visitRun: {open: sandbox.pharmacyVisitRun}}},
+      meta: {modules: [{name: "pharmacy"}], visit_kinds: {[row.kind]: "合成訪問"}}});
+    sandbox.visitWork = () => null;
+    sandbox.visitVoiceBorrow = () => ({node: document.createElement("div"), giveBack() {}});
+    sandbox.visitReceipts = (visit, current, changed) => {receiptChanged = changed; return document.createElement("div");};
+    sandbox.visitProposals = () => document.createElement("div");
+    sandbox.reviewAction = async () => true;
+    sandbox.api = async (route, params) => {
+      assert.equal(route, "hc/pharmacy/visit-run");
+      assert.equal(params.patient, 7); assert.equal(params.visit, 41);
+      return run;
+    };
+    sandbox.hcPost = async (op, body, {verify}) => {
+      writes.push({op, body});
+      if (failure === "hold") await new Promise(resolve => {release = resolve;});
+      else if (failure) throw Object.assign(new Error("合成の失敗"), {code: failure});
+      const done = op.endsWith(".finish");
+      const record = done ? {...row, ...body.values, status: "done", version: 4} : null;
+      const episode = {...sample.episode, version: (run.episode?.version || 0) + 1,
+        phase: done ? "visit_finished" : body.to || run.episode?.phase || "planned"};
+      run = {...run, episode, visit: record || run.visit, accompany: body.accompany || run.accompany,
+        receipt: body.receipt ? {...run.receipt, state: body.receipt} : run.receipt,
+        missing: body.receipt === "no" ? [] : run.missing};
+      assert.ok(verify({run, record}));
+      assert.ok(!verify({run: {...run, visit: {...run.visit, visit_id: 42}}, record}));
+      return {run, record};
+    };
+    await open();
+    assert.match(document.activeElement.textContent, /3 .*現地/);
+    await tap("処方箋へ");
+    await tap("後工程へ");
+    assert.ok(button(host, "調剤・監査　まだ"));
+    assert.match(content(host), /足りない記録/);
+    assert.equal(button(host, "実施として記録").disabled, true);
+    const form = button(host, "実施として記録").closest("form");
+    form.querySelector('[name="staff_id"]').value = "1";
+    await submit(form);
+    assert.equal(writes.length, 0);
+    await tap("処方箋を受け取ったか");
+    assert.equal(document.activeElement, button(host, "受け取りなし"));
+    await Promise.all([tap("受け取りなし"), tap("受け取りなし")]);
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].body.expected_episode_version, 4);
+    assert.equal(writes[0].body.expected_visit_version, 3);
+    await receiptChanged();
+    await tap("後工程へ");
+    assert.equal(button(host, "実施として記録").disabled, false);
+    await submit(form);
+    assert.equal(writes[1].op, "pharmacy/visit-run.finish");
+    assert.equal(writes[1].body.expected_episode_version, 5);
+    assert.ok(!Object.hasOwn(writes[1].body.values, "status"));
+    assert.match(content(host), /実施済み/);
+    await tap("閉じる");
+    run = {...sample, episode: null, accompany: {...sample.accompany, state: "unknown"}};
+    await open();
+    await tap("出発を記録して次へ");
+    assert.equal(writes[2].body.expected_episode_version, null);
+    assert.equal(writes[2].body.to, "departed");
+    await tap("13:30 合成 医院の往診に同行する");
+    assert.equal(writes[3].body.accompany.external_id, 5);
+    const doctor = host.querySelector('[name="doctor"]');
+    doctor.value = "合成 一郎";
+    doctor.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+    failure = "unavailable";
+    await submit(doctor.closest("form"));
+    assert.equal(doctor.value, "合成 一郎");
+    assert.match(content(host), /保存できていません/);
+    failure = "version_conflict";
+    await submit(doctor.closest("form"));
+    assert.match(content(host), /開き直して/);
+    await tap("閉じる");
+    run = {...sample, episode: {...sample.episode, phase: "departed"}};
+    await open();
+    assert.match(document.activeElement.textContent, /2 .*同行/);
+    await tap("現地へ");
+    failure = "hold";
+    const pending = tap("到着を記録");
+    await tap("閉じる");
+    release(); await pending;
+    assert.equal(host.querySelector(".visit-run"), null);
+    run = {...sample, episode: null, missing: ["accompany", "receipt"], accompany: {state: "unknown"}};
+    const priorWrites = writes.length;
+    let briefs = 0;
+    sandbox.readSheetBrief = async (patient, project) => {
+      briefs++;
+      return {patient_id: patient, mcs: {project_id: project, since: null, kind: "individual"},
+        data: {since: null, sections: [{key: "replies", title: "合成の返信待ち", items: []},
+          {key: "background", title: "合成の別の欄", items: []}]}};
+    };
+    await open();
+    assert.equal(briefs, 0);
+    const posts = host.querySelector(".sheet-brief").closest("details");
+    posts.open = true;
+    await posts.ontoggle();
+    await posts.ontoggle();
+    assert.equal(briefs, 1);
+    assert.match(content(posts), /合成の返信待ち/);
+    assert.doesNotMatch(content(posts), /合成の別の欄/);
+    await tap("記録せずに次へ");
+    await tap("現地へ");
+    assert.ok(button(host, "到着を記録"));
+    assert.equal(writes.length, priorWrites);
+    await tap("閉じる");
+    run = {supported: false, visit: sample.visit};
+    await open();
+    assert.match(document.activeElement.textContent, /1 .*3.*準備/);
+    assert.ok(button(host, "現地へ"));
+    await tap("閉じる");
+    run = sample;
+    const editor = await open();
+    hc.actor = 2;
+    editor.refreshActor();
+    assert.match(content(editor), /開き直して/);
+    assert.equal(uses.length, count);
+  } finally {
+    discardRunEditors(host); host.remove();
+    Object.assign(hc, before);
+    for (const [key, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(sandbox, key, descriptor);
+      else delete sandbox[key];
+    }
+  }
 }

@@ -24,7 +24,8 @@ from homecare_store import Conflict
 
 NORMAL = {"staff_id": None, "resident": False, "auth_method": "none"}
 HANDED = {"method": "fax", "provided_on": "2026-06-12", "note": "合成の備考"}
-NOTE = Schema("nursing.note", 1, "manual", (Field("visit_day", "date", generation="rule"), Field("memo", "multiline")),
+NOTE = Schema("nursing.note", 1, "manual", (Field("visit_day", "date", generation="rule"), Field("memo", "multiline",
+                generation="llm_candidate", checks=("core.excerpt",))),
               subjects=("patient", "encounter"))
 LETTER = Schema("nursing.letter", 1, "manual",
                 (Field("visit_day", "date", generation="rule"), Field("memo", "multiline")),
@@ -35,7 +36,7 @@ PLAN = Schema("nursing.plan", 1, "manual", (Field("memo", "multiline"),))
 def collect(db, reading):
     """訪問の文書では訪問の行を根拠に固定する。訪問の無い文書では何も読まない。"""
     if reading.visit_id is not None:
-        reading.pin(CORE_VISIT, reading.visit_id, items=("visit_day",))
+        reading.pin(CORE_VISIT, reading.visit_id, items=("visit_day", "memo"), text="合成の候補")
     return "2026-06-10"
 
 
@@ -134,6 +135,9 @@ def test_a_document_goes_through_every_route_from_the_draft_to_a_reversed_provis
     assert draft["version"] == saved["version"] + 1
     assert draft["values"] == {"visit_day": "2026-06-10", "memo": "合成の連絡"}  # 候補は保存しない
     assert show("document-review", id=document_id)["issues"] == []
+    assert show("document-review", id=document_id, expected_version=draft["version"])["issues"] == []
+    with pytest.raises(Conflict, match="version_conflict"):
+        show("document-review", id=document_id, expected_version=saved["version"])
     confirmed = post("document.confirm", **seen(draft, digest=True))["record"]
     assert show("document-review", id=document_id, confirmed_version=1)["issues"] == []
     assert confirmed["status"] == "confirmed"

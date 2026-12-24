@@ -102,7 +102,12 @@ def purpose_labels(registry, purposes):
     return [registry.purpose_labels.get(code, code) for code in codes]
 
 
-def _cause_target(db, registry, ref, row, before):
+def _cause_target(db, registry, ref, row, before, check_post):
+    if isinstance(ref, str) and ref.startswith("mcs:"):
+        post = re.fullmatch(r"mcs:([1-9][0-9]{0,18}):([1-9][0-9]{0,18})", ref)
+        return bool(post and row["cause"] == "core.cause.mcs_post" and positive(row["patient_id"])
+                    and max(int(post[1]), int(post[2])) <= 2**63 - 1 and check_post
+                    and check_post(row["patient_id"], int(post[1]), int(post[2])))
     match = isinstance(ref, str) and re.fullmatch(r"(visit|prescription):([1-9][0-9]{0,18})", ref)
     if not match or int(match[2]) > 2**63 - 1 or not positive(row["patient_id"]):
         return False
@@ -116,7 +121,7 @@ def _cause_target(db, registry, ref, row, before):
                if (check := getattr(module.api, "visit_prescription_exists", None)))
 
 
-def _details(db, registry, row, values, requested, before, bad):
+def _details(db, registry, row, values, requested, before, bad, check_post):
     codes = values.get("purposes", [])
     if (not isinstance(codes, list) or len(codes) > 3 or
             any(not isinstance(code, str) or code not in registry.visit_purposes and
@@ -133,7 +138,7 @@ def _details(db, registry, row, values, requested, before, bad):
     row["cause_ref"] = None if ref == "" else ref
     if row["cause_ref"] is not None and (not cause or (
             (ref, cause) != (before.get("cause_ref"), before.get("cause")) and
-            not _cause_target(db, registry, ref, row, before))):
+            not _cause_target(db, registry, ref, row, before, check_post))):
         bad.append("cause_ref")
     urgent = isinstance(row["kind"], str) and row["kind"] in registry.urgent_kinds
     for field, allowed, limit in (("request_note", urgent, 200), ("outcome", row["status"] == "done", 100)):
@@ -150,7 +155,7 @@ def _details(db, registry, row, values, requested, before, bad):
         bad.append("request_on")
 
 
-def _clean(db, registry, values, held_kind=None, held_staff=None, requested=None, before=None):
+def _clean(db, registry, values, held_kind=None, held_staff=None, requested=None, before=None, check_post=None):
     """``held_kind`` and ``held_staff`` keep an existing visit's disabled kind or since-retired staff member
     from being refused when they are left unchanged; a new choice must be enabled and active. ``requested`` is
     what the caller sent, apart from the stored values an edit starts from."""
@@ -194,7 +199,7 @@ def _clean(db, registry, values, held_kind=None, held_staff=None, requested=None
         bad.append("staff_id")
     actual = _actual_times(values, row["status"], bad, values if requested is None else requested)
     row.update(zip(ACTUAL_FIELDS, actual))
-    _details(db, registry, row, values, values if requested is None else requested, before or {}, bad)
+    _details(db, registry, row, values, values if requested is None else requested, before or {}, bad, check_post)
     if "patient_id" not in bad and db.execute("SELECT 1 FROM patients WHERE patient_id=?",
                                               (row["patient_id"],)).fetchone() is None:
         bad.append("patient_id")
@@ -247,14 +252,14 @@ def touch_tx(db, visit_id, expected_version, now):
         raise Conflict("version_conflict")
 
 
-def create_tx(db, registry, values, *, actor):
+def create_tx(db, registry, values, *, actor, check_post=None):
     """The checked visit write inside a caller's transaction."""
     if not db.in_transaction:
         raise RuntimeError("visit write outside transaction")
     if not isinstance(values, dict):
         raise InvalidFields(["values"])
     require_actor(db, actor)
-    row = _clean(db, registry, values)
+    row = _clean(db, registry, values, check_post=check_post)
     _require_clinical(db, registry, row, actor)
     now = time.time()
     visit_id = db.execute(f"INSERT INTO visits({','.join(row)},created_at,updated_at) VALUES"
@@ -264,11 +269,11 @@ def create_tx(db, registry, values, *, actor):
     return created
 
 
-def create(db, registry, values, *, actor):
+def create(db, registry, values, *, actor, check_post=None):
     if not isinstance(values, dict) or "round_id" in values:
         raise InvalidFields(["values"])
     with transaction(db):
-        return create_tx(db, registry, values, actor=actor)
+        return create_tx(db, registry, values, actor=actor, check_post=check_post)
 
 
 def matches_round(visit, parent):
@@ -291,7 +296,7 @@ def leaves_round(db, before, after):
     return not homecare_rounds.can_rejoin(db, before["visit_id"], after)
 
 
-def update_tx(db, registry, visit_id, values, *, expected_version, actor, in_round=False, expected_leaves_round=None):
+def update_tx(db, registry, visit_id, values, *, expected_version, actor, in_round=False, expected_leaves_round=None, check_post=None):
     """The checked visit edit inside a caller's transaction."""
     require_write_target(db, actor, "visit", visit_id)
     if not isinstance(values, dict) or type(expected_version) is not int or "patient_id" in values or "round_id" in values:
@@ -303,7 +308,8 @@ def update_tx(db, registry, visit_id, values, *, expected_version, actor, in_rou
     # Contact was about the old date and time. A manual move cannot confirm a different appointment.
     if "time_confirmed" not in values and any(before[k] != merged[k] for k in ("visit_date", "start_time")):
         merged["time_confirmed"] = 0
-    row = _clean(db, registry, merged, before["kind"], before["staff_id"], requested=values, before=before)
+    row = _clean(db, registry, merged, before["kind"], before["staff_id"], requested=values, before=before,
+                 check_post=check_post)
     if row["status"] != before["status"] and not homecare_states.allows(
             homecare_states.VISIT, before["status"], row["status"]):
         raise InvalidFields(["status"])
@@ -335,11 +341,11 @@ def update_tx(db, registry, visit_id, values, *, expected_version, actor, in_rou
     return after
 
 
-def update(db, registry, visit_id, values, *, expected_version, actor, expected_leaves_round=None):
+def update(db, registry, visit_id, values, *, expected_version, actor, expected_leaves_round=None, check_post=None):
     """Edit a visit; the patient stays fixed, so a visit never moves to another patient's history."""
     with transaction(db):
         return update_tx(db, registry, visit_id, values, expected_version=expected_version, actor=actor,
-                         expected_leaves_round=expected_leaves_round)
+                         expected_leaves_round=expected_leaves_round, check_post=check_post)
 
 
 def history_revision(db, patient_id):

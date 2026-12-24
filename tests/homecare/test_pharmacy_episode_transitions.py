@@ -241,5 +241,5 @@ def test_a_failure_part_way_leaves_the_visit_and_the_work_untouched(world, monke
     def fail(*_args, **_kwargs):
         raise RuntimeError("synthetic")
 
-    monkeypatch.setattr(episodes, "_open_phase_work", fail)
+    monkeypatch.setattr(episodes, "open_phase_work", fail)
     world.refused("synthetic", world.move, row, "visit_finished", error=RuntimeError)
