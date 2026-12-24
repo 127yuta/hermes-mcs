@@ -145,7 +145,8 @@
 ### 台帳からクラウドを選ぶ条件（CLOUD-1）
 
 1. 通常はローカルを使います。クラウドには用途別の切替え、共通設定の `cloud_llm.routes` への
-   `homecare` の明記、送信モード `on`、その送り先での合格と承認がすべて必要です。
+   `homecare` の明記、送信モード `on` の明示（`cloud_llm.mode` を省略して自動有効化している導入先でも
+   `mode: "on"` の明記が要ります）、その送り先での合格と承認がすべて必要です。
    経路を省略した導入先の設定は変わりません。ローカル用の評価と承認を流用しません。
    現在は合格基準が未登録のため、有効にはできません。
 2. 予約は既存の原本DBの `artifacts` を使います。台帳の患者に結び付く本人の部屋が一つで、
@@ -167,8 +168,9 @@
 クラウドの報告は `data/homecare_inference/<用途>.cloud.json` で、提供者・モデル・処理の設定をまとめて照合します。
 
 除外は表示名や呼び手の申告に頼らず、元の表と列、行ごとの出どころから決めます。
+クラウドへ渡さない項目は、電話番号・住所の番地以下・連絡先のメモ・入り方のメモの4つです（氏名は含みません）。
 上記の患者の列に加え、`patient_keypersons.note` と `pharmacy_cooperation_patient_profiles` の
-`shared_address`・`shared_contact`・`emergency_contact` を除外します。処方の写しは原処方までたどり、
+`shared_address`・`shared_contact`・`emergency_contact`・連絡先および訪問時の注意の列を照合して除外します。処方の写しは原処方までたどり、
 NSIPS 由来と由来が確認できない行を除外します。QR 読取りは手入力と同じ扱いです。
 
 - 台帳の入口は `mcs/homecare/core/homecare_inference.py` の `ask` です。ローカルは `local_llm.formatted_chat` から受付の有効時に `admitted_chat` を経て `chat` を呼びます。クラウドは既存の共通経路 `cloud_inference`・`cloud_policy` だけを使います。
@@ -349,7 +351,7 @@ NSIPS 由来と由来が確認できない行を除外します。QR 読取り�
 有効な用途には合成評価の数値も出します。対象の制限がない管理者には、訪問記録の保存時に採用・修正して採用・不採用とした欄の累計を表示します。本文や職員名は出しません。
 
 合成評価では、候補なしが正解の割合（`correct_empty`、上限判定の対象外）、保留（`held`）、破棄（`dropped`）、同じ文を別の位置から引いた割合（`bad_refs`）を分けます。
-`homecare_inference_bench.py score` は `--purpose pharmacy.visit_conversation` と `--purpose core.visit_transcription` にも対応します。
+`homecare_inference_bench.py` は `--purpose pharmacy.visit_conversation` と `--purpose core.visit_transcription` にも対応し、専用の採点結果を共通の指標（`METRICS` の割合）へ写して、ほかの用途と同じ `run`→`report`→`accept` の承認経路に通します。
 固定した合成台本のケース番号をキーとし、要約は根拠付きの事実の配列、文字起こしは無音を含む発言順の文字列の配列を標準入力から JSON で渡します。
-この2用途では `run --mock-ok` で正解を使って採点を確認できます。入力した結果や模擬結果から有効化の承認記録は作れません。
-会話の要約では `run --purpose pharmacy.visit_conversation --confirm-human --reason <理由>` で、固定した台本を分割し、ローカルモデルの回答を合わせて採点できます。文字起こしは別途測定した合成台本の結果を採点します。
+この2用途でも `run --mock-ok` と `score` で採点を確認できますが、模擬結果や `score` の結果からは承認用の報告も承認記録も作れません。
+会話の要約は `run --purpose pharmacy.visit_conversation --confirm-human --reason <理由>` でローカルモデルの回答から、文字起こしは導入先の `manifest.json` と実測の文字の標準入力から `run --purpose core.visit_transcription --confirm-human --reason <理由>` で承認待ちの報告を作ります。合格基準（`evaluation/homecare_inference_criteria.json`）は所有者が決めるまで空で、基準が無い間は `accept` を受け付けません。

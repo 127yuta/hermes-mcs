@@ -149,6 +149,7 @@
 
 - 版の一致が要る（`version_conflict`）。状態が `draft` か `correcting` の文書だけを直せる（`document_not_editable`）。
 - `rule` の項目（`locked_item`）、スキーマに無い項目（`unknown_item`）、組にない項目（`item_not_allowed`）、型の合わない値と保存できない値（`invalid_instance`）は拒む。
+- 資格を宣言した `manual` の項目と、確定の資格（`Confirmation.qualification`）を持つ文書の `llm_candidate` の項目は、その資格を持つ職員だけが保存・解除できる（無資格は `not_qualified`）。
 - 空の値（`null`・空白だけの文字列・空の並び）は、未記入として下書きから消す。
 - 下書きの JSON は10万文字まで（`document_too_large`）。
 

@@ -291,12 +291,14 @@ def save_draft_tx(db, registry, document_id, values, *, expected_version, actor,
     items = allowed_items(schema, request_of(held).recipient)
     held_by = {f.item: f.qualification for f in schema.fields}
     for item in values:
-        if schema.method(item) == "rule":
+        method = schema.method(item)
+        if method == "rule":
             raise ContractError("locked_item", item)
         if item not in items:
             raise ContractError("item_not_allowed", item)
-        # 資格を宣言した人の項目（処方を外す選択など）は、その資格を持つ職員だけが保存できる。
-        if held_by.get(item) and held_by[item] not in records.qualifications(db, actor):
+        # 資格を宣言した人の項目と、推論の候補（文書の確定の資格）は、その資格を持つ職員だけが保存・解除できる。
+        required = held_by.get(item) or (schema.confirmation.qualification if method == "llm_candidate" else "")
+        if required and required not in records.qualifications(db, actor):
             raise ValueError("not_qualified")
     before = draft_values(held)
     after = {item: value for item, value in before.items() if item not in values}

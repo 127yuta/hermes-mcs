@@ -160,7 +160,14 @@ class Runs:
                 if contract.uses_cloud(db, self.registry, code):
                     from homecare_inference_cloud import reference
                     source = reference(db, patient, target, revision, allowed)
-                    if not source or purpose.cloud_read(db, patient, target) != data:
+                    if not source:
+                        return {"state": "unavailable"}
+                    try:
+                        if purpose.cloud_read(db, patient, target) != data:
+                            return {"state": "unavailable"}
+                    except ValueError as error:
+                        if isinstance(error, store.Conflict):
+                            raise
                         return {"state": "unavailable"}
                 active = [(key, j) for key, j in self.jobs.items() if not j.expires]
                 for key, j in active:
@@ -194,6 +201,31 @@ class Runs:
 
             cloud = contract.uses_cloud(db, self.registry, code)
 
+            class _CloudUnavailable(Exception):
+                pass
+
+            def check_cloud(materials):
+                if not cloud:
+                    return
+                from homecare_inference_cloud import reference
+                candidate_target = materials.get("candidate_target") if isinstance(materials, dict) else None
+                if not positive(candidate_target):
+                    raise _CloudUnavailable
+                try:
+                    data, revision = _material(db, purpose, patient, candidate_target, allowed)
+                    source = reference(db, patient, candidate_target, revision, allowed)
+                    if not source or purpose.cloud_read(db, patient, candidate_target) != data:
+                        raise _CloudUnavailable
+                except ValueError as error:
+                    if isinstance(error, store.Conflict):
+                        raise
+                    raise _CloudUnavailable from None
+
+            if cloud:
+                from homecare_inference_cloud import eligible_room
+                if not eligible_room(db, patient, allowed):
+                    return {"state": "unavailable"}
+
             def record(session):
                 nonlocal request
                 if _limit(db, code):
@@ -206,7 +238,10 @@ class Runs:
 
             request = None
             try:
-                work = pipeline.begin(db, self.registry, target, actor=actor, allowed=allowed, on_start=record)
+                work = pipeline.begin(db, self.registry, target, actor=actor, allowed=allowed,
+                                      on_start=record, check=check_cloud)
+            except _CloudUnavailable:
+                return {"state": "unavailable"}
             except pipeline.CandidateUnavailable:
                 return {"state": "daily_limit"}
             job = Run(actor, patient, code, target, "", request, time.monotonic(), session=work.session_id,
@@ -246,10 +281,15 @@ class Runs:
                 from homecare_inference_cloud import reference
                 purpose = self.registry.inferences[job.code]
                 target = work.materials["candidate_target"]
-                data, revision = _material(db, purpose, job.patient, target, allowed)
-                source = reference(db, job.patient, target, revision, allowed)
-                if not source or data != material or purpose.cloud_read(db, job.patient, target) != data:
-                    raise pipeline.CandidateUnavailable
+                try:
+                    data, revision = _material(db, purpose, job.patient, target, allowed)
+                    source = reference(db, job.patient, target, revision, allowed)
+                    if not source or data != material or purpose.cloud_read(db, job.patient, target) != data:
+                        raise pipeline.CandidateUnavailable
+                except ValueError as error:
+                    if isinstance(error, store.Conflict):
+                        raise
+                    raise pipeline.CandidateUnavailable from None
             state, value = inference.ask(db, self.registry, job.code, material, cfg, root=self.root, source=source)
             if state != "done":
                 raise pipeline.CandidateUnavailable

@@ -72,8 +72,11 @@ def _send(ledger, transport, cfg, code, purpose, source, target, prompt, deadlin
     # A provider reassignment requires its own evaluation. Do not persist a recoverable answer.
     if cloud_profile_contract.selection_contract(unit.selection) != target[1] or not current():
         return {"state": "unavailable"}
-    result = unit(prompt, deadline=deadline, max_tokens=purpose.max_tokens,
-                  response_schema=purpose.schema, schema_name="homecare")
+    try:
+        result = unit(prompt, deadline=deadline, max_tokens=purpose.max_tokens,
+                      response_schema=purpose.schema, schema_name="homecare")
+    except cloud_inference.CloudBusy:
+        return {"state": "busy"}
     if result.get("finish_reason") != "stop" or len(result["text"]) > purpose.max_tokens * 4:
         return {"state": "invalid"}
     answer = strict_json(result["text"])
@@ -91,10 +94,14 @@ def invoke(db, registry, cfg, root, code, source, target, deadline):
     def work(ledger, *, transport):
         def current():
             live = load_config_checked(wait=False)
-            return (live is not None and time.monotonic() < deadline
+            if not (live is not None and time.monotonic() < deadline
                     and contract.uses_cloud(db, registry, code)
-                    and contract.readiness(db, registry, code, live, root=root, target=target) == "ready"
-                    and verified(db, purpose, source, mcs_db=ledger.db) == data)
+                    and contract.readiness(db, registry, code, live, root=root, target=target) == "ready"):
+                return False
+            try:
+                return verified(db, purpose, source, mcs_db=ledger.db) == data
+            except ValueError:
+                return False
 
         if not current():
             return {"state": "unavailable"}

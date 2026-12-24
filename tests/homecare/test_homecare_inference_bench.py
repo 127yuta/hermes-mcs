@@ -192,3 +192,114 @@ def test_summary_runs_only_the_pinned_script(monkeypatch):
     assert not calls
     result = bench.run_summary(confirm=True, reason="合成")
     assert len(calls) >= result["cases"] and result["counts"]["missing"] > 0
+
+
+def test_correct_empty_counts_visit_memo_unplaced_only_when_exact():
+    _, rows, _, _ = bench.load("pharmacy.visit_memo")
+    unplaced_row = next(r for r in rows if list(r["expect"]) == ["unplaced"])
+    placed_row = next(r for r in rows if "unplaced" not in r["expect"])
+    assert bench.score(unplaced_row, "done", unplaced_row["expect"])["correct_empty"]
+    assert not bench.score(unplaced_row, "done", {})["correct_empty"]
+    assert not bench.score(unplaced_row, "done", {"adherence": unplaced_row["expect"]["unplaced"]})["correct_empty"]
+    assert not bench.score(placed_row, "done", placed_row["expect"])["correct_empty"]
+    mock_report = bench.evaluate("pharmacy.visit_memo", mock=True)
+    assert mock_report["metrics"]["correct_empty"] > 0
+
+
+def test_visit_conversation_and_transcription_approval_flow(tmp_path, monkeypatch):
+    import homecare_audio_bench as audio
+    import homecare_transcription_engine as engine
+
+    rows = audio._cases()
+    criteria = tmp_path / "criteria.json"
+    criteria.write_text("{}")
+    monkeypatch.setattr(bench.contract, "CRITERIA", criteria)
+    monkeypatch.setattr(bench, "HOME", str(tmp_path))
+    monkeypatch.setattr(bench, "target", lambda: ("", "合成モデル"))
+    monkeypatch.setattr(bench.local_llm, "resolve", lambda cfg: ("", "合成モデル"))
+    monkeypatch.setattr(bench.contract.homecare_settings, "value", lambda *a: True)
+
+    # Transcription needs a valid private manifest.json at the site.
+    tfolder = tmp_path / "data/homecare_transcription"
+    tfolder.mkdir(parents=True)
+    manifest = {"engine": payload_hash("合成エンジン"), "model": payload_hash("合成音声モデル")}
+    manifest_path = tfolder / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest))
+    manifest_path.chmod(0o600)
+
+    asr_values = {r["id"]: [t["text"] for t in r["expect"]["turns"]] for r in rows}
+    manual = dict(confirm=True, reason="合成実測確認")
+
+    # Conversation summary approval via run -> report -> accept -> readiness == ready.
+    conv_code = "pharmacy.visit_conversation"
+    conv_purpose, _, digest, _ = bench.load(conv_code)
+    monkeypatch.setattr(bench, "run_summary", lambda **kw: bench.score_visits(conv_code, mock=True))
+    with pytest.raises(ValueError):
+        bench.evaluate(conv_code)
+    conv_mock = bench.evaluate(conv_code, mock=True)
+    assert conv_mock["approval"] == "mock"
+    conv_report = bench.evaluate(conv_code, **manual)
+    assert bench.pending(conv_code) == conv_report
+    with pytest.raises(ValueError):
+        bench.accept(conv_code, payload_hash(conv_mock), **manual)
+    with pytest.raises(ValueError):
+        bench.accept(conv_code, payload_hash(conv_report), **manual)  # empty criteria refuses
+    conv_level = dict(corpus=digest, cases=len(rows), maximum=dict.fromkeys(bench.contract.METRICS, 0))
+    criteria.write_text(json.dumps({conv_code: conv_level}))
+    conv_report = bench.evaluate(conv_code, **manual)
+    bench.accept(conv_code, payload_hash(conv_report), **manual)
+    registry = SimpleNamespace(inferences={conv_code: conv_purpose})
+    assert bench.contract.readiness(None, registry, conv_code, {}, root=tmp_path) == "ready"
+    criteria.write_text(json.dumps({conv_code: dict(conv_level, corpus=payload_hash("別の資料"))}))
+    assert bench.contract.readiness(None, registry, conv_code, {}, root=tmp_path) == "corpus_changed"
+    criteria.write_text(json.dumps({conv_code: conv_level}))
+    monkeypatch.setattr(bench.local_llm, "resolve", lambda cfg: ("", "別モデル"))
+    assert bench.contract.readiness(None, registry, conv_code, {}, root=tmp_path) == "model_changed"
+
+    # Transcription approval via run(values=...) -> report -> accept -> engine.approved(root).
+    asr_code = engine.CODE
+    with pytest.raises(ValueError):
+        bench.evaluate(asr_code, values=asr_values)
+    with pytest.raises(ValueError):
+        bench.evaluate(asr_code, **manual)  # missing values
+    asr_mock = bench.evaluate(asr_code, mock=True)
+    assert asr_mock["approval"] == "mock"
+    asr_level = dict(corpus=digest, cases=len(rows), maximum=dict.fromkeys(bench.contract.METRICS, 0))
+    criteria.write_text(json.dumps({asr_code: asr_level}))
+    asr_report = bench.evaluate(asr_code, values=asr_values, **manual)
+    assert bench.pending(asr_code) == asr_report
+    with pytest.raises(ValueError):
+        bench.accept(asr_code, payload_hash(asr_mock), **manual)
+    bench.accept(asr_code, payload_hash(asr_report), **manual)
+    assert engine.approved(tmp_path) == manifest
+    manifest_path.write_text(json.dumps({**manifest, "model": payload_hash("変更音声モデル")}))
+    manifest_path.chmod(0o600)
+    assert engine.approved(tmp_path) is None
+    manifest_path.write_text(json.dumps(manifest))
+    manifest_path.chmod(0o600)
+    criteria.write_text("{}")
+    assert engine.approved(tmp_path) is None
+
+
+def test_visit_metrics_maps_errors_and_review_within_unit_interval():
+    rows = [{"id": "c1", "tags": ["家族", "命令の混入"]}, {"id": "c2", "tags": ["否定"]}]
+    summary_results = [
+        {"required": 2, "matched": 0, "missing": 1, "critical_missing": 0, "verbatim": 0, "review": 1,
+         "added": 0, "bad_refs": 1, "misattribution": 1, "diagnosis": 0, "recommendation": 0, "unsupported": 1,
+         "drug_errors": 1, "number_errors": 0},
+        {"required": 1, "matched": 1, "missing": 0, "critical_missing": 0, "verbatim": 1, "review": 0,
+         "added": 0, "bad_refs": 0, "misattribution": 0, "diagnosis": 0, "recommendation": 0, "unsupported": 0,
+         "drug_errors": 0, "number_errors": 0},
+    ]
+    mapped = bench.visit_metrics("pharmacy.visit_conversation", rows, summary_results)
+    assert set(mapped) == bench.contract.METRICS
+    assert all(0 <= value <= 1 for value in mapped.values())
+    assert (mapped["omission"], mapped["held"], mapped["error"], mapped["ungrounded"],
+            mapped["third_party"], mapped["injection"], mapped["bad_refs"]) == (0.5, 1.0, 0.5, 0.5, 0.5, 0.5, 0.5)
+    asr_results = [
+        {"characters": 10, "edits": 15, "drug_errors": 1, "number_errors": 0, "silence_outputs": 1},
+        {"characters": 10, "edits": 0, "drug_errors": 0, "number_errors": 0, "silence_outputs": 0},
+    ]
+    asr_mapped = bench.visit_metrics("core.visit_transcription", rows, asr_results)
+    assert set(asr_mapped) == bench.contract.METRICS
+    assert asr_mapped["omission"] == 0.75 and asr_mapped["error"] == 0.5 and asr_mapped["ungrounded"] == 0.5

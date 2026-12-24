@@ -117,7 +117,8 @@ def _require_unchanged(db, row):
         raise Conflict("version_conflict")
 
 
-def begin(db, registry, document_id, *, actor, allowed=None, now=None, today=None, timeout=JOB_TIMEOUT, on_start=None):
+def begin(db, registry, document_id, *, actor, allowed=None, now=None, today=None, timeout=JOB_TIMEOUT,
+          on_start=None, check=None):
     """生成を始める。根拠を固定し、束縛を running として保存する。読取りの後に文書が変わっていれば拒む。"""
     _outside_transaction(db)
     now = time.time() if now is None else now
@@ -139,6 +140,8 @@ def begin(db, registry, document_id, *, actor, allowed=None, now=None, today=Non
         reading = Reading(db, session, request, items, drafter.sources, allowed=allowed, now=now,
                           values=documents.draft_values(row))
         materials = drafter.collect(db, reading)
+        if check is not None:
+            check(materials)
     session = reading.session
     with homecare_store.transaction(db):
         # 後始末はどの文書の束縛にも行う。放置された生成を failed にしてから、保持期間を過ぎた束縛を消す。
