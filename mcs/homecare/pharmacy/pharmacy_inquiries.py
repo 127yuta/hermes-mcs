@@ -150,7 +150,7 @@ def write_tx(db, op, body, *, actor, registry):
         db.execute(f"UPDATE pharmacy_inquiries SET {assignments},version=version+1 WHERE inquiry_id=?",
                    (*fields.values(), ident))
     after = _get(db, ident)
-    audit(db, actor, "pharmacy." + op, ident, before, after)
+    audit(db, actor, f"pharmacy.inquiry.{op.removeprefix('inquiry.')}", ident, before, after)
     return after
 
 
