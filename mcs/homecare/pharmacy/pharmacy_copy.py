@@ -411,22 +411,47 @@ def _mix_groups(rows, mixes, identities, uncertain):
         names = "＋".join(f"{i + 1}行目 {rows[i]['drug_name']}" for i in members)
         if uncertain.intersection(members):
             names += "（対応未確定）"
-        result[key] = (f"混合{mix['mix_no']}　{names}", mix)
+        result[key] = (f"混合{mix['mix_no']}　{names}", {**mix, "positions": [i + 1 for i in members]})
     return result
 
 
-def _mix_changes(prior, present):
+def _field(key, label, before, after):
+    return {"key": key, "label": label, "before": str(_shown(before)), "after": str(_shown(after))}
+
+
+def _prep_mark(old, new, fields, uncertain_before, uncertain_after, ambiguous=False):
+    """Positions on each side refer only to that prescription, even when numbers are reused."""
+    previous = old.get("positions", [])
+    current = new.get("positions", [])
+    state = "changed" if old and new else "added" if new else "missing"
+    if ambiguous or uncertain_before.intersection(previous) or uncertain_after.intersection(current):
+        state = "uncertain"
+
+    def shown(item, key):
+        return _timings(item[key]) if key == "timings" and item else item.get(key)
+
+    return {"state": state, "kind": (new or old).get("kind", "mix"), "positions": current, "previous_positions": previous,
+            "number": new.get("mix_no", new.get("group_no")),
+            "previous_number": old.get("mix_no", old.get("group_no")),
+            "fields": [_field(key, label, shown(old, key), shown(new, key))
+                       for key, label in fields if old.get(key) != new.get(key)]}
+
+
+def _mix_changes(prior, present, mark):
     fields = (("ratio_text", "比率"), ("note", "指示"))
     for key, (head, old) in prior.items():
         if key not in present:
+            mark(old, {}, fields)
             yield "前回の" + "　".join([head] + [f"{label} {old[k]}" for k, label in fields if old[k]])
             continue
         title, new = present[key]
         changes = [f"{label} {_shown(old[k])} → {_shown(new[k])}" for k, label in fields if old[k] != new[k]]
         if changes:
+            mark(old, new, fields)
             yield f"{title}（{'、'.join(changes)}）"
     for key, (head, new) in present.items():
         if key not in prior:
+            mark({}, new, fields)
             yield "今回の" + "　".join([head] + [f"{label} {new[k]}" for k, label in fields if new[k]])
 
 
@@ -448,7 +473,7 @@ def _prep_diff_groups(rows, groups, identities, uncertain):
     return entries
 
 
-def _prep_changes(prior, present):
+def _prep_changes(prior, present, mark):
     """Pair identical groups first (no output), then the remaining by kind+members when the key is unique on
     both sides (attribute changes). Anything still unpaired is a removal or an addition — never a guess."""
     fields = (("timings", "服用時点"), ("note", "指示"), ("label", "名前"))
@@ -479,6 +504,7 @@ def _prep_changes(prior, present):
         used.add(match)
     for i, entry in enumerate(prior):
         if i not in partner:
+            mark(entry["group"], {}, fields, bool(right[entry["key"]]))
             yield "前回の" + "　".join([entry["head"]] + attrs(entry["group"]))
             continue
         if entry["exact"] == present[partner[i]]["exact"]:
@@ -487,14 +513,21 @@ def _prep_changes(prior, present):
         changes = [f"{label} {shown(entry['group'], k)} → {shown(new, k)}" for k, label in fields
                    if entry["group"][k] != new[k]]
         if changes:
+            mark(entry["group"], new, fields)
             yield f"{title}（{'、'.join(changes)}）"
     for j, entry in enumerate(present):
         if j not in used:
+            mark({}, entry["group"], fields, bool(left[entry["key"]]))
             yield "今回の" + "　".join([entry["head"]] + attrs(entry["group"]))
 
 
-def compare_lines(previous, current, generics=None, *, previous_mixes=(), current_mixes=(),
-                  previous_groups=(), current_groups=()):
+def compare_lines(previous, current, generics=None, **prep):
+    """Return only the original review text for copy, timeline and visit callers."""
+    return compare_details(previous, current, generics, **prep)["differences"]
+
+
+def compare_details(previous, current, generics=None, *, previous_mixes=(), current_mixes=(),
+                    previous_groups=(), current_groups=()):
     """Line-level difference: added / not written this time / changed (before → after).
 
     Match identical rows first, then reserve the same official code before matching unchanged
@@ -657,12 +690,16 @@ def compare_lines(previous, current, generics=None, *, previous_mixes=(), curren
                    for k, other in enumerate(rows))
 
     out = []
+    marks = {"lines": [], "missing": [], "groups": [], "mixes": []}
     for j, line in enumerate(after):
         if partner[j] is None:
             label = f"対応未確定　今回{j + 1}行目" if j in uncertain_after else "追加"
             added = identified(line, "" if j in uncertain_after else f"今回{j + 1}行目")
             out.append(f"{label} {_line_text(added)}")
+            marks["lines"].append({"position": j + 1, "state": "uncertain" if j in uncertain_after else "added",
+                                   "text": out[-1], "fields": []})
             continue
+        fields = []
         old = before[partner[j]]
         changes = []
         for field, label in _COMPARED:
@@ -670,6 +707,7 @@ def compare_lines(previous, current, generics=None, *, previous_mixes=(), curren
                 continue
             if field == "dose" and all("single" in doses.get(id(item), {}) for item in (old, line)):
                 label = "1回量"
+            fields.append(_field(field, label, value(old, field), value(line, field)))
             changes.append(f"{label} {_shown(value(old, field))} → {_shown(value(line, field))}")
         renamed = name_change(old, line)
         product = None
@@ -679,7 +717,13 @@ def compare_lines(previous, current, generics=None, *, previous_mixes=(), curren
         if renamed and renamed != "変更":
             changes.insert(0, renamed)
         if changes or renamed:
+            if changed_code(old, line):
+                fields.insert(0, _field("drug_code", "薬剤コード", old["drug_code"], line["drug_code"]))
+            if renamed:
+                fields.insert(0, _field("drug_name", "薬品名", old["drug_name"], line["drug_name"]))
             i = partner[j]
+            marks["lines"].append({"position": j + 1, "previous_position": i + 1,
+                                   "state": "changed", "fields": fields})
             position = ""
             if old.get("direction") and line.get("direction"):
                 position = f"今回{j + 1}行目" if repeated(after, j) else f"前回{i + 1}行目" if repeated(before, i) else ""
@@ -706,6 +750,8 @@ def compare_lines(previous, current, generics=None, *, previous_mixes=(), curren
             label = f"対応未確定　前回{i + 1}行目" if i in uncertain_before else "今回の処方に記載なし"
             removed = identified(old, "" if i in uncertain_before else f"前回{i + 1}行目")
             out.append(f"{label} {_line_text(removed)}")
+            marks["missing"].append({"position": i + 1, "state": "uncertain" if i in uncertain_before else "missing",
+                                     "text": out[-1]})
     # Unmatched members have no previous index. Never infer a pairing from a shared mix or group number.
     identities = [i if i is not None else -j - 1 for j, i in enumerate(partner)]
     # A line with an exact twin on its own side pairs interchangeably: which twin was chosen is arbitrary,
@@ -722,22 +768,38 @@ def compare_lines(previous, current, generics=None, *, previous_mixes=(), curren
         if i is not None and (i in twin_before or j in twin_after):
             member_uncertain_before.add(i)
             member_uncertain_after.add(j)
+
+    def record(bucket):
+        left = {i + 1 for i in member_uncertain_before}
+        right = {j + 1 for j in member_uncertain_after}
+
+        def add(old, new, fields, ambiguous=False):
+            marks[bucket].append(_prep_mark(old, new, fields, left, right, ambiguous))
+        return add
+
     if previous_groups or current_groups:
         prior_groups = _prep_diff_groups(before, previous_groups, range(len(before)), member_uncertain_before)
         present_groups = _prep_diff_groups(after, current_groups, identities, member_uncertain_after)
-        out.extend(_prep_changes(prior_groups, present_groups))
+        out.extend(_prep_changes(prior_groups, present_groups, record("groups")))
     if previous_mixes or current_mixes:
         prior = _mix_groups(before, previous_mixes, range(len(before)), uncertain_before)
         present = _mix_groups(after, current_mixes, identities, uncertain_after)
-        out.extend(_mix_changes(prior, present))
-    return out
+        out.extend(_mix_changes(prior, present, record("mixes")))
+    return {"differences": out, "marks": marks}
 
 
 def compare_course(previous, current):
     """compare_lines with the approved dictionary (#630), for the three places that show a difference to staff: the
     写す difference text (``_diff_text``), 訪問前の1枚 (pharmacy_previsit) and the outlook of a prescription being
     entered (``prescription.preview`` in pharmacy_api). A brand change then pairs the same way in each."""
-    return compare_lines(previous["lines"], current["lines"], generics=generic_resolver(),
+    return course_details(previous, current)["differences"]
+
+
+def course_details(previous, current):
+    """Use the same matching and wording for review and display."""
+    if not previous:
+        return {"differences": [], "marks": {"lines": [], "missing": [], "groups": [], "mixes": []}}
+    return compare_details(previous["lines"], current["lines"], generics=generic_resolver(),
                          previous_mixes=previous.get("mixes", ()), current_mixes=current.get("mixes", ()),
                          previous_groups=previous.get("prep_groups", ()), current_groups=current.get("prep_groups", ()))
 

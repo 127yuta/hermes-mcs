@@ -1,0 +1,7 @@
+{
+  "category": "added",
+  "title": "処方の比較結果に薬の行と変更欄を追加",
+  "summary": "処方の確認用の応答から、前回と違う薬の行、調剤グループ、混合と変更欄を取得できます。比較の文と登録の承認条件は変わりません。",
+  "upgrade": "追加操作は不要です。既定値は変わりません。",
+  "refs": ["mcs/homecare/pharmacy/pharmacy_copy.py"]
+}
