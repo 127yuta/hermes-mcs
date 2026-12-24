@@ -1,0 +1,204 @@
+"""実行物を起動せず、合成の音声・台帳・承認記録で文字起こしの境界を検査する。"""
+from contextlib import nullcontext
+import json
+import os
+from types import SimpleNamespace
+import time
+
+import pytest
+
+import homecare_api
+import homecare_inference_contract as contract
+import homecare_transcription as jobs
+import homecare_transcription_engine as engine
+import homecare_visits as visits
+from mcs_util import payload_hash
+import pharmacy_conversation as conversation
+from test_visit_audio_retention import REGISTRY, new_visit, recorded, world as world
+
+SEGMENT = dict(n=0, start_sample=100, end_sample=1000, text="合成薬AAが2錠。")
+MANIFEST = {"engine": "a" * 64, "model": "b" * 64}
+
+
+@pytest.fixture
+def queued(world, monkeypatch):
+    db, actor, patient, root = world
+    visit = new_visit(db, actor, patient)
+    monkeypatch.setattr(engine, "approved", lambda root: MANIFEST)
+    monkeypatch.setattr(engine, "command", lambda *args: ["stub"])
+    monkeypatch.setattr(engine, "transcribe", lambda *a, **kw: [SEGMENT])
+    db.execute("INSERT INTO homecare_settings(key,module,value_json,updated_by,updated_at,created_at) "
+               "VALUES(?,'core','true',?,1,1)", (jobs.ENABLED, actor))
+    key = recorded(db, actor, visit, now=time.time())
+    assert jobs.status(db, visit)[0]["state"] == "queued"
+    return db, actor, patient, root, visit, key
+
+
+def revoke(db, actor, patient):
+    homecare_api.write(db, "audio-consent.revoke", {
+        "actor": actor, "patient": patient, "expected_version": 1, "revoked_on": visits.site_today()},
+        registry=REGISTRY, allowed=None)
+
+
+def test_ready_and_revoke(queued):
+    db, actor, patient, root, visit, key = queued
+    jobs.run_one(db, root=root)
+    state, = jobs.status(db, visit)
+    assert state["state"] == "ready" and state["segment_count"] == 1
+    version = state["version"]
+    for wrong in ((visit + 1, key, version), (visit, key, version + 1)):
+        with pytest.raises(ValueError):
+            jobs.segments(db, *wrong)
+    assert not jobs.enqueue(db, key, root=root)
+    assert conversation.subject(db, {"id": visit}) == patient
+    material, _ = conversation.collect(db, {"id": visit})
+    assert json.loads(material["turns"])[0]["text"] == SEGMENT["text"]
+    ref = dict(turn=0, start=0, end=len(SEGMENT["text"]), quote=SEGMENT["text"])
+    draft = conversation.accept(material, {"fields": [{"field": "leftover", "refs": [ref]}]})
+    assert draft["fields"][0]["refs"] == [dict(ref, audio_id=key, version=version, segment=0)]
+    revoke(db, actor, patient)
+    assert jobs.segments(db, visit, key, version) == [SEGMENT]
+    with pytest.raises(ValueError):
+        conversation.collect(db, {"id": visit})
+    assert all(SEGMENT["text"] not in row[0] for row in db.execute(
+        "SELECT after_json FROM audit_events WHERE kind='transcription.state'"))
+
+
+@pytest.mark.parametrize("change", ["revoked", "version", "disabled", "expired", "report", "refused"])
+def test_change_before_publication(queued, monkeypatch, change):
+    db, actor, patient, root, visit, key = queued
+
+    def race(pcm, argv, deadline, current, **kwargs):
+        assert current()
+        if change == "revoked":
+            revoke(db, actor, patient)
+        elif change == "version":
+            db.execute("UPDATE visit_audio SET version=version+1")
+        elif change == "disabled":
+            db.execute("UPDATE homecare_settings SET value_json='false' WHERE key=?", (jobs.ENABLED,))
+        elif change == "expired":
+            db.execute("UPDATE visit_audio SET delete_after=1")
+        elif change == "report":
+            monkeypatch.setattr(engine, "approved", lambda root: None)
+        else:
+            db.execute("INSERT INTO visit_audio_refusals VALUES(?,?,?,1)", (visit, patient, actor))
+        assert not current()
+        return [SEGMENT]
+
+    monkeypatch.setattr(engine, "transcribe", race)
+    jobs.run_one(db, root=root)
+    assert jobs.status(db, visit)[0]["message"] == "文字にできませんでした。訪問メモを入力できます"
+    assert not db.execute("SELECT 1 FROM visit_transcript_segments").fetchone()
+
+
+def test_orphan_retry_and_single_worker(queued, monkeypatch):
+    db, _, _, root, visit, key = queued
+    db.execute("UPDATE visit_transcripts SET state='running'")
+    jobs.run_one(db, root=root)
+    assert jobs.status(db, visit)[0]["state"] == "failed"
+    assert jobs.enqueue(db, key, root=root)
+    assert not jobs.enqueue(db, key, root=root)
+
+    def concurrent(*args, **kwargs):
+        jobs.run_one(db, root=root)
+        assert jobs.status(db, visit)[0]["state"] == "running"
+        return [SEGMENT]
+
+    monkeypatch.setattr(engine, "transcribe", concurrent)
+    jobs.run_one(db, root=root)
+    assert jobs.status(db, visit)[0]["state"] == "ready"
+
+
+def test_no_approval_before_launch(queued, monkeypatch):
+    db, _, _, root, visit, key = queued
+    monkeypatch.setattr(engine, "approved", lambda root: None)
+    monkeypatch.setattr(engine, "command", lambda *a: pytest.fail("unexpected launch"))
+    jobs.run_one(db, root=root)
+    assert jobs.status(db, visit)[0]["state"] == "failed"
+    assert not jobs.enqueue(db, key, root=root)
+
+
+def test_missing_sandbox_and_silence(tmp_path, monkeypatch):
+    monkeypatch.setattr(engine, "SANDBOX", str(tmp_path / "missing"))
+    with pytest.raises(ValueError):
+        engine.command(tmp_path, MANIFEST)
+    monkeypatch.setattr(engine.subprocess, "Popen", lambda *a, **kw: pytest.fail("unexpected launch"))
+    assert engine.transcribe(bytes(32000), [], time.monotonic() + 5, lambda: True, launch_guard=nullcontext) == []
+
+
+@pytest.mark.parametrize("bad", [[], [dict(SEGMENT, text=" ")], [dict(SEGMENT, start_sample=-1)],
+                                  [dict(SEGMENT, end_sample=16001)], [dict(SEGMENT, n=True)],
+                                  [dict(SEGMENT, start_sample=1001)], [SEGMENT, dict(SEGMENT, n=1)],
+                                  [dict(SEGMENT, speaker="本人")]])
+def test_invalid_segments(bad):
+    with pytest.raises(ValueError):
+        engine.validate(bad, 16000)
+
+
+def test_bounded_child(monkeypatch):
+    incoming, writer = os.pipe()
+    reader, outgoing = os.pipe()
+    child = SimpleNamespace(stdin=os.fdopen(writer, "wb", buffering=0), stdout=os.fdopen(reader, "rb", buffering=0),
+                            pid=123, returncode=None, poll=lambda: None, wait=lambda timeout: None)
+    killed = []
+    monkeypatch.setattr(engine.subprocess, "Popen", lambda *a, **kw: child)
+    monkeypatch.setattr(engine.os, "killpg", lambda pid, sig: killed.append(pid))
+    monkeypatch.setattr(engine, "OUTPUT_LIMIT", 4)
+    try:
+        os.write(outgoing, b"12345")
+        with pytest.raises(ValueError):
+            engine.transcribe(b"12", ["stub"], time.monotonic() + 5, lambda: True, launch_guard=nullcontext)
+        assert killed == [123]
+    finally:
+        os.close(incoming)
+        os.close(outgoing)
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+def test_deadline_and_cancel(monkeypatch, cancel):
+    incoming, writer = os.pipe()
+    reader, outgoing = os.pipe()
+    child = SimpleNamespace(stdin=os.fdopen(writer, "wb", buffering=0), stdout=os.fdopen(reader, "rb", buffering=0),
+                            pid=123, returncode=None, wait=lambda timeout: None)
+    killed = []
+    monkeypatch.setattr(engine.subprocess, "Popen", lambda *a, **kw: child)
+    monkeypatch.setattr(engine.os, "killpg", lambda pid, sig: killed.append(pid))
+    checks = iter([True, True, not cancel])
+    clock = iter([0, 0, 0 if cancel else 6])
+    monkeypatch.setattr(engine, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    try:
+        with pytest.raises(TimeoutError):
+            engine.transcribe(b"12", ["stub"], 5, lambda: next(checks), launch_guard=nullcontext)
+    finally:
+        os.close(incoming)
+        os.close(outgoing)
+    assert killed == [123]
+
+
+def test_installed_report_requires_receipt_and_matching_model(tmp_path, monkeypatch):
+    folder = tmp_path / "data/homecare_transcription"
+    folder.mkdir(parents=True)
+    report = tmp_path / "data/homecare_inference" / (engine.CODE + ".json")
+    report.parent.mkdir()
+    criteria = tmp_path / "criteria.json"
+    monkeypatch.setattr(contract, "CRITERIA", criteria)
+
+    def put(path, value):
+        path.write_text(json.dumps(value))
+        path.chmod(0o600)
+
+    put(folder / "manifest.json", MANIFEST)
+    level = dict(corpus=payload_hash(1), cases=60, maximum=dict.fromkeys(contract.METRICS, 0))
+    put(criteria, {engine.CODE: level})
+    record = dict(purpose=engine.CODE, destination="local", approval="owner_manual", cases=60, seconds=10,
+                  metrics=level["maximum"], model=payload_hash(MANIFEST), contract=engine.Protocol.digest(),
+                  corpus=level["corpus"], criteria=payload_hash(level))
+    put(report, record)
+    assert engine.approved(tmp_path) is None
+    digest = payload_hash(record)
+    receipt = report.parent / "receipts" / (digest + ".json")
+    receipt.parent.mkdir()
+    put(receipt, dict(report=digest, reason=payload_hash("合成"), at=1))
+    assert engine.approved(tmp_path) == MANIFEST
+    put(folder / "manifest.json", dict(MANIFEST, model="c" * 64))
+    assert engine.approved(tmp_path) is None

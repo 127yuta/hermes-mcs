@@ -20,19 +20,22 @@
 
 出力の記録は台帳のほかの出力と同じ `output_events` に残す。
 
+持ち出し用の暗号化バックアップの確認・復元では、`document_versions` と `document_provisions` の行数も目録と照合する（`homecare_tables.py` の `BACKUP_TABLES`）。古い確定版や打ち消しの行が欠けても、最新の確定版の読取りでは気づけないためである。下書きを持つ `documents` の件数は照合しない。ローカルのバックアップの確認・復元では、どの表の件数も照合しない。
+
 ### 確定版が固定するもの
 
 | 列 | 固定するもの |
 | --- | --- |
 | `values_json` | 項目の値。確定した下書きの値そのもの |
 | `schema_version` | 様式の版。読むときはこの版のスキーマで読む |
-| `header_json` | 見出しの表示名。患者の氏名と、提供先の事業所の名前・担当者の名前と役割 |
+| `header_json` | 見出しの表示名。患者の氏名・生年月日・性別・郵便番号・住所・電話番号、事業所の名前・住所・電話番号・FAX番号、提供先の事業所の名前・担当者の名前と役割。種別の作り手が見出しの関数を持てば、その値も入る |
 | `binding_json` | 根拠の版。生成が固定した根拠の原本ID・版・確認状態（B01 の束縛）。生成していない文書では空 |
 | `digest` | 上の4つと文書の用途（文書ID・種別・患者・訪問・期間・提供先）の digest |
 
 - 確定版は直さない。訂正は同じ文書の次の版になり、前の版は残る。
 - 紙面は確定版の行と様式の版だけから作る。台帳の今の値を混ぜない。
-- 患者の氏名と提供先の名前は、core が確定のときに固定する。それ以外に紙面へ出すもの（事業所の注記など）は、種別が項目として宣言し、作り手が `rule` の値として起こす。
+- 書面に出す名前と注記は、項目にせず見出しに入れ、確定のときに固定する。どの種別にも入るもの（患者の氏名・生年月日・性別・住所・電話番号、事業所の名前と連絡先、提供先の名前）は core が作る。性別は患者の台帳の値（男性・女性）で、未登録なら「未登録」と出し、どちらかに決め込まない。事業所の連絡先は設定（`core.office.name`・`core.office.address`・`core.office.phone`・`core.office.fax`）から読み、未登録なら空になる。種別だけのもの（薬局の報告書の薬剤師名・担当のケアマネジャー・事業所の注記など）は、作り手の見出しの関数（`homecare-document-pipeline.md` の `header`）が返し、見出しの `drafter` に入る。作り手が無い（モジュールが無効な）ときの下書きは、その分なしで読める。
+- 見出しは digest に入る。確定の前に見出しが変われば（設定や、患者の生年月日・性別・住所・電話番号の変更を含む）、画面が見た digest と合わずに `version_conflict` で止まる。見出しは文書の行と台帳だけから決め、操作者や今日の日付に依らない。
 - 項目の表示名と並びは、種別と様式の版で決まる。登録済みの版の表示名は変えない（A02 の版の約束）。
 - 確定版が持たないものを、後から今の値で埋めない。見出しに持つものが増えても、前の確定版では無いものとして読む。
 - digest は確定した人と時刻を含まない。同じ内容なら、確定の前に画面へ返す digest と、確定版に残る digest は同じ値になる。
@@ -101,7 +104,7 @@
 | 4 | 状態が `draft` か `correcting` か | `document_not_editable` |
 | 5 | digest が、今の下書きと見出しの表示名から計算した値と同じか | `version_conflict` |
 | 6 | 用途が今も成り立つか（患者・訪問・期間・提供先の有効と結びつき。B01 の `validate_request`） | B01 の符号（`unlinked_recipient` など） |
-| 7 | 下書きの束縛が台帳と合うか（B02 の `binding_problems`。確定する人を職員として確かめる） | 最初の問題の符号（`evidence_corrected` など） |
+| 7 | 下書きの束縛が台帳と合うか（B02 の `binding_problems`。確定する人を職員として確かめる）。作り手が読んだ人の選択が今の下書きと同じか | 最初の問題の符号（`evidence_corrected`・`selection_changed` など） |
 | 8 | `rule` の値が、束縛の出力 digest と合うか。束縛の無い下書きが `rule` の値を持たないか | `invalid_binding` |
 | 9 | 下書きの値が、提供先の関係の組にある項目だけで、様式の版の型に合うか | `item_not_allowed`、`invalid_instance` |
 | 10 | 必須の項目が埋まっているか | `document_incomplete` |
@@ -139,7 +142,12 @@
 - 描画はしない。項目の表示名と紙面の形は、種別と様式の版から職種が決める。
 - 前の版も出力できる。返す値の `current` で、最新の確定版かどうかが分かる。
 - 出力の記録は `report` が `document`、`format` が `print` で、範囲に文書ID・確定版の番号・患者・種別・digest を持つ。項目の値は持たない。
-- 確定の後に元の記録が訂正されていても、出力は止めない。確定版は確定のときの記録だからである。変わったことは、返す値の `problems` で分かる。
+- 元の記録の訂正などで `problems` があれば、出力前に確認を求める。確定版の値は変えない。
+- `document-review` は指摘、対象外の日付の数、お知らせ、点検表の版と確認用の digest を返す。指摘がなければ成功の文言を出さず、そのまま出力できる。
+- 指摘があれば `document.output` に `expected_check`（確認用の digest）と `checked` を渡す。
+  kinds は確認した種類の配列、rows は必須事項の行の符号と回答の組。出力と同じ取引内で再計算し、
+  内容が変われば version_conflict、確認が足りなければ check_required で拒む。
+  範囲の check には点検の版、種類別件数、確認した種類、点検表の版、行ごとの回答の符号だけを残す。
 
 ## 提供の記録
 
@@ -174,6 +182,7 @@
 
 - `confirmed` は最新の確定版の要約（番号・digest・確定した人と時刻・理由）で、確定版が無ければ値を持たない（`None`）。`correction_reason` は訂正中の理由である。
 - `problems` は、返した値の束縛を今の台帳と照合した結果である。確定した文書では、確定の後に変わったことを示すだけで、確定版は変わらない。
+- `changed` は、返した値の束縛のうち、今の台帳と違う根拠の行（`[符号, 行ID]` の並び）である。画面はこれで、どの元の記録が変わったかを示せる。束縛を持たない文書では空、作り手が無い（モジュールが無効）ときと束縛が使えないときは確かめられないので `None` になる。読めなくなった根拠も変わったものに入る。`version` も同じ値を返す。
 - `generated` は、返した値（下書きか、確定した文書では最新の確定版）が生成の束縛を持つかどうかである。患者の文書の一覧（`of_patient`）も同じ値を返す。
 - `missing` は、確定までに要る未記入の項目である。直せない状態（`confirmed`・`discarded`）では空になる。
 - `version` は確定版1件を、`versions` は確定版の一覧（値を含まない）を返す。どちらも、返す版の digest を確かめる。`version` は番号を省くと最新の確定版を返す。一度も確定していない文書と、指定した番号の確定版が無い文書では `not_found` になる。返す値の `status` と `version` は確定版のものでなく、文書の行の今の値である。
@@ -187,6 +196,7 @@
 | --- | --- | --- |
 | `documents` | `patient_id` | `documents`（`of_patient` の値） |
 | `document` | `id` | `record`（`get` の値） |
+| `document-review` | `id`、`confirmed_version`（省くと編集中の内容、確定済みなら最新版） | `issues`・`notices`・`unread_dates`・`table`・`digest` |
 | `document-version` | `id`、`confirmed_version`（省くと最新） | `record`（`version` の値） |
 | `document-versions` | `id` | `versions` |
 | `document-provisions` | `id` | `provisions` |
@@ -201,7 +211,7 @@
 | `document.confirm` | `clinical_confirm` | `id`・`expected_version`・`expected_digest` | `record`（`get` の値） |
 | `document.correct` | `clinical_confirm` | `id`・`expected_version`・`reason` | `record`（`get` の値） |
 | `document.correct-cancel` | `clinical_confirm` | `id`・`expected_version` | `record`（`get` の値） |
-| `document.output` | `nonclinical_write` | `id`・`confirmed_version`・`expected_version`・`expected_digest` | `record`（`version` の値に `output_id` を足したもの） |
+| `document.output` | `nonclinical_write` | `id`・`confirmed_version`・`expected_version`・`expected_digest`、指摘があれば `expected_check`・`checked` | `record`（`version` の値に `output_id` を足したもの） |
 | `document.provided` | `nonclinical_write` | `id`・`confirmed_version`・`expected_version`・`values` | `record`（提供の記録1件） |
 | `document.provision-reverse` | `nonclinical_write` | `id`（文書でなく、打ち消す提供の記録の番号） | `record`（打ち消しの行） |
 

@@ -262,6 +262,7 @@ def test_daily_quantity_in_preview_and_saved_difference(ledger, monkeypatch, bef
     preview = pharmacy_api.write(db, "prescription.preview", {"values": values}, actor=actor, registry=REGISTRY)
     change = f"変更 合成薬（1日量 {expected}）"
     assert preview["differences"] == [change] and preview["previous"]["prescription_id"] == first["prescription_id"]
+    assert preview["marks"]["lines"][0]["fields"][0]["key"] == "daily"
     second = rx.create(db, values, actor=actor)
     assert copying.comparison(db, second)["prescription_diff"].endswith("\n" + change)
     assert copying.compare_lines([old, new], [new, old]) == []

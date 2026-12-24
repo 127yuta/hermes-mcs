@@ -54,6 +54,9 @@ REGISTRY = Registry([Module(
     roles={"nursing.lead": Role("合成リーダー", ("nursing.nurse",))}, visit_kinds={"nursing.visit": "合成の訪問"},
     documents=(NOTE, LETTER, PLAN), drafters={kind: "合成の下書き" for kind in DRAFTED},
     api=SimpleNamespace(DRAFTERS={kind: DRAFTER for kind in DRAFTED}))])
+NO_OFFICE = {"name": "", "address": "", "phone": "", "fax": ""}
+# 見出しの患者。性別が未登録なら「未登録」と出す。
+PATIENT = {"name": "合成 花子", "birth_date": "", "sex": "未登録", "postal_code": "", "address": "", "phone": "0"}
 DISABLED = Registry([Module("clinic", "合成の別職種")], bundled=REGISTRY.modules[1:])
 
 
@@ -181,7 +184,7 @@ def test_confirming_fixes_the_values_the_header_the_schema_and_the_binding(world
     draft = ready(db, actor, document_id)
     held = documents.row(db, document_id)
     assert (draft["confirmed"], draft["correction_reason"]) == (None, "")
-    assert draft["header"] == {"patient": {"name": "合成 花子"}, "recipient": None}
+    assert draft["header"] == {"patient": PATIENT, "office": NO_OFFICE, "recipient": None}
     document = confirm(db, actor, draft)
     [stored] = db.execute("SELECT * FROM document_versions").fetchall()
     assert json.loads(stored["values_json"]) == {"visit_day": "2026-06-10", "memo": "合成の所見"} == draft["values"]
@@ -225,7 +228,7 @@ def test_the_header_names_the_recipient_and_its_contact(world):
     db, actor, visit, _document_id = world
     letter = manager_letter(db, actor, visit["patient_id"], contact=True)
     letter = save(db, actor, letter["document_id"], {"memo": "合成の所見"})
-    header = {"patient": {"name": "合成 花子"},
+    header = {"patient": PATIENT, "office": NO_OFFICE,
               "recipient": {"organization": "合成 居宅", "contact": "合成 担当", "contact_role": "合成の役割"}}
     assert letter["header"] == header
     confirm(db, actor, letter)
@@ -244,7 +247,7 @@ def test_a_stale_version_or_digest_is_not_confirmed(world):
     records.update(db, "patient", patient["patient_id"], {"name": "合成 改名"}, expected_version=patient["version"],
                    actor=actor, registry=REGISTRY)
     refuse(db, lambda: confirm(db, actor, draft), Conflict, "version_conflict")  # 見た氏名と違う
-    assert confirm(db, actor, get(db, document_id))["header"]["patient"] == {"name": "合成 改名"}
+    assert confirm(db, actor, get(db, document_id))["header"]["patient"] == {**PATIENT, "name": "合成 改名"}
 
 
 def test_only_an_open_draft_is_confirmed(world):
@@ -594,3 +597,150 @@ def test_a_document_once_confirmed_is_not_discarded(world):
     refuse(db, lambda: discard(db, actor, document), Conflict, "already_confirmed")
     correcting = start(db, actor, document)
     refuse(db, lambda: discard(db, actor, correcting), Conflict, "already_confirmed")
+
+
+# ---- 見出し ----
+
+def put_setting(db, key, value):
+    """設定の行を直接置く。見出しが読むのは保存した値だけ。"""
+    db.execute("INSERT INTO homecare_settings(key,module,value_json,updated_at,created_at) VALUES(?,?,?,0,0) "
+               "ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,version=version+1",
+               (key, "core", json.dumps(value, ensure_ascii=False)))
+
+
+def test_the_header_holds_the_patients_details_and_the_office_until_confirmed(world):
+    db, actor, visit, document_id = world
+    office = {"name": "合成 薬局", "address": "合成市1-1", "phone": "000-0000-0000", "fax": "000-0000-0001"}
+    for part, value in office.items():
+        put_setting(db, f"core.office.{part}", value)
+    patient = records.get(db, "patient", visit["patient_id"])
+    details = {"birth_date": "1940-01-02", "sex": "female", "postal_code": "000-0000", "address": "合成市3-3",
+               "phone": "000-0000-0002"}
+    records.update(db, "patient", patient["patient_id"], details,
+                   expected_version=patient["version"], actor=actor, registry=REGISTRY)
+    draft = ready(db, actor, document_id)
+    assert draft["header"] == {"patient": {**PATIENT, **details, "sex": "女性"}, "office": office, "recipient": None}
+    put_setting(db, "core.office.fax", "000-0000-0009")
+    refuse(db, lambda: confirm(db, actor, draft), Conflict, "version_conflict")  # 見た FAX 番号と違う
+    patient = records.get(db, "patient", visit["patient_id"])
+    records.update(db, "patient", patient["patient_id"], {"birth_date": "1940-01-03"},
+                   expected_version=patient["version"], actor=actor, registry=REGISTRY)
+    seen = get(db, document_id)
+    put_setting(db, "core.office.fax", "000-0000-0001")
+    refuse(db, lambda: confirm(db, actor, seen), Conflict, "version_conflict")
+    document = confirm(db, actor, get(db, document_id))
+    frozen = document["header"]
+    assert (frozen["patient"]["birth_date"], frozen["office"]) == ("1940-01-03", office)
+    put_setting(db, "core.office.address", "合成市2-2")
+    assert get(db, document_id)["header"] == frozen  # 確定版は、確定のときの見出しのまま
+
+
+def test_a_drafters_own_header_is_added_and_frozen_and_absent_without_the_drafter(world, monkeypatch):
+    db, actor, visit, document_id = world
+
+    def own(db, request):
+        found = db.execute("SELECT kana FROM patients WHERE patient_id=?", (request.patient_id,)).fetchone()
+        return {"kana": found["kana"], "visit_id": request.visit_id}
+
+    monkeypatch.setitem(REGISTRY.document_drafters, "nursing.note", pipeline.Drafter(
+        sources=DRAFTER.sources, collect=DRAFTER.collect, compose=DRAFTER.compose, header=own))
+    draft = ready(db, actor, document_id)
+    assert draft["header"]["drafter"] == {"kana": "", "visit_id": visit["visit_id"]}
+    assert documents.get(db, DISABLED, document_id)["header"].keys() == {"patient", "office", "recipient"}
+    db.execute("UPDATE patients SET kana='ゴウセイ' WHERE patient_id=?", (visit["patient_id"],))
+    refuse(db, lambda: confirm(db, actor, draft), Conflict, "version_conflict")
+    document = confirm(db, actor, get(db, document_id))
+    assert document["header"]["drafter"] == {"kana": "ゴウセイ", "visit_id": visit["visit_id"]}
+    db.execute("UPDATE patients SET kana='ゴウセイ ベツ' WHERE patient_id=?", (visit["patient_id"],))
+    assert get(db, document_id)["header"] == document["header"]
+
+
+# ---- 変わった根拠の行 ----
+
+def test_changed_names_only_the_evidence_rows_that_moved(world, monkeypatch):
+    db, actor, visit, document_id = world
+    other = visits.create(db, REGISTRY, {"patient_id": visit["patient_id"], "staff_id": actor, "kind": "nursing.visit",
+                                         "visit_date": "2026-06-01", "start_time": "10:00"}, actor=actor)
+
+    def both(db, reading):
+        reading.pin(CORE_VISIT, other["visit_id"])
+        return collect(db, reading)
+
+    monkeypatch.setitem(REGISTRY.document_drafters, "nursing.note", pipeline.Drafter(
+        sources=DRAFTER.sources, collect=both, compose=DRAFTER.compose))
+    assert get(db, document_id)["changed"] == []  # 生成していない文書
+    draft = ready(db, actor, document_id)
+    assert draft["changed"] == []
+    correct_visit(db, actor, other)
+    assert get(db, document_id)["changed"] == [["core.visit", other["visit_id"]]]
+    document = confirm(db, actor, ready(db, actor, document_id))
+    assert document["changed"] == []
+    correct_visit(db, actor, visits.visit(db, visit["visit_id"]))
+    assert get(db, document_id)["changed"] == [["core.visit", visit["visit_id"]]]
+    assert documents.version(db, REGISTRY, document_id)["changed"] == [["core.visit", visit["visit_id"]]]
+
+
+def test_changed_is_unknown_without_the_drafter_or_a_usable_binding(world):
+    db, actor, _visit, document_id = world
+    ready(db, actor, document_id)
+    shown = documents.get(db, DISABLED, document_id)
+    assert (shown["changed"], shown["problems"]) == (None, ["drafter_unavailable"])
+    db.execute("UPDATE documents SET binding_json='{}' WHERE document_id=?", (document_id,))
+    shown = get(db, document_id)
+    assert (shown["changed"], shown["problems"]) == (None, ["invalid_binding"])
+
+
+# ---- 作り手が読んだ人の選択 ----
+
+def chooser(monkeypatch):
+    """memo（人が書く項目）の値を読み、tasks（規則の項目）に写す作り手。"""
+    def collect_choice(db, reading):
+        return {**collect(db, reading), "memo": reading.choice("memo")}
+
+    def compose_choice(materials, items):
+        return {**compose(materials, items), "tasks": [materials["memo"] or "未選択"]}
+
+    monkeypatch.setitem(REGISTRY.document_drafters, "nursing.note", pipeline.Drafter(
+        sources=DRAFTER.sources, collect=collect_choice, compose=compose_choice))
+
+
+def test_a_selection_changed_after_generation_stops_the_confirmation_until_regenerated(world, monkeypatch):
+    db, actor, _visit, document_id = world
+    chooser(monkeypatch)
+    draft = ready(db, actor, document_id, "合成の選択A")
+    assert (draft["values"]["tasks"], draft["problems"]) == (["合成の選択A"], [])
+    draft = save(db, actor, document_id, {"memo": "合成の選択B"})
+    assert draft["problems"] == ["selection_changed"]
+    refuse(db, lambda: confirm(db, actor, draft), ContextError, "selection_changed")
+    draft = generate(db, actor, document_id)
+    assert (draft["values"]["tasks"], draft["problems"]) == (["合成の選択B"], [])
+    document = confirm(db, actor, draft)
+    assert document["problems"] == []  # 確定版の値と、読んだ選択は同じ
+    assert documents.version(db, REGISTRY, document_id)["problems"] == []
+    assert start(db, actor, document)["problems"] == []
+
+
+def test_a_selection_saved_while_generating_is_not_taken_as_read(world, monkeypatch):
+    db, actor, _visit, document_id = world
+    chooser(monkeypatch)
+    save(db, actor, document_id, {"memo": "合成の選択A"})
+    job = pipeline.begin(db, REGISTRY, document_id, actor=actor, now=NOW)
+    save(db, actor, document_id, {"memo": "合成の選択B"})
+    drafter = REGISTRY.document_drafters["nursing.note"]
+    done = pipeline.finish(db, REGISTRY, job.session_id, drafter.compose(job.materials, job.items), actor=actor,
+                           now=NOW)["document"]
+    assert (done["values"]["tasks"], done["problems"]) == (["合成の選択A"], ["selection_changed"])
+
+
+def test_only_an_item_the_document_holds_is_read_as_a_selection(world, monkeypatch):
+    db, actor, visit, _document_id = world
+
+    def outside(db, reading):
+        reading.choice("assessment")
+
+    monkeypatch.setitem(REGISTRY.document_drafters, "nursing.letter", pipeline.Drafter(
+        sources=DRAFTER.sources, collect=outside, compose=DRAFTER.compose))
+    letter = manager_letter(db, actor, visit["patient_id"])
+    with pytest.raises(ContextError) as err:
+        generate(db, actor, letter["document_id"])
+    assert err.value.code == "item_not_allowed"

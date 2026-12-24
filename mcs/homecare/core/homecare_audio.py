@@ -145,10 +145,15 @@ def status(db, visit_id, *, actor_context=None, now=None):
             "piece_max_samples": PIECE_MAX_SAMPLES, "sample_rate": SAMPLE_RATE, "idle_seconds": IDLE_SECONDS}
 
 
-def _close_idle(db, visit_id, now):
+def close_idle(db, visit_id, now):
     """A recording left silent (a lost connection, a restart) is closed with a hole before anything new starts."""
-    db.execute("UPDATE visit_audio SET state='interrupted',has_gap=1,version=version+1,updated_at=? "
-               "WHERE visit_id=? AND state='recording' AND updated_at<?", (now, visit_id, now - IDLE_SECONDS))
+    from homecare_transcription import enqueue
+
+    rows = db.execute("UPDATE visit_audio SET state='interrupted',has_gap=1,version=version+1,updated_at=? "
+                      "WHERE (? IS NULL OR visit_id=?) AND state='recording' AND updated_at<? RETURNING audio_id",
+                      (now, visit_id, visit_id, now - IDLE_SECONDS)).fetchall()
+    for row in rows:
+        enqueue(db, row["audio_id"])
 
 
 def caller_blocker(db, actor_context):
@@ -193,7 +198,7 @@ def start_tx(db, visit_id, *, actor, actor_context, now=None):
         raise ValueError("module_disabled")
     if reason is not None:
         raise Conflict("audio_not_allowed")
-    _close_idle(db, visit_id, now)
+    close_idle(db, visit_id, now)
     if db.execute("SELECT 1 FROM visit_audio WHERE visit_id=? AND state='recording'", (visit_id,)).fetchone():
         raise Conflict("audio_not_allowed")  # another device is recording this visit right now
     if _visit_samples(db, visit_id) >= VISIT_MAX_SAMPLES:
@@ -302,6 +307,8 @@ def stop_tx(db, visit_id, audio_id, last_seq, *, actor, now=None):
                    "WHERE audio_id=?", (state, 0 if whole else 1, now, audio_id))
         audit(db, actor, "audio.stop", audio_id, None,
               {"visit_id": visit_id, "state": state, "samples": row["samples"], "has_gap": not whole})
+    from homecare_transcription import enqueue
+    enqueue(db, audio_id)
     return public(_row(db, visit_id, audio_id))
 
 
@@ -316,4 +323,3 @@ def refuse_tx(db, visit_id, *, actor):
                    (visit_id, visit["patient_id"], actor, time.time()))
         audit(db, actor, "audio.refuse", visit_id, None, {"patient_id": visit["patient_id"]})
     return visit
-

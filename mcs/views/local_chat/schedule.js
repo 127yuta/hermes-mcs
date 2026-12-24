@@ -1066,6 +1066,8 @@ function visitMoveWrap(visit, reload, {allowMove = true} = {}) {
   const tasks = visitWork()?.control(visit, reload);
   if (tasks) wrap.append(tasks);
   const tools = el("div", null, "schedule-buttons");
+  const run = visitRunButton(visit, reload);
+  if (run) tools.append(run);
   // Quick task creation keeps the visit's patient, day and time as context; it never navigates away.
   if (notifEnabled()) tools.append(visitQuickTaskButton(visit));
   if (typeof chatOpenButton === "function" && chatFlowAvailable()) tools.append(chatOpenButton(visit.patient_id, visit.patient_name));
