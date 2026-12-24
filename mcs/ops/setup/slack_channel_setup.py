@@ -201,6 +201,14 @@ def _unsent(state) -> bool:
         for record in state['roles'].values())
 
 
+def _discardable(state) -> bool:
+    """Whether only a human can move this record out of another setup's way: Slack was asked for a
+    channel, and the settings do not use the answer yet.
+
+    A record that sent nothing is replaced by the next setup; an applied one names the channels in use."""
+    return state is not None and state['state'] != 'applied' and not _unsent(state)
+
+
 def _rebase_allowed(state, desired, cfg):
     """A scope-blocked intent may rebind only to a verifiably identical request.
 
@@ -287,7 +295,8 @@ def _set_aside(current, kept):
 
 
 def discard_hold_tx(db, req, filesystem_changes):
-    """Human-approved discard of a blocked/unknown channel intent (IA-033).
+    """Human-approved discard of a channel intent that holds the setup (IA-033): blocked, unknown, or
+    with channels the settings never came to use.
 
     Bound to the hold's request_id. The record is kept beside the live path as
     evidence, never deleted; a later setup plans afresh, and Slack's unique
@@ -308,7 +317,7 @@ def discard_hold_tx(db, req, filesystem_changes):
         return 'slack_setup_hold_missing', {}
     if state['request_id'] != req['request_id']:
         return 'slack_setup_hold_changed', {}
-    if state['state'] not in ('blocked', 'unknown'):
+    if state['state'] not in ('blocked', 'unknown') and not _discardable(state):
         return 'slack_setup_not_held', {}
     kept = live.with_name('slack-channel-setup.discarded-' + state['request_id'] + '.json')
     if os.path.lexists(kept):
@@ -725,26 +734,28 @@ def unsaved_request(root) -> bool:
     return False
 
 
-_MISMATCH = ('入力したアプリID・ワークスペースIDと、登録したトークンの組合せが一致しません。'
-             'この確認ではチャンネルを作成していません。IDが違う場合は、やり直すときに正しいIDを入力してください。')
-_TOKENS_AGAIN = ('~/.mcs/.env から、SlackのBotトークン（xoxb-で始まる値）とアプリトークン（xapp-で始まる値）の行を'
-                 '両方とも削除してください。やり直すときに、もう一度入力できます。')
+_MISMATCH = 'アプリID・ワークスペースIDとトークンの組合せが一致しません。IDが違う場合は、やり直すときに入力し直してください。'
+_TOKENS_AGAIN = '~/.mcs/.env からSlackのトークン2行（xoxb-・xapp-で始まる値）を削除すると、やり直すときに入力できます。'
+_TOKENS_REGISTERED = '管理担当者に相談してください（登録済みのトークンは初期設定では差し替えられません）。'
 _CONNECTION = ('Slack接続の準備または設定反映が完了していません。トークン・操作許可ユーザーID・対象プロジェクト設定と、'
                '常駐接続サービスの稼働（mcs setup check）を確認してください。')
 _NO_ANSWER = 'Slackの応答を確認できませんでした。インターネット接続を確認し、時間をおいてください。'
 _IDS = 'SlackのアプリID（Aで始まるID）とワークスペースID（Tで始まるID）を確認してください。'
 _CHANNEL = ('チャンネルの状態を確認できませんでした。Slackアプリにgroups:read（公開チャンネルはchannels:read）が'
             '許可されていること、チャンネルにアプリが参加していること、アーカイブや外部共有をしていないことを確認してください。')
+_CHANNELS_IN_USE = ('前回作ったチャンネルを使用中のため、新しく作成しません。前回の送り先に戻すか、'
+                    'Slackで作ったチャンネルにアプリを招待し、そのチャンネルIDを指定してください。')
 # What the operator does for a stop. None: the code is shown as it is, and says enough on its own.
 _ADVICE = {
     'slack_setup_scope_required': 'Slackアプリにgroups:write・groups:readを許可して再インストールし、設定を確認してください。',
     'slack_setup_worker_pending': _CONNECTION,
     'slack_setup_not_ready_or_config_changed': _CONNECTION,
     'slack_setup_identity_unverified': _MISMATCH,
-    'slack_identity_unverified': _MISMATCH + '\nトークンが違う場合は、' + _TOKENS_AGAIN,
+    'slack_identity_unverified': _MISMATCH,
     'credentials_missing': 'Slackのトークンが足りません。' + _TOKENS_AGAIN,
     'slack_identity_unreachable': _NO_ANSWER,
     'slack_setup_deadline': _NO_ANSWER,
+    'slack_setup_response_unknown': _NO_ANSWER,
     'slack_setup_identity_required': _IDS,
     'slack_setup_identity_invalid': _IDS,
     'slack_setup_operators_required':
@@ -753,8 +764,7 @@ _ADVICE = {
     'slack_setup_channel_unverified': _CHANNEL,
     'slack_setup_members_unverified': _CHANNEL,
     'slack_setup_existing_intent_conflict':
-        '前回の準備の記録と今回の設定が一致しないため、続きから進められません。'
-        '前回と同じ設定でやり直すか、次の手順で前回の記録を退避してください。',
+        '前回の準備の記録と今回の設定が一致しません。前回と同じ設定でやり直すか、記録を退避してください。',
     'slack_setup_binding_mismatch':
         '指定したHermesの設定名が、Slackの接続に使う設定名（notify.slack.profile）と一致しません。'
         '同じ設定名を指定してください。',
@@ -765,36 +775,88 @@ _ADVICE = {
     'slack_setup_invite_unverified': None}
 # A rerun alone cannot go on: what Slack did is unknown, or the record belongs to other settings.
 _HELD = frozenset({'slack_setup_create_unverified', 'slack_setup_unverified', 'slack_setup_name_conflict',
-                   'slack_setup_invite_unverified', 'slack_setup_existing_intent_conflict'})
+                   'slack_setup_invite_unverified', 'slack_setup_existing_intent_conflict',
+                   'slack_setup_response_unknown'})
+# The answer to correct is one that only `mcs setup` asks for; `mcs setup slack-channels` asks nothing.
+_ASKED_BY_SETUP = frozenset({'slack_identity_unverified', 'slack_setup_identity_unverified', 'credentials_missing',
+                             'slack_setup_credentials_or_scope_required', 'slack_setup_identity_required',
+                             'slack_setup_identity_invalid', 'slack_setup_operators_required',
+                             'slack_setup_patient_channel_invalid'})
 
 
-def report_problem(error, *, saved=True, summary=False):
+def _stop(error, root, summary):
+    """``(code, advice, held)`` of a stop; ``held`` when a human has to look at Slack before a rerun.
+
+    With ``root``, the record itself says whether there is anything to set aside: a stop before the
+    first request is only asked again, and channels in use are kept."""
+    code = 'slack_setup_response_unknown' if isinstance(error, TimeoutError) else str(error)
+    code = code if code in _ADVICE else 'slack_setup_unverified'
+    if code not in _HELD or root is None or summary:
+        return code, _ADVICE[code], code in _HELD
+    try:
+        state = read(root)
+    except (OSError, ValueError, RecursionError):
+        return code, _ADVICE[code], True
+    held = _discardable(state)
+    if code == 'slack_setup_existing_intent_conflict' and not held:
+        in_use = state is not None and state['state'] == 'applied'
+        return code, _CHANNELS_IN_USE if in_use else None, False
+    return code, _ADVICE[code], held
+
+
+def _token_steps(root):
+    """How another token can be entered: setup asks for one only until the connection has stored it."""
+    from mcs_standalone.config import credentials_path
+    stored = root is not None and os.path.lexists(credentials_path(root, 'slack'))
+    return _TOKENS_REGISTERED if stored else _TOKENS_AGAIN
+
+
+def report_problem(error, *, root=None, saved=True, summary=False):
     """Say why the channel setup stopped and what to do next.
 
+    ``root``: the install, whose record and registered tokens decide which of the steps can work.
     ``saved=False``: the answers of `mcs setup` are not in config.json yet, so
     only that command can ask for them again. ``summary``: the まとめ配信
     channel stopped; its record has no discard, its target takes any channel ID."""
     import slack_summary_channel
-    code = str(error) if str(error) in _ADVICE else 'slack_setup_unverified'
-    held = code in _HELD
+    code, advice, held = _stop(error, root, summary)
     print('Slackのチャンネル準備は未完了です（' + code + '）。既存の患者情報先は保持しています。')
-    if _ADVICE[code]:
-        print(_ADVICE[code])
+    if advice:
+        print(advice)
+    if code == 'slack_identity_unverified':
+        print('トークンが違う場合は、' + _token_steps(root))
     if held and summary:
-        print(f'Slackに #{slack_summary_channel.NAME} があるか確認してください。ない場合は、Slackでチャンネルを作り、'
-              'アプリを招待してください。')
-        print('そのチャンネルのIDを、まとめ配信の送り先（periodic_summary.target）に slack:<チャンネルID> の形で指定してください。')
+        print(f'Slackの #{slack_summary_channel.NAME}（なければ作成してアプリを招待）のIDを、まとめ配信の送り先'
+              '（periodic_summary.target）に slack:<チャンネルID> の形で指定してください。')
     elif held:
-        print('作成結果を確認できないときは、作成を繰り返さず、まずSlackで同名のチャンネルがあるか確認してください。')
-        print('保留中の準備記録を退避する場合だけ、次の手順を使います。記録は削除しません。')
-        print('REQUEST_ID を data/slack-channel-setup.json の request_id に置き換えてください。')
-        print("末尾の '' の間に、秘密や個人情報を含まない退避理由を入れます。")
+        print('1. Slackに同名のチャンネル（#mcs・#mcslog）があるか確認します。')
+        print('2. 前回の記録を退避します（記録は削除しません）。REQUEST_ID は data/slack-channel-setup.json の'
+              " request_id に置き換え、'' の間に理由（秘密や個人情報は不可）を入れます。")
         print("  mcs setup slack-channels --discard-hold --request-id REQUEST_ID --confirm-human --reason ''")
     if not saved:
-        print('今回の設定はまだ保存していません。' + ('退避したあと、' if held and not summary else '条件を直してから、')
-              + '~/.local/bin/mcs setup をもう一度実行してください。')
+        print(('3. ' if held and not summary else '条件を直してから、')
+              + '~/.local/bin/mcs setup をもう一度実行してください（今回の設定はまだ保存していません）。')
     elif not held:
-        print('条件を直してから、mcs setup slack-channels をもう一度実行してください。')
+        asked = code in _ASKED_BY_SETUP or advice == _CHANNELS_IN_USE
+        print('条件を直してから、' + ('~/.local/bin/mcs setup' if asked else 'mcs setup slack-channels')
+              + ' をもう一度実行してください。')
+    return 1
+
+
+# Why the approval of a discard could not be recorded (locked_command); the record was not moved.
+_DISCARD_STOPS = {
+    'ledger_unavailable':
+        '承認を記録する台帳（data/ledger.db）がまだありません。最初の定期収集（10分ごと）が作ります'
+        '（常駐サービスが未登録なら、先に ~/.local/bin/mcs setup services を実行）。',
+    'update_in_progress': '更新中か、起動後にプログラムが変わりました。更新の完了を確認してください。',
+    'restore_in_progress': '復元に伴い保存が止まっています。復元の状態を確認してください。'}
+
+
+def report_discard_stop(error):
+    """Say why a confirmed discard did not start and when the same command can."""
+    print('準備記録は退避していません。'
+          + _DISCARD_STOPS.get(str(error), '保存先（~/.mcs/data）の状態を確認してください。'))
+    print('そのあと、同じコマンドをもう一度実行してください。')
     return 1
 
 

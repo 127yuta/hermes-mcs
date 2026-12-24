@@ -230,7 +230,7 @@ def cmd_init(args) -> int:
     try:
         errors, _ = slack_channel_setup.preflight_errors(cfg)
     except (OSError, ValueError) as error:
-        return slack_channel_setup.report_problem(error, saved=False)
+        return slack_channel_setup.report_problem(error, root=HOME, saved=False)
     if errors:
         print("初期設定: 設定に誤りがあるため保存していません。次の項目を直してください")
         for error in errors:
@@ -264,7 +264,7 @@ def cmd_init(args) -> int:
     try:
         slack_channel_setup.check_profile(cfg, args)
     except ValueError as error:
-        return slack_channel_setup.report_problem(error, saved=False)
+        return slack_channel_setup.report_problem(error, root=HOME, saved=False)
     if not args.yes:
         import cloud_cli
         # a missing config is published with the pending facility review (_init_save_config)
@@ -294,14 +294,14 @@ def cmd_init(args) -> int:
         if not setup_wizard.workspace_only(cfg):
             cfg = slack_channel_setup.run_setup(HOME, cfg, args)
     except (OSError, ValueError, TimeoutError) as error:
-        return slack_channel_setup.report_problem(error, saved=False)
+        return slack_channel_setup.report_problem(error, root=HOME, saved=False)
     summary_first = slack_summary_channel.completes_connection(cfg)
     if summary_first:
         # Slack carries only まとめ配信: its channel ID completes the connection, so it is made before the save
         try:
             cfg = slack_summary_channel.run_setup(HOME, cfg, args)
         except (OSError, ValueError, TimeoutError) as error:
-            return slack_channel_setup.report_problem(error, saved=False, summary=True)
+            return slack_channel_setup.report_problem(error, root=HOME, saved=False, summary=True)
     errors, _ = validate_config(cfg)
     if errors:
         print('チャンネル準備後の設定検証に失敗しました。設定は保存せず、作成結果の記録を保持しています。')
@@ -389,7 +389,7 @@ def cmd_init(args) -> int:
         try:
             slack_channel_setup.finish_runtime(HOME, cfg, args)
         except (OSError, ValueError) as error:
-            return slack_channel_setup.report_problem(error)
+            return slack_channel_setup.report_problem(error, root=HOME)
     if cfg.get("runtime_mode") != "standalone" and isinstance(ntf, dict) \
             and ntf.get("interactive") in ("discord", "slack"):
         exe = mcs_util.hermes_exe(cfg)
@@ -553,7 +553,7 @@ def cmd_slack_channels(args):
         slack_channel_setup.applied(HOME, cfg, candidate)
         slack_channel_setup.finish_runtime(HOME, candidate, args)
     except (OSError, ValueError, TimeoutError) as error:
-        return slack_channel_setup.report_problem(error)
+        return slack_channel_setup.report_problem(error, root=HOME)
     return _finish_summary_channel(args)
 
 
@@ -576,13 +576,13 @@ def _finish_summary_channel(args) -> int:
               'mcs setup slack-channels で続けてください。')
         return 1
     except (OSError, ValueError, TimeoutError, RecursionError) as error:
-        return slack_channel_setup.report_problem(error, summary=True)
+        return slack_channel_setup.report_problem(error, root=HOME, summary=True)
     print(f'まとめ配信のSlackチャンネル #{slack_summary_channel.NAME} を用意し、送り先に設定しました。')
     return 0
 
 
 def _discard_slack_hold(args) -> int:
-    """Human-confirmed exit from a blocked/unknown channel setup intent (IA-033)."""
+    """Human-confirmed exit from a channel setup intent that holds the setup (IA-033)."""
     import uuid
     import mcs_requests
     import slack_channel_setup
@@ -599,17 +599,16 @@ def _discard_slack_hold(args) -> int:
     try:
         receipt = mcs_requests.apply_local_operation(req)
     except (OSError, ValueError) as error:
-        return slack_channel_setup.report_problem(error)
+        return slack_channel_setup.report_discard_stop(error)
     if receipt is None:
         print('Slackチャンネル準備: ほかの保存処理が終わってから再試行してください')
         return 3
     print(json.dumps({k: receipt.get(k) for k in ('command_id', 'outcome', 'error', 'slack_setup_discarded')},
                      ensure_ascii=False))
     if receipt['outcome'] == 'applied':
-        print('保留中の準備記録を退避しました（data/slack-channel-setup.discarded-<request_id>.json）。'
-              'Slack で同名のチャンネルが作られていないか確認し、作られている場合はその ID を通知先に設定してから、'
-              'mcs setup slack-channels を実行してください。'
-              '初期設定の途中で止まっていた場合は、~/.local/bin/mcs setup をもう一度実行し、送り先の質問でその ID を入力してください。')
+        print('前回の記録を退避しました（data/slack-channel-setup.discarded-<request_id>.json）。'
+              '~/.local/bin/mcs setup をもう一度実行してください。'
+              'Slackに同名のチャンネルがある場合は、送り先の質問でそのIDを入力します。')
     return 0 if receipt['outcome'] == 'applied' else 1
 
 
@@ -996,7 +995,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(fn=cmd_services, yes=True)
     p = sub.add_parser("slack-channels", help='Slackの患者情報先を保持して運用ログ先を準備します')
     p.add_argument("--discard-hold", action="store_true",
-                   help='作成結果が不明・保留の準備記録を、人の確認と記録を伴って退避します（記録は削除しません）')
+                   help='作成結果が不明、または今回の設定と一致しない準備記録を、人の確認と記録を伴って退避します（記録は削除しません）')
     p.add_argument("--request-id", help='退避する準備記録の request_id（data/slack-channel-setup.json の値）')
     p.add_argument("--confirm-human", action="store_true")
     p.add_argument("--reason")
