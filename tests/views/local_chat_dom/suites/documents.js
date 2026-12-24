@@ -378,6 +378,161 @@ async function checkEditorCorrectsAndWithdraws() {
   });
 }
 
+// ---------- A patient's documents ----------
+function summary(overrides = {}) {
+  return {document_id: 12, patient_id: 3, kind: KIND, schema_version: 1, visit_id: 40, period: null, recipient: null,
+    status: "draft", confirmed_version: 0, version: 2, created_by: 1, created_at: 1781049600, updated_at: 1781049600,
+    generated: true, ...overrides};
+}
+// A harness around patientDocuments: reads answer by route, the kind is declared while the test runs, and every
+// global it replaces is put back.
+async function withList(test) {
+  const saved = {api: sandbox.api, kind: run(`documentKinds["${KIND}"]`)};
+  const before = run("({patient: hc.patient, actor: hc.actor, meta: hc.meta})");
+  const h = {rows: [summary(), summary({document_id: 13, visit_id: 41, status: "confirmed", confirmed_version: 1,
+    recipient: {organization_id: 5, contact_id: null, relation: "caremanager"}})], reads: [], pending: null};
+  sandbox.api = async (path, params) => {
+    h.reads.push(path);
+    if (h.pending) await h.pending;
+    if (path === "hc/documents") {assert.equal(params.patient_id, 3); return {documents: structuredClone(h.rows)};}
+    if (path === "hc/organizations") {
+      return {items: [{organization_id: 5, name: "合成 居宅"}], relations: {caremanager: "ケアマネジャー"}};
+    }
+    if (path === "hc/document") return {record: synthetic({document_id: params.id})};
+    throw new Error(`unexpected read ${path}`);
+  };
+  run("hc.patient = 3; hc.actor = 1");
+  run(`hc.meta = Object.assign({}, hc.meta, {drafters: {"${KIND}": "合成の記録書"}, documents: {"${KIND}": [1]}})`);
+  try {
+    await test(h);
+  } finally {
+    sandbox.api = saved.api;
+    sandbox.savedKind = saved.kind;
+    run(`if (savedKind) documentKinds["${KIND}"] = savedKind; else delete documentKinds["${KIND}"]`);
+    sandbox.savedState = before;
+    run("hc.patient = savedState.patient; hc.actor = savedState.actor; hc.meta = savedState.meta; changedEditors.clear(); syncUnloadGuard()");
+  }
+}
+const list = async (options = {}) => {
+  const part = run("patientDocuments")(3, options);
+  document.body.append(part.node);
+  await settle();
+  return part.node;
+};
+const rows = box => findAll(box, node => node.className === "document-row");
+
+// Every document of the patient is listed with its stage and recipient by name; a visit shows only its own, and a
+// row opens the shared editor under the list and closes it again. Without an opener nothing offers to make one.
+async function checkDocumentListOpensTheEditor() {
+  await withList(async h => {
+    const box = await list();
+    assert.equal(rows(box).length, 2);
+    assert.match(content(rows(box)[0]), /合成の記録書[\s\S]*下書き ・ 訪問番号 40/);
+    assert.match(content(rows(box)[1]), /確定 第1版 ・ 宛先　合成 居宅（ケアマネジャー） ・ 訪問番号 41/);
+    assert.equal(find(box, node => node.tagName === "button" && node.textContent.startsWith("＋")), null);
+    const opener = button(rows(box)[0], "開く");
+    opener.onclick();
+    await settle();
+    assert.equal(opener.getAttribute("aria-expanded"), "true");
+    const editor = find(box, node => node.className?.startsWith("document-editor"));
+    assert.ok(editor);
+    assert.match(content(editor), /合成の所見/);
+    opener.onclick();
+    await settle();
+    assert.equal(find(box, node => node.className?.startsWith("document-editor")), null);
+    assert.equal(document.activeElement, opener);
+    box.remove();
+
+    const visit = await list({visitId: 41});
+    assert.deepEqual(rows(visit).map(row => row.dataset.documentId), ["13"]);
+    visit.remove();
+    h.rows = [];
+    const none = await list({visitId: 41});
+    assert.match(content(none), /この訪問の文書はまだありません。/);
+    none.remove();
+  });
+}
+
+// An answer that arrives after the patient changed is dropped, and rows of another patient are never listed.
+async function checkDocumentListDropsLateAnswers() {
+  await withList(async h => {
+    let release;
+    h.pending = new Promise(resolve => {release = resolve;});
+    const box = await list();
+    run("hc.patient = 4");
+    release();
+    await settle();
+    assert.equal(rows(box).length, 0);
+    assert.doesNotMatch(content(box), /合成の記録書/);
+    run("hc.patient = 3");
+    box.remove();
+    h.pending = null;
+    h.rows = [summary({patient_id: 4})];
+    const other = await list();
+    assert.equal(rows(other).length, 0);
+    assert.ok(button(other, "もう一度読み込む"));
+    other.remove();
+  });
+}
+
+// A kind is offered only while it is enabled and its profession registered an opener; the opener's form makes the
+// document, and the list reads again and opens it. The old visit report entry steps aside under the same rule.
+async function checkDocumentMakersFollowTheOpener() {
+  await withList(async h => {
+    const opened = [];
+    run(`documentKinds["${KIND}"] = {note: "合成の注意"}`);
+    sandbox.openSynthetic = options => {
+      opened.push([options.patientId, options.visitId]);
+      return run("el")("button", "合成で作る", "", {type: "button", onclick: () => options.done(12)});
+    };
+    run(`documentKinds["${KIND}"].open = openSynthetic`);
+    assert.equal(run(`documentOpener("${KIND}")`), sandbox.openSynthetic);
+    assert.equal(run(`documentOpener("nursing.other")`), null);
+    const box = await list({visitId: 40});
+    assert.match(content(box), /合成の注意/);
+    button(box, "＋ 合成の記録書を作る").onclick();
+    assert.deepEqual(opened, [[3, 40]]);
+    const reads = h.reads.length;
+    button(box, "合成で作る").onclick();
+    await settle();
+    assert.ok(h.reads.length > reads, "the list reads again");
+    assert.equal(button(box, "合成で作る"), null, "the form closes once the document exists");
+    assert.equal(button(rows(box)[0], "開く").getAttribute("aria-expanded"), "true");
+    box.remove();
+    // Not enabled: the opener alone offers nothing.
+    run(`hc.meta = Object.assign({}, hc.meta, {documents: {}})`);
+    assert.equal(run(`documentOpener("${KIND}")`), null);
+    delete sandbox.openSynthetic;
+  });
+}
+async function checkOldReportEntryStepsAside() {
+  await withList(async () => {
+    const shown = async () => {
+      const node = run("pharmacyReports")(3, () => true, async () => ({records: []}),
+        async () => ({reports: [], methods: {}}));
+      document.body.append(node);
+      await node.registerReady;
+      await settle();
+      return node;
+    };
+    const before = await shown();
+    assert.ok(button(before, "＋ 報告を作る"));
+    before.remove();
+    run(`hc.meta = Object.assign({}, hc.meta, {documents: {"pharmacy.visit_report": [1]}})`);
+    const saved = run(`documentKinds["pharmacy.visit_report"].open`);
+    run(`documentKinds["pharmacy.visit_report"].open = () => el("p", "合成")`);
+    try {
+      const after = await shown();
+      assert.equal(button(after, "＋ 報告を作る"), null);
+      assert.match(content(after), /「この訪問の文書」から作ります/);
+      after.remove();
+    } finally {
+      sandbox.savedOpen = saved;
+      run(`if (savedOpen) documentKinds["pharmacy.visit_report"].open = savedOpen; else delete documentKinds["pharmacy.visit_report"].open`);
+    }
+  });
+}
+
 module.exports = [
   direct(checkDocumentPaper),
   whenPharmacy(direct(checkPharmacyPaperUnchanged)),
@@ -388,4 +543,8 @@ module.exports = [
   direct(checkEditorDropsLateAnswers),
   direct(checkEditorConfirms),
   direct(checkEditorCorrectsAndWithdraws),
+  direct(checkDocumentListOpensTheEditor),
+  direct(checkDocumentListDropsLateAnswers),
+  direct(checkDocumentMakersFollowTheOpener),
+  whenPharmacy(direct(checkOldReportEntryStepsAside)),
 ];

@@ -1,4 +1,11 @@
 "use strict";
+// The visit report (pharmacy.visit_report): the records it cites and what its first version cannot make.
+// Its opener (open) is registered with the form switch, so the old 「報告を作る」 and the new entry never show together.
+documentKinds["pharmacy.visit_report"] = {
+  evidence: {"pharmacy.visit_day": {label: "訪問"}, "pharmacy.visit_record": {label: "訪問記録"},
+    "pharmacy.coverage": {label: "保険の別"}, "pharmacy.prescription": {label: "処方"}},
+  note: "医師あては主治医だけに作れます。主治医以外の医師・歯科医師あての報告書は、最初の版では作れません。",
+};
 // Build the local preview as text. Reuse the print tray, so the current page and patient list stay off paper.
 function pharmacyDocument(doc, trigger) {
   const head = [{text: doc.watermark || "確定済み", className: doc.watermark ? "draft-label" : ""}];

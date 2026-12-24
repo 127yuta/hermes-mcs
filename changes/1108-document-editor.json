@@ -12,7 +12,9 @@
     "未保存の入力がある間は、確定と下書きの作り直しを押せない。確定は押すたびに文書を読み直し、全文を確認画面に出して、その版と照合値で確定する。未記入の必須項目があれば確認画面を出さずに欄へ印を付ける。",
     "確定した文書は「訂正する」で理由を付けて次の版の下書きにでき、「訂正をやめる」で確定した版に戻せる。確定前の下書きは「取り下げる」で取り下げられる。どれも確認画面を通り、自動では行わない。",
     "元の記録が確定や生成の後に変わったときは、文書全体の知らせとして出し、特定の欄を名指ししない。",
-    "患者・操作者が変わった後に届いた応答は表示しない。"
+    "患者・操作者が変わった後に届いた応答は表示しない。",
+    "患者の概要に「作成した文書」、薬局の確定した訪問記録に「この訪問の文書」を足し、その患者（訪問）の文書を状態・宛先・更新日時つきで並べる。行の「開く」で共通エディターを開く。文書の種類がどれも有効でない環境では出ない。",
+    "新しい様式の訪問の報告書を作る入口は、その様式に切り替えたときだけ出し、そのときは旧い「報告を作る」を出さない。保存済みの報告は、今までどおり内容の確認・確定・提供の記録ができる。主治医以外の医師・歯科医師あての報告書は、最初の版では作れないことを入口に示す。"
   ],
   "refs": [
     "#1108",
@@ -22,6 +24,10 @@
     "docs/specs/homecare-document-lifecycle.md",
     "mcs/views/local_chat/document_editor.js",
     "mcs/views/local_chat/homecare.js",
-    "docs/specs/homecare-document-pipeline.md"
+    "docs/specs/homecare-document-pipeline.md",
+    "mcs/views/local_chat/patient_documents.js",
+    "mcs/views/local_chat/pharmacy_records.js",
+    "mcs/views/local_chat/pharmacy_reports.js",
+    "mcs/views/local_chat/pharmacy_documents.js"
   ]
 }

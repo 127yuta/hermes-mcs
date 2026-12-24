@@ -1682,6 +1682,7 @@ function completeSheet({grid, overview, go, jump}, data, current, pending, colla
   }
   const tools = el("div", null, "sheet-tools",
     filesCard(patient, data.files, data.file_rules, current), historyCard(patient.patient_id, current));
+  if (documentsEnabled()) tools.append(patientDocumentsCard(patient.patient_id));
   related.append(tools);
   grid.append(related);
 }

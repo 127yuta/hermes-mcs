@@ -356,6 +356,9 @@ function pharmacyRecordEntry(record, limits, reload) {
       ["edit", [draft ? "下書きを編集" : "訂正する", () => visitRecordForm(record.patient_id, record, record, limits, reload)]],
     ]);
     if (!draft) panels.set("revisions", ["訂正履歴", () => recordCorrections(record)]);
+    if (!draft && documentsEnabled()) {
+      panels.set("documents", ["この訪問の文書", () => patientDocuments(record.patient_id, {visitId: record.visit_id}).node]);
+    }
     recordTasks(body, `訪問記録 ${record.record_id}`, "pharmacy-note", panels, "read", reload);
   };
   return registerRecord(entry, record, "record_id");

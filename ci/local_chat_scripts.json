@@ -3574,6 +3574,10 @@
      "signOut",
      "watchResidentSession"
     ],
+    "patient_documents.js": [
+     "documentsEnabled",
+     "patientDocumentsCard"
+    ],
     "search_all.js": [
      "checkCareSearchScope",
      "installCareSearch"
@@ -3758,6 +3762,49 @@
      "documentStage",
      "documentTitle",
      "documentValueText"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "patient_documents.js",
+   "provides": [
+    "documentMakers",
+    "documentOpener",
+    "documentRecipientText",
+    "documentRowText",
+    "documentsEnabled",
+    "patientDocuments",
+    "patientDocumentsCard"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "card",
+     "el",
+     "fail",
+     "postTime",
+     "readProblem",
+     "sectionRuntime"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "hasEditors",
+     "leaveEditors"
+    ],
+    "homecare.js": [
+     "adder",
+     "hc"
+    ],
+    "document_paper.js": [
+     "documentStage",
+     "documentTitle"
+    ],
+    "document_editor.js": [
+     "EDITABLE_DOCUMENT",
+     "documentEditor",
+     "documentKinds"
     ]
    },
    "needs_at_load": {}
@@ -4675,6 +4722,10 @@
      "showNotice",
      "visitWhen"
     ],
+    "patient_documents.js": [
+     "documentsEnabled",
+     "patientDocuments"
+    ],
     "pharmacy_editor.js": [
      "rxPatient",
      "rxPatientHeading",
@@ -4708,11 +4759,18 @@
     "document_paper.js": [
      "carePaper"
     ],
+    "document_editor.js": [
+     "documentKinds"
+    ],
     "pharmacy_editor.js": [
      "rxPatient"
     ]
    },
-   "needs_at_load": {}
+   "needs_at_load": {
+    "document_editor.js": [
+     "documentKinds"
+    ]
+   }
   },
   {
    "name": "pharmacy_plans.js",
@@ -4833,6 +4891,9 @@
      "showNotice",
      "siteToday",
      "visitWhen"
+    ],
+    "patient_documents.js": [
+     "documentOpener"
     ],
     "pharmacy_editor.js": [
      "rxPatient",
