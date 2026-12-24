@@ -1,11 +1,11 @@
 "use strict";
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {document, sandbox, button, content, settle} = require("../runtime");
+const {document, sandbox, button, content, settle, runTimers, StubEvent} = require("../runtime");
 const {collected, whenPharmacy} = require("../registry");
 
 async function reportOutputs() {
   const hc = vm.runInContext("hc", sandbox), before = {...hc};
-  const saved = {api: sandbox.api, hcPost: sandbox.hcPost, setScreen: sandbox.setScreen,
+  const saved = {api: sandbox.api, hcPost: sandbox.hcPost, setScreen: sandbox.setScreen, reviewAction: sandbox.reviewAction,
     showPrintPreview: sandbox.showPrintPreview};
   const host = document.createElement("div");
   document.body.append(host);
@@ -143,6 +143,15 @@ async function reportOutputs() {
     };
     const batch = await saveLater();
     const original = group(), printedDay = day.value;
+    let moved = false, warned = false;
+    sandbox.reviewAction = async ({title, fields}) => {
+      warned = title === "保存結果を確認しています" && fields[0][1].includes("報告書");
+      return false;
+    };
+    // Both the month controls and the neighbouring tabs use the outer page's leave guard.
+    await sandbox.leaveEditors(host, () => {moved = true;});
+    assert.ok(warned && !moved, "changing the month would otherwise hide an output already being recorded");
+    sandbox.reviewAction = saved.reviewAction;
     await monthly.onclick();
     await daily.onclick();
     day.value = "2026-12-03";
@@ -150,8 +159,18 @@ async function reportOutputs() {
     await button(batch.other, "一覧を読み直す").onclick();
     const duplicate = button(batch.other, "1件を印刷する").onclick();
     const locked = monthly.disabled && daily.disabled && day.disabled && batch.other.disabled;
+    const leave = document.createElement("dialog");
+    leave.open = true;
+    host.append(leave);
     await batch.finish();
     await duplicate;
+    assert.equal(sandbox.hasEditors(host), false);
+    assert.equal(panel.getAttribute("aria-busy"), null);
+    assert.equal(prints, 3, "keep the navigation decision usable when the save finishes first");
+    leave.open = false;
+    leave.dispatchEvent(new StubEvent("close"));
+    leave.remove();
+    await runTimers();
     assert.equal(prints, 4, "changing a filter must not lose the saved papers");
     assert.ok(locked);
     assert.equal(group(), original);

@@ -1,7 +1,7 @@
 "use strict";
 // A visit may have several addressees. Names on legacy letters never identify a print group.
 function pharmacyReportOutputs(month) {
-  const root = el("div", null, "report-outputs actor-restricted");
+  const root = el("div", null, "report-outputs actor-restricted", {tabIndex: -1});
   const range = monthDates(month + "-01"), today = siteToday();
   const day = el("input", null, "", {type: "date", min: range.start, max: range.end, required: true,
     value: today.startsWith(month) ? today : range.start, "aria-label": "印刷する訪問日"});
@@ -102,6 +102,10 @@ function pharmacyReportOutputs(month) {
   function setSaving(busy) {
     if (busy && savingDay !== null) return false;
     savingDay = busy ? day.value : null;
+    // The month picker and other output tabs are outside this panel. Use their existing leave guard.
+    if (busy) root.setAttribute("aria-busy", "true");
+    else root.removeAttribute("aria-busy");
+    trackEditor(root, busy, "報告書の一括印刷");
     monthly.disabled = daily.disabled = day.disabled = busy;
     for (const group of body.querySelectorAll(".report-group")) group.disabled = busy;
     return true;
@@ -239,7 +243,14 @@ function reportPrintGroup(rows, canPrint, reload, setSaving) {
         update();
         send.remove();
         progress.textContent = batch.length + "件の出力を記録しました。";
-        showPrintPreview(title, refresh, ...papers);
+        // If a navigation decision is still open, let it finish before taking focus or showing any papers.
+        const preview = () => {
+          if (!active()) return;
+          const dialog = document.body.querySelector("dialog[open]");
+          if (dialog) dialog.addEventListener("close", () => setTimeout(preview, 0), {once: true});
+          else showPrintPreview(title, refresh, ...papers);
+        };
+        preview();
       } catch (error) {
         if (!active()) return;
         const row = batch[error.batchIndex - 1];

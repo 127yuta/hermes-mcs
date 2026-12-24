@@ -5974,7 +5974,8 @@
      "scopeParams"
     ],
     "record_forms.js": [
-     "canWriteNonclinical"
+     "canWriteNonclinical",
+     "trackEditor"
     ],
     "monthly_outputs.js": [
      "outputList"
