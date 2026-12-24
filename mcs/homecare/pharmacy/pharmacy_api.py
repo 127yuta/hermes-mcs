@@ -55,7 +55,8 @@ import pharmacy_visit_report as visit_report
 import pharmacy_visit_tasks as visit_tasks
 
 
-INFERENCES = {pharmacy_memo_draft.CODE: pharmacy_memo_draft.PURPOSE}
+# One mapping for every inference purpose of this module: a second assignment would drop the earlier ones.
+INFERENCES = {purpose.CODE: purpose.PURPOSE for purpose in (pharmacy_memo_draft, pharmacy_conversation)}
 
 
 def visit_prescription_exists(db, patient_id, prescription_id):
@@ -350,8 +351,6 @@ def _read_period_end(db, params, ctx):
     # The one calculation: start + days - 1. The screen shows it as the initial value; only people save dates.
     return {"ended_on": prescriptions.period_end(params.get("started_on") or None, _maybe_int(params.get("days")))}
 
-
-INFERENCES = {pharmacy_conversation.CODE: pharmacy_conversation.PURPOSE}
 
 # The office lists show this many rows, newest prescription first; one more row is read to tell a cut list apart.
 OFFICE_LIST_LIMIT = 200
