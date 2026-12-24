@@ -206,6 +206,13 @@ def test_a_split_prescription_code_waits_for_every_piece(desk):
                                              "symbols": [head]})
     draft, = done["drafts"]
     assert draft["record"]["issued_on"] == "2026-12-17"
+    assert {"kind": "same_paper", "count": 2} in draft["checks"]
+    values, read = reviewed(desk, draft, remember=(), excluded=[])
+    read["checks"] = [check for check in draft["checks"] if check["kind"] != "same_paper"]
+    with pytest.raises(ValueError, match="read_unconfirmed"):
+        preview(desk, values, read)
+    together = write(desk, "prescription.scan", {"patient_id": desk["patient"], "symbols": [head, tail]})
+    assert not any(c["kind"] == "same_paper" for c in together["drafts"][0]["checks"])
     other = write(desk, "prescription.scan", {"patient_id": desk["patient"], "unreadable": 0,
                                               "symbols": [head, (RX[cut:] + b"x", (1, 2, parity))]})
     assert other["drafts"] == [] and other["unreadable"] == 1

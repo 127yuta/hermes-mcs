@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections import Counter
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import itertools
 import re
@@ -301,14 +301,19 @@ def _parts(scan, symbols, unreadable):
     QR の構造的連接の片は形式に関わらず組がそろうまで持ち、一部だけを 1 つのデータとして読まない。同じ片の撮り直しは
     持ち直さない。読めない手帳の片は数えて捨てる。"""
     ignored = 0
+    photo = next(_ORDER)
     for raw, append in symbols:
-        piece = jahis.piece(raw, append)
+        try:
+            piece = jahis.piece(raw, append)
+        except jahis.JahisError:
+            unreadable += 1
+            continue
         if piece is None and not techo.is_techo(raw):
             ignored += 1
             continue
         if piece is not None:
             if piece not in scan.pieces:
-                _hold(scan, scan.pieces, piece)
+                _hold(scan, scan.pieces, replace(piece, photo=photo))
             continue
         try:
             part = techo.read_part(raw)
@@ -316,7 +321,7 @@ def _parts(scan, symbols, unreadable):
             unreadable += 1
             continue
         if all(held.digest != part.digest for held in scan.parts):
-            _hold(scan, scan.parts, part)
+            _hold(scan, scan.parts, replace(part, photos=frozenset({photo})))
     return ignored, unreadable
 
 
@@ -345,7 +350,7 @@ def _documents(scan, unreadable):
             unreadable += 1
             continue
         if all(held.digest != part.digest for held in scan.parts):
-            scan.parts.append(part)
+            scan.parts.append(replace(part, photos=frozenset(p.photo for p in members)))
     assembled = techo.assemble(scan.parts)
     if assembled["rejected"]:
         rejected, too_large = set(assembled["rejected_ids"]), set(assembled["rejected_digests"])
@@ -358,7 +363,7 @@ def _documents(scan, unreadable):
     parsed = []
     for document in assembled["documents"]:
         try:
-            parsed.append(techo.parse(document))
+            parsed.append({**techo.parse(document), "photo_count": len(document.photos)})
         except techo.TechoError:
             unreadable += 1
     for members in rx_groups:
@@ -369,7 +374,7 @@ def _documents(scan, unreadable):
             unreadable += 1
             continue
         if all(other["digest"] != item["digest"] for other in parsed):
-            parsed.append(item)
+            parsed.append({**item, "photo_count": len({p.photo for p in members})})
     scan.parts.clear()
     done = [part for members in rx_groups for part in members]
     scan.pieces[:] = [part for part in scan.pieces if part not in done]
@@ -492,6 +497,9 @@ def scan(db, registry, body, *, actor, staff_id, allowed, store=None):
                                        "duplicate": done["shown"] if done and done["patient_id"] == patient_id
                                        else None, "voided_before": False, "can_remember": False})
                         continue
+                    # パリティが合っても、別の紙の片が混じっていないとは限らない。
+                    if item["photo_count"] > 1:
+                        draft["checks"].append({"kind": "same_paper", "count": item["photo_count"]})
                     reads.append(_read_of(scan_id, held, item, index, draft, patient, code, versions, now))
                     # 用法の対応は事業所全体の表なので、患者を絞った起動では覚えさせない（一覧・解除と同じ）。
                     drafts.append({"read_id": None, "record": draft["record"], "dispensed_on": draft["dispensed_on"],

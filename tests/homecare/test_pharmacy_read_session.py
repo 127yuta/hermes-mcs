@@ -10,6 +10,7 @@ import pytest
 
 import homecare_api
 import homecare_catalog
+import homecare_links
 import homecare_records as records
 import homecare_settings
 import homecare_store
@@ -148,7 +149,11 @@ def test_parts_are_held_until_complete_and_then_dropped(world):
     assert scan_state.parts == [] and scan_state.reads == [draft["read_id"]]
     held = world["store"].read(draft["read_id"], staff_id=world["clerk"], patient_id=world["patient"], allowed=None)
     assert held.dispensed_on == "2024-12-01" and held.institution_code == OWN and len(held.line_rps) == 3
-    assert ("usage", 1) in held.checks and ("issued_on", None) in held.checks
+    assert ("usage", "rp", 1) in held.checks and ("issued_on", "", 0) in held.checks
+    assert ("same_paper", "", 0) in held.checks
+    assert {"kind": "same_paper", "count": 2} in draft["checks"]
+    together, = scan(world, [first, second])["drafts"]
+    assert not any(c["kind"] == "same_paper" for c in together["checks"])
 
 
 def test_the_answer_has_the_shape_of_the_shared_fixture(world):
@@ -179,6 +184,14 @@ def test_unreadable_and_rejected_parts_are_counted_and_can_be_taken_again(world)
     assert len(answer["drafts"]) == 1
 
 
+def test_unknown_append_cannot_turn_the_first_rp_into_a_complete_notebook(world):
+    lines = example()
+    first = encode(lines[:lines.index(oral_rp(1)[1]) + 1])
+    assert scan(world, [first])["drafts"]
+    answer = scan(world, [first], appends=["unknown"])
+    assert answer["drafts"] == [] and answer["unreadable"] == 1 and answer["ignored"] == 0
+
+
 def test_a_techo_split_by_qr_append_is_joined_in_order_and_never_read_in_part(world):
     data = encode(example())
     cut = len(data) // 2
@@ -193,6 +206,9 @@ def test_a_techo_split_by_qr_append_is_joined_in_order_and_never_read_in_part(wo
     answer = scan(world, [tail], appends=[(1, 2, parity)], scan_id=answer["scan_id"])
     assert answer["missing"] == [] and len(answer["drafts"]) == 1
     assert answer["drafts"][0]["record"] == scan(world, [data])["drafts"][0]["record"]
+    assert {"kind": "same_paper", "count": 2} in answer["drafts"][0]["checks"]
+    together, = scan(world, [head, tail], appends=[(0, 2, parity), (1, 2, parity)])["drafts"]
+    assert not any(c["kind"] == "same_paper" for c in together["checks"])
     # パリティの合わない組は読まずに数えて捨て、撮り直せる
     answer = scan(world, [head, tail], appends=[(0, 2, parity ^ 1), (1, 2, parity ^ 1)])
     assert answer["drafts"] == [] and answer["unreadable"] == 1
@@ -223,6 +239,7 @@ def test_expired_scans_and_reads_are_dropped_without_another_operation(world):
 
 @pytest.mark.parametrize("change", ["staff", "patient", "scope", "token"])
 def test_a_continuation_needs_the_same_staff_patient_and_scope(world, change):
+    homecare_links.link(world["db"], world["patient"], 11, actor=world["admin"])
     first, second = split(example(), 4)
     started = scan(world, [first], allowed={11})
     kwargs = {"scan_id": started["scan_id"], "allowed": {11}}

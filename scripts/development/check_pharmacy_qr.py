@@ -141,7 +141,11 @@ def _documents(payloads, appends):
     """受付と同じ部品で組み立てて読む。1 件ごとに読めたか、足りない片の数か、読めない理由。"""
     results, parts, pieces = [], [], []
     for payload, append in zip(payloads, appends):
-        piece = pharmacy_jahis.piece(payload, append)
+        try:
+            piece = pharmacy_jahis.piece(payload, append)
+        except pharmacy_jahis.JahisError as error:
+            results.append({"format": pharmacy_jahis.identify(payload), **_failure(error)})
+            continue
         if piece is not None:
             if piece not in pieces:
                 pieces.append(piece)
