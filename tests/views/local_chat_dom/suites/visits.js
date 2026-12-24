@@ -993,6 +993,46 @@ async function checkVisitActualTimesDisplay() {
     });
   } finally {restore();}
 }
+async function checkVisitTargetReads() {
+  const run = code => vm.runInContext(code, sandbox);
+  const hc = run("hc"), before = {...hc}, api = sandbox.api, focus = document.activeElement;
+  const patient = {patient_id: 4, name: "合成 太郎", status: "active"};
+  const date = "2026-12-17", reads = [];
+  const visit = {visit_id: 30, patient_id: 4, visit_date: date, start_time: "09:00", kind: "core.other",
+    status: "planned", staff_id: 2, version: 1, note: ""};
+  const page = {items: [visit], more: false, next_visit: null};
+  const open = async target => {
+    await run("showHcPatient")(4, "visits", target);
+    await hc.page.querySelector(".card").registerReady;
+    return hc.page.querySelector(".hc-toggle");
+  };
+  try {
+    visitTimesSetup(run);
+    Object.assign(hc, {mode: "patients", patientView: "unified", scope: "mine", scopeResolved: {patients: [4], projects: []}});
+    sandbox.api = async (route, params) => {
+      if (route === "hc/patient" || route === "hc/visits") reads.push([route, {...params}]);
+      if (route === "hc/patient") return params.visits === "1"
+        ? {patient, register: {visits: {params: {patient: "4"}, data: page}}} : {patient};
+      return route === "hc/visits" ? page : {items: []};
+    };
+    for (const target of [undefined, {date}]) {
+      assert.equal((await open(target)).getAttribute("aria-expanded"), "false");
+      assert.deepEqual(reads.splice(0), [["hc/patient", {patient: 4, visits: "1"}]], "reuse the ordinary history page");
+    }
+    assert.equal((await open({visit: 30, date})).getAttribute("aria-expanded"), "true");
+    assert.deepEqual(reads.splice(0), [["hc/patient", {patient: 4}], ["hc/visits", {patient: 4, on: date}]]);
+    await button(hc.page.querySelector(".visit-history-filter"), "すべて").onclick();
+    assert.deepEqual(reads.splice(0), [["hc/visits", {patient: 4, on: ""}]], "clearing the day reads the complete list");
+    await run("showHcPatient")(5, "visits", {visit: 30, date});
+    assert.deepEqual(reads, [], "a shortcut cannot read a patient outside the chosen scope");
+  } finally {
+    run("stopPatientReads()");
+    sandbox.api = api;
+    Object.assign(hc, before);
+    document.activeElement = focus;
+  }
+}
+
 // Two rows that carry the same visit ID (never expected) land on the first, not the last.
 async function checkVisitTargetFirstRow() {
   const run = code => vm.runInContext(code, sandbox);
@@ -3033,6 +3073,7 @@ module.exports = [
   collected("V-3p checkPharmacyVisitActualTimes", checkPharmacyVisitActualTimes),
   whenPharmacy(collected("訪問の目的と申し送り、印の読取り失敗", checkVisitPurposeHistory)),
   collected("V-4 checkVisitActualTimesDisplay", checkVisitActualTimesDisplay),
+  direct(checkVisitTargetReads),
   collected("A2-13d checkVisitTargetFirstRow", checkVisitTargetFirstRow),
   collected("checkFirstOperatorKeepsInput", checkFirstOperatorKeepsInput),
 ];

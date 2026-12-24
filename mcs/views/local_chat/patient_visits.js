@@ -1,9 +1,12 @@
 "use strict";
 // 訪問・業務 and 台帳 share the same history, editor, preview and directory refresh.
+function patientVisitTarget(target) {
+  return Number.isSafeInteger(target?.visit) && /^\d{4}-\d{2}-\d{2}$/.test(target?.date || "") ? target : null;
+}
 // target ({visit, date}) opens one visit on that day. A work-item search shows its
 // current details first, leaving the visit editor closed until the reader opens it.
 function patientVisitSection(patient, current, title, readPart = api, target = null) {
-  const aim = Number.isSafeInteger(target?.visit) && /^\d{4}-\d{2}-\d{2}$/.test(target?.date || "") ? target : null;
+  const aim = patientVisitTarget(target);
   let generation = 0, read, date = aim?.date || "", pending = aim, missing = false;
   const filter = (body, selected, onlyMissing = missing) => leaveEditors(body, () => {
     // Another day chosen by hand drops the target: coming back to its day later opens nothing by itself.

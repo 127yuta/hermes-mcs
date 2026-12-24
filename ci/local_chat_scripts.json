@@ -1673,6 +1673,7 @@
     "nextVisitLine",
     "patientVisitForm",
     "patientVisitSection",
+    "patientVisitTarget",
     "patientVisits",
     "previousCarryovers",
     "reviewPatientVisit",
@@ -3836,6 +3837,7 @@
     ],
     "patient_visits.js": [
      "patientVisitSection",
+     "patientVisitTarget",
      "visitPurposeText"
     ],
     "facilities.js": [

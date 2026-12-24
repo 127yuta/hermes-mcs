@@ -1273,7 +1273,9 @@ function showPatientTimeline(patientId, room, current, first) {
 // `answer` is the whole sheet when the caller has read it already.
 async function drawPatient(patientId, tab, current, section = "", listed = null, fullSheet = false, answer = null) {
   const params = {patient: patientId};
-  if (["profile", "edit", "visits"].includes(tab)) params[tab === "edit" ? "register" : tab] = "1";
+  // A dated visit opens its own day. Only the unfiltered history can reuse the bundled page.
+  if (tab === "edit") params.register = "1";
+  else if (tab === "profile" || tab === "visits" && !patientVisitTarget(section)) params[tab] = "1";
   const primary = answer || (tab === "timeline" ? patientApi("hc/sheet-timeline", scopeParams(params))
     : tab === "sheet" ? patientApi("hc/sheet", scopeParams(fullSheet ? params : {...params, part: "overview"}))
     : patientApi("hc/patient", params));
