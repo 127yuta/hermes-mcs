@@ -311,6 +311,21 @@ def test_each_provision_names_the_recipient_of_the_version_it_handed_over(world)
     assert rows[0]["recipient"] == first
 
 
+def test_unverifiable_recipient_preserves_provisions_and_reversals(world):
+    db, actor, _visit, _note, letter = world
+    first = provide(db, actor, letter)
+    reverse(db, actor, first["provision_id"])
+    second = confirm_again(db, actor, letter, "合成の追記")
+    current = provide(db, actor, second, 2)
+    assert current["recipient"]
+    db.execute("DROP TRIGGER document_versions_append_only_update")
+    db.execute("UPDATE document_versions SET header_json=json_set(header_json,'$.recipient.organization',?) "
+               "WHERE document_id=? AND confirmed_version=1", ("合成 別の宛先", letter["document_id"]))
+    rows = delivery.provisions(db, letter["document_id"])
+    assert [row["recipient"] for row in rows] == [None, None, current["recipient"]]
+    assert rows[0]["reversed"] and rows[1]["reverses"] == first["provision_id"]
+
+
 def test_a_provision_whose_audit_fails_is_undone(world):
     db, actor, _visit, _note, letter = world
     record = provide(db, actor, letter)

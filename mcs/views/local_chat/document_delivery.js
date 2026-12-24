@@ -121,7 +121,8 @@ function documentProvisions(record, {read = api} = {}) {
 function documentProvisionRow(row, data, owner, refresh, patientId) {
   const method = data.methods[row.method] || row.method;
   // The recipient is the one in the heading of the version handed over, as it was confirmed.
-  const recipient = row.recipient ? `宛先　${documentRecipientText(row.recipient)}` : "";
+  const recipient = row.recipient ? `宛先　${documentRecipientText(row.recipient)}` :
+    row.recipient === null ? "宛先　確かめられません" : "";
   const label = [longDay(row.provided_on), method, `確定 第${row.confirmed_version}版`, recipient].filter(Boolean).join(" ・ ");
   const item = el("li", null, "document-provision", {"data-provision-id": String(row.provision_id)},
     el("div", null, "", el("strong", label), ...(row.note ? [el("p", row.note, "hc-quiet")] : [])));

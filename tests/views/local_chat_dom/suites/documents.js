@@ -870,7 +870,7 @@ async function checkDocumentProvisions() {
       {provision_id: 1, document_id: 12, confirmed_version: 1, method: "fax", provided_on: "2026-06-11", note: "",
         reverses: null, reversed: true, superseded: false},
       {provision_id: 2, document_id: 12, confirmed_version: 1, method: "fax", provided_on: "2026-06-11", note: "記録 1 の打ち消し",
-        reverses: 1, reversed: false, superseded: false},
+        reverses: 1, reversed: false, superseded: false, recipient: null},
       {provision_id: 3, document_id: 12, confirmed_version: 1, method: "hand", provided_on: "2026-06-12", note: "合成のメモ",
         reverses: null, reversed: false, superseded: false,
         recipient: {organization: "合成 前の名前の居宅", contact: "合成 担当", contact_role: "ケアマネジャー"}}]});
@@ -880,7 +880,7 @@ async function checkDocumentProvisions() {
     const items = findAll(box, node => node.className === "document-provision");
     assert.equal(items.length, 3);
     assert.match(content(items[0]), /FAX ・ 確定 第1版[\s\S]*打ち消し済み/);
-    assert.match(content(items[1]), /打ち消しの記録/);
+    assert.match(content(items[1]), /宛先　確かめられません[\s\S]*打ち消しの記録/);
     // Each row names the recipient in the heading of the version it handed over, as that version was confirmed.
     assert.match(content(items[2]), /手渡し ・ 確定 第1版 ・ 宛先　合成 前の名前の居宅（合成 担当・ケアマネジャー）/);
     assert.doesNotMatch(content(items[0]), /宛先/, "a row without a recipient names none");
