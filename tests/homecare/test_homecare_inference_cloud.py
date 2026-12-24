@@ -210,3 +210,24 @@ def test_cloud_requires_its_own_approval():
     report["destination"] = "cloud"
     assert check({**model, "provider": "別"}) == "model_changed"
     assert check(model) == "ready"
+
+
+@pytest.mark.parametrize("column", ["body", "guidance", "consultation", "points"])
+@pytest.mark.parametrize("private", [
+    "０９０ ー ００００－００００", "０３（００００）００００", "合成町 三 丁目", "〇丁目", "２ ― ３−４",
+    "鍵は箱に", "暗 証 番 号", "オートロック", "連絡先", "合成通り", "内線１２３", "合成の目印", "合成の経路",
+])
+def test_refuse_the_entire_cloud_request_for_private_text(world, column, private):
+    db, source, *_ = world
+    patient = source["patient"]
+    db.execute("UPDATE patients SET address='合成通り',contact_note='合成の目印',access_note='合成の経路',"
+               "contact_phone='内線123' WHERE patient_id=?", (patient,))
+    # Shadow only the two collectors' source tables. No writes to confirmed records.
+    db.execute("CREATE TEMP TABLE visit_memos(memo_id,patient_id,body)")
+    db.execute("CREATE TEMP TABLE pharmacy_visit_records(record_id,patient_id,status,guidance,consultation,points)")
+    value = "合成の文。" + private
+    db.execute("INSERT INTO visit_memos VALUES(1,?,?)", (patient, value))
+    db.execute(f"INSERT INTO pharmacy_visit_records(record_id,patient_id,status,{column if column != 'body' else 'points'}) "
+               "VALUES(1,?,'confirmed',?)", (patient, value))
+    with pytest.raises(ValueError, match="invalid_fields"):
+        (sources.memo if column == "body" else sources.report)(db, patient, 1)
