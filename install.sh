@@ -1357,13 +1357,14 @@ raise SystemExit(0 if mcs_runtime.sqlite_wal_safe(sqlite3.sqlite_version_info) e
 
 # hermes-agent requires >=3.14,<3.15 — prefer an explicitly versioned
 # interpreter over a possibly-too-new python3. PATH may reach another
-# distribution (python.org, pyenv) before the python@3.14 stage 1 installs,
-# so the one beside brew is a candidate too. The environment keeps the SQLite
-# of the interpreter that creates it: with a choice, the first accepted wins.
+# distribution (python.org, pyenv) before the python@3.14 stage 1 installs, and
+# on Intel that one may own the python3.14 link beside brew: Homebrew's own path
+# is a candidate too. The environment keeps the SQLite of the interpreter that
+# creates it: with a choice, the first accepted wins.
 find_py() {
     set --
     _fp_brew="$(command -v brew || true)"
-    for _c in python3.14 python3 "${_fp_brew%/*}/python3.14"; do
+    for _c in python3.14 python3 "${_fp_brew%/bin/brew}/opt/python@3.14/bin/python3.14"; do
         if py_ok "$_c" 14 15; then set -- "$@" "$(command -v "$_c")"; fi
     done
     [ "$#" -gt 0 ] || return 1
@@ -1483,7 +1484,10 @@ recovery_dir_loose() {  # own real directory, not 0700, but no group/other write
     [ -n "$(find "$RECOVERY_DIR" -prune ! -perm 0700 -print)" ]
 }
 # What the person can do about a refused recovery Python; stage 6 looks for Homebrew's python3.14 first.
-RECOVERY_PYTHON_FIX="brew install python@3.14 を実行し（導入済みなら brew upgrade python@3.14 sqlite）、同じコマンドを再実行してください。別の Python を使う場合は、SQLite の安全条件を満たすものを --recovery-python <絶対パス> で指定します"
+# An explicit selection is never replaced, and python.org may own Homebrew's link: both need the option.
+RECOVERY_PYTHON_FIX="brew install python@3.14 を実行し（導入済みなら brew upgrade python@3.14 sqlite）、install.sh を再実行してください。直らない場合は --recovery-python \"\$(brew --prefix)/opt/python@3.14/bin/python3.14\" を付けます"
+command -v brew >/dev/null 2>&1 \
+    || RECOVERY_PYTHON_FIX="先に Homebrew を導入し（${BREW_INSTALL}）、表示された Next steps も実行します。続けて ${RECOVERY_PYTHON_FIX}"
 recovery_runtime_ok() {  # <probe host Python> [allow_loose_dir: 0|1]; never substitutes the template's executable
     "$1" -I -B -c '
 import hashlib, os, plistlib, sys
