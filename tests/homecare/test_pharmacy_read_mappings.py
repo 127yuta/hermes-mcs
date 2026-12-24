@@ -76,6 +76,9 @@ def test_removing_stops_it_and_choosing_again_brings_it_back(db, people):
 
 
 def test_a_stale_version_or_an_unqualified_person_cannot_remove(db, people):
+    with pytest.raises(ValueError, match="not_qualified"):
+        remember(db, TEXT, TWICE, people["other"])
+    assert not mappings.applicable(db, [TEXT])
     _, mapping_id = remember(db, TEXT, TWICE, people["clerk"])
     with pytest.raises(Conflict):
         mappings.remove(db, mapping_id, expected_version=2, actor=people["clerk"])

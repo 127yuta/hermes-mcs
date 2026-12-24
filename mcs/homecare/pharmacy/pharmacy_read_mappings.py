@@ -84,6 +84,7 @@ def remember_tx(db, text, code, *, actor, expected_version, edition):
     どちらかが今と違えば ``version_conflict``。戻り値は（``added``・``unchanged``・``changed``, 対応の番号）。"""
     if not db.in_transaction:
         raise RuntimeError("remember_tx runs inside the registration transaction")
+    require_master_editor(db, actor)
     entry = master.get(code) if code != master.DUMMY_CODE else None
     if not valid_source(text):
         raise InvalidFields(["usage_text"])

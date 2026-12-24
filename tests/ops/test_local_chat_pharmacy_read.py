@@ -160,6 +160,40 @@ def test_an_unknown_continuation_is_expired(ledger, monkeypatch):
     assert answers == [(400, {"error": "scan_expired"})]
 
 
+@pytest.mark.parametrize("action", ["logout", "discard"])
+def test_cancellation_during_first_decode_cannot_recreate_the_scan(ledger, monkeypatch, action):
+    path, staff, patient, _ = ledger
+
+    def extract(image):
+        scan_id, = read_session.STORE._scans
+        if action == "logout":
+            route.signed_out(staff)
+        else:
+            read_session.discard({"scan_id": scan_id}, staff_id=staff)
+        return [local_chat_qr.Symbol(encode(example()), None)], 0
+
+    monkeypatch.setattr(local_chat_qr, "extract", extract)
+    obj, _, answers = handler(path, staff, patient=patient)
+    route.scan(obj)
+    assert answers == [(400, {"error": "scan_expired"})]
+    assert not read_session.STORE._scans and not read_session.STORE._reads
+
+
+def test_decode_failure_releases_the_slot_but_keeps_the_previous_photo(ledger, monkeypatch):
+    path, staff, patient, _ = ledger
+    first, second = split(example(), 4)
+    reader(monkeypatch, [first], local_chat_qr.QrError("qr_image"), [second])
+    obj, _, answers = handler(path, staff, patient=patient)
+    route.scan(obj)
+    scan_id = answers[0][1]["scan_id"]
+    obj, _, answers = handler(path, staff, patient=patient, scan_id=scan_id)
+    route.scan(obj)
+    assert answers == [(400, {"error": "scan_image_invalid"})]
+    obj, _, answers = handler(path, staff, patient=patient, scan_id=scan_id)
+    route.scan(obj)
+    assert answers[0][1]["drafts"]
+
+
 def test_signing_out_drops_the_staff_members_reads(ledger, monkeypatch):
     path, staff, patient, _ = ledger
     first, _ = split(example(), 4)

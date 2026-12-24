@@ -320,6 +320,13 @@ def test_a_matching_code_with_another_strength_is_left_for_a_person_with_both_na
     assert {"kind": "drug_conflict", "line": 1, "read": "合成薬A錠10mg", "master": "合成薬A錠５ｍｇ"} in item["checks"]
 
 
+@pytest.mark.parametrize("read, listed", [("5mg/10mg", "10mg/5mg"), ("１　25mg", "125mg")])
+def test_strength_order_and_numeric_boundaries_must_match(read, listed):
+    item = one(simple(oral_rp(1, name="合成薬A錠" + read)), known={"690000001": {**ITEM, "name": "合成薬A錠" + listed}})
+    line, = item["record"]["lines"]
+    assert not line["drug_code"] and "selection_digest" not in line and "drug_conflict" in kinds(item)
+
+
 @pytest.mark.parametrize("name", ["合成薬A錠５ｍｇ", "合成薬Ａ錠 5 mg", "合成薬A錠5MG"])
 def test_width_space_and_case_differences_in_the_strength_are_allowed(name):
     [line] = one(simple(oral_rp(1, name=name)))["record"]["lines"]

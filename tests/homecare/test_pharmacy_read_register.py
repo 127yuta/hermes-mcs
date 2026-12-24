@@ -1,7 +1,9 @@
 """お薬手帳のコードから作った初期値を、通常の確認と登録で確かめて登録する（#1429 の G6）。すべて合成。"""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from threading import Barrier
 import time
 
 import pytest
@@ -108,6 +110,18 @@ def test_a_reviewed_read_registers_like_a_manual_entry_and_creates_the_dispensin
     assert homecare_api.error_body(caught.value) == {"error": "scan_expired", "request_key_unused": True}
 
 
+def test_excluding_lines_drops_only_their_checks_and_empty_rps(desk):
+    draft = scanned(desk)
+    values, read = reviewed(desk, draft, remember=())
+    read["checks"] = [c for c in draft["checks"] if c.get("line", 1) == 1 and c.get("rp", 1) == 1]
+    assert len(read["checks"]) < len(draft["checks"])
+    for kind in ("usage", "potency", "issued_on"):
+        unchecked = [c for c in read["checks"] if c["kind"] != kind]
+        with pytest.raises(ValueError, match="read_unconfirmed"):
+            preview(desk, values, {**read, "checks": unchecked})
+    assert register(desk, values, read)["record"]["entry_method"] == "read"
+
+
 def test_the_same_code_cannot_be_registered_twice(desk):
     draft = scanned(desk)
     values, read = reviewed(desk, draft)
@@ -206,9 +220,31 @@ def test_a_split_prescription_code_waits_for_every_piece(desk):
                                              "symbols": [head]})
     draft, = done["drafts"]
     assert draft["record"]["issued_on"] == "2026-12-17"
+    assert {"kind": "same_paper", "count": 2} in draft["checks"]
+    values, read = reviewed(desk, draft, remember=(), excluded=[])
+    read["checks"] = [check for check in draft["checks"] if check["kind"] != "same_paper"]
+    with pytest.raises(ValueError, match="read_unconfirmed"):
+        preview(desk, values, read)
+    together = write(desk, "prescription.scan", {"patient_id": desk["patient"], "symbols": [head, tail]})
+    assert not any(c["kind"] == "same_paper" for c in together["drafts"][0]["checks"])
     other = write(desk, "prescription.scan", {"patient_id": desk["patient"], "unreadable": 0,
                                               "symbols": [head, (RX[cut:] + b"x", (1, 2, parity))]})
     assert other["drafts"] == [] and other["unreadable"] == 1
+
+
+def test_same_parity_does_not_prove_two_photos_belong_to_one_prescription(desk):
+    # 薬品コードの数字の順が違ってもパリティは変わらない。
+    other = RX.replace(b"690000001", b"690000010")
+    cut = RX.index(b"201,")
+    parity = 0
+    for byte in RX:
+        parity ^= byte
+    start = write(desk, "prescription.scan", {"patient_id": desk["patient"], "symbols": [(RX[:cut], (0, 2, parity))]})
+    end = write(desk, "prescription.scan", {"patient_id": desk["patient"], "scan_id": start["scan_id"],
+                                           "symbols": [(other[cut:], (1, 2, parity))]})
+    draft, = end["drafts"]
+    assert {"kind": "same_paper", "count": 2} in draft["checks"]
+    assert any(c.get("code") == "690000010" for c in draft["checks"])
 
 
 def count(desk, table="pharmacy_prescriptions"):
@@ -229,6 +265,29 @@ def test_two_reads_of_one_code_taken_before_either_is_registered_keep_only_one(d
     with pytest.raises(Conflict, match="read_registered"):
         register(desk, *b)
     assert count(desk) == count(desk, "pharmacy_dispensing_orders") == 1
+
+
+def test_concurrent_connections_register_one_copy_of_the_same_read(desk, tmp_path):
+    attempts = []
+    for _ in range(2):
+        values, read = reviewed(desk, scanned(desk), remember=())
+        attempts.append((values, read, preview(desk, values, read)["digest"], key()))
+    start = Barrier(2, timeout=10)
+
+    def submit(attempt):
+        values, read, digest, request_key = attempt
+        with closing(connect(tmp_path / "rx.db")) as db:
+            start.wait()
+            try:
+                register({**desk, "db": db}, values, read, digest=digest, request_key=request_key)
+            except InvalidFields as error:
+                assert error.fields == ["expected_digest"]
+                return "stale"
+            return "saved"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(submit, attempts)) == ["saved", "stale"]
+    assert count(desk) == count(desk, "pharmacy_dispensing_orders") == count(desk, "write_requests") == 1
 
 
 def test_a_manual_entry_of_the_same_prescription_is_shown_as_a_duplicate(desk):
@@ -267,13 +326,18 @@ def test_a_failure_creating_the_dispensing_order_leaves_nothing_registered(desk,
         return real(*args, **kwargs)
 
     monkeypatch.setattr(pharmacy_api.dispensing, "from_registration_tx", broken)
+    request_key = key()
     with pytest.raises(RuntimeError):
-        register(desk, values, read, digest=digest)
+        register(desk, values, read, digest=digest, request_key=request_key)
     assert count(desk) == count(desk, "pharmacy_dispensing_orders") == 0
+    assert count(desk, "write_requests") == 0
     assert mappings.applicable(desk["db"], [READ_USAGE]) == {}
     # 何も残らないので、同じ初期値のまま送り直せる
     assert read["id"] in read_session.STORE._reads
-    assert register(desk, values, read, digest=digest)["record"]["entry_method"] == "read"
+    saved = register(desk, values, read, digest=digest, request_key=request_key)
+    assert saved["record"]["entry_method"] == "read"
+    assert register(desk, values, read, digest=digest, request_key=request_key) == saved
+    assert count(desk, "write_requests") == 1
     assert count(desk) == count(desk, "pharmacy_dispensing_orders") == 1
 
 
@@ -323,6 +387,20 @@ def scoped(desk, op, body):
     return homecare_api.write(desk["db"], "pharmacy/" + op, {"actor": desk["clerk"], **body}, registry=REGISTRY,
                               allowed={11}, actor_context={"staff_id": desk["clerk"], "resident": True,
                                                            "auth_method": "session"})
+
+
+@pytest.mark.parametrize("codes", [(), ("core.other",)])
+def test_staff_without_master_access_can_register_without_remembering(desk, codes):
+    other = staff(desk["db"], desk["pharmacist"], name="合成 職員", codes=codes)
+    desk = {**desk, "clerk": other["staff_id"]}
+    draft = scanned(desk)
+    assert draft["can_remember"] is False
+    values, read = reviewed(desk, draft)
+    with pytest.raises(ValueError, match="not_qualified"):
+        preview(desk, values, read)
+    read["remember"] = []
+    assert register(desk, values, read)["record"]["entry_method"] == "read"
+    assert mappings.applicable(desk["db"], [READ_USAGE]) == {}
 
 
 def test_a_restricted_launch_registers_without_remembering_and_then_drops_the_read(desk):

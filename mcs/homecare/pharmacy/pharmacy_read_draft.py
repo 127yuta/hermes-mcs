@@ -13,6 +13,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from drug_catalog import preserve_number_gaps
 import pharmacy_prescriptions as prescriptions
 import pharmacy_rp as rp
 import pharmacy_rx_products as products
@@ -49,7 +50,7 @@ def _name_key(text):
 
 def _drug_key(name):
     """薬名を比べる形（「」の屋号を除いた名前, 屋号）。幅・空白・大文字小文字・かなの表記・長音やハイフンをそろえる。"""
-    folded = unicodedata.normalize("NFKC", name or "").translate(_DASHES)
+    folded = preserve_number_gaps(name or "").translate(_DASHES)
     return (_name_key(_MAKER.sub("", folded)).casefold(),
             _name_key("".join(_MAKER.findall(folded))).casefold())
 
@@ -88,7 +89,11 @@ def patient_match(read, ledger) -> tuple:
         return "unknown", ()
     results = {"name": _same_name(read, ledger)}
     if read.get("birth_date") and ledger.get("birth_date"):
-        results["birth_date"] = read["birth_date"] == ledger["birth_date"]
+        birth = read["birth_date"]
+        if not ledger["birth_date"].startswith(birth):
+            results["birth_date"] = False
+        elif len(birth) == 10:
+            results["birth_date"] = True
     differs = tuple(key for key, same in results.items() if same is False)
     if differs:
         return "mismatch", differs
@@ -151,9 +156,9 @@ def _usage(block, form, mappings):
 
 
 def _strengths(name):
-    folded = "".join(unicodedata.normalize("NFKC", name or "").lower().replace("µ", "μ").split())
-    return sorted((number.rstrip("0").rstrip(".") if "." in number else number.lstrip("0") or "0", unit)
-                  for number, unit in _STRENGTH.findall(folded))
+    folded = "".join(preserve_number_gaps(name or "").lower().split())
+    return [(number.rstrip("0").rstrip(".") if "." in number else number.lstrip("0") or "0", unit)
+            for number, unit in _STRENGTH.findall(folded)]
 
 
 def _drug(drug, form, known, excluded, candidates):
@@ -211,7 +216,12 @@ def _draft(rx, known, excluded, mappings, notes, candidates=None):
         if not form:
             checks.append({"kind": "form", "rp": number, "read": usage.get("form")})
         entry, source = _usage(block, form, mappings)
-        checks.append({"kind": "usage", "rp": number, "read": usage.get("name") or "", "source": source})
+        per_day = int(usage["frequency"]) if usage.get("frequency") else None
+        if per_day and entry and (entry["per_day"] not in (None, per_day) or entry["variable"]
+                                  or entry["as_needed"] or (entry["specify_count"] and per_day <= 10)):
+            entry, source = None, None
+        checks.append({"kind": "usage", "rp": number, "read": usage.get("name") or "", "source": source,
+                       **({"per_day": per_day} if per_day else {})})
         quantity_field, quantity, quantity_read = _quantity(usage)
         if quantity_read is not None:
             # 単位や値が表 3-23 に合わない数は意味が分からないので入れない。
@@ -239,6 +249,7 @@ def _draft(rx, known, excluded, mappings, notes, candidates=None):
             if len(comment) > COMMENT_LIMIT:
                 checks.append({"kind": "comment", "line": position})
             lines.append({**fields, "rp_no": number, "usage": entry["name"] if entry else "",
+                          **({"per_day": per_day} if per_day else {}),
                           "direction": {"form": form, "form_name": "", "code": entry["code"] if entry else "",
                                         "edition": master.EDITION, "supplements": []},
                           "dosage": {"amount": drug["amount"] or "", "unit": drug["unit"], "potency": "",

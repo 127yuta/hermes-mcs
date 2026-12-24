@@ -18,6 +18,7 @@ function rxReadReview(form, draft, changed) {
   duplicate(draft.duplicate);
   // 処方箋のコードには交付日があり、調剤日が無い。お薬手帳のコードは調剤日を仮に入れる。
   const labels = {issued_on: draft.dispensed_on ? "交付日（調剤日を仮に入れています）" : "交付日（コードの値）", usage: "用法を選ぶ", form: "剤形", quantity: "調剤数量・単位", unknown: "読み取れない項目を原本で確かめてください",
+    same_paper: "写真のコードが同じ紙のものか確かめる",
     drug_conflict: "薬名・規格を確かめて薬を選ぶ", drug_name: "読んだ薬名とマスターの薬名を見比べる",
     drug_candidate: "候補の薬が合っているか確かめる", instruction: "処方の指示（一包化・粉砕・分割など）を確かめる", drug: "薬を選ぶ", material: "材料を選ぶ", amount: "分量", unit: "単位", comment: "コメント",
     institution: "医療機関", department: "診療科", prescriber: "処方医", potency: "力価区分", patient: "患者を確かめてください"};
@@ -39,7 +40,8 @@ function rxReadReview(form, draft, changed) {
       }
       return c.kind === "patient" ? form.firstChild : (Object.hasOwn(labels, c.kind) && form.querySelector('[name="' + c.kind + '"]')) || form.firstChild;
     };
-    const label = (c.line ? "読取" + c.line + "行目 " : c.rp ? "読取剤" + c.rp + " " : "") + (Object.hasOwn(labels, c.kind) ? labels[c.kind] : "確かめてください");
+    const prefix = c.line ? "読取" + c.line + "行目 " : c.rp ? "読取剤" + c.rp + " " : c.kind === "same_paper" ? c.count + "枚の" : "";
+    const label = prefix + (Object.hasOwn(labels, c.kind) ? labels[c.kind] : "確かめてください");
     const jump = el("button", label, "text-button", {type: "button", onclick: () => {
       const field = target();
       if (field) {revealEditorField(field); field.focus();}
@@ -63,6 +65,7 @@ function rxReadReview(form, draft, changed) {
       line.hidden = Boolean(removed);
       if (removed) {
         previous = null;
+        confirm.checked = false;
         if (remembered) remembered.disabled = true;
         return true;
       }
@@ -80,11 +83,13 @@ function rxReadReview(form, draft, changed) {
           if (row.inputs.code_system.value === "mhlw_medicine") values[0].push(row.selectionDigest);
         }
       }
-      const signature = JSON.stringify([removed, values, present().map(row => ids.get(row))]);
+      const counts = c.kind === "usage" ? rps.map(rp => rp.inputs.per_day.value) : [];
+      const signature = JSON.stringify([removed, values, counts, present().map(row => ids.get(row))]);
       if (previous !== signature) confirm.checked = false;
       previous = signature;
       const optional = ["comment", "institution", "department", "prescriber"].includes(c.kind);
-      const ready = ["patient", "unknown"].includes(c.kind) || !Object.hasOwn(labels, c.kind) ||
+      const ready = ["patient", "unknown", "same_paper"].includes(c.kind) ||
+        (c.kind === "instruction" && !c.line && !c.rp) || !Object.hasOwn(labels, c.kind) ||
         (optional ? field.value.length <= field.maxLength : values.every(parts => parts.every(part => part?.trim())));
       confirm.disabled = !ready;
       jump.disabled = !field;
@@ -94,6 +99,7 @@ function rxReadReview(form, draft, changed) {
         return first && "日数・回数の指定なし";
       });
       value.textContent = [c.kind === "issued_on" && draft.dispensed_on && "調剤日 " + draft.dispensed_on,
+        c.kind === "usage" && c.per_day && "読取 1日" + c.per_day + "回",
         c.kind === "unknown" && c.count + "件", c.read && "読取 " + c.read, c.master && "マスター " + c.master, c.candidate && "候補 " + (c.candidate.name || c.candidate),
         product && values[0][2] === "mhlw_medicine" && !values[0][3] && "薬を検索して候補から選んでください。",
         c.kind === "usage" && c.source === "mapping" && "用法の対応", display.filter(Boolean).join("・")].filter(Boolean).join("　");
@@ -104,7 +110,7 @@ function rxReadReview(form, draft, changed) {
     };
     confirm.onchange = () => changed();
     if (remembered) remembered.onchange = () => changed();
-    return {c, update, remembered};
+    return {c, update, confirm, remembered};
   });
   const removed = el("div");
   panel.append(removed);
@@ -124,13 +130,18 @@ function rxReadReview(form, draft, changed) {
     summary.textContent = count ? "あと" + count + "か所を確かめてください。" : "確認が済みました。";
     return count;
   };
-  const request = () => ({
-    id: draft.read_id,
-    checks: checks.map(c => ({kind: c.kind, ...(c.line ? {line: c.line} : {}), ...(c.rp ? {rp: c.rp} : {})})),
-    row_ids: grid.rows().filter(row => row.inputs.drug_name.value.trim()).map(row => ids.get(row) || null),
-    excluded: excluded(new Set(grid.rows())),
-    remember: entries.filter(e => e.remembered?.checked && !e.remembered.disabled).map(e => e.c.rp),
-  });
+  const request = () => {
+    const rows = grid.rows();
+    visible = new Set(rows);
+    const accepted = entries.filter(e => e.update() && e.confirm.checked);
+    return {
+      id: draft.read_id,
+      checks: accepted.map(({c}) => ({kind: c.kind, ...(c.line ? {line: c.line} : {}), ...(c.rp ? {rp: c.rp} : {})})),
+      row_ids: rows.filter(row => row.inputs.drug_name.value.trim()).map(row => ids.get(row) || null),
+      excluded: excluded(visible),
+      remember: entries.filter(e => e.remembered?.checked && !e.remembered.disabled).map(e => e.c.rp),
+    };
+  };
   return {panel, remaining, request, duplicate, original: row => ids.has(row)};
 }
 
