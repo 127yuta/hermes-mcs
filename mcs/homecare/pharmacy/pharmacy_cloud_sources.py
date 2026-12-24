@@ -195,5 +195,16 @@ def memo(db, patient, target):
     return read(db, patient, target, {"memo": ("visit_memos", "body")})
 
 
+def record_allowed(db, record):
+    """会話の下書きを1つでも採用した記録は渡さない。確定時にまとめた依頼の用途で決め、用途の分からない依頼も断る。"""
+    return db.execute(
+        "SELECT 1 FROM audit_events c,json_each(c.after_json,'$.inference_requests') used "
+        "LEFT JOIN audit_events r ON r.event_id=used.value AND r.kind='inference.request' "
+        "WHERE c.kind='visit_record.confirm' AND c.entity_id=? "
+        "AND json_extract(r.after_json,'$.purpose') IS NOT 'pharmacy.visit_memo' LIMIT 1", (record,)).fetchone() is None
+
+
 def report(db, patient, target):
+    if not record_allowed(db, target):
+        raise ValueError("invalid_fields")
     return read(db, patient, target, {k: ("pharmacy_visit_records", k) for k in ("guidance", "consultation", "points")})
