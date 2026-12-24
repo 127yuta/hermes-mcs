@@ -131,10 +131,28 @@ function dtBar(view, row, item) {
   return dtMark(view, fill, item.start, item.mark === "period" ? item.end : null, item.lane || 0,
     dtItemName(view, row, item), hit => view.showDetail(row, item, hit));
 }
+const dtGapLabel = gap => `処方の記録が無い期間 ${dtSpanText(gap.from, gap.to)}（${gap.days}日間）${gap.estimated ? "・交付日から数えた目安を含む" : ""}`;
 function dtGap(view, row, gap) {
-  const label = `処方の記録が無い期間 ${dtSpanText(gap.from, gap.to)}（${gap.days}日間）${gap.estimated ? "・交付日から数えた目安を含む" : ""}`;
+  const label = dtGapLabel(gap);
   const fill = el("span", "記録なし", "dt-fill dt-gap");
   return dtMark(view, fill, gap.from, gap.to, 0, `${row.name}、${label}`, hit => view.showGap(row, gap, label, hit));
+}
+// A press target never reaches over the next mark of its lane: its least width (2.75rem) is capped at the room up
+// to that mark's start. Where marks are so close that the room is under 44px, the day list opens the same detail.
+function dtRoom(view, hits) {
+  const total = dtDays(view.from, view.to);
+  const at = hit => (dtDays(view.from, hit.dataset.from) - 1) / total * 100;
+  const lanes = new Map();
+  for (const hit of hits) {
+    if (!lanes.has(hit.dataset.lane)) lanes.set(hit.dataset.lane, []);
+    lanes.get(hit.dataset.lane).push(hit);
+  }
+  for (const lane of lanes.values()) {
+    lane.sort((a, b) => a.dataset.from < b.dataset.from ? -1 : a.dataset.from > b.dataset.from ? 1 : 0);
+    lane.forEach((hit, index) => {
+      if (index + 1 < lane.length) hit.style.setProperty("--room", String(at(lane[index + 1]) - at(hit)));
+    });
+  }
 }
 // Absences shade every track (decoration only) and are named once in the context row.
 function dtBands(view, track, {named = false} = {}) {
@@ -177,16 +195,20 @@ function dtVisits(view, track) {
   }
 }
 // Every visit, inquiry and dispensing change drawn above, in date order and in words, on screen and on paper.
-function dtEvents(view) {
+function dtEventEntries(view) {
   const {data} = view;
   const inside = day => day && day >= view.from && day <= view.to;
-  const events = [
+  return [
     ...data.visits.filter(visit => inside(visit.visit_date))
       .map(visit => [visit.visit_date, 0, `${dtVisitKind(visit.status)}・目的 ${dtPurposeFull(visit)}`]),
     ...(data.inquiries || []).filter(inquiry => inside(dtSentOn(inquiry)))
       .map(inquiry => [dtSentOn(inquiry), 1, dtInquiryWords(inquiry)]),
     ...(data.prep_changes || []).filter(change => inside(change.date)).map(change => [change.date, 2, dtPrepWords(change)]),
   ].sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1]);
+}
+function dtEvents(view) {
+  const {data} = view;
+  const events = dtEventEntries(view);
   const box = el("section", null, "dt-events");
   box.append(el(view.printing ? "h2" : "h4", "訪問・照会・調剤方法の変更"));
   if (events.length) box.append(el("ul", null, "", events.map(([day, , text]) => el("li", `${longDay(day)}　${text}`))));
@@ -279,8 +301,14 @@ function dtGrid(view) {
     const track = el("div", null, "dt-track");
     track.style.setProperty("--lanes", String(row.lanes || 1));
     dtBands(view, track);
-    for (const gap of row.gaps) track.append(...dtGap(view, row, gap));
-    for (const item of row.items) track.append(...dtBar(view, row, item));
+    const hits = [];
+    // Each mark's press target is kept by what it shows, so the day list can open the same detail.
+    for (const [part, made] of [...row.gaps.map(gap => [gap, dtGap(view, row, gap)]),
+      ...row.items.map(item => [item, dtBar(view, row, item)])]) {
+      track.append(...made);
+      if (made[1]) {hits.push(made[1]); view.hits?.set(part, made[1]);}
+    }
+    dtRoom(view, hits);
     const cell = el("td"); cell.append(track);
     tr.append(name, cell);
     body.append(tr);
@@ -356,15 +384,30 @@ function dtOnDay(view) {
   input.onchange = () => {
     const day = input.value;
     if (!day) {out.replaceChildren(); return;}
-    const covered = [], pointed = [], open = [];
-    for (const row of view.data.rows) for (const item of row.items) {
-      const {line} = dtLine(view, item);
-      const text = `${item.drug_name || row.name}${line ? "　" + (rxDose(line) || "") : ""}`;
-      if (item.mark === "period" && item.start <= day && item.end >= day) covered.push(`${text}（${dtSpanText(item.start, item.end)}）`);
-      else if (item.mark === "point" && item.start === day) pointed.push(text);
-      else if (item.mark === "unknown" && item.start <= day) open.push(`${text}（開始 ${dayLabel(item.start)}）`);
+    const covered = [], pointed = [], open = [], empty = [];
+    // Each entry opens the detail its mark opens, so a mark too close to press is reached here as well.
+    const entry = (text, part, show) => {
+      const hit = view.hits?.get(part);
+      if (!hit) return text;
+      const go = el("button", text, "text-button");
+      go.type = "button";
+      go.onclick = () => show(hit);
+      return go;
+    };
+    for (const row of view.data.rows) {
+      for (const item of row.items) {
+        const {line} = dtLine(view, item);
+        const text = `${item.drug_name || row.name}${line ? "　" + (rxDose(line) || "") : ""}`;
+        const opens = hit => view.showDetail(row, item, hit);
+        if (item.mark === "period" && item.start <= day && item.end >= day) covered.push(entry(`${text}（${dtSpanText(item.start, item.end)}）`, item, opens));
+        else if (item.mark === "point" && item.start === day) pointed.push(entry(text, item, opens));
+        else if (item.mark === "unknown" && item.start <= day) open.push(entry(`${text}（開始 ${dayLabel(item.start)}）`, item, opens));
+      }
+      for (const gap of row.gaps) {
+        if (gap.from <= day && gap.to >= day) empty.push(entry(`${row.name}　${dtGapLabel(gap)}`, gap, hit => view.showGap(row, gap, dtGapLabel(gap), hit)));
+      }
     }
-    const list = (title, items) => items.length ? [el("h4", title), el("ul", null, "", items.map(text => el("li", text)))] : [];
+    const list = (title, items) => items.length ? [el("h4", title), el("ul", null, "", items.map(text => typeof text === "string" ? el("li", text) : el("li", null, "", text)))] : [];
     const events = [
       ...view.data.visits.filter(visit => visit.visit_date === day).map(visit => `${dtVisitKind(visit.status)}・目的 ${dtPurposeFull(visit)}`),
       ...(view.data.inquiries || []).filter(inquiry => dtSentOn(inquiry) === day).map(dtInquiryWords),
@@ -373,6 +416,7 @@ function dtOnDay(view) {
       ...(covered.length ? list("服用期間がかかる薬", covered) : [el("p", "この日に服用期間がかかる薬の記録は見つかりません。", "hc-quiet")]),
       ...list("期間を数えない薬（この日に処方）", pointed),
       ...list("終わりの日を計算できない薬", open),
+      ...list("処方の記録が無い期間", empty),
       ...list("この日の訪問・照会・調剤方法の変更", events));
   };
   box.append(label, out);
@@ -396,7 +440,22 @@ function dtLegend() {
   return box;
 }
 // The sheet is drawn only from what the print write returned, after its output record was stored.
-const DT_PRINT_ROWS = 20;
+// Its height follows the print stylesheet's fixed sizes (homecare.css, 薬の年表の印刷): a drug row is as tall as its
+// lanes (14px each) or its name's lines (12px each; the name column holds 9 full-width characters a line, and a
+// name is never shortened), plus 3px; the list under the legend takes 12px a line in two columns. One A4 landscape
+// sheet leaves about 523px for both, so more says that it takes a second sheet.
+const DT_PRINT_SPACE = 523, DT_PRINT_LANE = 14, DT_PRINT_LINE = 12, DT_PRINT_NAME_CHARS = 9;
+// A full-width character takes one place, a half-width one (ASCII and half-width kana) half of one.
+const dtNameLines = name => Math.max(1, Math.ceil([...name || ""].reduce((sum, ch) => {
+  const code = ch.codePointAt(0);
+  return sum + (code < 0x2000 || (code >= 0xff61 && code <= 0xff9f) ? 0.5 : 1);
+}, 0) / DT_PRINT_NAME_CHARS));
+function dtPrintHeight(view) {
+  const rows = view.data.rows.reduce((sum, row) =>
+    sum + Math.max((row.lanes || 1) * DT_PRINT_LANE, dtNameLines(row.name) * DT_PRINT_LINE) + 3, 0);
+  const listed = dtEventEntries(view).length + (view.data.causes || []).length;
+  return rows + Math.ceil(listed / 2) * DT_PRINT_LINE;
+}
 function dtPrintSheet(answer, patientId) {
   const data = answer.timeline;
   const view = {patientId, printing: true, from: data.from, to: data.to, data,
@@ -405,7 +464,7 @@ function dtPrintSheet(answer, patientId) {
   sheet.append(el("h1", "薬の年表"), el("dl", null, "kv dt-print-head", [
     el("dt", "患者"), el("dd", answer.patient_name), el("dt", "期間"), el("dd", `${longDay(data.from)}〜${longDay(data.to)}`),
     el("dt", "作成日"), el("dd", longDay(answer.printed_on))]));
-  if (data.rows.length > DT_PRINT_ROWS) sheet.append(el("p", "薬が多いため2枚以上になります。見出しは各ページに繰り返します。", "hc-note"));
+  if (dtPrintHeight(view) > DT_PRINT_SPACE) sheet.append(el("p", "薬や記録が多いため2枚以上になります。見出しは各ページに繰り返します。薬の名前は省きません。", "hc-note"));
   sheet.append(...dtNotes(view));
   if (data.rows.length) sheet.append(dtGrid(view));
   else sheet.append(el("p", "この期間に処方の記録は見つかりません。"));
@@ -779,7 +838,7 @@ function drugTimeline(patientId, current, readPart = api) {
       const data = answer.timeline;
       if (data.prescriptions.some(rx => rx.patient_id !== patientId)) throw new Error("患者と処方を照合できませんでした。");
       state.end = end;
-      shown = {...view, data, byId: new Map(data.prescriptions.map(rx => [rx.prescription_id, rx]))};
+      shown = {...view, data, byId: new Map(data.prescriptions.map(rx => [rx.prescription_id, rx])), hits: new Map()};
       range.textContent = `${longDay(view.from)}〜${longDay(view.to)}`;
       status.textContent = "";
       failure.replaceChildren();

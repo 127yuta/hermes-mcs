@@ -648,6 +648,54 @@ async function checkDrugTimelineColumnsAndLinesFollowTheIssueDay() {
   } finally {h.leave();}
 }
 
+// A press target stops at the next mark of its lane; the day list opens the same detail, for marks too close to press.
+async function checkDrugTimelineTargetsStopAtTheNextMarkAndTheDayListOpensThem() {
+  const h = dtHarness([dtData()]);
+  try {
+    button(h.box, "年表を開く").onclick();
+    await settle();
+    const total = 184;  // 2026-07-01 to 2026-12-31
+    const row = marks(h.box).filter(node => node.dataset.lane === "0" && /^合成薬A錠、/.test(label(node)))
+      .sort((a, b) => a.dataset.from < b.dataset.from ? -1 : 1);
+    assert.deepEqual(row.map(node => node.dataset.from), ["2026-08-01", "2026-08-15", "2026-09-01", "2026-09-20"]);
+    // 8/1 to the gap from 8/15 is 14 days; 9/1 to 9/20 is 19 days; the last mark has no next one.
+    assert.ok(Math.abs(Number(row[0].style["--room"]) - 14 / total * 100) < 1e-9);
+    assert.ok(Math.abs(Number(row[2].style["--room"]) - 19 / total * 100) < 1e-9);
+    assert.equal(row[3].style["--room"], undefined);
+    const input = find(h.box, node => node.tagName === "input" && node.type === "date");
+    input.value = "2026-09-01";
+    input.onchange();
+    const dayList = find(h.box, node => node.className === "dt-day-list");
+    const open = find(dayList, node => node.tagName === "button" && node.textContent.startsWith("合成薬A錠　1日量 2錠"));
+    assert.ok(open, "each drug in the day list is a button");
+    open.onclick();
+    const detail = find(h.box, node => node.className === "dt-detail");
+    assert.match(content(detail), /合成薬A錠[\s\S]*前回との違い[\s\S]*1日量 1錠 → 2錠/);
+    assert.equal(document.activeElement, row[2], "the detail is the one the mark opens, and the mark takes the focus");
+    input.value = "2026-08-20";
+    input.onchange();
+    const gap = find(dayList, node => node.tagName === "button" && node.textContent.includes("処方の記録が無い期間"));
+    assert.ok(gap, "a gap on that day is listed and opens its detail");
+    gap.onclick();
+    assert.match(content(detail), /この間の処方は記録にありません。/);
+  } finally {h.leave();}
+}
+
+// The paper counts each drug row by its lanes or its name's wrapped lines, never shortening the name.
+async function checkDrugTimelinePrintCountsWrappedNamesIntoTheSheets() {
+  const answer = data => ({timeline: data, patient_name: "合成 花子", printed_on: "2026-12-24"});
+  const note = sheet => /2枚以上になります/.test(content(sheet));
+  assert.ok(!note(sandbox.dtPrintSheet(answer(dtData()), 1)), "two short rows fit one sheet");
+  const rows = (name, count) => Array.from({length: count}, (_, d) => dtRow(`name:${name}${d}`, `${name}${d}`,
+    [dtItem(11, 1, "2026-08-01", "2026-08-14", {drug_key: `name:${name}${d}`, drug_name: `${name}${d}`})]));
+  // Twenty one-line names (17px each) fit; the same twenty with names of four lines (51px each) do not.
+  assert.ok(!note(sandbox.dtPrintSheet(answer(dtData({rows: rows("合成薬", 20)})), 1)));
+  const long = "合成の長い名前の薬剤合成の長い名前の薬剤合成の長い名前の薬剤合成";
+  const sheet = sandbox.dtPrintSheet(answer(dtData({rows: rows(long, 20)})), 1);
+  assert.ok(note(sheet));
+  assert.equal(findAll(sheet, node => node.tagName === "th" && node.textContent.startsWith(long)).length, 20, "no name is shortened");
+}
+
 const DT_PURPOSES = {"pharmacy.purpose.rx_change": "処方変更後の確認", "pharmacy.purpose.leftover": "残薬の確認と調整"};
 function dtWithPurposes(work) {
   const model = vm.runInContext("hc", sandbox), meta = model.meta;
@@ -787,6 +835,8 @@ module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineColumnsAndLinesFollowTheIssueDay", checkDrugTimelineColumnsAndLinesFollowTheIssueDay)),
   whenPharmacy(collected("1425 checkDrugTimelineIsHeldUntilReadAfterAChange", checkDrugTimelineIsHeldUntilReadAfterAChange)),
   whenPharmacy(collected("1425 checkPrescriptionSaveReachesTheTimelineWhileAnEditorIsOpen", checkPrescriptionSaveReachesTheTimelineWhileAnEditorIsOpen)),
+  whenPharmacy(collected("1425 checkDrugTimelineTargetsStopAtTheNextMarkAndTheDayListOpensThem", checkDrugTimelineTargetsStopAtTheNextMarkAndTheDayListOpensThem)),
+  whenPharmacy(collected("1425 checkDrugTimelinePrintCountsWrappedNamesIntoTheSheets", checkDrugTimelinePrintCountsWrappedNamesIntoTheSheets)),
   whenPharmacy(collected("1425 checkDrugTimelineMarksCarryPurposeStateAndReason", checkDrugTimelineMarksCarryPurposeStateAndReason)),
   whenPharmacy(collected("1425 checkDrugTimelineJoinsACauseOnlyWhenPicked", checkDrugTimelineJoinsACauseOnlyWhenPicked)),
 ];
