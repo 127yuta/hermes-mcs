@@ -298,20 +298,25 @@ def _same_drug(target, name):
 
 def _denial_after(body, pos, name, subject):
     """A continuation may restate the medicine between its owner and time."""
-    past = current = patient = False
+    past_end = current_end = -1
+    patient = False
     for named in (False, True):
         lead = _AXIS13_CONTINUATION_LEAD.match(body, pos)
         if not lead or (lead["patient"] and subject != "patient"):
             break
-        past |= bool(lead["past"])
-        current |= bool(lead["now"])
+        past_end = max(past_end, lead.end("past"))
+        current_end = max(current_end, lead.end("now"))
         patient |= bool(lead["patient"])
         denial = _AXIS13_USE_DENIED.match(body, lead.end())
         if denial:
-            # 昨日も今日も shares one predicate. Only a past-only denial is unrelated.
-            if past and not current:
-                break
-            return denial, named or bool(lead["drug"]), current or patient
+            # The nearest day dates the dose (本日、昨日は…と判明). A list
+            # such as 今日と昨日 or 今日も、昨日も shares the predicate.
+            if past_end > current_end:
+                linked = current_end >= 0 and (body.startswith(("と", "・"), current_end)
+                                                or body.startswith("も", current_end) and body.startswith("も", past_end))
+                if not linked:
+                    break
+            return denial, named or bool(lead["drug"]), current_end >= 0 or patient
         if named:
             break
         repeated = _REPEATED_DRUG.match(body, lead.end())

@@ -120,7 +120,7 @@ REVIEWED = {
     # Request and period validation share the same numeric threshold grammar.
     # A question or condition about taking a medicine is not a correction to an earlier report.
     # Only a report of use can stand on its own before a question, not an inventory count.
-    'clinical_scope': '39b0b95954fc0139c07459f80aee717a19ea7d4c8ce6e7e9b9b1cbcccdaa38dc',
+    'clinical_scope': 'c36359c93766719a27f860920dba2e65eb0eff8b564187c068166e0c93e68b2b',
     'clinical_urgency': 'c59e4e462b761bd8e28deff1ebab62a0a52ba69fba1f9a00c5a4ba67b6f38096',
     # Generation 13: the person of a page item can leave out a provider assignment or signature field.
     'clinical_values': '18914628ef7ad1ae68b867f996503abdd171942ff986a26b0c9906b77ef20b54',

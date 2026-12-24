@@ -626,6 +626,8 @@ def test_request_condition_dates_must_not_become_action_deadlines(when, date, ve
     ("同薬は、服用できていませんか？", False), ("同薬は服用できていない場合に連絡してください。", False),
     ("同薬は、服用していないのは別の入居者です。", False),
     ("同薬は妻が服用していません。", False), ("合成薬ABは服用できていません。", False),
+    ("本日、合成薬Aは昨日は服用していないと判明しました。", False),
+    ("合成薬Aは本日、昨日は服用していないと判明しました。", False),
     ("合成薬Bは服用できていません。", False), ("合成薬Bは毎朝内服。同薬は服用できていません。", False),
     ("別の報告です。同薬は服用できていません。", False),
 ])
@@ -648,8 +650,16 @@ def test_a_denial_can_correct_a_short_quote_but_only_for_an_explicit_same_drug(f
 @pytest.mark.parametrize(("continuation", "in_use"), [
     ("同薬は昨日は服用できていませんでした。", True),
     ("同薬は昨日から服用できていません。", False),
+    ("同薬は本日、昨日は服用していないことが分かりました。", True),
+    ("今朝、同薬は昨日は服用していないと確認しました。", True),
+    ("本日、本人は昨日は服用していないと判明しました。", True),
+    ("同薬は本日、昨日から服用できていないと判明しました。", False),
+    ("同薬は昨日から本日まで服用していません。", False),
     ("同薬は昨日も今日も服用していません。", False),
     ("同薬は昨日も、今朝も服用していません。", False),
+    ("同薬は今日も、昨日も服用していません。", False),
+    ("同薬は今日と昨日、服用していません。", False),
+    ("同薬は本日・昨日は服用していません。", False),
     ("昨日も合成薬Aを今日も服用していません。", False),
     ("同薬は昨日と今日、服用していません。", False),
     ("同薬は昨日も今日も服用していませんか？", True),
@@ -662,14 +672,19 @@ def test_a_denial_can_correct_a_short_quote_but_only_for_an_explicit_same_drug(f
     ("同薬は飲んでいません。どうすればよいですか？", False),
 ])
 def test_a_denial_has_its_own_time_and_subject(continuation, in_use):
+    import extract_quality
     from medication_queries import med_is_patient_current
 
     first = "合成薬Aを本日内服しています"
     body = first + "。" + continuation
     for quote in (first, body):
+        drops = {}
         raw = dict(IN_USE, name="合成薬A", evidence=quote)
-        item, = extract_validation.validate({"meds": [raw]}, body)["meds"]
+        result = extract_validation.validate({"meds": [raw]}, body, drops)
+        item, = result["meds"]
         assert med_is_patient_current(item) is in_use
+        assert not extract_quality.repair_drops(drops)
+        assert extract_validation.validate(copy.deepcopy(result), body)["meds"] == [item]
 
 
 @pytest.mark.parametrize(("first", "action", "denial", "in_use"), [
