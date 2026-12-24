@@ -116,7 +116,8 @@ REVIEWED = {
     # the person and period of a claim, and a denial is bound to the finding or medicine it is told of.
     # A function whose absence is the finding (食欲なし) is read from the word on its own, not from
     # the tail of another finding's name (血尿, 副反応).
-    'clinical_scope': 'a0cb86c0a026248e01c867582443d944f67d9ca414757b660ede1c87db72536e',
+    # A numeric condition may start at the first digit after a named measurement.
+    'clinical_scope': '9bb41ab79f28af100d1f617467ddab525f0c8ecfb569f9f1fbe5d17ff4bf65e5',
     'clinical_urgency': '92c467dd6bd8045cee6511d94ab180db6a64e527b3a0ff3cab5633935bd18364',
     # Generation 13: the person of a page item can leave out a provider assignment or signature field.
     'clinical_values': '1dcae39a622ae76f2ddcb6225301247340114b6e9e5c15d136acc601870d697a',
@@ -147,12 +148,14 @@ REVIEWED = {
     'extract_med_grounding': 'a15858e138429b87d2085bbd51807585fac8cc301c6524481477a9d35fa12739',
     # Generation 13: drop_total adds the removed descriptive attributes, so the choice between a
     # first answer and its repair weighs the same removals as before.
-    'extract_quality': '328e962ab0ee5d5c66e6b6a39a53e51d6f5077f243aea62c27facfca0bf11da0',
+    # Only a published scan replays its protection check with the generation-12 validator.
+    'extract_quality': '74889ae9d4c3833f28aecb7e83cf81d3d958f1ec44e517bfa02202ba8c454048',
     'extract_request_cues': 'cfd6e1ecd2c3b382a421c0c225e19f47f95b7ae36e6555ce9b4ef0d1d310b2de',
     # Generation 13: check the address, preceding condition and action separately.
     # 念のため、 may precede the whole condition. It cannot stand in for a missing qualifier.
+    # 体温が may precede 38.5℃以上なら, even outside the quote. Truncated numbers stay unverified.
     # The closing words of a request (お願いします) are no plan of the writer.
-    'extract_request_grounding': '4c6ee8547f9a704d7f21718e63c008ae786301b9bb66c36898c01d423a1030b8',
+    'extract_request_grounding': 'eab8c9dc22b348a55155c9e9b81d6469e606c4a560c107dae2e0abc03781441a',
     'extract_rx_actions': '4480f27bfe02f745fa87e2fdf1f99417202233da83ec2ce37e8fa261c33f9196',
     # Generation 13: status, subject and negated are required for medicines, status and subject for symptoms.
     'extract_schema': 'a6d03fb03b769a394ec5ca48bbd804522b756e1c2da52b110ae692a6bdfb4efb',

@@ -351,6 +351,14 @@ _QUESTION = re.compile(r"(?:しました|した|します|していました|し
 # (清拭もし、 / 採血もしておき / もしくは) with no consequent anywhere later in the sentence.
 _ADDITIVE_MOSHI = re.compile(r"(?<=[一-龥々ァ-ヶーA-Za-z0-9])もし(?=[、,]|て|た|ま|くは|ながら|つつ)")
 _CONSEQUENT = re.compile(r"[^。！？!?\n]*?(?:れば|ければ|たら|なら|ても|場合|とき|際)")
+_CONDITION_MEASUREMENT = re.compile(r"(?:体温|血圧|脈拍|呼吸数|血糖値?|SpO[2₂]|酸素飽和度)(?:が|は)?\s*$", re.I)
+
+
+def condition_prefix(lead, condition):
+    """Leave any omitted digits, decimal point, negation or earlier condition for the caller to reject."""
+    if re.match(r"[0-9０-９]", condition):
+        return _CONDITION_MEASUREMENT.sub("", lead)
+    return lead
 
 
 def _has_condition(body, start, end, span=None):

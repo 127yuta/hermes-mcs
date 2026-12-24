@@ -301,6 +301,15 @@ def test_what_is_left_of_a_claim(field, body, term, quote, claimed, left):
     ("熱が下がらなければ、", "熱", False),
     ("薬剤師さんへ：体温が38.0℃以上のときは、", "0℃以上のとき", False),
     ("薬剤師さんへ：体温が38.0℃以上のときは、", "体温が38.0℃以上のとき", True),
+    ("薬剤師さんへ：体温が38.0℃以上のときは、", "38.0℃以上のとき", True),
+    ("念のため、もし体温が３８．５℃以上なら、", "３８．５℃以上なら", True),
+    ("体温が３８．５℃以上なら、", "８．５℃以上なら", False),
+    ("体温が38.5℃以上なら、", "5℃以上なら", False),
+    ("体温が38.5℃以上なら、", "℃以上なら", False),
+    ("体温が38.5℃以上なら、", "以上なら", False),
+    ("SpO₂が90%以下なら、", "90%以下なら", True),
+    ("発熱がなく、血圧が160以上なら、", "160以上なら", False),
+    ("血圧が160以上、かつ体温が38度以上なら、", "38度以上なら", False),
     ("水分量が1,000mL未満のときは、", "000mL未満のとき", False),
     ("水分量が1,000mL未満のときは、", "水分量が1,000mL未満のとき", True),
     ("発熱したら、息苦しい場合は、", "発熱したら", False),
@@ -318,14 +327,15 @@ def test_request_condition_must_cover_the_original_qualifier_without_another_mod
     import extract_quality
     action = "看護師へ連絡をお願いします。"
     body = prefix + action
-    raw = dict(kind="request", action="連絡", evidence=body if condition else action, condition=condition)
-    drops = {}
-    result = extract_validation.validate({"requests": [raw]}, body, drops)
-    item, = result["requests"]
-    assert item["action"] == "連絡" and item.get("condition") == condition
-    assert (not item.get("unverified")) is verified
-    assert not extract_quality.repair_drops(drops)
-    assert extract_validation.validate(copy.deepcopy(result), body) == result
+    for quote in ({body, body[prefix.index(condition):]} if condition else {action}):
+        raw = dict(kind="request", action="連絡", evidence=quote, condition=condition)
+        drops = {}
+        result = extract_validation.validate({"requests": [raw]}, body, drops)
+        item, = result["requests"]
+        assert item["action"] == "連絡" and item.get("condition") == condition
+        assert (not item.get("unverified")) is verified
+        assert not extract_quality.repair_drops(drops)
+        assert extract_validation.validate(copy.deepcopy(result), body) == result
 
 
 @pytest.mark.parametrize(("prefix", "action", "kind", "recipient", "condition", "verified"), [

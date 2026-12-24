@@ -724,8 +724,9 @@ def protected_lost(prior, candidate, body, *, published_v12=False):
     lost = {}
     if not isinstance(body, str):
         return lost
-    new = extract_validation.validate(candidate if isinstance(candidate, dict) else {}, body,
-                                     published_v12=published_v12) or {}
+    document = candidate if isinstance(candidate, dict) else {}
+    new = (extract_validation.validate(document, body, published_v12=True) if published_v12
+           else extract_validation.validate(document, body)) or {}
     for field, items in protected_assertions(prior, body).items():
         for item in items:
             if not any(retains_assertion(item, other) for other in new.get(field) or []):

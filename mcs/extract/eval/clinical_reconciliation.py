@@ -436,8 +436,7 @@ def _condition_supported(body, claim, condition):
     lead = _SENTENCE.split(body[:start])[-1]
     # A named measurement may precede the condition. Never start inside
     # its number, decimal fraction, unit, negation or a preceding condition.
-    if re.match(r"[0-9０-９]", condition):
-        lead = re.sub(r"(?:体温|血圧|脈拍|呼吸数|血糖値?|SpO[2₂]|酸素飽和度)(?:が|は)?\s*$", "", lead, flags=re.I)
+    lead = clinical_scope.condition_prefix(lead, condition)
     if (end > claim.anchor[0] or _SENTENCE.search(body, start, claim.anchor[0])
             or not re.fullmatch(r"\s*(?:(?:もし|万一|万が一|本人|患者|利用者)(?:の|に|が|は)?[、,\s]*){0,3}", lead)
             or re.fullmatch(r"(?:場合|とき|時|なら|たら|れば)(?:には|に|は)?", condition)

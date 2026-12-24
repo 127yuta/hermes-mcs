@@ -516,12 +516,31 @@ def test_every_hold_source_is_a_loaded_source():
 # transport outside the separately PINNED local call bodies, the fixed site
 # UTC+09:00 offset (site_time), and the shared retry ceiling (llm_retry) that
 # bounds which earlier retry counts a stored frame is recognized under.
+# extract_llm_historical supplies the retired prompt and schema only to
+# verify an already published scan. No current candidate depends on it.
 _REVIEWED_NOT_DECIDING = frozenset({
     "mcs_util", "mcs_queries", "stats_math", "inference_dependency_loss", "drug_map",
     "cloud_inference", "cloud_policy", "cloud_profile_contract", "extract_llm_call_context", "extract_llm_proofs",
     "extract_llm_provider", "extract_llm_source_contract", "extraction_provenance", "local_llm",
     "_mcs_path", "ledger", "writer_lock", "original_source_keys", "upgrade_scope", "site_time", "llm_retry",
-    "patient_context_scan_snapshot"})
+    "patient_context_scan_snapshot", "extract_llm_historical"})
+
+
+def test_current_prompt_and_schema_do_not_read_a_retired_scan(monkeypatch):
+    import extract_llm_historical
+    import extract_llm_prompts
+    import extract_schema
+
+    def forbidden():
+        pytest.fail("a retired prompt cannot decide a new extraction")
+
+    monkeypatch.setattr(extract_llm_historical, "published_scan_input_v12", forbidden)
+    assert extract_llm_prompts._prompt_head() == extract_llm_prompts._PROMPT_HEAD
+    assert extract_llm_prompts._prompt_head([1]) in extract_llm_prompts._PROMPT_HEAD
+    required = dict.fromkeys(extract_schema.SCHEMA["schema"]["required"])
+    assert extract_llm_prompts._response_has_required_fields(required)
+    required.popitem()
+    assert not extract_llm_prompts._response_has_required_fields(required)
 
 
 def test_a_new_import_in_the_deciding_code_must_be_classified():

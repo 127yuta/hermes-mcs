@@ -175,8 +175,10 @@ def request_condition_covered(body, assertion, inner):
     if not left <= begin < first.start() or end < last.end():
         return False
     # A comma can join a threshold to the following condition (38度以上、かつ…).
-    # Allow only the address and a standalone courtesy phrase before the condition.
-    prefix = body[left:begin].strip().removesuffix("もし").rstrip()
+    # A measurement name can precede a complete numeric threshold. Check
+    # the original prefix even when it is outside the evidence quote.
+    prefix = clinical_scope.condition_prefix(body[left:begin], body[begin:end])
+    prefix = prefix.strip().removesuffix("もし").rstrip()
     prefix = _COURTESY_INTRO.sub("", prefix).rstrip()
     return not prefix or bool(_REQUEST_HEADER.fullmatch(prefix))
 
