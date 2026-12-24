@@ -843,10 +843,15 @@ def read(view, allowed, kind, project, *, query="", cursor=None, message_id=None
     if kind == "context":
         if query or cursor or message_id is not None:
             raise ValueError("bad_arguments")
+        from mcs_util import load_config
+        import patient_context_view as pcv
+
         projects = patient_channels.view_projects(view, allowed, project)
+        cfg = load_config()
         records, statuses = [], {}
         for pid in projects:
-            background = view.read("patient_context", project=pid, view="background")
+            ev = pcv.evidence(view.db, pid, cfg=cfg)
+            background = pcv.role_order(pcv.background(ev, care=None), None)
             records.append(_context(view, pid, background))
             if side:
                 statuses[pid] = {key: background[key] for key in ("coverage", "as_of")}
