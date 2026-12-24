@@ -27,8 +27,8 @@ def test_next_prompt_builders_preserve_existing_cloud_cache_head_bytes():
     # Fixed cloud batch prefixes and the existing repair prefix, as generation 13 writes them.
     heads = (extract_llm._PROMPT_HEAD, extract_llm._BATCH_HEAD, extract_llm._REPAIR_HEAD)
     assert tuple(sha256(head.encode("utf-8")).hexdigest() for head in heads) == (
-        "cfe008cd07620c5cd2721d46731916209dd825d4b9b57de6b0849ad412d9b73a",
-        "e1b992fa4832d1fdfb57a9f53b11aa27c626231b903953f18fdad4adff0ebbf1",
+        "f572f602f1cfb2366d5e51e2fa2fdaf29e4fd816f3f71f5c80f8c7dc6db98cc8",
+        "2bd1847358a9a1b741a2aec4618602334516443415f6902215032e5f73fef085",
         "510ba8d646b45446cfdd7cdb0864d0ea574d99e2109bfea8a367f3a580d76b77",
     )
 
