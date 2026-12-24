@@ -858,7 +858,9 @@ def _snapshot_repair_qc(db, r):
     return result
 
 
-def _repair_qc_snapshot_feedback(r, snapshot):
+def _repair_qc_snapshot_feedback(r, snapshot, *, published_v12=False):
+    """Verify both records against the reader's generation, never one claimed by the snapshot."""
+    version = 12 if published_v12 else EXTRACT_VERSION
     try:
         keys = {"source_id", "source_binding", "source_project_id", "source_message_id", "source_model", "source_content_hash",
                 "source_meta", "audit_id", "audit_project_id", "audit_message_id", "audit_content", "audit_meta"}
@@ -874,7 +876,8 @@ def _repair_qc_snapshot_feedback(r, snapshot):
                 or not isinstance(snapshot["source_model"], str) or not mcs_util.valid_hash(snapshot["source_content_hash"])
                 or not isinstance(sm, dict) or not isinstance(qm, dict) or not isinstance(content, dict)
                 or sm.get("hash") != r["content_hash"] or qm.get("hash") != r["content_hash"]
-                or sm.get("extract_version") != EXTRACT_VERSION or qm.get("extract_version") != EXTRACT_VERSION
+                or type(sm.get("extract_version")) is not int or sm["extract_version"] != version
+                or type(qm.get("extract_version")) is not int or qm["extract_version"] != version
                 or not inference.is_current(sm, target=_INFERENCE_VERSION)
                 or not inference.is_current(qm, target=_INFERENCE_VERSION)
                 or qm.get("source_artifact_id") != snapshot["source_id"] or content.get("qc") != "done"):

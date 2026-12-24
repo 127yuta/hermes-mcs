@@ -339,8 +339,9 @@ def _repair_run(routed, monkeypatch, tmp_path, repair_vitals, *, new_contract=Fa
 
 
 @pytest.mark.parametrize("partial", [False, True])
+@pytest.mark.parametrize("with_qc", [False, True])
 def test_published_gen12_repair_replays_both_paid_answers_only_for_display(
-        routed, monkeypatch, tmp_path, partial):  # noqa: F811
+        routed, monkeypatch, tmp_path, partial, with_qc):  # noqa: F811
     """Simulate the shipped writer, then require both settled requests under the current reader."""
     import extract_llm_context
     import extract_llm_errors
@@ -392,12 +393,14 @@ def test_published_gen12_repair_replays_both_paid_answers_only_for_display(
         body = "本人に発熱と咳があります。軟便なし。本人の血圧120/80です。"
         if partial:
             body += "本人の脈拍72%。"
-        led, row, context, result, meta, _, prior, chunks, sends = _repair_run(
-            routed, old, tmp_path, {"sbp": 120, "dbp": 80}, new_contract=True, plain=True, answer_hook=answer,
+        led, row, context, result, meta, qc_id, prior, chunks, sends = _repair_run(
+            routed, old, tmp_path, {"sbp": 120, "dbp": 80}, new_contract=True, plain=not with_qc, answer_hook=answer,
             body=body)
+        assert (qc_id is not None) is with_qc
+        fix = {"qc": qc_id, "applied": True} if with_qc else None
         assert not result["symptoms"][-1].get("unverified")
         assert worker._commit_extraction_atomic(led, row, json.dumps(result, ensure_ascii=False), context,
-            meta, None, None, tuple(chunks), check_current=False, expected_prior=prior) == "written"
+            meta, fix, None, tuple(chunks), check_current=False, expected_prior=prior) == "written"
         [final] = _current_artifacts(led)
         if partial:
             scanned = next(mcs_queries.patient_context_sources(led.db, 1, mid=1))
@@ -418,6 +421,19 @@ def test_published_gen12_repair_replays_both_paid_answers_only_for_display(
 
     assert matches()
     assert worker.progress_for_message(led.db, source, model=final["model"])["state"] == "attention"
+    if with_qc:
+        proof = content["__mcs_internal_proof_v1"]
+        snapshot = proof["qc"]
+        assert snapshot["audit_id"] == qc_id
+        assert extract_llm_qc._repair_qc_snapshot_feedback(row, snapshot) is None
+        for side in ("source_meta", "audit_meta"):
+            assert snapshot[side]["extract_version"] == 12
+            snapshot[side]["extract_version"] = 13
+            stored["internal_proof_hash"] = mcs_util.payload_hash(proof)
+            assert not matches()
+            snapshot[side]["extract_version"] = 12
+        stored["internal_proof_hash"] = mcs_util.payload_hash(proof)
+        assert matches()
     if partial:
         current = next(mcs_queries.patient_context_sources(led.db, 1, mid=1))
         assert patient_context_plan.source_signature(current) != original
