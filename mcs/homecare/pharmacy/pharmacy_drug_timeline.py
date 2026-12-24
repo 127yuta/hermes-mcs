@@ -98,7 +98,7 @@ def _item(line, header):
             "drug_key": drug_key(line), "drug_name": line["drug_name"],
             "issued_on": header["issued_on"], "temporary": header["prescription_kind"] == "temporary",
             "line_kind": line["line_kind"] or "", "mark": found["mark"], "start": None, "end": None,
-            "derivation": None, "reason": found.get("reason"), "start_substituted": False}
+            "derivation": None, "reason": found.get("reason"), "start_substituted": False, "switched_from": None}
     if found["mark"] == "period":
         end = found["end"].isoformat()
         if end < found["start"]:
@@ -208,29 +208,6 @@ def _course_changes(previous, current, joined, renames):
     return out
 
 
-def _switches(items):
-    """Mark where a joined row moves from one drug to another: an item whose drug the previous prescription of the
-    row did not carry takes the drug that prescription had and this one dropped. When none was dropped (a drug
-    joined the row alongside the one before), it is no switch: the comparison reads it as a newly seen drug.
-
-    Nothing about the order is stored; it is read from the bars, so three drugs, a return to the first, or two
-    joined strengths prescribed together (no switch) all read as they are."""
-    courses = {}
-    for item in sorted(items, key=lambda i: (i["start"], i["issued_on"], i["prescription_id"], i["position"])):
-        item["switched_from"] = None
-        courses.setdefault(item["prescription_id"], []).append(item)
-    previous = None
-    for current in courses.values():
-        if previous is not None:
-            before = {i["drug_key"] for i in previous}
-            now = {i["drug_key"] for i in current}
-            gone = next((i for i in previous if i["drug_key"] not in now), None)
-            for item in current:
-                if gone is not None and item["drug_key"] not in before:
-                    item["switched_from"] = {"key": gone["drug_key"], "name": gone["drug_name"]}
-        previous = current
-
-
 def _links(links, present):
     """The live joins as the screen lists them; a side no effective prescription carries any more is marked."""
     out = []
@@ -278,7 +255,6 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
         per_drug.setdefault(key, []).append(_item(line, header))
     shown = {}
     for key, items in per_drug.items():
-        _switches(items)
         inside = [i for i in items if i["start"] <= end and _shown_end(i) >= start]
         before = [i for i in items if _shown_end(i) < start]
         latest = max(before, key=lambda i: (i["start"], i["issued_on"]), default=None)
@@ -353,13 +329,19 @@ def _attach_changes(item, key, courses, partners, joined, compared):
     pair = (previous["prescription_id"], current["prescription_id"])
     if pair not in compared:
         # Each pair of prescriptions is compared once, however many rows and lines read from it.
-        compared[pair] = _course_changes(previous, current, joined, _renames(previous, current, joined))
-    found = compared[pair]
+        renames = _renames(previous, current, joined)
+        compared[pair] = renames, _course_changes(previous, current, joined, renames)
+    renames, found = compared[pair]
+    # A switch is read from the same pair the comparison reads, so the detail and its texts name one drug.
+    for gone, line in renames.items():
+        if drug_key(line) == item["drug_key"]:
+            old = next(old for old in previous["lines"] if drug_key(old) == gone)
+            item["switched_from"] = {"key": gone, "name": old["drug_name"]}
     if found is None:
         item["comparison"] = "unreadable"
         return
     entry = found.get(key, {"texts": [], "lines": {}})
-    if not any(drug_key(line) == item["drug_key"] for line in previous["lines"]) and item.get("switched_from") is None:
+    if not any(drug_key(line) == item["drug_key"] for line in previous["lines"]) and item["switched_from"] is None:
         # The drug was not on the compared prescription and no dropped drug hands over to it: its own line reads
         # as the newly seen drug; what else changed around it (a group it joined) stays listed.
         item["added"] = True

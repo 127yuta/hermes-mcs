@@ -250,3 +250,35 @@ def test_a_row_changed_since_it_was_confirmed_is_refused(world):
         with pytest.raises(homecare_store.Conflict, match="version_conflict"):
             _link(db, actor, pid, KEY_A, KEY_B, **missing)
     assert len(drug_links.live(db, pid)) == 1
+
+
+# --- second review (#1425): a switch is named only when its drug is the one dropped ------------------------------
+
+def test_two_dropped_drugs_name_no_switch_and_read_as_stopped_and_started(world):
+    db, actor, pid = world
+    _rx(db, actor, pid, "2026-09-01", _drug("合成薬A錠5mg", CODE_A, "2026-09-01"),
+        _drug("合成薬B錠5mg", CODE_B, "2026-09-01", rp_no=2))
+    _rx(db, actor, pid, "2026-09-15", _drug("合成薬C錠5mg", CODE_C, "2026-09-15"))
+    _link(db, actor, pid, KEY_A, KEY_B)
+    _link(db, actor, pid, KEY_A, KEY_C)
+    (row,) = _rows(db, pid)["rows"]
+    late = next(item for item in row["items"] if item["drug_key"] == KEY_C)
+    assert late["switched_from"] is None and late["added"]
+    assert sum("今回の処方に記載なし" in text for text in late["changes"]) == 2, late["changes"]
+
+
+def test_the_switch_and_its_comparison_name_the_same_earlier_drug(world):
+    """A from this source, B from another, then C from this source again: C is compared with A, so it
+    switched from A; B is the first of its source and switches from nothing."""
+    db, actor, pid = world
+    _rx(db, actor, pid, "2026-09-01", _drug("合成薬A錠5mg", CODE_A, "2026-09-01"))
+    prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-09-15", "institution": "合成クリニック",
+                              "lines": [_drug("合成薬B錠5mg", CODE_B, "2026-09-15")]}, actor=actor)
+    _rx(db, actor, pid, "2026-09-29", _drug("合成薬C錠5mg", CODE_C, "2026-09-29", amount="2"))
+    _link(db, actor, pid, KEY_A, KEY_B)
+    _link(db, actor, pid, KEY_B, KEY_C)
+    (row,) = _rows(db, pid)["rows"]
+    by_key = {item["drug_key"]: item for item in row["items"]}
+    assert by_key[KEY_B]["switched_from"] is None
+    assert by_key[KEY_C]["switched_from"] == {"key": KEY_A, "name": "合成薬A錠5mg"}
+    assert by_key[KEY_C]["changes"][0] == "薬 合成薬A錠5mg → 合成薬C錠5mg"
