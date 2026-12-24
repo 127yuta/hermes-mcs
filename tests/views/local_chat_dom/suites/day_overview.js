@@ -527,7 +527,26 @@ function checkDayMeetings() {
     assert.equal(row().querySelectorAll(".time-grid-visit").length, 2, "each attendee's column holds the meeting");
     assert.match(content(row()), /移動 30分/);
     assert.match(content(board.querySelector(".day-filters").querySelector(".chips")), /予定 3[\s\S]*会議 2/);
+    const picker = board.querySelector(".time-grid-picker");
+    const scroll = board.querySelector(".time-grid-scroll");
+    const columns = scroll.querySelectorAll(".time-grid-staff");
+    assert.equal(picker.hidden, false);
+    assert.deepEqual(picker.querySelectorAll("option").slice(1).map(option => option.textContent), ["合成 1", "合成 2"]);
+    scroll.scrollTop = 340; scroll.scrollLeft = 23;
+    scroll.querySelector(".time-grid-hour").getBoundingClientRect = () => ({right: 54});
+    columns[1].getBoundingClientRect = () => ({left: 181});
+    picker.value = "2"; picker.onchange();
+    assert.equal(scroll.scrollLeft, 150, "use the space to the right of the frozen hour");
+    assert.equal(scroll.scrollTop, 340);
+    assert.equal(picker.value, "", "allow jumping to the same column after panning away");
+    assert.equal(columns[1].classList.contains("is-target"), true);
+    assert.equal(row().querySelectorAll(".time-grid-visit").length, 2, "jumping to a column must not filter the schedule");
+    assert.ok(kept.every(card => entries.contains(card)));
+    board.showMeetings([meeting]);
+    assert.equal(board.querySelectorAll(".time-grid-staff")[1].classList.contains("is-target"), true);
     board.querySelector(".day-staff").querySelectorAll("button").find(node => node.textContent === "合成 2").onclick();
+    assert.equal(picker.hidden, true);
+    assert.equal(picker.onchange, null);
     assert.match(content(entries), /合成患者9[\s\S]*合成患者2/);
     assert.equal(row().querySelectorAll(".time-grid-visit").length, 1, "only the chosen person's column is drawn");
     // The visits could not be read: the meetings that were read are still listed.
@@ -535,6 +554,10 @@ function checkDayMeetings() {
     failed.showMeetings([meeting]);
     assert.match(content(failed), /読み込めませんでした[\s\S]*合成患者9/);
     assert.match(content(run("timeGrid")("2026-06-16", [], [], [], null)), /訪問と職員の予定はありません/);
+    home.staff[1].name = home.staff[0].name;
+    const sameNames = run("timeGrid")("2026-06-16", [], [], [], [meeting]);
+    assert.deepEqual(sameNames.querySelectorAll(".time-grid-staff").map(th => th.textContent),
+      ["合成 1（職員ID 1）", "合成 1（職員ID 2）"], "disambiguate attendees exactly once");
   } finally {Object.assign(home, before);}
 }
 

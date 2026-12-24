@@ -1103,7 +1103,7 @@ function gridCardButton(card, label, name) {
       if (!target?.isConnected) return;
       target.closest(".day-grid").revealField();
       target.focus({preventScroll: true});
-      target.scrollIntoView({block: "center", inline: "nearest"});
+      revealTimeCell(target, "center");
       back.remove();
     };
     card.querySelector(".visit-top").append(back);
@@ -1120,6 +1120,14 @@ function gridVisitTime(item) {
   const end = start + item.planned_minutes;
   return item.start_time + "〜" + (end >= 1440 ? "翌 " : "") + slotClock(end % 1440);
 }
+// Native tab navigation can leave a sliver of the button visible behind a frozen row or column.
+function revealTimeCell(button, block = "nearest") {
+  const scroll = button.closest(".time-grid-scroll");
+  const corner = scroll.querySelector(".time-grid-hour");
+  scroll.style.scrollPadding = `${corner.offsetHeight}px 0 0 ${corner.offsetWidth}px`;
+  if (button.offsetHeight + 8 > scroll.clientHeight - corner.offsetHeight) block = "start";
+  button.scrollIntoView({block, inline: "nearest"});
+}
 // Preserve the actual start time within each half-hour row, including early and late appointments.
 // A meeting takes the time of everyone attending, so it appears once in each attendee's column. Null meetings are unread.
 function timeGrid(date, visits, rounds, events, meetings = [], cards = new Map(), scheduleReady = true) {
@@ -1130,21 +1138,30 @@ function timeGrid(date, visits, rounds, events, meetings = [], cards = new Map()
     ...rounds.map(r => ({...r, gridKey: "round:" + r.round_id, card: cards.get(r),
       label: `巡回 ${roundPlace(r)}（${VISIT_STATUS[r.status] || acquisitionLabel("not_fetched")}）`})),
     ...events.map(e => ({...e, gridKey: "event:" + e.event_id, card: cards.get(e), label: e.title})),
-    ...(meetings || []).flatMap(m => meetingStaffSlots(m).map(id => ({...m, staff_id: id,
+    // The meeting has multiple attendees. Resolve each name once, just as for a visit without a snapshot name.
+    ...(meetings || []).flatMap(m => meetingStaffSlots(m).map(id => ({...m, staff_id: id, staff_name: null,
       gridKey: "meeting:" + m.meeting_id + ":" + id,
-      staff_name: id && assignedName(id), label: [meetingKindName(m.kind), ledgerIdentity(m.patient_name, m.patient_id),
+      label: [meetingKindName(m.kind), ledgerIdentity(m.patient_name, m.patient_id),
         meetingTravelTotal(m)].filter(Boolean).join("　")})))];
   if (!entries.length) {
     const note = !scheduleReady ? "まだすべての予定を確認できていません。" :
       meetings ? "表示中の範囲には予定がありません。" : "表示中の範囲に訪問と職員の予定はありません。会議はまだ確認できていません。";
     return el("p", note, "hc-quiet");
   }
-  const staff = new Map(entries.map(item => [item.staff_id ?? "none", scheduledStaffName(item)]));
+  const staff = new Map();
+  for (const item of entries) {
+    const id = item.staff_id ?? "none";
+    if (!staff.has(id) || item.staff_name) staff.set(id, scheduledStaffName(item));
+  }
   const table = el("table", null, "time-grid"), head = el("thead"), body = el("tbody");
   const row = el("tr", null, null, el("th", "時刻", "time-grid-hour", {scope: "col"}));
-  for (const name of staff.values()) row.append(el("th", name, null, {scope: "col"}));
+  const columns = el("colgroup", null, null, el("col"));
+  for (const [id, name] of staff) {
+    columns.append(el("col"));
+    row.append(el("th", name, "time-grid-staff", {scope: "col", "data-staff": String(id)}));
+  }
   head.append(row);
-  table.append(el("caption", `${longDay(date)}の予定・開始時刻順`, "sr-only"), head, body);
+  table.append(el("caption", `${longDay(date)}の予定・開始時刻順`, "sr-only"), columns, head, body);
   const slots = new Map();
   for (let hour = 7; hour <= 19; hour++) {
     for (const half of ["00", "30"]) slots.set(`${String(hour).padStart(2, "0")}:${half}`, []);
@@ -1185,8 +1202,44 @@ function timeGrid(date, visits, rounds, events, meetings = [], cards = new Map()
     body.append(tr);
   }
   const scroll = el("div", null, "time-grid-scroll", {role: "region", tabIndex: 0, "aria-label": "職員別の時間表"}, table);
-  if (staff.size < 2) return scroll;
-  return el("div", null, null, el("p", `担当別に${staff.size}列あります。見切れるときは表を左右に動かせます。`, "hc-quiet"), scroll);
+  scroll.addEventListener("focusin", ({target}) => {
+    if (target.matches("button:focus-visible")) revealTimeCell(target);
+  });
+  return scroll;
+}
+
+// Moving within the table must not change the day filter, active operator or print selection.
+function timeGridPicker() {
+  const picker = el("select", null, "time-grid-picker", {hidden: true, "aria-label": "担当の列に移動"});
+  let marked = null;
+  const update = scroll => {
+    const headers = [...(scroll?.querySelectorAll(".time-grid-staff") || [])];
+    picker.hidden = headers.length < 2;
+    picker.replaceChildren();
+    picker.onchange = null;
+    if (picker.hidden) {marked = null; return;}
+    const ids = headers.map(th => th.getAttribute("data-staff"));
+    const cols = scroll.querySelectorAll("col");
+    const mark = id => {
+      marked = ids.includes(id) ? id : null;
+      headers.forEach((th, i) => {
+        th.classList.toggle("is-target", ids[i] === marked);
+        cols[i + 1].classList.toggle("is-target", ids[i] === marked);
+      });
+    };
+    mark(marked);
+    picker.append(new Option(`担当の列へ（${ids.length}列）`, ""),
+      ...headers.map((th, i) => new Option(th.textContent, ids[i])));
+    picker.onchange = () => {
+      const header = headers[ids.indexOf(picker.value)];
+      if (!header) return;
+      mark(picker.value);
+      // Keep the same time in view, including when a frozen header covers the destination.
+      scroll.scrollLeft += header.getBoundingClientRect().left - scroll.querySelector(".time-grid-hour").getBoundingClientRect().right;
+      picker.value = "";
+    };
+  };
+  return {picker, update};
 }
 
 // Two different records share the panel: a patient's meeting and a staff member's own time. Only one form is open at a time.
@@ -1225,7 +1278,14 @@ function dayTools(date) {
       show(panel.hidden);
       if (panel.hidden) return;
       open?.();
-      focusReadingStart(panel.querySelector(".time-grid-scroll") || panel, box);
+      const scroll = panel.querySelector(".time-grid-scroll");
+      focusReadingStart(scroll || panel, box);
+      // A tall table may hide its controls. Leave room for the frozen header and at least one entry.
+      if (scroll?.clientHeight) {
+        const area = scroller(), offset = postStart(area, contents);
+        const room = scroll.clientHeight - scroll.querySelector("thead").offsetHeight - 44;
+        if (offset < 0 && -offset <= Math.min(room, scroll.clientHeight / 2)) area.scrollTop += offset;
+      }
     };
     back.onclick = () => {
       const menu = box.closest(".board-options");
@@ -1247,7 +1307,8 @@ function dayTools(date) {
   const compact = el("input", null, "", {type: "checkbox"});
   const rows = el("div");
   const filter = el("label", null, "hc-check time-grid-filter", compact, el("span", "開始予定のない行を隠す"));
-  grid.append(filter, rows);
+  const columns = timeGridPicker();
+  grid.append(el("div", null, "time-grid-actions", filter, columns.picker), rows);
   const trim = () => {
     for (const row of rows.querySelectorAll(".time-grid-empty")) row.hidden = compact.checked;
   };
@@ -1260,13 +1321,16 @@ function dayTools(date) {
     filter.hidden = !rows.querySelector(".time-grid-empty");
     trim();
     const after = rows.querySelector(".time-grid-scroll");
+    columns.update(after);
     if (scroll && after) {
       after.scrollLeft = scroll.left; after.scrollTop = scroll.top;
       if (scroll.focused) after.focus({preventScroll: true});
       else if (scroll.key) {
         const same = [...after.querySelectorAll("button")].find(link => link.gridKey === scroll.key);
-        same?.focus({preventScroll: true});
-        same?.scrollIntoView({block: "nearest", inline: "nearest"});
+        if (same) {
+          same.focus({preventScroll: true});
+          revealTimeCell(same);
+        }
       }
     }
   };

@@ -2094,8 +2094,10 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .day-tools > .button::after { content: ""; width: 7px; height: 7px; border: solid currentColor; border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(45deg); }
 .day-tools > .button[aria-expanded="true"]::after { transform: translateY(2px) rotate(225deg); }
 .day-grid, .event-add { min-width: 0; }
+.time-grid-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin-bottom: 6px; }
 .time-grid-filter { display: inline-flex; align-items: center; min-height: 44px; gap: 6px; font-size: var(--fs-sm); cursor: pointer; }
 .time-grid-filter input { accent-color: var(--accent); }
+.time-grid-picker { flex: 1 1 10em; min-width: 0; width: 10em; max-width: 18em; min-height: 44px; font-size: var(--fs-sm); }
 .day-panel-content { min-width: 0; }
 .day-panel-return { display: flex; align-items: center; gap: 4px; min-height: 44px; margin: 4px 0 0 auto; }
 .day-panel-return .icon { transform: rotate(180deg); width: 16px; height: 16px; }
@@ -2108,6 +2110,12 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
     padding-inline: 3px; font-size: var(--fs-sm); text-wrap: balance;
   }
   .day-tools > .button:not(:first-child)::after { display: none; }
+}
+@container visit-day (width < 17rem) {
+  .day-filters .day-tools { grid-template-columns: minmax(0, 1fr); }
+  .day-tools > .button { grid-row: auto; justify-content: space-between; text-align: left; }
+  .day-tools > .button:not(:first-child)::after { display: block; }
+  .time-grid-filter span { text-wrap: balance; }
 }
 .day-staff .chip-filter { min-height: 44px; min-width: 44px; justify-content: center; overflow-wrap: anywhere; }
 .day-staff:empty, .day-filters:empty { display: none; }
@@ -2806,16 +2814,21 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
   button.board-mark { min-height: 44px; padding-inline: 10px; font-size: var(--fs-sm); }
 }
 
-.time-grid-scroll { max-height: min(32rem, 58dvh); overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg); }
+.time-grid-scroll {
+  container: time-grid / inline-size; max-height: min(32rem, 58dvh); overflow: auto;
+  border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg);
+}
 .time-grid { width: 100%; border-spacing: 0; font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
 .time-grid th, .time-grid td { padding: 5px 6px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); vertical-align: top; text-align: left; overflow-wrap: anywhere; }
 .time-grid th { background: var(--bg-soft); font-weight: 650; }
+.time-grid col.is-target { background: var(--bg-soft); }
+.time-grid th.is-target { color: var(--accent-ink); background: var(--accent-soft); box-shadow: inset 0 -3px var(--accent); }
 .time-grid thead th { position: sticky; top: 0; z-index: 2; }
 .time-grid th:not(.time-grid-hour) { min-width: 9.5rem; }
 .time-grid .time-grid-hour { position: sticky; left: 0; z-index: 1; width: 3.8rem; font-size: var(--fs-xs); font-weight: 550; white-space: nowrap; color: var(--ink-2); }
 .time-grid thead .time-grid-hour { z-index: 3; }
 .time-grid-visit, .time-grid-event { display: block; padding: 5px; margin-block: 2px; font-size: var(--fs-sm); overflow-wrap: anywhere; }
-.time-grid-visit { width: 100%; min-height: 44px; scroll-margin: 4rem; text-align: left; border: 1px solid var(--line); border-radius: 5px; color: var(--accent-ink); background: var(--accent-soft); }
+.time-grid-visit { width: 100%; min-height: 44px; scroll-margin: 4px; text-align: left; border: 1px solid var(--line); border-radius: 5px; color: var(--accent-ink); background: var(--accent-soft); }
 .time-grid-visit.visit-cancelled { color: var(--cancelled-ink); background: var(--cancelled-bg); }
 .time-grid-visit:hover { border-color: var(--accent); }
 .time-grid-event { color: var(--ink-2); background: var(--bg-soft); }
@@ -2824,12 +2837,20 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 .time-grid-state > span { white-space: nowrap; }
 .time-grid-state > span + span { font-weight: 650; }
 .time-grid-jump {
-  width: 100%; min-height: 44px; scroll-margin: 4rem;
+  width: 100%; min-height: 44px; scroll-margin: 4px;
   text-align: left; border-radius: 5px; border: 1px solid var(--line-strong);
 }
 .time-grid-jump::after { content: " ↓"; color: var(--accent-ink); font-weight: 650; }
 .time-grid-jump:hover { border-color: var(--accent); background: var(--bg-hover); }
 .time-grid-back { min-height: 44px; }
+/* Keep the frozen time and a whole staff column readable even with enlarged text. */
+@container time-grid (width < 13.5rem) {
+  .time-grid th:not(.time-grid-hour) { min-width: calc(100cqi - 2.55rem); }
+  .time-grid th, .time-grid td { padding-inline: 3px; }
+  .time-grid-visit, .time-grid-event { padding: 3px; line-height: 1.35; }
+  .time-grid-staff, .time-grid-state { line-height: 1.3; }
+  .time-grid-range { line-height: 1.25; }
+}
 .day-entries > :is(.round-card, .event-card):focus { outline: 3px solid var(--focus); outline-offset: -3px; }
 .visit-wrap { --move-button: max(68px, 3rem); display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
 .visit-wrap > .visit-card, .visit-move-toggle { grid-area: 1 / 1; }
