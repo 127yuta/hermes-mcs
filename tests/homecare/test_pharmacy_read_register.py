@@ -103,7 +103,7 @@ def test_a_reviewed_read_registers_like_a_manual_entry_and_creates_the_dispensin
     # 別の request_key で同じ読み取りは、もう使えない
     with pytest.raises(ValueError) as caught:
         write(desk, "prescription.create", {**body, "request_key": key()})
-    assert homecare_api.error_body(caught.value) == {"error": "scan_expired"}
+    assert homecare_api.error_body(caught.value) == {"error": "scan_expired", "request_key_unused": True}
 
 
 def test_the_same_code_cannot_be_registered_twice(desk):
@@ -175,7 +175,8 @@ def test_a_read_registration_needs_every_condition(desk, change):
     if isinstance(expected, str):
         with pytest.raises(ValueError) as caught:
             write(desk, "prescription.create", body)
-        assert homecare_api.error_body(caught.value) == {"error": expected}
+        # 何も保存していないと示すので、画面は入力の固定を解いて直せる
+        assert homecare_api.error_body(caught.value) == {"error": expected, "request_key_unused": True}
     else:
         with pytest.raises(expected):
             write(desk, "prescription.create", body)
