@@ -1,7 +1,7 @@
 """書面と渡された記録を照合し、出力前に確かめる箇所を返す（#719）。"""
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 
 import clinical_medication_text as medication
@@ -60,14 +60,21 @@ class Result:
 
 
 _SENTENCE = re.compile(r"[^。！？!?\r\n]+")
-_CHANGE = re.compile("前回|から|→|変更|増量|減量|中止")
+_DOSE_UNIT = r"ミリグラム|㎎|mg|mcg|μg|g|ml|%|錠|包|枚|カプセル"
+_AMOUNT_UNIT = rf"{_DOSE_UNIT}|回|日分|日間|日"
+_UNIT = re.compile(rf"\s*({_AMOUNT_UNIT})")
+_CHANGE = re.compile(rf"前回|→|変更|増量|減量|中止|\d(?:{_AMOUNT_UNIT})から")
+_RATIO = re.compile(r"\s*/")
+_REMAINDER = re.compile(r"残(?:薬|り)?(?:は|が|の|:)?$")
+_COUNT_FORM = re.compile(rf"[\d半一二三四五六七八九十](?:{medication.MED_FORMS})$")
 _ROLE = re.compile("変更|開始|中止|処方|訪問|次回")
 _DATE = re.compile(
     r"(?<![\d./])((?:(?:(?:明治|大正|昭和|平成|令和)(?:元|\d{1,3})|\d{4})年)?\d{1,2}月\d{1,2}日"
-    r"|(?:\d{4}/)?\d{1,2}/\d{1,2}(?![\d/])|\d{4}-\d{1,2}-\d{1,2}(?!\d))"
-    r"\s*(?:\(([月火水木金土日])(?:曜(?:日)?)?\)|([月火水木金土日])曜(?:日)?)?")
+    rf"|(?:\d{{4}}/)?\d{{1,2}}/\d{{1,2}}(?![\d/]|\s*(?:{_DOSE_UNIT}))"
+    r"|\d{4}-\d{1,2}-\d{1,2}(?!\d))"
+    r"\s*(?:\(([月火水木金土日])(?:曜(?:日)?)?\)|([月火水木金土日])曜(?:日)?)?", re.I)
 _WEEK = "月火水木金土日"
-_UNIT = re.compile(r"\s*(ミリグラム|㎎|mg|mcg|μg|g|ml|%|錠|包|枚|カプセル|回|日分|日間|日)")
+
 _NAME = re.compile(r"[一-龠々ァ-ヶーa-z][一-龠々ァ-ヶーa-z0-9]{0,38}?(?:"
                    + medication.MED_FORMS + r")(?=\d|は|を|が|、|$)")
 
@@ -94,41 +101,54 @@ def _amounts(value, offset, drugs, emit):
         if not match:
             continue
         unit = _unit(_fold(match[1]))
-        prefix = _fold(value[max(0, start - 8):start])[-2:]
+        prefix = _fold(value[max(0, start - 12):start])
+        if (_REMAINDER.search(prefix) or prefix.endswith("/") or
+                _RATIO.match(value, match.end())):
+            continue
         if unit == "日":
             if match[1] == "日" or prefix.endswith("月"):
                 continue
             field = "days"
         elif unit == "回":
-            if prefix != "1日":
+            if not prefix.endswith("1日"):
                 continue
             field = "per_day"
-        elif prefix in ("1回", "1日"):
-            field = "per_dose" if prefix == "1回" else "daily_dose"
+        elif prefix.endswith(("1回", "1回量", "1日", "1日量")):
+            field = "per_dose" if prefix.endswith(("1回", "1回量")) else "daily_dose"
         elif unit in ("錠", "包", "枚", "カプセル"):
             continue
         else:
             field = "strengths"
         expected = [v for drug in drugs for v in getattr(drug, field)]
-        if field == "strengths" and not expected:
-            expected = [s for drug in drugs if (s := medication.medication_surface(drug.name)["strength"])]
+        # 1回量を錠数から重量へ換算するには、ここで扱わない薬学的な判断が要る。
+        if field in ("per_dose", "daily_dose"):
+            expected = [v for v in expected if (q := _quantity(v)) and q[1] in (unit, "")]
         if expected and not any(_quantity(v) in ((number, unit), (number, "")) for v in expected):
             emit("amount", offset + start, offset + match.end(), "、".join(expected))
 
 
-def _medicines(raw, material, emit):
-    folded, starts, ends = fold_map(raw, casefold=True)
+def _drug_names(drugs):
     names = {}
-    for drug in material.drugs:
+    for drug in drugs:
         name = _fold(drug.name)
         strength = medication.medication_surface(name)["strength"]
         if strength:
             name = name.removesuffix(strength)
+            if not drug.strengths:
+                drug = replace(drug, strengths=(strength,))
         if name:
             names.setdefault(name, []).append(drug)
-    spans = [(m.start(), m.end()) for name in names for m in re.finditer(re.escape(name), folded)]
+    pattern = re.compile("|".join(map(re.escape, sorted(names, key=len, reverse=True)))) if names else None
+    return names, pattern
+
+
+def _medicines(raw, material, drug_index, emit):
+    folded, starts, ends = fold_map(raw, casefold=True)
+    names, pattern = drug_index
+    spans = [m.span() for m in pattern.finditer(folded)] if pattern else []
     spans.extend(m.span() for m in _NAME.finditer(folded)
-                 if not re.search(r"\d錠$", m[0]) and not medication.GENERIC_MEDICATION_FORM.fullmatch(m[0]))
+                 if m[0] != "粘着テープ" and not _COUNT_FORM.search(m[0])
+                 and not medication.GENERIC_MEDICATION_FORM.fullmatch(m[0]))
     if material.recognise:
         spans.extend(m.span() for m in medication.written_medication_mentions(folded)
                      if material.recognise(m[0]))
@@ -136,7 +156,7 @@ def _medicines(raw, material, emit):
     for start, end in sorted(set(spans), key=lambda pair: (pair[0], -pair[1])):
         if not mentions or mentions[-1][1] <= start:
             mentions.append((start, end))
-    change = _CHANGE.search(raw)
+    change = _CHANGE.search(folded)
     for index, (start, end) in enumerate(mentions):
         drugs = [d for d in names.get(folded[start:end], ()) if change or not d.previous]
         if not drugs:
@@ -195,6 +215,7 @@ def compare(texts, material):
     issues = []
     unread = 0
     limited = False
+    index = _drug_names(material.drugs)
     for text in texts:
         if len(text.value) > MAX_SOURCE_CHARS:
             raise ValueError("invalid_fields")
@@ -214,6 +235,6 @@ def compare(texts, material):
                 unread += _dates(sentence[0], material, report)
             if "drug" in text.kinds or "amount" in text.kinds:
                 limited |= material.recognise is None
-                _medicines(sentence[0], material, report)
-    notices = ("薬の名前は一部だけ照合しています。",) if limited else ()
+                _medicines(sentence[0], material, index, report)
+    notices = ("医薬品マスターが使えないため、文中の薬の名前は一部だけ照合しています。",) if limited else ()
     return Result(tuple(issues), unread, notices)
