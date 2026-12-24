@@ -130,6 +130,10 @@ class ChatRecordsTest(unittest.TestCase):
                     (29, "母の体温36.5℃は未確認です。本人は2026-09-19測定で体温36.5℃。", {"bt": 36.5}),
                     (30, "本人の体温36.5℃は未確認です。家族の体温36.5℃。", {"bt": 36.5}),
                     (31, "家族の2026-09-19測定で体温36.5℃。家族の体温36.5℃は未確認です。", {"bt": 36.5}),
+                    (32, "本人の体温36.5℃。妻の体温36.5℃は未確認です。先ほどの本人の体温も未確認です。", {"bt": 36.5}),
+                    (33, "本人の2026-09-19測定で体温36.5℃。妻の体温36.5℃。連絡の基準値は訂正します。", {"bt": 36.5}),
+                    (34, "合成試験さんは2026-09-19測定で体温36.5℃。妻の体温36.5℃。", {"bt": 36.5}),
+                    (35, "合成別人さんは2026-09-19測定で体温36.5℃。妻の体温36.5℃。", {"bt": 36.5}),
                 ):
                     _seed(store, mid, body, extract_validation.validate({"vitals": readings}, body))
             snapshot = ledger.publish_snapshot(str(path), str(root / "snapshots"))
@@ -273,7 +277,7 @@ class ChatRecordsTest(unittest.TestCase):
                                      [["70"], ["１２０", "７０"]])
 
     def test_a_shared_number_links_to_the_patient_in_either_order(self):
-        for mid in (28, 29):
+        for mid in (28, 29, 33, 34):
             with self.subTest(mid=mid):
                 message = self.message(mid)
                 body = message["body_text"]
@@ -281,10 +285,11 @@ class ChatRecordsTest(unittest.TestCase):
                 self.assertEqual(lead["key"], "headline")
                 item, = lead["items"]
                 self.assertEqual(_quotes(item, body), ["36.5"])
-                self.assertEqual(item["spans"][0][0], body.index("36.5", body.index("本人")))
+                owner = "合成試験" if mid == 34 else "本人"
+                self.assertEqual(item["spans"][0][0], body.index("36.5", body.index(owner)))
 
     def test_ambiguous_or_retracted_readings_supply_no_link_or_headline(self):
-        for mid in (15, 16, 23, 25, 26, 30, 31):
+        for mid in (15, 16, 23, 25, 26, 30, 31, 32, 35):
             with self.subTest(mid=mid):
                 message = self.message(mid)
                 self.assertNotIn("headline", [z["key"] for z in message["summary_zones"]])

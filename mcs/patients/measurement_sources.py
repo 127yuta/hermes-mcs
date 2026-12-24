@@ -46,8 +46,10 @@ def _bounded_text(value, limit):
     return size if size <= limit else None
 
 
-_UNCERTAIN = re.compile(r"(?:では|じゃ|で)?(?:ない|ありません)|認めず|未確認|不明|未確定|未定|疑い|かもしれ|可能性|未実施|未測定|"
-                        r"(?:採血|測定|検査)(?:は|が|を)?(?:していない|していません|されていない|せず|しない|なし|ありません)|[?？]")
+_MEASUREMENT_DOUBT = (
+    r"未確認|不明|未確定|未定|疑い|かもしれ|可能性|未実施|未測定|"
+    r"(?:採血|測定|検査)(?:は|が|を)?(?:していない|していません|されていない|せず|しない|なし|ありません)|[?？]")
+_UNCERTAIN = re.compile(rf"(?:では|じゃ|で)?(?:ない|ありません)|認めず|{_MEASUREMENT_DOUBT}")
 _SENTENCE_ENDS = "。！？!?;；\n"
 _SENTENCE = re.compile(f"[{_SENTENCE_ENDS}]")
 DATED_MEASUREMENT = re.compile(
@@ -106,12 +108,19 @@ _CORRECTION = re.compile(
     r"[^。！？!?;；\n]{0,60}(?:違(?:う|います|いました|った)|異な(?:る|ります|りました|った)|"
     r"誤っ(?:た|て(?:いました|いた|います|いる)))|"
     r"(?:実際(?:には|は)?|事実(?:は|としては)?)\s*(?:違(?:う|います|いました|った)|異な(?:る|ります|りました|った))")
-_MEASUREMENT_REFERENCE = re.compile(r"検査値|測定値|数値|値|結果")
+# A reference to the reading can stand alone. The 値 in a notification
+# threshold (連絡の基準値) is part of a different noun.
+_MEASUREMENT_REFERENCE = re.compile(r"(?:検査|測定|実測)(?:値|結果)|数値|(?<![一-龥])(?:値|結果)")
+_LIMIT_AFTER_LABEL = re.compile(
+    r"(?:数|度|値)?\s*+(?:の\s*+)?(?:(?:連絡|報告|受診|通知)の?)?(?:基準値?|閾値|しきい値|目標値)")
 _OTHER_MEASUREMENT = re.compile(rf"(?:{FAMILY_PERSON}|{OTHER_PERSON})の(?:数値|値|結果|記録|測定|検査|採血)")
 _ADJACENT_UNCERTAIN = re.compile(
-    r"未確認|不明|未確定|未定|疑い|かもしれ|可能性|確認(?:中|が必要|します|する)|"
-    r"(?:です|ません|ない|でしょう)か(?:$|[、,。！？!?;；\n])|[?？]"
+    rf"{_MEASUREMENT_DOUBT}|確認(?:中|が必要|します|する)|"
+    r"(?:です|ません|ない|でしょう)か(?:$|[、,。！？!?;；\n])"
 )
+# A pause before the predicate (本人の体温は、まだ未確認) keeps its subject.
+_READING_CLAUSE_BREAK = re.compile(
+    rf"[、，,](?!\s*+(?:まだ|やはり)?(?:{_ADJACENT_UNCERTAIN.pattern}|{_CORRECTION.pattern}|{_VALUE_CORRECTION.pattern}))")
 _FUTURE_FOLLOWUP = re.compile(
     rf"\s*(?:(?:明日|次回)(?:も|に)?\s*(?P<before>{_FOLLOWUP_ITEM})(?:を|の値を)"
     rf"|(?P<after>{_FOLLOWUP_ITEM})(?:を|の値を)(?:明日|次回)(?:も|に)?)"
@@ -295,11 +304,11 @@ def measurement_retracted(body, span, *, target, unit=None):
     return _adjacent_measurement_retraction(body, span, target=target, unit=unit)
 
 
-def _measurement_owner(clause, start, end):
+def _measurement_owner(clause, start, end, *, patient_name=None):
     """A date between the owner and the vital can carry the only explicit subject."""
-    subject, _ = source_axes(clause, start, end, default="unknown")
+    subject, _ = source_axes(clause, start, end, default="unknown", patient_name=patient_name)
     if subject == "unknown" and (marker := DATED_MEASUREMENT.search(clause, 0, start)):
-        subject, _ = source_axes(clause, *marker.span(1), default="unknown")
+        subject, _ = source_axes(clause, *marker.span(1), default="unknown", patient_name=patient_name)
     return subject
 
 
@@ -311,7 +320,28 @@ def _may_correct_patient(clause, pattern):
     if (len(matches) == 1 and re.match(r"\s*別の日の", clause)
             and not re.search(r"ではなく|ではない|ではありません|この(?:数値|値|結果)|同じ|本人|患者|利用者", clause)):
         return False
-    return any(_measurement_owner(clause, *match.span()) not in ("family", "other") for match in matches)
+    return any(not _LIMIT_AFTER_LABEL.match(clause, match.end())
+               and _measurement_owner(clause, *match.span()) not in ("family", "other") for match in matches)
+
+
+def _questions_reading(text):
+    return bool(_correction_candidate(text, measurement_context=True) or _REPLACEMENT_START.search(text)
+                or _ADJACENT_UNCERTAIN.search(text))
+
+
+def _questions_target(sentence, target_label, *, allow_reference=False):
+    """Keep a correction or doubt with its own subject and measurement, even across a family reading."""
+    for clause in _READING_CLAUSE_BREAK.split(sentence):
+        if not _questions_reading(clause):
+            continue
+        if _may_correct_patient(clause, target_label):
+            return True
+        # 「本人の値」 can refer back to the patient, but 「本人の脈拍の値」
+        # must never withdraw an earlier temperature.
+        if (allow_reference and not any(rx.search(clause) for rx in clinical_values._VITAL_LABELS.values())
+                and _may_correct_patient(clause, _MEASUREMENT_REFERENCE)):
+            return True
+    return False
 
 
 def _adjacent_measurement_retraction(body, span, *, target=None, unit=None):
@@ -349,12 +379,8 @@ def _adjacent_measurement_retraction(body, span, *, target=None, unit=None):
     if _replacement_for(sentence, _REPLACEMENT_START.match(sentence), target_label, unit, target=target,
                         before=body[max(0, boundary.start() - 192):boundary.start()]):
         return True
-    if target_label:
-        for clause in re.split(r"[、,]", sentence):
-            corrected = _correction_candidate(clause, measurement_context=True)
-            candidate = corrected or _REPLACEMENT_START.search(clause) or _ADJACENT_UNCERTAIN.search(clause)
-            if candidate and _may_correct_patient(clause, target_label):
-                return True
+    if target_label and _questions_target(sentence, target_label):
+        return True
     named_vital = re.match(rf"(?:その|先ほどの|上記の|直前の)?({label}(?:と{label})*)"
                            r"(?:の(?:測定値|数値|値|結果))?(?:は|が)", following, re.I)
     named = named_vital
@@ -384,8 +410,7 @@ def _adjacent_measurement_retraction(body, span, *, target=None, unit=None):
     if (distinct and re.fullmatch(r"(?:正しい(?:です|でした|ですが)|誤りでは(?:ない|ありません)(?:が)?|"
                                   r"間違って(?:いない|いません)(?:が)?)", first[reference.end():].strip())):
         sentence = first
-    return bool(_correction_candidate(sentence, measurement_context=True) or _REPLACEMENT_START.search(sentence)
-                or _ADJACENT_UNCERTAIN.search(sentence))
+    return _questions_reading(sentence)
 
 
 def _source_record(message, ref, kind, key, value, unit, evidence, span, *, name=None,
@@ -477,7 +502,7 @@ _NON_VITAL_UNIT = re.compile(clinical_values._OTHER_UNIT, re.I)
 _GLUCOSE_UNIT = re.compile(r"[ \t]*mg/dL(?![a-z])", re.I)
 
 
-def _patient_readings(body, key, readings):
+def _patient_readings(body, key, readings, *, patient_name):
     """Separate identical readings only when the people are explicit in their own statements."""
     owners = []
     last = 0
@@ -486,7 +511,7 @@ def _patient_readings(body, key, readings):
         clause = body[last:match.end()]
         start = match.start() - last
         left = assertion_start(clause, start)
-        owners.append(_measurement_owner(clause[left:], start - left, len(clause) - left))
+        owners.append(_measurement_owner(clause[left:], start - left, len(clause) - left, patient_name=patient_name))
         last = match.end()
     if not any(owner in ("family", "other") for owner in owners):
         return readings
@@ -496,16 +521,13 @@ def _patient_readings(body, key, readings):
     # A relative's reading can separate a patient correction from the
     # number, beyond the normal adjacent-sentence check.
     label = clinical_values._VITAL_LABELS[clinical_values._VITAL_CLASS[key]]
-    for sentence in _SENTENCE.split(body[patient[1]:]):
-        if not _correction_candidate(sentence, measurement_context=True):
-            continue
-        named = any(pattern.search(sentence) for pattern in clinical_values._VITAL_LABELS.values())
-        if _may_correct_patient(sentence, label if named else _MEASUREMENT_REFERENCE):
+    for sentence in re.split(rf"(?<=[{_SENTENCE_ENDS}])", body[patient[1]:]):
+        if not _clearly_separate_followup(sentence, label) and _questions_target(sentence, label, allow_reference=True):
             return []
     return [patient]
 
 
-def _readings(folded, key, matches):
+def _readings(folded, key, matches, *, patient_name=None):
     """Resolve repeated values by owner before applying uncertainty to the patient's reading."""
     readings = []
     for match in matches:
@@ -521,7 +543,7 @@ def _readings(folded, key, matches):
             continue
         readings.append((match, end))
     if len(readings) > 1:
-        readings = _patient_readings(folded, key, readings)
+        readings = _patient_readings(folded, key, readings, patient_name=patient_name)
     return [match for match, _ in readings], any(uncertain_vital_tail(folded, end) for _, end in readings)
 
 
@@ -548,17 +570,18 @@ def _vital_source_span(folded, key, matches):
     return found
 
 
-def unretracted_vitals(body, values, *, source_spans=None):
+def unretracted_vitals(body, values, *, patient_name=None, source_spans=None):
     """Keep validated readings, optionally locating them during the same correction check."""
     if not values or not isinstance(body, str):
         return values
     folded = clinical_values.fold_width(body)
+    patient_name = clinical_values.fold_width(patient_name)
     kept = dict(values)
     for key, value in values.items():
         if key not in clinical_values._VITAL_CLASS or type(value) not in (int, float):
             continue
         candidates = _vital_matches(folded, key, value)
-        matches, uncertain = _readings(folded, key, candidates)
+        matches, uncertain = _readings(folded, key, candidates, patient_name=patient_name)
         if uncertain or candidates and not matches:
             kept.pop(key)
             continue
@@ -573,26 +596,27 @@ def unretracted_vitals(body, values, *, source_spans=None):
     return kept
 
 
-def _vitals(message, doc, ref, verified):
+def _vitals(message, doc, ref, verified, *, patient_name=None):
     raw = doc.get("vitals", {})
     if not isinstance(raw, dict):
         return [], 1
     body = message["body_text"] or ""
     # The person and the label are read on the width-folded body, as validation reads them; quotes are the original's.
     folded = clinical_values.fold_width(body)
+    patient_name = clinical_values.fold_width(patient_name)
     out, invalid = [], 0
     for key, value in raw.items():
         if key not in clinical_values._VITAL_CLASS or type(value) not in (int, float):
             invalid += 1
             continue
-        matches, uncertain = _readings(folded, key, _vital_matches(folded, key, value))
+        matches, uncertain = _readings(folded, key, _vital_matches(folded, key, value), patient_name=patient_name)
         match = matches[0] if len(matches) == 1 else None
         if match:
             left = max((m.end() for m in _SENTENCE.finditer(body, 0, match.start())), default=0)
             right = _SENTENCE.search(body, match.end())
             span = (left, right.end() if right else len(body))
             quote = body[slice(*span)]
-            subject, period = source_axes(folded, *match.span())
+            subject, period = source_axes(folded, *match.span(), patient_name=patient_name)
             date_value = clinical_dates.measurement_day(quote)
             measured = date_value[1].isoformat() if date_value and date_value[0] == "ymd" else None
             unit = _vital_unit(body, folded, match, key)
@@ -965,7 +989,7 @@ def _collect_measurements(db, project_id, msgs, arts, refs, *, cfg=None, truncat
         if not verified:
             counts["analysis_attention"] += 1
         labs, bad_labs = _labs(message, doc, ref, patient["patient_name"], verified)
-        vitals, bad_vitals = _vitals(message, doc, ref, verified)
+        vitals, bad_vitals = _vitals(message, doc, ref, verified, patient_name=patient["patient_name"])
         produced = labs + vitals
         room = _MAX_RECORDS - len(records)
         records.extend(produced[:room])

@@ -9,6 +9,7 @@ import pytest
 import clinical_values
 import extract_llm
 import inference_dependency_loss
+import measurement_reader
 import rollup
 from extract_testkit import _message
 from common_testkit import ledger_fixture
@@ -108,6 +109,8 @@ def test_rollup_latest_vitals_keeps_bare_p_pulse(complete_store):
     ("血圧120/72mmHg。妻の血圧120/72mmHgは未確認です。", {"sbp": 120, "dbp": 72}, True),
     ("体温36.5℃は未確認です。家族の体温36.5℃。", {"bt": 36.5}, False),
     ("体温36.5℃。家族の体温36.5℃。先ほどの本人の値は誤りです。", {"bt": 36.5}, False),
+    ("体温36.5℃。妻の体温36.5℃は未確認です。先ほどの本人の体温も未確認です。", {"bt": 36.5}, False),
+    ("体温36.5℃。妻の体温36.5℃。食事は全量摂取。連絡の基準値は訂正します。", {"bt": 36.5}, True),
     ("体温38℃。訂正、体温38℃以上なら連絡してください。", {"bt": 38}, True),
     ("体温38℃。訂正、体温は37℃以上なら連絡してください。", {"bt": 38}, True),
     ("P72。訂正、P72以上なら連絡。", {"hr": 72}, True),
@@ -128,6 +131,27 @@ def test_rollup_binds_only_a_unique_patient_reading_to_its_date(complete_store, 
         assert out["measurement_reports"]["items"][0]["measured_on"] == "2026-09-19"
     else:
         assert key not in out.get("latest_vitals", {})
+
+
+@pytest.mark.parametrize(("registered", "expected"), [
+    ("合成 例甲", True), ("合成例乙", False), (None, False),
+])
+def test_rollup_and_history_share_the_registered_owner_without_returning_the_name(complete_store, registered, expected):
+    with complete_store.db as db:
+        db.execute("UPDATE patients SET patient_name=? WHERE project_id=1", (registered,))
+    body = "合成例甲さんは2026-09-19測定で体温36.5℃。妻の体温36.5℃。"
+    _save_bound(complete_store, 1, body, {"bt": 36.5})
+    out = rollup.build_rollup(db, 1, cfg={})
+    history = measurement_reader.read_measurements(db, 1, cfg={})
+    record, = history["records"]
+    assert "patient_name" not in record and "合成" not in json.dumps(history, ensure_ascii=False)
+    if expected:
+        assert out["latest_vitals"]["bt"] == record["value"] == 36.5
+        assert out["measurement_reports"]["items"][0]["measured_on"] == record["measured_on"] == "2026-09-19"
+        assert record["verification"] == "quote_supported" and record["state"] == "observed"
+    else:
+        assert "bt" not in out.get("latest_vitals", {})
+        assert record["value"] is None and record["verification"] == "unverified"
 
 
 @pytest.mark.parametrize("body,vitals", [

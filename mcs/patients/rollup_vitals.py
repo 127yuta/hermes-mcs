@@ -40,7 +40,7 @@ def _dated_vitals(m, values, patient_name):
 
     body = m["body_text"]
     source_spans = {}
-    values = unretracted_vitals(body, values, source_spans=source_spans)
+    values = unretracted_vitals(body, values, patient_name=patient_name, source_spans=source_spans)
     if not isinstance(body, str) or not values:
         return {}, None
     spans = []

@@ -838,13 +838,14 @@ def axis_version_for_extraction(extract_version):
 
 
 def source_axes(body, start, end, *, default="patient", axis_version=11, medication=False, label=None,
-                provider_fields=False):
+                provider_fields=False, patient_name=None):
     """Return independent reported person and period axes for a grounded assertion.
 
     ``label`` is the span of the item's whole label when the located target is a part of it.
     ``provider_fields`` leaves a provider assignment or signature field (担当看護師：…) out of the owners."""
-    subject, period = _source_scope_axes(body, start, end, default=default, axis_version=axis_version,
-                                         medication=medication, label=label, provider_fields=provider_fields)
+    subject, period = _source_scope_axes(body, start, end, patient_name=patient_name, default=default,
+                                         axis_version=axis_version, medication=medication, label=label,
+                                         provider_fields=provider_fields)
     if period in ("conditional", "unknown"):
         return subject, period
     left = assertion_start(body, start)

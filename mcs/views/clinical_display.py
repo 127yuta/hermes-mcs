@@ -71,7 +71,7 @@ def scoped_vitals(values, context, *, source_spans=None):
                   if item_scope({}, context, str(value)) == "patient"}
     if values:
         from measurement_sources import unretracted_vitals
-        values = unretracted_vitals(body, values, source_spans=source_spans)
+        values = unretracted_vitals(body, values, patient_name=name, source_spans=source_spans)
     return values
 
 
