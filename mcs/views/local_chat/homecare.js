@@ -3411,8 +3411,7 @@ async function showPatientsScreen(options = {}) {
     if (options.item) shell.heading("通知の投稿を確認しています…");
     else if (options.project != null) shell.heading("患者を確認しています…", "", [], [], `MCS ID ${options.project}`);
     else shell.heading("患者を選んでください");
-    sectionReads.context.cancel(); clearTimeline();
-    $("patient-context").replaceChildren(); $("panel-view").replaceChildren();
+    clearTimeline(); $("panel-view").replaceChildren();
     $("timeline-status").textContent = "患者を選ぶと投稿を表示します。";
     $("panel-view").hidden = !state.panel; $("timeline").hidden = false; $("timeline-status").hidden = false;
     if (options.invalidTarget) return patientUnavailable("リンクを確認してください", "患者または投稿の指定を読み取れません。一覧から選び直してください。");
@@ -3488,6 +3487,9 @@ function setScreen(key, options = {}) {
   ++state.patientRequest; ++hc.linkRequest; hcScreen();
   livePatientSearch.cancel(); stopPatientListRead(); stopPatientReads();
   state.project = null; closeDetail();
+  // A notification may show the MCS reader before its patient has been verified.
+  sectionReads.context.cancel(); $("patient-context").replaceChildren();
+  if (state.sideProject != null) loadSideStatus();
   scroller().scrollTop = 0;
   const view = key === "patients" ? hc.patientView : "";
   shell.setMode(key, view);
@@ -3535,6 +3537,8 @@ function setScreen(key, options = {}) {
       shell.loadDirectory = load;
     } else listed = load();
   }
+  // The MCS reader and the chat deck replace the panel directly, without mounting an hcMain page.
+  if (view === "mcs" || key === "chats") hc.page = null;
   const shown = definition.show({...options, project});
   // Move out of the closing menu once navigation is allowed. A late read must not steal focus.
   if (options.focusHeading) $("patient-name").focus({preventScroll: true});

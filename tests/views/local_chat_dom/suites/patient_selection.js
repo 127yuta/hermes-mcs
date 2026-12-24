@@ -759,10 +759,49 @@ async function checkInfoRoomFirstPage() {
   } finally {Object.assign(sandbox, previous);}
 }
 
+async function checkPreviousPatientPanels() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const previous = {api: sandbox.api, location: sandbox.location};
+  const context = byId("patient-context"), rail = byId("side-status");
+  const cleared = () => {
+    assert.equal(run("state.sideProject"), null);
+    assert.equal(context.children.length, 0);
+    assert.equal(rail.children.length, 0);
+  };
+  let rejectItem;
+  try {
+    sandbox.api = async kind => {
+      if (kind === "patients") return {items: [{project_id: 11, heading: "合成 十一", message_count: 1}]};
+      if (kind === "context") return {sections: [{label: "病名", items: [{subject: "patient", text: "合成疾患A"}]}],
+        side: {signals: {items: [{text: "合成シグナルA"}]}, replies: {items: []}}};
+      if (kind === "item") return new Promise((resolve, reject) => {rejectItem = reject;});
+      return {project_id: 11, items: []};
+    };
+    await run("openMcs(11)");
+    await new Promise(setImmediate);
+    assert.match(content(context), /合成疾患A/);
+    assert.match(content(rail), /合成シグナルA/);
+    await run('setScreen("collab")');
+    assert.equal(run("hc.mode"), "collab");
+    assert.ok(run("hc.page?.isConnected"));
+    cleared();
+    sandbox.location = {hash: "#item=" + "a".repeat(32)};
+    const opening = run("restoreScreenFromHash()");
+    assert.equal(run("hc.page"), null, "the MCS reader has released the previous contact page");
+    assert.match(content(byId("timeline-status")), /照合しています/);
+    cleared();
+    rejectItem(new Error("合成の通知取得失敗"));
+    await opening;
+    assert.match(content(byId("timeline-status")), /合成の通知取得失敗/);
+    cleared();
+  } finally {Object.assign(sandbox, previous);}
+}
+
 async function checkOpenMcsPatientSelection() {
   await checkIncrementalSearch();
   await checkPatientRoomShortcut();
   await checkInfoRoomFirstPage();
+  await checkPreviousPatientPanels();
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   const p11 = {project_id: 11, heading: "合成 十一", message_count: 1}, p22 = {project_id: 22, heading: "合成 二十二", message_count: 1}, p33 = {project_id: 33, heading: "合成 三十三", message_count: 1};
   const shortcut = ({patient, project, shortcut}) => {

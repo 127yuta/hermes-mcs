@@ -917,7 +917,6 @@ async function loadPatients(more = false, {project = null, selection = "single",
   const read = patientListRead = {controller, live, submitted: false};
   const request = ++state.patientRequest;
   const current = () => request === state.patientRequest && !controller?.signal.aborted && !closingSession;
-  if (!state.project) loadSideStatus();
   const params = {...state.patientPage};
   if (!params.filter) delete params.filter;
   if (!params.station) delete params.station;
