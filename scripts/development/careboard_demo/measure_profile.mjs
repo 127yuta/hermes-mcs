@@ -38,15 +38,20 @@ export function resumeInfo(root, now = Date.now()) {
   const file = join(root, marker);
   assert(lstatSync(file).isFile(), "expected a test profile marker");
   const info = JSON.parse(readFileSync(file, "utf8"));
-  assert(info.schema === 1 && Number.isInteger(info.port) && info.port > 1023 && info.port <= 65535);
+  assert([1, 2].includes(info.schema) && Number.isInteger(info.port) && info.port > 1023 && info.port <= 65535);
   assert(Number.isFinite(info.started) && calendarDay(now) - calendarDay(info.started) === 86400000,
     "requires the next calendar date in Asia/Tokyo");
   return info;
 }
 
 export function trialProfile(settings, server, prior) {
-  const fingerprint = digest(server.files);
-  if (prior) assert.equal(prior.fingerprint, fingerprint, "resume with the exact same site");
+  const {home, files} = server;
+  const fingerprint = digest({home, files});
+  if (prior) {
+    // The original measurement server supported only this project URL.
+    if (prior.schema === 1) assert.equal(home, "http://127.0.0.1:" + prior.port + "/hermes-mcs/", "resume with the exact same site");
+    assert.equal(prior.fingerprint, prior.schema === 1 ? digest(files) : fingerprint, "resume with the exact same site");
+  }
   const root = settings.root ?? mkdtempSync(join(tmpdir(), "careboard-"));
   if (settings.root && !prior) mkdirSync(root, {mode: 0o700});
   const chrome = join(root, "chrome");
@@ -55,7 +60,7 @@ export function trialProfile(settings, server, prior) {
     chrome,
     finish(started, browser) {
       if (settings.root && !prior) {
-        const info = {schema: 1, started, browser, port: Number(new URL(server.home).port), fingerprint};
+        const info = {schema: 2, started, browser, port: Number(new URL(home).port), fingerprint};
         writeFileSync(join(root, marker), JSON.stringify(info), {flag: "wx", mode: 0o600});
       }
     },

@@ -101,7 +101,7 @@ work="$temporary/v1.5.1"
 node "$temporary/smoke.mjs" "$work/site" --measure "$work/first.json" --keep-profile "$work/profile"
 ```
 
-翌日（日本時間）に、同じ作業ディレクトリで次のコマンドを実行します。計測中にChromeの版や配布物が変わった場合や、元のポートが使えない場合は中止します。CSSの変更は再訪のあとに試します。`HEAD` も調べる場合は、初日から `work` を `"$temporary/HEAD"` に替えて別に実行します。計測後は試験用プロファイルを削除してください。
+翌日（日本時間）に、同じ作業ディレクトリで次のコマンドを実行します。初日に `--base-path /` を指定したときは、翌日も同じ指定を加えてください。配信パス、Chromeの版、配布物が変わった場合や、元のポートが使えない場合は計測を中止します。CSSの変更は再訪のあとに試します。`HEAD` も調べる場合は、初日から `work` を `"$temporary/HEAD"` に替えて別に実行します。計測後は試験用プロファイルを削除してください。
 
 ```bash
 node "$temporary/smoke.mjs" "$work/site" --measure "$work/next.json" --next-day "$work/profile"
