@@ -295,6 +295,18 @@ def test_saving_the_visit_without_changing_its_day_is_not_a_changed_row(world):
     assert world.get(document)["changed"] == [["pharmacy.visit_day", visit["visit_id"]]]
 
 
+def test_a_visit_put_back_to_planned_stops_its_draft_from_being_confirmed(world):
+    visit, _record, document = drafted(world)
+    homecare_visits.update(world.db, REGISTRY, visit["visit_id"], {"status": "planned"},
+                           expected_version=homecare_visits.visit(world.db, visit["visit_id"])["version"],
+                           actor=world.pharmacist)
+    shown = world.get(document)
+    assert "evidence_corrected" in shown["problems"]
+    assert ["pharmacy.visit_day", visit["visit_id"]] in shown["changed"]
+    with pytest.raises(ValueError, match="evidence_corrected"):
+        world.confirm(shown)
+
+
 def test_a_document_without_a_visit_is_not_drafted(world):
     request = ContextRequest(world.pid, visit_report.KIND, 1, recipient=Recipient(world.physician, None, "physician"))
     with homecare_store.transaction(world.db):

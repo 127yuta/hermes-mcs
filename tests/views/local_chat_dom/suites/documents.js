@@ -1213,6 +1213,8 @@ async function checkVisitReportMakerDrawsAndSends() {
     assert.match(content(results), /ケアマネジャー　合成 居宅：既にあります[\s\S]*中身は変えていません[\s\S]*先頭の文　合成の先頭の文/);
     assert.equal(document.activeElement?.textContent, "作成の結果");
     assert.equal(make.hidden, true);
+    assert.equal(find(form, node => node.className === "visit-report-result-list"), null,
+      "the results, their editors and the set sit outside the making form");
     // A document opens inside its line, the other lines stay, and closing returns focus to the button.
     const paper = button(findAll(results, node => node.className === "visit-report-result")[1], "書面を開く");
     paper.onclick();
@@ -1224,6 +1226,20 @@ async function checkVisitReportMakerDrawsAndSends() {
     await settle();
     assert.equal(find(results, node => node.className?.startsWith("document-editor")), null);
     assert.equal(document.activeElement, paper);
+    // Recording a provision from the set under the results sends only the provision, never prepare again.
+    h.status = [setRow({status: "confirmed", version: 3, confirmed_version: 1, digest: "合成1", state: "unrecorded"})];
+    await find(box, node => node.className === "visit-report-set").refresh();
+    const sheet = find(box, node => node.className === "document-provision-sheet");
+    sheet.open = true;
+    await sheet.ontoggle();
+    await settle();
+    find(sheet, node => node.name === "method").value = "hand";
+    h.write = (op, body) => ({record: {document_id: body.id, confirmed_version: body.confirmed_version}});
+    const sent = h.posts.length;
+    await find(sheet, node => node.tagName === "form").onsubmit({preventDefault() {}});
+    await settle();
+    assert.deepEqual(h.posts.slice(sent).map(([op]) => op), ["document.provided"]);
+    assert.equal(h.posts.filter(([op]) => op === "pharmacy/visit-report.prepare").length, 1);
     button(box, "作成を終える").onclick();
     await settle();
     assert.deepEqual(h.opened, [16]);
@@ -1387,8 +1403,8 @@ async function checkVisitReportSetConfirmsInOrder() {
     let changes = 0;
     const box = await reportSet(() => changes++);
     const text = content(box);
-    assert.match(text, /主治医　合成 診療所下書き ・ 未確定 ・ 文書 16/);
-    assert.match(text, /ケアマネジャー　合成 居宅下書き ・ 未確定 ・ 文書 15/);
+    assert.match(text, /主治医　合成 診療所\s+下書き ・ 未確定 ・ 文書 16/);
+    assert.match(text, /ケアマネジャー　合成 居宅\s+下書き ・ 未確定 ・ 文書 15/);
     assert.match(text, /主治医　合成 診療所　旧い様式/);
     assert.doesNotMatch(text, /文書 99/, "another visit's report is not listed");
     h.write = (op, body) => {
@@ -1434,8 +1450,8 @@ async function checkVisitReportSetRecordsEachProvision() {
       setRow({document_id: 15, recipient_kind: "caremanager", recipient: "合成 居宅", organization_id: 6, status: "confirmed",
         version: 3, confirmed_version: 1, digest: "合成2", provided_on: "2026-06-11", state: "provided", message: ""})];
     const box = await reportSet();
-    assert.match(content(box), /主治医　合成 診療所出力した ・ 確定 第1版/);
-    assert.match(content(box), /ケアマネジャー　合成 居宅提供した（2026-06-11） ・ 確定 第1版/);
+    assert.match(content(box), /主治医　合成 診療所\s+出力した ・ 確定 第1版/);
+    assert.match(content(box), /ケアマネジャー　合成 居宅\s+提供した（2026-06-11） ・ 確定 第1版/);
     assert.ok(button(box, "確定した2件をまとめて印刷"));
     const sheet = find(box, node => node.className === "document-provision-sheet");
     sheet.open = true;

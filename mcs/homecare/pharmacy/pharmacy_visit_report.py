@@ -56,7 +56,8 @@ class ContentReader(EvidenceReader):
 
 
 def _visit_day(db, visit_id):
-    """訪問の日付・取り消したかどうか・訪問の種類・担当者。予定から実施済みへ変わっただけでは変わらない。
+    """訪問の日付・状態・訪問の種類・担当者。報告書は実施済みの訪問から作るので、状態が変わる（予定へ戻す・取り消す）と
+    下書きは作り直しになり、確定版は「元の記録が変わった」と出る。
 
     種類は報告書の対象かどうかに、担当者は見出しの薬剤師の名前に関わる。この読み手は訪問の変化を引き受ける
     （covers_visit）ので、集金の記録など書面に関わらない保存で訪問の版が進んでも、作り直しにならない。"""
@@ -64,8 +65,7 @@ def _visit_day(db, visit_id):
                      (visit_id,)).fetchone()
     if row is None:
         return None
-    return row["patient_id"], row["visit_date"], [row["visit_date"], row["status"] == "cancelled", row["kind"],
-                                                  row["staff_id"]]
+    return row["patient_id"], row["visit_date"], [row["visit_date"], row["status"], row["kind"], row["staff_id"]]
 
 
 # 書面に写す処方の行の列。服用期間（開始日・終了日）は書面に出さないので入れない。

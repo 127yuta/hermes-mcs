@@ -200,7 +200,7 @@ function visitReportForm(patientId, materials, {reread, done, kept = ""}) {
   const make = el("button", "下書きを作る", "button button-primary", {type: "submit"});
   const result = el("div", null, "visit-report-outcome");
   if (!blockers.length && recipients.length) form.append(make);
-  form.append(status, result);
+  form.append(status);
   const reset = guardForm(form, "報告書の作成");
   let busy = false;
   form.onsubmit = async event => {
@@ -251,8 +251,11 @@ function visitReportForm(patientId, materials, {reread, done, kept = ""}) {
     result.replaceChildren(shown.node);
     shown.heading.focus();
   };
-  form.focusEntry = () => (recipients[0]?.box || key).focus();
-  return form;
+  // The results, the editors they open and the set's own forms live beside this form, never inside it: a submit in
+  // them must not reach this form and send prepare again, and their input must not count as this form's.
+  const part = el("div", null, "visit-report-make", form, result);
+  part.focusEntry = () => (recipients[0]?.box || key).focus();
+  return part;
 }
 
 // The opener of the patient's 「書類」 and of a visit record's 「この訪問の文書」: pick the confirmed record (only that
@@ -433,7 +436,9 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
 
   function draw(rows, drafts) {
     const current = rows.filter(row => row.document_id);
-    status.textContent = current.length ? "" : "この訪問の新しい様式の報告書はまだありません。";
+    // Without a new-form report of this visit there is nothing to move on (the form switch may be off): say nothing.
+    box.hidden = !current.length;
+    status.textContent = "";
     list.replaceChildren(...rows.map(row => {
       if (!row.document_id) {
         return el("li", null, "visit-report-set-row", el("strong", `${visitReportSetName(row)}　旧い様式`),
