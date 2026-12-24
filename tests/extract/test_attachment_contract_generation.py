@@ -161,8 +161,9 @@ REVIEWED = {
     'inference_version': '21b8e06d1e92866062dea715a9936eb8a232e272d92fbf65b6c8d5b151160c85',
     'intervention_schedule': '264bb5b3c8832e45a0922900320127eee7a855a203f002285d6fa862d5cc14d6',
     'patient_context': '9b6db02d496ff470cb5132ded74221f55c12be7e5e60c2adca9defa800ab44a2',
-    # Generation 13: the generation-12 frame contract joined the retired ones. The frame is unchanged.
-    'patient_state_context': '32adb2f571fd87c95d3b3d8648527ecc0cb57779e221d7527350d1f612a991aa',
+    # Generation 13: display may check a frozen reference against its retained generation 12.
+    # The frame and the versions eligible for new work are unchanged.
+    'patient_state_context': '45eae4e50d6e924a949ad75efa68736fd0d15a8b27ee800449f2f9885d365dc7',
     'rules_message': 'c8e59533738aff8c53c2fa7df90d58e7809dfe8d53c061f706c3e9a595e1f600',
     'semantic_facts': '476d9f760cce58459285dfb636b4685171dfc660ac11039b69cd415dc2871160',
     'semantic_quantities': '3c0c5ad5979619e1290342ebbffd2c601cbbd70cd85e57eabcca3b6e71042110',

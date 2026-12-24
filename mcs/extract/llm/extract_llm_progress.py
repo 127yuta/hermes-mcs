@@ -110,14 +110,27 @@ def stored_provider_contract(meta):
     return False if "backend" in meta or "prompt" in meta else None
 
 
-def _load_frame(db, source, frame_id, *, check_references):
+def _load_frame(db, source, frame_id, *, check_references, published_v12=False):
     """Bind exactly the saved frame before comparing the extraction context."""
     frame = extraction_context.load(db, frame_id, source)
     if frame is None:
         return False
     source["_frame"] = frame
-    return not check_references or (_frame_references_current(db, source, frame)
-                                    and _medication_reference_current(db, source))
+    if not check_references:
+        return True
+    if not _frame_references_current(db, source, frame, published_v12=published_v12):
+        return False
+    if published_v12 and frame["refs"]:
+        # A source may have been withdrawn after publication. Check the original
+        # generation as well as the latest one, without following reference chains.
+        ids = {ref["message_id"] for ref in frame["refs"].values()}
+        flags = " OR ".join(f"({_qc_flagged_sql(version=v)}) IS NOT NULL OR "
+                            f"({_human_flagged_sql(version=v)}) IS NOT NULL" for v in (12, EXTRACT_VERSION))
+        if db.execute("SELECT 1 FROM messages m WHERE m.project_id=? AND m.message_id IN ("
+                      + ",".join("?" for _ in ids) + f") AND ({flags}) LIMIT 1",
+                      (source["project_id"], *ids)).fetchone():
+            return False
+    return _medication_reference_current(db, source)
 
 
 def _leaf_claims_valid(raw, meta, leaf_claims, binding):
@@ -181,7 +194,7 @@ def retained_scan_input_matches(db, pid, mid, row, content, meta):
             return False
         r["_provider_contract"] = provider
     if "context_snapshot" in meta:
-        if (not _load_frame(db, r, meta["context_snapshot"], check_references=True)
+        if (not _load_frame(db, r, meta["context_snapshot"], check_references=True, published_v12=version == 12)
                 or _frame_meta(r) != {key: meta.get(key) for key in _frame_meta(r)}):
             return False
         context = r["_frame"]["text"]

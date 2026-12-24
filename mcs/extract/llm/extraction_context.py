@@ -152,7 +152,7 @@ def _reports(row, version):
     return reports
 
 
-def reference_current(db, target, reference, *, version):
+def reference_current(db, target, reference, *, version, published_v12=False):
     """Check the frozen antecedent itself, without replacing it or walking reference chains."""
     reference = reference_item(reference)
     target = dict(target)
@@ -165,8 +165,12 @@ def reference_current(db, target, reference, *, version):
     occurrence = _source_occurrence_sql(db)
     if occurrence == 'NULL':
         return False
+    held = _held_sql(version)
+    if published_v12:
+        # A hold at publication or at upgrade invalidates the same frozen source.
+        held = f"({held} OR {_held_sql(12)})"
     row = db.execute(f"""SELECT m.*,a.artifact_id,a.kind,a.content,a.meta,a.model,
-        {_held_sql(version)} AS held,{occurrence} AS source_occurrence
+        {held} AS held,{occurrence} AS source_occurrence
         FROM messages m JOIN artifacts a ON a.message_id=m.message_id
           AND a.kind IN ({FACT_KINDS_SQL})
           {current_fact_pred()}
@@ -179,6 +183,10 @@ def reference_current(db, target, reference, *, version):
         return False
     # The identity was frozen at inference; changes to other posts or the 200-row
     # window do not invalidate this exact, still-current source.
+    # Never search older rows for a match. The newest row must itself reproduce
+    # the reference, whether it was already re-extracted or is still generation 12.
+    if published_v12 and row["kind"] == "extract_llm" and (loads_dict(row["meta"]) or {}).get("extract_version") == 12:
+        version = 12
     group = [report for report in _reports(row, version)
              if report["key"] == reference["key"] and report["drug_names"] == reference["drug_names"]]
     _, candidates = format_state(group)

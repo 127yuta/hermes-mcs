@@ -177,11 +177,11 @@ def _frame_refs(r):
     return (r.get("_frame") or {}).get("refs") if isinstance(r, dict) else None
 
 
-def _frame_references_current(db, row, frame):
+def _frame_references_current(db, row, frame, *, published_v12=False):
     """Check every frozen antecedent with the same predicate at prepare and commit."""
     return all(extraction_context.reference_current(db, row,
         {**reference, "token": token} if isinstance(reference, dict) else None,
-        version=EXTRACT_VERSION) for token, reference in frame["refs"].items())
+        version=EXTRACT_VERSION, published_v12=published_v12) for token, reference in frame["refs"].items())
 
 
 def _frame_medications(r):
