@@ -179,23 +179,42 @@ def _junit_cases(path):
             for case in root.iter("testcase")}
 
 
+def _same_plan(loaded):
+    return len({report["plan_digest"] for report in loaded.values()}) == 1
+
+
 def union_problems(loaded, total, required=()):
     """Problems that keep the reports of shards 1..total from proving one exact run.
 
-    Every shard must have collected the same tests, and the selections must add
-    up to that collection with each test selected exactly once."""
+    Every shard must have planned the same files for the same shards, every
+    planned file must be reported by the shards that own it, and those shards'
+    selections must add up to the file's tests with each test selected once."""
     if sorted(loaded) != list(range(1, total + 1)):
         return [f"reports for shards {sorted(set(range(1, total + 1)) - set(loaded))} are missing"]
-    first = loaded[1]
-    if any(r["total"] != first["total"] or r["total_digest"] != first["total_digest"]
-           for r in loaded.values()):
-        return ["shards collected different test sets"]
-    selected = sum(r["selected"] for r in loaded.values())
-    if selected != first["total"]:
-        return [f"shards selected {selected} of {first['total']} collected tests"]
-    if sum(int(r["selected_sum"], 16) for r in loaded.values()) % (1 << 256) != int(first["total_sum"], 16):
-        return ["shards did not select every collected test exactly once"]
-    if first["total"] == 0:
+    if not _same_plan(loaded):
+        return ["shards planned different test files"]
+    files = {}
+    for index, report in loaded.items():
+        for name, entry in report["files"].items():
+            files.setdefault(name, {})[index] = entry
+    planned = loaded[1]["files_total"]
+    if len(files) != planned:
+        return [f"shards reported {len(files)} of {planned} planned test files"]
+    problems = []
+    for name, entries in sorted(files.items()):
+        first = next(iter(entries.values()))
+        if any(set(entries) != {owner + 1 for owner in entry["owners"]} for entry in entries.values()):
+            problems.append(f"{name}: reported by shards {sorted(entries)} instead of its owners")
+        elif any((entry["total"], entry["total_sum"]) != (first["total"], first["total_sum"])
+                 for entry in entries.values()):
+            problems.append(f"{name}: its shards collected different tests")
+        elif (sum(entry["selected"] for entry in entries.values()) != first["total"]
+              or sum(int(entry["selected_sum"], 16) for entry in entries.values()) % (1 << 256)
+              != int(first["total_sum"], 16)):
+            problems.append(f"{name}: its shards did not select every collected test exactly once")
+    if problems:
+        return problems
+    if not any(report["selected"] for report in loaded.values()):
         return ["no tests were collected"]
     if required:
         evidence = [report.get("passed_explicit") for report in loaded.values()]
@@ -204,11 +223,6 @@ def union_problems(loaded, total, required=()):
         if sorted(node for ids in evidence for node in ids) != sorted(required):
             return [f"explicit tests must each pass exactly once: {', '.join(required)}"]
     return []
-
-
-def _empty(report, total):
-    """A shard with nothing to run: only valid when the lane has fewer files than shards."""
-    return report["selected"] == 0 and report["files_selected"] == 0 and report["files_total"] < total
 
 
 def _check(results, reports, xmls, indexes, total, required=()):
@@ -228,9 +242,11 @@ def _check(results, reports, xmls, indexes, total, required=()):
             problems.append(f"{name}: the report describes shard {report.get('index')}/{report.get('count')}")
             continue
         loaded[index] = report
-        empty = _empty(report, total)
+        # pytest exits 5 without tests: more shards than files, or only files
+        # whose module is skipped. union_problems still accounts for each file.
+        empty = report["selected"] == 0
         if results[name] == 5 and empty:
-            results[name] = 0   # no tests collected: more shards than files
+            results[name] = 0
         ran_all = report["ran"] == report["selected"]
         if not ran_all:
             problems.append(f"{name}: ran {report['ran']} of {report['selected']} selected tests")
@@ -250,14 +266,10 @@ def _check(results, reports, xmls, indexes, total, required=()):
         if len(indexes) == total:
             problems += union_problems(loaded, total, required)
         else:
-            # A slice sees only its own shards: they must agree on the collection,
+            # A slice sees only its own shards: they must agree on the plan,
             # and --verify-reports later proves the union of every slice.
-            first = loaded[indexes[0]]
-            if any(r["total"] != first["total"] or r["total_digest"] != first["total_digest"]
-                   or r["total_sum"] != first["total_sum"] for r in loaded.values()):
-                problems.append("shards collected different test sets")
-            elif first["total"] == 0:
-                problems.append("no tests were collected")
+            if not _same_plan(loaded):
+                problems.append("shards planned different test files")
     return problems, warnings, loaded
 
 
@@ -295,16 +307,21 @@ def verify_reports(directory, slices, per_slice, required=()):
             if report["ran"] != report["selected"]:
                 problems.append(f"{name}: ran {report['ran']} of {report['selected']} selected tests")
                 continue
-            if not (report["exitstatus"] == 0 or (report["exitstatus"] == 5 and _empty(report, total))):
+            if not (report["exitstatus"] == 0 or (report["exitstatus"] == 5 and report["selected"] == 0)):
                 problems.append(f"{name}: pytest exit status {report['exitstatus']}")
                 continue
-            int(report["selected_sum"], 16), int(report["total_sum"], 16)
-        except (KeyError, TypeError, ValueError):
+            if report["selected"] != sum(entry["selected"] for entry in report["files"].values()):
+                problems.append(f"{name}: the selected tests do not match its files")
+                continue
+        except (KeyError, TypeError, AttributeError):
             problems.append(f"{name}: the report lacks the fields of a shard report")
             continue
         loaded[index] = report
     if not problems:
-        problems = union_problems(loaded, total, required)
+        try:
+            problems = union_problems(loaded, total, required)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            problems = ["the reports lack the fields of shard reports"]
     return problems, loaded
 
 
@@ -321,12 +338,11 @@ def _verify_main(parser, args):
         print(f"incomplete run: {problem}", file=sys.stderr, flush=True)
     if problems:
         return 1
-    first = loaded[1]
     for node in required:
         print(f"required test passed: {node}", flush=True)
     print(f"{args.lane}: {slices} slices x {per_slice} shards = {total} shard reports;"
-          f" {first['total']} collected tests, each selected and run exactly once"
-          f" (collection sha256 {first['total_digest']})", flush=True)
+          f" {sum(report['selected'] for report in loaded.values())} tests in {loaded[1]['files_total']} files,"
+          f" each selected and run exactly once (plan sha256 {loaded[1]['plan_digest']})", flush=True)
     return 0
 
 
@@ -438,7 +454,7 @@ def main(argv=None):
     if loaded:
         report = next(iter(loaded.values()))
         if report["unit"] != "seconds":
-            print(f"durations: none usable in {durations.name}, balancing by test count", flush=True)
+            print(f"durations: none usable in {durations.name}, balancing by file count", flush=True)
         heaviest = report.get("heaviest")
         if heaviest and report["target"] and heaviest["weight"] > report["target"]:
             print(f"warning: {heaviest['file']} alone weighs {heaviest['weight']} {report['unit']},"
