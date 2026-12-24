@@ -178,8 +178,8 @@ class EvidenceChecks:
                 return True
         return any(flat_text(match[0]) != target_flat for match in clinical_medication_text.written_medication_mentions(clause))
 
-    def _med_attribute_region(self, item, assertion, med_names) -> tuple:
-        """Source span bounding one drug's own attribute wording.
+    def _med_attribute_region(self, item, assertion, med_names) -> tuple[str, int]:
+        """Return this drug's attribute wording and the end of the original quote.
 
         From the clause holding the drug name through the following
         clauses of the same quote, stopping before the first clause that
@@ -187,7 +187,7 @@ class EvidenceChecks:
         """
         quote_span = locate_quote_span(self.body, item.get("evidence"), dashes=True)
         if quote_span is None:
-            return assertion[2], assertion[2]
+            return "", assertion[2]
         start = assertion[1]
         left = max(self.body.rfind(mark, 0, start)
                    for mark in "。！？!?;；\n") + 1
@@ -211,7 +211,7 @@ class EvidenceChecks:
                 break
             right = clause_end + (1 if stop else 0)
             pos = right
-        return left, right
+        return self.body[left:right], quote_span[1]
 
     def medication_continuation(self, item, assertion):
         """Prove one positive current medication continuation inside a complete quoted sentence."""
@@ -240,6 +240,7 @@ class EvidenceChecks:
                 "prn": bool(match["prn"]), "subject": subject, "status": "current", "negated": False}
 
     def identity_attributes(self, item, assertion, *, symptom=False):
+        """Check identity once and return the explicit owner for reporting a contradicted subject."""
         text, start, end, assertion_end = assertion
         own = _label_span(self.body, start, end, item.get("text")) if symptom and not self.published_v12 else None
         if self.published_v12:
@@ -247,8 +248,13 @@ class EvidenceChecks:
             # its downstream patient views independently selected their own axes.
             subject, period = clinical_scope.source_axes(self.body, start, end)
         else:
-            subject, period = clinical_scope.source_axes(self.body, start, end, axis_version=13, medication=not symptom,
-                                                         label=own, provider_fields=True)
+            subject, period = clinical_scope.source_axes(self.body, start, end, default=None, axis_version=13,
+                                                         medication=not symptom, label=own, provider_fields=True)
+        # An implicit patient is still the default for validation, but is not
+        # an explicit contradiction worth asking the model to repair.
+        stated = subject
+        if subject is None:
+            subject = "patient"
         item_subject = item.get("subject")
         if item_subject in _KNOWN_SUBJECTS and subject in _KNOWN_SUBJECTS and item_subject != subject:
             self.uncertain(item, "subject")
@@ -298,6 +304,7 @@ class EvidenceChecks:
                 self.uncertain(item, "status")
             elif status == "resolved" and (continuing or resolved is not True):
                 self.uncertain(item, "status")
+        return stated
 
     def _note(self, bucket, value):
         if self.drops is not None:

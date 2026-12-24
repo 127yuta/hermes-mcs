@@ -71,7 +71,7 @@ def use_unconfirmed(tail):
 
     Require the whole predicate. 拒否なく内服 and アレルギーなし are not barriers.
     """
-    clause = re.split(r"[。！？!?;；\n、，,]", tail, 1)[0]
+    clause = re.split(r"[。！？!?;；\n、，,]", tail, maxsplit=1)[0]
     return re.fullmatch(
         r"(?:を|は|も)?(?:[春夏秋冬]|先月|先週|昨日|本日|今日|今朝)に(?:やめ|止め)(?:ました|た)|"
         r"(?:を|は|に|の|が|も)?(?:(?:服用|使用|投与|内服|処方|開始|追加|頓用|頓服)(?:を|は|の|として)?)?"
@@ -138,16 +138,20 @@ def note_use(body, start, end, others=()):
 
 
 def scheduled_use(body, assertion, item):
-    """A comma between schedules may still belong to one quoted, affirmative medication note."""
+    """A comma can join a schedule or a past start to the same drug's quoted affirmative use."""
     if item.get("status") != "current" or item.get("negated") is not False or item.get("action") not in (None, "none"):
         return False
     _, start, end, comma = assertion
     # No second medicine, other person or continuation outside the quote may supply the use.
     end_mark = re.search(r"[。！？!?;；\n]", body[comma:])
     right = comma + end_mark.start() if end_mark else len(body)
+    if body[start:right] not in item["evidence"]:
+        return False
+    if clinical_scope.medication_continues_after_start(body, end):
+        return True
     return bool(re.fullmatch(rf"(?:を|は)?(?:{_NOTE_USAGE})", flat_text(body[end:comma]))
                 and re.search(r"(?:内服|服用|使用|投与)(?:中(?:です)?|しています|している)$", flat_text(body[comma:right]))
-                and body[start:right] in item["evidence"] and note_use(body, start, end))
+                and note_use(body, start, end))
 
 
 def _med_name_spans(text, name, *, claimed=False):

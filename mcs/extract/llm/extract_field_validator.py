@@ -204,10 +204,17 @@ class Validator(EvidenceChecks):
                     self.drop_item("meds", f"meds[{index}].nameは引用中で敬称付きの人物です。"
                                    "人物名と薬剤名を区別して再抽出してください。")
                     continue
-                scope = clinical_values.patient_item_scope(item, self.body, surface=item["name"], default="unknown",
-                                                           provider_fields=not self.published_v12)
-                wrong_person = sj in _KNOWN_SUBJECTS and scope in _KNOWN_SUBJECTS and scope != sj
                 missing_name = flat_text(item["name"]) not in flat_text(quote)
+                assertion = None if missing_name else self.assertion(item, (item["name"],), medication=True)
+                # For a located medicine the very same span determines who received
+                # it and whether the answer conflicts with that person. The older
+                # quote-level check can instead pick the administering professional.
+                if assertion is not None and not self.published_v12:
+                    scope = self.identity_attributes(item, assertion)
+                else:
+                    scope = clinical_values.patient_item_scope(item, self.body, surface=item["name"], default="unknown",
+                                                               provider_fields=not self.published_v12)
+                wrong_person = sj in _KNOWN_SUBJECTS and scope in _KNOWN_SUBJECTS and scope != sj
                 if missing_name and sj in _KNOWN_SUBJECTS:
                     span = locate_quote_span(self.body, quote, dashes=True)
                     # A reference at the quote's start must not mask a later explicit drug owner.
@@ -218,9 +225,9 @@ class Validator(EvidenceChecks):
                     if scopes:
                         wrong_person = any(s in _KNOWN_SUBJECTS and s != sj for s in scopes)
                 if wrong_person:
-                    self.uncertain(item, "subject")
-                    if self.drops is not None and len(self.drops.setdefault("reasons", [])) < 5:
-                        self.drops["reasons"].append(f"meds[{index}].subjectと引用の対象者が一致しません。原文の服用者を確認してください。")
+                    if assertion is None or self.published_v12:
+                        self.uncertain(item, "subject")
+                    self.drop_reason(f"meds[{index}].subjectと引用の対象者が一致しません。原文の服用者を確認してください。")
                 if missing_name and re.search(r"同薬|同剤|当該薬|その薬|あの薬|上記", quote):
                     # Preserve a possible stop/reference, without confirming an unproved identity.
                     self.attr(quote)
@@ -229,21 +236,20 @@ class Validator(EvidenceChecks):
                     self.drop_item("meds", f"meds[{index}].evidenceにnameが含まれていません。"
                                    "別の文を流用せず、薬剤名を含む本文を引用し、服用者のsubjectを確認してください。")
                     continue
-                assertion = None if missing_name else self.assertion(item, (item["name"],), medication=True)
                 if assertion is None:
                     for key in ("dose", "freq", "route", "prn"):
                         if item.get(key) is not None:
                             self.uncertain(item, key, nullable=key == "dose")
                     item["unverified"] = True
                 else:
-                    self.identity_attributes(item, assertion)
+                    if self.published_v12:
+                        self.identity_attributes(item, assertion)
                     # form/timing/days/period survive only as the source's
                     # own wording inside this drug's attribute region —
                     # its name clause plus following clauses up to the
                     # next clause naming a drug; anything else is dropped
                     # while the medication item remains.
-                    region_left, region_right = self._med_attribute_region(item, assertion, med_names)
-                    region = self.body[region_left:region_right]
+                    region, quote_end = self._med_attribute_region(item, assertion, med_names)
                     for key in ("form", "timing", "days", "period"):
                         raw = m.get(key)
                         if raw is None:
@@ -280,8 +286,6 @@ class Validator(EvidenceChecks):
                         r"予定|計画|検討|提案|(?:処方医|主治医|医師)(?:に|へ)相談(?:しました|した)(?=$|[が。．\s])", assertion[0])
                     reader = clinical_scope.source_polarity(self.body, assertion[1], assertion[3],
                                                             target_end=assertion[2], medication=True)
-                    denied = not self.published_v12 and clinical_scope.use_denied(
-                        self.body[assertion[2]:max(region_right, assertion[2])])
                     if (not supported_plan and self.body[assertion[3]:].lstrip().startswith(("、", ","))
                             and reader is None
                             and not _compound_medication_done(self.body, item, assertion[1], assertion[2])
@@ -295,7 +299,8 @@ class Validator(EvidenceChecks):
                             item["unverified"] = True
                         else:
                             self.uncertain(item, "negated")
-                    elif reader is None and denied and item.get("negated") is False:
+                    elif (not self.published_v12 and reader is None and item.get("negated") is False
+                          and clinical_scope.use_denied(self.body[assertion[2]:quote_end])):
                         # The reader left the polarity open, and the drug's own later wording denies the use claimed.
                         self.uncertain(item, "negated")
                     if not self.published_v12 and item.get("negated") is False:

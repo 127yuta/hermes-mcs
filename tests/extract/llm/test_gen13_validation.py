@@ -91,6 +91,7 @@ CHANGED_SYMPTOMS = [
 
 # Neighbours of those forms: both generations read them the same way.
 KEPT_SYMPTOMS = [
+    ("occurring again today", "本日も食事中にむせることがあります。", "むせ", None, {}, STANDS),
     ("interview naming the patient", "母と面談したところ、本人に咳が出ています。", "咳", None, {}, STANDS),
     ("after the treatment history", "春先は薬を使った経過がありますが、咳が続いています。", "咳", None, {}, STANDS),
     *[("denied finding: " + term, term + "。", term, None, {"negated": True}, {**STANDS, "negated": True})
@@ -172,6 +173,10 @@ CHANGED_MEDS = [
 ]
 
 KEPT_MEDS = [
+    *[("recipient or ongoing use: " + text, text, "合成薬A", None, {}, IN_USE) for text in (
+        "看護師Aが本人に合成薬Aを投与しました。", "看護師が本人に合成薬Aを投与しました。",
+        "妻が本人に合成薬Aを投与しました。", "合成薬Aを朝食後に内服しています。吸入は使用していません。",
+        "数年前に合成薬Aを開始して現在も内服しています。", "数年前に合成薬Aを開始して、現在も内服しています。")],
     *[("ongoing: " + text, text, "合成薬A", None, {}, IN_USE) for text in (
         "合成薬Aは中止していません。", "合成薬Aは中止されていません。", "合成薬Aは中止後に再開し内服中。",
         "合成薬Aは拒否なく内服されています。", "合成薬Aはアレルギーなく内服しています。",
@@ -416,6 +421,37 @@ def test_only_an_adjacent_address_or_sender_line_belongs_to_the_request(header, 
         item, = extract_validation.validate({"requests": [raw]}, body)["requests"]
         assert (not item.get("unverified")) is verified
         assert all(item.get(key) == (value if verified else None) for key, value in claims.items())
+
+
+@pytest.mark.parametrize(("following", "denied"), [
+    ("吸入は使用していません。", False),
+    ("妻は内服していません。", False),
+    ("現在は飲めていません。", True),
+    ("本人は今朝から全く服用できていません。", True),
+    ("同薬は服用できていません。", True),
+])
+def test_a_denial_must_belong_to_the_same_medication(following, denied):
+    body = "合成薬Aを朝食後に内服しています。" + following
+    raw = dict(IN_USE, name="合成薬A", evidence=body)
+    result = extract_validation.validate({"meds": [raw]}, body)
+    item, = result["meds"]
+    assert ("negated" not in item) is denied
+    assert bool(item.get("unverified")) is denied
+    assert result.get("_evidence_dropped", 0) == int(denied)
+
+
+@pytest.mark.parametrize(("recipient", "subject"), [("本人", "patient"), ("母本人", "family"), ("別の患者", "other")])
+def test_a_medication_belongs_to_its_explicit_recipient(recipient, subject):
+    import extract_quality
+    body = "看護師が" + recipient + "に合成薬Pを投与しました。"
+    for claim in ("patient", "family", "other"):
+        drops = {}
+        raw = dict(IN_USE, name="合成薬P", evidence=body, subject=claim)
+        result = extract_validation.validate({"meds": [raw]}, body, drops)
+        item, = result["meds"]
+        assert (not item.get("unverified")) is (claim == subject)
+        assert item.get("subject") == (claim if claim == subject else None)
+        assert extract_quality.repair_drops(drops) is (claim != subject)
 
 
 def test_repeated_lists_with_an_unknown_ending_are_not_evidence():

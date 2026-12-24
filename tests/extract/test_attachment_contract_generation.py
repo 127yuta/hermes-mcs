@@ -116,7 +116,7 @@ REVIEWED = {
     # the person and period of a claim, and a denial is bound to the finding or medicine it is told of.
     # A function whose absence is the finding (食欲なし) is read from the word on its own, not from
     # the tail of another finding's name (血尿, 副反応).
-    'clinical_scope': '2f046dadb7298e3e0d31d5052adc411a1f319de882d9562caa77aeccc9e272d0',
+    'clinical_scope': '79a0cf7b826d12ef2af2d8baee5253a13ac13d58bc9eb9888c98e0d973e7fcf3',
     'clinical_urgency': '92c467dd6bd8045cee6511d94ab180db6a64e527b3a0ff3cab5633935bd18364',
     # Generation 13: the person of a page item can leave out a provider assignment or signature field.
     'clinical_values': '1dcae39a622ae76f2ddcb6225301247340114b6e9e5c15d136acc601870d697a',
@@ -127,10 +127,10 @@ REVIEWED = {
     # claim whose own wording does not settle them stays unconfirmed. A removed dose, frequency,
     # route, as-needed use or addressee is counted as a detail and no longer as an evidence drop.
     # A presence claimed where the next words deny the label stays unconfirmed whatever the label names.
-    'extract_evidence_checks': '7bba8ebbf1788b605607de0901a6ed265dd5b496ad9e4ec9c289374ee9b35873',
+    'extract_evidence_checks': 'c45898a08b2da2a31c64bc00978939f97dc8b4e009ff3c32ef1d6902f9a17c61',
     # Generation 13: a stop, wish or bar bound to a medicine leaves its use unconfirmed, and a request
     # reads its address line, also where that line ends its own sentence (薬剤師さんへ。).
-    'extract_field_validator': 'a63bee9074b1693218e7bcaf81d22b0bb3be1a948dbd1d8d50cc769744413015',
+    'extract_field_validator': '2f00b5431f5876f239a2554fbc222dccfc6015dc38d48457671521d65c0a313a',
     # Engine and extract_quality count validation issues even without repair. Stored results and holds agree.
     # Only the order of fully cached local OCR repairs changes. Original order still determines
     # the merged result. Completed pages, paid responses and the held-post path stay current.
@@ -143,7 +143,7 @@ REVIEWED = {
     # a stored result keeps its hint coverage.
     'extract_llm_prompts': 'f31a366ab4faef65f7f74a301f6bd83c48084da96bd36c5f4fb074014f50febf',
     # Generation 13: a medicine name is also placed where a note writes its usage or action right after it.
-    'extract_med_grounding': '88d054abbb61ed6d8b0efbc55b1876fbd64bc16250d41f429665e99006c59b9b',
+    'extract_med_grounding': 'a15858e138429b87d2085bbd51807585fac8cc301c6524481477a9d35fa12739',
     # Generation 13: drop_total adds the removed descriptive attributes, so the choice between a
     # first answer and its repair weighs the same removals as before.
     'extract_quality': '328e962ab0ee5d5c66e6b6a39a53e51d6f5077f243aea62c27facfca0bf11da0',

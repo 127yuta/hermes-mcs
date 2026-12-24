@@ -148,6 +148,12 @@ _AXIS13_OWNER = re.compile(
 # predicate of its own (他の方に迷惑がかかるほど, 私が訪問した際) gives the rest to someone else.
 _AXIS13_BETWEEN = re.compile(r"[、,]?(?:\s*(?:[一-龥々ァ-ヶーA-Za-z0-9０-９]{1,8}(?:には|にも|に|は|も|から|より|で|の|まで)"
                              r"|強い|弱い|激しい|軽い|ひどい|少し))*\s*")
+# An explicit recipient is more specific than the actor administering a drug.
+# Include compound subjects so that 母本人 is not read as 本人.
+_AXIS13_RECIPIENT = re.compile(
+    rf"(?:(?P<other>{_AXIS13_OTHER})|(?P<person>{_COMPOUND_PERSON}|{OTHER_PERSON}|{FAMILY_PERSON}|{_SELF_PERSON}))"
+    r"(?:に(?:対して?|は|も)?|へ)[ \t　]*$")
+_AXIS13_ADMINISTRATION = re.compile(r"(?:を|は|も)?(?:投与|処方|与薬|注射|点滴|塗布|貼付)")
 # A time before the present, told of the target that follows it at once (退院前は食欲不振が…,
 # 数年前に合成薬Pを…). A since-form (入院前から) and a word for these days (この頃は, 日頃は) tell of now.
 _AXIS13_PAST = re.compile(
@@ -174,7 +180,9 @@ _AXIS13_RISK_TARGET = re.compile(
     r"|^(?:が|も|を|に|と)[一-龥々ぁ-ん]{1,6}?(?:る|す|く|い)(?:おそれ|恐れ|可能性|リスク|危険性?)"
     r"|^(?:が|も|は)(?:心配|懸念|不安)|^(?:が|も|は|に|を)?(?:出|起き|起こり|なり|つながり|生じ|招き)(?:やす|かね|うる|得る)"
     r"|^(?:に|へ)つなが|^を(?:防|避け)|^にならないよう|^が(?:出てきた|出た|起きた)際(?:は|に)"
-    r"|^ることがあ(?:る|ります)")
+    r"|^(?P<occasional>ることがあ(?:る|ります))")
+_AXIS13_REPEATED_NOW = re.compile(
+    r"(?:本日|今日|今朝|現在|今)も[、,，]?\s*(?:[一-龥々]{1,6}(?:中|時|後|前)(?:に|は)?)?(?:時々|ときどき|度々)?\s*$")
 # One listed finding: a noun with at most a short kana ending (痛み, 吐き気), a common kana-only one,
 # or either after a short kana word and の (のどの痛み).
 _AXIS13_ITEM = (r"(?:[一-龥々ァ-ヶーA-Za-z0-9]++(?:[ぁ-ゖ]{1,2}[一-龥々ァ-ヶーA-Za-z0-9]++){0,2}[ぁ-ゖ]{0,2}"
@@ -217,6 +225,9 @@ _AXIS13_USE_DENIED = re.compile(
     r"|飲(?:んで(?:い|お[りら])?(?:な[いく]|ませ|ず)|まず|まな[いく]|みませ|めて(?:い|お[りら])?(?:な[いく]|ませ|ず)|めず|めな[いく]|めませ)"
     r"|使(?:わず|わな[いく]|いませ|って(?:い|お[りら])?(?:な[いく]|ませ|ず)|えて(?:い|お[りら])?(?:な[いく]|ませ|ず)|えず|えな[いく])"
     r"|(?:貼|塗)(?:らず|らな[いく]|りませ|って(?:い|お[りら])?(?:な[いく]|ませ|ず))")
+_AXIS13_CONTINUATION_LEAD = re.compile(
+    rf"\s*(?:(?:同薬|同剤|この薬|その薬|{_SELF_PERSON}|現在|本日|今日|昨日|今朝|今|まだ|全く)"
+    r"(?:から|より|は|も)?[ \t　]*)*")
 
 
 def target_clause(body, target_end):
@@ -260,12 +271,27 @@ def denial_bound(body, target_start, target_end):
 
 def use_denied(text):
     """Whether the words after a medicine deny its use (…は飲めていません／…は使用せず)."""
-    return re.match(r"\s*(?:は|も)?\s*(?:なし|無し|不要)", text) is not None or _AXIS13_USE_DENIED.search(text) is not None
+    # Attribute evidence may span several sentences. Only an immediate continuation
+    # without another subject can supply a denial after the first clause.
+    stop = re.search(r"[。！？!?;；\n、，,]", text)
+    if (re.match(r"\s*(?:は|も)?\s*(?:なし|無し|不要)", text)
+            or _AXIS13_USE_DENIED.search(text, 0, stop.start() if stop else len(text))):
+        return True
+    if stop is None:
+        return False
+    lead = _AXIS13_CONTINUATION_LEAD.match(text, stop.end())
+    return bool(lead and _AXIS13_USE_DENIED.match(text, lead.end()))
 
 
-def risk_target(body, target_end):
+def risk_target(body, target_end, *, before=""):
     """Whether the words right after the target make it a risk or something guarded against (脱水に注意)."""
-    return _AXIS13_RISK_TARGET.match(body[target_end:target_end + 32]) is not None
+    tail = body[target_end:target_end + 32]
+    risk = _AXIS13_RISK_TARGET.match(tail)
+    if not risk:
+        return False
+    # A complete report of recurrence today differs from a precaution (…ので注意).
+    return not (risk["occasional"] and _AXIS13_REPEATED_NOW.search(before)
+                and re.match(r"[ \t　]*(?:[。．！!;；\n]|$)", tail[risk.end():]))
 
 
 def _axis13_owner(body, start, end, medication):
@@ -293,6 +319,10 @@ def _axis13_owner(body, start, end, medication):
         return end, "other"
     if medication and re.match(rf"(?:は|も)?(?:{FAMILY_PERSON})(?:さん|様|さま)?の(?:もの|物|薬|お薬|分)", body[end:]):
         return end, "family"
+    if medication and _AXIS13_ADMINISTRATION.match(body, end):
+        recipient = _AXIS13_RECIPIENT.search(body, left, start)
+        if recipient:
+            return recipient.start(), "other" if recipient["other"] else person_scope(recipient["person"], None)
     return found
 
 
@@ -689,7 +719,8 @@ def source_axes(body, start, end, *, default="patient", axis_version=11, medicat
     if _has_condition(body, left, start, start):
         return subject, "conditional"
     own = label or (start, end)
-    if axis_version >= 13 and (_AXIS13_QUESTION.match(body, own[1]) or not medication and risk_target(body, own[1])):
+    if axis_version >= 13 and (_AXIS13_QUESTION.match(body, own[1])
+                               or not medication and risk_target(body, own[1], before=before)):
         return subject, "unknown"
     if axis_version >= 13:
         after = body[own[1]:own[1] + 80]
@@ -702,7 +733,9 @@ def source_axes(body, start, end, *, default="patient", axis_version=11, medicat
     times = [(m.end(), "current") for m in CURRENT_MARK.finditer(before)]
     times += [(m.end(), "past") for rx in (_NONCURRENT_MARK, _MEASURED_PAST_MARK) for m in rx.finditer(before)]
     if axis_version >= 13 and _AXIS13_PAST.search(body[left:own[0]]):
-        times.append((len(before) + 1, "past"))  # told of the target itself, so nearer than any word before it
+        # A past start date can qualify the same medicine's explicit ongoing course.
+        ongoing = medication and medication_continues_after_start(body, own[1])
+        times.append((len(before) + 1, "current" if ongoing else "past"))
     times += [(m.end(), "planned") for m in re.finditer(r"明日|翌日|来週|来月|予定|計画", before)
               if axis_version < 12 or _axis12_planned_time_applies(body, m.start(), start)]
     if times:
@@ -761,9 +794,19 @@ def source_resolution(body, start, end, *, target_end=None):
     return True if re.search(lead + resolved, tail) else None
 
 
+_CURRENT_MED_USE = r"(?:服用|内服|使用|投与)(?:しています|している|中(?:です)?)"
+_AXIS13_CONTINUED = re.compile(
+    rf"(?:を|は|も)?(?:開始|再開|導入)し(?:て)?[、,，]?[ \t　]*(?:現在|今|今日|本日)も{_CURRENT_MED_USE}[ \t　]*(?=[。．！!;；\n]|$)")
+
+
+def medication_continues_after_start(body, end):
+    """Match ongoing use bound to a start, without an intervening drug or subject."""
+    return _AXIS13_CONTINUED.match(body, end) is not None
+
+
 def current_medication_continuation(tail):
     """Recognize a complete affirmative current-use continuation after a medication action."""
-    return re.fullmatch(r"し(?:て)?(?:服用|内服|使用|投与)(?:しています|している|中(?:です)?)[。．\s]*", tail) is not None
+    return re.fullmatch(rf"し(?:て)?{_CURRENT_MED_USE}[。．\s]*", tail) is not None
 
 
 def source_polarity(body, start, end, *, target_end=None, medication=False, listed=False):
