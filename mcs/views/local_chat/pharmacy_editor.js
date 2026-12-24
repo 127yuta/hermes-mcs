@@ -146,6 +146,7 @@ function rxProblems(form, serverFields = []) {
   const issue = (input, text, prefix = "") => {
     if (input && !issues.has(input)) issues.set(input, {input, text, prefix});
   };
+  if (grid.bulkDays) issue(grid.bulkDays, "日数を反映するか、一括入力をやめてください。");
   grid.prepProblems?.(issue, serverFields || []);
   if (!rxInput(form, "issued_on").value) issue(rxInput(form, "issued_on"), "処方日を入力してください。");
   const band = rxInput(form, "start_all");
@@ -492,11 +493,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const origin = el("span", "", "rx-origin-note");
   const doButton = el("button", null, "button rx-do", {type: "button", disabled: true, "aria-haspopup": "menu"});
   doButton.append(el("b", "前回Do"), el("span", "前回の処方を確かめています…", "rx-do-source"));
+  const starts = el("div", null, "rx-starts");
   const originalButton = el("button", "原本を開く", "text-button rx-original-open", {type: "button"});
   const original = el("div", null, "rx-original");
   original.hidden = true;
   const band = el("div", null, "rx-recv", {role: "group", "aria-label": "受付"},
-    rxLabeled("受付日時（日本時間）", received), rxLabeled("開始日を一括入力", startAll), origin, doButton, originalButton, original);
+    rxLabeled("受付日時（日本時間）", received), rxLabeled("開始日を一括入力", startAll), origin, doButton, starts, originalButton, original);
   if (current || copiedFrom || options.origin) doButton.hidden = true;
   if (options.origin) origin.textContent = `${options.origin.label}から作成`;
   if (copiedFrom) origin.textContent = `${copiedFrom.issued_on ? dayLabel(copiedFrom.issued_on) + "の" : ""}処方から作成`;
@@ -761,6 +763,59 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // The same form is now an editor. Never start a copy into a saved or saving record.
   let doReading = false;
   const canCopy = () => !doReading && !busy && !current && form.isConnected;
+  const showStarts = () => {
+    const action = (label, onclick) => el("button", label, "button", {type: "button", onclick});
+    const bulk = el("div", null, "rx-bulk-days");
+    const eligible = () => grid.rps().filter(rp => rp.inputs.form.value === "1" && !rp.hasSpacing() &&
+      grid.rowsOf(rp).some(row => row.inputs.drug_name.value.trim()));
+    const daysOnly = action("日数だけ違う", () => {
+      if (grid.bulkDays) {grid.bulkDays.focus(); return;}
+      const targets = eligible(), first = targets[0]?.inputs.days;
+      if (!first) {message.textContent = "一括入力できる内服がありません。剤ごとに確認してください。"; return;}
+      const original = first.value;
+      if (!original || targets.some(rp => rp.inputs.days.value !== original)) {
+        message.textContent = "日数がそろっていません。剤ごとに確認してください。";
+        first.focus();
+        return;
+      }
+      const input = el("input", null, "", {type: "number", name: "bulk_days", min: "1", max: "999", value: original});
+      grid.bulkDays = input;
+      const close = () => {
+        problems.unmark(input);
+        grid.bulkDays = null;
+        bulk.replaceChildren();
+        changed();
+        daysOnly.focus();
+      };
+      const apply = () => {
+        const now = eligible();
+        if (now.length !== targets.length || now.some((rp, i) => rp !== targets[i] || rp.inputs.days.value !== original)) {
+          message.textContent = "対象の剤か日数が変わりました。一括入力をやめて、もう一度開いてください。";
+          return;
+        }
+        if (!/^[1-9][0-9]{0,2}$/.test(input.value)) {
+          message.textContent = "日数は1〜999の整数で入力してください。";
+          input.focus();
+          return;
+        }
+        for (const rp of targets) if (rp.inputs.days.value !== input.value) {
+          rp.inputs.days.value = input.value;
+          rxNotify(rp.inputs.days, {byStaff: true});
+        }
+        message.textContent = "日数を反映しました。服用期間を確認してください。";
+        close();
+      };
+      bulk.append(rxLabeled("日数を一括入力（間隔指定のない内服" + targets.length + "剤）", input),
+        action("日数を反映", apply), action("一括入力をやめる", close));
+      input.focus();
+      input.select();
+    });
+    grid.bulkDays = null;
+    starts.replaceChildren(action("同じ内容", () => {
+      if (!issued.value) {message.textContent = "処方日を入力してください。"; issued.focus(); return;}
+      return submit();
+    }), daysOnly, action("変わった所を直す", () => grid.rows()[0]?.inputs.drug_name.focus()), bulk);
+  };
   const doFrom = async source => {
     if (!canCopy()) return;
     const actor = hc.actor;
@@ -822,6 +877,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       for (const row of grid.rows()) if (row.more.comment.value.trim()) {row.copiedComment = true; row.refreshMarks();}
       copiedFrom = {id: previous.prescription_id, version: previous.version, issued_on: previous.issued_on, patient};
       selectedSource = latest;
+      showStarts();
       showSources();
       origin.textContent = `前回 ${dayLabel(previous.issued_on)} から作成`;
       // The start is by default the day after the previous regular course ends (design 3.6).
@@ -1253,6 +1309,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       lock(false);
       return;
     }
+    starts.replaceChildren();
     grid.saved(current);
     saved();
     doButton.hidden = true;

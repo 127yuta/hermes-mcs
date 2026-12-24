@@ -1672,6 +1672,9 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-layout { display: grid; gap: 10px 16px; grid-template-columns: minmax(0, 1fr) 280px; align-items: start; }
 .rx-main-area { container: rx-main / inline-size; min-width: 0; display: grid; gap: 8px; align-content: start; }
 .rx-rail { display: grid; gap: 10px; position: sticky; top: var(--ledger-after-index, 10px); min-width: 0; }
+.rx-starts:not(:empty), .rx-bulk-days:not(:empty) { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; flex-basis: 100%; }
+.rx-starts :is(input, button) { min-height: 44px; }
+.rx-starts:empty, .rx-bulk-days:empty { display: none; }
 .rx-recv { display: flex; flex-wrap: wrap; align-items: end; gap: 6px 14px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg); position: relative; }
 .rx-field { display: grid; gap: 2px; min-width: 0; font-size: var(--fs-sm); color: var(--ink-2); }
 .rx-field > span { white-space: nowrap; }

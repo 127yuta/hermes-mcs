@@ -13,7 +13,7 @@ const SUITES = [
   "staff_enrollment", "timeline_detail", "patient_selection", "chat_screen", "chat_workflow", "chat_channels",
   "chat_defects", "chat_units", "chat_periods", "chat_focus", "visits", "facilities", "resident_session",
   "stamps_requests", "register_prescriptions", "today_notifications", "cooperation", "coordination",
-  "patient_board", "patient_records", "operations_ux", "rx_reception", "rx_copy_usage", "rx_periods_rows", "rx_prep", "rx_marks", "rx_upcoming",
+  "patient_board", "patient_records", "operations_ux", "rx_reception", "rx_copy_usage", "rx_periods_rows", "rx_prep", "rx_marks", "rx_upcoming", "rx_starts",
   "rx_review", "rx_undo_sources", "rx_saving", "collab", "model_runs",
   "sheet_pipeline", "visit_task_reviews", "day_overview", "route_planning",
 ];
