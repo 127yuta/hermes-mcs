@@ -196,6 +196,24 @@ def test_a_bundle_outputs_every_confirmed_version_in_one_transaction(world):
     assert made == [read(db, "document-version", id=plan["document_id"])["record"] for plan in plans]
 
 
+def test_a_bundle_binds_each_review_and_never_accepts_answers(world):
+    db, actor, pid = world
+    entries = []
+    for n in range(2):
+        plan = confirmed_plan(db, actor, pid, memo=f"合成の点検{n}")
+        check = read(db, "document-review", id=plan["document_id"], confirmed_version=plan["confirmed_version"])
+        entries.append({**bundled(plan), "expected_check": check["digest"]})
+
+    def submit(last):
+        return write(db, actor, "document.output-bundle", documents=[entries[0], last])
+
+    assert refused(ValueError, lambda: submit({**entries[1], "checked": {}})) == {"error": "bad_request"}
+    assert refused(Conflict, lambda: submit({**entries[1], "expected_check": entries[0]["expected_check"]})) == {
+        "error": "version_conflict", "batch_index": 2}
+    assert outputs(db) == 0
+    assert len(submit(entries[1])["records"]) == outputs(db) == 2
+
+
 def test_a_bundle_records_nothing_when_one_document_has_changed(world):
     db, actor, pid = world
     first, second = confirmed_plan(db, actor, pid), confirmed_plan(db, actor, pid)
