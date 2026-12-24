@@ -1002,8 +1002,9 @@ def test_card_standalone_bootstrap_publishes_route_flags_without_hermes_worker(t
     assert flags == [saved]
 
 
+@pytest.mark.parametrize('stopped_after', [setup.applied, setup.stage_config])
 @pytest.mark.parametrize('surface', [config, text_config])
-def test_standalone_flags_migration_allows_unrelated_config_drift(tmp_path, monkeypatch, surface):
+def test_standalone_flags_migration_allows_unrelated_config_drift(tmp_path, monkeypatch, surface, stopped_after):
     cfg, client = surface(), Client()
     cfg['runtime_mode'] = 'standalone'
     cfg['notify']['slack']['project_ids'] = [101]
@@ -1015,7 +1016,7 @@ def test_standalone_flags_migration_allows_unrelated_config_drift(tmp_path, monk
                         lambda root, binding: consume(root, client, cfg))
     args = SimpleNamespace(yes=True, plugin_profile=None)
     saved = setup.run_setup(tmp_path, cfg, args)
-    setup.applied(tmp_path, cfg, saved)
+    stopped_after(tmp_path, cfg, saved)     # a stop may follow the save before the record says applied
     state = setup.read(tmp_path)
     assert 'flags_ready' not in state
 
@@ -1036,7 +1037,8 @@ def test_standalone_flags_migration_allows_unrelated_config_drift(tmp_path, monk
     assert setup.read(tmp_path)['flags_ready'] is True
 
 
-def test_card_standalone_flags_migration_rejects_slack_binding_drift(tmp_path, monkeypatch):
+@pytest.mark.parametrize('stopped_after', [setup.applied, setup.stage_config])
+def test_card_standalone_flags_migration_rejects_slack_binding_drift(tmp_path, monkeypatch, stopped_after):
     cfg, client = config(), Client()
     cfg['runtime_mode'] = 'standalone'
     cfg['notify']['slack']['project_ids'] = [101]
@@ -1047,7 +1049,7 @@ def test_card_standalone_flags_migration_rejects_slack_binding_drift(tmp_path, m
                         lambda root, binding: consume(root, client, cfg))
     args = SimpleNamespace(yes=True, plugin_profile=None)
     saved = setup.run_setup(tmp_path, cfg, args)
-    setup.applied(tmp_path, cfg, saved)
+    stopped_after(tmp_path, cfg, saved)
     saved['job_budget_seconds'] = 20
     saved['notify']['slack']['team_id'] = 'T000000003'
     with pytest.raises(ValueError, match='slack_setup_existing_intent_conflict'):
@@ -1581,6 +1583,48 @@ def test_channels_in_use_are_kept_and_the_guidance_says_what_to_enter(tmp_path, 
     assert '--discard-hold' not in text and 'チャンネルID' in text and '~/.local/bin/mcs setup ' in text
     refused = _discard(tmp_path, setup.read(tmp_path)['request_id'])
     assert (refused['outcome'], refused['error']) == ('rejected', 'slack_setup_not_held')
+
+
+@pytest.mark.parametrize('drift', [{}, {'job_budget_seconds': 900}])
+@pytest.mark.parametrize('surface', [config, text_config])
+def test_saved_channels_are_in_use_before_the_record_says_applied(tmp_path, monkeypatch, capsys, surface, drift):
+    """Hermes sends to them with the profile this record names; without it, another bot would be asked."""
+    import mcs_util
+    import notify_sender
+    cfg, client = surface(), Client()
+    setup.prepare(tmp_path, cfg)
+    state = consume(tmp_path, client, cfg)
+    saved = setup.candidate(tmp_path, cfg)
+    setup.stage_config(tmp_path, cfg, saved)
+    on_disk = tmp_path / 'config.json'
+    on_disk.write_text(json.dumps({**saved, **drift}))
+    refused = _discard(tmp_path, state['request_id'])
+    assert (refused['outcome'], refused['error']) == ('rejected', 'slack_setup_not_held')
+    with pytest.raises(ValueError, match='slack_setup_existing_intent_conflict') as stopped:
+        setup.prepare(tmp_path, {**saved, 'notify_target': 'slack:new'})
+    setup.report_problem(stopped.value, root=tmp_path, saved=False)
+    text = capsys.readouterr().out
+    assert '前回の設定のまま ~/.local/bin/mcs setup slack-channels ' in text and '--discard-hold' not in text
+    assert setup.prepare(tmp_path, saved) is None
+    monkeypatch.setattr(mcs_util, 'hermes_exe', lambda cfg: 'synthetic-hermes')
+    argv = notify_sender.send_argv(saved, saved['notify_system_target'], str(on_disk), kind='run_failed')
+    assert argv[:3] == ['synthetic-hermes', '-p', 'synthetic']
+
+
+@pytest.mark.parametrize('on_disk,outcome', [('missing', 'applied'), ('earlier', 'applied'), ('broken', 'rejected')])
+def test_a_record_sealed_for_a_save_is_set_aside_only_when_the_settings_do_not_use_it(tmp_path, on_disk, outcome):
+    cfg, client = config(), Client()
+    cfg['notify_target'] = 'slack:C000000098'       # an existing destination does not put #mcslog in use
+    cfg['notify']['slack']['channel_id'] = 'C000000098'
+    client.channels['C000000098'] = {'id': 'C000000098', 'is_private': True, 'is_member': True, 'is_archived': False}
+    setup.prepare(tmp_path, cfg)
+    state = consume(tmp_path, client, cfg)
+    assert client.created == ['mcslog']
+    setup.stage_config(tmp_path, cfg, setup.candidate(tmp_path, cfg))
+    if on_disk != 'missing':
+        (tmp_path / 'config.json').write_text(json.dumps(cfg) if on_disk == 'earlier' else '{broken')
+    assert _discard(tmp_path, state['request_id'])['outcome'] == outcome
+    assert (setup.read(tmp_path) is None) is (outcome == 'applied')
 
 
 def test_a_discard_before_the_first_collection_says_what_creates_the_ledger(tmp_path, monkeypatch, capsys):

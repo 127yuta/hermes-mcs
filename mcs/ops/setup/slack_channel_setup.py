@@ -12,7 +12,7 @@ import uuid
 
 import config_edit
 import safe_io
-from mcs_util import payload_hash
+from mcs_util import load_config_checked, payload_hash
 
 _ID = re.compile(r'[A-Z][A-Z0-9]{8,}')
 # A check that stopped at a read of the connection, the channel or its members. An explicit rerun reads
@@ -201,12 +201,32 @@ def _unsent(state) -> bool:
         for record in state['roles'].values())
 
 
-def _discardable(state) -> bool:
+def _in_use(root, state) -> bool:
+    """Whether config.json already sends to a channel this verified intent created: the setup stopped
+    between its save and the note of it.
+
+    The same settings then finish it (prepare), and Hermes needs the record: it names the profile whose
+    bot is in the channel. Settings that cannot be read may name the channel."""
+    if state['state'] != 'verified' or 'candidate_hash' not in state:
+        return False
+    cfg = load_config_checked(str(_root(root) / 'config.json'), missing_ok=True, wait=False)
+    if cfg is None:
+        return True
+    notify = cfg.get('notify')
+    scope = notify.get('slack') if isinstance(notify, dict) else None
+    card = scope.get('channel_id') if isinstance(scope, dict) else None
+    routes = (cfg.get('notify_target'), cfg.get('notify_system_target'), f'slack:{card}')
+    return any(record.get('create_receipt') and 'slack:' + record['id'] in routes
+               for record in state['roles'].values())
+
+
+def _discardable(root, state) -> bool:
     """Whether only a human can move this record out of another setup's way: Slack was asked for a
     channel, and the settings do not use the answer yet.
 
     A record that sent nothing is replaced by the next setup; an applied one names the channels in use."""
-    return state is not None and state['state'] != 'applied' and not _unsent(state)
+    return (state is not None and state['state'] != 'applied' and not _unsent(state)
+            and not _in_use(root, state))
 
 
 def _rebase_allowed(state, desired, cfg):
@@ -317,7 +337,7 @@ def discard_hold_tx(db, req, filesystem_changes):
         return 'slack_setup_hold_missing', {}
     if state['request_id'] != req['request_id']:
         return 'slack_setup_hold_changed', {}
-    if state['state'] not in ('blocked', 'unknown') and not _discardable(state):
+    if state['state'] not in ('blocked', 'unknown') and not _discardable(root, state):
         return 'slack_setup_not_held', {}
     kept = live.with_name('slack-channel-setup.discarded-' + state['request_id'] + '.json')
     if os.path.lexists(kept):
@@ -560,12 +580,15 @@ def prepare(root, cfg, *, users=None):
             # after that (or a dictionary dated another day) must not hold it for good.
             state = None
         if state:
-            if state.get('state') == 'verified' and state.get('candidate_hash') == payload_hash(cfg):
-                state.update(state='applied', applied_hash=state['candidate_hash'])
-                if state['plan']['runtime_mode'] == 'hermes' and surfaces_card(state):
-                    state['worker_ready'] = False
-                save(root, state)
-                return None
+            if state.get('state') == 'verified' and 'candidate_hash' in state:
+                # The note of a save that went through. Standalone also takes it after unrelated edits,
+                # as it does once the note is there (finish_runtime).
+                saved = {**state, 'state': 'applied', 'applied_hash': state['candidate_hash']}
+                if saved['applied_hash'] == payload_hash(cfg) or _flags_migration_pending(cfg, saved):
+                    if state['plan']['runtime_mode'] == 'hermes' and surfaces_card(state):
+                        saved['worker_ready'] = False
+                    save(root, saved)
+                    return None
             if state.get('state') == 'applied' and state.get('applied_hash') == payload_hash(cfg):
                 return None
             if state.get('plan_hash') != key:
@@ -798,13 +821,13 @@ def _stop(error, root, summary):
         state = read(root)
     except (OSError, ValueError, RecursionError):
         return code, _ADVICE[code], True
-    held = _discardable(state)
+    held = _discardable(root, state)
     if code != 'slack_setup_existing_intent_conflict':
         # Slack confirmed all of a verified record: the same command goes on from it.
         return code, _ADVICE[code], held and state['state'] != 'verified'
     if held:
         return code, _ADVICE[code], True
-    if state is None or state['state'] != 'applied':
+    if state is None or state['state'] not in ('verified', 'applied'):
         return code, None, False
     return code, _CHANNELS_IN_USE if _post_complete(state) else _UNFINISHED, False
 
