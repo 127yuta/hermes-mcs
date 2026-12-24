@@ -60,26 +60,50 @@ def _visit_day(db, visit_id):
     return row["patient_id"], row["visit_date"], [row["visit_date"], row["status"] == "cancelled"]
 
 
+# 書面に写す処方の行の列。服用期間（開始日・終了日）は書面に出さないので入れない。
+_CONTENT_LINE_FIELDS = tuple(field for field in prescriptions.LINE_FIELDS if field not in ("started_on", "ended_on"))
+
+
 def _prescription_content(db, prescription_id):
-    """書面に写す処方の内容（処方日・処方元・薬と用法・調剤の指示・取消し）。メモと服用期間の確定は入れない。"""
-    row = db.execute("SELECT patient_id,issued_on,source_id,prescription_kind,voided_at FROM pharmacy_prescriptions "
-                     "WHERE prescription_id=?",
-                     (prescription_id,)).fetchone()
+    """処方の保存されている列のうち、書面に関わるもの（処方日・処方元・定期と臨時の別・取消し・薬の行・調剤の指示）。
+
+    画面や書面の組立ての文面は入れない。文面の書き換えで確定済みの報告が「変わった」にならないようにする。
+    メモと服用期間の確定は入れない。"""
+    row = db.execute("SELECT patient_id,issued_on,source_id,prescription_kind,voided_at,institution,department,"
+                     "prescriber FROM pharmacy_prescriptions WHERE prescription_id=?", (prescription_id,)).fetchone()
     if row is None:
         return None
-    try:
-        shown = copying.document_lines(prescriptions.prescription(db, prescription_id))
-    except directions.UnreadableDirection:
-        shown = [list(line) for line in db.execute(
-            f"SELECT {','.join(prescriptions.LINE_FIELDS)} FROM pharmacy_prescription_lines WHERE prescription_id=? "
-            "ORDER BY position", (prescription_id,))]
-    # 処方元の付け替え・定期と臨時の別・取消しは、選ぶ処方と比べる前回の処方を変える。
-    return row["patient_id"], row["issued_on"], [row["source_id"], row["prescription_kind"], row["voided_at"] is not None,
-                                                 shown]
+
+    def rows(sql):
+        return [list(found) for found in db.execute(sql, (prescription_id,))]
+
+    content = {
+        "head": [row["issued_on"], row["source_id"], row["prescription_kind"], row["voided_at"] is not None,
+                 row["institution"], row["department"], row["prescriber"]],
+        "lines": rows(f"SELECT {','.join(_CONTENT_LINE_FIELDS)} FROM pharmacy_prescription_lines "
+                      "WHERE prescription_id=? ORDER BY position"),
+        "groups": rows("SELECT group_no,kind,label,timings,note FROM pharmacy_prescription_prep_groups "
+                       "WHERE prescription_id=? ORDER BY group_no"),
+        "members": rows("SELECT group_no,position FROM pharmacy_prescription_prep_members WHERE prescription_id=? "
+                        "ORDER BY group_no,position"),
+        "mixes": rows("SELECT mix_no,rp_no,ratio_text,note FROM pharmacy_prescription_mixes WHERE prescription_id=? "
+                      "ORDER BY mix_no")}
+    return row["patient_id"], row["issued_on"], content
+
+
+def _visit_purpose(db, visit_id):
+    """訪問の目的・一言と、緊急の訪問の依頼の日と内容。"""
+    row = db.execute("SELECT patient_id,visit_date,purposes,purpose_note,request_on,request_note FROM visits "
+                     "WHERE visit_id=?", (visit_id,)).fetchone()
+    if row is None:
+        return None
+    return row["patient_id"], row["visit_date"], [json.loads(row["purposes"]), row["purpose_note"], row["request_on"],
+                                                  row["request_note"]]
 
 
 VISIT_DAY = ContentReader("pharmacy.visit_day", _visit_day)
 PRESCRIPTION = ContentReader("pharmacy.prescription", _prescription_content)
+VISIT_PURPOSE = ContentReader("pharmacy.visit_purpose", _visit_purpose)
 VISIT_RECORD = EvidenceSource("pharmacy.visit_record", "pharmacy_visit_records", "record_id", "patient_id",
                               status="status")
 COVERAGE = EvidenceSource("pharmacy.coverage", "pharmacy_patient_coverages", "coverage_id", "patient_id")
@@ -96,11 +120,13 @@ def _record_field(item):
 
 
 FIELDS = (Field("title", "text", max_length=100), Field("visit_date", "date"), Field("insurance", "text", max_length=100),
+          Field("purposes", "lines", max_length=100), Field("purpose_note", "text", required=False, max_length=100),
+          Field("request_on", "date", required=False), Field("request_note", "multiline", required=False, max_length=200),
           _record_field("consultation"),
           Field("prescription_changes", "lines", required=False, max_length=PRESCRIPTION_LINE_LIMIT),
           Field("prescription_list", "lines", required=False, max_length=PRESCRIPTION_LINE_LIMIT),
-          # 規則が選んだ処方が実際と合わないとき、薬剤師が処方の2項目を外す。未選択は載せる。
-          Field("prescription_omitted", "boolean", required=False, generation="manual"),
+          # 規則が選んだ処方のうち、薬剤師が書面から外す処方の番号。既定は何も外さない。
+          Field("prescription_excluded", "lines", required=False, max_length=20, generation="manual"),
           *(_record_field(item) for item in RECORD_ITEMS if item != "consultation"))
 # ケアマネジャーあても医師あてと同じ内容にする（所有者の決定 2026-12-24）。宛先で違うのは、後で足す先頭の連絡の欄だけ。
 PHYSICIAN_ITEMS = tuple(f.item for f in FIELDS)
@@ -109,7 +135,8 @@ SCHEMA = Schema(KIND, 1, "rule", FIELDS, confirmation=Confirmation("pharmacy.pha
                 audiences={"physician": PHYSICIAN_ITEMS, "caremanager": CAREMANAGER_ITEMS})
 
 LABELS = {"title": "題", "visit_date": "訪問日", "insurance": "保険の別", "consultation": "主訴・相談",
-          "prescription_changes": "処方の変更", "prescription_list": "処方の内容", "prescription_omitted": "処方を載せない",
+          "prescription_changes": "処方の変更", "prescription_list": "処方の内容", "prescription_excluded": "載せない処方",
+          "purposes": "訪問の目的", "purpose_note": "目的の補足", "request_on": "依頼の日", "request_note": "依頼の内容",
           "leftover": "残薬の状況", "adherence": "服用の状況", "storage": "保管の状況", "support": "服薬支援の措置",
           "condition_change": "体調の変化", "concurrent": "併用薬・併診", "guidance": "指導の内容",
           "patient_specific": "患者個別の確認結果", "interactions": "重複・相互作用の確認", "points": "今後の留意点"}
@@ -193,19 +220,23 @@ def _prescription_lines(db, reading, prescription_id, items):
 
 
 def _prescriptions(db, reading, visit_date):
-    """処方の2項目の行。薬剤師が外したときは処方を読まず、根拠にも固定しない。
+    """処方の2項目の行。薬剤師が外した処方は読まず、根拠にも固定しない。
 
     値は collect の中で文字列にまでする（比べ方は承認済みの辞書を読むので、compose では作らない）。"""
     items = _allowed(reading, ("prescription_changes", "prescription_list"))
-    if not items or ("prescription_omitted" in reading.items and reading.choice("prescription_omitted") is True):
+    if not items:
         return {}
+    excluded = (reading.choice("prescription_excluded") if "prescription_excluded" in reading.items else None) or []
     # 選ぶ処方は訪問日で決まる。
     reading.pin(VISIT_DAY, reading.visit_id, items=items)
     chosen = visit_prescriptions(db, reading.patient_id, visit_date)
     if chosen["state"] == "none":
         return dict.fromkeys(items, ["処方の記録が見つかりません。"])
+    shown = [prescription_id for prescription_id in chosen["prescription_ids"] if str(prescription_id) not in excluded]
+    if not shown:  # 処方が無かったとは読めない言い方にする
+        return dict.fromkeys(items, ["処方は記載しません。"])
     changes, listed = [], []
-    for prescription_id in chosen["prescription_ids"]:
+    for prescription_id in shown:
         reading.pin(PRESCRIPTION, prescription_id, items=items)
         more_changes, more_listed = _prescription_lines(db, reading, prescription_id, items)
         changes.extend(more_changes)
@@ -220,6 +251,29 @@ def _prescriptions(db, reading, visit_date):
     return {item: values[item] for item in items}
 
 
+PURPOSE_ITEMS = ("purposes", "purpose_note", "request_on", "request_note")
+NO_PURPOSE = "未記入"
+
+
+def _purpose_labels():
+    """目的の符号の表示名（core と薬局が宣言したもの）。作り手は登録簿を受け取らないので、宣言から直接読む。"""
+    import homecare_modules
+    import pharmacy_module
+    return {**homecare_modules.CORE.visit_purposes, **pharmacy_module.MODULE.visit_purposes}
+
+
+def _purpose(db, reading, visit_id):
+    """訪問の目的（先頭が主な目的、空なら「未記入」）と一言、緊急の訪問の依頼の日と内容（あるときだけ）。"""
+    items = _allowed(reading, PURPOSE_ITEMS)
+    if not items:
+        return {}
+    reading.pin(VISIT_PURPOSE, visit_id, items=items)
+    _patient, _day, (codes, note, request_on, request_note) = _visit_purpose(db, visit_id)
+    labels = _purpose_labels()
+    return {"purposes": [labels.get(code, code) for code in codes] or [NO_PURPOSE], "purpose_note": note,
+            "request_on": request_on or "", "request_note": request_note}
+
+
 def collect(db, reading):
     """訪問・確定した訪問記録・その訪問の処方・その日の保険の別を読み、項目ごとの根拠として固定する。"""
     visit, record = _visit(db, reading)
@@ -231,6 +285,7 @@ def collect(db, reading):
     return {"visit_date": visit["visit_date"],
             "record": {item: record[item] for item in (*RECORD_ITEMS, "leftover_none")},
             "prescriptions": _prescriptions(db, reading, visit["visit_date"]),
+            "purpose": _purpose(db, reading, visit["visit_id"]),
             "coverage": None if coverage is None else {key: coverage[key] for key in ("kind", "care_level")}}
 
 
@@ -252,6 +307,7 @@ def compose(materials, items):
     if record["leftover_none"]:
         values["leftover"] = "　".join(filter(None, (NO_LEFTOVER, values["leftover"])))
     values.update(materials["prescriptions"])
+    values.update(materials["purpose"])
     return {item: value for item, value in values.items() if item in items}
 
 
@@ -275,5 +331,5 @@ def header(db, request):
             "footer_note": note.strip() if isinstance(note, str) else ""}
 
 
-DRAFTER = Drafter(sources=(VISIT_DAY, VISIT_RECORD, COVERAGE, PRESCRIPTION), collect=collect, compose=compose,
-                  header=header)
+DRAFTER = Drafter(sources=(VISIT_DAY, VISIT_RECORD, COVERAGE, PRESCRIPTION, VISIT_PURPOSE), collect=collect,
+                  compose=compose, header=header)
