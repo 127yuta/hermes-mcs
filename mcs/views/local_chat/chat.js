@@ -4421,7 +4421,7 @@ function chatPatientInfoButton(cs) {
   };
   return button;
 }
-function chatOpenButton(patientId, name) {
+function chatOpenButton(patientId, name, feedbackParent = null) {
   const wrap = el("span", null, "chat-open-from");
   const button = el("button", null, "text-button chat-open-chat", {type: "button"});
   button.append(icon("chat"), el("span", "チャットを開く"));
@@ -4433,17 +4433,27 @@ function chatOpenButton(patientId, name) {
     const turn = ++chatOpenTurn, mode = hc.mode, request = hc.linkRequest, scope = chatScopeSig();
     const current = () => turn === chatOpenTurn && button.isConnected && hc.mode === mode &&
       hc.linkRequest === request && chatScopeSig() === scope;
+    // A late reply must not interrupt work on the same screen (such as entering a task).
+    const from = document.activeElement, area = scroller(), top = area.scrollTop;
+    const waiting = () => chatReaderStayed(from) && scroller() === area && Math.abs(area.scrollTop - top) < 2;
+    const explain = text => {
+      const follow = waiting();
+      preserveFollowing(scroller(), feedbackParent?.nextElementSibling, () => {note.textContent = text;});
+      if (follow) note.scrollIntoView({block: "nearest", inline: "nearest"});
+    };
     try {
       const link = (await chatPeopleMap({refresh: true})).get(patientId) || {project: null, state: "missing"};
       if (!current()) return;
       const problem = chatFlowProblem({patientId, project: link.project, state: link.state});
-      if (problem) {note.textContent = problem; return;}
-      await setScreen("chats", {project: link.project});
+      if (problem) return explain(problem);
+      if (waiting()) await setScreen("chats", {project: link.project});
     } catch {
-      if (current()) note.textContent = "連携を確かめられませんでした。もう一度押してください。";
+      if (current()) explain("連携を確かめられませんでした。もう一度押してください。");
     }
   };
-  wrap.append(button, note);
+  wrap.append(button);
+  // In a row of shortcuts, an explanation must not move the buttons under the pointer.
+  (feedbackParent || wrap).append(note);
   return wrap;
 }
 

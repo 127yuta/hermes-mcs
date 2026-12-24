@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "スマホのキーボードで患者一覧の検索候補が隠れにくく",
+  "summary": "患者一覧で文字を入力すると、検索欄の近くに候補が見えるようにスクロールします。横向きなどで高さが足りないときは、見出しや操作ボタンもスクロールできるようにしました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "タッチ端末で検索を確定したときは、入力欄から検索ボタンへ操作位置を移します。日本語の変換中には検索を確定しません。",
+    "ケアボードの患者一覧では候補が1人でも自動で患者情報を開きません。検索対象、IDの部分一致の指定、取得範囲は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/app.js",
+    "mcs/views/local_chat/boot.js",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/homecare.css"
+  ],
+  "meaning_contract": "unchanged"
+}

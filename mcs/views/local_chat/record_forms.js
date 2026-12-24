@@ -154,6 +154,15 @@ function preserveEditors(box, reload, name, failed = false) {
 const directoryKey = text => String(text || "").normalize("NFKC").toLowerCase().replace(/\s+/g, "")
   .replace(/[ぁ-ゖ]/g, c => String.fromCharCode(c.charCodeAt(0) + 0x60));
 
+// An IME can commit text without a final non-composing input event.
+function bindDirectorySearch(search, filter) {
+  let composing = false;
+  search.addEventListener("compositionstart", () => {composing = true;});
+  search.addEventListener("compositionend", () => {composing = false; filter();});
+  search.oninput = event => {if (!composing && !event?.isComposing) filter();};
+  return () => composing;
+}
+
 // Staff and organizations share the same local search. Never hide a draft when the filter changes.
 function directoryResults(search, filters, rows, {label, unit, sync, reveal}) {
   const count = el("p", null, "hc-quiet", {role: "status"});
@@ -179,8 +188,7 @@ function directoryResults(search, filters, rows, {label, unit, sync, reveal}) {
     sync?.();
   };
   const filter = () => {reveal = null; update();};
-  search.oninput = event => {if (!event?.isComposing) filter();};
-  search.oncompositionend = filter;
+  bindDirectorySearch(search, filter);
   for (const [field] of filters) field.onchange = filter;
   reset.onclick = () => {
     search.value = "";

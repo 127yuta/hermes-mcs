@@ -23,12 +23,13 @@ async function checkDailyWorkUx() {
   let notices = {items: [{notice_id: 1, patient_id: 7, patient_name: "合成 一郎", priority: "high", label: "合成の知らせ"},
     {notice_id: 2, patient_id: 8, patient_name: "合成 二郎", priority: "normal", label: "合成の知らせ"}], acked_items: []};
   const reads = [];
-  let failSecondPage = false;
+  let failSecondPage = false, waiting = null;
   sandbox.api = async (kind, params = {}) => {
     reads.push([kind, params.cursor || null]);
     if (kind === "ops/closing.carryover") {if (carry instanceof Error) throw carry; return carry;}
     if (kind === "hc/notices") {if (notices instanceof Error) throw notices; return notices;}
     if (kind === "hc/schedule") return {visits: [], events: []};
+    if (kind === "followups" && waiting) await waiting;
     if (kind === "followups" && failSecondPage && params.cursor === "p2") throw new Error("合成の失敗");
     if (kind === "followups") return params.cursor === "p2" ? {items: [item("b")], next_cursor: "p3", not_counted: []}
       : params.cursor === "p3" ? {items: [item("c")], next_cursor: null, not_counted: []}
@@ -53,6 +54,12 @@ async function checkDailyWorkUx() {
     const toNotices = button(band, "要対応のお知らせ 1件");
     toNotices.onclick();
     assert.equal(document.activeElement.textContent, "台帳のお知らせ 2件");
+    const beforeJump = reads.length;
+    const toQueue = page.querySelector(".today-return");
+    assert.equal(toQueue.getAttribute("aria-label"), "MCSの確認項目へ戻る");
+    toQueue.onclick();
+    assert.equal(document.activeElement, page.querySelector(".today-queue").querySelector("h3"));
+    assert.equal(reads.length, beforeJump, "switching sections must not fetch the page again");
     // Opening an item after reading three pages, then coming back, reads the same pages again and refocuses that item.
     await button(page, "さらに表示").onclick(); await tick();
     await button(page, "さらに表示").onclick(); await tick();
@@ -72,8 +79,17 @@ async function checkDailyWorkUx() {
     await run("showToday()"); await tick();
     assert.equal(document.activeElement, null);
     // Opened from the statistics' unread notices: the notices, once drawn, take the focus like 「お知らせへ」.
-    await run("showToday({focusNotices: true})"); await tick(); await tick();
-    assert.equal(document.activeElement?.textContent, "台帳のお知らせ 2件");
+    let finishItems;
+    waiting = new Promise(resolve => {finishItems = resolve;});
+    const reading = run("showToday({focusNotices: true})");
+    await tick();
+    assert.equal(document.activeElement?.textContent, "台帳のお知らせ 2件", "notices do not wait for follow-ups");
+    const noticeHeading = document.activeElement;
+    waiting = null;
+    finishItems();
+    await reading; await tick();
+    assert.equal(document.activeElement, noticeHeading);
+    assert.equal(document.activeElement.textContent, "台帳のお知らせ 2件");
     // A re-read that fails part way says so and offers to read again; the pages to read again are kept.
     failSecondPage = true;
     await run("showToday()"); await tick(); await tick();
@@ -116,6 +132,9 @@ async function checkDailyWorkUx() {
     assert.equal(byId("panel-view").querySelector(".read-problem")?.problemLabel?.textContent?.includes("前の締め") ?? false, false);
     assert.equal(byId("panel-view").querySelector(".today-notice-band").hidden, true);
     assert.equal(byId("panel-view").querySelector(".today-jump").hidden, false);
+    byId("panel-view").querySelector(".today-jump").onclick();
+    byId("panel-view").querySelector(".today-return").onclick();
+    assert.equal(document.activeElement.textContent, "MCSの確認項目", "a failed notice read has the same way back");
     // A jump while loading stays on the notice heading when it is replaced.
     let finishNotices;
     notices = new Promise(resolve => {finishNotices = resolve;});
@@ -127,6 +146,15 @@ async function checkDailyWorkUx() {
     assert.notEqual(document.activeElement, pendingHeading);
     assert.equal(document.activeElement, byId("panel-view").querySelector(".hc-notices").querySelector("h3"));
     assert.equal(document.activeElement.textContent, "台帳のお知らせ 1件");
+    notices = new Promise(resolve => {finishNotices = resolve;});
+    await run("showToday()");
+    byId("panel-view").querySelector(".today-jump").onclick();
+    byId("panel-view").querySelector(".today-return").onclick();
+    const backToQueue = document.activeElement;
+    const refreshed = {items: [{priority: "high", patient_id: 7, label: "合成のお知らせ"}], acked_items: []};
+    finishNotices(refreshed);
+    await tick();
+    assert.equal(document.activeElement, backToQueue, "a late read must not pull focus away from the queue");
     const noticeList = byId("panel-view").querySelector(".hc-notices");
     const area = run("scroller()"), before = area.scrollTop, measure = sandbox.postStart;
     try {
@@ -791,6 +819,54 @@ async function checkMemoEditor() {
   assert.equal(added.size, 0);
   delete sandbox.window;
 }
+async function checkPendingBoardReads(run) {
+  const original = sandbox.api, controller = sandbox.AbortController, actor = run("hc.actor");
+  const requests = [], filter = () => document.getElementById("followup-filter");
+  const of = kind => requests.filter(row => row.kind === kind);
+  try {
+    sandbox.AbortController = AbortController;
+    sandbox.api = async (kind, params, {signal} = {}) => {
+      if (!["hc/days", "hc/notices", "hc/schedule", "hc/handover", "followups"].includes(kind)) return {items: []};
+      return new Promise(resolve => {
+        requests.push({kind, signal});
+        signal.addEventListener("abort", () => resolve(null), {once: true});
+      });
+    };
+    run('invalidateNavBadges(); hc.mode = "today"; hc.todayKind = ""');
+    const first = run("refreshNavBadges()"), page = run("showToday()");
+    filter().value = "urgent";
+    const urgent = filter().onchange();
+    await tick();
+    assert.equal(of("followups").length, 2);
+    assert.equal(of("hc/schedule").length, 1);
+    assert.equal(of("hc/notices").length, 1);
+    assert.ok(!of("followups")[0].signal.aborted, "the badge is still waiting for the unfiltered count");
+    run("invalidateNavBadges()");
+    await tick();
+    assert.ok(of("followups")[0].signal.aborted && !of("followups")[1].signal.aborted);
+    assert.ok(of("hc/days")[0].signal.aborted);
+    filter().value = "task";
+    const afterWrite = filter().onchange();
+    await tick();
+    assert.equal(of("hc/schedule").length, 2, "a new revision cannot reuse an earlier request");
+    assert.ok(of("hc/notices")[0].signal.aborted);
+    run("hc.actor = 2");
+    filter().value = "signal";
+    const changed = filter().onchange();
+    await tick();
+    assert.equal(of("hc/schedule").length, 3, "a change of operator must start new header reads");
+    assert.ok(of("hc/notices")[1].signal.aborted);
+    run("hcTurn()");
+    await Promise.all([first, page, urgent, afterWrite, changed]);
+    await tick();
+    assert.ok(requests.every(row => row.signal?.aborted), "the last subscriber cancels each remaining read");
+  } finally {
+    sandbox.AbortController = controller;
+    sandbox.api = original;
+    run("hc").actor = actor;
+    run('hc.todayKind = ""; invalidateNavBadges()');
+  }
+}
 async function checkNavBadgesAndPatientView() {
   const run = code => vm.runInContext(code, sandbox);
   run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; hc.navLoaded = false; hc.navCounts = {today: null, visits: null}');
@@ -885,6 +961,15 @@ async function checkNavBadgesAndPatientView() {
   assert.deepEqual(sent, ["badge", "staff"]);
   assert.equal(run("hc.navCounts.visits"), 3);
   assert.match(content(document.getElementById("panel-view").querySelector(".week-summary")), /予定 0件/);
+  sent.length = 0;
+  const earlierBadge = run("refreshNavBadges({force: true, followups: false})");
+  const loadingWeek = run("showDay(siteToday())");
+  const nextBadge = run("refreshNavBadges({force: true, followups: false})");
+  await tick();
+  assert.deepEqual(sent, ["staff", "badge"], "a same-turn badge refresh must not drop the claimed week");
+  completeBadge({days: [{date: run("siteToday()"), planned: 2, done: 1}]});
+  await Promise.all([earlierBadge, loadingWeek, nextBadge]);
+  assert.match(content(document.getElementById("panel-view").querySelector(".week-summary")), /予定 0件/);
   const requests = [];
   sandbox.api = async (kind, params) => {
     if (kind !== "followups") return {items: [], days: []};
@@ -901,6 +986,7 @@ async function checkNavBadgesAndPatientView() {
   run('invalidateNavBadges(); hc.todayKind = "urgent"');
   await Promise.all([run("refreshNavBadges()"), run("showToday()")]);
   assert.deepEqual(requests.slice(2), [["page", "urgent"]], "the selected kind shares only its own first page");
+  await checkPendingBoardReads(run);
   run('hc.todayKind = ""');
   sandbox.api = navApi;
   // The unified list's selected patient survives a reload, and its ledger rows serve the heading and the picker.

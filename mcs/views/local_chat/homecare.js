@@ -159,6 +159,15 @@ function plannedVisitKinds() {
 }
 const roleLabel = role => hc.meta.roles[role]?.label || role;
 const visitChip = visit => chip(VISIT_STATUS[visit.status] || visit.status, visit.status in VISIT_STATUS ? visit.status : "");
+// The contact flag belongs to this appointment, never to the whole round or to the patient.
+function confirmedTimeLabel(visit) {
+  return visit.status === "planned" && visit.start_time && (visit.time_confirmed === 1 || visit.time_confirmed === true)
+    ? "時刻連絡済み" : "";
+}
+function appendConfirmedTime(container, visit) {
+  const label = confirmedTimeLabel(visit);
+  if (label) container.append(chip(label, "info"));
+}
 const WEEKDAYS = "日月火水木金土";
 const WEEKDAY_LABELS = ["月", "火", "水", "木", "金", "土", "日"];
 const dayOf = date => new Date(`${date}T00:00:00Z`);
@@ -206,9 +215,13 @@ function ledgerIdentity(name, id) {
 }
 // In one list, two patients of one name carry their patient IDs; everyone else is named alone.
 function sameNameLabels(rows, nameOf = row => row.name) {
-  const count = new Map();
-  for (const row of rows) count.set(nameOf(row), (count.get(nameOf(row)) || 0) + 1);
-  return row => count.get(nameOf(row)) > 1 ? ledgerIdentity(nameOf(row), row.patient_id) : nameOf(row) || "氏名未取得";
+  const first = new Map(), shared = new Set();
+  for (const row of rows) {
+    const name = nameOf(row);
+    if (!first.has(name)) first.set(name, row.patient_id);
+    else if (first.get(name) !== row.patient_id) shared.add(name);
+  }
+  return row => shared.has(nameOf(row)) ? ledgerIdentity(nameOf(row), row.patient_id) : nameOf(row) || "氏名未取得";
 }
 // A patient whose care ended may still hold planned visits; they are shown, never silently dropped.
 function endedPatientVisits(status, count) {
@@ -600,7 +613,7 @@ function directoryState(person) {
   if (person.mcs_state === "on_hold") return "held";
   return person.project_id == null ? "ledger" : "both";
 }
-function patientChoice(person, unified) {
+function patientChoice(person, unified, onChoose) {
   const id = person.patient_id, picked = id != null ? id === hc.patient : person.project_id === hc.infoProject;
   const button = el("button", null, "patient hc-patient" + (picked ? " selected" : ""));
   button.type = "button";
@@ -631,10 +644,11 @@ function patientChoice(person, unified) {
     if (latest_at != null) notes.append(chip(`最終投稿 ${shortDate(latest_at)}`, "muted"));
     else if (message_count) notes.append(chip("投稿日時不明", "muted"));
   }
-  const action = el("span", hc.mode.includes(".") ? hcScreens.definition(hc.mode)?.label : "患者情報",
-    "patient-go", icon("chevron"));
+  const destination = hc.mode.includes(".") ? hcScreens.definition(hc.mode)?.label : "患者情報";
+  const action = el("span", null, "patient-go", el("span", destination), icon("chevron"));
   button.append(label, numbers, notes, action);
   button.onclick = () => {
+    onChoose?.();
     const opening = id == null ? openRoomInfo(person)
       : ledgerPatientScreen() ? showHcPatient(id) : openPatient(id);
     $("patient-name").focus({preventScroll: true});
@@ -688,32 +702,53 @@ function patientDirectoryIndex(rows, unified) {
     return {person, ids, names};
   });
 }
+function directoryReader(source = state.generation) {
+  const current = careScopeGuard();
+  return () => current() && source === state.generation && !pendingSnapshotGeneration;
+}
 // Keep the existing search on a trip into a patient record. A return to the full
 // directory still refreshes the data. No name or search term goes into the URL.
 function patientListTransition(screen, options) {
   if (screen !== "patients" || hc.mode !== "patients" || !hc.enabled || options.invalidTarget || closingSession) return {};
   const directory = $("patients").querySelector(".directory-feedback")?.directory;
-  if (!directory?.unified || !directory.current() || !directory.sameReader()) return {};
+  if (!directory?.unified || !directory.current() || !directory.canReturn()) return {};
+  const position = {filter: directory.filter(), indexed: directory.indexed};
   if (options.openRoom || options.openInfo || options.fromPatient || options.section === "board") {
+    // A new operator's explicit choice can retain the filter, never the previous operator's rows.
+    if (!directory.sameReader()) return {position};
     return {keep: !$("patients").getAttribute("aria-busy") && directory.matches($("patient-search").value.trim())};
   }
   if (options.patient != null || options.project != null || options.section || options.newPatient || options.item) return {};
-  return {position: {patient: hc.patient, project: hc.patient == null ? hc.infoProject : state.project,
-    filter: directory.filter(), indexed: directory.indexed}};
+  return {position: {...position, patient: hc.patient, project: hc.patient == null ? hc.infoProject : state.project}};
 }
 function returnToDirectoryRow(target) {
-  // A reader may already have started typing or scrolling while the next batch was being drawn.
-  const active = document.activeElement;
-  if (!target || !document.body.dataset.directory || scroller().scrollTop > 2 ||
-      (active && active !== document.body && active !== $("patient-name"))) return;
+  if (!target || !document.body.dataset.directory || !canFocusCareReturn()) return;
+  shell.fitReadingArea?.();
   target.focus({preventScroll: true});
-  target.scrollIntoView({block: "center", inline: "nearest"});
+  target.scrollIntoView({block: patientRowBlock(target, "center"), inline: "nearest"});
+}
+function previousDirectoryEntry(rows, position) {
+  const matches = rows.filter(person => person.patient_id === position.patient &&
+    (position.project == null || person.project_id === position.project && visibleChannel(person) &&
+      ["both", "mcs"].includes(directoryState(person))));
+  return matches.length === 1 ? matches[0] : null;
+}
+function directoryReturnNote(position, clearFilter) {
+  const label = position.patient == null ? "先ほどのMCSの部屋" : "先ほどの患者";
+  const message = clearFilter ? `「${DIRECTORY_STATES[position.filter]}」には${label}が含まれません。` :
+    label + "をこの一覧で確認できません。検索条件と表示範囲を確認してください。";
+  const note = el("div", null, "directory-return", {id: "directory-return"}, el("p", message, "state-note", {role: "status"}));
+  if (clearFilter) note.append(el("button", "連携状態を「すべて」にして移動", "button", {type: "button", onclick: clearFilter}));
+  return note;
 }
 function renderHcPatients(loaded, unified, query, {typed = query, selected = "all", position = null} = {}) {
   const filters = $("directory-filter"), count = $("directory-count");
   const pick = el("select"); pick.setAttribute("aria-label", "連携状態で絞り込み");
   const scope = hc.scopeResolved, user = hc.user, groups = new Map(), controls = [];
-  const source = state.generation, actor = hc.actor;
+  const source = state.generation, loadedFor = directoryReader(source);
+  // The operator may have been chosen after the directory loaded. Bind the trip to the actual click.
+  let chosenBy = loadedFor;
+  const choose = () => {chosenBy = directoryReader(source);};
   const index = query ? null : patientDirectoryIndex(loaded, unified);
   let rows = loaded, text = query, confirmed = Boolean(query), partialId = partialPatientId(query);
   function groupRows() {
@@ -726,12 +761,12 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
     }
   }
   groupRows();
-  const entry = person => patientChoice(person, unified);
+  const entry = person => patientChoice(person, unified, choose);
   const empty = el("div", null, "empty directory-feedback");
   const current = () => directory.request === hc.request && scope === hc.scopeResolved && user === hc.user &&
     !closingSession && empty.isConnected;
   const directory = {request: hc.request, preview, confirm, current, unified, indexed: !!index, filter: () => pick.value || "all",
-    sameReader: () => actor === hc.actor && source === state.generation && !pendingSnapshotGeneration,
+    sameReader: loadedFor, canReturn: () => chosenBy(),
     matches: value => value === text && partialId === partialPatientId(value)};
   empty.directory = directory;
   const reset = clearPatientSearch(() => preview(""));
@@ -754,13 +789,20 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
     updateCount(directory.filter());
     return true;
   }
-  const show = which => {
+  const canResume = () => document.body.dataset.directory && directory.sameReader() &&
+    directory.matches($("patient-search").value.trim());
+  const show = (which, locate = false) => {
     if (!current()) return;
+    dismissDirectoryReturn();
     for (const filter of filters.querySelectorAll("button")) filter.setAttribute("aria-pressed", String(filter.dataset.link === which));
     pick.value = which;
     filters.dataset.filtered = String(which !== "all");
     const matches = groups.get(which) || [];
     const visible = matches.length, turn = ++generation;
+    const resume = (turn === 1 || locate) && (position?.patient != null || position?.project != null) &&
+      canResume() && canFocusCareReturn();
+    const previous = resume && previousDirectoryEntry(rows, position);
+    const excluded = previous && which !== "all" && directoryState(previous) !== which;
     let keep = 0;
     while (keep < mounted.length && shown[keep] === matches[keep]) ++keep;
     while (mounted.length > keep) mounted.pop().remove();
@@ -778,15 +820,23 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
           items.some(item => item.getAttribute("aria-current") === "page") && !$("patients").scrollTop) {
         revealSidebarPatient();
       }
-      if (position && turn === 1 && directory.matches($("patient-search").value.trim())) {
-        const row = people.findIndex(person => person.patient_id === position.patient &&
-          (position.project == null ? position.patient != null : person.project_id === position.project));
-        if (row >= 0) returnToDirectoryRow(items[row]);
+      if (previous && !excluded) {
+        const row = people.indexOf(previous);
+        if (row >= 0 && canResume()) returnToDirectoryRow(items[row]);
       }
       return mounted.length < visible;
     }
     if (mounted.length < visible && next()) continuePatientRows(next);
     updateCount(which);
+    if (resume && (excluded || !previous && visible)) {
+      const locatePrevious = () => {
+        if (!current() || turn !== generation || !canResume()) return;
+        $("patient-name").focus({preventScroll: true});
+        scroller().scrollTop = 0;
+        show("all", true);
+      };
+      $("patients").prepend(directoryReturnNote(position, excluded ? locatePrevious : null));
+    }
     empty.hidden = visible > 0;
     if (!visible) {
       if (which !== "all" && rows.length) {
@@ -800,9 +850,7 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
       } else empty.replaceChildren(...patientNoResults(text, unified ? "unified" : "hc", partialId));
       if (text) empty.append(reset);
     } else if (empty.firstChild) empty.replaceChildren();
-    if (turn > 1 && document.body.dataset.directory && document.body.classList.contains("pin-directory") && scroller().scrollTop > 2) {
-      $("patients").scrollIntoView({block: "start", inline: "nearest"});
-    }
+    if (!locate) revealDirectorySearch(turn > 1);
   };
   // The callback belongs to these rows. Replacing the list also discards the index.
   function preview(value) {
@@ -866,6 +914,7 @@ async function readPatientRows({unified = false, q = "", partialId = false, onIm
 }
 async function loadHcPatients({searchMode, position = null} = {}) {
   const unified = hc.enabled && hc.mode === "patients";
+  const returning = position && directoryReader();
   const search = $("patient-search"), initial = search.value.trim(), initialPartial = partialPatientId(initial);
   // Returning to an indexed directory refreshes that same scoped list once.
   // Apply the current text locally instead of needing a second GET on the next edit.
@@ -909,9 +958,10 @@ async function loadHcPatients({searchMode, position = null} = {}) {
     if (!confirming || imported?.state === "unavailable" || imported?.deferred || !directory.confirm(q, rows)) {
       if (unified) hc.people = rows;
       else hc.patients = rows;
+      const resume = returning?.() ? position : null;
       const unchanged = typed === initial && partialPatientId(typed) === initialPartial;
-      renderHcPatients(rows, unified, q, {typed, selected: directory?.filter() || position?.filter,
-        position: unchanged ? position : null});
+      renderHcPatients(rows, unified, q, {typed, selected: directory?.filter() || resume?.filter,
+        position: unchanged ? resume : null});
     }
     $("patients").querySelector(".directory-import")?.remove();
     $("patients").querySelector(".directory-mcs-state")?.remove();
@@ -961,7 +1011,7 @@ function patientScopeDenied(error) {
 }
 function invalidatePatient() {
   hcViewReads.cancel();
-  hc.patientIdentity = hc.patientSection = hc.infoProject = hc.notice = null;
+  hc.patientIdentity = hc.patientSection = hc.infoProject = hc.notice = hc.chartOrigin = null;
   stopPatientReads();
   hc.patient = null; closeDetail(); markPatient(null);
   shell.heading("患者を確認できません");
@@ -972,6 +1022,7 @@ function invalidatePatient() {
 function showHcPatient(patientId, tab = defaultPatientTab(), section = "", onShown = null, answer = null) {
   if (hasEditors(hc.page)) return leaveEditors(hc.page, () => showHcPatient(patientId, tab, section, onShown));
   const current = hcScreen();
+  if (patientId !== hc.patient) hc.chartOrigin = null;
   if (patientId == null || patientId !== hc.patient || tab === "profile" && hc.notice?.tone === "done") hc.notice = null;
   if (patientId != null && (!Number.isSafeInteger(patientId) || patientId <= 0 || !scopeAllowsPatient(patientId))) {
     return invalidatePatient();
@@ -1079,6 +1130,15 @@ function patientHeading(patient, tab, projectId = null) {
   }
   const chips = patient.status !== "active" && PATIENT_STATUS[patient.status] ? [chip(PATIENT_STATUS[patient.status], "muted")] : [];
   chips.push(...facilityReturnAction(patient.patient_id));
+  const origin = patientChartOrigin(patient_id);
+  if (origin) {
+    const current = () => patientChartOrigin(patient_id) === origin;
+    const visit = origin.screen === "visits";
+    chips.push(restrictToActor(el("button", visit ? "訪問予定に戻る" : "お知らせに戻る",
+      visit ? "button schedule-return" : "button notice-return", {
+      type: "button", onclick: () => current() && setScreen(origin.screen),
+    }), current));
+  }
   const actions = [];
   if (tab !== "sheet" && typeof patientComposeAction === "function" && hc.enabled && !hc.readOnly) {
     for (const task of [false, true]) actions.push(restrictToActor(patientComposeAction(task, patient), notifEnabled));
@@ -1386,7 +1446,7 @@ function visitItem(visit, big = false) {
   const actual = visitActualText(visit);
   if (visit.start_time) head.append(el("span", actual ? `予定 ${visit.start_time}` : visit.start_time, "sheet-visit-time"));
   head.append(visitChip(visit));
-  if (visit.time_confirmed && visit.status === "planned") head.append(chip("時刻連絡済み", "info"));
+  appendConfirmedTime(head, visit);
   item.append(head);
   if (actual) item.append(el("p", actual, "visit-actual-time"));
   item.append(el("p", [kindLabel(visit.kind), visit.staff_name ? `訪問担当 ${visit.staff_name}` : "訪問担当 未定"].join(" · "), "hc-quiet"));
@@ -2144,7 +2204,7 @@ hcScreens.register("patients", {label: "患者", order: 40, show: options => sho
 hcScreens.register("facilities", {label: "施設", order: 60, navGroup: "care", show: ({facility} = {}) => showFacilities(facility), available: () => hc.enabled, listKind: "hc"});
 hcScreens.register("visits", {label: "訪問", order: 50,
   show: options => showDay(options.date || hc.day || siteToday(), {searchTarget: options.searchTarget,
-    visitTarget: options.checkTarget || options.todayTarget, checkReturn: options.checkReturn}),
+    visitTarget: options.checkTarget || options.todayTarget, checkReturn: options.checkReturn, chartTarget: options.chartTarget}),
   available: () => hc.enabled, listKind: "hc"});
 hcScreens.register("office", {label: "事業所", order: 80, navGroup: "office", show: showOffice, available: () => hc.enabled});
 
@@ -2269,8 +2329,7 @@ function navButton(definition) {
   const button = el("button");
   button.type = "button"; button.screenKey = definition.key;
   if (definition.key === "collab") button.classList.add("nav-collab");
-  button.textContent = definition.label.replace("・", "・\u200b");
-  button.prepend(icon(primaryIcons[definition.key] || "notes"));
+  button.append(icon(primaryIcons[definition.key] || "notes"), el("span", definition.label.replace("・", "・\u200b"), "nav-label"));
   const badge = navBadge(definition.key);
   if (badge) button.append(badge);
   button.onclick = () => openMenuScreen(definition.key, definition.key === "patients" && hc.enabled ? {directory: true} : {});
@@ -2394,8 +2453,40 @@ function installAccountMenu() {
 }
 // The counts are read once and again after a write, not on every redraw of the bar.
 let pendingBadges = null;
-function readVisitCounts(from, view) {
-  return api("hc/days", scopeParams({from, view}));
+const badgeReads = sectionRuntime(hc, "navRequest");
+function boardReadScope() {
+  const scope = careScopeGuard(), nav = hc.navRequest, generation = state.generation, date = siteToday();
+  return () => scope() && nav === hc.navRequest && generation === state.generation && date === siteToday();
+}
+// A badge and its first page, or two consecutive views, can share a request.
+// A departing reader releases its screen without cancelling a live reader.
+function sharedBoardRead(read) {
+  const controller = globalThis.AbortController ? new AbortController() : null;
+  let waiting = 0, finished = false;
+  const answer = (async () => {
+    try {return await read(controller?.signal);}
+    finally {finished = true;}
+  })();
+  return async signal => {
+    waiting++;
+    let leave;
+    try {
+      if (!signal?.addEventListener) return await answer;
+      const left = new Promise(resolve => {
+        leave = () => resolve(null);
+        if (signal.aborted) leave();
+        else signal.addEventListener("abort", leave, {once: true});
+      });
+      return await Promise.race([answer, left]);
+    } finally {
+      if (leave) signal.removeEventListener?.("abort", leave);
+      waiting--;
+      if (!waiting && !finished) controller?.abort();
+    }
+  };
+}
+function readVisitCounts(from, view, signal) {
+  return api("hc/days", scopeParams({from, view}), {signal});
 }
 function navBadgesStale() {
   // A write can finish before the initial counts. Supersede those reads too.
@@ -2415,21 +2506,22 @@ function refreshNavBadges(options = false) {
   const force = options === true || Boolean(options?.force);
   const followups = options?.followups !== false;
   if (!force && pendingBadges?.current()) return pendingBadges.done;
-  const request = ++hc.navRequest, {user, scope, scopeResolved, actor} = hc;
-  const current = () => request === hc.navRequest && !closingSession && user === hc.user &&
-    scope === hc.scope && scopeResolved === hc.scopeResolved && (scope === "all" || actor === hc.actor);
+  const {user, scope, scopeResolved, actor} = hc;
+  const {current, signal} = badgeReads.begin(() => !closingSession && user === hc.user &&
+    scope === hc.scope && scopeResolved === hc.scopeResolved && (scope === "all" || actor === hc.actor));
   // The landing screen may join the matching request only while it is in flight.
   const from = hc.enabled ? siteToday() : null;
   const scopeTurn = scopeRequest;
   const todayPage = !force && hc.mode === "today";
   const todayKind = hc.todayKind || "";
-  const pending = {current, from, todayPage, todayKind};
+  const inScope = careScopeGuard();
+  const pending = {current, from, todayPage, todayKind, canShare: boardReadScope()};
   pendingBadges = pending;
   async function update(key, read, total) {
     let data, count = null;
     try {
-      pending[key] = read();
-      data = await pending[key];
+      pending[key] = sharedBoardRead(read);
+      data = await pending[key](signal);
       if (data) count = total(data);
     } catch {}  // No honest number on a failed read.
     pending[key] = null;
@@ -2439,14 +2531,16 @@ function refreshNavBadges(options = false) {
     renderNavBadges(key);
   }
   const tasks = [];
-  if (followups) tasks.push(update("today", () => api("followups", scopeParams(todayPage ? {badge: "page", kinds: todayKind} : {badge: "counts"})), followupTotal));
-  tasks.push(update("visits", async () => {
+  if (followups) tasks.push(update("today", signal => api("followups",
+    scopeParams(todayPage ? {badge: "page", kinds: todayKind} : {badge: "counts"}), {signal}), followupTotal));
+  tasks.push(update("visits", async signal => {
     if (!from) return null;
     // Let a week opened in the same turn claim this request before sending a single-day badge read.
     await Promise.resolve();
-    if (!current()) return null;
+    // A badge refresh can arrive in this turn too. The week still needs its own answer.
+    if (!current() && !(pending.visitView === "staff" && inScope())) return null;
     pending.visitView ||= "badge";
-    return readVisitCounts(from, pending.visitView);
+    return readVisitCounts(from, pending.visitView, signal);
   }, data => {
     const today = data.days?.[0];
     return Number.isInteger(today?.planned) && Number.isInteger(today.done) ? today.planned + today.done : null;
@@ -2474,7 +2568,7 @@ function scopeNote(text = "", quiet = false) {
   note.hidden = !text;
 }
 function invalidateNavBadges() {
-  ++hc.navRequest;
+  badgeReads.cancel();
   pendingBadges = null;
   hc.navLoaded = false;
   hc.navCounts = {today: null, visits: null};
@@ -2734,26 +2828,44 @@ function linkReviewForm(patients, current, loadTime) {
   const confirm = el("button", "選んだ内容を確認", "button button-primary"); confirm.type = "button";
   confirm.setAttribute("aria-describedby", timing.id);
   const form = el("div", null, "hc-link-confirm", el("label", null, "", el("span", "対応付けの理由（任意）"), reason), confirm);
+  const firstConflict = el("button", "重複した行へ移動", "text-button hc-link-jump", {type: "button"});
   // Never offer the same batch after success (even partial), or after an uncertain reply.
   let sending = false, settled = false;
   const chosen = () => items.filter(item => item.action === "link" && item.room);
+  function showConflict(item) {
+    if (!item?.tr.isConnected || !current() || sending || settled) return;
+    // Land on the identity, never on a control that could change a decision.
+    item.tr.tabIndex = -1;
+    focusReadingStart(item.tr);
+  }
   function redraw() {
     if (sending || settled) return;
     const selected = chosen(), count = selected.length;
     const rejected = items.filter(item => item.action === "reject").length;
-    const seen = new Set(), duplicate = new Set();
-    for (const {room} of selected) {
-      if (seen.has(room.project_id)) duplicate.add(room.project_id);
-      seen.add(room.project_id);
+    const byRoom = new Map();
+    for (const item of selected) {
+      const id = item.room.project_id;
+      if (!byRoom.has(id)) byRoom.set(id, []);
+      byRoom.get(id).push(item);
     }
+    const duplicate = [...byRoom.values()].filter(rows => rows.length > 1);
     for (const item of items) {
-      const conflict = item.action === "link" && duplicate.has(item.room.project_id);
-      item.note.textContent = conflict ? "同じMCS IDを別の患者にも選んでいます。" : "";
+      item.note.replaceChildren();
+      item.tr.classList.remove("link-conflict");
     }
-    message.textContent = duplicate.size ? "同じMCS IDに結ぶ患者は1人だけ選んでください。"
+    // Visit only the rows sharing this MCS ID, in their current display order.
+    for (const rows of duplicate) rows.forEach((item, i) => {
+      const next = rows[(i + 1) % rows.length];
+      item.tr.classList.add("link-conflict");
+      item.note.append("同じMCS IDを別の患者にも選んでいます。", el("button", `患者ID ${next.patient} の行へ`,
+        "text-button hc-link-jump", {type: "button", onclick: () => showConflict(next)}));
+    });
+    firstConflict.hidden = !duplicate.length;
+    firstConflict.onclick = () => showConflict(duplicate[0]?.[0]);
+    message.textContent = duplicate.length ? "同じMCS IDに結ぶ患者は1人だけ選んでください。"
       : count > 200 ? "一度に対応付けられるのは200件までです。選ぶ人数を減らしてください。" : "";
     summary.textContent = `結ぶ ${count} 件・結ばない ${rejected} 件・後で ${items.length - count - rejected} 件`;
-    confirm.disabled = !count || count > 200 || duplicate.size > 0;
+    confirm.disabled = !count || count > 200 || duplicate.length > 0;
     timing.hidden = confirm.disabled;
   }
   const lock = locked => {
@@ -2823,7 +2935,7 @@ function linkReviewForm(patients, current, loadTime) {
       message.textContent = settled ? "対応付けできたか確認できませんでした。「更新」で候補を読み直して確かめてください。" : error.message;
     }
   };
-  return [table, summary, timing, form, message];
+  return [table, summary, timing, form, message, firstConflict];
 }
 
 async function showLinkReview() {
@@ -2862,13 +2974,14 @@ async function showLinkReview() {
   }
   hcMain(card(`対応付けの候補　${candidates.length}人`, pieces, {wide: true}));
 }
+const PARTICIPATION_PAGE_SIZE = 10;
 function participationList(rows, title, describe) {
   const section = el("section", null, "hc-participation-section", el("h3", `${title} ${rows.length}人`));
   const list = el("div", null, "hc-card-list"), more = el("button", null, "text-button", {type: "button"});
   let offset = 0;
   function appendPage() {
     const start = offset;
-    for (const row of rows.slice(start, start + 10)) {
+    for (const row of rows.slice(start, start + PARTICIPATION_PAGE_SIZE)) {
       const name = `${row.name}（患者ID ${row.patient_id}）`;
       list.append(itemRow({...row, patient_name: name}, {
         meta: [row.kana, describe(row)].filter(Boolean).join(" · "),
@@ -2886,31 +2999,59 @@ function participationList(rows, title, describe) {
   return section;
 }
 function unlinkedPatientsCard() {
-  const host = el("div", null, "hc-participation");
+  const host = el("div", null, "hc-participation", el("span", "MCSの連携状況を確認中…", "hc-quiet", {role: "status"}));
+  const reasons = {incomplete: "取得未完了", no_posts: "直近の記録なし", profession_unknown: "職種不明",
+    shared_room: "共用ルーム", out_of_scope: "閲覧範囲外"};
+  const validRows = rows => Array.isArray(rows) && rows.every(row =>
+    Number.isSafeInteger(row?.patient_id) && row.patient_id > 0 && typeof row.name === "string");
+  const replace = (...nodes) => {
+    const restore = holdFocus(host);
+    // The scoped list can be ready before the participation counts.
+    const browser = $("patient-browser"), active = document.activeElement;
+    const anchor = browser?.contains(active) ? visibleListAnchor(browser, [active], node => node) : null;
+    host.replaceChildren(...nodes);
+    anchor?.restore(active, scroller());
+    restore(host.querySelector("summary") || host.querySelector("button"));
+  };
   const load = async () => {
-    host.replaceChildren(el("span", "MCSの連携状況を確認中…", "hc-quiet"));
     try {
       const data = await api("hc/participation");
       if (!host.isConnected) return;
+      const counts = data?.unmeasured;
+      if (!validRows(data?.unlinked) || !validRows(data?.narrow) ||
+          !data.narrow.every(row => row.profession && Number.isSafeInteger(row.posts) && row.posts > 0) ||
+          !Object.keys(reasons).every(key => Number.isSafeInteger(counts?.[key]) && counts[key] >= 0)) {
+        throw new Error("集計に必要な情報が不足しています。");
+      }
       const unlinked = scopedRows(data.unlinked, "patient"), narrow = scopedRows(data.narrow, "patient");
-      const counts = data.unmeasured;
-      const missing = [[counts.incomplete, "取得未完了"], [counts.no_posts, "直近の記録なし"],
-        [counts.profession_unknown, "職種不明"], [counts.shared_room, "共用ルーム"], [counts.out_of_scope, "閲覧範囲外"]]
-        .filter(([count]) => count).map(([count, label]) => `${label}${count}件`);
-      const expandable = unlinked.length || narrow.length;
+      const missing = Object.keys(reasons).filter(key => counts[key] > 0);
+      const describe = key => reasons[key] + counts[key] + "件";
+      const individuals = unlinked.length || narrow.length;
+      const expandable = individuals || missing.length > 1;
       host.classList.toggle("participation-empty", !expandable && !missing.length);
       const summary = el(expandable ? "summary" : "div", null, "participation-summary",
         chip(`MCS未連携 ${unlinked.length}人`, unlinked.length ? "warn" : "muted"),
         chip(`投稿が1職種 ${narrow.length}人`, narrow.length ? "warn" : "muted"));
       // The API reports exclusions for the entire directory, without identifiers to re-filter by unit.
-      if (missing.length) summary.append(el("span", `${hc.scope === "all" ? "" : "全体の"}集計外　${missing.join("・")}`));
+      const outside = hc.scope === "all" ? "集計外" : "全体の集計外";
+      if (missing.length) {
+        const total = missing.reduce((n, key) => n + counts[key], 0);
+        const note = missing.length === 1 ? describe(missing[0]) :
+          total + "件" + (counts.incomplete ? "（うち" + describe("incomplete") + "）" : "");
+        summary.append(el("span", outside + " " + note, "participation-missing"));
+      }
       const help = actionHelp("MCSの連携状況",
         `MCS未連携は、MCSと対応付けていない患者です。投稿の職種は直近${data.window_days || 30}日間の記録で集計します。`);
-      if (!expandable) {host.replaceChildren(summary, help); return;}
-      summary.append(el("span", "対象者", "participation-label", icon("chevron")));
+      if (!expandable) {replace(summary, help); return;}
+      const label = individuals ? (missing.length > 1 ? "対象者・内訳" : "対象者") : "内訳";
+      summary.append(el("span", null, "participation-label", el("span", label), icon("chevron")));
       const details = el("details", null, "", summary);
+      bindDisclosureEscape(details);
       details.ontoggle = () => {
         if (!details.open || details.children.length > 1) return;
+        if (missing.length > 1) details.append(el("div", null, "participation-reasons",
+          el("strong", outside + "の内訳"), missing.map(key => el("span", describe(key)))));
+        if (!individuals) return;
         const groups = el("div", null, "participation-groups");
         if (unlinked.length) groups.append(participationList(unlinked, "MCS未連携", patient => {
           const visit = patient.next_visit;
@@ -2919,10 +3060,16 @@ function unlinkedPatientsCard() {
         if (narrow.length) groups.append(participationList(narrow, "投稿が1職種", patient =>
           `直近${data.window_days || 30}日　${patient.profession}のみ ${patient.posts}件`));
         details.append(groups);
+        if (unlinked.length + narrow.length > PARTICIPATION_PAGE_SIZE) {
+          details.append(el("button", "対象者を閉じる", "text-button", {type: "button", onclick: () => {
+            details.open = false;
+            summary.focus();
+          }}, icon("chevron")));
+        }
       };
-      host.replaceChildren(details, help);
+      replace(details, help);
     } catch (error) {
-      host.replaceChildren(readProblem("MCSの連携状況を取得できませんでした。", error, load));
+      if (host.isConnected) replace(readProblem("MCSの連携状況を取得できませんでした。", error, load));
     }
   };
   load();
@@ -3233,6 +3380,16 @@ function setScreen(key, options = {}) {
   key = resolved.screen; options = resolved.options;
   const {keep, position} = patientListTransition(key, options);
   const definition = resolved.definition || hcScreens.definition(key);
+  // Only this trip into the same chart has a way back. An explicit date or search takes precedence.
+  const origin = hc.mode === "patients" && patientChartOrigin(hc.patient);
+  if (origin && origin.screen === key) {
+    if (key === "today") options.noticeTarget = origin;
+    if (key === "visits" && !options.date && !options.searchTarget && !options.checkTarget && !options.todayTarget) {
+      options.date = origin.date;
+      options.chartTarget = origin;
+    }
+  }
+  hc.chartOrigin = key === "patients" && options.chartOrigin?.screen === hc.mode ? options.chartOrigin : null;
   if (hc.mode !== key) hc.notice = null;  // a saved write's note belongs to the screen that saved it
   const previousPatient = hc.patient;
   const leavingChats = hc.mode === "chats" && key !== "chats";
@@ -3270,7 +3427,7 @@ function setScreen(key, options = {}) {
   if (options.openRoom && !hc.enabled) search.value = "";
   search.maxLength = kind === "hc" ? LEDGER_SEARCH_LIMIT : 200;
   syncPatientIdOption();
-  search.placeholder = kind === "mcs" ? "患者名・MCS ID" :
+  search.placeholder = search.dataset.fullHint = kind === "mcs" ? "患者名・MCS ID" :
     kind === "unified" ? "氏名・かな・患者ID・MCS ID" : "氏名・かな・患者ID";
   search.setAttribute("aria-label", search.placeholder + "で検索");
   if (hc.enabled || hc.summary) renderScreenNav();
@@ -3366,8 +3523,21 @@ function openMcs(projectId, linked = null) {
   return setScreen("patients", {view: "mcs", project: projectId, linked, openRoom: true});
 }
 // Patient links always open the same information shown from the directory.
-function openPatient(patientId) {
-  return setScreen("patients", {patient: patientId, fromPatient: true});
+function openPatient(patientId, {back, ...options} = {}) {
+  if (back) options.chartOrigin = {...back, patientId, current: careScopeGuard()};
+  return setScreen("patients", {...options, patient: patientId, fromPatient: true});
+}
+function patientChartOrigin(patientId) {
+  const origin = hc.chartOrigin;
+  return origin && origin.patientId === patientId && origin.current() ? origin : null;
+}
+function awaitingChartReturn(origin) {
+  return origin.current() && canFocusCareReturn();
+}
+function canFocusCareReturn() {
+  // setScreen starts at the top. A touch scroll or a text selection need not move focus.
+  return canFocusCareTarget() && scroller().scrollTop < 2 &&
+    globalThis.getSelection?.()?.isCollapsed !== false;
 }
 // The selected screen is shown by style and exposed to assistive technology.
 function markMode(mode) {
@@ -3490,6 +3660,8 @@ async function initHomecare() {
         (hasEditors(hc.page) || [...hc.page?.querySelectorAll("form") || []].some(form => form.refreshActor));
       const change = () => {
         $("hc-actor").value = next;
+        dismissDirectoryReturn();
+        hc.chartOrigin = null;
         hc.actor = next ? Number(next) : null;
         updateAccountMenu();
         // Another operator: the chat deck forgets what the previous one read and saved.

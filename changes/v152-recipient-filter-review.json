@@ -1,0 +1,18 @@
+{
+  "category": "changed",
+  "title": "連絡の宛先を絞り込み、チェックした職員をまとめて確認",
+  "summary": "職員の候補が7人以上のとき、氏名・カナ・職員IDで絞り込めます。選んだ人数のボタンで、チェックした職員だけを確認できます。検索語を変えても選択は残ります。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "職員名簿は取得済みのものを使います。職員IDは数字の完全一致で探せます。宛先欄のEnterで職員を選んだときに、連絡が送信されないようにしました。",
+    "一覧の「新規メッセージ」にも共有先を表示します。「事業所全体」や「患者連絡（全体）」で職員を指定すると、全体に表示されることを知らせます。",
+    "職員の選択は従来どおり50人までです。本文中の「@」で指定した宛先は別に確認してください。共有範囲や通知先の決まりは変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/collab_composer.js",
+    "mcs/views/local_chat/homecare.css",
+    "mcs/views/local_chat/boot.js",
+    "docs/guides/LOCAL_CHAT.md"
+  ],
+  "meaning_contract": "unchanged"
+}

@@ -752,10 +752,19 @@ def test_unaccepted_page_does_not_require_a_correction_to_a_saved_result(tmp_pat
     assert "原本" in action and "訂正" not in action
     if code != "quality_hold":
         assert "初回と補正" in action and "3回" not in observed
+    if code == "quality_unresolved":
+        assert "分割していないページ" in action and "同じ部分で3回" in action
     if code == "quality_paused":
         assert "自動再処理を止めました" in observed
         assert "再試行できます" in action and "原文で裏付けられない属性" in action
         assert "--retry-errors" in action and "ローカルLLMに送りません" in action
+
+
+def test_unconfirmed_restart_save_does_not_promise_a_retry_on_the_next_run(tmp_path):
+    report = _local_deferred(tmp_path, local_deferred_reasons={"save_deferred": 1})
+    observed, action = health_alert_text._reason_rows({"attachment_ocr": report}, [report["reason"]])
+    assert "再開の記録" in observed and "保存先" in action and "--retry-errors" in action
+    assert "次回実行で再開" not in action
 
 
 @pytest.mark.parametrize("reasons", [{"unclassified": 1}, {"disk_low": 1, "unclassified": 1}])

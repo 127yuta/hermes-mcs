@@ -197,11 +197,10 @@ function dayAvailability(date, selected, draft, signal) {
       el("label", null, "hc-check", lunch, el("span", "12:00〜13:00を除く")), clock.label),
     el("div", null, "day-slot-summary", info, more), week, choices,
     el("p", "稼働時間内で、選んだ全員に共通する時間です。時刻未定の訪問や訪問の移動時間は含みません。", "hc-quiet"));
-  const reads = sectionRuntime({request: 0}, "request");
+  const reads = panelReads(signal);
   const view = hc.view, actor = hc.actor, user = hc.user, scope = hc.scope;
   let inScope;
   const current = () => !signal?.aborted && panel.isConnected && !panel.hidden && hc.view === view && inScope();
-  signal?.addEventListener?.("abort", reads.cancel, {once: true});
   let open = null, compare = false;
   const toggleWeek = on => {
     compare = on;

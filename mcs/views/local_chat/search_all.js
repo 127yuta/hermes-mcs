@@ -528,15 +528,16 @@ function searchResultSummary(data, count, {picked, groups, retry, filter}) {
   const interrupted = data.coverage?.scan_interrupted || data.groups.some(g => g.problem === "interrupted");
   const unavailable = data.groups.every(g => g.source === "screens" || g.problem === "unavailable") && notes.length;
   const total = count.toLocaleString("ja-JP") + "件";
-  const message = count ? (partial ? "確認できた範囲で" : "") + total + "一致" :
+  const message = count ? (partial ? "検索できた分で" : "") + total + "一致" :
     interrupted ? "時間内に検索を完了できませんでした。" :
     unavailable ? "対象の記録を検索できませんでした。" :
     notes.length ? "検索できた範囲では一致する記録がありません。" : "一致する記録はありません。";
   const limit = picked !== "all" && data.groups.some(g => g.more) ? "（上位" + data.items.length + "件を表示）" : "";
   const info = el("div", null, "search-summary", el("span", message + limit, "search-count", {role: "status"}));
   if (partial) {
-    const label = "検索範囲の詳細" + (retryTypes.size ? `（未完了${retryTypes.size}種類）` : "");
-    const details = el("details", null, "search-coverage", el("summary", label));
+    const pending = retryTypes.size ? `（未完了${retryTypes.size}種類）` : "";
+    const details = el("details", null, "search-coverage", el("summary", "検索範囲", "",
+      {"aria-label": "検索範囲の詳細" + pending}, el("span", "の詳細"), pending));
     details.open = !count;
     if (retryTypes.size) {
       const choices = el("div", null, "search-shortcuts", {role: "group", "aria-label": "未完了の種類を選んで再検索"});
@@ -564,8 +565,9 @@ function searchResultGroup(group, rows, {terms, follow, filter, all}) {
   const heading = el("h3", label, "", el("span", count.toLocaleString("ja-JP"), "hit-count"));
   const bar = el("div", null, "search-group-head", heading);
   if (all && (more || rows.length > shown.length)) {
-    bar.append(el("button", count > 100 ? "上位100件を見る" : "すべて見る", "text-button search-more", {type: "button", "aria-label": label + "の一致をさらに表示",
-      onclick: () => filter(source)}));
+    const action = count > 100 ? "上位100件を見る" : "一覧表示";
+    bar.append(el("button", action, "text-button search-more", {type: "button",
+      "aria-label": label + "の検索結果を" + action, onclick: () => filter(source)}));
   }
   const items = el("ul", null, "search-hits", shown.map(row => searchHitRow(row, terms, follow)));
   const box = el("section", null, "search-group", {"aria-label": label}, bar, items);
@@ -602,7 +604,9 @@ function validSearchPage(data, picked, groups) {
 // the row overflows, without measuring every chip or fetching the page again.
 function searchFilterLayout(chips, summary, expanded) {
   const text = el("span");
-  const toggle = el("button", null, "text-button search-types", {type: "button"}, text, icon("chevron"));
+  const count = chips.children.length + "種類";
+  const toggle = el("button", null, "text-button search-types", {type: "button"}, text,
+    el("span", count, "search-type-count", {"aria-hidden": "true"}), icon("chevron"));
   summary.append(toggle);
   const observer = globalThis.ResizeObserver && new ResizeObserver(fit);
   function fit() {
@@ -616,7 +620,8 @@ function searchFilterLayout(chips, summary, expanded) {
     expanded = open;
     chips.classList.toggle("is-expanded", open);
     toggle.setAttribute("aria-expanded", String(open));
-    text.textContent = open ? "折りたたむ" : chips.children.length + "種類を展開";
+    text.textContent = open ? "折りたたむ" : count + "を展開";
+    toggle.setAttribute("aria-label", text.textContent);
     fit();
   }
   toggle.onclick = () => show(!expanded);
@@ -640,9 +645,13 @@ function careSearchSection(current, close = null) {
   const group = el("select", null, "", {"aria-label": "検索する種類"});
   const order = pickList([["relevance", "一致度順"], ["latest", "新しい順"]]);
   order.setAttribute("aria-label", "検索結果の並び順");
-  const controls = el("div", null, "search-controls", group, order);
+  // Keep the way out of a filter within reach even on the last hit or during a slow read.
+  const clearGroup = el("button", null, "text-button search-reset", {type: "button",
+    "aria-label": "種類の絞り込みを解除してすべての種類に戻る", title: "すべての種類に戻る"},
+    el("span", "すべての種類に戻る"), el("span", "解除"));
+  const controls = el("div", null, "search-controls", el("div", null, "search-kind", group, clearGroup), order);
   const body = el("div", null, "search-output");
-  box.append(el("div", null, "search-toolbar", head, form, controls), body);
+  box.append(el("div", null, "search-toolbar", head, form), controls, body);
 
   let inScope, groups, requested, filterLayout, broad = null;
   const reads = sectionRuntime({index: 0}, "index");
@@ -669,7 +678,8 @@ function careSearchSection(current, close = null) {
     group.replaceChildren(new Option("すべての種類", "all"),
       ...Object.entries(CARE_SEARCH_GROUPS).filter(([source]) => groups.has(source))
         .map(([source, label]) => new Option(label, source)));
-    group.value = "all"; order.value = "relevance"; order.disabled = false; input.value = "";
+    group.value = "all"; order.value = "relevance"; input.value = "";
+    syncGroup();
     prompt();
   }
   function prompt() {
@@ -683,8 +693,8 @@ function careSearchSection(current, close = null) {
           {type: "button", onclick: () => filter(source)}));
       }
     }
-    const help = el("div", null, "search-guide", el("p", "空白で区切ると、すべての語を含む記録に絞れます。"),
-      group.value === "all" ? el("h3", "種類を選んで探す") : backToAll(reads.follow(active)), links);
+    const help = el("div", null, "search-guide", el("p", "空白で区切ると、すべての語を含む記録に絞れます。"));
+    if (links.childElementCount) help.append(el("h3", "種類を選んで探す"), links);
     if (!close) help.append(el("p", "画面上部の「検索」からも開けます。", "hc-quiet"));
     body.replaceChildren(help);
   }
@@ -710,16 +720,18 @@ function careSearchSection(current, close = null) {
     group.value = source;
     return chooseGroup();
   }
-  function backToAll(valid) {
-    return el("button", "すべての種類に戻る", "text-button search-reset", {type: "button", onclick: () => {
-      if (!valid()) return;
-      group.focus({preventScroll: true});
-      return filter("all");
-    }});
+  clearGroup.onclick = () => {
+    if (!active() || group.value === "all" || lookup.composing()) return;
+    group.focus({preventScroll: true});
+    return filter("all");
+  };
+  function syncGroup() {
+    clearGroup.hidden = group.value === "all";
+    order.disabled = group.value === "screens";
   }
   function chooseGroup() {
     if (!active()) return;
-    order.disabled = group.value === "screens";
+    syncGroup();
     if (!input.value.trim()) {
       prompt();
       input.focus();
@@ -794,14 +806,11 @@ function careSearchSection(current, close = null) {
         const {count} = data.groups.find(g => g.source === source);
         const chip = el("button", CARE_SEARCH_GROUPS[source], "search-filter", {type: "button", onclick: () => select(source, "chip")},
           el("span", count.toLocaleString("ja-JP")));
+        chip.setAttribute("aria-label", CARE_SEARCH_GROUPS[source] + " " + count.toLocaleString("ja-JP") + "件に絞り込む");
         chips.append(chip);
         if (restore?.origin === "chip" && restore.source === source) opener = chip;
       }
       pages.push(chips);
-    } else if (!all) {
-      const back = backToAll(shown);
-      if (document.activeElement?.classList.contains("search-reset") && body.contains(document.activeElement)) opener = back;
-      pages.push(back);
     }
     for (const [source, rows] of bySource) {
       const group = data.groups.find(g => g.source === source);
@@ -862,8 +871,18 @@ function careSearchSection(current, close = null) {
     input.value = q;
     group.value = picked;
     order.value = sort;
+    syncGroup();
     const focus = document.activeElement;
     await search(false, key, focus);
+  }
+  function focusResult(target, block) {
+    target.focus({preventScroll: true});
+    // On enlarged text a result can be taller than the list. Scrolling upward
+    // with "nearest" would reveal only its tail and hide the name and date.
+    const dialog = box.closest(".care-search-dialog");
+    if (target !== input && dialog &&
+        target.offsetHeight > Math.min(body.clientHeight, dialog.clientHeight - controls.offsetHeight)) block = "start";
+    target.scrollIntoView({block, inline: "nearest"});
   }
   async function search(reuse = false, returnKey = null, priorFocus = null) {
     if (!active() || lookup.composing()) return;
@@ -884,9 +903,8 @@ function careSearchSection(current, close = null) {
     if (held) return draw(held, terms, picked);
     const {signal, current: valid} = reads.begin(() => active() && input.value.trim() === q &&
       group.value === picked && order.value === sort);
-    const back = picked === "all" ? [] : [backToAll(valid)];
     body.setAttribute("aria-busy", "true");
-    body.replaceChildren(el("p", "検索しています…", "search-wait is-loading", {role: "status"}), ...back);
+    body.replaceChildren(el("p", "検索しています…", "search-wait is-loading", {role: "status"}));
     try {
       const params = scopeParams({q, group: picked, order: sort, actor: hc.enabled ? hc.actor : null,
         limit: picked === "all" ? null : 100});
@@ -911,16 +929,13 @@ function careSearchSection(current, close = null) {
         matches[0].classList.add("last-opened");
         matches[0].setAttribute("aria-current", "true");
         matches[0].querySelector(".hit-top").append(el("span", "前回開いた結果", "hit-reason"));
-        matches[0].focus({preventScroll: true});
-        matches[0].scrollIntoView({block: "center", inline: "nearest"});
+        focusResult(matches[0], "center");
       }
     } catch (error) {
       if (!valid()) return;
       // If a scoped refresh failed, returning must recheck access before showing the earlier matches.
       broad = null;
-      const focused = back.includes(document.activeElement);
-      body.replaceChildren(readProblem("全体検索に失敗しました。", error, () => valid() && search()), ...back);
-      if (focused) back[0].focus();
+      body.replaceChildren(readProblem("全体検索に失敗しました。", error, () => valid() && search()));
     } finally {if (valid()) body.removeAttribute("aria-busy");}
   }
   box.addEventListener("keydown", event => {
@@ -932,9 +947,7 @@ function careSearchSection(current, close = null) {
     const next = index + (event.key === "ArrowDown" ? 1 : -1);
     if (next < -1 || next >= choices.length) return;
     event.preventDefault();
-    const focus = choices[next] || input;
-    focus.focus({preventScroll: true});
-    focus.scrollIntoView({block: "nearest", inline: "nearest"});
+    focusResult(choices[next] || input, "nearest");
   });
   start();
   return {box, input, cancel, reset: start, resume};

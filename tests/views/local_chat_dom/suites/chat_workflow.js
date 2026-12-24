@@ -1074,6 +1074,7 @@ async function checkChatVisitFlow() {
     const held = run('chatOpenButton(3, "合成 三郎")');
     await held.querySelector(".chat-open-chat").onclick();
     assert.match(held.querySelector(".chat-open-note").textContent, /連携を保留/);
+    assert.equal(held.querySelector(".chat-open-note").scrollOptions.block, "nearest");
     // Moving on while the link is read keeps the reader there (same screen re-entered, or the button gone).
     await run('setScreen("patients", {view: "mcs"})');
     for (const leave of ['setScreen("patients", {view: "mcs"})', null]) {
@@ -1088,6 +1089,33 @@ async function checkChatVisitFlow() {
       await flush();
       assert.equal(run("hc.mode"), "patients", `no move to the chats after ${leave ? "moving on" : "the button went"}`);
     }
+    // Neither a task begun on this screen nor the next patient the user scrolled to should be displaced.
+    const prior = document.activeElement, area = run("scroller()"), top = area.scrollTop;
+    for (const move of ["focus", "scroll", "held"]) {
+      const row = document.createElement("div");
+      row.append(sandbox.chatOpenButton(move === "held" ? 3 : 2, "合成 同名", row));
+      const open = row.querySelector(".chat-open-chat");
+      open.focus();
+      release = holdRead("people");
+      const pressed = open.onclick();
+      await flush();
+      if (move === "focus") document.createElement("input").focus();
+      else area.scrollTop += 180;
+      const active = document.activeElement;
+      release();
+      await pressed;
+      await flush();
+      assert.equal(run("hc.mode"), "patients");
+      assert.equal(document.activeElement, active);
+      if (move === "held") {
+        const note = row.querySelector(".chat-open-note");
+        assert.equal(note.parentNode, row);
+        assert.match(note.textContent, /連携を保留/);
+        assert.equal(note.scrollOptions, undefined);
+      }
+    }
+    area.scrollTop = top;
+    document.activeElement = prior;
     const linked = run('chatOpenButton(2, "合成 次郎")');
     await run('setScreen("patients", {view: "mcs"})');
     await linked.querySelector(".chat-open-chat").onclick();

@@ -652,6 +652,18 @@ def _in_job(meta, job_prefix):
     return job_prefix is not None and isinstance(meta.get('unit_key'), str) and meta['unit_key'].startswith(job_prefix)
 
 
+def _different_source_repair(previous, candidate):
+    """A source repair has its own input key, not a summary's interchangeable source signature."""
+    if (candidate['route'] != 'patient_context' or candidate['unit_key'] != 'summary'
+            or candidate.get('message_id') is not None):
+        return False
+    unit, owner = previous.get('unit_key'), previous.get('owner')
+    old, new = previous.get('logical_request_fp'), candidate.get('logical_request_fp')
+    return (valid_hash(unit) and isinstance(owner, dict) and set(owner) == {'unit_key', 'repair_input_key'}
+            and owner['unit_key'] == unit and valid_hash(owner['repair_input_key'])
+            and valid_hash(old) and valid_hash(new) and old != new)
+
+
 def _request_match(previous, row, candidate, current_body, *, local_fallback, cloud_lost, job_prefix=None):
     """Return None only when verified differences exclude a previous request."""
     if candidate['route'] == 'semantic_backlog' and _different_semantic_input(previous, row, candidate):
@@ -761,6 +773,7 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
         unit_key=candidate['unit_key'])
     result_map = None
     disposition_ids = None
+    summary_verified = None
     candidate_occurrence, occurrence_checked = None, False
     failed_sends = 0
     retry_cap_reached = False
@@ -826,6 +839,15 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
             http_class = result.get('http_class')
             successful = (not validation_rows and result.get('usage') is not None
                           and http_class == 'http_200' and result.get('error_kind') is None)
+            # A source repair cannot supply a summary signature for _request_match. Exclude
+            # only its verified success. Missing or unsettled answers still guard local work.
+            if (local_fallback and settled and successful and result.get('answer_finish_reason_v1') == 'stop'
+                    and match.kind == 'legacy_unproven'
+                    and _different_source_repair(previous, candidate)):
+                if summary_verified is None:
+                    summary_verified = _context_summary_fallback_fp(current_body, candidate) == candidate['logical_request_fp']
+                if summary_verified:
+                    continue
             if strict and match.in_replacement_scope:
                 # Account stops and key loss belong to one provider. A same-prompt
                 # row another provider may still answer never becomes evidence

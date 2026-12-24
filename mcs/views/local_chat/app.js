@@ -22,6 +22,7 @@ const shell = {
   // Move the same patient list and its controls between the directory and the sidebar.
   placePatients(host = null) {
     if (!host && !document.body.dataset.directory) return;
+    dismissDirectoryReturn();
     if (host) document.body.dataset.directory = "true";
     else delete document.body.dataset.directory;
     (host || $("sidebar")).append($("patient-browser"));
@@ -80,6 +81,37 @@ const shell = {
     }
   },
 };
+function dismissDirectoryReturn() {
+  $("directory-return")?.remove();
+}
+function directoryKeyboardOpen() {
+  const view = globalThis.visualViewport;
+  return document.body.dataset.directory && view?.scale === 1 && view.height > 0 && innerHeight - view.height > 1;
+}
+// A short list needs room to move above a software keyboard. Keep the field pinned while
+// previewing matches, but don't move a reader who is already inspecting a row.
+function revealDirectorySearch(listChanged = false) {
+  if (!document.body.dataset.directory) return;
+  const input = $("patient-search");
+  const typing = document.activeElement === input && directoryKeyboardOpen() && !$("patient-filters").open;
+  if (document.body.classList.contains("pin-directory") &&
+      (listChanged && scroller().scrollTop > 2 || typing && input.value.trim())) {
+    $("patients").scrollIntoView({block: "start", inline: "nearest"});
+  } else if (typing) {
+    const view = globalThis.visualViewport;
+    if (input.getBoundingClientRect().bottom > view.height + view.offsetTop - 5)
+      input.scrollIntoView({block: "start", inline: "nearest"});
+  }
+}
+// On a row taller than the reading area, centering or aligning its bottom can hide the patient's name.
+function patientRowBlock(row, fallback = "nearest") {
+  if (!row.matches(".patient") || !row.offsetHeight) return fallback;
+  const area = document.body.dataset.directory ? scroller() : $("patients");
+  const style = getComputedStyle(area);
+  const room = area.clientHeight - (parseFloat(style.scrollPaddingTop) || 0) -
+    (parseFloat(style.scrollPaddingBottom) || 0) - (parseFloat(getComputedStyle(row).scrollMarginTop) || 0);
+  return row.offsetHeight > room ? "start" : fallback;
+}
 // The directory scrolls with the page. Its sidebar has its own scroll position,
 // so moving the list there must not move the patient information behind it.
 function revealSidebarPatient() {
@@ -101,7 +133,8 @@ function revealSidebarPatient() {
     sidebar.scrollTop = Math.max(0, sidebar.scrollTop + area.bottom - sidebar.getBoundingClientRect().bottom);
   }
   if (area?.height && target?.height && (target.top < area.top || target.bottom > area.bottom)) {
-    list.scrollTop += (target.top + target.bottom - area.top - area.bottom) / 2;
+    list.scrollTop += target.height > area.height ? target.top - area.top :
+      (target.top + target.bottom - area.top - area.bottom) / 2;
   }
   return row;
 }
@@ -457,6 +490,7 @@ function readingSnapshot() {
 }
 function pendingSnapshot(latest) {
   pendingSnapshotGeneration = latest;
+  if (latest) dismissDirectoryReturn();
   $("snapshot-update").hidden = !latest;
   $("refresh-label").hidden = Boolean(latest);
   $("refresh").title = latest ? "新しい内容があります。更新して読み直す" : "公開済みの内容を読み直す";
@@ -1186,6 +1220,7 @@ const mcsRoomLink = url => {const link = externalLink(url, "MCSで開く ↗", "
 // On a short screen the page scrolls under the patient heading. In a tall
 // window the timeline has its own scroll area below the patient background.
 function patientHeadingHeight() {
+  if (document.body.classList.contains("short-directory") && getComputedStyle($("page-head")).position === "static") return 0;
   const bar = $("view-bar"), sub = $("page-sub");
   if (sub.classList.contains("pinned")) return parseFloat(getComputedStyle(sub).top) + sub.offsetHeight;
   const site = document.body.classList.contains("pin-site") ? $("site-header").offsetHeight : 0;

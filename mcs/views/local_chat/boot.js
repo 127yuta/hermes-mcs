@@ -155,7 +155,9 @@ function recordHeading(title, identity) {
     const tall = identity.textContent && frame.scrollHeight > innerHeight * .26;
     const wrapped = (node, lines = 1) => node.getBoundingClientRect().height > lines * parseFloat(getComputedStyle(node).lineHeight) + 1;
     const longSheetName = frame.id === "page-head" && !$("patient-edit").hidden && wrapped(title, 2);
-    const short = Boolean(longSheetName || tall && (wrapped(title) || wrapped(identity)));
+    // Folding only shortens the title. A date or ID wrapping on its own stays
+    // fully visible and does not need a disclosure over a single-line title.
+    const short = Boolean(longSheetName || tall && wrapped(title));
     group.classList.toggle("short-heading", short);
     if (!short && document.activeElement === display) title.focus({preventScroll: true});
     display.hidden = !short;
@@ -168,7 +170,7 @@ function recordHeading(title, identity) {
 const touchTablet = globalThis.matchMedia?.("(min-width: 700px) and (max-width: 1199px) and (min-height: 601px) and (any-pointer: coarse)");
 if (globalThis.ResizeObserver) {
   const blocks = ["site-header", "page-head", "page-sub", "patient-context", "error", "reader-age", "pipeline-band", "view-bar"].map($);
-  const directoryTools = $("directory-tools"), patientForm = $("patient-form");
+  const directoryTools = $("directory-tools"), patientForm = $("patient-form"), patientSearch = $("patient-search");
   const fitPage = recordHeading($("patient-name"), $("patient-id"));
   const fitDetail = recordHeading($("detail-title"), $("detail-position"));
   function fitReadingArea() {
@@ -178,16 +180,26 @@ if (globalThis.ResizeObserver) {
     const navHeight = $("hc-modes").offsetHeight, heading = $("page-head").offsetHeight;
     const compact = compactHeader?.matches, reading = body.dataset.view === "mcs";
     const tabs = sub.querySelector(".patient-tabs");
-    for (const strip of [tabs, $("timeline-panel").querySelector(".profile-tabs")]) {
-      if (!strip || strip.scrollWidth <= strip.clientWidth) continue;
-      const selected = strip.querySelector(":focus") || strip.querySelector("[aria-selected=true]");
-      if (selected) revealTab(strip, selected, 8);
+    const panel = $("timeline-panel");
+    for (const strip of [tabs, panel.querySelector(".profile-tabs"), panel.querySelector(".day-staff .tabs")]) {
+      if (!strip) continue;
+      if (strip.scrollWidth > strip.clientWidth) {
+        const selected = strip.querySelector(":focus") || strip.querySelector("[aria-selected=true]");
+        if (selected) revealTab(strip, selected, 8);
+      }
+      strip.updateSelectionLabel?.();
     }
     // Keep just the patient tabs below the name. The demographics above them
     // can scroll away, and short windows need space to read more than a few lines.
     const prefix = tabs ? Math.max(0, Math.round(tabs.getBoundingClientRect().top -
       sub.getBoundingClientRect().top - parseFloat(getComputedStyle(sub).paddingTop))) : 0;
     const font = parseFloat(getComputedStyle(document.documentElement).fontSize);
+    // Preserve the full accessible label even when only the shorter hint fits beside the search button.
+    if (body.dataset.listKind === "unified" && patientSearch.dataset.fullHint && patientSearch.offsetWidth) {
+      const hintWidth = (patientSearch.offsetWidth - 60) / font; // 12px + 46px padding and the border.
+      const hint = hintWidth < 7.5 ? "氏名・ID" : hintWidth < 14.5 ? "氏名・かな・ID" : patientSearch.dataset.fullHint;
+      if (patientSearch.placeholder !== hint) patientSearch.placeholder = hint;
+    }
     const measured = blocks.map(node => node === blocks[1] ? Math.max(node.offsetHeight, node.scrollHeight || 0) : node.offsetHeight);
     const room = innerHeight - measured.reduce((sum, height) => sum + height, 0);
     const flow = reading && (compact || innerHeight <= 600 || touchTablet?.matches || room < 16 * font);
@@ -203,22 +215,37 @@ if (globalThis.ResizeObserver) {
     const pinned = height && innerHeight - Math.max(navHeight, stuck) - heading - height >= Math.max(144, 6 * font) ? controls : null;
     const rootStyle = document.documentElement.style;
     const setHeight = (name, value) => {
-      if (rootStyle.getPropertyValue(name) !== value + "px") rootStyle.setProperty(name, value + "px");
+      if (rootStyle.getPropertyValue(name) === value + "px") return false;
+      rootStyle.setProperty(name, value + "px");
+      return true;
     };
     setHeight("--mobile-nav-height", navHeight);
     setHeight("--site-height", site);
+    // The keyboard can cover the inline composer without resizing its scroll area.
+    const inset = Math.max(0, Math.round(innerHeight - visible - Math.max(0, viewport?.offsetTop || 0)));
+    const insetChanged = setHeight("--keyboard-inset", inset);
+    if (insetChanged && inset && document.activeElement?.closest(".collab-form"))
+      document.activeElement.scrollIntoView({block: "nearest", inline: "nearest"});
+    // A modal search owns its own viewport. Leave the directory behind it in place.
+    const keyboard = directoryKeyboardOpen() && !document.activeElement?.closest('dialog, [aria-modal="true"]');
+    body.classList.toggle("directory-keyboard", Boolean(keyboard));
+    const shortDirectory = Boolean(keyboard && visible - heading < 14 * font && !$("patient-filters").open);
+    body.classList.toggle("short-directory", shortDirectory);
+    const fixedHeading = shortDirectory && scroller() !== panel ? 0 : heading;
     // Offsets from the top of the viewport: the name row, then the pinned rows below it.
     setHeight("--head-top", stuck);
-    setHeight("--name-height", stuck + heading);
-    setHeight("--patient-heading", stuck + heading + (pinned ? height : 0));
+    setHeight("--name-height", stuck + fixedHeading);
+    setHeight("--patient-heading", stuck + fixedHeading + (pinned ? height : 0));
     if (body.classList.contains("pin-site") !== Boolean(stuck)) {
       keepReadingPosition(() => body.classList.toggle("pin-site", Boolean(stuck)));
     }
     setHeight("--patient-tabs-prefix", prefix);
     const toolsHeight = body.dataset.directory && (directoryTools.offsetHeight || patientForm.offsetHeight);
-    const pinTools = toolsHeight && innerHeight - navHeight - heading - toolsHeight >= Math.max(160, 8 * font);
+    const pinTools = toolsHeight && (keyboard ? visible - fixedHeading - toolsHeight >= 44 :
+      innerHeight - navHeight - heading - toolsHeight >= Math.max(160, 8 * font));
     body.classList.toggle("pin-directory", Boolean(pinTools));
-    setHeight("--directory-pin", pinTools ? toolsHeight : 0);
+    const pinChanged = setHeight("--directory-pin", pinTools ? toolsHeight : 0);
+    if (keyboard && (insetChanged || pinChanged)) revealDirectorySearch();
     for (const row of [bar, sub]) {
       if (row.classList.contains("pinned") === (pinned === row)) continue;
       keepReadingPosition(() => row.classList.toggle("pinned", pinned === row));
@@ -361,17 +388,17 @@ bindDirectoryArrows($("patient-browser"), (current, down) => {
     if (row?.matches(".patient")) return row;
     if (!down) return search;
   }
-});
+}, patientRowBlock);
 $("partial-id").onchange = () => document.body.dataset.listKind === "mcs" ? previewMcsPatients() : previewPatientSearch();
 $("patient-form").onsubmit = event => {
   event.preventDefault();
   if (event.isComposing || livePatientSearch.composing()) return;
   livePatientSearch.cancel();
-  // Explicit Search can dismiss a software keyboard without selecting a
-  // patient. Keep focus inside the drawer and leave the query intact.
+  // An explicit Search can release the keyboard in the drawer and in the full directory.
+  // Keep the query intact and never focus a patient just because only one match remains.
   const input = $("patient-search"), sidebar = $("sidebar");
-  if (document.activeElement === input && sidebar.contains(input) &&
-      (sidebar.classList.contains("fit-viewport") || globalThis.matchMedia?.("(pointer: coarse)").matches)) {
+  if (document.activeElement === input && (sidebar.contains(input) || document.body.dataset.directory) &&
+      (sidebar.classList.contains("fit-viewport") || directoryKeyboardOpen() || globalThis.matchMedia?.("(pointer: coarse)")?.matches)) {
     $("patient-form").querySelector(".search-submit").focus({preventScroll: true});
   }
   return submitPatientSearch();
