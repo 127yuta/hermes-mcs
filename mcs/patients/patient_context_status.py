@@ -462,6 +462,27 @@ def recorded_work_counts(db, now):
             "age_s": age, "patients": patients, "counts": counts, "archived": archived}
 
 
+def recorded_work_counts_stored_at(db, now):
+    """Return the valid stored work-counts row's ``created_at`` epoch seconds, or None."""
+    import patient_context_refresh_state as state
+    row = db.execute("SELECT content, created_at FROM artifacts WHERE kind=? AND project_id=0 AND message_id IS NULL AND "
+                     + current_meta_pred("meta", target=CURRENT_VERSION) + " ORDER BY artifact_id DESC LIMIT 1",
+                     (state.WORK_COUNTS,)).fetchone()
+    if row is None:
+        return None
+    try:
+        value = json.loads(row[0])
+        counts = {key: value["counts"][key] for key in WORK_COUNTS}
+        archived = {key: value["archived"][key] for key in ("patients", *WORK_COUNTS)}
+        patients, computed_at = value["patients"], value["computed_at"]
+    except (ValueError, TypeError, KeyError, RecursionError):
+        return None
+    if (not all(_count(n) for n in (*counts.values(), *archived.values(), patients))
+            or not valid_work_count_time(computed_at, now)):
+        return None
+    return _stored_time(row[1])
+
+
 def _stored_time(value):
     return value if finite_number(value) and value > 0 else None
 

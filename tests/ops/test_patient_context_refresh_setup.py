@@ -657,6 +657,56 @@ def test_a_fresh_stored_count_is_not_recounted(stored_ledger, monkeypatch):
     assert len(_stored_rows(stored_ledger)) == 1
 
 
+def test_a_long_count_stored_recently_is_fresh_for_another_worker(stored_ledger, monkeypatch):
+    _patients(stored_ledger, 2)
+    clock = _Clock(wall=_time.time())
+    _past_startup(stored_ledger, monkeypatch, clock)
+    # Worker 1 starts counting, finishes after more than STATUS_RECORD_INTERVAL_S, and stores.
+    assert patient_context_refresh.record_status(stored_ledger, {}, deadline=clock.mono + 600) == 'recorded'
+    # Make computed_at look older than STATUS_RECORD_INTERVAL_S while created_at is recent.
+    with stored_ledger.db:
+        row = stored_ledger.db.execute(
+            "SELECT artifact_id, content FROM artifacts WHERE kind=? ORDER BY artifact_id DESC LIMIT 1",
+            (patient_context_refresh_state.WORK_COUNTS,)).fetchone()
+        payload = json.loads(row[1])
+        payload["computed_at"] = clock.wall - 2 * patient_context_refresh.STATUS_RECORD_INTERVAL_S
+        stored_ledger.db.execute(
+            "UPDATE artifacts SET content=?, created_at=? WHERE artifact_id=?",
+            (json.dumps(payload), clock.wall - 60, row[0]))
+    # Worker 2 (fresh process) sees created_at within STATUS_RECORD_INTERVAL_S and does not recount.
+    stored_ledger.__dict__.pop(patient_context_refresh._STATUS_COUNT)
+    _past_startup(stored_ledger, monkeypatch, clock)
+    monkeypatch.setattr(patient_context_refresh_readiness, 'count_status', lambda *a, **k: pytest.fail('recounted'))
+    assert patient_context_refresh.record_status(stored_ledger, {}, deadline=clock.mono + 600) == 'fresh'
+
+
+def test_in_progress_count_is_dropped_when_another_worker_stores_a_newer_count(stored_ledger, monkeypatch):
+    _patients(stored_ledger, 3)
+    clock = _Clock(wall=_time.time())
+    _past_startup(stored_ledger, monkeypatch, clock)
+    # Simulate worker 2 mid-count before worker 1 finishes and writes a newer row.
+    counts, archived = patient_context_refresh_readiness.empty_status_counts()
+    stored_ledger.__dict__[patient_context_refresh._STATUS_COUNT] = {
+        "since": clock.mono - patient_context_refresh.STATUS_RECORD_INTERVAL_S - 1,
+        "started": clock.wall - 300,
+        "after": 1,
+        "checked": 1,
+        "counts": counts,
+        "archived": archived,
+        "content": None,
+    }
+    payload = {"counts": counts, "archived": archived, "patients": 3, "computed_at": clock.wall - 200}
+    patient_context_refresh_state._replace(
+        stored_ledger, patient_context_refresh_state.WORK_COUNTS, 0, payload, {})
+    with stored_ledger.db:
+        stored_ledger.db.execute(
+            "UPDATE artifacts SET created_at=? WHERE kind=?",
+            (clock.wall - 10, patient_context_refresh_state.WORK_COUNTS))
+    monkeypatch.setattr(patient_context_refresh_readiness, 'count_status', lambda *a, **k: pytest.fail('recounted'))
+    assert patient_context_refresh.record_status(stored_ledger, {}, deadline=clock.mono + 600) == 'fresh'
+    assert "started" not in stored_ledger.__dict__[patient_context_refresh._STATUS_COUNT]
+
+
 def test_a_new_worker_does_not_count_before_it_has_run_an_interval(stored_ledger, monkeypatch):
     _patients(stored_ledger, 1)
     clock = _Clock()
