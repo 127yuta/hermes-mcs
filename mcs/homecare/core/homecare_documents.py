@@ -163,7 +163,7 @@ OFFICE_SETTINGS = {"name": "core.office.name", "address": "core.office.address",
                    "fax": "core.office.fax"}
 
 
-def _office(db):
+def office(db):
     office = {}
     for part, key in OFFICE_SETTINGS.items():
         stored = homecare_settings.stored_value(db, homecare_settings.CORE_SCHEMA, key)
@@ -190,7 +190,7 @@ def header(db, registry, row):
     shown = {"patient": {"name": patient["name"], "birth_date": patient["birth_date"] or "",
                          "sex": records.SEX_LABELS[patient["sex"]], "postal_code": patient["postal_code"],
                          "address": patient["address"], "phone": patient["phone"]},
-             "office": _office(db), "recipient": recipient}
+             "office": office(db), "recipient": recipient}
     drafter = registry.document_drafters.get(row["kind"])
     own = getattr(drafter, "header", None)
     if own is not None:

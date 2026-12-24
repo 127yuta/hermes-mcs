@@ -107,9 +107,62 @@
 
 下書きを作った後に登録した保険の別は、固定した根拠に無いので変化として出ない。処方も同じで、後から登録した処方や、前の訪問の日付の変更・中止によって選ぶ処方が変わっても、固定した根拠に無い行は変化として出ない（訪問日の変更は `pharmacy.visit_day` で出る）。
 
+## 宛先のセット
+
+確定した訪問記録1件から、宛先ごとの下書きを1回の呼出しでそろえる処理と、その前に見せる材料の読取りは `mcs/homecare/pharmacy/pharmacy_visit_report_set.py` にある。経路（書込み・読取りの登録）はまだ無い。経路と画面（後の単位）は、次の関数をそのまま呼ぶ。
+
+### 材料の読取り `materials(db, registry, record_id, *, allowed=None, today=None)`
+
+台帳には書かない。存在しない記録の番号と、起動の範囲（`allowed`）の外の記録は、同じ `not_found` で拒む。返す辞書は次のとおり。
+
+| 鍵 | 内容 |
+| --- | --- |
+| `record` | 記録の `record_id`・`version`・`status` |
+| `visit` | 訪問の `visit_id`・`version`・`visit_date`・`status`・`kind` |
+| `coverage` | 訪問日の保険の別（`coverage_id`・`kind`・`care_level`）。未登録なら `null` |
+| `selection_reason` | 初期の選択の理由の符号（下の表） |
+| `recipients` | 今日の時点で結びついている主治医・ケアマネジャーごとに、`relation`・`organization_id`・`organization`・`contact_id`・`contact`・`selected`（初期の選択）・`document`（既にある文書。無ければ `null`）・`old_reports`（同じ記録・同じ宛先の種類の旧い様式の報告の `report_id`・`recipient_kind`・`status`） |
+| `unsupported` | この版で作れない宛先。主治医と別の医師（緊急の訪問を求めた医師など）・歯科医師と、結びついているほかの関係の事業所。符号はどれも `recipient_not_supported` |
+| `prescriptions` | 載る処方の選び方の結果（`state`・`previous_visit_on`）と、処方ごとの `prescription_id`・`issued_on`・`institution`・`department`・`prescription_kind`。薬剤師が外す処方を選ぶ候補になる |
+| `blockers` | 作成を止める理由の符号（`not_confirmed`・`visit_not_done`・`office_profile_missing`） |
+| `office_missing` | 事業所の設定で空の項目（`name`・`address`・`phone`・`fax`）。名前が空なら作れず、住所・電話・FAX が空なら、その行を出さずに作れる |
+
+`document` は `document_id`・`status`・`version`・`generated`・`problems`・`outdated` を持つ。`outdated` は、生成した後に選び方の結果が変わった（後から処方や保険を登録した）ことを示す。固定した根拠には出ない変化なので、ここで知らせる。
+
+| 初期の選択 | 宛先 | 理由の符号 |
+| --- | --- | --- |
+| 緊急の訪問 | 選ばない（訪問を求めた医師は台帳から分からない） | `emergency_visit` |
+| 在宅移行の初期の訪問 | 主治医とケアマネジャー | `transition_initial` |
+| 保険が未登録 | 選ばない | `no_coverage` |
+| 介護保険 | 主治医とケアマネジャー | `care_insurance` |
+| 医療保険 | 主治医 | `medical_insurance` |
+
+### そろえる処理 `prepare(db, registry, record_id, *, expected_record_version, expected_visit_version, recipients, actor, seen_old_reports=(), allowed=None, now=None, today=None)`
+
+`recipients` は `[{organization_id, contact_id, relation}]` で、関係は `physician` か `caremanager`、同じ関係は1件だけ（違えば `invalid_fields`）。生成は transaction の中では動かないので、呼出し側は transaction を開かずに呼ぶ。
+
+1. 1つの transaction で、範囲、記録と訪問の版（どちらも整数で渡す。違えば `version_conflict`）、記録の確定（`not_confirmed`）、訪問の実施（`visit_not_done`）、事業所の名前（`office_profile_missing`）を確かめる。記録の確かめ方は旧い様式の作成と同じ関数（`pharmacy_records_reports.confirmed_record`）を使う。
+2. 同じ記録・同じ宛先の種類の旧い様式の報告があるときは、その番号の組を `seen_old_reports` で渡さない限り1件も開かず、`old_reports` に返す。
+3. 宛先ごとに、同じ訪問・事業所・関係の取り下げていない文書を探し、あればそれを使う。担当者は比べないので、担当者だけが変わっても2件目はできない。無ければ下書きを開く。提供先が今の結びつきでないなど1件でも開けなければ、1件も開かない。
+4. transaction を閉じた後、宛先ごとに生成する。生成するのは、状態が下書きで、まだ生成していないか `problems` があるものだけ。確定済み・訂正中の文書には触れない。
+
+返り値は `{"record_id", "old_reports", "results"}`。`results` は宛先ごとに `relation`・`organization_id`・`document_id`・`status` と、`state` を持つ。
+
+| `state` | 意味 |
+| --- | --- |
+| `created` | 今回開いて生成した |
+| `regenerated` | 既にあった下書きを生成した（まだ生成していないか、`problems` があった） |
+| `kept` | 触れなかった。`outdated` が付く |
+| `failed` | 生成が拒まれた。`code` に符号が付く。開いた下書きは残り、もう一度呼ぶと続きから生成する |
+
+1件の失敗でほかを取り消さない。何度呼んでも、同じ文書を使い、件数も版も増えない。
+
+### 担当の交代
+
+提供先は、確定と訂正の開始のときに今の結びつきを確かめる。主治医やケアマネジャーが交代した後は、前の担当あての報告は読めるが、訂正を始められない（`unlinked_recipient`）。
+
 ## 非目標（後の単位で足す）
 
-- 宛先のセットをそろえて開く処理と、作成前の材料の読取り（W3）。
 - 統計・検索で新旧の報告を数える（W4）。
 - 訪問記録に足す連絡・有害事象・残薬の調整の欄（W5）と、次回の訪問の日。
 - 新旧の様式の切替えの設定と、開く経路（W6）。画面（W7）。
