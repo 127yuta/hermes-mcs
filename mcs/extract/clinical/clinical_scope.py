@@ -233,9 +233,13 @@ _AXIS13_USE_DENIED = re.compile(
     r"|(?:貼|塗)(?:らず|らな[いく]|りません|って(?:い|お[りら])?(?:な[いく]|ません|ず))")
 MEDICATION_REFERENCE = re.compile(r"同薬|同剤|当該薬|この薬|その薬")
 _REPEATED_DRUG = re.compile(r"([^。！？!?;；\n、，,]{1,60}?)(?:は|も|を|が)[ \t　]*[、,，]?[ \t　]*")
+# A list can be closed after the second day instead of joined after the first.
+_BOTH_DAYS = re.compile(
+    r"[ \t　]*+(?:[、,，][ \t　]*+)?(?:(?:の)?両日(?:ともに?|共に)?|ともに?|共に|いずれも|どちらも)")
 _AXIS13_CONTINUATION_LEAD = re.compile(
     rf"[ \t　]*(?:(?<!\n)\r?\n[ \t　]*)?(?:(?:(?P<drug>{MEDICATION_REFERENCE.pattern})|(?P<patient>{_SELF_PERSON})"
-    r"|(?:(?P<now>現在|本日|今日|今朝|今|昨日(?:から|より))|(?P<past>昨日))(?:と|・|まで)?|まだ|全く)"
+    r"|(?:(?P<now>現在|本日|今日|今朝|今|昨日(?:から|より))|(?P<past>昨日))"
+    rf"(?:{_BOTH_DAYS.pattern}|と|・|まで)?|まだ|全く)"
     r"(?:から|より|は|も|を|が)?[ \t　]*(?:[、,，][ \t　]*)?)*")
 # Only a question or condition attached to this predicate can make it
 # hypothetical. ませんから is causal; a later question may ask about next steps.
@@ -309,12 +313,13 @@ def _denial_after(body, pos, name, subject):
         patient |= bool(lead["patient"])
         denial = _AXIS13_USE_DENIED.match(body, lead.end())
         if denial:
-            # The nearest day dates the dose (本日、昨日は…と判明). A list
-            # such as 今日と昨日 or 今日も、昨日も shares the predicate.
+            # The nearest day dates the dose (本日、昨日は…と判明).
             if past_end > current_end:
-                linked = current_end >= 0 and (body.startswith(("と", "・"), current_end)
-                                                or body.startswith("も", current_end) and body.startswith("も", past_end))
-                if not linked:
+                if current_end < 0 or not (
+                    body.startswith(("と", "・"), current_end)
+                    or body.startswith("も", current_end) and body.startswith("も", past_end)
+                    or _BOTH_DAYS.match(body, past_end)
+                ):
                     break
             return denial, named or bool(lead["drug"]), current_end >= 0 or patient
         if named:
