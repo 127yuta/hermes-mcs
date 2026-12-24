@@ -9,6 +9,9 @@ _ABBREVIATED_INDEXES = "indexes use an abbreviated table prefix (coop_/rx_lines)
 
 TABLES = {
     "pharmacy_patient_prep_defaults": Table(APPEND_ONLY),
+    "pharmacy_residual_uses": Table(MUTABLE_ROOT, audit="pharmacy.residual.use and cancel-use"),
+    "pharmacy_residual_items": Table(MUTABLE_ROOT, audit="pharmacy.residual.save, take-back and remove"),
+    "pharmacy_residual_checks": Table(MUTABLE_ROOT, audit="pharmacy.residual.check"),
     "pharmacy_prescriptions": Table(MUTABLE_ROOT, audit="audited as pharmacy.prescription.*"),
     "pharmacy_prescription_lines": Table(CHILD, allow=("naming.index",), note=_ABBREVIATED_INDEXES),
     # Rewritten with the lines on every save (#1084); audited inside the prescription's before/after.
@@ -31,6 +34,7 @@ TABLES = {
     "pharmacy_care_plans": Table(MUTABLE_ROOT, audit="audited as care_plan.*"),
     "pharmacy_care_plan_revisions": Table(APPEND_ONLY),
     "pharmacy_visit_records": Table(MUTABLE_ROOT, audit="audited as visit_record.* with content snapshots in pharmacy_visit_record_revisions"),
+    "pharmacy_visit_record_choices": Table(APPEND_ONLY),
     "pharmacy_visit_record_revisions": Table(APPEND_ONLY),
     "pharmacy_reports": Table(MUTABLE_ROOT, audit="audited as report.*"),
     "pharmacy_building_confirmations": Table(MUTABLE_ROOT, audit="audited as building.confirm",
@@ -50,19 +54,23 @@ TABLES = {
                                          note=_ABBREVIATED_INDEXES + "; the update guard is conditional: "
                                               "content columns are immutable while the import still updates "
                                               "patient_id/case_id/match_state as matching proceeds"),
+    "pharmacy_inquiries": Table(MUTABLE_ROOT, audit="audited as pharmacy.inquiry.*"),
+    "pharmacy_rx_receipts": Table(MUTABLE_ROOT, audit="audited as pharmacy.receipt.*"),
     "pharmacy_supply_adjustments": Table(MUTABLE_ROOT, audit="audited as pharmacy.supply.*"),
     "pharmacy_cooperation_import_state": Table(PROJECTION),
     # The pending-message queue is transient operational state: rows are imported, matched and cleared.
     "pharmacy_cooperation_pending_messages": Table(PROJECTION, allow=("naming.index",), note=_ABBREVIATED_INDEXES),
     "pharmacy_visit_episodes": Table(MUTABLE_ROOT, audit="audited as pharmacy.episode.*"),
     "pharmacy_episode_events": Table(APPEND_ONLY),
+    "pharmacy_dispensing_orders": Table(MUTABLE_ROOT, audit="audited as pharmacy.dispensing.*"),
+    "pharmacy_dispensing_events": Table(APPEND_ONLY),
     "pharmacy_work_items": Table(MUTABLE_ROOT, audit="audited as pharmacy.work_item.*"),
 }
 
 # The module's part of the backup inventory: table -> the pharmacy migration that introduced it.
 # homecare_backup_tables explains what listing a table here means.
 BACKUP_TABLES = {
-    "pharmacy_patient_prep_defaults": 31,
+    "pharmacy_patient_prep_defaults": 38,
     "pharmacy_prescriptions": 1,
     "pharmacy_prescription_lines": 1,
     "pharmacy_prescription_prep_groups": 20,
@@ -74,6 +82,14 @@ BACKUP_TABLES = {
     "pharmacy_episode_events": 24,
     "pharmacy_work_items": 24,
     "pharmacy_usage_presets": 25,
+    "pharmacy_rx_receipts": 31,
+    "pharmacy_inquiries": 32,
+    "pharmacy_residual_items": 34,
+    "pharmacy_residual_checks": 34,
+    "pharmacy_visit_record_choices": 35,
+    "pharmacy_dispensing_orders": 36,
+    "pharmacy_dispensing_events": 36,
+    "pharmacy_residual_uses": 37,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the

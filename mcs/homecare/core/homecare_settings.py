@@ -21,6 +21,22 @@ CORE_SCHEMA = {
         "description": "設定と変更履歴に保存します。ほかの画面や帳票の事業所名には反映されません。",
         "admin_only": True, "implemented": True,
     },
+    # 文書の見出しに入る（homecare_documents.header）。書面に出るのは文書を作る経路ができてからなので、それまで未接続と示す。
+    "core.office.address": {
+        "label": "事業所の住所", "type": "str", "default": "", "max_length": 200,
+        "description": "報告書などの書面の見出しに出す事業所の住所です。",
+        "admin_only": True, "implemented": False,
+    },
+    "core.office.phone": {
+        "label": "事業所の電話番号", "type": "str", "default": "", "max_length": 20,
+        "description": "報告書などの書面の見出しに出す事業所の電話番号です。",
+        "admin_only": True, "implemented": False,
+    },
+    "core.office.fax": {
+        "label": "事業所のFAX番号", "type": "str", "default": "", "max_length": 20,
+        "description": "報告書などの書面の見出しに出す事業所のFAX番号です。",
+        "admin_only": True, "implemented": False,
+    },
     "core.office.lat": {
         "label": "事業所の緯度", "type": "number", "default": None, "nullable": True,
         "min": -90.0, "max": 90.0,

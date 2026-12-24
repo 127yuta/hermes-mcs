@@ -54,15 +54,32 @@ def test_lost_answer_replays_registration_and_confirmation_only_once(desk):
     saved = _post(db, body, member=actor, scope={2})
     assert saved["record"]["period_confirmed_by"] == actor
     assert saved["record"]["version"] == 2
+    order, = pharmacy_api.read(db, "dispensing.board", {})["items"]
+    assert order["prescription_id"] == saved["record"]["prescription_id"] and order["step"] == "packaging"
+    assert db.execute("SELECT actor_staff_id FROM pharmacy_dispensing_events").fetchone()[0] == actor
     assert _post(db, body, member=actor, scope={2, 3}) == saved
-    assert _counts(db) == (1, audits + 2, 1)
+    assert _counts(db) == (1, audits + 4, 1)
     with pytest.raises(ValueError, match="project_not_allowed"):
         _post(db, body, member=actor, scope={3})
     with pytest.raises(InvalidFields):
         _post(db, {**body, "values": {**body["values"], "note": "変更"}}, member=actor, scope={2})
     with pytest.raises(InvalidFields):
         _post(db, {**body, "confirm_periods": False}, member=actor, scope={2})
-    assert _counts(db) == (1, audits + 2, 1)
+    assert _counts(db) == (1, audits + 4, 1)
+
+
+def test_dispensing_failure_rolls_back_registration_and_receipt(desk, monkeypatch):
+    db, body = desk
+    before = _counts(db)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("synthetic")
+
+    monkeypatch.setattr(pharmacy_api.dispensing, "_append", fail)
+    with pytest.raises(RuntimeError, match="synthetic"):
+        _post(db, body, member=body["actor"])
+    assert _counts(db) == before
+    assert not db.execute("SELECT 1 FROM pharmacy_dispensing_orders").fetchone()
 
 
 def test_replay_after_merge_reports_current_previous_do_source(desk):
@@ -77,6 +94,8 @@ def test_replay_after_merge_reports_current_previous_do_source(desk):
                 expected_patient_version=1)
     saved = _post(db, body)
     assert saved["effective_source_id"] == original["source_id"]
+    order, = pharmacy_api.read(db, "dispensing.board", {})["items"]
+    assert order["prescription_id"] == saved["record"]["prescription_id"]
     sources.merge(db, original["source_id"], target["source_id"], "表記を確認", expected_version=1, actor=actor)
     counts = _counts(db)
     assert _post(db, body) == {**saved, "effective_source_id": target["source_id"]}

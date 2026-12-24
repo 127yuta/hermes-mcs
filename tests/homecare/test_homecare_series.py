@@ -61,6 +61,7 @@ def test_create_generates_future_visits_and_skips_exceptions(db, world):
                         (pid,)).fetchall()
     assert len(visits) == out["created"] and all(v["series_id"] == out["series_id"] for v in visits)
     assert exception not in [v["visit_date"] for v in visits]
+    assert all(v["purposes"] == [] for v in homecare_visits.for_patient(db, pid))
     assert all(v["start_time"] == "10:00" for v in visits)
     # generating again writes nothing new
     again = series.generate(db, REGISTRY, out["series_id"], actor=actor)

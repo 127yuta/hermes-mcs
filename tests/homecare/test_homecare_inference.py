@@ -1,0 +1,131 @@
+"""台帳の推論は子の起動とモデルをスタブにし、合成資料だけで試す。"""
+from dataclasses import replace
+import json
+import os
+import subprocess
+import time
+from types import SimpleNamespace
+
+import pytest
+
+import homecare_inference as inference
+import homecare_inference_contract as contract
+import homecare_inference_worker as worker
+import local_llm
+
+CODE = "sample.sort"
+TARGET = ("synthetic", "合成")
+PURPOSE = contract.Purpose("合成", "sample.enabled", {"part": str}, int, dict, "番号だけ返す",
+                           {"type": "object"}, 100, 6000, 1,
+                           lambda data, answer: data["part"] if answer == {"index": 1} else None)
+
+
+def ask(root, data, purpose=PURPOSE):
+    return inference.ask(None, SimpleNamespace(inferences={CODE: purpose}), CODE, data, {}, root=root)
+
+
+@pytest.fixture(autouse=True)
+def isolate(monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("unexpected worker or transport")
+    monkeypatch.setattr(inference, "run_owned", unexpected)
+    monkeypatch.setattr(local_llm, "formatted_chat", unexpected)
+    monkeypatch.setattr(local_llm, "resolve", lambda cfg: TARGET)
+    monkeypatch.setattr(contract, "readiness", lambda *args, **kwargs: "ready")
+
+
+def test_no_send(tmp_path, monkeypatch):
+    for bad in ({"body": "合成"}, {"part": {"name": "合成"}}, {"part": 1}):
+        assert ask(tmp_path, bad) == ("invalid", None)
+    for text in ("a" * 6001, "合" * 5600):
+        assert ask(tmp_path, {"part": text}) == ("too_long", None)
+    assert ask(tmp_path, {"part": "合成"}, replace(PURPOSE, max_tokens=1400)) == ("too_long", None)
+    for reason in ("off", "no_report", "below_level", "model_changed"):
+        monkeypatch.setattr(contract, "readiness", lambda *a, **kw: reason)
+        assert ask(tmp_path, {"part": "合成"}) == ("unavailable", None)
+
+
+def test_private_pipe_and_deadline(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("MCS_LLM_WORK_CLASS", "RT")
+    monkeypatch.setenv("MCS_LLM_ADMISSION", "1")
+    monkeypatch.setenv("HTTPS_PROXY", "synthetic")
+    before = dict(os.environ)
+    started = time.monotonic()
+
+    def run(argv, timeout, env, *, input_text, deadline):
+        assert "合成" not in str(argv) and "合成" not in str(env)
+        assert env["MCS_LLM_WORK_CLASS"] == "BACKLOG"
+        assert env["MCS_LLM_SCHEDULE_DIR"] == str(tmp_path.resolve() / "data")
+        assert env["MCS_LLM_ADMISSION"] == "1"
+        assert set(env) <= {"MCS_ROOT", "HOME", "PATH", "MCS_LLM_WORK_CLASS",
+                            "MCS_LLM_ADMISSION", "MCS_LLM_SCHEDULE_DIR"}
+        request = json.loads(input_text)
+        assert request["data"] == {"part": "合成抜粋"}
+        assert "合成全文" not in input_text
+        assert started + 20 < request["deadline"] <= time.monotonic() + 180
+        assert deadline == request["deadline"] + 30
+        return subprocess.CompletedProcess(argv, 0, '{"state":"answered","answer":{"index":1}}', "")
+
+    monkeypatch.setattr(inference, "run_owned", run)
+    row = dict(part="合成抜粋", body="合成全文", name="合成 花子", phone="合成", address="合成町")
+    assert ask(tmp_path, row) == ("done", "合成抜粋")
+    assert dict(os.environ) == before
+    assert not list(tmp_path.iterdir())
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("output,expected", [
+    ('{"state":"answered","answer":{"index":2}}', "invalid"), ("bad", "invalid"),
+    ('{"state":"合成"}', "invalid"), ('{"state":"busy"}', "busy"), (None, "timeout"),
+])
+def test_worker_failure(tmp_path, monkeypatch, output, expected):
+    def run(*args, **kwargs):
+        if output is None:
+            raise subprocess.TimeoutExpired([], 210)
+        return subprocess.CompletedProcess([], 0, output, "")
+    monkeypatch.setattr(inference, "run_owned", run)
+    assert ask(tmp_path, {"part": "合成"}) == (expected, None)
+
+
+@pytest.mark.parametrize("outcome,response,state", [
+    ("answered", {"text": '{"index":1}'}, "answered"), ("answered", {"text": "[]"}, "invalid"),
+    ("answered", {"text": '{"x":1,"x":2}'}, "invalid"), ("unreachable", None, "unavailable"),
+    ("busy", None, "busy"), ("admission", {"admission": "slot_busy"}, "busy"),
+    ("admission", {"admission": "closed"}, "unavailable"), ("length_stop", {}, "invalid"),
+])
+def test_single_send(monkeypatch, outcome, response, state):
+    calls = []
+    def send(prompt, **kwargs):
+        calls.append(prompt)
+        assert json.loads(prompt) == {"part": "合成"}
+        assert kwargs["client_route"] == "mcs.homecare" and kwargs["fmt"] == "schema"
+        assert kwargs["system"] == PURPOSE.system
+        assert kwargs["before_retry"]() is not None
+        assert kwargs["turn_min_s"] == local_llm.wire_floor(PURPOSE.system + prompt, PURPOSE.max_tokens)
+        assert kwargs["deadline"] - time.monotonic() <= kwargs["turn_min_s"] + 20
+        return SimpleNamespace(outcome=outcome, response=response)
+    monkeypatch.setattr(local_llm, "formatted_chat", send)
+    data = {"part": "合成", "phone": "合成"}
+    assert worker._invoke(CODE, PURPOSE, data, TARGET, time.monotonic()) == {"state": "busy"}
+    assert worker._invoke(CODE, PURPOSE, data, TARGET, time.monotonic() + 180)["state"] == state
+    assert len(calls) == 1
+
+
+def test_worker_rechecks_before_sending(tmp_path, monkeypatch):
+    import homecare_catalog
+    from mcs_util import payload_hash
+
+    monkeypatch.setenv("MCS_ROOT", str(tmp_path))
+    monkeypatch.setenv("MCS_LLM_WORK_CLASS", "BACKLOG")
+    monkeypatch.setenv("MCS_LLM_SCHEDULE_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(worker, "load_config_checked", lambda **kw: {})
+    monkeypatch.setattr(homecare_catalog, "configured", lambda cfg: ())
+    registry = SimpleNamespace(inferences={CODE: PURPOSE})
+    monkeypatch.setattr(homecare_catalog, "registry", lambda names: registry)
+    monkeypatch.setattr(worker.homecare_store, "connect_readonly", lambda path: SimpleNamespace(close=lambda: None))
+    request = dict(code=CODE, data={"part": "合成"}, deadline=time.monotonic() + 180,
+                   contract=PURPOSE.digest(), target=payload_hash(TARGET))
+    for key in ("target", "contract"):
+        assert worker._run({**request, key: payload_hash("別")}) == {"state": "unavailable"}
+    monkeypatch.setattr(contract, "readiness", lambda *a, **kw: "off")
+    assert worker._run(request) == {"state": "unavailable"}

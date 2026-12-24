@@ -11,6 +11,8 @@ _JST = datetime.timezone(datetime.timedelta(hours=9))
 # 画面の語と項目の対応（#583 の語に合わせる）。知らない列は列名のまま出す（設計5）。
 FIELD_LABELS = {
     "staff_id": "担当", "visit_date": "日付", "start_time": "時刻", "status": "状態",
+    "purposes": "目的", "purpose_note": "目的の一言", "cause": "きっかけ", "cause_ref": "関連する記録",
+    "request_on": "要請を受けた日", "request_note": "要請の内容", "outcome": "結果",
     "kind": "種類", "note": "備考", "patient_id": "患者", "round_id": "巡回",
     "planned_minutes": "所要時間（分）", "time_confirmed": "訪問時刻の連絡済み",
     "actual_start_time": "実際の開始", "actual_end_time": "実際の終了", "actual_end_next_day": "終了は翌日",
@@ -31,12 +33,31 @@ KIND_LABELS = {
     "organization_contact.create": "機関担当者の登録", "organization_contact.update": "機関担当者の変更",
     "patient_organization.link": "関係機関の紐付け", "patient_organization.end": "関係機関の紐付け終了",
     "settings.update": "設定の変更",
+    "inference.request": "下書きの依頼", "inference.result": "下書きの作成結果",
     "map.download": "訪問地図のダウンロード開始", "map.cancel": "訪問地図のダウンロード中止依頼",
     "map.restore": "訪問地図の復元", "map.result": "訪問地図の更新結果",
     "route.map": "訪問マップの閲覧", "route.location": "訪問先の位置の閲覧",
     "route.location.save": "訪問先の位置の変更", "route.plan": "訪問ルートの試算",
     "route.candidates": "訪問候補日の確認",
     "route.suggest": "訪問ルートの提案", "route.apply": "訪問ルートの反映",
+    "pharmacy.residual.use": "残薬の活用", "pharmacy.residual.cancel-use": "残薬の活用の取消し",
+    "pharmacy.residual.balance": "残薬の残数更新",
+    "pharmacy.residual.check": "残薬の確認", "pharmacy.residual.save": "薬ごとの残薬の記録",
+    "pharmacy.residual.take-back": "残薬の持ち帰り・返納", "pharmacy.residual.remove": "残薬記録の取消し",
+    "pharmacy.receipt.instruction": "残薬確認時の指示の訂正",
+    "pharmacy.receipt.record": "処方箋の受取の記録", "pharmacy.receipt.link": "受取と処方の紐付け",
+    "pharmacy.receipt.unlink": "受取と処方の紐付け解除", "pharmacy.receipt.cancel": "処方箋の受取の取消し",
+    "pharmacy.inquiry.save": "提案・照会の下書き保存", "pharmacy.inquiry.send": "提案・照会の実施記録",
+    "pharmacy.inquiry.answer": "提案・照会の回答記録", "pharmacy.inquiry.resolve": "提案・照会の結果確定",
+    "pharmacy.inquiry.withdraw": "提案・照会の取消し",
+    "pharmacy.dispensing.create": "調剤指図の作成",
+    "pharmacy.dispensing.start": "調剤工程の開始",
+    "pharmacy.dispensing.done": "調剤工程の完了",
+    "pharmacy.dispensing.not_applicable": "一包化の対象外",
+    "pharmacy.dispensing.remand": "調剤の差し戻し",
+    "pharmacy.dispensing.removal": "抜薬の確認",
+    "pharmacy.dispensing.restart": "訂正した処方での調剤再開",
+    "pharmacy.dispensing.cancel": "調剤指図の取消し",
     "pharmacy.prescription.confirm-periods": "服用期間の確定",
     "pharmacy.care-review.record": "介護保険の申請状況・証の確認",
     "pharmacy.visit-tasks.save": "訪問時の用件・集金状況の変更",
@@ -59,7 +80,7 @@ _KIND_NOUNS = {
     "residency": "入居", "route": "訪問ルート", "series": "繰り返しの予定", "staff": "職員",
     "staff_duty": "当番", "staff_event": "職員の予定", "staff_identity": "外部ID", "statistics": "統計",
     "suggestion": "提案", "tenant_message": "連絡", "tenant_task": "依頼", "visit_record": "訪問記録",
-    "visit_round": "巡回", "pharmacy": "薬局の記録",
+    "visit_carryover": "次回への申し送り", "visit_round": "巡回", "pharmacy": "薬局の記録",
     # The prescription series of #1084 (the adopted drugs and usage presets come with later groups).
     "pharmacy.prescription": "処方", "pharmacy.adopted-drug": "採用薬", "pharmacy.usage-preset": "用法の候補",
 }
@@ -116,8 +137,8 @@ def _row(entry, *, visible_visits=None):
         if key in ("version", "updated_at"):
             continue
         label = FIELD_LABELS.get(key, key)  # 知らない列は落とさず列名のまま
-        if key == "note":
-            if before is not None or after.get("note"):
+        if key in ("note", "purpose_note", "request_note", "outcome"):
+            if before is not None or after.get(key):
                 fields.append({"field": label, "changed": True})
         else:
             fields.append({"field": label, "before": None if before is None else before.get(key),

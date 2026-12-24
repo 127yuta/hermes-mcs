@@ -169,7 +169,7 @@ function otherCollectionsNote(found, open = null) {
     })));
 }
 
-function visitTaskEditor(visit, read, reload) {
+function visitTaskEditor(visit, read, reload, afterSave = null) {
   const data = read.visit_tasks, hold = billingHeld(data.billing), separate = COLLECTION_KINDS.includes(visit.kind);
   const form = el("form", null, "visit-task-form");
   const actions = recordActions("用件・集金の更新", reload), problems = formProblems(form);
@@ -233,13 +233,18 @@ function visitTaskEditor(visit, read, reload) {
           actions.message.replaceChildren(...[el("p", saved), remaining(row => openVisitTasks(row, origin)), outstandingReturn(visit),
             el("button", "画面を読み直す", "text-button", {type: "button", onclick: () => refreshAfterWrite(reload, false)})].filter(Boolean));
           actions.message.focus();
+        } : afterSave ? ({record}) => {
+          reset();
+          actions.controls.disabled = true;
+          actions.message.textContent = saved;
+          afterSave(record);
         } : null};
     });
   };
   return form;
 }
 
-function visitTaskControl(visit, reload) {
+function visitTaskControl(visit, reload, afterSave = null) {
   if (!visit.visit_tasks) return null;
   const box = el("details", null, "visit-task-control", el("summary", "用件・集金"));
   box.dataset.workVisit = String(visit.visit_id);
@@ -258,7 +263,7 @@ function visitTaskControl(visit, reload) {
         content.replaceChildren(readProblem("予定が更新されました。読み直してから変更してください。", null, reload)); return;
       }
       content.replaceChildren();
-      if (visit.status !== "cancelled" && !hc.readOnly) content.append(visitTaskEditor(visit, result, reload));
+      if (visit.status !== "cancelled" && !hc.readOnly) content.append(visitTaskEditor(visit, result, reload, afterSave));
       const back = outstandingReturn(visit);
       if (back) content.prepend(back);
       const history = taskHistory(result.items);
@@ -457,6 +462,7 @@ function selectedVisitWork(visit, id, current, openVisit) {
   return box;
 }
 
-const pharmacyVisitWork = {marks: visit => visitTaskMarks(visit), control: visitTaskControl, create: newVisitTasks,
+const pharmacyVisitWork = {historyMarks: "hc/pharmacy/visit-marks", missingMarks: "hc/pharmacy/visits-missing-marks",
+  marks: visit => visitTaskMarks(visit), control: visitTaskControl, create: newVisitTasks,
   searchItem: selectedVisitWork, statuses: VISIT_WORK_STATUSES, review: paymentReview,
   summary: dayWorkSummary, collection: collectionVisitForm, outstanding: outstandingVisitTasks};

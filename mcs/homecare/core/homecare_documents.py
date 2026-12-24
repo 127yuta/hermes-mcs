@@ -14,6 +14,7 @@ import time
 import homecare_document_context as context
 import homecare_links as links
 import homecare_records as records
+import homecare_settings
 from homecare_document_context import ContextError, ContextRequest, EvidencePin, GenerationSession, Recipient
 from homecare_document_contract import ContractError
 from homecare_store import Conflict, audit
@@ -30,9 +31,25 @@ def _dumps(value):
 
 # ---- 束縛の保存形式 ----
 
-def dump_binding(session, evidence):
-    """束縛の保存形式。GenerationSession の全項目と、項目ごとの根拠（{項目: [[符号, 行ID], ...]}）。"""
-    return _dumps({"session": dataclasses.asdict(session), "evidence": evidence})
+def dump_binding(session, evidence, choices=None):
+    """束縛の保存形式。GenerationSession の全項目と、項目ごとの根拠（{項目: [[符号, 行ID], ...]}）。
+
+    choices は作り手が読んだ人の選択（{項目: 値}）で、読んだときだけ持つ。"""
+    stored = {"session": dataclasses.asdict(session), "evidence": evidence}
+    if choices:
+        stored["choices"] = choices
+    return _dumps(stored)
+
+
+def binding_choices(text):
+    """束縛に記録した人の選択（{項目: 値}）。記録の無い束縛では空。形の壊れたものは invalid_binding。"""
+    try:
+        choices = json.loads(text).get("choices", {})
+    except (AttributeError, TypeError, ValueError):
+        choices = None
+    if not isinstance(choices, dict):
+        raise ContextError("invalid_binding")
+    return choices
 
 
 def _known(cls, stored):
@@ -136,9 +153,27 @@ def draft_values(row):
 
 # ---- 見出しと digest ----
 
-def header(db, row):
-    """見出しに出す、今の台帳の表示名（患者の氏名と、提供先の事業所・担当者の名前）。"""
-    patient = db.execute("SELECT name FROM patients WHERE patient_id=?", (row["patient_id"],)).fetchone()
+# 見出しに出す事業所の設定。どの種別の書面にも同じものが入る。
+OFFICE_SETTINGS = {"name": "core.office.name", "address": "core.office.address", "phone": "core.office.phone",
+                   "fax": "core.office.fax"}
+
+
+def _office(db):
+    office = {}
+    for part, key in OFFICE_SETTINGS.items():
+        stored = homecare_settings.stored_value(db, homecare_settings.CORE_SCHEMA, key)
+        office[part] = stored.strip() if isinstance(stored, str) else ""
+    return office
+
+
+def header(db, registry, row):
+    """見出しに出す、今の台帳の表示名。患者の氏名・生年月日・性別・住所・電話、事業所の名前と連絡先、
+    提供先の事業所・担当者の名前。性別が未登録なら「未登録」と出し、決め込まない。
+
+    種別の作り手が見出しの関数（Drafter.header）を持てば、その値を drafter の下に足す。作り手が無い
+    （モジュールが無効な）ときは、その分なしで返す。確定の前と後で同じ値になるよう、文書の行だけから決める。"""
+    patient = db.execute("SELECT name,birth_date,sex,postal_code,address,phone FROM patients WHERE patient_id=?",
+                         (row["patient_id"],)).fetchone()
     recipient = None
     if row["recipient_organization_id"] is not None:
         organization = db.execute("SELECT name FROM organizations WHERE organization_id=?",
@@ -147,7 +182,15 @@ def header(db, row):
                              (row["recipient_contact_id"],)).fetchone()
         recipient = {"organization": organization["name"], "contact": contact["name"] if contact else "",
                      "contact_role": contact["role"] if contact else ""}
-    return {"patient": {"name": patient["name"]}, "recipient": recipient}
+    shown = {"patient": {"name": patient["name"], "birth_date": patient["birth_date"] or "",
+                         "sex": records.SEX_LABELS[patient["sex"]], "postal_code": patient["postal_code"],
+                         "address": patient["address"], "phone": patient["phone"]},
+             "office": _office(db), "recipient": recipient}
+    drafter = registry.document_drafters.get(row["kind"])
+    own = getattr(drafter, "header", None)
+    if own is not None:
+        shown["drafter"] = own(db, request_of(row))
+    return shown
 
 
 def content_digest(row, values, header, binding):
@@ -250,15 +293,15 @@ def save_draft_tx(db, registry, document_id, values, *, expected_version, actor,
     return get(db, registry, document_id, allowed=allowed)
 
 
-def apply_generation_tx(db, registry, row, values, session, evidence, *, actor, now):
+def apply_generation_tx(db, registry, row, values, session, evidence, *, actor, now, choices=None):
     """生成の終了が呼ぶ。rule の値をすべて作り直した値に替え、閉じた束縛を写して、その保存形式を返す。
 
-    人が書いた項目は変えない。"""
+    人が書いた項目は変えない。choices は開始のときに作り手が読んだ人の選択で、束縛に残す。"""
     _require_transaction(db)
     schema = registry.document_schema(row["kind"], row["schema_version"])
     kept = {item: value for item, value in draft_values(row).items() if schema.method(item) != "rule"}
     text = _draft_text(kept | values)
-    binding = dump_binding(session, evidence)
+    binding = dump_binding(session, evidence, choices)
     db.execute("UPDATE documents SET draft_json=?,binding_json=?,version=version+1,updated_at=? WHERE document_id=?",
                (text, binding, now, row["document_id"]))
     audit(db, actor, "document.generate", row["document_id"], None,
@@ -269,16 +312,18 @@ def apply_generation_tx(db, registry, row, values, session, evidence, *, actor, 
 
 # ---- 読取り ----
 
-def binding_problems(db, registry, row, *, actor=None, allowed=None, today=None):
+def binding_problems(db, registry, row, *, actor=None, allowed=None, today=None, values=None):
     """束縛を今の台帳と照合した問題の符号。期限と閉じ済みは、終わった生成の束縛では問題にしない。
 
     row は kind と binding_json を持つもの。文書の行か、確定版の束縛を当てた写しを渡す。
     actor は確かめる職員。渡さなければ、下書きを作った職員が退職していても問題にしない。
+    values は見せている値（下書きか確定版）。作り手が読んだ人の選択と違えば selection_changed とする。
     作り手が無い（モジュールが無効）ときは根拠を読めないので、照合せずに drafter_unavailable とする。"""
     if row["binding_json"] is None:
         return []
     try:
         session, _evidence = load_binding(row["binding_json"])
+        choices = binding_choices(row["binding_json"])
     except ContextError as problem:
         return [problem.code]
     drafter = registry.document_drafters.get(row["kind"])
@@ -286,8 +331,37 @@ def binding_problems(db, registry, row, *, actor=None, allowed=None, today=None)
         return ["drafter_unavailable"]
     probe = dataclasses.replace(session, closed_at=0.0, expires_at=math.inf,
                                 actor_staff_id=session.actor_staff_id if actor is None else actor)
-    problems = context.inspect_session(db, probe, drafter.sources, allowed=allowed, today=today)
-    return [code for code in problems if actor is not None or code != "unknown_actor"]
+    problems = [code for code in context.inspect_session(db, probe, drafter.sources, allowed=allowed, today=today)
+                if actor is not None or code != "unknown_actor"]
+    if values is not None and any(values.get(item) != chosen for item, chosen in choices.items()):
+        problems.append("selection_changed")
+    return problems
+
+
+def changed_evidence(db, registry, row, *, allowed=None):
+    """今の台帳と違う根拠の行 [[符号, 行ID], ...]（その順に並べる）。束縛を持たない文書では空。
+
+    作り手が無い（モジュールが無効）ときと、束縛が使えないときは確かめられないので None。読めなくなった根拠
+    （部屋の結びつきや範囲が変わった投稿）と、作り手が読めない符号の根拠は、変わったものに入れる。"""
+    if row["binding_json"] is None:
+        return []
+    drafter = registry.document_drafters.get(row["kind"])
+    if drafter is None:
+        return None
+    try:
+        session, _evidence = load_binding(row["binding_json"])
+    except ContextError:
+        return None
+    known = {source.code: source for source in drafter.sources}
+    changed = []
+    for pin in session.pins:
+        try:
+            state = context.revalidate_pin(db, known[pin.source], pin, allowed=allowed)
+        except (KeyError, ContextError):
+            state = context.PIN_CORRECTED
+        if state != context.PIN_UNCHANGED:
+            changed.append([pin.source, pin.row_id])
+    return sorted(changed)
 
 
 def _summary(row, generated):
@@ -359,11 +433,13 @@ def version(db, registry, document_id, confirmed_version=None, *, allowed=None, 
         raise ValueError("not_found")
     shown = _as_confirmed(held, found)
     schema = registry.document_contract.schema(shown["kind"], shown["schema_version"])
-    problems = binding_problems(db, registry, shown, allowed=allowed, today=today)
+    values = json.loads(found["values_json"])
+    problems = binding_problems(db, registry, shown, allowed=allowed, today=today, values=values)
     return {**_summary(shown, shown["binding_json"] is not None), **_confirmation(found),
             "current": found["confirmed_version"] == held["confirmed_version"],
-            "items": list(allowed_items(schema, request_of(shown).recipient)), "values": json.loads(found["values_json"]),
-            "header": json.loads(found["header_json"]), "evidence": _evidence(shown, problems), "problems": problems}
+            "items": list(allowed_items(schema, request_of(shown).recipient)), "values": values,
+            "header": json.loads(found["header_json"]), "evidence": _evidence(shown, problems), "problems": problems,
+            "changed": changed_evidence(db, registry, shown, allowed=allowed)}
 
 
 def versions(db, document_id, *, allowed=None):
@@ -388,15 +464,16 @@ def get(db, registry, document_id, *, allowed=None, today=None):
         shown, values = _as_confirmed(held, latest), json.loads(latest["values_json"])
         shown_header, digest = json.loads(latest["header_json"]), latest["digest"]
     else:
-        shown, values, shown_header = held, draft_values(held), header(db, held)
+        shown, values, shown_header = held, draft_values(held), header(db, registry, held)
         digest = (None if held["status"] == "discarded"
                   else content_digest(held, values, shown_header, held["binding_json"]))
     schema = registry.document_contract.schema(shown["kind"], shown["schema_version"])
-    problems = binding_problems(db, registry, shown, allowed=allowed, today=today)
+    problems = binding_problems(db, registry, shown, allowed=allowed, today=today, values=values)
     items = allowed_items(schema, request_of(shown).recipient)
     return {**_summary(shown, shown["binding_json"] is not None), "items": list(items), "values": values,
             "missing": missing_items(held, schema, items, values), "evidence": _evidence(shown, problems),
-            "problems": problems, "header": shown_header, "digest": digest,
+            "problems": problems, "changed": changed_evidence(db, registry, shown, allowed=allowed),
+            "header": shown_header, "digest": digest,
             "confirmed": None if latest is None else _confirmation(latest),
             "correction_reason": held["correction_reason"]}
 
