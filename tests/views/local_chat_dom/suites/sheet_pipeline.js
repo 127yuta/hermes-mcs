@@ -298,16 +298,29 @@ async function checkReviewClosesWithOwner() {
 async function checkLookupsKeepCounts() {
   const run = code => vm.runInContext(code, sandbox);
   const saved = {fetch: sandbox.fetch, navBadgesStale: sandbox.navBadgesStale}, home = run("hc"), before = {...home};
+  const signals = new Map(), {signal} = new AbortController();
   let stale = 0;
   try {
     Object.assign(home, {actor: 1, csrf: "synthetic"});
-    sandbox.fetch = async () => reply({ok: true});
+    sandbox.fetch = async (path, options) => {
+      assert.equal(options.method, "POST");
+      assert.equal(options.headers["X-MCS-CSRF"], home.csrf);
+      signals.set(path, options.signal);
+      return reply({ok: true});
+    };
     sandbox.navBadgesStale = () => {stale++;};
-    for (const op of ["route.map", "route.location", "route.background", "route.plan", "route.candidates", "route.suggest",
-      "visit-proposal.preview", "pharmacy/adopted-drug.preview", "pharmacy/usage-preset.preview"]) await run("hcPost")(op, {});
+    for (const op of ["route.map", "route.location", "route.background", "route.plan", "route.candidates", "route.suggest"]) {
+      await run("hcPost")(op, {}, {quiet: true, signal});
+      assert.equal(signals.get("api/hc/" + op), signal, op);
+    }
+    for (const op of ["visit-proposal.preview", "pharmacy/adopted-drug.preview", "pharmacy/usage-preset.preview"]) await run("hcPost")(op, {});
     assert.equal(stale, 0, "a lookup leaves the pending counts alone");
-    for (const op of ["visit.update", "route.apply"]) await run("hcPost")(op, {});
-    assert.equal(stale, 2, "a write reads them again");
+    for (const op of ["visit.update", "route.apply", "route.location.save"]) {
+      await run("hcPost")(op, {}, {signal});
+      assert.equal(signals.has("api/hc/" + op), true);
+      assert.equal(signals.get("api/hc/" + op), undefined, op + " must receive a receipt even after a map closes");
+    }
+    assert.equal(stale, 3, "a write reads them again");
   } finally {Object.assign(sandbox, saved); Object.assign(home, before);}
 }
 

@@ -348,6 +348,25 @@ async function checkMapViewport() {
     await sandbox.hcPost("route.location.save", {}, {quiet: true});
     await vm.runInContext("pendingBadges?.done", sandbox);
     assert.deepEqual(badgeReads, ["followups", "hc/days"], "a successful write still refreshes both counts");
+    const previous = sandbox.AbortController;
+    try {
+      sandbox.AbortController = AbortController;
+      let signal, finish;
+      sandbox.csrfPost = (path, body, token, options) => new Promise(resolve => {
+        signal = options.signal; finish = resolve;
+      });
+      backdrop.frame(other);
+      const pending = timer();
+      assert.equal(signal.aborted, false);
+      backdrop.clear();
+      assert.equal(signal.aborted, true);
+      finish({ok: true, data: {lines: [[2, [135, 34], [135.01, 34]]]}});
+      await pending;
+      assert.equal(backdrop.frame(other).lines.length, 0, "a late response cannot repopulate the cleared map");
+      assert.equal(timer, null);
+    } finally {
+      if (previous === undefined) delete sandbox.AbortController; else sandbox.AbortController = previous;
+    }
   } finally {backdrop.clear(); Object.assign(sandbox, saved); Object.assign(home, savedHome);}
 }
 

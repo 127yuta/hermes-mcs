@@ -47,11 +47,11 @@ const routeRevoked = ({code}) => ["project_not_allowed", "not_qualified", "actor
 
 // Roads already searched stay on the server, so the same request continues from where the time ran out.
 const ROUTE_CONTINUES = 6;
-async function requestRoute(op, body, live, progress) {
+async function requestRoute(op, body, {current, signal}, progress) {
   for (let turn = 1; ; turn++) {
-    try {return await hcPost(op, body, {quiet: true});}
+    try {return await hcPost(op, body, {quiet: true, signal});}
     catch (error) {
-      if (error.code !== "route_timeout" || turn > ROUTE_CONTINUES || !live()) throw error;
+      if (error.code !== "route_timeout" || turn > ROUTE_CONTINUES || !current()) throw error;
       progress(`道路を調べています（続き ${turn}回目）`);
     }
   }
@@ -401,11 +401,11 @@ function routeTiming(fallback) {
 
 // Bind the read and the confirmed write to one target, service date and patient scope. An input survives any failure
 // that can be tried again. ``failed`` hears only of the others, and of a place that could not be read at all.
-async function openVisitLocation(detail, query, {map, edit, show, current, close, saved, failed}) {
+async function openVisitLocation(detail, query, {map, edit, show, current, signal, close, saved, failed}) {
   detail.replaceChildren(el("p", "訪問先を確認しています…", "hc-quiet", {role: "status"}));
   let place;
   try {
-    place = await hcPost("route.location", query, {quiet: true});
+    place = await hcPost("route.location", query, {quiet: true, signal});
     if (!current()) return;
     if (place?.key !== query.target) throw Object.assign(new Error(), {code: "version_conflict"});
   } catch (error) {
@@ -474,8 +474,9 @@ function visitPlaces({query, snapshot, opened, reset, loaded}) {
     [["all", "全地点"], ["pending", "位置の確認が必要"], ["away", "不在期間"], ["facility", "施設のみ"]].map(
       ([value, label]) => el("option", label, "", {value})));
   filter.value = "all";
-  let inquiry = 0, overview = null, drawing = null, selected = "", visited = "", proposed = null, plan = null;
-  let reading = 0, picker = null, dropped = false;
+  const places = sectionRuntime({turn: 0}, "turn"), maps = sectionRuntime({turn: 0}, "turn");
+  let overview = null, drawing = null, selected = "", visited = "", proposed = null, plan = null;
+  let picker = null, dropped = false;
   const draw = () => drawing?.draw(selected, proposed, plan);
   const buttons = () => [...list.querySelectorAll(".map-target")];
   function mark(key) {
@@ -483,10 +484,10 @@ function visitPlaces({query, snapshot, opened, reset, loaded}) {
     for (const button of buttons()) button.setAttribute("aria-pressed", String(button.dataset.key === key));
   }
   function close() {
-    inquiry++; picker = proposed = null; detail.replaceChildren(); drawing?.edit(null); mark(""); draw();
+    places.cancel(); picker = proposed = null; detail.replaceChildren(); drawing?.edit(null); mark(""); draw();
   }
   function dropMap() {
-    reading++; drawing?.clear(); drawing = plan = null;
+    maps.cancel(); drawing?.clear(); drawing = plan = null;
     map.replaceChildren(); list.replaceChildren(); guide.replaceChildren(); status.textContent = "";
   }
   function clear() {
@@ -532,9 +533,8 @@ function visitPlaces({query, snapshot, opened, reset, loaded}) {
   function open(key) {
     if (!overview) return;
     close(); mark(key); visited = key; draw();
-    const live = snapshot(), id = ++inquiry;
     return openVisitLocation(detail, {...query(), target: key}, {
-      map, edit: fn => {picker = fn; return drawing?.edit(fn) ?? false;}, current: () => live() && inquiry === id,
+      ...places.begin(snapshot()), map, edit: fn => {picker = fn; return drawing?.edit(fn) ?? false;},
       show: point => {proposed = point; draw();},
       close: () => {close(); buttons().find(b => b.dataset.key === key)?.focus();},
       saved: message => load(message), failed: (error, saving) => fail(error, saving ? PLACE_SAVE : PLACE_READ)
@@ -545,10 +545,10 @@ function visitPlaces({query, snapshot, opened, reset, loaded}) {
     if (!keep) reset();
     if (!opened()) return;
     if (!hc.actor) {status.textContent = HC_ERRORS.actor_required; return;}
-    const live = snapshot(), turn = ++reading, current = () => live() && turn === reading;
+    const {signal, current} = maps.begin(snapshot());
     status.textContent = "訪問先を読み込んでいます…";
     try {
-      const data = await hcPost("route.map", query(), {quiet: true});
+      const data = await hcPost("route.map", query(), {quiet: true, signal});
       if (!current()) return;
       if (keep && overview && overview.map_version !== data.map_version) {
         fail({code: "version_conflict"}, {}); return;
@@ -586,7 +586,8 @@ function routeTrial({date, person, refusal, snapshot, places, reset, onward}) {
     el("p", `${longDay(date)}　${scopeLabel()}の予定を職員ごとに試算します。住所や位置は外部に送りません。`, "route-scope"),
     mapField("移動時間", mode), make, timing, hint);
   const result = el("div", null, "route-result", {role: "status", tabIndex: -1}), order = el("div");
-  let serial = 0, calculating = 0, lastPlan = null;
+  const trials = sectionRuntime({turn: 0}, "turn");
+  let calculating = null, lastPlan = null;
   function sync() {
     const manual = mode.value === "manual", hasOrder = !!order.querySelector("form"), refused = refusal();
     make.disabled = !!refused || !!calculating;
@@ -597,11 +598,11 @@ function routeTrial({date, person, refusal, snapshot, places, reset, onward}) {
     hint.textContent = refused || "連絡済みの時刻は固定し、ほかの時刻は前後15分以内で計算します。試算で訪問予定は変わりません。";
   }
   function clear() {
-    calculating = 0; lastPlan = null; result.replaceChildren(); order.replaceChildren(); places.showPlan(null); sync();
+    trials.cancel(); calculating = lastPlan = null; result.replaceChildren(); order.replaceChildren(); places.showPlan(null); sync();
   }
   function invalidate() {
     if (!lastPlan) return clear();
-    calculating = 0; places.showPlan(null); sync();
+    trials.cancel(); calculating = null; places.showPlan(null); sync();
     result.replaceChildren(el("p", "変更した内容は再計算後に反映されます。", "state-note"));
   }
   function present(plan, options, previous) {
@@ -614,7 +615,8 @@ function routeTrial({date, person, refusal, snapshot, places, reset, onward}) {
   }
   async function calculate(extra = {}) {
     if (make.disabled) return;
-    const live = snapshot(), id = calculating = ++serial, current = () => live() && calculating === id;
+    const live = snapshot(), read = trials.begin(live);
+    calculating = read;
     const options = {mode: mode.value, ...extra, ...values()}, overview = places.overview();
     if (overview) options.map_version = overview.map_version;
     const say = text => result.replaceChildren(el("p", text, "hc-quiet"));
@@ -622,8 +624,8 @@ function routeTrial({date, person, refusal, snapshot, places, reset, onward}) {
     places.showPlan(null); sync();
     say("訪問時間と移動を確認しています…");
     try {
-      const plan = await requestRoute("route.plan", {date, staff: person(), ...patientFilter(), options}, current, say);
-      if (!current()) return;
+      const plan = await requestRoute("route.plan", {date, staff: person(), ...patientFilter(), options}, read, say);
+      if (!read.current()) return;
       const previous = lastPlan;
       lastPlan = plan; places.showPlan(plan);
       present(plan, options, previous);
@@ -632,17 +634,17 @@ function routeTrial({date, person, refusal, snapshot, places, reset, onward}) {
         result.focus({preventScroll: true}); result.scrollIntoView?.({block: "start"});
       }
     } catch (error) {
-      if (!current()) return;
+      if (!read.current()) return;
       if (routeRevoked(error) || error.code === "version_conflict") reset();
       result.replaceChildren(el("p", error.code === "outcome_unknown"
         ? "計算結果を受け取れませんでした。もう一度計算してください。" : routeFailure(error), "state-note"));
     } finally {
       // Only the owner of this pending request can unlock it. Never leave a stale map on an actor change.
-      if (calculating === id) {
+      if (calculating === read) {
         if (!live()) reset();
-        else {calculating = 0; sync();}
+        else {calculating = null; sync();}
       }
-      if (fromOrder && live() && !calculating && [from, document.body, null].includes(document.activeElement)) {
+      if (fromOrder && read.current() && !calculating && [from, document.body, null].includes(document.activeElement)) {
         restore(order.querySelector(".button-primary") || result);
       }
     }

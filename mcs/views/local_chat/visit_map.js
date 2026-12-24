@@ -13,6 +13,7 @@ const coordinateText = p => p ? p.map(n => n.toFixed(6)).join(", ") : "未確認
 // dragging, changing accounts or publishing a new generation cannot mix two drawings.
 function visitBackdrop(canvas, background, repaint) {
   const actor = hc.actor, user = hc.user, view = hc.view;
+  const reads = sectionRuntime({turn: 0}, "turn");
   let lines = [], hint = "", desired = "", rendered = "", bounds, running = false, timer = null, closed = false;
   const valid = () => !closed && canvas.isConnected && actor === hc.actor && user === hc.user &&
     view === hc.view && !closingSession;
@@ -22,21 +23,21 @@ function visitBackdrop(canvas, background, repaint) {
       document.addEventListener?.("visibilitychange", refresh, {once: true});
       return;
     }
-    const sent = desired;
+    const sent = desired, {signal, current} = reads.begin(valid);
     running = true;
     try {
-      const reply = await hcPost("route.background", {generation: background.generation, bounds}, {quiet: true});
-      if (!valid() || sent !== desired) return;
+      const reply = await hcPost("route.background", {generation: background.generation, bounds}, {quiet: true, signal});
+      if (!current() || sent !== desired) return;
       if (!Array.isArray(reply?.lines)) throw new Error();
       lines = reply.lines;
       hint = reply.partial ? "一部省略。拡大すると詳しく表示します" : lines.length ? "" : "この表示範囲に背景の線はありません";
     } catch (error) {
-      if (!valid() || sent !== desired) return;
+      if (!current() || sent !== desired) return;
       lines = [];
       hint = error.code === "version_conflict" ? "地図が更新されました。開き直してください" : "背景を取得できません。地図を開き直してください";
     } finally {
       running = false;
-      if (valid()) {
+      if (current()) {
         if (sent === desired) {rendered = sent; repaint();}
         else if (desired !== rendered) schedule();
       }
@@ -49,11 +50,11 @@ function visitBackdrop(canvas, background, repaint) {
   return {
     frame(area) {
       const key = area.join(",");
-      if (desired !== key) {bounds = area; desired = key; schedule();}
+      if (!closed && desired !== key) {bounds = area; desired = key; schedule();}
       return {lines, hint: rendered === desired ? hint : "地図を読み込んでいます…"};
     },
     clear() {
-      closed = true; lines = [];
+      closed = true; reads.cancel(); lines = [];
       if (timer) clearTimeout(timer);
       document.removeEventListener?.("visibilitychange", refresh);
     }

@@ -318,7 +318,8 @@ const routePharmacists = () => hc.staff.filter(p => p.active && p.qualifications
 
 // The map and timetable of one calculated plan, and the confirmation that belongs to exactly this plan.
 // ``screen`` is the part that outlives the plan: where it is shown, and how its inputs are offered again.
-function routeDraftView(plan, {previous, request, substitute, live, reload, again}, screen) {
+function routeDraftView(plan, {previous, request, substitute, read, reload, again}, screen) {
+  const live = read.current;
   const {output, editor, make, stale, say} = screen;
   const map = el("div", null, "map-drawing"), result = el("div", null, "route-result");
   const detail = el("div", null, "map-place-wrap"), {urgent, rows} = routeFixes(plan, request);
@@ -383,7 +384,7 @@ function routeDraftView(plan, {previous, request, substitute, live, reload, agai
     const opener = document.activeElement;
     checking(true);
     return openVisitLocation(detail, {target: key, date: plan.date, population: "patients", staff: null, ...patientFilter()}, {
-      map, edit: fn => drawing?.edit(fn) ?? false, current: live, show: point => drawing?.draw(key, point, plan),
+      ...read, map, edit: fn => drawing?.edit(fn) ?? false, show: point => drawing?.draw(key, point, plan),
       close: () => {
         screen.restarted();
         if (!drawing) {
@@ -437,18 +438,19 @@ function pharmacyRouteSuggestions(box, {date, staff, roads, current, restarted})
   const progress = el("p", null, "map-status", {role: "status"});
   const output = el("div", null, "suggest-output", {tabIndex: -1}), editor = el("div");
   box.append(top, status, inputs, progress, output, editor, history);
-  let generation = 0, calculation = 0, drawing = null, lastPlan = null, substitute = null, make = null;
+  const candidates = sectionRuntime({turn: 0}, "turn"), drafts = sectionRuntime({turn: 0}, "turn");
+  let drawing = null, lastPlan = null, substitute = null, make = null;
   const fields = [person, day, lead, minutes, buffer];
   let applied;
   const reload = () => changeScheduleDay(day.value);
   function clearResult(keepOrder = false) {
-    calculation++; drawing?.clear(); drawing = null; output.replaceChildren(); editor.hidden = editor.inert = false;
+    drafts.cancel(); drawing?.clear(); drawing = null; output.replaceChildren(); editor.hidden = editor.inert = false;
     if (make) make.disabled = false;
     if (!keepOrder) {editor.replaceChildren(); lastPlan = null;}
     progress.textContent = keepOrder ? "順番または対象を変更しました。再計算してください。" : "";
   }
   function reset() {
-    generation++; clearResult(); inputs.replaceChildren(); history.replaceChildren(); status.textContent = "";
+    candidates.cancel(); clearResult(); inputs.replaceChildren(); history.replaceChildren(); status.textContent = "";
   }
   function selectDay(value, id, alternate = null) {
     return leaveEditors(inputs, () => {
@@ -470,12 +472,12 @@ function pharmacyRouteSuggestions(box, {date, staff, roads, current, restarted})
     applied = fields.map(field => field.value);
     reset();
     if (!current() || !top.reportValidity()) return;
-    const token = generation, active = () => current() && token === generation;
+    const {current: active, signal} = candidates.begin(current);
     const params = {module: "pharmacy", date: day.value, staff: Number(person.value), ...patientFilter(),
       minutes: minutes.valueAsNumber, buffer: buffer.valueAsNumber, lead_days: lead.valueAsNumber};
     status.textContent = "希望時間と担当者の空きを確認しています…";
     try {
-      const data = await hcPost("route.candidates", params, {quiet: true});
+      const data = await hcPost("route.candidates", params, {quiet: true, signal});
       if (!active()) return;
       if (data.staff_id !== params.staff || data.date !== params.date) throw Object.assign(new Error(), {code: "version_conflict"});
       status.textContent = [scopeLabel(), data.work_start + "〜" + data.work_end, "1日" + data.target + "件が目安",
@@ -565,15 +567,15 @@ function pharmacyRouteSuggestions(box, {date, staff, roads, current, restarted})
       const request = draft(), previous = lastPlan;
       Object.assign(request.options, extra);
       clearResult(true);
-      const token = calculation, live = () => active() && token === calculation;
+      const read = drafts.begin(active);
       make.disabled = true; editor.inert = true;
       say("訪問順、移動と待ち時間を計算しています…");
       try {
-        const plan = await requestRoute("route.suggest", request, live, say);
-        if (!live()) return;
+        const plan = await requestRoute("route.suggest", request, read, say);
+        if (!read.current()) return;
         make.disabled = editor.inert = false;
         if (plan.date !== params.date || plan.staff_id !== params.staff) throw Object.assign(new Error(), {code: "version_conflict"});
-        drawing = routeDraftView(plan, {previous, request, substitute, live, reload,
+        drawing = routeDraftView(plan, {previous, request, substitute, read, reload,
           again: () => calculate(extra)}, screen);
         editor.replaceChildren();
         if (plan.choices.length) editor.append(routeOrderEditor(plan, request.options, calculate, () => clearResult(true)));
@@ -582,7 +584,7 @@ function pharmacyRouteSuggestions(box, {date, staff, roads, current, restarted})
           plan.placed + "件を配置しました。まだ訪問予定には反映していません。");
         output.focus({preventScroll: true}); output.scrollIntoView?.({block: "start"});
       } catch (error) {
-        if (!live()) return;
+        if (!read.current()) return;
         make.disabled = editor.inert = false;
         rejected(error, request);
       }
@@ -595,6 +597,6 @@ function pharmacyRouteSuggestions(box, {date, staff, roads, current, restarted})
   return {dispose: reset, conceal() {
     if (!drawing?.conceal()) clearResult(editor.children.length > 0);
     progress.textContent = "";
-    if (!inputs.children.length) {generation++; status.textContent = "「候補を更新」を押して読み直してください。";}
+    if (!inputs.children.length) {candidates.cancel(); status.textContent = "「候補を更新」を押して読み直してください。";}
   }};
 }

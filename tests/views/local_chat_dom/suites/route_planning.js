@@ -31,9 +31,9 @@ async function withRouteScreen(answer, body) {
       meta: {...home.meta, qualifications: {}, roles: {}, meeting_kinds: {}, visit_kinds: {"pharmacy.home_visit": "訪問", "pharmacy.task.collection": "集金"}}});
     sandbox.visitDrawing = () => ({draw() {}, edit: () => false, clear() {}});
     sandbox.visitPlaceEditor = (place, actions) => {editors.push(actions); return new Element("section");};
-    sandbox.hcPost = async (op, params) => {
+    sandbox.hcPost = async (op, params, options) => {
       requests.push([op, JSON.parse(JSON.stringify(params))]);
-      return answer(op, params, requests.filter(([name]) => name === op).length);
+      return answer(op, params, requests.filter(([name]) => name === op).length, options?.signal);
     };
     const card = run("routeCard")(routeDay), {panel} = card;
     panel.open = true;
@@ -306,6 +306,53 @@ async function openRouteDraft({panel, find}) {
   const form = panel.querySelector(".suggest-form");
   return {form, make: form.querySelector(".button-primary"), propose: () => form.onsubmit({preventDefault() {}}),
     mode: form.querySelectorAll("select").find(s => s.options.some(o => o.value === "estimate"))};
+}
+
+async function checkRouteReadCancellation() {
+  const previous = sandbox.AbortController;
+  let hold, pending;
+  function answer(op, params, turn, signal) {
+    if (op === hold) return new Promise(resolve => {pending = {signal, resolve};});
+    if (op === "route.map") return routeMap();
+    if (op === "route.candidates") return routeCandidates(params);
+    throw new Error(op);
+  }
+  async function interrupt(op, launch, change, late) {
+    hold = op; pending = null;
+    const request = launch();
+    await settle();
+    assert.equal(pending.signal.aborted, false, op);
+    hold = null;
+    await change();
+    assert.equal(pending.signal.aborted, true, op);
+    pending.resolve(late);
+    await request;
+    await settle();
+  }
+  try {
+    sandbox.AbortController = AbortController;
+    await withRouteScreen(answer, async view => {
+      const {card, panel, find, editors} = view;
+      const refresh = () => card.pick(2);
+      await interrupt("route.map", refresh, refresh, routeMap({items: []}));
+      assert.equal(panel.querySelectorAll(".map-target").length, 3);
+      await interrupt("route.location", () => find("次の未確認へ").onclick(), refresh, {key: "p-1"});
+      assert.equal(editors.length, 0);
+      const trial = panel.querySelector(".route-form");
+      await interrupt("route.plan", () => trial.onsubmit({preventDefault() {}}),
+        () => trial.querySelector("input").oninput(), routePlan());
+      assert.equal(panel.querySelector(".route-order-box"), null);
+      await interrupt("route.candidates", () => find("自動提案・緊急訪問").onclick(),
+        () => find("地図・訪問順の試算").onclick(), routeCandidates({date: routeDay}));
+      assert.equal(panel.querySelector(".suggest-form"), null);
+      const draft = await openRouteDraft(view);
+      await interrupt("route.suggest", draft.propose, () => draft.form.onchange(), routePlan());
+      assert.equal(panel.querySelector(".route-list"), null);
+      assert.equal(draft.make.disabled, false);
+    });
+  } finally {
+    if (previous === undefined) delete sandbox.AbortController; else sandbox.AbortController = previous;
+  }
 }
 
 async function checkRouteSelection() {
@@ -929,6 +976,7 @@ module.exports = [
   collected("route exclusions and labels", checkRouteExclusions),
   collected("route places", checkRoutePlaces),
   collected("route positions and undo", checkRoutePositions),
+  whenPharmacy(collected("discarded route reads", checkRouteReadCancellation)),
   whenPharmacy(collected("route candidate selection", checkRouteSelection)),
   whenPharmacy(collected("route draft failures", checkRouteDraftFailures)),
   whenPharmacy(collected("route draft apply", checkRouteDraftApply)),

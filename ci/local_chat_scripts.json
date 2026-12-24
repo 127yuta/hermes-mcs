@@ -2694,7 +2694,8 @@
     "ui_kit.js": [
      "el",
      "fmt",
-     "reviewAction"
+     "reviewAction",
+     "sectionRuntime"
     ],
     "record_forms.js": [
      "guardForm",
@@ -2753,7 +2754,8 @@
      "chip",
      "el",
      "holdFocus",
-     "icon"
+     "icon",
+     "sectionRuntime"
     ],
     "app.js": [
      "focusReadingStart"
@@ -3130,6 +3132,7 @@
     "PATIENT_FORM",
     "PATIENT_GROUPS",
     "PATIENT_STATUS",
+    "ROUTE_LOOKUPS",
     "SHEET_STALE_MS",
     "TASK_PRIORITIES",
     "TASK_STATUSES",
@@ -4455,7 +4458,8 @@
     "ui_kit.js": [
      "chip",
      "el",
-     "postTime"
+     "postTime",
+     "sectionRuntime"
     ],
     "record_forms.js": [
      "editingControls",

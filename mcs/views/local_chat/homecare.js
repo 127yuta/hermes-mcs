@@ -78,12 +78,15 @@ const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記�
   too_many_keypersons: "キーパーソンは1人の患者につき10人までです。",
   output_unknown: "この帳票・形式・項目の組は出力できません。", output_unencodable: "選んだ文字コードでは表せない字があります。UTF-8を選ぶか、字を確かめてください。"};
 // These POSTs look something up, or end the session: nothing the navigation counts is changed by them.
-const COUNTS_KEPT = new Set(["session.signout", "route.map", "route.location", "route.background", "route.plan",
-  "route.candidates", "route.suggest", "visit-proposal.preview", "pharmacy/adopted-drug.preview", "pharmacy/usage-preset.preview"]);
+const ROUTE_LOOKUPS = new Set(["route.map", "route.location", "route.background", "route.plan", "route.candidates", "route.suggest"]);
+const COUNTS_KEPT = new Set(["session.signout", ...ROUTE_LOOKUPS, "visit-proposal.preview",
+  "pharmacy/adopted-drug.preview", "pharmacy/usage-preset.preview"]);
 // A write whose outcome csrfPost cannot know is outcome_unknown: it may have been stored.
-async function hcPost(op, body, {quiet = false, verify = null} = {}) {
+async function hcPost(op, body, {quiet = false, verify = null, signal = null} = {}) {
   const upload = op === "file.upload", view = hc.view, actor = hc.actor;
-  const {ok, unknown, data, status} = await csrfPost(`api/hc/${op}`, upload ? body : {...body, actor: hc.actor}, hc.csrf, {binary: upload});
+  // Only route lookups can be abandoned. Keep receiving receipts for saves and confirmed plans.
+  const options = signal && ROUTE_LOOKUPS.has(op) ? {signal} : {binary: upload};
+  const {ok, unknown, data, status} = await csrfPost(`api/hc/${op}`, upload ? body : {...body, actor: hc.actor}, hc.csrf, options);
   if (unknown || ok && ((upload && (!data.ok || !data.record?.file_id)) || (verify && !verify(data)))) {
     throw Object.assign(new Error("保存結果を確認できませんでした。画面を読み直して、記録を確かめてください。"),
       {code: "outcome_unknown", fields: []});

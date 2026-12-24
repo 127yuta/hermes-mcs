@@ -1,0 +1,21 @@
+{
+  "category": "fixed",
+  "title": "訪問マップを閉じた後も、地図や試算結果の受信が続く問題を修正",
+  "summary": "地図を閉じたり、担当職員や試算の条件を変えたりすると、不要になった地図や訪問先、ルート候補の受信を止めます。訪問先の位置の保存や、確認したルートの反映は中断しません。",
+  "upgrade": "ケアボードを開き直してください。設定の変更は不要です。",
+  "details": [
+    "地図、背景、訪問先の情報、ルートの試算、候補の一覧、自動提案の6種類で、閉じた画面に届く応答を待たずに読み込みを終了します。",
+    "中止に対応していないブラウザーでも、古い画面の応答を表示せず、過去の条件での再計算を続けません。",
+    "位置を保存するときやルートを予定に反映するときは、これまでどおり保存結果を受け取ります。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/visit_map.js",
+    "mcs/views/local_chat/visit_route.js",
+    "mcs/views/local_chat/pharmacy_routes.js",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/ui_kit.js",
+    "tests/views/local_chat_dom/suites/route_planning.js",
+    "tests/views/local_chat_dom/suites/facilities.js",
+    "tests/views/local_chat_dom/suites/sheet_pipeline.js"
+  ]
+}
