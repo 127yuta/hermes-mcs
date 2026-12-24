@@ -445,13 +445,16 @@ _QUESTION = re.compile(r"(?:しました|した|します|していました|し
 _ADDITIVE_MOSHI = re.compile(r"(?<=[一-龥々ァ-ヶーA-Za-z0-9])もし(?=[、,]|て|た|ま|くは|ながら|つつ)")
 _CONSEQUENT = re.compile(r"[^。！？!?\n]*?(?:れば|ければ|たら|なら|ても|場合|とき|際)")
 _CONDITION_MEASUREMENT = re.compile(r"(?:体温|血圧|脈拍|呼吸数|血糖値?|SpO[2₂]|酸素飽和度)(?:が|は)?\s*$", re.I)
+_CONDITION_PATIENT = re.compile(rf"{_SELF_PERSON}(?:の|に|が|は)[、，,\s]*+(?:もし\s*)?$")
 
 
 def condition_prefix(lead, condition):
     """Leave any omitted digits, decimal point, negation or earlier condition for the caller to reject."""
     if re.match(r"[0-9０-９]", condition):
-        return _CONDITION_MEASUREMENT.sub("", lead)
-    return lead
+        lead = _CONDITION_MEASUREMENT.sub("", lead)
+    # Only an explicit patient subject can precede the complete trigger.
+    # Keep the rest (e.g. 別の in 別の患者が) for the caller to check.
+    return _CONDITION_PATIENT.sub("", lead)
 
 
 def _has_condition(body, start, end, span=None):
