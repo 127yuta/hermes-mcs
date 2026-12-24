@@ -160,6 +160,26 @@ async function visitPaperInputs() {
     assert.equal(changes, 3);
     await assert.rejects(sandbox.rxPaperChoices(8, true));
     await settle();
+
+    // A cancelled visit cannot be linked to a new proposal. An existing link survives a draft edit.
+    sandbox.api = async path => ({items: path === "hc/visits" ? [{...visit, status: "cancelled"}] : []});
+    const residual = {...visit, visit_cancelled: true, item_key: 31, drug_name: "合成薬A", version: 1};
+    host.replaceChildren(sandbox.residualEntry(residual, () => {}));
+    button(host, "残薬から提案を作る").onclick();
+    await settle();
+    const proposal = host.querySelector("form");
+    assert.equal(proposal.querySelector('[name="visit_id"]').value, "");
+    assert.equal(proposal.querySelector('[name="target_drug"]').value, residual.drug_name);
+    proposal.querySelector('[name="content"]').value = "合成の残薬調整案";
+    await proposal.onsubmit({preventDefault() {}});
+    assert.equal(sent.op, "pharmacy/inquiry.save");
+    assert.equal(sent.body.values.visit_id, null);
+    assert.equal(sent.body.values.residual_item_key, 31);
+    host.replaceChildren(sandbox.inquiryEntry({...sent.body.values, ...visit, inquiry_id: 4, version: 1,
+      status: "draft"}, () => {}));
+    button(host, "下書きを直す").onclick();
+    await settle();
+    assert.equal(host.querySelector('[name="visit_id"]').value, "5");
   } finally {
     host.remove();
     Object.assign(sandbox, saved);

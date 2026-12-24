@@ -172,11 +172,13 @@ def write_tx(db, op, body, *, actor):
 
 
 # A late entry for an older visit must not supersede a later count. Without a visit use the JST entry date.
+# Cancelling a visit does not undo a use. Keep the earlier balance unavailable until the last use is cancelled.
 _RECOUNT = """
 SELECT max(coalesce(v.visit_date,date(n.created_at,'unixepoch','+9 hours')))
 FROM pharmacy_residual_items n LEFT JOIN visits v ON v.visit_id=n.visit_id
 WHERE n.patient_id=i.patient_id AND n.removed=0
-  AND (v.visit_id IS NULL OR v.status<>'cancelled')
+  AND (v.visit_id IS NULL OR v.status<>'cancelled' OR EXISTS (
+       SELECT 1 FROM pharmacy_residual_uses u WHERE u.item_key=n.item_key AND u.cancelled_at IS NULL))
   AND CASE WHEN n.drug_code='' OR i.drug_code='' THEN n.drug_name=i.drug_name
            ELSE n.code_system=i.code_system AND n.drug_code=i.drug_code END
   AND (coalesce(v.visit_date,date(n.created_at,'unixepoch','+9 hours')),n.item_key)

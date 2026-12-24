@@ -275,6 +275,9 @@ def _rp(first, rows, number, divided, note_divided=False):
         _require(len(dose_counts | portion_counts) == 1)
         if not usage["frequency"]:
             usage["frequency"] = str(next(iter(dose_counts)))
+    if not unit and (split or note_divided):
+        # 剤形が決まるまで、201 の用量が1日量・1回量・総量のどれか分からない。
+        block["unresolved_amount"] = True
     if not split and note_divided:
         # 様式第二号の分割（81種別3のみ）は今回分の欄が無い。総数を初期値にせず下書き側で空欄・注意にする。
         block["divided_total"] = str(quantity)
@@ -318,9 +321,14 @@ def _instructions(checks, item, **target):
 
 def _total(block, drug, line, checks, position):
     """表3-35。内服・頓服と違い、台帳には調剤数量を掛けた総量を入れる。"""
+    amount, unit = drug["amount"], drug["unit"]
+    if block.get("unresolved_amount"):
+        line["dosage"]["amount"] = ""
+        checks.append({"kind": "amount", "line": position,
+                       "read": f"{dosage.with_unit(amount, unit)}（剤形を選び、今回分の分量を入力してください）"})
+        return
     if block["usage"]["unit"] != "調剤":
         return
-    amount, unit = drug["amount"], drug["unit"]
     if "divided_total" in block:
         line["dosage"]["amount"] = ""
         if amount:

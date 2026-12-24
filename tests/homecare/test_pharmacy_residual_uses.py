@@ -164,8 +164,9 @@ def test_newer_visit_wins_over_late_entry_and_removal_restores_previous(world):
     assert use(db, actor, older, record, days=1)["record"]["remaining"] == 12
 
 
-def test_cancelled_visit_does_not_recount_or_allow_use_or_new_links(world):
-    db, actor, clerk, row, record = world
+@pytest.fixture
+def visit_counts(world):
+    db, actor, clerk, row, _ = world
     pid = row["patient_id"]
     pharmacy_api.write(db, "residual.remove", {"item_key": row["item_key"], "expected_version": 1,
                                               "reason": "合成の訂正"}, actor=clerk)
@@ -180,10 +181,42 @@ def test_cancelled_visit_does_not_recount_or_allow_use_or_new_links(world):
                                actor=clerk)["record"]
     newer = pharmacy_api.write(db, "residual.save", {"values": {**values, "visit_id": second_visit["visit_id"]}},
                                actor=clerk)["record"]
+    return older, newer, second_visit
+
+
+def test_cancelled_visit_with_active_use_still_blocks_earlier_count_for_another_rx(world, visit_counts):
+    db, actor, _, _, record = world
+    older, newer, visit = visit_counts
+    pid = older["patient_id"]
+    other = rx.create(db, {"patient_id": pid, "issued_on": "2026-12-17",
+                           "lines": [line(days=7, amount="2")]}, actor=actor)
+    used = use(db, actor, newer, record, days=7)["record"]
+    assert used["remaining"] == 0
+    homecare_visits.update(db, kit.REGISTRY, visit["visit_id"], {"status": "cancelled"},
+                           expected_version=visit["version"], actor=actor)
+
+    def recounted_on():
+        item, = pharmacy_api.read(db, "residuals", {"patient": pid, "id": older["item_key"]})["items"]
+        return item["recounted_on"]
+
+    assert recounted_on() == visit["visit_date"]
+    for op in ("preview", "use"):
+        with pytest.raises(ValueError, match="residual_recounted"):
+            use(db, actor, older, other, op, days=7)
+    use(db, actor, used, record, "cancel-use", reason="合成の訂正")
+    assert recounted_on() is None
+    assert use(db, actor, older, other, days=7)["record"]["remaining"] == 0
+
+
+def test_cancelled_visit_does_not_recount_or_allow_use_or_new_links(world, visit_counts):
+    db, actor, clerk, _, record = world
+    older, newer, second_visit = visit_counts
+    pid = older["patient_id"]
     existing_inquiry = pharmacy_api.write(db, "inquiry.save", {"values": {
         "patient_id": pid, "visit_id": second_visit["visit_id"], "kind": "proposal",
         "category": "residual", "content": "合成の提案"}}, actor=clerk)["record"]
-    existing_check_visit = visit("2026-12-09")
+    existing_check_visit = homecare_visits.create(db, kit.REGISTRY, {
+        "patient_id": pid, "visit_date": "2026-12-09", "kind": "pharmacy.home_visit"}, actor=actor)
     pharmacy_api.write(db, "residual.check", {"expected_version": 0, "values": {
         "patient_id": pid, "visit_id": existing_check_visit["visit_id"], "state": "none"}}, actor=clerk)
     with pytest.raises(ValueError, match="residual_recounted"):
