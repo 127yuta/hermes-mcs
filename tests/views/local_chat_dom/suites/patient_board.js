@@ -12,7 +12,7 @@ async function checkOfficeSystem() {
   assert.doesNotMatch(content(run('officePage("outputs")')), /統計/);
   run('hc.officeWide = true');
   // The ledger, MCS and period report remain independently accessible from the office statistics screen.
-  let mcsState = "module", ledgerReads = 0;
+  let mcsState = "module", ledgerReads = 0, mcsReads = 0;
   sandbox.api = async kind => {
     if (kind === "hc/stats") ledgerReads++;
     if (kind === "hc/stats") return {
@@ -26,6 +26,8 @@ async function checkOfficeSystem() {
       outputs: {schedules_issued_month: 2, handovers_month: 1, issued_without_handover: 0},
       notices: {open: 4, high: 1, acked: 2}};
     if (kind === "ops/statistics") {
+      mcsReads++;
+      if (mcsState === "denied") throw Object.assign(new Error("合成の拒否"), {status: 403});
       if (mcsState === "failure") throw new Error("合成の読取失敗");
       const partial = mcsState === "module" ? {unavailable_modules: [{module: "synthetic", label: "合成事業所"}]} : {};
       return {snapshot: {generated_at: 1793491200}, counts: {...partial, open: 12, overdue: 0, median: null, p90: 150, concentrated: 0.325, capture_median: 17, stamp_received: 23},
@@ -35,6 +37,14 @@ async function checkOfficeSystem() {
     throw new Error(`unexpected ${kind}`);
   };
   await vm.runInContext('showOffice({section: "stats"})', sandbox);
+  assert.deepEqual([ledgerReads, mcsReads], [1, 0]);
+  const statButtons = document.getElementById("panel-view").querySelector(".stats-nav").querySelectorAll("button");
+  const pending = statButtons[1].onclick();
+  statButtons[0].onclick();
+  await statButtons[1].onclick();
+  await pending;
+  assert.deepEqual([ledgerReads, mcsReads], [1, 1]);
+  await statButtons[0].onclick();
   run("hc").officeWide = previousWide;
   const stats = content(document.getElementById("panel-view"));
   for (const label of ["訪問の数", "今日", "今週", "今月", "今日の時刻未定　1件", "職員の負荷", "患者と登録状況",
@@ -92,6 +102,7 @@ async function checkOfficeSystem() {
   assert.equal(document.activeElement.value, chosen);
   assert.equal(ledgerReads, 1);
   statsPage.querySelector(".stats-nav").querySelectorAll("button")[0].onclick();
+  assert.deepEqual([ledgerReads, mcsReads], [1, 4]);
   const blank = content(vm.runInContext("el('div', null, '', ...overviewCards({}))", sandbox));
   assert.match(blank, /未取得/);
   assert.doesNotMatch(blank, /(?:^|\D)0[件人]|すべての終了/);
@@ -101,6 +112,24 @@ async function checkOfficeSystem() {
   assert.doesNotMatch(stats, /1\.75回/);
   // The period report panel is part of the same screen.
   assert.match(stats, /期間比較・月報・CSV/);
+  // Reopening the saved MCS tab must leave the ledger alone. Lose access during a partial-result retry.
+  run("hc").statsView = 1;
+  mcsState = "module";
+  await sandbox.showStats();
+  const restored = document.getElementById("panel-view").querySelector(".chat-statistics");
+  assert.equal(restored.hidden, false);
+  assert.deepEqual([ledgerReads, mcsReads], [1, 5]);
+  mcsState = "denied";
+  await restored.querySelector(".read-problem").querySelector("button").onclick();
+  assert.match(content(restored), /現在の接続では表示できません/);
+  assert.equal(restored.querySelector("table"), null);
+  assert.equal(restored.querySelector(".read-problem").querySelector("button"), null);
+  run("hc").statsView = 0;
+  sandbox.api = async () => {throw Object.assign(new Error("合成の拒否"), {status: 403});};
+  await sandbox.showOfficeSystem();
+  const denied = document.getElementById("panel-view").querySelector(".read-problem");
+  assert.match(content(denied), /現在の接続ではシステムの状態を表示できません/);
+  assert.equal(denied.querySelector("button"), null);
   sandbox.api = async kind => {
     assert.equal(kind, "ops/system.status");
     return {snapshot: {generated_at: 1793491200}, patients: {total: 3, not_complete: 1},

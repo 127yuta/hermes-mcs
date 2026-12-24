@@ -281,7 +281,12 @@ async function showOfficeSystem() {
       news.newsShown = loadSystemNews(news, current);
       if (localAIAllowed()) showModelPanels(models, current);
     }
-  } catch {if (current()) officeReadProblem("system");}
+  } catch (error) {
+    if (!current()) return;
+    if (error?.status === 403) {
+      hcMain(officePage("system", readProblem("現在の接続ではシステムの状態を表示できません。閲覧できる範囲を確認してください。", null, null)));
+    } else officeReadProblem("system");
+  }
 }
 
 // A chart is counted once. Its last stored publication and the worker's overlapping room counts
