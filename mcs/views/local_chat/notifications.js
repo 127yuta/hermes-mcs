@@ -106,6 +106,14 @@ const notifState = {
   items: [],
   opener: null,
 };
+// The drawer has one visible read, either the list (including its continuation) or preferences.
+// Polling, the full inbox and writes have independent lifetimes.
+const notifDrawerReads = sectionRuntime(notifState, "drawerRequest");
+function clearNotifDrawerPage() {
+  notifDrawerReads.cancel();
+  notifState.items = [];
+  notifState.nextBefore = null;
+}
 
 function getBaseDocTitle() {
   if (baseDocTitle) return baseDocTitle;
@@ -904,8 +912,7 @@ function startNotificationCenter() {
       collabState.notifItems = [];
       collabState.notifNextBefore = null;
     }
-    notifState.items = [];
-    notifState.nextBefore = null;
+    clearNotifDrawerPage();
     notifState.onDuty = notifState.quietActive = notifState.browserNotify = false;
   }
   if (!notifEnabled()) {
@@ -941,7 +948,6 @@ function startNotificationCenter() {
     notifState.snoozedTotal = 0;
     notifState.bookmarkedTotal = 0;
     notifState.byCategory = {};
-    notifState.drawerRequest++;
     if (hadPreviousActor && notifState.open) closeNotifDrawer(false);
   }
   updateBellBadge();
@@ -1647,7 +1653,7 @@ async function notificationFeedback(item, button, status, {onApplied = null} = {
   }
 }
 
-function buildNotificationPrefsForm({onSaved = null} = {}) {
+function buildNotificationPrefsForm({onSaved = null, signal = null} = {}) {
   const box = el("section", null, "notif-prefs-box", el("h3", "通知設定"));
   const form = el("form", null, "notif-prefs-form");
   const skel = buildLoadingSkeleton(2, {compact: true, label: "通知設定を読み込んでいます…"});
@@ -1667,8 +1673,9 @@ function buildNotificationPrefsForm({onSaved = null} = {}) {
   ];
 
   const formActor = hc.actor;
-  api("hc/notification-prefs", {actor: formActor}).then(pref => {
-    if (hc.actor !== formActor || !box.isConnected) return;
+  const current = () => !signal?.aborted && hc.actor === formActor && box.isConnected;
+  api("hc/notification-prefs", {actor: formActor}, {signal}).then(pref => {
+    if (!current()) return;
     skel.remove();
     status.textContent = pref.on_duty ? "現在あなたは当番時間帯に入っています。" : "";
     const checks = {};
@@ -1744,6 +1751,7 @@ function buildNotificationPrefsForm({onSaved = null} = {}) {
       }
     };
   }).catch(() => {
+    if (!current()) return;
     skel.remove();
     status.textContent = "通知設定を読み込めませんでした。";
   });
@@ -1849,9 +1857,8 @@ async function loadNotifDrawer({append = false, moreBtn = null} = {}) {
   if (append && (!notifState.nextBefore || !list.contains(moreBtn))) return;
   const revision = list.notificationRevision;
   if (deferNotificationRefresh(list, loadNotifDrawer, revision)) return;
-  const req = ++notifState.drawerRequest;
   const actor = hc.actor;
-  const current = () => notifState.open && req === notifState.drawerRequest && hc.actor === actor && list.isConnected;
+  const {signal, current} = notifDrawerReads.begin(() => notifState.open && hc.actor === actor && list.isConnected);
   const bulk = drawer.querySelector(".notif-bulk");
   let progressBar = null;
   if (!append) {
@@ -1861,7 +1868,7 @@ async function loadNotifDrawer({append = false, moreBtn = null} = {}) {
     progressBar = beginNotificationRefresh(list, true);
   }
   try {
-    const result = await notificationPage(list, {actor, mode: notifState.drawerFilter, limit: 30, current,
+    const result = await notificationPage(list, {actor, mode: notifState.drawerFilter, limit: 30, current, signal,
       category: notifState.category, severity: notifState.severity, query: notifState.query, sort: notifState.sort,
       before: append && notifState.nextBefore, previous: notifState.items});
     progressBar?.remove();
@@ -1955,7 +1962,10 @@ function renderNotifDrawer() {
   );
 
   if (notifState.showSettings) {
-    const body = el("div", null, "notif-drawer-body", buildNotificationPrefsForm());
+    const {signal} = notifDrawerReads.begin();
+    notifState.items = [];
+    notifState.nextBefore = null;
+    const body = el("div", null, "notif-drawer-body", buildNotificationPrefsForm({signal}));
     drawer.replaceChildren(head, body);
     return;
   }
@@ -1992,10 +2002,8 @@ function renderNotifDrawer() {
   });
   // Retire old cards and their read-all boundary immediately, even during the debounce.
   function resetPage() {
-    ++notifState.drawerRequest;
+    clearNotifDrawerPage();
     list.notificationExpanded = false;
-    notifState.items = [];
-    notifState.nextBefore = null;
     readAllBtn.bindPage(notifState.drawerFilter, notifState.category);
     syncFilters();
     list.replaceChildren();
@@ -2087,9 +2095,7 @@ function closeNotifDrawer(restoreFocus = false) {
   const drawer = $("notif-drawer");
   if (!drawer) return;
   notifState.open = false;
-  notifState.drawerRequest++;
-  notifState.items = [];
-  notifState.nextBefore = null;
+  clearNotifDrawerPage();
   setModal(drawer, false);
   drawer.hidden = true;
   drawer.replaceChildren();

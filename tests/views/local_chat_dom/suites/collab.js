@@ -2882,6 +2882,66 @@ async function checkTenantCollabAndNotifications() {
       assert.equal(document.activeElement, tools.querySelector("summary"));
       run("closeNotifDrawer()");
     }
+    // The drawer owns one read. Even a server that answers after cancellation cannot replace a newer list.
+    {
+      const previousApi = sandbox.api, controller = sandbox.AbortController;
+      const drawer = document.getElementById("notif-drawer"), reads = [];
+      const page = id => ({items: [{notification_id: id, recipient_staff_id: 2, category: "message",
+        severity: "normal", title: "合成の通知" + id, read: false}], next_before: id - 1, unread_total: 2});
+      const next = (kind = "hc/notifications") => {
+        const read = reads.shift();
+        assert.equal(read.kind, kind);
+        assert.equal(read.signal.aborted, false);
+        return read;
+      };
+      try {
+        sandbox.AbortController = AbortController;
+        sandbox.api = (kind, params, {signal} = {}) => new Promise((resolve, reject) =>
+          reads.push({kind, params, signal, resolve, reject}));
+        run("openNotifDrawer()");
+        const first = next(), input = drawer.querySelector(".notif-drawer-search");
+        input.listeners.compositionstart();
+        assert.ok(first.signal.aborted, "cancel immediately, before the next query");
+        assert.equal(reads.length, 0);
+        input.listeners.compositionend();
+        const stale = next();
+        const reload = run("loadNotifDrawer()");
+        assert.ok(stale.signal.aborted);
+        next().resolve(page(75));
+        await reload;
+        first.reject(new Error("合成の失敗"));
+        stale.resolve(page(76));
+        await tick();
+        assert.equal(drawer.querySelector(".notif-item").dataset.notificationId, "75");
+        const more = drawer.querySelector(".load-more"), watchers = listeners.focusin?.length || 0;
+        more.focus();
+        const loading = more.onclick(), append = next();
+        assert.equal(append.params.before, 74);
+        append.signal.addEventListener("abort", () => append.reject(append.signal.reason), {once: true});
+        run("closeNotifDrawer()");
+        assert.ok(append.signal.aborted);
+        await loading;
+        assert.equal(listeners.focusin.length, watchers, "the abandoned continuation releases its focus watcher");
+        run("openNotifDrawer()");
+        const oldList = next();
+        findBtn(drawer, "設定").onclick();
+        assert.ok(oldList.signal.aborted);
+        const prefs = next("hc/notification-prefs");
+        findBtn(drawer, "一覧へ").onclick();
+        assert.ok(prefs.signal.aborted);
+        const reopened = next();
+        run("closeNotifDrawer()");
+        assert.ok(reopened.signal.aborted);
+        oldList.resolve(page(73)); prefs.resolve({}); reopened.resolve(page(72));
+        await tick();
+        assert.equal(run("notifState.items.length"), 0);
+        assert.equal(drawer.children.length, 0);
+        assert.equal(reads.length, 0);
+      } finally {
+        run("closeNotifDrawer()");
+        sandbox.api = previousApi; sandbox.AbortController = controller;
+      }
+    }
     // A refresh retires the old cursor immediately, even while keeping the cards visible.
     {
       const oldMore = panelView.querySelector(".load-more");
