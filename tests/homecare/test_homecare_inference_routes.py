@@ -187,10 +187,17 @@ def test_conversation_requires_the_signed_in_owner_for_start_and_result(world):
 def test_start_maps_cloud_read_value_error_to_unavailable_and_keeps_conflict(world, monkeypatch):
     from dataclasses import replace
     w = world
+    cfg = {"cloud_llm": {"mode": "on", "project_ids": [12], "routes": ["homecare"]}}
+    monkeypatch.setattr(runs, "load_config_checked", lambda **kw: cfg)
     monkeypatch.setattr(runs.contract, "uses_cloud", lambda *a, **kw: True)
     monkeypatch.setattr(runs.contract, "resolve", lambda *a, **kw: ("cloud", {"model": "合成"}))
     w.registry.inferences["sample.sort"] = replace(
         w.registry.inferences["sample.sort"], cloud_read=lambda *a: (_ for _ in ()).throw(ValueError("invalid_fields")))
+    with monkeypatch.context() as blocked:
+        blocked.setitem(w.registry.inferences, "sample.sort", replace(
+            w.registry.inferences["sample.sort"], cloud_read=lambda *a: pytest.fail("対象外の部屋")))
+        assert w.post() == {"state": "unavailable"} and not w.queue
+    cfg["cloud_llm"]["project_ids"] = [11]
     assert w.post() == {"state": "unavailable"} and not w.queue
     assert w.db.execute("SELECT count(*) FROM audit_events WHERE kind='inference.request'").fetchone()[0] == 0
     w.registry.inferences["sample.sort"] = replace(

@@ -32,6 +32,13 @@ def reference(db, patient, target, revision, allowed, *, mcs_db=None):
     return dict(patient=patient, target=target, revision=revision, room=room) if room else None
 
 
+def eligible_reference(db, patient, target, revision, allowed, cfg):
+    source = reference(db, patient, target, revision, allowed)
+    if source and cloud_policy.eligible(cfg, ROUTE, source["room"]):
+        return source
+    return None
+
+
 def eligible_room(db, patient, allowed, *, mcs_db=None):
     rows = links.current_rows(db, patient_id=patient)
     rooms = {row["project_id"] for row in rows if row["kind"] == "patient_room"}
