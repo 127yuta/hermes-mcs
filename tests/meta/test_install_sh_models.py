@@ -200,6 +200,36 @@ def test_qwen3_plist_keeps_ngram_simple_without_qwen4_arguments(tmp_path):
     assert plist.count("--spec-type") == 1
 
 
+def test_llama_log_verbosity_added_only_when_help_confirms_warn_and_info_levels(tmp_path):
+    home, hermes_home, _stub_root, env = _world(tmp_path)
+    supported_help = "  -lv, --log-verbosity N   1: error, 2: warning, 3: info (default: 3)"
+    r = _run({**env, "STUB_MEMSIZE": str(16 * 1024**3), "STUB_CPU_BRAND": "Apple M4",
+              "STUB_LLAMA_HELP": supported_help}, hermes_home)
+    assert r.returncode == 0, r.stderr
+    plist = (home / "Library" / "LaunchAgents" / "ai.mcs.llamaserver.plist").read_text()
+    assert plist.count("<string>-lv</string><string>2</string>") == 1
+    assert "__LOG_VERBOSITY_ARGS__" not in plist
+    lines = plist.splitlines()
+    assert lines[lines.index("    <string>-np</string><string>3</string>") + 1] \
+        == "    <string>--spec-type</string><string>ngram-simple</string>"
+
+    # Re-running install.sh with the same binary keeps the plist unchanged.
+    r2 = _run({**env, "STUB_MEMSIZE": str(16 * 1024**3), "STUB_CPU_BRAND": "Apple M4",
+               "STUB_LLAMA_HELP": supported_help}, hermes_home)
+    assert r2.returncode == 0, r2.stderr
+    assert (home / "Library" / "LaunchAgents" / "ai.mcs.llamaserver.plist").read_text() == plist
+
+    # Older --help or failing --help omits -lv and leaves no placeholder behind.
+    for extra in ({"STUB_LLAMA_HELP": "  -lv N  0: default, 1: debug"}, {"STUB_LLAMA_HELP_FAIL": "1"}):
+        home_old, hermes_old, _, env_old = _world(tmp_path / ("old-" + next(iter(extra))))
+        r_old = _run({**env_old, "STUB_MEMSIZE": str(16 * 1024**3), "STUB_CPU_BRAND": "Apple M4",
+                      **extra}, hermes_old)
+        assert r_old.returncode == 0, r_old.stderr
+        old_plist = (home_old / "Library" / "LaunchAgents" / "ai.mcs.llamaserver.plist").read_text()
+        assert "<string>-lv</string>" not in old_plist
+        assert "__LOG_VERBOSITY_ARGS__" not in old_plist
+
+
 def test_explicit_qwen4_quant_choice_is_accepted(tmp_path):
     home, hermes_home, stub_root, env = _world(tmp_path)
     env = {**env, "MCS_LOCAL_MODEL": "qwen4-35b-a3b-q6k"}

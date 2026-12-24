@@ -594,9 +594,27 @@ def _llama(settings, store):
             index += 1
         if sum(_LLAMA_FILES.get(part.partition("=")[0]) == "weights" for part in command[1:]) != 1:
             raise _Unfit(UNSUPPORTED, "launch_agent_unsupported")
-        _bind(item, store, engine=_engine(item, command[0]), settings=command[1:], used=used, files=files)
+        _bind(item, store, engine=_engine(item, command[0]),
+              settings=_strip_llama_log_verbosity(command[1:]), used=used, files=files)
         _space(files)
     return _checked(item, check)
+
+
+def _strip_llama_log_verbosity(args):
+    """Exclude log-verbosity flags from candidate identity since they do not affect model outputs."""
+    out = []
+    index = 0
+    while index < len(args):
+        part = args[index]
+        if part in ("-lv", "--log-verbosity"):
+            index += 2
+            continue
+        if part.startswith(("-lv=", "--log-verbosity=")):
+            index += 1
+            continue
+        out.append(part)
+        index += 1
+    return out
 
 
 def _original(settings):
