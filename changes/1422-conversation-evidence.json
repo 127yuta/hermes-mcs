@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "会話の要約を発言と照らし、薬名と数字の抜けを表示",
+  "summary": "訪問会話の下書きで、要約を裏付けられないときは元の発言を示します。訪問日の処方と合わない語には印を付けます。既定では無効です。",
+  "upgrade": "追加操作は不要です。利用には評価と所有者の承認が必要です。",
+  "details": ["前回の申し送りは背景だけに使います。患者個別の確認には関連する発言の位置だけを示します。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_conversation.py", "mcs/homecare/pharmacy/pharmacy_conversation_terms.py"]
+}

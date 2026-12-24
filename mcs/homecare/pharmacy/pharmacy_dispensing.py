@@ -24,15 +24,27 @@ _SELECT = """SELECT o.*, p.name AS patient_name, e.visit_id, r.issued_on,
   LEFT JOIN pharmacy_visit_episodes e ON e.episode_id=o.episode_id"""
 
 
-def _digest(rx):
+def content_digest(rx):
     # Bind the actual instructions, excluding receipt, confirmation, void and restore metadata.
-    content = [rx[key] for key in ("issued_on", "institution", "department", "prescriber", "lines", "prep_groups", "mixes")]
+    content = [rx[key] for key in ("issued_on", "prescription_kind", "institution", "department",
+                                      "prescriber", "lines", "prep_groups", "mixes")]
     return hashlib.sha256(json.dumps(content, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def attach_content_changes(db, rows, id_field, version_field):
+    """Compare dispensing instructions in bulk only where the prescription version advanced."""
+    pending = [row for row in rows if row["prescription_digest"] and row[version_field] != row["current_version"]]
+    current = pharmacy_prescriptions.for_ids(db, list({row[id_field] for row in pending}))
+    digests = {key: content_digest(rx) for key, rx in current.items()}
+    for row in rows:
+        saved = row.pop("prescription_digest")
+        row["content_changed"] = bool(saved and saved != digests.get(row[id_field], saved))
 
 
 def _state(row, rx):
     order = dict(row)
-    digest = _digest(rx)
+    digest = content_digest(rx)
+    order["current_version"] = rx["version"]
     order["current_digest"] = digest
     order["changed"] = order["content_digest"] not in (None, digest)
     order["stale"] = bool(order["voided"] or order["changed"])
@@ -48,10 +60,13 @@ def _summaries(db, rows):
 
 def board(db, params, ctx):
     clause, values = homecare_links.scope_clause(db, ctx.allowed, "o.patient_id")
+    ongoing = params.get("status") == "open"
+    if ongoing:
+        clause += " AND (o.status='open' OR (o.status='ready' AND r.version>o.content_version))"
     for key, column in (("status", "o.status"), ("step", "o.step"), ("patient", "o.patient_id"),
                         ("prescription", "o.prescription_id"), ("due_on", "o.due_on")):
         value = params.get(key)
-        if value:
+        if value and not (ongoing and key == "status"):
             if key in ("patient", "prescription"):
                 value = record_id(value)
             elif not isinstance(value, str) or (key == "due_on" and not calendar_date(value)):
@@ -63,10 +78,24 @@ def board(db, params, ctx):
         clause += " AND o.status!='cancelled'"
 
     def fetch(limit, offset):
-        return _summaries(db, db.execute(
-            _SELECT + " WHERE 1" + clause +
-            " ORDER BY o.priority='urgent' DESC,o.priority='high' DESC,o.due_on IS NULL,o.due_on,o.order_id LIMIT ? OFFSET ?",
-            (*values, limit, offset)))
+        query = (_SELECT + " WHERE 1" + clause +
+                 " ORDER BY o.priority='urgent' DESC,o.priority='high' DESC,o.due_on IS NULL,o.due_on,o.order_id")
+        if not ongoing:
+            return _summaries(db, db.execute(query + " LIMIT ? OFFSET ?", (*values, limit, offset)))
+        # A newer version can be a period confirmation alone. Count only visible rows toward offset and more.
+        rows = db.execute(query, values)
+        result = []
+        while batch := rows.fetchmany(limit):
+            for order in _summaries(db, batch):
+                if order["status"] == "ready" and not order["changed"]:
+                    continue
+                if offset:
+                    offset -= 1
+                    continue
+                result.append(order)
+                if len(result) == limit:
+                    return result
+        return result
     return page(fetch, params, size=50)
 
 
@@ -187,10 +216,10 @@ def from_registration_tx(db, rx, actor):
     """The registering staff member completed input. No separate visit or second registration is required."""
     if not db.in_transaction:
         raise RuntimeError("dispensing registration outside transaction")
-    return _insert(db, rx, actor, rx["prescription_kind"] or "regular", "normal", None, None, True)
+    return _insert(db, rx, actor, rx["prescription_kind"] or "regular", "normal", None, None, True, registration=True)
 
 
-def _insert(db, rx, actor, kind, priority, due, episode, input_done):
+def _insert(db, rx, actor, kind, priority, due, episode, input_done, *, registration=False):
     patient = rx["patient_id"]
     _unique_active(db, rx["prescription_id"], kind)
     now = time.time()
@@ -201,22 +230,25 @@ def _insert(db, rx, actor, kind, priority, due, episode, input_done):
     audit(db, actor, "pharmacy.dispensing.create", key, None, {"prescription_id": rx["prescription_id"],
           "patient_id": patient, "kind": kind, "episode_id": episode, "priority": priority, "due_on": due})
     if input_done:
-        return _append(db, order, actor, "input", "done", "packaging", "open")
+        return _append(db, order, actor, "input", "done", "packaging", "open", registration=registration)
     return order
 
 
 def _append(db, order, actor, step, action, next_step, status, *, reason="", checks=None, same=False,
-            recheck=None, removal=None):
+            recheck=None, removal=None, registration=False):
     key, version, now = order["order_id"], order["version"] + 1, time.time()
     db.execute("INSERT INTO pharmacy_dispensing_events(order_id,order_version,step,action,checks_json,reason,"
                "same_person,recheck_at,removal_json,actor_staff_id,at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                (key, version, step, action, json.dumps(checks or {}, ensure_ascii=False), reason, int(same), recheck,
                 json.dumps(removal, ensure_ascii=False) if removal else None, actor, now))
     digest = order["content_digest"]
-    if action == "restart" or (digest is None and action != "cancel"):
+    content_version = order["content_version"]
+    # Registration records who entered the prescription, before any dispensing work has begun.
+    if action == "restart" or (digest is None and action != "cancel" and not registration):
         digest = order["current_digest"]
-    db.execute("UPDATE pharmacy_dispensing_orders SET step=?,status=?,version=?,updated_at=?,content_digest=? "
-               "WHERE order_id=?", (next_step, status, version, now, digest, key))
+        content_version = order["current_version"]
+    db.execute("UPDATE pharmacy_dispensing_orders SET step=?,status=?,version=?,updated_at=?,content_digest=?,"
+               "content_version=? WHERE order_id=?", (next_step, status, version, now, digest, content_version, key))
     updated = _order(db, key)
     # The drug and disposition stay on the immutable event, identified here by event_id.
     logged = {k: v for k, v in updated["events"][-1].items() if k != "removal"}

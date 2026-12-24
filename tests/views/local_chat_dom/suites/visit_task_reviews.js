@@ -189,6 +189,25 @@ async function checkCollectionReceiptNextSteps() {
     const second = await settle();
     assert.match(content(reviews[1].controls[0]), /ほかの未集金を確認できませんでした/);
     assert.match(content(second.querySelector(".record-result")), /更新しました/);
+    const host = document.createElement("div"), versions = [];
+    document.body.append(host);
+    try {
+      sandbox.hcPost = async (_op, body, {verify}) => {
+        const result = {record: {visit_id: 41, version: body.expected_version + 1, visit_tasks: {...tasks, ...body.values}}};
+        assert.ok(verify(result));
+        return result;
+      };
+      host.append(run("visitTaskEditor")(visit, {visit_tasks: tasks, version: 1}, () => {}, row => versions.push(row.version)));
+      for (const state of ["collected", "pending"]) {
+        const editor = host.querySelector("form");
+        assert.ok(!editor.querySelector(".record-actions").disabled);
+        editor.querySelector('[name="collection"]').value = state;
+        editor.querySelector('[name="amount_yen"]').valueAsNumber = 980;
+        await editor.onsubmit({preventDefault() {}});
+        if (state === "collected") assert.match(content(host), /ほかの未集金を確認できませんでした/);
+      }
+      assert.deepEqual(versions, [2, 3]);
+    } finally {host.remove();}
   } finally {
     Object.assign(home, before);
     Object.assign(sandbox, saved);

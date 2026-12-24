@@ -105,6 +105,33 @@ def test_invalid_declaration_types_raise_contract_errors():
                                     confirmation=Confirmation(role=[]))]), "invalid_confirmation")
 
 
+def test_a_label_or_group_must_be_one_short_line_of_text():
+    for bad in ({"label": 1}, {"label": "合成\n名前"}, {"group": None}, {"group": "見" * 101}):
+        reject(lambda: Contract([care_plan(fields=(Field("x", "text", **bad),))]), "invalid_field")
+    assert Contract([care_plan(fields=(Field("x", "text", label="合成の名前", group="合成の見出し"),))])
+
+
+def test_the_paper_layout_is_one_of_three_and_only_a_manual_item_stays_off_paper():
+    for bad in ({"paper": ""}, {"paper": "side"}, {"paper": None}, {"paper": "none"}, {"paper": "none", "generation": "rule"}):
+        reject(lambda: Contract([care_plan(fields=(Field("x", "text", **bad),))]), "invalid_field")
+    assert Contract([care_plan(fields=(Field("x", "text", paper="lead"), Field("y", "text", paper="none",
+                                                                                generation="manual")))])
+
+
+def test_the_form_lists_the_given_items_in_schema_order_with_their_method():
+    schema = care_plan(fields=(Field("issued_on", "date", label="発行日"),
+                               Field("kind", "choice", required=False, choices=("あり", "なし"), generation="manual",
+                                     label="区分", group="合成の見出し"),
+                               Field("memo", "multiline", max_length=80, generation="manual")))
+    assert schema.form(("memo", "issued_on")) == [
+        {"item": "issued_on", "label": "発行日", "group": "", "type": "date", "required": True, "choices": [],
+         "max_length": 500, "method": "rule", "paper": "row", "qualification": ""},
+        {"item": "memo", "label": "", "group": "", "type": "multiline", "required": True, "choices": [],
+         "max_length": 80, "method": "manual", "paper": "row", "qualification": ""}]
+    assert schema.form(("kind",))[0]["choices"] == ["あり", "なし"]
+    assert schema.form(()) == []
+
+
 # ---- 確定文書の読取り ----
 
 def test_unknown_kind_version_and_item_are_refused_when_reading():

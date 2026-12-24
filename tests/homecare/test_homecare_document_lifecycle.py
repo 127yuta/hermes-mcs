@@ -197,6 +197,8 @@ def test_confirming_fixes_the_values_the_header_the_schema_and_the_binding(world
     assert row["version"] == draft["version"] + 1
     assert document == get(db, document_id)
     [listed] = documents.of_patient(db, visit["patient_id"])
+    # 一覧だけが訪問日を持つ。ほかの項目は1件の読取りと同じ。
+    assert listed.pop("visit_date") == visit["visit_date"]
     assert document["generated"] and listed == {key: document[key] for key in listed}  # 束縛は確定版が持つ
     assert (document["values"], document["header"], document["digest"], document["evidence"]) == (
         draft["values"], draft["header"], draft["digest"], {"visit_day": [["core.visit", visit["visit_id"]]]})
@@ -557,7 +559,8 @@ def test_evidence_corrected_after_the_confirmation_shows_without_changing_the_ve
     first = confirm(db, actor, ready(db, actor, document_id))
     correct_visit(db, actor, visit)
     read = get(db, document_id)
-    assert read == first | {"problems": ["visit_changed", "evidence_corrected"]}
+    assert read == first | {"problems": ["visit_changed", "evidence_corrected"],
+                            "changed": [["core.visit", visit["visit_id"]]]}
     assert documents.version(db, REGISTRY, document_id)["problems"] == ["visit_changed", "evidence_corrected"]
     correcting = start(db, actor, read)
     assert correcting["problems"] == ["visit_changed", "evidence_corrected"]
@@ -709,6 +712,7 @@ def test_a_selection_changed_after_generation_stops_the_confirmation_until_regen
     chooser(monkeypatch)
     draft = ready(db, actor, document_id, "合成の選択A")
     assert (draft["values"]["tasks"], draft["problems"]) == (["合成の選択A"], [])
+    assert "合成の選択A" not in documents.row(db, document_id)["binding_json"]  # 束縛は人の文面を持たない
     draft = save(db, actor, document_id, {"memo": "合成の選択B"})
     assert draft["problems"] == ["selection_changed"]
     refuse(db, lambda: confirm(db, actor, draft), ContextError, "selection_changed")
@@ -718,6 +722,16 @@ def test_a_selection_changed_after_generation_stops_the_confirmation_until_regen
     assert document["problems"] == []  # 確定版の値と、読んだ選択は同じ
     assert documents.version(db, REGISTRY, document_id)["problems"] == []
     assert start(db, actor, document)["problems"] == []
+
+
+@pytest.mark.parametrize("value", [None, "", "  ", [], False])
+def test_a_default_value_is_the_same_selection_as_no_selection(value):
+    assert documents.chosen_value(value) is None
+
+
+@pytest.mark.parametrize("value", [True, 0, "合成", ["1"]])
+def test_a_chosen_value_is_kept_as_it_is(value):
+    assert documents.chosen_value(value) == value
 
 
 def test_a_selection_saved_while_generating_is_not_taken_as_read(world, monkeypatch):

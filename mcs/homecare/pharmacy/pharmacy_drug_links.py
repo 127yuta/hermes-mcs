@@ -98,7 +98,7 @@ def create_tx(db, values, *, actor, registry):
         root = joined.get(values[side], values[side])
         members = sorted(key for key in drugs if joined.get(key, key) == root)
         shown = values.get(f"{side}_members")
-        if not isinstance(shown, list) or sorted(shown) != members:
+        if not isinstance(shown, list) or any(not isinstance(key, str) for key in shown) or sorted(shown) != members:
             raise Conflict("version_conflict")
     now = time.time()
     a, b = drugs[first], drugs[second]

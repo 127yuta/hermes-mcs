@@ -449,6 +449,18 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
         db.execute("UPDATE pharmacy_prescriptions SET period_confirmed_by=NULL, period_confirmed_at=NULL "
                    "WHERE prescription_id=?", (prescription_id,))
     after = prescription(db, prescription_id)
+    old_kind = before["prescription_kind"] or "regular"
+    new_kind = after["prescription_kind"] or "regular"
+    if old_kind != new_kind:
+        # Preserve a separately chosen order kind (including partial) and any already started work.
+        pending = db.execute("SELECT order_id FROM pharmacy_dispensing_orders WHERE prescription_id=? "
+                             "AND status='open' AND content_digest IS NULL AND kind=?", (prescription_id, old_kind)).fetchone()
+        if pending:
+            if db.execute("SELECT 1 FROM pharmacy_dispensing_orders WHERE prescription_id=? AND kind=? "
+                          "AND status<>'cancelled'", (prescription_id, new_kind)).fetchone():
+                raise Conflict("order_exists")
+            db.execute("UPDATE pharmacy_dispensing_orders SET kind=?,updated_at=? WHERE order_id=?",
+                       (new_kind, time.time(), pending[0]))
     audit(db, actor, "pharmacy.prescription.update", prescription_id, before, after)
     return after
 

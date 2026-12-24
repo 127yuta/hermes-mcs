@@ -37,6 +37,13 @@ def test_shipped_proposals_cannot_be_enabled_by_supplying_a_date(ledger):
     assert checklist.listing(db)["version"] == 0
 
 
+@pytest.mark.parametrize("kind", ["pharmacy.delivery", "pharmacy.task.collection"])
+def test_errands_need_no_insurance_notice(ledger, kind):
+    db, _ = ledger
+    result = checklist.applicable(db, day="2026-05-01", insurance="", care_level="", visit_kind=kind)
+    assert not result.rows and not result.notices
+
+
 def proposal(db, code="M1", edition=1):
     items = pharmacy_api.read(db, "checklist", {}, registry=kit.REGISTRY)["items"]
     item = next(r for r in items if r["code"] == code and r["edition"] == edition)

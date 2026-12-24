@@ -51,6 +51,9 @@ def applicable(db, *, day, insurance, care_level, visit_kind, stage="output"):
     """停止は過去の訪問にも効く。適用期間の両端を含む。"""
     if not calendar_date(day):
         raise InvalidFields(["day"])
+    candidates = [row for row in proposals.ROWS if row.stage == stage and visit_kind in row.visit_kinds]
+    if not candidates:
+        return Selection(())
     notices = []
     if care_level in ("要支援1", "要支援2"):
         notices.append("要支援の方は通知を確認するまで点検の対象外です。")
@@ -64,10 +67,9 @@ def applicable(db, *, day, insurance, care_level, visit_kind, stage="output"):
         return Selection((), tuple(notices))
     latest = _latest(db)
     result = []
-    for row in proposals.ROWS:
+    for row in candidates:
         decision = latest.get((row.code, row.edition))
-        if (_ready(row) and row.stage == stage and (not row.insurances or insurance in row.insurances)
-                and visit_kind in row.visit_kinds
+        if (_ready(row) and (not row.insurances or insurance in row.insurances)
                 and (not row.care_levels or care_level in row.care_levels)
                 and decision and _state(row, decision) == "approved"
                 and decision["effective_from"] <= day <= (decision["effective_until"] or "9999-12-31")):

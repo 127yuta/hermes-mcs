@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "訪問記録で会話の下書きを元の発言と比べて選択",
+  "summary": "会話の下書きを使えるときは、元の発言を確認し、選んだ文だけを入力欄に追加できます。記入済みの内容は残ります。既定では無効です。",
+  "upgrade": "追加操作は不要です。評価と所有者の承認を経て利用できる条件は変わりません。",
+  "details": ["会話とメモの両方を使ったときは、それぞれの依頼番号と欄ごとの採否を記録します。監査には候補の本文を残しません。", "自動保存や自動確定は行いません。"],
+  "refs": ["mcs/views/local_chat/pharmacy_conversation.js", "mcs/homecare/pharmacy/pharmacy_records_reports.py"]
+}

@@ -410,9 +410,9 @@ LATER_TABLES = tuple(table for table, (module, introduced) in homecare_backup_ta
 def test_homecare_inventory_counts_the_added_pharmacy_tables(world, monkeypatch):
     _live, paired = _paired_homecare(world, monkeypatch)
     inventory = backup_evidence.homecare_inventory_snapshot(paired)
-    assert len(inventory["counts"]) == 39
+    assert len(inventory["counts"]) == 47
     assert {table: inventory["counts"][table] for table in backup_evidence.HOMECARE_COUNT_TABLES_ADDED} == {
-        "pharmacy_patient_prep_defaults": 0, "pharmacy_prep_reasons": 0,
+        "pharmacy_patient_prep_defaults": 0, "pharmacy_prep_reasons": 0, "pharmacy_rx_entry_stats": 0,
         "pharmacy_prescription_prep_groups": 0, "pharmacy_prescription_prep_members": 0,
         "pharmacy_prescription_mixes": 0, "pharmacy_adopted_drugs": 0, "pharmacy_supply_adjustments": 0,
         "pharmacy_visit_episodes": 0, "pharmacy_episode_events": 0, "pharmacy_work_items": 0, "pharmacy_usage_presets": 28,
@@ -425,7 +425,14 @@ def test_homecare_inventory_counts_the_added_pharmacy_tables(world, monkeypatch)
         "pharmacy_residual_uses": 0,
         "pharmacy_checklist_decisions": 0,
         "pharmacy_drug_links": 0,
-        "pharmacy_read_usage_mappings": 0}
+        "pharmacy_read_usage_mappings": 0,
+        "audio_consents": 0,
+        "visit_audio": 0,
+        "visit_audio_refusals": 0,
+        "visit_transcripts": 0,
+        "visit_transcript_segments": 0,
+        "pharmacy_chart_copies": 0,
+        "pharmacy_change_causes": 0}
     assert backup_evidence.homecare_inventory_matches(paired, inventory)
     changed = {**inventory, "counts": {**inventory["counts"], "pharmacy_prescription_mixes": 1}}
     assert not backup_evidence.homecare_inventory_matches(paired, changed)
@@ -480,7 +487,7 @@ def test_grouped_restore_accepts_complete_older_inventories(world, monkeypatch, 
     saved = json.loads((target / "bundle_members.json").read_text())["members"][1]["inventory"]
     assert len(saved["counts"]) == size and saved["migrations"]["pharmacy"] == version
     current = backup_evidence.homecare_inventory_snapshot(paired)
-    assert len(current["counts"]) == 39
+    assert len(current["counts"]) == 47
     assert all(current["counts"][table] is None for table in LATER_TABLES)
     assert current["counts"][USAGE_PRESETS] == {24: None, 25: 22, 30: 28}[version]
     for wrong in ({**saved["counts"], "patients": 1},
@@ -515,7 +522,7 @@ def test_inventory_before_episodes_or_without_pharmacy_accepts_the_old_table_set
 @pytest.mark.parametrize("version", [24, 25])
 def test_inventory_keeps_episode_counts_when_pharmacy_is_later_disabled(monkeypatch, tmp_path, version):
     import homecare_records
-    import homecare_visits
+    from homecare_testkit import old_row
     import pharmacy_episodes
     monkeypatch.setattr(homecare_modules, "CORE", _core_before_documents(tmp_path))
     registry = homecare_modules.Registry([_pharmacy_through(tmp_path, version)])
@@ -524,11 +531,10 @@ def test_inventory_keeps_episode_counts_when_pharmacy_is_later_disabled(monkeypa
     try:
         actor = homecare_records.create(db, "staff", {"name": "合成", "qualifications": ["pharmacy.pharmacist"]},
                                         actor=None, registry=registry)["staff_id"]
-        patient = homecare_records.create(db, "patient", {"name": "合成", "phone": "0"},
-                                          actor=actor, registry=registry)["patient_id"]
-        visit = homecare_visits.create(db, registry, {"patient_id": patient, "staff_id": actor,
-                                       "kind": "pharmacy.home_visit", "visit_date": "2026-11-24"}, actor=actor)
-        episode = pharmacy_episodes.create_episode(db, {"visit_id": visit["visit_id"]}, actor=actor)
+        patient = old_row(db, "patients", name="合成", phone="0")
+        visit = old_row(db, "visits", patient_id=patient, staff_id=actor, kind="pharmacy.home_visit",
+                        visit_date="2026-11-24")
+        episode = pharmacy_episodes.create_episode(db, {"visit_id": visit}, actor=actor)
         pharmacy_episodes.create_work_item(db, {"episode_id": episode["episode_id"], "kind": "entry",
                                                 "title": "合成"}, actor=actor)
     finally:
