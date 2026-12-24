@@ -3545,8 +3545,9 @@
 
 #### 訪問報告書の一括確定や提供の記録を途中で閉じるときに確認
 
+- 閉じるかどうかを選ぶ間は、次の報告書を処理せずに待ちます。「戻る」を選ぶと残りの処理を再開します。
 - 確定を待つ間に書面に追記した場合は、入力を残して追記が保存されていないことをお知らせします。
-- 根拠: mcs/views/local_chat/pharmacy_documents.js
+- 根拠: mcs/views/local_chat/pharmacy_documents.js、mcs/views/local_chat/record_forms.js
 
 #### 更新の復旧後に独立プロセスの再起動を依頼できなければ通知
 
