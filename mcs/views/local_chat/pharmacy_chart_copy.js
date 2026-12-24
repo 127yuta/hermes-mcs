@@ -34,12 +34,14 @@ function pharmacyChartCopy(record, reload) {
   const status = el("div", null, "chart-copy-state", {role: "status", tabIndex: -1});
   const area = el("div", null, "chart-copy-output");
   const actions = recordActions("薬歴へ写す", reload);
-  const box = el("section", null, "chart-copy", {"aria-label": "薬歴へ写す"},
+  const box = el("section", null, "chart-copy actor-restricted", {"aria-label": "薬歴へ写す"},
     el("h4", "薬歴へ写す"), status, actions.box, area);
   const read = async () => (await api("hc/pharmacy/chart-copy", {id})).record;
   const facts = (state, ...extra) => [...state.review.header, ["記録", `記録ID ${id} ・ 第${state.version}版`], ...extra];
-  // The version and digest of the text this screen copied: the mark names exactly that copy.
+  // The version and digest of the text this screen copied, and who copied it: the mark names exactly that copy, and only
+  // the operator who copied it may set it.
   let copied = null, shown = null;
+  const copiedByNow = () => copied && copied.actor === hc.actor;
 
   const draw = (state, {focus = false} = {}) => {
     shown = state;
@@ -53,7 +55,7 @@ function pharmacyChartCopy(record, reload) {
       else if (state.text_changed) status.append(el("p", CHART_COPY_RENAMED, "hc-caution"));
       actions.controls.append(reverse(state.mark));
     }
-    const copiedNow = copied && copied.version === state.version && copied.digest === state.digest;
+    const copiedNow = copiedByNow() && copied.version === state.version && copied.digest === state.digest;
     if (!current && copiedNow) actions.controls.append(mark);
     else if (!current) status.append(el("p", "写して薬歴に貼り付けた後に、写したことを記録できます。", "hc-quiet"));
     if (focus) status.focus();
@@ -91,7 +93,7 @@ function pharmacyChartCopy(record, reload) {
         verify: data => data?.record?.record_id === id && data.record.version === state.version &&
           data.record.digest === state.digest && typeof data.record.text === "string",
         onResult: async ({record: answer}) => {
-          copied = {version: answer.version, digest: answer.digest};
+          copied = {version: answer.version, digest: answer.digest, actor: hc.actor};
           // The mark is the pharmacist's own step; copying offers it and never sets it.
           const marked = state.mark && !state.changed && state.mark.digest === answer.digest;
           if (box.isConnected) draw(state);
@@ -110,7 +112,7 @@ function pharmacyChartCopy(record, reload) {
 
   const mark = el("button", "薬歴へ写したことを記録", "button", {type: "button"});
   mark.onclick = () => {
-    if (!copied || !shown) return;
+    if (!copiedByNow() || !shown) return;
     const sent = copied, guard = patientWriteGuard(record.patient_id);
     return actions.submit({op: "pharmacy/chart-copy.mark", body: {id, expected_version: sent.version, expected_digest: sent.digest},
       review: {title: "薬歴へ写したことを記録しますか？", fields: facts(shown, ["写した版", `第${sent.version}版`]),
@@ -139,6 +141,14 @@ function pharmacyChartCopy(record, reload) {
     return button;
   };
 
+  // Another operator: what the previous one copied, the text left to select by hand and the mark offered for it are
+  // dropped, and the state is read again for the new operator.
+  box.refreshActor = () => {
+    copied = null;
+    area.replaceChildren();
+    actions.message.textContent = "";
+    load();
+  };
   load();
   return box;
 }
