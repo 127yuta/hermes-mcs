@@ -1999,7 +1999,7 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 }
 
 /* ---------- 訪問予定 ---------- */
-.hc-page:has(> .day-week-content) { container: visit-day / inline-size; }
+.hc-page:has(> .day-nav) { container: visit-day / inline-size; }
 .day-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
 .day-nav .button { min-width: 3.5rem; min-height: 44px; }
 .day-nav input { width: 11rem; min-width: 0; min-height: 44px; padding: 5px 8px; font-size: 1rem; }
@@ -2013,8 +2013,16 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
     .day-week-content { display: block; }
   }
 }
-@container visit-day (max-width: 21rem) {
-  .day-nav:has(.day-week) .day-date { flex-basis: max(9em, 56%); }
+@container visit-day (width < 30rem) {
+  .day-nav { gap: 4px; }
+  .day-nav .button { flex: 1 0 max(44px, 2.7em); min-width: 0; padding-inline: 3px; }
+  .day-nav input { flex: 3.5 0 9em; max-width: 100%; padding-inline: 4px; }
+}
+/* On a narrow day keep the date field and its seven-day view on the same line. */
+@container visit-day (width < 21rem) {
+  .day-nav:has(.day-week) .button:not(.day-week) { flex-basis: 28%; }
+  .day-nav:has(.day-week) .day-date { flex: 1 1 7em; min-width: min(100%, 7em); padding-inline: 2px; }
+  .day-nav:has(.day-week) .day-week { flex: none; min-width: 44px; padding-inline: 3px; }
 }
 .week-strip {
   display: grid;
@@ -2322,9 +2330,6 @@ button.visit-card:hover { background: var(--bg-soft); border-color: var(--line-s
   /* Record tables become stacked rows: the key on its own line, the other cells after it. */
   .week-strip { gap: 3px; }
   .day-tools { grid-template-columns: minmax(0, 2fr) minmax(0, 5fr); }
-  .day-nav { gap: 4px; }
-  .day-nav .button { flex: 1 0 max(44px, 2.7em); min-width: 0; padding-inline: 3px; }
-  .day-nav input { flex: 3.5 0 9em; max-width: 100%; padding-inline: 4px; }
   .visit-card { grid-template-columns: 4.2rem minmax(0, 1fr); gap: 10px; padding: 10px 12px; }
   .visit-time:not(.visit-time-none) { font-size: 1.125rem; }
   .day-entries { gap: 5px; }
@@ -2788,16 +2793,6 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
   button.board-mark { min-height: 44px; padding-inline: 10px; font-size: var(--fs-sm); }
 }
 
-/* 横向きの端末でも最初の訪問と日付移動を一緒に表示する。 */
-@media (max-height: 540px) and (min-width: 500px) {
-  .day-nav { display: flex; flex-wrap: wrap; }
-  .day-nav .button { display: inline-flex; min-width: 3.25rem; }
-  .day-nav input { width: 10.5rem; }
-}
-@media (max-height: 540px) and (min-width: 540px) and (max-width: 699px) {
-  body[data-mode="visits"] #site-header:has(.hc-scope-bar:not([hidden])) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  body[data-mode="visits"] .brand span { display: none; }
-}
 .time-grid-scroll { max-height: min(32rem, 58dvh); overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg); }
 .time-grid { width: 100%; border-spacing: 0; font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
 .time-grid th, .time-grid td { padding: 5px 6px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); vertical-align: top; text-align: left; overflow-wrap: anywhere; }

@@ -826,7 +826,6 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   .page-head #refresh .icon { display: block; }
   .page-head #board-expand .icon { display: none; }
   .page-head #board-expand { padding-inline: 5px; }
-  body[data-mode="visits"] .page-title .patient-id { text-wrap: balance; }
   .page-sub .patient-tabs .tab { padding-inline: 7px; }
 }
 @container app-bar (max-width: 31rem) {
@@ -904,6 +903,14 @@ body:has([aria-modal="true"]) { overflow: hidden; }
 @container patient-bar (max-width: 25rem) {
   .page-head .patients-toggle { min-width: 44px; min-height: 44px; padding-inline: 6px; }
   .patients-toggle .icon { display: none; }
+}
+/* Keep the schedule title and the date together when they no longer fit between the controls. */
+@container patient-bar (width < 20.5rem) {
+  body[data-mode="visits"] .page-head > .page-title {
+    order: -1; flex: 1 0 100%; flex-wrap: nowrap; justify-content: space-between;
+  }
+  body[data-mode="visits"] .page-title h1 { flex: none; line-height: 1.3; }
+  body[data-mode="visits"] .page-title .patient-id { text-align: end; text-wrap: balance; line-height: 1.26; }
 }
 @container patient-bar (max-width: 18rem) {
   #refresh-label {

@@ -155,7 +155,9 @@ function recordHeading(title, identity) {
     const tall = identity.textContent && frame.scrollHeight > innerHeight * .26;
     const wrapped = (node, lines = 1) => node.getBoundingClientRect().height > lines * parseFloat(getComputedStyle(node).lineHeight) + 1;
     const longSheetName = frame.id === "page-head" && !$("patient-edit").hidden && wrapped(title, 2);
-    const short = Boolean(longSheetName || tall && (wrapped(title) || wrapped(identity)));
+    // Folding only shortens the title. A date or ID wrapping on its own stays
+    // fully visible and does not need a disclosure over a single-line title.
+    const short = Boolean(longSheetName || tall && wrapped(title));
     group.classList.toggle("short-heading", short);
     if (!short && document.activeElement === display) title.focus({preventScroll: true});
     display.hidden = !short;
