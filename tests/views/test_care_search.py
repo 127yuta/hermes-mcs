@@ -17,6 +17,7 @@ import homecare_links
 import homecare_messages
 import homecare_notifications
 import homecare_schedule
+import homecare_store
 import homecare_tasks
 import homecare_testkit as kit
 import homecare_visits
@@ -32,6 +33,7 @@ import pharmacy_cooperation
 import pharmacy_coverages
 import pharmacy_episodes
 import pharmacy_prescriptions
+import pharmacy_records_reports
 from project_metadata_contract import ARTIFACT_KIND, normalize_rows
 from rx_testkit import line
 
@@ -204,6 +206,11 @@ class SearchReadTest(unittest.TestCase):
             visit = homecare_visits.create(db, kit.REGISTRY, {
                 "patient_id": cls.left, "kind": "pharmacy.home_visit", "visit_date": "2026-12-24",
                 "staff_id": cls.actor}, actor=cls.actor)
+            with homecare_store.transaction(db):
+                cls.record = pharmacy_records_reports.create_tx(db, {
+                    "visit_id": visit["visit_id"], "patient_id": cls.left, "contact_physician": "合成の医師向け提案",
+                    "contact_team": "合成の多職種向け連絡", "adverse_event": "unknown", "leftover_adjustment": "needed",
+                }, actor=cls.actor)
             episode = pharmacy_episodes.create_episode(db, {"visit_id": visit["visit_id"], "accompanying": "unknown"},
                                                         actor=cls.actor)
             cls.work = pharmacy_episodes.create_work_item(db, {
@@ -665,6 +672,14 @@ class SearchReadTest(unittest.TestCase):
                     self.assertEqual(pharmacy_api.read(db, route, other)["items"], [])
             filtered = {"patient": str(self.left), "id": str(self.case["case_id"]), "status": "declined"}
             self.assertEqual(pharmacy_api.read(db, "cooperation/cases", filtered)["items"], [])
+
+    def test_record_search_includes_contact_text_but_not_selection_codes(self):
+        for term in ("医師向け提案", "多職種向け連絡"):
+            hit, = self.read(term, f"group=records&scope=person:{self.left}")["items"]
+            self.assertEqual(hit["record_id"], self.record["record_id"])
+            self.assertEqual(self.read(term, f"group=records&scope=person:{self.right}")["items"], [])
+        for code in ("unknown", "needed"):
+            self.assertEqual(self.read(code, "group=records")["items"], [])
 
     def test_visit_work_search_uses_the_visit_date_and_checks_the_patient_again(self):
         result, = self.read("薬歴入力 担当 2026-12-24", f"group=work&scope=person:{self.left}")["items"]

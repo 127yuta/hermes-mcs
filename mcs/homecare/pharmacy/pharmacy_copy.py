@@ -14,6 +14,7 @@ from homecare_records import InvalidFields, require_actor
 from homecare_store import Conflict, transaction
 import homecare_outputs
 import pharmacy_directions as directions
+import pharmacy_dosage
 from pharmacy_dosage import with_unit
 import pharmacy_prescriptions as prescriptions
 import pharmacy_rp as rp
@@ -379,12 +380,30 @@ _COMPARED = (("dose", "用量"), ("usage", "用法"), ("line_kind", "区分"), (
              ("portions", "不均等"), ("potency", "力価区分"), ("conversion", "換算"))
 
 
+def comparable(line):
+    """保存済みの用法・用量を比較できるか。旧形式の文字だけの行と、読めなかった行は区別する。"""
+    if line.get("unreadable_direction"):
+        return False
+    direction, dosage = line.get("direction"), line.get("dosage")
+    if direction is None:
+        return dosage is None
+    code = direction.get("code")
+    if code is not None and not isinstance(code, str):
+        return False
+    if not code and not (line.get("usage") or "").strip():
+        return False
+    errors = []
+    clean = pharmacy_dosage.clean(dosage, form=direction["form"], daily_count=line.get("per_day"), errors=errors)
+    # 比較は保存値をそのまま分数などに変換するため、入力時の正規化が必要な値も除く。
+    return not errors and clean == dosage
+
+
 def _compared(line, field):
     if direction := line.get("direction"):
         if field == "line_kind":
             return _form(direction)
         if field == "usage_code":
-            return direction["code"]
+            return direction.get("code")
         if field == "supplements":
             return _supplements(direction)
     if field == "line_kind":
@@ -569,8 +588,12 @@ def compare_lines(previous, current, generics=None, **prep):
 
 
 def compare_details(previous, current, generics=None, *, previous_mixes=(), current_mixes=(),
-                    previous_groups=(), current_groups=()):
+                    previous_groups=(), current_groups=(), ignored=()):
     """Line-level difference: added / not written this time / changed (before → after).
+
+    ``ignored`` names compared fields (keys of ``_COMPARED``) a caller reads elsewhere — the drug timeline draws
+    days and totals as the bar's length — so they neither block a match nor make a change. Lines are never
+    rewritten for it: an added or missing line is still described with everything it records.
 
     Match identical rows first, then reserve the same official code before matching unchanged
     rows across systems. What remains pairs by the same generic name in the approved dictionary (``generics``, a brand
@@ -651,6 +674,11 @@ def compare_details(previous, current, generics=None, *, previous_mixes=(), curr
 
     def differs(old, line, field):
         """One compared field under its own rule: the free-text dose and usage fold, structured values compare as shown."""
+        if field in ignored:
+            return False
+        if field == "usage_code" and not (value(old, field) and value(line, field)):
+            # コードが片側にしかなければ用法の文字で比べ、コードの有無を変更としない。
+            return False
         if field == "supplements":
             return (old.get("direction") or {}).get("supplements", []) != (line.get("direction") or {}).get("supplements", [])
         if field == "dose" and id(old) in single_keys and id(line) in single_keys:
@@ -847,14 +875,17 @@ def course_details(previous, current):
                          previous_groups=previous.get("prep_groups", ()), current_groups=current.get("prep_groups", ()))
 
 
-def _previous(db, rx, key):
+def _previous(db, rx, key, skip=()):
     """The patient's effective non-temporary prescription issued just before this one.
 
     ``key`` limits the candidates to one surviving source id and the sources merged into it;
     None looks at every source. A temporary prescription never replaces the regular course,
-    so it is never a comparison partner."""
+    so it is never a comparison partner. ``skip`` names prescriptions a caller left out (the
+    visit report's 「載せない処方」); the partner is then the next older one."""
     source = (" AND (source_id=? OR source_id IN (SELECT source_id FROM pharmacy_rx_sources WHERE merged_into=?))"
               if key is not None else "")
+    skip = tuple(skip)
+    source += f" AND prescription_id NOT IN ({','.join('?' * len(skip))})" if skip else ""
     return db.execute(
         "SELECT prescription_id, issued_on, institution, department, version FROM pharmacy_prescriptions "
         f"WHERE patient_id=? AND {prescriptions.EFFECTIVE} "
@@ -862,22 +893,33 @@ def _previous(db, rx, key):
         f"AND prescription_id<>? AND (issued_on<? OR (issued_on=? AND prescription_id<?)){source} "
         "ORDER BY issued_on DESC, prescription_id DESC LIMIT 1",
         (rx["patient_id"], rx["prescription_id"], rx["issued_on"], rx["issued_on"], rx["prescription_id"],
-         *((key, key) if key is not None else ()))).fetchone()
+         *((key, key) if key is not None else ()), *skip)).fetchone()
 
 
-def select_comparison(db, rx):
+def partner_id(db, rx, skip=()):
+    """The id of the same-source partner select_comparison would pick, without reading it; None when there is
+    none (a temporary prescription, no source, or no older one)."""
+    if rx["prescription_kind"] == "temporary" or not rx["source_id"]:
+        return None
+    key = sources.key_of(db, rx)
+    found = _previous(db, rx, key, skip) if key is not None else None
+    return None if found is None else found["prescription_id"]
+
+
+def select_comparison(db, rx, skip=()):
     """The comparison partner of one prescription by the rule every route （詳細・訪問前・写し） shares.
 
     The partner is the newest effective non-temporary prescription of the same source — merges followed —
     issued strictly before this one. Cross-source history is never used silently: when there is no partner
     the state says why, and ``unchosen`` references the nearest declined prescription of another source
-    so the screen can show both grounds instead of comparing."""
+    so the screen can show both grounds instead of comparing. ``skip`` leaves prescriptions out of the
+    candidates (empty for every route but the visit report)."""
     if rx["prescription_kind"] == "temporary":
         return {"previous": None, "state": "temporary", "unchosen": None}
     key = sources.key_of(db, rx) if rx["source_id"] else None
-    found = _previous(db, rx, key) if key is not None else None
+    found = _previous(db, rx, key, skip) if key is not None else None
     previous = prescriptions.prescription(db, found["prescription_id"]) if found else None
-    other = _previous(db, rx, None) if previous is None else None
+    other = _previous(db, rx, None, skip) if previous is None else None
     return _selection_result(key, previous, other)
 
 
@@ -908,7 +950,7 @@ def _order_timestamp(day):
 
 
 def compared_courses(db, patient_id, limit):
-    """Share the batched source selection and the comparison behind both histories."""
+    """Compare the effective courses selected for the chronological care-board view."""
     total, page = prescriptions.effective_history(db, patient_id, limit)
     return total, ((rx, key, previous, other, course_details(previous, rx))
                    for rx, key, previous, other in page)

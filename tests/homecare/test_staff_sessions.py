@@ -327,3 +327,16 @@ def test_a_device_approved_again_does_not_bring_a_developer_session_back(db, end
     homecare_devices.approve(conn, peer, shared=False)
     assert not homecare_developers.active(conn, sessions[peer.key], login, peer=peer)
     assert homecare_developers.active(conn, sessions[other.key], login, peer=other)      # only that device's
+
+
+def test_a_recording_tag_belongs_to_one_sign_in_and_stays_out_of_the_member(db):
+    conn, registry = db
+    _, (first, staff) = _first_admin(conn, registry)
+    second = homecare_sessions.create_session(conn, staff["staff_id"], "admin@example.invalid")
+    tag = homecare_sessions.recording_tag(first)
+    assert len(tag) == 32 and tag == homecare_sessions.recording_tag(first) != homecare_sessions.recording_tag(second)
+    stored = conn.execute("SELECT session_hash FROM staff_sessions").fetchall()
+    assert all(tag not in row["session_hash"] for row in stored)
+    assert homecare_sessions.recording_tag(None) is None and homecare_sessions.recording_tag("") is None
+    # Who is signed in answers as before; the tag is asked for only where a recording needs it.
+    assert set(homecare_sessions.resolve(conn, first, "admin@example.invalid")) == {"staff_id", "name", "admin"}

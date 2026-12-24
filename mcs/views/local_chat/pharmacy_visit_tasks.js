@@ -227,17 +227,20 @@ function visitTaskEditor(visit, read, reload, afterSave = null) {
           Object.keys(values).every(key => result.record.visit_tasks?.[key] === values[key]),
         saved, staleNotice: "予定または保険の確認状況が変わりました。読み直してください。",
         // Reading the page again closes this visit, so keep the next step on screen until it is chosen.
-        onResult: note || origin ? () => {
+        onResult: afterSave || note || origin ? ({record}) => {
           reset();
-          actions.controls.disabled = true;
-          actions.message.replaceChildren(...[el("p", saved), remaining(row => openVisitTasks(row, origin)), outstandingReturn(visit),
-            el("button", "画面を読み直す", "text-button", {type: "button", onclick: () => refreshAfterWrite(reload, false)})].filter(Boolean));
-          actions.message.focus();
-        } : afterSave ? ({record}) => {
-          reset();
-          actions.controls.disabled = true;
-          actions.message.textContent = saved;
-          afterSave(record);
+          let message = actions.message;
+          if (afterSave) {
+            afterSave(record);
+            // Rebuild the payment controls with the saved billing review and version.
+            const next = visitTaskEditor(visit, record, reload, afterSave);
+            form.before(next);
+            form.remove();
+            message = next.querySelector(".record-result");
+          } else actions.controls.disabled = true;
+          message.replaceChildren(...[el("p", saved), remaining(row => openVisitTasks(row, origin)), outstandingReturn(visit),
+            !afterSave && el("button", "画面を読み直す", "text-button", {type: "button", onclick: () => refreshAfterWrite(reload, false)})].filter(Boolean));
+          message.focus();
         } : null};
     });
   };

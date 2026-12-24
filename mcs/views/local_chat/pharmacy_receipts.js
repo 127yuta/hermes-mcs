@@ -1,6 +1,7 @@
 "use strict";
 const RECEIPT_INSTRUCTION = ["residual_instruction", "残薬を確認した場合の対応", "select",
-  {"": "未確認", none: "指示なし", inquiry: "保険医療機関へ疑義照会した上で調剤", inform: "保険医療機関へ情報提供"}];
+  {"": "未確認", none: "指示なし", inquiry: "保険医療機関へ疑義照会した上で調剤",
+    reduce_inform: "調剤する薬剤を減量した上で、保険医療機関へ情報提供", inform: "保険医療機関へ情報提供（以前の様式）"}];
 const RECEIPT_CHANNELS = {fax: "FAX", original: "原本", visit_physician: "訪問で医師から",
   visit_family: "訪問で患者・家族から", office: "事務所で", other: "その他"};
 
@@ -74,12 +75,12 @@ function rxPaperForm(label, op, spec, defaults, reload, request, context = [], {
   return form;
 }
 
-async function rxPaperChoices(patient, visits = false, versions = null) {
+async function rxPaperChoices(patient, visits = false, records = null) {
   const data = await api(visits ? "hc/visits" : "hc/pharmacy/prescriptions", {patient});
   if (data.items.some(row => row.patient_id !== patient)) throw new Error("患者を照合できませんでした。");
   const choices = {"": "選択してください"};
   for (const row of data.items.filter(r => visits ? r.status !== "cancelled" : r.voided_at == null).slice(0, 10)) {
-    if (versions) versions.set(row.prescription_id, row.version);
+    if (records) records.set(row.prescription_id, row);
     if (visits) choices[row.visit_id] = [row.visit_date, row.start_time, row.staff_name].filter(Boolean).join(" ");
     else choices[row.prescription_id] = [pharmacyRxLabel(row), row.department, row.prescriber,
       row.lines?.[0]?.drug_name].filter(Boolean).join(" ");

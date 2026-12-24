@@ -8,6 +8,8 @@ async function receiptStates() {
   const draw = props => sandbox.receiptEntry({...row, ...props}, () => {});
   const pending = draw({});
   assert.match(content(pending), /未確認/);
+  assert.match(content(draw({residual_instruction: "reduce_inform"})), /減量した上で/);
+  assert.match(content(draw({residual_instruction: "inform"})), /以前の様式/);
   assert.match(content(draw({residual_instruction: "none"})), /指示なし/);
   assert.match(content(pending), /FAX・未入力/);
   assert.ok(button(pending, "既存の処方に結ぶ"));
@@ -69,5 +71,8 @@ function residualUseDetails() {
   assert.match(content(node), /残り 0錠/);
   assert.equal(button(node, "使った残薬を記録"), null);
   assert.ok(button(node, "処方と服用期間を確認"));
+  const older = sandbox.residualEntry({...row, remaining: 4, recounted_on: "2026-12-08"}, () => {});
+  assert.match(content(older), /12月8日に数え直しています/);
+  assert.equal(button(older, "使った残薬を記録"), null);
 }
 module.exports.push(whenPharmacy(collected("436 residual uses", residualUseDetails)));

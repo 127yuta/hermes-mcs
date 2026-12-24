@@ -8,6 +8,7 @@ import time
 from homecare_records import InvalidFields, calendar_date, get, require_actor, text_field, unknown_fields
 from homecare_store import Conflict, audit, transaction
 import pharmacy_copy as copying
+import pharmacy_prescriptions as prescriptions
 import pharmacy_usage
 import pharmacy_rp as rp
 import pharmacy_rx_products as products
@@ -54,10 +55,11 @@ def _clean(values):
     return {"packs": packs, "drugs": drugs, "holder": holder, "crush_all": crush, "print": printing, "note": note}
 
 
-def defaults(db, patient_id, limit=20):
+def defaults(db, patient_id, limit=20, *, start=None, end=None):
     get(db, "patient", patient_id)
     rows = db.execute("SELECT revision,effective_on,reason,values_json FROM pharmacy_patient_prep_defaults "
-                      "WHERE patient_id=? ORDER BY revision DESC LIMIT ?", (patient_id, limit))
+                      "WHERE patient_id=? AND effective_on BETWEEN ? AND ? ORDER BY revision DESC LIMIT ?",
+                      (patient_id, start or "0001-01-01", end or "9999-12-31", limit))
     return [{"revision": row["revision"], "effective_on": row["effective_on"], "reason": row["reason"],
              "values": json.loads(row["values_json"])} for row in rows]
 
@@ -139,29 +141,39 @@ def _instructions(previous, rx, comparison):
     return texts
 
 
-def changes(db, patient_id, limit=20):
-    """Newest changes first. A limit counts events, including when many courses in a row were unchanged."""
-    if type(limit) is not int or not 1 <= limit <= 100:
+def changes(db, patient_id, limit=20, *, start=None, end=None):
+    """期間内の変更を新しい順に返す。比較相手は期間外でも、読めない処方でも飛び越さない。"""
+    if (type(limit) is not int or not 1 <= limit <= 100
+            or any(day is not None and not calendar_date(day) for day in (start, end))
+            or start and end and start > end):
         raise ValueError("bad_request")
     missing = "理由の記録なし"
     items = [{"kind": "default", "date": row["effective_on"], "revision": row["revision"],
               "text": _default_text(row["values"]), "reason": row["reason"] or missing}
-             for row in defaults(db, patient_id, limit)]
+             for row in defaults(db, patient_id, limit + 1, start=start, end=end)]
     reasons = dict(db.execute(
         "SELECT r.prescription_id, r.reason FROM pharmacy_prep_reasons r JOIN pharmacy_prescriptions p "
         "ON p.prescription_id=r.prescription_id WHERE p.patient_id=? ORDER BY r.version", (patient_id,)))
-    _, courses = copying.compared_courses(db, patient_id, -1)
+    headers = prescriptions.history_headers(db, patient_id)
+    ids = {row["prescription_id"] for row in headers
+           if (start is None or start <= row["issued_on"]) and (end is None or row["issued_on"] <= end)}
+    partners = prescriptions.comparison_partners(headers, ids)
+    pairs = [(key, prior) for key, (_, prior, _) in partners.items() if prior is not None]
+    courses = prescriptions.courses_by_id(db, {key for pair in pairs for key in pair})
+    unreadable = {key for key, rx in courses.items()
+                  if not rx["lines"] or not all(map(copying.comparable, rx["lines"]))}
     count = 0
-    for rx, _, previous, _, comparison in courses:
-        if not previous:
+    for key, prior in reversed(pairs):
+        if key in unreadable or prior in unreadable:
             continue
-        texts = _instructions(previous, rx, comparison)
+        rx, previous = courses[key], courses[prior]
+        texts = _instructions(previous, rx, copying.course_details(previous, rx))
         if not texts:
             continue
-        key = rx["prescription_id"]
         items.append({"kind": "prescription", "date": rx["issued_on"], "prescription_id": key,
                       "text": "　".join(texts), "reason": reasons.get(key) or missing})
         count += 1
-        if count == limit:
+        if count > limit:
             break
-    return sorted(items, key=lambda item: item["date"], reverse=True)[:limit]
+    return {"items": sorted(items, key=lambda item: item["date"], reverse=True)[:limit],
+            "unreadable": len(unreadable), "more": len(items) > limit}

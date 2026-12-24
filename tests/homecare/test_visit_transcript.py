@@ -1,0 +1,246 @@
+"""訪問の会話の文字と、選んだ発言の音（#1421 #1422）: 文字は取消しの後も読め、音は聞ける録音の1つの発言の中だけ。
+
+完全合成の台帳・合成の PCM・手で入れた合成の発言だけを使う。文字にする模型は動かさない。
+"""
+import base64
+import time
+
+import pytest
+
+import homecare_api
+import homecare_audio as audio
+import homecare_audio_retention as retention
+import homecare_catalog
+import homecare_links as links
+import homecare_records as records
+import homecare_store
+import homecare_transcription
+import homecare_visits as visits
+from homecare_store import Conflict, transaction
+
+REGISTRY = homecare_catalog.registry(["pharmacy"])
+TAG = "a" * 32
+DAY = 86400
+
+
+@pytest.fixture(autouse=True)
+def transcription_ready(monkeypatch):
+    monkeypatch.setattr(homecare_transcription, "ready", lambda db, **kwargs: True)
+
+
+def session(actor):
+    return {"staff_id": actor, "resident": True, "auth_method": "session", "session_tag": TAG}
+
+
+@pytest.fixture
+def world(tmp_path):
+    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+    actor = records.create(db, "staff", {"name": "合成 職員", "qualifications": ["pharmacy.pharmacist"]},
+                           actor=None, registry=REGISTRY)["staff_id"]
+    patients = []
+    for name, room in (("合成 花子", 11), ("合成 太郎", 12)):
+        patient = records.create(db, "patient", {"name": name, "phone": "0"}, actor=actor, registry=REGISTRY)["patient_id"]
+        links.link(db, patient, room, actor=actor)
+        patients.append(patient)
+    db.execute("INSERT INTO homecare_settings(key,module,value_json,updated_by,updated_at,created_at)"
+               " VALUES('core.audio.recording_enabled','core','true',?,1,1)", (actor,))
+    for patient in patients:
+        homecare_api.write(db, "audio-consent.record", {
+            "actor": actor, "patient": patient, "expected_version": 0,
+            "values": {"explained_on": visits.site_today(), "recipient": "self", "recording": "agreed"}},
+            registry=REGISTRY, allowed=None)
+    yield db, actor, patients
+    db.close()
+
+
+def new_visit(db, actor, patient):
+    return visits.create(db, REGISTRY, {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                        "visit_date": visits.site_today(), "start_time": "09:00", "status": "planned"},
+                         actor=actor)["visit_id"]
+
+
+def recorded(db, actor, visit, seconds=3, *, statements=((0, 16000, "合成の会話"),), now=None, gap=False):
+    """A sealed recording of ``seconds`` of synthetic sound (sample i has the value i % 256 in its low byte), turned
+    into the given statements by hand."""
+    now = time.time() if now is None else now
+    shown = audio.status(db, visit, actor_context=session(actor), now=now)
+    with transaction(db):
+        segment = audio.start_tx(db, visit, actor=actor, actor_context=session(actor),
+                                 expected_version=shown["visit_version"], consent_id=shown["consent_id"], now=now)
+        for second in range(seconds):
+            data = bytes((i // 2) % 256 if i % 2 == 0 else 0 for i in range(second * 32000, (second + 1) * 32000))
+            audio.piece_tx(db, visit, segment["audio_id"], second, base64.b64encode(data).decode(),
+                           actor=actor, actor_context=session(actor), now=now + seconds)
+        audio.stop_tx(db, visit, segment["audio_id"], seconds - 1, actor=actor,
+                      reason="interrupted" if gap else "stopped", now=now + seconds)
+    audio_id = segment["audio_id"]
+    db.execute("INSERT INTO visit_transcripts(audio_id,audio_version,model_digest,state,segment_count,created_at,"
+               "updated_at) VALUES(?,1,?,?,?,1,1)",
+               (audio_id, "0" * 64, "ready" if statements else "silent", len(statements)))
+    db.executemany("INSERT INTO visit_transcript_segments(audio_id,n,start_sample,end_sample,text) VALUES(?,?,?,?,?)",
+                   [(audio_id, n, start, end, text) for n, (start, end, text) in enumerate(statements)])
+    return audio_id
+
+
+def read(db, route, params, *, actor=None, allowed=None):
+    return homecare_api.read(db, route, {key: str(value) for key, value in params.items()}, registry=REGISTRY,
+                             allowed=allowed, actor_context=session(actor) if actor else None)
+
+
+def clip(db, actor, patient, visit, audio_id, segment=0, offset=0, version=1, **kwargs):
+    return read(db, "audio-clip", {"patient": patient, "visit": visit, "audio": audio_id, "version": version,
+                                   "segment": segment, "offset": offset}, actor=actor, **kwargs)
+
+
+def test_the_text_and_the_sound_of_one_statement(world):
+    db, actor, (patient, _other) = world
+    visit = new_visit(db, actor, patient)
+    audio_id = recorded(db, actor, visit, statements=((8000, 24000, "合成の会話"),))
+    listed = read(db, "transcript", {"patient": patient, "visit": visit}, actor=actor)
+    assert listed["listen_blocked"] is None
+    [item] = listed["recordings"]
+    assert (item["audio_id"], item["version"], item["state"], item["segment_count"], item["playable"],
+            item["has_gap"]) == (audio_id, 1, "ready", 1, True, False)
+    page = read(db, "transcript-segments", {"patient": patient, "visit": visit, "audio": audio_id, "version": 1})
+    assert page == {"items": [{"n": 0, "start_sample": 8000, "end_sample": 24000, "text": "合成の会話"}], "next": None}
+    sound = clip(db, actor, patient, visit, audio_id)
+    assert (sound["start_sample"], sound["end_sample"], sound["next_offset"], sound["sample_rate"]) == (
+        8000, 24000, None, 16000)
+    data = base64.b64decode(sound["pcm"])
+    assert len(data) == 16000 * 2 and data[:2] == bytes((8000 % 256, 0))
+
+
+def test_a_clip_never_goes_past_ten_seconds_or_its_statement(world):
+    db, actor, (patient, _other) = world
+    visit = new_visit(db, actor, patient)
+    audio_id = recorded(db, actor, visit, seconds=12, statements=((0, 12 * 16000, "合成の長い話"),))
+    first = clip(db, actor, patient, visit, audio_id)
+    assert (first["start_sample"], first["end_sample"], first["next_offset"]) == (0, 160000, 160000)
+    rest = clip(db, actor, patient, visit, audio_id, offset=first["next_offset"])
+    assert (rest["start_sample"], rest["end_sample"], rest["next_offset"]) == (160000, 192000, None)
+    for offset in (12 * 16000, 99 * 16000):
+        with pytest.raises(ValueError, match="not_found"):
+            clip(db, actor, patient, visit, audio_id, offset=offset)
+    with pytest.raises(ValueError, match="not_found"):
+        clip(db, actor, patient, visit, audio_id, segment=1)  # no such statement
+    with pytest.raises(records.InvalidFields):
+        clip(db, actor, patient, visit, audio_id, offset=-1)
+
+
+def test_another_visit_or_patient_cannot_reach_a_recording(world):
+    db, actor, (patient, other) = world
+    visit, elsewhere = new_visit(db, actor, patient), new_visit(db, actor, other)
+    audio_id = recorded(db, actor, visit)
+    for params in ({"patient": other, "visit": visit}, {"patient": patient, "visit": elsewhere}):
+        with pytest.raises(ValueError, match="not_found"):
+            read(db, "transcript", params)
+    with pytest.raises(ValueError, match="not_found"):
+        clip(db, actor, other, elsewhere, audio_id)
+    with pytest.raises(ValueError, match="not_found"):
+        read(db, "transcript-segments", {"patient": other, "visit": elsewhere, "audio": audio_id, "version": 1})
+    # A restricted launch is refused before anything is looked up.
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        clip(db, actor, patient, visit, audio_id, allowed={12})
+
+
+def test_only_a_signed_in_staff_member_hears_the_sound(world):
+    db, actor, (patient, _other) = world
+    visit = new_visit(db, actor, patient)
+    audio_id = recorded(db, actor, visit)
+    assert read(db, "transcript", {"patient": patient, "visit": visit})["listen_blocked"] == "auth_required"
+    with pytest.raises(ValueError, match="auth_required"):
+        clip(db, None, patient, visit, audio_id)
+    # Not only the visit's staff member: anyone signed in may listen.
+    other = records.create(db, "staff", {"name": "合成 二郎"}, actor=actor, registry=REGISTRY)["staff_id"]
+    assert clip(db, other, patient, visit, audio_id)["start_sample"] == 0
+
+
+def test_after_the_consent_is_taken_back_the_text_stays_and_the_sound_is_gone(world):
+    db, actor, (patient, _other) = world
+    visit = new_visit(db, actor, patient)
+    audio_id = recorded(db, actor, visit)
+    homecare_api.write(db, "audio-consent.revoke", {"actor": actor, "patient": patient, "expected_version": 1,
+                                                    "revoked_on": visits.site_today()}, registry=REGISTRY, allowed=None)
+    [item] = read(db, "transcript", {"patient": patient, "visit": visit}, actor=actor)["recordings"]
+    assert (item["state"], item["playable"], item["segment_count"]) == ("ready", False, 1)
+    assert read(db, "transcript-segments", {"patient": patient, "visit": visit, "audio": audio_id,
+                                            "version": 1})["items"][0]["text"] == "合成の会話"
+    with pytest.raises(ValueError, match="not_found"):
+        clip(db, actor, patient, visit, audio_id)
+
+
+def test_after_the_keeping_period_the_text_stays_and_the_sound_is_gone(world):
+    db, actor, (patient, _other) = world
+    visit = new_visit(db, actor, patient)
+    audio_id = recorded(db, actor, visit, now=time.time() - 31 * DAY)
+    retention.purge(db)
+    [item] = read(db, "transcript", {"patient": patient, "visit": visit}, actor=actor)["recordings"]
+    assert (item["state"], item["playable"]) == ("ready", False)
+    with pytest.raises(ValueError, match="not_found"):
+        clip(db, actor, patient, visit, audio_id)
+
+
+def test_a_recording_with_neither_text_nor_sound_is_not_listed(world):
+    db, actor, (patient, _other) = world
+    visit = new_visit(db, actor, patient)
+    audio_id = recorded(db, actor, visit)
+    db.execute("DELETE FROM visit_transcript_segments WHERE audio_id=?", (audio_id,))
+    db.execute("UPDATE visit_transcripts SET state='failed',segment_count=0 WHERE audio_id=?", (audio_id,))
+    [item] = read(db, "transcript", {"patient": patient, "visit": visit})["recordings"]
+    assert (item["state"], item["message"]) == ("failed", homecare_transcription.FAILURE)
+    homecare_api.write(db, "audio.refuse", {"actor": actor, "visit": visit}, registry=REGISTRY, allowed=None)
+    assert read(db, "transcript", {"patient": patient, "visit": visit})["recordings"] == []
+
+
+def test_a_gap_and_silence_are_said_as_they_are(world):
+    db, actor, (patient, _other) = world
+    visit = new_visit(db, actor, patient)
+    recorded(db, actor, visit, gap=True)
+    recorded(db, actor, visit, statements=())
+    states = [(item["state"], item["has_gap"]) for item in
+              read(db, "transcript", {"patient": patient, "visit": visit})["recordings"]]
+    assert states == [("ready", True), ("silent", False)]
+
+
+def test_more_than_a_hundred_statements_come_in_pages(world):
+    db, actor, (patient, _other) = world
+    visit = new_visit(db, actor, patient)
+    statements = tuple((n * 100, n * 100 + 50, f"合成の発言{n}") for n in range(230))
+    audio_id = recorded(db, actor, visit, statements=statements)
+    seen, after = [], None
+    while True:
+        params = {"patient": patient, "visit": visit, "audio": audio_id, "version": 1}
+        if after is not None:
+            params["after"] = after
+        page = read(db, "transcript-segments", params)
+        assert len(page["items"]) <= 100
+        seen += [item["n"] for item in page["items"]]
+        after = page["next"]
+        if after is None:
+            break
+    assert seen == list(range(230))
+    # A version that is no longer current reads as not found.
+    with pytest.raises(ValueError, match="not_found"):
+        read(db, "transcript-segments", {"patient": patient, "visit": visit, "audio": audio_id, "version": 2})
+
+
+def test_a_failed_text_is_asked_for_again_once(world, monkeypatch):
+    db, actor, (patient, _other) = world
+    visit = new_visit(db, actor, patient)
+    audio_id = recorded(db, actor, visit)
+    db.execute("DELETE FROM visit_transcript_segments WHERE audio_id=?", (audio_id,))
+    db.execute("UPDATE visit_transcripts SET state='failed',segment_count=0 WHERE audio_id=?", (audio_id,))
+    monkeypatch.setattr(homecare_transcription, "_eligible",
+                        lambda db, audio_id, root: (db.execute("SELECT * FROM visit_audio WHERE audio_id=?",
+                                                               (audio_id,)).fetchone(), {"engine": "0" * 64}))
+    assert read(db, "transcript", {"patient": patient, "visit": visit})["recordings"][0]["retryable"] is True
+    body = {"actor": actor, "visit": visit, "audio": audio_id}
+    with pytest.raises(Conflict, match="version_conflict"):
+        homecare_api.write(db, "audio.transcribe", {**body, "expected_version": 2}, registry=REGISTRY, allowed=None)
+    assert homecare_api.write(db, "audio.transcribe", {**body, "expected_version": 1}, registry=REGISTRY,
+                              allowed=None) == {"audio_id": audio_id, "queued": True}
+    assert tuple(db.execute("SELECT state,version FROM visit_transcripts WHERE audio_id=?", (audio_id,)).fetchone()) == (
+        "queued", 2)
+    # Only a failed one: a queued text is not asked for again.
+    with pytest.raises(Conflict, match="audio_not_allowed"):
+        homecare_api.write(db, "audio.transcribe", {**body, "expected_version": 2}, registry=REGISTRY, allowed=None)

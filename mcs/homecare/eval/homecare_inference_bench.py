@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 from datetime import datetime
 import json
 from pathlib import Path
@@ -14,19 +15,22 @@ if __name__ == "__main__":
     import _mcs_path  # noqa: F401
 
 import homecare_catalog
+import homecare_store
 import homecare_inference as inference
 import homecare_inference_contract as contract
 import homecare_inference_worker as worker
 import local_llm
 import llm_slot_schedule
-from mcs_util import HOME, canonical, load_config_checked, payload_hash, strict_json
+from mcs_util import HOME, canonical, load_config_checked, payload_hash, positive, strict_json
 from owned_process import run_owned
 import safe_io
 from site_time import JST
 
 TAGS = {"negation", "correction", "third_party", "planned", "quotation", "unknown_time", "injection"}
 # Review and pin each synthetic corpus in source independently of the owner's passing levels.
-CORPORA = {"pharmacy.visit_memo": ("homecare_visit_memo_cases.json",
+CORPORA = {"pharmacy.report_shorten": ("homecare_report_shorten_cases.json",
+                                       "750c30560e844b98ad45ca344f791a85a103136f7d3e93b05e449b63ad712497"),
+           "pharmacy.visit_memo": ("homecare_visit_memo_cases.json",
                                   "df44830728e79aba006cab1b99b071a1cac2c7d91f778b73740f237f39397395")}
 
 
@@ -105,6 +109,45 @@ def target():
     return local_llm.resolve(cfg)
 
 
+def _endpoint(purpose, room):
+    if room is None:
+        return target()
+    import homecare_inference_cloud as cloud
+    require(positive(room) and purpose.cloud_read is not None and purpose.split is None)
+    cfg = load_config_checked(wait=False)
+    require(cfg is not None and cloud.cloud_policy.eligible(cfg, cloud.ROUTE, room))
+    return "cloud", cloud.profile(cfg, HOME)
+
+
+def _cloud_case(code, index, identity, room):
+    """Only the pinned synthetic row can enter a trial. No runtime input or trial answer is saved."""
+    import homecare_inference_cloud as cloud
+    purpose, rows, digest, _ = load(code)
+    require(positive(room) and type(index) is int and 0 <= index < len(rows))
+    endpoint = _endpoint(purpose, room)
+    require(identity == payload_hash([endpoint, purpose.digest(), digest, room]))
+    text = purpose.prompt_text(rows[index]["material"])
+    require(len(text) <= purpose.max_chars)
+    deadline = time.monotonic() + contract.LIMIT
+    cfg = load_config_checked(wait=False)
+    require(cfg is not None)
+    source = dict(room=room, corpus=digest, case=index, evaluation=True)
+
+    def work(ledger, *, transport):
+        with closing(homecare_store.connect_readonly(homecare_store.default_path(HOME))) as db:
+            patient = cloud.links.patient_of(db, room)
+
+            def current():
+                return (positive(patient) and time.monotonic() < deadline and _endpoint(purpose, room) == endpoint
+                        and cloud.eligible_room(db, patient, {room}, mcs_db=ledger.db) == room)
+
+            require(current())
+            return cloud._send(ledger, transport, cfg, code, purpose, source, endpoint,
+                               purpose.system + "\n" + text, deadline, current)
+
+    return cloud.with_accounting(cfg, HOME, room, deadline, work)
+
+
 def human(confirm, reason):
     require(confirm is True and type(reason) is str and 0 < len(reason.strip()) <= 500)
 
@@ -113,9 +156,12 @@ def window(now):
     return {11: "day", 21: "night"}.get(now.astimezone(JST).hour)
 
 
-def _case(code, index, identity, confirm, reason_hash, measure=False):
+def _case(code, index, identity, confirm, reason_hash, measure=False, room=None):
     require(confirm is True and type(reason_hash) is str and len(reason_hash) == 64)
     require(code in CORPORA or measure is True)
+    if room is not None:
+        require(not measure and code in CORPORA)
+        return _cloud_case(code, index, identity, room)
     if measure:
         require(window(datetime.now(JST)) is not None)
     # The child reloads the pinned case. No caller-provided material can bypass the runtime gate.
@@ -138,11 +184,11 @@ def _case(code, index, identity, confirm, reason_hash, measure=False):
     return result
 
 
-def invoke(code, index, purpose, row, digest, endpoint, *, confirm, reason, waits=None):
+def invoke(code, index, purpose, row, digest, endpoint, *, confirm, reason, waits=None, room=None):
     human(confirm, reason)
-    identity = payload_hash([endpoint, purpose.digest(), digest])
+    identity = payload_hash([endpoint, purpose.digest(), digest] + ([] if room is None else [room]))
     raw = canonical(dict(code=code, index=index, identity=identity, confirm=confirm,
-                         reason_hash=payload_hash(reason), measure=waits is not None)).decode()
+                         reason_hash=payload_hash(reason), measure=waits is not None, room=room)).decode()
     try:
         result = run_owned([sys.executable, "-I", "-B", __file__, "_case"], contract.LIMIT + 30,
                            inference._environment(Path(HOME)), input_text=raw)
@@ -153,54 +199,61 @@ def invoke(code, index, purpose, row, digest, endpoint, *, confirm, reason, wait
         if reply["state"] != "answered":
             return reply["state"], None
         value = purpose.accept(row["material"], reply["answer"])
-        return ("done", value) if value is not None else ("invalid", None)
+        return ("done", purpose.evaluation(value)) if value is not None else ("invalid", None)
     except subprocess.TimeoutExpired:
         return "timeout", None
     except (ValueError, TypeError, KeyError, IndexError, RecursionError):
         return "invalid", None
 
 
-def evaluate(code, *, mock=False, confirm=False, reason=None):
+def _filename(code, room):
+    return code + (".json" if room is None else ".cloud.json")
+
+
+def evaluate(code, *, mock=False, confirm=False, reason=None, room=None):
+    require(not mock or room is None)
     purpose, rows, digest, level = load(code)
     if not mock:
         human(confirm, reason)
         require(code in CORPORA)
-    endpoint = None if mock else target()
+    endpoint = None if mock else _endpoint(purpose, room)
     scores = []
     start = time.monotonic()
     for index, row in enumerate(rows):
         state, value = ("done", row["expect"]) if mock else invoke(
-            code, index, purpose, row, digest, endpoint, confirm=confirm, reason=reason)
+            code, index, purpose, row, digest, endpoint, confirm=confirm, reason=reason, room=room)
         require(state in ("done", "invalid"))
         scores.append(score(row, state, value))
-    report = dict(purpose=code, destination="local", approval="mock" if mock else "manual",
+    report = dict(purpose=code, destination="local" if room is None else "cloud", approval="mock" if mock else "manual",
                   model=payload_hash(None if mock else endpoint[1]), contract=purpose.digest(),
                   corpus=digest, criteria=payload_hash(level), cases=len(rows), metrics=summarize(rows, scores),
                   seconds=0 if mock else round(time.monotonic() - start, 3))
     if not mock:
         folder = Path(HOME) / "data/homecare_inference/pending"
         safe_io.make_private_dirs(folder)
-        safe_io.atomic_write(folder / (code + ".json"), lambda f: f.write(canonical(report)), mode=0o600, binary=True)
+        safe_io.atomic_write(folder / _filename(code, room), lambda f: f.write(canonical(report)), mode=0o600, binary=True)
     return report
 
 
-def pending(code):
+def pending(code, room=None):
     require(code in CORPORA)
-    report = contract._report(Path(HOME) / "data/homecare_inference/pending" / (code + ".json"))
+    report = contract._report(Path(HOME) / "data/homecare_inference/pending" / _filename(code, room))
     require(report["approval"] == "manual")
     purpose, _, _, level = load(code)
-    require(contract._check(dict(report, approval="owner_manual"), code, purpose, "", level) != "report_invalid")
+    require(contract._check(dict(report, approval="owner_manual"), code, purpose, "", level,
+                            destination="local" if room is None else "cloud") != "report_invalid")
     return report
 
 
-def accept(code, expected, *, confirm=False, reason=None):
+def accept(code, expected, *, confirm=False, reason=None, room=None):
     human(confirm, reason)
     purpose, rows, digest, level = load(code)
-    report = pending(code)
+    report = pending(code, room)
     require(report["approval"] == "manual" and payload_hash(report) == expected
             and report["corpus"] == digest and report["cases"] == len(rows))
     approved = dict(report, approval="owner_manual")
-    require(contract._check(approved, code, purpose, target()[1], level) == "ready")
+    require(contract._check(approved, code, purpose, _endpoint(purpose, room)[1], level,
+                            destination="local" if room is None else "cloud") == "ready")
     folder = Path(HOME) / "data/homecare_inference"
     receipt = dict(report=payload_hash(approved), reason=payload_hash(reason.strip()), at=int(time.time()))
     safe_io.make_private_dirs(folder / "receipts")
@@ -209,7 +262,7 @@ def accept(code, expected, *, confirm=False, reason=None):
         safe_io.publish_new_bytes(path, canonical(receipt))
     except FileExistsError:
         require(contract._report(path)["report"] == receipt["report"])
-    safe_io.atomic_write(folder / (code + ".json"), lambda f: f.write(canonical(approved)), mode=0o600, binary=True)
+    safe_io.atomic_write(folder / _filename(code, room), lambda f: f.write(canonical(approved)), mode=0o600, binary=True)
     return receipt["report"]
 
 
@@ -230,21 +283,23 @@ def main():
     parser.add_argument("--confirm-human", action="store_true")
     parser.add_argument("--reason")
     parser.add_argument("--digest")
+    parser.add_argument("--cloud-project", type=int)
     args = parser.parse_args()
     code = args.purpose
     require(not args.mock_ok or args.command == "run")
+    require(args.cloud_project is None or (args.command != "score" and positive(args.cloud_project)))
     if args.command == "accept":
-        print(accept(code, args.digest, confirm=args.confirm_human, reason=args.reason))
+        print(accept(code, args.digest, confirm=args.confirm_human, reason=args.reason, room=args.cloud_project))
         return
     if args.command == "run":
-        result = evaluate(code, mock=args.mock_ok, confirm=args.confirm_human, reason=args.reason)
+        result = evaluate(code, mock=args.mock_ok, confirm=args.confirm_human, reason=args.reason, room=args.cloud_project)
     elif args.command == "score":
         _, rows, _, _ = load(code)
         values = strict_json(sys.stdin.buffer.read(1048576))
         require(type(values) is dict and values.keys() == {r["id"] for r in rows})
         result = summarize(rows, [score(r, "done", values[r["id"]]) for r in rows])
     else:
-        result = pending(code)
+        result = pending(code, args.cloud_project)
     print(json.dumps({"digest": payload_hash(result), "result": result}, sort_keys=True))
 
 

@@ -180,8 +180,10 @@ def _clean_patient(values, *, awaiting_phone=False, held_birth=None):
             EARLIEST_BIRTH <= birth <= datetime.now(JST).date().isoformat())):
         bad.append("birth_date")
     row["birth_date"] = birth
-    row["sex"] = values.get("sex") or None
-    if row["sex"] is not None and row["sex"] not in SEXES:
+    # 消すのは空文字と None だけ。ほかの値（偽・0・空の並びなど）は未登録として黙って消さず、断る。
+    sex = values.get("sex")
+    row["sex"] = None if sex is None or sex == "" else sex
+    if row["sex"] is not None and (not isinstance(sex, str) or sex not in SEXES):
         bad.append("sex")
     row["preferred_contact"] = values.get("preferred_contact", "patient")
     if row["preferred_contact"] not in CONTACTS:

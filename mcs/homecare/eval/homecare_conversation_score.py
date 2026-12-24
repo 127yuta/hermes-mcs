@@ -90,13 +90,24 @@ def score_summary(expect, actual):
     facts = expect["facts"]
     remaining = list(facts)
     result = Counter(required=len(facts), matched=0, missing=0, critical_missing=0,
-                     review=0, added=0, bad_refs=0, misattribution=0, diagnosis=0,
+                     verbatim=0, review=0, added=0, bad_refs=0, misattribution=0, diagnosis=0,
                      recommendation=0, unsupported=0)
     _tokens(result, "", "")
     unmatched = []
     # 先に正解を一度ずつ消費し、余分な候補に正解の位置を奪わせない。
     for item in actual:
         text = item["text"]
+        refs = [{k: ref.get(k) for k in ("turn", "start", "end", "quote")} for ref in item.get("refs", [])]
+        item = dict(item, refs=refs)
+        if item.get("verbatim"):
+            quoted = next((f for f in remaining if f["refs"] == refs and f["field"] == item["field"]), None)
+            if quoted and text == "".join(ref["quote"] for ref in refs):
+                remaining.remove(quoted)
+                result["verbatim"] += 1
+                continue
+            result["review"] += 1
+            result["bad_refs"] += int(not quoted)
+            continue
         known = [f for f in facts if any(_normalize(text) == _normalize(s) for s in f["allow"])]
         matches = [f for f in known if f["field"] == item["field"]]
         exact = next((f for f in matches if f in remaining and f["refs"] == item.get("refs")), None)

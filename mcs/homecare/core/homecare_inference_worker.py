@@ -60,13 +60,20 @@ def _run(request):
         return {"state": "unavailable"}
     registry = homecare_catalog.registry(homecare_catalog.configured(cfg))
     code = request["code"]
-    target = local_llm.resolve(cfg)
     with closing(homecare_store.connect_readonly(homecare_store.default_path(root))) as db:
+        target = contract.resolve(db, registry, code, cfg, root)
         if contract.readiness(db, registry, code, cfg, root=root, target=target) != "ready":
             return {"state": "unavailable"}
-    purpose = registry.inferences[code]
-    if request["contract"] != purpose.digest() or request["target"] != payload_hash(target):
-        return {"state": "unavailable"}
+        purpose = registry.inferences[code]
+        if request["contract"] != purpose.digest() or request["target"] != payload_hash(target):
+            return {"state": "unavailable"}
+        if "source" in request:
+            if not contract.uses_cloud(db, registry, code) or "data" in request:
+                return {"state": "unavailable"}
+            from homecare_inference_cloud import invoke
+            return invoke(db, registry, cfg, root, code, request["source"], target, deadline)
+        if contract.uses_cloud(db, registry, code):
+            return {"state": "unavailable"}
     return _invoke(code, purpose, request["data"], target, deadline)
 
 

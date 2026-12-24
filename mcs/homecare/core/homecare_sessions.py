@@ -18,6 +18,15 @@ def _digest(raw: str) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
+def recording_tag(raw):
+    """What ties a visit recording to one sign-in (one device), without the session's hash leaving this module.
+
+    The caller has already resolved the same session; this never says whether it is still valid."""
+    if not isinstance(raw, str) or not raw:
+        return None
+    return hashlib.sha256(f"visit-audio/{_digest(raw)}".encode()).hexdigest()[:32]
+
+
 def _now(now):
     return time.time() if now is None else now
 

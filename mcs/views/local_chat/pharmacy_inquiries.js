@@ -52,7 +52,7 @@ function paperDrugSearch(drug, selected) {
 function inquiryEntry(row, reload) {
   const kind = INQUIRY_KIND[row.kind], state = row.kind === "inquiry" && row.status === "sent" ? "照会済" : INQUIRY_STATE[row.status];
   const change = row.reflected_voided_at ? "反映先の処方は取消済み" :
-    row.reflected_version && row.reflected_version !== row.current_version ? "反映後に処方の版が更新されました" : "";
+    row.content_changed ? "反映後に処方の内容が変わりました" : "";
   const summary = el("summary", [kind, row.target_drug, state, change, row.target_voided_at && "対象処方は取消済み", row.sent_at?.slice(0, 10),
     row.answered_at && "回答 " + row.answered_at.slice(0, 10)].filter(Boolean).join("・"));
   summary.style.minHeight = "44px";

@@ -56,14 +56,34 @@ BY_RECORD = {
     "visit-move-slots": ("id", "visit"),
     "history/visit": ("id", "visit"), "absence-visits": ("absence", "absence"),
     "pharmacy/visit-choices": ("visit", "visit"), "pharmacy/visit-tasks": ("visit", "visit"), "pharmacy/visit-candidates": ("prescription_id", "rx"),
-    "pharmacy/visit-record-revisions": ("id", "record"), "pharmacy/report-document": ("id", "report"),
+    "pharmacy/visit-record-revisions": ("id", "record"), "pharmacy/chart-copy": ("id", "record"),
+    "pharmacy/visit-report-materials": ("record_id", "record"),
+    "pharmacy/report-document": ("id", "report"),
     "pharmacy/care-plan-revisions": ("id", "plan"), "pharmacy/care-plan-review": ("id", "plan"),
     "pharmacy/prescription-copy": ("id", "rx"), "pharmacy/cooperation/case": ("id", "case"),
     "document": ("id", "letter"), "document-version": ("id", "letter"), "document-versions": ("id", "letter"),
-    "document-provisions": ("id", "letter"), "document-review": ("id", "letter"),
+    "document-provisions": ("id", "letter"), "document-review": ("id", "letter"), "audio-status": ("visit", "visit"),
 }
 # These need the MCS snapshot, which the ledger fixture does not have; their room check has its own tests.
 NEEDS_SNAPSHOT = {"sheet-brief", "sheet-timeline", "sheet-post"}
+# The sound of a statement is given only to a signed-in staff member; its scope has its own tests
+# (test_visit_transcript.py) and the probes of test_scope_guard_remaining.py.
+NEEDS_SIGN_IN = {"audio-clip"}
+
+
+def _seed_transcript(db, actor, patient_id, visit, text):
+    """One recording turned into text, with ``text`` as its only statement; no sound file is needed to read it."""
+    consent = db.execute("INSERT INTO audio_consents(patient_id,version,explained_on,recipient,recording,actor,"
+                         "created_at) VALUES(?,1,?,'self','agreed',?,1)", (patient_id, TODAY, actor)).lastrowid
+    audio_id = db.execute(
+        "INSERT INTO visit_audio(visit_id,patient_id,consent_id,actor,visit_date,session_tag,state,samples,"
+        "storage_key,created_at,updated_at,delete_after) VALUES(?,?,?,?,?,?,'sealed',16000,?,1,1,?)",
+        (visit, patient_id, consent, actor, TODAY, "a" * 32, f"{patient_id:032x}", time.time() + 86400)).lastrowid
+    db.execute("INSERT INTO visit_transcripts(audio_id,audio_version,model_digest,state,segment_count,created_at,"
+               "updated_at) VALUES(?,1,?,'ready',1,1,1)", (audio_id, "0" * 64))
+    db.execute("INSERT INTO visit_transcript_segments(audio_id,n,start_sample,end_sample,text) VALUES(?,0,0,16000,?)",
+               (audio_id, text))
+    return audio_id
 
 
 def _seed_letter(db, actor, patient_id, organization, text):
@@ -94,6 +114,7 @@ def _seed(db, actor, patient_id, facility_id, text):
                                                 "effective_on": "2020-01-01", "values": {"note": text}}, actor=actor)
     homecare_carryovers.add(db, visit, {"body": text}, actor=actor)
     rx = historical(db, {"patient_id": patient_id, "issued_on": TODAY, "institution": text, "prescriber": text,
+                         "prescription_kind": "regular",
                          "lines": [{"drug_name": text, "days": 7}]}, actor=actor)["prescription_id"]
     # Linking a receipt below raises the prescription's version, so the order is opened first.
     order = pharmacy_api.write(db, "dispensing.create", {"prescription": rx, "expected_version": 1},
@@ -110,6 +131,13 @@ def _seed(db, actor, patient_id, facility_id, text):
         "category": "other", "kind": "proposal" if text == MARK else "inquiry", "prescription_id": rx}}, actor=actor)["record"]
     pharmacy_api.write(db, "inquiry.send", {"id": inquiry["inquiry_id"], "expected_version": 1,
                                            "sent_at": TODAY + "T09:00"}, actor=actor, registry=REGISTRY)
+    # The visit and the inquiry joined as causes of the prescription's change, as the drug timeline lists them.
+    for key, target, table in (("visit_id", visit, "visits"), ("inquiry_id", inquiry["inquiry_id"], "pharmacy_inquiries")):
+        current = {name: db.execute(f"SELECT version FROM {name} WHERE {column}=?", (ident,)).fetchone()[0]
+                   for name, column, ident in (("pharmacy_prescriptions", "prescription_id", rx), (table, key, target))}
+        pharmacy_api.write(db, "change-cause.create", {
+            "prescription_id": rx, "expected_prescription_version": current["pharmacy_prescriptions"], key: target,
+            "expected_target_version": current[table]}, actor=actor, registry=REGISTRY)
     facilities.start_residency(db, {"patient_id": patient_id, "facility_id": facility_id, "started_on": TODAY},
                                actor=actor)
     absence = absences.create(db, {"patient_id": patient_id, "kind": "hospital", "started_on": TODAY, "note": text},
@@ -143,8 +171,10 @@ def _seed(db, actor, patient_id, facility_id, text):
         plan = care_plans.create_tx(db, {"patient_id": patient_id, "policy": text}, actor=actor)["plan_id"]
     episodes.create_episode(db, {"visit_id": visit}, actor=actor)
     letter = _seed_letter(db, actor, patient_id, organization, text)
+    recording = _seed_transcript(db, actor, patient_id, visit, text)
     return {"patient": patient_id, "residual": residual, "visit": visit, "rx": rx, "absence": absence, "external": outside_visit,
-            "record": record, "report": report, "plan": plan, "case": case, "letter": letter, "order": order}
+            "record": record, "report": report, "plan": plan, "case": case, "letter": letter, "order": order,
+            "audio": recording}
 
 
 @pytest.fixture
@@ -170,10 +200,15 @@ def _named(route, ids):
     """The parameters with which a screen asks ``route`` about the patient of ``ids``."""
     if route in ("pharmacy/inquiries.of-prescription", "pharmacy/receipts.of-prescription"):
         return {"patient": str(ids["patient"]), "prescription": str(ids["rx"])}
+    if route == "pharmacy/conversation-marks":
+        return {k: str(ids[k]) for k in ("patient", "visit", "audio")} | {"version": "1"}
     if route == "pharmacy/visit-marks":
         return {"patient": str(ids["patient"]), "visits": str(ids["visit"])}
     if route == "inference-run":
         return {"patient": str(ids["patient"]), "actor": "1", "run": "synthetic"}
+    if route in ("transcript", "transcript-segments", "audio-clip"):
+        return {"patient": str(ids["patient"]), "visit": str(ids["visit"]), "audio": str(ids["audio"]), "version": "1",
+                "segment": "0"} if route != "transcript" else {"patient": str(ids["patient"]), "visit": str(ids["visit"])}
     if route in BY_RECORD:
         key, kind = BY_RECORD[route]
         return {key: str(ids[kind]), **({"format": "full"} if route == "pharmacy/prescription-copy" else {})}
@@ -205,15 +240,22 @@ def test_a_restricted_launch_never_shows_the_patient_it_did_not_name(world):
     assert leaked == set()
 
 
+def test_document_suggestion_run_cannot_be_polled_for_an_outside_patient(world):
+    db, inside, outside = world
+    params = {**_named("inference-run", outside), "run": "synthetic-document", "id": str(inside["letter"])}
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        homecare_api.read(db, "inference-run", params, registry=REGISTRY, allowed={11}, inference_runs=object())
+
+
 def test_the_probe_reaches_every_patient_route(world):
     """The control for the test above: the routes really answer, and the mark is really there to be found."""
     db, inside, outside = world
-    asked = PATIENT_ROUTES - NEEDS_SNAPSHOT
+    asked = PATIENT_ROUTES - NEEDS_SNAPSHOT - NEEDS_SIGN_IN
     assert {route for route in asked if _ask(db, route, _named(route, inside), {11}) is None} == set()
     assert {route for route in asked if _ask(db, route, _named(route, outside), {11}) is not None} == set()
     # Dates, revision lists and fixed candidates carry no text of the patient; no file or event is seeded.
     assert {route for route in asked if not _marked(_ask(db, route, _named(route, outside), None))} == {
-        "inference-run", "pharmacy/visit-marks", "pharmacy/visits-missing-marks",
+        "inference-run", "pharmacy/conversation-marks", "pharmacy/visit-marks", "pharmacy/visits-missing-marks",
         "external-visit-occurrences", "files", "pharmacy/care-plan-revisions", "pharmacy/cooperation/events",
         "pharmacy/usage-candidates", "pharmacy/visit-record-revisions", "visit-move-slots", "document-review"}
 

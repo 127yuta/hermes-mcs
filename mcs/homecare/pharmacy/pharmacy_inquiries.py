@@ -1,7 +1,9 @@
 """処方提案・疑義照会の下書き、伝達、回答、薬剤師による結果の確定。"""
+import json
 import time
 
 import homecare_states
+import pharmacy_dispensing as dispensing
 from homecare_records import (InvalidFields, calendar_date, get, page, record_id, require_actor,
                               require_same_version, text_field, unknown_fields)
 from homecare_store import Conflict, audit
@@ -47,8 +49,8 @@ def _draft(db, values, before):
     key = values.get("residual_item_key", before and before["residual_item_key"])
     if key is not None:
         key = patient_reference(db, patient, "pharmacy_residual_items", "item_key", key)
-        if not db.execute("SELECT 1 FROM pharmacy_residual_items WHERE item_key=? AND removed=0 "
-                          "AND (? IS NULL OR visit_id IS NULL OR visit_id=?)", (key, visit, visit)).fetchone():
+        if not db.execute("SELECT 1 FROM pharmacy_residual_items WHERE item_key=? AND (removed=0 OR item_key=?) "
+                          "AND (? IS NULL OR visit_id IS NULL OR visit_id=?)", (key, before and before["residual_item_key"], visit, visit)).fetchone():
             raise InvalidFields(["residual_item_key"])
     fields = {"residual_item_key": key, "patient_id": patient, "visit_id": visit, "prescription_id": rx}
     for key, choices in (("kind", ("proposal", "inquiry")),
@@ -109,7 +111,8 @@ def _transition(db, op, body, before, actor, registry):
                 bad.append("reflected_prescription_id")
             else:
                 target = active_prescription(db, before["patient_id"], rx)
-                result.update(reflected_prescription_id=target["prescription_id"], reflected_version=target["version"])
+                result.update(reflected_prescription_id=target["prescription_id"], reflected_version=target["version"],
+                              prescription_digest=dispensing.content_digest(target))
             result["reflected_scope"] = text_field(body, bad, "reflected_scope", 500, required=status == "partial")
         elif rx is not None or body.get("reflected_scope"):
             bad.append("reflected_prescription_id")
@@ -148,7 +151,7 @@ def write_tx(db, op, body, *, actor, registry):
         db.execute(f"UPDATE pharmacy_inquiries SET {assignments},version=version+1 WHERE inquiry_id=?",
                    (*fields.values(), ident))
     after = _get(db, ident)
-    audit(db, actor, "pharmacy." + op, ident, before, after)
+    audit(db, actor, f"pharmacy.inquiry.{op.removeprefix('inquiry.')}", ident, before, after)
     return after
 
 
@@ -166,6 +169,20 @@ def attach_counts(db, patient, rows):
         row["inquiry_count"] = counts.get(row["prescription_id"], 0)
 
 
+def _entries(db, where, args, order, limit, offset=0):
+    """Inquiries as the list shows them: with the sender, the visit day, both prescriptions' state and whether the
+    dispensing content changed since the answer was reflected."""
+    rows = [dict(row) for row in db.execute(
+        "SELECT i.*, s.name AS sender, v.visit_date, t.voided_at AS target_voided_at, "
+        "r.voided_at AS reflected_voided_at,r.version AS current_version FROM pharmacy_inquiries i "
+        "LEFT JOIN pharmacy_prescriptions t ON t.prescription_id=i.prescription_id "
+        "LEFT JOIN pharmacy_prescriptions r ON r.prescription_id=i.reflected_prescription_id "
+        "LEFT JOIN staff s ON s.staff_id=i.sent_by LEFT JOIN visits v ON v.visit_id=i.visit_id "
+        f"WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?", (*args, limit, offset))]
+    dispensing.attach_content_changes(db, rows, "reflected_prescription_id", "reflected_version")
+    return rows
+
+
 def listing(db, patient, params, prescription=None):
     where, args = "i.patient_id=?", (patient,)
     if prescription is not None:
@@ -173,15 +190,25 @@ def listing(db, patient, params, prescription=None):
         args += (prescription, prescription)
 
     def fetch(limit, offset):
-        return [dict(row) for row in db.execute(
-            "SELECT i.*, s.name AS sender, v.visit_date, t.voided_at AS target_voided_at, "
-            "r.voided_at AS reflected_voided_at,r.version AS current_version FROM pharmacy_inquiries i "
-            "LEFT JOIN pharmacy_prescriptions t ON t.prescription_id=i.prescription_id "
-            "LEFT JOIN pharmacy_prescriptions r ON r.prescription_id=i.reflected_prescription_id "
-            "LEFT JOIN staff s ON s.staff_id=i.sent_by LEFT JOIN visits v ON v.visit_id=i.visit_id "
-            f"WHERE {where} ORDER BY i.inquiry_id DESC LIMIT ? OFFSET ?", (*args, limit, offset))]
+        return _entries(db, where, args, "i.inquiry_id DESC", limit, offset)
 
     return page(fetch, params, size=50)
+
+
+def communicated(db, patient, start, end, ids=()):
+    """The list entries of one patient's inquiries communicated between two local days (both inclusive), oldest
+    first, plus the ``ids`` asked for whenever they were sent; ``(entries, more)`` with at most TIMELINE_LIMIT
+    dated ones. A draft was never communicated and makes no mark; a withdrawn one keeps its sent day."""
+    ids = sorted(set(ids))
+    dated = _entries(db, "i.patient_id=? AND i.sent_at BETWEEN ? AND ?", (patient, start + "T00:00", end + "T23:59"),
+                     "i.sent_at,i.inquiry_id", TIMELINE_LIMIT + 1)
+    more = len(dated) > TIMELINE_LIMIT
+    found = {row["inquiry_id"]: row for row in dated[:TIMELINE_LIMIT]}
+    # Always one more query, so how many reads a timeline takes never depends on what was joined.
+    for row in _entries(db, "i.patient_id=? AND i.inquiry_id IN (SELECT value FROM json_each(?))",
+                        (patient, json.dumps(ids)), "i.inquiry_id", len(ids)):
+        found[row["inquiry_id"]] = row
+    return sorted(found.values(), key=lambda row: (row["sent_at"] or "", row["inquiry_id"])), more
 
 
 def timeline(db, patient, start, end):
