@@ -300,6 +300,7 @@ def test_an_approval_that_cannot_reverify_in_time_rejects_the_whole_bundle(legac
 
 
 @pytest.mark.parametrize('old_contract', [
+    'b7016e4bec836bbbf97e4fdbc4d11d0b681213eca229d1262da796111f992a34',  # gen 13 before the correction and deadline prompt
     '1d62913a45b7b5e37dbd299d8e9bfe751a456646935015275a10f9303a14225b',  # earlier gen 13 prompt
     '272d85b9a3fdc06ce05e1466526051a1000e1e59e2ba9b51821341562e1fc94b',  # v1.5.0
     '1319bc783559cfddf3d5d51e633ba8d00beef97cba7a02fcd9186a71793b530c',  # v1.3.3

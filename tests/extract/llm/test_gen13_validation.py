@@ -92,6 +92,8 @@ CHANGED_SYMPTOMS = [
 # Neighbours of those forms: both generations read them the same way.
 KEPT_SYMPTOMS = [
     ("occurring again today", "本日も食事中にむせることがあります。", "むせ", None, {}, STANDS),
+    ("occurring with a follow-up", "本日も食事中にむせることがありますが、食事量は変わりません。",
+     "むせ", None, {}, STANDS),
     ("interview naming the patient", "母と面談したところ、本人に咳が出ています。", "咳", None, {}, STANDS),
     ("after the treatment history", "春先は薬を使った経過がありますが、咳が続いています。", "咳", None, {}, STANDS),
     *[("denied finding: " + term, term + "。", term, None, {"negated": True}, {**STANDS, "negated": True})
@@ -176,7 +178,8 @@ KEPT_MEDS = [
     *[("recipient or ongoing use: " + text, text, "合成薬A", None, {}, IN_USE) for text in (
         "看護師Aが本人に合成薬Aを投与しました。", "看護師が本人に合成薬Aを投与しました。",
         "妻が本人に合成薬Aを投与しました。", "合成薬Aを朝食後に内服しています。吸入は使用していません。",
-        "数年前に合成薬Aを開始して現在も内服しています。", "数年前に合成薬Aを開始して、現在も内服しています。")],
+        "数年前に合成薬Aを開始して現在も内服しています。", "数年前に合成薬Aを開始して、現在も内服しています。",
+        "数年前に合成薬Aを開始して現在も毎朝内服しています。", "数年前に合成薬Aを開始して現在も朝夕に飲んでいます。")],
     *[("ongoing: " + text, text, "合成薬A", None, {}, IN_USE) for text in (
         "合成薬Aは中止していません。", "合成薬Aは中止されていません。", "合成薬Aは中止後に再開し内服中。",
         "合成薬Aは拒否なく内服されています。", "合成薬Aはアレルギーなく内服しています。",
@@ -547,6 +550,93 @@ def test_a_denial_must_belong_to_the_same_medication(following, denied):
     assert ("negated" not in item) is denied
     assert bool(item.get("unverified")) is denied
     assert result.get("_evidence_dropped", 0) == int(denied)
+
+
+@pytest.mark.parametrize(("prefix", "when", "confirmed"), [
+    ("明日、", "明日", True), ("明日の午前中、", "明日の午前中", True),
+    ("看護師へ、明日、", "明日", True), ("明日、念のため、", "明日", True),
+    ("２０２６年１２月２５日、", "2026年12月25日", True),
+    ("本日10時までに、", "本日10時までに", True),
+    ("明日、", None, False), ("明日、", "今日", False), ("明日の午前中、", "明日", False),
+    ("2月31日、", "2月31日", False), ("解熱せず、", "解熱せず", False),
+    ("血圧が160を超え、", "血圧が160を超え", False),
+    ("明日、血圧が160を超え、", "明日", False),
+    ("明日、血圧が160を超え、", "明日、血圧が160を超え", False),
+])
+def test_request_condition_excludes_only_a_separately_grounded_schedule(prefix, when, confirmed):
+    import extract_quality
+
+    tail = "発熱したら医師に連絡してください。"
+    body = prefix + tail
+    for evidence in (body, tail):
+        raw = dict(kind="request", action="医師に連絡", condition="発熱したら", evidence=evidence, due_text=when)
+        drops = {}
+        result = extract_validation.validate({"requests": [raw]}, body, drops)
+        item, = result["requests"]
+        assert (not item.get("unverified")) is (confirmed and evidence == body)
+        if confirmed and evidence == body:
+            assert item["condition"] == "発熱したら" and item["due_text"] == when
+        assert not extract_quality.repair_drops(drops)
+        assert extract_validation.validate(copy.deepcopy(result), body) == result
+
+
+@pytest.mark.parametrize("first", ["合成薬A朝食後", "合成薬Aを内服しています", "合成薬Aを朝夕に飲んでいます"])
+@pytest.mark.parametrize(("following", "denied"), [
+    ("同薬は服用できていません。", True), ("同剤は、使用していません。", True),
+    ("同薬を服用していません。", True), ("合成薬Aは、現在は服用できていません。", True),
+    ("合成薬Aは服用できていません。", True), ("合成薬Ａは服用できていません。", True),
+    ("現在は、服用していないのは合成薬Aです。", True),
+    ("同薬は、服用できていませんか？", False), ("同薬は服用できていない場合に連絡してください。", False),
+    ("同薬は、服用していないのは別の入居者です。", False),
+    ("同薬は妻が服用していません。", False), ("合成薬ABは服用できていません。", False),
+    ("合成薬Bは服用できていません。", False), ("合成薬Bは毎朝内服。同薬は服用できていません。", False),
+    ("別の報告です。同薬は服用できていません。", False),
+])
+def test_a_denial_can_correct_a_short_quote_but_only_for_an_explicit_same_drug(first, following, denied):
+    import extract_quality
+    from medication_queries import med_is_patient_current
+
+    body = first + "。" + following
+    for quote in (first, first + "。"):
+        drops = {}
+        raw = dict(IN_USE, name="合成薬A", evidence=quote)
+        result = extract_validation.validate({"meds": [raw]}, body, drops)
+        item, = result["meds"]
+        assert med_is_patient_current(item) is not denied
+        assert item["evidence"] == quote
+        assert not extract_quality.repair_drops(drops)
+        assert extract_validation.validate(copy.deepcopy(result), body)["meds"] == [item]
+
+
+@pytest.mark.parametrize(("continuation", "in_use"), [
+    ("同薬は昨日は服用できていませんでした。", True),
+    ("同薬は昨日から服用できていません。", False),
+    ("同薬は内服していませんでしたが、今日は飲んでいます。", True),
+    ("同薬は内服していないと思っていましたが、現在は毎朝内服中です。", True),
+    ("同薬は内服していませんでしたが、今日は妻が飲んでいます。", False),
+    ("同薬は内服していませんでしたが、今日は合成薬Bを飲んでいます。", False),
+    ("同薬は飲んでいませんよね？", True),
+    ("同薬は飲んでいません。どうすればよいですか？", False),
+])
+def test_a_denial_has_its_own_time_and_subject(continuation, in_use):
+    from medication_queries import med_is_patient_current
+
+    first = "合成薬Aを本日内服しています"
+    body = first + "。" + continuation
+    for quote in (first, body):
+        raw = dict(IN_USE, name="合成薬A", evidence=quote)
+        item, = extract_validation.validate({"meds": [raw]}, body)["meds"]
+        assert med_is_patient_current(item) is in_use
+
+
+@pytest.mark.parametrize("owner", ["合成薬Bを", "妻が"])
+def test_a_medication_belongs_to_its_own_continuation_after_a_past_start(owner):
+    from medication_queries import med_is_patient_current
+
+    body = "数年前に合成薬Aを開始して現在も" + owner + "毎朝内服しています。"
+    raw = dict(IN_USE, name="合成薬A", evidence=body)
+    item, = extract_validation.validate({"meds": [raw]}, body)["meds"]
+    assert not med_is_patient_current(item)
 
 
 @pytest.mark.parametrize("first", ["合成薬Aを朝食後に内服しています。", "合成薬Aを内服しています。"])

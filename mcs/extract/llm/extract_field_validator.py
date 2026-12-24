@@ -548,10 +548,16 @@ class Validator(EvidenceChecks):
                         item["from"] = sender
                     else:
                         item["unverified"] = True
+                due_text = _clean_text(r.get("due_text"), 60)
+                if due_text and locate_quote_span(quote, due_text, dashes=True) is not None:
+                    item["due_text"] = due_text
+                elif due_text:
+                    item["unverified"] = True
                 cond = r.get("condition")
                 cond = _clean_text(cond if self.published_v12 else join_condition_lines(cond), 60)
                 condition, covered = grounded_request_condition(
-                    self.body, assertion, item["evidence"], cond, published_v12=self.published_v12)
+                    self.body, assertion, item["evidence"], cond, due_text=item.get("due_text"),
+                    published_v12=self.published_v12)
                 phase = (clinical_scope.source_axes(self.body, assertion[1], assertion[2])[1] if self.published_v12
                          else self.request_period(assertion, question=kind == "question" and expressed))
                 if condition is not None:
@@ -562,11 +568,6 @@ class Validator(EvidenceChecks):
                 elif phase == "conditional":
                     item["unverified"] = True
                 if phase == "unknown" or not covered:
-                    item["unverified"] = True
-                due_text = _clean_text(r.get("due_text"), 60)
-                if due_text and locate_quote_span(quote, due_text, dashes=True) is not None:
-                    item["due_text"] = due_text
-                elif due_text:
                     item["unverified"] = True
                 due = _clean_text(r.get("due"), 10)
                 if due and _valid_date(due):

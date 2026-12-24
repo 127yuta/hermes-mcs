@@ -1,6 +1,7 @@
 """依頼項目が本文の依頼表現・宛先・取消しと対応しているかを判定する。"""
 import re
 
+import clinical_dates
 import clinical_scope
 import clinical_values
 from mcs_util import locate_quote_span
@@ -160,6 +161,10 @@ _NEW_FINDING = re.compile(
 _BRANCH = re.compile(
     _FINDING + r"(?:が)?(?:(?P<negative>なければ|ない場合|なしなら|なしの場合)|したら|なら|の場合|あれば|ある場合|出たら)")
 _COURTESY_INTRO = re.compile(r"念の(?:ため|為)[、,，]\s*$")
+_DAY = (r"(?:本日|今日|明日|明朝|明後日|翌日|次回|(?:今週|来週)(?:の?[月火水木金土日]曜日?)?"
+        r"|(?P<date>(?:\d{4}[-/年])?\d{1,2}[/月-]\d{1,2}日?))")
+_HOUR = r"(?:午前中?|午後|朝|昼|夕方|夜|正午|(?:午前|午後)?(?:[01]?\d|2[0-3])(?:時(?:[0-5]?\d分)?|:[0-5]\d))"
+_SCHEDULE = re.compile(rf"(?:{_DAY}(?:の?{_HOUR})?|{_HOUR})(?:中|まで(?:に)?|に)?")
 
 
 def follows_threshold(text, action):
@@ -218,7 +223,20 @@ def _condition_bounds(body, start, action_end):
     return left, first.start(), last.end()
 
 
-def grounded_request_condition(body, assertion, evidence, condition, *, published_v12=False):
+def _before_schedule(prefix, due_text):
+    """Remove only a time phrase actually retained in this request's evidence."""
+    if not due_text:
+        return prefix
+    span = locate_quote_span(prefix, due_text, dashes=True)
+    if not span or prefix[span[1]:].strip(" \t　、,，"):
+        return prefix
+    when = _SCHEDULE.fullmatch(clinical_values.fold_width(prefix[slice(*span)]))
+    if not when or (when["date"] and not clinical_dates.written_day(when["date"])):
+        return prefix
+    return prefix[:span[0]].rstrip()
+
+
+def grounded_request_condition(body, assertion, evidence, condition, *, due_text=None, published_v12=False):
     """Return the quoted condition and whether it covers the prerequisites of this action."""
     quote, start, action_end, right = assertion
     bounds = None if published_v12 else _condition_bounds(body, start, action_end)
@@ -248,6 +266,7 @@ def grounded_request_condition(body, assertion, evidence, condition, *, publishe
     prefix = clinical_scope.condition_prefix(body[left:begin], value)
     prefix = prefix.strip().removesuffix("もし").rstrip()
     prefix = _COURTESY_INTRO.sub("", prefix).rstrip()
+    prefix = _before_schedule(prefix, due_text)
     return value, not prefix or bool(_REQUEST_HEADER.fullmatch(prefix))
 
 

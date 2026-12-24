@@ -27,9 +27,9 @@ def test_next_prompt_builders_preserve_existing_cloud_cache_head_bytes():
     # Generation 13 shares the evidence rules across first-pass, batch and correction prompts.
     heads = (extract_llm._PROMPT_HEAD, extract_llm._BATCH_HEAD, extract_llm._REPAIR_HEAD)
     assert tuple(sha256(head.encode("utf-8")).hexdigest() for head in heads) == (
-        "4a583d781a691324c462ce8739b0e7b91603710f486ae873293d6e70f7ad3c6e",
-        "c437e131a6a8bec3cc99f34398fb27be3956b51574dc2a06fe0c5b7eeaf55203",
-        "d1c70e956a7f1f8c81208796b3bcfce01822dae13d9fdfef49db4cf7c59ab82d",
+        "58afe9998de7f49c3def9b5b8e31e3fbc795068e90df21affea5dd4759181b47",
+        "f9f910e1229c36c62a29dd6ac76e4e8f48cd974055bcf87c4713868b0d564d3d",
+        "da75ef0afc86a3f23d879c48b569a437e7518dea13405151052ba5e17ada27ac",
     )
 
 
@@ -44,6 +44,7 @@ def test_extraction_and_repair_require_the_same_evidence_as_the_schema():
     for head in (*heads, extract_llm_prompts._prompt_head([1])):
         assert head.count("/".join(fields) + "必須") == 1
         assert head.count("残薬や質問だけで服用中としない") == 1
+        assert head.count("同じ薬の訂正も引用。") == 1
         assert "residual_quantity" in head
         assert head.count("conditionとevidenceに測定の前提と数値条件を含める") == 1
         assert head.count("summary・pointsは抽出項目の根拠に合わせ、対象者・時期・否定・条件を保つ") == 1

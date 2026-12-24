@@ -120,7 +120,7 @@ REVIEWED = {
     # Request and period validation share the same numeric threshold grammar.
     # A question or condition about taking a medicine is not a correction to an earlier report.
     # Only a report of use can stand on its own before a question, not an inventory count.
-    'clinical_scope': '3a47a729d99b5e604f23bbc1c6c5bb713d81b67b0039e5753ac3ae32e1e0f732',
+    'clinical_scope': '74f32862451104e0db0ace8e27144d280b717641bd24593aba87b64df852f00c',
     'clinical_urgency': 'c59e4e462b761bd8e28deff1ebab62a0a52ba69fba1f9a00c5a4ba67b6f38096',
     # Generation 13: the person of a page item can leave out a provider assignment or signature field.
     'clinical_values': '1dcae39a622ae76f2ddcb6225301247340114b6e9e5c15d136acc601870d697a',
@@ -140,7 +140,7 @@ REVIEWED = {
     # A quoted medication denial is checked against the original predicate ending and owner.
     # A continued condition can span the quoted measurement and contact clauses.
     # Use the same denial check after a simple statement, a dose or a schedule.
-    'extract_field_validator': '0457613df3e4a54b416c831a3131a5aeb6f7efe8e6207e3fcb82357c59524ac5',
+    'extract_field_validator': 'f1caa09071e3e729074631c63ca83e47619671387c05c85f5171d800327500d3',
     # Engine and extract_quality count validation issues even without repair. Stored results and holds agree.
     # Only the order of fully cached local OCR repairs changes. Original order still determines
     # the merged result. Completed pages, paid responses and the held-post path stay current.
@@ -152,7 +152,7 @@ REVIEWED = {
     # Initial and correction prompts require the measurement trigger and separate stock from use.
     # Ask for the whole condition in a request's quote. If only descriptive attributes are lost,
     # a stored result keeps its hint coverage.
-    'extract_llm_prompts': 'f71aacea6412cfa414d3e6d4a096283a590c2ee5d40f31f410c8dab4faea83fb',
+    'extract_llm_prompts': '52140a6d24f6b4d8c2963b4f8b1cafd36f0041c01afce85410bf0e9c07b8b9ba',
     # Generation 13: a medicine name is also placed where a note writes its usage or action right after it.
     # A count of remaining stock or a wish does not establish current use.
     'extract_med_grounding': '7732c46c993f5ad1dfa65a6e0b1dfb978f0186438d18a82325f3375865ff729a',
@@ -166,7 +166,7 @@ REVIEWED = {
     # 体温が may precede 38.5℃以上なら, even outside the quote. Truncated numbers stay unverified.
     # A result-dependent request requires the earlier condition and the complete threshold.
     # The closing words of a request (お願いします) are no plan of the writer.
-    'extract_request_grounding': 'b7abd487aa62ddfa8f940929887075ead89590ccef502674190c7fd49042dd28',
+    'extract_request_grounding': '8533f94980db19fe150c04582d9883088afa5b8a25b7128c65074837af906dbb',
     'extract_rx_actions': '4480f27bfe02f745fa87e2fdf1f99417202233da83ec2ce37e8fa261c33f9196',
     # Generation 13: status, subject and negated are required for medicines, status and subject for symptoms.
     'extract_schema': 'a6d03fb03b769a394ec5ca48bbd804522b756e1c2da52b110ae692a6bdfb4efb',
@@ -181,7 +181,7 @@ REVIEWED = {
     'patient_context': '3064cc8f7279bb6f62a8196fe106aaeebbd28f338a1a69e3f238f6f01aa2ac69',
     # Generation 13: display may check a frozen reference against its retained generation 12.
     # The frame and the versions eligible for new work are unchanged.
-    'patient_state_context': 'c0139c49fb6a99997d68f60165e7d432ff74b63ce74314f6895be36b9a2fef5f',
+    'patient_state_context': 'fac3ff9bfaf7a1b40ef5acce4dcfe878793e6bc78749d78d1da989d69aaf6dda',
     'rules_message': 'c8e59533738aff8c53c2fa7df90d58e7809dfe8d53c061f706c3e9a595e1f600',
     'semantic_facts': '476d9f760cce58459285dfb636b4685171dfc660ac11039b69cd415dc2871160',
     'semantic_quantities': '3c0c5ad5979619e1290342ebbffd2c601cbbd70cd85e57eabcca3b6e71042110',

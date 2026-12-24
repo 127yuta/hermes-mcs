@@ -230,14 +230,16 @@ _AXIS13_USE_DENIED = re.compile(
     r"|使(?:わず|わな[いく]|いません|って(?:い|お[りら])?(?:な[いく]|ません|ず)|えて(?:い|お[りら])?(?:な[いく]|ません|ず)|えず|えな[いく])"
     r"|(?:貼|塗)(?:らず|らな[いく]|りません|って(?:い|お[りら])?(?:な[いく]|ません|ず))")
 MEDICATION_REFERENCE = re.compile(r"同薬|同剤|当該薬|この薬|その薬")
+_REPEATED_DRUG = re.compile(r"([^。！？!?;；\n、，,]{1,60}?)(?:は|も|を|が)[ \t　]*[、,，]?[ \t　]*")
 _AXIS13_CONTINUATION_LEAD = re.compile(
     rf"[ \t　]*(?:(?<!\n)\r?\n[ \t　]*)?(?:(?:(?P<drug>{MEDICATION_REFERENCE.pattern})|(?P<patient>{_SELF_PERSON})"
-    r"|(?P<now>現在|本日|今日|今朝|今)|昨日|まだ|全く)(?:から|より|は|も)?[ \t　]*(?:[、,，][ \t　]*)?)*")
+    r"|(?P<now>現在|本日|今日|今朝|今|昨日(?:から|より))|(?P<past>昨日)|まだ|全く)"
+    r"(?:から|より|は|も|を|が)?[ \t　]*(?:[、,，][ \t　]*)?)*")
 # Only a question or condition attached to this predicate can make it
 # hypothetical. ませんから is causal; a later question may ask about next steps.
 _AXIS13_DENIAL_NONREPORT = re.compile(
     r"[ \t　]*+(?:(?:の|ん)(?:では|じゃ)|(?:こと|わけ|訳)はない|"
-    r"(?:とのこと|そう|よう|状態|の|ん)?(?:(?:です|でした|でしょう|だった|だ)?[ \t　]*(?:[？?]|か(?!ら))"
+    r"(?:とのこと|そう|よう|状態|の|ん)?(?:(?:です|でした|でしょう|だった|だ)?[ \t　]*(?:(?:よね|ね)?[？?]|か(?!ら))"
     rf"|{CONDITION_TIME}|{CONDITION_LINK}|際|であれば|でしたら|だったら))")
 # A denial may name its subject after the predicate (服用していないのは合成薬Bです).
 # Check this even when the other medicine was omitted from the model's answer.
@@ -287,8 +289,31 @@ def denial_bound(body, target_start, target_end):
             or _AXIS13_BOUND_DENIAL.match(body, target_end) is not None)
 
 
+def _same_drug(target, name):
+    return bool(MEDICATION_REFERENCE.fullmatch(target)
+                or locate_quote_span(target, name, dashes=True) == (0, len(target)))
+
+
+def _denial_after(body, pos, name, subject):
+    """A continuation may restate the medicine between its owner and time."""
+    for named in (False, True):
+        lead = _AXIS13_CONTINUATION_LEAD.match(body, pos)
+        if not lead or lead["past"] or (lead["patient"] and subject != "patient"):
+            break
+        denial = _AXIS13_USE_DENIED.match(body, lead.end())
+        if denial:
+            return denial, named or bool(lead["drug"]), bool(lead["now"] or lead["patient"])
+        if named:
+            break
+        repeated = _REPEATED_DRUG.match(body, lead.end())
+        if not repeated or not _same_drug(repeated[1], name):
+            break
+        pos = repeated.end()
+    return None
+
+
 def use_denied(body, start, end, *, name, subject, affirmed):
-    """Check quoted denials of use without losing an unquoted question or condition ending."""
+    """Check this drug's denial, including an explicit correction next to a shortened quote."""
     # Attribute evidence may span several sentences. Only an immediate continuation
     # without another subject can supply a denial after the first clause.
     stop = _CLAUSE_PUNCTUATION.search(body, start, end)
@@ -296,33 +321,35 @@ def use_denied(body, start, end, *, name, subject, affirmed):
             or _AXIS13_USE_DENIED.search(body, start, stop.start() if stop else end)):
         return True
     if stop is None:
-        return False
+        # A short quote can end just before the punctuation. Do not skip
+        # intervening words: they may name a different drug or person.
+        stop = _CLAUSE_PUNCTUATION.match(body, end)
+        if stop is None:
+            return False
     if affirmed and stop[0] in "、，,":
         # A count after a report of use still belongs to this medicine.
         after = _CLAUSE_PUNCTUATION.search(body, stop.end(), end)
         if after and medication_stock_only(body[stop.end():after.start()]):
             stop = after
-    lead = _AXIS13_CONTINUATION_LEAD.match(body, stop.end(), end)
-    if not lead or (lead["patient"] and subject != "patient"):
+    following = _denial_after(body, stop.end(), name, subject)
+    if not following:
         return False
-    denial = _AXIS13_USE_DENIED.match(body, lead.end(), end)
-    if not denial:
-        return False
-    # The denial itself must be quoted. Read its ending in the original
-    # sentence so dropping か？ or 場合 from the quote never turns it into fact.
+    denial, same_drug, correction = following
+    # Read the ending on the original. Outside the evidence only an explicit
+    # same-drug correction can withhold a claim, never add a fact or a dose.
     focus = _AXIS13_DENIAL_FOCUS.match(body, denial.end())
-    if _AXIS13_DENIAL_NONREPORT.match(body, focus.end() if focus else denial.end()):
-        # A question is neither a correction nor evidence of use. The
-        # preceding clause must report use of this medicine on its own.
-        return not affirmed and not _reported_medication_use(body[start:stop.start()])
+    if (_AXIS13_DENIAL_NONREPORT.match(body, focus.end() if focus else denial.end())
+            or _PAST_DENIAL_NOW_TAKEN.match(body, denial.end())):
+        # Neither a question nor an explicitly superseded past denial
+        # disproves a separately supported current-use report.
+        return denial.end() <= end and not affirmed and not _reported_medication_use(body[start:stop.start()])
     if focus:
         target = focus["focus"]
         if re.fullmatch(_SELF_PERSON, target):
-            return subject == "patient"
-        return bool(MEDICATION_REFERENCE.fullmatch(target)
-                    or locate_quote_span(target, name, dashes=True) == (0, len(target)))
+            return subject == "patient" and (same_drug or denial.end() <= end)
+        return _same_drug(target, name)
     # A direct affirmative requires an explicit current correction or a reference.
-    return not affirmed or bool(lead["now"] or lead["drug"] or lead["patient"])
+    return same_drug or (denial.end() <= end and (not affirmed or correction))
 
 
 def risk_target(body, target_end, *, before=""):
@@ -333,7 +360,7 @@ def risk_target(body, target_end, *, before=""):
         return False
     # A complete report of recurrence today differs from a precaution (…ので注意).
     return not (risk["occasional"] and _AXIS13_REPEATED_NOW.search(before)
-                and re.match(r"[ \t　]*(?:[。．！!;；\n]|$)", tail[risk.end():]))
+                and re.match(r"[ \t　]*(?:[。．！!;；\n]|(?:が|けれども?)[、,，]|$)", tail[risk.end():]))
 
 
 def _axis13_owner(body, start, end, medication):
@@ -847,8 +874,14 @@ def source_resolution(body, start, end, *, target_end=None):
 MEDICATION_SCHEDULE = (r"分[1-4]|[0-9]+日[0-9]+(?:回|錠|枚|包|個|本)|[0-9]+回|(?:朝|昼|夕|毎)?食(?:前|後|間)|毎(?:食|朝|晩|夕|日)|[朝昼夕晩夜]|眠前|就寝前?|寝る前|起床時?"
                        r"|隔日|連日|週[0-9]回?|[0-9]+日分|頓用|頓服|屯用|定期|臨時")
 _CURRENT_MED_USE = r"(?:服用|内服|使用|投与)(?:しています|している|中(?:です)?)"
+_MEDICATION_TIMES = r"朝・?昼(?:・?[夕晩夜])?|[朝昼]・?[夕晩夜]"
+_USE_SCHEDULE = rf"(?:(?:{_MEDICATION_TIMES}|{MEDICATION_SCHEDULE})(?:に|の)?)?"
+_USE_REPORT = rf"(?:{_CURRENT_MED_USE}|(?:服用|内服|使用|投与)を?継続して(?:います|いる)|(?:飲んで|飲めて|使って)(?:います|いる))"
+_ONGOING_USE = rf"[ \t　]*{_USE_SCHEDULE}[ \t　]*{_USE_REPORT}[ \t　]*(?=[。．！!;；\n]|$)"
 _AXIS13_CONTINUED = re.compile(
-    rf"(?:を|は|も)?(?:開始|再開|導入)し(?:て)?[、,，]?[ \t　]*(?:現在|今|今日|本日)も{_CURRENT_MED_USE}[ \t　]*(?=[。．！!;；\n]|$)")
+    rf"(?:を|は|も)?(?:開始|再開|導入)し(?:て)?[、,，]?[ \t　]*(?:現在|今|今日|本日)も{_ONGOING_USE}")
+_PAST_DENIAL_NOW_TAKEN = re.compile(
+    rf"(?:でした|と思っていました)(?:が|けれども?)[、,，]?[ \t　]*(?:本日|今日|今朝|現在)(?:から|より|は|も)?{_ONGOING_USE}")
 _MEDICATION_STOCK = re.compile(
     r"(?:の|は|が|を|も)?(?:(?:残薬|残数|残量|残り|在庫|ストック)(?:は|が|も|を|[:：])?"
     r"(?:\d+(?:錠|包|枚|個|本|カプセル|日分))?(?:です|あり|あります|残っています|確認しました)?"
@@ -865,11 +898,9 @@ def _reported_medication_use(tail):
     from extract_schema import RX_DOSE_ONE
 
     # A list of dosing times belongs to this predicate, not to a new medicine.
-    times = r"朝・?昼(?:・?[夕晩夜])?|[朝昼]・?[夕晩夜]"
-    schedule = rf"(?:(?:{times}|{MEDICATION_SCHEDULE})(?:に|の)?)?"
     return re.fullmatch(
-        rf"(?:の残薬を|を|は|も|の)?{schedule}(?:{RX_DOSE_ONE}(?:ずつ|を)?{schedule})?"
-        rf"(?:{_CURRENT_MED_USE}|(?:服用|内服|使用|投与)を?継続して(?:います|いる)|(?:飲んで|飲めて|使って)(?:います|いる))",
+        rf"(?:の残薬を|を|は|も|の)?(?:(?:本日|今日|現在|今朝)(?:も|は)?)?{_USE_SCHEDULE}"
+        rf"(?:{RX_DOSE_ONE}(?:ずつ|を)?{_USE_SCHEDULE})?{_USE_REPORT}",
         "".join(tail.split())) is not None
 
 

@@ -33,7 +33,7 @@ EDITED_SOURCES = ('inference_version', 'patient_state_context')
 # digest of the extraction_context.py v1.3.3 and v1.3.4 shipped, and the context contract both wrote.
 ERA_INFERENCE_SOURCE = '11642404f30a83d2162a9e1f8203b4f1442aa8b09558e8e54ebe308970fc1068'
 ERA_CONTEXT_SOURCE = '36f3dc62d290bcc91ae767a56188403a6900ee4e15afb208fec253d495d9cf8a'
-CURRENT_CONTEXT_CONTRACT = 'b7016e4bec836bbbf97e4fdbc4d11d0b681213eca229d1262da796111f992a34'
+CURRENT_CONTEXT_CONTRACT = '657d5ba102fa9a5d32093dfb687519631dcfd011138fd87f26b21f3c2104974a'
 
 
 def _rows(ledger, kinds=PAID_KINDS):

@@ -143,7 +143,8 @@ WRITTEN_CONTRACTS = {
     # The deployed 710b1356 build (PRE_FIX_SOURCE under the v1.1.x constants).
     '710b1356': '6afdee22b5b80a2aa7ef3a3ba5b510614db663d828743e5106bf29fe3878cd55',
     'early gen 13': '1d62913a45b7b5e37dbd299d8e9bfe751a456646935015275a10f9303a14225b',
-    'this tree': 'b7016e4bec836bbbf97e4fdbc4d11d0b681213eca229d1262da796111f992a34',
+    'gen 13 before correction and deadline wording': 'b7016e4bec836bbbf97e4fdbc4d11d0b681213eca229d1262da796111f992a34',
+    'this tree': '657d5ba102fa9a5d32093dfb687519631dcfd011138fd87f26b21f3c2104974a',
 }
 
 
