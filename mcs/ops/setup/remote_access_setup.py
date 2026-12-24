@@ -485,6 +485,8 @@ def command(args, *, services) -> int:
     if cli is None:
         print("Tailscaleが見つかりません。導入後にもう一度実行してください。")
         print("  ./install.sh --with-tailscale  または  https://tailscale.com/download")
+        print("  導入時に --no-llm や --no-services などを付けた場合は、install.sh にも同じ指定を付けてください。"
+              "付けないと、省いた項目も導入されます。")
         return 1
     host, problem = this_mac(cli)
     if problem:
