@@ -10,7 +10,14 @@ import time
 import pytest
 
 import notify_spool
-from notify_testkit import CFG, led as led  # noqa: F401  (fixture)
+from notify_testkit import (
+    CFG,
+    _dispatch,
+    _intent,
+    _latest_render,
+    _seed_thread,
+    led as led,  # noqa: F401  (fixture)
+)
 
 
 def _last_run(led):
@@ -75,3 +82,104 @@ def test_timestamp_outside_cadence_window_executes_again(led, offset):
             (time.time() + offset * (notify_spool.RECOVER_INTERVAL_S + 1),))
     fixed = notify_spool.recover(led, CFG, {})
     assert "deferred" not in fixed
+
+
+def test_noop_recover_skips_write_transaction_and_spec_json_read(led):
+    _seed_thread(led)
+    _dispatch(led, _intent(led))
+    notify_spool.recover(led, CFG, {})
+    with led.db:
+        led.db.execute(
+            "UPDATE notify_recovery_state SET last_run_at=? WHERE singleton=1",
+            (time.time() - notify_spool.RECOVER_INTERVAL_S - 1,))
+
+    sqls = []
+    led.db.set_trace_callback(sqls.append)
+    before_changes = led.db.total_changes
+    try:
+        fixed = notify_spool.recover(led, CFG, {})
+    finally:
+        led.db.set_trace_callback(None)
+
+    assert "deferred" not in fixed
+    assert fixed["republished"] == 0
+    assert not any("BEGIN IMMEDIATE" in s.upper() for s in sqls)
+    assert not any("UPDATE notification_renders" in s for s in sqls)
+    assert not any("spec_json" in s for s in sqls)
+    assert led.db.total_changes - before_changes == 1
+
+
+def test_recover_republishes_missing_file_and_repairs_unpublished_flag(led):
+    renders = []
+    for i in (1, 2, 3):
+        root = i * 100
+        _seed_thread(led, pid=i, root=root, mids=(root, root + 1))
+        _dispatch(led, _intent(led, pid=i, payload={"message_ids": [root, root + 1]}))
+        row = led.db.execute(
+            "SELECT r.* FROM notification_renders r "
+            "JOIN notification_cards c ON c.card_id=r.card_id "
+            "WHERE c.project_id=? ORDER BY r.render_rev DESC LIMIT 1",
+            (i,)).fetchone()
+        assert row is not None
+        renders.append(row)
+
+    missing, unmarked, healthy = renders
+    render_dir = notify_spool.notify_dirs(notify_spool.data_root(led))["discord_render"]
+    missing_path = os.path.join(render_dir, missing["delivery_id"] + ".json")
+    os.unlink(missing_path)
+    with led.db:
+        led.db.execute(
+            "UPDATE notification_renders SET spec_published=0 WHERE delivery_id=?",
+            (unmarked["delivery_id"],))
+
+    sqls = []
+    led.db.set_trace_callback(sqls.append)
+    try:
+        fixed = notify_spool.recover(led, CFG, {})
+    finally:
+        led.db.set_trace_callback(None)
+
+    assert fixed["republished"] == 1
+    assert os.path.isfile(missing_path)
+    for r in (missing, unmarked, healthy):
+        row = led.db.execute(
+            "SELECT spec_published FROM notification_renders WHERE delivery_id=?",
+            (r["delivery_id"],)).fetchone()
+        assert row["spec_published"] == 1
+    spec_reads = [s for s in sqls if "SELECT spec_json" in s]
+    assert len(spec_reads) == 1
+    assert "WHERE delivery_id=" in spec_reads[0] and "AND state=" in spec_reads[0]
+    render_updates = [s for s in sqls if s.lstrip().startswith("UPDATE notification_renders")]
+    assert len(render_updates) == 2
+
+
+def test_recover_skips_republish_when_row_state_changes_before_spec_json_read(led, monkeypatch):
+    _seed_thread(led)
+    _dispatch(led, _intent(led))
+    render = _latest_render(led)
+    render_dir = notify_spool.notify_dirs(notify_spool.data_root(led))["discord_render"]
+    missing_path = os.path.join(render_dir, render["delivery_id"] + ".json")
+    os.unlink(missing_path)
+
+    real_isfile = os.path.isfile
+
+    def fake_isfile(path):
+        if path == missing_path:
+            with led.db:
+                led.db.execute(
+                    "UPDATE notification_renders SET state='cancelled' WHERE delivery_id=?",
+                    (render["delivery_id"],))
+            return False
+        return real_isfile(path)
+
+    monkeypatch.setattr(os.path, "isfile", fake_isfile)
+    sqls = []
+    led.db.set_trace_callback(sqls.append)
+    try:
+        fixed = notify_spool.recover(led, CFG, {})
+    finally:
+        led.db.set_trace_callback(None)
+
+    assert fixed["republished"] == 0
+    assert not os.path.exists(missing_path)
+    assert not any("BEGIN IMMEDIATE" in s.upper() for s in sqls)
