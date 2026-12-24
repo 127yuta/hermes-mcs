@@ -108,7 +108,7 @@
   常駐モードで事業所の設定を有効にすると、スマホでも「お薬手帳・処方箋のQR」を使えます。お薬手帳の読み取りには事業所の医療機関等コードも必要です。読み取った内容が入力欄に入るので、患者や薬品、用法・用量を原本と照合してから登録します。初期設定では無効です。
 
 - **調剤ボードで、次の作業と配達予定日を確認する**
-  処方ごとに進み具合を記録し、工程や配達予定日で絞り込めます。監査や訪問の実施、報告の確定にログインが必要な場合は、入力前に画面で案内します。更新前の処方で作業を始めるときは、処方歴の「内容」から「調剤を始める」を押します。
+  処方ごとに進み具合を記録し、工程や配達予定日で絞り込めます。服用期間の確定や監査、訪問の実施、報告書の確定にログインが必要な場合は、入力前に案内します。閲覧専用でも、処方の注意事項や保存した記録を確認できます。更新前の処方で作業を始めるときは、処方歴の「内容」から「調剤を始める」を押します。
 
 - **訪問予定から、準備や現地での記録を始める**
   患者ごとの訪問予定や訪問履歴で「訪問を始める」を押すと、申し送りを確認して、出発や到着、処方箋の受け取りを記録できます。残薬がなかった場合と、まだ確かめていない場合を区別して残せます。
@@ -3261,5 +3261,22 @@
 - 調剤の入力や一包化を担当した人が同じ指図の監査を完了できない場合は、理由を確認項目の前に表示します。
 - 下書きが許可されていない起動方法では、現地で訪問記録を開く際に編集用の選択肢を取得しません。
 - 根拠: mcs/views/local_chat/pharmacy_dispensing.js、mcs/views/local_chat/record_forms.js、mcs/views/local_chat/pharmacy_records.js、mcs/views/local_chat/pharmacy_reports.js、mcs/views/local_chat/visit_run.js
+
+#### 文書の編集や確定に必要な権限を操作前に案内
+
+- 下書きの編集・作り直し・取り下げと、確定・訂正の開始・中止を、それぞれの保存条件に合わせました。
+- 閲覧のみの場合は、文書の印刷、計画書の発行、提供記録の追加や打ち消しのボタンを表示しません。確定版の本文は開いたときに読み込みます。
+- 根拠: mcs/views/local_chat/document_editor.js、mcs/views/local_chat/document_delivery.js、mcs/views/local_chat/patient_documents.js、mcs/views/local_chat/pharmacy_documents.js
+
+#### 閲覧専用のケアボードで保存できない操作を非表示に
+
+- 閲覧専用の接続と、通常起動で閲覧だけを許す事業所の設定を共通の処理で確認します。
+- 根拠: mcs/views/local_chat/record_forms.js、mcs/views/local_chat/pharmacy_chart_copy.js、mcs/views/local_chat/pharmacy_reports.js、mcs/views/local_chat/visit_run.js
+
+#### 服用期間の確定と管理指導計画の編集に必要な権限を入力前に案内
+
+- 通常起動で処方を登録できる場合も、服用期間の確定はログインした薬剤師が行います。
+- 閲覧専用のときは、保存済みの処方や訪問候補、計画の内容や確定履歴を引き続き確認できます。
+- 根拠: mcs/views/local_chat/pharmacy_editor.js、mcs/views/local_chat/pharmacy_history.js、mcs/views/local_chat/pharmacy_plans.js、mcs/views/local_chat/pharmacy.js
 
 </details>
