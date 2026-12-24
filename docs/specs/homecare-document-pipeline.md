@@ -14,7 +14,7 @@
 - 人が保存した下書きは期限を持たず、訪問をまたいで残る（薬局の報告と記録の今の前提と同じ）。
 - 推論の候補は保存しない。候補は生成の応答で返すだけで、人が採って保存した値だけが下書きに残る（`homecare-local-inference.md` の「形2」）。
 - 監査（`document.create`・`document.save`・`document.generate`）には、文書の用途（ID・期間・関係）と項目の名前だけを残す。項目の値は残さない。
-- 確定版・出力・提供の記録は B04 が足す。
+- 確定版・出力・提供の記録は B04 が持つ（`homecare-document-lifecycle.md`）。
 
 ### 薬局の既存の報告との関係
 
@@ -28,7 +28,7 @@
 - 訪問も期間もない文書は用途ごとに下書きを1件に限る。確定した文書があっても、次の下書きを新しく開ける。
 - 取り下げた下書きはどちらの数にも入らない。
 
-状態は `draft`（下書き）・`confirmed`（確定）・`correcting`（確定版を残したまま訂正の下書きがある）・`discarded`（取り下げ）の4つで、遷移は `homecare_states.DOCUMENT` が持つ。B02 が作るのは `draft` だけで、ほかの状態へ進める操作は B04 が足す。
+状態は `draft`（下書き）・`confirmed`（確定）・`correcting`（確定版を残したまま訂正の下書きがある）・`discarded`（取り下げ）の4つで、遷移は `homecare_states.DOCUMENT` が持つ。B02 が作るのは `draft` だけで、ほかの状態へ進める操作は B04 が持つ（`homecare-document-lifecycle.md`）。
 
 ## 項目ごとの生成方式
 
@@ -51,7 +51,7 @@
 - 文書が持てる項目はその関係の組に挙げた項目だけになる。組にない項目は作り手に求めず、生成の結果にあれば拒み、人の保存でも拒む（`item_not_allowed`）。
 - 項目を足して組に挙げ忘れたときは、その項目はどの相手にも出ない。
 
-確定の前と出力の前の検証は、B04 が同じ組で行う。
+確定の前と出力の前の検証は、B04 が同じ組で行う（`homecare-document-lifecycle.md`）。
 
 ## 職種の宣言
 
@@ -147,6 +147,6 @@
 
 ## 非目標
 
-- 確定・訂正・出力・提供（B04）、候補の検査の規則（B03、`homecare-document-checks.md`）、API の経路と画面（C 系列）。
+- 確定・訂正・出力・提供（B04、`homecare-document-lifecycle.md`）、候補の検査の規則（B03、`homecare-document-checks.md`）、API の経路と画面（C 系列）。
 - 推論の入口（`homecare-local-inference.md` の「入口と枠」）。`candidates` は職種が推論を呼ぶ場所を決めるだけで、渡す項目の宣言・枠・回数の上限・使ったモデルの記録は入口の側が持つ。
 - 施設・患者本人を提供先にする文書。提供先は関係事業所に限る。
