@@ -48,6 +48,9 @@ class ReleaseNotesTest(unittest.TestCase):
             (base + "refs/tags/v1.1.1/docs/example.png").replace("github.com", "user@github.com"),
             (base + "refs/tags/v1.1.1/docs/example.png").replace("github.com", "github.com:443"),
             (base + "refs/tags/v1.1.1/docs/example.png").replace("/127yuta", "/%3127yuta"),
+            "https://raw.githubusercontent.com/yusuketakuma/hermes-mcs/v1.1.1/docs/example.png",
+            (base + "refs/tags/v1.1.1/docs/example.png").replace("/127yuta", "/yusuketakuma"),
+            asset.replace("/127yuta", "/yusuketakuma"),
             asset + "?token=synthetic", asset + "#part", asset.replace("/v1.1.1/", "/main/"),
             asset.replace("/example.png", "/../example.png"),
         ):

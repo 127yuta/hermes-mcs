@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import shutil
 import stat
@@ -123,7 +124,8 @@ def _origin(path):
     under the current name of the GitHub account, which was renamed on 2026-12-24."""
     url = _git(path, "remote", "get-url", "origin", check=False).rstrip("/")
     url = url[:-4] if url.endswith(".git") else url
-    return url.replace("https://github.com/yusuketakuma/", "https://github.com/127yuta/")
+    return re.sub(r"^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)yusuketakuma/",
+                  r"\g<1>127yuta/", url)
 
 
 def _same_project(source, dest):

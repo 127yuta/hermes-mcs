@@ -35,6 +35,9 @@ def repository_image_path(target):
     prefix = REPOSITORY_PATH
     decoded = unquote(parsed.path).casefold()
     own = decoded == prefix or decoded.startswith(prefix + "/")
+    if (parsed.hostname in ("github.com", "raw.githubusercontent.com")
+            and decoded.startswith(FORMER_REPOSITORY_PATH + "/")):
+        raise ValueError("リポジトリ画像は現在のアカウント名のURLで指定してください")
     if own and parsed.hostname == "raw.githubusercontent.com":
         raise ValueError("非公開リポジトリの画像はraw.githubusercontent.comを直接参照できません")
     if not own or parsed.hostname != "github.com":
