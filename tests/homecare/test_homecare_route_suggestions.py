@@ -192,6 +192,40 @@ class SuggestionTest(VisitMapCase):
         self.assertEqual(repeat["break_info"], plan["break_info"])
         self.assertEqual(repeat["totals"], plan["totals"])
 
+    def test_break_after_the_last_return_keeps_promised_afternoon_visits(self):
+        """昼前から会議や連絡済みの訪問が続く日は、訪問を外さず、帰着した後に休憩を取る。"""
+        self.lunch_visits("12:00", "13:00")
+        for plan in (self.preview(buffer=5), self.plan()):
+            self.assertEqual([s["arrival"] for s in plan["stops"]], ["12:00", "13:00"])
+            self.assertFalse(plan["excluded"])
+            self.assertTrue(plan["break_info"]["after_return"])
+            self.assertEqual(plan["break_info"]["start"], plan["return_at"])
+            self.assertEqual(plan["totals"]["break_seconds"], 0)
+            fixed = {"order": [1, 2], "version": plan["version"]}
+            again = self.plan(**fixed) if "review" not in plan else self.preview(buffer=5, options=fixed)
+            self.assertEqual(again["break_info"], plan["break_info"])
+
+    def test_meeting_before_a_promised_visit_moves_the_break_after_it(self):
+        schedule.create(self.db, self.registry, {"kind": "core.meeting", "staff_id": self.actor,
+                        "event_date": DAY, "start_time": "11:00", "end_time": "12:00", "title": "合成会議"},
+                        actor=self.actor)
+        self.save(self.a, EAST)
+        vid = self.visit(self.a, "13:00", minutes=15)
+        visits.update(self.db, self.registry, vid, {"time_confirmed": True}, actor=self.actor, expected_version=1)
+        plan = self.preview(buffer=5)
+        self.assertEqual((plan["placed"], plan["blocked"]), (1, False))
+        self.assertTrue(plan["break_info"]["after_return"])
+
+    def test_visit_without_a_time_never_pushes_lunch_past_the_afternoon(self):
+        self.save(self.a, EAST)
+        self.save(self.b, NORTH)
+        self.visit(self.a, minutes=170)
+        self.visit(self.b, minutes=170)
+        plan = self.preview(buffer=5)
+        self.assertEqual(plan["placed"], 2)
+        self.assertFalse(plan["break_info"].get("after_return"))
+        self.assertEqual(plan["totals"]["break_seconds"], 3600)
+
     def test_custom_lunch_overrides_policy_and_invalid_policy_never_becomes_a_default(self):
         self.lunch_visits("11:20")
         self.lunch_policy("near_stop")
