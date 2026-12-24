@@ -1267,6 +1267,9 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .visit-list-tools p, .visit-form-title h4 { margin: 0; }
 .patient-visit-form :is(.hc-field, input, select, textarea) { min-width: 0; }
 .patient-visit-form :is(input, select, textarea) { font-size: var(--fs-field); }
+.visit-purposes { grid-column: 1 / -1; }
+.visit-purposes label { min-height: 44px; }
+.visit-purposes label:has(:disabled) { opacity: .55; }
 .patient-visit-form button[type="submit"] { min-height: 44px; }
 /* A done visit's actual times: one full-width group under the status, the next-day mark level with the times. */
 .visit-actual { grid-column: 1 / -1; }

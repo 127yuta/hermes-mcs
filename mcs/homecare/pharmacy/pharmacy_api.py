@@ -41,6 +41,12 @@ import pharmacy_visit_candidates
 import pharmacy_visit_tasks as visit_tasks
 
 
+def visit_prescription_exists(db, patient_id, prescription_id):
+    """Only link a visit to a prescription owned by that patient."""
+    return db.execute("SELECT 1 FROM pharmacy_prescriptions WHERE patient_id=? AND prescription_id=?",
+                      (patient_id, prescription_id)).fetchone() is not None
+
+
 def _optional_id(value):
     return None if value in (None, "") else _id(value)
 

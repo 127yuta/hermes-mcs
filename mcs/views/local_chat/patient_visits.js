@@ -56,7 +56,10 @@ async function reviewPatientVisit(patient, values, record, form, reviewed = {}, 
   if (invalid.length) throw Object.assign(new Error(HC_ERRORS.invalid_fields), {code: "invalid_fields", fields: invalid});
   const moved = record && !sameMove(record, values);
   // Only a note changes without a review; a correction of the actual times is reviewed like any other change.
-  if (record && !moved && record.kind === values.kind && record.status === values.status &&
+  const unchanged = record && ["purpose_note", "cause", "cause_ref", "request_on", "request_note", "outcome"]
+    .every(key => (record[key] || "") === (values[key] || "")) &&
+    JSON.stringify(record.purposes || []) === JSON.stringify(values.purposes || []);
+  if (unchanged && !moved && record.kind === values.kind && record.status === values.status &&
       Boolean(record.time_confirmed) === Boolean(values.time_confirmed) &&
       (record.planned_minutes ?? null) === (values.planned_minutes ?? null) && sameVisitActual(record, actual)) return true;
   const fields = [patientRef(patient)];
@@ -67,6 +70,10 @@ async function reviewPatientVisit(patient, values, record, form, reviewed = {}, 
     }
   }
   fields.push([record ? "変更後" : "登録内容", visitDescription(values)]);
+  fields.push(["目的", visitPurposeText(values)]);
+  if (values.cause) fields.push(["きっかけ", [hc.meta.visit_causes[values.cause], values.cause_ref].filter(Boolean).join("　")]);
+  if (hc.meta.urgent_kinds?.includes(values.kind)) fields.push(["要請", [values.request_on, values.request_note || "要請の内容は未記入"].filter(Boolean).join("　")]);
+  if (values.outcome) fields.push(["結果", values.outcome]);
   if (tasks) {
     fields.push(["訪問時の用件", tasks.text]);
     reviewed.visit_tasks = tasks.request;
@@ -93,6 +100,42 @@ async function reviewPatientVisit(patient, values, record, form, reviewed = {}, 
   return reviewAction({title: record ? "訪問の変更を確認" : "訪問の登録を確認", fields, controls, accept: action[values.status]});
 }
 
+function visitPurposeText(visit) {
+  return [...(visit.purposes || []).map(code => hc.meta.purpose_labels?.[code] || hc.meta.visit_purposes?.[code] || code),
+    visit.purpose_note].filter(Boolean).join("、") || "目的は未記入";
+}
+
+function visitPurposePicker(form, record) {
+  const selected = [...(record?.purposes || [])];
+  const order = el("input", null, "", {type: "hidden", name: "purposes"});
+  const summary = el("p", "", "hc-quiet", {role: "status"});
+  const group = el("fieldset", null, "hc-field hc-checks visit-purposes",
+    el("legend", "目的（3つまで、先頭が主な目的）"), order, summary);
+  const options = {...hc.meta.visit_purposes};
+  for (const code of selected) options[code] ||= hc.meta.purpose_labels?.[code] || code;
+  const boxes = [];
+  function sync() {
+    order.value = JSON.stringify(selected);
+    summary.textContent = selected.map((code, i) => (i ? (i + 1) + "番目 " : "主な目的 ") + options[code]).join("、")
+      || "目的は未記入";
+    for (const box of boxes) box.disabled = !box.checked && selected.length >= 3;
+  }
+  for (const [code, label] of Object.entries(options)) {
+    const box = el("input", null, "", {type: "checkbox", value: code, name: "visit_purpose"});
+    box.checked = selected.includes(code);
+    box.addEventListener("change", () => {
+      if (box.checked) selected.push(code);
+      else selected.splice(selected.indexOf(code), 1);
+      sync();
+    });
+    boxes.push(box);
+    group.append(el("label", null, "", box, el("span", label)));
+  }
+  sync();
+  form.querySelector('[name="kind"]').closest(".hc-field").after(group);
+  return selected;
+}
+
 function patientVisitForm(patient, record, saved, date = "", options = {}) {
   const kinds = {...(options.kinds || (record?.round_id || record?.series_id ? plannedVisitKinds() : hc.meta.visit_kinds))};
   if (record && !Object.hasOwn(kinds, record.kind)) kinds[record.kind] = `${record.kind}（現在の種類）`;
@@ -100,14 +143,28 @@ function patientVisitForm(patient, record, saved, date = "", options = {}) {
   const spec = [["visit_date", "訪問日（必須）", "date"], ["start_time", "開始時刻", "time"],
     visitTimeSpec, ["planned_minutes", "予定の所要時間（分）", "number"],
     ["kind", "種類（必須）", "select", {...(kind || record ? {} : {"": "選択してください"}), ...kinds}],
+    ["purpose_note", "目的の一言（100字）", "text"],
+    ["cause", "きっかけ", "select", {"": "未記入", ...hc.meta.visit_causes}],
+    ["cause_ref", "関連する記録（訪問は visit:番号、処方の変更は prescription:番号）", "text"],
+    ["request_on", "要請を受けた日", "date"], ["request_note", "要請の内容（200字）", "textarea"],
     ["staff_id", "訪問する職員", "staff"], ["status", "状態", "select", VISIT_STATUS], ...VISIT_ACTUAL_SPEC,
+    ["outcome", "結果（1行・100字）", "text"],
     ["note", "記録・申し送り", "textarea"]];
-  let reviewed, taskValues;
+  let reviewed, taskValues, purposes;
   const form = recordForm("visit", spec, record, saved, {
     fixed: {patient_id: patient.patient_id}, defaults: {kind, status: "planned", visit_date: date, ...options.defaults},
     createLabel: "登録内容を確認",
-    arrange: container => {if (!record) taskValues = visitWork()?.create(container);},
+    arrange: container => {
+      purposes = visitPurposePicker(container, record);
+      if (!record) taskValues = visitWork()?.create(container);
+    },
     review: (values, current, form) => {
+      values.purposes = [...purposes];
+      if (!hc.meta.urgent_kinds?.includes(values.kind)) {
+        delete values.request_on;
+        delete values.request_note;
+      }
+      if (values.status !== "done") delete values.outcome;
       reviewed = {};
       return reviewPatientVisit(patient, values, current, form, reviewed, current ? null : taskValues?.());
     },
@@ -128,7 +185,18 @@ function patientVisitForm(patient, record, saved, date = "", options = {}) {
   const status = form.querySelector('[name="status"]');
   const actual = visitActualGroup(VISIT_ACTUAL_SPEC.map(([key]) => form.querySelector(`[name="${key}"]`).closest(".hc-field")));
   status.closest(".hc-field").after(actual);
-  const sync = () => {actual.hidden = actual.disabled = status.value !== "done";};
+  const field = key => form.querySelector(`[name="${key}"]`);
+  const type = field("kind");
+  field("purpose_note").maxLength = field("outcome").maxLength = 100;
+  field("request_note").maxLength = 200;
+  const sync = () => {
+    actual.hidden = actual.disabled = status.value !== "done";
+    field("outcome").closest(".hc-field").hidden = actual.hidden;
+    for (const key of ["request_on", "request_note"]) {
+      field(key).closest(".hc-field").hidden = !hc.meta.urgent_kinds?.includes(type.value);
+    }
+  };
+  type.addEventListener("change", sync);
   status.addEventListener("change", sync); sync();
   return form;
 }

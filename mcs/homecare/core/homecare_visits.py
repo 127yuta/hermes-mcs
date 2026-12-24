@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import re
 import time
+from homecare_modules import VISIT_CAUSES
 from datetime import date, datetime, timedelta
 
 from homecare_records import (InvalidFields, calendar_date, clock_minutes, clock_time, get, qualifications, require_actor,
@@ -16,7 +18,8 @@ from mcs_util import positive
 # When a done visit actually started and ended, beside the planned start_time; NULL is "not recorded".
 ACTUAL_FIELDS = ("actual_start_time", "actual_end_time", "actual_end_next_day")
 FIELDS = ("patient_id", "staff_id", "kind", "visit_date", "start_time", "status", "note", "round_id", "series_id",
-          "planned_minutes", "time_confirmed", *ACTUAL_FIELDS)
+          "planned_minutes", "time_confirmed", *ACTUAL_FIELDS, "purposes", "purpose_note", "cause", "cause_ref",
+          "request_on", "request_note", "outcome")
 STATUSES = tuple(homecare_states.VISIT)
 # A <module>.task.* appointment uses the same scheduling, scope, history and undo as a visit.
 # Keep these errands out of care follow-up and clinical counts, including when a module is disabled.
@@ -88,7 +91,66 @@ def _actual_times(values, status, bad, requested):
     return start, end, next_day
 
 
-def _clean(db, registry, values, held_kind=None, held_staff=None, requested=None):
+def visit_row(row):
+    """Decode a complete visit row at the storage boundary."""
+    return {**row, "purposes": json.loads(row["purposes"])}
+
+
+def purpose_labels(registry, purposes):
+    """Ordered report labels from either a stored JSON array or a decoded visit."""
+    codes = json.loads(purposes) if isinstance(purposes, str) else purposes
+    return [registry.purpose_labels.get(code, code) for code in codes]
+
+
+def _cause_target(db, registry, ref, row, before):
+    match = isinstance(ref, str) and re.fullmatch(r"(visit|prescription):([1-9][0-9]{0,18})", ref)
+    if not match or int(match[2]) > 2**63 - 1 or not positive(row["patient_id"]):
+        return False
+    target = int(match[2])
+    if match[1] == "visit":
+        return target != before.get("visit_id") and db.execute(
+            "SELECT 1 FROM visits WHERE visit_id=? AND patient_id=?", (target, row["patient_id"])).fetchone()
+    if row["cause"] != "core.cause.rx_change":
+        return False
+    return any(check(db, row["patient_id"], target) for module in registry.modules
+               if (check := getattr(module.api, "visit_prescription_exists", None)))
+
+
+def _details(db, registry, row, values, requested, before, bad):
+    codes = values.get("purposes", [])
+    if (not isinstance(codes, list) or len(codes) > 3 or
+            any(not isinstance(code, str) or code not in registry.visit_purposes and
+                code not in before.get("purposes", []) for code in codes) or len(set(codes)) != len(codes)):
+        bad.append("purposes")
+    else:
+        row["purposes"] = json.dumps(codes)
+    row["purpose_note"] = text_field(values, bad, "purpose_note", 100)
+    cause = values.get("cause")
+    row["cause"] = None if cause == "" else cause
+    if row["cause"] is not None and (not isinstance(cause, str) or cause not in VISIT_CAUSES):
+        bad.append("cause")
+    ref = values.get("cause_ref")
+    row["cause_ref"] = None if ref == "" else ref
+    if row["cause_ref"] is not None and (not cause or (
+            (ref, cause) != (before.get("cause_ref"), before.get("cause")) and
+            not _cause_target(db, registry, ref, row, before))):
+        bad.append("cause_ref")
+    urgent = isinstance(row["kind"], str) and row["kind"] in registry.urgent_kinds
+    for field, allowed, limit in (("request_note", urgent, 200), ("outcome", row["status"] == "done", 100)):
+        row[field] = text_field(values, bad, field, limit) if allowed else ""
+        if not allowed and _given(requested, field):
+            bad.append(field)
+    for field in ("purpose_note", "outcome"):
+        if len(row[field].splitlines()) > 1:
+            bad.append(field)
+    day = values.get("request_on")
+    row["request_on"] = day if urgent and day != "" else None
+    if not urgent and _given(requested, "request_on") or row["request_on"] is not None and (
+            not calendar_date(day) or "visit_date" not in bad and day > row["visit_date"]):
+        bad.append("request_on")
+
+
+def _clean(db, registry, values, held_kind=None, held_staff=None, requested=None, before=None):
     """``held_kind`` and ``held_staff`` keep an existing visit's disabled kind or since-retired staff member
     from being refused when they are left unchanged; a new choice must be enabled and active. ``requested`` is
     what the caller sent, apart from the stored values an edit starts from."""
@@ -132,6 +194,7 @@ def _clean(db, registry, values, held_kind=None, held_staff=None, requested=None
         bad.append("staff_id")
     actual = _actual_times(values, row["status"], bad, values if requested is None else requested)
     row.update(zip(ACTUAL_FIELDS, actual))
+    _details(db, registry, row, values, values if requested is None else requested, before or {}, bad)
     if "patient_id" not in bad and db.execute("SELECT 1 FROM patients WHERE patient_id=?",
                                               (row["patient_id"],)).fetchone() is None:
         bad.append("patient_id")
@@ -171,7 +234,7 @@ def visit(db, visit_id):
                      "WHERE v.visit_id=?", (visit_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")
-    return dict(row)
+    return visit_row(row)
 
 
 def touch_tx(db, visit_id, expected_version, now):
@@ -240,7 +303,7 @@ def update_tx(db, registry, visit_id, values, *, expected_version, actor, in_rou
     # Contact was about the old date and time. A manual move cannot confirm a different appointment.
     if "time_confirmed" not in values and any(before[k] != merged[k] for k in ("visit_date", "start_time")):
         merged["time_confirmed"] = 0
-    row = _clean(db, registry, merged, before["kind"], before["staff_id"], requested=values)
+    row = _clean(db, registry, merged, before["kind"], before["staff_id"], requested=values, before=before)
     if row["status"] != before["status"] and not homecare_states.allows(
             homecare_states.VISIT, before["status"], row["status"]):
         raise InvalidFields(["status"])
@@ -287,9 +350,9 @@ def for_patient(db, patient_id, *, limit=50, offset=0, visit_id=None, on=None):
         raise ValueError("bad_request")
     if visit_id is not None:
         row = db.execute(_LISTED + "AND v.visit_id=?", (patient_id, visit_id)).fetchone()
-        return [dict(row)] if row is not None and not offset else []
+        return [visit_row(row)] if row is not None and not offset else []
     where, args = ("AND v.visit_date=? ", (patient_id, on)) if on is not None else ("", (patient_id,))
-    return [dict(row) for row in db.execute(
+    return [visit_row(row) for row in db.execute(
         _LISTED + where + "ORDER BY v.visit_date DESC, v.start_time IS NULL, v.start_time DESC, v.visit_id DESC "
         "LIMIT ? OFFSET ?", (*args, limit, offset))]
 
@@ -329,7 +392,7 @@ def site_today():
 
 def upcoming(db, patient_id, today, *, limit=3):
     """The next planned visits from ``today`` on, soonest first; an overdue plan is not a next visit."""
-    return [dict(row) for row in db.execute(
+    return [visit_row(row) for row in db.execute(
         _CARE_LISTED + f"AND v.status='planned' AND v.visit_date>=? ORDER BY v.visit_date, {_IN_DAY} LIMIT ?",
         (patient_id, today, limit))]
 
@@ -355,7 +418,7 @@ def next_planned(db, today):
 
 def done(db, patient_id, *, limit=3):
     """The latest visits that took place, newest first."""
-    return [dict(row) for row in db.execute(
+    return [visit_row(row) for row in db.execute(
         _CARE_LISTED + "AND v.status='done' ORDER BY v.visit_date DESC, "
         "COALESCE(v.actual_start_time, v.start_time) DESC, v.visit_id DESC LIMIT ?", (patient_id, limit))]
 
@@ -375,7 +438,7 @@ def _day(value):
 
 def for_day(db, visit_date):
     """Every visit on one date, in time order, with the patient's name, place and caution note."""
-    return [dict(row) for row in db.execute(
+    return [visit_row(row) for row in db.execute(
         "SELECT v.*, s.name AS staff_name, p.name AS patient_name, p.address, p.residence, p.caution_note "
         "FROM visits v JOIN patients p USING(patient_id) LEFT JOIN staff s USING(staff_id) WHERE v.visit_date=? "
         f"ORDER BY {_IN_DAY}", (_day(visit_date),))]
