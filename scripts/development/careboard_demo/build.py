@@ -36,9 +36,9 @@ PYODIDE = "314.0.8"
 ENGINE = (f"https://registry.npmjs.org/pyodide/-/pyodide-{PYODIDE}.tgz",
           "9a52704e0ae5b07aaacb8e4fed9f1658e8024694a078695ea45ac79dee4cefcb")
 LICENSES = (
-    (f"https://raw.githubusercontent.com/pyodide/pyodide/{PYODIDE}/LICENSE",
+    (f"pyodide-{PYODIDE}.txt",
      "1f256ecad192880510e84ad60474eab7589218784b9a50bc7ceee34c2b91f1d5"),
-    ("https://raw.githubusercontent.com/python/cpython/v3.14.2/LICENSE",
+    ("cpython-3.14.2.txt",
      "b0e25a78cffb43f4d92de8b61ccfa1f1f98ecbc22330b54b5251e7b6ba010231"),
 )
 TIMEZONE = ("https://files.pythonhosted.org/packages/c7/b0/003792df09decd6849a5e39c28b513c06e84436a54440380862b5aeff25d/"
@@ -100,6 +100,13 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _verified(raw, pin):
+    name, digest = pin
+    if hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError(f"unexpected dependency digest: {name}")
+    return raw
+
+
 def dependency(pin, cache, timing=None):
     url, digest = pin
     path = cache / digest
@@ -114,8 +121,7 @@ def dependency(pin, cache, timing=None):
         except urllib.error.HTTPError as error:
             error.close()
             raise
-    if hashlib.sha256(raw).hexdigest() != digest:
-        raise ValueError(f"unexpected dependency digest: {url}")
+    _verified(raw, pin)
     if timing:
         timing.cache["hits" if cached else "misses"] += 1
     if not path.exists():
@@ -284,7 +290,9 @@ def pack(root, output, cache, timing=None, *, small=False, maps=None):
     with tarfile.open(fileobj=fetch(ENGINE)) as archive:
         for name in ENGINE_FILES:
             (output / name).write_bytes(archive.extractfile("package/" + name).read())
-    notices = [(HERE / "NOTICE.txt").read_bytes(), *(fetch(pin).read() for pin in LICENSES)]
+    with measure(timing, "dependencies"):
+        notices = [(HERE / "NOTICE.txt").read_bytes()]
+        notices.extend(_verified((HERE / "licenses" / pin[0]).read_bytes(), pin) for pin in LICENSES)
     (output / "NOTICE.txt").write_bytes(b"\n\n".join(notices))
     contents = {path.relative_to(root).as_posix(): path.read_bytes() for path in runtime_files(root)}
     for name in (*ENTRY, "kitakyushu.tsv"):

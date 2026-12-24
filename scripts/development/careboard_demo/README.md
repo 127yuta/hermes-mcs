@@ -69,6 +69,8 @@ node "$temporary/smoke.mjs" "$temporary/site"
 
 実地図を繰り返し生成する場合は、`--cache "$temporary/inputs" --map-cache "$temporary/maps"` を付けます。前者は依存ファイルと変換前の九州版、後者は変換済みの地図に使います。配布先と分け、信頼できる作業フォルダーだけを指定してください。
 
+配布するライセンスは [Pyodide 314.0.8 の原文](https://github.com/pyodide/pyodide/blob/314.0.8/LICENSE)と [CPython 3.14.2 の原文](https://github.com/python/cpython/blob/v3.14.2/LICENSE)です。[licenses](licenses/) に保存した両方の原文を生成時に照合し、`NOTICE.txt` に含めます。欠落や不一致があれば生成を止めます。実行環境を更新するときは、対応する原文と [build.py](build.py) の照合値も確認してください。
+
 既定の配信パスは `/hermes-mcs/` です。ルート直下の動作は `node "$temporary/smoke.mjs" "$temporary/site" --base-path /` で確認できます。`--measure` とも併用できます。
 
 ### 画面と処理を配布する範囲

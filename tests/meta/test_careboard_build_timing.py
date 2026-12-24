@@ -27,6 +27,16 @@ fixture = importlib.util.module_from_spec(fixture_spec)
 fixture_spec.loader.exec_module(fixture)
 
 
+class BundledLicenses(unittest.TestCase):
+    def test_distribution_keeps_both_reviewed_license_texts(self):
+        self.assertEqual([name for name, _ in build.LICENSES],
+                         [f"pyodide-{build.PYODIDE}.txt", "cpython-3.14.2.txt"])
+        for name, expected in build.LICENSES:
+            with self.subTest(name=name):
+                raw = (SCRIPT.parent / "licenses" / name).read_bytes()
+                self.assertEqual(hashlib.sha256(raw).hexdigest(), expected)
+
+
 class BuildTiming(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -65,9 +75,13 @@ class BuildTiming(unittest.TestCase):
         with zipfile.ZipFile(timezone, "w") as files:
             for name in build.bundle_contract.TZ_FILES:
                 files.writestr(name, b"synthetic")
-        self.payloads = {"engine": package.getvalue(), "timezone": timezone.getvalue(), "license": b"test"}
+        self.payloads = {"engine": package.getvalue(), "timezone": timezone.getvalue()}
         pins = {name: (name, hashlib.sha256(data).hexdigest()) for name, data in self.payloads.items()}
-        self.enterContext(patch.multiple(build, ENGINE=pins["engine"], TIMEZONE=pins["timezone"], LICENSES=[pins["license"]]))
+        self.license = self.root / "licenses" / "test.txt"
+        self.license.parent.mkdir()
+        self.license.write_bytes(b"test")
+        self.enterContext(patch.multiple(build, ENGINE=pins["engine"], TIMEZONE=pins["timezone"],
+                                         LICENSES=[(self.license.name, hashlib.sha256(b"test").hexdigest())]))
 
     def git(self, command, **kwargs):
         if command[1] == "rev-parse":
@@ -114,17 +128,18 @@ class BuildTiming(unittest.TestCase):
                                                  "zlib": build.zlib.ZLIB_RUNTIME_VERSION})
         self.assertEqual((result["tag"], result["commit"], result["generator_commit"]), ("v1.2.3", "b" * 40, "a" * 40))
         self.assertEqual(result["seconds"], {"git_archive": 3, "source_editions": 0, "source_download": 7,
-                                            "map_convert": 10, "dependencies": 6, "pack": 11, "other": 2, "total": 39})
+                                            "map_convert": 10, "dependencies": 4, "pack": 11, "other": 2, "total": 37})
         self.assertEqual(result["map_input"], "download")
         self.assertEqual(result["pbf_bytes"], 5)
-        self.assertEqual(result["cache"], {"persistent": True, "hits": 0, "misses": 3})
+        self.assertEqual(result["cache"], {"persistent": True, "hits": 0, "misses": 2})
+        self.assertEqual((self.output / "NOTICE.txt").read_bytes(), b"stub\n\ntest")
         second = self.root / "head.json"
         build.main(["--tag", "HEAD", "--output", str(self.root / "head"), "--timings", str(second)] + cache)
         head = json.loads(second.read_text())
         self.assertEqual(head["map_input"], "hit")
         self.assertIsNone(head["pbf_bytes"])
         self.assertEqual(head["seconds"]["source_download"], 0)
-        self.assertEqual(head["cache"], {"persistent": True, "hits": 3, "misses": 0})
+        self.assertEqual(head["cache"], {"persistent": True, "hits": 2, "misses": 0})
         self.assertEqual(head["seconds"]["dependencies"], 0)
         self.assertEqual(head["commit"], head["generator_commit"])
         self.assertEqual((self.output / "office.zip").read_bytes(), (self.root / "head/office.zip").read_bytes())
@@ -303,8 +318,25 @@ class BuildTiming(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
     def test_bad_dependency_still_stops_the_build(self):
-        self.payloads["license"] = b"wrong"
+        self.payloads["timezone"] = b"wrong"
         with self.assertRaisesRegex(ValueError, "unexpected dependency digest"):
+            build.main(self.args)
+        self.assertEqual(json.loads(self.report.read_text())["failed_phase"], "dependencies")
+        self.assertFalse(self.output.exists())
+
+    def test_licenses_are_required_locally_even_with_a_matching_old_download_in_the_cache(self):
+        cache = self.root / "cache"
+        cache.mkdir()
+        (cache / build.LICENSES[0][1]).write_bytes(b"test")
+        self.license.write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "unexpected dependency digest"):
+            build.main([*self.args, "--cache", str(cache)])
+        self.assertEqual(json.loads(self.report.read_text())["failed_phase"], "dependencies")
+        self.assertFalse(self.output.exists())
+
+    def test_missing_license_never_falls_back_to_a_download(self):
+        self.license.unlink()
+        with self.assertRaises(FileNotFoundError):
             build.main(self.args)
         self.assertEqual(json.loads(self.report.read_text())["failed_phase"], "dependencies")
         self.assertFalse(self.output.exists())
