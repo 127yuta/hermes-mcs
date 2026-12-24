@@ -1,0 +1,51 @@
+<div class="demo-bar" aria-label="体験版の操作" role="region">
+  <span class="demo-edition">体験版 <span>{{version}}</span></span>
+  <span class="demo-privacy">実際の個人情報は入力しないでください</span>
+  <button type="button" id="demo-help" aria-haspopup="dialog" disabled>試し方</button>
+  <button type="button" id="demo-reset" aria-haspopup="dialog">初期化</button>
+</div>
+<dialog id="demo-welcome" class="demo-panel" aria-labelledby="demo-title">
+  <div class="demo-top"><img src="demo.svg" width="36" height="36" alt="">
+    <span>ケアボード</span><span class="demo-version">体験版 {{version}}</span>
+    <button id="demo-close" type="button" aria-label="閉じる" hidden>×</button>
+  </div>
+  <h1 id="demo-title" tabindex="-1" autofocus>北九州のデモ薬局を試す</h1>
+  <p>全7区・患者100人・施設3件・処方300件<br>薬剤師として、気になる操作から始められます。</p>
+  <div class="demo-start" id="demo-start" aria-busy="true">
+    <button data-path="patient" type="button" disabled>
+      <svg aria-hidden="true" class="icon"><use href="#i-patients"/></svg>
+      <span><strong>患者を登録する</strong><span>例　見本 つばさ　000-0000-0000</span></span>
+    </button>
+    <button data-path="rx" type="button" disabled>
+      <svg aria-hidden="true" class="icon"><use href="#i-notes"/></svg>
+      <span><strong class="demo-wide">処方を入力する</strong><strong class="demo-narrow">処方履歴を見る</strong>
+        <span class="demo-wide">「前回Do」で前の処方をコピー。薬品は「見本」で検索</span>
+        <span class="demo-narrow">処方の新規登録にはパソコンなど広い画面を使います</span></span>
+    </button>
+    <button data-path="visit" type="button" disabled>
+      <svg aria-hidden="true" class="icon"><use href="#i-visits"/></svg>
+      <span><strong>訪問予定と地図を見る</strong><span id="demo-map" role="status">訪問先と道路の地図を準備しています…</span></span>
+    </button>
+  </div>
+  <div id="demo-status" role="status">
+    <progress aria-label="起動中"></progress>
+    <span>初回は少し時間がかかります。ケアボードを読み込んでいます…</span>
+  </div>
+  <button id="demo-open" type="button" hidden>チャットから自由に試す</button>
+  <button id="demo-retry" type="button" hidden>再読み込み</button>
+  <div class="demo-notice">
+    <strong>実際の氏名や連絡先は入力しないでください。</strong>
+    <span>入力はこのタブにだけ残り、再読み込みで消えます。実際のMCSとは連携しません。</span>
+    <details>
+      <summary>デモ薬局の所在地と地図について</summary>
+      <p>〒803-8510 北九州市小倉北区大手町1番1号（小倉北区役所）。住所は公共施設の所在地です。薬局、患者、施設、処方はすべて架空です。車の出発点と乗降地点は体験用の仮設定です。実際の訪問には使わないでください。</p>
+    </details>
+    <a href="NOTICE.txt" target="_blank" rel="noopener noreferrer">使用ソフトウェアと出典</a>
+  </div>
+</dialog>
+<dialog id="demo-confirm" class="demo-panel" aria-labelledby="demo-confirm-title">
+  <h2 id="demo-confirm-title">初期のデータに戻しますか？</h2>
+  <p>この画面で追加・変更した内容はすべて消えます。</p>
+  <form method="dialog"><button value="cancel" autofocus>キャンセル</button><button value="reset">初期化する</button></form>
+</dialog>
+<noscript>体験版にはJavaScriptとWebAssemblyが使えるブラウザが必要です。</noscript>
