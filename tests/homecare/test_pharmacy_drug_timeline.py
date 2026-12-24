@@ -13,6 +13,7 @@ import pharmacy_api
 import pharmacy_change_causes as change_causes
 import pharmacy_drug_links as drug_links
 import pharmacy_drug_timeline as timeline
+import pharmacy_expected as expected
 import pharmacy_inquiries as inquiries
 import pharmacy_prep
 import pharmacy_prescriptions as prescriptions
@@ -265,6 +266,22 @@ def test_unreadable_direction_does_not_fail_the_whole_timeline(world):
     result = _read(db, pid, "2026-09-01", "2026-12-31")
     assert _row(result, "合成薬A錠5mg")["items"][0]["mark"] == "period"
     assert _row(result, "合成薬B錠5mg")["items"][0]["reason"] == "unreadable"
+
+
+def test_an_entered_end_cannot_restore_an_unreadable_course_or_imply_a_gap(world):
+    db, actor, pid = world
+    first = _rx(db, actor, pid, "2026-09-01", _drug(started_on="2026-09-01", ended_on="2026-09-14"))
+    assert expected.expected_next(db, pid) == "2026-09-15"
+    db.execute("UPDATE pharmacy_prescription_lines SET direction=? WHERE prescription_id=?",
+               ('{"form":"1","form_name":"","supplements":null}', first["prescription_id"]))
+    assert expected.expected_next(db, pid) is None
+    assert expected.expected_with_width(db, pid) is None
+    _rx(db, actor, pid, "2026-10-01", _drug(started_on="2026-10-01"))
+    row = _row(_read(db, pid, "2026-09-01", "2026-12-31"), "合成薬A錠5mg")
+    assert [(i["mark"], i["reason"], i["end"]) for i in row["items"]] == [
+        ("unknown", "unreadable", None), ("period", None, "2026-10-14")]
+    assert row["gaps"] == []
+    assert expected.expected_next(db, pid) == "2026-10-15"
 
 
 def _visit(db, actor, pid, day):

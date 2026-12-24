@@ -126,7 +126,7 @@ def _effective_many(db, patient_ids):
     lines = {row["prescription_id"]: [] for row in prescriptions}
     for line in db.execute(
             "SELECT l.prescription_id,l.position,l.drug_name,l.started_on,l.days,l.ended_on,l.line_kind,l.interval_days,"
-            "CASE WHEN l.ended_on IS NULL THEN l.direction END AS direction "
+            "l.direction "
             "FROM pharmacy_prescription_lines l "
             f"JOIN pharmacy_prescriptions p USING(prescription_id) WHERE p.patient_id IN ({marks}) AND {_FORECAST}", ids):
         item = dict(line)
