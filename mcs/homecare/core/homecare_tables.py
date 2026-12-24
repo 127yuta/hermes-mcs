@@ -60,6 +60,8 @@ TABLES = {
                              allow=("mutable_root.updated_at",), note=_NO_UPDATED_AT),
     "homecare_settings": Table(MUTABLE_ROOT, audit="audited as settings.update"),
     "documents": Table(MUTABLE_ROOT, audit="audited as document.*"),
+    # 訪問の録音の区間（#1421）。消しても行は残し、消した日時と理由の符号を持つ。
+    "visit_audio": Table(MUTABLE_ROOT, audit="audited as audio.*"),
     # Written once; immutable or constrained by triggers.
     "output_events": Table(APPEND_ONLY),
     "output_event_chain": Table(APPEND_ONLY),
@@ -68,6 +70,7 @@ TABLES = {
     "schedule_handovers": Table(APPEND_ONLY),
     # 録音の同意（#1421）: 患者ごとに行を足すだけで、最新の行が効く。
     "audio_consents": Table(APPEND_ONLY),
+    "visit_audio_refusals": Table(APPEND_ONLY),
     # Confirmed document versions, and the record of handing one to its recipient (corrected by reversal rows).
     "document_versions": Table(APPEND_ONLY),
     "document_provisions": Table(APPEND_ONLY),
@@ -163,6 +166,6 @@ BACKUP_UNCOUNTED = frozenset({
     "staff_notification_prefs", "staff_notifications", "staff_passkeys", "staff_sessions", "suggestions",
     "tenant_message_acks", "tenant_message_mentions", "tenant_message_reactions", "tenant_messages",
     "tenant_task_comments", "tenant_tasks", "visit_batch_items", "visit_batches", "visit_map_updates",
-    "visit_memos", "visit_points", "visit_rounds", "visit_series", "visit_series_exceptions",
+    "visit_audio", "visit_audio_refusals", "visit_memos", "visit_points", "visit_rounds", "visit_series", "visit_series_exceptions",
     "write_requests",
 })
