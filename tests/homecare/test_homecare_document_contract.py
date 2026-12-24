@@ -358,3 +358,38 @@ def test_an_llm_candidate_item_must_name_a_check():
     reject(lambda: Contract([checked((), "llm_candidate")]), "candidate_checks_required")
     inherited = Schema("nursing.letter", 1, "llm_candidate", (Field("memo", "multiline"),))
     reject(lambda: Contract([inherited]), "candidate_checks_required")
+
+
+def test_field_qualification_requires_a_qualified_name_and_manual_method():
+    assert Contract([care_plan(generation="rule", fields=(
+        Field("memo", "multiline", generation="manual", qualification="pharmacy.pharmacist"),))])
+    assert Contract([care_plan(generation="manual", fields=(
+        Field("memo", "multiline", qualification="pharmacy.pharmacist"),))])
+    for schema in (
+        care_plan(generation="rule", fields=(Field("memo", "multiline", qualification="pharmacy.pharmacist"),)),
+        care_plan(generation="manual", fields=(
+            Field("memo", "multiline", generation="rule", qualification="pharmacy.pharmacist"),)),
+        care_plan(generation="manual", fields=(
+            Field("memo", "multiline", generation="llm_candidate", checks=("core.excerpt",),
+                  qualification="pharmacy.pharmacist"),)),
+        care_plan(generation="manual", fields=(Field("memo", "multiline", qualification="pharmacist"),)),
+        care_plan(generation="manual", fields=(Field("memo", "multiline", qualification="pharmacy.Pharmacist"),)),
+        care_plan(generation="manual", fields=(Field("memo", "multiline", qualification="pharmacy.pharmacist\n"),)),
+        care_plan(generation="manual", fields=(Field("memo", "multiline", qualification=1),)),
+    ):
+        reject(lambda schema=schema: Contract([schema]), "invalid_field")
+
+
+def test_contract_read_errors_never_echo_untrusted_inputs():
+    c = Contract([care_plan()])
+    for call, code in (
+        (lambda: c.versions("患者 花子"), "unknown_document_kind"),
+        (lambda: c.schema("患者 花子", 1), "unknown_document_kind"),
+        (lambda: c.schema("pharmacy.care_plan", "患者 花子"), "invalid_version"),
+        (lambda: c.schema("pharmacy.care_plan", 99999), "unknown_version"),
+        (lambda: c.read_instance("pharmacy.care_plan", 1, {"患者 花子": "x"}), "unknown_item"),
+    ):
+        with pytest.raises(ContractError) as err:
+            call()
+        assert err.value.code == code
+        assert "花子" not in str(err.value) and "99999" not in str(err.value)

@@ -227,7 +227,9 @@ def validate_request(db, contract, request, *, actor, allowed=None, today=None):
 
 
 def _validate_recipient(db, patient_id, recipient, today):
-    if not isinstance(recipient, Recipient) or not positive(recipient.organization_id):
+    if (not isinstance(recipient, Recipient) or not positive(recipient.organization_id)
+            or (recipient.contact_id is not None and not positive(recipient.contact_id))
+            or not isinstance(recipient.relation, str)):
         raise ContextError("invalid_context", "recipient")
     org = db.execute("SELECT active FROM organizations WHERE organization_id=?",
                      (recipient.organization_id,)).fetchone()
@@ -407,12 +409,13 @@ def inspect_session(db, session, sources, *, now=None, allowed=None, today=None,
         except ContextError as problem:
             problems.append(problem.code)
     for pin, seen, state, error in observe_pins(db, session, sources, allowed=allowed):
-        if changed is not None and state != PIN_UNCHANGED:
+        other = seen is not None and seen.patient_id != session.patient_id
+        if changed is not None and (state != PIN_UNCHANGED or other):
             changed.append([pin.source, pin.row_id])
         if error:
             problems.append(error)
             continue
-        if seen is not None and seen.patient_id != session.patient_id:
+        if other:
             problems.append("evidence_other_patient")
             continue
         if observations is not None:

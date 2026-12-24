@@ -249,6 +249,9 @@ class Registry:
                     raise ValueError(f"{schema.kind} confirms with an unknown qualification")
                 if schema.confirmation.role and schema.confirmation.role not in known_roles:
                     raise ValueError(f"{schema.kind} confirms with an unknown role")
+                for declared in schema.fields:
+                    if declared.qualification and declared.qualification not in known_qualifications:
+                        raise ValueError(f"{schema.kind} requires an unknown qualification for {declared.item}")
         # The drafters behind those kinds (#1104): checked for every bundled module, used only while it is enabled.
         purposes = {module.name: inference_contract.declarations(module) for module in self.bundled}
         for module in self.bundled:

@@ -30,7 +30,7 @@
 | `schema_version` | 様式の版。読むときはこの版のスキーマで読む |
 | `header_json` | 見出しの表示名。患者の氏名・生年月日・性別・郵便番号・住所・電話番号、事業所の名前・住所・電話番号・FAX番号、提供先の事業所の名前・担当者の名前と役割。種別の作り手が見出しの関数を持てば、その値も入る |
 | `binding_json` | 根拠の版。生成が固定した根拠の原本ID・版・確認状態（B01 の束縛）。生成していない文書では空 |
-| `digest` | 上の4つと文書の用途（文書ID・種別・患者・訪問・期間・提供先）の digest |
+| `digest` | 上の4つと文書の用途（文書ID・種別・患者・訪問・期間・提供先）・確定版の番号・訂正の理由の digest |
 
 - 確定版は直さない。訂正は同じ文書の次の版になり、前の版は残る。
 - 紙面は確定版の行と様式の版だけから作る。台帳の今の値を混ぜない。
@@ -42,7 +42,7 @@
 - digest は確定した人と時刻を含まない。同じ内容なら、確定の前に画面へ返す digest と、確定版に残る digest は同じ値になる。
 - 確定版を読むときは digest を計算し直す。合わない行は読ませない（`version_altered`）。最新の確定版を読む操作（`get`、番号を省いた `version`、確定、訂正の開始）は、文書の行が指す確定版が無いときも同じ符号で拒む。
 
-この契約が足す監査（`document.confirm`・`document.correct`・`document.correct_cancel`・`document.withdraw`・`document.provided`）には、文書のID・状態・版・確定版の番号・digest と、提供の記録の番号・方法・日付・打ち消した記録の番号だけを残す。項目の値・表示名・訂正の理由・備考は残さない。
+この契約が足す監査（`document.confirm`・`document.correct`・`document.correct_cancel`・`document.retarget`・`document.withdraw`・`document.provided`）には、文書のID・状態・版・確定版の番号・担当者の番号・digest と、提供の記録の番号・方法・日付・打ち消した記録の番号だけを残す。項目の値・表示名・訂正の理由・備考は残さない。
 
 ## 操作と状態
 
@@ -51,6 +51,7 @@
 | 確定 | `confirm_tx` | `draft`→`confirmed`、`correcting`→`confirmed` | 確定版1行、監査 `document.confirm` |
 | 訂正を始める | `start_correction_tx` | `confirmed`→`correcting` | 監査 `document.correct` |
 | 訂正をやめる | `cancel_correction_tx` | `correcting`→`confirmed` | 監査 `document.correct_cancel` |
+| 担当者を替える | `retarget_draft_tx` | 変わらない（`draft` のまま） | 監査 `document.retarget` |
 | 取り下げ | `discard_tx` | `draft`→`discarded` | 監査 `document.withdraw` |
 | 出力 | `output_tx` | 変わらない | `output_events` に1件 |
 | 提供の記録 | `provide_tx` | 変わらない | 提供の記録1行、監査 `document.provided` |
@@ -58,7 +59,7 @@
 
 どの操作も呼出し側の transaction の中で動き、在宅台帳だけに書く。ほかの DB への書込みは伴わない。ほかの DB の内容を根拠にする読み手（部屋の投稿）は、照合のときに読むだけである。監査か出力の記録を書けなければ、その操作の書込みはすべて取り消される。
 
-状態を変える4つの操作は文書の行の `version` を1つ進める。出力と提供の記録は進めない。
+状態を変える4つの操作と担当者の変更は文書の行の `version` を1つ進める。出力と提供の記録は進めない。
 
 ### どの操作も最初に確かめること
 

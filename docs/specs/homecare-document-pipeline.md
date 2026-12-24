@@ -80,7 +80,7 @@
 
 生成は3段に分かれ、台帳の書込みロックを持ったまま職種の計算や推論を待たない。
 
-1. 開始（`begin`）: 読取りスナップショットの中で、用途を検証し（B01 の `open_session`）、作り手の `collect` が根拠を固定する。続く短い transaction で、生成の束縛を `document_sessions` に `running` として保存する。読取りの後に文書の版が進んでいれば、束縛を保存せずに拒む。
+1. 開始（`begin`）: 読取りスナップショットの中で、用途を検証し（B01 の `open_session`）、作り手の `collect` が根拠を固定する。続く短い transaction で、生成の束縛を `document_sessions` に `running` として保存する。読取りの後に文書の版が進んでいたり、患者の部屋の結びつきや起動の範囲から外れていれば、束縛を保存せずに拒む。
 2. 生成: transaction の外で `compose` を呼ぶ。候補を依頼したときだけ、続けて `candidates` を呼ぶ。
 3. 終了（`finish`）: 短い transaction で束縛を点検し（B01 の `inspect_session`）、保たれていれば `rule` の値を下書きへ入れ、束縛を閉じて下書きに写す。項目が挙げた検査（`Field.checks`）は、commit の後に transaction の外で掛ける。
 

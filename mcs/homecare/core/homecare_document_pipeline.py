@@ -150,6 +150,9 @@ def begin(db, registry, document_id, *, actor, allowed=None, now=None, today=Non
         db.execute("DELETE FROM document_sessions WHERE state<>'running' AND opened_at<?", (now - SESSION_RETENTION,))
         _require_idle(db, document_id, now)
         _require_unchanged(db, row)
+        links.require_patient_scope(db, row["patient_id"], allowed)
+        if links.history_heads(db, patient_id=row["patient_id"]).get(row["patient_id"], 0) != session.link_generation:
+            raise ContextError("link_changed")
         db.execute("INSERT INTO document_sessions(session_id,document_id,actor_staff_id,state,binding_json,opened_at,"
                    "expires_at) VALUES(?,?,?,'running',?,?,?)",
                    (session.session_id, document_id, actor,
@@ -341,6 +344,8 @@ def _candidates(drafter, job, ask):
         return suggest(job.materials, job.items), None
     except (CandidateUnavailable, OSError):
         return None, "unavailable"
+    except Conflict:
+        raise
     except ValueError:
         return None, "invalid"
 

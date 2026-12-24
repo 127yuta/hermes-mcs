@@ -205,15 +205,19 @@ def header(db, registry, row):
     return shown
 
 
-def content_digest(row, values, header, binding):
-    """文書の用途・見出し・値・束縛（保存した文字列そのもの）の digest。確定した人と時刻は含めない。"""
+def content_digest(row, values, header, binding, *, confirmed_version=None, reason=None):
+    """文書の用途・確定版の番号・訂正の理由・見出し・値・束縛（保存した文字列そのもの）の digest。確定した人と時刻は含めない。"""
+    if confirmed_version is None:
+        confirmed_version = row["confirmed_version"] + (1 if row["status"] in EDITABLE else 0)
+    if reason is None:
+        reason = row["correction_reason"]
     recipient = None
     if row["recipient_organization_id"] is not None:
         recipient = [row["recipient_organization_id"], row["recipient_contact_id"], row["recipient_relation"]]
     purpose = {"document_id": row["document_id"], "patient_id": row["patient_id"], "kind": row["kind"],
                "schema_version": row["schema_version"], "visit_id": row["visit_id"],
                "period": None if row["period_start"] is None else [row["period_start"], row["period_end"]],
-               "recipient": recipient}
+               "recipient": recipient, "confirmed_version": confirmed_version, "reason": reason}
     return hashlib.sha256(_dumps([purpose, header, values, binding]).encode("utf-8")).hexdigest()
 
 
@@ -351,7 +355,7 @@ def _binding_review(db, registry, row, *, actor=None, allowed=None, today=None, 
     try:
         choices = binding_choices(row["binding_json"])
     except ContextError as problem:
-        return [problem.code], changed_evidence(db, registry, row, allowed=allowed)
+        return [problem.code], None
     drafter = registry.document_drafters.get(row["kind"])
     if drafter is None:
         return ["drafter_unavailable"], None
@@ -380,8 +384,9 @@ def changed_evidence(db, registry, row, *, allowed=None):
         session, _evidence = load_binding(row["binding_json"])
     except ContextError:
         return None
-    return sorted([pin.source, pin.row_id] for pin, _, state, _error in context.observe_pins(
-        db, session, drafter.sources, allowed=allowed) if state != context.PIN_UNCHANGED)
+    return sorted([pin.source, pin.row_id] for pin, seen, state, _error in context.observe_pins(
+        db, session, drafter.sources, allowed=allowed)
+        if state != context.PIN_UNCHANGED or (seen is not None and seen.patient_id != session.patient_id))
 
 
 def _summary(row, generated):
@@ -422,8 +427,9 @@ def confirmed_row(db, row, number):
     if found is None:
         return None
     try:
-        intact = found["digest"] == content_digest(_as_confirmed(row, found), json.loads(found["values_json"]),
-                                                   json.loads(found["header_json"]), found["binding_json"])
+        intact = found["digest"] == content_digest(
+            _as_confirmed(row, found), json.loads(found["values_json"]), json.loads(found["header_json"]),
+            found["binding_json"], confirmed_version=found["confirmed_version"], reason=found["reason"])
     except ValueError:
         intact = False
     if not intact:
