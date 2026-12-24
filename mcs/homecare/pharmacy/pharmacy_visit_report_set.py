@@ -5,6 +5,8 @@
 visit-report.prepare（書込み）。
 規則の正本は docs/specs/pharmacy-visit-report.md の「宛先のセット」。
 """
+from datetime import date, timedelta
+
 import homecare_document_context as context
 import homecare_document_lifecycle as lifecycle
 import homecare_document_pipeline as pipeline
@@ -14,6 +16,7 @@ import homecare_records as records
 import homecare_store
 import homecare_visits as visits
 import pharmacy_coverages as coverages
+import pharmacy_prep
 import pharmacy_records_reports as records_reports
 import pharmacy_visit_report as visit_report
 from homecare_document_context import ContextRequest, Recipient
@@ -117,6 +120,7 @@ def materials(db, registry, record_id, *, allowed=None, today=None):
     coverage = coverages.on_day(db, record["patient_id"], visit["visit_date"])
     selected, reason = _initial(registry, visit, coverage)
     chosen = visit_report.visit_prescriptions(db, record["patient_id"], visit["visit_date"])
+    prep = _prep_changes(db, record["patient_id"], chosen["previous_visit_on"], visit["visit_date"])
     office = documents.office(db)
     problem = visit_report.visit_problem(db, visit)
     blockers = [code for code, stops in (("not_confirmed", record["status"] != "confirmed"),
@@ -142,7 +146,19 @@ def materials(db, registry, record_id, *, allowed=None, today=None):
             "selection_reason": reason, "recipients": candidates, "unsupported": unsupported,
             "prescriptions": {"state": chosen["state"], "previous_visit_on": chosen["previous_visit_on"],
                               "items": _prescription_rows(db, chosen["prescription_ids"])},
+            "prep_changes": prep,
             "blockers": blockers, "office_missing": [key for key in ("name", "address", "phone", "fax") if not office[key]]}
+
+
+PREP_CHANGES = 20
+
+
+def _prep_changes(db, patient_id, previous, visit_date):
+    """前の訪問の翌日からこの訪問日までに変えた調剤方法（日付・何を・理由）。画面で読むだけで、書面には入れない。
+    前の訪問が無ければ、訪問日までの変更を新しい順に。"""
+    start = None if previous is None else (date.fromisoformat(previous) + timedelta(days=1)).isoformat()
+    found = pharmacy_prep.changes(db, patient_id, PREP_CHANGES, start=start, end=visit_date)
+    return {"since": previous, "items": found["items"], "more": found["more"], "unreadable": found["unreadable"]}
 
 
 def _clean_recipients(recipients):

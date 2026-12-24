@@ -5656,6 +5656,9 @@
     "pharmacy_conversation.js": [
      "visitRecordDraft"
     ],
+    "pharmacy_documents.js": [
+     "visitReportSet"
+    ],
     "pharmacy.js": [
      "pharmacyPart"
     ]
@@ -5670,17 +5673,27 @@
     "VISIT_REPORT_PROBLEMS",
     "VISIT_REPORT_REASONS",
     "VISIT_REPORT_RELATIONS",
+    "VISIT_REPORT_SET_STAGES",
     "VISIT_REPORT_STAGES",
     "VISIT_REPORT_STATES",
     "pharmacyDocument",
     "planDocumentAction",
     "planRef",
+    "visitReportContext",
     "visitReportForm",
     "visitReportMaker",
+    "visitReportPrepChanges",
     "visitReportPrescriptions",
     "visitReportProblem",
+    "visitReportProvisions",
     "visitReportRecipient",
     "visitReportResults",
+    "visitReportRun",
+    "visitReportRunName",
+    "visitReportSet",
+    "visitReportSetName",
+    "visitReportSetReasons",
+    "visitReportSetStage",
     "visitReportStage"
    ],
    "needs": {
@@ -5689,10 +5702,15 @@
      "fail",
      "kv",
      "readProblem",
+     "reviewAction",
+     "reviewField",
      "sectionRuntime"
     ],
     "app.js": [
-     "api"
+     "api",
+     "channelIds",
+     "patientApi",
+     "scopeParams"
     ],
     "record_forms.js": [
      "formProblems",
@@ -5702,24 +5720,39 @@
     ],
     "homecare.js": [
      "HC_ERRORS",
+     "focusOperator",
      "hc",
      "hcPost",
      "kindLabel",
      "longDay",
      "recordActions",
+     "scopeAllowsProject",
      "setScreen",
+     "sheetBrief",
      "showHcPatient",
      "showNotice",
      "showPrintPreview",
+     "siteToday",
      "visitWhen"
     ],
     "document_paper.js": [
-     "carePaper"
+     "carePaper",
+     "documentPaper",
+     "documentPaperTitle",
+     "documentRecipientText"
     ],
     "document_editor.js": [
      "DOCUMENT_PROBLEMS",
      "documentEditor",
-     "documentKinds"
+     "documentKinds",
+     "documentNotices",
+     "documentProblem"
+    ],
+    "document_delivery.js": [
+     "documentBundlePrint"
+    ],
+    "pharmacy_defaults.js": [
+     "rxPrepWarning"
     ],
     "pharmacy_editor.js": [
      "rxPatient",

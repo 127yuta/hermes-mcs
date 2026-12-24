@@ -481,3 +481,29 @@ def test_prepare_route_passes_the_message_unchanged(world, monkeypatch):
     monkeypatch.setattr(report_set, "prepare", capture)
     assert write(world, "pharmacy/visit-report.prepare", dict(request, key_message=message)) == {
         "record_id": request["record_id"]}
+
+
+# ---- 調剤方法の変更（#1426） ----
+
+def test_materials_list_preparation_changes_since_the_previous_visit_only_for_reading(world, monkeypatch):
+    seen = []
+    real = report_set.pharmacy_prep.changes
+
+    def spy(db, patient_id, limit, **window):
+        seen.append(window)
+        return real(db, patient_id, limit, **window)
+
+    monkeypatch.setattr(report_set.pharmacy_prep, "changes", spy)
+    first = done_record(world, day="2026-12-01")
+    shown = report_set.materials(world.db, REGISTRY, first["record_id"], today=TODAY)
+    # 前の訪問が無ければ、訪問日までの変更を読む。
+    assert seen[-1] == {"start": None, "end": "2026-12-01"}
+    assert shown["prep_changes"] == {"since": None, "items": [], "more": False, "unreadable": 0}
+    later = done_record(world)
+    shown = report_set.materials(world.db, REGISTRY, later["record_id"], today=TODAY)
+    # 前の訪問の日は含めず、その翌日からこの訪問日まで。
+    assert seen[-1] == {"start": "2026-12-02", "end": "2026-12-10"}
+    assert shown["prep_changes"]["since"] == "2026-12-01"
+    # 書面には入らない: 作った下書きの値に調剤方法の変更の欄は無い。
+    document = documents.get(world.db, REGISTRY, prepare(world, later)["results"][0]["document_id"], today=TODAY)
+    assert not any("prep" in item for item in document["values"])

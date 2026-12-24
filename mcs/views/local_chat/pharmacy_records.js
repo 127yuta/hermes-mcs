@@ -380,7 +380,13 @@ function pharmacyRecordEntry(record, limits, reload) {
     ]);
     if (!draft) panels.set("revisions", ["訂正履歴", () => recordCorrections(record)]);
     if (!draft && documentsEnabled()) {
-      panels.set("documents", ["この訪問の文書", () => patientDocuments(record.patient_id, {visitId: record.visit_id}).node]);
+      panels.set("documents", ["この訪問の文書", () => {
+        const part = patientDocuments(record.patient_id, {visitId: record.visit_id});
+        // The new-form reports of this visit as one set (stage, confirm, output, provision) above the list.
+        if (!hc.meta?.documents?.["pharmacy.visit_report"]) return part.node;
+        return el("div", null, "", visitReportSet({patientId: record.patient_id, visitId: record.visit_id,
+          visitDate: record.visit_date, changed: () => part.refresh()}), part.node);
+      }]);
     }
     recordTasks(body, `訪問記録 ${record.record_id}`, "pharmacy-note", panels, "read", reload);
   };

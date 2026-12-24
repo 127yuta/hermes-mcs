@@ -2651,6 +2651,13 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
 .visit-report-key-held { white-space: pre-wrap; color: var(--ink); }
 .visit-report-result { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
 .visit-report-result > p { flex-basis: 100%; margin: 0; }
+.visit-report-set { display: grid; gap: 8px; min-width: 0; }
+.visit-report-set h4 { margin: 0; }
+.visit-report-set-list, .visit-report-run { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.visit-report-set-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.visit-report-set-row > p { flex-basis: 100%; margin: 0; }
+.visit-report-set-tools { display: grid; gap: 8px; justify-items: start; }
+.visit-report-reading ul { margin: 4px 0 0; padding-left: 1.2em; }
 .document-head { display: grid; gap: 4px; }
 .document-head h3 { margin: 0; }
 .document-layout { display: grid; grid-template-columns: minmax(14rem, 1fr) minmax(0, 2fr); gap: 16px; align-items: start; }
