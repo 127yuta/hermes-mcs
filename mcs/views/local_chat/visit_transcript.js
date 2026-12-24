@@ -5,7 +5,8 @@
 // 画面を離れる・別の患者へ移る・同意を取り消すと止める。話者の推測は出さない。
 // 薬局側は visitTranscriptMarks に、発言の中の薬・数・日付の位置を返す関数を登録できる（無ければ文字だけ出す）。
 
-// ({patient, visit, audio, version}) => Promise<{<n>: [{start, end, kind, match}]}>; kind is drug, number or date.
+// ({patient, visit, audio, version}) => Promise<{<n>: [{start, end, kind, match}]}>, all four being ids as the
+// transcript routes take them; kind is drug, number or date, and start/end count characters of the statement's text.
 let visitTranscriptMarks = null;
 
 const TRANSCRIPT_STATE = {
@@ -36,7 +37,7 @@ const transcriptPlayer = {
     this.sources = [];
     this.abort?.abort();
     this.context?.close().catch(() => {});
-    clearInterval(this.watch);
+    if (this.watch != null) clearInterval(this.watch);
     document.removeEventListener("visibilitychange", transcriptAway);
     globalThis.removeEventListener?.("pagehide", transcriptAway);
     const done = this.onStop;
@@ -201,7 +202,8 @@ function visitTranscript(visit, patient) {
   async function transcriptMarks(row) {
     if (typeof visitTranscriptMarks !== "function") return {};
     try {
-      const marks = await visitTranscriptMarks({patient, visit, audio: row.audio_id, version: row.version});
+      const marks = await visitTranscriptMarks({patient: visit.patient_id, visit: visit.visit_id, audio: row.audio_id,
+        version: row.version});
       return marks && typeof marks === "object" ? marks : {};
     } catch {
       return {};

@@ -34,7 +34,7 @@ function visitRunButton(visit, reload, patient = null) {
     const foot = el("div", null, "visit-run-foot");
     root.append(head, body, foot);
     // The recording and the statements stay at the top of every stage, before anything is written down.
-    const voice = visitVoiceBorrow(host, row, person);
+    const voice = visitVoiceBorrow(host, row, {patient_id: row.patient_id, ...person});
     body.append(voice.node);
     start.hidden = true;
     host.prepend(root);
