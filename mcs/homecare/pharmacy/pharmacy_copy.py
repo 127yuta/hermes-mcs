@@ -811,10 +811,11 @@ def compare_details(previous, current, generics=None, *, previous_mixes=(), curr
             member_uncertain_before.add(i)
             member_uncertain_after.add(j)
 
-    def record(bucket):
-        left = {i + 1 for i in member_uncertain_before}
-        right = {j + 1 for j in member_uncertain_after}
+    # Both marks include interchangeable members. Preserve the original wording for the review digest.
+    left = {i + 1 for i in member_uncertain_before}
+    right = {j + 1 for j in member_uncertain_after}
 
+    def record(bucket):
         def add(old, new, fields, ambiguous=False):
             marks[bucket].append(_prep_mark(old, new, fields, left, right, ambiguous))
         return add

@@ -59,7 +59,8 @@ function rxPrepEditor(grid, unmark) {
       const row = rows.find(item => group.keys.includes(item.dataset.key));
       if (!row) continue;
       const when = (group.timings || []).map(key => RX_TIMINGS[key]).join("・");
-      entry(groups + "." + ++number, [RX_PREP_KINDS[group.kind] + group.group_no, group.label, when, group.note].filter(Boolean).join("　"),
+      number++;
+      entry(groups + "." + number, [RX_PREP_KINDS[group.kind] + number, group.label, when, group.note].filter(Boolean).join("　"),
         "group", row, group);
     }
     number = 0;
