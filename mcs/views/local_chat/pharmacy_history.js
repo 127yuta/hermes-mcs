@@ -592,7 +592,8 @@ function rxHistory(patientId, current, refreshBrief, readPart = api) {
     }
     return data;
   };
-  return registerSection("処方", async (box, reload, initial) => {
+  let source = null;
+  const section = registerSection("処方", async (box, reload, initial) => {
     redraw = reload;
     const turn = ++generation;
     if (!initial) refreshBrief?.();
@@ -612,5 +613,13 @@ function rxHistory(patientId, current, refreshBrief, readPart = api) {
     }
   }, {label: "＋ 処方を受け付ける", cls: "rx-create-entry", form: added => rxForm(patientId, null, async (saved, {remaining} = {}) => {
     if (remaining?.length && redraw) await redraw(); else await added();
-  })});
+  }, {doFrom: source})});
+  section.openPrevious = previous => {
+    const area = section.querySelector(".hc-adder");
+    if (!current() || !area || area.firstChild) return;
+    source = previous;
+    try {area.reveal();} finally {source = null;}
+    area.firstChild?.focusEntry?.();
+  };
+  return section;
 }

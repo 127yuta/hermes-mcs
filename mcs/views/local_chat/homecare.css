@@ -844,6 +844,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .rx-early > span { display: block; }
 .rx-early > span + span { color: var(--ink-2); font-size: var(--fs-sm); }
 .rx-estimate-source summary { cursor: pointer; color: var(--accent); font-size: var(--fs-sm); padding-block: 4px; }
+.rx-reception-source button { min-height: 44px; overflow-wrap: anywhere; }
 .rx-estimate-extra > .hc-quiet { display: none; }
 .rx-estimate-visits { display: inline-flex; flex-wrap: wrap; gap: 4px 12px; }
 .rx-estimate-visits time { display: inline-block; white-space: nowrap; }

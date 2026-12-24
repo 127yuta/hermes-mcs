@@ -186,7 +186,8 @@ def _read_holiday_prep(db, params, ctx):
 
 def _read_expected_overdue(db, params, ctx):
     overdue = pharmacy_holiday_prep.overdue(db, visits.site_today())
-    homecare_links.drop_out_of_scope(db, ctx.allowed, overdue["patients"], overdue["uncomputable"])
+    homecare_links.drop_out_of_scope(db, ctx.allowed, overdue["patients"], overdue["uncomputable"],
+                                     overdue["upcoming"], overdue["past_by_source"])
     return {"overdue": overdue}
 
 
