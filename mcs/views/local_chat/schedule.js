@@ -1002,14 +1002,53 @@ function visitMoveWrap(visit, reload, {allowMove = true} = {}) {
 function meetingStaffSlots(row) {
   return row.staff_ids?.length ? row.staff_ids : [null];
 }
+// Rounds and staff events already have an editable card on this day. Jump to
+// that exact card even when several entries have the same title or start time.
+function gridCardButton(card, label, name) {
+  const subject = label + "　担当 " + name;
+  const link = el("button", null, "time-grid-event time-grid-jump",
+    {type: "button", "aria-label": subject + "　一覧で詳細を見る"});
+  // Meetings can arrive late and replace the table while this card stays open.
+  card.gridButton = link;
+  link.onclick = () => {
+    if (!card.isConnected || !link.isConnected || card.gridButton !== link) return;
+    const list = card.closest(".day-visits");
+    list.querySelector(".time-grid-back")?.remove();
+    const back = el("button", "時間表に戻る", "text-button time-grid-back", {type: "button"});
+    back.onclick = () => {
+      const target = card.gridButton;
+      if (!target?.isConnected) return;
+      target.closest(".day-grid").revealField();
+      target.focus({preventScroll: true});
+      target.scrollIntoView({block: "center", inline: "nearest"});
+      back.remove();
+    };
+    card.querySelector(".visit-top").append(back);
+    card.tabIndex = -1;
+    card.setAttribute("aria-label", subject);
+    focusReadingStart(card);
+  };
+  return link;
+}
+function gridVisitTime(item) {
+  const start = slotMinute(item.start_time);
+  if (!Number.isInteger(start) || item.status !== "planned" ||
+      !Number.isInteger(item.planned_minutes) || item.planned_minutes <= 0) return item.start_time;
+  const end = start + item.planned_minutes;
+  return item.start_time + "〜" + (end >= 1440 ? "翌 " : "") + slotClock(end % 1440);
+}
 // Preserve the actual start time within each half-hour row, including early and late appointments.
 // A meeting takes the time of everyone attending, so it appears once in each attendee's column. Null meetings are unread.
-function timeGrid(date, visits, rounds, events, meetings = []) {
+function timeGrid(date, visits, rounds, events, meetings = [], cards = new Map()) {
   const entries = [
-    ...visits.map(v => ({...v, label: `${visitIdentity(v)}　${VISIT_STATUS[v.status] || v.status}`})),
-    ...rounds.map(r => ({...r, label: `巡回 ${r.facility_name || ""}（${VISIT_STATUS[r.status] || acquisitionLabel("not_fetched")}）`})),
-    ...events.map(e => ({...e, label: e.title})),
+    ...visits.map(v => ({...v, gridKey: "visit:" + v.visit_id, gridTime: gridVisitTime(v), label: visitIdentity(v),
+      gridState: [VISIT_STATUS[v.status] || v.status,
+        v.time_confirmed && v.status === "planned" && v.start_time ? "時刻連絡済み" : ""].filter(Boolean)})),
+    ...rounds.map(r => ({...r, gridKey: "round:" + r.round_id, card: cards.get(r),
+      label: `巡回 ${roundPlace(r)}（${VISIT_STATUS[r.status] || acquisitionLabel("not_fetched")}）`})),
+    ...events.map(e => ({...e, gridKey: "event:" + e.event_id, card: cards.get(e), label: e.title})),
     ...(meetings || []).flatMap(m => meetingStaffSlots(m).map(id => ({...m, staff_id: id,
+      gridKey: "meeting:" + m.meeting_id + ":" + id,
       staff_name: id && assignedName(id), label: [meetingKindName(m.kind), ledgerIdentity(m.patient_name, m.patient_id),
         meetingTravelTotal(m)].filter(Boolean).join("　")})))];
   if (!entries.length) return el("p", meetings ? "この日の予定はありません。" : "この日の訪問と職員の予定はありません。", "hc-quiet");
@@ -1039,14 +1078,22 @@ function timeGrid(date, visits, rounds, events, meetings = []) {
       cells.set(id, cell); tr.append(cell);
     }
     for (const item of slots.get(key)) {
-      const time = [item.start_time, item.end_time].filter(Boolean).join("〜");
-      const label = [time, item.label].filter(Boolean).join(" ");
-      const cell = cells.get(item.staff_id ?? "none");
-      if (item.patient_id) {
-        const link = el("button", label, "time-grid-visit" + (item.status ? ` visit-${item.status}` : ""), {type: "button"});
+      const time = item.gridTime || [item.start_time, item.end_time].filter(Boolean).join("〜");
+      const column = item.staff_id ?? "none";
+      let link;
+      if (item.card) {
+        const label = [time || (item.all_day ? "終日" : "時刻未定"), item.label].join(" ");
+        link = gridCardButton(item.card, label, staff.get(column));
+      } else if (item.patient_id) {
+        link = el("button", null, "time-grid-visit" + (item.status ? ` visit-${item.status}` : ""), {type: "button"});
         link.onclick = () => openPatient(item.patient_id);
-        cell.append(link);
-      } else cell.append(el("span", label, "time-grid-event"));
+      } else link = el("span", null, "time-grid-event");
+      link.gridKey = item.gridKey;
+      if (time) link.append(el("b", time, "time-grid-range"));
+      link.append(el("span", item.label));
+      if (item.gridState?.length) link.append(el("span", null, "time-grid-state",
+        item.gridState.map(text => el("span", text))));
+      cells.get(column).append(link);
     }
     body.append(tr);
   }
@@ -1120,7 +1167,8 @@ function dayTools(date) {
   compact.onchange = trim;
   const drawGrid = table => {
     const before = rows.querySelector(".time-grid-scroll");
-    const scroll = before && {left: before.scrollLeft, top: before.scrollTop, focused: document.activeElement === before};
+    const scroll = before && {left: before.scrollLeft, top: before.scrollTop, focused: document.activeElement === before,
+      key: before.contains(document.activeElement) && document.activeElement.gridKey};
     rows.replaceChildren(table);
     filter.hidden = !rows.querySelector(".time-grid-empty");
     trim();
@@ -1128,6 +1176,11 @@ function dayTools(date) {
     if (scroll && after) {
       after.scrollLeft = scroll.left; after.scrollTop = scroll.top;
       if (scroll.focused) after.focus({preventScroll: true});
+      else if (scroll.key) {
+        const same = [...after.querySelectorAll("button")].find(link => link.gridKey === scroll.key);
+        same?.focus({preventScroll: true});
+        same?.scrollIntoView({block: "nearest", inline: "nearest"});
+      }
     }
   };
   const form = addPanel("＋ 会議・研修・休み", "day-event", "card event-add");
@@ -1311,8 +1364,9 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, fromToday
       meetingCount.textContent = "会議 " + rows.length + "件";
       if (meetingJump) meetingJump.setAttribute("aria-label", meetingCount.textContent + "、表示中の最初の会議へ");
     }
+    const cards = new Map(placed.filter(entry => entry.source).map(entry => [entry.source, entry.card]));
     tools.drawGrid(timeGrid(date, ...gridRows, meetings &&
-      rows.map(row => who === "all" ? row : {...row, staff_ids: row.staff_ids?.filter(id => id === who)})));
+      rows.map(row => who === "all" ? row : {...row, staff_ids: row.staff_ids?.filter(id => id === who)}), cards));
   };
   const addStaff = ids => {
     const before = staff.size;
@@ -1389,10 +1443,11 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, fromToday
     const partial = !roundsFailed && separate.some(visit => visit.round_id);
     const byId = new Map(shown.map(visit => [visit.visit_id, visit]));
     placed = [
-      ...rounds.map(round => ({time: round.start_time, card: roundCard({...round, visits: round.visits.map(visit =>
+      ...rounds.map(round => ({time: round.start_time, source: round, card: roundCard({...round, visits: round.visits.map(visit =>
         ({...visit, visit_tasks: byId.get(visit.visit_id)?.visit_tasks}))}, date)})),
       ...separate.map(visit => ({time: visit.start_time, card: visitMoveWrap(visit, () => changeScheduleDay(date), {allowMove: !(visit.round_id && partial)})})),
-      ...shownEvents.map(event => ({time: event.all_day ? "" : event.start_time, card: eventCard(event, date, event === searchedEvent)})),
+      ...shownEvents.map(event => ({time: event.all_day ? "" : event.start_time, source: event,
+        card: eventCard(event, date, event === searchedEvent)})),
       ...meetingEntries()];
     placed.sort((a, b) => orderOf(a).localeCompare(orderOf(b)));
     const cards = placed.map(entry => entry.card);

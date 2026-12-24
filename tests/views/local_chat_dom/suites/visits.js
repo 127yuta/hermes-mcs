@@ -1340,6 +1340,18 @@ async function checkDayScheduleAndOutput() {
     const rounds = visits => ({items: [{round_id: 5, round_date: day, staff_id: 1, staff_name: "合成 一",
       facility_name: "合成施設", start_time: "23:30", status: "planned", visits}]});
     const board = (items, members) => run("dayBoard")(day, {items}, rounds(members));
+    {
+      const roundBoard = board([one], [one]);
+      const jump = roundBoard.querySelector(".time-grid-jump");
+      assert.match(jump.getAttribute("aria-label"), /巡回 合成施設.*合成 一.*一覧で詳細を見る/);
+      jump.click();
+      assert.equal(document.activeElement, roundBoard.querySelector(".round-card"));
+      roundBoard.showMeetings([]);
+      roundBoard.querySelector(".time-grid-back").click();
+      assert.equal(roundBoard.querySelector(".day-grid").hidden, false);
+      assert.equal(document.activeElement, roundBoard.querySelector(".time-grid-jump"));
+      assert.notEqual(document.activeElement, jump, "return to the current table after a late meeting read");
+    }
     for (const [items, members] of [
       [[one, two], [two]], [[moved, two], [one, two]], [[one, two], [one, cancelled]],
       [[done, two], [{...done, actual_end_time: "00:30", version: 3}, two]],
@@ -1734,6 +1746,50 @@ async function checkDayScheduleAndOutput() {
   assert.ok(rows.some(row => /12:00.*12:09〜13:05.*会議/s.test(content(row))));
   assert.match(content(rows.at(-2)), /20:00.*20:26.*合成 患者4/s);
   assert.match(content(rows.at(-1)), /未定.*合成 患者5/s);
+  {
+    const planned = {...visit(7, "05:58"), planned_minutes: 30, time_confirmed: true};
+    const table = run("timeGrid")("2026-06-16", [planned, {...planned, visit_id: 8, start_time: "23:50"},
+      {...planned, visit_id: 9, start_time: null}, {...planned, visit_id: 10, status: "done"}], [], []);
+    const links = table.querySelectorAll(".time-grid-visit");
+    assert.equal(content(links[0].querySelector(".time-grid-range")).trim(), "05:58〜06:28");
+    assert.match(content(links[0].querySelector(".time-grid-state")), /予定.*時刻連絡済み/s);
+    assert.doesNotMatch(content(links[1]), /〜|時刻連絡済み/, "never infer an actual end from the planned duration");
+    assert.match(content(links[2]), /23:50〜翌 00:20/);
+    assert.doesNotMatch(content(links[3]), /〜|時刻連絡済み|NaN/);
+    const staff = run("hc.dayStaff"), previous = document.activeElement;
+    try {
+      run('hc.dayStaff = {actor: 1, key: "all"}');
+      const day = run("dayBoard")("2026-06-16", {items: [planned],
+        events: [...events, {...events[0], event_id: 22, note: "同名の別予定"}]}, {items: []});
+      const filter = day.querySelector(".day-tools").querySelector("button");
+      filter.click();
+      day.querySelector(".time-grid-visit").focus();
+      day.showMeetings([]);
+      assert.equal(document.activeElement, day.querySelector(".time-grid-visit"));
+      day.querySelectorAll(".time-grid-jump")[1].focus();
+      day.showMeetings([]);
+      assert.equal(document.activeElement, day.querySelectorAll(".time-grid-jump")[1]);
+      document.activeElement.click();
+      const card = day.querySelectorAll(".event-card")[1];
+      assert.equal(document.activeElement, card);
+      assert.match(content(card), /同名の別予定/);
+      const edit = card.querySelectorAll("button").find(button => content(button) === "予定を編集");
+      edit.click();
+      const title = card.querySelector('[name="title"]');
+      title.value = "未保存の予定";
+      day.showMeetings([]);
+      filter.click();
+      assert.equal(day.querySelector(".day-grid").hidden, true);
+      card.querySelector(".time-grid-back").click();
+      assert.equal(document.activeElement, day.querySelectorAll(".time-grid-jump")[1]);
+      assert.equal(filter.getAttribute("aria-expanded"), "true");
+      assert.equal(card.querySelector('[name="title"]').value, "未保存の予定");
+      assert.equal(day.querySelector(".time-grid-back"), null);
+    } finally {
+      run("hc").dayStaff = staff;
+      document.activeElement = previous;
+    }
+  }
   const failed = run("dayBoard")("2026-06-16", null, null);
   assert.match(content(failed), /この日の訪問と職員の予定を読み込めませんでした/);
   assert.equal(failed.querySelector(".output-form"), null, "a failed daily read must not offer output for all staff");

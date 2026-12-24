@@ -2753,6 +2753,18 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 .time-grid-visit.visit-cancelled { color: var(--cancelled-ink); background: var(--cancelled-bg); }
 .time-grid-visit:hover { border-color: var(--accent); }
 .time-grid-event { color: var(--ink-2); background: var(--bg-soft); }
+.time-grid-range { display: block; font-weight: 650; }
+.time-grid-state { display: flex; flex-wrap: wrap; gap: 2px 8px; margin-top: 2px; font-size: var(--fs-xs); }
+.time-grid-state > span { white-space: nowrap; }
+.time-grid-state > span + span { font-weight: 650; }
+.time-grid-jump {
+  width: 100%; min-height: 44px; scroll-margin: 4rem;
+  text-align: left; border-radius: 5px; border: 1px solid var(--line-strong);
+}
+.time-grid-jump::after { content: " ↓"; color: var(--accent-ink); font-weight: 650; }
+.time-grid-jump:hover { border-color: var(--accent); background: var(--bg-hover); }
+.time-grid-back { min-height: 44px; }
+.day-entries > :is(.round-card, .event-card):focus { outline: 3px solid var(--focus); outline-offset: -3px; }
 .visit-wrap { --move-button: max(68px, 3rem); display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
 .visit-wrap > .visit-card, .visit-move-toggle { grid-area: 1 / 1; }
 .visit-wrap > .visit-card { align-items: start; }
