@@ -2641,6 +2641,14 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
 .document-makers { display: grid; gap: 6px; justify-items: start; }
 .document-makers p { margin: 0; }
 .document-detail:not(:empty) { border-top: 1px solid var(--line); padding-top: 12px; }
+.document-checks:empty { display: none; }
+.document-checks, .document-check { display: grid; min-width: 0; gap: 8px; overflow-wrap: anywhere; }
+.document-check { padding-block: 8px; border-top: 1px solid var(--line); }
+.document-check p, .document-checks h5 { margin: 0; }
+.document-check select { min-width: 0; width: 100%; min-height: 44px; }
+.document-check .document-check-mark { grid-template-columns: auto 1fr; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; }
+.document-check-mark input { grid-column: 1; grid-row: 1; }
+.document-check-mark .field-problem { grid-column: 1 / -1; }
 .document-delivery { display: grid; gap: 8px; border-top: 1px solid var(--line); padding-top: 12px; }
 .document-delivery h4, .document-provisions h5 { margin: 0; }
 .document-provision-list { margin: 0; padding: 0; list-style: none; }

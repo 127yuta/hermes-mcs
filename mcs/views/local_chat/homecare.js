@@ -268,6 +268,7 @@ function recordActions(label, reload, refreshScope = null) {
       }
       const {op, body, review, saved, warning, failure, onResult} = request;
       const choice = await reviewAction({...review, owner: box});
+      if (!choice && box.isConnected && actor === hc.actor) request.cancelFocus?.focus();
       if (!choice || !box.isConnected || actor !== hc.actor) return;
       controls.disabled = true;
       message.textContent = request.progress || "保存しています…";
@@ -281,6 +282,14 @@ function recordActions(label, reload, refreshScope = null) {
           await refreshAfterWrite(refreshScope, false);
         }
         if (!box.isConnected || actor !== hc.actor) return;
+        if (request.onReviewChanged && ["version_conflict", "check_required"].includes(error.code)) {
+          const notice = await request.onReviewChanged();
+          if (!box.isConnected || actor !== hc.actor) return;
+          controls.disabled = false;
+          message.textContent = notice;
+          message.focus();
+          return;
+        }
         const stale = ["version_conflict", "team_changed", "already_linked", "not_linked", "already_assigned",
           "round_not_planned", "already_reversed", "not_reversible", "not_found", "allergy_rows_exist", "batch_stale",
           "batch_already_reverted", "batch_nothing_to_revert", "already_ended", "already_decided", "overlapping_period",
