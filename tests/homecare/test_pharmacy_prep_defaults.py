@@ -90,7 +90,7 @@ def test_preparation_history_compares_only_the_same_regular_source(ledger):
     course(2, True, source="合成乙")
     course(3, True, reason="合成変更")
     cancelled = course(4)
-    rx.void(db, cancelled["prescription_id"], "mistake", "合成", expected_version=cancelled["version"], actor=actor)
+    rx.void(db, cancelled["prescription_id"], "entry_error", "合成", expected_version=cancelled["version"], actor=actor)
     course(5, True)
     course(6)
     statements = []

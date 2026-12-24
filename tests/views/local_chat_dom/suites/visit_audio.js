@@ -195,7 +195,8 @@ async function checkRecorderStartReadsAgainAndWatchesTheScreen() {
     assert.equal(made.tracks[0].stopped, true);
     assert.equal(made.contexts[0].closed, true);
     assert.deepEqual(posts, [], "a hidden page never starts a recording");
-    // The start names the visit and consent this screen showed.
+    // The start names the visit and consent this screen showed (a browser whose prompt hides nothing).
+    fakeBrowser(log);
     const shown = run("visitRecorder")(VISIT, PATIENT);
     await settle();
     await opened(shown);

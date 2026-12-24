@@ -234,7 +234,7 @@ def prepare(db, registry, record_id, *, expected_record_version, expected_visit_
     wanted = _clean_recipients(recipients)
     if not isinstance(seen_old_reports, (list, tuple)) or any(type(item) is not int for item in seen_old_reports):
         raise records.InvalidFields(["seen_old_reports"])
-    if not isinstance(key_message, str):
+    if not isinstance(key_message, str) or len(key_message) > visit_report.KEY_MESSAGE_LIMIT:
         raise records.InvalidFields(["key_message"])
     today = today or visits.site_today()
     with homecare_store.transaction(db):

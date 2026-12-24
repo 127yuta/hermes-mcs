@@ -243,6 +243,8 @@ async function checkPrintSheetLifetime() {
     sandbox.location = {};
     sandbox.history = {replaceState: (base, title, url) => addresses.push(url)};
     run("hc.printSheet = null");
+    // The sheet gives back only what it took: a dialog an earlier suite left open would keep the page inert.
+    run("for (const panel of [...activeDialogs.keys()]) setModal(panel, false)");
     for (const leave of ["hcScreen()", "invalidatePatient()"]) {
       const {sheet, closed} = open();
       assert.equal(run("hc.printSheet"), sheet);
