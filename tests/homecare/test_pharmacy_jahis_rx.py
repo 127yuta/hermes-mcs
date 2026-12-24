@@ -268,3 +268,39 @@ def test_reduction_and_information_is_not_the_legacy_information_flag():
     data = raw(HEAD + ["62,2"] + RP)
     assert paper.parse_rx(data)["prescriptions"][0]["residual_instruction"] == "reduce_inform"
     assert any("減量した上で" in c.get("read", "") for c in build(data)["drafts"][0]["checks"])
+
+
+def test_supplement_kinds_are_normalized_and_named_without_repeating_same_text():
+    rows = HEAD + [
+        "81,1,01,合成の指示",
+        RP[0], RP[1],
+        "181,1,1,01,減量,,",
+        "181,1,2,03,隔日,,",
+        "181,1,3,08,1日おき,I1100000,",
+        "181,1,4,09,左耳,,42L",
+        "181,1,5,99,予備の指示,,",
+        RP[2],
+        "281,1,1,1,01,一包化,",
+        "281,1,1,2,03,変更不可,",
+        "281,1,1,3,3,後発品変更不可,",
+        "281,1,1,4,06,変更不可,",
+        "281,1,1,5,07,1日おき,I1100000",
+        "281,1,1,6,08,先発希望,",
+        "281,1,1,7,,自由記載,",
+    ]
+    item, = build(raw(rows))["drafts"]
+    assert item["record"]["prep_groups"] == [{"group_no": 1, "kind": "one_pack", "label": "", "timings": [],
+                                              "note": "", "positions": [1]}]
+    by_scope = {(c.get("rp"), c.get("line")): c["read"] for c in item["checks"] if c["kind"] == "instruction"}
+    assert by_scope[None, None] == "一包化"
+    assert by_scope[1, None] == "漸減：減量、隔日、補足用法：1日おき、部位：左耳、補足：予備の指示"
+    assert by_scope[None, 1] == ("一包化、後発品変更不可：変更不可、後発品変更不可、"
+                                 "剤形変更不可及び含量規格変更不可：変更不可、補足用法：1日おき、"
+                                 "先発医薬品患者希望：先発希望、補足：自由記載")
+    for bad in (
+        HEAD + RP[:2] + ["181,1,1,08,コード欠落,,", RP[2]],
+        HEAD + RP[:2] + ["181,1,1,09,部位欠落,,", RP[2]],
+        HEAD + RP + ["281,1,1,1,07,コード欠落,"],
+    ):
+        with pytest.raises(jahis.JahisError):
+            paper.parse_rx(raw(bad))

@@ -24,6 +24,11 @@ _DECIMAL = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,5})?")
 _PREP_NOTES = {"1": "one_pack", "2": "crush"}
 _PREP_USAGE = {"2": "one_pack", "4": "crush"}
 _PREP_DRUG = {"1": "one_pack", "2": "crush"}
+_USAGE_NOTES = {"1": "漸減", "2": "一包化", "3": "隔日", "4": "粉砕", "5": "用法の続き",
+                "6": "部位", "7": "1回使用量", "8": "補足用法", "9": "部位"}
+_DRUG_NOTES = {"1": "一包化", "2": "粉砕", "3": "後発品変更不可", "4": "剤形変更不可",
+               "5": "含量規格変更不可", "6": "剤形変更不可及び含量規格変更不可",
+               "7": "補足用法", "8": "先発医薬品患者希望"}
 
 
 def _require(valid, rule="values"):
@@ -139,10 +144,11 @@ def _header(rows):
         elif n == 81:
             # 備考には公費・住所・電話が入る場合がある。自由文を一切転記しない。
             seq = _count(f[0])
-            _require(seq not in notes and f[2] and (not f[1] or _count(f[1], 2)))
+            kind = str(_count(f[1], 2)) if f[1] else ""
+            _require(seq not in notes and f[2])
             notes.add(seq)
-            rx["instructions"].append({"1": "一包化", "2": "粉砕", "3": "分割"}.get(f[1], "備考"))
-            _mark(rx["prep"], _PREP_NOTES.get(f[1]))
+            rx["instructions"].append({"1": "一包化", "2": "粉砕", "3": "分割"}.get(kind, "備考"))
+            _mark(rx["prep"], _PREP_NOTES.get(kind))
     else:
         raise JahisError("malformed", rule="rp_missing")
     _require({1, 5, 11, 12, 13, 22, 23, 51} <= seen, "required_records")
@@ -174,12 +180,14 @@ def _drug(f, form):
 def _supplement(f, labels, seen, instructions):
     seq, kind, text, code, *site = f
     number = _count(seq)
-    _require(number not in seen and text and (not kind or _count(kind, 2)))
+    kind = str(_count(kind, 2)) if kind else ""
+    _require(number not in seen and text)
     seen.add(number)
     _require(bool(code) == (kind == ("8" if site else "7")))
     if site:
         _require(bool(site[0]) == (kind == "9"))
-    instructions.append(labels.get(kind, "補足") + "：" + text)
+    label = labels.get(kind, "補足")
+    instructions.append(text if text == label else f"{label}：{text}")
     return kind
 
 
@@ -217,7 +225,7 @@ def _rp(first, rows, number, divided):
             usage["frequency"] = f[4]
         elif n == 181:
             _require("name" in usage)
-            kind = _supplement(f[1:], {"2": "一包化", "4": "粉砕"}, notes, block["instructions"])
+            kind = _supplement(f[1:], _USAGE_NOTES, notes, block["instructions"])
             _mark(block["prep"], _PREP_USAGE.get(kind))
         elif n == 201:
             _require("name" in usage and _count(f[1], 2) == len(block["drugs"]) + 1)
@@ -251,7 +259,7 @@ def _rp(first, rows, number, divided):
                         _require(Fraction(f[2]) * count == Fraction(drug["amount"]))
                 drug["instructions"].append("1回服用量 " + f[2])
             elif n == 281:
-                kind = _supplement(f[2:], {"1": "一包化", "2": "粉砕"}, drug_notes, drug["instructions"])
+                kind = _supplement(f[2:], _DRUG_NOTES, drug_notes, drug["instructions"])
                 _mark(drug["prep"], _PREP_DRUG.get(kind))
     _require(block["drugs"] and divided == split)
     # 表3-43。111で省略されても241に明記された回数は同じ剤の用法に照合する。
