@@ -8,6 +8,7 @@ import pytest
 
 import pharmacy_jahis as jahis
 import pharmacy_jahis_rx as paper
+import pharmacy_prescriptions as prescriptions
 import pharmacy_read_draft as draft
 import pharmacy_techo as techo
 from techo_testkit import encode, example, oral_rp
@@ -95,6 +96,29 @@ def test_divided_dispensing_uses_current_split_or_blanks_when_102_is_absent():
     assert {"kind": "quantity", "rp": 1, "read": "42日分（分割の指示があります。今回分を入力してください）"} in draft_item["checks"]
     assert {"kind": "quantity", "rp": 2, "read": "30回分（分割の指示があります。今回分を入力してください）"} in draft_item["checks"]
     assert {"kind": "amount", "line": 3, "read": "10g × 3（分割の指示があります）＝ 総量を入力してください"} in draft_item["checks"]
+
+
+@pytest.mark.parametrize("header,split,quantity", [
+    ("81,1,3,分割", [], "6（分割の指示があります。今回分を入力してください）"),
+    ("63,3,2", ["102,1,2,6"], "2"),
+    ("63,3,3", ["102,1,1,6"], "1"),
+])
+def test_unknown_form_split_requires_amount_even_after_selecting_topical(header, split, quantity):
+    data = raw(HEAD + [header, "101,1,9,,6", *split, "111,1,1,,合成用法,",
+                       "201,1,1,1,2,690000001,,10,1,g", "201,1,2,1,1,,合成軟膏,5,1,g"])
+    known = {"690000001": {**KNOWN["690000001"], "name": "合成外用薬A", "unit": "g", "form_code": "6"}}
+    item, = paper.build(paper.parse_rx(data), PATIENT, known, {})["drafts"]
+    first, second = item["record"]["lines"]
+    assert first["dosage"]["amount"] == second["dosage"]["amount"] == ""
+    assert {"kind": "quantity", "rp": 1, "read": quantity} in item["checks"]
+    assert [(c["line"], c["read"]) for c in item["checks"] if c["kind"] == "amount"] == [
+        (1, "10g（剤形を選び、今回分の分量を入力してください）"),
+        (2, "5g（剤形を選び、今回分の分量を入力してください）")]
+    first["direction"].update(form="3", code="0X0XXXXXXXXX0000")
+    first["usage"] = "合成用法"
+    errors = []
+    prescriptions._clean_line(first, errors, "lines.1")
+    assert errors == ["lines.1.dosage.amount"]
 
 
 def test_pieces_are_told_apart_by_content_and_grouped_only_from_their_head():
