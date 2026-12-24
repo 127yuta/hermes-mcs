@@ -3,9 +3,7 @@ from contextlib import closing
 import fcntl
 import os
 from pathlib import Path
-import re
 import sqlite3
-import stat
 import threading
 import time
 
