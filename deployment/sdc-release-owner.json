@@ -169,7 +169,7 @@
 {"mode":"100644","path":"deployment/launchagents/local.mcs-sdc.plist","sha256":"5ce182ccbd60bd7285de9382b920373dcd11d8ddfe6ed6f6fa89f8ef905525c6"},
 {"mode":"100644","path":"deployment/launchagents/org.mcs.recovery.plist","sha256":"049cc318f8092a13b927eb06ee47b02e655507fb79ceb7282174577d41946792"},
 {"mode":"100755","path":"deployment/recovery/mcs_recover.py","sha256":"48ce3da49985b762a5eead4658edb57ab6fce856486d15ba0592a740f35a4580"},
-{"mode":"100644","path":"deployment/recovery/mcs_recovery_core.py","sha256":"ccb6bd879f7d2fb299175a8160ff725f93534b56291e712bd137ff55be8e6892"},
+{"mode":"100644","path":"deployment/recovery/mcs_recovery_core.py","sha256":"672b311548479b66464db7beffabd54b603c5078ef55dc66a7ee300d94a74214"},
 {"mode":"100644","path":"deployment/recovery/mcs_recovery_database.py","sha256":"a891eff94a7ceddcdbc0d1bcc0345276519c266b260172f98eb6ef8ec1d045c8"},
 {"mode":"100644","path":"deployment/recovery/mcs_recovery_gateway.py","sha256":"c7458d8f4ec76f5012a298278e5cc7ae380edfacf39f136ce75ef0bb51d46148"},
 {"mode":"100644","path":"deployment/recovery/mcs_recovery_services.py","sha256":"c3c78b074e7ffd41009d07ec5c40dadf7df17f9cfbe4e06c3f1cf9c051761e00"},
