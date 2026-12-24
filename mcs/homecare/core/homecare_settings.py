@@ -99,6 +99,11 @@ CORE_SCHEMA = {
         "label": "繰り返し予定の生成の先読み(日)", "type": "int", "default": 28, "min": 7, "max": 180,
         "reload": False, "admin_only": True, "implemented": True,
     },
+    "core.audio.transcription_enabled": {
+        "label": "停止した訪問録音を文字にする", "type": "bool", "default": False,
+        "security_sensitive": True, "resident_required": True, "admin_only": True,
+        "implemented": True,
+    },
     "core.audio.recording_enabled": {
         "label": "訪問の会話を録音する", "type": "bool", "default": False,
         "description": "録音の同意を記録した患者の訪問で、スマホなどから導入先のMacへ会話を録れるようにします。"

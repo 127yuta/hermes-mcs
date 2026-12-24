@@ -64,6 +64,7 @@ KIND_LABELS = {
     "audio_consent.record": "録音の同意の記録",
     "audio.start": "録音の開始", "audio.stop": "録音の終了", "audio.refuse": "この訪問の録音を断る記録",
     "audio.delete": "録音の削除",
+    "transcription.state": "訪問会話の文字起こし",
 }
 BATCH_KIND_LABELS = {
     "core.series": "繰り返しの生成", "core.facility_visit": "施設訪問", "core.absence": "不在のまとめての取り消し",

@@ -61,6 +61,8 @@ TABLES = {
     "homecare_settings": Table(MUTABLE_ROOT, audit="audited as settings.update"),
     "documents": Table(MUTABLE_ROOT, audit="audited as document.*"),
     # 訪問の録音の区間（#1421）。消しても行は残し、消した日時と理由の符号を持つ。
+    "visit_transcripts": Table(MUTABLE_ROOT, audit="audited as transcription.state"),
+    "visit_transcript_segments": Table(CHILD),
     "visit_audio": Table(MUTABLE_ROOT, audit="audited as audio.*"),
     # Written once; immutable or constrained by triggers.
     "output_events": Table(APPEND_ONLY),
@@ -143,6 +145,8 @@ BACKUP_TABLES = {
     "care_team": 1,
     "patient_mcs_links": 1,
     "audit_events": 1,
+    "visit_transcripts": 66,
+    "visit_transcript_segments": 66,
     "visits": 2,
     "visit_carryovers": 62,
     "visit_carryover_marks": 62,

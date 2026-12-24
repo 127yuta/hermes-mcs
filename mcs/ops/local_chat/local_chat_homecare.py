@@ -967,6 +967,8 @@ def background_sync(server, *, force=False):
                 # Expired or withdrawn visit sound is removed whether recording is switched on or not; a busy
                 # ledger or a file that cannot be removed now is retried on the next pass (#1421).
                 homecare_audio_retention.purge(db, registry=server.homecare_registry)
+                if getattr(server, "transcription", None):
+                    server.transcription.tick(db)
             except (OSError, sqlite3.Error, ValueError):
                 pass
     except (OSError, sqlite3.Error, ValueError, RuntimeError):

@@ -80,8 +80,7 @@ def purge(db, *, registry=None, now=None):
         return counts
     with transaction(db):
         counts["expired"] = len(discard_tx(db, reason="expired", registry=registry, now=now))
-        db.execute("UPDATE visit_audio SET state='interrupted',has_gap=1,version=version+1,updated_at=? "
-                   "WHERE state='recording' AND updated_at<?", (now, now - audio.IDLE_SECONDS))
+        audio.close_idle(db, None, now)
         pending = db.execute("SELECT audio_id,storage_key FROM visit_audio "
                              "WHERE deleted_at IS NOT NULL AND purged_at IS NULL").fetchall()
         try:
