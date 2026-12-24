@@ -399,10 +399,11 @@ hc.modules.pharmacy = {
   // The register section: prescriptions as rows that open to their edit form, newest first.
   patient(patientId, current, readPart = api) {
     const previsit = previsitReview(patientId, current, readPart);
-    const prescriptions = rxHistory(patientId, current, previsit.refresh, readPart);
+    const timeline = drugTimeline(patientId, current, readPart);
+    // A saved, voided or corrected prescription also redraws an open timeline beside it.
+    const prescriptions = rxHistory(patientId, current, () => {previsit.refresh?.(); timeline.refresh();}, readPart);
     prescriptions.append(pharmacyReceipts(patientId, current), pharmacyInquiries(patientId, current));
     prescriptions.dataset.registerSection = "prescriptions";
-    const timeline = drugTimeline(patientId, current, readPart);
     const requirements = pharmacyRequirements(patientId, current, readPart);
     const coverage = coveragePeriods(patientId, current, requirements.refresh, readPart);
     coverage.dataset.registerSection = "coverage";

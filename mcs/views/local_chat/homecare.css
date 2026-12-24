@@ -3861,17 +3861,19 @@ button.is-loading > .icon { display: none; }
 .dt-months { min-height: 1.6rem; }
 .dt-track > * { position: absolute; left: calc(var(--from) * 1%); width: calc(var(--span) * 1%); box-sizing: border-box; }
 .dt-month { top: 0; padding-inline: 4px; border-left: 1px solid var(--line-strong); font-size: var(--fs-xs); font-weight: 550; white-space: nowrap; overflow: hidden; }
-.dt-mark { top: calc(var(--lane, 0) * var(--lane-h) + 2px); min-width: 2.75rem; min-height: 44px; padding: 2px 6px; overflow: hidden; font-size: var(--fs-xs); line-height: 1.2; text-align: left; white-space: nowrap; text-overflow: ellipsis; border-radius: 5px; color: var(--ink); cursor: pointer; }
-.dt-mark[data-lane="1"] { --lane: 1; } .dt-mark[data-lane="2"] { --lane: 2; } .dt-mark[data-lane="3"] { --lane: 3; }
+/* The fill is drawn with its true width (days); the press target is a separate transparent button of at least
+   2.75rem over the fill's start. The lane comes from the server as --lane on both. */
+.dt-fill { top: calc(var(--lane, 0) * var(--lane-h) + 4px); min-height: 40px; padding: 2px 4px; overflow: hidden; font-size: var(--fs-xs); line-height: 1.2; white-space: nowrap; text-overflow: ellipsis; border-radius: 5px; color: var(--ink); pointer-events: none; }
+.dt-hit { top: calc(var(--lane, 0) * var(--lane-h) + 2px); z-index: 1; min-width: 2.75rem; min-height: 44px; padding: 0; border: 0; border-radius: 5px; background: transparent; cursor: pointer; }
 .dt-period { border: 2px solid var(--accent); background: var(--accent-soft); color: var(--accent-ink); }
 .dt-period.dt-estimated { border-style: dotted; }
 .dt-temporary { border-color: var(--warn-line); background: var(--warn-bg); color: var(--warn-ink); }
 .dt-changed { font-weight: 650; }
-.dt-point, .dt-unknown { border: 2px solid var(--line-strong); background: var(--bg); }
+.dt-point, .dt-unknown { min-width: 1.6rem; border: 2px solid var(--line-strong); background: var(--bg); }
 .dt-unknown { border-style: dashed; }
 .dt-gap { border: 2px dashed var(--muted-line); background: transparent; color: var(--muted-ink); }
-.dt-mark:hover { border-color: var(--accent); }
-.dt-mark:focus-visible { z-index: 1; }
+.dt-hit:hover { outline: 2px solid var(--accent); outline-offset: -2px; }
+.dt-hit:focus-visible { z-index: 2; }
 .dt-absence { top: 0; bottom: 0; background: repeating-linear-gradient(135deg, var(--muted-bg) 0 4px, transparent 4px 8px); border-inline: 1px solid var(--muted-line); pointer-events: none; }
 .dt-context .dt-absence { display: flex; align-items: flex-start; padding: 2px 4px; font-size: var(--fs-xs); color: var(--muted-ink); overflow: hidden; white-space: nowrap; }
 .dt-today { top: 0; bottom: 0; width: 0 !important; border-left: 2px solid var(--focus); pointer-events: none; }
@@ -3907,12 +3909,22 @@ button.is-loading > .icon { display: none; }
   .dt-print .dt-grid thead { display: table-header-group; }
   .dt-print .dt-grid thead th, .dt-print .dt-grid tbody th { position: static; width: 7rem; background: none; }
   .dt-print .dt-grid tr { break-inside: avoid; }
-  .dt-print .dt-track { --lane-h: 18px; }
-  .dt-print .dt-mark { min-height: 16px; min-width: 0; padding: 0 2px; font-size: 7pt; border-radius: 2px; }
+  /* One A4 landscape sheet for 6 months and 20 drugs, by arithmetic (the sheet count is checked in a browser
+     separately): the printable height is 210mm - 20mm = 190mm, about 718px at 96dpi. Title 20px, patient line 14px,
+     notes up to 24px, month head 16px, absence/visit row 17px, 20 drug rows of 17px (14px lane, 1px padding twice,
+     1px border) 340px, legend heading 14px and the legend in four columns (12 items, three lines) 36px: about 481px,
+     which leaves about 237px (a third of the sheet) for rows that stack more than one lane. */
+  .dt-print h1 { margin: 0 0 2mm; font-size: 12pt; }
+  .dt-print h2 { margin: 2mm 0 1mm; font-size: 9pt; }
+  .dt-print .dt-print-head { display: flex; flex-wrap: wrap; gap: 0 4mm; font-size: 8pt; }
+  .dt-print .dt-grid th, .dt-print .dt-grid td { padding-block: 1px; }
+  .dt-print .dt-months { min-height: 12px; }
+  .dt-print .dt-track { --lane-h: 14px; }
+  .dt-print .dt-fill { top: calc(var(--lane, 0) * var(--lane-h) + 1px); min-height: 12px; padding: 0 2px; font-size: 6.5pt; line-height: 12px; border-radius: 2px; }
   .dt-print .dt-period, .dt-print .dt-temporary { background: none; color: #000; }
   .dt-print .dt-absence { background: none; border-inline: 1px dashed #000; }
   .dt-print .dt-visit { background: none; color: #000; border-color: #000; }
   .dt-print .dt-today { display: none; }
   .dt-print .dt-print-head { margin-bottom: 4px; }
-  .dt-print .dt-legend { font-size: 8pt; }
+  .dt-print .dt-legend { display: grid; grid-template-columns: repeat(4, auto 1fr); gap: 0 2mm; font-size: 7pt; }
 }
