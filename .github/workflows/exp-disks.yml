@@ -1,0 +1,58 @@
+name: exp-disks
+on:
+  push:
+    branches: [exp/ci-win-5]
+permissions:
+  contents: read
+concurrency:
+  group: exp-disks
+  cancel-in-progress: true
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 55
+    env:
+      MCS_CI_SKIP_PERF: "1"
+      MCS_CI_TEST_SCOPE: macos-pr
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.14.0"
+      - run: |
+          uv venv --python 3.14 --managed-python .venv
+          uv pip install --python .venv/bin/python "pytest==9.2.0"
+          sysctl -n hw.ncpu hw.memsize
+      - name: APFS
+        run: bash scripts/development/macos_ram_disk.sh
+      - name: check volume
+        run: |
+          mount | grep mcs-tests-
+          df -m "$MCS_TEST_TMPDIR"
+          .venv/bin/python -I - "$MCS_TEST_TMPDIR" <<'PY'
+          import os, pathlib, sys, tempfile
+          with tempfile.TemporaryDirectory(dir=sys.argv[1]) as d:
+              p = pathlib.Path(d) / "first"
+              p.touch()
+              os.utime(p, ns=(1700000000123456789, 1700000000123456789))
+              q = p.replace(p.with_name("second"))
+              assert q.stat().st_mtime_ns == 1700000000123456789
+          PY
+      - name: candidate
+        run: python3 ci/run_pytest_groups.py macos --slice 1/2 --per-slice 4
+      - name: control
+        if: always() && !cancelled()
+        run: |
+          unset MCS_TEST_TMPDIR
+          python3 ci/run_pytest_groups.py macos --slice 1/2 --per-slice 4
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: disk-comparison
+          path: ${{ runner.temp }}/mcs-pytest-*/
+          retention-days: 2
