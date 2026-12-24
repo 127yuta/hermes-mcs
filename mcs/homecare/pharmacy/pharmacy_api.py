@@ -17,6 +17,7 @@ import pharmacy_supply
 import pharmacy_usage_master as usage_master
 import pharmacy_usage_presets as usage_presets
 import pharmacy_copy as copying
+import pharmacy_drug_timeline as drug_timeline
 import pharmacy_counting as counting
 import pharmacy_coverages as coverages
 import pharmacy_count_exceptions as count_exceptions
@@ -624,6 +625,11 @@ def _read_work_items(db, params, ctx):
     return result
 
 
+def _read_drug_timeline(db, params, ctx):
+    return {"timeline": drug_timeline.timeline(db, _id(params.get("patient")), start=params.get("from"),
+                                               end=params.get("to"))}
+
+
 READS = {
     "requirements": homecare_registry.read(_read_requirements, subject="office"),
     "building-candidates": homecare_registry.read(_read_building_candidates, subject="office"),
@@ -674,6 +680,7 @@ READS = {
     "cooperation/template": homecare_registry.read(_read_cooperation_template, subject="office"),
     "prescriptions": homecare_registry.read(_read_prescriptions, subject="patient"),
     "prescription-copy": homecare_registry.read(_read_prescription_copy, subject="patient"),
+    "drug-timeline": homecare_registry.read(_read_drug_timeline, subject="patient"),
     "episodes": homecare_registry.read(_read_episodes, subject="patient"),
     "work-items": homecare_registry.read(_read_work_items, subject="office"),
 }

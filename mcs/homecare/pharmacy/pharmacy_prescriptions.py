@@ -10,7 +10,7 @@ import homecare_conditions
 import homecare_states
 from homecare_records import (InvalidFields, calendar_date, clock_time, get, require_actor, require_same_version,
                               text_field, unknown_fields)
-from homecare_store import Conflict, audit, transaction
+from homecare_store import Conflict, audit, in_values, transaction
 from mcs_util import positive
 import pharmacy_directions as directions
 import pharmacy_rp as rp
@@ -653,24 +653,27 @@ def effective_for_patient(db, patient_id, *, limit=20, offset=0):
         "ORDER BY issued_on DESC, prescription_id DESC LIMIT ? OFFSET ?", (patient_id, limit, offset)), for_review=True)
 
 
-def effective_history(db, patient_id, limit):
-    """Return the newest effective rows and their comparison partners, loading each course once."""
-    get(db, "patient", patient_id)
-    page = list(db.execute(
-        f"SELECT * FROM pharmacy_prescriptions WHERE patient_id=? AND {EFFECTIVE} "
-        "ORDER BY issued_on DESC, prescription_id DESC LIMIT ?", (patient_id, limit)))
-    ids = dict.fromkeys(row["prescription_id"] for row in page)
+def history_headers(db, patient_id):
+    """Every effective prescription header of a patient, oldest first, with the merge-resolved source key.
+
+    Headers only: callers decide which courses to load in full."""
+    return list(db.execute(
+        "SELECT p.prescription_id, p.prescription_kind, p.issued_on, p.institution, p.department, p.version, "
+        "COALESCE(s.merged_into, p.source_id) AS source_key FROM pharmacy_prescriptions p "
+        "LEFT JOIN pharmacy_rx_sources s ON s.source_id=p.source_id "
+        f"WHERE p.patient_id=? AND p.{EFFECTIVE} ORDER BY p.issued_on, p.prescription_id", (patient_id,)))
+
+
+def comparison_partners(headers, ids):
+    """``prescription_id -> (source key, same-source partner id, last earlier regular header)`` for ``ids``.
+
+    ``headers`` come from ``history_headers``. The partner is the newest earlier non-temporary prescription of
+    the same merge-resolved source, the rule pharmacy_copy.select_comparison applies to one prescription; the
+    last header lets the caller say why there is no partner. A temporary prescription gets no entry."""
     partners = {}
     latest = {}
     last = None
-    total = 0
-    # Scan headers only, including older courses beyond the page boundary.
-    for row in db.execute(
-            "SELECT p.prescription_id, p.prescription_kind, p.issued_on, p.institution, p.department, p.version, "
-            "COALESCE(s.merged_into, p.source_id) AS source_key FROM pharmacy_prescriptions p "
-            "LEFT JOIN pharmacy_rx_sources s ON s.source_id=p.source_id "
-            f"WHERE p.patient_id=? AND p.{EFFECTIVE} ORDER BY p.issued_on, p.prescription_id", (patient_id,)):
-        total += 1
+    for row in headers:
         if row["prescription_kind"] == "temporary":
             continue
         key = row["source_key"]
@@ -679,6 +682,30 @@ def effective_history(db, patient_id, limit):
         if key is not None:
             latest[key] = row["prescription_id"]
         last = row
+    return partners
+
+
+def courses_by_id(db, ids):
+    """Full prescriptions for review readers (history, timeline), by id; an unusable direction is flagged, not raised."""
+    if not ids:
+        return {}
+    marks, args = in_values(sorted(ids))
+    rows = db.execute(f"SELECT * FROM pharmacy_prescriptions WHERE prescription_id IN ({marks}) "
+                      "ORDER BY issued_on, prescription_id", args)
+    return {rx["prescription_id"]: rx for rx in _with_lines(db, rows, for_review=True)}
+
+
+def effective_history(db, patient_id, limit):
+    """Return the newest effective rows and their comparison partners, loading each course once."""
+    get(db, "patient", patient_id)
+    page = list(db.execute(
+        f"SELECT * FROM pharmacy_prescriptions WHERE patient_id=? AND {EFFECTIVE} "
+        "ORDER BY issued_on DESC, prescription_id DESC LIMIT ?", (patient_id, limit)))
+    ids = dict.fromkeys(row["prescription_id"] for row in page)
+    # Scan headers only, including older courses beyond the page boundary.
+    headers = history_headers(db, patient_id)
+    total = len(headers)
+    partners = comparison_partners(headers, ids)
     missing = {prior for _, prior, _ in partners.values() if prior is not None and prior not in ids}
     if missing:
         page.extend(db.execute(
