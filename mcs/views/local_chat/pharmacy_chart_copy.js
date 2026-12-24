@@ -40,7 +40,7 @@ function pharmacyChartCopy(record, reload) {
   const facts = (state, ...extra) => [...state.review.header, ["記録", `記録ID ${id} ・ 第${state.version}版`], ...extra];
   // The version and digest of the text this screen copied, and who copied it: the mark names exactly that copy, and only
   // the operator who copied it may set it.
-  let copied = null, shown = null;
+  let copied = null, shown = null, generation = 0;
   const copiedByNow = () => copied && copied.actor === hc.actor;
 
   const draw = (state, {focus = false} = {}) => {
@@ -61,10 +61,11 @@ function pharmacyChartCopy(record, reload) {
     if (focus) status.focus();
   };
   const load = async options => {
+    const started = ++generation;
     status.replaceChildren(el("p", "読み込んでいます…", "hc-quiet"));
     try {
       const state = await read();
-      if (!box.isConnected) return;
+      if (!box.isConnected || started !== generation) return;
       if (!chartCopyCurrent(state, record)) {
         status.replaceChildren(el("p", CHART_COPY_STALE, "state-note"));
         actions.controls.replaceChildren(el("button", "画面を読み直す", "text-button", {type: "button",
@@ -73,14 +74,15 @@ function pharmacyChartCopy(record, reload) {
       }
       draw(state, options);
     } catch (error) {
-      if (box.isConnected) status.replaceChildren(readProblem("薬歴へ写した記録を読み込めませんでした。", error, load));
+      if (box.isConnected && started === generation) status.replaceChildren(readProblem("薬歴へ写した記録を読み込めませんでした。", error, load));
     }
   };
 
   const copy = el("button", "要点を薬歴へ写す", "button", {type: "button"});
   copy.onclick = () => {
     area.replaceChildren();
-    const guard = patientWriteGuard(record.patient_id);
+    const started = generation, allowed = patientWriteGuard(record.patient_id);
+    const guard = () => started === generation && box.isConnected && allowed();
     return actions.submit(async () => {
       const state = await read();
       if (!chartCopyCurrent(state, record)) return {stale: true, notice: CHART_COPY_STALE};
@@ -93,15 +95,16 @@ function pharmacyChartCopy(record, reload) {
         verify: data => data?.record?.record_id === id && data.record.version === state.version &&
           data.record.digest === state.digest && typeof data.record.text === "string",
         onResult: async ({record: answer}) => {
-          copied = {version: answer.version, digest: answer.digest, actor: hc.actor};
           // The mark is the pharmacist's own step; copying offers it and never sets it.
           const marked = state.mark && !state.changed && state.mark.digest === answer.digest;
-          if (box.isConnected) draw(state);
-          await copyOrSelect(answer.text, {area, message: actions.message, label: "薬歴へ写す内容（患者名を含む）",
+          await copyOrSelect(answer.text, {area, current: guard, message: actions.message, label: "薬歴へ写す内容（患者名を含む）",
             done: "患者名を含む内容を写しました。" + (marked ? "この内容は薬歴へ写したことを記録済みです。" :
               "薬歴に貼り付けたら「薬歴へ写したことを記録」を押してください。"),
             fallback: "クリップボードに入れられませんでした。枠の文字を選択してコピーしてください。出力は記録済みです。",
             onClose: () => copy.focus()});
+          if (!guard()) return;
+          copied = {version: answer.version, digest: answer.digest, actor: hc.actor};
+          draw(state);
           // The controls were drawn again: the focus goes to the next step, unless the text waits to be selected.
           if (area.querySelector("textarea")) return;
           if (!marked && mark.isConnected) mark.focus();
@@ -145,6 +148,7 @@ function pharmacyChartCopy(record, reload) {
   // dropped, and the state is read again for the new operator.
   box.refreshActor = () => {
     copied = null;
+    actions.controls.replaceChildren();
     area.replaceChildren();
     actions.message.textContent = "";
     load();

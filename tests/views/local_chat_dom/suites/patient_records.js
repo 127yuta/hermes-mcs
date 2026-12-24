@@ -697,6 +697,21 @@ async function checkChartCopy() {
     await offered.onclick(); await settle();
     assert.equal(posts.length, count, "the old button writes nothing");
     assert.ok(button(manual, "要点を薬歴へ写す"), "the new operator can copy again");
+    // A late rejection must not restore the old text even if the first operator has already returned.
+    let rejectCopy;
+    sandbox.navigator.clipboard.writeText = () => new Promise((resolve, reject) => {rejectCopy = reject;});
+    const pending = button(manual, "要点を薬歴へ写す").onclick();
+    await settle();
+    run("hc.actor = 1");
+    manual.refreshActor();
+    run("hc.actor = 2");
+    manual.refreshActor();
+    rejectCopy(new Error("NotAllowedError"));
+    await pending;
+    await settle();
+    assert.equal(manual.querySelector("textarea"), null);
+    assert.equal(button(manual, "薬歴へ写したことを記録"), null);
+    assert.doesNotMatch(content(manual), /クリップボードに入れられませんでした/);
     run("hc.actor = 1");
     for (const node of [box, marked, later, renamed, stale, moving, manual]) node.remove();
   } finally {

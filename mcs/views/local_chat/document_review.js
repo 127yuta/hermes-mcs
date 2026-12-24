@@ -84,14 +84,19 @@ const documentReview = (() => {
     return nodes;
   }
 
-  function single(record, action, print) {
+  function single(record, action, print, readVersion) {
     const panel = el("div", null, "document-checks", {"aria-live": "polite"});
     action.box.append(panel);
     const reads = sectionRuntime({generation: 0}, "generation");
     async function refresh(version) {
       const actor = hc.actor;
-      const {current} = reads.begin(() => panel.isConnected && hc.patient === version.patient_id && actor === hc.actor);
+      const {current} = reads.begin(() => panel.isConnected && hc.patient === record.patient_id && actor === hc.actor);
       try {
+        if (!version) {
+          version = await readVersion();
+          if (!current()) return null;
+          if (!version) throw new Error(failed);
+        }
         const result = await readCheck(version);
         if (!current()) return null;
         const nodes = details(version, result);
@@ -103,8 +108,9 @@ const documentReview = (() => {
         return null;
       }
     }
-    refresh(record);
-    return async (version, request) => {
+    // A correction holds draft values. Its excerpts must come from the same confirmed version as the issues.
+    refresh(record.status === "correcting" ? null : record);
+    const prepare = async (version, request) => {
       const result = await refresh(version);
       if (!result) return {notice: "出力していません。点検を読み直してください。"};
       request.cancelFocus = print;
@@ -127,6 +133,7 @@ const documentReview = (() => {
         }};
       return request;
     };
+    return {prepare, refresh};
   }
 
   // These rows have no editable text. Match by visit, not by position or any other visit on the same day.

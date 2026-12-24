@@ -767,7 +767,7 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
 }
 // Comparing never submits a draft. A lost create can reuse a confirmed directory entry,
 // while editing a newer version still requires an explicit save.
-function compareBeforeSaving({form, spec, record, save, message, compare, lock, resetDraft, apply, onSaved, uncertain}) {
+function compareBeforeSaving({form, spec, record, save, message, compare, lock, resetDraft, apply, onSaved, uncertain, fill = null}) {
   const check = el("button", "最新の記録と比べる", "button button-primary", {type: "button"});
   const notice = uncertain ? "保存できたか確認できませんでした。" : "この記録はすでに更新されています。";
   message.textContent = notice + (record ? "入力した内容は残しています。" : "再登録せずに、入力と同じ内容があるか確認できます。");
@@ -803,12 +803,12 @@ function compareBeforeSaving({form, spec, record, save, message, compare, lock, 
         resetDraft();
         return;
       }
-      const fill = values => {
+      const write = fill || (values => {
         for (const [key] of spec) form.querySelector(`[name="${key}"]`).value = values[key];
-      };
-      fill(result.saved);
+      });
+      write(result.saved);
       resetDraft();
-      fill(result.values);
+      write(result.values);
       apply(result.record);
       resetDraft.compare();
       check.remove(); save.hidden = false;
