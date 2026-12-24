@@ -200,7 +200,8 @@ async function checkDrugTimelineEmptyAndFailed() {
     assert.match(content(events), /調剤方法の変更・BOX/);
     assert.ok(content(events).includes("の途中までを示しています。残りは「提案・照会」の一覧で確かめてください。"));
   } finally {quiet.leave();}
-  const h = dtHarness([dtData({rows: [], prescriptions: []}), dtData(), new Error("合成の失敗")]);
+  const h = dtHarness([dtData({rows: [], prescriptions: []}), dtData(), new Error("合成の失敗"),
+    dtData({from: "2025-07-01", to: "2026-06-30"})]);
   try {
     button(h.box, "年表を開く").onclick();
     await settle();
@@ -218,6 +219,12 @@ async function checkDrugTimelineEmptyAndFailed() {
     assert.equal(marks(h.box).length, 5, "the last timeline stays drawn");
     assert.equal(span.value, "6", "the period shown goes back to the one drawn");
     assert.equal(document.activeElement, span);
+    await button(h.box, "もう一度読み込む").onclick();
+    await settle();
+    assert.deepEqual(h.requests[3].params, {patient: 1, from: "2025-07-01", to: "2026-06-30"},
+      "the retry asks for the selected year, not the six months kept on screen");
+    assert.equal(span.value, "12");
+    assert.equal(content(h.box.querySelector(".dt-failure")), "");
   } finally {h.leave();}
 }
 
@@ -304,7 +311,7 @@ async function checkDrugTimelineDayAndViews() {
 }
 
 async function checkDrugTimelinePrintsOnlyWhatWasRecorded() {
-  const h = dtHarness([dtData()]);
+  const h = dtHarness([dtData(), dtData({history_revision: "r2"})]);
   const originalPost = sandbox.hcPost, originalPreview = sandbox.showPrintPreview;
   const posts = [], previews = [];
   let answer = () => Promise.resolve({timeline: dtData(), patient_name: "合成 花子", printed_on: "2026-12-24"});
@@ -330,10 +337,64 @@ async function checkDrugTimelinePrintsOnlyWhatWasRecorded() {
     await settle();
     assert.equal(previews.length, 1, "a changed record stops the print");
     assert.match(content(h.box), /表示した後に処方・訪問・不在・照会・調剤方法・結んだ薬・きっかけの記録が変わったため、印刷を止めました。/);
+    assert.equal(print.disabled, true);
+    await print.onclick();
+    assert.equal(posts.length, 2, "printing the same out-of-date history is blocked");
+    await button(h.box, "もう一度読み込む").onclick();
+    await settle();
+    assert.equal(print.disabled, false);
+    assert.equal(content(h.box.querySelector(".dt-print-problem")), "");
+    answer = () => Promise.resolve({timeline: dtData({history_revision: "r2"}), patient_name: "合成 花子", printed_on: "2026-12-24"});
+    await print.onclick();
+    assert.equal(posts[2][1].expected_revision, "r2");
+    assert.equal(previews.length, 2);
   } finally {
     sandbox.hcPost = originalPost;
     sandbox.showPrintPreview = originalPreview;
     h.leave();
+  }
+}
+
+async function checkDrugTimelineDoesNotPrintAcrossReads() {
+  for (const conflict of [false, true]) {
+    let finishRead, finishPrint;
+    const h = dtHarness([dtData(), () => new Promise(resolve => {
+      finishRead = () => resolve({timeline: dtData({history_revision: "r2"})});
+    })]);
+    const originalPost = sandbox.hcPost, originalPreview = sandbox.showPrintPreview;
+    let posts = 0, previews = 0;
+    sandbox.hcPost = () => new Promise((resolve, reject) => {
+      posts++;
+      finishPrint = () => conflict ? reject(Object.assign(new Error("合成"), {code: "version_conflict"}))
+        : resolve({timeline: dtData(), patient_name: "合成 花子", printed_on: "2026-12-24"});
+    });
+    sandbox.showPrintPreview = () => {previews++;};
+    try {
+      await button(h.box, "年表を開く").onclick();
+      await settle();
+      const print = button(h.box, "印刷");
+      const pending = print.onclick();
+      if (conflict) button(h.box, "前の期間").onclick();
+      else h.box.refresh();
+      assert.equal(print.disabled, true);
+      if (conflict) {finishRead(); await settle();}
+      finishPrint();
+      await pending;
+      assert.equal(previews, 0, "an older print response is discarded even before the new data arrives");
+      assert.equal(content(h.box.querySelector(".dt-print-problem")), "");
+      if (!conflict) {
+        assert.equal(print.disabled, true);
+        await print.onclick();
+        assert.equal(posts, 1);
+        finishRead();
+        await settle();
+      }
+      assert.equal(print.disabled, false);
+    } finally {
+      sandbox.hcPost = originalPost;
+      sandbox.showPrintPreview = originalPreview;
+      h.leave();
+    }
   }
 }
 
@@ -1051,6 +1112,7 @@ module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineDropsStaleAnswers", checkDrugTimelineDropsStaleAnswers)),
   whenPharmacy(collected("1425 checkDrugTimelineDayAndViews", checkDrugTimelineDayAndViews)),
   whenPharmacy(collected("1425 checkDrugTimelinePrintsOnlyWhatWasRecorded", checkDrugTimelinePrintsOnlyWhatWasRecorded)),
+  whenPharmacy(collected("1425 checkDrugTimelineDoesNotPrintAcrossReads", checkDrugTimelineDoesNotPrintAcrossReads)),
   whenPharmacy(collected("1425 checkDrugTimelineJoinsAndRemovesDrugs", checkDrugTimelineJoinsAndRemovesDrugs)),
   whenPharmacy(collected("1425 checkDrugTimelineFillsKeepTheirWidthAndTheServersLane", checkDrugTimelineFillsKeepTheirWidthAndTheServersLane)),
   whenPharmacy(collected("1425 checkDrugTimelineNamesEachCourseAndItsState", checkDrugTimelineNamesEachCourseAndItsState)),
