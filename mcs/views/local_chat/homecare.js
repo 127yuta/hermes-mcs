@@ -718,6 +718,20 @@ function returnToDirectoryRow(target) {
   target.focus({preventScroll: true});
   target.scrollIntoView({block: patientRowBlock(target, "center"), inline: "nearest"});
 }
+function previousDirectoryEntry(rows, position) {
+  const matches = rows.filter(person => person.patient_id === position.patient &&
+    (position.project == null || person.project_id === position.project && visibleChannel(person) &&
+      ["both", "mcs"].includes(directoryState(person))));
+  return matches.length === 1 ? matches[0] : null;
+}
+function directoryReturnNote(position, clearFilter) {
+  const label = position.patient == null ? "先ほどのMCSの部屋" : "先ほどの患者";
+  const message = clearFilter ? `「${DIRECTORY_STATES[position.filter]}」には${label}が含まれません。` :
+    label + "をこの一覧で確認できません。検索条件と表示範囲を確認してください。";
+  const note = el("div", null, "directory-return", {id: "directory-return"}, el("p", message, "state-note", {role: "status"}));
+  if (clearFilter) note.append(el("button", "連携状態を「すべて」にして移動", "button", {type: "button", onclick: clearFilter}));
+  return note;
+}
 function renderHcPatients(loaded, unified, query, {typed = query, selected = "all", position = null} = {}) {
   const filters = $("directory-filter"), count = $("directory-count");
   const pick = el("select"); pick.setAttribute("aria-label", "連携状態で絞り込み");
@@ -766,13 +780,20 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
     updateCount(directory.filter());
     return true;
   }
-  const show = which => {
+  const canResume = () => document.body.dataset.directory && directory.sameReader() &&
+    directory.matches($("patient-search").value.trim());
+  const show = (which, locate = false) => {
     if (!current()) return;
+    dismissDirectoryReturn();
     for (const filter of filters.querySelectorAll("button")) filter.setAttribute("aria-pressed", String(filter.dataset.link === which));
     pick.value = which;
     filters.dataset.filtered = String(which !== "all");
     const matches = groups.get(which) || [];
     const visible = matches.length, turn = ++generation;
+    const resume = (turn === 1 || locate) && (position?.patient != null || position?.project != null) &&
+      canResume() && canFocusCareReturn();
+    const previous = resume && previousDirectoryEntry(rows, position);
+    const excluded = previous && which !== "all" && directoryState(previous) !== which;
     let keep = 0;
     while (keep < mounted.length && shown[keep] === matches[keep]) ++keep;
     while (mounted.length > keep) mounted.pop().remove();
@@ -790,15 +811,23 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
           items.some(item => item.getAttribute("aria-current") === "page") && !$("patients").scrollTop) {
         revealSidebarPatient();
       }
-      if (position && turn === 1 && directory.sameReader() && directory.matches($("patient-search").value.trim())) {
-        const row = people.findIndex(person => person.patient_id === position.patient &&
-          (position.project == null ? position.patient != null : person.project_id === position.project));
-        if (row >= 0) returnToDirectoryRow(items[row]);
+      if (previous && !excluded) {
+        const row = people.indexOf(previous);
+        if (row >= 0 && canResume()) returnToDirectoryRow(items[row]);
       }
       return mounted.length < visible;
     }
     if (mounted.length < visible && next()) continuePatientRows(next);
     updateCount(which);
+    if (resume && (excluded || !previous && visible)) {
+      const locatePrevious = () => {
+        if (!current() || turn !== generation || !canResume()) return;
+        $("patient-name").focus({preventScroll: true});
+        scroller().scrollTop = 0;
+        show("all", true);
+      };
+      $("patients").prepend(directoryReturnNote(position, excluded ? locatePrevious : null));
+    }
     empty.hidden = visible > 0;
     if (!visible) {
       if (which !== "all" && rows.length) {
@@ -812,7 +841,7 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
       } else empty.replaceChildren(...patientNoResults(text, unified ? "unified" : "hc", partialId));
       if (text) empty.append(reset);
     } else if (empty.firstChild) empty.replaceChildren();
-    if (turn > 1 && document.body.dataset.directory && document.body.classList.contains("pin-directory") && scroller().scrollTop > 2) {
+    if (!locate && turn > 1 && document.body.dataset.directory && document.body.classList.contains("pin-directory") && scroller().scrollTop > 2) {
       $("patients").scrollIntoView({block: "start", inline: "nearest"});
     }
   };
@@ -3606,6 +3635,7 @@ async function initHomecare() {
         (hasEditors(hc.page) || [...hc.page?.querySelectorAll("form") || []].some(form => form.refreshActor));
       const change = () => {
         $("hc-actor").value = next;
+        dismissDirectoryReturn();
         hc.chartOrigin = null;
         hc.actor = next ? Number(next) : null;
         updateAccountMenu();

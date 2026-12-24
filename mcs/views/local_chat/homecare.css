@@ -685,6 +685,13 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .directory-count { margin: 0; grid-column: 3; text-align: end; color: var(--ink-2); font-size: var(--fs-sm); }
 .directory #patients { grid-column: 1 / -1; overflow: visible; margin: 0; padding: 0; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); }
 .directory #patients .sidebar-more { display: none; }
+.directory-return {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px;
+  padding: 8px 10px; border-bottom: 1px solid var(--line); background: var(--warn-bg);
+}
+.directory-return p { flex: 1 1 14rem; margin: 0; }
+.directory-return button { min-height: 44px; text-wrap: balance; }
+.directory-return ~ .directory-feedback { display: none; }
 .directory .hc-patient { grid-template-columns: minmax(0, 1fr) minmax(9em, .6fr) minmax(0, .95fr) auto; align-items: center; gap: 4px 14px; margin: 0; min-width: 0; padding: 7px 14px; border: none; border-radius: 0; }
 /* Measure each batch before it becomes interactive. Estimated row heights can move
    another patient under a finger between touchend and the browser's click. */

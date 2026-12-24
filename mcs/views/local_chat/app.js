@@ -22,6 +22,7 @@ const shell = {
   // Move the same patient list and its controls between the directory and the sidebar.
   placePatients(host = null) {
     if (!host && !document.body.dataset.directory) return;
+    dismissDirectoryReturn();
     if (host) document.body.dataset.directory = "true";
     else delete document.body.dataset.directory;
     (host || $("sidebar")).append($("patient-browser"));
@@ -80,6 +81,9 @@ const shell = {
     }
   },
 };
+function dismissDirectoryReturn() {
+  $("directory-return")?.remove();
+}
 // On a row taller than the reading area, centering or aligning its bottom can hide the patient's name.
 function patientRowBlock(row, fallback = "nearest") {
   if (!row.matches(".patient") || !row.offsetHeight) return fallback;
@@ -467,6 +471,7 @@ function readingSnapshot() {
 }
 function pendingSnapshot(latest) {
   pendingSnapshotGeneration = latest;
+  if (latest) dismissDirectoryReturn();
   $("snapshot-update").hidden = !latest;
   $("refresh-label").hidden = Boolean(latest);
   $("refresh").title = latest ? "新しい内容があります。更新して読み直す" : "公開済みの内容を読み直す";
