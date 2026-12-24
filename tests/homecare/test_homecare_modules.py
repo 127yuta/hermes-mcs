@@ -327,7 +327,9 @@ PHARMACY_ERRORS = ("prescription_voided", "not_voided", "pharmacist_required", "
                    "billing_on_hold", "visit_settled", "bad_transition", "episode_closed",
                    "supply_adjustment_exists", "already_cancelled", "visit_not_done", "drug_already_linked",
                    "order_exists", "audit_incomplete", "same_person_audit", "cause_already_linked",
-                   "office_profile_missing", "report_form_disabled", "report_form_replaced")
+                   "office_profile_missing", "report_form_disabled", "report_form_replaced",
+                   "scan_unavailable", "scan_image_invalid", "scan_expired", "scan_limit", "read_unconfirmed",
+                   "read_rows", "read_registered")
 
 
 @pytest.mark.parametrize("code", PHARMACY_ERRORS)

@@ -118,10 +118,13 @@ def test_every_write_op_carries_a_scope_decision():
     direct = {"building.confirm", "care-plan.create", "count-exception.create", "coverage.create",
               "cooperation/enrollment.save", "cooperation/profile.save", "cooperation/profile.apply-patient",
               "cooperation/case.create", "cooperation/contact.create", "cooperation/incident.create",
-              "prescription.preview", "drug-timeline.print", "drug-link.create", "prep-default.save"}
+              "prescription.preview", "drug-timeline.print", "drug-link.create", "prep-default.save",
+              "prescription.scan"}
     reference = {"checklist.decide", "adopted-drug.add", "adopted-drug.remove", "adopted-drug.preview", "adopted-drug.import",
                  "usage-preset.create", "usage-preset.update", "usage-preset.remove", "usage-preset.restore",
-                 "usage-preset.reorder", "usage-preset.preview", "usage-preset.import"}
+                 "usage-preset.reorder", "usage-preset.preview", "usage-preset.import",
+                 # #1429: 取消は自分の撮影の番号だけを捨て、患者の行に触れない
+                 "prescription.scan-discard"}
     classified = direct | reference | pharmacy_api._OFFICE_WIDE_WRITES | set(pharmacy_api._WRITE_ROW_REFS)
     assert set(pharmacy_api.WRITES) == classified
     # 表の重複は分類の曖昧さなので許さない（office-wide と参照は indirect 参照を持たない）
@@ -154,6 +157,8 @@ def test_direct_patient_writes_are_refused_outside_the_scope(world):
         ("drug-link.create", {"actor": actor, "patient": outside, "a": "name:合成薬", "b": "name:合成薬B"}),
         ("building.confirm", {"actor": actor, "patient_a": inside, "patient_b": outside, "same_building": True}),
         ("building.confirm", {"actor": actor, "patient_a": outside, "patient_b": inside, "same_building": True}),
+        # #1429: 写真の経路の後半も、範囲の外の患者には片を足さない
+        ("prescription.scan", {"actor": actor, "patient_id": outside, "symbols": [], "unreadable": 0}),
     )
     for op, body in probes:
         with pytest.raises(ValueError, match="project_not_allowed"):
