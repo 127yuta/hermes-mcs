@@ -470,6 +470,7 @@ function historyPages(list, first, render, fetchPage, label, current, reload = n
 // and a save made on a screen refreshes or moves on only while that screen is still the one shown.
 const hcViewReads = sectionRuntime(hc, "view");
 function hcScreen() {
+  closePrintSheet();
   // Navigation closes the drawer. A later paint of this screen must not
   // interrupt a search that the reader has opened in the meantime.
   shell.openList(false);
@@ -960,6 +961,7 @@ function patientScopeDenied(error) {
   return ["bad_scope", "project_not_allowed"].includes(error?.code);
 }
 function invalidatePatient() {
+  closePrintSheet();
   hcViewReads.cancel();
   hc.patientIdentity = hc.patientSection = hc.infoProject = hc.notice = null;
   stopPatientReads();
@@ -2056,15 +2058,18 @@ function showPrintPreview(label, trigger, ...parts) {
     if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
     event.preventDefault(); close.click();
   };
-  close.onclick = () => {
+  // A screen change shuts the sheet without the "close" event: whoever opened it must not redraw over the new screen.
+  sheet.shut = ({navigating = false} = {}) => {
     document.removeEventListener("keydown", escape);
     window.removeEventListener?.("afterprint", restore);
     restorePrintAddress();
     setModal(sheet, false);
     sheet.remove(); hc.printSheet = null; document.body.classList.remove("printing");
+    if (navigating) return;
     if (trigger?.isConnected) trigger.focus();
     sheet.dispatchEvent?.(new Event("close"));
   };
+  close.onclick = () => sheet.shut();
   document.addEventListener("keydown", escape);
   window.addEventListener?.("afterprint", restore);
   tools.append(again, close);
@@ -2073,6 +2078,8 @@ function showPrintPreview(label, trigger, ...parts) {
   setModal(sheet, true); close.focus();
   return sheet;
 }
+// No paper outlives the screen beneath it: a later patient or scope must not inherit the earlier patient's sheet.
+function closePrintSheet() {hc.printSheet?.shut({navigating: true});}
 function printSheet(result, staffName, patientScope, trigger) {
   const {table, body} = rowTable(result.columns, {label: result.title, className: "output-table"});
   for (const values of result.rows) {
@@ -2604,6 +2611,7 @@ async function refreshAssignments() {
   if (!resolved) scopeNote("担当範囲を確認できませんでした。「更新」で読み直してください。");
   const redraw = () => setScreen(hc.mode, hc.mode === "patients" && hc.patient != null ? {patient: hc.patient} : {});
   if (preserveEditors(hc.page, redraw, "担当範囲")) {
+    closePrintSheet();
     hcViewReads.cancel();
     stopPatientReads();
     if (hc.mode === "patients") await loadHcPatients();
@@ -3325,7 +3333,16 @@ function watchScreenLinks() {
   });
 }
 async function restoreScreenFromHash({sameTab = false} = {}) {
-  if (closingSession || printReturn) return;
+  if (closingSession) return;
+  // 「戻る」 while a sheet is open closes the sheet and stays: the address returns to the screen still shown beneath.
+  // A reread (「更新」, a restored connection) leaves an open sheet as it is.
+  if (printReturn) {
+    if (sameTab) {
+      if (hc.printSheet) hc.printSheet.shut();
+      else restorePrintAddress();
+    }
+    return;
+  }
   const params = hashParams();
   if (sameTab && !["item", "screen", "mode", "project", "patient", "id"].some(key => params.has(key))) return;
   const {screen, options} = hashScreenRequest(params);

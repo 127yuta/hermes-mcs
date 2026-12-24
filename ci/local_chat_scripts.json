@@ -3171,6 +3171,7 @@
     "careScopeGuard",
     "chooseOperator",
     "clipped",
+    "closePrintSheet",
     "compareBasicInfo",
     "completeSheet",
     "confirmPatientDifferences",
@@ -3682,6 +3683,28 @@
      "hcScreens"
     ]
    }
+  },
+  {
+   "name": "document_paper.js",
+   "provides": [
+    "carePaper",
+    "documentBlank",
+    "documentLabel",
+    "documentPaper",
+    "documentRows",
+    "documentStage",
+    "documentTitle",
+    "documentValueText"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el"
+    ],
+    "homecare.js": [
+     "hc"
+    ]
+   },
+   "needs_at_load": {}
   },
   {
    "name": "pharmacy_lines.js",
@@ -4625,6 +4648,9 @@
      "recordActions",
      "showNotice",
      "showPrintPreview"
+    ],
+    "document_paper.js": [
+     "carePaper"
     ],
     "pharmacy_editor.js": [
      "rxPatient"
