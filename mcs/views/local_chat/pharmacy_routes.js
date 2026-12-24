@@ -288,8 +288,12 @@ function routeConfirmation(plan, request, substitute, reload, expired, screen) {
     saved: "訪問予定に" + count + "件の変更を反映しました。自動提案の反映履歴から元に戻せます。",
     clearDraft: screen.saved,
     failure: error => {
+      if (error.code === "outcome_unknown") {
+        screen.unconfirmed(actions.message);
+        return `${longDay(plan.date)}　${staffLabel(plan.staff_id)}　訪問予定に反映できたか確認できません。画面を読み直して予定を確認してください。`;
+      }
       if (error.code === "route_plan_expired") expired();
-      return error.code === "outcome_unknown" ? error.message : routeFailure(error, {...SUGGEST_ERRORS, other: error.message});
+      return routeFailure(error, {...SUGGEST_ERRORS, other: error.message});
     },
     staleNotice: "確認中に予定・担当・位置・時刻などが変わりました。再計算してください。"
   });
@@ -429,7 +433,7 @@ function routeDraftView(plan, {previous, request, substitute, read, reload, agai
   }};
 }
 
-function pharmacyRouteSuggestions(box, {date, staff, roads, current, restarted}) {
+function pharmacyRouteSuggestions(box, {date, staff, roads, current, restarted, requireReadBack}) {
   const people = routePharmacists();
   if (!people.length) {
     box.append(el("p", "在籍中の薬剤師がいません。職員の資格と在籍状況を確認してください。", "state-note"));
@@ -614,7 +618,8 @@ function pharmacyRouteSuggestions(box, {date, staff, roads, current, restarted})
     }
     const say = text => {progress.textContent = text;};
     const screen = {output, editor, make, stale, retry, reset, say, restarted, clearResult, editBreak: timing.editBreak,
-      saving: setSaving, saved() {guard(); setSaving(false);}};
+      saving: setSaving, saved() {guard(); setSaving(false);},
+      unconfirmed(message) {requireReadBack(message); clearResult();}};
     function draft() {
       const request = {...params, flexible: flexible.checked, ...list.selection(),
         options: {mode: mode.value, ...timing.values()}, ...(picker ? picker.values() : {})};

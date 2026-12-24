@@ -732,7 +732,7 @@ function routeCard(date) {
     el("option", "当日の訪問予定", "", {value: "visits"}), el("option", "台帳の患者・施設", "", {value: "patients"}));
   population.value = "visits";
   // null is everyone and "none" the visits without a staff member. The picker only shows this choice.
-  let staff = null, revision = 0, detached = false, listener = null, proposal = null, returning = null;
+  let staff = null, revision = 0, detached = false, listener = null, proposal = null, returning = null, recovery = null;
   const sameScreen = () => {
     const generation = revision, actor = hc.actor, user = hc.user, scope = hc.scope, view = hc.view, resolved = hc.scopeResolved;
     return () => !detached && panel.isConnected && generation === revision && actor === hc.actor && user === hc.user &&
@@ -740,7 +740,7 @@ function routeCard(date) {
   };
   const snapshot = () => {
     const same = sameScreen();
-    return () => same() && !document.hidden;
+    return () => same() && !document.hidden && !recovery;
   };
   const suggests = typeof pharmacyRouteSuggestions === "function" && !!hc.meta.visit_kinds?.["pharmacy.home_visit"];
   const places = visitPlaces({query: () => ({date, staff, population: population.value, ...patientFilter()}),
@@ -764,7 +764,7 @@ function routeCard(date) {
       const shown = places.overview(), roads = shown ? routeReady(shown) : true;
       clear();
       switchView(true);
-      proposal = pharmacyRouteSuggestions(suggestions, {date, staff, roads, current: snapshot(),
+      proposal = pharmacyRouteSuggestions(suggestions, {date, staff, roads, current: snapshot(), requireReadBack,
         restarted: () => {notice.textContent = "";}});
     });
   });
@@ -781,7 +781,20 @@ function routeCard(date) {
     browse.setAttribute("aria-pressed", String(!auto));
     propose.setAttribute("aria-pressed", String(auto));
   }
+  // A lost write belongs to the day board, not the map or its erasable trial.
+  // Keep recordActions' read-back until the board is replaced, even if a reload is cancelled.
+  function requireReadBack(message) {
+    recovery = {message, current: sameScreen()};
+    returning = null; content.hidden = true; notice.textContent = "";
+    notice.after(message);
+    if (document.hidden) hide();
+  }
+  function refresh() {
+    if (!recovery?.current()) return places.load();
+    if (!document.hidden) resume();
+  }
   function clear() {
+    recovery?.message.remove(); recovery = null;
     revision++; places.clear();
     proposal?.dispose(); proposal = null; suggestions.replaceChildren(); switchView(false);
     returning = null; content.hidden = false; notice.textContent = "";
@@ -802,7 +815,7 @@ function routeCard(date) {
     staff = key;
     showStaff();
     if (staff !== null) population.value = "visits";
-    return places.load();
+    return refresh();
   }
   select.addEventListener("change", async () => {
     const key = Number(select.value) || null;
@@ -813,19 +826,22 @@ function routeCard(date) {
   };
   function conceal() {
     if (!panel.open) return;
-    panel.open = false; clear();
+    panel.open = false;
+    if (!recovery?.current()) clear();
   }
   // The map and every result are erased as before; the inputs stay mounted, out of sight, until the same reader returns.
   function hide() {
     if (!panel.open || returning) return;
-    const same = sameScreen(), focused = document.activeElement, restore = holdFocus(content);
+    const visible = recovery?.message || content, same = recovery?.current || sameScreen();
+    const focused = document.activeElement, restore = holdFocus(visible);
     returning = () => {
       if (!same()) return false;
-      content.hidden = false;
+      visible.hidden = false;
       if ([focused, document.body, null].includes(document.activeElement)) restore(focused);
       return true;
     };
-    content.hidden = true;
+    visible.hidden = true;
+    if (recovery) return;
     places.hide();
     trial.hide();
     proposal?.conceal();
@@ -835,6 +851,7 @@ function routeCard(date) {
     const back = returning;
     returning = null;
     if (!back()) {conceal(); return;}
+    if (recovery) return;
     const away = "画面を離れたため、地図と試算を消しました。入力は残っています。";
     if (proposal) {
       // Recalculating stays locked while a place is being edited.
@@ -853,12 +870,15 @@ function routeCard(date) {
     globalThis.removeEventListener?.("pagehide", conceal);
   }
   summary.onclick = event => {
-    if (!panel.open || !editingControls(panel).length) return;
+    if (!panel.open || recovery?.current() || !editingControls(panel).length) return;
     event.preventDefault();
     return leaveEditors(panel, () => {panel.open = false;}, {closing: true, current: snapshot()});
   };
   panel.ontoggle = () => {
-    if (!panel.open) {clear(); unsubscribe(); return;}
+    if (!panel.open) {
+      if (!recovery?.current()) clear();
+      unsubscribe(); return;
+    }
     if (typeof MutationObserver === "function" && !listener) {
       document.addEventListener("visibilitychange", hidden);
       globalThis.addEventListener("pagehide", conceal);
@@ -867,9 +887,9 @@ function routeCard(date) {
       });
       listener.observe(document.body, {childList: true, subtree: true});
     }
-    return places.load();
+    return refresh();
   };
-  card.refreshActor = () => places.load();
+  card.refreshActor = refresh;
   trial.sync();
   return {card, panel, pick(key) {
     // The day filter may name someone who has left. Their visits are still theirs, so the picker lists them too.
