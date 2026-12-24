@@ -4098,6 +4098,26 @@
    "needs_at_load": {}
   },
   {
+   "name": "pharmacy_scan.js",
+   "provides": ["openScan","rxScanEntry"],
+   "needs": {
+    "ui_kit.js": [
+     "csrfPost",
+     "el"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "homecare.js": [
+     "hc"
+    ],
+    "record_forms.js": [
+     "leaveEditors"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "pharmacy_editor.js",
    "provides": [
     "RX_EP_ERRORS",
@@ -4430,6 +4450,7 @@
     "scheduleDayButton"
    ],
    "needs": {
+    "pharmacy_scan.js": ["rxScanEntry"],
     "ui_kit.js": [
      "el",
      "readProblem",
