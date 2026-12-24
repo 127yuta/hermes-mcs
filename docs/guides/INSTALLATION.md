@@ -830,8 +830,8 @@ Hermes cronは定期8件を実行します。`backup.enabled=true` の場合は�
 | 復旧ツールが配布版と異なります（注意） | 復旧ツールが古い — `./install.sh` を再実行（旧版は `.prev` に残る） |
 | 復旧監視の対象が、この導入先とは異なります（注意） | checkout を移動した・別 checkout から実行している — 正しい checkout で `./install.sh`（§A-7） |
 | 復旧監視は導入済みですが読み込まれていません | 表示の `launchctl bootstrap gui/<uid> ~/Library/LaunchAgents/org.mcs.recovery.plist` |
-| 常駐処理は導入済みですが読み込まれていません | MCS の agent が止まっている — `~/.local/bin/mcs setup services` |
-| 常駐処理が未導入です（注意） | `services` 未実行 — `~/.local/bin/mcs setup services` |
+| 常駐処理は導入済みですが読み込まれていません | MCS の agent が止まっている — `~/.local/bin/mcs setup services`。LINE WORKS のアダプターは、表示された `launchctl bootstrap` で起動する |
+| 常駐処理が未導入です（注意） | `services` 未実行 — `~/.local/bin/mcs setup services`。LINE WORKS のアダプターは、表示された手順で導入する |
 | 配備済みの定期処理が配布版と異なります | 更新後に services を再実行していない — `~/.local/bin/mcs setup services` |
 | 定期処理が未配備です（注意） | `services` 未実行 — `~/.local/bin/mcs setup services` |
 | このセッションから常駐処理の管理先に接続できないため、稼働状態を確認できません（注意） | ssh 等 GUI セッション外で実行している — ログイン中の端末で再実行して確認 |
