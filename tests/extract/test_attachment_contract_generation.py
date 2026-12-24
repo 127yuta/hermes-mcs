@@ -91,8 +91,9 @@ REVIEWED = {
     # Local admission and hold accounting only. Stored results and extraction rules are unchanged.
     # The operator's retry time also reaches the local checkpoints, to send a finished repair again.
     # A visit that only replays finished chunks leaves its slot to the next page.
+    # A local answer waits for the run lock until the job's own deadline instead of being dropped.
     # What a page must satisfy to be stored, and what is stored, stay the same.
-    'attachment_inference': '7d034682a7cb455bf2a490641faad963f11cea4b2e22a6fd29ecdce693f96e44',
+    'attachment_inference': 'f872162dae60199ff3224d1cd1adc164ef00708c2915e22aaed6c0d9058d7029',
     'clinical_allergies': 'ad15fad18f19e153f607066f3634cd46b32e3597b3e5bccb70c1bba37df7f29b',
     'clinical_care_detail': '54c015cc26708059b452425121dced189fdac6bfb528d977f8d0fa080cb70d3a',
     'clinical_chunking': '2cbb005ec370c38fdd633f29c63d04d5686447bf3994e59b4d860dfc9b5b8a02',

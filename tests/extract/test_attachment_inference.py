@@ -146,7 +146,7 @@ def test_page_save_refusal_and_unproven_hold_report_exact_causes_without_retry(p
 def _visit_local(ledger, cfg, **options):
     # An exhausted priority scan and an exhausted keyset scan can both precede a wrap.
     for _ in range(4):
-        stats = worker.run_pending(ledger, cfg, deadline=time.monotonic() + 300, **options)
+        stats = worker.run_pending(ledger, cfg, **{'deadline': time.monotonic() + 300, **options})
         if stats['done'] or stats['deferred']:
             return stats
     raise AssertionError('no eligible page')
@@ -180,6 +180,93 @@ def test_identical_failed_repairs_pause_one_page_without_consuming_the_next_slot
     assert len(local_calls) == 4 and not cloud_calls
     assert worker.current(ledger.db, 1, key, cfg=cfg)['ready']
     assert attachment_ocr.current(ledger.db, 1, project_id=1)
+
+
+@pytest.fixture
+def held_run_lock(page_store, monkeypatch):
+    """A fake clock, a slow model and a run lock that another job holds until ``release``."""
+    state = {'now': 1000.0, 'release': 0.0, 'call_s': 290, 'waits': []}
+    monkeypatch.setattr(worker.time, 'monotonic', lambda: state['now'])
+    original = worker.extract_llm.local_llm.chat
+
+    def slow(prompt, **kwargs):
+        response = original(prompt, **kwargs)
+        state['now'] += state['call_s']
+        return response
+
+    def wait(path, *, wait_s, **kwargs):
+        state['waits'].append(wait_s)
+        if state['now'] + wait_s < state['release']:
+            state['now'] += wait_s
+            worker.writer_lock.record_writer_refusal('run_lock_not_acquired', 'write_lock')
+            return None
+        state['now'] = max(state['now'], state['release'])
+        return worker.writer_lock.acquire_run_lock(path)
+
+    monkeypatch.setattr(worker.extract_llm.local_llm, 'chat', slow)
+    monkeypatch.setattr(worker.extract_llm.local_llm, 'admitted_chat', lambda client, prompt, **kw: slow(prompt, **kw))
+    monkeypatch.setattr(worker.writer_lock, 'wait_run_lock', wait)
+    return state
+
+
+@pytest.mark.parametrize('page_store', [('完全合成の経過記録です。', '別の合成記録。')], indirect=True)
+def test_answer_near_the_call_deadline_is_saved_when_the_lock_is_released_later(page_store, held_run_lock):
+    ledger, cfg, key, local_calls, _, _ = page_store
+    held_run_lock['release'] = 1400.0
+    # Another job frees the lock after the call deadline (1300) and before the write deadline (1800).
+    result = worker.run_pending(ledger, cfg, deadline=1300.0, limit=2, write_deadline=1800.0)
+    assert result == {'done': 1, 'deferred': 0}
+    assert held_run_lock['waits'][0] == 509.0 and held_run_lock['now'] == 1400.0
+    assert worker.current(ledger.db, 1, key, cfg=cfg)['ready']
+    assert len(local_calls) == 1  # the call deadline has passed: the second page is not started
+
+
+@pytest.mark.parametrize('write_deadline', [None, 1300.0, 1200.0])
+def test_without_a_later_write_deadline_the_wait_still_ends_with_the_call(page_store, held_run_lock, write_deadline):
+    ledger, cfg, _key, local_calls, _, _ = page_store
+    held_run_lock['release'] = 1400.0
+    options = {} if write_deadline is None else {'write_deadline': write_deadline}
+    result = worker.run_pending(ledger, cfg, deadline=1300.0, **options)
+    assert result == {'done': 0, 'deferred': 1, 'defer_reasons': {'writer_refused': 1}}
+    assert held_run_lock['waits'] == [9.0] and len(local_calls) == 1
+    assert not ledger.artifacts(worker.KIND) and not ledger.artifacts(worker._CHECKPOINT_KIND)
+    held_run_lock['waits'].clear()
+    held_run_lock['call_s'] = 10
+    held_run_lock['now'] = 2000.0
+    assert _visit_local(ledger, cfg, deadline=2300.0)['done'] == 1
+    assert held_run_lock['waits'][0] == 60  # an early answer keeps the ordinary limit
+
+
+@pytest.mark.parametrize('page_store', [('体温は38.5℃。発熱あり。',)], indirect=True)
+def test_a_wait_past_the_call_deadline_starts_no_further_model_call(page_store, held_run_lock):
+    ledger, cfg, key, local_calls, _, _ = page_store
+    # The first answer needs a repair that would still fit before the lock wait.
+    held_run_lock.update(release=1400.0, call_s=100)
+    result = worker.run_pending(ledger, cfg, deadline=1300.0, write_deadline=1800.0)
+    assert result['defer_reasons'] == {'llm_deadline': 1} and len(local_calls) == 1
+    # The answer is kept: the next visit sends the repair only.
+    assert _visit_local(ledger, cfg, deadline=1700.0, write_deadline=1800.0)['deferred'] == 1
+    assert len(local_calls) == 2
+    assert not ledger.artifacts(worker.KIND) and worker.current(ledger.db, 1, key, cfg=cfg) is None
+
+
+def test_cloud_stage_keeps_its_write_wait_and_takes_no_write_deadline(page_store, monkeypatch):
+    ledger, cfg, *_ = page_store
+    waits = []
+    monkeypatch.setattr(worker.writer_lock, 'wait_run_lock',
+                        lambda path, *, wait_s, **kw: waits.append(wait_s) or worker.writer_lock.acquire_run_lock(path))
+    assert worker.run_pending(ledger, cfg, deadline=time.monotonic() + 300,
+                              write_deadline=time.monotonic() + 800)['done'] == 1
+    assert waits and all(wait > 700 for wait in waits)
+    waits.clear()
+    cfg['cloud_llm']['mode'] = 'on'
+    with legacy_cloud_routes():
+        assert run(ledger, cfg, 'cloud')['done'] == 1
+    assert waits and set(waits) == {60}
+    for invalid in ({'stage': 'cloud', 'write_deadline': time.monotonic() + 800},
+                    {'stage': 'local', 'write_deadline': float('nan')}, {'stage': 'local', 'write_deadline': 'soon'}):
+        with pytest.raises(ValueError, match='attachment_inference_args'):
+            worker.run_pending(ledger, cfg, **invalid)
 
 
 def _rescan(ledger):

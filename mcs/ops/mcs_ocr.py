@@ -137,6 +137,7 @@ def _drain_stages(ledger, cfg, generation, deadline, reasons, observed, *, live_
                             stage_diagnostic = local_diagnostic
                             local = attachment_inference.run_pending(ledger, cfg, stage='local',
                                 deadline=min(deadline - 5, time.monotonic() + LOCAL_CALL_S), limit=1,
+                                write_deadline=deadline - 5,
                                 **({"retry_failed_before": retry_failed_before} if retry_failed_before is not None else {}))
                     finally:
                         observed_reason = getattr(notes, 'defer_reason', None)
