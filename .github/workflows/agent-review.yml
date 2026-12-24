@@ -25,6 +25,8 @@ jobs:
       vars.AUTOMATION_ENABLED == 'true' &&
       (
         (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+          !endsWith(github.event.workflow_run.display_title, ' opened') &&
+          !endsWith(github.event.workflow_run.display_title, ' synchronize') &&
           contains(fromJSON(format('["{0}","{1}","github-actions[bot]","dependabot[bot]","claude[bot]"]',
             github.repository_owner, vars.DOTS_ACTOR)), github.event.workflow_run.actor.login) &&
           contains(fromJSON(format('["{0}","{1}","github-actions[bot]","dependabot[bot]","claude[bot]"]',
@@ -68,7 +70,7 @@ jobs:
         run: |
           set -euo pipefail
           export work; work=$(mktemp -d)
-          # The PR on the comment; the head named in an Agent control run's name ("Agent control <sha>");
+          # The PR on the comment; the head named in an Agent control run's name ("Agent control <sha>[ <action>]");
           # every open PR only after its schedule run. A failed list fails the job.
           # The plan reads status pages per PR, then reviews and comments only when merge-gate is success.
           request=()

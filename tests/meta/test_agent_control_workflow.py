@@ -134,3 +134,16 @@ def test_coderabbit_autofix_is_enabled_by_comment_and_never_runs_pr_code():
     assert "github.event.pull_request.title" not in text and "github.event.pull_request.body" not in text
     assert '--body "@coderabbitai autofix"' in text
     assert text.index('"@coderabbitai review"') < text.index('"@coderabbitai autofix"')
+
+
+def test_agent_review_skips_new_head_opened_and_synchronize_control_runs():
+    control = (ROOT / ".github/workflows/agent-control.yml").read_text()
+    run_name = control.split("run-name: ", 1)[1].splitlines()[0]
+    assert "github.event_name == 'pull_request_target'" in run_name
+    assert "github.event.action == 'opened' || github.event.action == 'synchronize'" in run_name
+    assert "|| inputs.sha ||" in run_name
+    review = (ROOT / ".github/workflows/agent-review.yml").read_text()
+    plan_if = review.split("\n  plan:\n", 1)[1].split("if: >-", 1)[1].split("runs-on:", 1)[0]
+    workflow_branch = plan_if.split("github.event_name == 'issue_comment'", 1)[0]
+    assert "!endsWith(github.event.workflow_run.display_title, ' opened')" in workflow_branch
+    assert "!endsWith(github.event.workflow_run.display_title, ' synchronize')" in workflow_branch
