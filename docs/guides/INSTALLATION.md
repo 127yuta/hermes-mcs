@@ -848,7 +848,7 @@ Hermes cronは定期8件を実行します。`backup.enabled=true` の場合は�
 | llama-server が見つかりません | llama.cpp 未導入 | `brew install llama.cpp`、または `--no-llm` |
 | プラグインの有効化に失敗しました | hermes CLI・profile 設定の問題 | hermes の設定を直すか profile の `config.yaml` の `plugins.enabled` に `mcs-discord-commands` を追加して再実行 |
 | `常駐サービスの登録に問題があります` | stage 5 の `mcs_setup.py services` が失敗 | 直前の services の出力を確認、`~/.local/bin/mcs setup check` の blocker を直して再実行 |
-| `復旧サービスのテンプレートに問題があります: Python の安全条件を満たさないか、確認できません`／`復旧用 Python の安全性が確認できないか、稼働設定と一致しません` | 復旧 watchdog 用 Python（既定は上記の `python3.14` 候補）が Python <3.14、または SQLite の WAL-reset 修正が無い・版不明。導入済みジョブと選択が異なる場合も停止 | `brew install python@3.14`（導入済みなら `brew upgrade python@3.14 sqlite`）を実行し、同じ引数で再実行する。別の Python を使う場合は、修正済み SQLite をリンクした独立 Python を `--recovery-python <絶対パス>` で指定する。`--no-recovery` は stage 6 を省くだけなので、実行環境の SQLite が古い場合は stage 5 で止まる。既存ジョブとの不一致は `mcs_setup.py init --yes --recovery-python <絶対パス>` で希望を保存し、復旧ジョブが実行中でない時に `mcs_setup.py services` で修復 |
+| `復旧サービスのテンプレートに問題があります: Python の安全条件を満たさないか、確認できません`／`復旧用 Python の安全性が確認できないか、稼働設定と一致しません` | 復旧 watchdog 用 Python（既定は上記の `python3.14` 候補）が Python <3.14、または SQLite の WAL-reset 修正が無い・版不明。導入済みジョブと選択が異なる場合も停止 | `brew install python@3.14`（導入済みなら `brew upgrade python@3.14 sqlite`）を実行し、同じ引数で再実行する。Homebrew がない場合は先に導入する。直らない場合は `--recovery-python "$(brew --prefix)/opt/python@3.14/bin/python3.14"` を付ける。`--no-recovery` は stage 6 を省くだけなので、実行環境の SQLite が古い場合は stage 5 で止まる。既存ジョブとの不一致は `mcs_setup.py init --yes --recovery-python <絶対パス>` で希望を保存し、復旧ジョブが実行中でない時に `mcs_setup.py services` で修復 |
 | `<パス> が PATH にありません` | シェルから `mcs`（Hermes 連携では `hermes` も）を名前だけでは実行できない | シェルの profile で `~/.local/bin` を PATH に追加する。追加するまでは、`mcs …` と表示されたコマンドを `~/.local/bin/mcs …` と入力する（定期ジョブは独自の PATH を使うので影響しない） |
 | `AI サーバーの起動設定を更新しましたが、稼働中の処理は保持しました` | plist 更新時にサーバが応答中だった | 処理が空いた時に表示された `launchctl bootout ...; launchctl bootstrap ...` を実行 |
 | `Hermes 管理の <パス> は未起動で、ポート8080の応答もありません` | hermes 管理の LLM agent が止まっている | 表示された `launchctl bootstrap ...` を実行 |
@@ -1017,13 +1017,17 @@ Slackカードを使う導入・更新（`notify.interactive=slack`）では、�
 まとめ配信（`periodic_summary.enabled=true`）の送り先を`periodic_summary.target=slack:new`にすると、患者情報用・運用情報用の準備のあとに非公開チャンネル`mcs-matome`を作り、操作を許可したユーザーを招待して、確定したIDを`periodic_summary.target`に保存します。Slack の API ではチャンネル名に英小文字・数字・`-`・`_`しか使えないため、表示名を「MCSまとめ配信」にしたいときは作成後に Slack で名前を変えてください（IDは変わらないので送り先はそのままです）。この準備の記録は`data/slack-summary-channel.json`に別に残り、止まっても患者情報用・運用情報用の通知には影響しません。同名のチャンネルがすでにあって止まったときは、そのチャンネルのIDを`periodic_summary.target`に指定してください。作成や招待の結果が分からずに止まったときは、作り直しません。Slack でチャンネルと招待を確かめてから、そのIDを`periodic_summary.target`に指定してください。チャンネルを作成できたあと、チャンネルやメンバーの確認の読み取りだけが失敗して止まったときは、`periodic_summary.target=slack:new`のまま setup をやり直すと、同じチャンネルを作り直さずに確認し直します（接続と操作を許可したユーザーが作成時と同じ場合だけ）。作成の応答が届いてIDが記録済み（`data/slack-summary-channel.json`の`record.id`）なら、作成したBotから送ります。作成の応答が届かずIDが記録されていないときは、通常の送信用プロファイル（`notify_bot_profile`、未設定ならHermesの既定）のBotで送るので、そのBotが非公開チャンネルに参加していることも確かめてください。運用情報の送り先が Slack 以外でも、Slack の接続（`notify.slack`）があれば作成できます。カード操作を許可するユーザーの一覧は変えません。
 チャンネルを作る前に、操作を許可したユーザーのIDがSlackにあるかを`users:read`で確認します。Slackが「見つからない」と答えたIDがあれば、チャンネルを作らずに止まります。
 
-権限不足・名前の競合・作成結果の不明などで止まった場合は、案内された条件を直してからやり直してください。
-初期設定（`mcs setup`）の途中で止まったときは、入力した内容がまだ保存されていないので、`~/.local/bin/mcs setup`をもう一度実行します。
-設定を保存した後に止まったときは、`~/.local/bin/mcs setup slack-channels`で準備を再開します。
-チャンネルを作成できたあと、接続・チャンネル・メンバーの確認だけで止まった場合は、同じチャンネルを作り直さずに確認し直します。結果が不明な作成・招待は自動で繰り返しません。
-トークンを間違えて登録した場合は、`~/.mcs/.env`の`SLACK_BOT_TOKEN`と`SLACK_APP_TOKEN`の行を両方とも削除してからやり直すと、もう一度入力できます。
+途中で止まった場合は、表示された条件を直し、表示されたコマンドでやり直してください。
+初期設定（`mcs setup`）の途中で止まったときと、IDを入力し直すときは`~/.local/bin/mcs setup`、設定を保存した後に準備だけを再開するときは`~/.local/bin/mcs setup slack-channels`です。
+作成済みのチャンネルは作り直さずに確認し直します。結果が不明な作成・招待は自動で繰り返しません。
 
-担当者がSlackで同名のチャンネルの有無を確認し、保留中の準備記録を退避すると決めた場合だけ、次のコマンドを使います。`REQUEST_ID` は `data/slack-channel-setup.json` の `request_id` に置き換え、末尾の `''` の間に秘密や個人情報を含まない退避理由を入れてください。
+トークンを間違えて登録した場合は、次のとおりです。
+
+- MCS単独で、`~/.mcs/data/slack-credentials.json`がまだない場合：`~/.mcs/.env`の`SLACK_BOT_TOKEN`と`SLACK_APP_TOKEN`の行を両方とも削除し、`~/.local/bin/mcs setup`で入力し直します。
+- MCS単独で、このファイルがある場合：登録済みのトークンは差し替えられません。管理担当者に相談してください。
+- Hermes連携の場合：`~/.local/bin/mcs setup api-keys`の「2) Slack」で入力し直します。
+
+担当者がSlackで同名のチャンネルの有無を確認し、保留中の準備記録を退避すると決めた場合だけ、次のコマンドを使います。`REQUEST_ID` は `data/slack-channel-setup.json` の `request_id` に置き換え、末尾の `''` の間に秘密や個人情報を含まない退避理由を入れてください。導入直後で `data/ledger.db` がまだないときは、最初の定期収集（10分ごと）が終わってから実行します。使用中のチャンネルの記録は退避できません。
 
 ```sh
 ~/.local/bin/mcs setup slack-channels --discard-hold --request-id REQUEST_ID --confirm-human --reason ''
