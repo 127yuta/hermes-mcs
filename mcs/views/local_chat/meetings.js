@@ -86,10 +86,12 @@ function scheduleConference(date, staffId, reload, {inRoute = false} = {}) {
   const problems = formProblems(box);
   box.firstElementChild.after(problems.summary);
   box.addEventListener("input", ({target}) => {
-    if (target === patient.pick) problems.unmark(patient.search);
-    if (target === patient.search) problems.unmark(patient.pick);
-    if (target === start) {problems.unmark(end); problems.unmark(before);}
-    if (target === end) problems.unmark(after);
+    if (target === start) {
+      const begin = slotMinute(start.value);
+      if (slotMinute(end.value) > begin) problems.unmark(end);
+      if (Number(before.value) <= begin) problems.unmark(before);
+    }
+    if (target === end && Number(after.value) <= 1440 - slotMinute(end.value)) problems.unmark(after);
     if (attendees.includes(target) && target.checked) problems.unmark(attendees[0]);
   });
   const draft = guardForm(box, "会議の予定");
@@ -104,7 +106,7 @@ function scheduleConference(date, staffId, reload, {inRoute = false} = {}) {
   add.onclick = () => {
     const row = patient.selected(), staff = attendees.filter(input => input.checked).map(input => Number(input.value));
     const errors = [], begin = slotMinute(start.value), finish = slotMinute(end.value);
-    if (!row) errors.push({input: patient.pick.disabled ? patient.search : patient.pick, text: "対象の患者を選んでください。"});
+    if (!row) errors.push({input: patient.pick, focusWhenDisabled: patient.search, text: "対象の患者を選んでください。"});
     if (!Number.isInteger(begin)) errors.push({input: start, text: "会議の開始時刻を入力してください。"});
     if (!Number.isInteger(finish)) errors.push({input: end, text: "会議の終了時刻を入力してください。"});
     else if (finish <= begin) errors.push({input: end, text: "終了時刻は開始時刻より後にしてください。"});

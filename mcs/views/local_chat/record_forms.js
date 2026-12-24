@@ -467,7 +467,7 @@ function formProblems(form, jump = null) {
   function show(problems) {
     clear();
     if (!problems.length) return false;
-    for (const {input, text, prefix = ""} of problems) {
+    for (const {input, text, prefix = "", focusWhenDisabled} of problems) {
       // One field can fail more than one rule. Keep every explanation under
       // one target so fixing it leaves neither a stale link nor an orphaned hint.
       const existing = marked.get(input);
@@ -488,9 +488,10 @@ function formProblems(form, jump = null) {
       const section = tab && document.getElementById(tab)?.textContent;
       const link = el("button", (section ? `${section}　` : "") + prefix + text, "text-button", {type: "button"});
       link.onclick = () => {
-        revealEditorField(input);
-        input.focus({preventScroll: true});
-        input.scrollIntoView({block: "center"});
+        const target = input.disabled && focusWhenDisabled ? focusWhenDisabled : input;
+        revealEditorField(target);
+        target.focus({preventScroll: true});
+        target.scrollIntoView({block: "center"});
       };
       const item = el("li", null, "", link);
       list.append(item); marked.set(input, {box, item, message, original, link});
