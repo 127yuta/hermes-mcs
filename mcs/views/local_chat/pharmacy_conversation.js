@@ -34,7 +34,7 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
     if (row?.visit_id !== visitId || row.patient_id !== patient) throw new Error();
     return row.memo?.latest;
   }
-  const choices = new Map();
+  const choices = new Map(), beforeInsert = new Map();
   let generation = 0, run = null, request = null;
   const current = id => box.isConnected && generation === id && hc.actor === actor;
   const cancel = token => {
@@ -99,6 +99,7 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
         note.textContent = limits[key] + "字を超えるため追加できません。元の" + (conversation ? "発言" : "メモ") +
           "を見ながら入力してください。"; return;
       }
+      if (!beforeInsert.has(key)) beforeInsert.set(key, input.value);
       input.value = next;
       input.dispatchEvent(new Event("input", {bubbles: true}));
       choice.added = true;
@@ -205,11 +206,15 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
       const used = items.filter(item => item.added);
       const value = fields.get(key).value;
       if (used.length) {
-        outcomes[key] = !value.trim() ? "rejected"
+        outcomes[key] = !value.trim() || value === beforeInsert.get(key) ? "rejected"
           : used.every(item => value.split("\n").includes(item.text)) ? "accepted" : "edited";
       } else if (items.every(item => item.rejected)) outcomes[key] = "rejected";
     }
-    return Object.keys(outcomes).length ? {request, fields: outcomes} : null;
+    if (!Object.keys(outcomes).length) return null;
+    // 別の欄へ切り取って移しても、会話を入れた事実は欄ごとの採否と別に残す。
+    const decision = {request, fields: outcomes};
+    if (conversation && beforeInsert.size) decision.inserted = true;
+    return decision;
   }
   if (!conversation) {
     box.append(el("h5", "保存済みの訪問メモ"), source);

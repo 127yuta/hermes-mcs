@@ -111,7 +111,7 @@ def _draft_reference(db, actor, visit_id, request):
     decisions = {}
     used = []
     for entry in entries:
-        if (type(entry) is not dict or entry.keys() != {"request", "fields"} or not positive(entry["request"])
+        if (type(entry) is not dict or entry.keys() - {"inserted"} != {"request", "fields"} or not positive(entry["request"])
                 or type(entry["fields"]) is not dict or not (legacy or entry["fields"])
                 or any(k not in memo.FIELDS or v not in ("accepted", "edited", "rejected")
                        for k, v in entry["fields"].items())):
@@ -126,20 +126,23 @@ def _draft_reference(db, actor, visit_id, request):
         if not row or row["purpose"] in decisions:
             raise records.InvalidFields(["inference_request"])
         purpose = row["purpose"]
+        if "inserted" in entry and (purpose != conversation.CODE or entry["inserted"] is not True):
+            raise records.InvalidFields(["inference_request"])
         if purpose == memo.CODE:
             if not db.execute("SELECT 1 FROM visit_memos WHERE memo_id=? AND visit_id=?",
                               (row["entity_id"], visit_id)).fetchone():
                 raise records.InvalidFields(["inference_request"])
         elif purpose != conversation.CODE or row["entity_id"] != visit_id or legacy:
             raise records.InvalidFields(["inference_request"])
-        if legacy or any(v != "rejected" for v in entry["fields"].values()):
+        # 会話の文が他の欄へ移った場合も、確定時に集める依頼番号から外さない。
+        if legacy or entry.get("inserted") or any(v != "rejected" for v in entry["fields"].values()):
             used.append(key)
         # 同じ依頼を保存し直しても、最初の採否だけを集計に残す。
         seen = db.execute(
             "SELECT 1 FROM audit_events a,json_each(a.after_json,'$.inference_decisions') d "
             "WHERE a.kind IN ('visit_record.create','visit_record.update') "
             "AND json_extract(d.value,'$.request')=? LIMIT 1", (key,)).fetchone()
-        decisions[purpose] = None if seen or legacy else entry
+        decisions[purpose] = None if seen or legacy else {"request": key, "fields": entry["fields"]}
     result = {"inference_request": used[0]} if used else {}
     if len(used) > 1:
         result["inference_requests"] = used

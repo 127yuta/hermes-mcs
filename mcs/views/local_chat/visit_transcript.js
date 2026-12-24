@@ -75,7 +75,11 @@ function visitTranscriptStop() {
 }
 // The transcript of a visit that is on screen, for a part of the page that points at one statement.
 function visitTranscriptFor(visitId) {
-  for (const item of transcriptBoxes) if (item.box.isConnected && item.visitId === visitId) return item.api;
+  for (const item of transcriptBoxes) {
+    const box = item.box;
+    if (item.visitId === visitId && audioShown(box) && !box.closest("details:not([open])") &&
+        box.checkVisibility?.() !== false) return item.api;
+  }
   return null;
 }
 

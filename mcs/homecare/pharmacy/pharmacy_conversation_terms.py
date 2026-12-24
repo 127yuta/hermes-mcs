@@ -13,7 +13,7 @@ import pharmacy_prescriptions as prescriptions
 _DIGITS = "〇一二三四五六七八九"
 _KANJI = re.compile(r"[〇零一二三四五六七八九十百千]+")
 _VALUE = r"(?:[0-9]+(?:[.][0-9]+)?|[〇零一二三四五六七八九十百千]+)"
-_UNIT = r"(?:年|月|日|時|分|錠|包|個|枚|回|カプセル|mg|ml|g|%)"
+_UNIT = r"(?:年|月|週間?|日|時|分|錠|包|個|枚|回|カプセル|mg|ml|g|%)"
 _DATE = rf"(?:{_VALUE} *年 *)?{_VALUE} *月 *{_VALUE} *日|[0-9]{{4}}[-/][0-9]{{1,2}}[-/][0-9]{{1,2}}"
 _NUMBER = re.compile(rf"(?P<date>{_DATE})|{_VALUE}(?: *{_UNIT})?", re.I)
 # 飲食物は ml や g で量るので、量の単位は mg だけを薬名の手がかりにする。
@@ -23,10 +23,9 @@ _NON_DRUG_LIKE = frozenset({
     "ガム", "メープル", "フルーツ", "オレンジ", "リンゴ", "バナナ", "イチゴ", "メロン", "ブドウ",
     "コーヒー", "ジュース", "スポーツドリンク", "ヨーグルト", "ゼリー", "アイス", "ミルク", "シロップ",
 })
-_TIME_AFTER_JUBUN = re.compile(r"^(?:間|後|前|ほど|ぐらい|くらい|たっ|経)")
-_NON_QTY_BEFORE = frozenset("万統均唯単専画随不無同平正")
-_NON_QTY_AFTER_BARE = frozenset("緒般度部時番定切方旦瞬生種連斉層貫概通休言週")
-_QTY_AFTER_KANJI = frozenset("つ本袋箱滴貼杯缶瓶粒巻束組対割倍階段軒台件名歳才")
+_NON_QUANTITY = re.compile(
+    r"一 *包化|一 *時(?:的|休止|停止|保管|預かり|退院|帰宅)|十 *分(?:に|な|です|だ|で|といえ|[。、]|$)"
+    r"|一(?:緒|般|度に|部|番|定|切|方|旦|瞬|生|種|連|斉|層|貫|概|通り|休み|言)")
 _COMBINING = frozenset(("\u3099", "\u309a", "\uff9e", "\uff9f"))
 
 
@@ -76,26 +75,14 @@ def _skip_kanji_number(text, match):
     word = match[0]
     if not _KANJI.match(word):
         return False
-    before = text[match.start() - 1] if match.start() > 0 else ""
-    after = text[match.end():]
-    if before in _NON_QTY_BEFORE:
+    if _NON_QUANTITY.match(text, match.start()):
         return True
-    stripped = "".join(word.split())
-    if stripped == "一包" and after.startswith("化"):
-        return True
-    if stripped == "十分" and not _TIME_AFTER_JUBUN.match(after):
-        return True
-    if stripped == "一時" and after[:1] in "的休停保預退帰":
-        return True
-    if stripped == "一分" and before == "部":
-        return True
-    if _KANJI.fullmatch(word):
-        nxt = after[:1]
-        if nxt and nxt in _NON_QTY_AFTER_BARE:
-            return True
-        if nxt and re.match(r"[一-龯々]", nxt) and nxt not in _QTY_AFTER_KANJI:
-            return True
-    return False
+    # 「毎週二錠」「同一錠」など、単位付きの数を前後の漢字だけで除かない。
+    if not _KANJI.fullmatch(word):
+        return False
+    return match.start() > 0 and text[match.start() - 1:match.end()] in {
+        "万一", "統一", "均一", "唯一", "単一", "専一", "画一", "随一", "不一", "無二", "同一", "平一", "正一",
+    }
 
 
 def dictionary_names(rows):
