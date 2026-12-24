@@ -556,13 +556,7 @@ def _read_prescriptions(db, params, ctx):
     rx_products.attach_product_units(result["items"])
     # Keep the original lines round-trippable. Do not attach hints to the saved instruction.
     for record in result["items"]:
-        masters = {}
-        for line in record["lines"]:
-            direction = line.get("direction") or {}
-            if direction.get("edition") == usage_master.EDITION:
-                entry = usage_master.get(direction.get("code"))
-                if entry and entry["name"] == line["usage"]:
-                    masters[entry["code"]] = entry
+        masters = usage_master.direction_masters(record["lines"])
         if masters:
             record["direction_masters"] = masters
     if params.get("previous") == "1":

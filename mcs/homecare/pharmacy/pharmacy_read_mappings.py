@@ -2,7 +2,8 @@
 
 鍵はコードに入っていた用法の文字そのもので、患者の前回の値ではない。手入力の候補（用法の定型）とは別に持ち、
 そちらには混ぜない。用法マスタの版が変わった対応は、人が選び直すまで当てない。外しても行は消さず、選び直すと
-戻る。監査には番号・正式なコード・版だけを残し、読んだ文字は載せない。
+戻る。覚える時は、確かめた時の行の版（行が無ければ None）とマスターの版を渡し、その間にほかの人が変えて
+いれば ``version_conflict`` で止める。監査には番号・正式なコード・版だけを残し、読んだ文字は載せない。
 """
 from __future__ import annotations
 
@@ -44,16 +45,25 @@ def _current(row):
     return row["edition"] == master.EDITION and entry is not None and entry["name"] == row["usage_name"]
 
 
-def applicable(db, texts) -> dict:
-    """読んだ用法の文字ごとに、当ててよい対応（外していない・今の版）。無ければ含めない。"""
+def _rows(db, texts):
     wanted = sorted({text for text in texts if isinstance(text, str) and text})
     if not wanted:
-        return {}
+        return []
     marks = ",".join("?" * len(wanted))
-    rows = db.execute(f"SELECT * FROM pharmacy_read_usage_mappings WHERE removed_at IS NULL AND source_text IN ({marks})",
-                      wanted).fetchall()
-    return {row["source_text"]: {"mapping_id": row["mapping_id"], "code": row["usage_code"], "name": row["usage_name"]}
-            for row in map(dict, rows) if _current(row)}
+    return [dict(row) for row in db.execute(
+        f"SELECT * FROM pharmacy_read_usage_mappings WHERE source_text IN ({marks})", wanted)]
+
+
+def applicable(db, texts) -> dict:
+    """読んだ用法の文字ごとに、当ててよい対応（外していない・今の版）。無ければ含めない。"""
+    return {row["source_text"]: {"mapping_id": row["mapping_id"], "code": row["usage_code"], "name": row["usage_name"],
+                                 "version": row["version"]}
+            for row in _rows(db, texts) if row["removed_at"] is None and _current(row)}
+
+
+def versions(db, texts) -> dict:
+    """文字ごとの行の版。外した行・古い版の行も含める（覚える時に、確かめた後の変更を見つけるため）。"""
+    return {row["source_text"]: row["version"] for row in _rows(db, texts)}
 
 
 def listing(db) -> dict:
@@ -67,8 +77,11 @@ def listing(db) -> dict:
     return {"items": rows, "edition": master.EDITION}
 
 
-def remember_tx(db, text, code, *, actor):
-    """登録の取引の中で、人が選んだ正式な用法を覚える。原文指定（ダミーのコード）は覚えない。"""
+def remember_tx(db, text, code, *, actor, expected_version, edition):
+    """登録の取引の中で、人が選んだ正式な用法を覚える。原文指定（ダミーのコード）は覚えない。
+
+    ``expected_version`` は確かめた時の行の版（行が無かったなら None）、``edition`` はその時の用法マスタの版。
+    どちらかが今と違えば ``version_conflict``。戻り値は（``added``・``unchanged``・``changed``, 対応の番号）。"""
     if not db.in_transaction:
         raise RuntimeError("remember_tx runs inside the registration transaction")
     entry = master.get(code) if code != master.DUMMY_CODE else None
@@ -76,8 +89,12 @@ def remember_tx(db, text, code, *, actor):
         raise InvalidFields(["usage_text"])
     if entry is None:
         raise InvalidFields(["usage_code"])
+    if expected_version is not None and type(expected_version) is not int:
+        raise InvalidFields(["expected_version"])
     now = time.time()
     before = db.execute("SELECT * FROM pharmacy_read_usage_mappings WHERE source_text=?", (text,)).fetchone()
+    if edition != master.EDITION or (None if before is None else before["version"]) != expected_version:
+        raise Conflict("version_conflict")
     if before is None:
         mapping_id = db.execute(
             "INSERT INTO pharmacy_read_usage_mappings(source_text,usage_code,usage_name,edition,chosen_at,chosen_by,"
