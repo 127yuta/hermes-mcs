@@ -1,7 +1,7 @@
 """薬局ごとに点検表を1行ずつ承認・停止し、訪問日に適用する行を選ぶ（#1417）。"""
 import hashlib
 import time
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 
 from homecare_records import InvalidFields, calendar_date, require_actor, unknown_fields
 from homecare_store import Conflict, audit, transaction
@@ -24,31 +24,50 @@ def _state(row, decision):
     return decision["state"] if decision and decision["row_digest"] == digest(row) else "draft"
 
 
+def _ready(row):
+    return bool(row.visit_kinds and row.relations and calendar_date(row.effective_from))
+
+
 def listing(db):
     latest = _latest(db)
     items = []
     for row in proposals.ROWS:
         decision = latest.get((row.code, row.edition))
-        items.append({**asdict(row), "row_digest": digest(row), "state": _state(row, decision),
+        state = _state(row, decision)
+        items.append({**asdict(row), "row_digest": digest(row), "state": state,
+                      "effective_from_notice": "" if calendar_date(row.effective_from) else "適用開始日は未確認",
                       "decision_id": decision["decision_id"] if decision else 0,
-                      "decision": decision, "can_approve": bool(row.visit_kinds)})
+                      "decision": decision, "can_approve": _ready(row) and state != "approved"})
     return {"items": items, "version": max((d["decision_id"] for d in latest.values()), default=0)}
+
+
+@dataclass(frozen=True)
+class Selection:
+    rows: tuple[proposals.Row, ...]
+    notices: tuple[str, ...] = ()
 
 
 def applicable(db, *, day, insurance, care_level, visit_kind, stage="output"):
     """停止は過去の訪問にも効く。適用期間の両端を含む。"""
     if not calendar_date(day):
         raise InvalidFields(["day"])
+    notices = []
+    if care_level in ("要支援1", "要支援2"):
+        notices.append("要支援の方は通知を確認するまで点検の対象外です。")
+    if insurance == "care" and visit_kind == "pharmacy.emergency_visit":
+        notices.append("介護保険の緊急訪問は通知を確認するまで点検の対象外です。")
+    if notices:
+        return Selection((), tuple(notices))
     latest = _latest(db)
     result = []
     for row in proposals.ROWS:
         decision = latest.get((row.code, row.edition))
-        if (row.stage == stage and insurance in row.insurances and visit_kind in row.visit_kinds
+        if (_ready(row) and row.stage == stage and insurance in row.insurances and visit_kind in row.visit_kinds
                 and (not row.care_levels or care_level in row.care_levels)
                 and decision and _state(row, decision) == "approved"
                 and decision["effective_from"] <= day <= (decision["effective_until"] or "9999-12-31")):
             result.append(row)
-    return tuple(result)
+    return Selection(tuple(result))
 
 
 _SOURCE = ("source_title", "source_section", "source_quotation", "source_origin", "source_checked_on")
@@ -58,9 +77,7 @@ _PERIOD = ("effective_from", "effective_until")
 def _approval(row, values, latest):
     start = values.get("effective_from")
     end = values.get("effective_until", "")
-    if not row.visit_kinds:
-        raise InvalidFields(["code"])
-    if not calendar_date(start):
+    if not _ready(row) or start != row.effective_from:
         raise InvalidFields(["effective_from"])
     if end != "" and (not calendar_date(end) or end < start):
         raise InvalidFields(["effective_until"])

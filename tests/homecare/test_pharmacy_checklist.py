@@ -12,11 +12,29 @@ import pharmacy_checklist_rows as proposals
 
 
 @pytest.fixture
-def world(tmp_path):
+def ledger(tmp_path):
     db = kit.connect(tmp_path / "homecare.db")
     owner = kit.first_staff(db)["staff_id"]
     yield db, owner
     db.close()
+
+
+@pytest.fixture
+def world(ledger, monkeypatch):
+    rows = tuple(replace(row, effective_from="2026-05-01") for row in proposals.ROWS)
+    monkeypatch.setattr(proposals, "ROWS", rows)
+    return ledger
+
+
+def test_shipped_proposals_cannot_be_enabled_by_supplying_a_date(ledger):
+    db, owner = ledger
+    items = checklist.listing(db)["items"]
+    assert [item["code"] for item in items] == ["M1", "M5", "M8", "K1", "K2"]
+    for item in items:
+        assert not item["can_approve"] and item["effective_from_notice"] == "適用開始日は未確認"
+        with pytest.raises(ValueError, match="invalid_fields"):
+            write(db, owner, approve(db, item["code"]))
+    assert checklist.listing(db)["version"] == 0
 
 
 def proposal(db, code="M1", edition=1):
@@ -40,7 +58,7 @@ def write(db, actor, values, *, session=True, signed_in=None):
 
 def selected(db, day="2026-05-01", insurance="medical", level="", kind="pharmacy.home_visit", stage="output"):
     return [r.code for r in checklist.applicable(db, day=day, insurance=insurance, care_level=level,
-                                                visit_kind=kind, stage=stage)]
+                                                visit_kind=kind, stage=stage).rows]
 
 
 def test_only_approved_rows_inside_inclusive_period_and_stop_is_retroactive(world):
@@ -64,14 +82,31 @@ def test_only_approved_rows_inside_inclusive_period_and_stop_is_retroactive(worl
             db.execute(sql)
 
 
-def test_care_levels_and_transcription(world):
+def test_care_levels_and_choices(world):
     db, owner = world
-    for code in ("K2", "K4"):
-        write(db, owner, approve(db, code))
+    write(db, owner, approve(db, "K2"))
+    row, = checklist.applicable(db, day="2026-05-01", insurance="care", care_level="要介護5",
+                                visit_kind="pharmacy.home_visit").rows
+    assert dict(row.choices)["meeting"] == "サービス担当者会議で伝えた"
+    assert dict(row.choices)["no_plan"] == "ケアプランが無い"
     assert selected(db, insurance="care", level="要介護1") == ["K2"]
-    assert selected(db, insurance="care", level="要介護5", stage="transcribed") == ["K4"]
+    assert not selected(db, insurance="care", level="要介護5", stage="transcribed")
     assert not selected(db, insurance="care", level="要支援2")
     assert not selected(db, insurance="care")
+
+
+@pytest.mark.parametrize(("level", "kind", "reason"), [
+    ("要支援1", "pharmacy.home_visit", "要支援"),
+    ("要支援2", "pharmacy.home_visit", "要支援"),
+    ("要介護2", "pharmacy.emergency_visit", "介護保険の緊急訪問"),
+])
+def test_excluded_visits_have_an_explanation(world, level, kind, reason):
+    db, owner = world
+    write(db, owner, approve(db, "K2"))
+    result = checklist.applicable(db, day="2026-05-01", insurance="care", care_level=level, visit_kind=kind)
+    assert not result.rows
+    notice, = result.notices
+    assert reason in notice and "対象外" in notice
 
 
 def test_changed_text_invalidates_approval_and_stale_screen(world, monkeypatch):
@@ -87,16 +122,17 @@ def test_changed_text_invalidates_approval_and_stale_screen(world, monkeypatch):
 def test_editions_cannot_overlap(world, monkeypatch):
     db, owner = world
     first = proposals.ROWS[0]
-    monkeypatch.setattr(proposals, "ROWS", (first, replace(first, edition=2)))
+    monkeypatch.setattr(proposals, "ROWS", (first, replace(first, edition=2, effective_from="2026-05-31")))
     write(db, owner, approve(db))
     new = dict(approve(db, edition=2), effective_from="2026-05-31", effective_until="")
     with pytest.raises(ValueError, match="invalid_fields"):
         write(db, owner, new)
-    write(db, owner, dict(new, effective_from="2026-06-01"))
+    monkeypatch.setattr(proposals, "ROWS", (first, replace(first, edition=2, effective_from="2026-06-01")))
+    write(db, owner, dict(approve(db, edition=2), effective_from="2026-06-01", effective_until=""))
     assert selected(db, "2026-06-01") == ["M1"]
 
 
-@pytest.mark.parametrize("changes", [{"effective_from": ""}, {"effective_until": "2026-04-30"},
+@pytest.mark.parametrize("changes", [{"effective_from": ""}, {"effective_from": "2026-05-02"}, {"effective_until": "2026-04-30"},
                                     {"source_checked_on": "2026-02-30"}, {"source_quotation": "未確認"},
                                     {"source_origin": "不明"}, {"edition": True}, {"rows": []}])
 def test_one_complete_row_required(world, changes):
