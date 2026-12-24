@@ -147,7 +147,7 @@ def test_database_is_private_migrated_per_module_and_reopenable(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
     again = homecare_store.connect(path, REGISTRY.modules)
     assert [tuple(row) for row in again.execute("SELECT module, number FROM schema_migrations")] == [
-        (module, number) for module, last in (("core", 62), ("pharmacy", 37)) for number in range(1, last + 1)
+        (module, number) for module, last in (("core", 63), ("pharmacy", 37)) for number in range(1, last + 1)
     ]
     again.close()
 
@@ -404,6 +404,22 @@ def test_a_stored_birth_date_out_of_range_does_not_block_other_edits(db):
         records.update(db, "patient", row["patient_id"], {"birth_date": "1891-01-01"},
                        expected_version=2, actor=me["staff_id"], registry=REGISTRY)
     assert error.value.fields == ["birth_date"]
+
+
+def test_the_sex_is_male_female_or_left_unregistered(db):
+    me = first_staff(db)
+    row = patient(db, me["staff_id"])
+    assert row["sex"] is None  # 未登録のまま、どちらかに決め込まない
+    after = records.update(db, "patient", row["patient_id"], {"sex": "female"},
+                           expected_version=1, actor=me["staff_id"], registry=REGISTRY)
+    assert after["sex"] == "female"
+    cleared = records.update(db, "patient", row["patient_id"], {"sex": ""},
+                             expected_version=2, actor=me["staff_id"], registry=REGISTRY)
+    assert cleared["sex"] is None
+    with pytest.raises(records.InvalidFields) as error:
+        records.update(db, "patient", row["patient_id"], {"sex": "other"},
+                       expected_version=3, actor=me["staff_id"], registry=REGISTRY)
+    assert error.value.fields == ["sex"]
 
 
 def test_update_checks_version_merges_fields_and_audits(db):

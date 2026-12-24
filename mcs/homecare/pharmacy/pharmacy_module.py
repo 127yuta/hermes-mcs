@@ -13,6 +13,7 @@ import pharmacy_records_reports
 import pharmacy_settings
 import pharmacy_statistics
 import pharmacy_tables
+import pharmacy_visit_report
 
 TASKS = {"pharmacy.task.collection": "集金のみ", "pharmacy.task.contract": "契約",
          "pharmacy.task.correction": "過誤対応", "pharmacy.task.shortage": "不足薬対応"}
@@ -75,12 +76,15 @@ MODULE = Module(
                       "prescription_voided", "not_voided", "pharmacist_required", "copy_not_allowed",
                       "coverage_overlap", "source_merged", "episode_exists", "invalid_visit_kind", "visit_not_planned",
                       "billing_on_hold", "visit_settled", "bad_transition", "episode_closed",
-                      "supply_adjustment_exists", "already_cancelled"}),
+                      "supply_adjustment_exists", "already_cancelled", "visit_not_done"}),
     # The finding kinds pharmacy_checks writes; stored by these strings, so they keep the ``pharmacy_`` spelling (#1025).
     check_rules={"pharmacy_weekly_limit": "週の訪問回数が目安を超過", "pharmacy_no_coverage": "保険の別が未登録",
                  "pharmacy_spacing_medical_weekly": "訪問の間隔を確認（医療）",
                  "pharmacy_spacing_care_six_days": "訪問の間隔を確認（介護）",
                  "pharmacy_spacing_six_days": "訪問の間隔を確認",
                  "pharmacy_spacing_exception": "例外対象者の週の回数を確認"},
+    # 訪問の報告書の新しい様式（#1416）。開く経路はまだ無いので、導入先では文書ができない。
+    documents=(pharmacy_visit_report.SCHEMA,),
+    drafters={pharmacy_visit_report.KIND: "訪問の報告書"},
     api=pharmacy_api,
     statistics=pharmacy_statistics)

@@ -101,7 +101,7 @@ ERRORS = frozenset({"version_conflict", "offboarding_changed", "already_linked",
                     "inactive_recipient", "unlinked_recipient", "invalid_period",
                     "evidence_corrected", "evidence_missing", "evidence_other_patient", "evidence_outside_period",
                     "unknown_evidence_source", "unknown_actor",
-                    "link_changed", "visit_changed", "session_closed", "session_expired", "invalid_generation",
+                    "link_changed", "visit_changed", "selection_changed", "session_closed", "session_expired", "invalid_generation",
                     "already_reversed", "not_reversible", "period_too_long", "overlapping_period", "already_confirmed", "not_confirmed",
                     "already_decided", "no_open_absence", "organization_inactive", "stale_client", "auth_required",
                     "payload_too_large"})

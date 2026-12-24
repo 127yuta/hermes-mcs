@@ -196,10 +196,10 @@ def _exclusion(line):
     return "・".join(part for part in (label, line.get("pack_exclusion_note")) if part)
 
 
-def _prep_texts(rx):
-    """One line per kind of preparation group, then the drugs kept out of the pack, then the mixes."""
+def _prep_parts(rx):
+    """The preparation texts: [(kind label, [one text per group])], the drugs kept out of the pack, the mixes."""
     names = {position: line["drug_name"] for position, line in enumerate(rx["lines"], 1)}
-    out = []
+    groups = []
     for kind, label in rp.PREP_KINDS.items():
         texts = []
         for group in (group for group in rx.get("prep_groups", []) if group["kind"] == kind):
@@ -209,17 +209,21 @@ def _prep_texts(rx):
             texts.append(" ".join(part for part in (name, "・".join(names[p] for p in group["positions"]), group["note"])
                                   if part))
         if texts:
-            out.append(f"{label}: {' ／ '.join(texts)}")
-    kept_out = []
-    for line in rx["lines"]:
-        if line.get("pack_exclusion"):
-            kept_out.append(f"{line['drug_name']}（{_exclusion(line)}）")
-    if kept_out:
-        out.append(f"包外: {'、'.join(kept_out)}")
+            groups.append((label, texts))
+    kept_out = [f"{line['drug_name']}（{_exclusion(line)}）" for line in rx["lines"] if line.get("pack_exclusion")]
     mixes = []
     for mix in rx.get("mixes", []):
         members = "＋".join(line["drug_name"] for line in rx["lines"] if line.get("mix_no") == mix["mix_no"])
         mixes.append(" ".join(part for part in (f"混{mix['mix_no']}", members, mix["ratio_text"], mix["note"]) if part))
+    return groups, kept_out, mixes
+
+
+def _prep_texts(rx):
+    """One line per kind of preparation group, then the drugs kept out of the pack, then the mixes."""
+    groups, kept_out, mixes = _prep_parts(rx)
+    out = [f"{label}: {' ／ '.join(texts)}" for label, texts in groups]
+    if kept_out:
+        out.append(f"包外: {'、'.join(kept_out)}")
     if mixes:
         out.append(f"混合: {' ／ '.join(mixes)}")
     return out
@@ -253,21 +257,26 @@ def _number_duplicates(lines):
             for pos, line in enumerate(lines, 1)]
 
 
+def _rps(rx):
+    """The rp-form lines grouped by rp, prepared and with duplicates numbered, and those numbered lines."""
+    # Keep references in preparation instructions and the corresponding drug rows identical.
+    named = _number_duplicates(rx["lines"])
+    rps = {}
+    for pos, line in enumerate(named, 1):
+        rps.setdefault(line["rp_no"], []).append(_prepared_line(rx, pos, line))
+    return rps, named
+
+
 def _body_texts(rx):
     """The drug part: rp by rp for the rp form, else one drug per line as before 0020."""
     lines = rx["lines"]
     if not rp.is_rp_form(lines):
         return [_line_text(_prepared_line(rx, pos, line)) for pos, line in enumerate(lines, 1)]
-    # Keep references in preparation instructions and the corresponding drug rows identical.
-    named = _number_duplicates(lines)
-    rps = {}
-    for pos, line in enumerate(named, 1):
-        rps.setdefault(line["rp_no"], []).append(_prepared_line(rx, pos, line))
+    rps, named = _rps(rx)
     return [_rp_text(number, lines) for number, lines in rps.items()] + _prep_texts({**rx, "lines": named})
 
 
-def full_text(rx):
-    """The whole prescription as copyable text; a voided one says so first. The patient's name is added at the copy boundary."""
+def _head_texts(rx):
     lines = []
     if rx["voided_at"] is not None:
         lines.append(_voided_head(rx))
@@ -275,10 +284,43 @@ def full_text(rx):
     source = "　".join(part for part in (rx["institution"], rx["department"], rx["prescriber"]) if part)
     if source:
         lines.append(source)
-    lines.extend(_body_texts(rx))
+    return lines
+
+
+def full_text(rx):
+    """The whole prescription as copyable text; a voided one says so first. The patient's name is added at the copy boundary."""
+    lines = _head_texts(rx) + _body_texts(rx)
     if rx["note"]:
         lines.append(f"メモ {rx['note']}")
     return "\n".join(lines)
+
+
+def _rp_document_lines(number, lines):
+    """One rp for a document: what its drugs share, then one drug per line with its own total."""
+    head = lines[0]
+    usage, count = _copy_usage(head), _count(head)
+    shared = ([usage] if usage else []) + _injection(head) + ([count] if count else [])
+    drugs = [" ".join(part for part in (line["drug_name"], _copy_dose(line), _copy_total(line)) if part)
+             for line in lines]
+    return [f"Rp{number} {' '.join(shared)}" if shared else f"Rp{number}"] + drugs
+
+
+def document_lines(rx):
+    """The whole prescription for a document, one line per element so that no element grows with the number of
+    drugs: the head, each rp's shared directions and its drugs, then each preparation group, kept-out drug and mix.
+
+    The note is left out: it is the pharmacy's own memo, not part of what was prescribed."""
+    out = _head_texts(rx)
+    if not rp.is_rp_form(rx["lines"]):
+        return out + [_line_text(_prepared_line(rx, pos, line)) for pos, line in enumerate(rx["lines"], 1)]
+    rps, named = _rps(rx)
+    for number, lines in rps.items():
+        out.extend(_rp_document_lines(number, lines))
+    groups, kept_out, mixes = _prep_parts({**rx, "lines": named})
+    out.extend(f"{label}: {text}" for label, texts in groups for text in texts)
+    out.extend(f"包外: {text}" for text in kept_out)
+    out.extend(f"混合: {text}" for text in mixes)
+    return out
 
 
 def _selected_line(rx, position):
@@ -929,24 +971,29 @@ def comparison(db, rx):
 
 
 def _diff_text(rx, selection):
+    return "\n".join(diff_lines(rx, selection))
+
+
+def diff_lines(rx, selection):
+    """The difference from the comparison partner ``selection`` (select_comparison), one line per element."""
     head = []
     if rx["voided_at"] is not None:
         head.append(_voided_head(rx))
     head.append(f"処方日 {rx['issued_on']} の前回との違い")
     state = selection["state"]
     if state == "temporary":
-        return "\n".join(head + ["臨時の処方は定期の処方と内容が違うのが通常のため、前回の処方とは比べていません。"])
+        return head + ["臨時の処方は定期の処方と内容が違うのが通常のため、前回の処方とは比べていません。"]
     if state == "unlinked":
-        return "\n".join(head + ["処方元が記録されていないため、同じ処方元の前回の処方を確かめられません。",
-                                 "処方元が違う可能性のある処方とは比べていません。"])
+        return head + ["処方元が記録されていないため、同じ処方元の前回の処方を確かめられません。",
+                       "処方元が違う可能性のある処方とは比べていません。"]
     if state == "no_same_source":
-        return "\n".join(head + ["同じ処方元の前回の処方はありません。処方元の違う処方とは比べていません。"])
+        return head + ["同じ処方元の前回の処方はありません。処方元の違う処方とは比べていません。"]
     previous = selection["previous"]
     if previous is None:
-        return "\n".join(head + ["比べる前回の処方はありません。"])
+        return head + ["比べる前回の処方はありません。"]
     rows = compare_course(previous, rx)
     caution = _comparison_caution(previous, rx)
-    return "\n".join(head + ([caution] if caution else []) + (rows or ["前回から変わりはありません。"]))
+    return head + ([caution] if caution else []) + (rows or ["前回から変わりはありません。"])
 
 
 def _selection(db, prescription_id, fmt, position):

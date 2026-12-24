@@ -1451,7 +1451,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 @container register-form (min-width: 45rem) {
   .hc-form-grouped .hc-group > .hc-group-fields { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .hc-form-grouped .hc-group > .hc-group-fields:has([name="birth_date"]) {
-    grid-template-columns: 1.4fr 1.3fr minmax(10rem, 1fr) minmax(7rem, .6fr);
+    grid-template-columns: 1.4fr 1.3fr minmax(10rem, 1fr) minmax(6rem, .5fr) minmax(7rem, .6fr);
   }
 }
 .initial-condition-rows { container: conditions / inline-size; min-width: 0; }

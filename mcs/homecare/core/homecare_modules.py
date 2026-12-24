@@ -174,13 +174,14 @@ CORE = Module("core", "共通", Path(__file__).resolve().parent / "migrations",
 
 def _is_drafter(drafter):
     """A document drafter's shape: a tuple of evidence readers (each has a code and can observe a row), the two
-    steps, and ``candidates`` only as a callable."""
-    sources, suggest = getattr(drafter, "sources", None), getattr(drafter, "candidates", None)
+    steps, and ``candidates`` and ``header`` only as callables."""
+    sources = getattr(drafter, "sources", None)
     return (isinstance(sources, tuple)
             and all(isinstance(getattr(source, "code", None), str) and callable(getattr(source, "observe", None))
                     for source in sources)
             and all(callable(getattr(drafter, step, None)) for step in ("collect", "compose"))
-            and (suggest is None or callable(suggest)))
+            and all(getattr(drafter, step, None) is None or callable(getattr(drafter, step))
+                    for step in ("candidates", "header")))
 
 
 class Registry:
