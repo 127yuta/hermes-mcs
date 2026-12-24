@@ -10,7 +10,13 @@ import sys
 import zipfile
 import zlib
 
-REQUIRED = json.loads(Path(__file__).with_name("artifact_files.json").read_text(encoding="utf-8"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+try:
+    from scripts.development.careboard_demo import bundle_contract
+finally:
+    sys.path.pop(0)
+
+REQUIRED = bundle_contract.LEGACY
 MIME_BY_SUFFIX = {Path(name).suffix: mime for name, mime in REQUIRED.items()}
 WARNING_BYTES = 20 * 1024 * 1024
 LIMIT_BYTES = 25 * 1024 * 1024
@@ -96,23 +102,46 @@ def _check_region(region):
         raise ValueError("compressed_map_size")
 
 
-def _archive(path, size):
+def _archive(path, size, *, legacy):
     with zipfile.ZipFile(path) as archive:
-        entries = archive.infolist()
-        if (not any(entry.file_size for entry in entries) or len(set(archive.namelist())) != len(entries)
-                or any(entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED) for entry in entries)
-                or archive.testzip() is not None):
-            raise ValueError("zip_integrity")
         if path.name != "office.zip":
-            return None, None
-        for required in ("browser.py", "scenarios.py", "kitakyushu.tsv", "fictional.db"):
-            if not archive.getinfo(required).file_size:
-                raise ValueError("empty_entry")
+            bundle_contract.check_stdlib(archive)
+            return None, None, {}
+        members = bundle_contract.office_members(archive, legacy=legacy)
         with archive.open("map.json") as stream:
             region = _metadata(stream)
         _check_region(region)
-        return {"compressed_bytes": size, "expanded_bytes": sum(entry.file_size for entry in entries),
-                "entries": len(entries)}, region
+        return {"compressed_bytes": size, "expanded_bytes": sum(entry.file_size for entry in archive.infolist()),
+                "entries": len(members)}, region, members
+
+
+def _distribution(site, files, version, members, errors):
+    """Keep diagnostics for the old single-file inventory while enforcing declared, reachable assets."""
+    expected = REQUIRED
+    bundle = version.get("bundle")
+    if "bundle" in version:
+        try:
+            if (not isinstance(bundle, dict) or bundle.keys() != {"format", "ui", "hashes"}
+                    or bundle["format"] != bundle_contract.FORMAT):
+                raise ValueError("unsupported_format")
+            expected = bundle_contract.public_types(bundle["ui"])
+        except (KeyError, ValueError, TypeError):
+            errors.append("invalid:bundle")
+    actual = {file["path"]: file["sha256"] for file in files}
+    unlisted = sorted(actual.keys() - expected.keys())
+    errors.extend("missing:" + name for name in expected.keys() - actual.keys())
+    errors.extend("unapproved:" + name for name in unlisted)
+    for file in files:
+        if file["path"] in expected:
+            file["mime"] = expected[file["path"]]
+    if not errors and bundle is not None:
+        try:
+            bundle_contract.check_references(site, bundle["ui"])
+        except (OSError, ValueError, RecursionError):
+            errors.append("invalid:ui_references")
+        if bundle["hashes"] != bundle_contract.fingerprints(actual, members, bundle["ui"]):
+            errors.append("bundle_content_mismatch")
+    return unlisted
 
 
 def _single_gzip(manifest, asset):
@@ -131,7 +160,7 @@ def inspect_artifact(site: Path) -> dict:
     errors = []
     files = _files(site, errors)
     sizes = {row["path"]: row["bytes"] for row in files}
-    errors.extend("missing:" + name for name in REQUIRED.keys() - sizes.keys())
+    members = {}
     version = {}
     office = embedded = region = None
     for name in ("version.json", "office.zip", "python_stdlib.zip", MAP_FILE):
@@ -153,9 +182,9 @@ def inspect_artifact(site: Path) -> dict:
                     raise ValueError("empty_map")
                 region = {"compressed_bytes": sizes[name], "expanded_bytes": size, "sha256": digest}
             else:
-                archive, manifest = _archive(site / name, sizes[name])
+                archive, manifest, entries = _archive(site / name, sizes[name], legacy=bool(version) and "bundle" not in version)
                 if name == "office.zip":
-                    office, embedded = archive, manifest
+                    office, embedded, members = archive, manifest, entries
         except (OSError, ValueError, KeyError, EOFError, RuntimeError, zipfile.BadZipFile, zlib.error):
             errors.append("invalid:" + name)
     agreed = version.get("map") == embedded and embedded is not None
@@ -171,6 +200,7 @@ def inspect_artifact(site: Path) -> dict:
             map_format = "gzip"
         if embedded.get("bytes") != region["expanded_bytes"] or embedded.get("digest") != region["sha256"]:
             errors.append("map_content_mismatch")
+    unlisted = _distribution(site, files, version, members, errors)
     largest = max(sizes, key=sizes.get, default=None)
     warnings = [row["path"] for row in files if row["cloudflare"] == "warning"]
     oversized = [row["path"] for row in files if row["cloudflare"] == "too_large"]
@@ -178,7 +208,8 @@ def inspect_artifact(site: Path) -> dict:
         "schema": 1, "tag": version.get("tag"), "commit": version.get("commit"),
         "valid": not errors, "errors": sorted(errors), "files": files, "total_bytes": sum(sizes.values()),
         "largest_file": {"path": largest, "bytes": sizes[largest]} if largest else None,
-        "unlisted_files": sorted(sizes.keys() - REQUIRED.keys()), "office": office, "map": region,
+        "unlisted_files": unlisted, "office": office, "map": region,
+        "office_members": dict(sorted(members.items())),
         "cloudflare": {"eligible": not errors and not oversized, "warning_bytes": WARNING_BYTES,
                        "map_format": map_format, "map_split_required": MAP_FILE in oversized,
                        "limit_bytes": LIMIT_BYTES, "warning_files": warnings, "oversized_files": oversized},
