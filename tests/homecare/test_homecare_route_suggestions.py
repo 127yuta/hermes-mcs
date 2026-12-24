@@ -535,6 +535,21 @@ class SuggestionTest(VisitMapCase):
         self.assertEqual(schedule.booked_minutes(self.db, self.actor, "2026-12-22", include_done=True), [(0, 580)])
         self.assertEqual(self.preview(date="2026-12-22", urgent_patient_id=self.b)["stops"][0]["arrival"], "09:52")
 
+    def test_previous_actual_without_an_end_blocks_departure_until_the_estimate_and_is_rechecked(self):
+        self.save(self.b, NORTH)
+        visit = self.visit(self.a, "13:30", minutes=600)
+        visits.update(self.db, self.registry, visit, {"status": "done", "actual_start_time": "23:45"},
+                      actor=self.actor, expected_version=1)
+        args = {"date": "2026-12-22", "urgent_patient_id": self.b, "urgent_minutes": 15}
+        plan = self.preview(**args)
+        self.assertEqual(plan["stops"][0]["arrival"], "09:57")
+        visits.update(self.db, self.registry, visit, {"actual_end_time": "09:20", "actual_end_next_day": 1},
+                      actor=self.actor, expected_version=2)
+        with self.assertRaises(store.Conflict):
+            self.apply(plan, **args)
+        self.assertFalse(visits.for_day(self.db, args["date"]))
+        self.assertEqual(self.preview(**args)["stops"][0]["arrival"], "09:32")
+
     def test_prioritize_the_number_of_visits_over_one_long_optional_stop_and_allow_estimates(self):
         self.save(self.a, EAST)
         self.save(self.b, NORTH)

@@ -80,6 +80,71 @@ def test_move_frees_only_this_visit_and_checks_the_full_staff_calendar(world):
     assert homecare_schedule.free_slots(db, REGISTRY, day, 60)["staff"][actor][0]["start"] == "12:00"
 
 
+def test_start_only_actual_carries_over_until_the_recorded_end_replaces_the_estimate(world):
+    db, actor, pid = world
+    other = homecare_records.create(db, "patient", {"name": "合成 別人", "phone": "0"},
+                                    actor=actor, registry=REGISTRY)["patient_id"]
+    homecare_links.link(db, pid, 11, actor=actor)
+    homecare_links.link(db, other, 12, actor=actor)
+    base = {"staff_id": actor, "kind": "pharmacy.home_visit"}
+    previous = homecare_visits.create(db, REGISTRY, dict(base, patient_id=other, visit_date="2026-12-21",
+        start_time="13:30", planned_minutes=600, status="done", actual_start_time="23:45"), actor=actor)
+    day = "2026-12-22"
+    visit = homecare_visits.create(db, REGISTRY, dict(base, patient_id=pid, visit_date=day,
+        start_time="09:30", planned_minutes=15), actor=actor)
+    before = db.total_changes
+    reply = homecare_api.read(db, "visit-move-slots", {"id": str(visit["visit_id"])}, registry=REGISTRY, allowed={11})
+    assert reply["slots"]["staff"][actor][0]["start"] == "09:45"
+    assert "合成" not in str(reply) and "patient_id" not in str(reply)
+    warnings = homecare_schedule.planned_visit_warnings(db, REGISTRY, visit)
+    assert [row["code"] for row in warnings] == ["staff_visit_overlap"]
+    assert "合成" not in str(warnings) and "patient_id" not in str(warnings)
+    assert not homecare_schedule.planned_visit_warnings(db, REGISTRY, dict(visit, start_time="09:45"))
+    assert homecare_schedule.booked_minutes(db, actor, day, moving_visit=visit["visit_id"]) == []
+    assert db.total_changes == before
+    homecare_visits.update(db, REGISTRY, previous["visit_id"], {"actual_end_time": "09:30", "actual_end_next_day": 1},
+                           expected_version=previous["version"], actor=actor)
+    assert not homecare_schedule.planned_visit_warnings(db, REGISTRY, visit)
+    assert homecare_schedule.booked_minutes(db, actor, day, include_done=True, moving_visit=visit["visit_id"]) == [(0, 570)]
+
+
+def test_default_duration_crosses_midnight_but_moving_that_visit_frees_both_days(world):
+    db, actor, pid = world
+    base = {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": "2026-12-31"}
+    homecare_visits.create(db, REGISTRY, dict(base, start_time="23:00"), actor=actor)
+    homecare_visits.create(db, REGISTRY, dict(base, start_time="23:59", status="cancelled"), actor=actor)
+    late = homecare_visits.create(db, REGISTRY, dict(base, start_time="23:50"), actor=actor)
+    assert homecare_schedule.booked_minutes(db, actor, "2027-01-01") == [(0, 50)]
+    assert not homecare_schedule.booked_minutes(db, actor, "2027-01-01", moving_visit=late["visit_id"])
+    assert not homecare_schedule.booked_minutes(db, actor, "2027-01-02")
+
+
+def test_week_keeps_work_from_a_day_off_and_matches_separate_day_searches(world):
+    db, actor, pid = world
+    first = datetime.date(2026, 12, 18)  # Friday. Only the first day's results may use the cutoff.
+    base = {"staff_id": actor, "kind": "pharmacy.home_visit", "patient_id": pid}
+    homecare_visits.create(db, REGISTRY, dict(base, visit_date="2026-12-20", status="done",
+        actual_start_time="23:15", actual_end_time="10:15", actual_end_next_day=1), actor=actor)
+    late = homecare_visits.create(db, REGISTRY, dict(base, visit_date="2026-12-21", status="done",
+        actual_start_time="23:15", planned_minutes=600), actor=actor)
+    lookups = []
+    db.set_trace_callback(lambda sql: lookups.append(sql) if "FROM visits v JOIN patients" in sql else None)
+    try:
+        week = homecare_schedule.free_slots(db, REGISTRY, first.isoformat(), 15, horizon_days=7,
+                                             include_done=True, not_before="17:00")["staff"][actor]
+    finally:
+        db.set_trace_callback(None)
+    assert len(lookups) == 1
+    assert [w["start"] for w in week] == ["17:00", "10:15", "09:15", "09:00", "09:00"]
+    daily = []
+    for i in range(7):
+        day = (first + datetime.timedelta(days=i)).isoformat()
+        daily.extend(homecare_schedule.free_slots(db, REGISTRY, day, 15, include_done=True,
+                     not_before=None if i else "17:00")["staff"].get(actor, []))
+    assert week == daily
+    assert not homecare_schedule.booked_minutes(db, actor, "2026-12-22", include_done=True, moving_visit=late["visit_id"])
+
+
 def test_blocking_events_close_the_day(world):
     db, actor, pid = world
     monday = datetime.date.today() + datetime.timedelta(days=(7 - datetime.date.today().weekday()) % 7 or 7)

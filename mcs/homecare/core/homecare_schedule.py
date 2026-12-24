@@ -1,6 +1,8 @@
 """Visits and staff commitments other than visits, read together as one day's schedule."""
 from __future__ import annotations
 
+import datetime
+import itertools
 import time
 
 import homecare_absences
@@ -235,17 +237,17 @@ def timed_stops(rows):
         yield start, start + sum(duration(row) for row in group), group
 
 
-def _timed_bookings(db, staff_id, day, *, include_done=False, at=None):
+def _timed_bookings(db, staff_id, day, *, include_done=False, at=None, through=None):
     """Read staff bookings without patient names for the calendar, routing and conflict checks."""
     rows = db.execute(
-        "SELECT v.visit_id,v.patient_id,v.kind,v.status,p.status AS patient_status,v.start_time,v.planned_minutes,v.round_id,"
+        "SELECT v.visit_id,v.patient_id,v.visit_date,v.kind,v.status,p.status AS patient_status,v.start_time,v.planned_minutes,v.round_id,"
         "r.facility_id,v.actual_start_time,v.actual_end_time,v.actual_end_next_day "
         "FROM visits v JOIN patients p USING(patient_id) "
         "LEFT JOIN patient_residencies r ON r.patient_id=v.patient_id AND " + facilities.RESIDENT_ON_VISIT +
-        " WHERE v.staff_id=? AND v.visit_date=? AND ((v.status='planned' AND v.start_time IS NOT NULL)"
+        " WHERE v.staff_id=? AND v.visit_date BETWEEN ? AND ? AND ((v.status='planned' AND v.start_time IS NOT NULL)"
         " OR (? AND v.status='done' AND (v.start_time IS NOT NULL OR v.actual_start_time IS NOT NULL)))"
-        " AND (? IS NULL OR v.start_time=?) ORDER BY v.start_time,v.visit_id",
-        (staff_id, day, include_done, at, at))
+        " AND (? IS NULL OR v.start_time=?) ORDER BY v.visit_date,v.start_time,v.visit_id",
+        (staff_id, day, through or day, include_done, at, at))
     return (dict(row) for row in rows)
 
 
@@ -280,28 +282,48 @@ def _stop_calendar(db, visit, check_visits):
 
 
 def _actual_span(row):
+    """Keep the end relative to the starting day, including an estimated end after midnight."""
     start = _minutes_of(row["actual_start_time"])
-    end = _minutes_of(row["actual_end_time"]) if row["actual_end_time"] else start + duration(row)
-    return start, 1440 if row["actual_end_next_day"] else end
+    if not row["actual_end_time"]:
+        return start, start + duration(row)
+    return start, _minutes_of(row["actual_end_time"]) + (1440 if row["actual_end_next_day"] else 0)
+
+
+def _booking_spans(rows):
+    """One starting day at a time: never join stops at the same time on different days."""
+    planned = []
+    for row in rows:
+        if row["actual_start_time"]:
+            yield _actual_span(row)
+        else:
+            planned.append(row)
+    for start, end, _ in timed_stops(planned):
+        yield start, end
+
+
+def _booking_calendar(db, staff_id, first, last, *, include_done, moving_visit, shared=None):
+    """Read the range once, including work carried over from the preceding day."""
+    start = datetime.date.fromisoformat(first)
+    since = (start - datetime.timedelta(days=1)).isoformat() if start > datetime.date.min else first
+    bookings = _timed_bookings(db, staff_id, since, through=last, include_done=include_done)
+    spans = {}
+    for day, rows in itertools.groupby(bookings, key=lambda row: row["visit_date"]):
+        # A shared stop belongs to the day being planned, never to the preceding night.
+        remaining = (row for row in rows if row["visit_id"] != moving_visit
+                     and (shared is None or day != first or not shared(row)))
+        for begin, end in _booking_spans(remaining):
+            if day >= first:
+                spans.setdefault(day, []).append((begin, min(end, 1440)))
+            if end > 1440 and day < last:
+                following = (datetime.date.fromisoformat(day) + datetime.timedelta(days=1)).isoformat()
+                spans.setdefault(following, []).append((0, min(end - 1440, 1440)))
+    return spans
 
 
 def booked_minutes(db, staff_id, day, *, include_done=False, moving_visit=None, shared=None):
     """Occupied spans, even outside the patient scope. Remove shared visits before summing each stop."""
-    planned, actual = [], []
-    for row in _timed_bookings(db, staff_id, day, include_done=include_done):
-        if row["visit_id"] == moving_visit or shared and shared(row):
-            continue
-        if row["actual_start_time"]:
-            actual.append(_actual_span(row))
-        else:
-            planned.append(row)
-    if include_done:
-        for row in db.execute(
-                "SELECT actual_end_time,visit_id FROM visits WHERE staff_id=? AND visit_date=date(?,'-1 day') "
-                "AND status='done' AND actual_end_next_day=1", (staff_id, day)):
-            if row["visit_id"] != moving_visit:
-                actual.append((0, _minutes_of(row["actual_end_time"])))
-    return actual + [(start, end) for start, end, _ in timed_stops(planned)]
+    return _booking_calendar(db, staff_id, day, day, include_done=include_done,
+                             moving_visit=moving_visit, shared=shared).get(day, [])
 
 
 def around_stops(db, registry, staff_id, day, stops, *, tolerance, since=0):
@@ -379,12 +401,11 @@ def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon
     (a provisional 60 minutes if absent), blocking events occupy their own span.
     Windows where travel time cannot be estimated are not adjusted — positions and the office's
     travel factor are #694's reading. A read only: nothing leaves the machine."""
-    import datetime
-    import homecare_availability as availability
     first = datetime.date.fromisoformat(day)
     if not_before is not None and not records.clock_time(not_before):
         raise ValueError("bad_request")
-    horizon = min(max(horizon_days, 1), 7)
+    horizon = min(max(horizon_days, 1), 7, (datetime.date.max - first).days + 1)
+    dates = [first + datetime.timedelta(days=offset) for offset in range(horizon)]
     qualified = None
     if kind:
         needed = set()
@@ -401,19 +422,18 @@ def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon
             continue
         if qualified is not None and staff_id not in qualified:
             continue
-        availability_row = availability.of_staff(db, staff_id)
+        availability_row = homecare_availability.of_staff(db, staff_id)
         days = {int(d) for d in availability_row["weekdays"].split(",") if d != ""}
         windows = []
-        for offset in range(horizon):
-            current = first + datetime.timedelta(days=offset)
-            if current.weekday() not in days:
-                continue
-            day_text = current.isoformat()
+        workdays = [current.isoformat() for current in dates if current.weekday() in days]
+        booked = _booking_calendar(db, staff_id, workdays[0], workdays[-1],
+                                   include_done=include_done, moving_visit=moving_visit) if workdays else {}
+        for day_text in workdays:
             busy = blocked_minutes(db, registry, staff_id, day_text)
-            busy.extend(booked_minutes(db, staff_id, day_text, include_done=include_done, moving_visit=moving_visit))
+            busy.extend(booked.get(day_text, ()))
             busy.sort()
             cursor = _minutes_of(availability_row["start_time"])
-            if not_before is not None and offset == 0:
+            if not_before is not None and day_text == first.isoformat():
                 cursor = max(cursor, _minutes_of(not_before))
             close = _minutes_of(availability_row["end_time"])
             for start_min, end_min in busy + [(close, close)]:
