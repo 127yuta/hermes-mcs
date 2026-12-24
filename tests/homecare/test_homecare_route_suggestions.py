@@ -302,6 +302,68 @@ class SuggestionTest(VisitMapCase):
         self.assertEqual(custom["break_info"]["start"], "09:10")
         self.assertEqual(custom["placed"], 2)
 
+    def test_booked_morning_does_not_remove_lunch_or_the_apply_guard(self):
+        self.save(self.a, EAST)
+        self.save(self.b, NORTH)
+        vid = self.visit(self.b, "17:10", minutes=15)
+        visits.update(self.db, self.registry, vid, {"time_confirmed": True}, actor=self.actor, expected_version=1)
+        meeting = schedule.create(self.db, self.registry, {"kind": "core.meeting", "staff_id": self.actor,
+                                  "event_date": DAY, "start_time": "09:00", "end_time": "16:30", "title": "合成会議"},
+                                  actor=self.actor)
+        addition = {"kind": "pharmacy.task.contract", "patient_id": self.a, "minutes": 10, "start_time": "16:40"}
+        params = {"activities": [addition], "buffer": 5}
+        for policy in ("shift_return", "near_stop"):
+            if policy == "near_stop":
+                self.lunch_policy(policy)
+            plan = self.preview(**params)
+            self.assertEqual([s["arrival"] for s in plan["stops"]], ["16:40", "17:10"])
+            self.assertEqual(len(plan["changes"]), 1)
+            self.assertFalse(plan["excluded"])
+            self.assertTrue(plan["break_unavailable"])
+            self.assertTrue(plan["blocked"])
+            self.assertFalse(plan["can_apply"])
+            self.assertIsNone(plan["break_info"])
+            with self.assertRaises(store.Conflict):
+                self.apply(plan, **params)
+            self.assertEqual(len(visits.for_day(self.db, DAY)), 1)
+            self.assertFalse(self.request()["history"])
+            self.assertTrue(self.plan()["break_unavailable"])
+        schedule.update(self.db, self.registry, meeting["event_id"], {"end_time": "15:00"},
+                        expected_version=1, actor=self.actor)
+        fixed = self.preview(**params)
+        self.assertEqual((fixed["break_info"]["start"], fixed["break_info"]["end"]), ("15:00", "16:00"))
+        self.assertFalse(fixed["break_unavailable"])
+        self.assertTrue(fixed["can_apply"])
+        with self.assertRaises(store.Conflict):
+            self.apply(plan, **params)
+        self.assertEqual(self.apply(fixed, **params)["count"], 1)
+
+    def test_afternoon_emergency_after_morning_work_precedes_the_delayed_lunch(self):
+        self.save(self.a, EAST)
+        schedule.create(self.db, self.registry, {"kind": "core.meeting", "staff_id": self.actor,
+                        "event_date": DAY, "start_time": "09:00", "end_time": "13:00", "title": "合成会議"},
+                        actor=self.actor)
+        for policy, location in (("shift_return", "office"), ("near_stop", "stop")):
+            if policy == "near_stop":
+                self.lunch_policy(policy)
+            plan = self.preview(urgent_patient_id=self.a, urgent_minutes=15, buffer=5)
+            self.assertEqual(plan["stops"][0]["arrival"], "13:05")
+            self.assertTrue(plan["can_apply"])
+            pause = plan["break_info"]
+            self.assertEqual((pause["location"], pause["after_stop"]), (location, 1))
+            self.assertEqual(pause["start"], plan["return_at"] if location == "office" else plan["stops"][0]["leave"])
+
+    def test_morning_off_is_not_a_meeting_and_needs_no_second_break(self):
+        self.save(self.a, EAST)
+        self.visit(self.a, "13:05", minutes=15)
+        schedule.create(self.db, self.registry, {"kind": "core.leave", "staff_id": self.actor,
+                        "event_date": DAY, "start_time": "09:00", "end_time": "13:00", "title": "合成休暇"},
+                        actor=self.actor)
+        for plan in (self.plan(), self.preview()):
+            self.assertIsNone(plan["break_info"])
+            self.assertFalse(plan["break_unavailable"])
+            self.assertEqual([s["arrival"] for s in plan["stops"]], ["13:05"])
+
     def test_no_lunch_exception_just_to_fit_an_unconfirmed_booking(self):
         self.full_lunch_calendar()
         visits.update(self.db, self.registry, 2, {"time_confirmed": False}, actor=self.actor, expected_version=2)
@@ -405,6 +467,9 @@ class SuggestionTest(VisitMapCase):
         plan = self.preview(allowed={11}, urgent_patient_id=self.a, urgent_minutes=15)
         self.assertEqual(plan["stops"][0]["arrival"], "12:05")
         self.assertEqual(plan["urgent_visit_id"], -self.a)
+        self.assertTrue(plan["break_info"]["after_return"])
+        self.assertEqual(plan["break_info"]["start"], plan["return_at"])
+        self.assertFalse(plan["break_unavailable"])
         self.assertNotIn("合成会場", str(plan))
         self.assertEqual(plan["totals"]["blocked_seconds"], 3 * 3600)
         with self.assertRaisesRegex(ValueError, "project_not_allowed"):
