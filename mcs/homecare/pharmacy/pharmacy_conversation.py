@@ -3,7 +3,11 @@
 import re
 from collections import Counter
 
+import homecare_audio as audio
+import homecare_audio_consent as consent
+import homecare_transcription as transcription
 from homecare_inference_contract import Purpose
+from homecare_visits import CARE_VISITS
 from mcs_util import canonical, strict_json
 
 CODE = "pharmacy.visit_conversation"
@@ -167,7 +171,13 @@ def accept(material, answer):
     if type(answer) is not dict or answer.keys() != {"fields"} or type(answer["fields"]) is not list:
         return None
     rows, drugs = strict_json(material["turns"]), strict_json(material["drugs"])
-    return _checked(rows, drugs, answer["fields"], False)
+    result = _checked(rows, drugs, answer["fields"], False)
+    sources = {row["n"]: row for row in rows if "audio_id" in row}
+    if sources:
+        for field in result["fields"]:
+            field["refs"] = [dict(ref, **{k: sources[ref["turn"]][k] for k in ("audio_id", "version", "segment")})
+                             for ref in field["refs"]]
+    return result
 
 
 def _checked(rows, drugs, candidates, incomplete):
@@ -201,13 +211,42 @@ def draft(turns, ask, *, drugs=(), background=""):
     return _checked(rows, drugs, candidates, incomplete)
 
 
-def _unconnected(db, ids):
-    raise ValueError("not_found")
+def subject(db, ids):
+    row = db.execute(f"SELECT patient_id FROM {CARE_VISITS} WHERE visit_id=? AND kind GLOB 'pharmacy.*'",
+                     (ids["id"],)).fetchone()
+    return row["patient_id"] if row else None
+
+
+def collect(db, ids):
+    visit = ids["id"]
+    patient = subject(db, ids)
+    holder = consent.recording_consent(db, patient) if patient else None
+    if not holder or audio.refused(db, visit):
+        raise ValueError("not_found")
+    clips = db.execute(
+        "SELECT a.audio_id,a.has_gap,t.version,t.state,v.version AS visit_version FROM visit_audio a "
+        "JOIN visits v USING(visit_id) LEFT JOIN visit_transcripts t USING(audio_id) "
+        "WHERE a.visit_id=? AND a.patient_id=? AND a.consent_id=? AND v.status!='cancelled' "
+        "AND (a.samples>0 OR a.state='recording') ORDER BY a.audio_id",
+        (visit, patient, holder["consent_id"])).fetchall()
+    rows, versions = [], [holder["consent_id"]]
+    for clip in clips:
+        if clip["state"] not in ("ready", "silent") or clip["has_gap"]:
+            raise ValueError("not_found")
+        key, version = clip["audio_id"], clip["version"]
+        versions.append([clip["visit_version"], key, version])
+        for segment in transcription.segments(db, visit, key, version):
+            text = segment["text"]
+            rows.append(dict(n=len(rows), offset=0, length=len(text), text=text,
+                             audio_id=key, version=version, segment=segment["n"]))
+    if not rows:
+        raise ValueError("not_found")
+    return _material(rows, [], ""), versions
 
 
 PURPOSE = Purpose(
     "訪問会話の下書き", SETTING, {"turns": str, "drugs": str, "background": str},
-    _unconnected, _unconnected,
+    subject, collect,
     "本人の訪問記録に必要な事実を欄ごとに選ぶ。背景だけの情報、別人、否定、訂正、診断や治療の勧めは除く。"
     "turn は n、start と end は offset を含む元の発言内の位置。quote は末尾の完結した文。連続する発言は2件まで。",
-    _SCHEMA, 700, 4000, 1, accept)
+    _SCHEMA, 700, 4000, 2, accept)

@@ -314,6 +314,7 @@ def test_every_indirect_read_answers_a_missing_row_like_an_out_of_scope_one(worl
         ("pharmacy/residual.history", "item_key", "pharmacy_residual_items", "item_key"),
         ("pharmacy/residuals", "visit", "visits", "visit_id"),
         ("pharmacy/visit-choices", "visit", "visits", "visit_id"),
+        ("audio-status", "visit", "visits", "visit_id"),
         ("pharmacy/visit-tasks", "visit", "visits", "visit_id"),
         ("pharmacy/episodes", "visit", "visits", "visit_id"),
         ("pharmacy/work-items", "episode", "pharmacy_visit_episodes", "episode_id"),

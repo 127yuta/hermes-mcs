@@ -60,7 +60,7 @@ BY_RECORD = {
     "pharmacy/care-plan-revisions": ("id", "plan"), "pharmacy/care-plan-review": ("id", "plan"),
     "pharmacy/prescription-copy": ("id", "rx"), "pharmacy/cooperation/case": ("id", "case"),
     "document": ("id", "letter"), "document-version": ("id", "letter"), "document-versions": ("id", "letter"),
-    "document-provisions": ("id", "letter"), "document-review": ("id", "letter"),
+    "document-provisions": ("id", "letter"), "document-review": ("id", "letter"), "audio-status": ("visit", "visit"),
 }
 # These need the MCS snapshot, which the ledger fixture does not have; their room check has its own tests.
 NEEDS_SNAPSHOT = {"sheet-brief", "sheet-timeline", "sheet-post"}

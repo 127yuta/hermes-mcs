@@ -36,6 +36,9 @@ const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記�
   auth_required: "この操作は常駐ログインが必要です",
   visit_not_qualified: "この種類の訪問を「実施」にできるのは、必要な資格を持つ職員だけです。記録する人と訪問した職員を確かめてください。",
   visit_warnings_changed: "注意事項が変わったため、保存していません。入力内容はそのままです。もう一度確認してください。",
+  audio_not_allowed: "この訪問はいま録音できません。同意の記録と訪問の予定を確かめてください。手入力はこのまま使えます。",
+  audio_out_of_order: "録音の途中で通信が途切れました。届いていない区間があります。",
+  audio_too_long: "この訪問の録音は合わせて60分までです。",
   billing_on_hold: "保険請求と自己負担金の回収を保留しています。患者の保険情報と対象日を確認してください。",
   visit_settled: "請求や入金の記録があります。日付や種類の変更・中止の前に「用件・集金」で記録を確認してください。",
   event_crosses_midnight: "日付をまたぐ予定は1件では登録できません。その日の23:59までの予定と、翌日の00:00からの予定の2件に分けて登録してください。",
@@ -82,7 +85,9 @@ const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記�
 // These POSTs look something up, or end the session: nothing the navigation counts is changed by them.
 const ROUTE_LOOKUPS = new Set(["route.map", "route.location", "route.background", "route.plan", "route.candidates", "route.suggest"]);
 const COUNTS_KEPT = new Set(["session.signout", "inference.start", "inference.cancel", ...ROUTE_LOOKUPS, "visit-proposal.preview",
-  "pharmacy/adopted-drug.preview", "pharmacy/usage-preset.preview"]);
+  "pharmacy/adopted-drug.preview", "pharmacy/usage-preset.preview",
+  // A recording sends a piece every second; none of its writes changes a count.
+  "audio.start", "audio.piece", "audio.stop"]);
 // A write whose outcome csrfPost cannot know is outcome_unknown: it may have been stored.
 async function hcPost(op, body, {quiet = false, verify = null, signal = null} = {}) {
   const upload = op === "file.upload", view = hc.view, actor = hc.actor;
@@ -1684,6 +1689,7 @@ function completeSheet({grid, overview, go, jump}, data, current, pending, colla
   }
   const tools = el("div", null, "sheet-tools",
     filesCard(patient, data.files, data.file_rules, current), historyCard(patient.patient_id, current));
+  tools.append(audioConsentCard(patient, current));
   related.append(tools);
   grid.append(related);
 }

@@ -57,6 +57,7 @@ import homecare_availability
 import homecare_check_results
 import homecare_checks
 import homecare_devices
+import homecare_audio_routes as audio_routes
 import homecare_document_routes as document_routes
 import homecare_duties
 import homecare_external_visits as external
@@ -104,6 +105,8 @@ ERRORS = frozenset({"check_required", "version_conflict", "offboarding_changed",
                     "link_changed", "visit_changed", "selection_changed", "session_closed", "session_expired", "invalid_generation",
                     "already_reversed", "not_reversible", "period_too_long", "overlapping_period", "already_confirmed", "not_confirmed",
                     "already_decided", "no_open_absence", "organization_inactive", "stale_client", "auth_required",
+                    # 録音（#1421）: 同意・断り・設定で録れない、片の順序の乱れ、長さの上限。
+                    "audio_not_allowed", "audio_out_of_order", "audio_too_long",
                     "payload_too_large"})
 
 MAX_CHECK_DAYS = 93  # 予定チェックの期間の上限（日）: 3か月
@@ -135,10 +138,12 @@ def _empty_list(*_args, **_kwargs):
 @_module_errors
 def read(db, route, params, *, registry, mcs_patients=_empty_list, identity_candidates=_empty_list,
          followup_items=_no_items, mcs_activity=_empty_list, allowed=None, due_snoozes=None,
-         professional_posts=None, sheet_reader=None, map_downloads=None, inference_runs=None):
+         professional_posts=None, sheet_reader=None, map_downloads=None, inference_runs=None,
+         actor_context=None):
     """GET api/hc/<route> from one ledger snapshot; ``mcs_patients`` lists the MCS rooms inside the launch scope,
     ``mcs_activity(project_ids=...)`` the metadata-only recent posting counts of the rooms the read uses, and
-    ``followup_items(ids)`` the follow-up item ids inside it."""
+    ``followup_items(ids)`` the follow-up item ids inside it. ``actor_context`` is the caller's sign-in as the server
+    derived it (the same as a write's), for the reads that answer what this caller may do."""
     def visible_rooms():
         rooms = mcs_patients()
         return rooms if allowed is None else [row for row in rooms if row["project_id"] in allowed]
@@ -159,7 +164,8 @@ def read(db, route, params, *, registry, mcs_patients=_empty_list, identity_cand
                                             map_downloads=map_downloads, inference_runs=inference_runs,
                                             identity_candidates=identity_candidates, followup_items=followup_items,
                                             mcs_activity=mcs_activity, allowed=allowed, due_snoozes=due_snoozes,
-                                            professional_posts=professional_posts, sheet_reader=sheet_reader)
+                                            professional_posts=professional_posts, sheet_reader=sheet_reader,
+                                            actor_context=actor_context)
             return spec["handler"](db, params, ctx)
         module, _, sub_route = route.partition("/")
         if sub_route:
@@ -1362,6 +1368,8 @@ READS = {
     "document-version": homecare_registry.read(document_routes.read_version, subject="patient"),
     "document-versions": homecare_registry.read(document_routes.read_versions, subject="patient"),
     "document-provisions": homecare_registry.read(document_routes.read_provisions, subject="patient"),
+    "audio-consent": homecare_registry.read(audio_routes.read_consent, subject="patient"),
+    "audio-status": homecare_registry.read(audio_routes.read_status, subject="patient"),
     "notices": homecare_registry.read(_read_notices, subject="office"),
     "patients": homecare_registry.read(_read_patients, subject="self"),
     "patient": homecare_registry.read(_read_patient, subject="self"),
@@ -1577,6 +1585,7 @@ _ABSENCE = (("id", "patient_absences", "absence_id", False),)
 _RESIDENCY = (("id", "patient_residencies", "residency_id", False),)
 _SERIES = (("id", "visit_series", "series_id", False),)
 _DOCUMENT = (("id", "documents", "document_id", False),)
+_AUDIO_VISIT = (("visit", "visits", "visit_id", False),)
 _WRITE_ROW_REFS = {
     "meeting.update": _MEETING, "meeting.transfer-discharge": _MEETING,
     "meeting.transfer-first-visit": _MEETING, "meeting.answer-document": _MEETING,
@@ -1604,6 +1613,7 @@ _WRITE_ROW_REFS = {
     "document.save": _DOCUMENT, "document.generate": _DOCUMENT, "document.suggest": _DOCUMENT, "document.discard": _DOCUMENT,
     "document.confirm": _DOCUMENT, "document.correct": _DOCUMENT, "document.correct-cancel": _DOCUMENT,
     "document.output": _DOCUMENT, "document.provided": _DOCUMENT,
+    "audio.start": _AUDIO_VISIT, "audio.piece": _AUDIO_VISIT, "audio.stop": _AUDIO_VISIT, "audio.refuse": _AUDIO_VISIT,
     "document.provision-reverse": (("id", "document_provisions JOIN documents USING(document_id)",
                                     "document_provisions.provision_id", False),),
 }
@@ -1634,6 +1644,7 @@ _DIRECT_OR_NO_PATIENT_WRITES = frozenset({
     "notification.snooze", "notification.snooze-ack", "bookmark.toggle", "notification-prefs.update",
     "message.create", "message.update", "message.react", "message.resolve", "message.ack", "message.pin",
     "message.archive", "task.create", "task.update", "task.toggle-check", "task.comment", "task.bulk-update",
+    "audio-consent.record", "audio-consent.revoke",
 })
 
 
@@ -2820,6 +2831,16 @@ WRITES = {
     "document.provided": homecare_registry.write(document_routes.write_provided, level="nonclinical_write"),
     "document.provision-reverse": homecare_registry.write(document_routes.write_provision_reverse,
                                                           level="nonclinical_write"),
+    # 同意を外す記録は同じ要求の中で音声を消すので、消すのは取引を閉じた後（範囲は呼ぶ前と取引の中で確かめる）。
+    "audio-consent.record": homecare_registry.write(audio_routes.write_consent_record, transactional=False,
+                                                    level="nonclinical_write"),
+    "audio-consent.revoke": homecare_registry.write(audio_routes.write_consent_revoke, transactional=False,
+                                                    level="nonclinical_write"),
+    # 録り始めと片の受取りは臨床の材料を作るので下書きの段階。止める・断るはいつでもできる。
+    "audio.start": homecare_registry.write(audio_routes.write_start, level="clinical_draft"),
+    "audio.piece": homecare_registry.write(audio_routes.write_piece, level="clinical_draft"),
+    "audio.stop": homecare_registry.write(audio_routes.write_stop, level="nonclinical_write"),
+    "audio.refuse": homecare_registry.write(audio_routes.write_refuse, transactional=False, level="nonclinical_write"),
     "notice.ack": homecare_registry.write(_write_notice_ack, level="nonclinical_write"),
     "notice.unack": homecare_registry.write(_write_notice_unack, level="nonclinical_write"),
     "visit.create": homecare_registry.write(_write_visit_create, level="nonclinical_write"),

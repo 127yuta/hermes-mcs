@@ -60,12 +60,19 @@ TABLES = {
                              allow=("mutable_root.updated_at",), note=_NO_UPDATED_AT),
     "homecare_settings": Table(MUTABLE_ROOT, audit="audited as settings.update"),
     "documents": Table(MUTABLE_ROOT, audit="audited as document.*"),
+    "visit_transcripts": Table(MUTABLE_ROOT, audit="audited as transcription.state"),
+    "visit_transcript_segments": Table(CHILD),
+    # 訪問の録音の区間（#1421）。消しても行は残し、消した日時と理由の符号を持つ。
+    "visit_audio": Table(MUTABLE_ROOT, audit="audited as audio.*"),
     # Written once; immutable or constrained by triggers.
     "output_events": Table(APPEND_ONLY),
     "output_event_chain": Table(APPEND_ONLY),
     "patient_mcs_links": Table(APPEND_ONLY),
     "patient_mcs_link_sources": Table(APPEND_ONLY),
     "schedule_handovers": Table(APPEND_ONLY),
+    # 録音の同意（#1421）: 患者ごとに行を足すだけで、最新の行が効く。
+    "audio_consents": Table(APPEND_ONLY),
+    "visit_audio_refusals": Table(APPEND_ONLY),
     # Confirmed document versions, and the record of handing one to its recipient (corrected by reversal rows).
     "document_versions": Table(APPEND_ONLY),
     "document_provisions": Table(APPEND_ONLY),
@@ -138,6 +145,8 @@ BACKUP_TABLES = {
     "care_team": 1,
     "patient_mcs_links": 1,
     "audit_events": 1,
+    "visit_transcripts": 66,
+    "visit_transcript_segments": 66,
     "visits": 2,
     "visit_carryovers": 62,
     "visit_carryover_marks": 62,
@@ -146,6 +155,9 @@ BACKUP_TABLES = {
     "facilities": 5,
     "document_versions": 60,
     "document_provisions": 60,
+    "audio_consents": 64,
+    "visit_audio": 65,
+    "visit_audio_refusals": 65,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the
