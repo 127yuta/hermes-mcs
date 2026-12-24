@@ -2792,6 +2792,33 @@
    "needs_at_load": {}
   },
   {
+   "name": "schedule_slots.js",
+   "provides": [
+    "dayAvailability",
+    "daySlotWindows",
+    "sharedDaySlots"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "sectionRuntime"
+    ],
+    "app.js": [
+     "api",
+     "focusReadingStart"
+    ],
+    "record_forms.js": [
+     "staffLabel",
+     "staffOptionLabel"
+    ],
+    "homecare.js": [
+     "hc",
+     "pickList"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "schedule.js",
    "provides": [
     "ROUND_ISSUES",
@@ -2880,6 +2907,7 @@
      "field",
      "formValues",
      "guardForm",
+     "hasEditors",
      "leaveEditors",
      "recordForm",
      "requiredField",
@@ -2905,6 +2933,9 @@
     ],
     "visit_route.js": [
      "routeCard"
+    ],
+    "schedule_slots.js": [
+     "dayAvailability"
     ],
     "homecare.js": [
      "HC_ERRORS",

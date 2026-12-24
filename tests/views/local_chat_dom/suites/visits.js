@@ -956,6 +956,104 @@ async function checkPharmacyVisitActualTimes() {
     restore(); Object.assign(sandbox, previous);
   }
 }
+async function checkDayAvailability() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), saved = {...home};
+  const before = {api: sandbox.api, AbortController: sandbox.AbortController}, focus = document.activeElement;
+  const date = "2026-12-24";
+  const windows = {1: [["09:00", "12:45", 225], ["13:00", "15:00", 120]], 2: [["10:50", "14:15", 205]], 3: []};
+  const reply = {compare: true, slots: {day: date, minutes: 5, staff: Object.fromEntries(
+    Object.entries(windows).map(([key, rows]) => [key, rows.map(([start, end, minutes]) => ({date, start, end, minutes}))]))}};
+  const cases = [];
+  const show = staff => {
+    home.dayStaff = {actor: home.actor, key: staff};
+    const board = run("dayBoard")(date, {items: [], events: []}, {items: []});
+    const panel = board.querySelector(".day-openings");
+    cases.push(board);
+    return {board, panel, toggle: board.querySelector(".day-openings-toggle"),
+      inputs: panel.querySelector(".day-slot-people").querySelectorAll("input"),
+      duration: panel.querySelector("select"), results: () => panel.querySelectorAll(".day-slot").map(content)};
+  };
+  const change = (input, value) => {
+    if (typeof value === "boolean") input.checked = value;
+    else input.value = value;
+    input.dispatchEvent(new StubEvent("change", {bubbles: true}));
+  };
+  try {
+    Object.assign(home, {enabled: true, routes: false, scope: "all", actor: 1, readOnly: false,
+      staff: [1, 2, 3, 4].map(id => ({staff_id: id, active: id !== 4, name: "合成職員" + id})),
+      meta: {qualifications: {}, roles: {}, visit_kinds: {}, event_kinds: {"core.leave": "休み"},
+        meeting_kinds: {"core.care_team_meeting": "担当者会議"}}});
+    sandbox.AbortController = AbortController;
+    let reads = 0;
+    sandbox.api = async (key, query) => {
+      assert.equal(key, "hc/free-slots");
+      assert.equal(query.day, date); assert.equal(query.compare, "1"); assert.equal(query.minutes, 5);
+      reads++; return reply;
+    };
+    const first = show(2);
+    assert.equal(reads, 0);
+    await first.toggle.onclick();
+    assert.deepEqual(first.inputs.map(input => Boolean(input.checked)), [false, true, false]);
+    change(first.inputs[0], true);
+    assert.equal(first.results().length, 2);
+    assert.match(first.results()[0], /10:50〜11:20.*12:00まで空き/s);
+    assert.match(first.results()[1], /13:00〜13:30.*14:15まで空き/s);
+    change(first.duration, "90");
+    assert.equal(first.results().length, 0);
+    change(first.panel.querySelector(".hc-check").querySelector("input"), false);
+    assert.match(first.results()[0], /10:50〜12:20/);
+    assert.equal(reads, 1);
+    change(first.inputs[2], true);
+    assert.equal(first.results().length, 0);
+    assert.match(content(first.panel), /この条件では見つかりません/);
+    change(first.inputs[2], false);
+    button(first.panel, "患者の会議に入力").onclick();
+    const meeting = first.board.querySelector(".day-conference");
+    assert.equal(meeting.open, true);
+    assert.deepEqual(meeting.querySelectorAll("input").filter(input => input.type === "time").map(input => input.value), ["10:50", "12:20"]);
+    assert.deepEqual(meeting.querySelectorAll("input").filter(input => input.name === "attendee" && input.checked)
+      .map(input => input.value), ["1", "2"]);
+    assert.equal(meeting.dataset.unsaved, "true");
+    assert.equal(home.actor, 1);
+    await first.toggle.onclick();
+    button(first.panel, "職員の予定に入力").onclick();
+    assert.match(content(first.panel), /入力中の予定/);
+    assert.equal(first.board.querySelector(".day-staff-event").querySelector('[name="start_time"]').value, "");
+    const single = show(2);
+    await single.toggle.onclick();
+    button(single.panel, "職員の予定に入力").onclick();
+    const own = single.board.querySelector(".day-staff-event");
+    assert.equal(own.open, true);
+    assert.equal(own.querySelector('[name="staff_id"]').value, "2");
+    assert.equal(own.querySelector('[name="start_time"]').value, "10:50");
+    assert.equal(own.querySelector('[name="end_time"]').value, "11:20");
+    assert.equal(own.querySelector("form").dataset.unsaved, "true");
+    assert.equal(home.actor, 1);
+    const failure = show("all");
+    sandbox.api = async () => ({...reply, slots: {...reply.slots, staff: {1: [], 2: []}}});
+    await failure.toggle.onclick();
+    assert.match(content(failure.panel), /確認できません/);
+    assert.doesNotMatch(content(failure.panel), /見つかりません/);
+    let complete, signal;
+    sandbox.api = (key, params, opts) => new Promise(resolve => {complete = resolve; signal = opts.signal;});
+    const waiting = button(failure.panel, "再取得").onclick();
+    failure.toggle.onclick();
+    assert.equal(signal.aborted, true);
+    complete(reply); await waiting;
+    assert.equal(failure.results().length, 0);
+    home.readOnly = true;
+    sandbox.api = async () => reply;
+    await failure.toggle.onclick();
+    assert.ok(failure.results().length);
+    assert.equal(failure.panel.querySelector(".day-slot").querySelector("button"), null);
+  } finally {
+    for (const board of cases) {
+      for (const control of run("editingControls")(board)) run("trackEditor")(control, false);
+    }
+    Object.assign(home, saved); Object.assign(sandbox, before); document.activeElement = focus;
+  }
+}
+
 async function checkDayScheduleAndOutput() {
   const run = code => vm.runInContext(code, sandbox), page = () => document.getElementById("panel-view");
   run('hc.enabled = true; hc.routes = false; hc.actor = 1; hc.csrf = "synthetic"; hc.notice = null; hc.mode = "visits"; hc.staff = [{staff_id:1,name:"合成 一",active:true},{staff_id:2,name:"合成 二",active:true}]; hc.meta = {qualifications:{},roles:{},visit_kinds:{},event_kinds:{"core.meeting":"会議","core.leave":"休み"}}');
@@ -1280,6 +1378,13 @@ async function checkDayScheduleAndOutput() {
   assert.equal(axis.getAttribute("aria-expanded"), "true");
   assert.equal(page().querySelector(".day-grid").hidden, false);
   assert.equal(document.activeElement, page().querySelector(".time-grid-scroll"));
+  const trim = page().querySelector(".time-grid-filter").querySelector("input");
+  const gridTimes = () => page().querySelector(".day-grid").querySelector("tbody").querySelectorAll("tr").filter(row => !row.hidden);
+  const full = gridTimes().length;
+  trim.checked = true; trim.onchange();
+  assert.ok(gridTimes().length < full);
+  assert.match(content(gridTimes()[0]), /終日/);
+  assert.match(content(gridTimes().at(-1)), /未定/);
   const formBefore = page().querySelector(".event-add").querySelector("form");
   const eventButton = page().querySelector(".day-tools").querySelectorAll("button")[1];
   const eventPanel = page().querySelector(".event-add");
@@ -1312,6 +1417,9 @@ async function checkDayScheduleAndOutput() {
   assert.equal(page().querySelector(".event-add").querySelector("form"), formBefore);
   assert.equal(page().querySelector(".day-grid").hidden, false);
   assert.equal(page().querySelectorAll(".time-grid-visit").length, 0);
+  assert.equal(gridTimes().length, 1, "compact mode follows the tab, keeping an all-day event");
+  trim.checked = false; trim.onchange();
+  assert.ok(gridTimes().length >= 26);
   assert.equal(page().querySelector(".day-planned-jump"), null, "no jump to another staff member's visits");
   assert.match(content(page()), /担当　合成 二/);
   assert.doesNotMatch(content(page().querySelector(".day-visits")), /合成 患者1/);
@@ -1939,6 +2047,7 @@ module.exports = [
   collected("checkPatientPickerFailure", checkPatientPickerFailure),
   whenPharmacy(collected("checkClaimHint", checkClaimHint)),
   direct(checkDayScheduleAndOutput),
+  direct(checkDayAvailability),
   direct(checkHistoryPages),
   direct(checkPatientVisitReview),
   direct(checkPatientLabels),

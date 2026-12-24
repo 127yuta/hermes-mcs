@@ -82,6 +82,14 @@ function scheduleConference(date, staffId, reload, {inRoute = false} = {}) {
   const add = el("button", "会議の予定を確認", "button", {type: "button"});
   actions.controls.append(add);
   const draft = guardForm(box, "会議の予定");
+  box.fillSlot = (ids, begin, finish) => {
+    const inputs = [...attendance.querySelectorAll("input")];
+    if (!ids.every(id => inputs.some(field => Number(field.value) === id))) return null;
+    for (const input of inputs) input.checked = ids.includes(Number(input.value));
+    start.value = begin; end.value = finish;
+    draft.compare();
+    return kind;
+  };
   add.onclick = () => {
     const row = patient.selected(), staff = [...attendance.querySelectorAll("input:checked")].map(node => Number(node.value));
     if (!row || !staff.length || !start.value || !end.value || end.value <= start.value) {

@@ -409,6 +409,37 @@ class VisitMapTest(VisitMapCase):
         self.assertEqual(check(25), set())
         self.assertEqual(check(26), {"outside_working_hours", "after_preferred_hours"})
 
+    def test_day_comparison_counts_actuals_and_travel_without_returning_private_visits(self):
+        self.call("staff-event.create", values={"staff_id": self.clerk, "event_date": DAY,
+                  "kind": "core.leave", "all_day": True, "title": "合成休暇"})
+        self.call("meeting.create", patient=self.a, values={"kind": "core.care_team_meeting", "meeting_date": DAY,
+                  "staff_ids": [self.actor], "start_time": "11:00", "end_time": "11:45", "travel_before": 10, "travel_after": 20})
+        visits.create(self.db, self.registry, {"staff_id": self.actor, "patient_id": self.a,
+                      "visit_date": "2026-12-20", "kind": "pharmacy.home_visit", "status": "done",
+                      "actual_start_time": "23:40", "actual_end_time": "09:15", "actual_end_next_day": True}, actor=self.actor)
+        visits.update(self.db, self.registry, self.visit(self.a, "11:00"), {"status": "done", "actual_start_time": "09:45",
+                      "actual_end_time": "10:20"}, actor=self.actor, expected_version=1)
+        self.visit(self.b, "14:15", minutes=45)
+
+        def read(**params):
+            return homecare_api.read(self.db, "free-slots", dict(day=DAY, minutes="5", **params),
+                                     registry=self.registry, allowed=set())
+
+        standard = read()["slots"]["staff"]
+        self.assertNotIn(self.clerk, standard)
+        self.assertEqual(standard[self.actor][0]["start"], "09:00")
+        reply = read(compare="1")
+        self.assertTrue(reply["compare"])
+        staff = reply["slots"]["staff"]
+        self.assertEqual(staff[self.clerk], [])
+        self.assertEqual([(w["start"], w["end"]) for w in staff[self.actor]],
+                         [("09:15", "09:45"), ("10:20", "10:50"), ("12:05", "14:15"), ("15:00", "18:00")])
+        for window in staff[self.actor]:
+            self.assertEqual(set(window), {"date", "start", "end", "minutes"})
+        self.assertNotIn("合成", str(reply))
+        with self.assertRaisesRegex(ValueError, "bad_request"):
+            read(compare="1", kind="pharmacy.home_visit")
+
     def test_timed_facility_stop_occupies_the_sum_of_visits_in_all_planners(self):
         fid = facilities.create_facility(self.db, {"name": "合成施設", "address": "合成施設住所"},
                                          actor=self.actor)["facility_id"]

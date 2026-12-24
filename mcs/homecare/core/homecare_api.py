@@ -394,6 +394,12 @@ def _read_free_slots(db, params, ctx):
     if not records.calendar_date(day) or not 5 <= minutes <= 600:
         raise ValueError("bad_request")
     kind = params.get("kind") or None
+    if params.get("compare") == "1":
+        # An all-staff, single-day availability view. A missing key is not a confirmed busy day.
+        if kind:
+            raise ValueError("bad_request")
+        slots = homecare_schedule.free_slots(db, ctx.registry, day, minutes, include_done=True, include_empty=True)
+        return {"slots": slots, "compare": True}
     return {"slots": homecare_schedule.free_slots(db, ctx.registry, day, minutes, kind=kind)}
 
 

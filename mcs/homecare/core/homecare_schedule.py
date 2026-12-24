@@ -359,7 +359,7 @@ def blocked_minutes(db, registry, staff_id, day):
 
 
 def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon_days=1, not_before=None,
-               include_done=False):
+               include_done=False, include_empty=False):
     """Staff members' open windows of at least ``minutes`` on ``day`` (up to horizon_days, at most 7).
 
     Working hours come from the member's availability. Visits occupy their planned duration
@@ -411,7 +411,7 @@ def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon
                 cursor = max(cursor, end_min)
                 if cursor >= close:
                     break
-        if windows:
+        if windows or include_empty:
             out[staff_id] = windows
     return {"day": day, "minutes": minutes, "staff": out, "note": "所要時間が未入力の訪問は60分を目安に計算します。"}
 

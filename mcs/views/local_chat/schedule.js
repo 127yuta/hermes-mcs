@@ -107,7 +107,7 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
       data.events.filter(event => event.event_date === date && event.event_id === searchTarget.id &&
         event.created_at === searchTarget.created) : [];
     const found = hits.length === 1 ? hits[0] : null;
-    board = dayBoard(date, data, rounds, meetingJump, found);
+    board = dayBoard(date, data, rounds, meetingJump, found, signal);
     board.querySelector(".day-visits").append(meetings);
     placeMeetings();
     body.replaceChildren(board);
@@ -714,6 +714,16 @@ function staffEventForm(date, record, saved) {
     }
   };
   allDay.onchange = sync; sync();
+  if (!record) form.fillSlot = ([id], start, end) => {
+    const staff = form.querySelector('[name="staff_id"]');
+    if (![...staff.options].some(option => option.value === String(id))) return null;
+    staff.value = String(id);
+    allDay.checked = false;
+    sync();
+    times[0].value = start; times[1].value = end;
+    form.dispatchEvent(new Event("input", {bubbles: true}));
+    return form.querySelector('[name="kind"]');
+  };
   const privacy = el("p", "職員だけの予定です。予定名とメモに患者の氏名や個人情報を入れないでください。",
     "hc-quiet form-wide", {id: title.id + "-privacy"});
   title.closest(".hc-field").before(privacy);
@@ -1015,7 +1025,8 @@ function timeGrid(date, visits, rounds, events, meetings = []) {
     slots.get(key).push(item);
   }
   for (const key of [...slots.keys()].sort()) {
-    const tr = el("tr", null, null, el("th", key || "終日", "time-grid-hour", {scope: "row"}));
+    const tr = el("tr", null, slots.get(key).length ? "" : "time-grid-empty",
+      el("th", key || "終日", "time-grid-hour", {scope: "row"}));
     const cells = new Map();
     for (const id of staff.keys()) {
       const cell = el("td");
@@ -1093,6 +1104,26 @@ function dayTools(date) {
     return contents;
   };
   const grid = addPanel("時間表", "day-grid", "day-grid");
+  const compact = el("input", null, "", {type: "checkbox"});
+  const rows = el("div");
+  const filter = el("label", null, "hc-check time-grid-filter", compact, el("span", "開始予定のない行を隠す"));
+  grid.append(filter, rows);
+  const trim = () => {
+    for (const row of rows.querySelectorAll(".time-grid-empty")) row.hidden = compact.checked;
+  };
+  compact.onchange = trim;
+  const drawGrid = table => {
+    const before = rows.querySelector(".time-grid-scroll");
+    const scroll = before && {left: before.scrollLeft, top: before.scrollTop, focused: document.activeElement === before};
+    rows.replaceChildren(table);
+    filter.hidden = !rows.querySelector(".time-grid-empty");
+    trim();
+    const after = rows.querySelector(".time-grid-scroll");
+    if (scroll && after) {
+      after.scrollLeft = scroll.left; after.scrollTop = scroll.top;
+      if (scroll.focused) after.focus({preventScroll: true});
+    }
+  };
   const form = addPanel("＋ 会議・研修・休み", "day-event", "card event-add");
   form.append(...dayEntryForms(date, () => changeScheduleDay(date)));
   if (visitWork() && !hc.readOnly) {
@@ -1102,7 +1133,21 @@ function dayTools(date) {
     });
     addPanel("＋ 集金のみ", "day-collection", "card collection-add", entry.load).append(entry.box);
   }
-  return {box, grid, panels};
+  // A time suggestion only fills an untouched form. Use the same review and save as a manual entry.
+  const draft = (meeting, ids, start, end) => {
+    const details = form.querySelector(meeting ? ".day-conference" : ".day-staff-event");
+    const entry = meeting ? details : details?.querySelector("form");
+    if (!entry || hc.readOnly) return {error: "入力欄を開けません。訪問予定を読み直してください。"};
+    if (hasEditors(form) || form.querySelector('[aria-busy="true"]')) {
+      return {error: "入力中の予定があります。「時間表・予定追加」から内容を確認してください。"};
+    }
+    const target = entry.fillSlot(ids, start, end);
+    if (!target) return {error: "職員を確認できませんでした。訪問予定を読み直してください。"};
+    form.closest(".event-add").revealField();
+    details.open = true;
+    return {target, details};
+  };
+  return {box, drawGrid, panels, draft};
 }
 
 // A meeting stays named even when the module that offers its kind is switched off.
@@ -1145,7 +1190,7 @@ function dayRoundsMatch(date, visits, rounds) {
   return remaining.size === 0;
 }
 
-function dayBoard(date, data, roundsData, meetingJump, searchedEvent = null) {
+function dayBoard(date, data, roundsData, meetingJump, searchedEvent = null, signal = null) {
   if (data) data = {...data, items: scopedRows(data.items, "patient")};
   if (roundsData) roundsData = {...roundsData, items: (roundsData.items || []).filter(roundInScope)};
   const board = el("div", null, "day-board"), list = el("section", null, "day-visits");
@@ -1193,6 +1238,7 @@ function dayBoard(date, data, roundsData, meetingJump, searchedEvent = null) {
     }, {also: route.panel, current});
   };
   const controls = boardTools("時間表・予定追加", tools.box);
+  const openings = dayAvailability(date, () => who, tools.draft, signal);
   const people = el("div", null, "day-staff");
   const strip = tabs([["all", "全員"]], who, selectStaff, {label: "予定を見る職員", controls: entriesBox.id});
   const buttons = new Map([["all", strip.firstElementChild]]);
@@ -1223,9 +1269,9 @@ function dayBoard(date, data, roundsData, meetingJump, searchedEvent = null) {
     picker.hidden = staff.size <= 3;
   };
   drawPeople();
-  bar.append(el("div", null, "day-overview", counts), controls);
+  bar.append(el("div", null, "day-overview", counts), openings.button, controls);
   // Closing the filters must not conceal an active form, a pending save or its result.
-  list.append(people, bar, ...roundNote, ...tools.panels, entriesBox);
+  list.append(people, bar, ...roundNote, openings.panel, ...tools.panels, entriesBox);
   // One order for everything on the day: all-day first (""), then by time, untimed last.
   const orderOf = entry => entry.time ?? "99:99";
   let meetings = null, placed = [], gridRows = [];
@@ -1241,7 +1287,7 @@ function dayBoard(date, data, roundsData, meetingJump, searchedEvent = null) {
       meetingCount.textContent = "会議 " + rows.length + "件";
       if (meetingJump) meetingJump.setAttribute("aria-label", meetingCount.textContent + "、表示中の最初の会議へ");
     }
-    tools.grid.replaceChildren(timeGrid(date, ...gridRows, meetings &&
+    tools.drawGrid(timeGrid(date, ...gridRows, meetings &&
       rows.map(row => who === "all" ? row : {...row, staff_ids: row.staff_ids?.filter(id => id === who)})));
   };
   // The visits may already be in use when the meetings arrive. Their cards, open forms and focus stay mounted.
