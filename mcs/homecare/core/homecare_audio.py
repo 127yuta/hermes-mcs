@@ -99,14 +99,29 @@ def _released(db, since):
 def restored(db):
     """Whether recording and listening stop because this ledger went back to an earlier state. Once seen, it stays
     so (the folder keeps a held mark) until a person turns recording on again; a consent recorded in between cannot
-    hide it. The text kept stays readable. A folder that cannot be read safely stops recording too, nothing else."""
+    hide it. The text kept stays readable. A folder that cannot be read safely stops recording too, nothing else.
+    The first check that sees a person turned it on writes the count back in place of the hold (``_settle``)."""
     try:
         kind, value = _mark_state(db)
     except OSError:
         return True
     if kind == "held":
-        return not _released(db, value)
+        if not _released(db, value):
+            return True
+        _settle(db)
+        return False
     return kind == "count" and value > ledger_mark(db)
+
+
+def _settle(db):
+    """A person turned recording on after a hold, having looked at the consents: the held mark becomes this ledger's
+    count again, so turning recording off later does not stop listening. The mark is replaced in one step; a failure
+    leaves the hold (the safe side), and the next check tries again."""
+    try:
+        directory = open_root(db)
+    except OSError:
+        return
+    _write_mark(directory, str(ledger_mark(db)))
 
 
 def _put_back(db):

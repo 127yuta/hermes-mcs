@@ -294,6 +294,49 @@ def test_a_ledger_put_back_by_hand_holds_recording_and_listening_until_a_person_
     assert (audio.root_for(db) / ".ledger-mark").read_text() == str(audio.ledger_mark(db))
 
 
+def turn_off(db, actor):
+    db.execute("UPDATE homecare_settings SET value_json='false',updated_by=?,updated_at=? "
+               "WHERE key='core.audio.recording_enabled'", (actor, time.time() + 10))
+
+
+def test_a_hold_a_person_lifted_becomes_a_count_again_so_turning_recording_off_keeps_listening(world):
+    db, actor, patient, _ = world
+    audio_id = recorded(db, actor, new_visit(db, actor, patient), now=time.time())
+    mark = audio.root_for(db) / ".ledger-mark"
+    mark.write_text(str(audio.ledger_mark(db) + 1))
+    retention.purge(db)
+    assert mark.read_text() == "restored" and audio.restored(db)
+    turn_on(db, actor)
+    # The first check after the person's decision writes the count back.
+    assert not audio.restored(db)
+    assert mark.read_text() == str(audio.ledger_mark(db))
+    turn_off(db, actor)
+    assert not audio.restored(db) and not audio.recording_enabled(db)
+    assert audio.playable(db, whole(db, audio_id)), "recording off does not stop listening"
+
+
+def test_a_count_that_cannot_be_written_back_keeps_the_hold(world, monkeypatch):
+    db, actor, patient, _ = world
+    audio_id = recorded(db, actor, new_visit(db, actor, patient), now=time.time())
+    mark = audio.root_for(db) / ".ledger-mark"
+    mark.write_text(str(audio.ledger_mark(db) + 1))
+    retention.purge(db)
+    turn_on(db, actor)
+    real = os.replace
+
+    def refuse(*args, **kwargs):
+        raise OSError("合成の失敗")
+    monkeypatch.setattr(os, "replace", refuse)
+    assert not audio.restored(db), "the person's decision still lets recording go on"
+    assert mark.read_text() == "restored"
+    # Turned off again before the count could be written: it stops, on the safe side.
+    turn_off(db, actor)
+    assert audio.restored(db) and not audio.playable(db, whole(db, audio_id))
+    monkeypatch.setattr(os, "replace", real)
+    assert mark.read_text() == "restored"
+    assert not any(name.startswith(".ledger-mark.") for name in os.listdir(audio.root_for(db))), "no temporary left"
+
+
 def test_a_ledger_with_consents_but_no_mark_is_held(world):
     """The ledger was put on another Mac (or the folder went away): its consents are not trusted as they are."""
     db, actor, patient, _ = world
