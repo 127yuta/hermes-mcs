@@ -2,7 +2,7 @@
 
 この文書は在宅台帳の文書について、**下書きの保存**と**生成の流れ**の正本である。実装の正本は `mcs/homecare/core/homecare_documents.py`（下書きの保存）と `mcs/homecare/core/homecare_document_pipeline.py`（生成の流れ）で、ここに書く規則はコードが機械的に強制する。種別・項目の契約（A02、`homecare-document-contract.md`）と、用途の検証・根拠の固定（B01、`homecare-document-context.md`）を前提にする。
 
-保存と生成を呼ぶ経路は `homecare-document-lifecycle.md` の「API の経路」に挙げる。画面は共通エディター（C02、`mcs/views/local_chat/document_editor.js`）で、保存では変えた項目だけを送る。文書を開く経路と、下書きを起こす作り手は職種のモジュールが足す（最初は薬局の報告書の移行、C01）。これらがまだ無いので、実際の環境では文書はできない。
+保存と生成を呼ぶ経路は `homecare-document-lifecycle.md` の「API の経路」に挙げる。画面は共通エディター（C02、`mcs/views/local_chat/document_editor.js`）で、保存では変えた項目だけを送る。文書を開く経路と、下書きを起こす作り手は職種のモジュールが足す。最初の種別は薬局の訪問の報告書（`pharmacy-visit-report.md`）で、設定 `pharmacy.report.document_form`（既定は無効）を有効にするまで、文書は新しくできない。
 
 ## 保存するものと保存しないもの
 

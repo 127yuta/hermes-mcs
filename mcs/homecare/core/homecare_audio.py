@@ -103,6 +103,8 @@ def save_mark(db):
         if _switched_on(db) and restored(db):
             return
         mark = ledger_mark(db)
+        if not mark and _saved_mark(db) is None:
+            return  # nobody has agreed or refused yet: an office that never used recording gets no audio folder
         directory = open_root(db, create=True)
     except OSError:
         return

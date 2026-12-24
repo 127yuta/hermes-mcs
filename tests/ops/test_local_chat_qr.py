@@ -37,15 +37,19 @@ def child(monkeypatch):
     return calls, answer
 
 
-def lines(*payloads):
-    return "".join((base64.b64encode(p).decode() if p is not None else "-") + "\n" for p in payloads).encode()
+def lines(*payloads, head="?"):
+    return "".join((base64.b64encode(p).decode() if p is not None else "-") + f" {head}\n" for p in payloads).encode()
+
+
+def words(*values):
+    return base64.b64encode(bytes(values)).decode()
 
 
 def test_every_code_in_one_photo_comes_back_as_raw_bytes(child):
     calls, answer = child
     raw = "JAHISTC08,1\r\n5,R061201,1\r\n".encode("cp932")
     answer["stdout"] = lines(raw, b"https://example.invalid/", None)
-    assert qr.extract(PNG) == ([raw, b"https://example.invalid/"], 1)
+    assert qr.extract(PNG) == ([qr.Symbol(raw, qr.UNKNOWN), qr.Symbol(b"https://example.invalid/", qr.UNKNOWN)], 1)
     [(argv, kwargs)] = calls
     # 写真は標準入力だけで渡し、引数・環境変数に置かない。標準エラーは捨てる
     assert kwargs["input"] == PNG and PNG not in b"".join(a.encode() for a in argv)
@@ -80,11 +84,15 @@ def test_an_oversized_photo_is_refused_before_the_child_runs(child):
     ({"raise": subprocess.TimeoutExpired("osascript", 1)}, "qr_timeout"),
     ({"raise": OSError("合成")}, "qr_unavailable"),
     ({"returncode": 1, "stdout": b"secret"}, "qr_failed"),
-    ({"stdout": b"not base64!\n"}, "qr_failed"),
-    ({"stdout": b"QUJD"}, "qr_failed"),  # 最後の改行が無い＝途中で切れた
+    ({"stdout": b"not base64! ?\n"}, "qr_failed"),
+    ({"stdout": b"QUJD\n"}, "qr_failed"),  # 連接の欄が無い
+    ({"stdout": b"QUJD ?"}, "qr_failed"),  # 最後の改行が無い＝途中で切れた
+    ({"stdout": b"QUJD QUJDRA==\n"}, "qr_failed"),  # 先頭の符号語が 3 バイトでない
     ({"stdout": "\u3042\n".encode()}, "qr_failed"),
     ({"stdout": b"A" * (qr.MAX_OUTPUT_BYTES + 1)}, "qr_failed"),
-    ({"stdout": b"-\n" * (qr.MAX_CODES + 1)}, "qr_too_many"),
+    ({"stdout": b"- ?\n" * (qr.MAX_CODES + 1)}, "qr_too_many"),
+    ({"stdout": b"too_many\n"}, "qr_too_many"),  # 子の側で数えて止めた
+    ({"stdout": b"unavailable\n"}, "qr_unavailable"),  # payloadData の無い macOS
 ])
 def test_child_failures_carry_only_a_fixed_reason(child, failure, reason):
     _, answer = child
@@ -96,8 +104,21 @@ def test_child_failures_carry_only_a_fixed_reason(child, failure, reason):
 
 def test_the_maximum_number_of_codes_is_accepted(child):
     _, answer = child
-    answer["stdout"] = b"-\n" * qr.MAX_CODES
+    answer["stdout"] = b"- ?\n" * qr.MAX_CODES
     assert qr.extract(PNG) == ([], qr.MAX_CODES)
+
+
+@pytest.mark.parametrize("head, append", [
+    (words(0x30, 0x2A, 0x50), (0, 3, 0xA5)),  # 0011・1 枚目・全 3 枚・パリティ A5
+    (words(0x32, 0x2A, 0x50), (2, 3, 0xA5)),
+    (words(0x40, 0x00, 0x00), None),  # バイトモードで始まる＝連接ではない
+    (words(0x35, 0x2A, 0x50), qr.UNKNOWN),  # 6 枚目なのに全 3 枚
+    ("?", qr.UNKNOWN),  # 読み取り器が符号語を返さない
+])
+def test_the_structured_append_header_comes_with_each_code(child, head, append):
+    _, answer = child
+    answer["stdout"] = lines(b"SYNTHETIC", head=head)
+    assert qr.extract(PNG) == ([qr.Symbol(b"SYNTHETIC", append)], 0)
 
 
 def test_a_second_read_at_the_same_time_is_refused(child):

@@ -875,14 +875,17 @@ def course_details(previous, current):
                          previous_groups=previous.get("prep_groups", ()), current_groups=current.get("prep_groups", ()))
 
 
-def _previous(db, rx, key):
+def _previous(db, rx, key, skip=()):
     """The patient's effective non-temporary prescription issued just before this one.
 
     ``key`` limits the candidates to one surviving source id and the sources merged into it;
     None looks at every source. A temporary prescription never replaces the regular course,
-    so it is never a comparison partner."""
+    so it is never a comparison partner. ``skip`` names prescriptions a caller left out (the
+    visit report's 「載せない処方」); the partner is then the next older one."""
     source = (" AND (source_id=? OR source_id IN (SELECT source_id FROM pharmacy_rx_sources WHERE merged_into=?))"
               if key is not None else "")
+    skip = tuple(skip)
+    source += f" AND prescription_id NOT IN ({','.join('?' * len(skip))})" if skip else ""
     return db.execute(
         "SELECT prescription_id, issued_on, institution, department, version FROM pharmacy_prescriptions "
         f"WHERE patient_id=? AND {prescriptions.EFFECTIVE} "
@@ -890,22 +893,33 @@ def _previous(db, rx, key):
         f"AND prescription_id<>? AND (issued_on<? OR (issued_on=? AND prescription_id<?)){source} "
         "ORDER BY issued_on DESC, prescription_id DESC LIMIT 1",
         (rx["patient_id"], rx["prescription_id"], rx["issued_on"], rx["issued_on"], rx["prescription_id"],
-         *((key, key) if key is not None else ()))).fetchone()
+         *((key, key) if key is not None else ()), *skip)).fetchone()
 
 
-def select_comparison(db, rx):
+def partner_id(db, rx, skip=()):
+    """The id of the same-source partner select_comparison would pick, without reading it; None when there is
+    none (a temporary prescription, no source, or no older one)."""
+    if rx["prescription_kind"] == "temporary" or not rx["source_id"]:
+        return None
+    key = sources.key_of(db, rx)
+    found = _previous(db, rx, key, skip) if key is not None else None
+    return None if found is None else found["prescription_id"]
+
+
+def select_comparison(db, rx, skip=()):
     """The comparison partner of one prescription by the rule every route （詳細・訪問前・写し） shares.
 
     The partner is the newest effective non-temporary prescription of the same source — merges followed —
     issued strictly before this one. Cross-source history is never used silently: when there is no partner
     the state says why, and ``unchosen`` references the nearest declined prescription of another source
-    so the screen can show both grounds instead of comparing."""
+    so the screen can show both grounds instead of comparing. ``skip`` leaves prescriptions out of the
+    candidates (empty for every route but the visit report)."""
     if rx["prescription_kind"] == "temporary":
         return {"previous": None, "state": "temporary", "unchosen": None}
     key = sources.key_of(db, rx) if rx["source_id"] else None
-    found = _previous(db, rx, key) if key is not None else None
+    found = _previous(db, rx, key, skip) if key is not None else None
     previous = prescriptions.prescription(db, found["prescription_id"]) if found else None
-    other = _previous(db, rx, None) if previous is None else None
+    other = _previous(db, rx, None, skip) if previous is None else None
     return _selection_result(key, previous, other)
 
 

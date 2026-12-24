@@ -73,8 +73,9 @@ def recorded(db, actor, visit, now=1000.0):
 
 
 def files(db):
+    """録音フォルダの中身。台帳の行数を控えた印（.ledger-mark）は音声ではないので数えない。"""
     root = audio.root_for(db)
-    return sorted(os.listdir(root)) if root.exists() else []
+    return [name for name in sorted(os.listdir(root)) if name != ".ledger-mark"] if root.exists() else []
 
 
 def row(db, audio_id):
@@ -340,6 +341,22 @@ def test_a_bare_connection_without_the_registry_can_purge(world):
     finally:
         bare.close()
     assert row(db, audio_id)["state"] == "deleted" and files(db) == []
+
+
+def test_an_office_without_a_consent_never_gets_an_audio_folder(tmp_path):
+    """The periodic purge runs everywhere; only a recorded consent or refusal gives it something to remember."""
+    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+    try:
+        retention.purge(db)
+        assert not audio.root_for(db).exists() and not audio.restored(db)
+        actor = records.create(db, "staff", {"name": "合成 職員", "qualifications": ["pharmacy.pharmacist"]},
+                               actor=None, registry=REGISTRY)["staff_id"]
+        patient = records.create(db, "patient", {"name": "合成 花子", "phone": "0"}, actor=actor,
+                                 registry=REGISTRY)["patient_id"]
+        agree(db, actor, patient)
+        assert (audio.root_for(db) / ".ledger-mark").read_text() == "1" and files(db) == []
+    finally:
+        db.close()
 
 
 def test_a_ledger_before_the_audio_tables_is_left_alone(tmp_path):
