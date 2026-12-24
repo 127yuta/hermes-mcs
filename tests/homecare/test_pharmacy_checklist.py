@@ -21,7 +21,7 @@ def ledger(tmp_path):
 
 @pytest.fixture
 def world(ledger, monkeypatch):
-    rows = tuple(replace(row, effective_from="2026-05-01") for row in proposals.ROWS)
+    rows = tuple(replace(row, effective_from="2026-05-01", source=proposals.Source()) for row in proposals.ROWS)
     monkeypatch.setattr(proposals, "ROWS", rows)
     return ledger
 
@@ -157,10 +157,20 @@ def test_only_signed_in_pharmacist_admin(world):
     assert not selected(db)
 
 
-def test_unverified_source_and_unknown_target_cannot_be_approved(world):
+def test_unverified_source_and_unknown_target_cannot_be_approved(world, monkeypatch):
     db, owner = world
     with pytest.raises(ValueError, match="invalid_fields"):
         write(db, owner, dict(proposal(db), state="approved", effective_from="2026-05-01"))
+    monkeypatch.setattr(proposals, "ROWS", (replace(proposals.ROWS[2], relations=()),))
     with pytest.raises(ValueError, match="invalid_fields"):
         write(db, owner, approve(db, "M8"))
     assert checklist.listing(db)["version"] == 0
+
+
+def test_sources_and_transition_recipients():
+    rows = {row.code: row for row in proposals.ROWS}
+    for row in rows.values():
+        assert row.source.checked_on and row.source.quotation != "未確認"
+    assert rows["M8"].relations == ("physician", "caremanager")
+    assert rows["M8"].insurances == ("medical", "care")
+    assert [s.origin for s in rows["K2"].additional_sources] == ["一次資料"] * 3 + ["転載"] * 2
