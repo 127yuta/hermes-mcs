@@ -2009,9 +2009,14 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 /* ---------- MCS 対応付けの一括確認 ---------- */
 .hc-link-table { margin-block: 14px; table-layout: fixed; }
 .hc-link-table tr[data-link="link"] { background: var(--accent-soft); }
-.hc-link-table tr[data-link="link"] td:first-child { box-shadow: inset 3px 0 var(--accent); }
-.hc-link-table tr[data-link="failed"] { background: var(--warn-bg); }
-.hc-link-table tr[data-link="failed"] .hc-link-result { color: var(--warn-ink); }
+.hc-link-table tr:is([data-link="failed"], .link-conflict) { background: var(--warn-bg); }
+.hc-link-table tr:is([data-link="failed"], .link-conflict) .hc-link-result { color: var(--warn-ink); }
+.hc-link-table .link-conflict:focus { outline: 3px solid var(--focus); outline-offset: -3px; }
+.hc-link-jump { min-height: 44px; overflow-wrap: anywhere; }
+.hc-link-result .hc-link-jump { display: flex; text-decoration: underline; text-underline-offset: .16em; }
+@container patient-bar (width < 18rem) {
+  body:has(.hc-link-table) .page-head > .page-title { order: -1; flex: 1 0 100%; }
+}
 .hc-link-table .hc-key small { display: block; margin-top: 3px; font-size: var(--fs-xs); color: var(--ink-2); }
 .hc-link-table select { max-width: 100%; width: 100%; min-height: 44px; }
 .hc-link-choice { display: flex; flex-wrap: wrap; gap: 5px; }
@@ -2031,8 +2036,6 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
   .rows.hc-link-table, .rows.hc-link-table tbody { display: block; }
   .rows.hc-link-table tr { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 14px 6px; border-block-start: 1px solid var(--line); }
   .rows.hc-link-table td { display: block; padding: 0; border: 0; }
-  .hc-link-table tr[data-link="link"] td:first-child { box-shadow: none; }
-  .hc-link-table tr[data-link="link"] { box-shadow: inset 3px 0 var(--accent); }
   .hc-link-choice .chip { flex: auto; min-height: 44px; padding-inline: 6px; justify-content: center; }
 }
 @media (max-width: 600px) {

@@ -2828,26 +2828,44 @@ function linkReviewForm(patients, current, loadTime) {
   const confirm = el("button", "選んだ内容を確認", "button button-primary"); confirm.type = "button";
   confirm.setAttribute("aria-describedby", timing.id);
   const form = el("div", null, "hc-link-confirm", el("label", null, "", el("span", "対応付けの理由（任意）"), reason), confirm);
+  const firstConflict = el("button", "重複した行へ移動", "text-button hc-link-jump", {type: "button"});
   // Never offer the same batch after success (even partial), or after an uncertain reply.
   let sending = false, settled = false;
   const chosen = () => items.filter(item => item.action === "link" && item.room);
+  function showConflict(item) {
+    if (!item?.tr.isConnected || !current() || sending || settled) return;
+    // Land on the identity, never on a control that could change a decision.
+    item.tr.tabIndex = -1;
+    focusReadingStart(item.tr);
+  }
   function redraw() {
     if (sending || settled) return;
     const selected = chosen(), count = selected.length;
     const rejected = items.filter(item => item.action === "reject").length;
-    const seen = new Set(), duplicate = new Set();
-    for (const {room} of selected) {
-      if (seen.has(room.project_id)) duplicate.add(room.project_id);
-      seen.add(room.project_id);
+    const byRoom = new Map();
+    for (const item of selected) {
+      const id = item.room.project_id;
+      if (!byRoom.has(id)) byRoom.set(id, []);
+      byRoom.get(id).push(item);
     }
+    const duplicate = [...byRoom.values()].filter(rows => rows.length > 1);
     for (const item of items) {
-      const conflict = item.action === "link" && duplicate.has(item.room.project_id);
-      item.note.textContent = conflict ? "同じMCS IDを別の患者にも選んでいます。" : "";
+      item.note.replaceChildren();
+      item.tr.classList.remove("link-conflict");
     }
-    message.textContent = duplicate.size ? "同じMCS IDに結ぶ患者は1人だけ選んでください。"
+    // Visit only the rows sharing this MCS ID, in their current display order.
+    for (const rows of duplicate) rows.forEach((item, i) => {
+      const next = rows[(i + 1) % rows.length];
+      item.tr.classList.add("link-conflict");
+      item.note.append("同じMCS IDを別の患者にも選んでいます。", el("button", `患者ID ${next.patient} の行へ`,
+        "text-button hc-link-jump", {type: "button", onclick: () => showConflict(next)}));
+    });
+    firstConflict.hidden = !duplicate.length;
+    firstConflict.onclick = () => showConflict(duplicate[0]?.[0]);
+    message.textContent = duplicate.length ? "同じMCS IDに結ぶ患者は1人だけ選んでください。"
       : count > 200 ? "一度に対応付けられるのは200件までです。選ぶ人数を減らしてください。" : "";
     summary.textContent = `結ぶ ${count} 件・結ばない ${rejected} 件・後で ${items.length - count - rejected} 件`;
-    confirm.disabled = !count || count > 200 || duplicate.size > 0;
+    confirm.disabled = !count || count > 200 || duplicate.length > 0;
     timing.hidden = confirm.disabled;
   }
   const lock = locked => {
@@ -2917,7 +2935,7 @@ function linkReviewForm(patients, current, loadTime) {
       message.textContent = settled ? "対応付けできたか確認できませんでした。「更新」で候補を読み直して確かめてください。" : error.message;
     }
   };
-  return [table, summary, timing, form, message];
+  return [table, summary, timing, form, message, firstConflict];
 }
 
 async function showLinkReview() {

@@ -3465,6 +3465,7 @@
      "fetchChips",
      "fetchStateLabel",
      "focusPostStart",
+     "focusReadingStart",
      "followupKindFallback",
      "hashParams",
      "linkedId",

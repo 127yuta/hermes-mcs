@@ -8,6 +8,36 @@ const {direct, collected, whenPharmacy} = require("../registry");
 async function checkBulkLinkReview() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; hc.mode = "patients"; hc.patientView = "unified"; hc.patientSection = "links"; hc.patients = []');
+  {
+    const row = (patient_id, project_id) => ({patient_id, name: "合成 同名", candidates: [{project_id, patient_name: "合成 同名"}]});
+    const draw = rows => run("linkReviewForm")(rows, () => true, 0), prior = document.activeElement;
+    const [table, summary, , form, , first] = draw([row(1, 11), row(2, 12), row(3, 11), row(4, 12), row(5, 11)]);
+    const choices = table.querySelectorAll(".hc-link-choice");
+    const confirm = form.querySelector("button"), jump = i => choices[i].closest("tr").querySelector(".hc-link-jump");
+    assert.ok(first.hidden && confirm.disabled);
+    for (const choice of choices) button(choice, "結ぶ").onclick();
+    assert.ok(!first.hidden && confirm.disabled);
+    first.onclick();
+    assert.equal(document.activeElement, choices[0].closest("tr"));
+    for (const [from, to] of [[0, 2], [2, 4], [4, 0], [1, 3], [3, 1]]) {
+      jump(from).onclick();
+      assert.equal(document.activeElement, choices[to].closest("tr"), "follow just this MCS ID, including wraparound");
+    }
+    assert.match(content(summary), /結ぶ 5 件/);
+    button(choices[2], "後で").onclick();
+    button(choices[4], "結ばない").onclick();
+    assert.ok(!jump(0) && confirm.disabled, "the second room is still duplicated");
+    button(choices[1], "後で").onclick();
+    assert.ok(!jump(3) && first.hidden && !confirm.disabled);
+    assert.match(content(summary), /結ぶ 2 件・結ばない 1 件・後で 2 件/);
+    document.activeElement = prior;
+    const [many, , , batch] = draw(Array.from({length: 201}, (_, i) => row(i + 1, i + 1)));
+    const all = many.querySelectorAll(".hc-link-choice");
+    for (const choice of all.slice(0, 200)) button(choice, "結ぶ").onclick();
+    assert.equal(batch.querySelector("button").disabled, false);
+    button(all[200], "結ぶ").onclick();
+    assert.equal(batch.querySelector("button").disabled, true, "the 200-person limit also applies to unique IDs");
+  }
   sandbox.api = async kind => {
     if (kind === "hc/link-candidates") return {
       patients: [{patient_id: 7, name: "合成 花子", kana: "ゴウセイ ハナコ", candidates: [
