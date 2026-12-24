@@ -1178,8 +1178,10 @@ def test_pass_record_reports_only_fixed_send_stop_codes():
 
 def test_worker_started_emits_short_source_digest_instead_of_full_dict(carry_worker, monkeypatch):
     import extract_llm
-    state, events = carry_worker
+    state, _ = carry_worker
     state.alive = False
+    events = []
+    monkeypatch.setattr(backlog, "_event", lambda name, **fields: events.append((name, fields)))
     monkeypatch.setattr(extract_llm, "_LOADED_SOURCE_DIGESTS", {"a.py": "1" * 64, "b.py": "2" * 64})
     backlog.worker(991)
     started = [fields for name, fields in events if name == "cloud_worker_started"]

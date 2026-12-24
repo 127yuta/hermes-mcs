@@ -669,7 +669,9 @@ def test_stored_message_pool_grows_by_trailing_min_while_context_pool_refills_im
             return 0
 
     monkeypatch.setattr(cloud_backlog_pool.subprocess, "Popen", Child)
-    cfg = {"cloud_llm": {"mode": "on", "max_concurrency": 8, "routes": ["reextract"]},
+    monkeypatch.setattr(cloud_backlog_pool.CloudBacklogPool, "_admits", lambda *a, **kw: True)
+    cfg = {"cloud_llm": {"mode": "on", "project_ids": [1], "max_concurrency": 8,
+                         "routes": ["patient_context", "reextract"]},
            "extract": {"patient_context": {"enabled": True}}}
     owner = cloud_backlog_pool.CloudBacklogPool(tmp_path, context_only=True)
     try:
