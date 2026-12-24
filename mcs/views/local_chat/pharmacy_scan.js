@@ -12,8 +12,9 @@ function openScan(patientId, onDraft, current, onClose) {
   const camera = button("コードを撮る", () => stream ? capture() : start());
   const controls = el("div", null, "rx-scan-actions", camera, select, file);
   const area = el("div");
+  const registered = el("div");
   const cancel = button("やめる", () => leaveEditors(root, () => close(true), {closing: true}));
-  root.append(video, controls, status, cancel, area);
+  root.append(video, controls, status, registered, cancel, area);
   let scan = "", stream = null, controller = null, closed = false, generation = 0;
   const active = () => !closed && root.isConnected && current() && hc.actor === actor && hc.patient === patientId;
   const discard = id => {
@@ -48,6 +49,7 @@ function openScan(patientId, onDraft, current, onClose) {
   document.addEventListener?.("visibilitychange", pause);
   const busy = state => {camera.disabled = select.disabled = file.disabled = state;};
   const blocked = {
+    already_registered: "このコードの処方は登録済みです。重ねて登録できません。",
     patient_mismatch: "患者が一致しません。患者を確かめてください。",
     institution_code_unset: "薬局の設定で医療機関等コードを登録してください。",
     not_dispensed_here: "この薬局が調剤した記録ではありません。",
@@ -56,8 +58,31 @@ function openScan(patientId, onDraft, current, onClose) {
   };
   const errors = {scan_unavailable: "読み取り機能を利用できません。手入力できます。",
     scan_expired: "読み取りの期限が切れました。最初から撮り直してください。",
-    scan_limit: "読み取りの上限です。やめるを押して最初から撮り直してください。",
+    scan_limit: "読み取りが混み合っているか、上限に達しました。少し待ってから枚数を分けて撮り直してください。",
     scan_image_invalid: "写真を読み取れませんでした。別の写真を選んでください。"};
+  function showRegistered(duplicate) {
+    const id = duplicate?.prescription_id;
+    if (!Number.isSafeInteger(id) || id < 1) return;
+    const key = [patientId, "prescription_id", id].join(":");
+    const jump = button("登録済みの処方を開く（交付日 " + duplicate.issued_on + "）", async () => {
+      if (!active() || jump.disabled) return;
+      jump.disabled = true;
+      const valid = () => active() && registered.contains(jump);
+      try {
+        const history = root.closest(".card")?.querySelector(".rx-history");
+        const selector = '[data-register-record="' + key + '"]';
+        if (!history?.querySelector(selector)) await history?.showOlderRecord?.({id, key}, valid);
+        if (!valid()) return;
+        const hit = history?.querySelector(selector);
+        if (!hit?.isConnected) throw new Error();
+        hit.open = true;
+        hit.querySelector("summary")?.focus();
+      } catch {
+        if (valid()) status.textContent = "登録済みの処方を開けませんでした。処方履歴を読み直してください。";
+      } finally {jump.disabled = false;}
+    });
+    registered.append(jump);
+  }
   async function send(image) {
     if (!active() || controller || controls.hidden) return;
     stop();
@@ -67,6 +92,7 @@ function openScan(patientId, onDraft, current, onClose) {
     }
     busy(true);
     controller = new AbortController();
+    registered.replaceChildren();
     status.textContent = "読み取っています…";
     try {
       const result = await csrfPost("api/hc/pharmacy/prescription.scan", image, csrf,
@@ -75,19 +101,28 @@ function openScan(patientId, onDraft, current, onClose) {
       if (!active()) {if (data.scan_id !== scan) discard(data.scan_id); leave(); return;}
       if (!result.ok) {
         status.textContent = errors[data.error] || "写真を送れませんでした。もう一度試すか、手入力してください。";
-        if (data.error === "scan_expired") {discard(scan); scan = "";}
+        if (data.error === "scan_expired") scan = "";
         return;
       }
       if (!data.scan_id || !Array.isArray(data.missing) || !Array.isArray(data.drafts)) throw new Error();
       scan = data.scan_id;
       if (data.blocked) {
-        status.textContent = (blocked[data.blocked] || "この記録は使えません。") + " 手入力できます。";
-        discard(scan); scan = ""; return;
+        const fields = [["name", "氏名"], ["birth_date", "生年月日"]]
+          .filter(([key]) => data.mismatch?.includes(key)).map(([, label]) => label);
+        status.textContent = data.blocked === "patient_mismatch" && fields.length
+          ? "患者の" + fields.join("・") + "が一致しません。患者とお薬手帳を確かめてください。"
+          : blocked[data.blocked] || "この記録は使えません。";
+        return;
       }
       const missing = data.missing.reduce((n, count) => n + count, 0);
       const notices = [data.ignored && "対象外" + data.ignored + "個", data.unreadable && "読めなかったコード" + data.unreadable + "個",
         ...data.drafts.filter(d => d.blocked).map(d => blocked[d.blocked] || "使えない処方があります。")].filter(Boolean);
       const drafts = data.drafts.filter(d => !d.blocked && d.record && d.read_id);
+      for (const draft of data.drafts) if (draft.blocked === "already_registered") showRegistered(draft.duplicate);
+      if (!missing && !drafts.length && data.drafts.length) {
+        status.textContent = notices.join("　");
+        return;
+      }
       if (missing || !drafts.length) {
         status.textContent = [...notices, missing ? "あと" + missing + "個です。" : "お薬手帳のコードを撮り直すか、手入力してください。"].join("　");
         camera.textContent = "続けて撮る";
@@ -155,6 +190,7 @@ function openScan(patientId, onDraft, current, onClose) {
 }
 
 function rxScanEntry(section, patientId, current, onDraft) {
+  if (!hc.resident || hc.readOnly) return;
   const open = el("button", "お薬手帳QR", "button rx-open-scan", {type: "button", hidden: true});
   const host = el("div", null, "rx-scan-entry");
   section.querySelector(".card-actions").append(open);
@@ -167,7 +203,7 @@ function rxScanEntry(section, patientId, current, onDraft) {
     open.hidden = false;
   }).catch(() => {});
   open.onclick = () => {
-    if (open.hidden || !current() || !hc.actor || hc.patient !== patientId) return;
+    if (!hc.resident || hc.readOnly || open.hidden || !current() || !hc.actor || hc.patient !== patientId) return;
     open.hidden = true;
     const panel = openScan(patientId, onDraft, current, focus => {
       open.hidden = false;
