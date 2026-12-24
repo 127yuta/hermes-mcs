@@ -1,4 +1,5 @@
 """薬ごとの年表（#1425）: 処方の行を薬ごとに並べ、服用期間・変更・処方の記録が無い期間・不在・訪問を返す。
+訪問の目的、疑義照会・処方提案、調剤方法を変えた日と理由、薬剤師が結んだ変化のきっかけも同じ時間軸に返す。
 
 期間は見込み日と同じ規則（pharmacy_expected.line_period）、比較相手は処方の詳細と同じ規則
 （同じ処方元・統合をたどる・臨時は比べない）で決める。決まった計算だけで行い、推論は使わない。
@@ -13,10 +14,13 @@ import homecare_absences
 import homecare_outputs
 from homecare_store import Conflict, transaction
 import homecare_visits
+import pharmacy_change_causes as change_causes
 import pharmacy_copy
 import pharmacy_directions
 import pharmacy_drug_links as drug_links
 import pharmacy_expected
+import pharmacy_inquiries as inquiries
+import pharmacy_prep
 import pharmacy_prescriptions as prescriptions
 
 MAX_DAYS = 731
@@ -24,6 +28,8 @@ MAX_DAYS = 731
 # the screen draws only those inside the window.
 NEAR_VISIT_DAYS = 14
 DEFAULT_MONTHS = 6
+# pharmacy_prep.changes reads the newest events only; past this many the oldest in a long window may be cut.
+PREP_CHANGES = 100
 # Days and totals are read from the bar's length and the line itself; only how the drug is taken is marked.
 _NEUTRAL = ("days", "times", "total_quantity", "total_unit")
 
@@ -277,6 +283,12 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
     rows.sort(key=lambda row: row["_newest"], reverse=True)
     for row in rows:
         del row["_newest"]
+    drawn = {i["prescription_id"] for items in shown.values() for i in items}
+    causes = _causes(db, patient_id, drawn)
+    near_from, near_to = _shift(start, -NEAR_VISIT_DAYS), _shift(end, NEAR_VISIT_DAYS)
+    asked, inquiries_more = inquiries.communicated(db, patient_id, near_from, near_to,
+                                                   [c["inquiry_id"] for c in causes if c["inquiry_id"]])
+    prep, prep_more = _prep_changes(db, patient_id, start, end)
     earlier = [row["issued_on"] for row in headers if row["issued_on"] < start]
     voided = db.execute(
         f"SELECT COUNT(*) FROM pharmacy_prescriptions WHERE patient_id=? AND NOT ({prescriptions.EFFECTIVE}) "
@@ -285,7 +297,9 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
                "has_history": bool(headers),
                "prescriptions": [courses[i] for i in sorted(courses, key=lambda i: (by_id[i]["issued_on"], i))],
                "rows": rows, "absences": _absences(db, patient_id, start, end),
-               "visits": _visits(db, patient_id, _shift(start, -NEAR_VISIT_DAYS), _shift(end, NEAR_VISIT_DAYS)),
+               "visits": _visits(db, patient_id, near_from, near_to),
+               "inquiries": asked, "inquiries_more": inquiries_more,
+               "prep_changes": prep, "prep_more": prep_more, "causes": causes,
                "links": _links(links, present)}
     return {**payload, "today": today, "history_revision": _revision(payload)}
 
@@ -339,13 +353,37 @@ def _absences(db, patient_id, start, end):
 
 
 def _visits(db, patient_id, start, end):
-    first = datetime.date.fromisoformat(start)
-    days = [(first + datetime.timedelta(days=n)).isoformat()
-            for n in range((datetime.date.fromisoformat(end) - first).days + 1)]
+    """The visits that are not cancelled, by day, with their purposes (the first is the main one) as stored.
+
+    Read here rather than through homecare_visits.for_dates, whose shape a meeting compares as it is."""
+    return [{"visit_id": row["visit_id"], "visit_date": row["visit_date"], "kind": row["kind"],
+             "status": row["status"], "version": row["version"], "purposes": json.loads(row["purposes"]),
+             "purpose_note": row["purpose_note"]}
+            for row in db.execute(
+                "SELECT visit_id,visit_date,kind,status,version,purposes,purpose_note FROM visits "
+                "WHERE patient_id=? AND status!='cancelled' AND visit_date BETWEEN ? AND ? ORDER BY visit_date,visit_id",
+                (patient_id, start, end))
+            if not homecare_visits.is_errand(row["kind"])]
+
+
+def _prep_changes(db, patient_id, start, end):
+    """Days the way of dispensing changed, with what and why, from pharmacy_prep (prescriptions and the patient's
+    defaults alike); ``more`` when the newest events it returns may not reach back to the window's start."""
+    events = pharmacy_prep.changes(db, patient_id, PREP_CHANGES)
+    more = len(events) == PREP_CHANGES and min(e["date"] for e in events) >= start
+    return [event for event in events if start <= event["date"] <= end], more
+
+
+def _causes(db, patient_id, drawn):
+    """The live causes joined to a prescription drawn in the window, the visit as it stands now."""
     out = []
-    for day, entries in homecare_visits.for_dates(db, patient_id, days).items():
-        out.extend({"visit_id": entry["visit_id"], "visit_date": day, "kind": entry["kind"], "status": entry["status"]}
-                   for entry in entries if not homecare_visits.is_errand(entry["kind"]))
+    for cause in change_causes.live(db, patient_id):
+        if cause["prescription_id"] not in drawn:
+            continue
+        purposes = cause.pop("visit_purposes")
+        cause["kind"] = "visit" if cause["visit_id"] else "inquiry"
+        cause["visit_purposes"] = json.loads(purposes) if purposes else []
+        out.append(cause)
     return out
 
 
