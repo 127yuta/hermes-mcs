@@ -35,6 +35,9 @@ function dtInquiryWords(inquiry) {
     inquiry.answered_at ? "回答あり・結果は未確定" : "結果は未確定";
   return [INQUIRY_KIND[inquiry.kind] || "照会", state, inquiry.target_drug].filter(Boolean).join("・");
 }
+// More inquiries than one read returns: those after ``through`` are not read, and that day may be partly read.
+const dtInquiriesCut = through => `照会・提案が多いため、${longDay(through)}までを示しています。それより後は「変化のあった回」の各回か、提案・照会の一覧で確かめてください。`;
+const dtInquiriesReach = (through, day) => !through || day < through;
 const dtPrepWords = change => `調剤方法の変更・${change.text}・理由 ${change.reason}`;
 
 const dtDays = (from, to) => Math.round((dayOf(to) - dayOf(from)) / 864e5) + 1;
@@ -84,8 +87,14 @@ function dtItemName(view, row, item) {
 }
 // A mark is two elements: the fill drawn with its true width (days), and, on screen, a press target of at least
 // 2.75rem over its start, so a 7-day course stays 7 days wide however narrow the screen is.
+// A course or gap of a few days is narrower than a fill's padding and border on a narrow screen (3px a day at 375px)
+// and on paper: it drops both, so the fill is never drawn wider than its days.
+const DT_SHORT_DAYS = 3;
 function dtMark(view, fill, start, end, lane, name, show) {
   dtPlace(fill, view, start, end);
+  if (/\bdt-(period|gap)\b/.test(fill.className) && dtDays(fill.dataset.from, fill.dataset.to) <= DT_SHORT_DAYS) {
+    fill.className += " dt-short";
+  }
   fill.style.setProperty("--lane", String(lane));
   if (view.printing) return [fill];
   fill.setAttribute("aria-hidden", "true");
@@ -128,6 +137,20 @@ function dtBar(view, row, item) {
     item.temporary && "dt-temporary", item.changes?.length && "dt-changed"].filter(Boolean).join(" "));
   return dtMark(view, fill, item.start, item.mark === "period" ? item.end : null, item.lane || 0,
     dtItemName(view, row, item), hit => view.showDetail(row, item, hit));
+}
+// On paper a bar too short for its text is cut, so a row joining several drugs also names each run of one drug
+// in the name column with the days its bars are drawn on, which tells which bar is which.
+function dtRuns(view, row) {
+  const drawn = item => dtLater(view, item) ? [item.issued_on, item.issued_on] : [item.start, item.mark === "period" ? item.end : item.start];
+  const items = [...row.items].sort((a, b) => drawn(a)[0] < drawn(b)[0] ? -1 : drawn(a)[0] > drawn(b)[0] ? 1 : 0);
+  if (items.every(item => !item.drug_name || item.drug_name === row.name)) return [];
+  const runs = [];
+  for (const item of items) {
+    const [first, last] = drawn(item), name = item.drug_name || row.name, run = runs[runs.length - 1];
+    if (run?.name === name) run.last = last > run.last ? last : run.last;
+    else runs.push({name, first, last});
+  }
+  return runs.map(run => `${run.name} ${dtSpanText(run.first < view.from ? view.from : run.first, run.last > view.to ? view.to : run.last)}`);
 }
 const dtGapLabel = gap => `処方の記録が無い期間 ${dtSpanText(gap.from, gap.to)}（${gap.days}日間）${gap.estimated ? "・交付日から数えた目安を含む" : ""}`;
 function dtGap(view, row, gap) {
@@ -204,23 +227,32 @@ function dtEventEntries(view) {
     ...(data.prep_changes || []).filter(change => inside(change.date)).map(change => [change.date, 2, dtPrepWords(change)]),
   ].sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1]);
 }
-function dtEvents(view) {
+// The lines of the list and the notes under it, as words: drawn by dtEvents and counted by dtPrintHeight alike.
+const dtEventLines = view => dtEventEntries(view).map(([day, , text]) => `${longDay(day)}　${text}`);
+const dtCauseLines = view => (view.data.causes || []).map(cause => {
+  const rx = view.byId.get(cause.prescription_id);
+  return `${rx ? longDay(rx.issued_on) + "の処方" : "処方"} ← ${dtCauseName(view, cause)}（結んだ人 ${cause.created_by_name || "不明"}）`;
+});
+function dtEventNotes(view, listed) {
   const {data} = view;
-  const events = dtEventEntries(view);
+  const notes = [];
+  if (!listed && !data.prep_unreadable && dtInquiriesReach(data.inquiries_through, view.to)) {
+    notes.push(el("p", "この期間に訪問・照会・調剤方法の変更の記録は見つかりません。", "hc-quiet"));
+  }
+  if (data.inquiries_through) notes.push(el("p", dtInquiriesCut(data.inquiries_through), "hc-quiet"));
+  if (data.prep_state === "more") notes.push(el("p", "調剤方法の変更は表示期間内の新しいものから100件までを示しています。それより前は処方ごとに確かめてください。", "hc-quiet"));
+  if (data.prep_unreadable) notes.push(rxPrepWarning(data.prep_unreadable));
+  return notes;
+}
+function dtEvents(view) {
+  const events = dtEventLines(view), causes = dtCauseLines(view);
   const box = el("section", null, "dt-events");
   box.append(el(view.printing ? "h2" : "h4", "訪問・照会・調剤方法の変更"));
-  if (events.length) box.append(el("ul", null, "", events.map(([day, , text]) => el("li", `${longDay(day)}　${text}`))));
-  else if (!data.prep_unreadable) box.append(el("p", "この期間に訪問・照会・調剤方法の変更の記録は見つかりません。", "hc-quiet"));
-  if (data.inquiries_more) box.append(el("p", "照会・提案が多いため、一部だけを示しています。すべては提案・照会の一覧で確かめてください。", "hc-quiet"));
-  if (data.prep_state === "more") box.append(el("p", "調剤方法の変更は表示期間内の新しいものから100件までを示しています。それより前は処方ごとに確かめてください。", "hc-quiet"));
-  if (data.prep_unreadable) box.append(rxPrepWarning(data.prep_unreadable));
-  const causes = data.causes || [];
+  if (events.length) box.append(el("ul", null, "", events.map(text => el("li", text))));
+  box.append(...dtEventNotes(view, events.length > 0));
   if (causes.length) {
     box.append(el(view.printing ? "h2" : "h4", "変化のきっかけ（薬剤師が結んだもの）"));
-    box.append(el("ul", null, "", causes.map(cause => {
-      const rx = view.byId.get(cause.prescription_id);
-      return el("li", `${rx ? longDay(rx.issued_on) + "の処方" : "処方"} ← ${dtCauseName(view, cause)}（結んだ人 ${cause.created_by_name || "不明"}）`);
-    })));
+    box.append(el("ul", null, "", causes.map(text => el("li", text))));
   }
   return box;
 }
@@ -296,6 +328,7 @@ function dtGrid(view) {
     const tr = el("tr", null, "dt-row"), name = el("th", row.name, "dt-name");
     name.scope = "row";
     name.memberKeys = row.members || [row.key];
+    if (view.printing) name.append(...dtRuns(view, row).map(text => el("span", text, "dt-print-drug")));
     const track = el("div", null, "dt-track");
     track.style.setProperty("--lanes", String(row.lanes || 1));
     dtBands(view, track);
@@ -382,7 +415,7 @@ function dtOnDay(view) {
   input.onchange = () => {
     const day = input.value;
     if (!day) {out.replaceChildren(); return;}
-    const covered = [], pointed = [], open = [], empty = [];
+    const covered = [], pointed = [], open = [], empty = [], issued = [];
     // Each entry opens the detail its mark opens, so a mark too close to press is reached here as well.
     const entry = (text, part, show) => {
       const hit = view.hits?.get(part);
@@ -397,7 +430,10 @@ function dtOnDay(view) {
         const {line} = dtLine(view, item);
         const text = `${item.drug_name || row.name}${line ? "　" + (rxDose(line) || "") : ""}`;
         const opens = hit => view.showDetail(row, item, hit);
-        if (item.mark === "period" && item.start <= day && item.end >= day) covered.push(entry(`${text}（${dtSpanText(item.start, item.end)}）`, item, opens));
+        // Marked on its issue day, as the timeline draws it, saying when it starts.
+        if (dtLater(view, item)) {
+          if (item.issued_on === day) issued.push(entry(`${text}（開始は${longDay(item.start)}）`, item, opens));
+        } else if (item.mark === "period" && item.start <= day && item.end >= day) covered.push(entry(`${text}（${dtSpanText(item.start, item.end)}）`, item, opens));
         else if (item.mark === "point" && item.start === day) pointed.push(entry(text, item, opens));
         else if (item.mark === "unknown" && item.start <= day) open.push(entry(`${text}（開始 ${dayLabel(item.start)}）`, item, opens));
       }
@@ -409,27 +445,29 @@ function dtOnDay(view) {
     const events = [
       ...view.data.visits.filter(visit => visit.visit_date === day).map(visit => `${dtVisitKind(visit.status)}・目的 ${visitPurposeText(visit)}`),
       ...(view.data.inquiries || []).filter(inquiry => dtSentOn(inquiry) === day).map(dtInquiryWords),
-      ...(view.data.prep_changes || []).filter(change => change.date === day).map(dtPrepWords)];
+      ...(view.data.prep_changes || []).filter(change => change.date === day).map(dtPrepWords),
+      ...(dtInquiriesReach(view.data.inquiries_through, day) ? [] : [dtInquiriesCut(view.data.inquiries_through)])];
     out.replaceChildren(el("p", `${longDay(day)}`, "dt-day-head"),
       ...(covered.length ? list("服用期間がかかる薬", covered) : [el("p", "この日に服用期間がかかる薬の記録は見つかりません。", "hc-quiet")]),
       ...list("期間を数えない薬（この日に処方）", pointed),
       ...list("終わりの日を計算できない薬", open),
+      ...list("この日に交付し、表示期間の後に服用を始める薬", issued),
       ...list("処方の記録が無い期間", empty),
       ...list("この日の訪問・照会・調剤方法の変更", events));
   };
   box.append(label, out);
   return box;
 }
-function dtLegendList() {
-  const items = [["実線の棒", "服用期間。中は用量"], ["点線の棒", "開始日が未入力（交付日から数えた目安）"],
+const DT_LEGEND = [["実線の棒", "服用期間。中は用量"], ["点線の棒", "開始日が未入力（交付日から数えた目安）"],
     ["未確定", "薬剤師が服用期間をまだ確定していない処方"],
     ["臨時", "臨時の処方"], ["頓・外・注・他", "期間を数えない薬（処方日に置く）"], ["終わり不明", "終わりの日を計算できない処方"],
     ["◆変更", "同じ処方元の前回から用量・用法・調剤方法が変わった"],
     ["⇄切替", "同じ薬の続きとして結んだ別の薬に切り替わった"], ["記録なし（破線）", "処方の記録が無い期間"],
     ["斜線の帯", "入院・外泊・短期入所・休止"], ["訪・予", "実施した訪問・予定の訪問（目的は一覧に。未入力は「目的は未記入」）"],
     ["照・提", "疑義照会・処方提案を伝えた日（結果が確定したかは一覧に）"], ["調", "調剤方法が変わった日（理由は一覧に）"]];
+function dtLegendList() {
   const list = el("dl", null, "kv dt-legend");
-  for (const [mark, meaning] of items) list.append(el("dt", mark), el("dd", meaning));
+  for (const [mark, meaning] of DT_LEGEND) list.append(el("dt", mark), el("dd", meaning));
   return list;
 }
 function dtLegend() {
@@ -438,21 +476,32 @@ function dtLegend() {
   return box;
 }
 // The sheet is drawn only from what the print write returned, after its output record was stored.
-// Its height follows the print stylesheet's fixed sizes (homecare.css, 薬の年表の印刷): a drug row is as tall as its
-// lanes (14px each) or its name's lines (12px each; the name column holds 9 full-width characters a line, and a
-// name is never shortened), plus 3px; the list under the legend takes 12px a line in two columns. One A4 landscape
-// sheet leaves about 523px for both, so more says that it takes a second sheet.
-const DT_PRINT_SPACE = 523, DT_PRINT_LANE = 14, DT_PRINT_LINE = 12, DT_PRINT_NAME_CHARS = 9;
+// Its height follows the print stylesheet's fixed sizes (homecare.css, 薬の年表の印刷), every text at 12px a line:
+// a drug row is as tall as its lanes (14px each) or its name's lines (the name column holds 9 full-width characters
+// a line, and a name is never shortened, nor are the drugs a joined row names under it), plus 3px; the legend is
+// four pairs a line, each as tall as its longer side (5 characters a line for the mark, 20 for its meaning); the
+// list takes its lines (48 characters each) in two columns, and the notes under it 100 characters a line. One A4
+// landscape sheet leaves about 571px for these, so more says that it takes a second sheet.
+const DT_PRINT_SPACE = 571, DT_PRINT_LANE = 14, DT_PRINT_LINE = 12, DT_PRINT_NAME_CHARS = 9, DT_PRINT_LIST_CHARS = 48,
+  DT_PRINT_NOTE_CHARS = 100, DT_PRINT_TERM_CHARS = 5, DT_PRINT_MEANING_CHARS = 20, DT_PRINT_HEADING = 14;
 // A full-width character takes one place, a half-width one (ASCII and half-width kana) half of one.
-const dtNameLines = name => Math.max(1, Math.ceil([...name || ""].reduce((sum, ch) => {
+const dtTextLines = (text, per) => Math.max(1, Math.ceil([...text || ""].reduce((sum, ch) => {
   const code = ch.codePointAt(0);
   return sum + (code < 0x2000 || (code >= 0xff61 && code <= 0xff9f) ? 0.5 : 1);
-}, 0) / DT_PRINT_NAME_CHARS));
+}, 0) / per));
 function dtPrintHeight(view) {
-  const rows = view.data.rows.reduce((sum, row) =>
-    sum + Math.max((row.lanes || 1) * DT_PRINT_LANE, dtNameLines(row.name) * DT_PRINT_LINE) + 3, 0);
-  const listed = dtEventEntries(view).length + (view.data.causes || []).length;
-  return rows + Math.ceil(listed / 2) * DT_PRINT_LINE;
+  const lines = (texts, per) => texts.reduce((sum, text) => sum + dtTextLines(text, per), 0);
+  const rows = view.data.rows.reduce((sum, row) => sum + Math.max((row.lanes || 1) * DT_PRINT_LANE,
+    lines([row.name, ...dtRuns(view, row)], DT_PRINT_NAME_CHARS) * DT_PRINT_LINE) + 3, 0);
+  let legend = 0;
+  for (let at = 0; at < DT_LEGEND.length; at += 4) {
+    legend += Math.max(...DT_LEGEND.slice(at, at + 4).map(([mark, meaning]) =>
+      Math.max(dtTextLines(mark, DT_PRINT_TERM_CHARS), dtTextLines(meaning, DT_PRINT_MEANING_CHARS))));
+  }
+  const events = dtEventLines(view), causes = dtCauseLines(view);
+  const listed = Math.ceil(lines(events, DT_PRINT_LIST_CHARS) / 2) + Math.ceil(lines(causes, DT_PRINT_LIST_CHARS) / 2)
+    + lines(dtEventNotes(view, events.length > 0).map(note => note.textContent), DT_PRINT_NOTE_CHARS);
+  return rows + (legend + listed) * DT_PRINT_LINE + (causes.length ? DT_PRINT_HEADING : 0);
 }
 function dtPrintSheet(answer, patientId) {
   const data = answer.timeline;
@@ -496,10 +545,15 @@ function dtChanges(view) {
     const changed = byRx.get(rx.prescription_id);
     if (changed.length) {
       const list = el("ul");
+      // A text about a group or a dropped line reaches every drug it concerns: the list names it once, under the
+      // first of them.
+      const said = new Set();
       for (const [row, item] of changed) {
-        const what = item.added ? ["この処方元で新しく出た薬"] : item.changes?.length ? item.changes :
-          [`${item.switched_from.name} から ${item.drug_name} へ切り替え`];
-        list.append(el("li", `${item.drug_name || row.name}：${what.join("、")}`));
+        const fresh = item.added ? [] : (item.changes || []).filter(text => !said.has(text));
+        fresh.forEach(text => said.add(text));
+        const what = item.added ? ["この処方元で新しく出た薬"] : fresh.length ? fresh :
+          item.changes?.length ? [] : [`${item.switched_from.name} から ${item.drug_name} へ切り替え`];
+        if (what.length) list.append(el("li", `${item.drug_name || row.name}：${what.join("、")}`));
       }
       entry.append(list);
     } else entry.append(el("p", "この期間の年表では、前回からの違いは見つかりません。", "hc-quiet"));
@@ -510,10 +564,11 @@ function dtChanges(view) {
     const near = day => day && Math.abs(dtDays(rx.issued_on, day) - 1) <= DT_NEAR_VISIT_DAYS;
     const visits = view.data.visits.filter(visit => near(visit.visit_date) && !joined.some(c => c.visit_id === visit.visit_id))
       .sort((a, b) => a.visit_date < b.visit_date ? -1 : a.visit_date > b.visit_date ? 1 : a.visit_id - b.visit_id);
-    const asked = (view.data.inquiries || []).filter(inquiry => near(dtSentOn(inquiry)) && inquiry.status !== "withdrawn"
-      && !joined.some(c => c.inquiry_id === inquiry.inquiry_id));
+    const asked = dtNearInquiries(view.data.inquiries, near, joined);
+    // The timeline's own read stopped before this change's last near day: say so, and read that span on its own.
+    const cut = !dtInquiriesReach(view.data.inquiries_through, shiftDay(rx.issued_on, DT_NEAR_VISIT_DAYS));
     entry.append(el("p", "近い日の訪問・照会（選んで結ぶまでは、きっかけになりません）", "dt-near-head"));
-    if (!visits.length && !asked.length) {
+    if (!visits.length && !asked.length && !cut) {
       entry.append(el("p", `前後${DT_NEAR_VISIT_DAYS}日に訪問・照会の記録は見つかりません。`, "hc-quiet"));
     }
     for (const visit of visits) {
@@ -524,12 +579,10 @@ function dtChanges(view) {
       entry.append(el("div", null, "dt-candidate", el("p", name), go,
         ...dtCauseJoin(view, rx, {visit_id: visit.visit_id, expected_target_version: visit.version}, name)));
     }
-    for (const inquiry of asked) {
-      const name = `${longDay(dtSentOn(inquiry))} ${dtInquiryWords(inquiry)}`;
-      const slot = el("div");
-      entry.append(el("div", null, "dt-candidate", el("p", name), dtOpenInquiry(view, inquiry, slot),
-        ...dtCauseJoin(view, rx, {inquiry_id: inquiry.inquiry_id, expected_target_version: inquiry.version}, name), slot));
-    }
+    const listed = el("div", null, "dt-near-inquiries");
+    listed.append(...asked.map(inquiry => dtInquiryCandidate(view, rx, inquiry)));
+    entry.append(listed);
+    if (cut) entry.append(dtReadNearInquiries(view, rx, near, joined, listed));
     const open = el("button", "この処方を開く", "text-button");
     open.type = "button";
     open.onclick = () => openRegisterSearchHit({source: "prescriptions", patient_id: view.patientId,
@@ -537,6 +590,43 @@ function dtChanges(view) {
     entry.append(open);
     box.append(entry);
   }
+  return box;
+}
+// The inquiries a change may be read with: within its near days, communicated, not joined to it already.
+const dtNearInquiries = (inquiries, near, joined) => (inquiries || []).filter(inquiry => near(dtSentOn(inquiry))
+  && inquiry.status !== "withdrawn" && !joined.some(c => c.inquiry_id === inquiry.inquiry_id));
+function dtInquiryCandidate(view, rx, inquiry) {
+  const name = `${longDay(dtSentOn(inquiry))} ${dtInquiryWords(inquiry)}`;
+  const slot = el("div");
+  return el("div", null, "dt-candidate", el("p", name), dtOpenInquiry(view, inquiry, slot),
+    ...dtCauseJoin(view, rx, {inquiry_id: inquiry.inquiry_id, expected_target_version: inquiry.version}, name), slot);
+}
+// Reads this change's near inquiries on their own and lists them in place of the partial ones.
+function dtReadNearInquiries(view, rx, near, joined, listed) {
+  const box = el("div", null, "dt-near-more");
+  const note = el("p", `照会・提案が多いため、この回の前後${DT_NEAR_VISIT_DAYS}日の照会・提案は読み切れていません。`, "hc-quiet");
+  const go = el("button", `この回の前後${DT_NEAR_VISIT_DAYS}日の照会・提案を読む`, "text-button");
+  const status = el("div", null, "", {"aria-live": "polite"});
+  go.type = "button";
+  go.onclick = () => dtBusy(go, async () => {
+    status.replaceChildren();
+    try {
+      const answer = await view.read("hc/pharmacy/drug-timeline.inquiries", {patient: view.patientId, day: rx.issued_on});
+      if (!view.current()) return;
+      if (answer.inquiries.some(inquiry => inquiry.patient_id !== view.patientId)) throw new Error("患者と照会を照合できませんでした。");
+      const found = dtNearInquiries(answer.inquiries, near, joined);
+      listed.replaceChildren(...found.map(inquiry => dtInquiryCandidate(view, rx, inquiry)));
+      note.textContent = answer.inquiries_through ? dtInquiriesCut(answer.inquiries_through)
+        : found.length ? `前後${DT_NEAR_VISIT_DAYS}日の照会・提案をすべて読みました。` : `前後${DT_NEAR_VISIT_DAYS}日に照会・提案の記録は見つかりません。`;
+      if (!answer.inquiries_through) go.remove();
+      (listed.querySelector("button") || note).focus?.();
+    } catch (error) {
+      if (!view.current()) return;
+      status.replaceChildren(readProblem("照会・提案を読み込めませんでした。", error, () => go.onclick()));
+    }
+  });
+  note.tabIndex = -1;
+  box.append(note, go, status);
   return box;
 }
 function dtOpenVisit(view, visitId, date) {
@@ -791,8 +881,9 @@ function dtBody(view, reload) {
       back.onclick = () => reload(dtMonthEnd(data.earlier_on), back);
       nodes.push(back);
     }
-    // Joins whose drugs left every prescription stay listed, so they can still be removed.
-    return [...nodes, ...dtLinks(view)];
+    // Joins whose drugs left every prescription stay listed, so they can still be removed; the visits, inquiries
+    // and dispensing changes of the window are listed as on paper, with what could not be read.
+    return [...nodes, ...dtLinks(view), dtEvents(view)];
   }
   const detail = dtDetail(view);
   const grid = dtGrid(view);
@@ -827,7 +918,7 @@ function drugTimeline(patientId, current, readPart = api) {
   span.value = String(state.months);
   const load = async (end, focusTo, focusKey = null) => {
     const turn = ++generation;
-    const view = {patientId, months: state.months, ...dtWindow(end, state.months), current,
+    const view = {patientId, months: state.months, ...dtWindow(end, state.months), current, read: readPart,
       reload: key => load(state.end, null, key)};
     status.textContent = "年表を読み込んでいます…";
     try {

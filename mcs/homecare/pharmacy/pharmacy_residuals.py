@@ -180,6 +180,9 @@ WHERE n.patient_id=i.patient_id AND n.removed=0
 
 def listing(db, patient, visit, params):
     where, args = "patient_id=? AND removed=0", (patient,)
+    if "id" in params:
+        where += " AND item_key=?"
+        args += (record_id(params["id"]),)
     if visit is not None:
         _visit(db, patient, visit)
         where += " AND visit_id=?"
@@ -194,6 +197,7 @@ def listing(db, patient, visit, params):
 
     result = page(fetch, params, size=50)
     _attach_uses(db, result["items"])
+    dispensing.attach_removals(db, patient, result["items"], "item_key")
     if visit is not None:
         result["check"] = check(db, patient, visit)
     return result

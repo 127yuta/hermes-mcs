@@ -6,6 +6,7 @@ import base64
 import os
 import shutil
 import stat
+import time
 
 import pytest
 
@@ -226,6 +227,33 @@ def test_recording_needs_a_signed_in_session_of_the_same_staff_member(ready):
     # Neither ends somebody else's recording.
     assert state(db, segment["audio_id"]) == ("recording", 0)
     assert piece(db, actor, visit, segment["audio_id"], 0, pcm(10))["next_seq"] == 1
+
+def test_one_sign_in_records_one_visit_at_a_time(ready):
+    db, actor, _other, patient, visit = ready
+    second = visits.create(db, REGISTRY, {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                          "visit_date": visits.site_today(), "start_time": "11:00",
+                                          "status": "planned"}, actor=actor)["visit_id"]
+    now = time.time()
+    with transaction(db):
+        first = begin(db, actor, visit, now)
+    with pytest.raises(Conflict, match="audio_busy"):
+        with transaction(db):
+            begin(db, actor, second, now + 1)
+    # The first is never cut to make room: it still takes pieces.
+    assert state(db, first["audio_id"]) == ("recording", 0)
+    # Another sign-in of the same person (another device) is not held by it.
+    with transaction(db):
+        audio.start_tx(db, second, actor=actor, actor_context=session(actor, "b" * 32),
+                       expected_version=shown_versions(db, second)[0], consent_id=shown_versions(db, second)[1],
+                       now=now + 1)
+    # Once the first has gone silent for IDLE_SECONDS it is closed with a gap, and this device may start again.
+    third = visits.create(db, REGISTRY, {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                         "visit_date": visits.site_today(), "start_time": "13:00",
+                                         "status": "planned"}, actor=actor)["visit_id"]
+    with transaction(db):
+        begin(db, actor, third, now + audio.IDLE_SECONDS + 2)
+    assert state(db, first["audio_id"])[0] == "interrupted"
+
 
 def test_the_status_says_whether_this_caller_may_record_before_the_microphone_is_asked_for(ready):
     db, actor, _other, _patient, visit = ready

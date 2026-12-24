@@ -11,23 +11,26 @@ function visitRunButton(visit, reload, patient = null) {
     }
     const host = start.closest(".visit-wrap") || start.parentElement;
     const person = patient || ledgerPatient(visit.patient_id) || {};
-    const actor = hc.actor, view = hc.view;
+    const valid = careScopeGuard(), view = hc.view, patientId = hc.patient;
+    const row = {...visit, patient_name: visit.patient_name || person.name};
     const root = el("section", null, "visit-run", {"aria-label": "訪問の実施"});
-    const current = () => root.isConnected && hc.view === view && actor === hc.actor;
+    const current = () => root.isConnected && hc.view === view && valid() && patientId === hc.patient &&
+      visit.visit_id === row.visit_id && visit.patient_id === row.patient_id;
     const close = () => leaveEditors(root, () => {
       root.remove(); voice.giveBack(); start.hidden = false; start.focus();
       if (row.version !== visit.version) return reload();
     }, {current: () => root.isConnected}).catch(fail);
     root.closeRun = close;
-    const row = {...visit, patient_name: visit.patient_name || person.name};
     const place = row.manual_destination ? "訪問先は個別に確認" :
       row.current_residency?.label || [row.address || person.address, row.residence || person.residence].filter(Boolean).join(" ");
     const details = el("details", null, "hc-details", el("summary", "訪問先・連絡先・注意事項"));
     for (const text of [place, person.phone || row.phone, row.caution_note || person.caution_note])
       if (text) details.append(el("p", text));
+    const headingText = `${visitWhen(row)} ・ ${kindLabel(row.kind)} ・ `;
+    const state = el("div", headingText + "予定");
     const head = el("header", null, "visit-run-head",
       el("strong", [row.patient_name, person.birth_date || row.birth_date, `患者ID ${row.patient_id}`].filter(Boolean).join(" ・ ")),
-      el("div", `${visitWhen(row)} ・ ${kindLabel(row.kind)} ・ 予定`),
+      state,
       el("button", "閉じる", "text-button", {type: "button", onclick: close}));
     if (details.children.length > 1) head.append(details);
     const body = el("div", null, "visit-run-body");
@@ -38,17 +41,43 @@ function visitRunButton(visit, reload, patient = null) {
     body.append(voice.node);
     start.hidden = true;
     host.prepend(root);
-    const stages = ["準備", "現地", "後工程"].map((label, i) => {
-      const heading = el("h3", `${i+1} / 3　${label}`, "", {tabIndex: -1});
+    const modules = hc.meta.modules.map(m => hc.modules[m.name]?.visitRun).filter(Boolean);
+    const status = el("div", "訪問を読み込んでいます…", "record-result", {role: "status"});
+    foot.append(status);
+    let expired = false;
+    const stop = text => {
+      expired = true;
+      for (const part of body.querySelectorAll(".visit-run-stage")) part.inert = true;
+      foot.replaceChildren(status);
+      status.textContent = text + " 訪問予定を読み直して開き直してください。";
+    };
+    root.classList.add("actor-restricted");
+    root.refreshActor = () => {if (!current()) stop("操作者か表示範囲が変わりました。");};
+    const active = () => !expired && current();
+    let flow;
+    try {
+      for (const module of modules) {
+        if (module.open) flow = await module.open(row, active, stop);
+        if (!active()) return;
+        if (flow) break;
+      }
+    } catch {
+      if (active()) stop("訪問の進みを確認できませんでした。");
+      return;
+    }
+    const steps = flow?.steps || [["prepare", "準備"], ["onsite", "現地"], ["followup", "後工程"]];
+    const stages = steps.map(([slot, label], i) => {
+      const heading = el("h3", `${i+1} / ${steps.length}　${label}`, "", {tabIndex: -1});
       const section = el("div", null, "visit-run-stage", heading);
       body.append(section);
-      return {section, heading, label};
+      return {section, heading, label, slot};
     });
-    const modules = hc.meta.modules.map(m => hc.modules[m.name]?.visitRun).filter(Boolean);
+    const go = slot => show(stages.findIndex(stage => stage.slot === slot));
     const handovers = hc.meta.visit_purposes ? el("div") : null;
-    const status = el("div", null, "record-result", {role: "status"});
+
     const show = index => {
-      const {section, heading} = stages[index];
+      if (!active() || flow?.saving() || body.querySelector('form[aria-busy="true"]')) return;
+      const {section, heading, slot} = stages[index];
       stages.forEach(stage => {stage.section.hidden = stage.section !== section;});
       if (!section.dataset.ready) {
         section.dataset.ready = "true";
@@ -58,55 +87,92 @@ function visitRunButton(visit, reload, patient = null) {
             if (text) section.append(el("p", text));
           const allergy = allergyNotice(row.allergies || person.allergies, "visit-caution", "visit-line");
           if (allergy) section.append(allergy);
+          const project = person.project_id || ledgerPatients().find(item => item.patient_id === row.patient_id)?.project_id;
+          if (project && scopeAllowsProject(project)) {
+            const brief = el("div", null, "sheet-brief");
+            const posts = el("details", null, "hc-details", el("summary", "対応・確認が要る投稿"), brief);
+            posts.ontoggle = async () => {
+              if (!posts.open || !active() || brief.children.length) return;
+              brief.append(el("p", "投稿を読み込んでいます…", "hc-quiet", {role: "status"}));
+              const result = await readSheetBrief(row.patient_id, project);
+              if (!active()) return;
+              if (result?.patient_id !== row.patient_id || result.mcs?.project_id !== project ||
+                  !Array.isArray(result.data?.sections)) {
+                brief.replaceChildren(el("p", "投稿を確認できませんでした。", "state-note")); return;
+              }
+              const sections = result.data.sections.filter(item => ["replies", "signals"].includes(item.key));
+              const link = result.mcs;
+              if (link.kind === "facility_group") brief.before(el("p", "施設で共有する部屋です。ほかの入居者の投稿も含まれます。", "state-note"));
+              await sheetBrief(brief, link, active, row.patient_id, {project, result: {...result, data: {...result.data, sections}}});
+            };
+            section.append(posts);
+          }
         }
-        if (index === 1 && hc.meta.visit_purposes)
-          section.append(el("h4", "今日確かめること"), visitRunCarryovers(row, current));
-        const slot = ["prepare", "onsite", "followup"][index];
+        if (slot === "onsite" && hc.meta.visit_purposes)
+          section.append(el("h4", "今日確かめること"), visitRunCarryovers(row, active));
+        const part = flow?.stage(slot, go);
+        if (part) section.append(part);
         for (const module of modules) {
-          const part = module[slot]?.(row, current, reload);
+          const part = module[slot]?.(row, active, reload);
           if (part) section.append(part);
         }
-        if (index === 2) {
+        if (slot === "followup") {
           const tasks = visitWork()?.control(row, () => leaveEditors(root, reload), saved => {
-            if (!current() || saved.visit_id !== row.visit_id || !(saved.version > row.version)) return;
+            if (!active() || saved.visit_id !== row.visit_id || !(saved.version > row.version)) return;
             // A verified task-only write advances the visit version without changing its clinical fields.
             row.version = saved.version;
             row.visit_tasks = saved.visit_tasks;
-            const onsite = stages[1];
+            const onsite = stages.find(stage => stage.slot === "onsite");
             if (!hasEditors(onsite.section)) {
               onsite.section.replaceChildren(onsite.heading);
               delete onsite.section.dataset.ready;
-              if (!onsite.section.hidden) show(1);
+              if (!onsite.section.hidden) go("onsite");
             }
           });
           if (tasks) section.append(tasks);
-          section.append(visitRunCompletion(row, root, reload));
+          const finished = ({record, run}) => {
+            row.version = record.version;
+            for (const other of stages) if (other.section !== section) other.section.remove();
+            section.hidden = false;
+            state.textContent = headingText + "実施済み";
+            section.replaceChildren(heading, flow.completed(run));
+            status.textContent = "訪問を実施として記録しました。";
+            foot.replaceChildren(status);
+            heading.focus();
+          };
+          section.append(visitRunCompletion(row, root, reload, flow, active, finished));
         }
       }
       // Returning from the site may have closed a handover.
-      if (!index && handovers) handovers.replaceChildren(visitRunCarryovers(row, current, true));
+      if (!index && handovers) handovers.replaceChildren(visitRunCarryovers(row, active, true));
       section.revealField = () => show(index);
       foot.replaceChildren(status);
       status.textContent = "";
+      flow?.shown(slot, section);
       if (index) foot.append(el("button", "戻る", "button", {type: "button", onclick: () => show(index-1)}));
-      if (index < 2) foot.append(el("button", stages[index+1].label + "へ", "button button-primary", {
+      if (index === 0 && flow?.depart()) {
+        foot.append(el("button", "記録せずに次へ", "text-button", {type: "button", onclick: () => show(1)}));
+      }
+      if (index < stages.length-1) foot.append(el("button", flow?.next(slot) || stages[index+1].label + "へ", "button button-primary", {
         type: "button", onclick: () => {
           if (hasEditors(section) || section.querySelector('[aria-busy="true"]')) {
             status.textContent = "保存できていません。入力した内容を先に保存してください。";
             return;
           }
+          if (!active()) return;
+          if (!index && flow?.depart()) return flow.departNow(() => show(index+1));
           show(index+1);
         }}));
       body.scrollTop = 0;
       heading.focus();
     };
-    show(0);
+    go(flow?.initial || "prepare");
     root.scrollIntoView({block: "nearest"});
   };
   return start;
 }
 
-function visitRunCompletion(row, root, reload) {
+function visitRunCompletion(row, root, reload, flow, active, finished) {
   const title = "実施として記録";
   const form = el("form", null, "hc-form", {noValidate: true});
   const actions = recordActions(title, () => leaveEditors(root, reload));
@@ -117,6 +183,7 @@ function visitRunCompletion(row, root, reload) {
   const times = visitActualGroup(VISIT_ACTUAL_SPEC.map(item => field(item, null, "run")));
   const submit = el("button", title, "button button-primary", {type: "submit"});
   actions.controls.append(staff, times, submit);
+  flow?.bindFinish(submit);
   form.append(issues.summary, actions.box);
   const allowed = () => canChangeDoneVisit(row.kind);
   const area = el("div", null, "", restrictToActor(form, allowed),
@@ -126,7 +193,12 @@ function visitRunCompletion(row, root, reload) {
   });
   form.onsubmit = event => {
     event.preventDefault();
-    if (!allowed() || actions.controls.disabled) return;
+    if (!active() || !allowed() || actions.controls.disabled) return;
+    if (flow?.incomplete()) {
+      actions.message.textContent = "足りない記録を確かめてください。";
+      flow.focusMissing();
+      return;
+    }
     const actual = visitActualRead(form), staffId = Number(input("staff_id").value);
     const needed = hc.meta.done_requires?.[row.kind];
     const person = hc.staff.find(item => item.staff_id === staffId);
@@ -136,7 +208,7 @@ function visitRunCompletion(row, root, reload) {
     for (const key of visitActualProblems(actual, form))
       problems.push({input: input(key), text: visitActualIssue(key, actual, input(key))});
     if (issues.show(problems)) return;
-    if (editingControls(root).some(editor => editor !== form)) {
+    if (root.querySelector('[aria-busy="true"]') || editingControls(root).some(editor => editor !== form)) {
       actions.message.textContent = "ほかの入力を先に保存してください。"; return;
     }
     const values = {status: "done", staff_id: staffId, ...actual};
@@ -144,19 +216,22 @@ function visitRunCompletion(row, root, reload) {
     const version = row.version;
     return actions.submit(async () => {
       const notice = await visitWork()?.review(row.patient_id, {...row, ...values}, row.visit_tasks);
-      return {op: "visit.update", body: {id: row.visit_id, expected_version: version, values},
+      const finish = flow?.finish(values);
+      const clearDraft = reset.captureSubmitted();
+      return {op: finish?.op || "visit.update", body: finish?.body || {id: row.visit_id, expected_version: version, values},
         review: {title: "訪問を実施として記録しますか？", accept: title, controls: notice ? [notice] : [],
           fields: [["患者", `${row.patient_name || ""}（患者ID ${row.patient_id}）`], ["訪問", visitWhen(row)],
             ["種類", kindLabel(row.kind)], ["実施した職員", staffLabel(staffId)], ["実際の時刻", visitActualText(actual) || "未入力"]],
           description: changedRound ? "担当が変わるため、施設の巡回から外れます。" : "訪問記録の下書きは確定しません。"},
         failure: error => {
-          if (error.code === "invalid_fields") issues.show(recordProblems(form, [staffSpec, ...VISIT_ACTUAL_SPEC], error));
+          if (error.code === "invalid_fields" && !flow?.missing(error.fields)) issues.show(recordProblems(form, [staffSpec, ...VISIT_ACTUAL_SPEC], error));
           return `保存できていません。${error.message}`;
         },
-        verify: ({record}) => record?.visit_id === row.visit_id && record.patient_id === row.patient_id &&
+        verify: ({record, run}) => (!finish || finish.verify(run, record)) && record?.visit_id === row.visit_id && record.patient_id === row.patient_id &&
           record.version > version && Object.keys(values).every(key => record[key] === values[key]),
-        clearDraft: reset.captureSubmitted(), saved: "訪問を実施として記録しました。"};
-    });
+        onResult: finish ? data => {clearDraft(); finished(data);} : null,
+        clearDraft, saved: "訪問を実施として記録しました。"};
+    }, {guard: () => active() && allowed() && version === row.version && !flow?.incomplete()});
   };
   return area;
 }

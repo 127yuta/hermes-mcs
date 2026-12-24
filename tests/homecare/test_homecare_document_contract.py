@@ -111,7 +111,9 @@ def test_a_label_or_group_must_be_one_short_line_of_text():
     assert Contract([care_plan(fields=(Field("x", "text", label="合成の名前", group="合成の見出し"),))])
 
 
-def test_the_paper_layout_is_one_of_three_and_only_a_manual_item_stays_off_paper():
+def test_the_paper_layout_is_one_of_three_and_only_explicit_manual_or_candidate_items_stay_off_paper():
+    assert Contract([care_plan(fields=(Field("x", "multiline", generation="llm_candidate", checks=("core.excerpt",),
+                                            paper="none"),))])
     for bad in ({"paper": ""}, {"paper": "side"}, {"paper": None}, {"paper": "none"}, {"paper": "none", "generation": "rule"}):
         reject(lambda: Contract([care_plan(fields=(Field("x", "text", **bad),))]), "invalid_field")
     assert Contract([care_plan(fields=(Field("x", "text", paper="lead"), Field("y", "text", paper="none",

@@ -1,6 +1,5 @@
 """ケアマネジャーへの報告で確定記録の原文から短い候補を選ぶ。"""
 import homecare_document_checks as checks
-from homecare_document_pipeline import CandidateUnavailable
 from homecare_inference_contract import Purpose
 from homecare_store import Conflict
 import pharmacy_cloud_sources
@@ -9,6 +8,7 @@ from pharmacy_memo_draft import sentences
 
 CODE = "pharmacy.report_shorten"
 FIELDS = ("guidance", "consultation", "points")
+EXCERPTS = {key: key + "_excerpt" for key in FIELDS}
 
 
 def subject(db, ids):
@@ -69,13 +69,28 @@ def accept(data, answer):
 
 def candidates(materials, items, *, ask):
     """Document worker callback. Only pass the three pinned values to the inference entry point."""
-    data = {key: (materials["record"][key] or "") if key in items else "" for key in FIELDS}
-    state, result = ask(CODE, data)
-    if state == "invalid":
-        raise ValueError("invalid")
-    if state != "done":
-        raise CandidateUnavailable()
-    return result
+    if not set(EXCERPTS.values()).issubset(items):
+        return {}
+    result = ask({key: materials["record"][key] or "" for key in FIELDS})
+    return {EXCERPTS[key]: value for key, value in result["candidates"].items()}
+
+
+def selections(reading, source, record):
+    """Revalidate even a manually saved selection against the current confirmed record."""
+    chosen = {}
+    for key, item in EXCERPTS.items():
+        if item not in reading.items:
+            continue
+        text = record[key] or ""
+        reading.pin(source, record["record_id"], items=(item,), text=text)
+        value = reading.choice(item)
+        if not value or len(value) >= len(text):
+            continue
+        parts = iter(_parts(text))
+        if (all(line in parts for line in value.split("\n"))
+                and checks.screen(checks.CORE_CHECKS, ("core.excerpt",), value, (text,)) is None):
+            chosen[key] = value
+    return chosen
 
 
 PURPOSE = ReportPurpose(

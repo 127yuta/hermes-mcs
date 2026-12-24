@@ -10,6 +10,7 @@ _JST = datetime.timezone(datetime.timedelta(hours=9))
 
 # 画面の語と項目の対応（#583 の語に合わせる）。知らない列は列名のまま出す（設計5）。
 FIELD_LABELS = {
+    "episode_id": "訪問エピソード", "due_on": "配達予定日",
     "receipt_id": "受取番号", "received_at": "受付日時", "received_by": "受領者", "channel": "経路",
     "residual_instruction": "残薬確認時の指示", "reception_source": "受付日時の転記元", "next_source_id": "次の転記元",
     "institution": "医療機関", "prescriber": "処方医", "issued_on": "交付日", "file_id": "添付",
@@ -69,6 +70,7 @@ KIND_LABELS = {
     "pharmacy.inquiry.answer": "提案・照会の回答記録", "pharmacy.inquiry.resolve": "提案・照会の結果確定",
     "pharmacy.inquiry.withdraw": "提案・照会の取消し",
     "pharmacy.dispensing.create": "調剤指図の作成",
+    "pharmacy.dispensing.schedule": "調剤指図の関連訪問・配達予定の変更",
     "pharmacy.dispensing.start": "調剤工程の開始",
     "pharmacy.dispensing.done": "調剤工程の完了",
     "pharmacy.dispensing.not_applicable": "一包化の対象外",
@@ -81,7 +83,7 @@ KIND_LABELS = {
     "pharmacy.visit-tasks.save": "訪問時の用件・集金状況の変更",
     "audio_consent.record": "録音の同意の記録",
     "audio.start": "録音の開始", "audio.stop": "録音の終了", "audio.refuse": "この訪問の録音を断る記録",
-    "audio.transcribe": "録音を文字にし直す依頼",
+    "audio.transcribe": "録音を文字にし直す依頼", "audio.listen": "訪問の会話の音を聞いた記録",
     "audio.delete": "録音の削除の受付", "audio.purged": "録音の音声の削除",
     "transcription.state": "訪問会話の文字起こし",
     "pharmacy.chart-copy.mark": "薬歴へ写した印の記録", "pharmacy.chart-copy.reverse": "薬歴へ写した印の打ち消し",

@@ -24,7 +24,7 @@ def ready(db, *, root=HOME):
 
 
 def retryable(db, audio_id, *, root=HOME):
-    """失敗した録音を、いま待ち行列へ戻せるか（設定・同意・音声が残っていること・承認済みの模型）。"""
+    """未受付または失敗した録音を、いま受け付けられるか（設定・同意・音声が残っていること・承認済みの模型）。"""
     return _eligible(db, audio_id, root) is not None
 
 

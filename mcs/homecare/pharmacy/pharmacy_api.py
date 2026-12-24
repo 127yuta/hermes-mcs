@@ -1,6 +1,7 @@
 """The pharmacy module's routes under api/hc/pharmacy/, reached through the core's dispatcher."""
 from __future__ import annotations
 
+import homecare_scope
 import homecare_locations
 import homecare_registry
 import homecare_write_requests
@@ -36,6 +37,7 @@ import pharmacy_count_exceptions as count_exceptions
 import pharmacy_cooperation as cooperation
 import pharmacy_cooperation_templates as templates
 import pharmacy_episodes as episodes
+import pharmacy_visit_run as visit_run
 
 # Route handlers' dependencies, hoisted to module level; pharmacy_module stays function-local (circular).
 import homecare_external_visits as external
@@ -130,7 +132,7 @@ def search_providers(search):
     return pharmacy_search.providers(search)
 
 
-def read(db, route, params, *, registry=None, mcs_patients=None, allowed=None):
+def read(db, route, params, *, registry=None, mcs_patients=None, allowed=None, actor_context=None):
     """GET api/hc/pharmacy/<route>; one registry entry per route (#933).
 
     ``allowed`` is the launch's set of visible MCS rooms (None for the whole office), as in the core's reads."""
@@ -138,7 +140,8 @@ def read(db, route, params, *, registry=None, mcs_patients=None, allowed=None):
     if spec is not None:
         if spec["subject"] != "self":
             homecare_links.require_params_in_scope(db, allowed, params)
-        ctx = homecare_registry.context(registry=registry, mcs_patients=mcs_patients, allowed=allowed)
+        ctx = homecare_registry.context(registry=registry, mcs_patients=mcs_patients, allowed=allowed,
+                                        actor_context=actor_context)
         return spec["handler"](db, params, ctx)
     raise ValueError("bad_request")
 
@@ -253,7 +256,10 @@ def _read_conversation_marks(db, params, ctx):
     visit = _pharmacy_visit(db, params, ctx)
     if _id(params.get("patient")) != visit["patient_id"]:
         raise ValueError("not_found")
-    return pharmacy_conversation.conversation_marks(db, visit, _id(params.get("audio")), _id(params.get("version")))
+    if "memo" in params:
+        return pharmacy_memo_draft.memo_marks(db, visit, _id(params["memo"]))
+    return pharmacy_conversation.conversation_marks(db, visit, _id(params.get("audio")), _id(params.get("version")),
+                                                    actor_context=ctx.actor_context)
 
 
 def _read_visit_records(db, params, ctx):
@@ -753,6 +759,13 @@ def _read_work_items(db, params, ctx):
             raise ValueError("bad_request")
         filters["visit_date"] = params["on"]
     inside = homecare_links.in_scope_patient_ids(db, ctx.allowed)
+    assignee = params.get("assignee")
+    if "through" in params:
+        if not calendar_date(params["through"]):
+            raise ValueError("bad_request")
+        filters["through"] = params["through"]
+        inside = homecare_links.compose_scope(inside, homecare_scope.visit_filter(
+            db, params.get("scope", "all"), actor=_optional_id(params.get("actor"))))
 
     def fetch(limit, offset):
         return episodes.work_items(
@@ -760,8 +773,10 @@ def _read_work_items(db, params, ctx):
             patient_ids=inside, **filters,
             episode_id=_optional_id(params.get("episode")),
             status=params.get("status") or None,
-            assignee=_optional_id(params.get("assignee")), before=before, limit=limit, offset=offset)
+            assignee="none" if assignee == "none" and "through" in params else _optional_id(assignee), before=before, limit=limit, offset=offset)
     result = page(fetch, params, size=episodes.PAGE_SIZE)
+    if "through" in params:
+        result["history_revision"] = homecare_scope.ledger_version(db)
     if "offset" not in params:
         result["next_before"] = result["items"][-1]["work_item_id"] if result["more"] else None
     return result
@@ -770,6 +785,10 @@ def _read_work_items(db, params, ctx):
 def _read_drug_timeline(db, params, ctx):
     return {"timeline": drug_timeline.timeline(db, _id(params.get("patient")), start=params.get("from"),
                                                end=params.get("to"))}
+
+
+def _read_drug_timeline_inquiries(db, params, ctx):
+    return drug_timeline.near_inquiries(db, _id(params.get("patient")), params.get("day"))
 
 
 READS = {
@@ -782,6 +801,7 @@ READS = {
     "visit-counts": homecare_registry.read(_read_visit_counts, subject="patient"),
     "coverages": homecare_registry.read(_read_coverages, subject="patient"),
     "coverage-on": homecare_registry.read(_read_coverage_on, subject="patient"),
+    "visit-run": homecare_registry.read(visit_run.read, subject="patient"),
     "visit-marks": homecare_registry.read(pharmacy_visit_marks.read, subject="patient"),
     "report-status": homecare_registry.read(pharmacy_report_status.read, subject="office"),
     "visits-missing-marks": homecare_registry.read(pharmacy_visit_marks.missing, subject="patient"),
@@ -846,6 +866,7 @@ READS = {
     "prescriptions": homecare_registry.read(_read_prescriptions, subject="patient"),
     "prescription-copy": homecare_registry.read(_read_prescription_copy, subject="patient"),
     "drug-timeline": homecare_registry.read(_read_drug_timeline, subject="patient"),
+    "drug-timeline.inquiries": homecare_registry.read(_read_drug_timeline_inquiries, subject="patient"),
     "episodes": homecare_registry.read(_read_episodes, subject="patient"),
     "work-items": homecare_registry.read(_read_work_items, subject="office"),
 }
@@ -870,7 +891,10 @@ def write(db, op, body, *, actor, registry=None, staff_id=None, allowed=None):
         # it, so an unlink committed between the check and the write cannot let the write reach that patient.
         with transaction(db):
             _require_write_scope(db, op, body, ctx.allowed)
-            return spec["handler"](db, body, op, ctx)
+            result = spec["handler"](db, body, op, ctx)
+        if op == "prescription.create":
+            _consume_read(db, body)  # 取引の中では捨てられないので、外側の取引が確定した後で捨てる
+        return result
     raise ValueError("bad_request")
 
 
@@ -905,6 +929,8 @@ _WRITE_ROW_REFS = {
     "dispensing.create": (("prescription", "pharmacy_prescriptions", "prescription_id", False),
                           ("episode_id", "pharmacy_visit_episodes", "episode_id", False)),
     "dispensing.step": (("id", "pharmacy_dispensing_orders", "order_id", False),),
+    "dispensing.schedule": (("id", "pharmacy_dispensing_orders", "order_id", False),
+                            ("episode_id", "pharmacy_visit_episodes", "episode_id", False)),
     "dispensing.cancel": (("id", "pharmacy_dispensing_orders", "order_id", False),),
     "dispensing.issue": (("id", "pharmacy_dispensing_orders", "order_id", False),),
     "external-visit.accompany": (("id", "external_visits", "external_id", False),),
@@ -948,6 +974,8 @@ _WRITE_ROW_REFS = {
                             ("visit_id", "visits", "visit_id", False),
                             ("inquiry_id", "pharmacy_inquiries", "inquiry_id", False)),
     "change-cause.remove": (("id", "pharmacy_change_causes", "cause_id", False),),
+    **{f"visit-run.{action}": (("visit", "visits", "visit_id", False),)
+       for action in ("progress", "save", "block", "finish")},
     "episode.create": (("visit_id", "visits", "visit_id", True),),
     "episode.update": (("id", "pharmacy_visit_episodes", "episode_id", False),),
     "episode.transition": (("episode_id", "pharmacy_visit_episodes", "episode_id", False),),
@@ -1630,6 +1658,7 @@ DOCUMENT_REVIEWS = {visit_report.KIND: pharmacy_report_review.inputs}
 WRITES = {
     "dispensing.create": homecare_registry.write(dispensing.write, level="nonclinical_write"),
     "dispensing.step": homecare_registry.write(dispensing.write, level="nonclinical_write"),
+    "dispensing.schedule": homecare_registry.write(dispensing.write, level="nonclinical_write"),
     "dispensing.cancel": homecare_registry.write(dispensing.write, level="nonclinical_write"),
     "dispensing.issue": homecare_registry.write(dispensing.write, level="nonclinical_write"),
     "external-visit.accompany": homecare_registry.write(_write_external_visit_accompany, level="nonclinical_write"),
@@ -1724,6 +1753,10 @@ WRITES = {
     "usage-preset.preview": homecare_registry.write(_usage_preset_preview, actor="none", transactional=False,
                                                    idempotent=True, level="nonclinical_write"),
     "usage-preset.import": homecare_registry.write(_write_usage_preset_import, level="nonclinical_write"),
+    "visit-run.progress": homecare_registry.write(visit_run.write, level="nonclinical_write"),
+    "visit-run.save": homecare_registry.write(visit_run.write, level="nonclinical_write"),
+    "visit-run.block": homecare_registry.write(visit_run.write, level="nonclinical_write"),
+    "visit-run.finish": homecare_registry.write(visit_run.write, level="clinical_confirm"),
     "episode.create": homecare_registry.write(_write_episode_create, level="nonclinical_write"),
     "episode.update": homecare_registry.write(_write_episode_update, level="nonclinical_write"),
     # Finishing the visit, and completing an audit, a drug history or a report, ask for clinical_confirm themselves.

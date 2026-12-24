@@ -55,7 +55,9 @@ def test_ready_and_revoke(queued):
     assert json.loads(material["turns"])[0]["text"] == SEGMENT["text"]
     ref = dict(turn=0, start=0, end=len(SEGMENT["text"]), quote=SEGMENT["text"])
     draft = conversation.accept(material, {"fields": [{"field": "leftover", "text": "合成薬AAが2錠", "refs": [ref]}]})
-    assert draft["fields"][0]["refs"] == [dict(ref, audio_id=key, version=version, segment=0)]
+    created = db.execute("SELECT created_at FROM visit_audio WHERE audio_id=?", (key,)).fetchone()[0]
+    assert draft["fields"][0]["refs"] == [dict(ref, audio_id=key, version=version, segment=0,
+                                               created_at=created, start_sample=SEGMENT["start_sample"])]
     revoke(db, actor, patient)
     assert jobs.segments(db, visit, key, version) == [SEGMENT]
     with pytest.raises(ValueError):
@@ -224,11 +226,12 @@ def test_partial_visit_separates_gap_from_transcription_state(queued, other_stat
     value = conversation.accept(part, {"fields": [{"field": "leftover", "text": "合成薬AAが2錠", "refs": [ref]}]})
     merged = conversation.PURPOSE.merge([value])
     assert merged["incomplete"] and merged["fields"][0]["refs"][0]["audio_id"] == key
+    times = dict(db.execute("SELECT audio_id,created_at FROM visit_audio"))
     assert merged["issues"] == [
-        dict(audio_id=key, state="gap", start_sample=16000, end_sample=None),
-        dict(audio_id=other, state=other_state, start_sample=0, end_sample=16000)]
+        dict(audio_id=key, created_at=times[key], state="gap", start_sample=16000, end_sample=None),
+        dict(audio_id=other, created_at=times[other], state=other_state, start_sample=0, end_sample=16000)]
 
-def test_conversation_binds_current_prescription_and_previous_record(queued):
+def test_conversation_binds_current_prescription_and_previous_record(queued, monkeypatch):
     from rx_testkit import historical
     import pharmacy_records_reports as reports
     import homecare_store
@@ -255,11 +258,20 @@ def test_conversation_binds_current_prescription_and_previous_record(queued):
     assert revision != bound and final["background"] == "残薬を確かめる"
     version = json.loads(final["turns"])[0]["version"]
     params = dict(patient=str(patient), visit=str(visit), audio=str(key), version=str(version))
-    def read(**changes):
-        return homecare_api.read(db, "pharmacy/conversation-marks", params | changes, registry=REGISTRY, allowed={11})
+    session = {"auth_method": "session", "staff_id": actor}
+
+    def read(context=session, **changes):
+        return homecare_api.read(db, "pharmacy/conversation-marks", params | changes, registry=REGISTRY, allowed={11},
+                                 actor_context=context)
+
+    with pytest.raises(ValueError, match="auth_required"):
+        read({"staff_id": actor})
 
     marks = read()["marks"]["0"]
     assert [(m["kind"], m["match"]) for m in marks] == [("drug", True), ("number", False)]
     for wrong in ({"version": str(version + 1)}, {"patient": str(patient + 1)}, {"audio": str(key + 1)}):
         with pytest.raises(ValueError):
             read(**wrong)
+    monkeypatch.setattr(conversation.audio, "restored", lambda db: True)
+    with pytest.raises(ValueError, match="not_found"):
+        conversation.collect(db, {"id": visit})

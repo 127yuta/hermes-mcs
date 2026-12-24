@@ -35,19 +35,21 @@ def test_only_exact_sentences_and_originals_survive_held_or_dropped():
                 "consultation": "合成。合成。", "points": "次回に確認。別紙あり。"}
     materials = {"record": {**original, "interactions": "対象外"}}
 
-    def ask(code, data):
-        assert code == short.CODE and data == original
-        return "done", short.accept(data, {"guidance": [1], "consultation": [1], "points": ["次回に変更。"]})
+    result = short.accept(original, {"guidance": [1], "consultation": [1], "points": ["次回に変更。"]})
 
-    result = short.candidates(materials, materials["record"], ask=ask)
+    def ask(data):
+        assert data == original
+        return result
+
+    assert short.candidates(materials, short.EXCERPTS.values(), ask=ask) == {
+        "guidance_excerpt": "12月3日に合成薬A錠5mgを中止していない。"}
+    assert short.candidates(materials, original, ask=lambda _: pytest.fail("医師あて")) == {}
     assert result["candidates"] == {"guidance": "12月3日に合成薬A錠5mgを中止していない。"}
     assert result["held"]["consultation"]["reason"] == "ambiguous_source"
     assert result["dropped"] == {"points": "invalid_selection"}
     assert materials["record"] == {**original, "interactions": "対象外"}
     for bad in ([True], [0], [3], [2, 1], [1, 1], "1"):
         assert not short.accept(original, dict(guidance=bad, consultation=[], points=[]))["candidates"]
-    with pytest.raises(short.CandidateUnavailable):
-        short.candidates(materials, original, ask=lambda *args: ("busy", None))
 
 
 def test_synthetic_selection_and_default():

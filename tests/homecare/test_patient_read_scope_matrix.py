@@ -66,9 +66,9 @@ BY_RECORD = {
 }
 # These need the MCS snapshot, which the ledger fixture does not have; their room check has its own tests.
 NEEDS_SNAPSHOT = {"sheet-brief", "sheet-timeline", "sheet-post"}
-# The sound of a statement is given only to a signed-in staff member; its scope has its own tests
-# (test_visit_transcript.py) and the probes of test_scope_guard_remaining.py.
-NEEDS_SIGN_IN = {"audio-clip"}
+# The text and the sound of a visit's conversation are given only to a signed-in staff member; their scope has its own
+# tests (test_visit_transcript.py) and the probes of test_scope_guard_remaining.py.
+NEEDS_SIGN_IN = {"transcript", "transcript-segments", "audio-clip"}
 
 
 def _seed_transcript(db, actor, patient_id, visit, text):
@@ -202,6 +202,8 @@ def _named(route, ids):
         return {"patient": str(ids["patient"]), "prescription": str(ids["rx"])}
     if route == "pharmacy/conversation-marks":
         return {k: str(ids[k]) for k in ("patient", "visit", "audio")} | {"version": "1"}
+    if route == "pharmacy/visit-run":
+        return {"patient": str(ids["patient"]), "visit": str(ids["visit"])}
     if route == "pharmacy/visit-marks":
         return {"patient": str(ids["patient"]), "visits": str(ids["visit"])}
     if route == "inference-run":
@@ -220,7 +222,9 @@ def _ask(db, route, params, allowed):
     rooms = [{"project_id": 11, "patient_name": "範囲内 花子", "project_type": "patient"},
              {"project_id": 12, "patient_name": MARK + " 花子", "project_type": "patient"}]
     try:
-        answer = homecare_api.read(db, route, params, registry=REGISTRY, allowed=allowed, mcs_patients=lambda: rooms)
+        context = {"staff_id": 1, "auth_method": "session"} if route == "pharmacy/conversation-marks" else None
+        answer = homecare_api.read(db, route, params, registry=REGISTRY, allowed=allowed, mcs_patients=lambda: rooms,
+                                   actor_context=context)
     except ValueError:
         return None
     if route == "pharmacy/inquiries.timeline" and any(r["kind"] == "proposal" for r in answer["items"]):

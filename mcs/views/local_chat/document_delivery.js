@@ -45,7 +45,8 @@ function documentPrint(record, {load, read = params => api("hc/document-version"
 }
 
 // Several confirmed documents of one patient on one paper run: one output record each, all or none.
-function documentBundlePrint(rows, {load, read = api}) {
+// `closed` runs once the paper is closed and the focus is back on the button, so a stage beside it can follow.
+function documentBundlePrint(rows, {load, read = api, closed = null}) {
   const action = recordActions("文書のまとめての出力", load);
   const print = el("button", `確定した${rows.length}件をまとめて印刷`, "button", {type: "button"});
   print.onclick = () => action.submit(async () => {
@@ -64,7 +65,8 @@ function documentBundlePrint(rows, {load, read = api}) {
         verify: ({records}) => Array.isArray(records) && records.length === versions.length &&
           records.every((printed, index) => documentPrinted(versions[index], printed)),
         onResult: ({records}) => {
-          showPrintPreview(`文書 ${records.length}件`, print, ...records.map(printed => documentPaper(printed)));
+          const sheet = showPrintPreview(`文書 ${records.length}件`, print, ...records.map(printed => documentPaper(printed)));
+          if (closed) sheet?.addEventListener?.("close", closed);
         }};
     });
   }, {guard: patientWriteGuard(rows[0].patient_id)});
@@ -118,7 +120,9 @@ function documentProvisions(record, {read = api} = {}) {
 }
 function documentProvisionRow(row, data, owner, refresh, patientId) {
   const method = data.methods[row.method] || row.method;
-  const label = `${longDay(row.provided_on)} ・ ${method} ・ 確定 第${row.confirmed_version}版`;
+  // The recipient is the one in the heading of the version handed over, as it was confirmed.
+  const recipient = row.recipient ? `宛先　${documentRecipientText(row.recipient)}` : "";
+  const label = [longDay(row.provided_on), method, `確定 第${row.confirmed_version}版`, recipient].filter(Boolean).join(" ・ ");
   const item = el("li", null, "document-provision", {"data-provision-id": String(row.provision_id)},
     el("div", null, "", el("strong", label), ...(row.note ? [el("p", row.note, "hc-quiet")] : [])));
   if (row.reverses != null) item.append(chip("打ち消しの記録", "muted"));
@@ -167,10 +171,13 @@ function documentProvisionForm(record, version, data, {readVersion, refresh}) {
     return moved;
   };
   // After a save, and from 「画面を読み直す」 after a refusal: the confirmed version is read again and the controls come back.
+  // The focus moves to the list, where the record just made now stands; when another version became the target, it
+  // stays on the notice that says so, next to the form to check again.
   const action = recordActions("提供の記録", async () => {
-    retarget(await readVersion(), {tell: true});
+    const moved = retarget(await readVersion(), {tell: true});
     action.controls.disabled = false;
-    await refresh();
+    await refresh({focus: !moved});
+    if (moved) action.message.focus();
   });
   const method = el("select", null, "", {name: "method"});
   for (const [code, text] of [["", "方法を選ぶ"], ...Object.entries(data.methods)]) method.append(el("option", text, "", {value: code}));
@@ -217,8 +224,67 @@ function documentProvisionForm(record, version, data, {readVersion, refresh}) {
   return root;
 }
 
-// What a confirmed document offers below the editor: printing its latest confirmed version and the provisions.
+// The earlier confirmed versions (api/hc/document-versions), each opened on demand (document-version) to read its
+// paper. Reading only: nothing is recorded, and printing and provisions stay with the latest version.
+const DOCUMENT_EARLIER_NOTE = "前の版は見るだけです。印刷と提供の記録は、最新の確定版で行います。";
+function documentEarlierVersions(record, {read = api} = {}) {
+  const list = el("div", null, "document-earlier-items");
+  const box = el("section", null, "document-earlier", {"aria-label": "前の版"}, el("h5", "前の版"),
+    el("p", DOCUMENT_EARLIER_NOTE, "hc-quiet"), list);
+  const owner = {generation: 0}, reads = sectionRuntime(owner, "generation");
+  const valid = () => box.isConnected && hc.patient === record.patient_id;
+  async function refresh() {
+    const {current} = reads.begin(valid);
+    list.replaceChildren(el("p", "前の版を読み込んでいます…", "hc-quiet", {role: "status"}));
+    let versions;
+    try {
+      ({versions} = await read("hc/document-versions", {id: record.document_id}));
+      if (!current()) return;
+      if (!Array.isArray(versions) || versions.some(item => !Number.isSafeInteger(item?.confirmed_version))) {
+        throw new Error("前の版を照合できませんでした。");
+      }
+    } catch (error) {
+      if (current()) list.replaceChildren(readProblem("前の版を読み込めませんでした。", error, () => refresh()));
+      return;
+    }
+    const earlier = versions.filter(item => item.current !== true).sort((a, b) => b.confirmed_version - a.confirmed_version);
+    list.replaceChildren(...(earlier.length ? earlier.map(item => documentEarlierVersion(record, item, read)) :
+      [el("p", "前の版はありません。", "hc-quiet")]));
+  }
+  refresh();
+  return box;
+}
+function documentEarlierVersion(record, item, read) {
+  const number = item.confirmed_version;
+  const sheet = el("details", null, "document-earlier-version",
+    el("summary", `第${number}版（${fmt(item.confirmed_at, {year: "numeric", month: "long", day: "numeric"})} 確定）を見る`));
+  const body = el("div");
+  sheet.append(body);
+  let opened = false;
+  const show = async () => {
+    opened = true;
+    body.replaceChildren(el("p", "読み込んでいます…", "hc-quiet", {role: "status"}));
+    try {
+      const {record: version} = await read("hc/document-version", {id: record.document_id, confirmed_version: number});
+      if (!sheet.isConnected || hc.patient !== record.patient_id) return;
+      if (!documentVersionOf(record, version) || version.confirmed_version !== number) {
+        throw new Error("前の版を照合できませんでした。");
+      }
+      body.replaceChildren(documentPaper(version));
+    } catch (error) {
+      opened = false;
+      if (sheet.isConnected) body.replaceChildren(readProblem("この版を読み込めませんでした。", error, show));
+    }
+  };
+  // Read once, the first time it is opened.
+  sheet.addEventListener("toggle", () => sheet.open && !opened ? show() : undefined);
+  return sheet;
+}
+
+// What a confirmed document offers below the editor: printing its latest confirmed version, the provisions, and the
+// earlier versions to read once there is more than one.
 function documentDelivery(record, {load}) {
   return el("section", null, "document-delivery", {"aria-label": "出力と提供"}, el("h4", "出力と提供"),
-    documentPrint(record, {load}), documentProvisions(record));
+    documentPrint(record, {load}), documentProvisions(record),
+    ...(record.confirmed_version > 1 ? [documentEarlierVersions(record)] : []));
 }

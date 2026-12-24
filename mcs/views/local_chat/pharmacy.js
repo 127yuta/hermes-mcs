@@ -3,8 +3,10 @@
 // Uses the core's el, api, hcPost and hc from homecare.js; routes live under api/hc/pharmacy/.
 // Occupation-specific error wording lives here, not in the core screen.
 Object.assign(HC_ERRORS, {
-  read_unconfirmed: "お薬手帳の「確かめる所」をすべて確認してください。",
+  read_unconfirmed: "「確かめる所」をすべて確認してください。",
+  read_registered: "同じコードから登録した処方があります。処方の履歴を確かめてください。",
   read_rows: "読み取った薬と入力した行が合いません。外した行も確かめてください。",
+  read_remember_conflict: "同じ用法の文字に、剤ごとに違う用法を選んで覚えようとしています。覚える用法を1つにしてください。",
   scan_expired: "読み取りの期限が切れました。最初から撮り直してください。",
   already_provided: "提供の記録があります。提供日と方法を読み直してください。",
   already_confirmed: "すでに確定済みです。最新の記録を確認してください。",
@@ -413,6 +415,7 @@ function pharmacyPart(title, current, read, render) {
 hc.modules.pharmacy = {
   reportOutputs: pharmacyReportOutputs,
   visitRun: {
+    open: pharmacyVisitRun,
     prepare: (row, current) => previsitReview(row.patient_id, current).node,
     onsite: (row, current) => row.kind.startsWith("pharmacy.") ?
       el("div", null, "", pharmacyRunRecord(row, current), visitResiduals(row, current)) : null,

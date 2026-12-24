@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "下書きと文字起こしを使えない理由を事業所の設定に表示",
+  "summary": "設定の無効、評価の不足や期限切れ、モデルや指示文の変更を用途ごとに確認できます。管理者は対象の制限がないときに、訪問記録の欄の採否と修正の件数も確認できます。",
+  "upgrade": "既定は無効です。新しい指標での評価と所有者の承認が必要です。",
+  "details": ["合成評価で、候補なしの正解、保留、破棄、根拠の位置の違いを分けました。"],
+  "refs": ["mcs/homecare/eval/homecare_inference_bench.py", "mcs/views/local_chat/settings.js"]
+}

@@ -1,7 +1,7 @@
 "use strict";
 const vm = require("node:vm"), assert = require("node:assert/strict");
 const {Element, document, sandbox, content, button, tick, storageUses} = require("../runtime");
-const {direct} = require("../registry");
+const {collected} = require("../registry");
 
 const version = id => ({document_id: id, patient_id: 3, kind: "nursing.note", status: "confirmed",
   confirmed_version: 1, version: 4, digest: "合成の版", current: true, form: [{item: "memo", label: "所見"}],
@@ -13,7 +13,7 @@ const row = {kind: "required", row: "K2", found: "報告の記録が見つかり
 
 async function withChecks(test) {
   const hc = vm.runInContext("hc", sandbox);
-  const prior = {actor: hc.actor, patient: hc.patient, meta: hc.meta};
+  const prior = {actor: hc.actor, patient: hc.patient, scope: hc.scope, meta: hc.meta};
   const saved = {api: sandbox.api, hcPost: sandbox.hcPost, ResizeObserver: sandbox.ResizeObserver,
     showPrintPreview: sandbox.showPrintPreview, innerWidth: sandbox.innerWidth};
   const proto = Element.prototype, oldShow = proto.showModal, oldClose = proto.close;
@@ -22,7 +22,7 @@ async function withChecks(test) {
   document.body.append(host);
   const h = {host, posts: [], printed: [], read: () => check(), dialog: null};
   try {
-    Object.assign(hc, {actor: 1, patient: 3, meta: {drafters: {"nursing.note": "合成の記録書"}}});
+    Object.assign(hc, {actor: 1, patient: 3, scope: "all", meta: {drafters: {"nursing.note": "合成の記録書"}}});
     sandbox.innerWidth = 375;
     sandbox.ResizeObserver = class {observe() {} disconnect() {}};
     proto.showModal = function() {this.open = true; h.dialog = this;};
@@ -30,7 +30,10 @@ async function withChecks(test) {
     sandbox.api = async (path, params) => {
       if (path === "hc/document-version") return {record: version(params.id)};
       assert.equal(path, "hc/document-review");
-      assert.equal(params.confirmed_version, 1);
+      if (h.draft) {
+        assert.equal(params.expected_version, 4);
+        assert.ok(!Object.hasOwn(params, "confirmed_version"));
+      } else assert.equal(params.confirmed_version, 1);
       return h.read(params.id);
     };
     sandbox.hcPost = async (op, body) => {
@@ -52,6 +55,7 @@ async function withChecks(test) {
     assert.equal(storageUses.length, uses);
   } finally {
     if (h.dialog?.open) h.dialog.close();
+    h.dialog?.remove();
     host.remove();
     Object.assign(hc, prior);
     Object.assign(sandbox, saved);
@@ -131,5 +135,49 @@ async function checkBundleNamesExcludedDocuments() {
   });
 }
 
-module.exports = [direct(checkDocumentReviewAnswers), direct(checkDocumentReviewRetryAndConflict),
-  direct(checkBundleNamesExcludedDocuments)];
+async function checkDraftPosition() {
+  await withChecks(async h => {
+    h.draft = true;
+    const review = vm.runInContext("documentReview", sandbox);
+    const record = {...version(12), status: "correcting", values: {memo: "別の行\n💊朝10mgを服用"}};
+    delete record.current;
+    let reads = 0;
+    h.read = () => {reads++; return check({...amount, start: 6, end: 10});};
+    const panel = review.draft(record, () => true);
+    h.host.append(panel);
+    await tick();
+    assert.equal(reads, 1);
+    assert.equal(panel.querySelector("mark").textContent, "10mg");
+    assert.match(content(panel), /2行目　💊朝[\s\S]*10mg[\s\S]*を服用/);
+    assert.doesNotMatch(content(panel), /別の行/);
+    h.read = () => ({...check(), notices: ["合成の注記"]});
+    const blank = review.draft(record, () => true);
+    h.host.append(blank);
+    await tick();
+    assert.equal(blank.children.length, 0);
+    assert.equal(h.posts.length, 0);
+  });
+}
+
+async function checkScheduleBeforeIssue() {
+  await withChecks(async h => {
+    const review = vm.runInContext("documentReview", sandbox);
+    const row = {visit_id: 2, date: "2026-10-01", time_band: "午前", cancelled: false};
+    const shown = {recipient: {name: "合成の施設", active: true}, revision: "old", schedule: [row]};
+    const request = {body: {scope: "all", month: "2026-10", recipient_id: 1, recipient_type: "facility"}};
+    assert.equal(await review.schedule(shown, h.host, request, async () => shown), request);
+    assert.equal(h.host.children.length, 0);
+    const fresh = {...shown, revision: "new", schedule: [{...row, visit_id: 3}, {...row, date: "2026-10-02"}]};
+    const refused = await review.schedule(shown, h.host, request, async () => fresh);
+    assert.equal(refused.stale, true);
+    assert.match(content(h.host), /1行目.*10\/1[\s\S]*台帳.*10\/2/);
+    h.host.replaceChildren();
+    const partial = await review.schedule(shown, h.host, request, async () => ({...fresh, partial: true}));
+    assert.equal(partial.stale, true);
+    assert.equal(h.host.children.length, 0);
+    assert.equal(h.posts.length, 0);
+  });
+}
+
+module.exports = [checkDocumentReviewAnswers, checkDocumentReviewRetryAndConflict,
+  checkBundleNamesExcludedDocuments, checkDraftPosition, checkScheduleBeforeIssue].map(test => collected("719 " + test.name, test));

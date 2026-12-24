@@ -1,6 +1,6 @@
 """訪問の報告書（pharmacy.visit_report）の様式と作り手（#1416・#1107）。
 
-確定した訪問記録・その訪問の処方・保険の別から、医師あてとケアマネジャーあての報告書の値を規則だけで起こす。推論は使わない。
+確定した訪問記録・その訪問の処方・保険の別から、医師あてとケアマネジャーあての報告書の値を規則だけで起こす。ケアマネジャーあてでは選択済みの原文を反映する。
 保存・生成・確定・訂正・提供の記録は文書基盤（homecare_documents・homecare_document_pipeline・
 homecare_document_lifecycle）がそのまま行う。旧い様式の報告（pharmacy_reports）は読取りだけで扱う。
 規則の正本は docs/specs/pharmacy-visit-report.md。
@@ -16,6 +16,7 @@ import pharmacy_coverages as coverages
 import pharmacy_directions as directions
 import pharmacy_prescriptions as prescriptions
 import pharmacy_records_reports as records_reports
+import pharmacy_report_shorten as shorten
 import pharmacy_settings
 import pharmacy_sources as sources
 from homecare_document_context import ContextError, EvidenceReader, EvidenceSource, Observation
@@ -56,7 +57,8 @@ class ContentReader(EvidenceReader):
 
 
 def _visit_day(db, visit_id):
-    """訪問の日付・取り消したかどうか・訪問の種類・担当者。予定から実施済みへ変わっただけでは変わらない。
+    """訪問の日付・状態・訪問の種類・担当者。報告書は実施済みの訪問から作るので、状態が変わる（予定へ戻す・取り消す）と
+    下書きは作り直しになり、確定版は「元の記録が変わった」と出る。
 
     種類は報告書の対象かどうかに、担当者は見出しの薬剤師の名前に関わる。この読み手は訪問の変化を引き受ける
     （covers_visit）ので、集金の記録など書面に関わらない保存で訪問の版が進んでも、作り直しにならない。"""
@@ -64,8 +66,7 @@ def _visit_day(db, visit_id):
                      (visit_id,)).fetchone()
     if row is None:
         return None
-    return row["patient_id"], row["visit_date"], [row["visit_date"], row["status"] == "cancelled", row["kind"],
-                                                  row["staff_id"]]
+    return row["patient_id"], row["visit_date"], [row["visit_date"], row["status"], row["kind"], row["staff_id"]]
 
 
 # 書面に写す処方の行の列。服用期間（開始日・終了日）は書面に出さないので入れない。
@@ -149,7 +150,7 @@ FIELDS = (Field("title", "text", max_length=100),
           *(_record_field(item) for item in RECORD_ITEMS if item != "consultation"))
 # ケアマネジャーあても医師あてと同じ内容にする（所有者の決定 2026-12-24）。宛先で違うのは、後で足す先頭の連絡の欄だけ。
 PHYSICIAN_ITEMS = tuple(f.item for f in FIELDS)
-CAREMANAGER_ITEMS = PHYSICIAN_ITEMS
+CAREMANAGER_ITEMS = PHYSICIAN_ITEMS + tuple(shorten.EXCERPTS.values())
 LABELS = {"title": "題", "key_message": "一番伝えたいこと",
           "visit_date": "訪問日", "insurance": "保険の別", "consultation": "主訴・相談",
           "prescription_changes": "処方の変更", "prescription_list": "処方の内容", "prescription_excluded": "載せない処方",
@@ -159,6 +160,9 @@ LABELS = {"title": "題", "key_message": "一番伝えたいこと",
           **{k: records_reports.LABELS[k] for k in (*records_reports.CONTACT_FIELDS, *records_reports.RECORD_CHOICES)},
           "patient_specific": "患者個別の確認結果", "interactions": "重複・相互作用の確認", "points": "今後の留意点"}
 
+FIELDS += tuple(Field(item, "multiline", required=False, generation="llm_candidate", checks=("core.excerpt",),
+                      max_length=_LIMITS[key], paper="none") for key, item in shorten.EXCERPTS.items())
+LABELS.update({item: LABELS[key] + "（残す文）" for key, item in shorten.EXCERPTS.items()})
 SCHEMA = Schema(KIND, 1, "rule", tuple(replace(f, label=LABELS[f.item]) for f in FIELDS),
                 confirmation=Confirmation("pharmacy.pharmacist"), subjects=("encounter",),
                 audiences={"physician": PHYSICIAN_ITEMS, "caremanager": CAREMANAGER_ITEMS})
@@ -451,6 +455,7 @@ def collect(db, reading):
     if coverage is not None:
         reading.pin(COVERAGE, coverage["coverage_id"], items=_allowed(reading, ("title", "insurance")))
     return {"visit_date": visit["visit_date"],
+            "candidate_target": record["record_id"], "excerpts": shorten.selections(reading, VISIT_RECORD, record),
             "record": {item: record[item] for item in (*RECORD_ITEMS, "leftover_none")},
             "prescriptions": _prescriptions(db, reading, visit["visit_date"]),
             "purpose": _purpose(db, reading, visit["visit_id"]),
@@ -473,6 +478,7 @@ def compose(materials, items):
     for item in RECORD_ITEMS:
         options = records_reports.RECORD_CHOICES.get(item)
         values[item] = options[record[item]] if options else record[item] or ""
+    values.update(materials["excerpts"])
     if record["leftover_none"]:
         values["leftover"] = "　".join(filter(None, (NO_LEFTOVER, values["leftover"])))
     values.update(materials["prescriptions"])
@@ -503,7 +509,7 @@ def header(db, request):
 
 
 DRAFTER = Drafter(sources=(VISIT_DAY, VISIT_RECORD, COVERAGE, PRESCRIPTION, VISIT_PURPOSE, SELECTION), collect=collect,
-                  compose=compose, header=header)
+                  compose=compose, header=header, candidates=shorten.candidates, candidate_purpose=shorten.CODE)
 
 
 def report_rows(db, *, search=False):

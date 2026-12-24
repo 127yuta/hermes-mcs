@@ -347,6 +347,52 @@ def _assert_sample_shape(result):
     assert all(sample_rx <= set(rx) for rx in result["prescriptions"])
 
 
+# What the screen shows of a line and of a prescription; ids, versions and stored-only fields are left out.
+SHOWN_LINE = ("position", "drug_name", "code_system", "drug_code", "dose", "usage", "days", "started_on", "ended_on",
+              "line_kind", "times", "total_quantity", "total_unit", "daily_quantity", "quantity_unit", "rp_no", "route",
+              "administration", "dosage")
+SHOWN_RX = ("issued_on", "institution", "department", "prescription_kind")
+
+
+def test_the_sample_reply_is_what_the_server_answers_for_its_ledger(world):
+    """The sample's ledger built for real: the screen is checked against the values the server answers, not only
+    its keys (an as-needed total, a start that is entered or stands in, a confirmed period)."""
+    db, actor, pid = world
+    _rx(db, actor, pid, "2026-06-01", _drug("合成薬C錠", "690000013", days=3, started_on="2026-06-01"), kind="temporary")
+    _rx(db, actor, pid, "2026-08-01", _drug("合成薬A錠", CODE_A))
+    second = _rx(db, actor, pid, "2026-09-01", _drug("合成薬A錠", CODE_A, amount="2", days=19, started_on="2026-09-01"),
+                 _drug("合成頓服", CODE_B, form="2", days=None, times=5, started_on="2026-09-01", rp_no=2))
+    third = _rx(db, actor, pid, "2026-09-20", _drug("合成薬A錠", CODE_A, amount="3", days=3, started_on="2026-09-20"),
+                kind="temporary")
+    for saved in (second, third):
+        prescriptions.confirm_periods(db, saved["prescription_id"], expected_version=saved["version"], actor=actor,
+                                      registry=REGISTRY)
+    for day in ("2026-10-01", "2026-10-02"):
+        voided = _rx(db, actor, pid, day, _drug("合成薬D錠", "690000014", started_on=day))
+        prescriptions.void(db, voided["prescription_id"], "entry_error", "", expected_version=voided["version"],
+                           actor=actor)
+    absences.create(db, {"patient_id": pid, "kind": "hospital", "started_on": "2026-08-20", "ended_on": "2026-08-25"},
+                    actor=actor)
+    result, sample = _read(db, pid, "2026-07-01", "2026-12-31"), SAMPLE["reply"]
+    for key in ("from", "to", "earlier_on", "voided_count", "has_history"):
+        assert result[key] == sample[key], key
+    ids = {rx["prescription_id"]: shown["prescription_id"]
+           for rx, shown in zip(result["prescriptions"], sample["prescriptions"], strict=True)}
+    ids[None] = None
+    for rx, shown in zip(result["prescriptions"], sample["prescriptions"]):
+        assert {k: rx[k] for k in SHOWN_RX} == {k: shown[k] for k in SHOWN_RX}
+        for got, want in zip(rx["lines"], shown["lines"], strict=True):
+            assert {k: got[k] for k in SHOWN_LINE} == {k: want[k] for k in SHOWN_LINE}, got["drug_name"]
+            assert got["direction"]["form"] == want["direction"]["form"]
+    for row, want in zip(result["rows"], sample["rows"], strict=True):
+        assert {k: v for k, v in row.items() if k != "items"} == {k: v for k, v in want.items() if k != "items"}
+        for item, shown in zip(row["items"], want["items"], strict=True):
+            assert {**item, "prescription_id": ids[item["prescription_id"]],
+                    "compared_with": ids[item["compared_with"]]} == shown, (item["issued_on"], item["drug_name"])
+    assert [{k: a[k] for k in ("kind", "started_on", "ended_on")} for a in result["absences"]] == [
+        {k: a[k] for k in ("kind", "started_on", "ended_on")} for a in sample["absences"]]
+
+
 def test_the_reply_has_the_shape_of_the_sample_the_screen_is_checked_with(world):
     """Lines carry their stored position, so bars, groups and the compare table find their line; a reply with
     every layer (a gap, an absence, a visit, an inquiry, both kinds of dispensing change, causes and a join) has
@@ -567,6 +613,20 @@ def test_a_course_issued_in_the_window_and_starting_after_it_belongs_to_it(world
     assert [rx["prescription_id"] for rx in result["prescriptions"]] == [saved["prescription_id"]]
 
 
+def test_a_course_starting_after_the_window_takes_a_lane_by_its_issue_day(world):
+    db, actor, pid = world
+    running = _rx(db, actor, pid, "2026-12-01", _drug(days=28, started_on="2026-12-01"))
+    later = _rx(db, actor, pid, "2026-12-20", _drug(started_on="2027-01-05"), institution="合成クリニック")
+    lanes = {item["prescription_id"]: item["lane"]
+             for item in _row(_read(db, pid, "2026-07-01", "2026-12-31"), "合成薬A錠5mg")["items"]}
+    # Drawn on 12-20, inside the bar of 12-01〜12-28: never on the same lane.
+    assert lanes[running["prescription_id"]] != lanes[later["prescription_id"]]
+    # Read in a window that holds its own start, it is drawn there, after the first bar, on the first lane.
+    lanes = {item["prescription_id"]: item["lane"]
+             for item in _row(_read(db, pid, "2026-12-01", "2027-01-31"), "合成薬A錠5mg")["items"]}
+    assert lanes == {running["prescription_id"]: 0, later["prescription_id"]: 0}
+
+
 def test_a_change_issued_before_the_window_is_read_with_the_visits_near_its_issue_day(world):
     db, actor, pid = world
     _rx(db, actor, pid, "2026-04-20", _drug(started_on="2026-04-20", days=14))
@@ -614,3 +674,14 @@ def test_window_limits_the_changes_before_applying_the_cap(world):
     assert old["prep_state"] == "ok" and [e["revision"] for e in old["prep_changes"]] == [1]
     recent = _read(db, pid, "2020-01-02", "2020-01-02")
     assert recent["prep_state"] == "more" and len(recent["prep_changes"]) == 100
+
+
+def test_a_change_of_one_of_two_lines_of_a_drug_marks_that_line_only(world):
+    db, actor, pid = world
+    _rx(db, actor, pid, "2026-09-01", _drug(started_on="2026-09-01"), _drug(started_on="2026-09-01", rp_no=2))
+    _rx(db, actor, pid, "2026-09-15", _drug(started_on="2026-09-15"),
+        _drug(amount="2", started_on="2026-09-15", rp_no=2))
+    late = {item["position"]: item for item in _row(_read(db, pid, "2026-09-01", "2026-12-31"), "合成薬A錠5mg")["items"]
+            if item["issued_on"] == "2026-09-15"}
+    assert late[1]["changes"] == []
+    assert len(late[2]["changes"]) == 1 and "→" in late[2]["changes"][0]

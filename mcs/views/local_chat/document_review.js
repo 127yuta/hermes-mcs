@@ -6,14 +6,47 @@ const documentReview = (() => {
   const failed = "出力前の点検を読み込めませんでした。";
   const changed = "確認中に内容が変わりました。出力していません。";
 
-  async function readCheck(version, read = api) {
-    const result = await read("hc/document-review", {id: version.document_id, confirmed_version: version.confirmed_version});
+  async function readCheck(version, read = api, target = {confirmed_version: version.confirmed_version}) {
+    const result = await read("hc/document-review", {id: version.document_id, ...target});
     if (!/^[a-f0-9]{64}$/.test(result?.digest) || !Array.isArray(result.issues) || !Array.isArray(result.notices) ||
         result.issues.some(issue => !Object.hasOwn(labels, issue.kind) || typeof issue.found !== "string" ||
           (issue.kind === "required" && (!issue.row || !Array.isArray(issue.choices) || !issue.choices.length)))) {
       throw new Error(failed);
     }
     return result;
+  }
+
+  function excerpt(record, issue) {
+    const {start, end, found} = issue, value = record.values?.[issue.item];
+    const mark = el("mark", found || "未記入");
+    if (typeof value !== "string" || !Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start) return [mark];
+    // Python counts Unicode code points. UTF-16 offsets would move the mark after an emoji.
+    const chars = [...value];
+    if (end > chars.length || chars.slice(start, end).join("") !== found) return [mark];
+    const before = chars.slice(0, start).join("").split(/\r\n?|\n/);
+    const after = chars.slice(end).join("").split(/[\r\n]/, 1)[0];
+    const left = [...before.at(-1)], right = [...after];
+    return [el("span", before.length + "行目　" + (left.length > 36 ? "…" : "") + left.slice(-36).join("")),
+      mark, el("span", right.slice(0, 36).join("") + (right.length > 36 ? "…" : ""))];
+  }
+
+  function draft(record, here) {
+    const panel = el("div", null, "document-checks", {"aria-live": "polite"});
+    const actor = hc.actor;
+    const current = () => panel.isConnected && here() && actor === hc.actor;
+    async function refresh() {
+      try {
+        const result = await readCheck(record, api, {expected_version: record.version});
+        if (!current()) return;
+        panel.replaceChildren();
+        if (result.issues.length) panel.append(el("details", null, "",
+          el("summary", "保存した下書きで確かめる所 " + result.issues.length + "件"), ...details(record, result)));
+      } catch {
+        if (current()) panel.replaceChildren(readProblem("下書きの照合結果を読み込めませんでした。", null, refresh));
+      }
+    }
+    refresh();
+    return panel;
   }
 
   function details(version, result, answers = null) {
@@ -36,7 +69,7 @@ const documentReview = (() => {
           const field = version.form?.find(entry => entry.item === issue.item);
           const comparison = kind === "party" ? issue.against : "台帳　" + issue.against;
           group.append(el("p", null, "", el("span", (field?.label || label) + "の文面　"),
-            el("mark", issue.found || "未記入"), el("span", "　" + comparison, "hc-quiet")));
+            ...excerpt(version, issue), el("span", "　" + comparison, "hc-quiet")));
         }
       }
       if (answers && kind !== "required") {
@@ -96,6 +129,36 @@ const documentReview = (() => {
     };
   }
 
+  // These rows have no editable text. Match by visit, not by position or any other visit on the same day.
+  async function schedule(shown, panel, request, read = api) {
+    const {month, recipient_type, recipient_id, scope} = request.body;
+    const current = careScopeGuard();
+    if (scope !== hc.scope) return {notice: WRITE_GUARD_MOVED, stale: true};
+    const fresh = await read("hc/recipient-schedule", scopeParams({month, recipient_type, recipient_id, preview: "1"}));
+    if (!panel.isConnected || !current()) return {notice: WRITE_GUARD_MOVED, stale: true};
+    if (fresh.partial || !fresh.recipient?.active || !fresh.revision || !Array.isArray(fresh.schedule)) {
+      return {notice: "予定表の相手と閲覧範囲を確かめてください。発行していません。", stale: true};
+    }
+    const issues = [];
+    if (shown.recipient.name !== fresh.recipient.name) {
+      issues.push({kind: "party", found: shown.recipient.name, against: "台帳の宛先　" + fresh.recipient.name});
+    }
+    const visits = new Map(fresh.schedule.map(row => [row.visit_id, row]));
+    shown.schedule.forEach((row, i) => {
+      const now = visits.get(row.visit_id);
+      if (!now || row.date !== now.date || row.cancelled !== now.cancelled || row.time_band !== now.time_band) {
+        issues.push({kind: "date", found: (i + 1) + "行目　" + dayLabel(row.date) + " " + row.time_band,
+          against: now ? dayLabel(now.date) + " " + now.time_band : "この月の予定に見つかりません。"});
+      }
+      if (now && row.resident !== now.resident) {
+        issues.push({kind: "party", found: (i + 1) + "行目　" + row.resident, against: "台帳の患者　" + now.resident});
+      }
+    });
+    if (!issues.length && fresh.revision === shown.revision) return request;
+    panel.replaceChildren(...details({}, {issues, notices: []}));
+    return {notice: "予定表の記録が変わりました。発行していません。画面を読み直してください。", stale: true};
+  }
+
   async function bundle(versions, read, print, prepare) {
     const describe = v => [documentPaperTitle(v), documentRecipientText(v.header?.recipient), `文書 ${v.document_id}`].filter(Boolean).join(" ・ ");
     async function partition() {
@@ -125,5 +188,5 @@ const documentReview = (() => {
     };
     return request;
   }
-  return {single, bundle, readCheck, details};
+  return {single, bundle, readCheck, details, draft, schedule};
 })();

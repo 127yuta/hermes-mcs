@@ -106,8 +106,8 @@ ERRORS = frozenset({"check_required", "version_conflict", "offboarding_changed",
                     "link_changed", "visit_changed", "selection_changed", "session_closed", "session_expired", "invalid_generation",
                     "already_reversed", "not_reversible", "period_too_long", "overlapping_period", "already_confirmed", "not_confirmed",
                     "already_decided", "no_open_absence", "organization_inactive", "stale_client", "auth_required",
-                    # 録音（#1421）: 同意・断り・設定で録れない、片の順序の乱れ、長さの上限。
-                    "audio_not_allowed", "audio_out_of_order", "audio_too_long",
+                    # 録音（#1421）: 同意・断り・設定で録れない、片の順序の乱れ、長さの上限、同じ端末で別の訪問を録音中。
+                    "audio_not_allowed", "audio_out_of_order", "audio_too_long", "audio_busy",
                     "payload_too_large"})
 
 MAX_CHECK_DAYS = 93  # 予定チェックの期間の上限（日）: 3か月
@@ -156,6 +156,12 @@ def read(db, route, params, *, registry, mcs_patients=_empty_list, identity_cand
         row, content = homecare_files.serve(db, file_id, actor=int(viewer) if viewer else None, allowed=allowed)
         return homecare_outputs.OutputPayload(content, homecare_files.MIMES[row["format"]],
                                      (("Content-Disposition", f"inline; filename=\"file.{row['format']}\""),))
+    if route == "audio-clip":
+        # Hearing writes the listen record first, as serving a file does; sound whose listen cannot be recorded is
+        # never returned. The handler opens its own snapshot and transaction.
+        links.require_params_in_scope(db, allowed, params)
+        ctx = homecare_registry.context(registry=registry, allowed=allowed, actor_context=actor_context)
+        return READS[route]["handler"](db, params, ctx)
     with read_snapshot(db):
         spec = READS.get(route)
         if spec is not None:
@@ -171,7 +177,7 @@ def read(db, route, params, *, registry, mcs_patients=_empty_list, identity_cand
         module, _, sub_route = route.partition("/")
         if sub_route:
             return registry.module(module).api.read(db, sub_route, params, registry=registry,
-                                                    mcs_patients=visible_rooms, allowed=allowed)
+                                                    mcs_patients=visible_rooms, allowed=allowed, actor_context=actor_context)
         raise ValueError("bad_request")
 
 
@@ -1381,7 +1387,7 @@ READS = {
     # 会話の文字は同意の取消し・音声の削除の後も読める。音は選んだ発言の中だけで、サインインした職員だけ。
     "transcript": homecare_registry.read(transcript_routes.read_transcript, subject="patient"),
     "transcript-segments": homecare_registry.read(transcript_routes.read_segments, subject="patient"),
-    "audio-clip": homecare_registry.read(transcript_routes.read_clip, subject="patient"),
+    "audio-clip": homecare_registry.read(transcript_routes.serve_clip, subject="patient"),
     "notices": homecare_registry.read(_read_notices, subject="office"),
     "patients": homecare_registry.read(_read_patients, subject="self"),
     "patient": homecare_registry.read(_read_patient, subject="self"),
@@ -1504,7 +1510,7 @@ def _round_answer(db, registry, record):
 
 @_module_errors
 def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_settings=None, followup_items=_no_items,
-          actor_context=None, room_posts=None, professional_posts=None, map_downloads=None, inference_runs=None):
+          actor_context=None, room_posts=None, professional_posts=None, sheet_reader=None, map_downloads=None, inference_runs=None):
     """POST api/hc/<op>; the body names its actor, and updates carry the version they edit.
 
     A new link must name an MCS room in the current snapshot and scope; an unlink only needs the scope, so a
@@ -1518,7 +1524,7 @@ def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_se
         ctx = homecare_registry.context(registry=registry, allowed=allowed, mcs_patients=mcs_patients,
                                         map_downloads=map_downloads, inference_runs=inference_runs,
                                         route_settings=route_settings, followup_items=followup_items,
-                                        actor_context=actor_context, room_posts=room_posts,
+                                        actor_context=actor_context, room_posts=room_posts, sheet_reader=sheet_reader,
                                         professional_posts=professional_posts)
 
         scoped = allowed is not None and op not in _LINK_WRITES
@@ -2370,11 +2376,24 @@ def _write_notice_unack(db, body, op, ctx):
     return {"record": homecare_notices.unack(db, _id(body.get("id")), actor=actor)}
 
 
+def _visit_post_check(db, ctx):
+    def check(patient, project, message):
+        params = {"patient": patient, "project": project, "message": message}
+        try:
+            with _sheet_post_source(db, params, ctx) as (_, channel, render, source, mid):
+                return channel.get("kind") == "patient_room" and render(
+                    channel, part="visit-cause", source=source, message=mid)
+        except ValueError:
+            # A missing post and a post in another patient's room must give the same answer.
+            return False
+    return check
+
+
 def _write_visit_create(db, body, op, ctx):
     actor = body.get("actor")
     with transaction(db):
         # ``write`` checks the scope of the request and of the saved record in this same transaction.
-        created = visits.create(db, ctx.registry, body.get("values"), actor=actor)
+        created = visits.create(db, ctx.registry, body.get("values"), actor=actor, check_post=_visit_post_check(db, ctx))
         warnings = _checked_visit_warnings(db, ctx.registry, body, created)
         if "visit_tasks" in body:
             request = body["visit_tasks"]
@@ -2392,7 +2411,7 @@ def _write_visit_update(db, body, op, ctx):
     with transaction(db):
         updated = visits.update(db, ctx.registry, _id(body.get("id")), body.get("values"),
                                 expected_version=body.get("expected_version"), actor=actor,
-                                expected_leaves_round=body.get("expected_leaves_round"))
+                                expected_leaves_round=body.get("expected_leaves_round"), check_post=_visit_post_check(db, ctx))
         warnings = _checked_visit_warnings(db, ctx.registry, body, updated)
     return {"record": updated, "warnings": warnings}
 

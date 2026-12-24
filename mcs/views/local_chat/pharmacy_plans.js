@@ -97,6 +97,38 @@ function planMaterials(patientId, readPart = api) {
   read();
   return area;
 }
+function planPrepChanges(patientId, input) {
+  return pharmacyEvidence("調剤方法の変更（日付・理由）", async () => {
+    const {items, unreadable, more} = await api("hc/pharmacy/prep-changes", {patient_id: patientId});
+    const box = el("div"), message = el("p", "", "hc-quiet", {role: "status"});
+    if (unreadable) box.append(rxPrepWarning(unreadable));
+    else if (!items.length) box.append(el("p", "変更の記録はありません。"));
+    if (more) box.append(el("p", "新しい変更を20件まで表示しています。", "hc-quiet"));
+    for (const item of items) {
+      const source = item.kind === "default" ? "いつもの調剤方法" : "処方";
+      const line = item.date + " " + source + " " + item.text + "（理由 " + item.reason + "）";
+      const copy = el("button", "管理方法に追記", "button", {type: "button"});
+      copy.onclick = () => {
+        if (input.value.split("\n").includes(line)) {
+          message.textContent = "同じ内容がすでにあります。";
+          return;
+        }
+        const next = input.value ? input.value + "\n" + line : line;
+        if (next.length > input.maxLength) {
+          message.textContent = "「薬剤の管理方法」の字数を超えるため、追記できません。";
+          return;
+        }
+        input.value = next;
+        input.dispatchEvent(new Event("input", {bubbles: true}));
+        message.textContent = "「薬剤の管理方法」に追記しました。保存前に内容を確認してください。";
+        input.focus();
+      };
+      box.append(el("div", null, "hc-inline", el("p", line), copy));
+    }
+    box.append(message);
+    return box;
+  });
+}
 function carePlanForm(patientId, plan, limits, reload) {
   const revise = plan?.status === "confirmed";
   const title = revise ? "確定した計画を見直す" : plan ? "計画の下書きを編集" : "計画の新規作成";
@@ -123,6 +155,7 @@ function carePlanForm(patientId, plan, limits, reload) {
       }
       inputs.set(key, input);
       group.append(wrap);
+      if (key === "management") group.append(planPrepChanges(patientId, input));
     }
     actions.controls.append(group);
   }

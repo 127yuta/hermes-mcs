@@ -166,6 +166,9 @@ function rxProblems(form, serverFields = []) {
       const {drug_name, code_system, drug_code, potency, amount, unit} = row.inputs;
       if (grid.needsName(row)) problem(drug_name, "薬剤名を入力するか、行の操作で「この薬剤を外す」を選んでください。");
       if (!drug_name.value.trim()) continue;
+      if (form.readOriginal?.(row) && code_system.value === "mhlw_medicine" && !row.selectionDigest) {
+        problem(drug_name, "読み取った行の薬は、薬を検索して候補から選んでください。");
+      }
       if (!row.manualEntry() && (!code_system.value || !drug_code.value.trim())) {
         problem(drug_name, "薬品を選んでください。見つからない場合は「候補にない薬」から指定できます。");
       } else {
@@ -578,6 +581,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
 
   let read = options.read ? rxReadReview(form, options.read, () => changed()) : null;
   if (read) {
+    form.readOriginal = read.original;
     main.insertBefore(read.panel, grid.legend);
     save.textContent = "内容を確認";
   }
@@ -697,6 +701,21 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (!reviewing && data.expected_next) parts.push(el("p", `次回の見込み　${dayLabel(data.expected_next)}`));
     return parts;
   };
+  const readError = error => {
+    if (!read) return "";
+    const retry = "入力は残っています。「やめる」で閉じ、最初から撮り直してください。";
+    const reasons = {
+      version_conflict: "撮影後に患者情報・設定・用法の対応などが変わりました。" + retry,
+      scan_expired: "読み取りの期限が切れました。" + retry,
+      scan_unavailable: "読み取りを利用できません。薬局の設定を確認するか、手入力してください。",
+      read_registered: "このコードの処方は登録済みです。「やめる」で閉じ、処方履歴を確認してください。",
+      read_unconfirmed: "確認が不足しています。「確かめる所」を確認しても解消しない場合は撮り直してください。",
+      read_rows: "読み取った薬と入力行が一致しません。外した行を確認し、必要なら撮り直してください。",
+      read_remember_conflict: "同じ用法の文字に違う用法を選んでいます。「この用法を覚える」を1つの剤だけにするか、同じ用法を選んでください。",
+    };
+    if (error.fields?.some(key => key.endsWith(".selection_digest"))) return "薬を検索し、候補から選び直してください。";
+    return Object.hasOwn(reasons, error.code) ? reasons[error.code] : "";
+  };
   const preview = async () => {
     const turn = ++previewTurn;
     if (busy) return;
@@ -708,10 +727,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
     try {
       const data = await inspect(input);
       if (turn !== previewTurn || !form.isConnected) return;
+      read?.duplicate(data.duplicate);
       rxDrawMarks(grid, data);
       outlook.replaceChildren(...comparisonParts(data));
-    } catch {
-      if (turn === previewTurn && form.isConnected) outlookFailed();
+    } catch (error) {
+      if (turn !== previewTurn || !form.isConnected) return;
+      const reason = readError(error);
+      if (reason) outlook.replaceChildren(el("p", reason, "hc-caution", {role: "alert"}));
+      else outlookFailed();
     }
   };
   const outlookFailed = () => outlook.replaceChildren(el("h3", "前回との違い"),
@@ -1224,6 +1247,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         message.textContent = "確認中に入力か患者情報が変わりました。もう一度確認してください。";
         lock(false); return;
       }
+      read?.duplicate(checked.duplicate);
       rxDrawMarks(grid, checked);
       outlook.replaceChildren(...comparisonParts(checked));
       const method = current ? current.entry_method : copiedFrom ? "copy" : options.origin?.kind || "manual";
@@ -1233,8 +1257,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
         ["診療科", input.department], ["処方医", input.prescriber], ["メモ", input.note], ["剤と薬剤", `${rpTotal}剤・${input.lines.length}件`]];
       if (read) {
         const accepted = read.request();
-        details.push(["調剤日", options.read.dispensed_on], ["交付日", input.issued_on]);
-        if (checked.duplicate) details.push(["重複の確認", "同じ内容の処方が既にあります。交付日 " + checked.duplicate.issued_on]);
+        if (options.read.dispensed_on) details.push(["調剤日", options.read.dispensed_on]);
+        if (checked.duplicate) details.push(["重複の確認", "同じ処方元・交付日・薬の処方があります。数量が異なる場合もあります。交付日 " + checked.duplicate.issued_on + "　処方ID " + checked.duplicate.prescription_id]);
         if (accepted.excluded.length) details.push(["外す行", accepted.excluded.join("・")]);
         if (accepted.remember.length) details.push(["用法を覚える剤", accepted.remember.join("・")]);
       }
@@ -1324,7 +1348,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
       await loadSources();
       message.textContent = "患者または前回の処方が変わったため、登録していません。入力を残しています。" + sourceAdvice();
     }
-    if (conflict) {
+    const reason = readError(error);
+    if (reason) {
+      message.textContent = reason;
+      if (["scan_expired", "scan_unavailable", "read_registered", "version_conflict"].includes(error.code)) blocked = true;
+    } else if (conflict) {
       if (!current && !copiedFrom) message.textContent = "患者情報が変わったため、登録していません。入力は残っています。";
       if (current) await rxResolveConflict(current, active, message, openLatest, recheckPatient, true);
       else recheckPatient();
@@ -1382,6 +1410,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     starts.replaceChildren();
     if (read) {
+      delete form.readOriginal;
       read.panel.remove();
       read = null;
       origin.textContent = "お薬手帳から登録済み";

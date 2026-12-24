@@ -77,6 +77,9 @@ def test_readiness(tmp_path, monkeypatch):
     assert state() == "below_level"
     criteria.write_text(json.dumps({CODE: level}))
     assert state() == "ready"
+    criteria.write_text(json.dumps({CODE: dict(level, max_age_days=1)}))
+    assert state() == "expired"
+    criteria.write_text(json.dumps({CODE: level}))
     path.chmod(0o644)
     assert state() == "report_invalid"
     path.chmod(0o600)

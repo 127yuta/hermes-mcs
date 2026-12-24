@@ -1,8 +1,10 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {sandbox, content, button, settle} = require("../runtime");
+const {sandbox, document, content, button, settle} = require("../runtime");
 const {rxWorkspaceHarness} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
+
+const fixture = require("../../../fixtures/rx_read_scan.json");
 
 async function checkScan() {
   const h = rxWorkspaceHarness(), navigator = sandbox.navigator;
@@ -14,17 +16,22 @@ async function checkScan() {
     assert.ok(button(off, "お薬手帳QR").hidden);
     assert.ok(button(off, "＋ 処方を受け付ける"));
     h.answers["hc/settings"].settings["pharmacy.read.enabled"].value = true;
+    h.model.resident = false;
+    const manual = history();
+    await settle();
+    assert.ok(!button(manual, "お薬手帳QR") && button(manual, "＋ 処方を受け付ける"));
+    h.model.resident = true;
     const on = history();
     await settle();
     assert.ok(!button(on, "お薬手帳QR").hidden);
     const calls = [], drafts = [];
     const open = () => h.run("openScan")(1, (_, rows) => drafts.push(rows), () => true, () => {});
-    const send = panel => {
+    const send = (panel, size = 20) => {
       const input = panel.querySelector("input");
-      input.files = [{size: 20}];
+      input.files = [{size}];
       return input.onchange();
     };
-    let answer = {scan_id: "first", missing: [1], drafts: [], ignored: 2};
+    let answer = fixture.waiting;
     sandbox.csrfPost = async (path, body, csrf, options) => {
       calls.push({path, body, options});
       return {ok: true, data: await answer};
@@ -42,22 +49,49 @@ async function checkScan() {
     await pending;
     assert.ok(stopped);
     const panel = open();
-    await send(panel);
-    assert.match(content(panel), /対象外2個.*あと1個です/);
+    await send(panel, 12 * 1024 * 1024 + 1);
+    assert.equal(calls.length, 0);
+    await send(panel, 12 * 1024 * 1024);
+    assert.match(content(panel), /対象外1個.*あと1個です/);
     assert.equal(drafts.length, 0);
     assert.equal(calls[0].options.binary, true);
     assert.equal(calls[0].options.scanPatient, 1);
-    answer = {scan_id: "first", missing: [], drafts: [{read_id: "one", record: {}}]};
+    answer = {...fixture.complete, scan_id: fixture.waiting.scan_id};
     await send(panel);
-    assert.equal(calls[1].options.scanId, "first");
+    assert.equal(calls[1].options.scanId, fixture.waiting.scan_id);
+    assert.equal(calls.length, 2);
+    assert.deepEqual(drafts[0], fixture.complete.drafts);
     assert.equal(drafts.length, 1);
     await button(panel, "やめる").onclick();
     assert.ok(calls.at(-1).path.endsWith("scan-discard"));
     const refused = open();
-    answer = {scan_id: "different", missing: [], drafts: [], blocked: "patient_mismatch"};
+    answer = fixture.patient_mismatch;
     await send(refused);
-    assert.match(content(refused), /患者が一致しません/);
+    assert.match(content(refused), /生年月日が一致しません/);
+    assert.doesNotMatch(content(refused), /氏名/);
     refused.leave();
+    const card = document.createElement("section"), list = document.createElement("div"), done = open();
+    card.className = "card";
+    list.className = "rx-history";
+    card.append(list, done);
+    const item = document.createElement("details"), summary = document.createElement("summary");
+    item.append(summary);
+    list.showOlderRecord = async ({key}, valid) => {
+      assert.ok(valid());
+      item.dataset.registerRecord = key;
+      list.append(item);
+    };
+    answer = fixture.already_registered;
+    await send(done);
+    assert.doesNotMatch(content(done), /撮り直す/);
+    await button(done, "登録済みの処方を開く（交付日 2024-12-01）").onclick();
+    assert.equal(item.dataset.registerRecord, "1:prescription_id:1");
+    assert.ok(item.open);
+    assert.equal(document.activeElement, summary);
+    answer = {...answer, drafts: [{...answer.drafts[0], duplicate: null}]};
+    await send(done);
+    assert.doesNotMatch(content(done), /登録済みの処方を開く/);
+    done.leave();
     let resolve;
     answer = new Promise(done => {resolve = done;});
     const late = open(), sent = send(late);
@@ -68,6 +102,6 @@ async function checkScan() {
     assert.equal(drafts.length, 1);
     assert.equal(calls.at(-1).body.scan_id, "late");
     assert.equal(h.created().length, 0);
-  } finally {sandbox.navigator = navigator; h.restore();}
+  } finally {if (navigator === undefined) delete sandbox.navigator; else sandbox.navigator = navigator; h.restore();}
 }
 module.exports = [whenPharmacy(collected("1429 checkScan", checkScan))];

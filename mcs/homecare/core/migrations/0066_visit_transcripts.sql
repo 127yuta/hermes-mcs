@@ -4,7 +4,7 @@ CREATE TABLE visit_transcripts (
   version INTEGER NOT NULL DEFAULT 1 CHECK(version > 0),
   audio_version INTEGER NOT NULL,
   model_digest TEXT NOT NULL CHECK(length(model_digest)=64),
-  state TEXT NOT NULL CHECK(state IN ('queued','running','ready','silent','failed')),
+  state TEXT NOT NULL CHECK(state IN ('queued','running','ready','silent','failed','offsite_excluded')),
   segment_count INTEGER NOT NULL DEFAULT 0 CHECK(segment_count >= 0),
   created_at REAL NOT NULL,
   updated_at REAL NOT NULL,

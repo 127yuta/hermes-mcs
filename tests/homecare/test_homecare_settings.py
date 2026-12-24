@@ -148,7 +148,7 @@ def test_the_pharmacy_keys_are_the_pharmacy_modules_declaration_and_keep_their_n
         "pharmacy.report_shorten.enabled",
         "pharmacy.visit_memo.cloud", "pharmacy.report_shorten.cloud",
         "pharmacy.spacing.six_days_for_all", "pharmacy.audit.allow_same_person_exception",
-        "pharmacy.audit.exception_reason_required", "pharmacy.plan.require_before_first_visit",
+        "pharmacy.plan.require_before_first_visit",
         "pharmacy.plan.block_review_overdue", "pharmacy.report.document_form", "pharmacy.report.footer_note", "pharmacy.filing.filed",
         "pharmacy.filing.filed_on", "pharmacy.filing.destination", "pharmacy.filing.reviewed_on",
         "pharmacy.cooperation.default_backup_pharmacy_name", "pharmacy.delivery.default_confirmation_required",

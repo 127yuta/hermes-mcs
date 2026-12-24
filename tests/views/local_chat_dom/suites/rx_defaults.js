@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {button, content, find, settle} = require("../runtime");
+const {button, content, document, find, settle} = require("../runtime");
 const {rxWorkspaceHarness, rxPreviousRecord} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
@@ -23,6 +23,23 @@ async function checkRxDefaults() {
       assert.match(content(history), /粉砕.*合成理由/);
       assert.equal(content(history).includes("読み取れない処方"), unreadable > 0);
     }
+    h.answers["hc/pharmacy/prep-changes"] = {items: [
+      {kind: "prescription", date: "2020-01-03", text: "粉砕", reason: "合成理由"}], unreadable: 1};
+    const management = document.createElement("textarea");
+    management.value = "記入済み";
+    management.maxLength = 5;
+    const evidence = h.run("planPrepChanges")(1, management);
+    evidence.open = true;
+    await evidence.ontoggle();
+    assert.match(content(evidence), /読み取れない処方が1件/);
+    assert.equal(management.value, "記入済み");
+    const copy = button(evidence, "管理方法に追記");
+    copy.click();
+    assert.equal(management.value, "記入済み");
+    management.maxLength = 200;
+    copy.click();
+    copy.click();
+    assert.equal(management.value, "記入済み\n2020-01-03 処方 粉砕（理由 合成理由）");
     h.answers["hc/pharmacy/prescriptions"] = {items: [source], previous: [source], more: false};
     const open = async result => {
       h.answers[route] = result;

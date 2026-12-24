@@ -181,12 +181,12 @@ function visitRecordForm(patientId, visit, record, limits, reload, choiceData = 
   const times = recordVisitTimes(patientId, visit, check, () => reset?.captureAdded(), readBack);
   actions.controls.append(times.box);
   const none = el("input", null, "", {type: "checkbox", name: "leftover_none", checked: !!record?.leftover_none});
-  const draftFor = purpose => !correction && (visit.visit_status || visit.status) !== "cancelled" &&
-    hc.meta?.ready_inferences?.includes("pharmacy." + purpose)
-    ? visitRecordDraft(visit, patientId, fields, none, limits, purpose === "visit_conversation") : null;
-  const memoDraft = draftFor("visit_memo");
-  const conversation = typeof visitTranscript === "function" ? draftFor("visit_conversation") : null;
-  if (memoDraft) actions.controls.append(memoDraft.box);
+  const canDraft = !correction && (visit.visit_status || visit.status) !== "cancelled";
+  const ready = purpose => canDraft && hc.meta?.ready_inferences?.includes("pharmacy." + purpose);
+  const memoDraft = visitRecordDraft(visit, patientId, fields, none, limits, false, ready("visit_memo"));
+  const conversation = ready("visit_conversation")
+    ? visitRecordDraft(visit, patientId, fields, none, limits, true, true) : null;
+  actions.controls.append(memoDraft.box);
   if (conversation) actions.controls.append(conversation.box);
   const context = el("p", recordVisitLabel(visit), "visit-context");
   form.append(el("h4", title), rxPatientHeading(patientId), context,
@@ -380,7 +380,17 @@ function pharmacyRecordEntry(record, limits, reload) {
     ]);
     if (!draft) panels.set("revisions", ["訂正履歴", () => recordCorrections(record)]);
     if (!draft && documentsEnabled()) {
-      panels.set("documents", ["この訪問の文書", () => patientDocuments(record.patient_id, {visitId: record.visit_id}).node]);
+      panels.set("documents", ["この訪問の文書", () => {
+        const at = {visitId: record.visit_id};
+        if (!hc.meta?.documents?.["pharmacy.visit_report"]) return patientDocuments(record.patient_id, at).node;
+        // The new-form reports of this visit as one set (stage, confirm, output, provision) above the list. Each reads
+        // again when the other changed a document, and the list leaves printing the reports together to the set.
+        const set = visitReportSet({...at, patientId: record.patient_id, visitDate: record.visit_date,
+          changed: () => part.refresh()});
+        const part = patientDocuments(record.patient_id, {...at, covered: item => item.kind === "pharmacy.visit_report",
+          onChanged: set.follow});
+        return el("div", null, "", set, part.node);
+      }]);
     }
     recordTasks(body, `訪問記録 ${record.record_id}`, "pharmacy-note", panels, "read", reload);
   };

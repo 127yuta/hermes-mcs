@@ -469,6 +469,10 @@ def test_perf_tests_are_collected_in_a_full_run_and_deselected_on_request():
     assert marked == ["tests/homecare/test_perf_pharmacy_drug_timeline.py",
                       "tests/homecare/test_perf_pharmacy_expected.py", "tests/notify/test_perf_cards.py",
                       "tests/views/test_perf_cross_patient.py"]
+    # The shards deselect perf, so a marked file the serial step does not name would never run anywhere.
+    serial = next(line for line in (ROOT / ".github" / "workflows" / "ci.yml").read_text().splitlines()
+                  if "run_tests.sh" in line and "-m perf" in line)
+    assert [path for path in marked if path not in serial.split()] == []
 
     def collect(*args):
         result = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-o", "addopts=", "-q",

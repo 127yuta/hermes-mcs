@@ -41,14 +41,14 @@ def _visit(db, actor, pid, day="2026-10-01", **values):
                          actor=actor)
 
 
-def _inquiry(db, actor, pid, *, send=True, kind="inquiry"):
+def _inquiry(db, actor, pid, *, send=True, kind="inquiry", sent_at=SENT):
     with transaction(db):
         row = inquiries.write_tx(db, "inquiry.save", {"actor": actor, "values": {
             "patient_id": pid, "kind": kind, "category": "other", "content": "合成の照会", "rationale": "合成の検討",
             "to_whom": "合成医", "channel": "phone"}}, actor=actor, registry=REGISTRY)
         if send:
             row = inquiries.write_tx(db, "inquiry.send", {"actor": actor, "id": row["inquiry_id"],
-                                                          "expected_version": row["version"], "sent_at": SENT},
+                                                          "expected_version": row["version"], "sent_at": sent_at},
                                      actor=actor, registry=REGISTRY)
     return row
 
@@ -216,3 +216,27 @@ def test_a_joined_inquiry_sent_far_from_the_window_is_still_returned(world):
     result = timeline.timeline(db, a, start="2026-11-20", end="2026-12-31", today="2026-12-24")
     assert [i["inquiry_id"] for i in result["inquiries"]] == [inquiry["inquiry_id"]]
     assert [c["inquiry_id"] for c in result["causes"]] == [inquiry["inquiry_id"]]
+
+
+def test_more_inquiries_than_one_read_say_how_far_they_reach_and_a_change_reads_its_own(world, monkeypatch):
+    db, pharmacist, _clerk, a, b = world
+    _rx(db, pharmacist, a, "2026-09-01")
+    _rx(db, pharmacist, a, "2026-12-01", amount="2")
+    early = [_inquiry(db, pharmacist, a, sent_at=f"2026-09-0{day}T09:00") for day in (2, 3)]
+    late = _inquiry(db, pharmacist, a, sent_at="2026-12-05T09:00")
+    _inquiry(db, pharmacist, b, sent_at="2026-12-05T09:00")
+    result = timeline.timeline(db, a, start="2026-09-01", end="2026-12-31", today="2026-12-24")
+    assert result["inquiries_through"] is None
+    assert [i["inquiry_id"] for i in result["inquiries"]] == [*(i["inquiry_id"] for i in early), late["inquiry_id"]]
+    monkeypatch.setattr(inquiries, "TIMELINE_LIMIT", 2)
+    cut = timeline.timeline(db, a, start="2026-09-01", end="2026-12-31", today="2026-12-24")
+    # The oldest two are read; the change on 12-01 cannot be told it has no near inquiry.
+    assert cut["inquiries_through"] == "2026-09-03"
+    assert late["inquiry_id"] not in [i["inquiry_id"] for i in cut["inquiries"]]
+    near = homecare_api.read(db, "pharmacy/drug-timeline.inquiries", {"patient": str(a), "day": "2026-12-01"},
+                             registry=REGISTRY)
+    assert (near["day"], near["inquiries_through"]) == ("2026-12-01", None)
+    assert [(i["inquiry_id"], i["patient_id"]) for i in near["inquiries"]] == [(late["inquiry_id"], a)]
+    for bad in ({"patient": str(a), "day": "2026-13-01"}, {"patient": str(a)}):
+        with pytest.raises(ValueError, match="bad_request"):
+            homecare_api.read(db, "pharmacy/drug-timeline.inquiries", bad, registry=REGISTRY)
