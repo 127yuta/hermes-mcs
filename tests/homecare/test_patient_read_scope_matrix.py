@@ -66,6 +66,24 @@ BY_RECORD = {
 }
 # These need the MCS snapshot, which the ledger fixture does not have; their room check has its own tests.
 NEEDS_SNAPSHOT = {"sheet-brief", "sheet-timeline", "sheet-post"}
+# The sound of a statement is given only to a signed-in staff member; its scope has its own tests
+# (test_visit_transcript.py) and the probes of test_scope_guard_remaining.py.
+NEEDS_SIGN_IN = {"audio-clip"}
+
+
+def _seed_transcript(db, actor, patient_id, visit, text):
+    """One recording turned into text, with ``text`` as its only statement; no sound file is needed to read it."""
+    consent = db.execute("INSERT INTO audio_consents(patient_id,version,explained_on,recipient,recording,actor,"
+                         "created_at) VALUES(?,1,?,'self','agreed',?,1)", (patient_id, TODAY, actor)).lastrowid
+    audio_id = db.execute(
+        "INSERT INTO visit_audio(visit_id,patient_id,consent_id,actor,visit_date,session_tag,state,samples,"
+        "storage_key,created_at,updated_at,delete_after) VALUES(?,?,?,?,?,?,'sealed',16000,?,1,1,?)",
+        (visit, patient_id, consent, actor, TODAY, "a" * 32, f"{patient_id:032x}", time.time() + 86400)).lastrowid
+    db.execute("INSERT INTO visit_transcripts(audio_id,audio_version,model_digest,state,segment_count,created_at,"
+               "updated_at) VALUES(?,1,?,'ready',1,1,1)", (audio_id, "0" * 64))
+    db.execute("INSERT INTO visit_transcript_segments(audio_id,n,start_sample,end_sample,text) VALUES(?,0,0,16000,?)",
+               (audio_id, text))
+    return audio_id
 
 
 def _seed_letter(db, actor, patient_id, organization, text):
@@ -153,8 +171,10 @@ def _seed(db, actor, patient_id, facility_id, text):
         plan = care_plans.create_tx(db, {"patient_id": patient_id, "policy": text}, actor=actor)["plan_id"]
     episodes.create_episode(db, {"visit_id": visit}, actor=actor)
     letter = _seed_letter(db, actor, patient_id, organization, text)
+    recording = _seed_transcript(db, actor, patient_id, visit, text)
     return {"patient": patient_id, "residual": residual, "visit": visit, "rx": rx, "absence": absence, "external": outside_visit,
-            "record": record, "report": report, "plan": plan, "case": case, "letter": letter, "order": order}
+            "record": record, "report": report, "plan": plan, "case": case, "letter": letter, "order": order,
+            "audio": recording}
 
 
 @pytest.fixture
@@ -184,6 +204,9 @@ def _named(route, ids):
         return {"patient": str(ids["patient"]), "visits": str(ids["visit"])}
     if route == "inference-run":
         return {"patient": str(ids["patient"]), "actor": "1", "run": "synthetic"}
+    if route in ("transcript", "transcript-segments", "audio-clip"):
+        return {"patient": str(ids["patient"]), "visit": str(ids["visit"]), "audio": str(ids["audio"]), "version": "1",
+                "segment": "0"} if route != "transcript" else {"patient": str(ids["patient"]), "visit": str(ids["visit"])}
     if route in BY_RECORD:
         key, kind = BY_RECORD[route]
         return {key: str(ids[kind]), **({"format": "full"} if route == "pharmacy/prescription-copy" else {})}
@@ -225,7 +248,7 @@ def test_document_suggestion_run_cannot_be_polled_for_an_outside_patient(world):
 def test_the_probe_reaches_every_patient_route(world):
     """The control for the test above: the routes really answer, and the mark is really there to be found."""
     db, inside, outside = world
-    asked = PATIENT_ROUTES - NEEDS_SNAPSHOT
+    asked = PATIENT_ROUTES - NEEDS_SNAPSHOT - NEEDS_SIGN_IN
     assert {route for route in asked if _ask(db, route, _named(route, inside), {11}) is None} == set()
     assert {route for route in asked if _ask(db, route, _named(route, outside), {11}) is not None} == set()
     # Dates, revision lists and fixed candidates carry no text of the patient; no file or event is seeded.
