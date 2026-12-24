@@ -1102,11 +1102,13 @@ async function changeVisit(visit, button, status, reload) {
   }
 }
 function appendVisitShortcuts(parent, visit) {
+  const task = notifEnabled(), chat = typeof chatOpenButton === "function" && chatFlowAvailable();
+  if (!task && !chat) return;
   const tools = el("div", null, "visit-shortcuts");
+  parent.append(tools);
   // Quick task creation keeps the visit's patient, day and time as context; it never navigates away.
-  if (notifEnabled()) tools.append(visitQuickTaskButton(visit));
-  if (typeof chatOpenButton === "function" && chatFlowAvailable()) tools.append(chatOpenButton(visit.patient_id, visit.patient_name));
-  if (tools.children.length) parent.append(tools);
+  if (task) tools.append(visitQuickTaskButton(visit));
+  if (chat) tools.append(chatOpenButton(visit.patient_id, visit.patient_name, parent));
 }
 function visitMoveWrap(visit, reload, {allowMove = true} = {}) {
   const wrap = el("div", null, "visit-wrap", visitCard(visit));
