@@ -26,8 +26,6 @@ KIND = "pharmacy.visit_report"
 NO_LEFTOVER = "残薬なし"
 INSURANCE_UNKNOWN = "未登録"
 TITLES = {"medical": "在宅患者訪問薬剤管理指導 報告書", "care": "居宅療養管理指導 報告書", None: "訪問の報告書"}
-# 処方の載せ方。人が選び、未選択は changes と同じ。none は規則が選んだ処方が実際と合わないときに外す逃げ道。
-DISPLAYS = {"changes": "前回との違い", "list": "処方の内容", "none": "載せない"}
 # 処方の1行の上限。調剤の指示の1グループは、60行の処方の薬の名前をすべて挙げ得る。
 PRESCRIPTION_LINE_LIMIT = 12_000
 
@@ -101,17 +99,17 @@ FIELDS = (Field("title", "text", max_length=100), Field("visit_date", "date"), F
           _record_field("consultation"),
           Field("prescription_changes", "lines", required=False, max_length=PRESCRIPTION_LINE_LIMIT),
           Field("prescription_list", "lines", required=False, max_length=PRESCRIPTION_LINE_LIMIT),
-          Field("prescription_display", "choice", required=False, choices=tuple(DISPLAYS), generation="manual"),
+          # 規則が選んだ処方が実際と合わないとき、薬剤師が処方の2項目を外す。未選択は載せる。
+          Field("prescription_omitted", "boolean", required=False, generation="manual"),
           *(_record_field(item) for item in RECORD_ITEMS if item != "consultation"))
-# ケアマネジャーあてには薬学的な評価（相互作用の確認）と処方の一覧を入れず、処方は前回との違いだけにする（#664）。
+# ケアマネジャーあても医師あてと同じ内容にする（所有者の決定 2026-12-24）。宛先で違うのは、後で足す先頭の連絡の欄だけ。
 PHYSICIAN_ITEMS = tuple(f.item for f in FIELDS)
-CAREMANAGER_ITEMS = tuple(item for item in PHYSICIAN_ITEMS
-                          if item not in ("interactions", "prescription_list", "prescription_display"))
+CAREMANAGER_ITEMS = PHYSICIAN_ITEMS
 SCHEMA = Schema(KIND, 1, "rule", FIELDS, confirmation=Confirmation("pharmacy.pharmacist"), subjects=("encounter",),
                 audiences={"physician": PHYSICIAN_ITEMS, "caremanager": CAREMANAGER_ITEMS})
 
-LABELS = {"title": "題", "visit_date": "訪問日", "insurance": "保険の別", "consultation": "相談の事項",
-          "prescription_changes": "処方の変更", "prescription_list": "処方の内容", "prescription_display": "処方の載せ方",
+LABELS = {"title": "題", "visit_date": "訪問日", "insurance": "保険の別", "consultation": "主訴・相談",
+          "prescription_changes": "処方の変更", "prescription_list": "処方の内容", "prescription_omitted": "処方を載せない",
           "leftover": "残薬の状況", "adherence": "服用の状況", "storage": "保管の状況", "support": "服薬支援の措置",
           "condition_change": "体調の変化", "concurrent": "併用薬・併診", "guidance": "指導の内容",
           "patient_specific": "患者個別の確認結果", "interactions": "重複・相互作用の確認", "points": "今後の留意点"}
@@ -159,47 +157,67 @@ def visit_prescriptions(db, patient_id, visit_date):
             "prescription_ids": [] if latest is None else [latest[0]]}
 
 
-def _entry(db, reading, prescription_id, item, display):
-    """選んだ処方1件の材料。違いを載せるときは、比べた前回の処方も根拠に固定する。"""
+def _same_day_regulars(db, rx):
+    """同じ処方元（統合をたどる）・同じ処方日の、取り消していない定期の処方の数。2件以上なら互いを比べてしまう。"""
+    key = sources.key_of(db, rx)
+    if key is None or rx["prescription_kind"] == "temporary":
+        return 0
+    return db.execute(
+        "SELECT COUNT(*) FROM pharmacy_prescriptions p LEFT JOIN pharmacy_rx_sources s ON s.source_id=p.source_id "
+        "WHERE p.patient_id=? AND p.voided_at IS NULL AND p.prescription_kind<>'temporary' AND p.issued_on=? "
+        "AND COALESCE(s.merged_into,p.source_id)=?", (rx["patient_id"], rx["issued_on"], key)).fetchone()[0]
+
+
+def _prescription_lines(db, reading, prescription_id, items):
+    """選んだ処方1件の (前回との違いの行, 一覧の行)。違いを載せるときは、比べた前回の処方も根拠に固定する。"""
+    issued_on = db.execute("SELECT issued_on FROM pharmacy_prescriptions WHERE prescription_id=?",
+                           (prescription_id,)).fetchone()["issued_on"]
     try:
         rx = prescriptions.prescription(db, prescription_id)
-        if display == "list":
-            return {"rx": rx}
-        selection = copying.select_comparison(db, rx)
     except directions.UnreadableDirection:
-        found = db.execute("SELECT issued_on FROM pharmacy_prescriptions WHERE prescription_id=?",
-                           (prescription_id,)).fetchone()
-        return {"unreadable": found["issued_on"]}
-    if selection["previous"] is not None:
-        reading.pin(PRESCRIPTION, selection["previous"]["prescription_id"], items=(item,))
-    return {"rx": rx, "selection": selection, "key": sources.key_of(db, rx)}
-
-
-def _same_day_regulars(entries):
-    """同じ処方元・同じ処方日の定期の処方が2件以上あれば、その件数を付ける。今の比べ方は、その2件どうしを比べる。"""
-    counts = {}
-    for entry in entries:
-        if entry.get("key") is not None and entry["rx"]["prescription_kind"] != "temporary":
-            counts.setdefault((entry["key"], entry["rx"]["issued_on"]), []).append(entry)
-    for group in counts.values():
-        if len(group) > 1:
-            for entry in group:
-                entry["same_day"] = len(group)
+        unreadable = [f"処方日 {issued_on} の処方は、用法を読めない行があるため載せていません。"]
+        return unreadable, unreadable
+    listed = copying.document_lines(rx)
+    head = f"処方日 {issued_on} の前回との違い"
+    same_day = _same_day_regulars(db, rx)
+    if same_day > 1:
+        return [head, f"同じ処方元・同じ処方日の定期の処方が{same_day}件あるため、前回との違いは載せていません。"], listed
+    try:
+        selection = copying.select_comparison(db, rx)
+        changes = copying.diff_lines(rx, selection)
+    except directions.UnreadableDirection:
+        return [head, "比べる前回の処方に用法を読めない行があるため、前回との違いは載せていません。"], listed
+    if selection["previous"] is not None and "prescription_changes" in items:
+        reading.pin(PRESCRIPTION, selection["previous"]["prescription_id"], items=("prescription_changes",))
+    return changes, listed
 
 
 def _prescriptions(db, reading, visit_date):
-    """載せ方の選択（医師あてだけが持つ）に合わせて処方を読む。載せない分は読まず、根拠にも固定しない。"""
-    display = (reading.choice("prescription_display") if "prescription_display" in reading.items else None) or "changes"
-    item = {"changes": "prescription_changes", "list": "prescription_list"}.get(display)
-    if item is None or item not in reading.items:
-        return None
+    """処方の2項目の行。薬剤師が外したときは処方を読まず、根拠にも固定しない。
+
+    値は collect の中で文字列にまでする（比べ方は承認済みの辞書を読むので、compose では作らない）。"""
+    items = _allowed(reading, ("prescription_changes", "prescription_list"))
+    if not items or ("prescription_omitted" in reading.items and reading.choice("prescription_omitted") is True):
+        return {}
+    # 選ぶ処方は訪問日で決まる。
+    reading.pin(VISIT_DAY, reading.visit_id, items=items)
     chosen = visit_prescriptions(db, reading.patient_id, visit_date)
-    entries = []
+    if chosen["state"] == "none":
+        return dict.fromkeys(items, ["処方の記録が見つかりません。"])
+    changes, listed = [], []
     for prescription_id in chosen["prescription_ids"]:
-        reading.pin(PRESCRIPTION, prescription_id, items=(item,))
-        entries.append(_entry(db, reading, prescription_id, item, display))
-    _same_day_regulars(entries)
-    return {"item": item, "display": display, **chosen, "entries": entries}
+        reading.pin(PRESCRIPTION, prescription_id, items=items)
+        more_changes, more_listed = _prescription_lines(db, reading, prescription_id, items)
+        changes.extend(more_changes)
+        listed.extend(more_listed)
+    if chosen["state"] == "latest":
+        why = "前の訪問の記録が無い" if chosen["previous_visit_on"] is None else "前の訪問の後に出た処方が無い"
+        day = db.execute("SELECT issued_on FROM pharmacy_prescriptions WHERE prescription_id=?",
+                         (chosen["prescription_ids"][0],)).fetchone()["issued_on"]
+        lead = f"{why}ため、この訪問日までのいちばん新しい定期の処方（処方日 {day}）を載せています。"
+        changes, listed = [lead, *changes], [lead, *listed]
+    values = {"prescription_changes": changes, "prescription_list": listed}
+    return {item: values[item] for item in items}
 
 
 def collect(db, reading):
@@ -223,33 +241,6 @@ def _insurance(coverage):
     return f"{label}（{coverage['care_level']}）" if coverage["care_level"] else label
 
 
-def _issued_on(entry):
-    return entry["unreadable"] if "unreadable" in entry else entry["rx"]["issued_on"]
-
-
-def _prescription_lines(chosen):
-    """処方の欄の行。1行が lines の1要素で、処方の行の数で1要素が伸びない。"""
-    if chosen["state"] == "none":
-        return ["処方の記録が見つかりません。"]
-    lines = []
-    if chosen["state"] == "latest":
-        why = "前の訪問の記録が無い" if chosen["previous_visit_on"] is None else "前の訪問の後に出た処方が無い"
-        lines.append(f"{why}ため、この訪問日までのいちばん新しい定期の処方（処方日 {_issued_on(chosen['entries'][0])}）"
-                     "を載せています。")
-    for entry in chosen["entries"]:
-        if "unreadable" in entry:
-            lines.append(f"処方日 {entry['unreadable']} の処方（またはその前回の処方）は、用法を読めない行があるため"
-                         "載せていません。")
-        elif chosen["display"] == "list":
-            lines.extend(copying.document_lines(entry["rx"]))
-        elif entry.get("same_day"):
-            lines.extend([f"処方日 {entry['rx']['issued_on']} の前回との違い",
-                          f"同じ処方元・同じ処方日の定期の処方が{entry['same_day']}件あるため、前回との違いは載せていません。"])
-        else:
-            lines.extend(copying.diff_lines(entry["rx"], entry["selection"]))
-    return lines
-
-
 def compose(materials, items):
     """rule の値。未記入の欄は値を返さず、書面では空として扱う（「なし」とは書かない）。"""
     record = materials["record"]
@@ -260,9 +251,7 @@ def compose(materials, items):
         values[item] = record[item] or ""
     if record["leftover_none"]:
         values["leftover"] = "　".join(filter(None, (NO_LEFTOVER, values["leftover"])))
-    chosen = materials["prescriptions"]
-    if chosen is not None:
-        values[chosen["item"]] = _prescription_lines(chosen)
+    values.update(materials["prescriptions"])
     return {item: value for item, value in values.items() if item in items}
 
 
