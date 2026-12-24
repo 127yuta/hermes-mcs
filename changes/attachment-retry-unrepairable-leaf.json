@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "手動で再試行した添付のうち、補正できない部分も読み直せるように修正",
+  "summary": "添付のローカル解析で、特定の属性を確定できずに停止したページは、手動で再試行しても前の結果を確かめるだけでした。補正では解消できない抜けが残った部分を、再試行の指示に応じて原文から読み直します。",
+  "details": [
+    "同じ指示で処理済みの部分は読み直しません。途中で中断しても、未処理の部分から続けます。",
+    "解析が済んだ部分と保存済みの推論結果を維持します。通常の自動停止、結果の採用条件、モデル、クラウドへの送信範囲に変更はありません。"
+  ],
+  "upgrade": "追加操作は不要です。停止したページの再試行には従来どおり `mcs/ops/mcs_ocr.py --run --retry-errors` を使います。",
+  "refs": [
+    "mcs/extract/attachment_inference_checkpoints.py",
+    "docs/guides/ATTACHMENT_OCR.md",
+    "tests/extract/test_attachment_inference_checkpoints.py"
+  ],
+  "meaning_contract": "unchanged"
+}

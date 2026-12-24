@@ -147,7 +147,7 @@ def local_checkpoints(ledger, source, cfg, *, write, retry_failed_before=None):
     """Bind resumable local leaves and split paths to one exact OCR occurrence.
 
     An operator retry newer than the page's last unresolved record reopens the unresolved leaves
-    saved before it. They are saved as pending at once, so a later visit continues an interrupted retry."""
+    saved before it. Record the pending repair or fresh extraction at once so an interrupted retry resumes."""
     size = extract_llm._CHUNK_SIZE
     identity = _identity(source, cfg)
     records, saved_at = {}, {}
@@ -196,9 +196,17 @@ def local_checkpoints(ledger, source, cfg, *, write, retry_failed_before=None):
             leaf = validated_leaf(extract_llm._EvidenceLeaf(raw['value'], raw.get('evidence')), source, piece,
                                   reopen=again)
             if leaf is not None:
-                chunks[key] = leaf
                 if again and leaf.get('_quality_status') != raw['value'].get('_quality_status'):
+                    quality = raw['value'].get('_quality_result')
+                    if (raw['value'].get('_quality_status') is None
+                            and quality == {'state': 'unresolved', 'remaining_hint_candidates': 0}):
+                        # A cached candidate with no repairable hint would just be validated again.
+                        # Keep the old evidence. This marker makes only this piece uncached until
+                        # a fresh leaf or split supersedes it, including after an interruption.
+                        reopened[key] = {**identity, 'key': key, 'piece_hash': raw['piece_hash'], 'kind': 'retry'}
+                        continue
                     reopened[key] = {**raw, 'value': dict(leaf), 'value_hash': payload_hash(dict(leaf))}
+                chunks[key] = leaf
 
     # The first checkpoint after feedback owns a scheduling hint for this page only.
     # It carries no failed-attempt count or quality proof.

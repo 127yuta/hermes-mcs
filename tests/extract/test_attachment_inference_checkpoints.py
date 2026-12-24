@@ -397,6 +397,48 @@ def test_attribute_only_loss_pauses_after_three_visits_without_a_repair(page_sto
     assert len(calls) == 1 and not cloud_calls and not ledger.artifacts(worker.KIND)
 
 
+@pytest.mark.parametrize('interrupted', [False, True], ids=['same-run', 'next-scheduled-run'])
+def test_manual_retry_reextracts_only_the_leaf_that_has_no_repairable_hint(page_store, monkeypatch, interrupted):
+    ledger, cfg, key, calls, cloud_calls, answers = page_store
+    _tick(monkeypatch)
+    first, second = '合成の通常記録です。\n', '倦怠感あり。\n'
+    _long_page(ledger, key, first + second)
+    monkeypatch.setattr(worker.extract_llm, '_CHUNK_SIZE', len(first))
+    assert worker.extract_llm.plan_chunks(first + second, len(first)) == [first, second]
+    original = worker.extract_llm.local_llm.chat
+    pieces = []
+
+    def local(prompt, **kwargs):
+        target = prompt.rsplit('<<<', 1)[1].split('>>>')[0].strip()
+        pieces.append(target)
+        unresolved = {'text': '倦怠感', 'negated': False, 'subject': 'patient',
+                      'status': 'resolved', 'evidence': '倦怠感あり。'}
+        answers['local'] = {'symptoms': [unresolved] if target == second.strip() and len(pieces) <= 3 else []}
+        return original(prompt, **kwargs)
+
+    monkeypatch.setattr(worker.extract_llm.local_llm, 'chat', local)
+    monkeypatch.setattr(worker.extract_llm.local_llm, 'admitted_chat', lambda client, prompt, **kw: local(prompt, **kw))
+    for _ in range(3):
+        assert _visit_local(ledger, cfg)['defer_reasons'] == {'quality_unresolved': 1}
+    assert _visit_local(ledger, cfg)['defer_reasons'] == {'quality_paused': 1}
+    assert pieces == [first.strip(), second.strip()]
+    cutoff = time.time()
+    if interrupted:
+        # No dispatch before the worker stops. The next visit should resume only the unfinished piece.
+        source = {**original_source_keys.source(ledger.db, 1, key), '_feedback_revision': 0}
+        worker._local_checkpoints(ledger, source, cfg, worker.writer_lock.updater_state(), retry_failed_before=cutoff)
+    retry = {} if interrupted else {'retry_failed_before': cutoff}
+    assert _visit_local(ledger, cfg, **retry)['defer_reasons'] == {'quality_unresolved': 1}
+    for options in ({'retry_failed_before': cutoff}, {}):
+        assert _visit_local(ledger, cfg, **options)['defer_reasons'] == {'quality_paused': 1}
+    assert pieces == [first.strip(), second.strip(), second.strip()]
+    assert len(calls) == 3 and not cloud_calls and not ledger.artifacts(worker.KIND)
+    # The next manual request can fix the problem without touching the completed piece.
+    assert _visit_local(ledger, cfg, retry_failed_before=time.time())['done'] == 1
+    assert pieces == [first.strip(), second.strip(), second.strip(), second.strip()] and not cloud_calls
+    assert worker.current(ledger.db, 1, key, cfg=cfg)['ready'] is True
+
+
 @pytest.mark.parametrize('page_store', [(_GAP_PAGE,)], indirect=True)
 def test_operator_retry_sends_the_repair_of_a_paused_page_once(page_store, monkeypatch):
     _tick(monkeypatch)
