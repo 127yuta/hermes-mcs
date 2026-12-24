@@ -935,8 +935,10 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
     if cloud_only:
         raw_cfg = load_config()
         cfg = cloud_inference.resolve_cloud_settings(raw_cfg)
+        # Selection only checks whether a contract can be built; budget/stop checks
+        # already run on the real ledger in backlog_turn and before send.
         selection, _errors = cloud_profile_contract.resolve_runtime_profile(
-            raw_cfg, route="reextract", purpose="backlog", root=HOME, ledger=ledger)
+            raw_cfg, route="reextract", purpose="backlog", root=HOME)
         if selection is not None:
             required_contract = cloud_inference.cloud_provider_contract(selection=selection)
         if (cfg["mode"] != "on" or "reextract" not in cfg["routes"]
