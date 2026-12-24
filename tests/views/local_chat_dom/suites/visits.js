@@ -2868,6 +2868,9 @@ async function checkConferenceFields() {
     const {patient: id, values} = submitted[0].body;
     assert.deepEqual([id, values.start_time, values.end_time, ...values.staff_ids], [5, "08:15", "08:45", 2]);
     assert.equal(submitted[0].review.accept, "会議を登録");
+    assert.equal(form.dataset.unsaved, "true");
+    submitted[0].clearDraft();
+    assert.equal(form.dataset.unsaved, undefined);
   } finally {Object.assign(home, before); Object.assign(sandbox, saved); document.activeElement = focused;}
 }
 
