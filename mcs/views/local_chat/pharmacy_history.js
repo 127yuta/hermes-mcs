@@ -645,6 +645,12 @@ function rxHistory(patientId, current, refreshBrief, readPart = api) {
     return data;
   };
   let source = null;
+  // Every save path tells the views beside the list at once (the timeline reads again), even while another editor
+  // holds the list back; a newly registered one is offered on the dispensing board.
+  const saved = (rx, register = true) => {
+    if (register && rx?.patient_id === patientId) registered = rx.prescription_id;
+    refreshBrief?.();
+  };
   const section = registerSection("処方", async (box, reload, initial) => {
     redraw = reload;
     const turn = ++generation;
@@ -658,10 +664,8 @@ function rxHistory(patientId, current, refreshBrief, readPart = api) {
           onclick: () => setScreen("pharmacy.dispensing", {patient: patientId, prescription})}));
         registered = null;
       }
-      const afterEntry = (saved, options) => {
-        if (options?.registered && saved?.patient_id === patientId) registered = saved.prescription_id;
-        // The views beside the list hear of the save at once, even while another editor holds the list back.
-        refreshBrief?.();
+      const afterEntry = (rx, options) => {
+        saved(rx, options?.registered);
         return reload();
       };
       list.append(el("p", section.scanEnabled ? "手入力と前回Doは、画面の広い端末で行えます。" : RX_MOBILE_NOTE, "rx-mobile-note hc-quiet"));
@@ -674,14 +678,13 @@ function rxHistory(patientId, current, refreshBrief, readPart = api) {
       if (!initial && box.querySelector(".rx-history")) throw error;
       box.replaceChildren(readProblem("処方の記録を読み込めませんでした。", error, reload));
     }
-  }, {label: "＋ 処方を受け付ける", cls: "rx-create-entry", form: added => rxForm(patientId, null, async (saved, {remaining} = {}) => {
-    if (saved?.patient_id === patientId) registered = saved.prescription_id;
-    refreshBrief?.();
+  }, {label: "＋ 処方を受け付ける", cls: "rx-create-entry", form: added => rxForm(patientId, null, async (rx, {remaining} = {}) => {
+    saved(rx);
     if (remaining?.length && redraw) await redraw(); else await added();
   }, {doFrom: source, fromList: Boolean(source)})});
   rxScanEntry(section, patientId, current, (area, drafts, close, active) =>
-    rxReadQueue(area, drafts, close, active, patientId, saved => {
-      registered = saved.prescription_id;
+    rxReadQueue(area, drafts, close, active, patientId, rx => {
+      saved(rx);
       return redraw?.();
     }));
   section.openPrevious = previous => {

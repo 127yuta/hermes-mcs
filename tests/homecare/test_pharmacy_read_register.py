@@ -7,6 +7,7 @@ import time
 import pytest
 
 import homecare_api
+import homecare_links
 import homecare_records as records
 import homecare_settings
 from homecare_records import InvalidFields
@@ -33,6 +34,7 @@ def key():
 @pytest.fixture
 def desk(tmp_path, monkeypatch):
     monkeypatch.setattr(products, "_lookup", lambda codes: {code: ITEM for code in codes if code == "690000001"})
+    monkeypatch.setattr(read_session, "_candidate_lookup", lambda codes, names: {})
     monkeypatch.setattr(read_session, "STORE", read_session.Store())
     with closing(connect(tmp_path / "rx.db")) as db:
         pharmacist = first_staff(db)["staff_id"]
@@ -122,6 +124,159 @@ def test_the_same_code_cannot_be_registered_twice(desk):
     assert desk["db"].execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0] == 1
 
 
+def test_a_voided_read_can_be_registered_again_but_not_restored_beside_it(desk):
+    draft = scanned(desk)
+    values, read = reviewed(desk, draft)
+    first = register(desk, values, read)["record"]
+    voided = write(desk, "prescription.void", {"id": first["prescription_id"], "kind": "entry_error",
+                                               "expected_version": first["version"]}, member=desk["pharmacist"])["record"]
+    again = scanned(desk)
+    # 取り消した処方は止めず、取り消したことがあると知らせる
+    assert again["blocked"] is None and again["record"] is not None and again["voided_before"] is True
+    values, read = reviewed(desk, again)
+    second = register(desk, values, read)["record"]
+    assert second["prescription_id"] != first["prescription_id"] and second["entry_method"] == "read"
+    # 取り消した方を戻すと同じコードの処方が 2 つになるので断る
+    with pytest.raises(Conflict, match="read_registered"):
+        write(desk, "prescription.restore", {"id": first["prescription_id"], "note": "合成の理由",
+                                             "expected_version": voided["version"]}, member=desk["pharmacist"])
+    # 登録し直した方を取り消せば、元の処方を戻せる
+    voided_second = write(desk, "prescription.void", {"id": second["prescription_id"], "kind": "entry_error",
+                                                      "expected_version": second["version"]},
+                          member=desk["pharmacist"])["record"]
+    assert voided_second["voided_at"] is not None
+    restored = write(desk, "prescription.restore", {"id": first["prescription_id"], "note": "合成の理由",
+                                                    "expected_version": voided["version"]}, member=desk["pharmacist"])
+    assert restored["record"]["voided_at"] is None
+    assert scanned(desk)["blocked"] == "already_registered"
+
+
+# 院外処方箋（JAHIS11）の完全合成のコード。保険の欄は架空の値で、読んだ結果には残らない。
+RX = ("\r\n".join([
+    "JAHIS11", "1,1,9100003,13,合成診療所", "4,1,,合成科", "5,,,合成 医師", "11,,合成 花子,", "12,2", "13,3300101",
+    "22,99989898", "23,TESTPOLICY,TESTID,1,01", "51,5081217", "81,1,1,合成の指示",
+    "101,1,1,,14", "111,1,1,,１日２回朝夕食後　服用,2", "181,1,1,4,合成の指示,,",
+    "201,1,1,1,2,690000001,合成薬A錠５ｍｇ,2,1,錠", "281,1,1,1,1,合成の指示,"]) + "\r\n\x1a").encode("cp932")
+
+
+def test_a_prescription_code_registers_through_the_same_review(desk):
+    answer = write(desk, "prescription.scan", {"patient_id": desk["patient"], "unreadable": 0,
+                                               "symbols": [(encode(example()), None), (RX, None)]})
+    assert answer["patient"] == "match" and answer["ignored"] == answer["unreadable"] == 0
+    notebook, draft = answer["drafts"]
+    assert notebook["dispensed_on"] == "2024-12-01" and draft["dispensed_on"] is None
+    record = draft["record"]
+    assert record["issued_on"] == "2026-12-17" and "TESTPOLICY" not in repr(answer)
+    assert [(group["kind"], group["positions"]) for group in record["prep_groups"]] == [("one_pack", [1]),
+                                                                                        ("crush", [1])]
+    # 処方全体・RP・明細の指示は別々に確かめる（同じ番号でも範囲が違えば別の項目）
+    scopes = {(check.get("rp"), check.get("line")) for check in draft["checks"] if check["kind"] == "instruction"}
+    assert scopes == {(None, None), (1, None), (None, 1)}
+    first = line("合成薬A錠５ｍｇ", 1, amount="2", unit="錠", usage=OFFICIAL, code=TWICE, days=14,
+                 selection_digest=record["lines"][0]["selection_digest"])
+    values = {"patient_id": desk["patient"], "issued_on": record["issued_on"], "institution": record["institution"],
+              "department": record["department"], "prescriber": record["prescriber"], "lines": [first],
+              "prep_groups": record["prep_groups"]}
+    read = {"id": draft["read_id"], "checks": draft["checks"], "row_ids": [1], "excluded": [], "remember": []}
+    for skipped in ({"kind": "instruction", "rp": 1}, {"kind": "instruction"}):
+        partial = [check for check in draft["checks"]
+                   if {key: check.get(key) for key in ("kind", "rp", "line") if key in check} != skipped]
+        with pytest.raises(ValueError) as caught:
+            preview(desk, values, {**read, "checks": partial})
+        assert homecare_api.error_body(caught.value)["error"] == "read_unconfirmed"
+    saved = register(desk, values, read)["record"]
+    assert saved["entry_method"] == "read" and saved["dispensed_on"] is None
+    assert [(group["kind"], group["positions"]) for group in saved["prep_groups"]] == [("one_pack", [1]),
+                                                                                       ("crush", [1])]
+    again = write(desk, "prescription.scan", {"patient_id": desk["patient"], "unreadable": 0,
+                                              "symbols": [(RX, None)]})["drafts"][0]
+    assert again["blocked"] == "already_registered"
+
+
+def test_a_split_prescription_code_waits_for_every_piece(desk):
+    parity = 0
+    for byte in RX:
+        parity ^= byte
+    cut = len(RX) // 2
+    head, tail = (RX[:cut], (0, 2, parity)), (RX[cut:], (1, 2, parity))
+    begun = write(desk, "prescription.scan", {"patient_id": desk["patient"], "unreadable": 0, "symbols": [tail]})
+    assert begun["missing"] == [] and begun["drafts"] == [] and begun["ignored"] == 0
+    # 片だけでは完全な処方にしない。先頭を撮るとそろう
+    done = write(desk, "prescription.scan", {"patient_id": desk["patient"], "unreadable": 0, "scan_id": begun["scan_id"],
+                                             "symbols": [head]})
+    draft, = done["drafts"]
+    assert draft["record"]["issued_on"] == "2026-12-17"
+    other = write(desk, "prescription.scan", {"patient_id": desk["patient"], "unreadable": 0,
+                                              "symbols": [head, (RX[cut:] + b"x", (1, 2, parity))]})
+    assert other["drafts"] == [] and other["unreadable"] == 1
+
+
+def count(desk, table="pharmacy_prescriptions"):
+    return desk["db"].execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+
+
+def test_two_reads_of_one_code_taken_before_either_is_registered_keep_only_one(desk):
+    """登録の前に同じコードを 2 度撮って並んで確かめても、2 つ目は登録しない。"""
+    first, second = scanned(desk), scanned(desk)
+    assert first["read_id"] != second["read_id"] and first["blocked"] is second["blocked"] is None
+    a, b = reviewed(desk, first, remember=()), reviewed(desk, second, remember=())
+    stale = preview(desk, *b)["digest"]
+    register(desk, *a)
+    # 先の登録の後は重なりの知らせが変わるので、前の確認のままでは通らない
+    with pytest.raises(InvalidFields):
+        register(desk, *b, digest=stale)
+    # 確かめ直しても、同じコードの処方は 1 つだけ
+    with pytest.raises(Conflict, match="read_registered"):
+        register(desk, *b)
+    assert count(desk) == count(desk, "pharmacy_dispensing_orders") == 1
+
+
+def test_a_manual_entry_of_the_same_prescription_is_shown_as_a_duplicate(desk):
+    draft = scanned(desk)
+    values, read = reviewed(desk, draft)
+    manual = write(desk, "prescription.create", {
+        "request_key": key(), "values": values,
+        "expected_digest": write(desk, "prescription.preview", {"values": values})["digest"]})["record"]
+    assert manual["entry_method"] == "manual"
+    expected = {"prescription_id": manual["prescription_id"], "issued_on": "2024-12-01"}
+    assert preview(desk, values, read)["duplicate"] == expected
+    # 重複は知らせるだけで、確かめれば読み取りからも登録できる
+    assert register(desk, values, read)["record"]["entry_method"] == "read"
+
+
+def test_staff_made_inactive_after_the_scan_cannot_register(desk):
+    values, read = reviewed(desk, scanned(desk))
+    digest = preview(desk, values, read)["digest"]
+    desk["db"].execute("UPDATE staff SET active=0 WHERE staff_id=?", (desk["clerk"],))
+    desk["db"].commit()
+    with pytest.raises(ValueError, match="actor_required"):
+        register(desk, values, read, digest=digest)
+    assert count(desk) == 0
+
+
+def test_a_failure_creating_the_dispensing_order_leaves_nothing_registered(desk, monkeypatch):
+    values, read = reviewed(desk, scanned(desk))
+    digest = preview(desk, values, read)["digest"]
+
+    real, calls = pharmacy_api.dispensing.from_registration_tx, []
+
+    def broken(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("synthetic failure")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(pharmacy_api.dispensing, "from_registration_tx", broken)
+    with pytest.raises(RuntimeError):
+        register(desk, values, read, digest=digest)
+    assert count(desk) == count(desk, "pharmacy_dispensing_orders") == 0
+    assert mappings.applicable(desk["db"], [READ_USAGE]) == {}
+    # 何も残らないので、同じ初期値のまま送り直せる
+    assert read["id"] in read_session.STORE._reads
+    assert register(desk, values, read, digest=digest)["record"]["entry_method"] == "read"
+    assert count(desk) == count(desk, "pharmacy_dispensing_orders") == 1
+
+
 def scanned_fresh(desk):
     """別の調剤日の、まだ登録していない同じ形のデータ。"""
     return scanned(desk, encode(example(date="R061202")))
@@ -142,6 +297,64 @@ def test_a_manual_duplicate_is_shown_and_bound_to_the_review(desk):
     with pytest.raises(InvalidFields):
         write(desk, "prescription.create", {"request_key": key(), "values": values, "read": read,
                                             "expected_digest": shown["digest"]})
+
+
+def test_another_spelling_of_the_same_source_is_still_shown_as_a_duplicate(desk):
+    values, read = reviewed(desk, scanned(desk))
+    saved = register(desk, values, read)["record"]
+    values, read = reviewed(desk, scanned_fresh(desk))
+    values["institution"] = "合成医療法人　合成病院"  # 全角の空白: 処方元の記録では同じ処方元
+    assert preview(desk, values, read)["duplicate"]["prescription_id"] == saved["prescription_id"]
+
+
+def test_a_review_of_one_read_cannot_register_another(desk):
+    """確認の内容が同じでも、別のコードの初期値の確認として使い回させない（digest に読み取りの印が入る）。"""
+    first = scanned(desk)
+    other = scanned(desk, encode([line.replace("合成 薬剤師", "合成 薬剤士") for line in example()]))
+    values, read = reviewed(desk, first)
+    digest = preview(desk, values, read)["digest"]
+    with pytest.raises(InvalidFields):
+        write(desk, "prescription.create", {"request_key": key(), "values": values,
+                                            "read": {**read, "id": other["read_id"]}, "expected_digest": digest})
+    assert desk["db"].execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0] == 0
+
+
+def scoped(desk, op, body):
+    return homecare_api.write(desk["db"], "pharmacy/" + op, {"actor": desk["clerk"], **body}, registry=REGISTRY,
+                              allowed={11}, actor_context={"staff_id": desk["clerk"], "resident": True,
+                                                           "auth_method": "session"})
+
+
+def test_a_restricted_launch_registers_without_remembering_and_then_drops_the_read(desk):
+    homecare_links.link(desk["db"], desk["patient"], 11, actor=desk["pharmacist"])
+    draft, = scoped(desk, "prescription.scan", {"patient_id": desk["patient"], "unreadable": 0,
+                                                "symbols": [(encode(example()), None)]})["drafts"]
+    assert draft["can_remember"] is False
+    values, read = reviewed(desk, draft)
+    # 事業所全体の用法の対応は、患者を絞った起動では覚えない（一覧・解除と同じ）
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        scoped(desk, "prescription.preview", {"values": values, "read": read})
+    read["remember"] = []
+    digest = scoped(desk, "prescription.preview", {"values": values, "read": read})["digest"]
+    scoped(desk, "prescription.create", {"request_key": key(), "values": values, "read": read,
+                                         "expected_digest": digest})
+    assert mappings.applicable(desk["db"], [READ_USAGE]) == {}
+    # 外側の取引が確定した後で、初期値の条件を捨てる
+    assert draft["read_id"] not in read_session.STORE._reads
+
+
+def test_a_scan_rechecks_the_launch_scope_after_reading_the_photo(desk, monkeypatch):
+    homecare_links.link(desk["db"], desk["patient"], 11, actor=desk["pharmacist"])
+    looked_up = products._lookup
+
+    def unlink_meanwhile(codes):
+        homecare_links.unlink(desk["db"], desk["patient"], 11, actor=desk["pharmacist"])
+        return looked_up(codes)
+    monkeypatch.setattr(products, "_lookup", unlink_meanwhile)
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        scoped(desk, "prescription.scan", {"patient_id": desk["patient"], "unreadable": 0,
+                                           "symbols": [(encode(example()), None)]})
+    assert read_session.STORE._reads == {}
 
 
 @pytest.mark.parametrize("change", ["unconfirmed", "rows_missing", "rows_twice", "no_digest", "edited",

@@ -5,6 +5,8 @@
 visit-report.prepare（書込み）。
 規則の正本は docs/specs/pharmacy-visit-report.md の「宛先のセット」。
 """
+from datetime import date, timedelta
+
 import homecare_document_context as context
 import homecare_document_lifecycle as lifecycle
 import homecare_document_pipeline as pipeline
@@ -14,6 +16,7 @@ import homecare_records as records
 import homecare_store
 import homecare_visits as visits
 import pharmacy_coverages as coverages
+import pharmacy_prep
 import pharmacy_records_reports as records_reports
 import pharmacy_visit_report as visit_report
 from homecare_document_context import ContextRequest, Recipient
@@ -117,6 +120,7 @@ def materials(db, registry, record_id, *, allowed=None, today=None):
     coverage = coverages.on_day(db, record["patient_id"], visit["visit_date"])
     selected, reason = _initial(registry, visit, coverage)
     chosen = visit_report.visit_prescriptions(db, record["patient_id"], visit["visit_date"])
+    prep = _prep_changes(db, record["patient_id"], chosen["previous_visit_on"], visit["visit_date"])
     office = documents.office(db)
     problem = visit_report.visit_problem(db, visit)
     blockers = [code for code, stops in (("not_confirmed", record["status"] != "confirmed"),
@@ -142,7 +146,19 @@ def materials(db, registry, record_id, *, allowed=None, today=None):
             "selection_reason": reason, "recipients": candidates, "unsupported": unsupported,
             "prescriptions": {"state": chosen["state"], "previous_visit_on": chosen["previous_visit_on"],
                               "items": _prescription_rows(db, chosen["prescription_ids"])},
+            "prep_changes": prep,
             "blockers": blockers, "office_missing": [key for key in ("name", "address", "phone", "fax") if not office[key]]}
+
+
+PREP_CHANGES = 20
+
+
+def _prep_changes(db, patient_id, previous, visit_date):
+    """前の訪問の翌日からこの訪問日までに変えた調剤方法（日付・何を・理由）。画面で読むだけで、書面には入れない。
+    前の訪問が無ければ、訪問日までの変更を新しい順に。"""
+    start = None if previous is None else (date.fromisoformat(previous) + timedelta(days=1)).isoformat()
+    found = pharmacy_prep.changes(db, patient_id, PREP_CHANGES, start=start, end=visit_date)
+    return {"since": previous, "items": found["items"], "more": found["more"], "unreadable": found["unreadable"]}
 
 
 def _clean_recipients(recipients):
@@ -187,6 +203,13 @@ def _open_tx(db, registry, record_id, wanted, *, expected_record_version, expect
                                visit_id=visit["visit_id"], recipient=recipient) for recipient in wanted]
     for request in requests:
         context.validate_request(db, registry.document_contract, request, actor=actor, allowed=allowed, today=today)
+    # 宛先は、材料の読取りが見せる今の候補と、事業所・担当者・関係が完全に一致するものだけ。共通の基盤（上の検査。
+    # 取り下げた事業所などはそこで断る）は担当者が未登録の結びつきに担当者つきの宛先を許すが、報告書では、担当者の
+    # 無い結びつきに担当者を付けた宛先も、担当者のいる結びつきに担当者の無い宛先も断る（宛先違いの報告書を作らない）。
+    current = {(link["organization_id"], link["contact_id"], link["relation"])
+               for link in _links(db, record["patient_id"], today) if link["relation"] in RELATIONS}
+    if any((recipient.organization_id, recipient.contact_id, recipient.relation) not in current for recipient in wanted):
+        raise context.ContextError("unlinked_recipient")
     old = _old_reports(db, record_id, tuple(recipient.relation for recipient in wanted))
     if sorted(report["report_id"] for report in old) != sorted(seen_old_reports):
         return old, []
@@ -242,6 +265,12 @@ def prepare(db, registry, record_id, *, expected_record_version, expected_visit_
                                expected_visit_version=expected_visit_version, seen_old_reports=seen_old_reports,
                                key_message=key_message if key_message.strip() else "", actor=actor, allowed=allowed, today=today)
     results, stale = [], False
+
+    def held(_session_id):
+        # 生成の束縛を保存する取引の中で確かめる。版は進むだけなので、ここで見たままなら、材料を読んだときも見たまま。
+        if not _versions_held(db, record_id, expected_record_version, expected_visit_version):
+            raise Conflict("version_conflict")
+
     for recipient, document_id, created in opened:
         entry = {"relation": recipient.relation, "organization_id": recipient.organization_id,
                  "document_id": document_id}
@@ -250,21 +279,31 @@ def prepare(db, registry, record_id, *, expected_record_version, expected_visit_
             results.append({**entry, "state": "kept", "status": document["status"]})
             continue
         # 生成の途中で記録か訪問が訂正されたら、残りを作らない（宛先ごとに違う版で作らない）。
-        stale = stale or not _versions_held(db, record_id, expected_record_version, expected_visit_version)
         if stale:
             results.append({**entry, "state": "failed", "status": "draft", "code": "version_conflict"})
             continue
         try:
-            pipeline.generate(db, registry, document_id, actor=actor, allowed=allowed, now=now, today=today)
+            job = pipeline.begin(db, registry, document_id, actor=actor, allowed=allowed, now=now, today=today,
+                                 on_start=held)
+            pipeline.complete(db, registry, job, actor=actor, allowed=allowed, suggest=False, now=now, today=today)
         except _GENERATION_REFUSALS as problem:
+            stale = _code(problem) == "version_conflict"
             results.append({**entry, "state": "failed", "status": "draft", "code": _code(problem)})
             continue
         results.append({**entry, "state": "created" if created else "regenerated", "status": "draft"})
-    # 最後に読み直し、作った後に問題が残る下書き（途中の訂正・選び直し）は、作れたと返さない。
+    # 最後に全部の宛先を1つの読取りで確かめる。記録か訪問の版が変わっていれば、作った分をすべて version_conflict に
+    # する。作った後に問題が残る下書きは作れたと返さず、既にあった文書も残っている問題を problems で返す。
+    with homecare_store.read_snapshot(db):
+        moved = not _versions_held(db, record_id, expected_record_version, expected_visit_version)
+        problems = {result["document_id"]: documents.get(db, registry, result["document_id"], allowed=allowed,
+                                                         today=today)["problems"] for result in results}
     for result in results:
-        if result["state"] not in ("created", "regenerated"):
-            continue
-        problems = documents.get(db, registry, result["document_id"], allowed=allowed, today=today)["problems"]
-        if problems:
-            result.update(state="failed", code=problems[0])
+        found = problems[result["document_id"]]
+        if result["state"] == "kept":
+            result["problems"] = found
+        elif result["state"] in ("created", "regenerated"):
+            if moved:
+                result.update(state="failed", code="version_conflict")
+            elif found:
+                result.update(state="failed", code=found[0])
     return {"record_id": record_id, "old_reports": old, "results": results}

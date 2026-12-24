@@ -48,8 +48,10 @@ function documentMakers(patientId, visitId, made) {
 }
 
 // The list of one patient, or of one visit when visitId is given. Opening a row draws the editor under the list;
-// answers that arrive after the patient changed, or after a newer read, are dropped. Returns {node, refresh}.
-function patientDocuments(patientId, {visitId = null, read = api} = {}) {
+// answers that arrive after the patient changed, or after a newer read, are dropped. A profession that shows some of the
+// same documents beside the list names them (covered), so printing them together is not offered twice, and hears what
+// was made or changed here (onChanged). Returns {node, refresh}.
+function patientDocuments(patientId, {visitId = null, read = api, covered = () => false, onChanged = null} = {}) {
   const box = el("div", null, "patient-documents");
   const status = el("p", null, "hc-quiet", {role: "status"});
   const list = el("ul", null, "document-list"), detail = el("div", null, "document-detail");
@@ -66,7 +68,7 @@ function patientDocuments(patientId, {visitId = null, read = api} = {}) {
         other.setAttribute("aria-expanded", String(Number(other.dataset.document) === shown));
       }
       // A save or an operation in the editor reads the list again, so its stage and the bundle follow.
-      detail.replaceChildren(...(closing ? [] : [documentEditor(documentId, {patientId, onChanged: () => refresh()})]));
+      detail.replaceChildren(...(closing ? [] : [documentEditor(documentId, {patientId, onChanged: moved})]));
       if (closing) button?.focus();
     }).catch(fail);
   }
@@ -100,7 +102,7 @@ function patientDocuments(patientId, {visitId = null, read = api} = {}) {
     status.textContent = rows.length ? `${rows.length}件` : "";
     // Two or more confirmed documents print together, one output record each (up to 30, the route's limit).
     const printable = rows.filter(item => item.confirmed_version > 0 && ["confirmed", "correcting"].includes(item.status));
-    bundle.replaceChildren(...(printable.length >= 2 && printable.length <= 30 ?
+    bundle.replaceChildren(...(printable.length >= 2 && printable.length <= 30 && !printable.every(covered) ?
       [documentBundlePrint(printable, {load: () => refresh()})] : []));
     list.replaceChildren(...(rows.length ? rows.map(item => row(item, organizations)) : [el("li", empty, "hc-quiet")]));
     if (shown != null && !rows.some(item => item.document_id === shown) && !hasEditors(detail)) {
@@ -108,7 +110,8 @@ function patientDocuments(patientId, {visitId = null, read = api} = {}) {
       detail.replaceChildren();
     }
   }
-  const made = documentId => refresh().then(() => {if (shown !== documentId) open(documentId);});
+  const moved = () => {onChanged?.(); return refresh();};
+  const made = documentId => moved().then(() => {if (shown !== documentId) open(documentId);});
   const makers = documentMakers(patientId, visitId, made);
   box.append(...(makers ? [makers] : []), status, bundle, list, detail);
   refresh();

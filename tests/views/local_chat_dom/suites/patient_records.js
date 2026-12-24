@@ -683,6 +683,21 @@ async function checkChartCopy() {
     await button(manual, "要点を薬歴へ写す").onclick(); await settle();
     assert.equal(manual.querySelector("textarea").value, text);
     assert.match(content(manual), /クリップボードに入れられませんでした[\s\S]*出力は記録済みです/);
+
+    // Another operator takes over: what the previous one copied, the text left to select and the mark offered for
+    // that copy are dropped; the mark is for the operator who copied, and nothing is written for the new one.
+    const offered = button(manual, "薬歴へ写したことを記録");
+    assert.ok(offered, "the operator who copied may mark");
+    count = posts.length;
+    run('hc.actor = 2; hc.staff = [...hc.staff, {staff_id: 2, name: "合成 二郎", active: true, qualifications: ["pharmacy.pharmacist"]}]');
+    manual.refreshActor(); await settle();
+    assert.equal(manual.querySelector("textarea"), null, "the text to select by hand is gone");
+    assert.equal(manual.querySelector(".chart-copy-output").childElementCount, 0);
+    assert.equal(button(manual, "薬歴へ写したことを記録"), null, "no mark is offered to the new operator");
+    await offered.onclick(); await settle();
+    assert.equal(posts.length, count, "the old button writes nothing");
+    assert.ok(button(manual, "要点を薬歴へ写す"), "the new operator can copy again");
+    run("hc.actor = 1");
     for (const node of [box, marked, later, renamed, stale, moving, manual]) node.remove();
   } finally {
     Object.assign(sandbox, saved);

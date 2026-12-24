@@ -170,4 +170,16 @@ def test_the_report_shows_shape_only():
 
 def test_a_broken_payload_is_reported_by_reason():
     report = tool.describe([b"JAHISTC08,1\r\n\x81\r\n"], 0)
-    assert report["items"] == [{"techo": True, "bytes": 16, "error": "encoding"}]
+    assert report["items"] == [{"techo": True, "bytes": 16, "error": "encoding", "rule": "decode"}]
+    assert report["documents"] == [{"format": "techo", "error": "encoding", "rule": "decode"}]
+
+
+def test_the_strict_reading_names_the_broken_rule_and_record_only():
+    lines = tool.samples(1)[0].decode("cp932").split("\r\n")
+    rp = next(index for index, line in enumerate(lines) if line.startswith("201,"))
+    lines.insert(rp, "201,9" + lines[rp][5:])  # RP 番号が 1 から順でない
+    report = tool.describe(["\r\n".join(lines).encode("cp932"), tool.samples(3)[1]], 0)
+    assert report["documents"][0] == {"format": "techo", "error": "malformed", "rule": "rp_sequence", "record": "201"}
+    assert {"format": "techo", "missing": 1} in report["documents"]
+    for secret in ("合成", "690000001"):
+        assert secret not in repr(report["documents"])

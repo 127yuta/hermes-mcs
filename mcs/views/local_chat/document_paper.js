@@ -52,17 +52,20 @@ function documentRecipientText(recipient) {
 // which a confirmed version keeps as it was confirmed; that item is then not repeated as a row. Other kinds are named
 // by their kind as the office calls it now.
 const DOCUMENT_TITLE_ITEM = "title";
-function documentPaperTitle(record) {
+// Whether the paper is named by its own item is decided by that item holding a value, never by comparing the text with
+// the kind's name: a title that reads the same as the kind's name is still the title and is not repeated as a row.
+function documentOwnTitle(record) {
   const own = (record.form || []).some(entry => entry.item === DOCUMENT_TITLE_ITEM) && record.values?.[DOCUMENT_TITLE_ITEM];
-  return typeof own === "string" && own.trim() ? own.trim() : documentTitle(record);
+  return typeof own === "string" ? own.trim() : "";
 }
+const documentPaperTitle = record => documentOwnTitle(record) || documentTitle(record);
 // Rows in the form's order, with a heading row wherever the group changes. An item the form marks paper "none" is an
 // operation (which prescriptions to leave out) and never reaches paper; a "lead" item opens the body and is left out
 // while blank.
 function documentRows(record) {
   const rows = [];
   let group = "";
-  const titled = documentPaperTitle(record) !== documentTitle(record);
+  const titled = Boolean(documentOwnTitle(record));
   for (const entry of record.form || []) {
     if (titled && entry.item === DOCUMENT_TITLE_ITEM) continue;
     if (entry.paper === "none") continue;
@@ -100,10 +103,11 @@ function documentDate(record, stage) {
 }
 function documentPatientLines(patient) {
   const known = value => documentText(value) || DOCUMENT_UNREGISTERED;
+  // A postal code alone is not an address: the address still reads 「未登録」 after it.
   const address = [documentText(patient?.postal_code) && `〒${documentText(patient.postal_code)}`,
-    documentText(patient?.address)].filter(Boolean).join(" ");
+    known(patient?.address)].filter(Boolean).join(" ");
   return [["患者", documentText(patient?.name)], ["生年月日", known(patient?.birth_date)], ["性別", known(patient?.sex)],
-    ["住所", address || DOCUMENT_UNREGISTERED], ["電話", known(patient?.phone)]];
+    ["住所", address], ["電話", known(patient?.phone)]];
 }
 function documentOfficeLines(office) {
   if (!office || typeof office !== "object") return [];

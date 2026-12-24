@@ -3942,6 +3942,7 @@
     "documentLine",
     "documentLines",
     "documentOfficeLines",
+    "documentOwnTitle",
     "documentPaper",
     "documentPaperTitle",
     "documentPatientLines",
@@ -4011,11 +4012,13 @@
     ],
     "homecare.js": [
      "HC_ERRORS",
+     "WRITE_GUARD_MOVED",
      "confirmPatientDifferences",
      "focusOperator",
      "hc",
      "hcPost",
      "patientDifferences",
+     "patientWriteGuard",
      "qualificationLabel",
      "recordActions",
      "scopeAllowsPatient",
@@ -4072,10 +4075,13 @@
    "name": "document_delivery.js",
    "provides": [
     "DOCUMENT_CHANGED",
+    "DOCUMENT_EARLIER_NOTE",
     "DOCUMENT_PRINT_NOTE",
     "DOCUMENT_VERSION_MOVED",
     "documentBundlePrint",
     "documentDelivery",
+    "documentEarlierVersion",
+    "documentEarlierVersions",
     "documentFacts",
     "documentPrint",
     "documentPrinted",
@@ -4089,6 +4095,7 @@
     "ui_kit.js": [
      "chip",
      "el",
+     "fmt",
      "readProblem",
      "reviewField",
      "sectionRuntime"
@@ -5036,13 +5043,20 @@
    "provides": [
     "DT_COMPARE_COLUMNS",
     "DT_DERIVATION",
+    "DT_LEGEND",
     "DT_NEAR_VISIT_DAYS",
     "DT_POINT",
+    "DT_PRINT_HEADING",
     "DT_PRINT_LANE",
     "DT_PRINT_LINE",
+    "DT_PRINT_LIST_CHARS",
+    "DT_PRINT_MEANING_CHARS",
     "DT_PRINT_NAME_CHARS",
+    "DT_PRINT_NOTE_CHARS",
     "DT_PRINT_SPACE",
+    "DT_PRINT_TERM_CHARS",
     "DT_RESOLVED",
+    "DT_SHORT_DAYS",
     "DT_SPANS",
     "DT_UNKNOWN",
     "drugTimeline",
@@ -5053,6 +5067,7 @@
     "dtCanLink",
     "dtCauseEntry",
     "dtCauseJoin",
+    "dtCauseLines",
     "dtCauseName",
     "dtChanges",
     "dtCompare",
@@ -5060,10 +5075,15 @@
     "dtDays",
     "dtDetail",
     "dtEventEntries",
+    "dtEventLines",
+    "dtEventNotes",
     "dtEvents",
     "dtGap",
     "dtGapLabel",
     "dtGrid",
+    "dtInquiriesCut",
+    "dtInquiriesReach",
+    "dtInquiryCandidate",
     "dtInquiryWords",
     "dtItemName",
     "dtKey",
@@ -5079,7 +5099,7 @@
     "dtMemberNames",
     "dtMonthEnd",
     "dtMonths",
-    "dtNameLines",
+    "dtNearInquiries",
     "dtNotes",
     "dtOnDay",
     "dtOpenInquiry",
@@ -5090,10 +5110,13 @@
     "dtPrintSheet",
     "dtPurposeLabel",
     "dtPurposeShort",
+    "dtReadNearInquiries",
     "dtRoom",
+    "dtRuns",
     "dtSentOn",
     "dtSource",
     "dtSpanText",
+    "dtTextLines",
     "dtUsage",
     "dtVisitKind",
     "dtVisits",
@@ -5128,6 +5151,7 @@
      "longDay",
      "monthDates",
      "setScreen",
+     "shiftDay",
      "showPrintPreview",
      "siteToday"
     ],
@@ -5758,6 +5782,9 @@
     "pharmacy_conversation.js": [
      "visitRecordDraft"
     ],
+    "pharmacy_documents.js": [
+     "visitReportSet"
+    ],
     "pharmacy.js": [
      "pharmacyPart"
     ]
@@ -5772,17 +5799,32 @@
     "VISIT_REPORT_PROBLEMS",
     "VISIT_REPORT_REASONS",
     "VISIT_REPORT_RELATIONS",
+    "VISIT_REPORT_RESULT_PROBLEMS",
+    "VISIT_REPORT_SET_STAGES",
     "VISIT_REPORT_STAGES",
     "VISIT_REPORT_STATES",
     "pharmacyDocument",
     "planDocumentAction",
     "planRef",
+    "visitReportContext",
+    "visitReportExcludedInput",
     "visitReportForm",
     "visitReportMaker",
+    "visitReportOpenVisit",
+    "visitReportPrepChanges",
     "visitReportPrescriptions",
     "visitReportProblem",
+    "visitReportProvisions",
     "visitReportRecipient",
+    "visitReportResultProblem",
     "visitReportResults",
+    "visitReportRun",
+    "visitReportRunName",
+    "visitReportSet",
+    "visitReportSetIssues",
+    "visitReportSetName",
+    "visitReportSetReasons",
+    "visitReportSetStage",
     "visitReportStage"
    ],
    "needs": {
@@ -5791,37 +5833,62 @@
      "fail",
      "kv",
      "readProblem",
+     "reviewAction",
+     "reviewField",
      "sectionRuntime"
     ],
     "app.js": [
-     "api"
+     "api",
+     "channelIds",
+     "patientApi",
+     "scopeParams"
     ],
     "record_forms.js": [
      "formProblems",
      "guardForm",
+     "hasEditors",
      "leaveEditors",
      "recordControlId"
     ],
     "homecare.js": [
      "HC_ERRORS",
+     "focusOperator",
      "hc",
      "hcPost",
      "kindLabel",
      "longDay",
      "recordActions",
+     "scopeAllowsProject",
      "setScreen",
+     "sheetBrief",
      "showHcPatient",
      "showNotice",
      "showPrintPreview",
+     "siteToday",
      "visitWhen"
     ],
     "document_paper.js": [
-     "carePaper"
+     "carePaper",
+     "documentPaper",
+     "documentPaperTitle",
+     "documentRecipientText"
     ],
     "document_editor.js": [
      "DOCUMENT_PROBLEMS",
+     "documentControlText",
      "documentEditor",
-     "documentKinds"
+     "documentKinds",
+     "documentNotices",
+     "documentProblem"
+    ],
+    "document_review.js": [
+     "documentReview"
+    ],
+    "document_delivery.js": [
+     "documentBundlePrint"
+    ],
+    "pharmacy_defaults.js": [
+     "rxPrepWarning"
     ],
     "pharmacy_editor.js": [
      "rxPatient",

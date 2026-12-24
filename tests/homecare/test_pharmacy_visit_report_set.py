@@ -121,15 +121,15 @@ def test_a_key_message_from_someone_who_is_not_a_pharmacist_opens_nothing(world)
 
 def test_a_failed_generation_keeps_the_other_and_a_second_call_continues(world, monkeypatch):
     record = done_record(world)
-    generate = report_set.pipeline.generate
+    begin = report_set.pipeline.begin
     failing = {"physician"}
 
     def flaky(db, registry, document_id, **kwargs):
         if documents.row(db, document_id)["recipient_relation"] in failing:
             raise ContextError("evidence_missing")
-        return generate(db, registry, document_id, **kwargs)
+        return begin(db, registry, document_id, **kwargs)
 
-    monkeypatch.setattr(report_set.pipeline, "generate", flaky)
+    monkeypatch.setattr(report_set.pipeline, "begin", flaky)
     first = prepare(world, record)
     assert states(first) == {"physician": "failed", "caremanager": "created"}
     assert [entry["code"] for entry in first["results"] if entry["state"] == "failed"] == ["evidence_missing"]
@@ -153,6 +153,18 @@ def test_an_unlinked_recipient_opens_none_of_the_set(world):
                                  actor=world.pharmacist)["organization_id"]
     with pytest.raises(ContextError, match="unlinked_recipient"):
         prepare(world, record, [both(world)[1], {"organization_id": other, "contact_id": None, "relation": "physician"}])
+    assert count(world) == 0
+
+
+def test_a_recipient_must_match_the_current_link_including_its_contact(world):
+    record = done_record(world)
+    with homecare_store.transaction(world.db):  # 医師の事業所に担当者は居るが、結びつきには担当者が無い
+        stray = organizations.add_contact_tx(world.db, {"organization_id": world.physician, "name": "合成 別の担当"},
+                                             actor=world.pharmacist)["contact_id"]
+    physician, manager = both(world)
+    for wrong in ([{**physician, "contact_id": stray}, manager], [physician, {**manager, "contact_id": None}]):
+        with pytest.raises(ContextError, match="unlinked_recipient"):
+            prepare(world, record, wrong)
     assert count(world) == 0
 
 
@@ -221,33 +233,63 @@ def test_an_existing_document_does_not_skip_the_check_of_its_recipient(world):
 
 def test_a_correction_between_two_generations_fails_the_rest_and_the_made_one(world, monkeypatch):
     record = done_record(world)
-    generate = report_set.pipeline.generate
+    complete = report_set.pipeline.complete
 
-    def correcting(db, registry, document_id, **kwargs):
-        made = generate(db, registry, document_id, **kwargs)
+    def correcting(db, registry, job, **kwargs):
+        made = complete(db, registry, job, **kwargs)
         db.execute("UPDATE pharmacy_visit_records SET version=version+1 WHERE record_id=?", (record["record_id"],))
         return made
 
-    monkeypatch.setattr(report_set.pipeline, "generate", correcting)
+    monkeypatch.setattr(report_set.pipeline, "complete", correcting)
     result = prepare(world, record)
     assert states(result) == {"caremanager": "failed", "physician": "failed"}
     codes = {entry["relation"]: entry["code"] for entry in result["results"]}
     assert codes["caremanager"] == "version_conflict"  # 医師あての後の訂正で、残りは作らない
-    assert codes["physician"]  # 作った医師あても、読み直すと元の記録と合わない
+    assert codes["physician"] == "version_conflict"  # 作った医師あても、最後の確かめで版が変わっている
+
+
+def test_a_correction_while_the_materials_are_read_makes_nothing(world, monkeypatch):
+    record = done_record(world)
+    begin = report_set.pipeline.begin
+
+    def late(db, registry, document_id, *, on_start, **kwargs):
+        def corrected(session_id):
+            # 材料を読んだ後、束縛を保存する直前に訂正が入った。
+            db.execute("UPDATE pharmacy_visit_records SET version=version+1 WHERE record_id=?", (record["record_id"],))
+            on_start(session_id)
+        return begin(db, registry, document_id, on_start=corrected, **kwargs)
+
+    monkeypatch.setattr(report_set.pipeline, "begin", late)
+    result = prepare(world, record)
+    assert states(result) == {"caremanager": "failed", "physician": "failed"}
+    assert {entry["code"] for entry in result["results"]} == {"version_conflict"}
+    assert not world.db.execute("SELECT 1 FROM document_sessions WHERE state='running'").fetchone()
+    assert not any(documents.row(world.db, entry["document_id"])["binding_json"] for entry in result["results"])
+
+
+def test_a_kept_document_tells_the_problems_it_still_has(world):
+    record = done_record(world)
+    first = prepare(world, record)
+    physician = next(entry["document_id"] for entry in first["results"] if entry["relation"] == "physician")
+    world.confirm(documents.get(world.db, REGISTRY, physician, today=TODAY))
+    world.rx("2026-12-05")  # 確定の後に、この訪問で選ぶ処方が増えた
+    again = prepare(world, record)
+    kept, = [entry for entry in again["results"] if entry["relation"] == "physician"]
+    assert kept["state"] == "kept" and "evidence_corrected" in kept["problems"]
 
 
 def test_a_selection_saved_while_generating_is_not_answered_as_made(world, monkeypatch):
     dropped = world.rx("2026-12-01")
     record = done_record(world)
-    generate = report_set.pipeline.generate
+    complete = report_set.pipeline.complete
 
-    def choosing(db, registry, document_id, **kwargs):
-        made = generate(db, registry, document_id, **kwargs)
-        if documents.row(db, document_id)["recipient_relation"] == "physician":
-            world.save({"document_id": document_id}, {"prescription_excluded": [str(dropped["prescription_id"])]})
+    def choosing(db, registry, job, **kwargs):
+        made = complete(db, registry, job, **kwargs)
+        if documents.row(db, job.document_id)["recipient_relation"] == "physician":
+            world.save({"document_id": job.document_id}, {"prescription_excluded": [str(dropped["prescription_id"])]})
         return made
 
-    monkeypatch.setattr(report_set.pipeline, "generate", choosing)
+    monkeypatch.setattr(report_set.pipeline, "complete", choosing)
     result = prepare(world, record)
     assert states(result) == {"caremanager": "created", "physician": "failed"}
     assert [entry["code"] for entry in result["results"] if entry["relation"] == "physician"] == ["selection_changed"]
@@ -453,14 +495,14 @@ def test_prepare_route_scope_versions_sign_in_and_partial_retry(world, monkeypat
             write(world, op, {**request, "key_message": invalid})
         assert error.value.fields == ["key_message"]
     assert count(world) == 0
-    generate = report_set.pipeline.generate
+    begin = report_set.pipeline.begin
 
     def fail_first(db, registry, document_id, **kwargs):
         assert not db.in_transaction
-        monkeypatch.setattr(report_set.pipeline, "generate", generate)
+        monkeypatch.setattr(report_set.pipeline, "begin", begin)
         raise ContextError("evidence_missing")
 
-    monkeypatch.setattr(report_set.pipeline, "generate", fail_first)
+    monkeypatch.setattr(report_set.pipeline, "begin", fail_first)
     first = write(world, op, request, allowed={11})
     assert states(first) == {"physician": "failed", "caremanager": "created"}
     again = write(world, op, request, allowed={11})
@@ -481,3 +523,29 @@ def test_prepare_route_passes_the_message_unchanged(world, monkeypatch):
     monkeypatch.setattr(report_set, "prepare", capture)
     assert write(world, "pharmacy/visit-report.prepare", dict(request, key_message=message)) == {
         "record_id": request["record_id"]}
+
+
+# ---- 調剤方法の変更（#1426） ----
+
+def test_materials_list_preparation_changes_since_the_previous_visit_only_for_reading(world, monkeypatch):
+    seen = []
+    real = report_set.pharmacy_prep.changes
+
+    def spy(db, patient_id, limit, **window):
+        seen.append(window)
+        return real(db, patient_id, limit, **window)
+
+    monkeypatch.setattr(report_set.pharmacy_prep, "changes", spy)
+    first = done_record(world, day="2026-12-01")
+    shown = report_set.materials(world.db, REGISTRY, first["record_id"], today=TODAY)
+    # 前の訪問が無ければ、訪問日までの変更を読む。
+    assert seen[-1] == {"start": None, "end": "2026-12-01"}
+    assert shown["prep_changes"] == {"since": None, "items": [], "more": False, "unreadable": 0}
+    later = done_record(world)
+    shown = report_set.materials(world.db, REGISTRY, later["record_id"], today=TODAY)
+    # 前の訪問の日は含めず、その翌日からこの訪問日まで。
+    assert seen[-1] == {"start": "2026-12-02", "end": "2026-12-10"}
+    assert shown["prep_changes"]["since"] == "2026-12-01"
+    # 書面には入らない: 作った下書きの値に調剤方法の変更の欄は無い。
+    document = documents.get(world.db, REGISTRY, prepare(world, later)["results"][0]["document_id"], today=TODAY)
+    assert not any("prep" in item for item in document["values"])

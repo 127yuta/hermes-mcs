@@ -289,3 +289,21 @@ def test_members_of_another_type_are_refused_as_a_changed_row_not_a_failure(worl
     _switch(db, actor, pid)
     with pytest.raises(homecare_store.Conflict, match="version_conflict"):
         _link(db, actor, pid, KEY_A, KEY_B, a_members=[KEY_A, 1])
+
+
+# --- third review (#1425): a change reaches only the line it is about ---------------------------------------------
+
+def test_a_switch_of_one_joined_drug_never_marks_the_one_that_stayed(world):
+    """A and B, then A and C, all three joined: only C carries the switch; A stayed the same and is not marked."""
+    db, actor, pid = world
+    _rx(db, actor, pid, "2026-09-01", _drug("合成薬A錠5mg", CODE_A, "2026-09-01"),
+        _drug("合成薬B錠5mg", CODE_B, "2026-09-01", rp_no=2))
+    _rx(db, actor, pid, "2026-09-15", _drug("合成薬A錠5mg", CODE_A, "2026-09-15"),
+        _drug("合成薬C錠5mg", CODE_C, "2026-09-15", rp_no=2))
+    _link(db, actor, pid, KEY_A, KEY_B)
+    _link(db, actor, pid, KEY_B, KEY_C)
+    (row,) = _rows(db, pid)["rows"]
+    late = {item["drug_key"]: item for item in row["items"] if item["issued_on"] == "2026-09-15"}
+    assert late[KEY_A]["changes"] == [] and late[KEY_A]["switched_from"] is None
+    assert late[KEY_C]["changes"] == ["薬 合成薬B錠5mg → 合成薬C錠5mg"]
+    assert late[KEY_C]["switched_from"] == {"key": KEY_B, "name": "合成薬B錠5mg"}

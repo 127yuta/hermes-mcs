@@ -787,6 +787,10 @@ def _read_drug_timeline(db, params, ctx):
                                                end=params.get("to"))}
 
 
+def _read_drug_timeline_inquiries(db, params, ctx):
+    return drug_timeline.near_inquiries(db, _id(params.get("patient")), params.get("day"))
+
+
 READS = {
     "dispensing.board": homecare_registry.read(dispensing.board, subject="office"),
     "dispensing.order": homecare_registry.read(dispensing.detail, subject="patient"),
@@ -862,6 +866,7 @@ READS = {
     "prescriptions": homecare_registry.read(_read_prescriptions, subject="patient"),
     "prescription-copy": homecare_registry.read(_read_prescription_copy, subject="patient"),
     "drug-timeline": homecare_registry.read(_read_drug_timeline, subject="patient"),
+    "drug-timeline.inquiries": homecare_registry.read(_read_drug_timeline_inquiries, subject="patient"),
     "episodes": homecare_registry.read(_read_episodes, subject="patient"),
     "work-items": homecare_registry.read(_read_work_items, subject="office"),
 }
@@ -886,7 +891,10 @@ def write(db, op, body, *, actor, registry=None, staff_id=None, allowed=None):
         # it, so an unlink committed between the check and the write cannot let the write reach that patient.
         with transaction(db):
             _require_write_scope(db, op, body, ctx.allowed)
-            return spec["handler"](db, body, op, ctx)
+            result = spec["handler"](db, body, op, ctx)
+        if op == "prescription.create":
+            _consume_read(db, body)  # 取引の中では捨てられないので、外側の取引が確定した後で捨てる
+        return result
     raise ValueError("bad_request")
 
 

@@ -181,7 +181,31 @@ async function checkReadMappings() {
   } finally {h.restore();}
 }
 
+// 処方箋のコード（#1424）: 交付日はコードの値で調剤日は無い。患者を絞った起動では用法を覚えない。
+// 調剤グループの初期値は入力欄に入り、薬名の違いと指示は読んだ文字と一緒に確かめる所に出る。
+async function checkPrescriptionCodeReview() {
+  const h = rxWorkspaceHarness(), area = document.createElement("div");
+  try {
+    const item = draft("rx");
+    Object.assign(item, {dispensed_on: null, can_remember: false});
+    item.record.prep_groups = [{group_no: 1, kind: "one_pack", label: "", timings: [], note: "", positions: [1]}];
+    item.checks = [{kind: "issued_on", issued_on: "2026-12-20"}, {kind: "usage", rp: 1, read: "合成の用法", source: null},
+      {kind: "drug_name", line: 1, read: "合成錠B", master: "合成錠"}, {kind: "instruction", read: "一包化"}];
+    h.run("rxReadQueue")(area, [item], () => {}, () => true, 1);
+    await settle();
+    const panel = area.querySelector(".rx-read-review");
+    assert.match(content(panel), /交付日（コードの値）/);
+    assert.doesNotMatch(content(panel), /この用法を覚える|調剤日を仮に/);
+    assert.match(content(panel), /読んだ薬名とマスターの薬名を見比べる.*読取 合成錠B.*マスター 合成錠/s);
+    assert.match(content(panel), /処方の指示（一包化・粉砕・分割など）を確かめる.*読取 一包化/s);
+    assert.equal(panel.querySelectorAll("input").length, item.checks.length);
+    assert.deepEqual(area.querySelector("form").grid.collect().prep_groups.map(group => [group.kind, group.positions]),
+      [["one_pack", [1]]]);
+  } finally {h.restore();}
+}
+
 module.exports = [whenPharmacy(collected("1429 checkReadMappings", checkReadMappings)),
+  whenPharmacy(collected("1424 checkPrescriptionCodeReview", checkPrescriptionCodeReview)),
   whenPharmacy(collected("1429 checkReadReview", checkReadReview)),
   whenPharmacy(collected("1429 checkReadQuantity", checkReadQuantity)),
   whenPharmacy(collected("1429 checkReadFailure", checkReadFailure)),

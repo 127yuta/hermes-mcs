@@ -103,11 +103,21 @@ def _clean(values):
 
 
 def _read(db, where, params):
-    """提供の記録（古い順）に、打ち消されたか（reversed）と後の確定版があるか（superseded）を足したもの。"""
-    return [{**dict(row), "reversed": bool(row["reversed"]), "superseded": bool(row["superseded"])} for row in db.execute(
-        "SELECT p.*,EXISTS(SELECT 1 FROM document_provisions r WHERE r.reverses=p.provision_id) AS reversed,"
-        "p.confirmed_version<d.confirmed_version AS superseded FROM document_provisions p "
-        f"JOIN documents d ON d.document_id=p.document_id WHERE {where} ORDER BY p.provision_id", params)]
+    """提供の記録（古い順）に、打ち消されたか（reversed）、後の確定版があるか（superseded）、渡した確定版の
+    見出しの宛先（recipient。確定のときのまま）を足したもの。"""
+    shown = []
+    for row in db.execute(
+            "SELECT p.*,EXISTS(SELECT 1 FROM document_provisions r WHERE r.reverses=p.provision_id) AS reversed,"
+            "p.confirmed_version<d.confirmed_version AS superseded,"
+            "json_extract(v.header_json,'$.recipient') AS recipient_json FROM document_provisions p "
+            "JOIN documents d ON d.document_id=p.document_id "
+            "LEFT JOIN document_versions v ON v.document_id=p.document_id AND v.confirmed_version=p.confirmed_version "
+            f"WHERE {where} ORDER BY p.provision_id", params):
+        item = dict(row)
+        recipient = item.pop("recipient_json")
+        shown.append({**item, "reversed": bool(row["reversed"]), "superseded": bool(row["superseded"]),
+                      "recipient": None if recipient is None else json.loads(recipient)})
+    return shown
 
 
 def _insert(db, document_id, confirmed_version, method, provided_on, note, *, reverses, actor):

@@ -1,74 +1,33 @@
 """院外処方箋の JAHIS11（26-101 第2・3章）を照合用の未保存データにする。"""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 from fractions import Fraction
-from functools import reduce
 import hashlib
 import json
-from operator import xor
 import re
-import unicodedata
 
 import pharmacy_jahis as jahis
 import pharmacy_read_draft as draft
 import pharmacy_prescriptions as prescriptions
 import pharmacy_rp as rp
 import pharmacy_usage_master as master
-from pharmacy_jahis import JahisError
+from pharmacy_jahis import JahisError, assemble
 
 # 表3-6〜44。手帳と同じ番号でも列・意味が異なる。
 # 表3-35 → 手帳の剤形。9（不明）は人が選ぶ。
 _FORMS = {"1": "1", "2": "3", "3": "5", "4": "2", "5": "4", "6": "9", "9": ""}
 _CODES = {"1": "none", "2": "receipt", "3": "mhlw", "4": "yj", "6": "hot", "7": "generic"}
 _DECIMAL = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,5})?")
+# 調剤方法の印 → 調剤グループの種類（pharmacy_rp.PREP_KINDS）。表3-33 備考種別・表3-38 用法補足区分・
+# 表3-44 薬品補足区分の番号はそれぞれ違う。分割（備考種別 3）は分割調剤の指示で、調剤グループに当たる欄が無い。
+_PREP_NOTES = {"1": "one_pack", "2": "crush"}
+_PREP_USAGE = {"2": "one_pack", "4": "crush"}
+_PREP_DRUG = {"1": "one_pack", "2": "crush"}
 
 
-@dataclass(frozen=True)
-class Part:
-    """QR の連結情報。index は 0 始まり。単独のシンボルだけ parity がない。"""
-    raw: bytes = field(repr=False)
-    index: int = 0
-    total: int = 1
-    parity: int | None = None
-
-
-def assemble(parts):
-    """1組分。26-101 §2.3 は印字方法のみを定め、手帳の911に相当する行はない。
-
-    QR の構造的連接の順序でバイト列を復元する。連結情報のない複数の断片は推測でつながない。
-    """
-    group = None
-    for part in parts:
-        if isinstance(part, (bytes, bytearray)):
-            part = Part(part)
-        if not isinstance(part, Part) or not isinstance(part.raw, (bytes, bytearray)) or not part.raw:
-            raise JahisError("split")
-        if len(part.raw) > jahis.MAX_PART_BYTES:
-            raise JahisError("too_large")
-        total, index, parity = part.total, part.index, part.parity
-        if (type(total) is not int or type(index) is not int or not 0 <= index < total <= 16
-                or (total == 1 and parity is not None)
-                or (total > 1 and (type(parity) is not int or not 0 <= parity <= 255))):
-            raise JahisError("split")
-        if index and jahis.identify(part.raw):
-            raise JahisError("split")
-        head = total, parity
-        if group is None:
-            group = {"head": head, "parts": {}}
-        if not jahis.add_part(group, head, index, bytes(part.raw)):
-            raise JahisError("split")
-    if group is None or len(group["parts"]) != total:
-        raise JahisError("incomplete")
-    raw = b"".join(group["parts"][i] for i in range(total))
-    if total > 1 and reduce(xor, raw, 0) != parity:
-        raise JahisError("split")
-    return raw
-
-
-def _require(valid):
+def _require(valid, rule="values"):
     if not valid:
-        raise JahisError("malformed")
+        raise JahisError("malformed", rule=rule)
 
 
 def _count(value, digits=3):
@@ -98,16 +57,17 @@ _LIMITS = {
 }
 
 
-def _records(lines):
-    # 表3-5。101 と201だけが新しいグループを開始できる。
+def _records(lines, where):
+    # 表3-5。101 と201だけが新しいグループを開始できる。``where`` に読んでいるレコードの番号を置く。
     prev = 0
     for line in lines:
         number, comma, rest = line.partition(",")
-        _require(comma and re.fullmatch(r"[1-9][0-9]{0,2}", number))
+        where["record"] = number
+        _require(comma and re.fullmatch(r"[1-9][0-9]{0,2}", number), "record_number")
         n = int(number)
-        _require(n in _LIMITS and (n > prev or n in (101, 201) or (n == prev and n in (81, 181, 281))))
+        _require(n in _LIMITS and (n > prev or n in (101, 201) or (n == prev and n in (81, 181, 281))), "record_order")
         values = jahis.fields(rest, len(_LIMITS[n]))
-        _require(all(len(v) <= limit and v == v.strip(" 　") for v, limit in zip(values, _LIMITS[n])))
+        _require(all(len(v) <= limit and v == v.strip(" 　") for v, limit in zip(values, _LIMITS[n])), "column_limits")
         yield n, values
         prev = n
 
@@ -115,7 +75,7 @@ def _records(lines):
 def _header(rows):
     seen, notes = set(), set()
     patient = {}
-    rx = {"department": "", "rps": [], "instructions": []}
+    rx = {"department": "", "rps": [], "instructions": [], "prep": []}
     for n, f in rows:
         if n >= 101:
             _require(n == 101)
@@ -147,10 +107,10 @@ def _header(rows):
             _require((f[0] in ("", "1") and not f[1] and f[2]) or (f[0] == "2" and f[1]))
             rx["department"] = f[2]
         elif n == 5:
-            _require(f[2] and re.fullmatch(r"[A-Za-z0-9.-]*", f[0]) and len(f[1].encode("shift_jis")) <= 40)
+            _require(f[2] and re.fullmatch(r"[A-Za-z0-9.-]*", f[0]) and len(f[1].encode("cp932")) <= 40)
             rx["prescriber"] = f[2]
         elif n == 11:
-            _require((f[1] or f[2]) and re.fullmatch(r"[A-Za-z0-9.-]*", f[0]) and len(f[2].encode("shift_jis")) <= 40)
+            _require((f[1] or f[2]) and re.fullmatch(r"[A-Za-z0-9.-]*", f[0]) and len(f[2].encode("cp932")) <= 40)
             patient.update(name=f[1], kana=f[2])
         elif n == 12:
             _require(f[0] in ("1", "2"))
@@ -181,9 +141,10 @@ def _header(rows):
             _require(seq not in notes and f[2] and (not f[1] or _count(f[1], 2)))
             notes.add(seq)
             rx["instructions"].append({"1": "一包化", "2": "粉砕", "3": "分割"}.get(f[1], "備考"))
+            _mark(rx["prep"], _PREP_NOTES.get(f[1]))
     else:
-        raise JahisError("malformed")
-    _require({1, 5, 11, 12, 13, 22, 23, 51} <= seen)
+        raise JahisError("malformed", rule="rp_missing")
+    _require({1, 5, 11, 12, 13, 22, 23, 51} <= seen, "required_records")
     return patient, rx, 63 in seen, f
 
 
@@ -203,7 +164,7 @@ def _drug(f, form):
         _require(info not in ("1", "3"))
     return {"name": name, "code": code, "code_type": "material" if material else _CODES[kind],
             "amount": amount,
-            "unit": unit, "supplements": [], "instructions": [], "potency": potency == "2"}
+            "unit": unit, "supplements": [], "instructions": [], "potency": potency == "2", "prep": []}
 
 
 def _supplement(f, labels, seen, instructions):
@@ -215,6 +176,12 @@ def _supplement(f, labels, seen, instructions):
     if site:
         _require(bool(site[0]) == (kind == "9"))
     instructions.append(labels.get(kind, "補足") + "：" + text)
+    return kind
+
+
+def _mark(marks, kind):
+    if kind and kind not in marks:
+        marks.append(kind)
 
 
 def _rp(first, rows, number, divided):
@@ -225,7 +192,7 @@ def _rp(first, rows, number, divided):
     # 剤形を決められない 9 は、読んだ数のまま渡して確かめる所に出させる。
     unit = {"1": "日分", "2": "回分", "9": ""}.get(form, "調剤")
     usage = {"form": _FORMS[form], "quantity": 1 if unit == "調剤" else quantity, "unit": unit}
-    block = {"usage": usage, "drugs": [], "instructions": []}
+    block = {"usage": usage, "drugs": [], "instructions": [], "prep": []}
     notes, split, covered = set(), False, 0
     next_rp = None
     for n, f in rows:
@@ -245,7 +212,8 @@ def _rp(first, rows, number, divided):
             usage["frequency"] = f[4]
         elif n == 181:
             _require("name" in usage)
-            _supplement(f[1:], {"2": "一包化", "4": "粉砕"}, notes, block["instructions"])
+            kind = _supplement(f[1:], {"2": "一包化", "4": "粉砕"}, notes, block["instructions"])
+            _mark(block["prep"], _PREP_USAGE.get(kind))
         elif n == 201:
             _require("name" in usage and _count(f[1], 2) == len(block["drugs"]) + 1)
             drug = _drug(f, form)
@@ -276,7 +244,8 @@ def _rp(first, rows, number, divided):
                     _require(Fraction(f[2]) * int(f[3] or usage["frequency"]) == Fraction(drug["amount"]))
                 drug["instructions"].append("1回服用量 " + f[2])
             elif n == 281:
-                _supplement(f[2:], {"1": "一包化", "2": "粉砕"}, drug_notes, drug["instructions"])
+                kind = _supplement(f[2:], {"1": "一包化", "2": "粉砕"}, drug_notes, drug["instructions"])
+                _mark(drug["prep"], _PREP_DRUG.get(kind))
     _require(block["drugs"] and divided == split)
     if unit == "調剤" and quantity != 1:
         block["unresolved_quantity"] = str(quantity)
@@ -287,25 +256,26 @@ def parse_rx(parts):
     """1処方を読む。保険欄や連結方法を含めず、照合に使う値だけで同一性を判定する。"""
     raw = assemble([parts] if isinstance(parts, (bytes, bytearray)) else parts)
     if jahis.identify(raw) != "rx":
-        raise JahisError("not_rx")
+        raise JahisError("not_rx", rule="prefix")
     if raw.partition(b"\r\n")[0] != b"JAHIS11":
-        raise JahisError("unsupported_version")
+        raise JahisError("unsupported_version", rule="version")
     lines = jahis.text_lines(raw, jahis.MAX_TEXT_BYTES)
-    rows = _records(lines[1:])
-    patient, rx, divided, first = _header(rows)
-    covered = 0
-    while first:
-        block, first, count = _rp(first, rows, len(rx["rps"]) + 1, divided)
-        rx["rps"].append(block)
-        covered += count
-    _require(covered in (0, sum(len(block["drugs"]) for block in rx["rps"])))
+    where = {"record": None}
+    try:
+        rows = _records(lines[1:], where)
+        patient, rx, divided, first = _header(rows)
+        covered = 0
+        while first:
+            block, first, count = _rp(first, rows, len(rx["rps"]) + 1, divided)
+            rx["rps"].append(block)
+            covered += count
+        where["record"] = None
+        _require(covered in (0, sum(len(block["drugs"]) for block in rx["rps"])), "covered_flags")
+    except JahisError as error:
+        raise error.at(where["record"]) from None
     result = {"format": "rx", "version": "11", "patient": patient, "prescriptions": [rx]}
     result["digest"] = hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()
     return result
-
-
-def _key(value):
-    return "".join(unicodedata.normalize("NFKC", value or "").split())
 
 
 def _instructions(checks, item, **target):
@@ -313,8 +283,28 @@ def _instructions(checks, item, **target):
         checks.append({"kind": "instruction", **target, "read": "、".join(item["instructions"])})
 
 
-def build(parsed, patient, known, mappings, excluded=frozenset()):
-    """処方箋用の下書き。手帳の調剤日と自局照合は適用せず、患者・薬・用法の確認を残す。"""
+def _prep_groups(rx):
+    """一包化・粉砕の印を調剤グループの初期値にする（#1424 範囲4。人が確かめて保存するまで登録しない）。
+
+    薬品補足（281）はその明細、用法補足（181）はその RP の明細に当てる。備考（81）は薬を名指ししないので、
+    内服の RP の明細に当てる。種類ごとに 1 つのグループにまとめ、服用時点・名前・メモは空のまま人が選ぶ。"""
+    positions = {kind: set() for kind in rp.PREP_KINDS}
+    line = 0
+    for block in rx["rps"]:
+        whole = [*block["prep"], *(rx["prep"] if (block["usage"] or {}).get("form") == "1" else [])]
+        for drug in block["drugs"]:
+            line += 1
+            for kind in (*whole, *drug["prep"]):
+                positions[kind].add(line)
+    kinds = [kind for kind in rp.PREP_KINDS if positions[kind]]
+    return [{"group_no": number, "kind": kind, "label": "", "timings": [], "note": "",
+             "positions": sorted(positions[kind])} for number, kind in enumerate(kinds, 1)]
+
+
+def build(parsed, patient, known, mappings, excluded=frozenset(), candidates=None):
+    """処方箋用の下書き。手帳の調剤日と自局照合は適用せず、患者・薬・用法の確認を残す。
+
+    ``candidates`` は手帳と同じ（``pharmacy_read_draft.build``）。"""
     _require(parsed.get("format") == "rx")
     match, differs = draft.patient_match(parsed["patient"], patient)
     result = {"patient": match, "mismatch": list(differs), "blocked": None, "drafts": [], "digest": parsed["digest"]}
@@ -327,31 +317,18 @@ def build(parsed, patient, known, mappings, excluded=frozenset()):
         result["drafts"].append({"record": None, "checks": [], "blocked": "too_many_lines"})
         return result
 
-    # 既存の行変換で照合する前に、表示が矛盾する行だけをマスターの選択対象から外す。
-    conflicts = {}
-    blocks = []
-    line = 0
-    for block in rx["rps"]:
-        items = []
-        for drug in block["drugs"]:
-            line += 1
-            code = drug["code"]
-            item = known.get(code) if drug["code_type"] == "receipt" and code not in excluded else None
-            if item and drug["name"] and _key(drug["name"]) != _key(item["name"]):
-                conflicts[line] = item["name"]
-                drug = {**drug, "code_type": "none"}
-            items.append(drug)
-        blocks.append({**block, "drugs": items})
     # 患者を確かめられないことも、共通の変換がどの行でも出す力価の確認も、ここで足し直さない。
-    record, checks = draft._draft({**rx, "dispensed_on": None, "rps": blocks}, known, excluded, mappings,
-                                  [{"kind": "patient"}] if match == "unknown" else [])
+    # 薬名・規格の照合は手帳と同じ（pharmacy_read_draft._drug）。
+    record, checks = draft._draft({**rx, "dispensed_on": None}, known, excluded, mappings,
+                                  [{"kind": "patient"}] if match == "unknown" else [], candidates)
     record["issued_on"] = rx["issued_on"]
+    groups = _prep_groups(rx)
+    if groups:
+        record["prep_groups"] = groups
     for check in checks:
         if check["kind"] == "issued_on":
             check.pop("dispensed_on", None)
             check["issued_on"] = rx["issued_on"]
-        elif check["kind"] == "drug" and check["line"] in conflicts:
-            check.update(kind="drug_conflict", master=conflicts[check["line"]], code_type="receipt")
     _instructions(checks, rx)
     for number, block in enumerate(rx["rps"], 1):
         _instructions(checks, block, rp=number)

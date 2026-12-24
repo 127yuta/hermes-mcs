@@ -336,7 +336,7 @@ def test_local_gates_wait_for_the_serial_pytest_run(tmp_path):
 def test_runner_runs_perf_serially_after_the_slices_and_propagates():
     body = RUNNER.read_text().split("job_pytest_linux() {\n", 1)[1].split("\n}\n", 1)[0]
     loop = body.index("for MCS_CI_SLICE")
-    perf_at = body.index("run_tests.sh tests/homecare/test_perf_pharmacy_expected.py tests/notify/test_perf_cards.py tests/views/test_perf_cross_patient.py -m perf")
+    perf_at = body.index("run_tests.sh tests/homecare/test_perf_pharmacy_drug_timeline.py tests/homecare/test_perf_pharmacy_expected.py tests/notify/test_perf_cards.py tests/views/test_perf_cross_patient.py -m perf")
     assert loop < perf_at
     serial = body[perf_at:]
     # shards never carry perf: the file runs exactly once, serially
