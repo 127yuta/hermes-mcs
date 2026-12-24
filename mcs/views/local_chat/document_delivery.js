@@ -45,7 +45,8 @@ function documentPrint(record, {load, read = params => api("hc/document-version"
 }
 
 // Several confirmed documents of one patient on one paper run: one output record each, all or none.
-function documentBundlePrint(rows, {load, read = api}) {
+// `closed` runs once the paper is closed and the focus is back on the button, so a stage beside it can follow.
+function documentBundlePrint(rows, {load, read = api, closed = null}) {
   const action = recordActions("文書のまとめての出力", load);
   const print = el("button", `確定した${rows.length}件をまとめて印刷`, "button", {type: "button"});
   print.onclick = () => action.submit(async () => {
@@ -64,7 +65,8 @@ function documentBundlePrint(rows, {load, read = api}) {
         verify: ({records}) => Array.isArray(records) && records.length === versions.length &&
           records.every((printed, index) => documentPrinted(versions[index], printed)),
         onResult: ({records}) => {
-          showPrintPreview(`文書 ${records.length}件`, print, ...records.map(printed => documentPaper(printed)));
+          const sheet = showPrintPreview(`文書 ${records.length}件`, print, ...records.map(printed => documentPaper(printed)));
+          if (closed) sheet?.addEventListener?.("close", closed);
         }};
     });
   }, {guard: patientWriteGuard(rows[0].patient_id)});
