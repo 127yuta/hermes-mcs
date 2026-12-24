@@ -323,7 +323,9 @@ button.chip:hover { filter: brightness(.96); }
 .bar-search:is(:hover, :active, :focus-visible) { background: var(--nav-light); color: #0c403a; }
 .bar-search:is(:hover, :active, :focus-visible) .icon { color: currentColor; }
 @media (min-width: 900px) and (max-width: 1199px) {
-  .app-bar { --search-reserve: 44px; }
+  .app-bar {
+    --search-reserve: 44px;
+  }
   .bar-search { padding: 5px; }
   .bar-search span { display: none; }
 }
