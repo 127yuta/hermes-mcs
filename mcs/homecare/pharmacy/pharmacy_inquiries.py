@@ -185,6 +185,10 @@ def _entries(db, where, args, order, limit, offset=0):
 
 def listing(db, patient, params, prescription=None):
     where, args = "i.patient_id=?", (patient,)
+    for param, column in (("visit", "visit_id"), ("id", "inquiry_id")):
+        if param in params:
+            where += f" AND i.{column}=?"
+            args += (record_id(params[param]),)
     if prescription is not None:
         where += " AND (i.prescription_id=? OR i.reflected_prescription_id=?)"
         args += (prescription, prescription)
@@ -192,7 +196,9 @@ def listing(db, patient, params, prescription=None):
     def fetch(limit, offset):
         return _entries(db, where, args, "i.inquiry_id DESC", limit, offset)
 
-    return page(fetch, params, size=50)
+    result = page(fetch, params, size=50)
+    dispensing.attach_removals(db, patient, result["items"], "inquiry_id")
+    return result
 
 
 def communicated(db, patient, start, end, ids=()):

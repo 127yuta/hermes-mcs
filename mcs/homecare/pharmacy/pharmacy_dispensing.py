@@ -167,14 +167,36 @@ def _checks(db, values):
     return result
 
 
-def _removal(body):
+def attach_removals(db, patient, rows, key):
+    """Read only links to this page, including the order version of each removal."""
+    targets = {row[key]: row for row in rows}
+    if not targets:
+        return
+    for event in db.execute(
+            "SELECT e.order_id,e.order_version,e.at,json_extract(e.removal_json,?) AS target "
+            "FROM pharmacy_dispensing_orders o JOIN pharmacy_dispensing_events e USING(order_id) "
+            "WHERE o.patient_id=? AND e.action='removal' AND target IN (SELECT value FROM json_each(?)) "
+            "ORDER BY e.at DESC", ("$." + key, patient, json.dumps(list(targets)))):
+        targets[event["target"]].setdefault("removals", []).append(dict(event))
+
+
+def _removal(db, patient, body):
     item = body.get("removal")
     if not isinstance(item, dict) or item.get("disposition") not in ("store", "return", "consult"):
         raise InvalidFields(["removal"])
     quantity = item.get("quantity")
     if type(quantity) not in (int, float) or not 0 < quantity <= 1000000:
         raise InvalidFields(["quantity"])
-    return {"drug": _text(item, "drug", 100), "quantity": quantity, "unit": _text(item, "unit", 20),
+    links = {}
+    for key, table, active in (("item_key", "pharmacy_residual_items", "removed=0"),
+                               ("inquiry_id", "pharmacy_inquiries", "status<>'withdrawn'")):
+        if item.get(key) is not None:
+            ident = record_id(item[key])
+            if not db.execute(f"SELECT 1 FROM {table} WHERE {key}=? AND patient_id=? AND {active}",
+                              (ident, patient)).fetchone():
+                raise InvalidFields([key])
+            links[key] = ident
+    return {**links, "drug": _text(item, "drug", 100), "quantity": quantity, "unit": _text(item, "unit", 20),
             "disposition": item["disposition"], "related": _text(item, "related", 200, False)}
 
 
@@ -293,7 +315,7 @@ def _advance(db, order, body, ctx):
         if action == "removal":
             if current != "set" or step != current:
                 raise ValueError("bad_transition")
-            return _append(db, order, actor, step, action, "audit", "open", reason=reason, removal=_removal(body))
+            return _append(db, order, actor, step, action, "audit", "open", reason=reason, removal=_removal(db, order["patient_id"], body))
         if STEPS.index(step) > STEPS.index(current):
             raise ValueError("bad_transition")
         # A return even to stapling or assembly requires a fresh audit.

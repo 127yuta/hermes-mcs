@@ -3,6 +3,7 @@ import json
 
 import pytest
 
+import homecare_files
 import homecare_links
 import homecare_testkit as kit
 import homecare_visits
@@ -165,3 +166,25 @@ def test_unlink_never_updates_voided_prescription(world):
     voided = rx.prescription(db, rid)
     change(db, actor, linked, "unlink", reason="合成の解除")
     assert rx.prescription(db, rid) == voided
+
+
+def test_visit_filter_and_file_ownership(world):
+    db, actor, pid, other = world
+    visit = homecare_visits.create(db, kit.REGISTRY, {"kind": "pharmacy.home_visit", "patient_id": pid,
+                                   "visit_date": "2026-12-10"}, actor=actor)["visit_id"]
+    ident = homecare_files.add(db, {"patient_id": pid, "kind": "document", "title": "合成書類"},
+                               b"%PDF-1.4 synthetic", actor=actor)["file_id"]
+    record(db, actor, pid)
+    record(db, actor, pid, "visit_family", visit_id=visit, file_id=ident)
+    for target in (None, visit):
+        pharmacy_api.write(db, "inquiry.save", {"values": {"patient_id": pid, "kind": "proposal", "category": "other",
+                           "content": "合成の提案", "visit_id": target}}, actor=actor)
+    for op in ("receipts", "inquiries"):
+        rows = pharmacy_api.read(db, op, {"patient": pid, "visit": visit})["items"]
+        assert len(rows) == 1 and rows[0]["visit_id"] == visit
+        assert not pharmacy_api.read(db, op, {"patient": other, "visit": visit})["items"]
+    with pytest.raises(ValueError, match="invalid_fields"):
+        record(db, actor, other, file_id=ident)
+    homecare_files.withdraw(db, ident, actor=actor)
+    with pytest.raises(ValueError, match="invalid_fields"):
+        record(db, actor, pid, file_id=ident)

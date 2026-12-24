@@ -72,6 +72,7 @@ function inquiryEntry(row, reload) {
       return rxSheetEntry(rx, true);
     }));
   }
+  node.append(...removalHistory(row));
   const base = {id: row.inquiry_id, expected_version: row.version};
   const clinical = control => restrictToActor(control, () => hc.resident && rxProfession());
   const action = (label, op, spec, defaults = {}) => {
@@ -114,4 +115,19 @@ function pharmacyInquiries(patient, current) {
 function rxInquiryLinks(rx) {
   return rxPaperList("この処方の提案・照会", "inquiries.of-prescription", rx.patient_id, () => true,
     inquiryEntry, null, {prescription: rx.prescription_id}, rx.inquiry_count);
+}
+
+function visitProposals(visit, current, changed) {
+  const patient = visit.patient_id;
+  return visitPaperSection(visit, current, changed, "処方の提案・疑義照会", "inquiries",
+    row => [INQUIRY_KIND[row.kind], row.target_drug, row.content,
+      row.kind === "inquiry" && row.status === "sent" ? "照会済" : INQUIRY_STATE[row.status]].filter(Boolean).join(" ・ "),
+    inline => rxPaperForm("下書きを保存", "inquiry.save", [
+      ["kind", "種類（必須）", "select", INQUIRY_KIND],
+      ["category", "区分（必須）", "select", {"": "選択してください", ...INQUIRY_CATEGORY}],
+      ["target_drug", "対象薬剤"], ["content", "内容（必須）", "textarea"], ["rationale", "検討内容と薬学的根拠", "textarea"]
+    ], {kind: "proposal"}, changed, values => ({values: {...values, patient_id: patient, visit_id: visit.visit_id}}),
+    [rxPatient(patient), ["訪問", visitWhen(visit)]], {inline: {...inline,
+      verify: (row, values) => row.inquiry_id > 0 && row.visit_id === visit.visit_id && row.status === "draft" &&
+        row.kind === values.kind && row.content === values.content.trim()}}));
 }

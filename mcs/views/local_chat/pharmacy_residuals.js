@@ -66,6 +66,7 @@ function residualDescription(row) {
 function residualEntry(row, reload) {
   const patient = row.patient_id, node = residualDescription(row), base = residualBase(row);
   const context = [rxPatient(patient), ["薬剤", row.drug_name]];
+  node.append(...removalHistory(row));
   node.append(rxPaperList("変更履歴", "residual.history", patient, () => true, residualDescription, null, {item_key: row.item_key}));
   const uses = row.uses || [];
   const active = uses.some(use => !use.cancelled_at);
@@ -103,7 +104,7 @@ function residualEntry(row, reload) {
 
 async function residualChecks(patient, reload) {
   const choices = await rxPaperChoices(patient, true);
-  const select = field(["visit_id", "確認する訪問", "select", choices], "", "residual");
+  const select = rxPaperField(["visit_id", "確認する訪問", "select", choices], "");
   const input = select.querySelector("select"), area = el("div", null, "", {"aria-live": "polite"});
   input.onchange = async () => {
     const visit = Number(input.value);
@@ -137,18 +138,19 @@ function residualPeriod(plan) {
 }
 
 async function residualUseForm(row, reload) {
-  const records = new Map(), labels = await rxPaperChoices(row.patient_id, false, records);
-  const choices = {"": "選択してください"};
-  for (const [id, rx] of records) {
+  const records = new Map();
+  const choices = await rxPaperChoices(row.patient_id, false, (options, rx, label) => {
+    const id = rx.prescription_id;
+    records.set(id, rx);
     rx.lines.forEach((line, index) => {
       const matches = row.drug_code ? row.code_system === line.code_system && row.drug_code === line.drug_code :
         row.drug_name === line.drug_name;
       if (!matches) return;
-      choices[id + ":" + (index + 1)] = [labels[id], line.rp_no && "Rp." + line.rp_no,
+      options[id + ":" + (index + 1)] = [label, line.rp_no && "Rp." + line.rp_no,
         (index + 1) + "行目", line.drug_name, line.usage, line.started_on].filter(Boolean).join(" ・ ");
     });
-  }
-  if (Object.keys(choices).length === 1) return el("p", "直近の処方にこの薬の行が見つかりません。");
+  });
+  if (Object.keys(choices).length === 1 && !rxChoicePages.has(choices)) return el("p", "処方にこの薬の行が見つかりません。");
   const form = rxPaperForm("活用を記録", "residual.use", [
     ["prescription", "反映した処方と薬の行（必須）", "select", choices],
     ["measure", "入力単位", "select", {quantity: row.unit, days: "日分"}],
