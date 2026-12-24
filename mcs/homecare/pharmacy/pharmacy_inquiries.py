@@ -21,7 +21,7 @@ WRITE_FIELDS = {
     "inquiry.withdraw": ("reason",),
     "inquiry.resolve": ("status", "reflected_prescription_id", "reflected_scope"),
 }
-DRAFT_FIELDS = ("patient_id", "visit_id", "prescription_id", "kind", "category", "target_drug",
+DRAFT_FIELDS = ("residual_item_key", "patient_id", "visit_id", "prescription_id", "kind", "category", "target_drug",
                 "content", "rationale", "channel", "to_whom")
 
 
@@ -44,7 +44,13 @@ def _draft(db, values, before):
     rx = values.get("prescription_id")
     if rx is not None:
         rx = active_prescription(db, patient, rx)["prescription_id"]
-    fields = {"patient_id": patient, "visit_id": visit, "prescription_id": rx}
+    key = values.get("residual_item_key", before and before["residual_item_key"])
+    if key is not None:
+        key = patient_reference(db, patient, "pharmacy_residual_items", "item_key", key)
+        if not db.execute("SELECT 1 FROM pharmacy_residual_items WHERE item_key=? AND removed=0 "
+                          "AND (? IS NULL OR visit_id IS NULL OR visit_id=?)", (key, visit, visit)).fetchone():
+            raise InvalidFields(["residual_item_key"])
+    fields = {"residual_item_key": key, "patient_id": patient, "visit_id": visit, "prescription_id": rx}
     for key, choices in (("kind", ("proposal", "inquiry")),
                          ("category", ("residual", "duplicate", "interaction", "form", "support", "other")),
                          ("channel", ("", "phone", "fax", "visit", "ict"))):

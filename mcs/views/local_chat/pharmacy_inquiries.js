@@ -19,9 +19,13 @@ async function inquiryDraft(patient, reload, row = {}) {
     ["rationale", "検討内容と薬学的根拠", "textarea"], ["to_whom", "相手の医師"],
     ["channel", "伝達方法", "select", INQUIRY_CHANNEL]
   ], row.target_voided_at ? {...row, prescription_id: ""} : row, reload, values => ({...(row.inquiry_id ? {id: row.inquiry_id, expected_version: row.version} : {}),
-    values: {...values, patient_id: patient, visit_id: Number(values.visit_id) || null,
+    values: {...values, residual_item_key: row.residual_item_key ?? null, patient_id: patient, visit_id: Number(values.visit_id) || null,
       prescription_id: Number(values.prescription_id) || null}}), [rxPatient(patient)]);
-  const drug = form.querySelector('[name="target_drug"]');
+  paperDrugSearch(form.querySelector('[name="target_drug"]'));
+  return form;
+}
+
+function paperDrugSearch(drug, selected) {
   const search = el("button", "薬剤を検索", "button", {type: "button"});
   const options = el("div", null, "", {role: "status"});
   drug.parentNode.after(el("div", null, "", search, options));
@@ -36,14 +40,13 @@ async function inquiryDraft(patient, reload, row = {}) {
       options.replaceChildren(el("p", rxDrugCount(data)));
       for (const item of data.items) {
         const choice = rxDrugChoice(item, null, data.items);
-        choice.onclick = () => {drug.value = item.name; rxNotify(drug, {byStaff: true}); drug.focus();};
+        choice.onclick = () => {drug.value = item.name; rxNotify(drug, {byStaff: true}); selected?.(item); drug.focus();};
         options.append(choice);
       }
     } catch {
       options.textContent = "候補を読み込めませんでした。薬剤名を直接入力できます。";
     } finally {search.disabled = false;}
   };
-  return form;
 }
 
 function inquiryEntry(row, reload) {

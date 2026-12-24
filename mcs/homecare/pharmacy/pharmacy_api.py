@@ -15,6 +15,7 @@ import pharmacy_sources as sources
 import pharmacy_staff
 import pharmacy_supply
 import pharmacy_receipts as receipts
+import pharmacy_residuals as residuals
 import pharmacy_inquiries as inquiries
 import pharmacy_usage_master as usage_master
 import pharmacy_usage_presets as usage_presets
@@ -326,6 +327,18 @@ OFFICE_LIST_LIMIT = 200
 def _office_list(rows):
     rows = [dict(row) for row in rows]
     return rows[:OFFICE_LIST_LIMIT], len(rows) > OFFICE_LIST_LIMIT
+
+
+def _read_residuals(db, params, ctx):
+    visit = _optional_id(params.get("visit"))
+    homecare_links.require_row_patient_scope(db, "visits", "visit_id", visit, ctx.allowed)
+    return residuals.listing(db, _id(params.get("patient")), visit, params)
+
+
+def _read_residual_history(db, params, ctx):
+    key = _id(params.get("item_key"))
+    homecare_links.require_row_patient_scope(db, "pharmacy_residual_items", "item_key", key, ctx.allowed)
+    return residuals.history(db, key, params)
 
 
 def _read_inquiries(db, params, ctx):
@@ -711,6 +724,8 @@ READS = {
     "cooperation/settlement": homecare_registry.read(_read_cooperation_settlement, subject="office"),
     "cooperation/performance": homecare_registry.read(_read_cooperation_performance, subject="office"),
     "cooperation/template": homecare_registry.read(_read_cooperation_template, subject="office"),
+    "residuals": homecare_registry.read(_read_residuals, subject="patient"),
+    "residual.history": homecare_registry.read(_read_residual_history, subject="patient"),
     "inquiries": homecare_registry.read(_read_inquiries, subject="patient"),
     "inquiries.of-prescription": homecare_registry.read(_read_rx_inquiries, subject="patient"),
     "inquiries.timeline": homecare_registry.read(_read_inquiry_timeline, subject="patient"),
@@ -753,8 +768,13 @@ def write(db, op, body, *, actor, registry=None, staff_id=None, allowed=None):
 # ``op -> ((key, table, column, nested), ...)``, resolved with the same ``require_row_patient_scope``
 # the reads use. The tables and columns are fixed literals here, never request input.
 _INQUIRY_REF = ("id", "pharmacy_inquiries", "inquiry_id", False)
+_RESIDUAL_REF = ("item_key", "pharmacy_residual_items", "item_key", False)
 _WRITE_ROW_REFS = {
-    "inquiry.save": (_INQUIRY_REF, ("visit_id", "visits", "visit_id", True),
+    "residual.save": (_RESIDUAL_REF, ("visit_id", "visits", "visit_id", True)),
+    "residual.check": (("visit_id", "visits", "visit_id", True),),
+    "residual.take-back": (_RESIDUAL_REF,),
+    "residual.remove": (_RESIDUAL_REF,),
+    "inquiry.save": (_INQUIRY_REF, ("residual_item_key", "pharmacy_residual_items", "item_key", True), ("visit_id", "visits", "visit_id", True),
                      ("prescription_id", "pharmacy_prescriptions", "prescription_id", True)),
     "inquiry.send": (_INQUIRY_REF,),
     "inquiry.answer": (_INQUIRY_REF,),
@@ -1174,6 +1194,11 @@ def _write_prescription_confirm_periods(db, body, op, ctx):
                                                     actor=ctx.actor, registry=ctx.registry, **_prescription_review(body))}
 
 
+def _write_residual(db, body, op, ctx):
+    with transaction(db):
+        return {"record": residuals.write_tx(db, op, body, actor=ctx.actor)}
+
+
 def _write_inquiry(db, body, op, ctx):
     with transaction(db):
         return {"record": inquiries.write_tx(db, op, body, actor=ctx.actor, registry=ctx.registry)}
@@ -1376,6 +1401,10 @@ WRITES = {
     "coverage.update": homecare_registry.write(_write_coverage_update, level="nonclinical_write"),
     "prescription.copy-text": homecare_registry.write(_write_prescription_copy_text, level="nonclinical_write"),
     "prescription.confirm-periods": homecare_registry.write(_write_prescription_confirm_periods, level="clinical_confirm"),
+    "residual.save": homecare_registry.write(_write_residual, level="nonclinical_write"),
+    "residual.check": homecare_registry.write(_write_residual, level="nonclinical_write"),
+    "residual.take-back": homecare_registry.write(_write_residual, level="nonclinical_write"),
+    "residual.remove": homecare_registry.write(_write_residual, level="nonclinical_write"),
     "inquiry.save": homecare_registry.write(_write_inquiry, level="nonclinical_write"),
     "inquiry.send": homecare_registry.write(_write_inquiry, level="clinical_confirm"),
     "inquiry.answer": homecare_registry.write(_write_inquiry, level="nonclinical_write"),

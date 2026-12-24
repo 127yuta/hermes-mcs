@@ -44,15 +44,15 @@ function rxPaperForm(label, op, spec, defaults, reload, request, context = []) {
         input.focus();
         return;
       }
-      if (values[key] || key === "residual_instruction") fields.push([name, type === "select" ? options[values[key]] :
-        type === "staff" ? input.selectedOptions[0].textContent : values[key]]);
+      if (values[key] || key === "residual_instruction" || type === "checkbox") fields.push([name, type === "select" ? options[values[key]] :
+        type === "staff" ? input.selectedOptions[0].textContent : type === "checkbox" ? (values[key] ? "はい" : "いいえ") : values[key]]);
     }
     const body = request(values);
     if (typeof body === "string") {actions.message.textContent = body; return;}
     return actions.submit({op: "pharmacy/" + op, body, clearDraft: reset, saved: "保存しました。",
       review: {title: "記録内容の確認", fields, accept: label},
       verify: ({record}) => record?.version === (body.expected_version || 0) + 1 &&
-        (body.id ? (record.receipt_id ?? record.inquiry_id) === body.id : record.patient_id === body.values.patient_id)});
+        (body.item_key ? record.item_key === body.item_key : body.id ? (record.receipt_id ?? record.inquiry_id) === body.id : record.patient_id === body.values.patient_id)});
   };
   return form;
 }

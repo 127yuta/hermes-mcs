@@ -4134,6 +4134,7 @@
     "INQUIRY_STATE",
     "inquiryDraft",
     "inquiryEntry",
+    "paperDrugSearch",
     "pharmacyInquiries",
     "rxInquiryLinks"
    ],
@@ -4170,6 +4171,50 @@
     ],
     "pharmacy_history.js": [
      "rxSheetEntry"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "pharmacy_residuals.js",
+   "provides": [
+    "RESIDUAL_ACTIONS",
+    "RESIDUAL_DESTINATIONS",
+    "RESIDUAL_REASONS",
+    "RESIDUAL_STATES",
+    "pharmacyResiduals",
+    "residualBase",
+    "residualChecks",
+    "residualDescription",
+    "residualEntry",
+    "residualForm"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "field"
+    ],
+    "homecare.js": [
+     "hc"
+    ],
+    "pharmacy_editor.js": [
+     "rxPatient",
+     "rxReceivedNow"
+    ],
+    "pharmacy_receipts.js": [
+     "rxPaperAction",
+     "rxPaperChoices",
+     "rxPaperForm",
+     "rxPaperList"
+    ],
+    "pharmacy_inquiries.js": [
+     "inquiryDraft",
+     "paperDrugSearch"
     ]
    },
    "needs_at_load": {}
@@ -5063,6 +5108,9 @@
     ],
     "pharmacy_inquiries.js": [
      "pharmacyInquiries"
+    ],
+    "pharmacy_residuals.js": [
+     "pharmacyResiduals"
     ],
     "pharmacy_history.js": [
      "rxHistory",

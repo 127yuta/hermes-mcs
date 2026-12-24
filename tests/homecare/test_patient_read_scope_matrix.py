@@ -49,6 +49,7 @@ PATIENT_ROUTES = {route for route, subject in ROUTES.items() if subject == "pati
 
 # A route that names its patient through a record: (the parameter, the kind of record in ``_seed``).
 BY_RECORD = {
+    "pharmacy/residual.history": ("item_key", "residual"),
     "external-visit-occurrences": ("id", "external"), "visit-move-preview": ("id", "visit"),
     "visit-move-slots": ("id", "visit"),
     "history/visit": ("id", "visit"), "absence-visits": ("absence", "absence"),
@@ -89,6 +90,9 @@ def _seed(db, actor, patient_id, facility_id, text):
                                          "note": text}, actor=actor)["visit_id"]
     rx = historical(db, {"patient_id": patient_id, "issued_on": TODAY, "institution": text, "prescriber": text,
                          "lines": [{"drug_name": text, "days": 7}]}, actor=actor)["prescription_id"]
+    residual = pharmacy_api.write(db, "residual.save", {"values": {
+        "patient_id": patient_id, "visit_id": visit, "drug_name": text, "quantity": 1, "unit": "錠"}},
+        actor=actor)["record"]["item_key"]
     receipt = pharmacy_api.write(db, "receipt.record", {"values": {"patient_id": patient_id, "channel": "fax",
                                  "received_at": TODAY + "T08:00", "note": text}}, actor=actor)["record"]
     pharmacy_api.write(db, "receipt.link", {"id": receipt["receipt_id"], "prescription": rx,
@@ -131,7 +135,7 @@ def _seed(db, actor, patient_id, facility_id, text):
         plan = care_plans.create_tx(db, {"patient_id": patient_id, "policy": text}, actor=actor)["plan_id"]
     episodes.create_episode(db, {"visit_id": visit}, actor=actor)
     letter = _seed_letter(db, actor, patient_id, organization, text)
-    return {"patient": patient_id, "visit": visit, "rx": rx, "absence": absence, "external": outside_visit,
+    return {"patient": patient_id, "residual": residual, "visit": visit, "rx": rx, "absence": absence, "external": outside_visit,
             "record": record, "report": report, "plan": plan, "case": case, "letter": letter}
 
 

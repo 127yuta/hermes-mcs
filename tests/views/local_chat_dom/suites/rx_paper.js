@@ -38,3 +38,13 @@ async function inquiryStates() {
   assert.equal(button(final, "記録を取り消す"), null);
 }
 module.exports.push(whenPharmacy(collected("436 inquiry states", inquiryStates)));
+
+function residualCounts() {
+  const draw = quantity => sandbox.residualEntry({patient_id: 1, item_key: 2, drug_name: "合成薬A",
+    quantity, unit: "錠", version: 1}, () => {});
+  assert.match(content(draw(null)), /未計数/);
+  assert.match(content(draw(0)), /0錠/);
+  assert.equal(button(draw(0), "持ち帰り・返納を記録"), null);
+  assert.ok(button(draw(7), "持ち帰り・返納を記録"));
+}
+module.exports.push(whenPharmacy(collected("436 residual counts", residualCounts)));
