@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "患者コンテキストのクラウド常駐ワーカーが空振り連続時に段階的に待機するように変更",
+  "summary": "対象なしの走査が連続した患者コンテキストのクラウド常駐ワーカーが5秒間隔で空回りし続けるのを抑え、最長120秒（直前の走査時間まで）休止することでCPUとディスク読込みを削減します。休止中も10秒ごとにメモリ・定員・設定変更・更新状態を再確認し、送信条件や安全ゲートは変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "cloud_backlog_codes._context_empty_scan_delay を追加し、中断・実行・保留中有料結果・cloud_capacity のない空振り周回が連続したときだけ待機を min(120秒, 直前周回の処理秒数) まで延長するようにした。",
+    "cloud_backlog._context_worker の休止を最長10秒刻みとし、各区切りで親生存・updater_state・メモリ・定員・設定変更を共通ヘルパーで再確認するようにした。"
+  ],
+  "refs": [
+    "mcs/llm/cloud_backlog.py",
+    "mcs/llm/cloud_backlog_codes.py",
+    "docs/specs/patient-context.md"
+  ],
+  "meaning_contract": "unchanged"
+}
