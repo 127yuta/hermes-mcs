@@ -106,11 +106,12 @@ Hermesの固定版はMCS companionのcommit `2c08ca7ade8f867d07e4bff6581be54405b
 
 【実行】移行先タグ（ユーザー指定。無ければ最新リリース。以下 `$TAG`）から
 起動役を取り出し、計画を出す。`fetch` はタグを取り込むだけで checkout を変えない。
-`git -C "$REPO" remote get-url origin` の結果に旧アカウント名の `yusuketakuma` があれば、
-先に `git -C "$REPO" remote set-url origin https://github.com/127yuta/hermes-mcs.git` で取得元を直す。
-取得済みのソースとMCSの設定は変わらない。
+取得元のURLに旧アカウント名があれば、最初の2行で新しい名前に直す。変わるのは git の取得元の名前だけで、
+HTTPS・SSH の別、認証情報、取得済みのソース、MCSの設定は変わらない。
 
 ```bash
+OLD_ORIGIN=$(git -C "$REPO" config --get remote.origin.url)
+case "$OLD_ORIGIN" in *[/:]yusuketakuma/*) git -C "$REPO" config remote.origin.url "${OLD_ORIGIN/yusuketakuma\//127yuta/}" ;; esac
 git -C "$REPO" fetch --tags origin
 WORK=$(mktemp -d)        # 本人だけが読める作業dir。共有の /tmp 直下に置かない
 git -C "$REPO" show "${TAG}:scripts/mcs_upgrade.py" > "$WORK/mcs_upgrade.py"   # ${TAG}: zshでは "$TAG:s…" が修飾子になる

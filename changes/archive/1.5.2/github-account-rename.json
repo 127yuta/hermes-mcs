@@ -1,8 +1,8 @@
 {
   "category": "changed",
   "title": "GitHubのアカウント名の変更に対応",
-  "summary": "アカウント名が yusuketakuma から 127yuta に変わりました。旧名のURLから導入したMacでも、新しい版の確認と更新は新しい名前のURLで行います。導入の案内とリンクも新しい名前に直しました。",
-  "upgrade": "アカウント名の変更に伴う操作は不要です。ソースフォルダで git fetch を直接使う場合は、git remote set-url origin https://github.com/127yuta/hermes-mcs.git で取得元を新しい名前に直してください。",
+  "summary": "アカウント名が yusuketakuma から 127yuta に変わりました。旧名のURLから導入したMacでも、新しい版の確認と更新は新しい名前のURLで行います。取得元のURLに認証情報を含めている場合だけは、手動で直す必要があります。導入の案内とリンクも新しい名前に直しました。",
+  "upgrade": "通常、アカウント名の変更に伴う操作は不要です。取得元のURLに認証情報を含めている場合と、ソースフォルダで git fetch を直接使う場合は、git remote set-url origin に新しいURLを付けて実行し、取得元を直してください。新しいURLは、今のURLの yusuketakuma/ を 127yuta/ に置き換えたものです。",
   "details": [
     "更新の確認と取得で使う git に、旧名のURLを新しい名前のURLとして扱う設定（insteadOf）を渡す。https、git@、ssh:// の3つの形に対応する。ソースフォルダにある git の設定は書き換えない。",
     "公開版の確認は転送を拒否する。読み替えなければ、旧名のURLから導入したMacでは新しい版を知らせられない。",
