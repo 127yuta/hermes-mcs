@@ -201,6 +201,7 @@ def held_run_lock(page_store, monkeypatch):
             worker.writer_lock.record_writer_refusal('run_lock_not_acquired', 'write_lock')
             return None
         state['now'] = max(state['now'], state['release'])
+        state.pop('on_release', lambda: None)()
         return worker.writer_lock.acquire_run_lock(path)
 
     monkeypatch.setattr(worker.extract_llm.local_llm, 'chat', slow)
@@ -219,6 +220,31 @@ def test_answer_near_the_call_deadline_is_saved_when_the_lock_is_released_later(
     assert held_run_lock['waits'][0] == 509.0 and held_run_lock['now'] == 1400.0
     assert worker.current(ledger.db, 1, key, cfg=cfg)['ready']
     assert len(local_calls) == 1  # the call deadline has passed: the second page is not started
+
+
+@pytest.mark.parametrize('change', ['withdrawn', 'disabled', 'code_changed', 'updating'])
+def test_answer_kept_through_a_long_wait_is_not_saved_once_its_inputs_changed(page_store, held_run_lock,
+                                                                              monkeypatch, change):
+    ledger, cfg, key, local_calls, _, _ = page_store
+    updating, stamp = worker.writer_lock.updater_state()
+
+    def changed():
+        # Another job changes what the answer was made from while this page waits for the lock.
+        if change == 'withdrawn':
+            with ledger.db:
+                ledger.db.execute("UPDATE attachments SET state='withdrawn' WHERE attachment_id=1")
+        elif change == 'disabled':
+            cfg['attachment_ocr']['enabled'] = False
+        else:
+            state = (True, stamp) if change == 'updating' else (updating, ('changed', stamp))
+            monkeypatch.setattr(worker.writer_lock, 'updater_state', lambda *args, **kwargs: state)
+
+    held_run_lock.update(release=1400.0, on_release=changed)
+    result = worker.run_pending(ledger, cfg, deadline=1300.0, write_deadline=1800.0)
+    assert (result['done'], result['deferred']) == (0, 1) and len(local_calls) == 1
+    assert held_run_lock['waits'][0] == 509.0  # the answer did wait past the call deadline
+    assert not ledger.artifacts(worker.KIND) and not ledger.artifacts(worker._CHECKPOINT_KIND)
+    assert worker.current(ledger.db, 1, key, cfg=cfg) is None
 
 
 @pytest.mark.parametrize('write_deadline', [None, 1300.0, 1200.0])
