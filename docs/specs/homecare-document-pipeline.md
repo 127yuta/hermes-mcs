@@ -2,7 +2,7 @@
 
 この文書は在宅台帳の文書について、**下書きの保存**と**生成の流れ**の正本である。実装の正本は `mcs/homecare/core/homecare_documents.py`（下書きの保存）と `mcs/homecare/core/homecare_document_pipeline.py`（生成の流れ）で、ここに書く規則はコードが機械的に強制する。種別・項目の契約（A02、`homecare-document-contract.md`）と、用途の検証・根拠の固定（B01、`homecare-document-context.md`）を前提にする。
 
-この契約の追加では、画面も API の経路も増えない。どの経路からもまだ呼ばれず、変わるのは在宅台帳に表が2つ増えることだけである。経路と画面は、薬局の報告書の移行（C01）と共通エディター（C02）が足す。
+保存と生成を呼ぶ経路は `homecare-document-lifecycle.md` の「API の経路」に挙げる。文書を開く経路と、下書きを起こす作り手は職種のモジュールが足し（最初は薬局の報告書の移行、C01）、画面は共通エディター（C02）が足す。どれもまだ無いので、実際の環境では文書はできない。
 
 ## 保存するものと保存しないもの
 
@@ -149,6 +149,6 @@
 
 ## 非目標
 
-- 確定・訂正・出力・提供（B04、`homecare-document-lifecycle.md`）、候補の検査の規則（B03、`homecare-document-checks.md`）、API の経路と画面（C 系列）。
+- 確定・訂正・出力・提供（B04、`homecare-document-lifecycle.md`）、候補の検査の規則（B03、`homecare-document-checks.md`）、文書を開く経路と画面（C 系列）。
 - 推論の入口（`homecare-local-inference.md` の「入口と枠」）。`candidates` は職種が推論を呼ぶ場所を決めるだけで、渡す項目の宣言・枠・回数の上限・使ったモデルの記録は入口の側が持つ。
 - 施設・患者本人を提供先にする文書。提供先は関係事業所に限る。

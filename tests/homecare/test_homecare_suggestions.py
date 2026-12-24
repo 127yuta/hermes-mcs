@@ -101,6 +101,24 @@ def test_accept_runs_target_op_in_same_entry(world):
                            registry=REGISTRY, allowed={11}, mcs_patients=[])
 
 
+def test_accept_refuses_an_op_that_works_outside_the_transaction(world):
+    """採用は候補の決定と同じ取引で実行する。自分で取引を区切る操作（生成・経路の試算）は、始める前に断る。"""
+    import homecare_api
+    db, actor, pid = world
+    homecare_links.link(db, pid, 11, actor=actor)
+    outside = [op for op, spec in homecare_api.WRITES.items() if not spec["transactional"]]
+    assert {"document.generate", "route.plan"} <= set(outside)
+    for op in outside:
+        with homecare_store.transaction(db):
+            sid = suggestions.propose_tx(db, "house_call_visit", pid, {"op": op, "body": {"id": 1}}, {"post_id": 42},
+                                         f"{KEY}:{op}", actor=actor)["record"]["suggestion_id"]
+        with pytest.raises(ValueError, match="^invalid_fields$"):
+            homecare_api.write(db, "suggestion.accept", {"id": sid, "expected_version": 1, "actor": actor},
+                               registry=REGISTRY, allowed={11}, mcs_patients=[])
+        row = db.execute("SELECT status FROM suggestions WHERE suggestion_id=?", (sid,)).fetchone()
+        assert row["status"] == "pending", op
+
+
 def test_accept_failure_writes_nothing(world):
     """採用の書込みが検査で止まったとき、候補は確認待ちのままで台帳にも何も残らない（同じ取引）。"""
     import homecare_api

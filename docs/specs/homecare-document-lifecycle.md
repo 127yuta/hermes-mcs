@@ -8,7 +8,7 @@
 
 下書きの保存と生成（B02、`homecare-document-pipeline.md`）と、候補の検査（B03、`homecare-document-checks.md`）を前提にする。
 
-この契約の追加では、画面も API の経路も増えない。どの経路からもまだ呼ばれず、変わるのは在宅台帳に表が2つと列が1つ増えることだけである。経路と画面は、薬局の報告書の移行（C01）と共通エディター（C02）が足す。
+ここに書く操作と読取りを呼ぶ経路は「API の経路」に挙げる。文書を開く経路は職種のモジュールが足し（最初は薬局の報告書の移行、C01）、画面は共通エディター（C02）が足す。どちらもまだ無いので、実際の環境では文書はできない。
 
 ## 保存するもの
 
@@ -67,7 +67,7 @@
 
 その後に、画面が見た文書の版と今の版が同じかを確かめる（`version_conflict`）。打ち消しだけは版を取らない。
 
-資格と役割を確かめるのは確定だけである。ほかの操作は有効な職員なら受け付ける。操作ごとに要るサインインの段階は、経路をつなぐ作業が経路の宣言（`WRITES`）で決める。
+資格と役割を確かめるのは確定だけである。ほかの操作は有効な職員なら受け付ける。操作ごとに要るサインインの段階は、経路の宣言（`WRITES`）が決める（「API の経路」）。
 
 例外の型は符号で決まる。
 
@@ -179,9 +179,41 @@
 - `version` は確定版1件を、`versions` は確定版の一覧（値を含まない）を返す。どちらも、返す版の digest を確かめる。`version` は番号を省くと最新の確定版を返す。一度も確定していない文書と、指定した番号の確定版が無い文書では `not_found` になる。返す値の `status` と `version` は確定版のものでなく、文書の行の今の値である。
 - `provisions` は提供の記録の一覧（古い順）を返す。打ち消した記録と打ち消しの行も含む。
 
+## API の経路
+
+経路はどれも `api/hc/` の下にあり、下書きの保存と生成（B02）の経路もここにまとめる。handler（`mcs/homecare/core/homecare_document_routes.py`）は要求の値を文書の関数へ渡すだけで、規則は渡す先の関数が持つ。登録と段階の宣言は `homecare_api.py` の `READS`・`WRITES` にある。
+
+| 読取り | 引数 | 応答 |
+| --- | --- | --- |
+| `documents` | `patient_id` | `documents`（`of_patient` の値） |
+| `document` | `id` | `record`（`get` の値） |
+| `document-version` | `id`、`confirmed_version`（省くと最新） | `record`（`version` の値） |
+| `document-versions` | `id` | `versions` |
+| `document-provisions` | `id` | `provisions` |
+
+書込みは下の引数のほかに操作する職員（`actor`）を受け取る。
+
+| 書込み | 段階 | 引数 | 応答 |
+| --- | --- | --- | --- |
+| `document.save` | `clinical_draft` | `id`・`expected_version`・`values` | `record`（`get` の値） |
+| `document.generate` | `clinical_draft` | `id` | `generate` の値（`homecare-document-pipeline.md`） |
+| `document.discard` | `clinical_draft` | `id`・`expected_version` | `record`（`get` の値） |
+| `document.confirm` | `clinical_confirm` | `id`・`expected_version`・`expected_digest` | `record`（`get` の値） |
+| `document.correct` | `clinical_confirm` | `id`・`expected_version`・`reason` | `record`（`get` の値） |
+| `document.correct-cancel` | `clinical_confirm` | `id`・`expected_version` | `record`（`get` の値） |
+| `document.output` | `nonclinical_write` | `id`・`confirmed_version`・`expected_version`・`expected_digest` | `record`（`version` の値に `output_id` を足したもの） |
+| `document.provided` | `nonclinical_write` | `id`・`confirmed_version`・`expected_version`・`values` | `record`（提供の記録1件） |
+| `document.provision-reverse` | `nonclinical_write` | `id`（文書でなく、打ち消す提供の記録の番号） | `record`（打ち消しの行） |
+
+- 段階の意味は `homecare-module-contract.md` の「write の `level`」のとおりである。確定と訂正の経路は、種別が資格も役割も宣言していなくても、サインインしていない起動からは使えない。
+- 文書を開く経路は core に置かない。開いてよい条件は職種ごとに違うので、職種のモジュールが自分の経路で条件を確かめてから `open_draft_tx` を呼ぶ。
+- `document.generate` は transaction を自分で区切る（`homecare-document-pipeline.md`）。1つの transaction の中で操作を実行する候補の採用（`suggestion.accept`）は、この経路を対象にした候補を `invalid_fields` で断る。
+- 起動の範囲の外にある文書と提供の記録は、ほかの経路と同じ決まりで拒む（`homecare-module-contract.md` の「起動の範囲と応答」）。
+- 拒否の応答は符号だけを返し、例外が持つ詳細（項目の名前など）は返さない。入力エラー（`InvalidFields`）だけは、合わない項目の名前も返す。`homecare_api.py` の `ERRORS` に無い符号は `bad_request` になる。
+
 ## 非目標
 
-- API の経路と画面、紙面の描画、PDF（C 系列と #1418）。履歴の画面は出力の記録の `document` にまだ表示名を持たない。出力を経路につなぐ作業で、画面の語彙に足す。
+- 文書を開く経路、画面、紙面の描画、PDF（C 系列と #1418）。
 - 下書きの紙面への出力。
 - 薬局の既存の報告（`pharmacy_reports`）の切替え。旧い行は動かさず、今の値を混ぜる描画もそのままである。新しい報告をこの基盤に載せるのは C01 で、旧い行の確定のときの氏名や注記は分からないので、後から埋めない。
 - 閲覧の記録（#453）。
