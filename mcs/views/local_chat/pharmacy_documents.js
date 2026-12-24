@@ -122,6 +122,8 @@ const VISIT_REPORT_RESULT_PROBLEMS = {
   selection_changed: "下書きを作った後に、この訪問で載せない処方の選び方が変わりました。",
   evidence_corrected: "下書きを作った後に元の記録（処方・保険の登録など）が変わりました。",
   evidence_missing: "下書きの元の記録が見つかりません。",
+  visit_changed: "対象の訪問の日付か状態が変わりました。",
+  link_changed: "患者の対応付けが変わりました。",
 };
 const visitReportResultProblem = code => VISIT_REPORT_RESULT_PROBLEMS[code] || DOCUMENT_PROBLEMS[code] || HC_ERRORS[code] ||
   "作れませんでした。";
@@ -607,7 +609,7 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
       if (ready.length < open.length) tools.append(el("p", "止まっている文書は、1件ずつ開いて直してください。", "hc-quiet"));
     }
     if (confirmed.length) {
-      tools.append(documentBundlePrint(confirmed, {load: refresh, closed: () => box.follow()}), provisions);
+      tools.append(documentBundlePrint(confirmed, {load: () => {drawn = ""; return refresh();}, closed: () => box.follow()}), provisions);
     }
   }
 

@@ -1624,6 +1624,7 @@ async function withReportMaker(test) {
     }
     if (path === "hc/pharmacy/report-status") return {from: params.from, to: params.to, items: structuredClone(h.status)};
     if (path === "hc/document-provisions") return {provisions: [], methods: {hand: "手渡し", fax: "FAX"}, note_limit: 200};
+    if (path === "hc/document-version") return {record: null};
     if (path === "hc/sheet") return {patient: {patient_id: 3}, mcs: {project_id: null}};
     throw new Error(`unexpected read ${path}`);
   };
@@ -2162,6 +2163,13 @@ async function checkVisitReportSetFollowsOneDocument() {
     await settle();
     assert.match(content(box), /出力した ・ 確定 第1版/);
     assert.equal(button(box, "確定した1件をまとめて印刷"), print, "nothing moved, so the button stays");
+    // A refused print turns its button off. Reading again gives it back even when no document moved.
+    await print.onclick();
+    await settle();
+    await button(box, "画面を読み直す").onclick();
+    await settle();
+    const again = button(box, "確定した1件をまとめて印刷");
+    assert.ok(again && again !== print);
 
     const sheet = find(box, node => node.className === "document-provision-sheet");
     sheet.open = true;

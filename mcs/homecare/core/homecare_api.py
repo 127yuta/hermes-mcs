@@ -108,8 +108,7 @@ ERRORS = frozenset({"check_required", "version_conflict", "offboarding_changed",
                     "already_reversed", "not_reversible", "period_too_long", "overlapping_period", "already_confirmed", "not_confirmed",
                     "already_decided", "no_open_absence", "organization_inactive", "stale_client", "auth_required",
                     # 録音（#1421）: 同意・断り・設定で録れない、片の順序の乱れ、長さの上限、同じ端末で別の訪問を録音中。
-                    "audio_not_allowed", "audio_out_of_order", "audio_too_long", "audio_busy",
-                    "payload_too_large"})
+                    "audio_not_allowed", "audio_out_of_order", "audio_too_long", "audio_busy"})
 
 MAX_CHECK_DAYS = 93  # 予定チェックの期間の上限（日）: 3か月
 

@@ -3,6 +3,7 @@
 // Uses the core's el, api, hcPost and hc from homecare.js; routes live under api/hc/pharmacy/.
 // Occupation-specific error wording lives here, not in the core screen.
 Object.assign(HC_ERRORS, {
+  report_form_replaced: "報告書は新しい様式に切り替わっています。画面を読み直してください。",
   read_registered: "同じコードから登録した処方があります。処方の履歴を確かめてください。",
   read_rows: "読み取った薬と入力した行が合いません。外した行も確かめてください。",
   scan_expired: "読み取りの期限が切れました。最初から撮り直してください。",

@@ -27,13 +27,14 @@ async function checkVisitRun() {
       control: (row, reload, afterSave) => {updated = afterSave; return null;},
       review: async () => null,
     });
-    const start = run("visitRunButton")(visit, () => {}, {name: "合成 花子"});
+    const start = run("visitRunButton")(visit, () => {}, {name: "合成 花子", phone: "000-1111"});
     box.append(start);
     await start.onclick();
     await settle();
     assert.match(content(box), /合成 花子/);
     assert.match(content(box), /合成の目的、合成の一言/);
     assert.match(content(box), /合成の申し送り/);
+    assert.match(content(box), /電話\s*000-1111/);
     assert.equal(box.querySelector(".visit-carryovers").querySelector("input"), null);
     button(box, "現地へ").onclick();
     assert.match(document.activeElement.textContent, /現地/);
@@ -496,7 +497,8 @@ async function checkPharmacyRun() {
     assert.match(document.activeElement.textContent, /3 .*現地/);
     await tap("処方箋へ");
     await tap("後工程へ");
-    assert.ok(button(host, "調剤・監査　まだ"));
+    const work = [...host.querySelectorAll(".visit-run-work")].map(node => [node.tagName, content(node)]);
+    assert.ok(work.some(([tag, text]) => tag === "button" && /調剤・監査\s*まだ/.test(text)));
     assert.match(content(host), /足りない記録/);
     assert.equal(button(host, "実施として記録").disabled, true);
     const form = button(host, "実施として記録").closest("form");

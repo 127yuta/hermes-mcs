@@ -1777,6 +1777,7 @@
     "ui_kit.js": [
      "el",
      "fail",
+     "kv",
      "readProblem"
     ],
     "app.js": [
@@ -5542,6 +5543,7 @@
    ],
    "needs": {
     "ui_kit.js": [
+     "chip",
      "el"
     ],
     "app.js": [

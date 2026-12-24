@@ -26,8 +26,8 @@ function visitRunButton(visit, reload, patient = null) {
     const place = row.manual_destination ? "訪問先は個別に確認" :
       row.current_residency?.label || [row.address || person.address, row.residence || person.residence].filter(Boolean).join(" ");
     const details = el("details", null, "hc-details", el("summary", "訪問先・連絡先・注意事項"));
-    for (const text of [place, person.phone || row.phone, row.caution_note || person.caution_note])
-      if (text) details.append(el("p", text));
+    const contacts = [["訪問先", place], ["電話", person.phone || row.phone], ["注意事項", row.caution_note || person.caution_note]];
+    if (contacts.some(([, value]) => value)) details.append(kv(contacts));
     const headingText = `${visitWhen(row)} ・ ${kindLabel(row.kind)} ・ `;
     const state = el("div", headingText + "予定");
     const head = el("header", null, "visit-run-head",
@@ -85,8 +85,7 @@ function visitRunButton(visit, reload, patient = null) {
         section.dataset.ready = "true";
         if (!index) {
           if (handovers) section.append(el("h4", "訪問の目的"), el("p", visitPurposeText(row)), handovers);
-          for (const text of [place, person.phone || row.phone, row.caution_note || person.caution_note, row.note])
-            if (text) section.append(el("p", text));
+          section.append(kv([...contacts, ["予定のメモ", row.note]]));
           const allergy = allergyNotice(row.allergies || person.allergies, "visit-caution", "visit-line");
           if (allergy) section.append(allergy);
           const project = person.project_id || ledgerPatients().find(item => item.patient_id === row.patient_id)?.project_id;
@@ -110,14 +109,16 @@ function visitRunButton(visit, reload, patient = null) {
             section.append(posts);
           }
         }
-        if (slot === "onsite" && hc.meta.visit_purposes)
-          section.append(el("h4", "今日確かめること"), visitRunCarryovers(row, active));
         const part = flow?.stage(slot, go);
         if (part) section.append(part);
+        if (slot === "onsite" && hc.meta.visit_purposes)
+          section.append(el("h4", "今日確かめること"), visitRunCarryovers(row, active));
         for (const module of modules) {
           const part = module[slot]?.(row, active, reload);
           if (part) section.append(part);
         }
+        const last = flow?.after(slot);
+        if (last) section.append(last);
         if (slot === "followup") {
           const tasks = visitWork()?.control(row, () => leaveEditors(root, reload), saved => {
             if (!active() || saved.visit_id !== row.visit_id || !(saved.version > row.version)) return;

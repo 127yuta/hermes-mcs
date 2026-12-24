@@ -129,5 +129,5 @@ function visitProposals(visit, current, changed) {
     ], {kind: "proposal"}, changed, values => ({values: {...values, patient_id: patient, visit_id: visit.visit_id}}),
     [rxPatient(patient), ["訪問", visitWhen(visit)]], {inline: {...inline,
       verify: (row, values) => row.inquiry_id > 0 && row.visit_id === visit.visit_id && row.status === "draft" &&
-        row.kind === values.kind && row.content === values.content.trim()}}));
+        row.kind === values.kind && row.content === values.content.trim()}}), true);
 }

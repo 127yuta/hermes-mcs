@@ -221,7 +221,7 @@ function pharmacyReceipts(patient, current) {
 }
 
 // Refresh the list independently so another unfinished entry stays in place.
-function visitPaperSection(visit, current, changed, title, route, describe, build) {
+function visitPaperSection(visit, current, changed, title, route, describe, build, folded = false) {
   const patient = visit.patient_id, id = visit.visit_id;
   const read = async offset => {
     const page = await api("hc/pharmacy/" + route, {patient, visit: id, offset});
@@ -243,7 +243,8 @@ function visitPaperSection(visit, current, changed, title, route, describe, buil
       return changed();
     },
   }), node => node);
-  return el("section", null, "hc-section-body", el("h3", title), history.box, notice, form.box);
+  return el("section", null, "hc-section-body", el("h3", title), history.box, notice,
+    folded ? el("details", null, "hc-details", el("summary", title + "を入力"), form.box) : form.box);
 }
 
 function visitEntryAssignment(visit, current, changed) {

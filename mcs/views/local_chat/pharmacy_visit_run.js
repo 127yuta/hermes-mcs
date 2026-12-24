@@ -37,16 +37,17 @@ async function pharmacyVisitRun(row, current, stop) {
   }
   function summary() {
     const names = {entry: "入力", dispensing: "調剤・監査", delivery: "配達", drug_history: "薬歴", report: "報告書"};
-    const states = {none: "なし", open: "まだ", done: "済み", blocked: "中断"};
+    const states = {none: ["なし", "muted"], open: ["まだ", ""], done: ["済み", "done"], blocked: ["中断", "warn"]};
     const open = {entry: pharmacyPatientOpen(row.patient_id, "prescriptions"),
       dispensing: () => setScreen("pharmacy.dispensing"), delivery: () => openVisitTasks(row),
       drug_history: pharmacyPatientOpen(row.patient_id, "records"), report: pharmacyPatientOpen(row.patient_id, "reports")};
     follow.replaceChildren();
     for (const item of run.followup) {
-      const label = names[item.kind] + "　" + states[item.state];
       const action = item.kind === "drug_history" && item.ids.length === 1 ?
         () => openRegisterSearchHit({source: "records", patient_id: row.patient_id, record_id: item.ids[0]}, "records") : open[item.kind];
-      follow.append(item.state === "none" ? el("div", label) : button(label, action));
+      const parts = [el("span", names[item.kind]), chip(...states[item.state])];
+      follow.append(item.state === "none" ? el("div", null, "visit-run-work", ...parts) :
+        el("button", null, "button visit-run-work", {type: "button", onclick: action}, ...parts));
     }
     gaps.replaceChildren();
     if (!missing(run.missing) && finishButton) finishButton.disabled = false;
@@ -184,11 +185,12 @@ async function pharmacyVisitRun(row, current, stop) {
     stage(slot, go) {
       navigate = go;
       if (slot === "accompany") return accompany;
-      if (slot === "onsite") return el("div", null, "", arrival, visitProposals(row, current, changed));
+      if (slot === "onsite") return arrival;
       if (slot === "receipt") return el("div", null, "", receipt, visitReceipts(row, current, changed));
       if (slot === "followup") return el("div", null, "", follow, gaps);
       return null;
     },
+    after: slot => slot === "onsite" ? visitProposals(row, current, changed) : null,
     shown(slot, section) {
       message.remove();
       section.prepend(message);

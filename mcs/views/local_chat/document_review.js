@@ -115,7 +115,7 @@ const documentReview = (() => {
       if (!result) return {notice: "出力していません。点検を読み直してください。"};
       request.cancelFocus = print;
       request.onReviewChanged = async () => {
-        await refresh(version);
+        await refresh();  // a newer confirmed version may be what was refused
         return changed;
       };
       if (!result.issues.length) return request;
