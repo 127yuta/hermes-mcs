@@ -105,17 +105,19 @@ Hermesの固定版はMCS companionのcommit `2c08ca7ade8f867d07e4bff6581be54405b
 ## 2. 起動役の取得と計画（書込みなし）
 
 【実行】移行先タグ（ユーザー指定。無ければ最新リリース。以下 `$TAG`）から
-起動役を取り出し、計画を出す。`fetch` はタグを取り込むだけで checkout を変えない。
-取得元のGitHubのURLに旧アカウント名があれば、最初の `case` までで新しい名前に直す。変わるのは git の取得元の名前だけで、
-HTTPS・SSH の別、認証情報、取得済みのソース、MCSの設定は変わらない。
+起動役を取り出し、計画を出す。次の `fetch` は、旧アカウント名の GitHub URL を今回の取得時だけ
+新しい名前に読み替える。HTTPS・SSH のどちらでも、保存済みの取得元や作業中のファイルは変わらない。
+
+旧名の HTTPS URL に認証情報を含めている場合は自動で読み替えられない。
+取得元を管理する担当者に、GitHub のアカウント名だけを `yusuketakuma` から `127yuta` に変更してもらう。
+認証情報を含む URL を画面に表示したり、コマンド履歴や作業記録に残したりしない。
 
 ```bash
-OLD_ORIGIN=$(git -C "$REPO" config --get remote.origin.url)
-case "$OLD_ORIGIN" in
-  https://github.com/yusuketakuma/*|https://*@github.com/yusuketakuma/*|git@github.com:yusuketakuma/*|ssh://git@github.com/yusuketakuma/*)
-    git -C "$REPO" config remote.origin.url "${OLD_ORIGIN/yusuketakuma\//127yuta/}" ;;
-esac
-git -C "$REPO" fetch --tags origin
+git -C "$REPO" \
+  -c 'url.https://github.com/127yuta/.insteadOf=https://github.com/yusuketakuma/' \
+  -c 'url.git@github.com:127yuta/.insteadOf=git@github.com:yusuketakuma/' \
+  -c 'url.ssh://git@github.com/127yuta/.insteadOf=ssh://git@github.com/yusuketakuma/' \
+  fetch --tags origin
 WORK=$(mktemp -d)        # 本人だけが読める作業dir。共有の /tmp 直下に置かない
 git -C "$REPO" show "${TAG}:scripts/mcs_upgrade.py" > "$WORK/mcs_upgrade.py"   # ${TAG}: zshでは "$TAG:s…" が修飾子になる
 "$PY" "$WORK/mcs_upgrade.py" --repo "$REPO" --no-fetch plan --to "$TAG"
