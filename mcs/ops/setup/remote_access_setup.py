@@ -22,6 +22,8 @@ from tailnet_client import owner_login, response, run as _run
 
 # The App Store and standalone app both ship the command inside the bundle; Homebrew's formula puts it on PATH.
 APP_CLI = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+# launchd starts the resident workspace without Homebrew's bin on PATH, so the formula's command is looked up by path.
+BREW_CLIS = ("/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale")
 # How long a just-(re)started workspace may take to answer before it is not published.
 POLL_S, POLLS = 0.5, 40
 # Direct HTTPS listens only after the certificate is issued: wait past that bound.
@@ -37,7 +39,7 @@ def tailscale_cli():
     found = shutil.which("tailscale")
     if found:
         return found
-    return APP_CLI if os.access(APP_CLI, os.X_OK) else None
+    return next((cli for cli in (APP_CLI, *BREW_CLIS) if os.access(cli, os.X_OK)), None)
 
 
 def this_mac(cli):
