@@ -79,3 +79,38 @@ def test_batch_loop_evaluation_matches_complete_individual_histories_with_one_qu
         assert all(row["relation_evaluation_unavailable"] == 0 for row in eligible)
     finally:
         db.close()
+
+
+def test_ineligible_candidates_skip_thread_bundle_for_policy_invalidation_and_revision(tmp_path, monkeypatch):
+    import request_loops
+    import semantic_store
+
+    db, _bundle, candidate, _receipt, meta = _setup(tmp_path)
+    try:
+        template = json.loads(candidate["content"])
+        stale_origin = {**template, "origin": {**template["origin"], "revision": "f" * 64}}
+        stale_ids = [
+            db.artifact_add("loop_candidate", json.dumps(template), project_id=1, message_id=1,
+                            meta={**meta, "invalidated": True}),
+            db.artifact_add("loop_candidate", json.dumps(template), project_id=1, message_id=1,
+                            meta={**meta, "policy_fingerprint": "old"}),
+            db.artifact_add("loop_candidate", json.dumps(stale_origin), project_id=1, message_id=1,
+                            meta=meta),
+            db.artifact_add("loop_candidate", "{broken", project_id=1, message_id=1, meta=meta),
+        ]
+        marks = ",".join("?" for _ in stale_ids)
+        rows = db.db.execute(
+            f"SELECT * FROM artifacts WHERE artifact_id IN ({marks}) ORDER BY artifact_id DESC",
+            stale_ids).fetchall()
+
+        calls = []
+        monkeypatch.setattr(semantic_store, "thread_bundle", lambda *a, **kw: calls.append(a))
+
+        assert request_loops.effective_loop_states(db.db, rows, eligible_only=True) == []
+        states = request_loops.effective_loop_states(db.db, rows, eligible_only=False)
+        assert calls == []
+        assert len(states) == 3
+        assert all(not s["current"] and not s["adoption_eligible"] and s["effective_state"] == "STALE"
+                   for s in states)
+    finally:
+        db.close()
