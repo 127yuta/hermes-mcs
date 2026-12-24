@@ -83,7 +83,7 @@ _KIND_NOUNS = {
     "visit_carryover": "次回への申し送り", "visit_round": "巡回", "pharmacy": "薬局の記録",
     # The prescription series of #1084 (the adopted drugs and usage presets come with later groups).
     "pharmacy.prescription": "処方", "pharmacy.adopted-drug": "採用薬", "pharmacy.usage-preset": "用法の候補",
-    "pharmacy.drug-link": "同じ薬の結び",
+    "pharmacy.drug-link": "同じ薬の結び", "pharmacy.change-cause": "処方の変化のきっかけ",
 }
 _KIND_VERBS = {
     "create": "登録", "update": "変更", "end": "終了", "start": "開始", "confirm": "確定", "revise": "改訂",

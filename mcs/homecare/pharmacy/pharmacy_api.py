@@ -24,6 +24,7 @@ import pharmacy_dispensing as dispensing
 import pharmacy_usage_master as usage_master
 import pharmacy_usage_presets as usage_presets
 import pharmacy_copy as copying
+import pharmacy_change_causes as change_causes
 import pharmacy_drug_links as drug_links
 import pharmacy_drug_timeline as drug_timeline
 import pharmacy_counting as counting
@@ -895,6 +896,11 @@ _WRITE_ROW_REFS = {
     "supply.adjust": (("basis_prescription", "pharmacy_prescriptions", "prescription_id", False),),
     "supply.clear": (("id", "pharmacy_supply_adjustments", "adjustment_id", False),),
     "drug-link.remove": (("id", "pharmacy_drug_links", "link_id", False),),
+    # A cause joins a prescription to a visit or an inquiry: each id must be within the launch scope.
+    "change-cause.create": (("prescription_id", "pharmacy_prescriptions", "prescription_id", False),
+                            ("visit_id", "visits", "visit_id", False),
+                            ("inquiry_id", "pharmacy_inquiries", "inquiry_id", False)),
+    "change-cause.remove": (("id", "pharmacy_change_causes", "cause_id", False),),
     "episode.create": (("visit_id", "visits", "visit_id", True),),
     "episode.update": (("id", "pharmacy_visit_episodes", "episode_id", False),),
     "episode.transition": (("episode_id", "pharmacy_visit_episodes", "episode_id", False),),
@@ -1470,6 +1476,22 @@ def _write_drug_link_remove(db, body, op, ctx):
                                         actor=ctx.actor, registry=ctx.registry)}
 
 
+_CAUSE_FIELDS = ("prescription_id", "expected_prescription_version", "visit_id", "inquiry_id",
+                 "expected_target_version")
+
+
+def _write_change_cause_create(db, body, op, ctx):
+    with transaction(db):
+        return {"record": change_causes.create_tx(db, {key: body.get(key) for key in _CAUSE_FIELDS},
+                                                  actor=ctx.actor, registry=ctx.registry)}
+
+
+def _write_change_cause_remove(db, body, op, ctx):
+    with transaction(db):
+        return {"record": change_causes.remove_tx(db, _id(body.get("id")), body.get("expected_version"),
+                                                  actor=ctx.actor, registry=ctx.registry)}
+
+
 # 文書の作り手（文書基盤 B02）。種別と表示名は pharmacy_module の documents・drafters に宣言する。
 DRAFTERS = {visit_report.KIND: visit_report.DRAFTER}
 
@@ -1539,6 +1561,8 @@ WRITES = {
     "supply.clear": homecare_registry.write(_write_supply_clear, level="clinical_confirm"),
     "drug-link.create": homecare_registry.write(_write_drug_link_create, level="clinical_confirm"),
     "drug-link.remove": homecare_registry.write(_write_drug_link_remove, level="clinical_confirm"),
+    "change-cause.create": homecare_registry.write(_write_change_cause_create, level="clinical_confirm"),
+    "change-cause.remove": homecare_registry.write(_write_change_cause_remove, level="clinical_confirm"),
     "source.merge": homecare_registry.write(_write_source_merge, level="nonclinical_write"),
     "source.unmerge": homecare_registry.write(_write_source_unmerge, level="nonclinical_write"),
     "source.backfill": homecare_registry.write(_write_source_backfill, level="nonclinical_write"),

@@ -312,8 +312,9 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
     causes = _causes(db, patient_id, drawn)
     # Visits and inquiries near every listed change, by the day its prescription was issued: a course issued
     # in May and changed there is read with May's visits even in a window from July.
+    joined_to = {cause["prescription_id"] for cause in causes}
     changed = [i["issued_on"] for row in rows for i in row["items"]
-               if i["changes"] or i["added"] or i["switched_from"]]
+               if i["changes"] or i["added"] or i["switched_from"] or i["prescription_id"] in joined_to]
     near_from, near_to = _shift(min([start, *changed]), -NEAR_VISIT_DAYS), _shift(end, NEAR_VISIT_DAYS)
     asked, inquiries_more = inquiries.communicated(db, patient_id, near_from, near_to,
                                                    [c["inquiry_id"] for c in causes if c["inquiry_id"]])
