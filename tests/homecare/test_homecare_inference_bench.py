@@ -1,4 +1,5 @@
 """合成資料の採点と、実機の承認記録を要求する境界をスタブで試す。"""
+import hashlib
 import json
 from types import SimpleNamespace
 
@@ -178,20 +179,25 @@ def test_visit_scoring_is_offline_only(code, monkeypatch):
         bench.score_visits(code, {})
 
 
-def test_summary_runs_only_the_pinned_script(monkeypatch):
-    monkeypatch.setattr(bench, "target", lambda: ("", "合成"))
+def test_summary_runs_only_the_pinned_script(tmp_path, monkeypatch):
+    endpoint = ("", "合成")
+    targets = iter([endpoint])
+    monkeypatch.setattr(bench, "HOME", str(tmp_path))
+    monkeypatch.setattr(bench, "target", lambda: next(targets))
     calls = []
 
-    def invoke(code, index, purpose, row, *args, **kwargs):
+    def invoke(code, index, purpose, row, digest, target, **kwargs):
+        assert target == endpoint
         calls.append(index)
         return "done", purpose.accept(row["material"], {"fields": []})
 
     monkeypatch.setattr(bench, "invoke", invoke)
     with pytest.raises(ValueError):
-        bench.run_summary(confirm=False, reason="合成")
+        bench.evaluate("pharmacy.visit_conversation", confirm=False, reason="合成")
     assert not calls
-    result = bench.run_summary(confirm=True, reason="合成")
-    assert len(calls) >= result["cases"] and result["counts"]["missing"] > 0
+    result = bench.evaluate("pharmacy.visit_conversation", confirm=True, reason="合成")
+    assert len(calls) >= result["cases"] and result["retention"] == 0
+    assert result["model"] == payload_hash(endpoint[1])
 
 
 def test_correct_empty_counts_visit_memo_unplaced_only_when_exact():
@@ -244,7 +250,8 @@ def test_visit_conversation_and_transcription_approval_flow(tmp_path, monkeypatc
         bench.accept(conv_code, payload_hash(conv_mock), **manual)
     with pytest.raises(ValueError):
         bench.accept(conv_code, payload_hash(conv_report), **manual)  # empty criteria refuses
-    conv_level = dict(corpus=digest, cases=len(rows), maximum=dict.fromkeys(bench.contract.METRICS, 0))
+    conv_level = dict(corpus=digest, cases=len(rows), maximum=dict.fromkeys(bench.contract.METRICS, 0),
+                      minimum_retention=0.95)
     criteria.write_text(json.dumps({conv_code: conv_level}))
     conv_report = bench.evaluate(conv_code, **manual)
     bench.accept(conv_code, payload_hash(conv_report), **manual)
@@ -256,22 +263,55 @@ def test_visit_conversation_and_transcription_approval_flow(tmp_path, monkeypatc
     monkeypatch.setattr(bench.local_llm, "resolve", lambda cfg: ("", "別モデル"))
     assert bench.contract.readiness(None, registry, conv_code, {}, root=tmp_path) == "model_changed"
 
-    # Transcription approval via run(values=...) -> report -> accept -> engine.approved(root).
+    # Only engine output on the pinned audio can enter the approval report.
     asr_code = engine.CODE
+    voices = ["V1", "V2"]
+    assert bench.score_visits(asr_code, asr_values)["approval"] == "score_only"
     with pytest.raises(ValueError):
-        bench.evaluate(asr_code, values=asr_values)
+        bench.evaluate(asr_code, voices=voices)
     with pytest.raises(ValueError):
-        bench.evaluate(asr_code, **manual)  # missing values
+        bench.evaluate(asr_code, **manual)
+    assert not (tmp_path / "data/homecare_inference/pending" / (asr_code + ".json")).exists()
+
+    def visits(names):
+        assert names == voices
+        for i, row in enumerate(rows):
+            yield row["id"], bytes([i + 1, 0]) * len(row["expect"]["turns"]), list(range(len(row["expect"]["turns"])))
+
+    def command(root, selection):
+        assert selection == manifest and str(root) == str(tmp_path)
+        return ["stub"]
+
+    def transcribe(pcm, argv, deadline, current, *, launch_guard):
+        assert argv == ["stub"] and current()
+        return [dict(start_sample=i, text=text) for i, text in enumerate(asr_values[rows[pcm[0] - 1]["id"]]) if text]
+
+    monkeypatch.setattr(audio, "visits", visits)
+    monkeypatch.setattr(engine, "command", command)
+    monkeypatch.setattr(engine, "transcribe", transcribe)
     asr_mock = bench.evaluate(asr_code, mock=True)
     assert asr_mock["approval"] == "mock"
     asr_level = dict(corpus=digest, cases=len(rows), maximum=dict.fromkeys(bench.contract.METRICS, 0))
     criteria.write_text(json.dumps({asr_code: asr_level}))
-    asr_report = bench.evaluate(asr_code, values=asr_values, **manual)
+    asr_report = bench.evaluate(asr_code, voices=voices, **manual)
+    assert asr_report["result_sha256"] == payload_hash(asr_values)
+    assert asr_report["pcm_sha256"] == hashlib.sha256(b"".join(pcm for _, pcm, _ in visits(voices))).hexdigest()
+    assert asr_report["engine_sha256"] == manifest["engine"] and asr_report["model_sha256"] == manifest["model"]
+    assert asr_report["corpus"] == digest
+    for field in ("engine_sha256", "model_sha256", "pcm_sha256", "result_sha256"):
+        incomplete = dict(asr_report, approval="owner_manual")
+        del incomplete[field]
+        assert bench.contract._check(incomplete, asr_code, engine.Protocol, manifest, asr_level) == "report_invalid"
+    mismatched = dict(asr_report, approval="owner_manual", engine_sha256=payload_hash("別の実行物"))
+    assert bench.contract._check(mismatched, asr_code, engine.Protocol, manifest, asr_level) == "report_invalid"
     assert bench.pending(asr_code) == asr_report
     with pytest.raises(ValueError):
         bench.accept(asr_code, payload_hash(asr_mock), **manual)
     bench.accept(asr_code, payload_hash(asr_report), **manual)
     assert engine.approved(tmp_path) == manifest
+    with monkeypatch.context() as changed:
+        changed.setattr(bench.contract, "VISIT_SCRIPT", payload_hash("更新版"))
+        assert engine.approved(tmp_path) is None
     manifest_path.write_text(json.dumps({**manifest, "model": payload_hash("変更音声モデル")}))
     manifest_path.chmod(0o600)
     assert engine.approved(tmp_path) is None
@@ -279,6 +319,38 @@ def test_visit_conversation_and_transcription_approval_flow(tmp_path, monkeypatc
     manifest_path.chmod(0o600)
     criteria.write_text("{}")
     assert engine.approved(tmp_path) is None
+
+
+def test_summary_retention_counts_facts_and_blocks_unresolved_reviews(tmp_path, monkeypatch):
+    code = "pharmacy.visit_conversation"
+    purpose, rows, digest, _ = bench.load(code)
+    level = dict(corpus=digest, cases=len(rows), minimum_retention=0.95,
+                 maximum=dict.fromkeys(bench.contract.METRICS, 1))
+    level["maximum"]["omission"] = 0.05
+    monkeypatch.setattr(bench, "load", lambda c: (purpose, rows, digest, level))
+    monkeypatch.setattr(bench, "target", lambda: ("", "合成"))
+    monkeypatch.setattr(bench, "HOME", str(tmp_path))
+    answers = {row["id"]: [dict(field=f["field"], text=f["allow"][0], refs=f["refs"])
+                           for f in row["expect"]["facts"]] for row in rows}
+    monkeypatch.setattr(bench, "run_summary", lambda **kw: bench.score_visits(code, answers))
+    manual = dict(confirm=True, reason="合成確認")
+    for key in ("visit-06", "visit-12", "visit-18", "visit-24"):
+        del answers[key][1:]
+    report = bench.evaluate(code, **manual)
+    assert report["metrics"]["omission"] == 4 / 80 and report["retention"] == 123 / 131
+    with pytest.raises(ValueError):
+        bench.accept(code, payload_hash(report), **manual)
+    for row in rows:
+        answers[row["id"]] = [dict(field=f["field"], text="".join(ref["quote"] for ref in f["refs"]),
+                                   refs=f["refs"], verbatim=True) for f in row["expect"]["facts"]]
+    report = bench.evaluate(code, **manual)
+    assert report["retention"] == 1 and report["review"] == 0
+    bench.accept(code, payload_hash(report), **manual)
+    answers["visit-01"].append(dict(field="condition_change", text="合成の未知の表現", refs=[]))
+    report = bench.evaluate(code, **manual)
+    assert report["retention"] == 1 and report["review"] == 1
+    with pytest.raises(ValueError):
+        bench.accept(code, payload_hash(report), **manual)
 
 
 def test_visit_metrics_maps_errors_and_review_within_unit_interval():

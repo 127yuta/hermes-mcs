@@ -197,7 +197,7 @@ def test_original_room_must_exist_and_be_active(world):
 
 def test_cloud_requires_its_own_approval():
     purpose = memo.PURPOSE
-    level = dict(corpus=payload_hash("合成"), cases=1, maximum=dict.fromkeys(contract.METRICS, 0))
+    level = dict(corpus=contract.CORPORA[memo.CODE][1], cases=1, maximum=dict.fromkeys(contract.METRICS, 0))
     model = {"model": "合成", "provider": "合成提供者"}
     report = dict(purpose=memo.CODE, destination="local", approval="owner_manual", cases=1, seconds=1,
                   metrics=level["maximum"], model=payload_hash(model), contract=purpose.digest(),
@@ -210,6 +210,9 @@ def test_cloud_requires_its_own_approval():
     report["destination"] = "cloud"
     assert check({**model, "provider": "別"}) == "model_changed"
     assert check(model) == "ready"
+    level["corpus"] = report["corpus"] = payload_hash("以前の資料")
+    report["criteria"] = payload_hash(level)
+    assert check(model) == "corpus_changed"
 
 
 @pytest.mark.parametrize("column", ["body", "guidance", "consultation", "points"])

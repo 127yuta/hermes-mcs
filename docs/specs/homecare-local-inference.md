@@ -359,6 +359,12 @@ NSIPS 由来と由来が確認できない行を除外します。QR 読取り�
 
 合成評価では、候補なしが正解の割合（`correct_empty`、上限判定の対象外）、保留（`held`）、破棄（`dropped`）、同じ文を別の位置から引いた割合（`bad_refs`）を分けます。
 `homecare_inference_bench.py` は `--purpose pharmacy.visit_conversation` と `--purpose core.visit_transcription` にも対応し、専用の採点結果を共通の指標（`METRICS` の割合）へ写して、ほかの用途と同じ `run`→`report`→`accept` の承認経路に通します。
-固定した合成台本のケース番号をキーとし、要約は根拠付きの事実の配列、文字起こしは無音を含む発言順の文字列の配列を標準入力から JSON で渡します。
+`score` では固定した合成台本のケース番号をキーとし、要約は根拠付きの事実の配列、文字起こしは無音を含む発言順の文字列の配列を標準入力から JSON で渡します。
 この2用途でも `run --mock-ok` と `score` で採点を確認できますが、模擬結果や `score` の結果からは承認用の報告も承認記録も作れません。
-会話の要約は `run --purpose pharmacy.visit_conversation --confirm-human --reason <理由>` でローカルモデルの回答から、文字起こしは導入先の `manifest.json` と実測の文字の標準入力から `run --purpose core.visit_transcription --confirm-human --reason <理由>` で承認待ちの報告を作ります。合格基準（`evaluation/homecare_inference_criteria.json`）は所有者が決めるまで空で、基準が無い間は `accept` を受け付けません。
+承認待ちの報告は、次の手順で作ります。
+
+- 要約は `run --purpose pharmacy.visit_conversation --confirm-human --reason <理由>` で、実測先を一度決めて全区間と報告に使います。各子プロセスも実測先の一致を確かめます。必須事実の保持率（`retention`）は一致数と正しい原文引用数の合計を必須事実の総数で割ります。保持率の下限（`minimum_retention`）が未設定か下限に届かない場合、要確認（`review`）が1件でも残る場合は承認できません。
+- 文字起こしは `run --purpose core.visit_transcription --voices <職員の声> <本人の声> --confirm-human --reason <理由>` で、固定台本を一巡し、訪問ごとに合成した音声を導入先の実行物とモデルで処理します。起動と承認の際に両方のファイルを `manifest.json` と照合します。台本（`corpus`）、台本順の音声（`pcm_sha256`）、実行物（`engine_sha256`）、モデル（`model_sha256`）、採点に渡した文字列の組（`result_sha256`）のハッシュが必要です。標準入力の文字だけから作った報告は使えません。
+
+資料の固定ハッシュは実行側の `homecare_inference_contract.py` に置き、承認時と利用時に報告・基準・固定値を照合します。
+合格基準（`evaluation/homecare_inference_criteria.json`）は所有者が決めるまで空で、基準が無い間は `accept` を受け付けません。

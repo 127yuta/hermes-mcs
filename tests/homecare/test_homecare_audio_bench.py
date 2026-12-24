@@ -75,3 +75,16 @@ def test_private_cleanup(monkeypatch, tmp_path, failure):
     else:
         bench.main()
     assert len(folders) == 1 and not Path(folders[0]).exists()
+
+
+def test_approval_audio_uses_actual_turn_lengths_and_silence(tmp_path, monkeypatch):
+    create = bench.tempfile.TemporaryDirectory
+    monkeypatch.setattr(bench.tempfile, "TemporaryDirectory", lambda **kw: create(dir=tmp_path))
+    monkeypatch.setattr(bench, "_cases", lambda: [
+        {"id": "stub", "material": {"script": [["本人", "合成"], ["無音", ""], ["薬剤師", "回答"]]}}])
+    monkeypatch.setattr(bench, "_voices", lambda names: {"本人": "V1", "薬剤師": "V2"})
+    monkeypatch.setattr(bench, "_RATE", 2)
+    monkeypatch.setattr(bench, "_PAUSE", 1)
+    monkeypatch.setattr(bench, "_clip", lambda path, voice, text: bytes(4 if voice == "V1" else 6))
+    assert list(bench.visits(["V1", "V2"])) == [("stub", bytes(34), [0, 3, 13])]
+    assert not list(tmp_path.iterdir())

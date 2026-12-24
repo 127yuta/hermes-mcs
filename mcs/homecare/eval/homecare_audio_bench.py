@@ -8,12 +8,18 @@ import os
 import platform
 import re
 import subprocess
+import sys
 import tempfile
 import wave
 from pathlib import Path
 
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    import _mcs_path  # noqa: F401
+
+from homecare_inference_contract import VISIT_SCRIPT
+
 _SCRIPT = Path(__file__).resolve().parents[3] / "evaluation/homecare_visit_conversation_cases.json"
-_DIGEST = "4562777b9cd50adbaba3fc6d3431a21a4c26099fe2ef4f3e3d9c3714839f1c8e"
 _SAY = "/usr/bin/say"
 _RATE = 16000
 _SPEED = 180
@@ -24,7 +30,7 @@ _CLIP_LIMIT = 1024**2
 
 def _cases():
     raw = _SCRIPT.read_bytes()
-    if hashlib.sha256(raw).hexdigest() != _DIGEST:
+    if hashlib.sha256(raw).hexdigest() != VISIT_SCRIPT:
         raise ValueError("invalid_fields")
     return json.loads(raw)["cases"]
 
@@ -58,13 +64,33 @@ def _clip(path, voice, text):
         path.unlink(missing_ok=True)
 
 
+def _turns(case, voices, render):
+    for speaker, text in case["material"]["script"]:
+        pcm = render(voices[speaker], text) if text else b""
+        yield pcm, _PAUSE if text else 5 * _RATE
+
+
+def visits(names):
+    """承認用は台本を一巡し、訪問ごとの音声と各発言の実際の開始位置を渡す。"""
+    voices = _voices(names)
+    with tempfile.TemporaryDirectory(prefix="visit-bench-", dir="/private/tmp") as folder:
+        def render(voice, text):
+            return _clip(Path(folder) / "turn.wav", voice, text)
+
+        for case in _cases():
+            pcm, starts = bytearray(), []
+            for clip, gap in _turns(case, voices, render):
+                starts.append(len(pcm) // 2)
+                pcm.extend(clip)
+                pcm.extend(bytes(gap * 2))
+            yield case["id"], bytes(pcm), starts
+
+
 def _assemble(out, cases, voices, render):
     timeline = []
     for visit, case in enumerate(itertools.cycle(cases)):
-        for index, (speaker, text) in enumerate(case["material"]["script"]):
+        for index, (pcm, gap) in enumerate(_turns(case, voices, render)):
             start = out.tell()
-            pcm = render(voices[speaker], text) if text else b""
-            gap = _PAUSE if text else 5 * _RATE
             end = start + len(pcm) // 2 + gap
             # 留めておく余白は WAV ヘッダーと作成途中の1区間の分。
             if end * 2 + 44 + _CLIP_LIMIT > _LIMIT:
@@ -87,7 +113,7 @@ def _build(folder, voices):
                              lambda voice, text: _clip(folder / "turn.wav", voice, text))
     with audio.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    report = {"script_sha256": _DIGEST, "wav_sha256": digest, "os": platform.mac_ver()[0],
+    report = {"script_sha256": VISIT_SCRIPT, "wav_sha256": digest, "os": platform.mac_ver()[0],
               "engine_sha256": hashlib.sha256(Path(_SAY).read_bytes()).hexdigest(),
               "voices": voices, "speed": _SPEED, "rate": _RATE, "pause_frames": _PAUSE,
               "silence_frames": 5 * _RATE, "timeline": timeline}

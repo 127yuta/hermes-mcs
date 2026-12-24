@@ -101,8 +101,10 @@ INF-5の担当者と開始時刻、試行番号、負荷条件を合わせます
 
 承認用の報告の登録は、ほかの台帳用途と同じ `mcs/homecare/eval/homecare_inference_bench.py` を使います。
 
-1. 会話の要約は `run --purpose pharmacy.visit_conversation --confirm-human --reason "<理由>"`、文字起こしは実測した文字の JSON を標準入力から渡して `run --purpose core.visit_transcription --confirm-human --reason "<理由>"` を実行し（導入先の `data/homecare_transcription/manifest.json` を照合）、`data/homecare_inference/pending/` に報告を作ります。
-2. `report --purpose <用途>` で指標とハッシュ（`digest`）を確認します。
+1. 用途ごとに次のコマンドを実行し、`data/homecare_inference/pending/` に報告を作ります。
+   - 要約は `run --purpose pharmacy.visit_conversation --confirm-human --reason "<理由>"` を使います。全区間で同じ実測先を使います。
+   - 文字起こしは `run --purpose core.visit_transcription --voices '声の識別名1' '声の識別名2' --confirm-human --reason "<理由>"` を使います。上で選んだ2つの声で台本を一巡し、訪問ごとに合成した音声を導入先の実行物とモデルで文字にします。両方のファイルを `data/homecare_transcription/manifest.json` と照合します。手元の文字の JSON は `score` での採点だけに使えます。
+2. `report --purpose <用途>` で指標とハッシュ（`digest`）を確認します。要約では必須事実の保持率と要確認の件数を見ます。保持率が基準に届かない場合や要確認が残る場合は承認できません。文字起こしでは台本、合成音声、実行物、モデル、認識結果のハッシュも確認します。
 3. `accept --purpose <用途> --digest <確認したハッシュ> --confirm-human --reason "<理由>"` で合格基準と照合し、承認済みの報告と承認記録を `data/homecare_inference/` に保存します。
 
 最初は同意を得た少人数の訪問に限ります。下書きの採用、修正、不採用は本文を残さず件数だけ集計します。薬名や数字の取り違え、別人の発言の混入、同意の扱いの誤り、新着処理の遅れがあれば、録音と要約の利用を止めます。手入力に戻し、管理者に連絡します。原因を直し、再測定と承認を終えるまで再開しません。
