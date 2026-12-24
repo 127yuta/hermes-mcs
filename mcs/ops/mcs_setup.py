@@ -252,8 +252,8 @@ def cmd_init(args) -> int:
             print(f"初期設定: 薬剤辞書の設定を確認してください（詳細: {reason}）。変更は保存していません")
             return 1
     if args.yes and cfg.get("drug_map") is None:
-        print("初期設定: 医薬品辞書は未設定のため薬剤名の照合は行いません。利用条件を確認してから"
-              " mcs_drug.py install-bundled で辞書を作成し、init --set drug_map=... で設定してください")
+        print("初期設定: 医薬品辞書は未設定のため薬剤名の照合は行いません。使う場合は、本人のターミナルで"
+              " ~/.local/bin/mcs setup を実行し、医薬品辞書の質問に答えてください")
     if not args.yes:
         interactive = (cfg.get("notify") or {}).get("interactive")
         if not mcs_runtime.standalone(cfg) and interactive in ("slack", "discord"):
@@ -350,10 +350,12 @@ def cmd_init(args) -> int:
         import api_key_setup
         if api_key_setup.is_terminal():
             api_key_result = api_key_setup.run(HOME)
+            if api_key_result == 130:   # the sign-in and account steps after this one have not run
+                print('初期設定: 設定は保存済みですが、初期設定は途中です。続きは ~/.local/bin/mcs setup で再開してください。'
+                      '\n  APIキーだけを後から設定する場合は ~/.local/bin/mcs setup api-keys です。')
+                return 130
             if api_key_result:
                 print('初期設定: 設定は保存済みですが、APIキーの確認は完了していません。mcs setup api-keys で続けられます。')
-                if api_key_result == 130:
-                    return 130
     if not args.yes and not setup_wizard.workspace_only(cfg):
         print("続いて通知サービスへの接続を設定します。"
               "\nアプリの認証情報と操作を許可する人・場所のIDを用意してください。"

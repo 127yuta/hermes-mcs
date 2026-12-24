@@ -1395,8 +1395,9 @@ def wizard_drug_map(cfg: dict, step: int, *, home) -> None:
           "\n    辞書は薬剤名の照合候補を示すだけで、成分や治療上の同等性は確定しません。")
     confirmed = ask("drug_map.confirmed_by", "req", cfg.get("mcs_login_id"),
                      "利用条件と採用方針を確認した人（氏名またはID）。次の質問で承認者を確認します", None)
+    approver = "MCS のログインID（非表示）" if confirmed == cfg.get("mcs_login_id") else terminal_value(confirmed)
     approve = ask("drug_map.approve", "bool", True,
-                   f"辞書の照合を有効にする（承認者として「{terminal_value(confirmed)}」を記録。いいえなら参照のみで照合しない）",
+                   f"辞書の照合を有効にする（承認者として「{approver}」を記録。いいえなら参照のみで照合しない）",
                    None)
     args = SimpleNamespace(terms_checked_on=checked, confirmed_by=confirmed,
                            approved_by=confirmed if approve else None, terms_record=None)
@@ -1404,11 +1405,13 @@ def wizard_drug_map(cfg: dict, step: int, *, home) -> None:
         out = mcs_drug.install_bundled(args, directory=mcs_drug.BUNDLE, home=home)
     except (ValueError, OSError) as error:
         _tell(f"  辞書を作成できませんでした（{error}）。照合は有効になっていません。"
-              "\n  設定は変更せず続行します。原因を確認してから mcs_drug.py install-bundled で再作成してください。")
+              "\n  設定は変更せず続行します。原因を確認してから ~/.local/bin/mcs setup をもう一度実行し、"
+              "医薬品辞書の質問に答えてください。")
         return
     if out["path"] is None:
         _tell(f"  辞書の作成を保留しました（{out['held']}）。照合は有効になっていません。"
-              "\n  設定は変更せず続行します。保留理由を解消してから mcs_drug.py install-bundled で再作成してください。")
+              "\n  設定は変更せず続行します。保留理由を解消してから ~/.local/bin/mcs setup をもう一度実行し、"
+              "医薬品辞書の質問に答えてください。")
         return
     cfg["drug_map"] = {"path": out["path"], "sha256": out["sha256"]}
     _tell(f"  辞書を{'作成' if out['state'] == 'written' else '再利用'}しました: {out['path']}（{out['entries']}件）"

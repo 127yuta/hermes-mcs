@@ -1774,7 +1774,8 @@ def main(argv=None):
                 parser.exit(
                     2,
                     "初回収集のスナップショットがまだ作成されていません。"
-                    "収集完了後に起動するか、Tailscale固定URL（mcs setup accounts）の常駐ケアボードを使ってください。"
+                    "収集完了後に起動するか、Tailscale固定URL（mcs setup accounts --local-staff）の"
+                    "常駐ケアボードを使ってください。"
                     "公開済みのスナップショットを開けないため、サーバーは起動していません。\n",
                 )
             parser.exit(2, "公開済みのスナップショットを開けないため、サーバーは起動していません。\n")

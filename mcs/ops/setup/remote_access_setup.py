@@ -366,6 +366,7 @@ def _direct_ready(cli, host, socket_path, current):
         print("専用IPでの待ち受けとHTTPS証明書を確認できません。")
         print("初回は証明書の発行に時間がかかります。少し待ってから次を実行してください。")
         print("  mcs setup accounts  （固定URLの表示だけなら mcs setup remote --url）")
+        print("数分待っても変わらない場合は docs/guides/LOCAL_CHAT.md の「接続できないとき」を確認してください。")
         return None
     return local
 
