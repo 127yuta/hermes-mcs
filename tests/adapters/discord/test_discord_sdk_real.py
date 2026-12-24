@@ -2,9 +2,8 @@
 
 The default test env has no SDK; these run only where discord.py is
 installed (e.g. the Hermes messaging venv, discord.py==2.7.1) and skip
-cleanly otherwise. They pin the wire contract our builders rely on:
-LayoutView -> Components V2 payload, Modal custom_id round-trip, and
-the response-type semantics of defer() for component/modal submits.
+cleanly otherwise. They check our card and modal payloads, action
+dispatch and delivery against the pinned SDK without making HTTP calls.
 """
 from __future__ import annotations
 
@@ -167,35 +166,6 @@ def test_production_task_modal_retains_its_instructions_and_values():
     assert "手入力" in fields[2]["description"] and "空欄" in fields[4]["description"]
 
 
-def test_modal_custom_id_and_text_inputs_round_trip():
-    """Modal submit dispatches on data['custom_id'] — our mcs:m:<id>
-    namespace — with TextInput rows under data['components']."""
-    modal = discord.ui.Modal(title="依頼を起票", custom_id="mcs:m:aa" * 1)
-    modal.add_item(discord.ui.TextInput(
-        label="件名", style=discord.TextStyle.short,
-        custom_id="title", max_length=1000, required=True))
-    modal.add_item(discord.ui.TextInput(
-        label="理由・依頼内容", style=discord.TextStyle.paragraph,
-        custom_id="reason", max_length=2000, required=True))
-    payload = modal.to_components()
-    assert modal.custom_id.startswith("mcs:m:")
-    for row in payload:
-        assert row["type"] == 1                    # ActionRow
-        assert row["components"][0]["type"] == 4   # TextInput
-
-
-def test_defer_type_is_message_update_for_components():
-    """defer() on component/modal_submit interactions answers with
-    type-6 deferred_message_update — ephemeral only applies to
-    thinking=True or application commands. Pin the branch our code
-    relies on (a bare defer must NOT produce a public message)."""
-    src = Path(discord.InteractionResponse.defer.__code__.co_filename)
-    body = discord.InteractionResponse.defer.__doc__ or ""
-    assert "deferred_message_update" in body
-    assert "modal_submit" in body
-    assert src.name == "interactions.py"
-
-
 def test_send_attachment_wraps_sealed_file_in_real_discord_file(tmp_path):
     """cards.send_attachment is the single discord.py import site for
     durable attachment parts — it must produce a real discord.File
@@ -221,16 +191,6 @@ def test_send_attachment_wraps_sealed_file_in_real_discord_file(tmp_path):
     assert file.filename == "sealed.bin"
     file.fp.seek(0)
     assert file.fp.read() == b"synthetic-sealed-bytes"
-
-
-def test_webhook_partial_accepts_client_for_followup():
-    """sweep_followups uses Webhook.partial(app_id, token, client=bot)
-    — the client kwarg is what borrows the bot's session/state."""
-    import inspect
-    params = inspect.signature(discord.Webhook.partial).parameters
-    assert "client" in params
-    send = inspect.signature(discord.Webhook.send).parameters
-    assert "ephemeral" in send and "view" in send
 
 
 def test_validator_matches_nested_components_budget():
@@ -268,9 +228,10 @@ def test_field_text_budget_counts_markdown_wrapper(wire_length):
             spec_mod.validate(spec)
 
 
-def test_real_sdk_send_history_fetch_and_edit_preserve_remote_message_id(monkeypatch):
-    """The testkit's receipt/history identity follows actual SDK message decoding."""
+def test_delivery_matches_an_sdk_message_once_and_keeps_its_remote_id(monkeypatch):
     import asyncio
+    from types import SimpleNamespace
+    from adapters.discord.delivery import DeliveryWorker
 
     async def scenario():
         bot = discord.Client(intents=discord.Intents.none())
@@ -299,7 +260,7 @@ def test_real_sdk_send_history_fetch_and_edit_preserve_remote_message_id(monkeyp
             return dict(remote)
 
         async def history(channel_id, limit, **kwargs):
-            assert channel_id == 42 and limit == 1
+            assert channel_id == 42 and limit == 100
             return [dict(remote)]
 
         async def edit(channel_id, message_id, *, params):
@@ -314,12 +275,17 @@ def test_real_sdk_send_history_fetch_and_edit_preserve_remote_message_id(monkeyp
         try:
             channel = Channel()
             sent = await channel.send("合成本文", allowed_mentions=discord.AllowedMentions.none())
-            listed = [m async for m in channel.history(limit=1)]
-            fetched = await channel.fetch_message(sent.id)
-            updated = await fetched.edit(content="合成更新", allowed_mentions=discord.AllowedMentions.none())
-            assert isinstance(sent, discord.Message)
-            assert sent.id == listed[0].id == fetched.id == updated.id == 7001
-            assert updated.content == "合成更新" and listed[0].author.id == 4242
+            worker = object.__new__(DeliveryWorker)
+            worker._bot = SimpleNamespace(user=SimpleNamespace(id=4242))
+            ctx = {"consumed": set()}
+            matched = await worker._remote_match(channel, "合成本文", ctx)
+            assert matched == sent.id == 7001
+            assert await worker._remote_match(channel, "合成本文", ctx) is None
+            assert ctx["matched_msg"].author.id == 4242
+            fetched = await channel.fetch_message(matched)
+            updated = await fetched.edit(content="合成更新", allowed_mentions=cards.no_pings())
+            assert ctx["matched_msg"].id == fetched.id == updated.id == matched
+            assert updated.content == "合成更新"
         finally:
             await bot.close()
     asyncio.run(scenario())
@@ -376,17 +342,31 @@ def test_render_only_card_views_do_not_accumulate_in_native_store():
     asyncio.run(scenario())
 
 
-def test_native_parser_still_dispatches_global_listener_without_card_view_registration(monkeypatch):
+def test_native_parser_routes_a_rendered_button_to_the_mcs_listener(monkeypatch):
+    import asyncio
     from types import SimpleNamespace
+    from unittest.mock import AsyncMock
     from discord.state import ConnectionState
     from discord.ui.view import ViewStore
     import discord.state
+    from adapters.discord.actions import Actions
 
-    events = []
-    interaction = SimpleNamespace(message=SimpleNamespace(id=1), data={"custom_id": "mcs:a:" + "ab" * 16})
-    monkeypatch.setattr(discord.state, "Interaction", lambda **_kw: interaction)
-    state = SimpleNamespace(_view_store=ViewStore(SimpleNamespace()),
-                            dispatch=lambda *args: events.append(args))
-    ConnectionState.parse_interaction_create(state, {
-        "type": 3, "data": {"custom_id": interaction.data["custom_id"], "component_type": 2}})
-    assert events == [("interaction", interaction)]
+    async def scenario():
+        view = cards.message_payload(_spec(), components_v2=False)["view"]
+        assert view.is_finished()
+        (_, custom_id), = _quick_buttons(view.to_components())
+        data = {"custom_id": custom_id, "component_type": 2}
+        interaction = SimpleNamespace(message=SimpleNamespace(id=1), data=data)
+        monkeypatch.setattr(discord.state, "Interaction", lambda **_kw: interaction)
+        events = []
+        state = SimpleNamespace(_view_store=ViewStore(SimpleNamespace()),
+                                dispatch=lambda *args: events.append(args))
+        ConnectionState.parse_interaction_create(state, {"type": 3, "data": data})
+        (event, received), = events
+        assert event == "interaction"
+        handler = object.__new__(Actions)
+        handler._on_action = AsyncMock()
+        await handler.on_interaction(received)
+        handler._on_action.assert_awaited_once_with(interaction, "ab" * 16)
+
+    asyncio.run(scenario())

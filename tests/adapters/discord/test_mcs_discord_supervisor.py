@@ -14,22 +14,6 @@ from discord_testkit import discord_world as discord_world
 from mcs_discord_testkit import SignalBot as SignalBot, _pin_wall_clock as _pin_wall_clock
 
 
-def test_signal_bot_wiring_event_tracks_listeners():
-    """The wait signal the supervisor tests rely on: set on wiring, cleared
-    only when the last listener is removed (so a re-wire is observable)."""
-    async def run():
-        bot = SignalBot()
-        assert not bot.wired.is_set()
-        bot.add_listener(print, "on_a")
-        bot.add_listener(len, "on_b")
-        assert bot.wired.is_set()
-        bot.remove_listener(print, "on_a")
-        assert bot.wired.is_set()
-        bot.remove_listener(len, "on_b")
-        assert not bot.wired.is_set()
-    asyncio.run(run())
-
-
 def test_supervisor_registers_and_stops(world):
     """Listener lands once per Bot, unload removes it, and the
     supervisor drives the loop through spawn_task."""
@@ -60,7 +44,7 @@ def test_supervisor_registers_and_stops(world):
         spawned[0].cancel()
         with suppress(asyncio.CancelledError):
             await spawned[0]
-        assert not bot.listeners
+        assert not bot.listeners and not bot.wired.is_set()
 
     asyncio.run(run())
 

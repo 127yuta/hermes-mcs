@@ -14,22 +14,6 @@ from mcs_discord_delivery_testkit import REVOKED_ID as REVOKED_ID, _attach_updat
 
 # ---------- part engine -----------------------------------------------------
 
-def test_seeded_card_and_new_messages_keep_unique_ids_after_worker_restart(tmp_path):
-    _, _, bot = _mkworker(tmp_path)
-    channel = bot.channels[42]
-
-    async def run():
-        card = await channel.fetch_message(9001)
-        first = await channel.send()
-        _mkworker(tmp_path, bot=bot, wid="w2")
-        second = await channel.send()
-        assert len({card.id, first.id, second.id}) == 3
-        for message in (card, first, second):
-            assert await channel.fetch_message(message.id) is message
-
-    asyncio.run(run())
-
-
 def test_all_parts_delivered_with_remote_ids(tmp_path):
     chunks = _chunks(5)
     w, reg, bot = _mkworker(tmp_path)
@@ -97,6 +81,7 @@ def test_crash_after_second_part_resumes_without_dupes(tmp_path):
     body = {k: v for k, v in parts.items() if k.startswith("body:")}
     assert len(body) == 5 and all(v["result"] == "delivered"
                                   for v in body.values())
+    assert len({item["remote_id"] for item in body.values()}) == len(chunks)
     # identical part identities across the restart
     assert sorted(body) == [f"body:{i + 1:04d}" for i in range(5)]
 
