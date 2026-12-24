@@ -7,6 +7,7 @@ import re
 
 import homecare_document_checks as document_checks
 import homecare_document_contract as document_contract
+import homecare_inference_contract as inference_contract
 from homecare_schema_contract import Table
 from homecare_settings import CORE_SCHEMA
 import homecare_states
@@ -173,13 +174,14 @@ CORE = Module("core", "共通", Path(__file__).resolve().parent / "migrations",
 
 def _is_drafter(drafter):
     """A document drafter's shape: a tuple of evidence readers (each has a code and can observe a row), the two
-    steps, and ``candidates`` only as a callable."""
-    sources, suggest = getattr(drafter, "sources", None), getattr(drafter, "candidates", None)
+    steps, and ``candidates`` and ``header`` only as callables."""
+    sources = getattr(drafter, "sources", None)
     return (isinstance(sources, tuple)
             and all(isinstance(getattr(source, "code", None), str) and callable(getattr(source, "observe", None))
                     for source in sources)
             and all(callable(getattr(drafter, step, None)) for step in ("collect", "compose"))
-            and (suggest is None or callable(suggest)))
+            and all(getattr(drafter, step, None) is None or callable(getattr(drafter, step))
+                    for step in ("candidates", "header")))
 
 
 class Registry:
@@ -244,8 +246,20 @@ class Registry:
                     raise ValueError(f"{module.name} drafts a kind it does not declare in documents and drafters")
                 if not _is_drafter(drafter):
                     raise ValueError(f"{kind} has a malformed drafter: sources, collect and compose are required")
+        purposes = {module.name: inference_contract.declarations(module) for module in self.bundled}
+        self.inferences = {code: p for module in self.modules for code, p in purposes[module.name].items()}
         self.document_drafters = {kind: drafter for module in self.modules
                                   for kind, drafter in self._drafters_of(module).items()}
+        self.document_reviews = {}
+        for module in self.bundled:
+            reviews = getattr(module.api, "DOCUMENT_REVIEWS", {})
+            if not isinstance(reviews, dict):
+                raise ValueError(f"{module.name} requires a dict of document reviews")
+            for kind, provider in reviews.items():
+                if kind not in {schema.kind for schema in module.documents} or not callable(provider):
+                    raise ValueError(f"{module.name} requires a review function for its own document kind")
+                if module in self.modules:
+                    self.document_reviews[kind] = provider
         # The checks a field may name for its candidates (#1105): the core's and its own module's, nothing else.
         for module in self.bundled:
             self._refuse_bad_checks(module)

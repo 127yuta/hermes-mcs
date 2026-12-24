@@ -41,6 +41,11 @@ def excluded_medicines():
     return exclusions.unavailable_codes().union(_UNAVAILABLE)
 
 
+def valid_product_code(system, code):
+    return (isinstance(system, str) and system in _CODES and isinstance(code, str)
+            and bool(_CODES[system].fullmatch(code) and code.strip("0")) and code not in _UNAVAILABLE)
+
+
 def _product(line, prefix, bad):
     system, code = line.get("code_system"), line.get("drug_code")
     material = line["direction"]["form"] == "6"
@@ -52,8 +57,7 @@ def _product(line, prefix, bad):
         if not code:
             bad.append(prefix + "drug_code")
         return False
-    if (not isinstance(code, str) or not _CODES[system].fullmatch(code)
-            or not code.strip("0") or code in _UNAVAILABLE):
+    if not valid_product_code(system, code):
         bad.append(prefix + "drug_code")
         return False
     # 201 uses receipt code type 2 for both. A material label cannot make a known patient-choice code usable.

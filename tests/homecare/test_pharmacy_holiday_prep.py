@@ -132,3 +132,36 @@ def test_a_scoped_launch_drops_out_of_range_rows(world, monkeypatch):
         assert scoped[kind] and all(row["patient_id"] == pid for row in scoped[kind]), kind
     assert scoped["overdue-uncomputable"] == []
     assert scoped["holiday-uncomputable"] == []
+
+
+def test_reception_dates_follow_each_source_and_the_corrected_prescription(world):
+    import pharmacy_supply as supply
+    db, actor, pid, other = world
+    a = _prescription(db, actor, pid, "2026-12-01", 7)
+    b = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-12-02", "institution": "合成別院",
+                                  "department": "合成科", "lines": [line("合成薬乙", days=20)]}, actor=actor)
+    _prescription(db, actor, other, "2026-12-02", 21)
+    prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-12-03", "institution": "合成医院",
+                              "prescription_kind": "temporary", "lines": [line("合成臨時", days=8)]}, actor=actor)
+    def upcoming():
+        return prep.overdue(db, "2026-12-08")["upcoming"]
+
+    today, last = upcoming()
+    assert [row["expected"] for row in (today, last)] == ["2026-12-08", "2026-12-22"]
+    assert today["source"]["prescription_id"] == a["prescription_id"]
+    assert last["source"]["version"] == b["version"] and last["source"]["department"] == "合成科"
+    supply.adjust(db, {"patient_id": pid, "kind": "next", "adjusted_on": "2026-12-30",
+                       "reason": "合成補正", "basis_prescription_id": a["prescription_id"]}, actor=actor, registry=REGISTRY)
+    assert [row["source"]["prescription_id"] for row in upcoming()] == [b["prescription_id"]]
+    corrected, = prep.overdue(db, "2026-12-24")["upcoming"]
+    assert corrected["source"]["prescription_id"] == a["prescription_id"]
+    assert corrected["human_adjustment"] == {"calculated": "2026-12-08"}
+    assert "合成補正" not in str(corrected)
+
+
+@pytest.mark.parametrize("status", ["suspended", "ended"])
+def test_reception_ignores_inactive_patients(world, status):
+    db, actor, pid, _ = world
+    _prescription(db, actor, pid, "2026-12-01", 7)
+    homecare_records.update(db, "patient", pid, {"status": status}, expected_version=1, actor=actor, registry=REGISTRY)
+    assert not prep.overdue(db, "2026-12-08")["upcoming"]

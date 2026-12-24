@@ -7,6 +7,7 @@
 import json
 import time
 
+import homecare_document_review as review
 import homecare_documents as documents
 import homecare_links as links
 import homecare_outputs as outputs
@@ -24,7 +25,7 @@ FIELDS = ("method", "provided_on", "note")
 # ---- 出力 ----
 
 def output_tx(db, registry, document_id, confirmed_version, *, expected_version, expected_digest, actor, allowed=None,
-              today=None):
+              today=None, expected_check=None, checked=None):
     """確定版1件を紙面へ出す記録を書き、その確定版に output_id を足して返す。前の版も出力できる。"""
     row, schema = documents.operable(db, registry, document_id, actor=actor, allowed=allowed)
     records.require_same_version(row, expected_version)
@@ -36,12 +37,16 @@ def output_tx(db, registry, document_id, confirmed_version, *, expected_version,
     items = documents.allowed_items(schema, documents.request_of(row).recipient)
     if any(item not in items for item in json.loads(found["values_json"])):
         raise ContractError("item_not_allowed")
-    output_id = outputs.record_output(
-        db, actor, "document", {"document_id": document_id, "confirmed_version": confirmed_version,
-                                "patient_id": row["patient_id"], "kind": row["kind"], "digest": found["digest"]},
-        "print", "document", 1)
-    return {**documents.version(db, registry, document_id, confirmed_version, allowed=allowed, today=today),
-            "output_id": output_id}
+    observations = []
+    document = documents.version(db, registry, document_id, confirmed_version, allowed=allowed, today=today,
+                                 observations=observations)
+    result = review.inspect(db, registry, document, allowed=allowed, observations=observations)
+    scope = {"document_id": document_id, "confirmed_version": confirmed_version, "patient_id": row["patient_id"],
+             "kind": row["kind"], "digest": found["digest"], "check": review.receipt(result, expected_check, checked)}
+    if len(json.dumps(scope, ensure_ascii=False, separators=(",", ":"))) > 1000:
+        raise ValueError("invalid_fields")
+    output_id = outputs.record_output(db, actor, "document", scope, "print", "document", 1)
+    return {**document, "output_id": output_id}
 
 
 # ---- 提供の記録 ----

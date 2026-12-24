@@ -116,7 +116,7 @@ def _reports(search):
             search.results.problem("reports", "incomplete")
             continue
         search.patient_item("reports", row, "訪問結果の報告", row["recipient"], row["provided_note"],
-                            *(saved.get(k) for k in reports.RECORD_FIELDS), at=row["created_at"],
+                            *(saved.get(k) for k in reports.REPORT_FIELDS), at=row["created_at"],
                             status=row["status"], report_id=row["report_id"])
 
 
