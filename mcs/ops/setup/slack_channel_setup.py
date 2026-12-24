@@ -914,8 +914,8 @@ def applied(root, previous, saved):
         state = read(root)
         if _config_publication_noop(previous, saved, state):
             return
-        if state is None:
-            return
+        if state is None:       # sealed for this save, and set aside before it ended
+            raise ValueError('slack_setup_saved_config_mismatch')
         if state.get('state') == 'applied':
             if state.get('applied_hash') != payload_hash(saved):
                 raise ValueError('slack_setup_saved_config_mismatch')

@@ -1627,6 +1627,22 @@ def test_a_record_sealed_for_a_save_is_set_aside_only_when_the_settings_do_not_u
     assert (setup.read(tmp_path) is None) is (outcome == 'applied')
 
 
+@pytest.mark.parametrize('runtime_mode', ['hermes', 'standalone'])
+def test_a_record_set_aside_during_the_save_is_not_taken_for_a_finished_setup(tmp_path, runtime_mode):
+    cfg, client = config(), Client()
+    cfg['runtime_mode'] = runtime_mode
+    cfg['notify']['slack']['project_ids'] = [101]
+    setup.prepare(tmp_path, cfg)
+    state = consume(tmp_path, client, cfg)
+    saved = setup.candidate(tmp_path, cfg)
+    setup.stage_config(tmp_path, cfg, saved)
+    assert _discard(tmp_path, state['request_id'])['outcome'] == 'applied'
+    (tmp_path / 'config.json').write_text(json.dumps(saved))
+    with pytest.raises(ValueError, match='slack_setup_saved_config_mismatch'):
+        setup.applied(tmp_path, cfg, saved)
+    assert setup.creation_unneeded(saved, setup.read(tmp_path)) is True     # the rerun keeps the saved channels
+
+
 def test_a_discard_before_the_first_collection_says_what_creates_the_ledger(tmp_path, monkeypatch, capsys):
     """The approval is recorded in the ledger, which the first scheduled collection creates."""
     import mcs_setup
