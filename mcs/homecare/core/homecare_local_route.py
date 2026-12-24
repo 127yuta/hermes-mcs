@@ -359,17 +359,25 @@ def calculate(data, settings, options, deadline):
         if job["start_time"]:
             reserved.append(job)
 
-    def drive(order, busy):
+    def drive(order, busy, late):
         def run(rest, lunch):
             return _itinerary(data, options, deadline, matrix, order, busy, rest, lunch)
 
         if not options["automatic_break"] or not order:
             return run(options["rest"], options["lunch"])
-        return _with_lunch(data, options, matrix, order, busy, run)
+        return _with_lunch(data, options, matrix, order, busy, run, late)
+
+    def arrange(busy, late):
+        """Order the remaining stops, or keep the given order. ``late`` also tries lunch after the last return."""
+        order = jobs
+        if not options["fixed"]:
+            order = homecare_route_order.arrange(jobs, lambda trial: _score(drive(trial, busy, late), options["start"]))
+        trip = drive(order, busy, late)
+        return order, trip, sum(stop.job["visits"] for stop in trip.stops if stop.job["start_time"]) if trip else -1
 
     def alone(job):
         """Blame the other appointments only for a visit that would fit on an otherwise free day."""
-        trip = drive([job], data["busy"])
+        trip = drive([job], data["busy"], True)
         if trip is None:
             return "return_limit", False
         if trip.missed:
@@ -394,12 +402,16 @@ def calculate(data, settings, options, deadline):
     # Each repeat removes at least one stop. Manual plans are all-or-nothing.
     while True:
         busy = data["busy"] + [span for job in reserved for span in [_slot(job), *job["worked"]]]
-        order, missed = jobs, {}
+        missed = {}
+        order, trip, kept = arrange(busy, False)
+        if options["automatic_break"] and kept < sum(job["visits"] for job in jobs if job["start_time"]):
+            # Lunch waits for the last return only when that saves a booked visit.
+            waiting = arrange(busy, True)
+            if waiting[2] > kept:
+                order, trip, kept = waiting
         if not options["fixed"]:
-            order = homecare_route_order.arrange(jobs, lambda trial: _score(drive(trial, busy), options["start"]))
             chosen = {job["id"] for job in order}
             missed = {job["id"]: alone(job) for job in jobs if job["id"] not in chosen}
-        trip = drive(order, busy)
         if trip is None:
             raise ValueError("route_failed")
         if trip.missed:
@@ -410,7 +422,7 @@ def calculate(data, settings, options, deadline):
                 # The return duration supplied by the user belongs to the final selected
                 # stop, never to a different prefix. No partial timetable is authoritative.
                 missed.update((job["id"], ("missing_return", True)) for job in order[:count])
-                trip = drive([], busy)
+                trip = drive([], busy, False)
         lost = [job for job in jobs if job["id"] in missed]
         final = not trip.stops or not any(job["start_time"] for job in lost)
         taken = [(s.job, s.arrived, s.leave) for s in trip.stops]
@@ -471,7 +483,7 @@ def _lunch_times(data, options, matrix, direct, busy, nearby):
     return sorted(times, key=lambda t: (abs(t - _NOON), t < _NOON))
 
 
-def _with_lunch(data, options, matrix, order, reservations, run):
+def _with_lunch(data, options, matrix, order, reservations, run, late):
     """Prefer a noon return. Only a lost stop or a conflicting commitment permits the office's fallback."""
     busy = _intervals(reservations + [span for job in order for span in job["worked"]])
     best = run(options["rest"], True)
@@ -496,10 +508,11 @@ def _with_lunch(data, options, matrix, order, reservations, run):
         if not candidate:
             continue
         # A morning prefix may be back just in time to take lunch at the office.
-        # Never skip an afternoon break by moving it past the end of a long route.
+        # A visit without a time never moves an afternoon break past the end of a long route.
         if _NOON < candidate.finish <= begin:
             first_free = _leave(_ceil_minute(candidate.finish), _LUNCH_SECONDS, busy)
-            if nearby or begin != first_free or candidate.stops[-1].begin >= _NOON + _LUNCH_SECONDS:
+            afternoon = [stop.job for stop in candidate.stops if stop.begin >= _NOON + _LUNCH_SECONDS]
+            if nearby or begin != first_free or afternoon and not (late and all(job["start_time"] for job in afternoon)):
                 continue
         if not candidate.missed:
             return candidate
