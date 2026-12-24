@@ -1,0 +1,139 @@
+# 使い捨て: テストの所要時間と不安定さを測るための専用ワークフロー（計測後にブランチごと消す）
+name: test probe
+run-name: test-probe ${{ github.ref_name }}
+on:
+  push:
+    branches: ['probe/**']
+permissions:
+  contents: read
+env:
+  TARGET_SHA: 8a217408a39f20d8a8792cc19f7a80abe9098a78
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 9
+      matrix:
+        rep: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        slice: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    env:
+      MCS_CI_SKIP_PERF: "1"
+      MCS_CI_TEST_SCOPE: full
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ env.TARGET_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.17"
+          cache-python: true
+          cache-dependency-glob: |
+            Makefile
+            deployment/requirements-standalone.txt
+      - name: pytest
+        run: |
+          uv venv --python 3.14 --managed-python .venv
+          uv pip install --python .venv/bin/python "pytest==9.2.0"
+          python3 ci/run_pytest_groups.py linux --slice "${{ matrix.slice }}/9" --per-slice 4
+      - name: perf (serial)
+        if: ${{ !cancelled() && matrix.slice == 1 }}
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/mcs-pytest-perf-linux"
+          sh scripts/run_tests.sh tests/homecare/test_perf_pharmacy_drug_timeline.py tests/homecare/test_perf_pharmacy_expected.py tests/notify/test_perf_cards.py tests/views/test_perf_cross_patient.py -m perf -s -p no:cacheprovider -o junit_family=xunit1 --junitxml="$RUNNER_TEMP/mcs-pytest-perf-linux/perf.xml" 2>&1 | tee "$RUNNER_TEMP/mcs-pytest-perf-linux/perf.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        if: ${{ !cancelled() }}
+        with:
+          name: probe-linux-r${{ matrix.rep }}-s${{ matrix.slice }}
+          path: ${{ runner.temp }}/mcs-pytest-*/
+          retention-days: 14
+          if-no-files-found: warn
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        rep: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        slice: [1, 2]
+    env:
+      MCS_CI_SKIP_PERF: "1"
+      MCS_CI_TEST_SCOPE: full
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ env.TARGET_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.17"
+          cache-python: true
+          cache-dependency-glob: |
+            Makefile
+            deployment/requirements-standalone.txt
+      - name: pytest
+        run: |
+          uv venv --python 3.14 --managed-python .venv
+          uv pip install --python .venv/bin/python "pytest==9.2.0"
+          python3 ci/run_pytest_groups.py macos --slice "${{ matrix.slice }}/2" --per-slice 4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        if: ${{ !cancelled() }}
+        with:
+          name: probe-macos-r${{ matrix.rep }}-s${{ matrix.slice }}
+          path: ${{ runner.temp }}/mcs-pytest-*/
+          retention-days: 14
+          if-no-files-found: warn
+  sdk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        rep: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        lane: [standalone, hermes]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ env.TARGET_SHA }}
+          path: hermes-mcs
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        if: matrix.lane == 'hermes'
+        with:
+          repository: 127yuta/hermes-agent
+          ref: 2c08ca7ade8f867d07e4bff6581be54405b0c9d0
+          path: hermes-agent
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.17"
+      - name: standalone
+        if: matrix.lane == 'standalone'
+        working-directory: hermes-mcs
+        run: |
+          uv pip install --python "$(command -v python)" "pytest==9.2.0" -r deployment/requirements-standalone.txt
+          MCS_TEST_PYTHON="$(command -v python)" sh scripts/development/check_pinned_sdks.sh standalone
+      - name: hermes
+        if: matrix.lane == 'hermes'
+        env:
+          MCS_TEST_PYTHON: ${{ github.workspace }}/hermes-agent/.venv/bin/python
+          MCS_HERMES_SOURCE: ${{ github.workspace }}/hermes-agent
+          MCS_HERMES_REFERENCE: ${{ github.workspace }}/hermes-agent
+        run: |
+          uv venv --python python hermes-agent/.venv
+          (cd hermes-agent && uv pip install --python .venv/bin/python -e '.[messaging]' && uv pip install --python .venv/bin/python --group dev)
+          cd hermes-mcs && sh scripts/development/check_pinned_sdks.sh hermes
