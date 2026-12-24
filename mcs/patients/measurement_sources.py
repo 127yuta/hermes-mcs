@@ -14,7 +14,8 @@ import extract_llm
 import inference_dependency_loss
 import initial_import_state
 from measurement_timeline import ambiguous_patient_context, measurement_sentence, vital_unit_tail
-from clinical_scope import FAMILY_PERSON, OTHER_PERSON, source_assertion_span, source_axes
+from clinical_scope import (CONDITION_AFTER_READING, CONDITION_LINK, FAMILY_PERSON, OTHER_PERSON,
+                            source_assertion_span, source_axes)
 from mcs_queries import (current_extract_pred, current_fact_pred, decode_current_extractions,
                          extraction_consumer_content, item_unverified)
 from mcs_util import locate_quote_span, loads_dict
@@ -53,11 +54,20 @@ _UNIT = re.compile(r"^(℃|mmHg|mg/dL|回/分|回／分|%|％)", re.I)
 _VALUE_CORRECTION = re.compile(
     r"正しくは(?:ない|ありません|なく)|"
     r"(?:誤入力|入力ミス|転記ミス)(?!(?:では|じゃ)(?:ない|ありません|なく)|して(?:いない|いません))")
-_REPLACEMENT_START = re.compile(r"(?:正しくは|実際は|訂正(?=[\s:：、,，]))[\s:：、,，]*")
 _REPLACEMENT_NUMBER = re.compile(r"[+＋−-]?\d+(?:[.．]\d+)?(?:\s*[/／]\s*\d+)?")
 # Read source units independently of extraction metadata. No value is inferred or converted.
 _WRITTEN_UNIT = rf"(?:℃|°C|度|mmHg|(?:(?:回|拍)\s*)?/\s*分|bpm|{clinical_labs._READING_UNIT})"
 _SOURCE_UNIT = re.compile(rf"(?<=\d)\s*{_WRITTEN_UNIT}$", re.I)
+_FOLLOWUP_ITEM = r"(?:体温|脈拍|呼吸数|血圧|血糖|SpO2|酸素飽和度|酸素飽和|[A-Za-z]+)"
+# A correction to an instruction (訂正、体温は37℃以上なら連絡) leaves the
+# measured value intact. Bind the condition to this number, never a later clause.
+_TRIGGER_TAIL = re.compile(
+    rf"(?:[ \t　]*+{_WRITTEN_UNIT})?(?:{CONDITION_AFTER_READING}|"
+    r"[ \t　]*(?:の?場合|の?とき|(?:(?:以上|以下|未満|超)?(?:だっ|であ|になっ)"
+    rf"|を超え|を下回っ?|を切っ?)?(?:{CONDITION_LINK})))", re.I)
+_TRIGGER_LABEL = rf"(?:{_FOLLOWUP_ITEM}|{clinical_labs._LAB_SPELLINGS})値?[ \t　]*+(?:[はが:：][ \t　]*+)?"
+_NOT_TRIGGER = rf"(?![\s:：、,，]*+(?i:(?:{_TRIGGER_LABEL})?{_REPLACEMENT_NUMBER.pattern}{_TRIGGER_TAIL.pattern}))"
+_REPLACEMENT_START = re.compile(rf"(?:正しくは|実際は|訂正(?=[\s:：、,，])){_NOT_TRIGGER}[\s:：、,，]*")
 # In '132/80、正しくは120/75に訂正', the explicit replacement already identifies
 # an item. Do not also read its final verb as a retraction of every item in the sentence.
 _SCOPED_CORRECTION = re.compile(
@@ -66,7 +76,7 @@ _SCOPED_CORRECTION = re.compile(
 _CORRECTION = re.compile(
     r"誤り(?!では(?:ない|ありません|なく))|誤記|正しく(?:ない|ありません|なく)|"
     r"間違(?!いでは(?:ない|ありません|なく)|って(?:いない|いません))|"
-    r"訂正(?!は(?:不要|ありません)|し(?:ない|ません)|する必要はない)|撤回|取り消|取消|"
+    rf"訂正(?!は(?:不要|ありません)|し(?:ない|ません)|する必要はない){_NOT_TRIGGER}|撤回|取り消|取消|"
     r"(?:数値|値|結果|記録|記載|投稿|件|内容|測定|検査|採血)"
     r"[^。！？!?;；\n]{0,60}(?:違(?:う|います|いました|った)|異な(?:る|ります|りました|った)|"
     r"誤っ(?:た|て(?:いました|いた|います|いる)))|"
@@ -76,7 +86,6 @@ _ADJACENT_UNCERTAIN = re.compile(
     r"未確認|不明|未確定|未定|疑い|かもしれ|可能性|確認(?:中|が必要|します|する)|"
     r"(?:です|ません|ない|でしょう)か(?:$|[、,。！？!?;；\n])|[?？]"
 )
-_FOLLOWUP_ITEM = r"(?:体温|脈拍|呼吸数|血圧|血糖|SpO2|酸素飽和度|酸素飽和|[A-Za-z]+)"
 _FUTURE_FOLLOWUP = re.compile(
     rf"\s*(?:(?:明日|次回)(?:も|に)?\s*(?P<before>{_FOLLOWUP_ITEM})(?:を|の値を)"
     rf"|(?P<after>{_FOLLOWUP_ITEM})(?:を|の値を)(?:明日|次回)(?:も|に)?)"
@@ -414,6 +423,11 @@ def _vital_matches(folded, key, value):
             and clinical_values._nearest_vital_label(folded, *m.span()) == clinical_values._VITAL_CLASS[key]]
 
 
+def _readings(folded, matches):
+    """A threshold may repeat the measured number. Neither side of a conditional BP pair is a reading."""
+    return [m for m in matches if not _TRIGGER_TAIL.match(folded, clinical_values._reading_span(folded, *m.span())[1])]
+
+
 def _vital_unit(body, folded, match, key):
     suffix = _UNIT.match(vital_unit_tail(folded if key in ("sbp", "dbp") else body, match, key))
     return suffix[0] if suffix else None
@@ -455,7 +469,11 @@ def unretracted_vitals(body, values, *, source_spans=None):
     for key, value in values.items():
         if key not in clinical_values._VITAL_CLASS or type(value) not in (int, float):
             continue
-        matches = _vital_matches(folded, key, value)
+        candidates = _vital_matches(folded, key, value)
+        matches = _readings(folded, candidates)
+        if candidates and not matches:
+            kept.pop(key)
+            continue
         for match in matches:
             unit = _vital_unit(body, folded, match, key)
             if measurement_retracted(folded, match.span(), target=key, unit=unit):
@@ -479,7 +497,7 @@ def _vitals(message, doc, ref, verified):
         if key not in clinical_values._VITAL_CLASS or type(value) not in (int, float):
             invalid += 1
             continue
-        matches = _vital_matches(folded, key, value)
+        matches = _readings(folded, _vital_matches(folded, key, value))
         match = matches[0] if len(matches) == 1 else None
         if match:
             left = max((m.end() for m in _SENTENCE.finditer(body, 0, match.start())), default=0)

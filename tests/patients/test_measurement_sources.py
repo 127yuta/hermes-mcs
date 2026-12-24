@@ -139,6 +139,9 @@ def test_lab_source_context_rejects_negation_or_uncertainty_outside_quote():
     "その測定値は入力ミスでした。", "体温は正しくはありません。",
     "正しくは38.4℃でした。", "正しくは体温38.4℃です。", "実際は38.4℃です。",
     "訂正、体温は38.4℃です。", "訂正：体温は38.4℃です。",
+    "訂正、体温は37℃でしたが、発熱したら連絡してください。",
+    "訂正、体温は37℃以上で安定しています。", "訂正、体温は37℃以上です。",
+    "訂正、体温は37℃以上なら連絡、先ほどの体温は誤りです。",
     "血圧の値は誤りです、体温の値も誤りです。",
     "その数値は正しいですが、血圧と体温の値は誤りです。",
     "その数値は正しいですが、家族の数値は誤りで、本人の体温も誤りです。",
@@ -176,6 +179,34 @@ def test_adjacent_unrelated_or_negated_correction_preserves_vital(suffix):
                "posted_at": "2026-10-03T09:00:00+09:00", "body_text": body}
     [record], invalid = measurement_sources._vitals(message, {"vitals": {"bt": 36.4}}, 1, True)
     assert invalid == 0 and record["verification"] == "quote_supported"
+
+
+@pytest.mark.parametrize("instruction", [
+    "訂正、体温は37℃以上なら連絡してください。", "訂正：体温は３７℃以上で医師に連絡。",
+    "正しくは37℃を超えたら連絡してください。", "訂正、体温は37℃だったら連絡してください。",
+    "訂正、体温は37℃以上であれば連絡してください。", "訂正、体温は37℃を下回ったら連絡してください。",
+    "訂正、体温は38℃以上の場合は連絡してください。", "訂正：体温は38℃以上なら連絡。",
+])
+def test_a_revised_contact_threshold_preserves_the_reading_and_its_source(instruction):
+    body = "体温38℃。" + instruction
+    message = {"project_id": 1, "message_id": 1, "content_hash": "a" * 64,
+               "posted_at": "2026-10-03T09:00:00+09:00", "body_text": body}
+    [record], invalid = measurement_sources._vitals(message, {"vitals": {"bt": 38}}, 1, True)
+    assert invalid == 0 and record["verification"] == "quote_supported"
+    assert not measurement_sources._correction_candidate(body)
+    spans = {}
+    assert measurement_sources.unretracted_vitals(body, {"bt": 38}, source_spans=spans) == {"bt": 38}
+    assert spans == {"bt": (2, 4)}
+
+
+@pytest.mark.parametrize(("text", "values"), [
+    ("訂正、体温は37℃以上なら連絡。", {"bt": 37}),
+    ("訂正、血圧は160/90mmHg以上なら連絡。", {"sbp": 160, "dbp": 90}),
+    ("訂正、SpO2は92%以下なら連絡。", {"spo2": 92}),
+])
+def test_a_trigger_alone_is_not_a_measured_value(text, values):
+    assert not measurement_sources._correction_candidate(text)
+    assert measurement_sources.unretracted_vitals(text, values) == {}
 
 
 @pytest.mark.parametrize(('target', 'first', 'following'), [
