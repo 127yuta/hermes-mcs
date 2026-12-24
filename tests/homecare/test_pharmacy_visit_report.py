@@ -147,7 +147,8 @@ def test_a_care_manager_gets_the_same_report_as_the_physician(world):
     world.record(visit)
     physician = world.generate(world.open(visit))
     manager = world.generate(world.open(visit, "caremanager"))
-    assert manager["items"] == physician["items"]
+    assert set(manager["items"]) - set(physician["items"]) == {
+        "guidance_excerpt", "consultation_excerpt", "points_excerpt"}
     assert manager["values"] == physician["values"]
     assert manager["values"]["interactions"] == "合成の相互作用" and manager["values"]["prescription_list"]
 
@@ -789,7 +790,25 @@ def test_the_key_message_opens_the_body_and_the_selection_stays_off_paper():
             key["qualification"]) == ("一番伝えたいこと", "multiline", False, 1000, "manual", "lead", "pharmacy.pharmacist")
     assert next(entry for entry in form if entry["item"] == "prescription_excluded")["paper"] == "none"
     assert {entry["paper"] for entry in form if entry["item"] not in ("key_message", "prescription_excluded")} == {"row"}
-    assert visit_report.SCHEMA.provided_items("caremanager") == visit_report.PHYSICIAN_ITEMS
+    assert visit_report.SCHEMA.provided_items("caremanager") == visit_report.CAREMANAGER_ITEMS
+
+
+def test_report_excerpts_are_choices_from_the_current_record(world):
+    original = "合成の説明。用紙を整理。"
+    _, record, document = drafted(world, "caremanager", guidance=original)
+    job = pipeline.begin(world.db, REGISTRY, document["document_id"], actor=world.pharmacist, today=TODAY)
+    result = pipeline.complete(world.db, REGISTRY, job, actor=world.pharmacist, allowed=None, suggest=True,
+                               ask=lambda data: {"candidates": {"guidance": "合成の説明。"}}, today=TODAY)
+    assert result["candidates"] == {"guidance_excerpt": "合成の説明。"}
+    assert result["document"]["values"]["guidance"] == original
+    for selection, expected in (("合成の説明。", "合成の説明。"), ("", original), ("言い換え。", original),
+                                ("合成の説明。", "合成の説明。")):
+        world.save(document, {"guidance_excerpt": selection})
+        assert world.generate(document)["values"]["guidance"] == expected
+    with homecare_store.transaction(world.db):
+        records_reports.correct_tx(world.db, record["record_id"], {**RECORD, "guidance": "訂正した説明。"},
+                                   reason="合成の理由", expected_version=record["version"], actor=world.pharmacist)
+    assert world.generate(document)["values"]["guidance"] == "訂正した説明。"
 
 
 def test_only_a_pharmacist_writes_the_key_message(world):

@@ -182,13 +182,16 @@ class Runs:
                 return {"state": "busy"}
             purpose = self.registry.inferences[code]
 
+            cloud = contract.uses_cloud(db, self.registry, code)
+
             def record(session):
                 nonlocal request
                 if _limit(db, code):
                     raise pipeline.CandidateUnavailable
                 store.audit(db, actor, "inference.request", target, None, {
                     "purpose": code, "fields": sorted(purpose.fields), "contract": purpose.digest(),
-                    "session_id": session, "worker_pid": os.getpid(), "model": payload_hash(local_llm.resolve(cfg)[1])})
+                    "session_id": session, "worker_pid": os.getpid(), "destination": "cloud" if cloud else "local",
+                    "model": payload_hash(contract.resolve(db, self.registry, code, cfg, self.root)[1])})
                 request = db.execute("SELECT last_insert_rowid()").fetchone()[0]
 
             request = None
@@ -196,7 +199,8 @@ class Runs:
                 work = pipeline.begin(db, self.registry, target, actor=actor, allowed=allowed, on_start=record)
             except pipeline.CandidateUnavailable:
                 return {"state": "daily_limit"}
-            job = Run(actor, patient, code, target, "", request, time.monotonic(), session=work.session_id)
+            job = Run(actor, patient, code, target, "", request, time.monotonic(), session=work.session_id,
+                      source={} if cloud else None)
             return self._launch(db, job, (work, allowed), cfg)
 
     def _launch(self, db, job, data, cfg):
@@ -227,7 +231,16 @@ class Runs:
             if asked:
                 raise pipeline.CandidateUnavailable
             asked = True
-            state, value = inference.ask(db, self.registry, job.code, material, cfg, root=self.root)
+            source = None
+            if job.source is not None:
+                from homecare_inference_cloud import reference
+                purpose = self.registry.inferences[job.code]
+                target = work.materials["candidate_target"]
+                data, revision = _material(db, purpose, job.patient, target, allowed)
+                source = reference(db, job.patient, target, revision, allowed)
+                if not source or data != material or purpose.cloud_read(db, job.patient, target) != data:
+                    raise pipeline.CandidateUnavailable
+            state, value = inference.ask(db, self.registry, job.code, material, cfg, root=self.root, source=source)
             if state != "done":
                 raise pipeline.CandidateUnavailable
             return value
@@ -328,13 +341,49 @@ class Runs:
             return {**job.answer(token), "value": job.value}
 
 
+def _decision_counts(db):
+    counts = {}
+    for code, outcome, count in db.execute(
+            "SELECT d.key,f.value,count(*) FROM audit_events a,json_each(a.after_json,'$.inference_decisions') d,"
+            "json_each(d.value,'$.fields') f WHERE a.kind IN ('visit_record.create','visit_record.update') "
+            "AND f.value IN ('accepted','edited','rejected') GROUP BY d.key,f.value"):
+        counts.setdefault(code, {})[outcome] = count
+    return counts
+
+
 def purposes(db, params, ctx):
     if not getattr(ctx, "inference_runs", None) or not ctx.registry.inferences:
         return {"purposes": []}
     cfg = load_config_checked(wait=False)
-    return {"purposes": [{"code": code, "label": p.label, "state": contract.readiness(
-        db, ctx.registry, code, cfg, root=ctx.inference_runs.root) if cfg is not None else "unavailable"}
-        for code, p in ctx.registry.inferences.items()]}
+    root = ctx.inference_runs.root
+    details = params.get("details") == "1"
+    counts = {}
+    if details and params.get("actor") and ctx.allowed is None:
+        actor = records.record_id(params["actor"])
+        staff = (ctx.actor_context or {}).get("staff_id")
+        if staff in (None, actor) and records.actor_is_admin(db, actor):
+            counts = _decision_counts(db)
+    rows = []
+    for code, purpose in ctx.registry.inferences.items():
+        numbers = {}
+        state = contract.readiness(db, ctx.registry, code, cfg, root=root,
+                                   numbers=numbers if details else None) if cfg is not None else "unavailable"
+        item = dict(code=code, label=purpose.label, state=state)
+        if numbers:
+            item["evaluation"] = numbers
+        if code in counts:
+            item["decisions"] = counts[code]
+        rows.append(item)
+    if details:
+        import homecare_settings
+        import homecare_transcription_engine as engine
+        state = "off"
+        if all(homecare_settings.value(db, ctx.registry, "core.audio." + key) is True
+               for key in ("recording_enabled", "transcription_enabled")):
+            state = contract.report_readiness(engine.CODE, engine.Protocol, root=root, resolve=lambda: (
+                None, contract._report(Path(root) / "data/homecare_transcription/manifest.json")))
+        rows.append(dict(code=engine.CODE, label="訪問会話の文字起こし", state=state))
+    return {"purposes": rows}
 
 
 def read(db, params, ctx):

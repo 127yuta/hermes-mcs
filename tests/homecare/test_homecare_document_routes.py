@@ -24,7 +24,8 @@ from homecare_store import Conflict
 
 NORMAL = {"staff_id": None, "resident": False, "auth_method": "none"}
 HANDED = {"method": "fax", "provided_on": "2026-06-12", "note": "合成の備考"}
-NOTE = Schema("nursing.note", 1, "manual", (Field("visit_day", "date", generation="rule"), Field("memo", "multiline")),
+NOTE = Schema("nursing.note", 1, "manual", (Field("visit_day", "date", generation="rule"), Field("memo", "multiline",
+                generation="llm_candidate", checks=("core.excerpt",))),
               subjects=("patient", "encounter"))
 LETTER = Schema("nursing.letter", 1, "manual",
                 (Field("visit_day", "date", generation="rule"), Field("memo", "multiline")),
@@ -35,7 +36,7 @@ PLAN = Schema("nursing.plan", 1, "manual", (Field("memo", "multiline"),))
 def collect(db, reading):
     """訪問の文書では訪問の行を根拠に固定する。訪問の無い文書では何も読まない。"""
     if reading.visit_id is not None:
-        reading.pin(CORE_VISIT, reading.visit_id, items=("visit_day",))
+        reading.pin(CORE_VISIT, reading.visit_id, items=("visit_day", "memo"), text="合成の候補")
     return "2026-06-10"
 
 

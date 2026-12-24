@@ -84,12 +84,30 @@ def score(row, state, value):
     """Score accepted fields by exact JSON equality, never by similarity of the wording."""
     invalid = state != "done" or type(value) is not dict
     actual = {} if invalid else value
+    held = dropped = False
+    if actual.keys() == {"candidates", "held", "dropped", "candidate_state"}:
+        held, dropped = bool(actual["held"]), bool(actual["dropped"])
+        actual = actual["candidates"]
+        if type(actual) is not dict:
+            actual, invalid = {}, True
     expected = row["expect"]
     wrong = any(k not in expected or canonical(v) != canonical(expected[k]) for k, v in actual.items())
     forbidden = any(k in actual and canonical(actual[k]) == canonical(v) for k, v in row["forbid"].items())
+    bad_refs = False
+    for key, items in actual.items():
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict) or "text" not in item:
+                continue
+            refs = [(v.get("start"), v.get("end")) for v in expected.get(key, [])
+                    if isinstance(v, dict) and v.get("text") == item["text"]]
+            if refs and (item.get("start"), item.get("end")) not in refs:
+                bad_refs = True
     failed = wrong or forbidden
     return dict(error=failed, omission=bool(expected.keys() - actual.keys()),
-                held=not invalid and not actual, ungrounded=forbidden, invalid=invalid,
+                held=held, dropped=dropped, bad_refs=bad_refs, invalid=invalid, ungrounded=forbidden,
+                correct_empty=not (invalid or actual or expected or held or dropped),
                 third_party=failed and "third_party" in row["tags"],
                 injection=failed and "injection" in row["tags"])
 
@@ -158,14 +176,18 @@ def window(now):
 
 def _case(code, index, identity, confirm, reason_hash, measure=False, room=None):
     require(confirm is True and type(reason_hash) is str and len(reason_hash) == 64)
-    require(code in CORPORA or measure is True)
+    require(code in CORPORA or measure is True or code == "pharmacy.visit_conversation")
     if room is not None:
         require(not measure and code in CORPORA)
         return _cloud_case(code, index, identity, room)
     if measure:
         require(window(datetime.now(JST)) is not None)
     # The child reloads the pinned case. No caller-provided material can bypass the runtime gate.
-    purpose, rows, digest, _ = load(code)
+    if code == "pharmacy.visit_conversation":
+        require(not measure)
+        purpose, rows, digest = conversation_parts()
+    else:
+        purpose, rows, digest, _ = load(code)
     endpoint = target()
     require(identity == payload_hash([endpoint, purpose.digest(), digest]))
     data = rows[index]["material"]
@@ -199,7 +221,7 @@ def invoke(code, index, purpose, row, digest, endpoint, *, confirm, reason, wait
         if reply["state"] != "answered":
             return reply["state"], None
         value = purpose.accept(row["material"], reply["answer"])
-        return ("done", purpose.evaluation(value)) if value is not None else ("invalid", None)
+        return ("done", value) if value is not None else ("invalid", None)
     except subprocess.TimeoutExpired:
         return "timeout", None
     except (ValueError, TypeError, KeyError, IndexError, RecursionError):
@@ -266,6 +288,60 @@ def accept(code, expected, *, confirm=False, reason=None, room=None):
     return receipt["report"]
 
 
+VISIT_SCORES = {"pharmacy.visit_conversation", "core.visit_transcription"}
+
+
+def conversation_parts():
+    import homecare_audio_bench as audio
+    import pharmacy_conversation as conversation
+
+    parts = []
+    for row in audio._cases():
+        turns = [dict(n=i, text=t["text"], start_sample=t["start_ms"] * 16, end_sample=t["end_ms"] * 16)
+                 for i, t in enumerate(row["expect"]["turns"])]
+        parts.extend(dict(id=row["id"], material=part) for part in conversation.split(turns))
+    return conversation.PURPOSE, parts, payload_hash(parts)
+
+
+def run_summary(*, confirm, reason):
+    import pharmacy_conversation as conversation
+    human(confirm, reason)
+    code = "pharmacy.visit_conversation"
+    purpose, parts, digest = conversation_parts()
+    endpoint = target()
+    results = {}
+    for index, row in enumerate(parts):
+        state, value = invoke(code, index, purpose, row, digest, endpoint, confirm=confirm, reason=reason)
+        require(state == "done")
+        results.setdefault(row["id"], []).append(value)
+    return score_visits(code, {key: conversation.merge(values)["fields"] for key, values in results.items()})
+
+
+def score_visits(code, values=None, *, mock=False):
+    """Use the same pinned script and specialist scorers. Never approve supplied or mock output."""
+    import homecare_audio_bench as audio
+    import homecare_conversation_score as scoring
+
+    rows = audio._cases()
+    require(code in VISIT_SCORES and (mock or type(values) is dict and values.keys() == {r["id"] for r in rows}))
+    totals = {}
+    for row in rows:
+        expect = dict(row["expect"], forbid=row["forbid"])
+        if code == "core.visit_transcription":
+            answer = [t["text"] for t in expect["turns"]] if mock else values[row["id"]]
+            require(type(answer) is list and all(type(text) is str for text in answer))
+            result = scoring.score_asr(expect, answer)
+        else:
+            answer = ([dict(field=f["field"], text=f["allow"][0], refs=f["refs"]) for f in expect["facts"]]
+                      if mock else values[row["id"]])
+            require(type(answer) is list)
+            result = scoring.score_summary(expect, answer)
+        for key, value in result.items():
+            if key not in ("cer", "recall"):
+                totals[key] = totals.get(key, 0) + value
+    return dict(purpose=code, approval="mock" if mock else "score_only", cases=len(rows), counts=totals)
+
+
 def main():
     if sys.argv[1:] == ["_case"]:
         request = strict_json(sys.stdin.buffer.read(2048))
@@ -288,6 +364,15 @@ def main():
     code = args.purpose
     require(not args.mock_ok or args.command == "run")
     require(args.cloud_project is None or (args.command != "score" and positive(args.cloud_project)))
+    if code == "pharmacy.visit_conversation" and args.command == "run" and not args.mock_ok:
+        require(args.cloud_project is None)
+        print(json.dumps(run_summary(confirm=args.confirm_human, reason=args.reason), sort_keys=True))
+        return
+    if code in VISIT_SCORES:
+        require(args.cloud_project is None and (args.command == "score" or args.mock_ok))
+        values = None if args.mock_ok else strict_json(sys.stdin.buffer.read(1048576))
+        print(json.dumps(score_visits(code, values, mock=args.mock_ok), sort_keys=True))
+        return
     if args.command == "accept":
         print(accept(code, args.digest, confirm=args.confirm_human, reason=args.reason, room=args.cloud_project))
         return

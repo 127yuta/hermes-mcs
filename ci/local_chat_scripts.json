@@ -2541,6 +2541,7 @@
     "TASK_DUE_SETTING",
     "exportSettingsJson",
     "formatSettingValue",
+    "inferenceStatus",
     "pendingStampSave",
     "readSettingControl",
     "readSettingsHistory",

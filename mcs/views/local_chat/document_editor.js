@@ -108,7 +108,7 @@ function documentEditor(documentId, {patientId, read = params => api("hc/documen
     Array.isArray(record.form) && record.values && typeof record.values === "object";
   // A save or comparison answer is used only while this patient is still shown and still in the range.
   const here = () => box.isConnected && hc.patient === patientId && scopeAllowsPatient(patientId);
-  async function load({focus = null} = {}) {
+  async function load({focus = null, suggestion = null} = {}) {
     actor = hc.actor;
     const current = reads.begin(() => box.isConnected && hc.actor === actor && hc.patient === patientId).current;
     box.replaceChildren(el("p", "文書を読み込んでいます…", "hc-quiet", {role: "status"}));
@@ -121,19 +121,19 @@ function documentEditor(documentId, {patientId, read = params => api("hc/documen
       if (current()) box.replaceChildren(readProblem("文書を読み込めませんでした。", error, () => load()));
       return;
     }
-    draw(record, focus);
+    draw(record, focus, suggestion);
   }
   // After a save or an operation the whole editor is drawn again; the list is told the document changed.
   const changed = options => {
     onChanged?.();
     return load(options);
   };
-  function draw(record, focus) {
+  function draw(record, focus, suggestion) {
     // A provision being typed or sent lives in its own form: the redraw keeps that part as it is. The part reads the
     // confirmed version again when it sends, so it never records against what the redraw replaced.
     const typing = box.querySelector(".document-delivery");
     const kept = typing && (hasEditors(typing) || typing.querySelector("form[aria-busy]")) ? typing : null;
-    const parts = documentEditorParts(record, {load: changed, readFresh: () => read({id: documentId}), belongs, here});
+    const parts = documentEditorParts(record, {load: changed, suggestion, readFresh: () => read({id: documentId}), belongs, here});
     if (kept) {
       const at = parts.nodes.findIndex(node => node.className === "document-delivery");
       if (at >= 0) parts.nodes[at] = kept; else parts.nodes.push(kept);
@@ -151,7 +151,7 @@ function documentEditor(documentId, {patientId, read = params => api("hc/documen
   return box;
 }
 
-function documentEditorParts(record, {load, readFresh, belongs, here = () => true}) {
+function documentEditorParts(record, {load, suggestion, readFresh, belongs, here = () => true}) {
   const editable = EDITABLE_DOCUMENT.includes(record.status);
   const heading = el("h3", documentTitle(record), "", {tabIndex: -1});
   const patient = record.header?.patient?.name || "";
@@ -179,6 +179,7 @@ function documentEditorParts(record, {load, readFresh, belongs, here = () => tru
   const materials = documentMaterials(record, sources);
   let group = null, grid = null;
   for (const entry of record.form) {
+    if (entry.method === "llm_candidate" && entry.paper === "none") continue;
     if (!grid || entry.group !== group) {
       group = entry.group;
       const set = el("fieldset", null, "hc-group");
@@ -228,7 +229,7 @@ function documentEditorParts(record, {load, readFresh, belongs, here = () => tru
   const hold = flag => {live.operating = flag; form.inert = flag;};
   const dirty = () => form.dataset.unsaved === "true";
   const action = recordActions("文書の操作", () => load());
-  const onDirty = documentOperations(live, {action, readFresh, belongs, load, markMissing, hold, dirty});
+  const onDirty = documentOperations(live, {action, readFresh, belongs, load, markMissing, hold, dirty, suggestion, here});
   let save = null;
   if (editable && editors.size) {
     save = el("button", "変更を保存", "button button-primary", {type: "button"});
@@ -393,7 +394,7 @@ async function documentCompare(held, draft, original, texts, readFresh, shown, a
 // Confirm, correct, stop correcting, withdraw and make the draft again. One main button per state. Each reads the
 // version it sends from `live` at the moment it is pressed, so a comparison that moved the draft on is honoured.
 // Returns what the form calls when its unsaved state changes.
-function documentOperations(live, {action, readFresh, belongs, load, markMissing, hold, dirty}) {
+function documentOperations(live, {action, readFresh, belongs, load, markMissing, hold, dirty, suggestion, here}) {
   const record = live.record;
   const button = (text, primary = false) => el("button", text, primary ? "button button-primary" : "button", {type: "button"});
   const id = record.document_id;
@@ -415,6 +416,59 @@ function documentOperations(live, {action, readFresh, belongs, load, markMissing
       next?.();
     });
   };
+  const definition = documentKinds[record.kind]?.suggestion;
+  const fields = record.form.filter(entry => entry.method === "llm_candidate" && entry.paper === "none");
+  if (definition && fields.length && EDITABLE_DOCUMENT.includes(record.status) &&
+      hc.staff.some(row => row.staff_id === hc.actor && row.qualifications?.includes(definition.qualification))) {
+    const actor = hc.actor, patient = record.patient_id;
+    const status = el("p", "", "hc-quiet", {role: "status"});
+    const panel = el("div", null, "hc-field", status);
+    const current = () => panel.isConnected && here() && actor === hc.actor && live.record.version === record.version;
+    const run = task => guarded(async () => {
+      if (!current() || dirty()) {status.textContent = unsaved; return;}
+      try {await task();}
+      catch (error) {if (current()) status.textContent = documentProblem(error);}
+    });
+    if (hc.meta?.ready_inferences?.includes(definition.purpose)) {
+      const request = button("短縮案を作る");
+      request.onclick = run(async () => {
+        status.textContent = "記録から残す文を選んでいます…";
+        const job = await hcPost("document.suggest", {id}, {quiet: true});
+        if (job.state !== "running" || !job.run) {status.textContent = "今は短縮案を作れません。"; return;}
+        for (let i = 0; i < 110 && current(); i++) {
+          const result = await api("hc/inference-run", {patient, actor, run: job.run});
+          if (!current()) return;
+          if (result.state === "done" && job.request === result.request && result.run === job.run) {
+            return load({focus: "heading", suggestion: result.value});
+          }
+          if (result.state !== "running") break;
+          await new Promise(resolve => setTimeout(resolve, 2000));
+        }
+        if (current()) status.textContent = "短縮案を取得できませんでした。文書を読み直してください。";
+      });
+      panel.append(request);
+    }
+    const proposed = suggestion?.document?.version === record.version ? suggestion.candidates : null;
+    if (proposed) status.textContent = Object.keys(proposed).length ? "紙面に残す文を選んでください。" : "短縮案はありません。";
+    for (const entry of fields) {
+      const key = entry.item, value = proposed?.[key];
+      const select = (label, text) => {
+        const apply = button(documentLabel(entry) + "を" + label);
+        apply.onclick = run(async () => {
+          status.textContent = "選択を保存しています…";
+          await hcPost("document.save", {id, expected_version: record.version, values: {[key]: text}}, {quiet: true});
+          if (!current()) return;
+          try {await hcPost("document.generate", {id}, {quiet: true});}
+          catch {showNotice("選択を保存しました。下書きを作り直してください。", "warn");}
+          if (current()) await load({focus: "heading"});
+        });
+        panel.append(apply);
+      };
+      if (value) {panel.append(el("p", value, "document-value")); select("採用する", value);}
+      if (record.values[key]) select("全文に戻す", "");
+    }
+    if (panel.children.length > 1) action.controls.append(panel);
+  }
   const generate = button(record.generated ? "下書きを作り直す" : "記録から下書きを作る", !record.generated);
   generate.onclick = guarded(() => action.submit(() => dirty() ? {notice: unsaved} : {op: "document.generate", body: {id},
     review: {title: generate.textContent, fields: [["患者", patient]],

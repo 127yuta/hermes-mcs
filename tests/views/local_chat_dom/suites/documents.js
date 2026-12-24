@@ -365,6 +365,37 @@ async function checkEditorDrawsTheForm() {
 
 // An item that needs a qualification is read, not typed, by staff without it, and says who writes it; staff with the
 // qualification, or a screen that has not read the staff list, get the input.
+async function checkReportSuggestion() {
+  const staff = run("hc.staff");
+  try {
+    await withEditor(async h => {
+      run('hc.staff = [{staff_id:1, qualifications:["pharmacy.pharmacist"]}]; hc.meta.ready_inferences = ["pharmacy.report_shorten"]');
+      const entry = {item: "points_excerpt", method: "llm_candidate", type: "multiline", paper: "none", label: "残す文"};
+      const report = synthetic({kind: "pharmacy.visit_report", form: [...FORM, entry]});
+      h.answers = [report];
+      const read = sandbox.api;
+      sandbox.api = async (path, params) => path === "hc/inference-run" ?
+        {state: "done", request: 4, run: "sample", value: {document: report, candidates: {points_excerpt: "合成の文。"}}} :
+        read(path, params);
+      h.write = async () => ({state: "running", request: 4, run: "sample"});
+      const box = await open(h);
+      assert.equal(h.posts.length, 0);
+      await button(box, "短縮案を作る").onclick();
+      await settle();
+      assert.match(content(box), /合成の文。/);
+      assert.equal(h.posts.length, 1);
+      await button(box, "残す文を採用する").onclick();
+      assert.deepEqual(h.posts, [["document.suggest", {id: 12}],
+        ["document.save", {id: 12, expected_version: 2, values: {points_excerpt: "合成の文。"}}],
+        ["document.generate", {id: 12}]]);
+      box.remove();
+    });
+  } finally {
+    sandbox.savedStaff = staff;
+    run("hc.staff = savedStaff");
+  }
+}
+
 async function checkEditorKeepsQualifiedItemsToQualifiedStaff() {
   const savedStaff = run("hc.staff");
   const item = {item: "message", label: "一番伝えたいこと", group: "", type: "multiline", required: false, choices: [],
@@ -1311,6 +1342,7 @@ module.exports = [
   whenPharmacy(each(checkPharmacyPaperUnchanged)),
   each(checkPrintSheetLifetime),
   each(checkEditorDrawsTheForm),
+  whenPharmacy(each(checkReportSuggestion)),
   each(checkEditorKeepsQualifiedItemsToQualifiedStaff),
   each(checkEditorSavesOnlyChanges),
   each(checkEditorKeepsInputOnConflict),
