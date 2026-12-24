@@ -41,9 +41,12 @@ class Run:
     source: dict | None = None
     session: str = None
     reason: str = None
+    completed: int = 0
+    total: int = 0
 
     def answer(self, token):
         return {"state": self.state, "request": self.request, "run": token,
+                **({"completed": self.completed, "total": self.total} if self.total else {}),
                 **({"reason": self.reason} if self.reason else {})}
 
 
@@ -166,7 +169,7 @@ class Runs:
                     "destination": "cloud" if source else "local"})
                 request = db.execute("SELECT last_insert_rowid()").fetchone()[0]
             return self._launch(db, Run(actor, patient, code, target, revision, request, time.monotonic(),
-                                        source=source), data, cfg)
+                                        source=source), (data, allowed), cfg)
 
     def suggest(self, db, actor, patient, code, target, allowed):
         cfg = load_config_checked(wait=False)
@@ -237,6 +240,22 @@ class Runs:
             store.audit(db, job.actor, "inference.result", job.target, None, {
                 "request": job.request, "state": state, "seconds": round(time.monotonic() - job.started, 3)})
 
+    def _infer(self, db, job, data, allowed, cfg):
+        def checkpoint(completed, total):
+            with self.lock:
+                if self.closed or job.state != "running":
+                    return False
+                job.completed, job.total = completed, total
+            try:
+                records.require_actor(db, job.actor)
+                _, revision = _material(db, self.registry.inferences[job.code], job.patient, job.target, allowed)
+            except ValueError:
+                return False
+            return revision == job.revision
+
+        return inference.ask(db, self.registry, job.code, data, cfg, root=self.root,
+                             source=job.source, checkpoint=checkpoint)
+
     def _work(self, job, data, cfg):
         state, value, reason = "unavailable", None, None
         try:
@@ -255,8 +274,7 @@ class Runs:
                             elif str(error) in ("version_conflict", "document_not_editable"):
                                 reason = str(error)
                 else:
-                    state, value = inference.ask(db, self.registry, job.code, data, cfg, root=self.root,
-                                                 source=job.source)
+                    state, value = self._infer(db, job, *data, cfg)
         except Exception:
             # Never put exception text or fragments of the material in a log.
             if job.session:

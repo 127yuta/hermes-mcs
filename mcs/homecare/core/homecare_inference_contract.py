@@ -35,6 +35,8 @@ class Purpose:
     version: int
     accept: Callable
     cloud_read: Callable | None = None
+    split: Callable | None = None
+    merge: Callable | None = None
 
     @property
     def system(self):
@@ -48,6 +50,7 @@ class Purpose:
 
     def digest(self):
         return payload_hash(dict(system=self.system, schema=self.schema, max_tokens=self.max_tokens,
+                                 **({"split": True} if self.split is not None else {}),
                                  max_chars=self.max_chars, version=self.version,
                                  fields={key: kind.__name__ for key, kind in self.fields.items()}))
 
@@ -66,6 +69,8 @@ def declarations(module):
         if setting.get("type") != "bool" or setting.get("default") is not False or p.setting in settings:
             raise ValueError(f"{code} requires its own disabled boolean setting")
         settings.add(p.setting)
+        if (p.split is not None or p.merge is not None) and not (callable(p.split) and callable(p.merge)):
+            raise ValueError(f"{code} requires both split and merge")
         if p.cloud_read is not None:
             switch = module.settings.get(code + ".cloud", {})
             if (not callable(p.cloud_read) or switch.get("type") != "bool"
