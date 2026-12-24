@@ -4110,12 +4110,58 @@
      "scopeAllowsPatient"
     ],
     "pharmacy_editor.js": [
+     "rxPatient",
      "rxReceivedNow"
+    ],
+    "pharmacy_cooperation.js": [
+     "coopScopedOpen"
     ],
     "pharmacy.js": [
      "pharmacyPart",
      "pharmacyPatientOpen",
      "pharmacyRxLabel"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "pharmacy_inquiries.js",
+   "provides": [
+    "INQUIRY_CATEGORY",
+    "INQUIRY_CHANNEL",
+    "INQUIRY_KIND",
+    "INQUIRY_STATE",
+    "inquiryDraft",
+    "inquiryEntry",
+    "pharmacyInquiries",
+    "rxInquiryLinks"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "pharmacy_lines.js": [
+     "rxNotify"
+    ],
+    "pharmacy_drugs.js": [
+     "rxDrugChoice",
+     "rxDrugCount"
+    ],
+    "pharmacy_editor.js": [
+     "rxPatient",
+     "rxReceivedNow"
+    ],
+    "pharmacy_receipts.js": [
+     "rxPaperAction",
+     "rxPaperChoices",
+     "rxPaperForm",
+     "rxPaperList"
+    ],
+    "pharmacy_history.js": [
+     "rxSheetEntry"
     ]
    },
    "needs_at_load": {}
@@ -4232,6 +4278,9 @@
      "rxPatientMatches",
      "rxPatientReview",
      "rxSourceLabel"
+    ],
+    "pharmacy_inquiries.js": [
+     "rxInquiryLinks"
     ]
    },
    "needs_at_load": {}
@@ -4999,6 +5048,9 @@
     ],
     "pharmacy_receipts.js": [
      "pharmacyReceipts"
+    ],
+    "pharmacy_inquiries.js": [
+     "pharmacyInquiries"
     ],
     "pharmacy_history.js": [
      "rxHistory",

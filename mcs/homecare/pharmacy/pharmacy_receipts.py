@@ -2,6 +2,7 @@
 import time
 
 import homecare_links
+import homecare_profiles
 from homecare_records import (InvalidFields, calendar_date, clock_time, get, page, record_id,
                               require_actor, require_same_version, text_field, unknown_fields)
 from homecare_store import Conflict, audit
@@ -151,4 +152,8 @@ def listing(db, params, *, allowed, pending):
             f"WHERE {where} {clause} ORDER BY {order} LIMIT ? OFFSET ?", (*args, limit, offset))
         return [dict(row) for row in rows]
 
-    return page(fetch, params, size=50)
+    result = page(fetch, params, size=50)
+    if not pending:
+        status = homecare_profiles.for_patient(db, record_id(params.get("patient"))).get("rx_status")
+        result["profile_status"] = homecare_profiles.FIELDS["rx_status"]["options"].get(status)
+    return result

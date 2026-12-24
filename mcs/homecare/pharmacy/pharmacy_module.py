@@ -7,6 +7,7 @@ from homecare_modules import Module, Role, SystemActor
 import pharmacy_api
 import pharmacy_care_plans
 import pharmacy_episodes
+import pharmacy_inquiries
 import pharmacy_prescriptions
 import pharmacy_records_reports
 import pharmacy_settings
@@ -49,6 +50,7 @@ MODULE = Module(
     report_words=("薬剤師", "薬", "配薬", "服薬"),
     tables=pharmacy_tables.TABLES,
     transitions={"pharmacy.prescription": pharmacy_prescriptions.TRANSITIONS,
+                 "pharmacy.inquiry": pharmacy_inquiries.TRANSITIONS,
                  "pharmacy.visit_record": pharmacy_records_reports.TRANSITIONS,
                  "pharmacy.report": pharmacy_records_reports.TRANSITIONS,
                  "pharmacy.care_plan": pharmacy_care_plans.TRANSITIONS,

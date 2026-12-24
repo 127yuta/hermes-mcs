@@ -48,7 +48,7 @@ function rxPaperForm(label, op, spec, defaults, reload, request, context = []) {
     const body = request(values);
     if (typeof body === "string") {actions.message.textContent = body; return;}
     return actions.submit({op: "pharmacy/" + op, body, clearDraft: reset, saved: "保存しました。",
-      review: {title: label + "しますか", fields, accept: label},
+      review: {title: "記録内容の確認", fields, accept: label},
       verify: ({record}) => record?.version === (body.expected_version || 0) + 1 &&
         (body.id ? (record.receipt_id ?? record.inquiry_id) === body.id : record.patient_id === body.values.patient_id)});
   };
@@ -67,16 +67,18 @@ async function rxPaperChoices(patient, visits = false) {
   return choices;
 }
 
-function rxPaperList(title, route, patient, current, render, create = null) {
+function rxPaperList(title, route, patient, current, render, create = null, params = {}) {
   const root = el("details", null, "rx-estimate-source");
   const summary = el("summary", title);
   summary.style.minHeight = "44px";
   root.append(summary);
   root.ontoggle = () => {
     if (!root.open || root.children.length > 1) return;
-    const fetchPage = offset => api("hc/pharmacy/" + route, {patient, offset});
+    const fetchPage = offset => api("hc/pharmacy/" + route, {patient, offset, ...params});
     const part = pharmacyPart(title, current, () => fetchPage(0), (data, reload) => {
       const list = el("div");
+      if (params.prescription) summary.textContent = title + "（" + data.items.length + (data.more ? "件以上" : "件") + "）";
+      if (data.profile_status) list.append(el("p", "プロフィールでの処方箋の状況　" + data.profile_status, "hc-quiet"));
       if (create) list.append(create(reload));
       if (!data.items.length) list.append(el("p", "該当する記録はありません。", "hc-quiet"));
       const more = historyPages(list, data, row => render(row, reload), fetchPage, "さらに表示", current, reload);
@@ -93,7 +95,7 @@ function receiptEntry(row, reload, office) {
   const label = [row.received_at.replace("T", " "), RECEIPT_CHANNELS[row.channel], state].join("・");
   const node = el("div", null, "hc-section-body");
   if (office && !scopeAllowsPatient(row.patient_id)) {
-    node.append(el("p", "選択範囲外の患者です。", "hc-quiet"));
+    node.append(...coopScopedOpen("未入力の処方箋", false, pharmacyPatientOpen(row.patient_id, "prescriptions")));
     return node;
   }
   node.append(el("strong", label), el("p", [row.name, row.receiver && "受領者 " + row.receiver,
@@ -134,5 +136,5 @@ function pharmacyReceipts(patient, current) {
     ], {received_at: rxReceivedNow(), received_by: hc.actor}, reload, values => {
       if (values.channel.startsWith("visit_") !== Boolean(values.visit_id)) return "訪問で受け取った場合だけ、訪問を選択してください。";
       return {values: {...values, patient_id: patient, visit_id: Number(values.visit_id) || null, issued_on: values.issued_on || null}};
-    })));
+    }, [rxPatient(patient)])));
 }

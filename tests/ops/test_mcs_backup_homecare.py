@@ -424,18 +424,18 @@ def _without_added(inventory):
 
 EPISODE_TABLES = ("pharmacy_visit_episodes", "pharmacy_episode_events", "pharmacy_work_items")
 USAGE_PRESETS = "pharmacy_usage_presets"
-LATER_TABLES = ("pharmacy_rx_receipts",)
+LATER_TABLES = ("pharmacy_rx_receipts", "pharmacy_inquiries")
 
 
 def test_homecare_inventory_counts_the_added_pharmacy_tables(world, monkeypatch):
     _live, paired = _paired_homecare(world, monkeypatch)
     inventory = backup_evidence.homecare_inventory_snapshot(paired)
-    assert len(inventory["counts"]) == 23
+    assert len(inventory["counts"]) == 24
     assert {table: inventory["counts"][table] for table in backup_evidence.HOMECARE_COUNT_TABLES_ADDED} == {
         "pharmacy_prescription_prep_groups": 0, "pharmacy_prescription_prep_members": 0,
         "pharmacy_prescription_mixes": 0, "pharmacy_adopted_drugs": 0, "pharmacy_supply_adjustments": 0,
         "pharmacy_visit_episodes": 0, "pharmacy_episode_events": 0, "pharmacy_work_items": 0, "pharmacy_usage_presets": 28,
-        "pharmacy_rx_receipts": 0}
+        "pharmacy_rx_receipts": 0, "pharmacy_inquiries": 0}
     assert backup_evidence.homecare_inventory_matches(paired, inventory)
     changed = {**inventory, "counts": {**inventory["counts"], "pharmacy_prescription_mixes": 1}}
     assert not backup_evidence.homecare_inventory_matches(paired, changed)
@@ -479,7 +479,7 @@ def test_grouped_restore_accepts_complete_older_inventories(world, monkeypatch, 
     saved = json.loads((target / "bundle_members.json").read_text())["members"][1]["inventory"]
     assert len(saved["counts"]) == size and saved["migrations"]["pharmacy"] == version
     current = backup_evidence.homecare_inventory_snapshot(paired)
-    assert len(current["counts"]) == 23
+    assert len(current["counts"]) == 24
     assert current["counts"][USAGE_PRESETS] == (22 if version == 25 else None)
     for wrong in ({**saved["counts"], "patients": 1},
                   {key: n for key, n in saved["counts"].items() if key != "pharmacy_supply_adjustments"}):

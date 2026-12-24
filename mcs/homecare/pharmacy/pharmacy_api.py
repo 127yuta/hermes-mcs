@@ -15,6 +15,7 @@ import pharmacy_sources as sources
 import pharmacy_staff
 import pharmacy_supply
 import pharmacy_receipts as receipts
+import pharmacy_inquiries as inquiries
 import pharmacy_usage_master as usage_master
 import pharmacy_usage_presets as usage_presets
 import pharmacy_copy as copying
@@ -325,6 +326,24 @@ OFFICE_LIST_LIMIT = 200
 def _office_list(rows):
     rows = [dict(row) for row in rows]
     return rows[:OFFICE_LIST_LIMIT], len(rows) > OFFICE_LIST_LIMIT
+
+
+def _read_inquiries(db, params, ctx):
+    return inquiries.listing(db, _id(params.get("patient")), params)
+
+
+def _read_rx_inquiries(db, params, ctx):
+    rx = _id(params.get("prescription"))
+    homecare_links.require_row_patient_scope(db, "pharmacy_prescriptions", "prescription_id", rx, ctx.allowed)
+    patient = _id(params.get("patient"))
+    if not db.execute("SELECT 1 FROM pharmacy_prescriptions WHERE prescription_id=? AND patient_id=?",
+                      (rx, patient)).fetchone():
+        raise ValueError("not_found")
+    return inquiries.listing(db, patient, params, rx)
+
+
+def _read_inquiry_timeline(db, params, ctx):
+    return inquiries.timeline(db, params.get("patient"), params.get("from"), params.get("to"))
 
 
 def _read_receipts(db, params, ctx):
@@ -681,6 +700,9 @@ READS = {
     "cooperation/settlement": homecare_registry.read(_read_cooperation_settlement, subject="office"),
     "cooperation/performance": homecare_registry.read(_read_cooperation_performance, subject="office"),
     "cooperation/template": homecare_registry.read(_read_cooperation_template, subject="office"),
+    "inquiries": homecare_registry.read(_read_inquiries, subject="patient"),
+    "inquiries.of-prescription": homecare_registry.read(_read_rx_inquiries, subject="patient"),
+    "inquiries.timeline": homecare_registry.read(_read_inquiry_timeline, subject="patient"),
     "receipts": homecare_registry.read(_read_receipts, subject="patient"),
     "receipts.pending": homecare_registry.read(_read_pending_receipts, subject="office"),
     "prescriptions": homecare_registry.read(_read_prescriptions, subject="patient"),
@@ -718,7 +740,14 @@ def write(db, op, body, *, actor, registry=None, staff_id=None, allowed=None):
 # Write ops that name their patient indirectly, through a record id in the body or its ``values``:
 # ``op -> ((key, table, column, nested), ...)``, resolved with the same ``require_row_patient_scope``
 # the reads use. The tables and columns are fixed literals here, never request input.
+_INQUIRY_REF = ("id", "pharmacy_inquiries", "inquiry_id", False)
 _WRITE_ROW_REFS = {
+    "inquiry.save": (_INQUIRY_REF, ("visit_id", "visits", "visit_id", True),
+                     ("prescription_id", "pharmacy_prescriptions", "prescription_id", True)),
+    "inquiry.send": (_INQUIRY_REF,),
+    "inquiry.answer": (_INQUIRY_REF,),
+    "inquiry.resolve": (_INQUIRY_REF, ("reflected_prescription_id", "pharmacy_prescriptions", "prescription_id", False)),
+    "inquiry.withdraw": (_INQUIRY_REF,),
     "receipt.record": (("visit_id", "visits", "visit_id", True), ("file_id", "patient_files", "file_id", True)),
     "receipt.link": (("id", "pharmacy_rx_receipts", "receipt_id", False),
                      ("prescription", "pharmacy_prescriptions", "prescription_id", False)),
@@ -1132,7 +1161,16 @@ def _write_prescription_confirm_periods(db, body, op, ctx):
                                                     actor=ctx.actor, registry=ctx.registry, **_prescription_review(body))}
 
 
+def _write_inquiry(db, body, op, ctx):
+    with transaction(db):
+        return {"record": inquiries.write_tx(db, op, body, actor=ctx.actor, registry=ctx.registry)}
+
+
 def _write_receipt(db, body, op, ctx):
+    fields = ("values",) if op == "receipt.record" else (
+        "id", "expected_version", "prescription" if op == "receipt.link" else "reason")
+    if unknown_fields(body, ("actor", *fields)):
+        raise InvalidFields(["values"])
     with transaction(db):
         if op == "receipt.record":
             return {"record": receipts.record_tx(db, body.get("values"), actor=ctx.actor)}
@@ -1323,6 +1361,11 @@ WRITES = {
     "coverage.update": homecare_registry.write(_write_coverage_update, level="nonclinical_write"),
     "prescription.copy-text": homecare_registry.write(_write_prescription_copy_text, level="nonclinical_write"),
     "prescription.confirm-periods": homecare_registry.write(_write_prescription_confirm_periods, level="clinical_confirm"),
+    "inquiry.save": homecare_registry.write(_write_inquiry, level="nonclinical_write"),
+    "inquiry.send": homecare_registry.write(_write_inquiry, level="clinical_confirm"),
+    "inquiry.answer": homecare_registry.write(_write_inquiry, level="nonclinical_write"),
+    "inquiry.resolve": homecare_registry.write(_write_inquiry, level="clinical_confirm"),
+    "inquiry.withdraw": homecare_registry.write(_write_inquiry, level="nonclinical_write"),
     "receipt.record": homecare_registry.write(_write_receipt, level="nonclinical_write"),
     "receipt.link": homecare_registry.write(_write_receipt, level="nonclinical_write"),
     "receipt.unlink": homecare_registry.write(_write_receipt, level="nonclinical_write"),
