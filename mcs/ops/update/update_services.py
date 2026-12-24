@@ -39,9 +39,12 @@ from update_lifecycle_context import (
     UpdateError,
     _STRAY_RE,
     _enqueue_notice,
+    _last_report,
     _remove_marker,
+    _report,
     _request_gateway_restart,
     _run_with_lifetime,
+    _standalone_restart,
     _write_marker,
 )
 
@@ -115,6 +118,39 @@ def _standalone_status():
         return value if all(isinstance(row, dict) for row in value["children"].values()) else None
     except (OSError, ValueError, TypeError, OverflowError, RecursionError):
         return None
+
+
+def pending_restart(state, sha, rollback_tag=None):
+    state["stages"] = []
+    if _standalone_restart is not None and _restart_runtime_mode() == "standalone":
+        _standalone_restart.pending(state, sha, rollback_tag, _standalone_status, MARKER_PATH)
+
+
+def acknowledge_restart(state, path, requested):
+    """Only the last request remained. A failed cleanup must never undo a completed apply."""
+    if requested is False and "standalone_restart" not in state:
+        # The host can disappear between postcheck and the terminal save.
+        # Without a verified generation there is no safe automatic retry.
+        _report("restart_request_failed", "standalone restart request not saved")
+        return 1
+    if "standalone_restart" in state:
+        if requested is not True:
+            _standalone_restart.report(state, False, _report, {})
+            return 1
+        with suppress(OSError):
+            journal_store.save_state(path, {k: v for k, v in state.items() if k != "standalone_restart"})
+    return 0
+
+
+def resume_restart(state, head, path):
+    if _standalone_restart is None:
+        _report("restart_request_failed", "standalone restart helper unavailable")
+        return 1
+    success = (_restart_runtime_mode() == "standalone"
+               and _standalone_restart.resume(state, MARKER_PATH, head, _standalone_status,
+                                              lambda done: journal_store.save_state(path, done)))
+    _standalone_restart.report(state, success, _report, _last_report())
+    return 0 if success else 1
 
 
 def _standalone_drainer_problems():
@@ -424,7 +460,7 @@ def _deliver_update_notices_before_restart(cfg: dict) -> None:
         db.db.close()
 
 
-def restart_gateway(cfg: dict, *, notice_handoff: bool = False) -> None:
+def restart_gateway(cfg: dict, *, notice_handoff: bool = False) -> bool | None:
     """Fire-and-forget — a cron-spawned updater is a gateway descendant;
     a synchronous `gateway restart` would wait on ourselves (S12)."""
     if cfg.get("runtime_mode") == "standalone":
@@ -433,7 +469,8 @@ def restart_gateway(cfg: dict, *, notice_handoff: bool = False) -> None:
             request_restart(str(Path(DATA).parent))
         except (OSError, ValueError):
             _enqueue_notice("[MCS] 独立プロセスの再起動要求を確認できません。更新状態を確認し、常駐プロセスを再起動してください。", notice_code="standalone_restart_failed")
-        return
+            return False
+        return True
     if notice_handoff:
         try:
             _deliver_update_notices_before_restart(cfg)
@@ -467,14 +504,16 @@ def restart_lineworks(cfg: dict) -> None:
                         "更新記録と稼働プロセスを確認し、アダプターを再起動してください。", notice_code="lineworks_restart_failed")
 
 
-def restart_services(cfg: dict, plugin_changed, *, notice_handoff: bool = False) -> None:
+def restart_services(cfg: dict, plugin_changed, *, notice_handoff: bool = False) -> bool | None:
     """Every post-apply/rollback restart, after durable bookkeeping.
 
     notice_handoff is the caller's assertion that it holds run.lock: only then
     may queued update notices be delivered before the gateway restart."""
+    requested = None
     if cfg.get("runtime_mode") == "standalone" or plugin_changed:
-        restart_gateway(cfg, notice_handoff=notice_handoff)
+        requested = restart_gateway(cfg, notice_handoff=notice_handoff)
     restart_lineworks(cfg)
+    return requested
 
 
 def _clean_stale_git_locks() -> list[str]:
@@ -495,8 +534,8 @@ def _clean_stale_git_locks() -> list[str]:
     return removed
 
 
-def _gateway_restart_if_needed(state: dict) -> None:
+def _gateway_restart_if_needed(state: dict) -> bool | None:
     applying = state.get("applying") or {}
     applied = (state.get("applied") or [{}])[-1]
-    restart_services(mcs_util.load_config(), applying.get("plugin_changed")
-                     or applied.get("plugin_changed"), notice_handoff=True)
+    return restart_services(mcs_util.load_config(), applying.get("plugin_changed")
+                            or applied.get("plugin_changed"), notice_handoff=True)

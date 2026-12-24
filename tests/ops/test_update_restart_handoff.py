@@ -1,0 +1,354 @@
+"""A crash after the terminal save must only replay the missing standalone restart."""
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import time
+import unittest
+from unittest.mock import patch
+
+from mcs_standalone import service
+from ops_testkit import _load
+import update_apply
+import update_execution
+import update_journal
+import update_lifecycle_context
+import update_recovery
+import update_services
+
+
+OLD, NEW, HOST = "a" * 40, "b" * 40, "c" * 32
+
+
+class RestartHandoff(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, HOME=str(self.root), MCS_ROOT=str(self.root)))
+        self.tool = _load()
+        core = self.tool.mcs_recovery_core
+        self.path = core.STATE_PATH
+        self.marker = Path(core.MARKER_PATH)
+        self.report = Path(core.REPORT_PATH)
+        self.data = Path(core.DATA)
+        self.data.mkdir(exist_ok=True)
+        self.head = NEW
+        self.cfg = {"runtime_mode": "standalone"}
+        (self.root / "config.json").write_text(json.dumps(self.cfg))
+        self.manual = service.restart_request_path(self.root)
+        self.automatic = service.restart_request_path(self.root, HOST)
+        self.heartbeat()
+        self.enterContext(patch.multiple(core, _head=lambda: self.head, _clean_stale_git_locks=lambda: []))
+        self.enterContext(patch.multiple(self.tool.mcs_recovery_services, _notify=lambda *a: None,
+                                         _start_care_board=lambda: None))
+        self.enterContext(patch.object(self.tool, "_provider_settings_state", lambda: "legacy"))
+        self.enterContext(patch.multiple(update_lifecycle_context, DATA=core.DATA, HOME=core.HOME, STATE_PATH=self.path,
+                                         UPDATE_LOCK=core.UPDATE_LOCK, RUN_LOCK=core.RUN_LOCK,
+                                         MARKER_PATH=core.MARKER_PATH, REPORT_PATH=core.REPORT_PATH))
+        self.enterContext(patch.multiple(update_services, DATA=core.DATA, MARKER_PATH=core.MARKER_PATH,
+                                         _enqueue_notice=lambda *a, **kw: True))
+        self.enterContext(patch.object(update_execution, "STATE_PATH", self.path))
+        self.enterContext(patch.object(update_apply, "STATE_PATH", self.path))
+        self.enterContext(patch.object(update_apply.mcs_util, "load_config", lambda: self.cfg))
+        self.enterContext(patch.object(update_apply.local_backup, "prune_preupdate_backups", lambda: None))
+        self.enterContext(patch.multiple(update_recovery, STATE_PATH=self.path, REPO=str(self.root),
+                                        MARKER_PATH=core.MARKER_PATH, _provider_rollback_preflight=lambda ref: None,
+                                        _migrate_log_tail=lambda: None, _head_sha=lambda: self.head,
+                                        _clean_stale_git_locks=lambda: [],
+                                        start_care_board=lambda: [], _remove_marker=lambda: None,
+                                        _last_report=lambda: {}, _report=lambda *a, **kw: None,
+                                        _enqueue_notice=lambda *a, **kw: True, _rotate_homecare_copies=lambda: None))
+        entry = {"sha": NEW, "prev_sha": OLD, "tag": "v1.5.2", "command_id": "C1", "at": time.time() - 60}
+        self.save({**update_journal.default_state(), "applied": [entry], "stages": [{"stage": "done"}]})
+
+    def heartbeat(self, **changes):
+        path = self.data / service.STATUS_FILE
+        status = {"pid": os.getpid(), "generation": HOST, "children": {}, "updated_at": time.time(),
+                  "restarting": False, "update_in_progress": False, "update_marker": None, "restart_reservation": None}
+        path.write_text(json.dumps({**status, **changes}))
+        path.chmod(0o600)
+
+    def save(self, state):
+        update_journal.save_state(self.path, state)
+
+    def load(self):
+        return update_journal.load_state(self.path)
+
+    def apply(self):
+        run = update_apply._ApplyRun("v1.5.2", NEW, "C1", OLD, False, (),
+                                     candidate_sha=None, confirm_human=False, reason=None)
+        run.cfg = self.cfg
+        return run._record_success()
+
+    def interrupt_apply(self):
+        with patch.object(update_apply, "restart_services", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.apply()
+        state = self.load()
+        self.assertEqual(state["executed"]["C1"]["result"], "applied")
+        self.assertEqual(state["standalone_restart"]["generation"], HOST)
+        self.assertEqual(state["stages"], [])  # older tools must see no unfinished apply
+        self.assertIsNone(state["applying"])
+        return state
+
+    def assert_resumed(self, pending):
+        self.assertIn("standalone_restart", pending)
+        self.assertEqual(self.load(), {k: v for k, v in pending.items() if k != "standalone_restart"})
+
+    @staticmethod
+    def interrupt_terminal_save():
+        save = update_journal.save_state
+
+        def save_then_interrupt(path, state):
+            save(path, state)
+            if "standalone_restart" in state:
+                raise KeyboardInterrupt
+
+        return patch.object(update_journal, "save_state", save_then_interrupt)
+
+    def test_interrupt_as_the_terminal_save_returns_does_not_recreate_marker(self):
+        run = update_apply._ApplyRun("v1.5.2", NEW, "C1", OLD, False, (),
+                                     candidate_sha=None, confirm_human=False, reason=None)
+        run.cfg, run.quiesced = self.cfg, True
+        run._lock_update = run._record_success  # enter the real interrupt handler at the last step
+        with self.interrupt_terminal_save(), self.assertRaises(KeyboardInterrupt):
+            run._run_steps()
+        self.assertFalse(self.marker.exists())
+        self.assertEqual(self.tool.recover(), 0)
+        self.assertTrue(self.automatic.exists())
+
+    def test_uncommitted_apply_still_reinstates_the_marker(self):
+        update_lifecycle_context._hold_after_interrupt(KeyboardInterrupt())
+        self.assertTrue(self.marker.is_file())
+
+    def test_update_resumes_only_missing_request(self):
+        state = self.interrupt_apply()
+        self.assertEqual(update_recovery.recover_interrupted(), 0)
+        self.assert_resumed(state)
+        request = service.read_restart_request(self.automatic)
+        self.assertEqual(request["generation"], HOST)
+        self.assertEqual(self.tool.recover(), 0)
+        self.assertEqual(service.read_restart_request(self.automatic), request)
+        self.assertFalse(self.manual.exists())
+
+    def test_rollback_resumes_without_replaying_the_apply_receipt(self):
+        state = self.load()
+        self.head = OLD
+        state["executed"] = {"C1": {"result": "applied", "at": 1000.0}}
+        undo = {"rollback": True, "sha": OLD, "prev_sha": NEW, "command_id": "C2"}
+        with patch.object(update_recovery, "restart_services", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            update_recovery._finish_resumed(state, undo)
+        saved = self.load()
+        self.assertEqual(saved["applied"], [])
+        self.assertEqual(saved["executed"]["C2"]["result"], "rolled_back")
+        self.save({**saved, "attempts": {}})
+        self.assertEqual(self.tool.recover(), 1)
+        self.assertFalse(self.automatic.exists())
+        self.save(saved)
+        self.assertEqual(self.tool.recover(), 0)
+        self.assert_resumed(saved)
+        self.assertEqual(service.read_restart_request(self.automatic)["generation"], HOST)
+
+    def test_manual_rollback_interrupted_before_completion_notice(self):
+        saved = self.load()
+        saved["stages"] = []
+        self.save(saved)
+
+        def lock():
+            return os.open(os.devnull, os.O_RDONLY)
+
+        def restore(*args, **kwargs):
+            self.head = OLD
+            return ""
+
+        with (
+            patch.object(update_apply.llm_operation, "hold_for_update", lock),
+            patch.multiple(update_apply.update_homecare, plan_restore=lambda entry: {"needed": False, "error": None},
+                           audio_rollback_error=lambda prev: None),
+            patch.multiple(update_apply, acquire_update_lock=lock, _acquire_run_lock_wait=lock,
+                           _restore_hold_active=lambda: False, _head_sha=lambda: self.head, _tree_clean=lambda: True,
+                           _provider_rollback_preflight=lambda ref: None, approval_refused=lambda cid: None,
+                           _rollback_refusal=lambda entry: None, _check_runtime_restore=lambda entry: None,
+                           _local_changes_outside=lambda *args: [], _retire_auto_mode=lambda: None, quiesce=lambda: [],
+                           _rollback_tree=restore, restart_agents=lambda: [], _remove_marker=lambda: None,
+                           start_care_board=lambda: []),
+            self.interrupt_terminal_save(),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            update_apply.rollback()
+        self.assertFalse(self.marker.exists())
+        saved = self.load()
+        self.assertEqual(saved["standalone_restart"]["sha"], OLD)
+        self.assertEqual(saved["attempts"]["v1.5.2"]["result"], "rolled_back")
+        self.assertEqual(update_recovery.recover_interrupted(), 0)
+        self.assert_resumed(saved)
+        self.assertEqual(service.read_restart_request(self.automatic)["generation"], HOST)
+
+    def test_watchdog_interrupted_after_done_does_not_repeat_bookkeeping(self):
+        with patch.object(self.tool.mcs_recovery_services, "_restart_services", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            self.tool.recover()
+        saved = self.load()
+        self.assertEqual(saved["executed"]["C1"]["postcheck"], "pending")
+        self.assertEqual(update_recovery.recover_interrupted(), 0)
+        self.assert_resumed(saved)
+        self.assertTrue(self.automatic.exists())
+
+    def test_uninterrupted_update_keeps_legacy_request(self):
+        self.assertEqual(self.apply(), 0)
+        self.assertNotIn("standalone_restart", self.load())
+        self.assertEqual(service.read_restart_request(self.manual)["generation"], HOST)
+        self.assertFalse(self.automatic.exists())
+
+    def test_existing_manual_request_is_not_replaced_or_duplicated(self):
+        with patch.object(update_apply, "acknowledge_restart", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.apply()
+        prior = self.manual.read_bytes()
+        self.assertEqual(self.tool.recover(), 0)
+        self.assertEqual(self.manual.read_bytes(), prior)
+        self.assertFalse(self.automatic.exists())
+        self.assertNotIn("standalone_restart", self.load())
+
+    def test_second_crash_after_publication_does_not_issue_twice(self):
+        self.interrupt_apply()
+        with patch.object(self.tool.mcs_recovery_core, "_save_state", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.tool.recover()
+        prior = self.automatic.read_bytes()
+        self.assertEqual(update_recovery.recover_interrupted(), 0)
+        self.assertEqual(self.automatic.read_bytes(), prior)
+        self.assertNotIn("standalone_restart", self.load())
+
+    def test_unverified_host_or_different_checkout_never_restarts(self):
+        pending = self.interrupt_apply()
+        self.head = OLD
+        self.assertEqual(self.tool.recover(), 1)
+        self.head = NEW
+        self.heartbeat(updated_at=time.time() - 100)
+        self.assertEqual(update_recovery.recover_interrupted(), 1)
+        self.assertEqual(self.load(), pending)
+        self.heartbeat(generation="d" * 32)
+        self.assertEqual(self.tool.recover(), 0)
+        self.assert_resumed(pending)
+        self.assertFalse(list(self.data.glob("standalone-restart.request*")))
+
+    def test_busy_unknown_or_ambiguous_requests_are_untouched(self):
+        pending = self.interrupt_apply()
+        self.heartbeat(restart_reservation="active")
+        self.assertEqual(self.tool.recover(), 1)
+        self.assertFalse(self.automatic.exists())
+        self.heartbeat()
+        self.manual.write_bytes(b'{"generation":"invalid"}')
+        self.manual.chmod(0o600)
+        self.assertEqual(update_recovery.recover_interrupted(), 1)
+        self.assertEqual(self.load(), pending)
+        self.assertEqual(self.manual.read_bytes(), b'{"generation":"invalid"}')
+        self.assertFalse(self.automatic.exists())
+        self.heartbeat(restarting=True)
+        self.assertEqual(self.tool.recover(), 0)
+        self.assert_resumed(pending)
+
+    def test_old_manual_request_survives_recovery(self):
+        self.heartbeat(generation="d" * 32)
+        service.request_restart(self.root)
+        prior = self.manual.read_bytes()
+        self.heartbeat()
+        self.interrupt_apply()
+        self.assertEqual(self.tool.recover(), 0)
+        self.assertEqual(self.manual.read_bytes(), prior)
+        self.assertEqual(service.read_restart_request(self.automatic)["generation"], HOST)
+
+    def test_expired_requests_are_held_without_replacement(self):
+        pending = self.interrupt_apply()
+        for path, recover in ((self.manual, self.tool.recover), (self.automatic, update_recovery.recover_interrupted)):
+            raw = json.dumps({"generation": HOST, "request_id": "e" * 32, "requested_at": time.time() - 20})
+            path.write_text(raw)
+            path.chmod(0o600)
+            self.assertEqual(recover(), 1)
+            self.assertEqual(json.loads(self.report.read_bytes())["result"], "restart_request_failed")
+            self.assertEqual(self.load(), pending)
+            self.assertEqual(path.read_text(), raw)
+            self.assertEqual(list(self.data.glob("standalone-restart.request*")), [path])
+            path.unlink()
+
+    def test_failed_request_remains_pending_and_report_clears_only_for_this_attempt(self):
+        with patch.object(service, "request_restart", side_effect=OSError):
+            self.assertEqual(self.apply(), 1)
+        state = self.load()
+        self.assertEqual(state["executed"]["C1"]["result"], "applied")
+        self.assertEqual(json.loads(self.report.read_bytes())["result"], "restart_request_failed")
+        self.assertEqual(self.tool.recover(), 0)
+        self.assertEqual(json.loads(self.report.read_bytes())["result"], "restart_handoff_completed")
+        self.assert_resumed(state)
+        self.assertTrue(self.automatic.exists())
+
+    def test_status_expires_before_terminal_save_and_does_not_authorize_a_later_host(self):
+        self.heartbeat(update_in_progress=True, update_marker={"state": "present"})
+        self.assertTrue(update_services._drain_standalone())
+        self.heartbeat(updated_at=time.time() - 100)
+        self.assertEqual(self.apply(), 1)
+        state = self.load()
+        self.assertEqual(state["executed"]["C1"]["result"], "applied")
+        self.assertNotIn("standalone_restart", state)
+        self.assertEqual(json.loads(self.report.read_bytes())["result"], "restart_request_failed")
+        self.heartbeat(generation="d" * 32)
+        self.assertEqual(self.tool.recover(), 0)
+        self.assertEqual(update_recovery.recover_interrupted(), 0)
+        self.assertFalse(list(self.data.glob("standalone-restart.request*")))
+        self.assertEqual(self.load(), state)
+
+    def test_unrelated_report_is_not_replaced_on_success(self):
+        self.interrupt_apply()
+        self.tool.mcs_recovery_core._report("restart_request_failed", "another failure", restart_key="a" * 32)
+        report = self.report.read_bytes()
+        self.assertEqual(update_recovery.recover_interrupted(), 0)
+        self.assertEqual(self.report.read_bytes(), report)
+
+    def test_restart_waits_for_reservation_and_clears_matching_failure(self):
+        pending = self.interrupt_apply()
+        self.heartbeat(restart_reservation="active")
+        self.assertEqual(self.tool.recover(), 1)
+        self.assertEqual(json.loads(self.report.read_bytes())["result"], "restart_request_failed")
+        self.assertEqual(self.load(), pending)
+        self.assertFalse(self.automatic.exists())
+        self.heartbeat()
+        self.assertEqual(update_recovery.recover_interrupted(), 0)
+        self.assertEqual(json.loads(self.report.read_bytes())["result"], "restart_handoff_completed")
+        self.assert_resumed(pending)
+        self.assertTrue(self.automatic.exists())
+
+    def test_only_a_matching_completed_update_can_restart(self):
+        state = self.interrupt_apply()
+        entry = state["standalone_restart"]
+        for bad in ({"applied": []}, {"executed": {}}, {"restore_consent": {"report_id": "held"}},
+                    {"standalone_restart": {**entry, "at": time.time() + 7200}},
+                    {"standalone_restart": {**entry, "rollback_tag": "v1.5.2"}}):
+            self.save({**state, **bad})
+            self.assertEqual(self.tool.recover(), 1)
+            self.assertEqual(update_recovery.recover_interrupted(), 1)
+            self.assertFalse(list(self.data.glob("standalone-restart.request*")))
+
+    def test_marker_after_terminal_save_cannot_be_removed_by_the_handoff(self):
+        pending = self.interrupt_apply()
+        update_lifecycle_context._write_marker()
+        original = self.marker.read_bytes()
+        self.assertEqual(self.tool.recover(), 1)
+        self.assertEqual(update_recovery.recover_interrupted(), 1)
+        self.assertEqual(self.load(), pending)
+        self.assertFalse(self.automatic.exists())
+        self.assertEqual(self.marker.read_bytes(), original)
+
+    def test_recovery_marker_is_released_before_waiting_for_host_heartbeat(self):
+        update_lifecycle_context._write_marker()
+        self.heartbeat(update_in_progress=True, update_marker={"state": "present"})
+        with patch.object(self.tool.mcs_recovery_core, "_remove_marker", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            self.tool.recover()
+        self.assertTrue(self.marker.exists())
+        pending = self.load()
+        self.assertEqual(update_recovery.recover_interrupted(), 1)
+        self.assertFalse(self.marker.exists())
+        self.assertFalse(self.automatic.exists())
+        self.assertEqual(self.load(), pending)
+        self.heartbeat()
+        self.assertEqual(self.tool.recover(), 0)
+        self.assertTrue(self.automatic.exists())
+        self.assert_resumed(pending)
+        self.assertEqual(json.loads(self.report.read_bytes())["result"], "restart_handoff_completed")

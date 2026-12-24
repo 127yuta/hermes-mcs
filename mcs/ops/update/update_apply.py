@@ -73,6 +73,7 @@ from update_lifecycle_context import (
     _ensure_recovery_marker,
     _hold_after_interrupt,
     _legacy_entry,
+    _needs_recovery,
     _notify_or_defer,
     _pin_recovery_marker,
     _record_executed,
@@ -130,6 +131,8 @@ from update_runtime_migration import (
 )
 from update_services import (
     _quiesce_for_mode,
+    acknowledge_restart,
+    pending_restart,
     quiesce,
     restart_agents,
     restart_services,
@@ -264,7 +267,7 @@ def _apply_pre_lock_checks(tag, sha, command_id, base_sha, reinstall,
     if state.get("_corrupt"):
         print("更新履歴を読み取れないため停止しました。update_state.jsonを削除せず、管理者に確認してください")
         return 2
-    if state.get("applying") or state.get("stages"):
+    if _needs_recovery(state):
         return _recover_first()
     options_base = None
     try:
@@ -496,7 +499,7 @@ class _ApplyRun:
             return 2
         if self.state.get("_corrupt"):
             return 2
-        if self.state.get("applying") or self.state.get("stages"):
+        if _needs_recovery(self.state):
             os.close(self.upd_fd)
             self.upd_fd = None
             # the journal is ANOTHER run's: whatever recover raises must
@@ -812,8 +815,8 @@ class _ApplyRun:
         # a synchronous restart would deadlock when this updater is a
         # gateway descendant (S12)
         applied_entry = self.state.get("applied") or [{}]
-        restart_services(self.cfg, applied_entry[-1].get("plugin_changed"), notice_handoff=True)
-        return 0
+        requested = restart_services(self.cfg, applied_entry[-1].get("plugin_changed"), notice_handoff=True)
+        return acknowledge_restart(self.state, STATE_PATH, requested)
 
     # -- failure ------------------------------------------------------------
     def bail(self, reason: str) -> int:
@@ -1169,7 +1172,7 @@ def rollback(command_id: str | None = None, *, undo: dict | None = None, accept_
         return 2
     # an interrupted apply/rollback journal belongs to recovery — rolling
     # back the last APPLIED entry would overwrite it (same rule as apply)
-    if state.get("applying") or state.get("stages"):
+    if _needs_recovery(state):
         return _recover_first()
     upd_fd = acquire_update_lock()
     if upd_fd is None:
@@ -1186,7 +1189,7 @@ def rollback(command_id: str | None = None, *, undo: dict | None = None, accept_
             return 2
         if state.get("_corrupt"):
             return 2
-        if state.get("applying") or state.get("stages"):
+        if _needs_recovery(state):
             os.close(upd_fd)
             upd_fd = None
             return _recover_first()
@@ -1358,7 +1361,7 @@ def rollback(command_id: str | None = None, *, undo: dict | None = None, accept_
             state = journal_store.load_state(STATE_PATH)
             journal_store.record_reverted(state, applied, time.time())
             state["applying"] = None
-            state["stages"] = []
+            pending_restart(state, prev, entry.get("tag") or "?")
             state.pop("restore_consent", None)
             if command_id:
                 _record_executed(state, command_id, "rolled_back")
@@ -1369,8 +1372,8 @@ def rollback(command_id: str | None = None, *, undo: dict | None = None, accept_
                             f"{entry.get('tag')} → {prev[:12]}" + (f"\n{records}" if records else "")
                             + board_down,
                             notice_code="rolled_back")
-            restart_services(mcs_util.load_config(), entry.get("plugin_changed"), notice_handoff=True)
-            return 0
+            requested = restart_services(mcs_util.load_config(), entry.get("plugin_changed"), notice_handoff=True)
+            return acknowledge_restart(state, STATE_PATH, requested)
         except Exception as e:
             if consent_hold:
                 _report("restore_consent_blocked", str(e))
