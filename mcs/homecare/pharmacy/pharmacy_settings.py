@@ -9,12 +9,12 @@ SETTINGS = {
     "pharmacy.audit.allow_same_person_exception": {
         "label": "同一者監査の例外運用を許す", "type": "bool", "default": False, "clinical": True,
         "security_sensitive": True, "resident_required": True, "admin_only": True,
-        "implemented": False,
+        "implemented": True,
     },
     "pharmacy.audit.exception_reason_required": {
         "label": "同一者例外で理由を必須にする", "type": "bool", "default": True, "clinical": True,
         "security_sensitive": True, "resident_required": True, "admin_only": True,
-        "implemented": False,
+        "implemented": True,
     },
     "pharmacy.plan.require_before_first_visit": {
         "label": "初回訪問の確定に計画・指示・同意を必須にする", "type": "bool", "default": True, "clinical": True,

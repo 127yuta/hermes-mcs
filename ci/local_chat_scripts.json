@@ -5233,6 +5233,23 @@
    }
   },
   {
+   "name": "pharmacy_dispensing.js",
+   "provides": [
+    "showDispensingBoard"
+   ],
+   "needs": {
+    "ui_kit.js": ["el", "fmt"],
+    "app.js": ["api", "shell"],
+    "record_forms.js": ["staffLabel"],
+    "meetings.js": ["scheduledPatientPicker"],
+    "homecare.js": ["HC_ERRORS", "hc", "hcMain", "hcScreen", "hcScreens", "pickList", "recordActions", "scopeAllowsPatient", "showPrintPreview"],
+    "pharmacy_history.js": ["rxIdentity", "rxLineLabel", "rxReadView"]
+   },
+   "needs_at_load": {
+    "homecare.js": ["HC_ERRORS", "hcScreens"]
+   }
+  },
+  {
    "name": "search_all.js",
    "provides": [
     "CARE_SEARCH_GROUPS",

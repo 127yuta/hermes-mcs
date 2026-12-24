@@ -51,6 +51,7 @@ PATIENT_ROUTES = {route for route, subject in ROUTES.items() if subject == "pati
 # A route that names its patient through a record: (the parameter, the kind of record in ``_seed``).
 BY_RECORD = {
     "pharmacy/residual.history": ("item_key", "residual"),
+    "pharmacy/dispensing.order": ("id", "order"),
     "external-visit-occurrences": ("id", "external"), "visit-move-preview": ("id", "visit"),
     "visit-move-slots": ("id", "visit"),
     "history/visit": ("id", "visit"), "absence-visits": ("absence", "absence"),
@@ -92,6 +93,9 @@ def _seed(db, actor, patient_id, facility_id, text):
     homecare_carryovers.add(db, visit, {"body": text}, actor=actor)
     rx = historical(db, {"patient_id": patient_id, "issued_on": TODAY, "institution": text, "prescriber": text,
                          "lines": [{"drug_name": text, "days": 7}]}, actor=actor)["prescription_id"]
+    # Linking a receipt below raises the prescription's version, so the order is opened first.
+    order = pharmacy_api.write(db, "dispensing.create", {"prescription": rx, "expected_version": 1},
+                               actor=actor, registry=REGISTRY)["record"]["order_id"]
     residual = pharmacy_api.write(db, "residual.save", {"values": {
         "patient_id": patient_id, "visit_id": visit, "drug_name": text, "quantity": 1, "unit": "錠"}},
         actor=actor)["record"]["item_key"]
@@ -138,7 +142,7 @@ def _seed(db, actor, patient_id, facility_id, text):
     episodes.create_episode(db, {"visit_id": visit}, actor=actor)
     letter = _seed_letter(db, actor, patient_id, organization, text)
     return {"patient": patient_id, "residual": residual, "visit": visit, "rx": rx, "absence": absence, "external": outside_visit,
-            "record": record, "report": report, "plan": plan, "case": case, "letter": letter}
+            "record": record, "report": report, "plan": plan, "case": case, "letter": letter, "order": order}
 
 
 @pytest.fixture

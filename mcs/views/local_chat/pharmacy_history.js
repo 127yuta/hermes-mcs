@@ -517,6 +517,8 @@ function rxEntry(rx, reload, initial = "read") {
       const view = rxReadView(rx);
       view.append(rxInquiryLinks(rx), rxPaperList("この処方の受取", "receipts.of-prescription", rx.patient_id,
         () => true, receiptEntry, null, {prescription: rx.prescription_id}));
+      if (readable && !rx.voided_at) view.append(el("button", "調剤を始める", "button", {type: "button",
+        onclick: () => setScreen("pharmacy.dispensing", {patient: rx.patient_id, prescription: rx.prescription_id})}));
       if (readable && !rx.voided_at && !rx.period_confirmed_at) view.append(rxConfirmation(rx.patient_id, rx, reload, view, null, openLatest));
       return view;
     }]]]);
@@ -584,7 +586,7 @@ function rxSourceManagement(readPart = api) {
 
 function rxHistory(patientId, current, refreshBrief, readPart = api) {
   // A save that leaves another source of 前回Do keeps its form open with 「続けて …をDo」 and only redraws the list.
-  let redraw = null;
+  let redraw = null, registered = null;
   let generation = 0;
   const fetchPage = async (offset, id) => {
     const data = await readPart("hc/pharmacy/prescriptions",
@@ -602,9 +604,19 @@ function rxHistory(patientId, current, refreshBrief, readPart = api) {
       const data = await fetchPage(0);
       if (turn !== generation || !current() || preserveEditors(box, reload, "処方")) return;
       const list = el("div", null, "rx-history");
+      if (registered) {
+        const prescription = registered;
+        list.append(el("button", "登録した処方を調剤ボードで開く", "button", {type: "button",
+          onclick: () => setScreen("pharmacy.dispensing", {patient: patientId, prescription})}));
+        registered = null;
+      }
+      const afterEntry = saved => {
+        if (saved?.patient_id === patientId && saved.copied_from) registered = saved.prescription_id;
+        return reload();
+      };
       list.append(el("p", RX_MOBILE_NOTE, "rx-mobile-note hc-quiet"));
       if (!data.items.length) list.append(el("p", "処方の記録はまだありません。", "hc-quiet"));
-      const more = historyPages(list, data, rx => rxEntry(rx, reload), fetchPage, "以前の処方を表示",
+      const more = historyPages(list, data, rx => rxEntry(rx, afterEntry), fetchPage, "以前の処方を表示",
         current, reload, "prescription_id");
       box.replaceChildren(list, more, rxSourceManagement(readPart), rxAdoptedEntry(), rxUsagePresetsEntry());
     } catch (error) {
@@ -613,6 +625,7 @@ function rxHistory(patientId, current, refreshBrief, readPart = api) {
       box.replaceChildren(readProblem("処方の記録を読み込めませんでした。", error, reload));
     }
   }, {label: "＋ 処方を受け付ける", cls: "rx-create-entry", form: added => rxForm(patientId, null, async (saved, {remaining} = {}) => {
+    if (saved?.patient_id === patientId) registered = saved.prescription_id;
     if (remaining?.length && redraw) await redraw(); else await added();
   })});
 }

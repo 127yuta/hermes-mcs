@@ -60,6 +60,8 @@ TABLES = {
     "pharmacy_cooperation_pending_messages": Table(PROJECTION, allow=("naming.index",), note=_ABBREVIATED_INDEXES),
     "pharmacy_visit_episodes": Table(MUTABLE_ROOT, audit="audited as pharmacy.episode.*"),
     "pharmacy_episode_events": Table(APPEND_ONLY),
+    "pharmacy_dispensing_orders": Table(MUTABLE_ROOT, audit="audited as pharmacy.dispensing.*"),
+    "pharmacy_dispensing_events": Table(APPEND_ONLY),
     "pharmacy_work_items": Table(MUTABLE_ROOT, audit="audited as pharmacy.work_item.*"),
 }
 
@@ -82,6 +84,8 @@ BACKUP_TABLES = {
     "pharmacy_residual_items": 34,
     "pharmacy_residual_checks": 34,
     "pharmacy_visit_record_choices": 35,
+    "pharmacy_dispensing_orders": 36,
+    "pharmacy_dispensing_events": 36,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the
