@@ -91,6 +91,10 @@ CHANGED_SYMPTOMS = [
 
 # Neighbours of those forms: both generations read them the same way.
 KEPT_SYMPTOMS = [
+    ("present before a proposed treatment", "咳があるので薬の追加を検討しています。", "咳", None, {}, STANDS),
+    ("short quote before a plan", "咳が出ているので薬の追加を検討しています。", "咳", "咳が出ている", {}, STANDS),
+    ("denied before a proposed stop", "咳がないので薬の中止を検討しています。", "咳", None,
+     {"negated": True}, {**STANDS, "negated": True}),
     ("occurring again today", "本日も食事中にむせることがあります。", "むせ", None, {}, STANDS),
     ("occurring with a follow-up", "本日も食事中にむせることがありますが、食事量は変わりません。",
      "むせ", None, {}, STANDS),
@@ -163,6 +167,8 @@ CHANGED_MEDS = [
      {"subject": "patient", "negated": False, "action": "none", "unverified": True}),
     ("weighed, not given", "合成薬Aの開始を検討しています。", "合成薬A", None, {},
      {"subject": "patient", "negated": False, "action": "none", "unverified": True}),
+    ("today's plan is not use", "合成薬Aの導入を本日検討しています。", "合成薬A", None, {},
+     {"subject": "patient", "negated": False, "action": "none", "unverified": True}),
     ("wanted", "合成薬Aを希望されています。", "合成薬A", None, {}, {**IN_USE, "unverified": True}),
     ("refused", "合成薬Aは内服拒否が続いています。", "合成薬A", None, {}, {**IN_USE, "unverified": True}),
     ("an allergy", "合成薬Aはアレルギーがあります。", "合成薬A", None, {}, {**IN_USE, "unverified": True}),
@@ -175,6 +181,12 @@ CHANGED_MEDS = [
 ]
 
 KEPT_MEDS = [
+    ("current use before another proposal", "合成薬Aを内服しているので合成薬Bの追加を検討しています。",
+     "合成薬A", None, {}, IN_USE),
+    ("a schedule before another proposal", "合成薬Aは今も毎朝内服しているので合成薬Bを検討しています。",
+     "合成薬A", None, {}, IN_USE),
+    ("still taken after a proposed stop", "合成薬Aの中止を検討していましたが現在は朝夕に飲んでいます。",
+     "合成薬A", None, {}, IN_USE),
     *[("recipient or ongoing use: " + text, text, "合成薬A", None, {}, IN_USE) for text in (
         "看護師Aが本人に合成薬Aを投与しました。", "看護師が本人に合成薬Aを投与しました。",
         "妻が本人に合成薬Aを投与しました。", "合成薬Aを朝食後に内服しています。吸入は使用していません。",
@@ -288,6 +300,55 @@ def test_what_is_left_of_a_claim(field, body, term, quote, claimed, left):
         again = extract_validation.validate(copy.deepcopy(_content(validated)), body)
         assert _content(again) == _content(validated)
         assert not any(again.get(counter) for counter in DROP_COUNTERS)
+
+
+@pytest.mark.parametrize(("report", "verified"), [
+    ("咳があるので薬の追加を検討しています。", True),
+    ("咳がみられるため訪問の方向で調整しています。", True),
+    ("咳が続いており受診を検討中です。", True),
+    ("咳は昨日から続いているため受診を検討中です。", True),
+    ("咳が続いていて訪問を検討しています。", True),
+    ("咳は現在も出ているため受診を検討中です。", True),
+    ("咳があり訪問を検討中です。", True),
+    ("咳がありますので明日の訪問を予定しています。", True),
+    ("昨日は咳があるので薬の追加を検討していました。", False),
+    ("母に咳があるので薬の追加を検討しています。", False),
+    ("咳があれば薬の追加を検討しています。", False),
+    ("咳が続いているのであれば受診を検討します。", False),
+    ("咳の有無を確認する方向で調整中です。", False),
+    ("咳があるかを確認する予定です。", False),
+    ("咳があるのではないかと確認を検討しています。", False),
+    ("咳があることを確認するため往診を検討しています。", False),
+    ("咳を予防するため薬の追加を検討しています。", False),
+])
+def test_plan_does_not_change_the_finding_that_prompted_it(report, verified):
+    import extract_quality
+
+    drops = {}
+    raw = dict(STANDS, text="咳", evidence=report)
+    result = extract_validation.validate({"symptoms": [raw]}, report, drops)
+    finding, = result["symptoms"]
+    assert (not finding.get("unverified")) is verified
+    if verified:
+        assert finding["status"] == "ongoing" and finding["evidence"] == report
+        assert not any(result.get(counter) for counter in DROP_COUNTERS)
+        assert not extract_quality.repair_drops(drops)
+
+
+def test_current_symptom_and_proposed_drug_stand_together_without_a_repair():
+    import extract_quality
+
+    body = "咳があるので合成薬Aの追加を検討しています。"
+    raw = {"symptoms": [dict(STANDS, text="咳", evidence=body)],
+           "meds": [dict(IN_USE, name="合成薬A", status="planned", action="start", evidence=body)]}
+    drops = {}
+    result = extract_validation.validate(raw, body, drops)
+    for field, expected in (("symptoms", "ongoing"), ("meds", "planned")):
+        item, = result[field]
+        assert item["status"] == expected and not item.get("unverified")
+        assert item["evidence"] == body
+    assert not any(result.get(counter) for counter in DROP_COUNTERS)
+    assert not extract_quality.repair_drops(drops)
 
 
 @pytest.mark.parametrize(("prefix", "condition", "verified"), [

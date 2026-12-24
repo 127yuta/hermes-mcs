@@ -42,10 +42,23 @@ CHANGED = [
      {"medication": True}, PATIENT_NOW, ("patient", "past")),
     ("weighed, not given", "合成薬Aの導入を検討しています。", "合成薬A", {"medication": True},
      PATIENT_NOW, ("patient", "planned")),
+    ("symptom before a planned visit", "咳がありますので受診を予定しています。", "咳", {},
+     ("patient", "planned"), PATIENT_NOW),
+    ("the plan concerns the drug", "咳があるので合成薬Aの追加を検討しています。", "合成薬A",
+     {"medication": True}, PATIENT_NOW, ("patient", "planned")),
+    ("the consideration is current", "合成薬Aの開始を現在検討中です。", "合成薬A",
+     {"medication": True}, PATIENT_NOW, ("patient", "planned")),
+    ("the current treatment belongs to someone else", "合成薬Aの開始を検討中ですが現在は妻が内服中です。",
+     "合成薬A", {"medication": True}, PATIENT_NOW, ("patient", "planned")),
+    ("another drug is still taken", "合成薬Aの開始を検討中ですが現在は合成薬Bを内服中です。",
+     "合成薬A", {"medication": True}, PATIENT_NOW, ("patient", "planned")),
 ]
 
 # Neighbours of the forms above that both generations read as the patient's present fact.
 KEPT = [
+    ("the symptom prompting a plan", "咳があるので合成薬Aの追加を検討しています。", "咳", {}),
+    ("reported use despite a proposed stop", "合成薬Aの中止を検討中ですが現在も内服中です。", "合成薬A",
+     {"medication": True}),
     ("since before discharge", "退院前から食欲不振があります。", "食欲不振", {}),
     ("since years ago", "3年前から腰痛があります。", "腰痛", {}),
     ("a recurrent finding today", "本日も食事中にむせることがあります。", "むせ", {}),

@@ -219,7 +219,18 @@ _AXIS13_LABEL_DENIED = re.compile(r"(?:なし|無し|(?:は|が|も)(?:な[い�
 _AXIS13_SOURCE = re.compile(
     rf"(?P<person>{FAMILY_PERSON}|{STAFF_PERSON})(?:さん|様|さま)?(?:から|より|いわく|曰く|によると|によれば|の話では|の話だと)")
 _AXIS13_SELF = re.compile(r"(?:ご自身|自分|自身)(?:の|が|は|も)")
-_AXIS13_PLANNED = re.compile(r"検討(?:中|し|を)|方向で(?:調整|検討|進め|考え)|調整中|導入(?:を|する)?(?:予定|方向)|追加(?:を|する)?(?:予定|方向)")
+_PLANNED = re.compile(r"予定|計画|検討中|見込み")
+_AXIS13_PLANNED = re.compile(
+    rf"{_PLANNED.pattern}|検討(?:し|を)|方向で(?:調整|検討|進め|考え)|調整中|(?:導入|追加)(?:を|する)?(?:予定|方向)")
+_AXIS13_REASON = re.compile(
+    # あるから closes a report, while 昨日から belongs to its duration.
+    r"ので(?!は|す|し)|の?(?:ため|為)(?!か)|(?<=[るすい])から(?!か)|けれど(?:も)?|けど|(?<=[るす])が"
+    r"|(?<=おり)|(?<=あり)(?=[一-龥ァ-ヶ])(?!得)|(?<=て)いて(?=[一-龥ァ-ヶ])")
+_AXIS13_RESUMED_REPORT = re.compile(
+    r"(?:です|でした|だった|だ|てい(?:ます|ました|る|た))(?:が|けれど(?:も)?|けど)[ \t　]*(?=現在|本日|今日|今朝)")
+_AXIS13_REPORTED_FINDING = re.compile(
+    rf"(?:は|が|も|を)?(?:{CURRENT_MARK.pattern})?(?:は|も)?"
+    r"(?:出て(?:いる|います)|認め(?:る|ます|られる|られます)|ない|ありません|認めません)")
 _CLAUSE_PUNCTUATION = re.compile(r"[。！？!?;；\n、，,]")
 _AXIS13_BARE_DENIAL = re.compile(r"\s*(?:は|も)?\s*(?:なし|無し|不要)")
 _AXIS13_USE_DENIED = re.compile(
@@ -791,6 +802,22 @@ def target_continuing(body, end, limit):
     return bool(match and match["cont"])
 
 
+def _reported_apart_from_plan(body, end, plan, limit, medication):
+    """A complete report can give the reason for a separate plan (咳があるので薬を検討)."""
+    # A plan to stop is not a completed stop if the same drug is still being taken.
+    if medication and (turn := _AXIS13_RESUMED_REPORT.match(body, plan.end(), limit)):
+        if _reported_medication_use(body[turn.end():limit]):
+            return True
+    link = _AXIS13_REASON.search(body, end, plan.start())
+    if link is None:
+        return False
+    predicate = body[end:link.start()]
+    if medication:
+        return _reported_medication_use(predicate)
+    phrase = "".join(predicate.split())
+    return bool(_TARGET_PREDICATE.fullmatch(phrase) or _AXIS13_REPORTED_FINDING.fullmatch(phrase))
+
+
 def source_current(body, start, end, limit):
     """Whether the target's own predicate states it as current; an unknown form is not current."""
     if _LEADING_CURRENT.search(body[assertion_start(body, start):start]):
@@ -841,9 +868,14 @@ def source_axes(body, start, end, *, default="patient", axis_version=11, medicat
     if times:
         period = max(times)[1]
     stop = _SCOPE_BREAK.search(body, end)
-    tail = body[start:stop.start() if stop else len(body)]
-    if ((re.search(r"予定|計画|検討中|見込み", tail) or axis_version >= 13 and _AXIS13_PLANNED.search(tail))
-            and not CURRENT_MARK.search(tail)):
+    limit = stop.start() if stop else len(body)
+    if axis_version < 13:
+        tail = body[start:limit]
+        if _PLANNED.search(tail) and not CURRENT_MARK.search(tail):
+            period = "planned"
+    elif ((plan := _AXIS13_PLANNED.search(body, start, limit))
+          and not _reported_apart_from_plan(body, own[1], plan, limit, medication)):
+        # 「現在検討中」 dates the deliberation, not the proposed treatment.
         period = "planned"
     return subject, period
 
@@ -922,7 +954,7 @@ def _reported_medication_use(tail):
 
     # A list of dosing times belongs to this predicate, not to a new medicine.
     return re.fullmatch(
-        rf"(?:の残薬を|を|は|も|の)?(?:(?:本日|今日|現在|今朝)(?:も|は)?)?{_USE_SCHEDULE}"
+        rf"(?:の残薬を|を|は|も|の)?(?:(?:本日|今日|現在|今朝|今)(?:も|は)?)?{_USE_SCHEDULE}"
         rf"(?:{RX_DOSE_ONE}(?:ずつ|を)?{_USE_SCHEDULE})?{_USE_REPORT}",
         "".join(tail.split())) is not None
 
