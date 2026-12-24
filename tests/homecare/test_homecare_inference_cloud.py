@@ -287,3 +287,45 @@ def test_cloud_check_works_without_cooperation_profiles_table(world):
     db.execute("CREATE TEMP TABLE visit_memos(memo_id,patient_id,body)")
     db.execute("INSERT INTO visit_memos VALUES(1,?,?)", (patient, "残薬なし。服用良好。"))
     assert sources.memo(db, patient, 1) == {"memo": "残薬なし。服用良好。"}
+
+
+def test_send_maps_cloud_busy_to_busy(world, monkeypatch):
+    db, source, *_ = world
+    selection = dict(provider="synthetic", model="合成", effort=None, profile=None, max_tokens=8192)
+
+    class BusyUnit:
+        def __init__(self, *args, **kwargs):
+            self.selection = selection
+
+        def __call__(self, *args, **kwargs):
+            raise cloud.cloud_inference.CloudBusy("cloud_capacity")
+
+    monkeypatch.setattr(cloud.cloud_inference, "CloudInferenceUnit", BusyUnit)
+    prompt = memo.PURPOSE.prompt_text(cloud.verified(db, memo.PURPOSE, source))
+    assert cloud._send(SimpleNamespace(), None, {}, memo.CODE, memo.PURPOSE, source,
+                       ("cloud", selection), prompt, 100, lambda: True) == {"state": "busy"}
+
+
+def test_invoke_current_returns_false_instead_of_raising_after_source_change(world, tmp_path, monkeypatch):
+    db, source, _data, actor, visit = world
+    target = ("cloud", {"provider": "synthetic", "model": "合成"})
+    monkeypatch.setattr(cloud, "load_config_checked", lambda **kw: {})
+    monkeypatch.setattr(contract, "uses_cloud", lambda *a: True)
+    monkeypatch.setattr(contract, "readiness", lambda *a, **kw: "ready")
+    observed = []
+
+    def capture_send(ledger, transport, cfg, code, purpose, src, tgt, prompt, deadline, current):
+        assert current() is True
+        homecare_memos.add(db, visit["visit_id"], "訂正後のメモ。", actor=actor, expected_memo_id=source["target"])
+        observed.append(current())
+        return {"state": "answered", "answer": {"items": []}}
+
+    monkeypatch.setattr(cloud, "_send", capture_send)
+    with sqlite3.connect(":memory:") as original:
+        original.row_factory = sqlite3.Row
+        original.execute("CREATE TABLE patients(project_id, patient_name, project_type, is_archived)")
+        original.execute("INSERT INTO patients VALUES (11,'合成','medical',0)")
+        monkeypatch.setattr(cloud, "with_accounting",
+                            lambda cfg, root, room, deadline, work: work(SimpleNamespace(db=original), transport=None))
+        cloud.invoke(db, kit.REGISTRY, {}, tmp_path, memo.CODE, source, target, 1e12)
+    assert observed == [False]
