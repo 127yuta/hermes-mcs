@@ -121,6 +121,11 @@ def _default_text(v):
     return "　".join(filter(None, parts)) or "指定なし"
 
 
+def _has_prep(course):
+    return bool(course.get("prep_groups") or course.get("mixes")
+                or any(line.get("pack_exclusion") or line.get("pack_exclusion_note") for line in course["lines"]))
+
+
 def _instructions(previous, rx, comparison):
     marks = comparison["marks"]
     # Group and mix descriptions follow the line differences, one per mark, without the timeline's display cap.
@@ -162,12 +167,19 @@ def changes(db, patient_id, limit=20, *, start=None, end=None):
     courses = prescriptions.courses_by_id(db, {key for pair in pairs for key in pair})
     unreadable = {key for key, rx in courses.items()
                   if not rx["lines"] or not all(map(copying.comparable, rx["lines"]))}
+    generics = None
+    resolved = False
     count = 0
     for key, prior in reversed(pairs):
         if key in unreadable or prior in unreadable:
             continue
         rx, previous = courses[key], courses[prior]
-        texts = _instructions(previous, rx, copying.course_details(previous, rx))
+        if not (_has_prep(previous) or _has_prep(rx)):
+            continue
+        if not resolved:
+            generics = copying.generic_resolver()
+            resolved = True
+        texts = _instructions(previous, rx, copying.course_details(previous, rx, generics=generics))
         if not texts:
             continue
         items.append({"kind": "prescription", "date": rx["issued_on"], "prescription_id": key,

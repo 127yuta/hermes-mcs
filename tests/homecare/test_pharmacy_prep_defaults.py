@@ -130,3 +130,29 @@ def test_only_pairs_touching_an_unreadable_prescription_are_skipped(ledger, colu
     assert prep.changes(db, pid, start="2020-01-04", end="2020-01-04") == {
         "items": [], "more": False, "unreadable": 1}
     assert prep.changes(db, pid, start="2020-01-05")["unreadable"] == 0
+
+
+def test_preparation_history_skips_pairs_without_prep_and_resolves_generics_once(ledger, monkeypatch):
+    db, actor, pid = ledger
+    for day, groups, exclusion in (
+        (1, [], ""), (2, [], ""), (3, [], ""),
+        (4, [{"group_no": 1, "kind": "crush", "positions": [1]}], ""),
+        (5, [{"group_no": 1, "kind": "crush", "positions": [1]}], ""),
+        (6, [], ""), (7, [], "moisture"),
+    ):
+        row = line(days=7, pack_exclusion=exclusion) if exclusion else line(days=7)
+        rx.create(db, {"patient_id": pid, "issued_on": f"2020-01-0{day}", "institution": "合成甲",
+                       "lines": [row], "prep_groups": groups, "mixes": []}, actor=actor)
+    resolved, compared = [], []
+    real_details = pharmacy_api.copying.course_details
+    monkeypatch.setattr(pharmacy_api.copying, "generic_resolver", lambda: resolved.append(1) or None)
+    monkeypatch.setattr(pharmacy_api.copying, "course_details",
+                        lambda *args, **kwargs: compared.append(1) or real_details(*args, **kwargs))
+    result = prep.changes(db, pid)
+    assert [item["date"] for item in result["items"]] == ["2020-01-07", "2020-01-06", "2020-01-04"]
+    assert len(resolved) == 1 and len(compared) == 4
+    resolved.clear()
+    compared.clear()
+    assert prep.changes(db, pid, start="2020-01-01", end="2020-01-03") == {
+        "items": [], "unreadable": 0, "more": False}
+    assert resolved == [] and compared == []
