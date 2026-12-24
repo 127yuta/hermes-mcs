@@ -650,3 +650,38 @@ def test_a_drafters_own_header_is_added_and_frozen_and_absent_without_the_drafte
     assert document["header"]["drafter"] == {"kana": "ゴウセイ", "visit_id": visit["visit_id"]}
     db.execute("UPDATE patients SET kana='ゴウセイ ベツ' WHERE patient_id=?", (visit["patient_id"],))
     assert get(db, document_id)["header"] == document["header"]
+
+
+# ---- 変わった根拠の行 ----
+
+def test_changed_names_only_the_evidence_rows_that_moved(world, monkeypatch):
+    db, actor, visit, document_id = world
+    other = visits.create(db, REGISTRY, {"patient_id": visit["patient_id"], "staff_id": actor, "kind": "nursing.visit",
+                                         "visit_date": "2026-06-01", "start_time": "10:00"}, actor=actor)
+
+    def both(db, reading):
+        reading.pin(CORE_VISIT, other["visit_id"])
+        return collect(db, reading)
+
+    monkeypatch.setitem(REGISTRY.document_drafters, "nursing.note", pipeline.Drafter(
+        sources=DRAFTER.sources, collect=both, compose=DRAFTER.compose))
+    assert get(db, document_id)["changed"] == []  # 生成していない文書
+    draft = ready(db, actor, document_id)
+    assert draft["changed"] == []
+    correct_visit(db, actor, other)
+    assert get(db, document_id)["changed"] == [["core.visit", other["visit_id"]]]
+    document = confirm(db, actor, ready(db, actor, document_id))
+    assert document["changed"] == []
+    correct_visit(db, actor, visits.visit(db, visit["visit_id"]))
+    assert get(db, document_id)["changed"] == [["core.visit", visit["visit_id"]]]
+    assert documents.version(db, REGISTRY, document_id)["changed"] == [["core.visit", visit["visit_id"]]]
+
+
+def test_changed_is_unknown_without_the_drafter_or_a_usable_binding(world):
+    db, actor, _visit, document_id = world
+    ready(db, actor, document_id)
+    shown = documents.get(db, DISABLED, document_id)
+    assert (shown["changed"], shown["problems"]) == (None, ["drafter_unavailable"])
+    db.execute("UPDATE documents SET binding_json='{}' WHERE document_id=?", (document_id,))
+    shown = get(db, document_id)
+    assert (shown["changed"], shown["problems"]) == (None, ["invalid_binding"])

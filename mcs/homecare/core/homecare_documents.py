@@ -313,6 +313,32 @@ def binding_problems(db, registry, row, *, actor=None, allowed=None, today=None)
     return [code for code in problems if actor is not None or code != "unknown_actor"]
 
 
+def changed_evidence(db, registry, row, *, allowed=None):
+    """今の台帳と違う根拠の行 [[符号, 行ID], ...]（その順に並べる）。束縛を持たない文書では空。
+
+    作り手が無い（モジュールが無効）ときと、束縛が使えないときは確かめられないので None。読めなくなった根拠
+    （部屋の結びつきや範囲が変わった投稿）と、作り手が読めない符号の根拠は、変わったものに入れる。"""
+    if row["binding_json"] is None:
+        return []
+    drafter = registry.document_drafters.get(row["kind"])
+    if drafter is None:
+        return None
+    try:
+        session, _evidence = load_binding(row["binding_json"])
+    except ContextError:
+        return None
+    known = {source.code: source for source in drafter.sources}
+    changed = []
+    for pin in session.pins:
+        try:
+            state = context.revalidate_pin(db, known[pin.source], pin, allowed=allowed)
+        except (KeyError, ContextError):
+            state = context.PIN_CORRECTED
+        if state != context.PIN_UNCHANGED:
+            changed.append([pin.source, pin.row_id])
+    return sorted(changed)
+
+
 def _summary(row, generated):
     """文書の要約。generated は、見せる値（下書きか、確定した文書では最新の確定版）が生成の束縛を持つかどうか。"""
     recipient = request_of(row).recipient
@@ -386,7 +412,8 @@ def version(db, registry, document_id, confirmed_version=None, *, allowed=None, 
     return {**_summary(shown, shown["binding_json"] is not None), **_confirmation(found),
             "current": found["confirmed_version"] == held["confirmed_version"],
             "items": list(allowed_items(schema, request_of(shown).recipient)), "values": json.loads(found["values_json"]),
-            "header": json.loads(found["header_json"]), "evidence": _evidence(shown, problems), "problems": problems}
+            "header": json.loads(found["header_json"]), "evidence": _evidence(shown, problems), "problems": problems,
+            "changed": changed_evidence(db, registry, shown, allowed=allowed)}
 
 
 def versions(db, document_id, *, allowed=None):
@@ -419,7 +446,8 @@ def get(db, registry, document_id, *, allowed=None, today=None):
     items = allowed_items(schema, request_of(shown).recipient)
     return {**_summary(shown, shown["binding_json"] is not None), "items": list(items), "values": values,
             "missing": missing_items(held, schema, items, values), "evidence": _evidence(shown, problems),
-            "problems": problems, "header": shown_header, "digest": digest,
+            "problems": problems, "changed": changed_evidence(db, registry, shown, allowed=allowed),
+            "header": shown_header, "digest": digest,
             "confirmed": None if latest is None else _confirmation(latest),
             "correction_reason": held["correction_reason"]}
 
