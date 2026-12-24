@@ -137,7 +137,7 @@
 | `visit` | 訪問の `visit_id`・`version`・`visit_date`・`status`・`kind` |
 | `coverage` | 訪問日の保険の別（`coverage_id`・`kind`・`care_level`）。未登録なら `null` |
 | `selection_reason` | 初期の選択の理由の符号（下の表） |
-| `recipients` | 今日の時点で結びついている主治医・ケアマネジャーごとに、`relation`・`organization_id`・`organization`・`contact_id`・`contact`・`selected`（初期の選択）・`document`（既にある文書。無ければ `null`）・`old_reports`（同じ記録・同じ宛先の種類の旧い様式の報告の `report_id`・`recipient_kind`・`status`） |
+| `recipients` | 今日の時点で結びついている主治医・ケアマネジャーごとに、`relation`・`organization_id`・`organization`・`contact_id`・`contact`・`selected`（初期の選択）・`document`（今の担当者あての文書か、宛先を替えて使う前の担当あての下書き。無ければ `null`）・`former`（前の担当あての確定済み・訂正中の文書の `document_id`・`status`・`contact`（担当者名）。あれば初期には選ばない）・`old_reports`（同じ記録・同じ宛先の種類の旧い様式の報告の `report_id`・`recipient_kind`・`status`） |
 | `unsupported` | この版で作れない宛先。主治医と別の医師（緊急の訪問を求めた医師など）・歯科医師と、結びついているほかの関係の事業所。符号はどれも `recipient_not_supported` |
 | `prescriptions` | 載る処方の選び方の結果（`state`・`previous_visit_on`）と、処方ごとの `prescription_id`・`issued_on`・`institution`・`department`・`prescription_kind`。薬剤師が外す処方を選ぶ候補になる |
 | `blockers` | 作成を止める理由の符号（`not_confirmed`・`invalid_visit_kind`・`visit_not_done`・`pharmacist_required`・`office_profile_missing`） |
@@ -159,9 +159,11 @@
 
 1. 1つの transaction で、範囲、記録と訪問の版（どちらも整数で渡す。違えば `version_conflict`）、記録の確定（`not_confirmed`）、訪問が対象であること（下の「作れる条件」の符号）、事業所の名前（`office_profile_missing`）を確かめる。記録の確かめ方は旧い様式の作成と同じ関数（`pharmacy_records_reports.confirmed_record`）を使う。
 2. 同じ記録・同じ宛先の種類の旧い様式の報告があるときは、その番号の組を `seen_old_reports` で渡さない限り1件も開かず、`old_reports` に返す。
-3. 宛先ごとに、同じ訪問・事業所・関係の取り下げていない文書を探し、あればそれを使う。担当者は比べないので、担当者だけが変わっても2件目はできない。無ければ下書きを開く。提供先が今の結びつきでないなど1件でも開けなければ、1件も開かない。
+3. 既にある文書の宛先も含めて、全部の宛先を今の結びつき（担当者を含む）で確かめる。1件でも合わなければ1件も開かない。
+4. 宛先ごとに、同じ訪問・事業所・関係の取り下げていない文書を担当者で分けて探す。今の担当者あての文書があればそれを使う。無くて、前の担当あてのまだ確定していない下書きがあれば、その宛先を今の担当者に替えて使う（`homecare_document_lifecycle.retarget_draft_tx`。版を1つ進めて監査に残す。人が書いた項目は残り、根拠は作り直す）。前の担当あてが確定済み・訂正中なら触れず、今の担当者あてに新しい下書きを開く。どれも無ければ下書きを開く。
    `key_message`（文字列。違えば `invalid_fields`）は、ここで新しく開いた下書きにだけ、同じ transaction の中で人の保存（`save_draft_tx`）として入れる。1回書けば、選んだ宛先の新しい下書きすべてに入る。前後の空白だけなら入れない。文を渡せるのは薬剤師の資格を持つ職員だけで、ほかの職員なら `not_qualified` で1件も開かない。文が空なら誰でも作れる。既にある下書き・訂正中・確定済みの文書の文は上書きしない。
-4. transaction を閉じた後、宛先ごとに生成する。生成するのは、状態が下書きで、まだ生成していないか `problems` があるものだけ。確定済み・訂正中の文書には触れない。
+5. transaction を閉じた後、宛先ごとに生成する。生成するのは、状態が下書きで、まだ生成していないか `problems` があるものだけ。確定済み・訂正中の文書には触れない。生成の前に記録と訪問の版が渡された版のままかを確かめ、違えば（生成の途中の訂正）その宛先と残りを `version_conflict` の `failed` にする。
+6. 最後に、作った文書を読み直す。下書きに `problems` が残るもの（途中の訂正・載せない処方の選び直し）は、作れたとは返さず、`problems` の先頭の符号で `failed` にする。
 
 返り値は `{"record_id", "old_reports", "results"}`。`results` は宛先ごとに `relation`・`organization_id`・`document_id`・`status` と、`state` を持つ。
 
@@ -176,7 +178,7 @@
 
 ### 担当の交代
 
-提供先は、確定と訂正の開始のときに今の結びつきを確かめる。主治医やケアマネジャーが交代した後は、前の担当あての報告は読めるが、訂正を始められない（`unlinked_recipient`）。
+提供先は、確定と訂正の開始のときに今の結びつきを確かめる。主治医やケアマネジャーが交代した後は、前の担当あての報告は読めるが、訂正を始められない（`unlinked_recipient`）。同じ事業所の中で担当者が交代したときも同じで、文書に担当者があれば、今の結びつきの担当者が同じ人か未登録でなければ今の提供先でない（`homecare_document_context`）。
 
 ## 非目標（後の単位で足す）
 

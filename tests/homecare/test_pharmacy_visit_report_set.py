@@ -153,16 +153,101 @@ def test_an_unlinked_recipient_opens_none_of_the_set(world):
     assert count(world) == 0
 
 
-def test_only_the_contact_changed_does_not_make_a_second_document(world):
+def succeed(world, organization_id, relation="caremanager"):
+    """同じ事業所の中の担当交代: 今の結びつきを12月14日で終え、後任の担当者と12月15日から結び直す。"""
+    link = world.db.execute("SELECT link_id,version FROM patient_organizations WHERE organization_id=? AND ended_on IS NULL",
+                            (organization_id,)).fetchone()
+    with homecare_store.transaction(world.db):
+        organizations.end_link_tx(world.db, link["link_id"], "2026-12-14", expected_version=link["version"],
+                                  actor=world.pharmacist)
+        newer = organizations.add_contact_tx(world.db, {"organization_id": organization_id, "name": "合成 後任"},
+                                             actor=world.pharmacist)["contact_id"]
+        organizations.link_tx(world.db, {"patient_id": world.pid, "organization_id": organization_id,
+                                         "relation": relation, "contact_id": newer, "started_on": "2026-12-15"},
+                              actor=world.pharmacist)
+    return newer
+
+
+def document_of(result, relation):
+    return next(entry["document_id"] for entry in result["results"] if entry["relation"] == relation)
+
+
+def test_a_successor_in_the_same_office_takes_over_the_draft(world):
     record = done_record(world)
     first = prepare(world, record)
+    newer = succeed(world, world.manager)
+    again = prepare(world, record)  # both() は今の結びつきの後任を宛先にする
+    assert states(again)["caremanager"] == "regenerated" and count(world) == 2
+    assert document_of(again, "caremanager") == document_of(first, "caremanager")
+    assert documents.row(world.db, document_of(again, "caremanager"))["recipient_contact_id"] == newer
+
+
+def test_a_report_confirmed_to_the_predecessor_is_read_only_and_a_new_one_goes_to_the_successor(world):
+    record = done_record(world)
+    first = prepare(world, record)
+    held = document_of(first, "caremanager")
+    confirmed = world.confirm(documents.get(world.db, REGISTRY, held, today=TODAY))
+    succeed(world, world.manager)
+    with pytest.raises(ContextError, match="unlinked_recipient"), homecare_store.transaction(world.db):
+        lifecycle.start_correction_tx(world.db, REGISTRY, held, "合成の理由", expected_version=confirmed["version"],
+                                      actor=world.pharmacist, today=TODAY)
+    shown = report_set.materials(world.db, REGISTRY, record["record_id"], today=TODAY)
+    manager = next(entry for entry in shown["recipients"] if entry["relation"] == "caremanager")
+    assert manager["former"] == [{"document_id": held, "status": "confirmed", "contact": "合成 担当"}]
+    assert manager["document"] is None and not manager["selected"]
+    again = prepare(world, record)
+    assert states(again)["caremanager"] == "created" and document_of(again, "caremanager") != held
+    assert count(world) == 3 and documents.row(world.db, held)["version"] == confirmed["version"]
+
+
+def test_an_existing_document_does_not_skip_the_check_of_its_recipient(world):
+    record = done_record(world)
+    first = prepare(world, record)
+    world.confirm(documents.get(world.db, REGISTRY, document_of(first, "physician"), today=TODAY))
+    link = world.db.execute("SELECT link_id,version FROM patient_organizations WHERE organization_id=?",
+                            (world.physician,)).fetchone()
     with homecare_store.transaction(world.db):
-        newer = organizations.add_contact_tx(world.db, {"organization_id": world.manager, "name": "合成 後任"},
-                                             actor=world.pharmacist)["contact_id"]
-    changed = [both(world)[0], {"organization_id": world.manager, "contact_id": newer, "relation": "caremanager"}]
-    again = prepare(world, record, changed)
-    assert states(again)["caremanager"] == "kept" and count(world) == 2
-    assert again["results"][1]["document_id"] == first["results"][1]["document_id"]
+        organizations.end_link_tx(world.db, link["link_id"], "2026-12-14", expected_version=link["version"],
+                                  actor=world.pharmacist)
+    succeed(world, world.manager)
+    before = versions(world)
+    with pytest.raises(ContextError, match="unlinked_recipient"):
+        prepare(world, record)  # 医師あては結びつきが終わった。ケアマネジャーあても開かない
+    assert (count(world), versions(world)) == (2, before)
+
+
+def test_a_correction_between_two_generations_fails_the_rest_and_the_made_one(world, monkeypatch):
+    record = done_record(world)
+    generate = report_set.pipeline.generate
+
+    def correcting(db, registry, document_id, **kwargs):
+        made = generate(db, registry, document_id, **kwargs)
+        db.execute("UPDATE pharmacy_visit_records SET version=version+1 WHERE record_id=?", (record["record_id"],))
+        return made
+
+    monkeypatch.setattr(report_set.pipeline, "generate", correcting)
+    result = prepare(world, record)
+    assert states(result) == {"caremanager": "failed", "physician": "failed"}
+    codes = {entry["relation"]: entry["code"] for entry in result["results"]}
+    assert codes["caremanager"] == "version_conflict"  # 医師あての後の訂正で、残りは作らない
+    assert codes["physician"]  # 作った医師あても、読み直すと元の記録と合わない
+
+
+def test_a_selection_saved_while_generating_is_not_answered_as_made(world, monkeypatch):
+    dropped = world.rx("2026-12-01")
+    record = done_record(world)
+    generate = report_set.pipeline.generate
+
+    def choosing(db, registry, document_id, **kwargs):
+        made = generate(db, registry, document_id, **kwargs)
+        if documents.row(db, document_id)["recipient_relation"] == "physician":
+            world.save({"document_id": document_id}, {"prescription_excluded": [str(dropped["prescription_id"])]})
+        return made
+
+    monkeypatch.setattr(report_set.pipeline, "generate", choosing)
+    result = prepare(world, record)
+    assert states(result) == {"caremanager": "created", "physician": "failed"}
+    assert [entry["code"] for entry in result["results"] if entry["relation"] == "physician"] == ["selection_changed"]
 
 
 def test_confirmed_and_correcting_documents_are_not_touched(world):

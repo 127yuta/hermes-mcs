@@ -21,7 +21,7 @@
 - actor は active な職員に限る（`unknown_actor`）。
 - 期間は実在する日付の対で、終了は開始以降に限る（`invalid_period`）。
 - 訪問は患者本人のものに限り（`unknown_visit`・`visit_other_patient`）、期間と併用するときは期間の内側に限る（`visit_outside_period`）。
-- 提供先は存在し active な関係事業所に限り（`unknown_recipient`・`inactive_recipient`）、担当者はその事業所のものに限る。患者との現在の結びつき（`started_on` に達し `ended_on` を過ぎていないもの）が無ければ拒む（`unlinked_recipient`）。
+- 提供先は存在し active な関係事業所に限り（`unknown_recipient`・`inactive_recipient`）、担当者はその事業所のものに限る。患者との現在の結びつき（`started_on` に達し `ended_on` を過ぎていないもの）が無ければ拒む（`unlinked_recipient`）。提供先に担当者があるときは、その結びつきの担当者が同じ人か未登録（NULL）でなければ、同じ事業所の中の担当交代とみなして同じく拒む。
 
 ## 根拠ピンの規則
 

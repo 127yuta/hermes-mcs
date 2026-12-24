@@ -240,6 +240,10 @@ def _validate_recipient(db, patient_id, recipient, today):
     clause = ("SELECT 1 FROM patient_organizations WHERE patient_id=? AND organization_id=? AND started_on<=? "
               "AND (ended_on IS NULL OR ended_on>=?)")
     params = [patient_id, recipient.organization_id, today, today]
+    if recipient.contact_id is not None:
+        # 同じ事業所の中の担当交代: 今の結びつきの担当者が別の人なら、前の担当あては今の提供先でない。
+        clause += " AND (contact_id IS NULL OR contact_id=?)"
+        params.append(recipient.contact_id)
     if recipient.relation:
         clause += " AND relation=?"
         params.append(recipient.relation)
