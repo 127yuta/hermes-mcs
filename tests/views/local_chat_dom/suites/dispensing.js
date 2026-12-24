@@ -9,7 +9,7 @@ async function checkDispensingBoard() {
   const saved = {api: sandbox.api, hcMain: sandbox.hcMain, hcScreen: sandbox.hcScreen,
     reviewAction: sandbox.reviewAction, hcPost: sandbox.hcPost};
   const prior = {actor: model.actor, scope: model.scope, staff: model.staff, patients: model.patients, people: model.people,
-    meta: model.meta, readOnly: model.readOnly};
+    meta: model.meta, readOnly: model.readOnly, enabled: model.enabled, scopeResolved: model.scopeResolved};
   const heading = shell.heading, root = document.createElement("div"), reads = [], posts = [];
   document.body.append(root);
   try {
@@ -28,7 +28,7 @@ async function checkDispensingBoard() {
       reads.push([route, {...params}]);
       if (route.endsWith(".board")) return {items: [{...row}]};
       if (route.endsWith("/episodes")) return {items: [{episode_id: 42, visit_id: 34}]};
-      return {record: {...row}, prescription: {patient_id: 17, lines: []}, allow_exception: false};
+      return {record: {...row}, prescription: {patient_id: 17, prescription_id: 23, lines: []}, allow_exception: false};
     };
     sandbox.reviewAction = async () => true;
     sandbox.hcPost = async (op, body) => {
@@ -126,20 +126,110 @@ async function checkDispensingBoard() {
     assert.equal(button(root, "差し戻す"), null);
     assert.equal(button(root, "新しい内容で続ける"), null);
     Object.assign(row, {step: "packaging", status: "open", changed: false, voided: false, stale: false, assignee: null, started: false});
-    run("showDispensingBoard({patient: 17, prescription: 23})");
+    const linked = () => run("showDispensingBoard({patient: 17, prescription: 23})");
+    const board = "hc/pharmacy/dispensing.board", order = "hc/pharmacy/dispensing.order";
+    const initial = {status: "open", offset: 0, focus_patient: 17, focus_prescription: 23};
+    const standalone = {patient: 17, prescription: 23, active: "1"};
+    reads.length = 0;
+    linked();
     await settle();
+    // Older servers return no focus result. The listing cannot substitute for the exact lookup.
+    assert.deepEqual(reads, [[board, initial], [board, standalone], [order, {id: 8}]]);
     assert.ok(button(root, "一包化なし・対象外"));
     assert.ok(button(root, "調剤しない（指図を取り消す）"));
     assert.equal(button(root, "指図を作成"), null);
     assert.equal(reads.at(-1)[1].id, 8);
-    model.meta.write_level = "read_only";
-    run("showDispensingBoard({patient: 17, prescription: 23})");
+    const regularRead = sandbox.api;
+    let listing = async () => ({items: [], more: true, focus_order_id: 8});
+    sandbox.api = async (route, params) => {
+      if (route !== board || !params.focus_patient) return regularRead(route, params);
+      reads.push([route, {...params}]);
+      return listing();
+    };
+    reads.length = 0;
+    linked();
     await settle();
+    assert.deepEqual(reads, [[board, initial], [order, {id: 8}]]);
+    assert.ok(button(root, "一包化なし・対象外"));
+    model.meta.write_level = "read_only";
+    reads.length = 0;
+    linked();
+    await settle();
+    assert.deepEqual(reads, [[board, initial], [order, {id: 8}]]);
     assert.match(content(root), /閲覧のみ/);
     for (const label of ["処方から起こす", "完了", "一包化なし・対象外", "作業確認表", "調剤しない（指図を取り消す）"]) {
       assert.equal(button(root, label), null);
     }
     assert.ok(button(root, "一覧に戻る"));
+    reads.length = 0;
+    listing = async () => ({items: [], focus_order_id: null});
+    linked();
+    await settle();
+    assert.deepEqual(reads, [[board, initial]]);
+    assert.match(content(root), /新しい指図は作成できません/);
+
+    reads.length = 0;
+    listing = async () => {throw new Error("synthetic");};
+    linked();
+    await settle();
+    assert.deepEqual(reads, [[board, initial], [board, standalone], [order, {id: 8}]]);
+    assert.match(content(root), /一覧を取得できませんでした/);
+    assert.ok(button(root, "一覧に戻る"));
+
+    // An explicit refresh supersedes the prescription link, even if its response arrives last.
+    let resolve;
+    reads.length = 0;
+    listing = () => new Promise(done => {resolve = done;});
+    linked();
+    button(root, "更新").click();
+    resolve({items: [], focus_order_id: 8});
+    await settle();
+    assert.deepEqual(reads, [[board, initial], [board, {status: "open", offset: 0}]]);
+    assert.equal(button(root, "一覧に戻る"), null);
+
+    reads.length = 0;
+    linked();
+    Object.assign(model, {enabled: true, scope: "mine", scopeResolved: {patients: []}});
+    resolve({items: [{...row}], focus_order_id: 8});
+    await settle();
+    assert.deepEqual(reads, [[board, initial]]);
+    assert.match(content(root), /表示範囲を確認してください/);
+    assert.doesNotMatch(content(root), /合成 花子/);
+    linked();
+    await settle();
+    assert.deepEqual(reads.slice(1), [[board, {status: "open", offset: 0}]]);
+    model.scope = "all";
+
+    listing = async () => ({items: [], focus_order_id: 8});
+    row.prescription_id = 24;
+    linked();
+    await settle();
+    assert.match(content(root), /指図を取得できませんでした/);
+    assert.doesNotMatch(content(root), /合成 花子/);
+    row.prescription_id = 23;
+    button(root, "再読込").click();
+    await settle();
+    assert.match(content(root), /合成 花子/);
+
+    model.meta.write_level = "clinical_confirm";
+    reads.length = 0;
+    listing = async () => ({items: [], focus_order_id: null});
+    const combinedRead = sandbox.api;
+    const prescriptions = "hc/pharmacy/prescriptions";
+    sandbox.api = (route, params) => {
+      if (route !== prescriptions) return combinedRead(route, params);
+      reads.push([route, {...params}]);
+      return new Promise(done => {resolve = done;});
+    };
+    linked();
+    await settle();
+    assert.deepEqual(reads, [[board, initial], [prescriptions, {patient: 17, id: 23}], ["hc/pharmacy/episodes", {patient: 17}]]);
+    model.scope = "mine";
+    resolve({items: [{patient_id: 17, prescription_id: 23, lines: []}]});
+    await settle();
+    assert.match(content(root), /表示範囲を確認してください/);
+    assert.equal(button(root, "指図を作成"), null);
+    assert.equal(posts.length, 2);
   } finally {
     root.remove(); shell.heading = heading; Object.assign(sandbox, saved); Object.assign(model, prior);
   }

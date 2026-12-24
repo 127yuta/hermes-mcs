@@ -77,11 +77,15 @@ function showDispensingBoard(options = {}) {
     detail.replaceChildren(heading, button("一覧に戻る", close), ...nodes);
     heading.focus();
   }
-  async function load() {
+  async function load(focus) {
     const turn = ++generation, key = filter.value;
     const params = {status: Object.hasOwn(steps, key) ? "open" : key || "open", offset};
     if (Object.hasOwn(steps, key)) params.step = key;
     if (dueOn.value) params.due_on = dueOn.value;
+    if (focus && scopeAllowsPatient(focus.patient)) {
+      params.focus_patient = focus.patient;
+      params.focus_prescription = focus.prescription;
+    }
     list.replaceChildren();
     entries.clear();
     status.textContent = "指図を読み込んでいます…";
@@ -104,8 +108,9 @@ function showDispensingBoard(options = {}) {
       status.textContent = here + (rows.length ? rows.length + "件" : "該当する指図はありません。");
       list.append(columns, page);
       mark();
+      return data.focus_order_id;
     } catch {
-      if (current() && turn === generation) status.replaceChildren("一覧を取得できませんでした。", button("再読込", load));
+      if (current() && turn === generation) status.replaceChildren("一覧を取得できませんでした。", button("再読込", () => load()));
     }
   }
   const reset = () => {offset = 0; ++selection; shown = null; detail.replaceChildren(); load();};
@@ -149,7 +154,7 @@ function showDispensingBoard(options = {}) {
     return el("div", null, "", rxReadView(rx), action.box);
   }
 
-  async function begin(patient, prescription, kind) {
+  async function begin(patient, prescription, kind, initialPage) {
     const turn = ++selection;
     shown = null;
     mark();
@@ -164,16 +169,28 @@ function showDispensingBoard(options = {}) {
     try {
       const params = {patient};
       if (prescription) {
-        const active = await api("hc/pharmacy/dispensing.board", {patient, prescription, active: "1"});
+        let id = initialPage ? await initialPage : undefined;
         if (!current() || turn !== selection) return;
-        const existing = active.items.find(row => row.patient_id === patient && row.prescription_id === prescription &&
-          (!kind || row.kind === kind));
-        if (existing) return show(existing.order_id);
+        if (!scopeAllowsPatient(patient)) return panel("表示範囲を確認してください");
+        // null means the lookup completed without a match. Older servers and failed list reads
+        // have no result, and retries after order_exists must recheck the selected kind.
+        if (id === undefined) {
+          const active = await api("hc/pharmacy/dispensing.board", {patient, prescription, active: "1"});
+          if (!current() || turn !== selection) return;
+          if (!scopeAllowsPatient(patient)) return panel("表示範囲を確認してください");
+          id = active.items.find(row => row.patient_id === patient && row.prescription_id === prescription &&
+            (!kind || row.kind === kind))?.order_id;
+        }
+        if (id != null) {
+          if (!Number.isSafeInteger(id) || id < 1) throw new Error("order_mismatch");
+          return show(id, patient, prescription);
+        }
         params.id = prescription;
       }
       if (readOnly) return panel("閲覧のみのため、新しい指図は作成できません。");
       const [rxs, episodes] = await Promise.all([api("hc/pharmacy/prescriptions", params), api("hc/pharmacy/episodes", {patient})]);
       if (!current() || turn !== selection) return;
+      if (!scopeAllowsPatient(patient)) return panel("表示範囲を確認してください");
       const rows = rxs.items.filter(rx => rx.patient_id === patient && !rx.voided_at && !rx.lines.some(line => line.unreadable_direction));
       const box = el("div"), select = choose([["", "処方を選択"], ...rows.map(rx => [rx.prescription_id,
         [rx.issued_on, rx.institution, "処方 " + rx.prescription_id].filter(Boolean).join(" ・ ")])], prescription || "");
@@ -185,7 +202,7 @@ function showDispensingBoard(options = {}) {
         rows.length ? field("処方（患者ID " + patient + "）", select) : el("p", "起票できる処方がありません。"), box);
       select.onchange();
     } catch {
-      if (current() && turn === selection) panel("処方を取得できませんでした", button("再読込", () => begin(patient, prescription)));
+      if (current() && turn === selection) panel("処方を取得できませんでした", button("再読込", () => begin(patient, prescription, kind)));
     }
   }
 
@@ -348,7 +365,7 @@ function showDispensingBoard(options = {}) {
       el("details", null, "", {open: Boolean(row.changed)}, el("summary", "処方の内容"), rxReadView(data.prescription)), action.box,
       el("h3", "工程の記録"), el("ol", null, "", row.events.map(event => el("li", eventText(event), "", ...removalTargets(row.patient_id, event.removal)))));
   }
-  async function show(id) {
+  async function show(id, patient, prescription) {
     const turn = ++selection;
     shown = id;
     mark();
@@ -356,17 +373,21 @@ function showDispensingBoard(options = {}) {
     try {
       const data = await api("hc/pharmacy/dispensing.order", {id});
       if (!current() || turn !== selection) return;
+      if (patient && (data.record.order_id !== id || data.record.patient_id !== patient ||
+          data.record.prescription_id !== prescription || data.prescription.patient_id !== patient ||
+          data.prescription.prescription_id !== prescription)) throw new Error("order_mismatch");
       if (!scopeAllowsPatient(data.record.patient_id)) return panel("表示範囲を確認してください");
       render(data);
     } catch {
-      if (current() && turn === selection) panel("指図を取得できませんでした", button("再読込", () => show(id)));
+      if (current() && turn === selection) panel("指図を取得できませんでした", button("再読込", () => show(id, patient, prescription)));
     }
   }
   const create = readOnly ? null : button("処方から起こす", () => {origin = create; begin();});
   hcMain(el("div", null, "dispensing-board", el("div", null, "hc-inline", field("工程・状態", filter),
     field("配達予定日", dueOn), create, button("更新", reset)), status, el("div", null, "dispensing-layout", list, detail)));
-  load();
-  if (options.prescription && options.patient) begin(options.patient, options.prescription);
+  const focus = options.patient && options.prescription ? options : null;
+  const initialPage = load(focus);
+  if (focus) begin(focus.patient, focus.prescription, undefined, initialPage);
 }
 hcScreens.register("pharmacy.dispensing", {
   label: "調剤ボード", order: 67.5, navGroup: "medicine", show: showDispensingBoard,

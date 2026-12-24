@@ -275,6 +275,38 @@ def test_registration_follows_corrections_until_work_starts(world):
         step(db, clerk, started)
 
 
+def test_board_prescription_link_respects_scope_cancellation_and_active_order_priority(world):
+    db, actor, other, clerk, rx = world
+    patient, rid = rx["patient_id"], rx["prescription_id"]
+    target = {"status": "open", "offset": "0", "focus_patient": str(patient), "focus_prescription": str(rid)}
+
+    def read(**overrides):
+        return pharmacy_api.read(db, "dispensing.board", {**target, **overrides})
+
+    assert read()["focus_order_id"] is None
+    order = create(db, actor, rx)
+    assert read()["focus_order_id"] == order["order_id"]
+    assert read(focus_patient=kit.patient(db, actor, name="合成 別人")["patient_id"])["focus_order_id"] is None
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        pharmacy_api.read(db, "dispensing.board", target, allowed=set())
+    with pytest.raises(ValueError, match="bad_request"):
+        read(focus_prescription="0")
+    write(db, actor, "cancel", id=order["order_id"], expected_version=1, reason="合成の取消")
+    assert read()["focus_order_id"] is None
+
+    # A higher-priority completed order is hidden from the ongoing list, but is still the link target.
+    visible = create(db, actor, rx, kind="partial")
+    urgent = create(db, actor, rx, kind="temporary", priority="urgent")
+    audited = step(db, other, step(db, actor, step(db, actor, urgent)), checks=checks(clerk))
+    ready = step(db, clerk, step(db, clerk, audited))
+    result = read()
+    active = pharmacy_api.read(db, "dispensing.board", {"patient": patient, "prescription": rid, "active": "1"})
+    assert result["focus_order_id"] == active["items"][0]["order_id"] == ready["order_id"]
+    assert [row["order_id"] for row in result["items"]] == [visible["order_id"]]
+    assert {**pharmacy_api.read(db, "dispensing.board", {"status": "open"}),
+            "focus_order_id": ready["order_id"]} == result
+
+
 def test_open_pages_count_changed_ready_only(world, monkeypatch):
     db, actor, other, clerk, rx = world
 
@@ -307,6 +339,9 @@ def test_open_pages_count_changed_ready_only(world, monkeypatch):
     assert [row["order_id"] for row in first["items"]] == [ready["order_id"], *ids[:-1]]
     last = pharmacy_api.read(db, "dispensing.board", {"status": "open", "offset": "50"})
     assert not last["more"] and [row["order_id"] for row in last["items"]] == ids[-1:]
+    target = pharmacy_api.read(db, "dispensing.board", {"status": "open", "focus_patient": rx["patient_id"],
+                                                        "focus_prescription": last["items"][0]["prescription_id"]})
+    assert target == {**first, "focus_order_id": ids[-1]}
 
 
 def test_ongoing_board_keeps_voided_ready_order_but_not_period_confirmation(world):
