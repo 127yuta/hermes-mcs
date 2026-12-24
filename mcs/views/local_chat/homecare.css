@@ -193,7 +193,8 @@
 .output-totals { font-variant-numeric: tabular-nums; margin: 8px 0; color: var(--ink); font-size: var(--fs); font-weight: 600; }
 .output-summary { margin-top: 10px; border-left: 3px solid var(--accent); padding-left: 12px; }
 .monthly-panel :is(.handover-sheet, .handover-history, .month-people) { margin-top: 14px; padding-block: 10px; border-top: 1px solid var(--line); }
-.output-breakdown > summary, .handover-sheet > summary { min-height: 44px; padding-block: 10px; color: var(--accent-ink); cursor: pointer; font-weight: 600; }
+.output-breakdown > summary, .handover-sheet > summary, .document-provision-sheet > summary,
+.document-earlier-version > summary { min-height: 44px; padding-block: 10px; color: var(--accent-ink); cursor: pointer; font-weight: 600; }
 .output-breakdown > .kv { margin: 6px 0; }
 .output-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr)); gap: 8px 12px; margin-block: 10px; }
 .monthly-panel .output-list { margin-block: 8px; }

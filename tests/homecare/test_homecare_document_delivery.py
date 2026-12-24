@@ -216,7 +216,9 @@ def test_a_provision_is_recorded_and_audited_without_its_note(world):
     assert {key: value for key, value in record.items() if key != "created_at"} == {
         "provision_id": record["provision_id"], "document_id": letter["document_id"], "confirmed_version": 1,
         "method": "fax", "provided_on": "2026-06-12", "note": "SYNTHETICNOTE", "reverses": None, "actor": actor,
-        "reversed": False, "superseded": False}
+        "reversed": False, "superseded": False,
+        "recipient": documents.version(db, REGISTRY, letter["document_id"], 1)["header"]["recipient"]}
+    assert record["recipient"]["organization"], "the recipient of the version handed over"
     assert delivery.provisions(db, letter["document_id"]) == [record]
     [event] = db.execute("SELECT * FROM audit_events WHERE kind='document.provided'").fetchall()
     assert (event["entity_id"], event["before_json"]) == (letter["document_id"], None)

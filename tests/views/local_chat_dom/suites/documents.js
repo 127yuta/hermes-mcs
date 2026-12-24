@@ -721,7 +721,7 @@ async function checkEditorCorrectsAndWithdraws() {
 async function withDelivery(test) {
   const saved = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction,
     showPrintPreview: sandbox.showPrintPreview, showNotice: sandbox.showNotice};
-  const before = run("({patient: hc.patient, actor: hc.actor})");
+  const before = run("({patient: hc.patient, actor: hc.actor, scope: hc.scope})");
   const version = (overrides = {}) => synthetic({status: "confirmed", confirmed_version: 1, version: 3, current: true,
     digest: "合成の確定の照合値", confirmed_by: 1, confirmed_at: 1781049600, reason: "", ...overrides});
   const h = {posts: [], reviews: [], printed: [], version, review: () => true,
@@ -741,13 +741,13 @@ async function withDelivery(test) {
   sandbox.reviewAction = async review => {h.reviews.push(review); return h.review(review);};
   sandbox.showPrintPreview = (title, trigger, ...papers) => {h.printed.push([title, papers]); return {};};
   sandbox.showNotice = () => {};
-  run("hc.patient = 3; hc.actor = 1");
+  run("hc.patient = 3; hc.actor = 1; hc.scope = 'all'");
   try {
     await withMeta(() => test(h));
   } finally {
     Object.assign(sandbox, saved);
     sandbox.savedState = before;
-    run("hc.patient = savedState.patient; hc.actor = savedState.actor; changedEditors.clear(); syncUnloadGuard()");
+    run("hc.patient = savedState.patient; hc.actor = savedState.actor; hc.scope = savedState.scope; changedEditors.clear(); syncUnloadGuard()");
   }
 }
 
@@ -1045,7 +1045,8 @@ async function checkEarlierVersionsAreReadOnly() {
     await sheets[0].listeners.toggle({type: "toggle"});
     await settle();
     const paper = find(sheets[0], node => node.className === "care-paper");
-    assert.equal(paper.querySelector("thead").querySelector("th").textContent, "合成 花子　文書 12・確定 第1版（前の版）");
+    assert.equal(paper.querySelector("thead").querySelector("th").textContent, "合成 花子　文書 12・確定 第1版");
+    assert.deepEqual(headingOf(paper).meta, ["確定日　2026年6月10日"], "the day that version was confirmed");
     assert.match(content(paper), /合成の前の所見/);
     assert.equal(find(sheets[0], node => node.tagName === "button"), null, "nothing to print or record here");
     sheets[0].open = false;
@@ -1076,7 +1077,7 @@ function summary(overrides = {}) {
 // global it replaces is put back.
 async function withList(test) {
   const saved = {api: sandbox.api, kind: run(`documentKinds["${KIND}"]`)};
-  const before = run("({patient: hc.patient, actor: hc.actor, meta: hc.meta})");
+  const before = run("({patient: hc.patient, actor: hc.actor, meta: hc.meta, scope: hc.scope})");
   const h = {rows: [summary(), summary({document_id: 13, visit_id: 41, status: "confirmed", confirmed_version: 1,
     recipient: {organization_id: 5, contact_id: null, relation: "caremanager"}})], reads: [], pending: null};
   sandbox.api = async (path, params) => {
@@ -1089,7 +1090,7 @@ async function withList(test) {
     if (path === "hc/document") return {record: synthetic({document_id: params.id})};
     throw new Error(`unexpected read ${path}`);
   };
-  run("hc.patient = 3; hc.actor = 1");
+  run("hc.patient = 3; hc.actor = 1; hc.scope = 'all'");
   run(`hc.meta = Object.assign({}, hc.meta, {drafters: {"${KIND}": "合成の記録書"}, documents: {"${KIND}": [1]}})`);
   try {
     await test(h);
@@ -1098,7 +1099,7 @@ async function withList(test) {
     sandbox.savedKind = saved.kind;
     run(`if (savedKind) documentKinds["${KIND}"] = savedKind; else delete documentKinds["${KIND}"]`);
     sandbox.savedState = before;
-    run("hc.patient = savedState.patient; hc.actor = savedState.actor; hc.meta = savedState.meta; changedEditors.clear(); syncUnloadGuard()");
+    run("hc.patient = savedState.patient; hc.actor = savedState.actor; hc.meta = savedState.meta; hc.scope = savedState.scope; changedEditors.clear(); syncUnloadGuard()");
   }
 }
 const list = async (options = {}) => {
@@ -1153,7 +1154,14 @@ async function checkDocumentListFollowsTheEditor() {
     const saved = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction, showNotice: sandbox.showNotice};
     let doc = synthetic();
     const base = sandbox.api;
-    sandbox.api = async (path, params) => path === "hc/document" ? {record: structuredClone(doc)} : base(path, params);
+    // The confirmed document draws its printing and provisions; they read their own routes.
+    const delivery = {
+      "hc/document-version": () => ({record: synthetic({...doc, current: true, digest: "合成の確定の照合値", confirmed_at: 1781049600})}),
+      "hc/document-review": () => ({issues: [], notices: [], digest: "a".repeat(64)}),
+      "hc/document-provisions": () => ({provisions: [], methods: {hand: "手渡し"}, note_limit: 200}),
+    };
+    sandbox.api = async (path, params) => path === "hc/document" ? {record: structuredClone(doc)} :
+      delivery[path] ? structuredClone(delivery[path]()) : base(path, params);
     sandbox.hcPost = async op => {
       if (op === "document.confirm") doc = synthetic({status: "confirmed", confirmed_version: 1, version: 3});
       if (op === "document.correct") doc = synthetic({status: "correcting", confirmed_version: 1, version: 4});

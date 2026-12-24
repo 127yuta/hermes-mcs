@@ -169,11 +169,13 @@ function documentProvisionForm(record, version, data, {readVersion, refresh}) {
     return moved;
   };
   // After a save, and from 「画面を読み直す」 after a refusal: the confirmed version is read again and the controls come back.
-  // The focus moves to the list, where the record just made (or the state read again) now stands.
+  // The focus moves to the list, where the record just made now stands; when another version became the target, it
+  // stays on the notice that says so, next to the form to check again.
   const action = recordActions("提供の記録", async () => {
-    retarget(await readVersion(), {tell: true});
+    const moved = retarget(await readVersion(), {tell: true});
     action.controls.disabled = false;
-    await refresh({focus: true});
+    await refresh({focus: !moved});
+    if (moved) action.message.focus();
   });
   const method = el("select", null, "", {name: "method"});
   for (const [code, text] of [["", "方法を選ぶ"], ...Object.entries(data.methods)]) method.append(el("option", text, "", {value: code}));
@@ -266,7 +268,7 @@ function documentEarlierVersion(record, item, read) {
       if (!documentVersionOf(record, version) || version.confirmed_version !== number) {
         throw new Error("前の版を照合できませんでした。");
       }
-      body.replaceChildren(documentPaper(version, {stage: `確定 第${number}版（前の版）`}));
+      body.replaceChildren(documentPaper(version));
     } catch (error) {
       opened = false;
       if (sheet.isConnected) body.replaceChildren(readProblem("この版を読み込めませんでした。", error, show));
