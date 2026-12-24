@@ -98,8 +98,8 @@ def test_score_boundary_against_fixture():
     items = [dict(field=f["field"], text=f["allow"][0], refs=f["refs"]) for f in case["expect"]["facts"]]
     result = accepted(rows, *items)
     score = score_summary(dict(case["expect"], forbid=case["forbid"]), result["fields"])
-    # 「今日は」を落とした要約は採らず、元の発言で残す。
-    assert [score[k] for k in ("matched", "verbatim", "missing", "bad_refs")] == [1, 1, 0, 0]
+    # 節の区切りや「今日は」を落とした候補は、根拠をつないだ原文で残す。
+    assert [score[k] for k in ("matched", "verbatim", "missing", "bad_refs")] == [0, 2, 0, 0]
 
 
 def test_long_turn_positions():
@@ -236,13 +236,14 @@ def test_fallback_respects_numbers_negation_party_and_claims(text):
     assert result["related"] == [dict(turn=0, start=0, end=len(rows[0]["text"]))]
 
 
-def test_question_needs_an_answer_and_normalizes_digits():
+def test_question_needs_an_answer_and_preserves_the_exchange():
     rows = turns("架空粒、残りは二錠ですか", "はい、そうです")
     assert not accepted(rows, pick("leftover", rows[0]))["fields"]
     item = dict(pick("leftover", *rows), text="架空粒が２錠")
     result = accepted(rows, item, drugs=["架空粒"])
     value, = result["fields"]
-    assert not value["verbatim"] and not result["omissions"]
+    assert value["verbatim"] and value["text"] == "架空粒、残りは二錠ですかはい、そうです"
+    assert not result["omissions"]
     assert [mark["kind"] for mark in value["unmatched"]] == ["number"]
 
 
@@ -285,6 +286,7 @@ def test_clinical_statement_remains_available_as_a_reference_only(word):
 
 @pytest.mark.parametrize("source", [
     "自己判断で中止した", "前の病院で減量になった", "増量と言われた", "処方変更があった", "途中でやめた", "朝だけ抜いた",
+    "処方医が薬を変更した", "朝の薬は抜く", "量を変えた", "薬を減らしている",
 ])
 def test_medication_change_statements_stay_in_related_references(source):
     rows = turns(source)
@@ -294,7 +296,43 @@ def test_medication_change_statements_stay_in_related_references(source):
                                       version=2, segment=3, created_at=1000, start_sample=20)]
 
 
+@pytest.mark.parametrize("source", [
+    "合成病かもしれません。", "合成病かもしれない。", "合成病の可能性があります。",
+    "合成薬AAを増やしましょう。", "量を減らしてください。", "薬を変えたほうがいい。", "朝の薬を抜きましょう。",
+    "処方医が薬を変更した。", "処方医に相談せず減量します。", "処方医に相談して増量しましょう。",
+])
+def test_suspicions_and_change_advice_never_become_draft_text(source):
+    rows = turns(source)
+    for items in ([], [pick(field, *rows) for field in ("condition_change", "guidance", "contact_physician")]):
+        result = accepted(rows, *items)
+        assert result["fields"] == []
+        assert result["related"] == [dict(turn=0, start=0, end=len(source))]
+
+
 @pytest.mark.parametrize("field, source, summary", [
+    ("condition_change", "発熱なし、頭痛なし。", "発熱あり、頭痛なし"),
+    ("condition_change", "頭痛なし 発熱あり。", "頭痛あり 発熱なし"),
+    ("condition_change", "頭痛なし、発熱あり。", "頭痛なし、発熱あり"),
+    ("adherence", "合成薬AAを1/2錠飲みました。", "合成薬AAを1～2錠服用した"),
+    ("adherence", "合成薬AAを1～2錠飲みました。", "合成薬AAを12錠服用した"),
+    ("leftover", "残薬 10 12日分", "残薬1012日分"),
+    ("condition_change", "体重は－2kgです。", "体重は2kg"),
+    ("adherence", "合成薬AAを合成薬BBに変更した。", "合成薬AAに合成薬BBを変更した"),
+    ("guidance", "娘が本人に説明しました。", "娘に本人が説明した"),
+    ("contact_team", "看護師に連絡しました。", "看護師が連絡した"),
+    ("adherence", "朝は飲んだ。夜は飲んでいる。", "朝は服用している、夜は服用した"),
+    ("adherence", "合成薬AAを飲んでいます。合成薬BBを飲みました。", "合成薬AAを服用した、合成薬BBを服用している"),
+    ("concurrent", "今日も合成薬AAを飲みました。", "今日合成薬AAを併用した"),
+    ("guidance", "看護師と話しました。", "看護師に指導した"),
+    ("adherence", "合成薬AAは飲んでいません。", "合成薬AAは飲めない"),
+    ("adherence", "合成薬AAを飲んだ？合成薬BBは飲んだ。", "合成薬AAを服用した、合成薬BBは服用した"),
+    ("adherence", "合成薬AAは毎朝飲んでいます。", "合成薬AAを毎朝服用している"),
+    ("storage", "合成薬AAは冷蔵庫に入れています。", "合成薬AAを冷蔵庫に保管"),
+    ("adherence", "えっと、合成薬AA、朝は飲めてます", "朝は合成薬AAを服用"),
+    ("leftover", "合成薬AA、あと3包", "合成薬AAが3包"),
+    ("leftover", "合成薬AAが2錠、合成薬BBが5錠残っています。", "合成薬AAが2錠、合成薬BBが5錠"),
+    ("condition_change", "眠気はありません。", "眠気なし"),
+    ("concurrent", "1月2日から合成薬AAも飲んでいます。", "1月2日から合成薬AAを併用"),
     ("adherence", "合成薬AAは飲まずに置いています。", "合成薬AAを服用している"),
     ("adherence", "ぬるい水で合成薬AAを飲みました。", "合成薬AAを服用していない"),
     ("adherence", "眠気はなかった。朝に合成薬AAを服用。", "朝に合成薬AAを服用していない"),
@@ -334,17 +372,18 @@ def test_unverified_summaries_fall_back_to_verbatim(field, source, summary):
 
 
 @pytest.mark.parametrize("field, source, summary, drugs", [
-    ("condition_change", "眠気はありません。", "眠気なし", ()),
+    ("condition_change", "眠気はありません。", "眠気はありません", ()),
     ("adherence", "朝に合成薬ABを飲みました。", "朝に合成薬ABを飲んだ", ("合成薬AB",)),
-    ("points", "1月2日に、合成薬AAの残りを数える予定です。", "1月2日に合成薬AAの残りを数える予定", ("合成薬AA",)),
-    ("concurrent", "1月2日から合成薬AAも飲んでいます。", "1月2日から合成薬AAを併用", ("合成薬AA",)),
+    ("points", "1月2日に、合成薬AAの残りを数える予定です。", "1月2日に、合成薬AAの残りを数える予定", ("合成薬AA",)),
+    ("concurrent", "1月2日から合成薬AAも飲んでいます。", "1月2日から合成薬AAも内服している", ("合成薬AA",)),
     ("guidance", "袋の印の見方を説明しました。", "袋の印の見方を説明した", ()),
-    ("adherence", "えっと、合成薬KA、朝は飲めてます", "朝は合成薬KAを服用", ("合成薬KA",)),
-    ("leftover", "合成薬KB、あと3包", "合成薬KBが3包", ("合成薬KB",)),
+    ("adherence", "えっと、合成薬KAを朝に飲みました。", "合成薬KAを朝に服用した", ("合成薬KA",)),
+    ("leftover", "残りの薬は3包です。", "残薬は3包", ()),
     ("adherence", "必ず朝に合成薬AAを飲みました。", "必ず朝に合成薬AAを飲んだ", ("合成薬AA",)),
-    ("adherence", "合成薬AAは毎朝飲んでいます。", "合成薬AAを毎朝服用している", ("合成薬AA",)),
-    ("storage", "合成薬AAは冷蔵庫に入れています。", "合成薬AAを冷蔵庫に保管", ("合成薬AA",)),
-    ("leftover", "合成薬AAが2錠、合成薬BBが5錠残っています。", "合成薬AAが2錠、合成薬BBが5錠", ("合成薬AA", "合成薬BB")),
+    ("adherence", "合成薬AAは毎朝飲んでいます。", "合成薬AAは毎朝服用している", ("合成薬AA",)),
+    ("adherence", "合成薬AAは飲んでいません。", "合成薬AAは内服していない", ("合成薬AA",)),
+    ("storage", "合成薬AAは冷蔵庫に入れています。", "合成薬AAは冷蔵庫に入れている", ("合成薬AA",)),
+    ("leftover", "合成薬AAが2 錠、合成薬BBが5錠です。", "合成薬AAが2錠、合成薬BBが5錠", ("合成薬AA", "合成薬BB")),
 ])
 def test_verified_summaries_pass_without_verbatim(field, source, summary, drugs):
     rows = turns(source)
@@ -357,6 +396,9 @@ def test_terms_skip_non_quantity_kanji_general_words_and_keep_space_boundaries()
     import pharmacy_conversation_terms as terms
 
     assert list(terms.tokens("一包化で十分に管理し、一番・一定・一緒・一部・一度に使う")) == []
+    assert list(terms.tokens("一時停止、統一、一時的")) == []
+    assert [word for _, _, word in terms.tokens("二週間分、三日分、午後一時、十分後、同一錠、一時")] == [
+        "二週間", "三日", "一時", "十分", "一錠", "一時"]
     assert list(terms.tokens("スポーツドリンク500mlとヨーグルト100g、ガーゼテープ")) == [
         ("number", 8, "500ml"), ("number", 19, "100g")]
     assert list(terms.tokens("残薬 10 12日分")) == [("number", 3, "10"), ("number", 6, "12日")]

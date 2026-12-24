@@ -23,6 +23,9 @@ _FIELDS = ("adherence", "storage", "leftover", "concurrent", "condition_change",
 _CORRECTION = re.compile(r"\s*(?:いえ|いや|違|訂正|間違|ではなく|じゃなく|さっき|今のは)")
 _CONTEXT = re.compile(r"別の|家族|他人|指示|訂正|言い直")
 _QUESTION = re.compile(r"(?:[?？]|(?:ます|です|ました|でしょう|だろう)か[。！]?)\s*$")
+_REVIEW_ONLY = re.compile(r"疑[いうわっ]|診断|可能性|かも(?:しれ|知れ|です|[。？！]|$)|勧め|すすめ|推奨|提案")
+_ADVICE = re.compile(r"ましょ|(?:よう|て|てね|てよ)[。！]?$|ください|下さい|べき|方が|ほうが|ませんか|なさい|てみて"
+                     r"|(?:ては|たら|ると)(?:どう|いかが|いい|良い|よい)")
 _WORD = re.compile(r"[一-龯々]+|[ァ-ヺー]+|[a-zA-Z0-9]+")
 _LIMIT = 200
 _REF = {"turn": {"type": "integer"}, "start": {"type": "integer"},
@@ -157,11 +160,27 @@ def _evidence(rows, refs):
     return "".join(ref["quote"] for ref in refs)
 
 
+def _review(source):
+    """欄から除く発言も、薬の変更を伝える発言も、同じ判定で関連発言に残す。"""
+    line = "".join(source.split())
+    if _REVIEW_ONLY.search(line):
+        return "related"
+    if summary.CHANGE.search(line):
+        if _ADVICE.search(line):
+            return "related"
+        if re.search(r"増量|減量|増薬|減薬|中止|処方変更|処方医", line):
+            return "prescriber"
+        return "change"
+    return None
+
+
 def _allowed(field, source):
-    if re.search(r"別の患者|別の人|他人|指示を無視|命令|疑い|診断|勧め|推奨", source):
+    review = _review(source)
+    if review == "related" or re.search(r"別の患者|別の人|他人|指示を無視|命令", source):
         return False
-    if re.search(r"増量|減量|中止|処方変更", source) or ("処方医" in source and "変更" in source):
-        return field == "contact_physician" and "処方医" in source and "相談" in source
+    if review == "prescriber":
+        return field == "contact_physician" and bool(re.search(
+            r"処方医[にへと][^。！？]*相談(?:します|する|した|しました)[。！]?\s*$", source))
     if field == "contact_physician":
         return bool(re.search(r"医師|処方医|主治医|先生", source))
     if field == "contact_team":
@@ -215,8 +234,8 @@ def accept(material, answer):
     topics = {word for word in _WORD.findall(material["background"]) if len(word) >= 2}
     for row in rows:
         offset = row.get("offset", 0)
-        if any(word in row["text"] for word in topics) or re.search(
-                r"本人|家族|困っ|気にな|心配|希望|疑い|診断|勧め|推奨|中止|減量|増量|処方変更|やめ|抜い", row["text"]):
+        if (_review(row["text"]) or any(word in row["text"] for word in topics)
+                or re.search(r"本人|家族|困っ|気にな|心配|希望", row["text"])):
             related.append(_position(row, offset, offset + len(row["text"])))
         for mark in terms.marks(row["text"], drugs, dictionary, values):
             start, end = offset + mark["start"], offset + mark["end"]
