@@ -585,3 +585,17 @@ def test_split_provisioning_permission_stays_inside_three_moved_functions(monkey
     with path.open('a') as out:
         out.write('def unrelated():\n return "SLACK_BOT_TOKEN"\n')
     assert gates.gate_no_direct_platform_api()
+
+
+@pytest.mark.parametrize(("source", "expected"), [
+    ('# comment\n"""First sentence. Second."""\nx = 1\n', "First sentence. Second."),
+    ("'''Single-quoted doc.'''\nx = 1\n", "Single-quoted doc."),
+    ('"""Part A """ "Part B."\nx = 1\n', "Part A Part B."),
+    ('"""Inline.""" ; x = 1\n', "Inline."),
+    ('x = 1\n"""Not a docstring."""\n', ""),
+])
+def test_update_readme_mod_docline_fast_path_matches_ast(tmp_path, source, expected):
+    ur = _load("dev_update_readme_docline", "scripts/development/update_readme.py")
+    path = tmp_path / "sample.py"
+    path.write_text(source, encoding="utf-8")
+    assert ur._mod_docline(path) == expected
