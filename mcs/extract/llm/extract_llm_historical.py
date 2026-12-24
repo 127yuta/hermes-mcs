@@ -23,17 +23,32 @@ _KNOWN_OLD = None
 
 
 @functools.lru_cache(maxsize=1)
-def published_scan_input_v12():
-    """The last generation-12 prompt and schema, for reproducing a scan's original input only."""
+def _published_scan_record_v12():
     doc = json.loads(_CONTRACTS_PATH.read_text(encoding="utf-8"))
     if not isinstance(doc, dict) or doc.get("contract") != "extract-llm-historical/v1":
         raise ValueError("historical_contracts_invalid")
-    record = doc["published_scan_inputs"]["12"]
+    return doc["published_scan_inputs"]["12"]
+
+
+@functools.lru_cache(maxsize=1)
+def published_scan_input_v12():
+    """The last generation-12 prompt and schema, for reproducing a scan's original input only."""
+    record = _published_scan_record_v12()
     pair = (record["prompt_head"], record["schema"])
     digest = hashlib.sha256(json.dumps(pair, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     if digest != "8b3525ce7e7c7f23d3b3b4c6b41dc2772e5497be88fa72c571bd711c5593bb1c":
         raise ValueError("historical_contracts_invalid")
     return pair
+
+
+@functools.lru_cache(maxsize=1)
+def published_repair_head_v12():
+    """The correction prompt used only to verify an existing generation-12 paid response."""
+    head = _published_scan_record_v12()["repair_head"]
+    if (not isinstance(head, str) or hashlib.sha256(head.encode()).hexdigest()
+            != "510ba8d646b45446cfdd7cdb0864d0ea574d99e2109bfea8a367f3a580d76b77"):
+        raise ValueError("historical_contracts_invalid")
+    return head
 
 
 def _load():

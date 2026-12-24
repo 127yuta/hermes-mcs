@@ -149,9 +149,10 @@ REVIEWED = {
     # checkpoint read again keeps the detail count it already carried.
     'extract_llm_engine': '9f82ce70606a24053b6f454b6fa6803b2844fc6921e9444bdf5abb2a16297900',
     # Generation 13: the prompt asks for the subject, status and negation of every medicine and symptom.
+    # Initial and correction prompts require the measurement trigger and separate stock from use.
     # Ask for the whole condition in a request's quote. If only descriptive attributes are lost,
     # a stored result keeps its hint coverage.
-    'extract_llm_prompts': 'f31a366ab4faef65f7f74a301f6bd83c48084da96bd36c5f4fb074014f50febf',
+    'extract_llm_prompts': '22680e353c813c563df249a85583bdb8672f5c3e2cc7c617a9b141ed27005cd7',
     # Generation 13: a medicine name is also placed where a note writes its usage or action right after it.
     # A count of remaining stock or a wish does not establish current use.
     'extract_med_grounding': '7732c46c993f5ad1dfa65a6e0b1dfb978f0186438d18a82325f3375865ff729a',

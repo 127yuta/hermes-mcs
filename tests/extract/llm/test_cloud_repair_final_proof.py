@@ -371,6 +371,7 @@ def test_published_gen12_repair_replays_both_paid_answers_only_for_display(route
             old.setattr(part, "EXTRACT_VERSION", 12)
         old.setattr(extract_llm_context, "_PROMPT_HEAD", head)
         old.setattr(extract_llm_prompts, "_PROMPT_HEAD", head)
+        old.setattr(extract_llm_prompts, "_REPAIR_HEAD", extract_llm_historical.published_repair_head_v12())
         old.setattr(extract_schema, "SCHEMA", schema)
         old.setattr(extract_validation, "validate", written)
         led, row, context, result, meta, _, prior, chunks, sends = _repair_run(
@@ -397,7 +398,7 @@ def test_published_gen12_repair_replays_both_paid_answers_only_for_display(route
     first, repair = led.db.execute(
         "SELECT artifact_id FROM artifacts WHERE kind='cloud_usage_result' ORDER BY artifact_id").fetchall()
     for entry, field in ((first, "logical_request_fp"), (first, "answer_text_sha256_v1"),
-                         (repair, "answer_text_sha256_v1")):
+                         (repair, "logical_request_fp"), (repair, "answer_text_sha256_v1")):
         led.db.execute("SAVEPOINT damage_paid_proof")
         led.db.execute("UPDATE artifacts SET meta=json_set(meta, ?, ?) WHERE artifact_id=?",
                        ("$." + field, "a" * 64, entry[0]))
@@ -433,6 +434,20 @@ def test_retained_fewshot_reconstructs_selected_generation_12_examples():
     assert extract_llm_prompts._prompt_head([1, 10]) != expected
     with pytest.raises(ValueError, match="prompt_example_ids"):
         extract_llm_prompts._prompt_head([1, 1], published_v12=True)
+
+
+def test_only_a_retained_repair_uses_the_original_generation_12_prefix():
+    from hashlib import sha256
+    import extract_llm_historical
+    import extract_llm_prompts
+
+    old = extract_llm_historical.published_repair_head_v12()
+    assert sha256(old.encode()).hexdigest() == "510ba8d646b45446cfdd7cdb0864d0ea574d99e2109bfea8a367f3a580d76b77"
+    args = (None, ["合成の指摘"], {"symptoms": []})
+    current = extract_llm_prompts._repair_prompt(*args)
+    archived = extract_llm_prompts._repair_prompt(*args, published_v12=True)
+    assert current != archived and current.startswith(extract_llm_prompts._REPAIR_HEAD)
+    assert archived == old + current.removeprefix(extract_llm_prompts._REPAIR_HEAD)
 
 
 def test_partial_repair_still_commits_as_terminal_unresolved(routed, monkeypatch, tmp_path):  # noqa: F811

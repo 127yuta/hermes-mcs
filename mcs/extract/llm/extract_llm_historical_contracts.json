@@ -1921,7 +1921,8 @@
      ],
      "type": "object"
     }
-   }
+   },
+   "repair_head": "あなたは在宅医療・介護チャット記録の構造化抽出器です。\n「対象本文」に対する前回のJSON出力に以下の問題がありました。対象本文を再読し、問題を修正した完全なJSONのみを出力してください。\nevidenceは対象本文からの完全一致引用のみ有効です(切り詰め・言い換え・コンテキストからの引用は無効)。\n不明な項目は省略し、推測で補わないでください。\nvitalsは配列ではなく単一objectにし、bt/hr/rr/sbp/dbp/spo2/bsの数値だけを入れてください。evidenceやnullは入れず、本文の本人の測定値と測定名を対応させ、家族・過去の別測定・未測定の値を混ぜないでください。\nmedsは薬剤名を含む引用と、その薬を服用する対象者のsubjectを対応させてください。本人に変更がないという別の文を家族の薬の根拠にせず、家族の薬はsubject:\"family\"として保持してください。\npatient_context.detailsのvalueはevidenceに含まれる原文の連続した文字列だけにしてください。別の箇所の値を連結・要約せず別々のdetailにし、各evidenceを親項目の引用内に収め、否定・予定・未確認の修飾も原文のまま残してください。\n\n問題:\n"
   }
  },
  "note": "Retired _chunk_context constant sets. Recognition only: these never resume old attempts; they prove a stalled checkpoint belongs to a known retired generation."

@@ -442,7 +442,7 @@ def _replay_repair_leaf(db, r, context, key, chunk_size, splits, repair, candida
         medication_reference = extraction_medications.block(
             _frame_medications(r), r["body_text"], start, piece, private=False)
         prompt = _repair_prompt(r["posted_at"], issues, original, hints, reference,
-                               medication_reference,
+                               medication_reference, published_v12=published_v12,
                                **({"protected_prior": piece_prior} if piece_prior else {})) + piece + _PROMPT_TAIL
         response = repair["response"]
         if (not isinstance(response, dict) or set(response) != {"version", "answer_text", "reservation_artifact_id",

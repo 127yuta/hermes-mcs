@@ -535,6 +535,8 @@ def test_current_prompt_and_schema_do_not_read_a_retired_scan(monkeypatch):
         pytest.fail("a retired prompt cannot decide a new extraction")
 
     monkeypatch.setattr(extract_llm_historical, "published_scan_input_v12", forbidden)
+    monkeypatch.setattr(extract_llm_historical, "published_repair_head_v12", forbidden)
+    assert extract_llm_prompts._repair_prompt(None, [], {}).startswith(extract_llm_prompts._REPAIR_HEAD)
     assert extract_llm_prompts._prompt_head() == extract_llm_prompts._PROMPT_HEAD
     assert extract_llm_prompts._prompt_head([1]) in extract_llm_prompts._PROMPT_HEAD
     required = dict.fromkeys(extract_schema.SCHEMA["schema"]["required"])
