@@ -4,7 +4,8 @@
 ``page`` は完全に合成の内容の QR を A4 に 1・3・6 個並べた印刷用のページと、元のバイト列の指紋を作る。
 ``read`` は写真 1 枚の QR を macOS の標準機能で読み、版の行・レコードの番号ごとの件数と列の数・薬と用法の
 コードの種別の件数・コードの個数・バイト数・患者の情報の有無と、QR の構造的連接（何枚目・全体の枚数）だけを
-出す。氏名・薬の名前・コードの値・医療機関名は出さない。写真も読んだ中身も保存しない。実際の患者の QR は、導入先の Mac の中だけで扱う。
+出す。``documents`` は写真の受付と同じ部品で手帳・院外処方箋を組み立てて読んだ結果で、読めなければ理由の符号と、
+合わなかった決まりの名前（``rule``）とレコード番号（``record``）だけを出す。氏名・薬の名前・コードの値・医療機関名は出さない。写真も読んだ中身も保存しない。実際の患者の QR は、導入先の Mac の中だけで扱う。
 
     python3 scripts/development/check_pharmacy_qr.py page --codes 6 --out <空のフォルダ>
     python3 scripts/development/check_pharmacy_qr.py read <写真> [--expect <フォルダ>/expected.json]
@@ -28,6 +29,8 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "mcs"))
 import _mcs_path  # noqa: E402,F401
 import local_chat_qr  # noqa: E402
+import pharmacy_jahis  # noqa: E402
+import pharmacy_jahis_rx  # noqa: E402
 import pharmacy_techo  # noqa: E402
 
 # 登録用の QR（mcs/ops/setup/remote_registration.py）と同じ描き方。CIQRCodeGenerator が作るのは
@@ -128,9 +131,58 @@ def page(codes, out):
     return len(payloads)
 
 
-def describe(payloads, unreadable, expected=None):
-    """読んだコードの形だけを並べる。中身の文字・コードの値は載せない。"""
-    report = {"codes": len(payloads) + unreadable, "without_raw_bytes": unreadable, "items": []}
+def _failure(error):
+    """理由の符号と、合わなかった決まりの名前・レコード番号。値は例外に入っていない。"""
+    return {"error": error.reason, **{key: value for key, value in (("rule", error.rule), ("record", error.record))
+                                      if value is not None}}
+
+
+def _documents(payloads, appends):
+    """受付と同じ部品で組み立てて読む。1 件ごとに読めたか、足りない片の数か、読めない理由。"""
+    results, parts, pieces = [], [], []
+    for payload, append in zip(payloads, appends):
+        piece = pharmacy_jahis.piece(payload, append)
+        if piece is not None:
+            if piece not in pieces:
+                pieces.append(piece)
+        elif pharmacy_techo.is_techo(payload):
+            try:
+                parts.append(pharmacy_techo.read_part(payload))
+            except pharmacy_techo.TechoError as error:
+                results.append({"format": "techo", **_failure(error)})
+    collected = pharmacy_jahis.collect(pieces)
+    rx_groups = []
+    for members in collected["documents"]:
+        if pharmacy_jahis.identify(next(part for part in members if part.index == 0).raw) != "techo":
+            rx_groups.append(members)
+            continue
+        try:  # QR の構造的連接でつないだ手帳は、つないだ全体を 1 片として読む
+            parts.append(pharmacy_techo.read_part(pharmacy_jahis.assemble(members),
+                                                  limit=pharmacy_techo.MAX_TEXT_BYTES))
+        except pharmacy_jahis.JahisError as error:
+            results.append({"format": "techo", **_failure(error)})
+    assembled = pharmacy_techo.assemble(parts)
+    for read, documents, missing in ((pharmacy_techo.parse, assembled["documents"], assembled["missing"]),
+                                     (pharmacy_jahis_rx.parse_rx, rx_groups, collected["missing"])):
+        name = "techo" if read is pharmacy_techo.parse else "rx"
+        for document in documents:
+            try:
+                read(document)
+                results.append({"format": name, "read": True})
+            except pharmacy_jahis.JahisError as error:
+                results.append({"format": name, **_failure(error)})
+        # QR の構造的連接の足りない片は、手帳か処方箋かを先頭の片で決めるまで区別しない。
+        results.extend({"format": name if name == "techo" else "qr_append", "missing": count}
+                       for count in missing.values())
+    results.extend({"format": "techo", "error": "split", "rule": "split_conflict"} for _ in assembled["rejected_ids"])
+    results.extend({"format": "techo", "error": "too_large", "rule": "size"} for _ in assembled["rejected_digests"])
+    return results
+
+
+def describe(payloads, unreadable, expected=None, appends=None):
+    """読んだコードの形だけを並べる。中身の文字・コードの値は載せない。``appends`` は構造的連接（無ければ None）。"""
+    report = {"codes": len(payloads) + unreadable, "without_raw_bytes": unreadable, "items": [],
+              "documents": _documents(payloads, appends or [None] * len(payloads))}
     for payload in payloads:
         if not pharmacy_techo.is_techo(payload):
             report["items"].append({"techo": False, "bytes": len(payload)})
@@ -138,7 +190,7 @@ def describe(payloads, unreadable, expected=None):
         try:
             item = {"techo": True, **pharmacy_techo.summary(payload)}
         except pharmacy_techo.TechoError as error:
-            item = {"techo": True, "bytes": len(payload), "error": error.reason}
+            item = {"techo": True, "bytes": len(payload), **_failure(error)}
         if expected is not None:
             item["matches_expected"] = hashlib.sha256(payload).hexdigest() in {e["sha256"] for e in expected}
         report["items"].append(item)
@@ -167,7 +219,7 @@ def main(argv=None):
     except local_chat_qr.QrError as error:
         print(json.dumps({"error": error.reason}))
         return 1
-    report = describe([symbol.data for symbol in symbols], unreadable, expected)
+    report = describe([symbol.data for symbol in symbols], unreadable, expected, [symbol.append for symbol in symbols])
     # 構造的連接: 何枚目（0 から）と全体の枚数。パリティは中身から計算される値なので出さない。
     report["structured_append"] = [list(s.append[:2]) if isinstance(s.append, tuple) else s.append or "none"
                                    for s in symbols]

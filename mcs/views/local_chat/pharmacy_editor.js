@@ -711,6 +711,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       read_registered: "このコードの処方は登録済みです。「やめる」で閉じ、処方履歴を確認してください。",
       read_unconfirmed: "確認が不足しています。「確かめる所」を確認しても解消しない場合は撮り直してください。",
       read_rows: "読み取った薬と入力行が一致しません。外した行を確認し、必要なら撮り直してください。",
+      read_remember_conflict: "同じ用法の文字に違う用法を選んでいます。「この用法を覚える」を1つの剤だけにするか、同じ用法を選んでください。",
     };
     if (error.fields?.some(key => key.endsWith(".selection_digest"))) return "薬を検索し、候補から選び直してください。";
     return Object.hasOwn(reasons, error.code) ? reasons[error.code] : "";
@@ -1256,7 +1257,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         ["診療科", input.department], ["処方医", input.prescriber], ["メモ", input.note], ["剤と薬剤", `${rpTotal}剤・${input.lines.length}件`]];
       if (read) {
         const accepted = read.request();
-        details.push(["調剤日", options.read.dispensed_on], ["交付日", input.issued_on]);
+        if (options.read.dispensed_on) details.push(["調剤日", options.read.dispensed_on]);
         if (checked.duplicate) details.push(["重複の確認", "同じ処方元・交付日・薬の処方があります。数量が異なる場合もあります。交付日 " + checked.duplicate.issued_on + "　処方ID " + checked.duplicate.prescription_id]);
         if (accepted.excluded.length) details.push(["外す行", accepted.excluded.join("・")]);
         if (accepted.remember.length) details.push(["用法を覚える剤", accepted.remember.join("・")]);

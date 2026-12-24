@@ -16,8 +16,10 @@ function rxReadReview(form, draft, changed) {
       "、処方ID " + item.prescription_id + "）。数量が異なる場合もあります。重複を確かめてください。" : "";
   };
   duplicate(draft.duplicate);
-  const labels = {issued_on: "交付日（調剤日を仮に入れています）", usage: "用法を選ぶ", form: "剤形", quantity: "調剤数量・単位", unknown: "読み取れない項目を原本で確かめてください",
-    drug_conflict: "薬名・規格を確かめて薬を選ぶ", drug: "薬を選ぶ", material: "材料を選ぶ", amount: "分量", unit: "単位", comment: "コメント",
+  // 処方箋のコードには交付日があり、調剤日が無い。お薬手帳のコードは調剤日を仮に入れる。
+  const labels = {issued_on: draft.dispensed_on ? "交付日（調剤日を仮に入れています）" : "交付日（コードの値）", usage: "用法を選ぶ", form: "剤形", quantity: "調剤数量・単位", unknown: "読み取れない項目を原本で確かめてください",
+    drug_conflict: "薬名・規格を確かめて薬を選ぶ", drug_name: "読んだ薬名とマスターの薬名を見比べる",
+    drug_candidate: "候補の薬が合っているか確かめる", instruction: "処方の指示（一包化・粉砕・分割など）を確かめる", drug: "薬を選ぶ", material: "材料を選ぶ", amount: "分量", unit: "単位", comment: "コメント",
     institution: "医療機関", department: "診療科", prescriber: "処方医", potency: "力価区分", patient: "患者を確かめてください"};
   const checks = [...draft.checks];
   if (!checks.some(c => c.kind === "issued_on")) checks.unshift({kind: "issued_on"});
@@ -44,7 +46,7 @@ function rxReadReview(form, draft, changed) {
     }});
     const value = el("span");
     const confirm = el("input", null, "", {type: "checkbox"});
-    const canRemember = c.kind === "usage" && c.read && c.source !== "name" &&
+    const canRemember = draft.can_remember !== false && c.kind === "usage" && c.read && c.source !== "name" &&
       [...c.read].length <= 100 && !/^[ 　]|[ 　]$|[,\p{C}]/u.test(c.read);
     const remembered = canRemember ? el("input", null, "", {type: "checkbox", checked: true}) : null;
     confirm.setAttribute("aria-label", label + "　確認した");
@@ -91,7 +93,7 @@ function rxReadReview(form, draft, changed) {
         if (form) return first && first + (form === "2" ? "回分" : "日分");
         return first && "日数・回数の指定なし";
       });
-      value.textContent = [c.kind === "issued_on" && "調剤日 " + draft.dispensed_on,
+      value.textContent = [c.kind === "issued_on" && draft.dispensed_on && "調剤日 " + draft.dispensed_on,
         c.kind === "unknown" && c.count + "件", c.read && "読取 " + c.read, c.master && "マスター " + c.master, c.candidate && "候補 " + (c.candidate.name || c.candidate),
         product && values[0][2] === "mhlw_medicine" && !values[0][3] && "薬を検索して候補から選んでください。",
         c.kind === "usage" && c.source === "mapping" && "用法の対応", display.filter(Boolean).join("・")].filter(Boolean).join("　");

@@ -10,7 +10,7 @@ import pharmacy_jahis as jahis
 import pharmacy_jahis_rx as paper
 import pharmacy_read_draft as draft
 import pharmacy_techo as techo
-from techo_testkit import encode, example
+from techo_testkit import encode, example, oral_rp
 
 PATIENT = {"name": "合成 空", "birth_date": "1998-08-17"}
 KNOWN = {"690000001": {"name": "合成薬A錠", "unit": "錠", "form_code": "1", "generic_name": "合成成分A", "generic": False}}
@@ -65,11 +65,64 @@ def test_unused_fields_do_not_even_change_the_digest():
     assert "合成 空" not in json.dumps(build(data), ensure_ascii=False)
 
 
+def test_divided_dispensing_has_no_group_and_unmarked_rx_has_none():
+    assert "prep_groups" not in build(raw())["drafts"][0]["record"]
+    data = raw(HEAD + ["63,2,1", "81,1,3,合成の指示", RP[0], "102,1,3,8"] + RP[1:])
+    item, = build(data)["drafts"]
+    assert "prep_groups" not in item["record"]
+    assert any("分割" in c["read"] for c in item["checks"] if c["kind"] == "instruction")
+
+
+def test_pieces_are_told_apart_by_content_and_grouped_only_from_their_head():
+    data = raw()
+    cut = data.index("空".encode("shift_jis")) + 1
+    parity = reduce(xor, data, 0)
+    techo_data = encode(example())
+    # 手帳も構造的連接の片なら組がそろうまで持つ。連接でない手帳の 1 個は手帳の側で読む。
+    assert jahis.piece(techo_data, (0, 2, parity)) == jahis.Part(techo_data, 0, 2, parity)
+    assert jahis.piece(techo_data, None) is None
+    assert jahis.piece(b"https://example.invalid/", None) is None
+    assert jahis.piece(data[cut:], None) is None and jahis.piece(data[cut:], "unknown") is None
+    assert jahis.piece(data, None) == jahis.piece(data, "unknown") == jahis.Part(data)
+    head, tail = jahis.piece(data[:cut], (0, 2, parity)), jahis.piece(data[cut:], (1, 2, parity))
+    assert tail == jahis.Part(data[cut:], 1, 2, parity)
+    # 先頭の片を撮るまでは足りない数に数えない（同じ紙のほかの QR で読み取りを止めない）
+    assert jahis.collect([tail]) == {"documents": [], "missing": {}}
+    assert jahis.collect([head]) == {"documents": [], "missing": {(2, parity): 1}}
+    whole, = jahis.collect([tail, head, head, jahis.Part(data), jahis.Part(data)])["documents"][1:]
+    assert paper.parse_rx(whole) == paper.parse_rx(data)
+    with pytest.raises(jahis.JahisError) as caught:
+        paper.parse_rx([jahis.Part(techo_data)])
+    assert caught.value.reason == "not_rx"
+
+
+def test_a_refusal_names_the_rule_and_record_but_no_value():
+    with pytest.raises(jahis.JahisError) as caught:
+        paper.parse_rx(raw(HEAD + [RP[1], RP[0], RP[2]]))
+    assert (str(caught.value), caught.value.record) == ("malformed", "111")
+    with pytest.raises(jahis.JahisError) as caught:
+        paper.parse_rx(raw().replace(b"JAHIS11\r\n", b"JAHIS11\r\n\x87\x40,1\r\n"))
+    assert (caught.value.reason, caught.value.rule, caught.value.record) == ("encoding", "jis_x_0208", None)
+    lines = example()
+    usage, extra = lines.index(oral_rp(1)[1]), lines.index("311,1,一包化,1")
+    lines[usage], lines[extra] = lines[extra], lines[usage]
+    document, = techo.assemble([techo.read_part(encode(lines))])["documents"]
+    with pytest.raises(techo.TechoError) as caught:
+        techo.parse(document)
+    assert isinstance(caught.value, jahis.JahisError) and str(caught.value) == "malformed"
+    assert (caught.value.rule, caught.value.record) == ("usage_supplement_before_usage", "311")
+    broken = example()
+    broken[1] = "合成 花子,1,2"  # 番号の欄に名前が来た行は、番号を「?」にして値を持たない
+    with pytest.raises(techo.TechoError) as caught:
+        techo.parse(techo.assemble([techo.read_part(encode(broken))])["documents"][0])
+    assert caught.value.record == "?" and "合成" not in repr(vars(caught.value))
+
+
 def test_qr_join_precedes_decoding_and_never_guesses_order():
     data = raw()
     cut = data.index("空".encode("shift_jis")) + 1
     parity = reduce(xor, data, 0)
-    a, b = paper.Part(data[:cut], 0, 2, parity), paper.Part(data[cut:], 1, 2, parity)
+    a, b = jahis.Part(data[:cut], 0, 2, parity), jahis.Part(data[cut:], 1, 2, parity)
     assert paper.parse_rx([b, a, a]) == paper.parse_rx(data)
     for bad in ([a], [a.raw, b.raw], [a, replace(b, total=3)], [a, replace(b, parity=parity ^ 1)],
                 [a, replace(b, raw=b.raw + b"x")], [a, b, replace(b, raw=b"x")],
@@ -100,7 +153,10 @@ def test_instructions_are_scoped_checks_and_unknown_drugs_stay_empty():
     assert first["days"] == 8 and second["times"] == 4
     assert second["usage"] == second["drug_name"] == second["drug_code"] == ""
     assert second["dosage"]["potency"] == "" and not first["comment"]
-    assert "prep_groups" not in item["record"]
+    # 一包化・粉砕の印は調剤グループの初期値にもなる。備考（処方全体）は内服の RP だけに当て、屯服の 2 行目には当てない。
+    blank = {"label": "", "timings": [], "note": ""}
+    assert item["record"]["prep_groups"] == [{"group_no": 1, "kind": "one_pack", **blank, "positions": [1]},
+                                             {"group_no": 2, "kind": "crush", **blank, "positions": [1]}]
     instructions = {(c.get("rp"), c.get("line")): c["read"] for c in item["checks"] if c["kind"] == "instruction"}
     assert "一包化" in instructions[None, None] and "粉砕" in instructions[1, None]
     assert "今回3" in instructions[1, None] and "一包化" in instructions[None, 1]

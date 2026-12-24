@@ -891,7 +891,10 @@ def write(db, op, body, *, actor, registry=None, staff_id=None, allowed=None):
         # it, so an unlink committed between the check and the write cannot let the write reach that patient.
         with transaction(db):
             _require_write_scope(db, op, body, ctx.allowed)
-            return spec["handler"](db, body, op, ctx)
+            result = spec["handler"](db, body, op, ctx)
+        if op == "prescription.create":
+            _consume_read(db, body)  # 取引の中では捨てられないので、外側の取引が確定した後で捨てる
+        return result
     raise ValueError("bad_request")
 
 

@@ -44,6 +44,7 @@ def ledger(tmp_path, monkeypatch):
     db.close()
     monkeypatch.setattr(read_session, "STORE", read_session.Store())
     monkeypatch.setattr(products, "_lookup", lambda codes: {code: ITEM for code in codes if code == "690000001"})
+    monkeypatch.setattr(read_session, "_candidate_lookup", lambda codes, names: {})
     return tmp_path / "homecare.db", admin, patient, outside
 
 
