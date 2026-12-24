@@ -1,0 +1,465 @@
+"use strict";
+// 薬の年表（#1425）: one row per drug, its dosing periods as bars, read from hc/pharmacy/drug-timeline.
+// The server decides every date, lane, gap and change; this screen only places them by ratio and names them.
+// A gap is "処方の記録が無い期間" — never a stop: a missing entry or another pharmacy reads the same.
+const DT_SPANS = [[6, "6か月"], [12, "1年"], [24, "2年"]];
+const DT_POINT = {prn: "頓", topical: "外", injection: "注", other: "他"};
+const DT_UNKNOWN = {
+  unreadable: "用法を読めないため、終わりの日を計算できません",
+  spacing: "間隔のある用法で終了日が未入力のため、終わりの日を計算できません",
+  no_days: "日数が未入力のため、終わりの日を計算できません",
+  out_of_range: "日付が扱える範囲を超えるため、終わりの日を計算できません",
+  end_before_start: "終了日が交付日より前のため、期間を描けません",
+};
+const DT_DERIVATION = {entered_end: "入力された終了日", started_days: "服用開始日と日数から計算",
+  issue_day_substituted: "開始日が未入力のため、交付日から数えた目安"};
+const DT_COMPARE_COLUMNS = 6;
+const DT_NEAR_VISIT_DAYS = 14;
+
+const dtDays = (from, to) => Math.round((dayOf(to) - dayOf(from)) / 864e5) + 1;
+const dtMonthEnd = date => monthDates(date).end;
+function dtWindow(end, months) {
+  return {from: monthDates(end, 1 - months).start, to: end};
+}
+const dtSpanText = (start, end) => end && end !== start ? `${dayLabel(start)}〜${dayLabel(end)}` : dayLabel(start);
+// Place a span on the axis as two ratios; the stylesheet turns them into a position (no inline style text: CSP).
+function dtPlace(node, view, start, end) {
+  const total = dtDays(view.from, view.to);
+  const first = start < view.from ? view.from : start, last = !end || end > view.to ? (end ? view.to : first) : end;
+  node.style.setProperty("--from", String((dtDays(view.from, first) - 1) / total * 100));
+  node.style.setProperty("--span", String(Math.max(dtDays(first, last), 1) / total * 100));
+  node.dataset.from = first;
+  node.dataset.to = last;
+}
+function dtLine(view, item) {
+  const rx = view.byId.get(item.prescription_id);
+  return {rx, line: rx?.lines.find(line => line.position === item.position)};
+}
+function dtSource(rx) {
+  return [rx?.institution || "医療機関の登録なし", rx?.department].filter(Boolean).join(" ・ ");
+}
+// Every mark carries its whole meaning in words, so colour and shape are never the only cue.
+function dtMarkWords(item) {
+  const words = [];
+  if (item.temporary) words.push("臨時");
+  if (item.mark === "point") words.push("期間を数えない薬");
+  if (item.mark === "unknown") words.push(DT_UNKNOWN[item.reason] || "終わりの日を計算できません");
+  if (item.derivation === "issue_day_substituted") words.push("交付日から数えた目安");
+  if (item.changes?.length) words.push("変更");
+  if (item.added) words.push("この処方元で新しく出た薬");
+  if (item.switched_from) words.push("切替");
+  return words;
+}
+function dtItemName(view, row, item) {
+  const {rx, line} = dtLine(view, item);
+  const when = item.mark === "period" ? `服用期間 ${dtSpanText(item.start, item.end)}` :
+    item.mark === "point" ? `処方日 ${dayLabel(item.start)}` : `開始 ${dayLabel(item.start)}`;
+  const dose = line ? rxDose(line) : "";
+  return [row.name, when, dose, `処方元 ${dtSource(rx)}`, ...dtMarkWords(item)].filter(Boolean).join("、");
+}
+function dtBar(view, row, item) {
+  const {line} = dtLine(view, item);
+  const kind = item.mark === "period" ? "dt-period" : item.mark === "point" ? "dt-point" : "dt-unknown";
+  const bar = el("button", null, ["dt-mark", "dt-bar", kind, item.derivation === "issue_day_substituted" && "dt-estimated",
+    item.temporary && "dt-temporary", item.changes?.length && "dt-changed"].filter(Boolean).join(" "));
+  bar.type = "button";
+  bar.tabIndex = -1;
+  const text = [];
+  if (item.changes?.length) text.push("◆変更");
+  if (item.switched_from) text.push("⇄切替");
+  if (item.temporary) text.push("臨時");
+  if (item.mark === "point") text.push(DT_POINT[item.line_kind] || "他");
+  else if (item.mark === "unknown") text.push("終わり不明");
+  else if (line) text.push(rxDose(line) || "用量の記載なし");
+  bar.textContent = text.join(" ");
+  bar.setAttribute("aria-label", dtItemName(view, row, item));
+  bar.dataset.start = item.start;
+  dtPlace(bar, view, item.start, item.mark === "period" ? item.end : null);
+  bar.dataset.lane = String(item.lane || 0);
+  bar.showDetail = () => view.showDetail(row, item, bar);
+  bar.onclick = () => bar.showDetail();
+  return bar;
+}
+function dtGap(view, row, gap) {
+  const label = `処方の記録が無い期間 ${dtSpanText(gap.from, gap.to)}（${gap.days}日間）${gap.estimated ? "・交付日から数えた目安を含む" : ""}`;
+  const mark = el("button", "記録なし", "dt-mark dt-gap");
+  mark.type = "button";
+  mark.tabIndex = -1;
+  mark.setAttribute("aria-label", `${row.name}、${label}`);
+  mark.dataset.start = gap.from;
+  dtPlace(mark, view, gap.from, gap.to);
+  mark.showDetail = () => view.showGap(row, gap, label, mark);
+  mark.onclick = () => mark.showDetail();
+  return mark;
+}
+// Absences shade every track (decoration only) and are named once in the context row.
+function dtBands(view, track, {named = false} = {}) {
+  for (const absence of view.data.absences) {
+    const name = ABSENCE_KINDS[absence.kind] || absence.kind;
+    const band = el("span", named ? `${name} ${dtSpanText(absence.started_on, absence.ended_on || view.to)}` : null, "dt-absence");
+    if (!named) band.setAttribute("aria-hidden", "true");
+    dtPlace(band, view, absence.started_on, absence.ended_on || view.to);
+    track.append(band);
+  }
+  const today = view.data.today;
+  if (today >= view.from && today <= view.to) {
+    const line = el("span", null, "dt-today");
+    line.setAttribute("aria-hidden", "true");
+    dtPlace(line, view, today, today);
+    track.append(line);
+  }
+}
+function dtVisits(view, track) {
+  for (const visit of view.data.visits) {
+    const done = visit.status === "done";
+    const mark = el("span", done ? "訪" : "予", "dt-visit" + (done ? " dt-visit-done" : ""));
+    mark.setAttribute("aria-label", `${done ? "実施した訪問" : "予定の訪問"} ${dayLabel(visit.visit_date)}`);
+    dtPlace(mark, view, visit.visit_date, visit.visit_date);
+    track.append(mark);
+  }
+}
+function dtMonths(view) {
+  const axis = el("div", null, "dt-track dt-months");
+  for (let month = monthDates(view.from); month.start <= view.to; month = monthDates(month.start, 1)) {
+    const day = dayOf(month.start);
+    const tick = el("span", `${day.getUTCFullYear()}年${day.getUTCMonth() + 1}月`, "dt-month");
+    dtPlace(tick, view, month.start, month.end);
+    axis.append(tick);
+  }
+  return axis;
+}
+// Arrow keys move inside the grid; one mark at a time is in the tab order (roving tabindex).
+function dtKeys(grid) {
+  const rows = () => [...grid.querySelectorAll(".dt-row")].map(row => [...row.querySelectorAll(".dt-mark")]
+    .sort((a, b) => a.dataset.start < b.dataset.start ? -1 : a.dataset.start > b.dataset.start ? 1 : 0)).filter(row => row.length);
+  const move = target => {
+    if (!target) return;
+    for (const mark of grid.querySelectorAll(".dt-mark")) mark.tabIndex = mark === target ? 0 : -1;
+    target.focus();
+    target.scrollIntoView({block: "nearest", inline: "nearest"});
+  };
+  grid.addEventListener("keydown", event => {
+    const all = rows();
+    const at = all.findIndex(row => row.includes(event.target));
+    if (at < 0) return;
+    const row = all[at], index = row.indexOf(event.target);
+    const near = other => other && other.reduce((best, mark) =>
+      Math.abs(dtDays(mark.dataset.start, event.target.dataset.start)) < Math.abs(dtDays(best.dataset.start, event.target.dataset.start)) ? mark : best);
+    const next = {ArrowLeft: row[index - 1], ArrowRight: row[index + 1], Home: row[0], End: row[row.length - 1],
+      ArrowUp: near(all[at - 1]), ArrowDown: near(all[at + 1])}[event.key];
+    if (event.key in {ArrowLeft: 1, ArrowRight: 1, Home: 1, End: 1, ArrowUp: 1, ArrowDown: 1}) {
+      event.preventDefault();
+      move(next);
+    }
+  });
+  const first = rows()[0]?.[0];
+  if (first) first.tabIndex = 0;
+  return move;
+}
+function dtGrid(view) {
+  const {data} = view;
+  const scroll = el("div", null, "dt-scroll");
+  scroll.tabIndex = 0;
+  scroll.setAttribute("role", "region");
+  scroll.setAttribute("aria-label", "薬の年表（横に送れます）");
+  const table = el("table", null, "dt-grid");
+  table.style.setProperty("--days", String(dtDays(view.from, view.to)));
+  const head = el("thead"), headRow = el("tr");
+  const corner = el("th", "薬"); corner.scope = "col";
+  const axis = el("th"); axis.scope = "col"; axis.setAttribute("aria-label", "期間");
+  axis.append(dtMonths(view));
+  headRow.append(corner, axis); head.append(headRow);
+  const body = el("tbody");
+  const context = el("tr", null, "dt-context"), contextHead = el("th", "不在・訪問"); contextHead.scope = "row";
+  const contextTrack = el("div", null, "dt-track");
+  dtBands(view, contextTrack, {named: true});
+  dtVisits(view, contextTrack);
+  const contextCell = el("td"); contextCell.append(contextTrack);
+  context.append(contextHead, contextCell);
+  body.append(context);
+  for (const row of data.rows) {
+    const tr = el("tr", null, "dt-row"), name = el("th", row.name, "dt-name");
+    name.scope = "row";
+    const track = el("div", null, "dt-track");
+    const lanes = Math.max(1, ...row.items.map(item => (item.lane || 0) + 1));
+    track.style.setProperty("--lanes", String(lanes));
+    dtBands(view, track);
+    for (const gap of row.gaps) track.append(dtGap(view, row, gap));
+    for (const item of row.items) track.append(dtBar(view, row, item));
+    const cell = el("td"); cell.append(track);
+    tr.append(name, cell);
+    body.append(tr);
+  }
+  table.append(head, body);
+  scroll.append(table);
+  view.move = dtKeys(table);
+  if (data.today >= view.from && data.today <= view.to) {
+    scroll.dataset.todayRatio = String((dtDays(view.from, data.today) - 1) / dtDays(view.from, view.to));
+  }
+  return scroll;
+}
+function dtDetail(view) {
+  const box = el("section", null, "dt-detail");
+  box.setAttribute("aria-label", "選んだ印の詳細");
+  box.tabIndex = -1;
+  box.append(el("p", "棒や印を選ぶと、ここに用量・用法・処方元・期間の根拠を表示します。", "hc-quiet"));
+  let origin = null;
+  box.addEventListener("keydown", event => {
+    if (event.key === "Escape" && origin?.isConnected) {event.preventDefault(); view.move(origin);}
+  });
+  const show = (title, rows, actions = []) => {
+    const list = el("dl", null, "kv");
+    for (const [label, value] of rows) if (value) list.append(el("dt", label), el("dd", value));
+    box.replaceChildren(el("h4", title), list, ...actions);
+    box.focus();
+  };
+  view.showDetail = (row, item, bar) => {
+    origin = bar;
+    view.move(bar);
+    const {rx, line} = dtLine(view, item);
+    const compared = item.changes == null ? rxComparisonLabel(null, item.comparison) :
+      item.added ? "前回の同じ処方元の処方にはない薬です。" :
+      item.changes.length ? item.changes.join("\n") : "前回の同じ処方元の処方と、用量・用法・調剤方法の違いはありません。";
+    const open = el("button", "この処方を開く", "text-button");
+    open.type = "button";
+    open.onclick = () => openRegisterSearchHit({source: "prescriptions", patient_id: view.patientId,
+      prescription_id: item.prescription_id}, "prescriptions");
+    show(row.name, [
+      ["期間", item.mark === "period" ? `${dtSpanText(item.start, item.end)}（${DT_DERIVATION[item.derivation] || ""}）` :
+        item.mark === "point" ? `処方日 ${longDay(item.start)}（期間を数えない薬）` :
+        `開始 ${longDay(item.start)}・${DT_UNKNOWN[item.reason] || "終わりの日を計算できません"}`],
+      ["区分", item.temporary ? "臨時" : ""],
+      ["用量", line ? rxDose(line) : ""], ["用法", line?.usage || ""], ["日数・回数", line ? rxLineCount(line) : ""],
+      ["処方", rx ? `${longDay(rx.issued_on)} ・ ${dtSource(rx)}` : ""],
+      ["前回との違い", compared],
+    ], [open]);
+  };
+  view.showGap = (row, gap, label, mark) => {
+    origin = mark;
+    view.move(mark);
+    show(row.name, [["期間", label],
+      ["読み方", "この間の処方は記録にありません。入力されていない処方や、ほかの薬局での受け取りも同じように見えます。"]]);
+  };
+  return box;
+}
+// The drugs whose bars cover one chosen day, from the data already read; nothing is judged or stored.
+function dtOnDay(view) {
+  const box = el("div", null, "dt-day");
+  const input = el("input", null, "", {type: "date", min: view.from, max: view.to});
+  const label = el("label", "日付を選ぶ", "field");
+  label.append(input);
+  const out = el("div", null, "dt-day-list");
+  out.setAttribute("aria-live", "polite");
+  input.onchange = () => {
+    const day = input.value;
+    if (!day) {out.replaceChildren(); return;}
+    const covered = [], pointed = [], open = [];
+    for (const row of view.data.rows) for (const item of row.items) {
+      const {line} = dtLine(view, item);
+      const text = `${row.name}${line ? "　" + (rxDose(line) || "") : ""}`;
+      if (item.mark === "period" && item.start <= day && item.end >= day) covered.push(`${text}（${dtSpanText(item.start, item.end)}）`);
+      else if (item.mark === "point" && item.start === day) pointed.push(text);
+      else if (item.mark === "unknown" && item.start <= day) open.push(`${text}（開始 ${dayLabel(item.start)}）`);
+    }
+    const list = (title, items) => items.length ? [el("h4", title), el("ul", null, "", items.map(text => el("li", text)))] : [];
+    out.replaceChildren(el("p", `${longDay(day)}`, "dt-day-head"),
+      ...(covered.length ? list("服用期間がかかる薬", covered) : [el("p", "この日に服用期間がかかる薬の記録は見つかりません。", "hc-quiet")]),
+      ...list("期間を数えない薬（この日に処方）", pointed),
+      ...list("終わりの日を計算できない薬", open));
+  };
+  box.append(label, out);
+  return box;
+}
+function dtLegend() {
+  const items = [["実線の棒", "服用期間。中は用量"], ["点線の棒", "開始日が未入力（交付日から数えた目安）"],
+    ["臨時", "臨時の処方"], ["頓・外・注・他", "期間を数えない薬（処方日に置く）"], ["終わり不明", "終わりの日を計算できない処方"],
+    ["◆変更", "同じ処方元の前回から用量・用法・調剤方法が変わった"], ["記録なし（破線）", "処方の記録が無い期間"],
+    ["斜線の帯", "入院・外泊・短期入所・休止"], ["訪・予", "実施した訪問・予定の訪問"]];
+  const list = el("dl", null, "kv dt-legend");
+  for (const [mark, meaning] of items) list.append(el("dt", mark), el("dd", meaning));
+  const box = el("details", null, "dt-legend-box");
+  box.append(el("summary", "印の説明"), list);
+  return box;
+}
+// 変化のあった回: prescriptions with a change, a newly seen drug or a switch, newest first, each with the visits
+// within 14 days in date order. Nearness is not a cause; the heading says only "近い日の訪問".
+function dtChanges(view) {
+  const box = el("div", null, "dt-changes");
+  const byRx = new Map();
+  for (const row of view.data.rows) for (const item of row.items) {
+    if (!(item.changes?.length || item.added || item.switched_from)) continue;
+    if (!byRx.has(item.prescription_id)) byRx.set(item.prescription_id, []);
+    byRx.get(item.prescription_id).push([row, item]);
+  }
+  const order = [...byRx.keys()].map(id => view.byId.get(id)).filter(Boolean)
+    .sort((a, b) => a.issued_on < b.issued_on ? 1 : a.issued_on > b.issued_on ? -1 : b.prescription_id - a.prescription_id);
+  if (!order.length) {
+    box.append(el("p", "この期間に、前回と用量・用法・調剤方法が変わった処方の記録は見つかりません。", "hc-quiet"));
+    return box;
+  }
+  for (const rx of order) {
+    const entry = el("article", null, "dt-change");
+    entry.append(el("h4", `${longDay(rx.issued_on)} ・ ${dtSource(rx)}`));
+    const list = el("ul");
+    for (const [row, item] of byRx.get(rx.prescription_id)) {
+      const what = item.added ? ["この処方元で新しく出た薬"] : item.changes;
+      list.append(el("li", `${row.name}：${what.join("、")}`));
+    }
+    entry.append(list);
+    const near = view.data.visits.filter(visit => Math.abs(dtDays(rx.issued_on, visit.visit_date) - 1) <= DT_NEAR_VISIT_DAYS)
+      .sort((a, b) => a.visit_date < b.visit_date ? -1 : a.visit_date > b.visit_date ? 1 : a.visit_id - b.visit_id);
+    entry.append(el("p", "近い日の訪問", "dt-near-head"));
+    if (!near.length) entry.append(el("p", `前後${DT_NEAR_VISIT_DAYS}日に訪問の記録は見つかりません。`, "hc-quiet"));
+    for (const visit of near) {
+      const go = el("button", `${dayLabel(visit.visit_date)} ${visit.status === "done" ? "実施" : "予定"}の訪問を開く`, "text-button");
+      go.type = "button";
+      go.onclick = () => setScreen("patients", {patient: view.patientId, tab: "visits",
+        section: {visit: visit.visit_id, date: visit.visit_date}});
+      entry.append(go);
+    }
+    const open = el("button", "この処方を開く", "text-button");
+    open.type = "button";
+    open.onclick = () => openRegisterSearchHit({source: "prescriptions", patient_id: view.patientId,
+      prescription_id: rx.prescription_id}, "prescriptions");
+    entry.append(open);
+    box.append(entry);
+  }
+  return box;
+}
+// 回ごとに比べる: prescriptions as columns (newest six), drugs as rows; a missing cell says so in words.
+function dtCompare(view) {
+  const box = el("div", null, "dt-compare");
+  const all = [...view.data.prescriptions].filter(rx => rx.issued_on >= view.from && rx.issued_on <= view.to)
+    .sort((a, b) => a.issued_on < b.issued_on ? -1 : a.issued_on > b.issued_on ? 1 : a.prescription_id - b.prescription_id);
+  let end = all.length;
+  const draw = () => {
+    const columns = all.slice(Math.max(0, end - DT_COMPARE_COLUMNS), end);
+    if (!columns.length) {box.replaceChildren(el("p", "この期間に処方の記録は見つかりません。", "hc-quiet")); return;}
+    const scroll = el("div", null, "dt-scroll");
+    scroll.tabIndex = 0;
+    scroll.setAttribute("role", "region");
+    scroll.setAttribute("aria-label", "処方ごとの比較（横に送れます）");
+    const table = el("table", null, "dt-compare-table"), head = el("tr");
+    const corner = el("th", "薬"); corner.scope = "col";
+    head.append(corner);
+    for (const rx of columns) {
+      const th = el("th", `${dayLabel(rx.issued_on)}\n${dtSource(rx)}${rx.prescription_kind === "temporary" ? "（臨時）" : ""}`);
+      th.scope = "col";
+      head.append(th);
+    }
+    const thead = el("thead"); thead.append(head);
+    const body = el("tbody");
+    for (const row of view.data.rows) {
+      const tr = el("tr"), name = el("th", row.name); name.scope = "row";
+      tr.append(name);
+      for (const rx of columns) {
+        const lines = rx.lines.filter(line => row.items.some(item => item.prescription_id === rx.prescription_id && item.position === line.position));
+        tr.append(el("td", lines.length ? lines.map(line => [rxDose(line), line.usage, rxLineCount(line)].filter(Boolean).join("　")).join("\n")
+          : "この処方に記載なし", lines.length ? "" : "hc-quiet"));
+      }
+      body.append(tr);
+    }
+    table.append(thead, body);
+    scroll.append(table);
+    const nav = el("div", null, "dt-nav");
+    const older = el("button", "前の回", "button"), newer = el("button", "次の回", "button");
+    older.type = newer.type = "button";
+    older.disabled = end - DT_COMPARE_COLUMNS <= 0;
+    newer.disabled = end >= all.length;
+    older.onclick = () => {end = Math.max(DT_COMPARE_COLUMNS, end - DT_COMPARE_COLUMNS); draw(); box.querySelector("button")?.focus();};
+    newer.onclick = () => {end = Math.min(all.length, end + DT_COMPARE_COLUMNS); draw(); box.querySelectorAll("button")[1]?.focus();};
+    nav.append(older, el("span", `${all.length}件中 ${Math.max(0, end - DT_COMPARE_COLUMNS) + 1}〜${end}件目`, "hc-quiet"), newer);
+    box.replaceChildren(nav, scroll);
+  };
+  draw();
+  return box;
+}
+function dtNotes(view) {
+  const {data} = view;
+  const notes = [];
+  if (data.voided_count) notes.push(el("p", `取消し済みの処方 ${data.voided_count}件は含めていません。`, "hc-quiet"));
+  if (data.earlier_on) notes.push(el("p", "期間の前の処方とも比べ、処方の記録が無い期間も期間の外の処方から数えています。", "hc-quiet"));
+  return notes;
+}
+function dtBody(view, reload) {
+  const {data} = view;
+  if (!data.rows.length) {
+    const nodes = [el("p", data.has_history ? "この期間に処方の記録は見つかりません。" : "処方の記録はまだありません。", "hc-quiet")];
+    if (data.earlier_on) {
+      const back = el("button", `前の記録（${dayOf(data.earlier_on).getUTCFullYear()}年${dayOf(data.earlier_on).getUTCMonth() + 1}月）を見る`, "text-button");
+      back.type = "button";
+      back.onclick = () => reload(dtMonthEnd(data.earlier_on), back);
+      nodes.push(back);
+    }
+    return nodes;
+  }
+  const detail = dtDetail(view);
+  const grid = dtGrid(view);
+  const panels = tabbedPanels([
+    ["timeline", "年表", [grid, detail, dtOnDay(view), dtLegend()]],
+    ["changes", "変化のあった回", [dtChanges(view)]],
+    ["compare", "回ごとに比べる", [dtCompare(view)]],
+  ], "timeline", {label: "年表の表示"});
+  return [...dtNotes(view), panels.node];
+}
+function drugTimeline(patientId, current, readPart = api) {
+  const body = el("div", null, "dt-body");
+  const status = el("p", null, "state-note");
+  status.setAttribute("role", "status");
+  const state = {months: 6, end: dtMonthEnd(siteToday())};
+  let generation = 0, shown = null;
+  const controls = el("div", null, "dt-controls");
+  const range = el("span", null, "dt-range");
+  const prev = el("button", "前の期間", "button"), next = el("button", "次の期間", "button");
+  const span = el("select", null, "", {"aria-label": "表示する長さ"});
+  for (const [months, label] of DT_SPANS) span.append(el("option", label, "", {value: String(months)}));
+  prev.type = next.type = "button";
+  span.value = String(state.months);
+  const load = async (end, focusTo) => {
+    const turn = ++generation;
+    const view = {patientId, months: state.months, ...dtWindow(end, state.months)};
+    status.textContent = "年表を読み込んでいます…";
+    try {
+      const answer = await readPart("hc/pharmacy/drug-timeline", {patient: patientId, from: view.from, to: view.to});
+      if (turn !== generation || !current()) return;
+      const data = answer.timeline;
+      if (data.prescriptions.some(rx => rx.patient_id !== patientId)) throw new Error("患者と処方を照合できませんでした。");
+      state.end = end;
+      shown = {...view, data, byId: new Map(data.prescriptions.map(rx => [rx.prescription_id, rx]))};
+      range.textContent = `${longDay(view.from)}〜${longDay(view.to)}`;
+      status.textContent = "";
+      body.replaceChildren(...dtBody(shown, load));
+      const scroll = body.querySelector(".dt-scroll");
+      if (scroll?.dataset.todayRatio) scroll.scrollLeft = Math.max(0, Number(scroll.dataset.todayRatio) * (scroll.scrollWidth || 0) - (scroll.clientWidth || 0) / 2);
+    } catch (error) {
+      if (turn !== generation || !current()) return;
+      // Keep the last drawn timeline and its period; the failure sits above it with its own retry.
+      span.value = String(shown?.months || state.months);
+      state.months = shown?.months || state.months;
+      status.textContent = "";
+      body.querySelector(".read-problem")?.remove();
+      body.prepend(readProblem("年表を読み込めませんでした。", error, () => load(end, focusTo)));
+    }
+    if (focusTo?.isConnected) focusTo.focus();
+    else if (focusTo) controls.querySelector("button")?.focus();
+  };
+  const shift = (step, button) => {
+    const moved = monthDates(state.end, step * state.months).end;
+    return load(moved, button);
+  };
+  prev.onclick = () => shift(-1, prev);
+  next.onclick = () => shift(1, next);
+  span.onchange = () => {state.months = Number(span.value); load(state.end, span);};
+  controls.append(prev, span, next, range);
+  const start = el("button", "年表を開く", "button");
+  const opener = el("div", null, "dt-start",
+    el("p", "薬ごとに、処方の服用期間・変更・処方の記録が無い期間を横の棒で並べます。", "hc-quiet"), start);
+  bindReadButton(start, async () => {
+    opener.before(controls, status, body);
+    opener.remove();
+    await load(state.end, prev);
+  }, current);
+  const box = card("薬の年表", [opener], {wide: true});
+  box.dataset.registerSection = "drug-timeline";
+  return box;
+}

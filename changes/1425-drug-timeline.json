@@ -1,0 +1,22 @@
+{
+  "category": "added",
+  "title": "処方の履歴を薬ごとの年表で見られるようにした",
+  "summary": "患者の「登録内容」の「処方」の下に「薬の年表」を足しました。「年表を開く」を押すと、薬ごとに服用期間を横の棒で並べ、用量が変わった処方、処方の記録が無い期間、入院などの不在、訪問を同じ時間軸で読めます。日付を選ぶとその日に服用期間がかかる薬が並び、「変化のあった回」と「回ごとに比べる」に切り替えられます。銘柄や規格の違う薬は別の行のまま、まとめません。記録が無い期間は「中止」とは書きません。",
+  "upgrade": "追加の操作は不要です。年表は「年表を開く」を押したときにだけ読み込み、患者画面を開いたときの読取りは増えません。台帳の形式は変わりません。",
+  "details": [
+    "読取りの経路 GET hc/pharmacy/drug-timeline を足した。期間は from・to で指定し、最大731日。省略時は今月までの6か月。",
+    "服用期間は次回処方の見込み日と同じ規則で決める。開始日が未入力なら交付日から数えた目安として区別し、頓服・外用・注射・その他は処方日の印にする。",
+    "変更は「前回との違い」と同じ比較相手（同じ処方元、統合をたどる、臨時は比べない）と比べる。日数と総量だけの違いは印にしない。",
+    "処方の記録が無い期間は、表示期間の外の処方も使って、同じ薬の棒と棒の間にだけ作る。終わりの日を計算できない処方の後には作らない。",
+    "取消し済みの処方は含めず、表示期間に交付された件数だけを示す。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_drug_timeline.py",
+    "mcs/homecare/pharmacy/pharmacy_expected.py",
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/views/local_chat/pharmacy_drug_timeline.js",
+    "mcs/views/local_chat/pharmacy.js",
+    "mcs/views/local_chat/homecare.css"
+  ]
+}

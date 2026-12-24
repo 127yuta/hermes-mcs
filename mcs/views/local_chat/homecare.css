@@ -3845,3 +3845,52 @@ button.is-loading > .icon { display: none; }
 }
 .stamp-operator-row .button { min-height: 44px; }
 .stamp-operator-detail { display: inline-block; max-width: 100%; }
+/* 薬の年表（#1425）: the server returns dates and lanes; the stylesheet places them by ratio (--from, --span). */
+.dt-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
+.dt-controls .button, .dt-controls select, .dt-nav .button { min-height: 44px; }
+.dt-range { font-size: var(--fs-sm); color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.dt-scroll { overflow: auto; max-height: min(36rem, 64dvh); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg); }
+.dt-grid, .dt-compare-table { border-spacing: 0; font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
+.dt-grid { --day: 5px; width: max(100%, calc(var(--days) * var(--day) + 11rem)); table-layout: fixed; }
+.dt-grid th, .dt-grid td, .dt-compare-table th, .dt-compare-table td { padding: 4px 6px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); vertical-align: top; text-align: left; }
+.dt-grid thead th, .dt-compare-table thead th { position: sticky; top: 0; z-index: 2; background: var(--bg-soft); font-weight: 650; }
+.dt-grid tbody th, .dt-compare-table tbody th { position: sticky; left: 0; z-index: 1; width: 11rem; background: var(--bg-soft); font-weight: 600; overflow-wrap: anywhere; }
+.dt-grid thead th:first-child, .dt-compare-table thead th:first-child { left: 0; z-index: 3; width: 11rem; }
+.dt-grid td { padding-inline: 0; }
+.dt-track { position: relative; min-height: calc(var(--lanes, 1) * 48px); }
+.dt-months { min-height: 1.6rem; }
+.dt-track > * { position: absolute; left: calc(var(--from) * 1%); width: calc(var(--span) * 1%); box-sizing: border-box; }
+.dt-month { top: 0; padding-inline: 4px; border-left: 1px solid var(--line-strong); font-size: var(--fs-xs); font-weight: 550; white-space: nowrap; overflow: hidden; }
+.dt-mark { top: calc(var(--lane, 0) * 48px + 2px); min-width: 2.75rem; min-height: 44px; padding: 2px 6px; overflow: hidden; font-size: var(--fs-xs); line-height: 1.2; text-align: left; white-space: nowrap; text-overflow: ellipsis; border-radius: 5px; color: var(--ink); cursor: pointer; }
+.dt-mark[data-lane="1"] { --lane: 1; } .dt-mark[data-lane="2"] { --lane: 2; } .dt-mark[data-lane="3"] { --lane: 3; }
+.dt-period { border: 2px solid var(--accent); background: var(--accent-soft); color: var(--accent-ink); }
+.dt-period.dt-estimated { border-style: dotted; }
+.dt-temporary { border-color: var(--warn-line); background: var(--warn-bg); color: var(--warn-ink); }
+.dt-changed { font-weight: 650; }
+.dt-point, .dt-unknown { border: 2px solid var(--line-strong); background: var(--bg); }
+.dt-unknown { border-style: dashed; }
+.dt-gap { border: 2px dashed var(--muted-line); background: transparent; color: var(--muted-ink); }
+.dt-mark:hover { border-color: var(--accent); }
+.dt-mark:focus-visible { z-index: 1; }
+.dt-absence { top: 0; bottom: 0; background: repeating-linear-gradient(135deg, var(--muted-bg) 0 4px, transparent 4px 8px); border-inline: 1px solid var(--muted-line); pointer-events: none; }
+.dt-context .dt-absence { display: flex; align-items: flex-start; padding: 2px 4px; font-size: var(--fs-xs); color: var(--muted-ink); overflow: hidden; white-space: nowrap; }
+.dt-today { top: 0; bottom: 0; width: 0 !important; border-left: 2px solid var(--focus); pointer-events: none; }
+.dt-visit { bottom: 2px; width: auto !important; min-width: 1.4rem; padding: 0 3px; font-size: var(--fs-xs); text-align: center; border: 1px solid var(--planned-line); border-radius: 4px; color: var(--planned-ink); background: var(--planned-bg); }
+.dt-visit-done { border-color: var(--done-line); color: var(--done-ink); background: var(--done-bg); }
+.dt-detail { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.dt-detail dd { white-space: pre-line; }
+.dt-day { display: grid; gap: 6px; margin-top: 10px; }
+.dt-day .field { display: inline-grid; gap: 2px; max-width: 14rem; }
+.dt-day input { min-height: 44px; }
+.dt-legend-box { margin-top: 10px; }
+.dt-legend-box summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; }
+.dt-change { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.dt-change .text-button { min-height: 44px; margin-right: 8px; }
+.dt-near-head { margin: 6px 0 2px; font-size: var(--fs-xs); font-weight: 650; color: var(--ink-2); }
+.dt-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
+.dt-compare-table th, .dt-compare-table td { min-width: 9rem; white-space: pre-line; overflow-wrap: anywhere; }
+@media (max-width: 700px) {
+  .dt-grid { --day: 3px; width: max(100%, calc(var(--days) * var(--day) + 7.5rem)); }
+  .dt-grid tbody th, .dt-grid thead th:first-child, .dt-compare-table tbody th, .dt-compare-table thead th:first-child { width: 7.5rem; }
+  .dt-detail .text-button { min-height: 44px; }
+}

@@ -401,6 +401,7 @@ hc.modules.pharmacy = {
     const previsit = previsitReview(patientId, current, readPart);
     const prescriptions = rxHistory(patientId, current, previsit.refresh, readPart);
     prescriptions.dataset.registerSection = "prescriptions";
+    const timeline = drugTimeline(patientId, current, readPart);
     const requirements = pharmacyRequirements(patientId, current, readPart);
     const coverage = coveragePeriods(patientId, current, requirements.refresh, readPart);
     coverage.dataset.registerSection = "coverage";
@@ -410,7 +411,7 @@ hc.modules.pharmacy = {
     notes[1].dataset.registerSection = "reports";
     carePlans.dataset.registerSection = "plans";
     const cooperation = coopPatientSection(patientId, current, readPart);
-    return [previsit.node, prescriptions, cooperation, coverage, requirements.node, ...notes, carePlans];
+    return [previsit.node, prescriptions, timeline, cooperation, coverage, requirements.node, ...notes, carePlans];
   },
   // The visit-sheet card: today's insurance first (unregistered stays unregistered), then the latest prescriptions.
   sheet(part, go) {
