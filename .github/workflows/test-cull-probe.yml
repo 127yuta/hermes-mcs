@@ -1,0 +1,51 @@
+name: test cull duplicate evidence
+on:
+  push:
+    branches: ['probe/test-cull-twins']
+permissions:
+  contents: read
+jobs:
+  duplicates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 8a217408a39f20d8a8792cc19f7a80abe9098a78
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.14.0"
+          enable-cache: false
+      - name: Require both tests in each pair to fail on the same mutation
+        run: |
+          uv venv --python 3.14 --managed-python .venv
+          uv pip install --python .venv/bin/python "pytest==9.2.0"
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess,os,xml.etree.ElementTree as ET,collections
+          targets=['tests/patients/test_inference_v1_rollup.py::test_paged_rollup_matches_whole_snapshot_oracle_across_pages', 'tests/patients/test_inference_v1_rollup.py::test_paged_rollup_interruption_closes_cursor_and_preserves_borrowed_tx', 'tests/patients/test_inference_v1_rollup.py::test_paged_rollup_keeps_as_of_after_source_read_crosses_jst_midnight', 'tests/patients/test_inference_v1_rollup.py::test_paged_rollup_keeps_as_of_after_empty_body_check_crosses_jst_midnight', 'tests/patients/test_inference_v1_rollup.py::test_paged_rollup_keeps_one_snapshot_when_another_connection_changes_source', 'tests/patients/test_rollup_paged_sources.py::test_paged_rollup_matches_whole_snapshot_oracle_across_pages', 'tests/patients/test_rollup_paged_sources.py::test_paged_rollup_interruption_closes_cursor_and_preserves_borrowed_tx', 'tests/patients/test_rollup_paged_sources.py::test_paged_rollup_keeps_as_of_after_source_read_crosses_jst_midnight', 'tests/patients/test_rollup_paged_sources.py::test_paged_rollup_keeps_as_of_after_empty_body_check_crosses_jst_midnight', 'tests/patients/test_rollup_paged_sources.py::test_paged_rollup_keeps_one_snapshot_when_another_connection_changes_source', 'tests/semantic/test_latest_audit_gate.py::test_input_identical_legacy_generation_remains_publishable', 'tests/semantic/test_latest_audit_gate.py::test_unrecorded_registry_legacy_pair_is_adopted_under_the_pre_key_registry', 'tests/semantic/test_qc_important_first.py::test_a_late_stopped_medication_is_audited_when_the_section_is_capped', 'tests/semantic/test_qc_important_first.py::test_an_uncapped_extraction_keeps_its_items_and_ids', 'tests/semantic/test_qc_requests.py::test_a_late_stopped_medication_is_audited_when_the_section_is_capped', 'tests/semantic/test_qc_requests.py::test_an_uncapped_extraction_keeps_its_items_and_ids']
+          def change(file,old,new):
+              path=Path(file)
+              text=path.read_text()
+              assert text.count(old)==1,old
+              path.write_text(text.replace(old,new))
+          change('mcs/patients/rollup_source_pages.py','ORDER BY a.artifact_id\n    """, (project_id, json.dumps(message_ids))):','ORDER BY a.artifact_id DESC\n    """, (project_id, json.dumps(message_ids))):')
+          change('mcs/patients/rollup_builder.py','first_page = cursor.fetchmany(64)','first_page = cursor.fetchmany(63)')
+          change('mcs/patients/rollup_builder.py','    _empty_body_proofs(db, project_id, html_available="body_html" in message_columns, discard=True, deadline=deadline)\n    message_sql', '    early = rollup_source_pages.time.time()\n    _empty_body_proofs(db, project_id, html_available="body_html" in message_columns, discard=True, deadline=deadline)\n    message_sql')
+          change('mcs/patients/rollup_builder.py','generated_at = rollup_source_pages.time.time()\n    out: dict','generated_at = early\n    out: dict')
+          change('mcs/semantic/semantic_qc.py','deque(pool[k] for k in sorted(ranked[:share[section]]))','deque(pool[k] for k in ranked[:share[section]])')
+          change('mcs/semantic/semantic_send_gate.py','    return pair[0]\n\n\ndef _summary_superseded', '    return None if fact_source == "legacy" else pair[0]\n\n\ndef _summary_superseded')
+          xml=Path(os.environ['RUNNER_TEMP'])/'mutation.xml'
+          p=subprocess.run(['sh','scripts/run_tests.sh',*targets,'--tb=short','-o','junit_family=xunit1','--junitxml='+str(xml)])
+          assert p.returncode==1,p.returncode
+          cases=list(ET.parse(xml).iter('testcase'))
+          assert len(cases)==18,len(cases)
+          assert all(c.find('failure') is not None and c.find('error') is None for c in cases)
+          failed={c.get('file')+'::'+c.get('name').split('[')[0] for c in cases}
+          assert set(targets)==failed,set(targets)-failed
+          print('Both copies detected the injected regression for every pair.',len(cases))
+          PY
