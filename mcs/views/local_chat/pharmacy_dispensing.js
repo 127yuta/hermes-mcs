@@ -28,7 +28,8 @@ function showDispensingBoard(options = {}) {
   const dueOn = input("date"), list = el("div"), detail = el("section", null, "dispensing-detail", {"aria-label": "指図の詳細"});
   const status = el("p", null, "hc-quiet", {role: "status"});
   const byVisit = options.visit != null;
-  const releaseVisit = byVisit && button("訪問の絞り込みを解除", () => setScreen("pharmacy.dispensing"));
+  const releaseVisit = byVisit && button("絞り込み解除", () => setScreen("pharmacy.dispensing"));
+  if (byVisit) releaseVisit.setAttribute("aria-label", "訪問の絞り込み解除");
   const linked = row => row.patient_id === options.patient && row.visit_id === options.visit && row.status !== "cancelled";
   const entries = new Map();
   const defaultFocus = byVisit ? releaseVisit : filter;
@@ -331,10 +332,12 @@ function showDispensingBoard(options = {}) {
     const common = {id, expected_version: row.version, expected_digest: row.current_digest};
     const identity = [["患者", subject(row)], ["処方", row.issued_on + " 交付 ・ 処方 " + row.prescription_id],
       ["指図", id + " ・ " + kinds[row.kind] + " ・ " + state(row)]];
+    const resumeSchedule = el("button", "予定の変更に戻る", "text-button",
+      {type: "button", onclick: () => focusChangedEditor(editingControls(controls))});
     function scheduleSaved() {
       if (!hasEditors(controls)) return true;
-      action.message.textContent = "関連訪問と配達予定の変更を先に保存するか、元に戻してください。";
-      action.message.focus();
+      action.message.replaceChildren(el("span", "関連訪問と配達予定の変更を先に保存するか、元に戻してください。"), resumeSchedule);
+      resumeSchedule.focus();
       return false;
     }
     function save(label, body, fields = [], review = {}) {
@@ -366,7 +369,9 @@ function showDispensingBoard(options = {}) {
         const visit = visitPicker(episodes, row.episode_id || ""), delivery = input("date");
         delivery.value = row.due_on || "";
         const editor = el("div", null, "hc-inline", field("関連訪問", visit), field("配達予定日", delivery));
-        const draft = guardForm(editor, "関連訪問と配達予定");
+        const draft = guardForm(editor, "関連訪問と配達予定", changed => {
+          if (!changed && action.message.contains(resumeSchedule)) action.message.replaceChildren();
+        });
         const saveSchedule = button("予定を保存", () => {
           if (!visit.selectedOptions.length || !delivery.validity.valid) {
             action.message.textContent = "関連訪問と配達予定日を確認してください。";
@@ -471,8 +476,10 @@ function showDispensingBoard(options = {}) {
   const create = readOnly ? null : button("処方から起こす", () => leave(() => {origin = create; return begin();}));
   const tools = byVisit ? [el("strong", "訪問ID " + options.visit + " の指図"), releaseVisit] :
     [field("工程・状態", filter), field("配達予定日", dueOn), create];
-  hcMain(el("div", null, "dispensing-board", el("div", null, "hc-inline", ...tools,
-    button("更新", () => leave(reset))), status, el("div", null, "dispensing-layout", list, detail)));
+  const refreshList = button(byVisit ? "一覧を更新" : "更新", () => leave(reset));
+  if (byVisit) refreshList.setAttribute("aria-label", "調剤指図の一覧を更新");
+  const toolbar = el("div", null, byVisit ? "hc-inline dispensing-visit-tools" : "hc-inline", ...tools, refreshList);
+  hcMain(el("div", null, "dispensing-board", toolbar, status, el("div", null, "dispensing-layout", list, detail)));
   const focus = !byVisit && options.patient && options.prescription ? options : null;
   const initialPage = load(focus);
   if (focus) begin(focus.patient, focus.prescription, undefined, initialPage);

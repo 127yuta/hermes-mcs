@@ -41,7 +41,9 @@ async function checkVisitOrders(run, model, root, row) {
     assert.equal(button(root, "完了"), null);
     await button(root, "一覧に戻る").onclick();
     assert.equal(document.activeElement, root.querySelector(".dispensing-entry"));
-    await button(root, "訪問の絞り込みを解除").onclick();
+    assert.equal(button(root, "絞り込み解除").getAttribute("aria-label"), "訪問の絞り込み解除");
+    assert.equal(button(root, "一覧を更新").getAttribute("aria-label"), "調剤指図の一覧を更新");
+    await button(root, "絞り込み解除").onclick();
     assert.deepEqual(destination, ["pharmacy.dispensing", undefined]);
 
     rows = [done, second];
@@ -113,7 +115,7 @@ async function checkVisitOrders(run, model, root, row) {
     await settle();
     assert.equal(root.querySelectorAll(".dispensing-entry").length, 0);
     assert.equal(panel().children.length, 0);
-    assert.equal(document.activeElement, button(root, "訪問の絞り込みを解除"));
+    assert.equal(document.activeElement, button(root, "絞り込み解除"));
   } finally {Object.assign(sandbox, saved); Object.assign(model, prior);}
 }
 
@@ -180,9 +182,33 @@ async function checkScheduleDraft(root, filter, row) {
     assert.deepEqual(dialogs, Array(6).fill("未保存の入力があります"));
     assert.deepEqual(opened, [8]);
     assert.equal(first.getAttribute("aria-current"), "true");
+    schedule.open = false;
+    await schedule.ontoggle();
     await button(root, "完了").onclick();
     for (const title of ["作業確認表", "セット確認表"]) await button(root, title).onclick();
     assert.deepEqual(dialogs, Array(6).fill("未保存の入力があります"), "do not offer printing stale schedules");
+    const resume = "予定の変更に戻る";
+    assert.equal(findAll(root, node => node.tagName === "button" && node.textContent === resume).length, 1);
+    assert.equal(document.activeElement, button(root, resume));
+    button(root, resume).onclick();
+    assert.equal(schedule.open, true);
+    assert.equal(document.activeElement, visit);
+    assert.equal(visits, 1);
+    visit.value = "";
+    visit.selectedOptions = [visit.children[0]];
+    change(visit);
+    button(root, resume).onclick();
+    assert.equal(document.activeElement, date);
+    const savedDate = date.value;
+    date.value = row.due_on || "";
+    change(date);
+    assert.equal(button(root, resume), null);
+    assert.equal(sandbox.hasEditors(root), false);
+    visit.value = "42";
+    visit.selectedOptions = [visit.children[1]];
+    change(visit);
+    date.value = savedDate;
+    change(date);
     assert.equal(writes, 0);
     const pending = button(root, "予定を保存").onclick();
     await settle();

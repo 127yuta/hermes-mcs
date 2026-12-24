@@ -996,6 +996,7 @@
     "directoryResults",
     "editingControls",
     "field",
+    "focusChangedEditor",
     "formProblems",
     "formValues",
     "guardForm",
@@ -6505,6 +6506,8 @@
     "record_forms.js": [
      "canConfirmClinical",
      "canWriteNonclinical",
+     "editingControls",
+     "focusChangedEditor",
      "guardForm",
      "hasEditors",
      "leaveEditors",

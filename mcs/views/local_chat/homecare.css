@@ -4292,6 +4292,13 @@ div.visit-run-work { padding-inline: 12px; }
   .dispensing-board > .hc-inline { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; }
   .dispensing-board > .hc-inline .hc-field { display: grid; }
   .dispensing-board > .hc-inline :is(input, select) { width: 100%; }
+  .dispensing-board > .dispensing-visit-tools { grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 6px; }
+  .dispensing-visit-tools button { padding-inline: 8px; }
+  .dispensing-visit-tools strong { text-wrap: balance; }
+}
+@container dispensing (width < 19rem) {
+  .dispensing-board > .dispensing-visit-tools { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dispensing-visit-tools strong { grid-column: 1 / -1; }
 }
 .visit-run .residual-counter { border-top: 1px solid var(--line); padding-block: 10px; }
 .visit-run .residual-counter .work-fields { grid-template-columns: minmax(0, 1fr) minmax(4rem, 22%); align-items: end; gap: 8px; }

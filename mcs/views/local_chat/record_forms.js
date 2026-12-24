@@ -38,11 +38,21 @@ function trackEditor(control, dirty, label) {
 }
 function revealEditorField(input) {
   for (let parent = input.parentElement; parent; parent = parent.parentElement) {
-    if (parent.tagName === "DETAILS") parent.open = true;
+    if (parent.matches("details")) parent.open = true;
     if (parent.classList.contains("tabbed-panel")) parent.reveal?.();
     // A part that hides its own fields (a closed rp detail row) opens itself.
     parent.revealField?.();
   }
+}
+function focusChangedEditor(controls) {
+  const first = controls.find(control => control.isConnected && !control.closest("[inert]"));
+  if (!first) return;
+  const target = changedField.get(first) || first;
+  revealEditorField(target);
+  first.closest(".hc-adder")?.reveal?.();
+  const row = first.closest(".hc-form-row");
+  if (row?.hidden) row.previousElementSibling.querySelector(".hc-toggle").click();
+  target.focus();
 }
 async function leaveEditors(root, proceed, {closing = false, reloading = false, current = () => true, also = null} = {}) {
   const controls = editingControls(root);
@@ -59,15 +69,7 @@ async function leaveEditors(root, proceed, {closing = false, reloading = false, 
     accept: active ? "結果を待たずに閉じる" : reloading ? "入力を破棄して更新" : closing ? "入力を破棄して閉じる" : "入力を破棄して移動",
   });
   if (!decision) {
-    const first = controls.find(control => control.isConnected);
-    if (first && !first.closest("[inert]")) {
-      const target = changedField.get(first) || first;
-      revealEditorField(target);
-      first.closest(".hc-adder")?.reveal?.();
-      const row = first.closest(".hc-form-row");
-      if (row?.hidden) row.previousElementSibling.querySelector(".hc-toggle").click();
-      target.focus();
-    }
+    focusChangedEditor(controls);
     return false;
   }
   if (!root.isConnected || !current()) return false;
