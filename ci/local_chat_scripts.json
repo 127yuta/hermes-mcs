@@ -5749,6 +5749,7 @@
     "planHistory",
     "planInfo",
     "planMaterials",
+    "planPrepChanges",
     "planQuery",
     "planReading",
     "planSources"
@@ -5781,6 +5782,9 @@
      "registerCard",
      "registerRecord",
      "visitWhen"
+    ],
+    "pharmacy_defaults.js": [
+     "rxPrepWarning"
     ],
     "pharmacy_editor.js": [
      "rxPatient",
@@ -6175,6 +6179,9 @@
      "rxIdentity",
      "rxLineLabel",
      "rxReadView"
+    ],
+    "pharmacy_previsit.js": [
+     "pharmacyEvidence"
     ]
    },
    "needs_at_load": {

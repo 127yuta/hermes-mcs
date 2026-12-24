@@ -907,6 +907,8 @@ _WRITE_ROW_REFS = {
     "dispensing.create": (("prescription", "pharmacy_prescriptions", "prescription_id", False),
                           ("episode_id", "pharmacy_visit_episodes", "episode_id", False)),
     "dispensing.step": (("id", "pharmacy_dispensing_orders", "order_id", False),),
+    "dispensing.schedule": (("id", "pharmacy_dispensing_orders", "order_id", False),
+                            ("episode_id", "pharmacy_visit_episodes", "episode_id", False)),
     "dispensing.cancel": (("id", "pharmacy_dispensing_orders", "order_id", False),),
     "dispensing.issue": (("id", "pharmacy_dispensing_orders", "order_id", False),),
     "external-visit.accompany": (("id", "external_visits", "external_id", False),),
@@ -1632,6 +1634,7 @@ DOCUMENT_REVIEWS = {visit_report.KIND: pharmacy_report_review.inputs}
 WRITES = {
     "dispensing.create": homecare_registry.write(dispensing.write, level="nonclinical_write"),
     "dispensing.step": homecare_registry.write(dispensing.write, level="nonclinical_write"),
+    "dispensing.schedule": homecare_registry.write(dispensing.write, level="nonclinical_write"),
     "dispensing.cancel": homecare_registry.write(dispensing.write, level="nonclinical_write"),
     "dispensing.issue": homecare_registry.write(dispensing.write, level="nonclinical_write"),
     "external-visit.accompany": homecare_registry.write(_write_external_visit_accompany, level="nonclinical_write"),

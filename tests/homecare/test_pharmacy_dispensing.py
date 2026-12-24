@@ -111,6 +111,11 @@ def test_exception_requires_explicit_recheck(world):
         homecare_settings.update_tx(db, kit.REGISTRY, actor, [
             {"key": "pharmacy.audit.allow_same_person_exception", "value": True, "expected_version": 0}],
             reason="合成の運用", admin=True, resident=True)
+    retired = "pharmacy.audit.exception_reason_required"
+    with homecare_store.transaction(db):
+        db.execute("INSERT INTO homecare_settings(key,module,value_json,updated_by,updated_at,created_at) "
+                   "VALUES(?,'pharmacy','false',?,1,1)", (retired, actor))
+    assert retired not in homecare_settings.read(db, kit.REGISTRY)["settings"]
     for missing in ("reason", "recheck_at", "same_person"):
         with pytest.raises(ValueError, match="invalid_fields"):
             step(db, actor, order, **{k: v for k, v in body.items() if k != missing})
@@ -302,3 +307,61 @@ def test_open_pages_count_changed_ready_only(world, monkeypatch):
     assert [row["order_id"] for row in first["items"]] == [ready["order_id"], *ids[:-1]]
     last = pharmacy_api.read(db, "dispensing.board", {"status": "open", "offset": "50"})
     assert not last["more"] and [row["order_id"] for row in last["items"]] == ids[-1:]
+
+
+def test_ongoing_board_keeps_voided_ready_order_but_not_period_confirmation(world):
+    db, actor, other, clerk, rx = world
+    rid = rx["prescription_id"]
+    updated = pharmacy_prescriptions.update(db, rid, {"lines": [line(days=7, started_on="2026-11-21")],
+                                                       "prep_groups": [], "mixes": []}, expected_version=1, actor=actor)
+    order = step(db, actor, step(db, actor, create(db, actor, updated)))
+    audited = step(db, other, order, checks=checks(clerk))
+    ready = step(db, clerk, step(db, clerk, audited))
+    assert ready["ready"]
+    pharmacy_prescriptions.confirm_periods(db, rid, expected_version=2, actor=actor, registry=kit.REGISTRY)
+    assert pharmacy_api.read(db, "dispensing.board", {"status": "open"})["items"] == []
+    pharmacy_prescriptions.void(db, rid, "other", "合成の取消", expected_version=3, actor=actor)
+    item, = pharmacy_api.read(db, "dispensing.board", {"status": "open"})["items"]
+    assert item["order_id"] == ready["order_id"] and item["voided"] and not item["changed"]
+
+
+def test_registration_schedule_tracks_visit_without_changing_work(world):
+    db, actor, _, clerk, existing = world
+    patient = existing["patient_id"]
+    values = {"patient_id": patient, "issued_on": "2026-11-21", "lines": [line(days=3)]}
+    rx = pharmacy_api.write(db, "prescription.create", {"values": values}, actor=actor, registry=kit.REGISTRY)["record"]
+    order, = pharmacy_api.read(db, "dispensing.board", {"status": "open"})["items"]
+
+    def episode(pid):
+        visit = homecare_visits.create(db, kit.REGISTRY, {"patient_id": pid, "staff_id": actor,
+                                       "kind": "pharmacy.home_visit", "visit_date": "2026-11-22"}, actor=actor)
+        return pharmacy_episodes.create_episode(db, {"visit_id": visit["visit_id"]}, actor=actor)
+
+    def schedule(current, link, day="2026-11-22"):
+        return write(db, clerk, "schedule", id=current["order_id"], expected_version=current["version"],
+                     episode_id=link and link["episode_id"], due_on=day)
+
+    own = episode(patient)
+    foreign = episode(kit.patient(db, actor, name="合成 別人")["patient_id"])
+    with pytest.raises(ValueError, match="invalid_fields"):
+        schedule(order, foreign)
+    with pytest.raises(ValueError, match="invalid_fields"):
+        schedule(order, own, "2026-11-31")
+    linked = schedule(order, own)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        schedule(order, None)
+    key = str(own["visit_id"])
+    marker, = pharmacy_api.read(db, "dispensing.by-visits", {"visit_ids": key})["visits"][key]
+    assert marker["step"] == "packaging" and marker["due_on"] == "2026-11-22"
+    started = step(db, clerk, linked, "start")
+    cleared = schedule(started, None, None)
+    assert cleared["events"] == started["events"] and cleared["assignee"] == clerk
+    assert cleared["started"] and cleared["due_on"] is None
+    assert not pharmacy_api.read(db, "dispensing.by-visits", {"visit_ids": key})["visits"][key]
+    assert db.execute("SELECT COUNT(*) FROM audit_events WHERE kind='pharmacy.dispensing.schedule'").fetchone()[0] == 2
+    pharmacy_prescriptions.void(db, rx["prescription_id"], "other", "合成の取消", expected_version=1, actor=actor)
+    with pytest.raises(homecare_store.Conflict, match="prescription_voided"):
+        schedule(cleared, own)
+    cancelled = write(db, clerk, "cancel", id=cleared["order_id"], expected_version=cleared["version"], reason="合成")
+    with pytest.raises(ValueError, match="bad_transition"):
+        schedule(cancelled, own)
