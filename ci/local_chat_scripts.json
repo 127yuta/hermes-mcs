@@ -3932,6 +3932,31 @@
    "needs_at_load": {}
   },
   {
+   "name": "document_review.js",
+   "provides": [
+    "documentReview"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "readProblem",
+     "reviewField",
+     "sectionRuntime"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "homecare.js": [
+     "hc"
+    ],
+    "document_paper.js": [
+     "documentPaperTitle",
+     "documentRecipientText"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "document_delivery.js",
    "provides": [
     "DOCUMENT_CHANGED",
@@ -3980,6 +4005,9 @@
     ],
     "document_editor.js": [
      "documentProblem"
+    ],
+    "document_review.js": [
+     "documentReview"
     ]
    },
    "needs_at_load": {}

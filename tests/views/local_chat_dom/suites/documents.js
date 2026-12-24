@@ -169,6 +169,7 @@ async function withEditor(test) {
   const h = {reads: 0, posts: [], reviews: [], answers: [], pending: null, review: () => true};
   const next = () => h.answers.length > 1 ? h.answers.shift() : h.answers[0];
   sandbox.api = async (path, params) => {
+    if (path === "hc/document-review") return {issues: [], notices: [], digest: "a".repeat(64)};
     assert.equal(path, "hc/document");
     assert.equal(params.id, 12);
     h.reads++;
@@ -571,6 +572,7 @@ async function withDelivery(test) {
     digest: "合成の確定の照合値", confirmed_by: 1, confirmed_at: 1781049600, reason: "", ...overrides});
   const h = {posts: [], reviews: [], printed: [], version, review: () => true,
     routes: {"hc/document-version": params => ({record: version({document_id: params.id})}),
+      "hc/document-review": () => ({issues: [], notices: [], digest: "a".repeat(64)}),
       "hc/document-provisions": () => ({provisions: [], methods: {hand: "手渡し", fax: "FAX"}, note_limit: 200})}};
   sandbox.api = async (path, params) => {
     if (!h.routes[path]) throw new Error(`unexpected read ${path}`);

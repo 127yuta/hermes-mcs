@@ -29,15 +29,16 @@ const outputBody = version => ({id: version.document_id, confirmed_version: vers
 function documentPrint(record, {load, read = params => api("hc/document-version", params)}) {
   const action = recordActions("文書の出力", load);
   const print = el("button", "印刷内容を確認", "button", {type: "button"});
+  const prepare = documentReview.single(record, action, print);
   print.onclick = () => action.submit(async () => {
     const {record: version} = await read({id: record.document_id});
     if (!documentVersionOf(record, version) || version.current !== true) return {notice: DOCUMENT_CHANGED, stale: true};
-    return {op: "document.output", body: outputBody(version),
+    return prepare(version, {op: "document.output", body: outputBody(version),
       review: {title: "この内容を印刷しますか", fields: documentFacts(version), controls: [documentPaper(version)],
         description: DOCUMENT_PRINT_NOTE, accept: "記録して印刷画面へ"},
       progress: "出力を記録しています…", failure: documentProblem, staleNotice: DOCUMENT_CHANGED,
       verify: ({record: printed}) => documentPrinted(version, printed),
-      onResult: ({record: printed}) => {showPrintPreview(documentPaperTitle(printed), print, documentPaper(printed));}};
+      onResult: ({record: printed}) => {showPrintPreview(documentPaperTitle(printed), print, documentPaper(printed));}});
   }, {guard: patientWriteGuard(record.patient_id)});
   action.controls.append(print, el("p", DOCUMENT_PRINT_NOTE, "hc-quiet"));
   return action.box;
@@ -48,22 +49,24 @@ function documentBundlePrint(rows, {load, read = api}) {
   const action = recordActions("文書のまとめての出力", load);
   const print = el("button", `確定した${rows.length}件をまとめて印刷`, "button", {type: "button"});
   print.onclick = () => action.submit(async () => {
-    const versions = await Promise.all(rows.map(row => read("hc/document-version", {id: row.document_id})
+    const candidates = await Promise.all(rows.map(row => read("hc/document-version", {id: row.document_id})
       .then(answer => answer?.record)));
-    if (versions.some((version, index) => !documentVersionOf(rows[index], version) || version.current !== true ||
+    if (candidates.some((version, index) => !documentVersionOf(rows[index], version) || version.current !== true ||
         version.version !== rows[index].version)) return {notice: DOCUMENT_CHANGED, stale: true};
-    const patient = versions[0].header?.patient?.name || `患者ID ${versions[0].patient_id}`;
-    return {op: "document.output-bundle", body: {documents: versions.map(outputBody)},
-      review: {title: `${versions.length}件をまとめて印刷しますか`, fields: [["患者", patient], ...versions.map(version => [
-        documentPaperTitle(version), [documentRecipientText(version.header?.recipient), `確定 第${version.confirmed_version}版`,
-          `文書 ${version.document_id}`].filter(Boolean).join(" ・ ")])],
-      description: DOCUMENT_PRINT_NOTE + "文書ごとに新しいページから印刷します。", accept: "記録して印刷画面へ"},
-      progress: "出力を記録しています…", failure: documentProblem, staleNotice: DOCUMENT_CHANGED,
-      verify: ({records}) => Array.isArray(records) && records.length === versions.length &&
-        records.every((printed, index) => documentPrinted(versions[index], printed)),
-      onResult: ({records}) => {
-        showPrintPreview(`文書 ${records.length}件`, print, ...records.map(printed => documentPaper(printed)));
-      }};
+    return documentReview.bundle(candidates, read, print, versions => {
+      const patient = versions[0].header?.patient?.name || `患者ID ${versions[0].patient_id}`;
+      return {op: "document.output-bundle", body: {documents: versions.map(outputBody)},
+        review: {title: `${versions.length}件をまとめて印刷しますか`, fields: [["患者", patient], ...versions.map(version => [
+          documentPaperTitle(version), [documentRecipientText(version.header?.recipient), `確定 第${version.confirmed_version}版`,
+            `文書 ${version.document_id}`].filter(Boolean).join(" ・ ")])],
+        description: DOCUMENT_PRINT_NOTE + "文書ごとに新しいページから印刷します。", accept: "記録して印刷画面へ"},
+        progress: "出力を記録しています…", failure: documentProblem, staleNotice: DOCUMENT_CHANGED,
+        verify: ({records}) => Array.isArray(records) && records.length === versions.length &&
+          records.every((printed, index) => documentPrinted(versions[index], printed)),
+        onResult: ({records}) => {
+          showPrintPreview(`文書 ${records.length}件`, print, ...records.map(printed => documentPaper(printed)));
+        }};
+    });
   }, {guard: patientWriteGuard(rows[0].patient_id)});
   action.controls.append(print);
   return action.box;
