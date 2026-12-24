@@ -1,0 +1,42 @@
+name: exp-docbench
+on:
+  push:
+    branches: [exp/ci-win-9]
+permissions:
+  contents: read
+jobs:
+  docs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      MCS_CI_TEST_SCOPE: docs
+      MCS_CI_SKIP_PERF: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: before
+          persist-credentials: false
+          ref: 5a959a469110f9559faf80f1517f60f6b0f7916f
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: after
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.14.0"
+      - name: compare one documentation slice and verify the reports
+        run: |
+          for version in after before; do
+            pushd "$version"
+            uv venv --python 3.14 --managed-python .venv
+            uv pip install --python .venv/bin/python "pytest==9.2.0"
+            start=$SECONDS
+            python3 ci/run_pytest_groups.py linux --output-dir "$RUNNER_TEMP/$version" --slice 1/1 --per-slice 4
+            python3 ci/run_pytest_groups.py linux --verify-reports "$RUNNER_TEMP/$version" --slices 1 --per-slice 4
+            echo "RESULT $version docs elapsed=$((SECONDS - start))"
+            popd
+          done
+          cmp "$RUNNER_TEMP/before/only-files.txt" "$RUNNER_TEMP/after/only-files.txt"
