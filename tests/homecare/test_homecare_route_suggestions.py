@@ -217,7 +217,7 @@ class SuggestionTest(VisitMapCase):
         manual = self.plan(version=plan["version"], mode="manual", order=[1, 2], travel_minutes=[5, 7, 10],
                            break_start="12:00", break_end="13:00")
         self.assertEqual(manual["break_info"], dict(plan["break_info"], automatic=False))
-        self.assertEqual([l["travel_seconds"] for l in manual["legs"]], [300, 420, 600])
+        self.assertEqual([leg["travel_seconds"] for leg in manual["legs"]], [300, 420, 600])
 
     def test_applying_revalidates_tenant_policy_even_when_both_would_return_at_noon(self):
         self.lunch_visits("10:00")
