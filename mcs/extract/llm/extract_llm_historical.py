@@ -9,12 +9,31 @@ A generation may also carry ``"material": true``. Only such marked
 generations let an otherwise current, leaf-sealed final extraction count as
 patient-context material (``material_contracts``); the mark is added only
 after owner approval (2026-11-13: both shipped retired generations).
+
+The separate published_scan_inputs table only reconstructs the binding of an
+already published overview. It grants no resume, material or send permission.
 """
+import functools
+import hashlib
 import json
 from pathlib import Path
 
 _CONTRACTS_PATH = Path(__file__).with_name("extract_llm_historical_contracts.json")
 _KNOWN_OLD = None
+
+
+@functools.lru_cache(maxsize=1)
+def published_scan_input_v12():
+    """The last generation-12 prompt and schema, for reproducing a scan's original input only."""
+    doc = json.loads(_CONTRACTS_PATH.read_text(encoding="utf-8"))
+    if not isinstance(doc, dict) or doc.get("contract") != "extract-llm-historical/v1":
+        raise ValueError("historical_contracts_invalid")
+    record = doc["published_scan_inputs"]["12"]
+    pair = (record["prompt_head"], record["schema"])
+    digest = hashlib.sha256(json.dumps(pair, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+    if digest != "8b3525ce7e7c7f23d3b3b4c6b41dc2772e5497be88fa72c571bd711c5593bb1c":
+        raise ValueError("historical_contracts_invalid")
+    return pair
 
 
 def _load():

@@ -18,7 +18,7 @@ import inference_dependency_loss
 import mcs_util
 import extraction_context
 import extract_llm_historical
-from mcs_queries import (json_or_null)
+from mcs_queries import current_extract_pred, json_or_null
 from mcs_util import loads_dict
 
 from extract_llm_context import (
@@ -120,6 +120,30 @@ def _load_frame(db, source, frame_id, *, check_references):
                                     and _medication_reference_current(db, source))
 
 
+def _leaf_claims_valid(raw, meta, leaf_claims, binding):
+    """Bind the final document and its completeness to the same provider record.
+
+    This mirrors the prior's provenance shape without requiring a known provider.
+    A sealed answer edited under unchanged completeness claims must fail both readers.
+    """
+    integrity = meta.get("integrity")
+    if (not isinstance(integrity, dict) or not isinstance(leaf_claims, dict)
+            or integrity.get("completeness") != leaf_claims
+            or integrity.get("completeness_chunks") != len(leaf_claims)):
+        return False
+    proof = meta.get("provider_provenance")
+    digest = _provider_result_hash(raw)
+    return (isinstance(proof, dict) and digest is not None
+            and meta.get("source_binding") == binding
+            and type(proof.get("version")) is int and proof["version"] == 1
+            and proof.get("stage") == "extract" and proof.get("source_binding") == binding
+            and proof.get("result_hash") == digest
+            and type(proof.get("complete")) is bool and isinstance(proof.get("providers"), list)
+            and all(isinstance(name, str) and name in provider_registry.INFERENCE_PROVIDERS for name in proof["providers"])
+            and len(set(proof["providers"])) == len(proof["providers"])
+            and (not proof["complete"] or bool(proof["providers"])))
+
+
 def retained_scan_input_matches(db, pid, mid, row, content, meta):
     """Verify the retained input solely for display of an older published overview.
 
@@ -140,9 +164,14 @@ def retained_scan_input_matches(db, pid, mid, row, content, meta):
         if (not isinstance(inline, dict) or type(meta.get("internal_proof_version")) is not int
                 or meta["internal_proof_version"] != 1 or meta.get("internal_proof_hash") != _internal_proof_hash(inline)):
             return False
-    source = db.execute(f"SELECT m.*, ({_qc_flagged_sql(version=version)}) IS NOT NULL "
+    # The aggregate selects successful extractions. A later failed attempt on this same
+    # original must still prevent the display reader from reviving an older success.
+    source = db.execute("SELECT m.*, EXISTS(SELECT 1 FROM artifacts later WHERE later.kind='extract_llm' "
+                        "AND later.message_id=m.message_id AND later.artifact_id>? "
+                        + current_extract_pred("later", "m", content=False, error_check=False)
+                        + f") OR ({_qc_flagged_sql(version=version)}) IS NOT NULL "
                         f"OR ({_human_flagged_sql(version=version)}) IS NOT NULL AS flagged "
-                        "FROM messages m WHERE m.project_id=? AND m.message_id=?", (pid, mid)).fetchone()
+                        "FROM messages m WHERE m.project_id=? AND m.message_id=?", (row["artifact_id"], pid, mid)).fetchone()
     if source is None or source["flagged"] or source["body_state"] not in (None, "full") or not source["body_text"]:
         return False
     r = {**dict(source), "_source_binding": binding, "_target": ("", row["model"])}
@@ -159,8 +188,25 @@ def retained_scan_input_matches(db, pid, mid, row, content, meta):
     else:
         context = _thread_context(db, r)
     recorded = meta.get("context_binding")
-    return (_chunk_context(r, context) == recorded
-            or isinstance(content.get(_INTERNAL_LEAF_CLAIMS), dict) and _material_retired_binding(r, context, recorded))
+    if _INTERNAL_LEAF_CLAIMS in content and not _leaf_claims_valid(
+            row["content"], meta, content[_INTERNAL_LEAF_CLAIMS], binding):
+        return False
+    # A version-only bump and a real prompt/schema migration have different bindings.
+    # Never add a display contract to the current material or paid-request allowlist.
+    head, schema = None, None
+    if version == 12:
+        try:
+            head, schema = extract_llm_historical.published_scan_input_v12()
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            return False
+    if _chunk_context(r, context, prompt_head=head, schema=schema) != recorded:
+        return (version != 12 and inline is None and _INTERNAL_LEAF_CLAIMS in content
+                and _material_retired_binding(r, context, recorded))
+    if inline is None:
+        return True
+    document = {k: v for k, v in content.items() if k not in (_INTERNAL_REPAIR_PROOF, _INTERNAL_LEAF_CLAIMS)}
+    checkpoint = _chunk_context(r, context, checkpoint=True, prompt_head=head, schema=schema)
+    return _verify_inline_extract_proof(db, r, context, document, inline, retained=(version, checkpoint))
 
 
 def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, required_contract=None,
@@ -327,29 +373,7 @@ def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, re
             # promoting progress on its own.
             completeness = integrity.get("completeness")
             if leaf_claims is not None:
-                if (completeness != leaf_claims
-                        or integrity.get("completeness_chunks") != len(leaf_claims)):
-                    return out
-                # The seal keeps the meta claim honest, but the document is
-                # only bound through the recorded provider evidence: content
-                # edited under an unchanged seal cannot keep reading as the
-                # original provider result. The provenance shape mirrors
-                # _prior_provider_evidence without the provider identity —
-                # an honestly unknown provider stays readable.
-                proof = meta.get("provider_provenance")
-                digest = _provider_result_hash(final["content"])
-                if (not isinstance(proof, dict) or digest is None
-                        or meta.get("source_binding") != r["_source_binding"]
-                        or type(proof.get("version")) is not int or proof["version"] != 1
-                        or proof.get("stage") != "extract"
-                        or proof.get("source_binding") != r["_source_binding"]
-                        or proof.get("result_hash") != digest
-                        or type(proof.get("complete")) is not bool
-                        or not isinstance(proof.get("providers"), list)
-                        or any(name not in provider_registry.INFERENCE_PROVIDERS
-                               for name in proof["providers"])
-                        or len(set(proof["providers"])) != len(proof["providers"])
-                        or (proof["complete"] and not proof["providers"])):
+                if not _leaf_claims_valid(final["content"], meta, leaf_claims, r["_source_binding"]):
                     return out
             else:
                 proof_state = None

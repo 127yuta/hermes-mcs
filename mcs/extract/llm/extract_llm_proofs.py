@@ -295,16 +295,16 @@ def _chunk_row_dicts(row, r, artifact_id):
     return meta, content
 
 
-def _leaf_proof_matches(meta, r, content_text):
+def _leaf_proof_matches(meta, r, content_text, *, version):
     """True when the row's recorded provider leaf is the one its own evidence rebuilds."""
     proof = meta.get("provider_leaf")
     evidence = _leaf_evidence(_EvidenceLeaf({}, proof))
-    expected = _leaf_record(meta, r, evidence, content_text) if evidence is not None else None
+    expected = _leaf_record(meta, r, evidence, content_text, extract_version=version) if evidence is not None else None
     return expected is not None and mcs_util.canonical(proof) == mcs_util.canonical(expected)
 
 
 def _checkpoint_origin_ref(db, r, context, key, chunk_size, splits, artifact_id, current_id, candidate, *, records=None,
-                           basis_out=None):
+                           basis_out=None, retained=None):
     try:
         if type(artifact_id) is not int or not 0 < artifact_id < current_id:
             return None
@@ -314,14 +314,15 @@ def _checkpoint_origin_ref(db, r, context, key, chunk_size, splits, artifact_id,
             return None
         meta, content = parsed
         origin = content.pop("__quality_origin_v1", None)
+        version, binding = retained or (EXTRACT_VERSION, _chunk_context(r, context, checkpoint=True))
         if ("__quality_origin_ref_v1" in content or meta.get("quality_status") != "pending"
                 or meta.get("hash") != r["content_hash"] or meta.get("chunk") != key
-                or meta.get("chunk_size") != chunk_size or meta.get("context") != _chunk_context(r, context, checkpoint=True)
+                or meta.get("chunk_size") != chunk_size or meta.get("context") != binding
                 or meta.get("actual_model") != _actual_model(r) or row["model"] != meta.get("actual_model")
                 or not inference.is_current(meta, target=_INFERENCE_VERSION)
-                or meta.get("ver") != EXTRACT_VERSION or mcs_util.canonical(content) != mcs_util.canonical(candidate)):
+                or meta.get("ver") != version or mcs_util.canonical(content) != mcs_util.canonical(candidate)):
             return None
-        if not _leaf_proof_matches(meta, r, row["content"]):
+        if not _leaf_proof_matches(meta, r, row["content"], version=version):
             return None
         origin = _checkpoint_quality_origin(db, r, context, key, chunk_size, splits, origin, content)
         if origin is not None and basis_out is not None:
@@ -332,7 +333,7 @@ def _checkpoint_origin_ref(db, r, context, key, chunk_size, splits, artifact_id,
 
 
 def _replay_repair_leaf(db, r, context, key, chunk_size, splits, repair, candidate, *, records=None,
-                        finish_reason="stop"):
+                        finish_reason="stop", retained=None):
     """Reconstruct one accepted completeness repair from protected evidence."""
     try:
         if not isinstance(repair, dict) or type(repair.get("started_artifact_id")) is not int:
@@ -357,12 +358,13 @@ def _replay_repair_leaf(db, r, context, key, chunk_size, splits, repair, candida
         meta, prior = parsed
         origin_id = prior.pop("__quality_origin_ref_v1", None)
         prior_kind = prior.pop("__quality_prior_kind_v1", None)
+        extract_version, binding = retained or (EXTRACT_VERSION, _chunk_context(r, context, checkpoint=True))
         if (prior_kind not in ("raw", "cached") or "__quality_origin_v1" in prior
                 or meta.get("quality_status") != "started" or meta.get("chunk") != key
                 or meta.get("hash") != r["content_hash"] or meta.get("chunk_size") != chunk_size
-                or meta.get("context") != _chunk_context(r, context, checkpoint=True)
+                or meta.get("context") != binding
                 or row["model"] != _actual_model(r) or meta.get("actual_model") != row["model"]
-                or meta.get("ver") != EXTRACT_VERSION or not inference.is_current(meta, target=_INFERENCE_VERSION)
+                or meta.get("ver") != extract_version or not inference.is_current(meta, target=_INFERENCE_VERSION)
                 or type(meta.get("quality_lease")) not in (int, float)
                 or not math.isfinite(meta["quality_lease"]) or meta["quality_lease"] <= 0):
             return False
@@ -376,10 +378,10 @@ def _replay_repair_leaf(db, r, context, key, chunk_size, splits, repair, candida
         # r's ref names the current prior — legitimately different once the
         # repaired artifact itself is retained. The current prior adoption
         # fence stays at commit (_protected_prior_current/_prior_matches).
-        if not _leaf_proof_matches(meta, r, row["content"]):
+        if not _leaf_proof_matches(meta, r, row["content"], version=extract_version):
             return False
         origin = _checkpoint_origin_ref(db, r, context, key, chunk_size, splits, origin_id, started_id, prior,
-                                        records=records)
+                                        records=records, retained=retained)
         found = _chunk_span(r["body_text"], chunk_size, key, splits)
         if origin is None or found is None:
             return False
@@ -472,7 +474,7 @@ def _replay_repair_leaf(db, r, context, key, chunk_size, splits, repair, candida
         return False
 
 
-def _bound_chunk_meta(row, r, binding):
+def _bound_chunk_meta(row, r, binding, *, version):
     """The meta of a live checkpoint row of this body, version and context binding, else None.
 
     Callers compare the chunk size last, so a missing size is only read for an otherwise bound row."""
@@ -483,13 +485,13 @@ def _bound_chunk_meta(row, r, binding):
     if (row["project_id"] not in (None, r["project_id"]) or not isinstance(meta, dict)
             or meta.get("invalidated") not in (None, False, 0)
             or not inference.is_current(meta, target=_INFERENCE_VERSION)
-            or meta.get("hash") != r["content_hash"] or meta.get("ver") != EXTRACT_VERSION
+            or meta.get("hash") != r["content_hash"] or meta.get("ver") != version
             or meta.get("context") != binding):
         return None
     return meta
 
 def _saved_chunk_state(db, r, context=None, *, chunk_size=None, identities=None,
-                       identity_only=False, proof_rows=None):
+                       identity_only=False, proof_rows=None, retained=None):
     """Newest bound node records; invalid parents cannot authorize child coverage."""
     if "_source_binding" not in r.keys():
         r = {**dict(r), "_source_binding": inference_dependency_loss.source_binding(db, r["project_id"], r["message_id"])}
@@ -497,7 +499,11 @@ def _saved_chunk_state(db, r, context=None, *, chunk_size=None, identities=None,
     # Hash the prompt and schema on the first saved chunk. Keep the original
     # validation of malformed timestamps (e.g. a BLOB) even on an empty page.
     posted = r["posted_at"]
-    binding = None if posted is None or type(posted) is str else _chunk_context(r, context, checkpoint=True)
+    if retained is not None and proof_rows is None:
+        raise ValueError("checkpoint_invalid")
+    version, binding = retained or (EXTRACT_VERSION, None)
+    if binding is None and posted is not None and type(posted) is not str:
+        binding = _chunk_context(r, context, checkpoint=True)
     records = {}
     rows = (mcs_queries.iter_artifacts(db, "extract_llm_chunk", message_id=r["message_id"])
             if proof_rows is None else proof_rows)
@@ -506,7 +512,7 @@ def _saved_chunk_state(db, r, context=None, *, chunk_size=None, identities=None,
     for a in rows:
         if binding is None:
             binding = _chunk_context(r, context, checkpoint=True)
-        meta = _bound_chunk_meta(a, r, binding)
+        meta = _bound_chunk_meta(a, r, binding, version=version)
         if meta is None or meta.get("chunk_size") != chunk_size:
             continue
         key = meta.get("chunk")
@@ -547,7 +553,7 @@ def _saved_chunk_state(db, r, context=None, *, chunk_size=None, identities=None,
                     if split_repair is not None and (set(split_content) != {"__quality_repair_v1"}
                             or size != max(1, len(piece) // 2)
                             or not _replay_repair_leaf(db, r, context, key, chunk_size, splits, split_repair,
-                                                       None, records=proof_lookup, finish_reason="length")):
+                                                       None, records=proof_lookup, finish_reason="length", retained=retained)):
                         if proof_rows is None:
                             _refuse_live_checkpoint(r, saved, key, meta, bound=True)
                         continue
@@ -590,14 +596,14 @@ def _saved_chunk_state(db, r, context=None, *, chunk_size=None, identities=None,
                     and artifact_model == meta.get("actual_model")
                     and (content_hash := _provider_result_hash(json.dumps(content))) is not None
                     and content_hash == _provider_result_hash(json.dumps(validated))):
-                expected = _leaf_record(meta, r, evidence, raw_content)
+                expected = _leaf_record(meta, r, evidence, raw_content, extract_version=version)
                 try:
                     matches = expected is not None and mcs_util.canonical(proof) == mcs_util.canonical(expected)
                 except (TypeError, ValueError, OverflowError, RecursionError):
                     matches = False
                 if matches and repair is not None:
                     matches = _replay_repair_leaf(db, r, context, key, chunk_size, splits, repair, content,
-                                                  records=proof_lookup)
+                                                  records=proof_lookup, retained=retained)
                 if matches:
                     validated = _EvidenceLeaf(validated, evidence)
                     validated.repair_proof = repair
@@ -611,7 +617,7 @@ def _saved_chunk_state(db, r, context=None, *, chunk_size=None, identities=None,
                         origin_basis = []
                         validated.quality_origin = _checkpoint_origin_ref(
                             db, r, context, key, chunk_size, splits, origin_ref, artifact_id, content,
-                            records=proof_lookup, basis_out=origin_basis)
+                            records=proof_lookup, basis_out=origin_basis, retained=retained)
                         origin_ref_basis = origin_basis[0] if origin_basis else (False, None)
                         validated.quality_origin_id = origin_ref if validated.quality_origin is not None else None
                         if meta.get("quality_status") == "started" and prior_kind in ("raw", "cached"):
@@ -956,8 +962,12 @@ def _proof_prior_record_valid(record, r):
             and bool(extract_quality.protected_assertions(content, body)))
 
 
-def _verify_inline_extract_proof(db, r, context, document, proof):
-    """Replay protected leaves and compare their deterministic final clinical result."""
+def _verify_inline_extract_proof(db, r, context, document, proof, *, retained=None):
+    """Replay protected leaves and compare their deterministic final clinical result.
+
+    Only the display reader supplies an earlier (generation, checkpoint binding).
+    This path reads the embedded rows exclusively and cannot resume or adopt them.
+    """
     try:
         if not isinstance(proof, dict):
             return False
@@ -999,13 +1009,14 @@ def _verify_inline_extract_proof(db, r, context, document, proof):
             return False
         lookup = {row["artifact_id"]: row for row in rows}
         latest = {}
+        extract_version, binding = retained or (EXTRACT_VERSION, _chunk_context(r, context, checkpoint=True))
         for row in rows:
             meta = _provider_strict_dict(row["meta"])
             key = meta.get("chunk") if meta is not None else None
             if (not _checkpoint_keys(key) or meta.get("hash") != r["content_hash"]
-                    or meta.get("ver") != EXTRACT_VERSION or not inference.is_current(meta, target=_INFERENCE_VERSION)
+                    or meta.get("ver") != extract_version or not inference.is_current(meta, target=_INFERENCE_VERSION)
                     or meta.get("chunk_size") != proof["chunk_size"]
-                    or meta.get("context") != _chunk_context(r, context, checkpoint=True)):
+                    or meta.get("context") != binding):
                 return False
             if (version == 2 and meta.get("protected_prior_ref") is not None
                     and meta["protected_prior_ref"] != r.get("_protected_prior_ref")):
@@ -1013,7 +1024,8 @@ def _verify_inline_extract_proof(db, r, context, document, proof):
             latest[key] = row
         # Only selected (newest per key) records participate in the layout;
         # older pending/started records are used solely through explicit IDs.
-        splits, saved = _saved_chunk_state(db, r, context, chunk_size=proof["chunk_size"], proof_rows=rows)
+        splits, saved = _saved_chunk_state(db, r, context, chunk_size=proof["chunk_size"], proof_rows=rows,
+                                           retained=retained)
         roots = plan_chunks(r["body_text"], proof["chunk_size"])
         stack = list(reversed(list(enumerate(roots))))
         leaves, visited, required = [], 0, set()
@@ -1083,7 +1095,7 @@ def _delete_checkpoint_keys_tx(db, r, context, keys):
     binding = _chunk_context(r, context, checkpoint=True)
     deleted = []
     for row in mcs_queries.iter_artifacts(db, "extract_llm_chunk", message_id=r["message_id"]):
-        meta = _bound_chunk_meta(row, r, binding)
+        meta = _bound_chunk_meta(row, r, binding, version=EXTRACT_VERSION)
         if meta is None or meta.get("chunk_size") != r["_chunk_size"]:
             continue
         key = meta.get("chunk")

@@ -98,9 +98,8 @@ CALL_SECONDS = 300
 # edit that keeps that output keeps the generation, so stored scans and overviews
 # stay current across releases. tests/patients/test_context_contract_split.py
 # makes every edit of the bound modules state which of the two it is.
-# Scan generations 2 to 5 are unreleased (the latest tag, v1.4.3, ships generation 1),
-# so fixes that change what a scan stores have kept generation 5 and recorded its
-# digest again instead of raising it.
+# Scan generation 5 shipped in v1.5.0. Its digest may change only for edits that
+# preserve what a scan stores.
 SCAN_GENERATION = 5
 SUMMARY_GENERATION = 1
 

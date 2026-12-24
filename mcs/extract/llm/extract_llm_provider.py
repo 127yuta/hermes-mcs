@@ -138,7 +138,7 @@ def _probe_format(deadline: float | None = None,
     return mode
 
 
-def _leaf_record(meta, r, evidence, content):
+def _leaf_record(meta, r, evidence, content, *, extract_version=None):
     digest = _provider_result_hash(content)
     if (evidence is None or digest is None
             or not _evidence_matches_route(evidence, meta["actual_model"], r.get("_provider_contract"))):
@@ -147,7 +147,8 @@ def _leaf_record(meta, r, evidence, content):
             "source_binding": r["_source_binding"], "context": meta["context"],
             "piece_sha256": meta["piece_sha256"], "chunk": meta["chunk"],
             "chunk_size": meta["chunk_size"], "plan_version": meta["plan_version"],
-            "extract_version": EXTRACT_VERSION, "inference_version": _INFERENCE_VERSION,
+            "extract_version": EXTRACT_VERSION if extract_version is None else extract_version,
+            "inference_version": _INFERENCE_VERSION,
             "model": meta["actual_model"], "provider_contract": r.get("_provider_contract"),
             **({"protected_prior_ref": meta["protected_prior_ref"]}
                if "protected_prior_ref" in meta else {}),
