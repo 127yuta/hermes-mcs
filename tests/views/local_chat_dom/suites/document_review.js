@@ -159,5 +159,25 @@ async function checkDraftPosition() {
   });
 }
 
+async function checkScheduleBeforeIssue() {
+  await withChecks(async h => {
+    const review = vm.runInContext("documentReview", sandbox);
+    const row = {visit_id: 2, date: "2026-10-01", time_band: "午前", cancelled: false};
+    const shown = {recipient: {name: "合成の施設", active: true}, revision: "old", schedule: [row]};
+    const request = {body: {scope: "all", month: "2026-10", recipient_id: 1, recipient_type: "facility"}};
+    assert.equal(await review.schedule(shown, h.host, request, async () => shown), request);
+    assert.equal(h.host.children.length, 0);
+    const fresh = {...shown, revision: "new", schedule: [{...row, visit_id: 3}, {...row, date: "2026-10-02"}]};
+    const refused = await review.schedule(shown, h.host, request, async () => fresh);
+    assert.equal(refused.stale, true);
+    assert.match(content(h.host), /1行目.*10\/1[\s\S]*台帳.*10\/2/);
+    h.host.replaceChildren();
+    const partial = await review.schedule(shown, h.host, request, async () => ({...fresh, partial: true}));
+    assert.equal(partial.stale, true);
+    assert.equal(h.host.children.length, 0);
+    assert.equal(h.posts.length, 0);
+  });
+}
+
 module.exports = [checkDocumentReviewAnswers, checkDocumentReviewRetryAndConflict,
-  checkBundleNamesExcludedDocuments, checkDraftPosition].map(test => collected("719 " + test.name, test));
+  checkBundleNamesExcludedDocuments, checkDraftPosition, checkScheduleBeforeIssue].map(test => collected("719 " + test.name, test));

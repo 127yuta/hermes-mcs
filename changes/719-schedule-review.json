@@ -1,0 +1,7 @@
+{
+  "category": "changed",
+  "title": "相手別の予定表を印刷する前に変更箇所を表示",
+  "summary": "印刷内容を確認するときに予定表を読み直し、日付や時間帯、患者、宛先などが変わった箇所を示します。版が変わった予定表は発行せず、画面の読み直しを求めます。",
+  "upgrade": "発行と受け渡しの記録は従来どおり別の操作です。",
+  "refs": ["mcs/views/local_chat/document_review.js", "mcs/views/local_chat/recipient_output.js"]
+}

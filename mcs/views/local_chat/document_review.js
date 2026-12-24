@@ -129,6 +129,36 @@ const documentReview = (() => {
     };
   }
 
+  // These rows have no editable text. Match by visit, not by position or any other visit on the same day.
+  async function schedule(shown, panel, request, read = api) {
+    const {month, recipient_type, recipient_id, scope} = request.body;
+    const current = careScopeGuard();
+    if (scope !== hc.scope) return {notice: WRITE_GUARD_MOVED, stale: true};
+    const fresh = await read("hc/recipient-schedule", scopeParams({month, recipient_type, recipient_id, preview: "1"}));
+    if (!panel.isConnected || !current()) return {notice: WRITE_GUARD_MOVED, stale: true};
+    if (fresh.partial || !fresh.recipient?.active || !fresh.revision || !Array.isArray(fresh.schedule)) {
+      return {notice: "予定表の相手と閲覧範囲を確かめてください。発行していません。", stale: true};
+    }
+    const issues = [];
+    if (shown.recipient.name !== fresh.recipient.name) {
+      issues.push({kind: "party", found: shown.recipient.name, against: "台帳の宛先　" + fresh.recipient.name});
+    }
+    const visits = new Map(fresh.schedule.map(row => [row.visit_id, row]));
+    shown.schedule.forEach((row, i) => {
+      const now = visits.get(row.visit_id);
+      if (!now || row.date !== now.date || row.cancelled !== now.cancelled || row.time_band !== now.time_band) {
+        issues.push({kind: "date", found: (i + 1) + "行目　" + dayLabel(row.date) + " " + row.time_band,
+          against: now ? dayLabel(now.date) + " " + now.time_band : "この月の予定に見つかりません。"});
+      }
+      if (now && row.resident !== now.resident) {
+        issues.push({kind: "party", found: (i + 1) + "行目　" + row.resident, against: "台帳の患者　" + now.resident});
+      }
+    });
+    if (!issues.length && fresh.revision === shown.revision) return request;
+    panel.replaceChildren(...details({}, {issues, notices: []}));
+    return {notice: "予定表の記録が変わりました。発行していません。画面を読み直してください。", stale: true};
+  }
+
   async function bundle(versions, read, print, prepare) {
     const describe = v => [documentPaperTitle(v), documentRecipientText(v.header?.recipient), `文書 ${v.document_id}`].filter(Boolean).join(" ・ ");
     async function partition() {
@@ -158,5 +188,5 @@ const documentReview = (() => {
     };
     return request;
   }
-  return {single, bundle, readCheck, details, draft};
+  return {single, bundle, readCheck, details, draft, schedule};
 })();
