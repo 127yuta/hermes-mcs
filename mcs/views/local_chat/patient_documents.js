@@ -2,12 +2,11 @@
 // A patient's documents (api/hc/documents): one list for every profession, each opened in the shared editor.
 // The list never makes a document by itself. A profession offers a kind by registering documentKinds[kind].open.
 
-// The opener of an enabled kind, or null. A profession registers `open` only while its settings use that kind, so
-// a kind that replaces an older entry (the visit report) never shows beside it: the older entry asks the same question.
+// Existing documents stay readable even when the server stops offering this kind for creation.
 // open({patientId, visitId, done}) returns the form that makes the document; done(documentId) is called once it exists.
 function documentOpener(kind) {
   const open = documentKinds[kind]?.open;
-  return hc.meta?.documents?.[kind] && typeof open === "function" ? open : null;
+  return hc.meta?.documents?.[kind] && hc.meta.open_documents?.includes(kind) && typeof open === "function" ? open : null;
 }
 const documentsEnabled = () => Object.keys(hc.meta?.documents || {}).length > 0;
 

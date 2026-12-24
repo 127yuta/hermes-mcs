@@ -828,7 +828,14 @@ def _read_sheet_brief(db, params, ctx):
 
 def _read_meta(db, params, ctx):
     ready = [p["code"] for p in inference_runs.purposes(db, params, ctx)["purposes"] if p["state"] == "ready"]
+    open_documents = []
+    for module in ctx.registry.modules:
+        for kind in dict.fromkeys(schema.kind for schema in module.documents):
+            key = module.document_open_settings.get(kind)
+            if key is None or homecare_settings.stored_value(db, module.settings, key) is True:
+                open_documents.append(kind)
     return {**ctx.registry.describe(),
+            **({"open_documents": open_documents} if open_documents else {}),
             **({"ready_inferences": ready} if ready else {}),
             "meeting_reasons": meetings.REASONS, "meeting_attendance": meetings.ATTENDANCE,
             "facility_kinds": homecare_facilities.FACILITY_KINDS,

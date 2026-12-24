@@ -804,6 +804,8 @@ async function checkDocumentMakersFollowTheOpener() {
       return run("el")("button", "合成で作る", "", {type: "button", onclick: () => options.done(12)});
     };
     run(`documentKinds["${KIND}"].open = openSynthetic`);
+    assert.equal(run(`documentOpener("${KIND}")`), null);
+    run(`hc.meta.open_documents = ["${KIND}"]`);
     assert.equal(run(`documentOpener("${KIND}")`), sandbox.openSynthetic);
     assert.equal(run(`documentOpener("nursing.other")`), null);
     const box = await list({visitId: 40});
@@ -840,6 +842,8 @@ async function checkOldReportEntryStepsAside() {
     const saved = run(`documentKinds["pharmacy.visit_report"].open`);
     run(`documentKinds["pharmacy.visit_report"].open = () => el("p", "合成")`);
     try {
+      assert.equal(run('documentOpener("pharmacy.visit_report")'), null);
+      run('hc.meta.open_documents = ["pharmacy.visit_report"]');
       const after = await shown();
       assert.equal(button(after, "＋ 報告を作る"), null);
       assert.match(content(after), /「この訪問の文書」から作ります/);

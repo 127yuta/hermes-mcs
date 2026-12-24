@@ -55,6 +55,7 @@ import pharmacy_visit_marks
 import pharmacy_report_status
 import pharmacy_visit_candidates
 import pharmacy_visit_report as visit_report
+import pharmacy_visit_report_set as visit_report_set
 import pharmacy_report_review
 import pharmacy_visit_tasks as visit_tasks
 
@@ -257,6 +258,12 @@ def _read_chart_copy(db, params, ctx):
 def _read_visit_record_revisions(db, params, ctx):
     homecare_links.require_row_patient_scope(db, "pharmacy_visit_records", "record_id", _id(params.get("id")), ctx.allowed)
     return {"revisions": records_reports.revisions(db, _id(params.get("id")))}
+
+
+def _read_visit_report_materials(db, params, ctx):
+    key = _id(params.get("record_id"))
+    homecare_links.require_row_patient_scope(db, "pharmacy_visit_records", "record_id", key, ctx.allowed)
+    return visit_report_set.materials(db, ctx.registry, key, allowed=ctx.allowed)
 
 
 def _read_reports(db, params, ctx):
@@ -780,6 +787,7 @@ READS = {
     "visit-choices": homecare_registry.read(_read_visit_choices, subject="patient"),
     "visit-records": homecare_registry.read(_read_visit_records, subject="patient"),
     "visit-record-revisions": homecare_registry.read(_read_visit_record_revisions, subject="patient"),
+    "visit-report-materials": homecare_registry.read(_read_visit_report_materials, subject="patient"),
     "chart-copy": homecare_registry.read(_read_chart_copy, subject="patient"),
     "reports": homecare_registry.read(_read_reports, subject="patient"),
     "report-document": homecare_registry.read(_read_report_document, subject="patient"),
@@ -895,6 +903,7 @@ _WRITE_ROW_REFS = {
     "visit-record.confirm": (("id", "pharmacy_visit_records", "record_id", False),),
     "visit-record.correct": (("id", "pharmacy_visit_records", "record_id", False),),
     "report.draft": (("record_id", "pharmacy_visit_records", "record_id", False),),
+    "visit-report.prepare": (("record_id", "pharmacy_visit_records", "record_id", False),),
     "report.confirm": (("id", "pharmacy_reports", "report_id", False),),
     "report.provided": (("id", "pharmacy_reports", "report_id", False),),
     "care-plan-document.issue": (("plan_id", "pharmacy_care_plans", "plan_id", False),),
@@ -1074,6 +1083,17 @@ def _write_visit_record_confirm(db, body, op, ctx):
 def _write_visit_record_correct(db, body, op, ctx):
     return _save_visit_record(db, body, ctx.actor, records_reports.correct_tx, _id(body.get("id")),
                               reason=body.get("reason") or "", expected_version=body.get("expected_version"))
+
+
+def _write_visit_report_prepare(db, body, op, ctx):
+    require_actor(db, ctx.actor)
+    if not isinstance(body.get("key_message", ""), str):
+        raise InvalidFields(["key_message"])
+    message = {"key_message": body["key_message"]} if "key_message" in body else {}
+    return {"record": visit_report_set.prepare(
+        db, ctx.registry, _id(body.get("record_id")), actor=ctx.actor, allowed=ctx.allowed,
+        expected_record_version=body.get("expected_record_version"), expected_visit_version=body.get("expected_visit_version"),
+        recipients=body.get("recipients"), seen_old_reports=body.get("seen_old_reports", ()), **message)}
 
 
 def _write_report_draft(db, body, op, ctx):
@@ -1549,6 +1569,8 @@ WRITES = {
     "visit-record.confirm": homecare_registry.write(_write_visit_record_confirm, level="clinical_confirm"),
     "visit-record.correct": homecare_registry.write(_write_visit_record_correct, level="clinical_confirm"),
     "report.draft": homecare_registry.write(_write_report_draft, level="clinical_draft"),
+    "visit-report.prepare": homecare_registry.write(_write_visit_report_prepare, level="clinical_draft",
+                                                    transactional=False, idempotent=True),
     "report.confirm": homecare_registry.write(_write_report_confirm, level="clinical_confirm"),
     "report.provided": homecare_registry.write(_write_report_provided, level="nonclinical_write"),
     "care-plan-document.issue": homecare_registry.write(_write_care_plan_document_issue, level="nonclinical_write"),
