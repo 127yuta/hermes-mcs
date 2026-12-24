@@ -129,7 +129,7 @@ def _cooling(directory) -> set:
 
 @contextmanager
 def turn(directory, *, realtime, preferred, deadline=None, min_s=0.0, held_slots=None,
-         legacy_path=None):
+         legacy_path=None, reserve_realtime=False):
     """Hold one physical slot until the existing transport finishes its turn.
 
     Waiting RT holds a shared intent lock. Under the short allocation lock,
@@ -166,10 +166,13 @@ def turn(directory, *, realtime, preferred, deadline=None, min_s=0.0, held_slots
                         rt_waiting = not _try(intent)
                         if not rt_waiting:
                             fcntl.flock(intent, fcntl.LOCK_UN)
-                    allowed = SLOTS if realtime or night() else (1, 2)
+                    allowed = SLOTS if realtime or (night() and not reserve_realtime) else (1, 2)
                     ready = not rt_active if realtime else not rt_waiting or rt_active
                     order = (0, 1, 2) if realtime else tuple(
                         dict.fromkeys((preferred, 1, 2, 0)))
+                    # A night borrower may already hold slot zero. Leave another slot for arrivals.
+                    if reserve_realtime and len(free.keys() - unavailable) <= 1:
+                        ready = False
                     if ready:
                         chosen = next((slot for slot in order
                                        if slot in allowed and slot in free and slot not in unavailable), None)

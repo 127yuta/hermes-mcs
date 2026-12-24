@@ -144,7 +144,7 @@
 クラウド用の入力は別に許可した列に絞り、処方の写しは原処方まで出どころを確認できる場合に限ります。
 QR 読取りは手入力と同じ扱いです。クラウド送信は未実装です。
 
-- 入口は1つに集約します（案: `mcs/homecare/core/homecare_inference.py`）。ローカルは `local_llm.chat`、クラウドは既存の共通経路 `cloud_inference`・`cloud_policy` だけを使います。
+- 台帳の入口は `mcs/homecare/core/homecare_inference.py` の `ask` です。ローカルは `local_llm.chat`、クラウドは既存の共通経路 `cloud_inference`・`cloud_policy` だけを使います。
 - 台帳側からクラウドの経路を import しない検査は作りません。代わりに、クラウド送信が共通経路だけを通ること、NSIPS 由来の処方とクラウドへ渡さない項目が送信の入力に入らないことを、テストで確かめます。
 - 画面サーバー内で `local_llm.scheduling_scope` を直接使いません。環境変数で枠を切り替える現在の作りはスレッド全体へ影響するため、画面から待つ用途は次のどちらかにします。
   1. 枠の種類を環境に持たせた短命の子プロセス

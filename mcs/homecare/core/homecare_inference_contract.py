@@ -55,7 +55,7 @@ def declarations(module):
     settings = set()
     for code, p in entries.items():
         if (not isinstance(code, str) or not re.fullmatch(re.escape(module.name) + r"\.[a-z][a-z0-9_]{0,39}", code)
-                or not isinstance(p, Purpose)):
+                or len("homecare." + code) > 80 or not isinstance(p, Purpose)):
             raise ValueError(f"{module.name} declares an invalid inference purpose")
         setting = module.settings.get(p.setting, {})
         if setting.get("type") != "bool" or setting.get("default") is not False or p.setting in settings:
@@ -130,7 +130,7 @@ def _check(report, code, purpose, model, level):
     return "ready"
 
 
-def readiness(db, registry, code, cfg, *, root):
+def readiness(db, registry, code, cfg, *, root, target=None):
     """Read only the installed acceptance record. Never start evaluation here."""
     purpose = registry.inferences.get(code)
     if purpose is None or homecare_settings.value(db, registry, purpose.setting) is not True:
@@ -143,6 +143,9 @@ def readiness(db, registry, code, cfg, *, root):
         return "report_invalid"
     try:
         levels = strict_json(CRITERIA.read_text(encoding="utf-8"))
-        return _check(report, code, purpose, local_llm.resolve(cfg)[1], levels.get(code))
+        resolved = local_llm.resolve(cfg)
+        if target is not None and target != resolved:
+            return "model_changed"
+        return _check(report, code, purpose, resolved[1], levels.get(code))
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
         return "report_invalid"
