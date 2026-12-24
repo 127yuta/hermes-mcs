@@ -3,32 +3,43 @@
 どの関数も値と原文だけを受け取り、台帳に触れない。採ってよいかは、原文の1文をまるごと一意に引用しているかで
 決め、意味の保存までは確かめない。規則の正本は docs/specs/homecare-document-checks.md。
 """
+import copy
 import re
-import unicodedata
 from dataclasses import dataclass
 from decimal import Decimal
 
 import clinical_scope
-from mcs_util import locate_quote_span, quote_ambiguous
+from mcs_util import fold_map
 
 # 1項目の原文の合計の上限（文字）。超えたら照合せず保留にする。
 MAX_SOURCE_CHARS = 200_000
-# 値の文の数と原文の文字数の積の上限。照合の手間はこの積に比例するので、超えたら照合せず保留にする。
+# 値の文の数と、原文と値の文字数の和との積の上限。照合の手間はこの積に比例するので、超えたら照合せず保留にする。
 MAX_COMPARISONS = 2_000_000
 # clinical_scope.source_axes に渡す規則の版。
 AXIS_VERSION = 12
 
-# 文の区切り。clinical_scope.source_polarity と同じ記号に半角の句点を足したもので、改行は CR も含める。
-_MARKS = "。｡！？!?;；"
-_NEWLINES = "\r\n"
-_BREAK = re.compile(rf"[{_MARKS}{_NEWLINES}]")
-_SENTENCE = re.compile(rf"([^{_MARKS}{_NEWLINES}]+)([{_MARKS}]*)")
-_SPACES = " \t　"
+# 文末の記号。clinical_scope が文の区切りと読む記号と同じ。
+_MARKS = "。！？!?;；"
+_OPENERS, _CLOSERS = "「『（(【［[〔〈《｢“‘", "」』）)】］]〕〉》｣”’"
+_NESTING = re.compile(f"[{re.escape(_OPENERS + _CLOSERS + _MARKS)}\n]")
+# 以下の正規表現は、書き方をそろえて括弧の中の記号を隠した写し（_canonical と _outline）に掛ける。
+_SENTENCE = re.compile(rf"([^{_MARKS}\n ](?:[^{_MARKS}\n]*[^{_MARKS}\n ])?) *([{_MARKS}]*)")
+_BREAK = re.compile(rf"[{_MARKS}\n]")
 # 引用のすぐ後ろ。空白をはさんで続く文末の記号まで。
-_AFTER = re.compile(rf"[{_SPACES}]*([{_MARKS}]*)")
-# 行がこれで終わるときは、次の行も同じ文の続きとみなす。
+_AFTER = re.compile(rf" *([{_MARKS}]*)")
+_NOTHING_BELOW = re.compile(r"[ \n]*\Z")
+# 文末の記号で終わらない行の終わり。
+_OPEN_LINE = re.compile(rf"[^{_MARKS}\n ] *$", re.M)
+_BLANK = re.compile(r"[^\S\n]")
+_HALFWIDTH = str.maketrans("｡､", "。、")
+_HIDDEN = "\0"
+# 原文がこれで終わるときは、文が終わっていないとみなす。
 _COMMAS = ("、", ",", "，")
-_NUMBER = re.compile(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?")
+_NARROW = str.maketrans("０１２３４５６７８９．，", "0123456789.,")
+_NUMBER = re.compile(r"(?<![0-9])\.[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?|[0-9]+(?:\.[0-9]+)?")
+# 主体も時期も持たない1文字。手前の文面だけが決める読みを確かめるために、文の代わりに置く。
+_PROBE = "x"
+_CLOSED, _LINE, _CUT = "closed", "line", "cut"
 
 
 @dataclass(frozen=True)
@@ -57,58 +68,134 @@ def _asks(marks):
     return "？" in marks or "?" in marks
 
 
+def _figures(text):
+    """text に書かれた数の並び。全角の数字は半角と同じに読み、丸数字や上付きの数字は数として読まない。"""
+    return _NUMBER.findall(text.translate(_NARROW))
+
+
 # ---- core.excerpt ----
 
-def _axes(body, end):
-    """body の end の直前の1文字に掛かる主体と時期。"""
-    return clinical_scope.source_axes(body, end - 1, end, default="patient", axis_version=AXIS_VERSION)
+def _canonical(text):
+    """改行を \\n に、ほかの空白を半角の空白に、半角の句読点を全角にそろえた写し。
+
+    照合（fold_map）は空白をすべて無視するので、区切りを読む側も同じ文字を空白と改行として読む。"""
+    return _BLANK.sub(" ", "\n".join(text.splitlines())).translate(_HALFWIDTH)
 
 
-def _starts_sentence(body, start):
-    """引用の手前が、原文の端か文の区切りか。読点で終わる行の続きは、文の途中とみなす。"""
-    before = body[:start].rstrip(_SPACES)
-    if not before or before[-1] in _MARKS:
-        return True
-    return before[-1] in _NEWLINES and not before.rstrip(_SPACES + _NEWLINES).endswith(_COMMAS)
+def _outline(text):
+    """括弧の中の文末の記号を隠した、同じ長さの写し。文の区切りはこの写しで読む。
+
+    括弧の中の記号は文末と読まない。括弧は行をまたがないものとして、行ごとに数え直す。"""
+    out, depth, last = [], 0, 0
+    for found in _NESTING.finditer(text):
+        mark = found.group()
+        if mark == "\n":
+            depth = 0
+        elif mark in _OPENERS:
+            depth += 1
+        elif mark in _CLOSERS:
+            depth = max(depth - 1, 0)
+        elif depth:
+            out += text[last:found.start()], _HIDDEN
+            last = found.end()
+    return "".join(out) + text[last:]
 
 
-def _ends_sentence(body, end, asks):
-    """引用の後ろが、原文の端か文の区切りか。(まるごとか, 文末の記号を含む終わりの位置) を返す。
+def _read(body):
+    """原文1つを、区切りを読む写し・記号で終わらない最初の行の終わり・照合の形と一緒に持つ。"""
+    outline = _outline(body)
+    open_line = _OPEN_LINE.search(outline)
+    return (body, outline, open_line.end() if open_line else len(body), *fold_map(body))
 
-    asks は値の側の文が疑問の記号で終わるかどうか。原文と違えば、まるごとの引用とみなさない。"""
-    after = _AFTER.match(body, end)
-    marks, stop = after[1], after.end()
+
+def _occurrences(sources, needle):
+    """照合の形で needle がある場所を2つまで返す。(原文の番号, 照合の形での位置)。"""
+    found = []
+    for index, source in enumerate(sources):
+        flat = source[3]
+        at = flat.find(needle)
+        while at >= 0:
+            found.append((index, at))
+            if len(found) > 1:
+                return found
+            at = flat.find(needle, at + 1)
+    return found
+
+
+def _before(outline, start, open_at):
+    """引用の手前の切れ目。文の途中なら _CUT、上に記号で終わらない行があれば _LINE、ほかは _CLOSED。"""
+    lead = outline[:start].rstrip(" ")
+    if lead and lead[-1] not in _MARKS and lead[-1] != "\n":
+        return _CUT
+    # 記号で終わらない行は見出しかもしれず、見出しは下の行すべてに掛かる。
+    return _LINE if open_at < start else _CLOSED
+
+
+def _after(outline, end, asks):
+    """引用の後ろの切れ目と、文末の記号の後ろの位置。asks は値の側の文が疑問の記号で終わるかどうか。"""
+    tail = _AFTER.match(outline, end)
+    marks, stop = tail[1], tail.end()
     if marks:
-        return _asks(marks) == asks, stop
-    # 記号なしで行か原文が終わる。読点で終わる引用は、次の行へ続く文の途中とみなす。
-    closed = stop == len(body) or body[stop] in _NEWLINES
-    return closed and not asks and not body.endswith(_COMMAS, 0, end), stop
+        # 疑問の記号の有無が原文と違えば、まるごとの引用とみなさない。
+        return (_CLOSED if _asks(marks) == asks else _CUT), stop
+    if asks or stop < len(outline) and outline[stop] != "\n":
+        return _CUT, stop
+    if not _NOTHING_BELOW.match(outline, stop):
+        return _LINE, stop  # 記号なしで行が終わり、下に行が続く。文が次の行へ続くかもしれない。
+    return (_CUT if outline.endswith(_COMMAS, 0, end) else _CLOSED), stop
 
 
-def _sentence_finding(sentence, asks, bodies):
-    # 同じ原文に2回ある文は位置が None になるので、「無い」と読む前に複数あるかどうかを見る。
-    if any(quote_ambiguous(body, sentence) for body in bodies):
-        return Finding("ambiguous_source", held=True)
-    places = [(body, span) for body in bodies if (span := locate_quote_span(body, sentence)) is not None]
+def _axes(text, at):
+    """text の at の1文字に掛かる主体と時期。"""
+    return clinical_scope.source_axes(text, at, at + 1, default="patient", axis_version=AXIS_VERSION)
+
+
+def _context_enters(text, start, end, stop):
+    """text[start:end] の文の主体か時期を、手前の文面が決めているか。stop は文末の記号の後ろ。
+
+    時期は、手前の文面の後ろに置いた1文字（_PROBE）の読みで確かめる。主体は文頭の1文字の読みで決まる。
+    文の中に主体の語があれば、それより後ろは手前の文面に左右されないためである。文頭と文末の読みは、
+    その文だけを本文にしたときとも比べる。"""
+    if not text[:start].strip():
+        return False
+    alone = text[start:stop]
+    return (_axes(text[:start] + _PROBE, start)[1] != "current"
+            or any(_axes(text, at) != _axes(alone, at - start) for at in (start, end - 1)))
+
+
+def _source_finding(sentence, asks, sources):
+    """値の1文を原文と突き合わせた結果。sentence は文末の記号と前後の空白を外した文。"""
+    needle = fold_map(sentence)[0]
+    places = _occurrences(sources, needle) if needle else []
     if not places:
         return Finding("not_in_source")
     if len(places) > 1:
         return Finding("ambiguous_source", held=True)
-    body, (start, end) = places[0]
+    (index, at), = places
+    body, outline, open_at, _, starts, ends = sources[index]
+    last = at + len(needle) - 1
+    # 照合で展開される1文字（㎎ → mg など）の途中で始まる・終わる一致は、原文の文字の並びとしては無い。
+    if at and starts[at - 1] == starts[at] or last + 1 < len(starts) and starts[last + 1] == starts[last]:
+        return Finding("not_in_source")
+    start, end = starts[at], ends[last]
     # 照合は空白と改行を無視するので、原文で区切られた複数の文をつないだ値も見つかる。
-    if _BREAK.search(body, start, end):
+    if _BREAK.search(outline, start, end):
         return Finding("sentences_joined", held=True)
-    left = _starts_sentence(body, start)
-    right, stop = _ends_sentence(body, end, asks)
-    if not right:
-        limit = _BREAK.search(body, end)
+    left = _before(outline, start, open_at)
+    right, stop = _after(outline, end, asks)
+    if right is _CUT:
+        limit = _BREAK.search(outline, end)
         # 否定が続くと分かるときだけ捨てる。None（分からない）は安全とは読まず、保留のままにする。
         if clinical_scope.source_polarity(body, start, limit.start() if limit else len(body), target_end=end) is True:
             return Finding("negation_cut")
-    if not (left and right):
+    if _CUT in (left, right):
         return Finding("partial_sentence", held=True)
-    # 前の文や見出しから来る主体・時期が、その文だけを読むと変わるとき。
-    if _axes(body, end) != _axes(body[start:stop], end - start):
+    if _LINE in (left, right):
+        return Finding("unmarked_line", held=True)
+    # 照合は空白を無視し、丸数字なども数字に直すので、数の並びは原文の書き方のまま比べ直す。
+    if _figures(body[start:end]) != _figures(sentence):
+        return Finding("digits_differ", held=True)
+    if _context_enters(body, start, end, stop):
         return Finding("context_changed", held=True)
     return None
 
@@ -118,23 +205,33 @@ def excerpt(value, texts):
     parts = _strings(value)
     if parts is None:
         return Finding("unsupported_value", held=True)
-    bodies = list(dict.fromkeys(text for text in texts if text.strip()))
+    bodies = list(dict.fromkeys(body for body in map(_canonical, texts) if body.strip()))
     if not bodies:
         return Finding("no_source")
-    # 同じ文の繰り返しは1回だけ確かめる。
-    sentences = dict.fromkeys((match[1].strip(_SPACES), _asks(match[2]))
-                              for part in parts for match in _SENTENCE.finditer(part) if match[1].strip())
-    if not sentences:  # 記号や空白だけの値は、何も引用していない
+    parts = [_canonical(part) for part in parts]
+    quoted = [(part, found) for part in parts for found in _SENTENCE.finditer(_outline(part))]
+    if not quoted:  # 記号や空白だけの値は、何も引用していない
         return Finding("not_in_source")
-    if len(sentences) * sum(map(len, bodies)) > MAX_COMPARISONS:
+    if len(quoted) * sum(map(len, bodies + parts)) > MAX_COMPARISONS:
         return Finding("source_too_large", held=True)
-    return _worst(_sentence_finding(sentence, asks, bodies) for sentence, asks in sentences)
+    sources = [_read(body) for body in bodies]
+    seen, findings = {}, []
+    for part, found in quoted:
+        start, end = found.span(1)
+        key = part[start:end], _asks(found[2])
+        if key not in seen:  # 同じ文の繰り返しは、原文とは1回だけ突き合わせる
+            seen[key] = _source_finding(*key, sources)
+        findings.append(seen[key])
+        # 値の中でも、手前の文が後ろの文の主体か時期を決めていないこと。
+        if _context_enters(part, start, end, found.end()):
+            findings.append(Finding("context_changed", held=True))
+    return _worst(findings)
 
 
 # ---- core.figures ----
 
 def _numbers(text):
-    return {Decimal(found.replace(",", "")) for found in _NUMBER.findall(unicodedata.normalize("NFKC", text))}
+    return {Decimal(found.replace(",", "")) for found in _figures(text)}
 
 
 def figures(value, texts):
@@ -161,7 +258,8 @@ CORE_CHECKS = {"core.excerpt": excerpt, "core.figures": figures}
 # ---- 検査の入口 ----
 
 def _run(check, value, texts):
-    found = check(value, texts)
+    # 検査には値の写しを渡す。検査が値を書きかえても、応答に入る候補は変わらない。
+    found = check(copy.deepcopy(value), texts)
     if found is None or type(found) is Finding and type(found.code) is str and type(found.held) is bool:
         return found
     return Finding("check_error")
