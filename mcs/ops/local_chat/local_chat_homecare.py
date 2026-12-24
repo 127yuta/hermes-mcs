@@ -1112,7 +1112,8 @@ def _read_params(route, query):
     return {key: one_param(params, key) for key in list(params)}
 
 
-def answer(server, method, route, query=None, body=None, *, actor=None, session_member=None, record_access=None):
+def answer(server, method, route, query=None, body=None, *, actor=None, session_member=None, record_access=None,
+           session_tag=None):
     """The pharmacy records under api/hc/; a fresh connection per request keeps threads apart.
 
     ``actor`` is the authenticated staff member of a resident-mode read: it replaces whatever the page sent."""
@@ -1123,7 +1124,8 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
     items = functools.partial(followup_item_ids, server.snapshot, server.allowed)
     # Derived on the server for reads and writes alike; a page can never claim a sign-in.
     resident = bool(getattr(server, "tailnet_host", None) and session_member is not None)
-    actor_context = {"staff_id": session_member, "resident": resident, "auth_method": "session" if resident else "none"}
+    actor_context = {"staff_id": session_member, "resident": resident, "auth_method": "session" if resident else "none",
+                     "session_tag": session_tag if resident else None}
     try:
         if method == "GET":
             params = _read_params(route, query)
@@ -1358,12 +1360,13 @@ def handle(handler, method, route, query=None, body=None):
         # server-side actor context, which a body can never spoof.
         session_member = handler.user["staff_id"] if handler.server.tailnet_host and handler.user else None
         reader = session_member if method == "GET" else None
+        session_tag = handler.user.get("session_tag") if session_member is not None else None
 
         def record_access(project):
             return _record(handler, "GET", route, (project, [project]), "submit")
 
         result = answer(handler.server, method, route, query, body, actor=reader, session_member=session_member,
-                        record_access=record_access)
+                        record_access=record_access, session_tag=session_tag)
         if method == "GET" and route == "staff-security" and isinstance(result.get("sessions"), list):
             # The list names which login is this very screen, so ending it can say so first.
             with closing(homecare_store.connect_readonly(handler.server.homecare)) as db:

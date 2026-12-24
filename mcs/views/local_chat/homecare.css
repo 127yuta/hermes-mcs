@@ -4090,12 +4090,26 @@ button.is-loading > .icon { display: none; }
 .note-memo-item { border-top: 1px solid var(--line); padding-block: 12px; }
 .note-memo-draft :is(button, summary) { min-height: 44px; max-width: 100%; overflow-wrap: anywhere; }
 .note-memo-draft p:empty { display: none; }
-/* Visit recording (visit_audio.js): while the microphone is open the state stays in view and reads as live. */
+/* Visit recording (visit_audio.js). While the microphone is open its clock and stop button sit in one band fixed to
+   the bottom of the screen, so they stay in view when the list scrolls or the visit row closes. */
 .visit-audio { margin-bottom: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); }
 .visit-audio h4 { margin: 0 0 4px; }
 .visit-audio-status:empty, .visit-audio .hc-quiet:empty { display: none; }
-.visit-audio.is-recording { position: sticky; top: 0; z-index: 2; border: 2px solid var(--danger); }
-.visit-audio.is-recording .visit-audio-status { color: var(--danger); font-weight: 600; font-variant-numeric: tabular-nums; }
+.visit-audio.is-recording { border: 2px solid var(--danger); }
+.visit-audio.is-recording .visit-audio-status { color: var(--danger); font-weight: 600; }
+.visit-audio-band {
+  position: fixed; left: 50%; bottom: max(12px, env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 66;
+  width: min(34rem, calc(100% - 16px)); display: grid; gap: 4px; padding: 10px 14px;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--ink);
+  box-shadow: 0 12px 28px rgb(16 47 60 / 22%);
+}
+.visit-audio-band.is-recording { border: 2px solid var(--danger); }
+.visit-audio-band-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.visit-audio-band.is-recording .visit-audio-band-line { color: var(--danger); }
+.visit-audio-clock { font-weight: 600; font-variant-numeric: tabular-nums; }
+.visit-audio-notice { margin: 0; }
+.visit-audio-notice:empty { display: none; }
+.visit-audio-band .schedule-buttons :is(button) { min-height: 44px; }
 .visit-audio-consent { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 0 0 6px; color: var(--muted); }
 .visit-audio-warning { font-weight: 600; }
 

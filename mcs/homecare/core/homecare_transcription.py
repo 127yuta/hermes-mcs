@@ -18,6 +18,11 @@ ENABLED = "core.audio.transcription_enabled"
 FAILURE = "文字にできませんでした。訪問メモを入力できます"
 
 
+def ready(db, *, root=HOME):
+    """文字にする設定が有効で、承認済みの模型がこの Mac にある。録音はこれが真のときだけ始める。"""
+    return settings.stored_value(db, settings.CORE_SCHEMA, ENABLED) is True and engine.approved(root) is not None
+
+
 def _eligible(db, audio_id, root):
     if settings.stored_value(db, settings.CORE_SCHEMA, ENABLED) is not True or not audio.recording_enabled(db):
         return None
