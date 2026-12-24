@@ -1820,6 +1820,7 @@
      "recordProblems",
      "restrictToActor",
      "staffLabel",
+     "trackEditor",
      "visitActualGroup",
      "visitActualIssue",
      "visitActualProblems",
@@ -1849,6 +1850,7 @@
      "ledgerPatient",
      "ledgerPatients",
      "recordActions",
+     "refreshAfterWrite",
      "scopeAllowsProject",
      "visitWhen"
     ],
@@ -6158,6 +6160,7 @@
     "pharmacyDocument",
     "planDocumentAction",
     "planRef",
+    "refreshVisitReportConfirmation",
     "refreshVisitReportHistory",
     "visitReportContext",
     "visitReportEditors",

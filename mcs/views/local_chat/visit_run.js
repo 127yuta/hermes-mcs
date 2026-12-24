@@ -14,13 +14,36 @@ function visitRunButton(visit, reload, patient = null) {
     const valid = careScopeGuard(), view = hc.view, patientId = hc.patient;
     const row = {...visit, patient_name: visit.patient_name || person.name};
     const root = el("section", null, "visit-run", {"aria-label": "訪問の実施"});
-    const current = () => root.isConnected && hc.view === view && valid() && patientId === hc.patient &&
+    const sameVisit = () => hc.view === view && valid() && patientId === hc.patient &&
       visit.visit_id === row.visit_id && visit.patient_id === row.patient_id;
+    const current = () => root.isConnected && sameVisit();
+    let completing = false, needsReadBack = false;
+    const readBack = async () => {
+      if (!start.isConnected) return;
+      start.disabled = true;
+      if (sameVisit()) await refreshAfterWrite(reload, false);
+      if (!start.isConnected) return;
+      start.disabled = !sameVisit();
+      start.textContent = start.disabled ? "訪問予定を更新してください" : "訪問予定を読み直す";
+    };
+    const setCompleting = (pending, locked = false) => {
+      completing = pending;
+      needsReadBack = locked;
+      // A confirmed early close detached the normal receipt. Read only after the write has settled.
+      if (!pending && root.hidden) return readBack();
+    };
     const close = () => leaveEditors(root, () => {
       // Stop before returning controls to a row that may still be open.
       root.hidden = true;
       if (typeof audioRecheck === "function") audioRecheck();
-      root.remove(); voice.giveBack(); start.hidden = false; start.focus();
+      root.remove(); voice.giveBack(); start.hidden = false;
+      if (completing || needsReadBack) {
+        start.disabled = true;
+        start.textContent = "保存結果を確認中…";
+        start.onclick = () => !start.disabled && readBack();
+        return completing ? undefined : readBack();
+      }
+      start.focus();
       if (row.version !== visit.version) return reload();
     }, {current: () => root.isConnected}).catch(fail);
     root.closeRun = close;
@@ -144,7 +167,7 @@ function visitRunButton(visit, reload, patient = null) {
             foot.replaceChildren(status);
             heading.focus();
           };
-          section.append(visitRunCompletion(row, root, reload, flow, active, finished));
+          section.append(visitRunCompletion(row, root, reload, flow, active, finished, setCompleting));
         }
       }
       // Returning from the site may have closed a handover.
@@ -176,7 +199,7 @@ function visitRunButton(visit, reload, patient = null) {
   return start;
 }
 
-function visitRunCompletion(row, root, reload, flow, active, finished) {
+function visitRunCompletion(row, root, reload, flow, active, finished, setCompleting) {
   const title = "実施として記録";
   const form = el("form", null, "hc-form", {noValidate: true});
   const actions = recordActions(title, () => leaveEditors(root, reload));
@@ -220,11 +243,19 @@ function visitRunCompletion(row, root, reload, flow, active, finished) {
     const values = {status: "done", staff_id: staffId, ...actual};
     const changedRound = row.round_id && staffId !== row.staff_id;
     const version = row.version;
+    let sent = false;
     return actions.submit(async () => {
       const notice = await visitWork()?.review(row.patient_id, {...row, ...values}, row.visit_tasks);
       const finish = flow?.finish(values);
       const clearDraft = reset.captureSubmitted();
-      return {op: finish?.op || "visit.update", body: finish?.body || {id: row.visit_id, expected_version: version, values},
+      return {op: finish?.op || "visit.update",
+        body: () => {
+          // recordActions calls this only after approval, with aria-busy already set.
+          sent = true;
+          trackEditor(form, true, title);
+          setCompleting(true);
+          return finish?.body || {id: row.visit_id, expected_version: version, values};
+        },
         review: {title: "訪問を実施として記録しますか？", accept: title, controls: notice ? [notice] : [],
           fields: [["患者", `${row.patient_name || ""}（患者ID ${row.patient_id}）`], ["訪問", visitWhen(row)],
             ["種類", kindLabel(row.kind)], ["実施した職員", staffLabel(staffId)], ["実際の時刻", visitActualText(actual) || "未入力"]],
@@ -237,7 +268,12 @@ function visitRunCompletion(row, root, reload, flow, active, finished) {
           record.version > version && Object.keys(values).every(key => record[key] === values[key]),
         onResult: finish ? data => {clearDraft(); finished(data);} : null,
         clearDraft, saved: "訪問を実施として記録しました。"};
-    }, {guard: () => active() && allowed() && version === row.version && !flow?.incomplete()});
+    }, {guard: () => active() && allowed() && version === row.version && !flow?.incomplete()}).finally(() => {
+      if (!sent) return;
+      if (form.dataset.unsaved !== "true") trackEditor(form, false);
+      // The shared action keeps the controls locked on an unknown outcome or a stale version.
+      return setCompleting(false, actions.controls.disabled);
+    });
   };
   return area;
 }
