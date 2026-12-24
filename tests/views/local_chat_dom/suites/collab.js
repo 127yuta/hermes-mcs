@@ -1179,6 +1179,23 @@ async function checkCollabCardEditing(run) {
           [["合成手順", true], ["追加手順", false]]);
         finish.resolve({record: {...checked, title: "変更後の件名", version: 5}});
         await saving;
+        await edit();
+        const steps = () => editor().querySelectorAll(".collab-edit-check-row");
+        const stepTexts = () => steps().map(step => step.querySelector("input").value);
+        button(steps()[0], "↓").onclick();
+        assert.deepEqual(stepTexts(), ["追加手順", "合成手順"]);
+        assert.ok(steps()[1].contains(document.activeElement), "focus follows the moved step");
+        button(steps()[1], "↑").onclick();
+        assert.deepEqual(stepTexts(), ["合成手順", "追加手順"]);
+        assert.ok(steps()[0].contains(document.activeElement));
+        button(steps()[0], "削除").onclick();
+        assert.deepEqual(stepTexts(), ["追加手順"]);
+        assert.ok(steps()[0].contains(document.activeElement), "deleting keeps focus in this checklist");
+        button(steps()[0], "削除").onclick();
+        assert.equal(document.activeElement, button(editor(), "＋ 手順を追加"));
+        document.activeElement.onclick();
+        assert.equal(document.activeElement, steps()[0].querySelector("input"));
+        assert.ok(sandbox.hasEditors(editor()));
       }
     }
   } finally {

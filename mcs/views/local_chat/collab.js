@@ -1414,8 +1414,15 @@ function buildTaskEditForm(task, statusLine, onSaved, onCancel) {
   const checkRevision = el("input", null, "", {type: "hidden", name: "checklist_rev", value: "0"});
   let revCounter = 0;
   let resetEdit = null;
-  const markChecklistChanged = () => {
+  const markChecklistChanged = (index = null, added = false) => {
     checkRevision.value = String(++revCounter);
+    if (index !== null) {
+      renderChecklistEditor();
+      const rows = checkListBox.querySelectorAll(".collab-edit-check-row");
+      const row = rows[Math.min(index, rows.length - 1)];
+      if (row) (added ? row.querySelector("input") : row).focus();
+      else checkListBox.querySelector("button")?.focus();
+    }
     resetEdit?.compare();
   };
   const renderChecklistEditor = () => {
@@ -1433,8 +1440,7 @@ function buildTaskEditForm(task, statusLine, onSaved, onCancel) {
         onclick: () => {
           if (idx <= 0) return;
           [itemsState[idx - 1], itemsState[idx]] = [itemsState[idx], itemsState[idx - 1]];
-          renderChecklistEditor();
-          markChecklistChanged();
+          markChecklistChanged(idx - 1);
         },
       });
       const downBtn = el("button", "↓", "text-button", {
@@ -1442,19 +1448,19 @@ function buildTaskEditForm(task, statusLine, onSaved, onCancel) {
         onclick: () => {
           if (idx >= itemsState.length - 1) return;
           [itemsState[idx], itemsState[idx + 1]] = [itemsState[idx + 1], itemsState[idx]];
-          renderChecklistEditor();
-          markChecklistChanged();
+          markChecklistChanged(idx + 1);
         },
       });
       const delBtn = el("button", "削除", "text-button", {
         type: "button", "aria-label": `手順 ${idx + 1} を削除`,
         onclick: () => {
           itemsState.splice(idx, 1);
-          renderChecklistEditor();
-          markChecklistChanged();
+          markChecklistChanged(idx);
         },
       });
-      checkListBox.append(el("div", null, "collab-edit-check-row", textIn, upBtn, downBtn, delBtn));
+      checkListBox.append(el("div", null, "collab-edit-check-row",
+        {role: "group", tabIndex: -1, "aria-label": `手順 ${idx + 1} / ${itemsState.length}`},
+        textIn, upBtn, downBtn, delBtn));
     });
     if (itemsState.length < 30) {
       const addItemBtn = el("button", "＋ 手順を追加", "text-button", {
@@ -1462,10 +1468,7 @@ function buildTaskEditForm(task, statusLine, onSaved, onCancel) {
         onclick: () => {
           if (itemsState.length >= 30) return;
           itemsState.push({text: "", done: false});
-          renderChecklistEditor();
-          markChecklistChanged();
-          const inputs = checkListBox.querySelectorAll('input[type="text"]');
-          inputs[inputs.length - 1]?.focus();
+          markChecklistChanged(itemsState.length - 1, true);
         },
       });
       checkListBox.append(addItemBtn);
@@ -1489,7 +1492,7 @@ function buildTaskEditForm(task, statusLine, onSaved, onCancel) {
       reviewField("期限日", dueDateIn),
       reviewField("期限時刻", dueTimeIn)),
     reviewField("詳細", attachMentionAutocomplete(detailIn)),
-    reviewField("チェックリスト", checkListBox),
+    el("div", null, "review-reason", el("span", "チェックリスト"), checkListBox),
     errNote,
     el("div", null, "card-actions", saveBtn, cancelBtn),
   );
