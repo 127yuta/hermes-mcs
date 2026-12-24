@@ -347,8 +347,8 @@ def scan(db, registry, body, *, actor, staff_id, allowed, store=None):
             mappings = read_mappings.applicable(db, texts)
             versions = read_mappings.versions(db, texts)
             built = [read_draft.build(item, patient, code, known, mappings, excluded) for item in parsed]
-            registered = _registered(db, [read_key(item["digest"], index) for item in parsed
-                                          for index in range(len(item["prescriptions"]))])
+            registered, voided = _registered(db, [read_key(item["digest"], index) for item in parsed
+                                                  for index in range(len(item["prescriptions"]))])
             duplicates = {}
             for item, outcome in zip(parsed, built):
                 for index, draft in enumerate(outcome["drafts"]):
@@ -371,11 +371,12 @@ def scan(db, registry, body, *, actor, staff_id, allowed, store=None):
                         drafts.append({"read_id": None, "record": None, "dispensed_on": None, "checks": [],
                                        "blocked": draft["blocked"] or "already_registered",
                                        "duplicate": done["shown"] if done and done["patient_id"] == patient_id
-                                       else None})
+                                       else None, "voided_before": False})
                         continue
                     reads.append(_read_of(scan_id, held, item, index, draft, patient, code, versions, now))
                     drafts.append({"read_id": None, "record": draft["record"], "dispensed_on": draft["dispensed_on"],
-                                   "checks": draft["checks"], "blocked": None, "duplicate": duplicates[key]})
+                                   "checks": draft["checks"], "blocked": None, "duplicate": duplicates[key],
+                                   "voided_before": key in voided})
         # そろったデータは初期値にしたので、片はここで捨てる（止めたときも撮り直しから）。
         held.parts.clear()
         ids = store.finish(scan_id, held, reads)
@@ -394,14 +395,17 @@ def scan(db, registry, body, *, actor, staff_id, allowed, store=None):
 
 
 def _registered(db, keys):
-    """読み取りの鍵 → 既に登録した処方（取り消した処方も含める: 取り消しても同じコードでは登録し直さない）。"""
+    """（読み取りの鍵 → 取り消していない登録済みの処方, 取り消した処方だけがある鍵）。
+
+    取り消した処方（誤った登録）は、同じコードで登録し直せる。画面はその旨を知らせる。"""
     if not keys:
-        return {}
-    rows = db.execute("SELECT read_key, patient_id, prescription_id, issued_on FROM pharmacy_prescriptions "
-                      f"WHERE read_key IN ({','.join('?' * len(keys))})", keys)
-    return {row["read_key"]: {"patient_id": row["patient_id"],
-                              "shown": {"prescription_id": row["prescription_id"], "issued_on": row["issued_on"]}}
-            for row in rows}
+        return {}, set()
+    rows = db.execute("SELECT read_key, patient_id, prescription_id, issued_on, voided_at FROM pharmacy_prescriptions "
+                      f"WHERE read_key IN ({','.join('?' * len(keys))})", keys).fetchall()
+    effective = {row["read_key"]: {"patient_id": row["patient_id"],
+                                   "shown": {"prescription_id": row["prescription_id"], "issued_on": row["issued_on"]}}
+                 for row in rows if row["voided_at"] is None}
+    return effective, {row["read_key"] for row in rows if row["voided_at"] is not None} - set(effective)
 
 
 def _int_list(value, limit):

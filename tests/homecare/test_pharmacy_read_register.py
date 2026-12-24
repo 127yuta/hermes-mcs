@@ -122,6 +122,33 @@ def test_the_same_code_cannot_be_registered_twice(desk):
     assert desk["db"].execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0] == 1
 
 
+def test_a_voided_read_can_be_registered_again_but_not_restored_beside_it(desk):
+    draft = scanned(desk)
+    values, read = reviewed(desk, draft)
+    first = register(desk, values, read)["record"]
+    voided = write(desk, "prescription.void", {"id": first["prescription_id"], "kind": "entry_error",
+                                               "expected_version": first["version"]}, member=desk["pharmacist"])["record"]
+    again = scanned(desk)
+    # 取り消した処方は止めず、取り消したことがあると知らせる
+    assert again["blocked"] is None and again["record"] is not None and again["voided_before"] is True
+    values, read = reviewed(desk, again)
+    second = register(desk, values, read)["record"]
+    assert second["prescription_id"] != first["prescription_id"] and second["entry_method"] == "read"
+    # 取り消した方を戻すと同じコードの処方が 2 つになるので断る
+    with pytest.raises(Conflict, match="read_registered"):
+        write(desk, "prescription.restore", {"id": first["prescription_id"], "note": "合成の理由",
+                                             "expected_version": voided["version"]}, member=desk["pharmacist"])
+    # 登録し直した方を取り消せば、元の処方を戻せる
+    voided_second = write(desk, "prescription.void", {"id": second["prescription_id"], "kind": "entry_error",
+                                                      "expected_version": second["version"]},
+                          member=desk["pharmacist"])["record"]
+    assert voided_second["voided_at"] is not None
+    restored = write(desk, "prescription.restore", {"id": first["prescription_id"], "note": "合成の理由",
+                                                    "expected_version": voided["version"]}, member=desk["pharmacist"])
+    assert restored["record"]["voided_at"] is None
+    assert scanned(desk)["blocked"] == "already_registered"
+
+
 def scanned_fresh(desk):
     """別の調剤日の、まだ登録していない同じ形のデータ。"""
     return scanned(desk, encode(example(date="R061202")))

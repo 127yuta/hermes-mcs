@@ -372,6 +372,12 @@ def _check_copy_source(db, patient_id, values, *, expected_source_version, expec
     return copied_from
 
 
+def _read_in_effect(db, key, *, other_than=None):
+    """同じ読み取りの、取り消していない処方があるか。取り消した処方は同じコードで登録し直せる。"""
+    return db.execute(f"SELECT 1 FROM pharmacy_prescriptions WHERE read_key=? AND {EFFECTIVE} AND prescription_id IS NOT ?",
+                      (key, other_than)).fetchone() is not None
+
+
 def create_tx(db, values, *, actor, expected_source_version=None, expected_patient_version=None,
               expected_previous_key=None, expected_allergies_digest=UNREVIEWED, expected_digest=UNREVIEWED, read=None):
     """The checked prescription creation inside a caller's transaction.
@@ -394,7 +400,7 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
     _review_draft(db, expected_digest, None, copied_from, row, lines, prep, terms)
     row["entry_method"] = "read" if read is not None else "copy" if copied_from is not None else "manual"
     if read is not None:
-        if db.execute("SELECT 1 FROM pharmacy_prescriptions WHERE read_key=?", (read["read_key"],)).fetchone():
+        if _read_in_effect(db, read["read_key"]):
             raise Conflict("read_registered")
         row["dispensed_on"], row["read_key"] = read["dispensed_on"], read["read_key"]
     now = time.time()
@@ -405,8 +411,7 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
             f"({','.join('?' * len(row))},?,?,?,?)", (*row.values(), source_id, copied_from, now, now)).lastrowid
     except sqlite3.IntegrityError:
         # 同じ読み取りを別の接続が先に登録した（一意の索引が最後の砦）。
-        if read is not None and db.execute("SELECT 1 FROM pharmacy_prescriptions WHERE read_key=?",
-                                           (read["read_key"],)).fetchone():
+        if read is not None and _read_in_effect(db, read["read_key"]):
             raise Conflict("read_registered") from None
         raise
     _write_lines(db, prescription_id, lines, prep)
@@ -864,6 +869,10 @@ def restore_tx(db, prescription_id, note, *, expected_version, actor,
     require_actor(db, actor)
     before = _reviewed_prescription(db, prescription_id, expected_version, expected_patient_id, expected_patient_version,
                                     restoring=True)
+    key = db.execute("SELECT read_key FROM pharmacy_prescriptions WHERE prescription_id=?", (prescription_id,)).fetchone()[0]
+    if key is not None and _read_in_effect(db, key, other_than=prescription_id):
+        # 取り消した後に同じコードで登録し直した処方がある。戻すと同じ処方が 2 つになる。
+        raise Conflict("read_registered")
     db.execute("UPDATE pharmacy_prescriptions SET voided_at=NULL,voided_by=NULL,void_kind=NULL,void_note='',"
                "superseded_by=NULL,version=version+1,updated_at=? WHERE prescription_id=? AND version=?",
                (time.time(), prescription_id, expected_version))
