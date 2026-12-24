@@ -293,7 +293,7 @@ def _request_turn(deadline, min_s, slot, *, held_slots=None):
         with llm_slot_schedule.turn(directory, realtime=os.environ.get(WORK_CLASS_ENV) == "RT",
                                     preferred=slot, deadline=deadline, min_s=min_s,
                                     held_slots=held_slots, legacy_path=_turn_path(),
-                                    reserve_realtime=_metric_route().startswith("homecare.")) as selected:
+                                    reserve_realtime=os.environ.get("MCS_LLM_RESERVE_REALTIME") == "1") as selected:
             yield selected
     else:
         with _turn(deadline, min_s) as acquired:

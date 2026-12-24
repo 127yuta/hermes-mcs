@@ -39,8 +39,7 @@ CLINICAL_WORK_KINDS = frozenset({"audit", "drug_history", "report"})
 UNFINISHED = ("open", "in_progress", "blocked")
 # The work a phase opens. Drug history and report follow the delivery, which has its own record later.
 PHASE_WORK = {"departed": (("entry", "入力"),),
-              "visit_finished": (("packaging", "一包化"), ("audit", "監査"), ("stapling", "ホチキス止め"),
-                                 ("set", "セット"), ("delivery", "配達"))}
+              "visit_finished": (("delivery", "配達"),)}
 PRIORITIES = ("normal", "high", "urgent")
 REASON_LIMIT = 500
 EPISODE_CREATE_FIELDS = ("visit_id", "accompanying")

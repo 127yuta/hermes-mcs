@@ -634,7 +634,12 @@ def test_chat_marks_an_unconfirmed_slot_and_clears_it_on_an_answer(tmp_path, mon
 def test_homecare_leaves_realtime_capacity_even_at_night(tmp_path, monkeypatch):
     monkeypatch.setattr(schedule, "night", lambda: True)
     monkeypatch.delenv(local_llm.TURN_LOCK_ENV, raising=False)
-    with local_llm.scheduling_scope(tmp_path), local_llm.call_route("homecare.sample.sort"):
+    monkeypatch.setenv("MCS_LLM_RESERVE_REALTIME", "1")
+    with local_llm.scheduling_scope(tmp_path):
+        with os.fdopen(schedule._open(tmp_path, "llm_realtime.lock"), "w") as intent:
+            fcntl.flock(intent.fileno(), fcntl.LOCK_SH)
+            with local_llm._request_turn(time.monotonic() + 0.02, 0, 1) as blocked:
+                assert blocked is None
         with local_llm._request_turn(time.monotonic() + 1, 0, 0) as available:
             assert available in (1, 2)
         with turn(tmp_path, preferred=0) as borrowed, turn(tmp_path) as other:

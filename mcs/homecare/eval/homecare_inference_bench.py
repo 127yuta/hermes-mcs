@@ -26,7 +26,8 @@ from site_time import JST
 
 TAGS = {"negation", "correction", "third_party", "planned", "quotation", "unknown_time", "injection"}
 # Review and pin each synthetic corpus in source independently of the owner's passing levels.
-CORPORA = {}
+CORPORA = {"pharmacy.visit_memo": ("homecare_visit_memo_cases.json",
+                                  "df44830728e79aba006cab1b99b071a1cac2c7d91f778b73740f237f39397395")}
 
 
 def require(ok):
@@ -122,10 +123,10 @@ def _case(code, index, identity, confirm, reason_hash, measure=False):
     endpoint = target()
     require(identity == payload_hash([endpoint, purpose.digest(), digest]))
     data = rows[index]["material"]
-    prompt = canonical(data).decode()
+    prompt = purpose.prompt_text(data)
     floor = local_llm.wire_floor(purpose.system + prompt, purpose.max_tokens)
     require(len(canonical(dict(code=code, contract=purpose.digest(), data=data,
-                               target=payload_hash(endpoint), deadline=1.2345678901234567))) <= 16384)
+                               target=payload_hash(endpoint), remaining=123.45678901234567))) <= 16384)
     waits = []
     token = llm_slot_schedule.wait_observer.set(waits.append if measure else None)
     try:
@@ -218,6 +219,7 @@ def main():
         # Only a child launched with the isolated background environment may send.
         import os
         require(os.environ.get("MCS_LLM_WORK_CLASS") == "BACKLOG"
+                and os.environ.get("MCS_LLM_RESERVE_REALTIME") == "1"
                 and os.environ.get("MCS_LLM_SCHEDULE_DIR") == str(Path(HOME) / "data"))
         sys.stdout.buffer.write(canonical(_case(**request)))
         return

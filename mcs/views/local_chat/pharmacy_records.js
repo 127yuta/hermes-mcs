@@ -162,6 +162,108 @@ function recordVisitTimes(patientId, visit, check, ready, readBack) {
   return times;
 }
 
+// Only the operator can append a verbatim sentence. The saved memo remains available during a failed request.
+function visitMemoDraft(visitId, patient, fields, none, limits) {
+  const actor = hc.actor, purpose = "pharmacy.visit_memo";
+  const box = el("section", null, "note-memo-draft", {"aria-label": "訪問メモ"});
+  const status = el("p", "", "hc-quiet", {role: "status"});
+  const start = el("button", "メモを項目に分ける", "button", {type: "button"});
+  const stop = el("button", "やめる", "text-button", {type: "button"});
+  const source = el("p", "", "hc-memo-old"), list = el("div", null, "note-memo-options");
+  const draft = {box, request: null};
+  let generation = 0, run = null;
+  const current = id => box.isConnected && generation === id && hc.actor === actor;
+  const cancel = token => {
+    if (token && hc.actor === actor) hcPost("inference.cancel", {patient, run: token}, {quiet: true}).catch(() => {});
+  };
+  const finish = message => {
+    status.textContent = message;
+    start.disabled = false;
+    stop.hidden = true;
+    run = null;
+  };
+  stop.hidden = true;
+  stop.onclick = () => {
+    generation++;
+    cancel(run);
+    finish("振り分けを中止しました。");
+    start.focus();
+  };
+  const show = (memo, result) => {
+    const chars = Array.from(memo.body);
+    const remaining = result.value.unplaced || [];
+    for (const [key, label] of PHARMACY_RECORD_FIELDS) {
+      const input = fields.get(key);
+      for (const part of result.value[key] || []) {
+        if (!input || chars.slice(part.start, part.end).join("") !== part.text) continue;
+        const evidence = el("details", null, "review-evidence", el("summary", "メモの該当部分"),
+          el("p", null, "hc-memo-old", el("span", chars.slice(0, part.start).join("")),
+            el("mark", part.text), el("span", chars.slice(part.end).join(""))));
+        const add = el("button", label + "に追加", "button", {type: "button"});
+        const note = el("p", "", "hc-quiet", {role: "status"});
+        add.onclick = () => {
+          if (add.disabled || !box.isConnected || actor !== hc.actor) return;
+          if (key === "leftover" && none.checked) {
+            note.textContent = "残薬を記入する場合は「残薬なしを確認」を外してください。"; return;
+          }
+          const next = input.value ? input.value + "\n" + part.text : part.text;
+          if (next.length > limits[key]) {
+            note.textContent = limits[key] + "字を超えるため追加できません。元のメモを見ながら入力してください。"; return;
+          }
+          input.value = next;
+          input.dispatchEvent(new Event("input", {bubbles: true}));
+          draft.request = result.request;
+          add.disabled = true;
+          note.textContent = "追加しました。";
+          input.focus();
+        };
+        list.append(el("div", null, "note-memo-item", el("p", part.text, "hc-memo-old"), evidence, add, note));
+      }
+    }
+    if (remaining.length) list.append(el("h5", "振り分けていないメモ"),
+      ...remaining.map(part => el("p", part.text, "hc-memo-old")));
+    finish("追加したい文を選んでください。入力済みの欄には末尾に追加します。");
+    start.hidden = true;
+  };
+  const problem = state => finish(state === "stale" ? "メモか訪問が更新されました。もう一度分けてください。" :
+    state === "too_long" ? "メモが長いため分けられません。メモを見ながら入力できます。" :
+    "今は分けられません。メモを見ながら入力できます。");
+  start.onclick = async () => {
+    if (start.disabled || actor !== hc.actor) return;
+    const id = ++generation;
+    start.disabled = true; stop.hidden = false;
+    status.textContent = "保存済みのメモを確認しています…";
+    try {
+      const row = (await api("hc/visits", {patient, visit: visitId})).items[0];
+      if (!current(id)) return;
+      if (row?.visit_id !== visitId || row.patient_id !== patient) return problem("stale");
+      const memo = row.memo?.latest;
+      source.textContent = memo?.body || "";
+      if (!memo) return finish("この訪問に保存済みのメモは見つかりません。");
+      status.textContent = "メモを項目に分けています…";
+      const job = await hcPost("inference.start", {purpose, patient, id: memo.memo_id}, {quiet: true});
+      if (!current(id)) {cancel(job.run); return;}
+      if (job.state !== "running" || !job.run) return problem(job.state);
+      run = job.run;
+      pollUntil(async attempt => {
+        if (!current(id)) return true;
+        try {
+          const result = await api("hc/inference-run", {patient, actor, run: job.run});
+          if (!current(id)) return true;
+          if (result.state === "running" && attempt < 110) return false;
+          if (result.state === "done" && result.request === job.request && result.run === job.run) show(memo, result);
+          else problem(result.state);
+        } catch {if (current(id)) problem();}
+        return true;
+      }, 2000);
+    } catch {
+      if (current(id)) finish("メモの読取りか振り分けに失敗しました。入力を残しています。もう一度お試しください。");
+    }
+  };
+  box.append(start, stop, status, source, list);
+  return draft;
+}
+
 function visitRecordForm(patientId, visit, record, limits, reload, choiceData = null) {
   const choices = {};
   const correction = record?.status === "confirmed";
@@ -177,6 +279,10 @@ function visitRecordForm(patientId, visit, record, limits, reload, choiceData = 
   const times = recordVisitTimes(patientId, visit, check, () => reset?.captureAdded(), readBack);
   actions.controls.append(times.box);
   const none = el("input", null, "", {type: "checkbox", name: "leftover_none", checked: !!record?.leftover_none});
+  const memoDraft = !correction && (visit.visit_status || visit.status) !== "cancelled" &&
+    hc.meta?.ready_inferences?.includes("pharmacy.visit_memo")
+    ? visitMemoDraft(visit.visit_id, patientId, fields, none, limits) : null;
+  if (memoDraft) actions.controls.append(memoDraft.box);
   const context = el("p", recordVisitLabel(visit), "visit-context");
   form.append(el("h4", title), rxPatientHeading(patientId), context,
     el("p", correction ? "元の記録を残します。訂正の理由を入力してください。" : "下書きは途中で保存できます。確定するには患者個別の確認結果が必要です。", "hc-quiet"),
@@ -234,6 +340,7 @@ function visitRecordForm(patientId, visit, record, limits, reload, choiceData = 
     }
     const body = {values, expected_visit_version: visitVersion};
     if (choiceData) body.choices = choices;
+    if (memoDraft?.request) body.inference_request = memoDraft.request;
     if (record) {body.id = record.record_id; body.expected_version = record.version;}
     else {values.visit_id = visit.visit_id; values.patient_id = patientId;}
     const summary = recordOverview(patientId, visit, record);

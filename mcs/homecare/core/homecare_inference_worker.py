@@ -16,7 +16,7 @@ from mcs_util import canonical, load_config_checked, payload_hash, strict_json
 
 
 def _invoke(code, purpose, data, target, deadline):
-    prompt = canonical(contract.project(purpose, data)).decode()
+    prompt = purpose.prompt_text(contract.project(purpose, data))
     floor = local_llm.wire_floor(purpose.system + prompt, purpose.max_tokens)
     if len(prompt) > purpose.max_chars or floor + contract.WAIT > contract.LIMIT:
         return {"state": "too_long"}
@@ -50,7 +50,9 @@ def _run(request):
     import homecare_catalog
 
     root = Path(os.environ["MCS_ROOT"])
+    deadline = time.monotonic() + request["remaining"]
     if (os.environ.get("MCS_LLM_WORK_CLASS") != "BACKLOG"
+            or os.environ.get("MCS_LLM_RESERVE_REALTIME") != "1"
             or os.environ.get("MCS_LLM_SCHEDULE_DIR") != str(root / "data")):
         return {"state": "unavailable"}
     cfg = load_config_checked(wait=False)
@@ -65,7 +67,7 @@ def _run(request):
     purpose = registry.inferences[code]
     if request["contract"] != purpose.digest() or request["target"] != payload_hash(target):
         return {"state": "unavailable"}
-    return _invoke(code, purpose, request["data"], target, request["deadline"])
+    return _invoke(code, purpose, request["data"], target, deadline)
 
 
 if __name__ == "__main__":

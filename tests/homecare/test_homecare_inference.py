@@ -58,12 +58,12 @@ def test_private_pipe_and_deadline(tmp_path, monkeypatch, capsys):
         assert env["MCS_LLM_SCHEDULE_DIR"] == str(tmp_path.resolve() / "data")
         assert env["MCS_LLM_ADMISSION"] == "1"
         assert set(env) <= {"MCS_ROOT", "HOME", "PATH", "MCS_LLM_WORK_CLASS",
-                            "MCS_LLM_ADMISSION", "MCS_LLM_SCHEDULE_DIR"}
+                            "MCS_LLM_ADMISSION", "MCS_LLM_RESERVE_REALTIME", "MCS_LLM_SCHEDULE_DIR"}
         request = json.loads(input_text)
         assert request["data"] == {"part": "合成抜粋"}
         assert "合成全文" not in input_text
-        assert started + 20 < request["deadline"] <= time.monotonic() + 180
-        assert deadline == request["deadline"] + 30
+        assert 20 < request["remaining"] <= 180
+        assert started + 50 < deadline <= time.monotonic() + 210
         return subprocess.CompletedProcess(argv, 0, '{"state":"answered","answer":{"index":1}}', "")
 
     monkeypatch.setattr(inference, "run_owned", run)
@@ -117,15 +117,23 @@ def test_worker_rechecks_before_sending(tmp_path, monkeypatch):
 
     monkeypatch.setenv("MCS_ROOT", str(tmp_path))
     monkeypatch.setenv("MCS_LLM_WORK_CLASS", "BACKLOG")
+    monkeypatch.setenv("MCS_LLM_RESERVE_REALTIME", "1")
     monkeypatch.setenv("MCS_LLM_SCHEDULE_DIR", str(tmp_path / "data"))
     monkeypatch.setattr(worker, "load_config_checked", lambda **kw: {})
     monkeypatch.setattr(homecare_catalog, "configured", lambda cfg: ())
     registry = SimpleNamespace(inferences={CODE: PURPOSE})
     monkeypatch.setattr(homecare_catalog, "registry", lambda names: registry)
     monkeypatch.setattr(worker.homecare_store, "connect_readonly", lambda path: SimpleNamespace(close=lambda: None))
-    request = dict(code=CODE, data={"part": "合成"}, deadline=time.monotonic() + 180,
+    request = dict(code=CODE, data={"part": "合成"}, remaining=180,
                    contract=PURPOSE.digest(), target=payload_hash(TARGET))
     for key in ("target", "contract"):
         assert worker._run({**request, key: payload_hash("別")}) == {"state": "unavailable"}
+    monkeypatch.setattr(worker, "_invoke", lambda *a: {"state": "answered"})
+    assert worker._run(request) == {"state": "answered"}
     monkeypatch.setattr(contract, "readiness", lambda *a, **kw: "off")
     assert worker._run(request) == {"state": "unavailable"}
+
+
+def test_nonzero_child(tmp_path, monkeypatch):
+    monkeypatch.setattr(inference, "run_owned", lambda *a, **kw: subprocess.CompletedProcess([], 1, "", ""))
+    assert ask(tmp_path, {"part": "合成"}) == ("unavailable", None)

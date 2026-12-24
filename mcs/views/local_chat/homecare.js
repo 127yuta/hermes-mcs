@@ -17,10 +17,12 @@ const KEYPERSON_ROLES = {urgent: "急ぎの連絡先", medication: "薬の受け
 const KEYPERSON_FORM = [["name", "氏名（必須）"], ["relation", "続柄"], ["phone", "電話", "tel"],
   ["roles", "役割（複数選べます）", "keyperson-roles"], ["note", "連絡しやすい時間など"]];
 const PATIENT_STATUS = {active: "利用中", suspended: "休止", ended: "終了"};
+// 未登録は null のまま保存し、どちらかに決め込まない。
+const PATIENT_SEX = {"": "未登録", male: "男性", female: "女性"};
 // The patient form is grouped by meaning; the flat spec is what is read back and sent.
 const PATIENT_GROUPS = [
   ["本人", [["name", "氏名（必須）"], ["kana", "フリガナ"], ["birth_date", "生年月日", "date"],
-    ["status", "利用状態", "select", PATIENT_STATUS]]],
+    ["sex", "性別", "select", PATIENT_SEX], ["status", "利用状態", "select", PATIENT_STATUS]]],
   ["連絡先", [["phone", "本人電話", "tel"], ["preferred_contact", "優先連絡先", "select", CONTACTS],
     ["contact_phone", "優先連絡先の電話（施設・その他）", "tel"], ["contact_note", "連絡しやすい時間など"]]],
   ["訪問先", [["postal_code", "郵便番号"], ["address", "住所"], ["residence", "施設・部屋"],
@@ -79,7 +81,7 @@ const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記�
   output_unknown: "この帳票・形式・項目の組は出力できません。", output_unencodable: "選んだ文字コードでは表せない字があります。UTF-8を選ぶか、字を確かめてください。"};
 // These POSTs look something up, or end the session: nothing the navigation counts is changed by them.
 const ROUTE_LOOKUPS = new Set(["route.map", "route.location", "route.background", "route.plan", "route.candidates", "route.suggest"]);
-const COUNTS_KEPT = new Set(["session.signout", ...ROUTE_LOOKUPS, "visit-proposal.preview",
+const COUNTS_KEPT = new Set(["session.signout", "inference.start", "inference.cancel", ...ROUTE_LOOKUPS, "visit-proposal.preview",
   "pharmacy/adopted-drug.preview", "pharmacy/usage-preset.preview"]);
 // A write whose outcome csrfPost cannot know is outcome_unknown: it may have been stored.
 async function hcPost(op, body, {quiet = false, verify = null, signal = null} = {}) {
@@ -1882,7 +1884,7 @@ function patientFields(row) {
   if (!row?.name || typeof row.name !== "string" || !row.name.trim()) return null;
   const values = {};
   for (const [key, , type, options] of PATIENT_FORM) {
-    const value = row[key] === null && key === "birth_date" ? "" : row[key];
+    const value = row[key] === null && (key === "birth_date" || key === "sex") ? "" : row[key];
     if (typeof value !== "string" || (type === "select" && !Object.hasOwn(options, value))) return null;
     values[key] = value.replace(/\r\n?/g, "\n");
   }
@@ -1936,7 +1938,7 @@ async function compareBasicInfo(record, draft, active) {
   }
   const values = await confirmPatientDifferences(record, patientDifferences(before, saved, draft), "基本情報");
   if (!values || !active() || !scopeAllowsPatient(id)) return null;
-  return {record: {...saved, birth_date: saved.birth_date || null, patient_id: id, version: patient.version}, saved, values};
+  return {record: {...saved, birth_date: saved.birth_date || null, sex: saved.sex || null, patient_id: id, version: patient.version}, saved, values};
 }
 
 async function confirmPatientDifferences(record, {node, values, choices}, title) {

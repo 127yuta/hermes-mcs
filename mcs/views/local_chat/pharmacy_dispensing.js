@@ -1,0 +1,293 @@
+"use strict";
+Object.assign(HC_ERRORS, {
+  order_exists: "この処方・種別の指図は作成済みです。調剤ボードで既存の指図を開いてください。",
+  same_person_audit: "入力や一包化を担当していない薬剤師が監査してください。",
+  audit_incomplete: "監査が完了していません。監査を終えてからセットに進んでください。"
+});
+// Only numeric references travel between the prescription register and this screen.
+function showDispensingBoard(options = {}) {
+  const current = hcScreen();
+  shell.heading("調剤ボード", "処方ごとの作業と監査");
+  const steps = {input: "入力", packaging: "一包化（ピッキング含む）", audit: "監査", stapling: "ホチキス止め", set: "セット"};
+  const kinds = {regular: "定期", temporary: "臨時", partial: "一部"};
+  const priorities = {normal: "通常", high: "優先", urgent: "至急"};
+  const actions = {start: "開始", done: "完了", not_applicable: "対象外", remand: "差し戻し", removal: "抜薬", restart: "訂正した処方で再開", cancel: "取消し"};
+  const checks = {prescription: "処方内容との照合", drug: "薬剤名・数量・用法", packaging: "一包化の中身",
+    label: "薬袋・ラベル", patient: "患者の確認"};
+  const disposition = {store: "保管", return: "返納", consult: "廃棄の相談"};
+  const button = (text, onclick, primary = false) => el("button", text, primary ? "button button-primary" : "button", {type: "button", onclick});
+  const field = (label, control) => el("label", label, "hc-field", control);
+  const input = (type = "text") => el("input", null, "", {type, autocomplete: "off"});
+  const choose = (pairs, value = "") => {
+    const select = pickList(pairs);
+    select.value = String(value);
+    return select;
+  };
+  const filter = choose([["", "進行中"], ...Object.entries(steps), ["ready", "完了"], ["cancelled", "取消済み"]]);
+  const due = input("date"), list = el("div"), detail = el("section", null, "dispensing-detail", {"aria-label": "指図の詳細"});
+  const status = el("p", null, "hc-quiet", {role: "status"});
+  let generation = 0, selection = 0, offset = 0, origin = null;
+  const state = row => row.status === "cancelled" ? "取消済み" : row.voided ? "処方が取り消されました" :
+    row.changed ? "処方の内容が変わりました" :
+    row.status === "ready" ? "セット完了" : steps[row.step] + (row.started ? "・作業中" : "");
+  const subject = row => row.patient_name + "（患者ID " + row.patient_id + "）";
+  const caption = row => [subject(row), row.issued_on + " 交付", kinds[row.kind], priorities[row.priority],
+    row.due_on && "配達 " + row.due_on, state(row), row.assignee && "担当 " + staffLabel(row.assignee),
+    "指図 " + row.order_id].filter(Boolean).join(" ・ ");
+  function close() {
+    ++selection;
+    detail.replaceChildren();
+    (origin?.isConnected ? origin : filter).focus();
+  }
+  function panel(title, ...nodes) {
+    const heading = el("h2", title, "", {tabIndex: -1});
+    detail.replaceChildren(heading, button("一覧に戻る", close), ...nodes);
+    heading.focus();
+  }
+  async function load() {
+    const turn = ++generation, key = filter.value;
+    const params = {status: Object.hasOwn(steps, key) ? "open" : key || "open", offset};
+    if (Object.hasOwn(steps, key)) params.step = key;
+    if (due.value) params.due_on = due.value;
+    list.replaceChildren();
+    status.textContent = "指図を読み込んでいます…";
+    try {
+      const data = await api("hc/pharmacy/dispensing.board", params);
+      if (!current() || turn !== generation) return;
+      const rows = data.items.filter(row => scopeAllowsPatient(row.patient_id));
+      const columns = el("div", null, "dispensing-columns");
+      for (const [step, name] of Object.entries(steps)) {
+        const entries = rows.filter(row => row.step === step);
+        if (!entries.length && (key || !rows.length)) continue;
+        const section = el("section", null, "cards", el("h3", name + "（このページ " + entries.length + "）"));
+        for (const row of entries) {
+          const open = button(caption(row), () => {origin = open; show(row.order_id);});
+          section.append(open);
+        }
+        columns.append(section);
+      }
+      const page = el("div", null, "hc-inline");
+      const move = delta => {offset += delta; filter.focus(); load();};
+      if (offset) page.append(button("前の50件", () => move(-50)));
+      if (data.more) page.append(button("次の50件", () => move(50)));
+      status.textContent = rows.length ? "このページに" + rows.length + "件" : "このページに該当する指図はありません。";
+      list.append(columns, page);
+    } catch {
+      if (current() && turn === generation) status.replaceChildren("一覧を取得できませんでした。", button("再読込", load));
+    }
+  }
+  const reset = () => {offset = 0; ++selection; detail.replaceChildren(); load();};
+  filter.onchange = due.onchange = reset;
+
+  function draft(patient, rx, episodes) {
+    const kind = choose(Object.entries(kinds), rx.prescription_kind || "regular");
+    const priority = choose(Object.entries(priorities), "normal"), delivery = input("date");
+    const visit = choose([["", "結び付けない"], ...episodes.filter(e => e.phase !== "cancelled")
+      .map(e => [e.episode_id, "訪問ID " + e.visit_id + " ・ エピソード " + e.episode_id])]);
+    const imported = ["import", "read"].includes(rx.entry_method);
+    const done = choose([["", "入力から"], ["done", "入力済みとして記録"]]);
+    const action = recordActions("調剤の指図", () => begin(patient, rx.prescription_id));
+    action.controls.append(field("種別", kind), field("優先度", priority), field("配達予定日", delivery), field("関連訪問", visit));
+    if (imported) action.controls.append(field("取込・読み取り後の作業", done));
+    function controlsForExisting() {
+      if (!action.controls.querySelector(".existing-order")) {
+        const existing = button("作成済みの指図を開く", () => begin(patient, rx.prescription_id, kind.value));
+        existing.classList.add("existing-order");
+        action.controls.append(existing);
+      }
+    }
+    action.controls.append(button("指図を作成", () => {
+      const body = {patient, prescription: rx.prescription_id, expected_version: rx.version, kind: kind.value,
+        priority: priority.value, due_on: delivery.value || null, episode_id: Number(visit.value) || null,
+        input_done: imported && done.value === "done"};
+      return action.submit({op: "pharmacy/dispensing.create", body, failure: error => {
+        if (error.code === "order_exists") {
+          controlsForExisting();
+        }
+        return error.message;
+      }, review: {title: "調剤の指図を確認", accept: "作成する",
+        fields: [...rxIdentity(rx), ["種別", kinds[body.kind]], ["優先度", priorities[body.priority]],
+          ["配達予定", body.due_on || "未定"], ["関連訪問", visit.selectedOptions[0].textContent],
+          ["開始工程", body.input_done ? "入力済み。一包化から" : steps.input]]},
+        onResult: ({record}) => {reset(); show(record.order_id);}});
+    }, true));
+    return el("div", null, "", rxReadView(rx), action.box);
+  }
+
+  async function begin(patient, prescription, kind) {
+    const turn = ++selection;
+    if (!patient) {
+      const picker = scheduledPatientPicker("患者", {changed: id => {if (id) begin(id);}});
+      panel("処方から起こす", ...picker.fields, picker.note);
+      picker.load();
+      return;
+    }
+    if (!scopeAllowsPatient(patient)) return panel("表示範囲を確認してください");
+    panel("処方を読み込んでいます…");
+    try {
+      const params = {patient};
+      if (prescription) {
+        const active = await api("hc/pharmacy/dispensing.board", {patient, prescription, active: "1"});
+        if (!current() || turn !== selection) return;
+        const existing = active.items.find(row => row.patient_id === patient && row.prescription_id === prescription &&
+          (!kind || row.kind === kind));
+        if (existing) return show(existing.order_id);
+        params.id = prescription;
+      }
+      const [rxs, episodes] = await Promise.all([api("hc/pharmacy/prescriptions", params), api("hc/pharmacy/episodes", {patient})]);
+      if (!current() || turn !== selection) return;
+      const rows = rxs.items.filter(rx => rx.patient_id === patient && !rx.voided_at && !rx.lines.some(line => line.unreadable_direction));
+      const box = el("div"), select = choose([["", "処方を選択"], ...rows.map(rx => [rx.prescription_id,
+        [rx.issued_on, rx.institution, "処方 " + rx.prescription_id].filter(Boolean).join(" ・ ")])], prescription || "");
+      select.onchange = () => {
+        const rx = rows.find(item => item.prescription_id === Number(select.value));
+        box.replaceChildren(...(rx ? [draft(patient, rx, episodes.items)] : []));
+      };
+      panel("処方から起こす", button("患者を選び直す", () => begin()),
+        rows.length ? field("処方（患者ID " + patient + "）", select) : el("p", "起票できる処方がありません。"), box);
+      select.onchange();
+    } catch {
+      if (current() && turn === selection) panel("処方を取得できませんでした", button("再読込", () => begin(patient, prescription)));
+    }
+  }
+
+  function eventText(event) {
+    const item = event.removal;
+    return [fmt(event.at), steps[event.step], actions[event.action], staffLabel(event.actor_staff_id), event.reason,
+      event.same_person && "同一者監査・再確認 " + event.recheck_at,
+      item && [item.drug, item.quantity + item.unit, disposition[item.disposition], item.related].filter(Boolean).join(" ・ "),
+      ...Object.entries(event.checks).map(([key, result]) => [checks[key], result.result === "done" ? "済" : "該当しない",
+        result.reason, staffLabel(result.staff_id)].filter(Boolean).join(" "))].filter(Boolean).join(" ／ ");
+  }
+
+  function auditFields(data, controls) {
+    const rows = [], same = data.record.workers.includes(Number(hc.actor));
+    const staff = hc.staff.filter(person => person.active).map(person => [person.staff_id, staffLabel(person.staff_id)]);
+    for (const [key, label] of Object.entries(checks)) {
+      const result = choose([["", "未確認"], ["done", "済"], ["not_applicable", "該当しない"]]);
+      const person = choose([["", "実施者を選択"], ...staff]), reason = input();
+      const why = field("該当しない理由", reason);
+      result.onchange = () => {why.hidden = result.value !== "not_applicable";};
+      result.onchange();
+      controls.append(el("fieldset", null, "cards", el("legend", label), field("確認結果", result), field("実施者", person), why));
+      rows.push({key, result, person, reason});
+    }
+    const reason = input(), recheck = input("datetime-local");
+    if (same) {
+      if (!data.allow_exception) {
+        controls.append(el("p", "入力や一包化を担当していない薬剤師が監査してください。", "hc-caution"));
+        return null;
+      }
+      controls.append(el("p", "入力または一包化と同じ人が監査しています。", "hc-caution"),
+        field(data.reason_required ? "例外の理由（必須）" : "例外の理由", reason), field("再確認の時刻", recheck));
+    }
+    return () => {
+      const values = {}, fields = [];
+      for (const {key, result, person, reason} of rows) {
+        const why = result.value === "not_applicable" ? reason.value.trim() : "";
+        if (!result.value || !person.value || (result.value === "not_applicable" && !why)) {
+          (!result.value ? result : !person.value ? person : reason).focus();
+          return null;
+        }
+        values[key] = {staff_id: Number(person.value), result: result.value, reason: why};
+        fields.push([checks[key], [why ? "該当しない" : "済", why, staffLabel(Number(person.value))].filter(Boolean).join(" ・ ")]);
+      }
+      const body = {checks: values};
+      if (same) {
+        if (data.reason_required && !reason.value.trim()) {reason.focus(); return null;}
+        if (!recheck.value) {recheck.focus(); return null;}
+        Object.assign(body, {same_person: true, reason: reason.value, recheck_at: recheck.value});
+        fields.push(["同一者監査", reason.value + " 再確認 " + recheck.value]);
+      }
+      return {body, fields};
+    };
+  }
+
+  function render(data) {
+    const row = data.record, id = row.order_id;
+    const action = recordActions("工程を記録", () => show(id)), controls = action.controls;
+    const common = {id, expected_version: row.version, expected_digest: row.current_digest};
+    const identity = [["患者", subject(row)], ["処方", row.issued_on + " 交付 ・ 処方 " + row.prescription_id],
+      ["指図", id + " ・ " + kinds[row.kind] + " ・ " + state(row)]];
+    function save(label, body, fields = [], review = {}) {
+      const cancel = body.action === "cancel";
+      return action.submit({op: cancel ? "pharmacy/dispensing.cancel" : "pharmacy/dispensing.step",
+        body: choice => ({...common, step: row.step, ...body, ...(review.reason ? {reason: choice} : review.collect ? choice : {})}),
+        review: {title: label, accept: label, fields: [...identity, ...fields], ...review},
+        onResult: () => {load(); show(id);}});
+    }
+    const required = {reason: {label: "理由（必須）", limit: 500}};
+    if (row.status !== "cancelled") {
+      if (row.changed && !row.voided) {
+        controls.append(button("新しい内容で続ける", () => save("新しい内容で続ける", {action: "restart"},
+          data.prescription.lines.map((line, i) => ["訂正後", rxLineLabel(line, i, data.prescription)]),
+          {description: "これまでの履歴を残し、入力からやり直します。監査も再度必要です。"})));
+      }
+      if (row.status === "open" && !row.stale) {
+        if (!row.started) controls.append(button("始める", () => save("始める", {action: "start"})));
+        const collect = row.step === "audit" ? auditFields(data, controls) : () => ({body: {}, fields: []});
+        if (collect) controls.append(button("完了", () => {
+          const result = collect();
+          if (!result) {action.message.textContent = "監査の確認結果と実施者、必要な理由と再確認時刻を入力してください。"; return;}
+          return save(steps[row.step] + "を完了", {action: "done", ...result.body}, result.fields);
+        }, true));
+        if (row.step === "packaging") controls.append(button("一包化なし・対象外", () =>
+          save("対象外として記録", {action: "not_applicable"}, [], required)));
+      }
+      if (!row.voided) {
+        const targets = Object.entries(steps).slice(0, Math.min(3, Object.keys(steps).indexOf(row.step) + 1));
+        const target = choose(targets, targets.at(-1)[0]);
+        controls.append(field("差し戻し先", target), button("差し戻す", () =>
+          save("差し戻す", {action: "remand", step: target.value}, [["戻す工程", steps[target.value]]], required)));
+      }
+      if (row.step === "set") {
+        const drug = input(), quantity = input("number"), unit = input(), related = input();
+        const next = choose([["", "選択してください"], ...Object.entries(disposition)]);
+        quantity.min = "0.000001"; quantity.step = "any";
+        const reason = input();
+        for (const control of [drug, quantity, unit, next, reason]) control.required = true;
+        controls.append(button("取り外しを記録", () => save("薬剤師が抜薬を確認して再監査に戻す", {action: "removal"}, [], {
+          controls: [field("対象薬剤", drug), field("数量", quantity), field("単位", unit), field("理由", reason),
+            field("関連する残薬・処方提案", related), field("取り外し後", next)],
+          collect: () => ({reason: reason.value, removal: {drug: drug.value, quantity: Number(quantity.value),
+            unit: unit.value, disposition: next.value, related: related.value}})})));
+      }
+      if (!row.stale) for (const [sheet, title] of [["work", "作業確認表"], ["set", "セット確認表"]]) {
+        const print = button(title, () => action.submit({op: "pharmacy/dispensing.issue", body: {...common, sheet},
+          review: {title, fields: identity, description: "印刷を取り消しても出力記録は残ります。", accept: "記録して印刷画面へ"},
+          onResult: ({record, prescription}) => {
+            const lines = prescription.lines.map((line, i) => el("li", "□ " + rxLineLabel(line, i, prescription)));
+            const history = record.events.map(event => el("li", eventText(event)));
+            showPrintPreview(title, print, el("h1", title), el("p", caption(record)),
+              el("p", sheet === "work" ? "□ 入力　□ ピッキング　□ 一包化　□ 監査" : "□ ホチキス止め　□ セット　□ 配達予定の確認"),
+              el("ol", null, "", lines), el("h2", "工程の記録"), el("ol", null, "", history));
+          }}));
+        controls.append(print);
+      }
+    }
+    if (row.status !== "cancelled") controls.append(button("調剤しない（指図を取り消す）", () => save("指図を取り消す", {action: "cancel"}, [], required)));
+    panel(caption(row), el("details", null, "", {open: Boolean(row.changed)}, el("summary", "処方の内容"), rxReadView(data.prescription)), action.box,
+      el("h3", "工程の記録"), el("ol", null, "", row.events.map(event => el("li", eventText(event)))));
+  }
+  async function show(id) {
+    const turn = ++selection;
+    panel("指図を読み込んでいます…");
+    try {
+      const data = await api("hc/pharmacy/dispensing.order", {id});
+      if (!current() || turn !== selection) return;
+      if (!scopeAllowsPatient(data.record.patient_id)) return panel("表示範囲を確認してください");
+      render(data);
+    } catch {
+      if (current() && turn === selection) panel("指図を取得できませんでした", button("再読込", () => show(id)));
+    }
+  }
+  const create = button("処方から起こす", () => {origin = create; begin();});
+  hcMain(el("div", null, "dispensing-board", el("div", null, "hc-inline", field("工程・状態", filter),
+    field("配達予定日", due), create, button("更新", reset)), status, el("div", null, "dispensing-layout", list, detail)));
+  load();
+  if (options.prescription && options.patient) begin(options.patient, options.prescription);
+}
+hcScreens.register("pharmacy.dispensing", {
+  label: "調剤ボード", order: 67.5, navGroup: "medicine", show: showDispensingBoard,
+  available: () => hc.enabled && Boolean(hc.meta?.modules?.some(module => module.name === "pharmacy"))
+});

@@ -1,6 +1,15 @@
 """薬局モジュールのシステム設定の宣言（形は homecare_settings の説明どおり）。registry を持たない薬局の処理も直接読む。"""
 
 SETTINGS = {
+    "pharmacy.inference.visit_conversation": {
+        "label": "訪問会話の下書きを作る", "type": "bool", "default": False, "clinical": True,
+        "security_sensitive": True, "resident_required": True, "admin_only": True, "implemented": False,
+    },
+    "pharmacy.visit_memo.enabled": {
+        "label": "訪問メモの振り分け", "type": "bool", "default": False, "clinical": True,
+        "description": "承認済みの評価と合格基準がそろうと、保存した訪問メモから文を選べます。",
+        "security_sensitive": True, "resident_required": True, "admin_only": True, "implemented": True,
+    },
     "pharmacy.spacing.six_days_for_all": {
         "label": "全員に「6日以上あける」規則を当てる", "type": "bool", "default": False, "clinical": True,
         "security_sensitive": False, "resident_required": False, "admin_only": True,
@@ -9,12 +18,12 @@ SETTINGS = {
     "pharmacy.audit.allow_same_person_exception": {
         "label": "同一者監査の例外運用を許す", "type": "bool", "default": False, "clinical": True,
         "security_sensitive": True, "resident_required": True, "admin_only": True,
-        "implemented": False,
+        "implemented": True,
     },
     "pharmacy.audit.exception_reason_required": {
         "label": "同一者例外で理由を必須にする", "type": "bool", "default": True, "clinical": True,
         "security_sensitive": True, "resident_required": True, "admin_only": True,
-        "implemented": False,
+        "implemented": True,
     },
     "pharmacy.plan.require_before_first_visit": {
         "label": "初回訪問の確定に計画・指示・同意を必須にする", "type": "bool", "default": True, "clinical": True,

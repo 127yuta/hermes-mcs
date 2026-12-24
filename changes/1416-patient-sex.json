@@ -1,0 +1,18 @@
+{
+  "category": "added",
+  "title": "患者の性別を登録でき、文書の見出しに性別・住所・電話番号が入る",
+  "summary": "患者の基本情報に「性別」（未登録・男性・女性）を登録できるようになりました。既存の患者は未登録のままで、どちらかに決め込みません。在宅台帳の文書の見出しには、患者の性別（未登録なら「未登録」）・郵便番号・住所・電話番号も入り、確定のときに固定されます。文書を作る経路はまだ無いので、見出しの変化は普段の操作に出ません。",
+  "upgrade": "追加の操作は不要です。台帳の更新で患者の表に性別の列が足されます（既存の患者は未登録）。",
+  "details": [
+    "性別は male・female のどちらかか、未登録（空）だけを受け付ける。それ以外は invalid_fields（sex）で拒む。",
+    "下書きの後に患者の性別・住所・電話番号を変えると、見出しが変わるので確定は version_conflict で止まる。確定した文書の見出しは確定のときの値のまま。"
+  ],
+  "refs": [
+    "#1416",
+    "mcs/homecare/core/migrations/0063_patient_sex.sql",
+    "mcs/homecare/core/homecare_records.py",
+    "mcs/homecare/core/homecare_documents.py",
+    "mcs/views/local_chat/homecare.js",
+    "docs/specs/homecare-document-lifecycle.md"
+  ]
+}
