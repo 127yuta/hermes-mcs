@@ -594,3 +594,55 @@ def test_memo_request_bound_to_staff_visit_and_success(world):
         "SELECT after_json FROM audit_events WHERE kind LIKE 'visit_record.%' ORDER BY event_id")]
     assert [e["inference_request"] for e in events[:2]] == [request, request]
     assert events[-1]["inference_requests"] == [request]
+
+
+def test_visit_draft_decisions_bound_once_without_text(world):
+    import homecare_memos
+
+    db, actor, other, patient, visit = world
+    memo = homecare_memos.add(db, visit, "合成のメモ", actor=actor)
+
+    def completed(purpose, target):
+        homecare_store.audit(db, actor, "inference.request", target, None, {"purpose": purpose})
+        key = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+        homecare_store.audit(db, actor, "inference.result", target, None, {"request": key, "state": "done"})
+        return key
+
+    with homecare_store.transaction(db):
+        first = completed("pharmacy.visit_memo", memo["memo_id"])
+        second = completed("pharmacy.visit_conversation", visit)
+        wrong = completed("pharmacy.visit_conversation", visit + 1)
+        decisions = [{"request": first, "fields": {"storage": "edited"}},
+                     {"request": second, "fields": {"storage": "accepted", "points": "rejected"}}]
+        values = {"visit_id": visit, "patient_id": patient, "patient_specific": "合成の確認", "storage": "合成の本文"}
+        for who, items in ((other, decisions), (actor, [dict(decisions[1], request=wrong)]),
+                           (actor, [decisions[1]] * 2), (actor, [dict(decisions[1], text="混入")]),
+                           (actor, [dict(decisions[1], fields={"interactions": "accepted"})])):
+            with pytest.raises(homecare_records.InvalidFields):
+                records_reports.create_tx(db, values, actor=who, inference_request=items)
+        record = records_reports.create_tx(db, values, actor=actor, inference_request=decisions)
+        records_reports.update_tx(db, record["record_id"], values, expected_version=1, actor=actor,
+                                  inference_request=decisions)
+        records_reports.confirm_tx(db, REGISTRY, record["record_id"], expected_version=2, actor=actor)
+    events = [json.loads(r[0]) for r in db.execute(
+        "SELECT after_json FROM audit_events WHERE kind LIKE 'visit_record.%' ORDER BY event_id")]
+    assert events[0]["inference_decisions"] == {"pharmacy.visit_memo": decisions[0],
+                                                "pharmacy.visit_conversation": decisions[1]}
+    assert "inference_decisions" not in events[1]
+    assert events[-1]["inference_requests"] == [first, second]
+    assert "合成の本文" not in str(events)
+
+
+def test_declined_draft_does_not_count_as_used(world):
+    db, actor, _, patient, visit = world
+    with homecare_store.transaction(db):
+        homecare_store.audit(db, actor, "inference.request", visit, None, {"purpose": "pharmacy.visit_conversation"})
+        key = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+        homecare_store.audit(db, actor, "inference.result", visit, None, {"request": key, "state": "done"})
+        rec = records_reports.create_tx(db, {"visit_id": visit, "patient_id": patient, "patient_specific": "合成確認"},
+                                        actor=actor, inference_request=[{"request": key, "fields": {"points": "rejected"}}])
+        records_reports.confirm_tx(db, REGISTRY, rec["record_id"], expected_version=1, actor=actor)
+    events = [json.loads(r[0]) for r in db.execute(
+        "SELECT after_json FROM audit_events WHERE kind LIKE 'visit_record.%' ORDER BY event_id")]
+    assert "inference_decisions" in events[0] and "inference_request" not in events[0]
+    assert "inference_requests" not in events[-1]

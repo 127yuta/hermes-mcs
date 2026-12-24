@@ -5536,6 +5536,37 @@
    "needs_at_load": {}
   },
   {
+   "name": "pharmacy_conversation.js",
+   "provides": [
+    "visitRecordDraft"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "pollUntil"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "visit_transcript.js": [
+     "visitTranscript",
+     "visitTranscriptMarks"
+    ],
+    "homecare.js": [
+     "hc",
+     "hcPost"
+    ],
+    "pharmacy_records.js": [
+     "PHARMACY_RECORD_FIELDS"
+    ]
+   },
+   "needs_at_load": {
+    "visit_transcript.js": [
+     "visitTranscriptMarks"
+    ]
+   }
+  },
+  {
    "name": "pharmacy_records.js",
    "provides": [
     "PHARMACY_RECORD_FIELDS",
@@ -5551,7 +5582,6 @@
     "recordOverview",
     "recordVisitLabel",
     "recordVisitTimes",
-    "visitMemoDraft",
     "visitRecordForm"
    ],
    "needs": {
@@ -5559,7 +5589,6 @@
      "el",
      "fail",
      "kv",
-     "pollUntil",
      "postTime",
      "readProblem",
      "reviewField"
@@ -5583,6 +5612,9 @@
      "visitActualRead",
      "visitActualText",
      "visitActualValues"
+    ],
+    "visit_transcript.js": [
+     "visitTranscript"
     ],
     "staff.js": [
      "staffRef"
@@ -5620,6 +5652,9 @@
     ],
     "pharmacy_chart_copy.js": [
      "pharmacyChartCopy"
+    ],
+    "pharmacy_conversation.js": [
+     "visitRecordDraft"
     ],
     "pharmacy.js": [
      "pharmacyPart"
