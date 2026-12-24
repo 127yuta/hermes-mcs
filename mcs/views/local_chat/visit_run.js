@@ -190,8 +190,10 @@ function visitRunCompletion(row, root, reload, flow, active, finished) {
   flow?.bindFinish(submit);
   form.append(issues.summary, actions.box);
   const allowed = () => canChangeDoneVisit(row.kind);
+  const unavailable = canConfirmClinical() ? "実施の記録には、この訪問の種類に必要な資格が要ります。" :
+    "この訪問を実施として記録するには、必要な資格を持つ職員が常駐モードでログインしてください。";
   const area = el("div", null, "", restrictToActor(form, allowed),
-    restrictToActor(el("p", "実施の記録には、この訪問の種類に必要な資格が要ります。", "state-note"), () => !allowed()));
+    restrictToActor(el("p", unavailable, "state-note"), () => !allowed()));
   const reset = guardForm(form, title, dirty => {
     actions.message.textContent = dirty ? "保存できていません。" : "";
   });

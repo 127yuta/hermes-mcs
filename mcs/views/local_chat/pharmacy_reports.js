@@ -159,10 +159,14 @@ function reportDetails(report, data, doc, reload, reread) {
   if (doc.source_changed) box.append(el("p", warning + " 訂正後の内容を使う場合は、新しく報告を作ってください。", "hc-caution"));
   box.append(el("p", currentInfo, "hc-quiet"), text());
   if (report.status === "draft") {
+    if (!canConfirmClinical()) {
+      box.append(el("p", "報告の確定は、薬剤師が常駐モードでログインして行います。", "hc-quiet"));
+      return box;
+    }
     const action = recordActions("報告の確定", reread);
     const decide = el("button", "報告を確定する", "button", {type: "button"});
     decide.onclick = () => {
-      if (!rxProfession()) return;
+      if (!canConfirmClinical() || !rxProfession()) return;
       return action.submit({op: "pharmacy/report.confirm",
         body: {id: report.report_id, expected_version: report.version, expected_record_version: doc.source_version,
           ...reportVisitCheck(doc),
@@ -259,6 +263,8 @@ function pharmacyReports(patientId, current, readRecords, readPart = api) {
       return el("div", null, "pharmacy-notes-wrap", el("p", "新しい報告書は、確定した訪問記録の「この訪問の文書」から作ります。" +
         "ここにある報告は、これまでどおり内容の確認・確定・提供の記録ができます。", "hc-quiet"), list);
     }
+    if (!canDraftClinical()) return el("div", null, "pharmacy-notes-wrap",
+      el("p", "報告の下書きを作るには、常駐モードでログインしてください。保存済みの報告はここで確認できます。", "hc-quiet"), list);
     const add = adder("＋ 報告を作る", () => newReport(patientId, data, readRecords, reload));
     return el("div", null, "pharmacy-notes-wrap", add.button, add.area,
       el("p", "確定した訪問記録から宛先別に作ります。報告を渡した後で、提供した方法と日付を記録してください。", "hc-quiet"), list);

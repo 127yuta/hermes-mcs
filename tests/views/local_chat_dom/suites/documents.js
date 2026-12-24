@@ -1696,6 +1696,12 @@ async function checkOldReportEntryStepsAside() {
       await settle();
       return node;
     };
+    run('hc.meta.write_level = "nonclinical_write"');
+    const restricted = await shown();
+    assert.equal(button(restricted, "＋ 報告を作る"), null);
+    assert.match(content(restricted), /報告の下書き.*ログイン/);
+    restricted.remove();
+    run('hc.meta.write_level = "clinical_draft"');
     const before = await shown();
     assert.ok(button(before, "＋ 報告を作る"));
     before.remove();

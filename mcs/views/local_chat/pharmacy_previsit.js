@@ -75,7 +75,7 @@ function previsitReview(patientId, current, readPart = api) {
 }
 
 function pharmacyRunDiff(visit, current, form) {
-  const input = form.querySelector('[name="guidance"]');
+  const input = form?.querySelector('[name="guidance"]');
   return pharmacyPart("処方の違い", current, () => api("hc/pharmacy/previsit-sheet", {patient: visit.patient_id}),
     ({sheet}, reload) => {
       if (sheet.patient_id !== visit.patient_id) throw new Error();
@@ -84,6 +84,7 @@ function pharmacyRunDiff(visit, current, form) {
         return readProblem("用法を読み取れません。処方の原本を確認してください。", null, reload);
       if (!diff.items.length) return el("p", diff.state === "no_change" ? "処方の違いはありません。" :
         "比較できる処方がそろっていません。", "hc-quiet");
+      if (!form) return el("ul", null, "note-group", diff.items.map(text => el("li", text)));
       const box = el("fieldset", null, "note-group", el("legend", "処方の違い"),
         el("p", "確かめた項目に印を付けると、下書きの「指導の内容」に入ります。", "hc-quiet"));
       const message = el("p", "", "hc-quiet", {role: "status"});

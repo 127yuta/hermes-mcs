@@ -17,7 +17,7 @@ async function checkVisitRun() {
   document.body.append(box);
   try {
     Object.assign(hc, {readOnly: false, actor: 1, staff: [{staff_id: 1, active: true, qualifications: []}],
-      meta: {modules: [], visit_kinds: {care: "訪問"}, done_requires: {care: ["qualified"]}}});
+      meta: {modules: [], visit_kinds: {care: "訪問"}, done_requires: {care: ["qualified"]}, write_level: "clinical_confirm"}});
     hc.meta.visit_purposes = {sample: "合成の目的"};
     const visit = {visit_id: 5, patient_id: 7, version: 3, status: "planned", kind: "care", visit_date: "2026-12-23",
       purposes: ["sample"], purpose_note: "合成の一言"};
@@ -42,6 +42,15 @@ async function checkVisitRun() {
     assert.equal(box.querySelector("form").hidden, true);
     hc.staff[0].qualifications.push("qualified");
     const form = box.querySelector("form");
+    form.refreshActor();
+    assert.equal(form.hidden, false);
+    hc.meta.write_level = "clinical_draft";
+    form.refreshActor();
+    assert.equal(form.hidden, true);
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(sent, undefined);
+    assert.equal(run("canChangeDoneVisit('other')"), true);
+    hc.meta.write_level = "clinical_confirm";
     form.refreshActor();
     form.querySelector('[name="staff_id"]').value = "1";
     form.querySelector('[name="actual_start_time"]').value = "09:30";
@@ -344,6 +353,7 @@ async function checkConversationDraft() {
 }
 
 module.exports = [
+  whenPharmacy(collected("visit records respect the launch level before editing", checkRunAccess)),
   whenPharmacy(collected("visit progress, missing fields and protected writes", checkPharmacyRun)),
   whenPharmacy(collected("conversation candidates keep references and require insertion", checkConversationDraft)),
   whenPharmacy(collected("visit residual counts, identity and explicit none", checkRunResiduals)),
@@ -353,6 +363,44 @@ module.exports = [
   whenPharmacy(collected("explicit visit choices and previous selection", checkVisitChoices)),
   whenPharmacy(collected("draft survives a failed double tap", checkChoiceDraft)),
 ];
+
+async function checkRunAccess() {
+  const hc = vm.runInContext("hc", sandbox);
+  const old = {meta: hc.meta, readOnly: hc.readOnly}, api = sandbox.api, requests = [];
+  const visit = {patient_id: 3, visit_id: 7, version: 4};
+  const record = {patient_id: 3, visit_id: 7, visit_version: 4, version: 1, record_id: 2,
+    status: "draft", patient_specific: "合成の記録"};
+  const host = document.createElement("div");
+  document.body.append(host);
+  try {
+    Object.assign(hc, {meta: {...hc.meta, write_level: "nonclinical_write"}, readOnly: false});
+    sandbox.api = async route => {
+      requests.push(route);
+      if (route === "hc/pharmacy/visit-records") return {records: [record]};
+      if (route === "hc/pharmacy/previsit-sheet") return {sheet: {patient_id: 3,
+        prescription_diff: {state: "ok", items: ["合成の処方差分"]}}};
+      throw new Error("unexpected read");
+    };
+    const draw = async () => {
+      host.replaceChildren(sandbox.pharmacyRunRecord(visit, () => true));
+      await settle();
+    };
+    await draw();
+    assert.match(content(host), /合成の処方差分/);
+    assert.match(content(host), /下書き保存済み.*合成の記録.*ログイン/s);
+    assert.equal(host.querySelector("form"), null);
+    assert.equal(host.querySelector("input"), null);
+    assert.deepEqual(requests, ["hc/pharmacy/visit-records", "hc/pharmacy/previsit-sheet"]);
+    record.visit_version++;
+    await draw();
+    assert.match(content(host), /予定が変わりました/);
+    assert.doesNotMatch(content(host), /合成の記録/);
+    hc.meta.write_level = "clinical_draft";
+    const draft = sandbox.pharmacyConfirmation(record, () => {});
+    assert.match(content(draft), /合成の記録.*ログイン/s);
+    assert.equal(button(draft, "記録を確定する"), null);
+  } finally {host.remove(); Object.assign(hc, old); sandbox.api = api;}
+}
 
 async function checkVisitTodo() {
   const old = {api: sandbox.api, hcPost: sandbox.hcPost}, writes = [];
@@ -489,7 +537,7 @@ async function checkPharmacyRun() {
       get() {uses.push(name); throw new Error(name);}});
     Object.assign(hc, {readOnly: false, actor: 1, scope: "all", staff: [{staff_id: 1, active: true, qualifications: []}],
       modules: {pharmacy: {visitRun: {open: sandbox.pharmacyVisitRun}}},
-      meta: {modules: [{name: "pharmacy"}], visit_kinds: {[row.kind]: "合成訪問"}}});
+      meta: {modules: [{name: "pharmacy"}], visit_kinds: {[row.kind]: "合成訪問"}, write_level: "clinical_confirm"}});
     sandbox.visitWork = () => null;
     sandbox.visitVoiceBorrow = () => ({node: document.createElement("div"), giveBack() {}});
     sandbox.visitReceipts = (visit, current, changed) => {receiptChanged = changed; return document.createElement("div");};

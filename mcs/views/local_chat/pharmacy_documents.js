@@ -262,7 +262,7 @@ function visitReportForm(patientId, materials, {reread, done, kept = ""}) {
   const keyId = `visit-report-key-${++recordControlId}`;
   const key = el("textarea", null, "", {id: keyId, name: "key_message", rows: 4, maxLength: 1000});
   const writerNote = el("small", "薬剤師が書く欄です。空のままでも下書きは作れます。", "hc-quiet");
-  const canDraft = ["clinical_draft", "clinical_confirm"].includes(hc.meta.write_level);
+  const canDraft = canDraftClinical();
   form.classList.add("actor-restricted");
   form.refreshActor = () => {
     key.readOnly = !canDraft || !rxProfession();
@@ -600,7 +600,7 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
     }
     if (open.length) {
       if (!rxProfession()) tools.append(el("p", "確定は薬剤師が行います。", "hc-quiet"));
-      else if (hc.meta.write_level !== "clinical_confirm") tools.append(el("p", "この起動方法では確定できません。サインインしてから確定してください。", "hc-quiet"));
+      else if (!canConfirmClinical()) tools.append(el("p", "この起動方法では確定できません。サインインしてから確定してください。", "hc-quiet"));
       else if (ready.length) {
         const confirm = el("button", `${ready.length}通をまとめて確定`, "button button-primary", {type: "button"});
         confirm.onclick = () => confirmAll(ready, confirm).catch(fail);
@@ -615,7 +615,7 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
 
   // One review shows every paper one after another; the pharmacist's one press confirms them in order.
   async function confirmAll(targets, trigger) {
-    if (!available() || !trigger.isConnected || !rxProfession() || hc.meta.write_level !== "clinical_confirm") return;
+    if (!available() || !trigger.isConnected || !rxProfession() || !canConfirmClinical()) return;
     if (!hc.actor) {message.textContent = HC_ERRORS.actor_required; focusOperator(); return;}
     // The editor keeps its dirty guard until the save succeeds, including while it waits for the answer.
     const editing = () => {

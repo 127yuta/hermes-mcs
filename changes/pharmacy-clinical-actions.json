@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "訪問や調剤でログインが必要な操作を入力前に案内",
+  "summary": "保存できない監査や訪問の実施、訪問記録や報告の下書き・確定について、入力を始める前に必要なログインや資格を案内します。閲覧できる記録や処方の違いは引き続き確認できます。",
+  "upgrade": "更新後にケアボードを開き直してください。職員の権限、通常起動で保存できる範囲、同一者監査の例外の設定は変わりません。",
+  "details": [
+    "調剤の入力や一包化を担当した人が同じ指図の監査を完了できない場合は、理由を確認項目の前に表示します。",
+    "下書きが許可されていない起動方法では、現地で訪問記録を開く際に編集用の選択肢を取得しません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_dispensing.js",
+    "mcs/views/local_chat/record_forms.js",
+    "mcs/views/local_chat/pharmacy_records.js",
+    "mcs/views/local_chat/pharmacy_reports.js",
+    "mcs/views/local_chat/visit_run.js"
+  ]
+}

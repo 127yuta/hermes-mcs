@@ -355,13 +355,19 @@ function visitActualText(visit) {
   const end = visit.actual_end_time ? `${visit.actual_end_next_day ? "翌 " : ""}${visit.actual_end_time}` : "（終了は未入力）";
   return `実際 ${visit.actual_start_time}〜${end}`;
 }
-// The server's rule (homecare_visits._require_clinical): a done visit of a kind that requires a qualification
-// is changed only by staff holding it. Without the operator's qualifications in hand nothing is assumed allowed.
+// A selected operator and a signed-in session are separate checks (homecare_api.launch_level).
+function canConfirmClinical() {
+  return !hc.readOnly && hc.meta?.write_level === "clinical_confirm";
+}
+function canDraftClinical() {
+  return !hc.readOnly && ["clinical_draft", "clinical_confirm"].includes(hc.meta?.write_level);
+}
+// A done visit of a restricted kind needs both a session and the qualification (homecare_visits._require_clinical).
 function canChangeDoneVisit(kind) {
   const needed = hc.meta?.done_requires?.[kind];
   if (!needed?.length) return true;
   const staff = hc.staff.find(row => row.staff_id === hc.actor);
-  return Boolean(staff?.active && staff.qualifications?.some(code => needed.includes(code)));
+  return canConfirmClinical() && Boolean(staff?.active && staff.qualifications?.some(code => needed.includes(code)));
 }
 function sameVisitActual(visit, values) {
   const held = visitActualValues(visit || {});

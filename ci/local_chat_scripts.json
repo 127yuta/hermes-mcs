@@ -985,6 +985,8 @@
     "afterSave",
     "bindDirectorySearch",
     "canChangeDoneVisit",
+    "canConfirmClinical",
+    "canDraftClinical",
     "changedEditors",
     "changedField",
     "closedEditors",
@@ -1786,6 +1788,7 @@
     "record_forms.js": [
      "VISIT_ACTUAL_SPEC",
      "canChangeDoneVisit",
+     "canConfirmClinical",
      "editingControls",
      "field",
      "formProblems",
@@ -5805,7 +5808,8 @@
     "recordOverview",
     "recordVisitLabel",
     "recordVisitTimes",
-    "visitRecordForm"
+    "visitRecordForm",
+    "visitRecordLogin"
    ],
    "needs": {
     "ui_kit.js": [
@@ -5822,6 +5826,8 @@
     "record_forms.js": [
      "VISIT_ACTUAL_SPEC",
      "canChangeDoneVisit",
+     "canConfirmClinical",
+     "canDraftClinical",
      "field",
      "formProblems",
      "guardForm",
@@ -5938,6 +5944,8 @@
      "scopeParams"
     ],
     "record_forms.js": [
+     "canConfirmClinical",
+     "canDraftClinical",
      "formProblems",
      "guardForm",
      "hasEditors",
@@ -6100,6 +6108,8 @@
      "api"
     ],
     "record_forms.js": [
+     "canConfirmClinical",
+     "canDraftClinical",
      "field",
      "formProblems",
      "guardForm",
@@ -6441,6 +6451,7 @@
      "shell"
     ],
     "record_forms.js": [
+     "canConfirmClinical",
      "staffLabel"
     ],
     "meetings.js": [
@@ -6461,6 +6472,9 @@
     ],
     "pharmacy_parts.js": [
      "pharmacyEvidence"
+    ],
+    "pharmacy_editor.js": [
+     "rxProfession"
     ],
     "pharmacy_receipts.js": [
      "rxPagedChoices",

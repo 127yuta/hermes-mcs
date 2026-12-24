@@ -133,7 +133,8 @@ function recordVisitTimes(patientId, visit, check, ready, readBack) {
       // Only staff who may change the done visit see the times; the draft itself stays open to everyone.
       const allowed = () => canChangeDoneVisit(row.kind);
       box.replaceChildren(restrictToActor(visitActualGroup(VISIT_ACTUAL_SPEC.map(item => field(item, row[item[0]], "visit-record"))), allowed),
-        restrictToActor(el("p", "実際の時刻は、この種類の訪問の実施を記録できる資格のある職員が入れます。", "hc-quiet"), () => !allowed()));
+        restrictToActor(el("p", canConfirmClinical() ? "実際の時刻は、この種類の訪問の実施を記録できる資格のある職員が入れます。" :
+          "実際の時刻は、必要な資格を持つ職員が常駐モードでログインして入力します。", "hc-quiet"), () => !allowed()));
     }
     ready();
   };
@@ -336,13 +337,17 @@ function recordCorrections(record) {
 function pharmacyConfirmation(record, reload) {
   const ready = !!record.patient_specific.trim();
   const view = el("div", null, "note-confirm", pharmacyRecordContents(record));
+  if (!canConfirmClinical()) {
+    view.append(el("p", "訪問記録の確定は、薬剤師が常駐モードでログインして行います。", "hc-quiet"));
+    return view;
+  }
   const caution = el("p", "確定は薬剤師が行います。", "hc-quiet");
   if (!ready) view.append(el("p", "「下書きを編集」で患者個別の確認結果を入力すると、薬剤師が確定できます。", "hc-caution"));
   else {
     const actions = recordActions("訪問記録の確定", reload);
     const confirm = el("button", "記録を確定する", "button", {type: "button"});
     confirm.onclick = () => {
-      if (!rxProfession()) return;
+      if (!canConfirmClinical() || !rxProfession()) return;
       return actions.submit({op: "pharmacy/visit-record.confirm",
         body: {id: record.record_id, expected_version: record.version, expected_visit_version: record.visit_version},
         review: {title: "訪問の記録を確定しますか？", fields: recordOverview(record.patient_id, record, record),
@@ -375,8 +380,10 @@ function pharmacyRecordEntry(record, limits, reload) {
     const panels = new Map([
       ["read", ["記録の内容", () => draft ? pharmacyConfirmation(record, reload) :
         el("div", null, "", pharmacyRecordContents(record), pharmacyChartCopy(record, reload))]],
-      ["edit", [draft ? "下書きを編集" : "訂正する", () => visitRecordForm(record.patient_id, record, record, limits, reload)]],
     ]);
+    if (draft ? canDraftClinical() : canConfirmClinical()) {
+      panels.set("edit", [draft ? "下書きを編集" : "訂正する", () => visitRecordForm(record.patient_id, record, record, limits, reload)]);
+    }
     if (!draft) panels.set("revisions", ["訂正履歴", () => recordCorrections(record)]);
     if (!draft && documentsEnabled()) {
       panels.set("documents", ["この訪問の文書", () => {
@@ -403,27 +410,33 @@ function pharmacyVisitRecords(patientId, current, read, changed) {
       changed();
       await reload();
     };
-    const add = adder("＋ 訪問の記録を書く", () => chooseRecordVisit(patientId, data, save));
+    const add = canDraftClinical() ? adder("＋ 訪問の記録を書く", () => chooseRecordVisit(patientId, data, save)) : null;
     const list = el("div", null, "pharmacy-notes");
     if (!data.records.length) list.append(el("p", "この患者の訪問記録はまだありません。", "hc-quiet"));
     for (const record of data.records) list.append(pharmacyRecordEntry(record, data.limits, save));
-    return el("div", null, "pharmacy-notes-wrap", add.button, add.area, list);
+    return el("div", null, "pharmacy-notes-wrap", add ? [add.button, add.area] : visitRecordLogin(), list);
   });
   return registerCard(title, [part.box], part.ready);
 }
 
+function visitRecordLogin() {
+  return el("p", "訪問記録の下書きを作るには、常駐モードでログインしてください。", "hc-quiet");
+}
 function pharmacyRunRecord(visit, current) {
   const patientId = visit.patient_id;
+  const editable = canDraftClinical();
   return pharmacyPart("訪問記録", current, () => Promise.all([
     api("hc/pharmacy/visit-records", {patient_id: patientId}),
-    api("hc/pharmacy/visit-choices", {patient: patientId, visit: visit.visit_id}),
+    editable ? api("hc/pharmacy/visit-choices", {patient: patientId, visit: visit.visit_id}) : null,
   ]), ([{records, limits}, data], reload) => {
       const record = records.find(item => item.visit_id === visit.visit_id);
-      if (data.patient_id !== patientId || data.visit_id !== visit.visit_id || data.visit_version !== visit.version ||
-          data.record_version !== (record?.version ?? null) ||
+      if (editable && (data.patient_id !== patientId || data.visit_id !== visit.visit_id || data.visit_version !== visit.version ||
+          data.record_version !== (record?.version ?? null)) ||
           record && (record.patient_id !== patientId || record.visit_version !== visit.version))
         return el("p", "予定が変わりました。訪問予定を読み直してください。", "state-note", {role: "alert"});
       if (record?.status === "confirmed") return el("div", null, "", el("p", "確定済み"), pharmacyRecordContents(record));
+      if (!editable) return el("div", null, "", pharmacyRunDiff(visit, current, null),
+        record && el("div", null, "", el("p", "下書き保存済み"), pharmacyRecordContents(record)), visitRecordLogin());
       const form = visitRecordForm(patientId, {...visit, actual_start_time: null}, record, limits, reload, data);
       if (record) form.querySelector(".record-result").textContent = "下書き保存済み";
       return el("div", null, "", pharmacyRunDiff(visit, current, form), form);

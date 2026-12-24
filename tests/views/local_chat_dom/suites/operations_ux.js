@@ -597,9 +597,15 @@ async function checkElementAttributes() {
     const reportDoc = (row, name) => ({...row, fields: [["患者", name], ["事業所からの連絡・注記", name + " 注記"]],
       watermark: row.status === "draft" ? "下書き" : "", source_version: 3, digest: name});
     const reviews = [], attempts = [], prior = {rxProfession: sandbox.rxProfession, showNotice: sandbox.showNotice};
+    const previousMeta = run("hc").meta;
     let reportName = "合成甲", reloads = 0;
     try {
       sandbox.rxProfession = () => true;
+      run("hc").meta = {...previousMeta, write_level: "clinical_draft"};
+      const limited = sandbox.reportDetails(draft, reportData, reportDoc(draft, reportName), () => {});
+      assert.match(content(limited), /報告の確定.*ログイン/);
+      assert.equal(button(limited, "報告を確定する"), null);
+      run("hc").meta.write_level = "clinical_confirm";
       sandbox.showNotice = () => {};
       sandbox.api = async () => ({document: reportDoc(draft, reportName)});
       sandbox.reviewAction = async review => {reviews.push(review); return true;};
@@ -696,7 +702,7 @@ async function checkElementAttributes() {
       const detail = sandbox.reportDetails(provided, reportData, reportDoc(provided, reportName), () => {});
       assert.match(content(detail), /報告を開いた時点/);
       assert.equal(button(detail, "書面を確認"), null);
-    } finally {Object.assign(sandbox, overrides, prior);}
+    } finally {Object.assign(sandbox, overrides, prior); run("hc").meta = previousMeta;}
     const changes = run(`planDiff({consent_on: "2026-10-10", guidance: "同じ値", management: "元の方法"},
       {guidance: "同じ値", management: "新 <b> & 注記"}, "第2版", "第3版")`);
     assert.match(content(changes), /第2版[\s\S]*元の方法[\s\S]*第3版[\s\S]*新 <b> & 注記/);

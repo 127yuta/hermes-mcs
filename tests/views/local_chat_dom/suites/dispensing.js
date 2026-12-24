@@ -8,11 +8,14 @@ async function checkDispensingBoard() {
   const model = run("hc"), shell = run("shell");
   const saved = {api: sandbox.api, hcMain: sandbox.hcMain, hcScreen: sandbox.hcScreen,
     reviewAction: sandbox.reviewAction, hcPost: sandbox.hcPost};
-  const prior = {actor: model.actor, scope: model.scope, staff: model.staff, patients: model.patients, people: model.people};
+  const prior = {actor: model.actor, scope: model.scope, staff: model.staff, patients: model.patients, people: model.people,
+    meta: model.meta, readOnly: model.readOnly};
   const heading = shell.heading, root = document.createElement("div"), reads = [], posts = [];
   document.body.append(root);
   try {
-    Object.assign(model, {actor: 1, scope: "all", staff: [{staff_id: 1, active: true, name: "合成 職員"}],
+    const pharmacist = {staff_id: 1, active: true, name: "合成 職員", qualifications: ["pharmacy.pharmacist"]};
+    Object.assign(model, {actor: 1, scope: "all", staff: [pharmacist], readOnly: false,
+      meta: {...model.meta, write_level: "clinical_confirm"},
       patients: [], people: []});
     shell.heading = () => {};
     sandbox.hcScreen = () => () => true;
@@ -85,6 +88,29 @@ async function checkDispensingBoard() {
     assert.match(content(root), /薬袋・ラベル/);
     assert.doesNotMatch(content(root), /再確認の時刻/);
     assert.equal(button(root, "完了"), null);
+    assert.match(content(root), /入力や一包化を担当していない薬剤師/);
+    assert.equal(findAll(root, node => node.tagName === "legend").every(legend => legend.closest("fieldset").disabled), true);
+    // Choosing an operator in a normal launch is not a signed-in session.
+    row.started = false;
+    row.workers = [2];
+    model.meta.write_level = "nonclinical_write";
+    card.click(); await settle();
+    assert.match(content(root), /常駐.*ログイン/);
+    for (const label of ["始める", "完了", "差し戻す"]) assert.equal(button(root, label), null);
+    assert.equal(findAll(root, node => node.tagName === "legend").length, 0);
+    assert.ok(button(root, "作業確認表"));
+    assert.ok(button(root, "調剤しない（指図を取り消す）"));
+    model.meta.write_level = "clinical_confirm";
+    pharmacist.qualifications = [];
+    card.click(); await settle();
+    assert.match(content(root), /薬剤師/);
+    assert.equal(button(root, "始める"), null);
+    assert.equal(button(root, "差し戻す"), null);
+    pharmacist.qualifications = ["pharmacy.pharmacist"];
+    card.click(); await settle();
+    assert.ok(button(root, "始める") && button(root, "完了") && button(root, "差し戻す"));
+    assert.equal(findAll(root, node => node.tagName === "legend").length, 5);
+    assert.equal(posts.length, 2);
     assert.doesNotMatch(JSON.stringify(reads), /合成/);
     button(root, "一覧に戻る").click();
     assert.equal(document.activeElement, card);
@@ -106,6 +132,14 @@ async function checkDispensingBoard() {
     assert.ok(button(root, "調剤しない（指図を取り消す）"));
     assert.equal(button(root, "指図を作成"), null);
     assert.equal(reads.at(-1)[1].id, 8);
+    model.meta.write_level = "read_only";
+    run("showDispensingBoard({patient: 17, prescription: 23})");
+    await settle();
+    assert.match(content(root), /閲覧のみ/);
+    for (const label of ["処方から起こす", "完了", "一包化なし・対象外", "作業確認表", "調剤しない（指図を取り消す）"]) {
+      assert.equal(button(root, label), null);
+    }
+    assert.ok(button(root, "一覧に戻る"));
   } finally {
     root.remove(); shell.heading = heading; Object.assign(sandbox, saved); Object.assign(model, prior);
   }
