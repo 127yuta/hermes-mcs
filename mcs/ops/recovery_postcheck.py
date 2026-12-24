@@ -149,8 +149,8 @@ def last_failed() -> dict | None:
             for record in executed.values():
                 if not isinstance(record, dict) or record.get("result") != "applied":
                     continue
-                if record.get("postcheck") == "pending":
-                    continue  # an unverified recovery proves nothing yet
+                if record.get("postcheck") in ("pending", "rolled_back"):
+                    continue  # neither waiting for verification nor rolling back proves that a check passed
                 at = record.get("at")
                 if isinstance(at, (int, float)) and at > applied_at:
                     return None

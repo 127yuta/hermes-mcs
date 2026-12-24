@@ -936,6 +936,19 @@ def _put_back_records(state):
     return state
 
 
+def _record_reverted(state, applied, now):
+    """= update_journal.record_reverted, without importing the checkout during recovery."""
+    reverted = applied[-1]
+    state["applied"] = applied[:-1]
+    state.setdefault("attempts", {})[reverted.get("tag") or "?"] = {"result": "rolled_back", "at": now}
+    cid = reverted.get("command_id")
+    if not reverted.get("sha") or not isinstance(cid, str) or not cid:
+        return
+    receipt = state.get("executed", {}).get(cid)
+    if isinstance(receipt, dict) and receipt.get("result") == "applied" and receipt.get("postcheck") == "pending":
+        receipt["postcheck"] = "rolled_back"
+
+
 def _recover_legacy(if_stale=False):
     mcs_recovery_core._check_recovery_root()
     state = mcs_recovery_core._load_state()
@@ -1361,10 +1374,7 @@ def _recover_legacy(if_stale=False):
             if applying.get("rollback"):
                 applied = state.get("applied") or []
                 if applied and applied[-1].get("sha") == applying.get("prev_sha"):
-                    reverted = applied[-1]
-                    state["applied"] = applied[:-1]
-                    state.setdefault("attempts", {})[reverted.get("tag") or "?"] = {
-                        "result": "rolled_back", "at": time.time()}
+                    _record_reverted(state, applied, time.time())
                 result = "rolled_back"
             else:
                 state.setdefault("applied", []).append(applying)

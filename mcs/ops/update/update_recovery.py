@@ -216,10 +216,7 @@ def _drop_reverted(state: dict, rollback: dict) -> None:
     """A finished rollback removes the version it reverted from applied."""
     applied = state.get("applied") or []
     if applied and applied[-1].get("sha") == rollback.get("prev_sha"):
-        reverted = applied[-1]
-        state["applied"] = applied[:-1]
-        state.setdefault("attempts", {})[reverted.get("tag") or "?"] = {
-            "result": "rolled_back", "at": time.time()}
+        journal_store.record_reverted(state, applied, time.time())
 
 
 def _finish_resumed(state: dict, applying: dict) -> int:

@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "元の版に戻した後の誤った更新警報を修正",
+  "summary": "中断から復旧した更新を日次の検証前に元へ戻しても、取り消した版を確認できないという警報が出なくなります。",
+  "upgrade": "追加の操作は不要です。すでに記録された検証失敗は消しません。",
+  "details": [
+    "巻き戻しが完了した版だけを検証待ちから外し、更新と巻き戻しの受付記録を残します。失敗した巻き戻しや、対象を特定できない更新は引き続き検証します。"
+  ],
+  "refs": ["mcs/ops/update/update_journal.py", "mcs/ops/recovery_postcheck.py", "deployment/recovery/mcs_recover.py"]
+}
