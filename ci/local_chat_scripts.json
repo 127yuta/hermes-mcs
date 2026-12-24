@@ -1228,12 +1228,17 @@
     "audioPendingNote",
     "audioPost",
     "audioRead",
+    "audioRecheck",
     "audioRecorderSupported",
+    "audioRecorders",
     "audioRevokeRequest",
     "audioSavedConsent",
+    "audioScreenWatch",
     "audioShown",
     "audioStatus",
     "audioTell",
+    "audioWatch",
+    "audioWatches",
     "audioWithin",
     "visitRecorder"
    ],
@@ -1307,6 +1312,7 @@
      "AUDIO_RATE",
      "audioClock",
      "audioShown",
+     "audioWatch",
      "audioWithin",
      "visitRecorder"
     ],
@@ -1771,6 +1777,9 @@
     ],
     "clinical.js": [
      "allergyNotice"
+    ],
+    "visit_audio.js": [
+     "audioRecheck"
     ],
     "visit_transcript.js": [
      "visitVoiceBorrow"
@@ -3733,7 +3742,8 @@
      "reportedPatientAlerts"
     ],
     "visit_audio.js": [
-     "audioConsentCard"
+     "audioConsentCard",
+     "audioRecheck"
     ],
     "series.js": [
      "patientSeries",

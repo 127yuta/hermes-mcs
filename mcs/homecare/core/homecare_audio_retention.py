@@ -107,6 +107,9 @@ def purge(db, *, registry=None, now=None):
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='visit_audio'").fetchone() is None:
         return counts
     with transaction(db):
+        # A person turned recording on after a hold: the count is written back first (tried again here when the
+        # settings' own try failed); otherwise a ledger that went back is held.
+        audio.release(db)
         counts["restored"] = audio.check_tx(db, registry)
         counts["expired"] = len(discard_tx(db, reason="expired", registry=registry, now=now))
         audio.close_idle(db, None, now)

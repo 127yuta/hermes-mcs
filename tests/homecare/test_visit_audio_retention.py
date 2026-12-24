@@ -289,9 +289,11 @@ def test_a_ledger_put_back_by_hand_holds_recording_and_listening_until_a_person_
     db.execute("UPDATE homecare_settings SET value_json='true' WHERE key='core.audio.recording_enabled'")
     assert audio.restored(db), "the system's own value is not a person's decision"
     turn_on(db, actor)
-    assert not audio.restored(db) and audio.recording_enabled(db) and audio.playable(db, whole(db, audio_id))
+    # A read never lifts it; the periodic purge writes the count back under the write lock.
+    assert audio.restored(db)
     retention.purge(db)
     assert (audio.root_for(db) / ".ledger-mark").read_text() == str(audio.ledger_mark(db))
+    assert not audio.restored(db) and audio.recording_enabled(db) and audio.playable(db, whole(db, audio_id))
 
 
 def turn_off(db, actor):
@@ -299,42 +301,71 @@ def turn_off(db, actor):
                "WHERE key='core.audio.recording_enabled'", (actor, time.time() + 10))
 
 
-def test_a_hold_a_person_lifted_becomes_a_count_again_so_turning_recording_off_keeps_listening(world):
-    db, actor, patient, _ = world
-    audio_id = recorded(db, actor, new_visit(db, actor, patient), now=time.time())
+def admin_sets(db, actor, value):
+    """An administrator saves the recording setting through the settings screen's write."""
+    db.execute("UPDATE staff SET admin=1 WHERE staff_id=?", (actor,))
+    version = db.execute("SELECT version FROM homecare_settings WHERE key='core.audio.recording_enabled'").fetchone()[0]
+    homecare_api.write(db, "settings.update", {"actor": actor, "reason": "合成の確認", "changes": [
+        {"key": "core.audio.recording_enabled", "value": value, "expected_version": version}]},
+        registry=REGISTRY, allowed=None, actor_context={**CONTEXT, "staff_id": actor})
+
+
+def held(db, actor):
+    """A ledger put back by hand, seen and held by the periodic purge."""
     mark = audio.root_for(db) / ".ledger-mark"
     mark.write_text(str(audio.ledger_mark(db) + 1))
     retention.purge(db)
-    assert mark.read_text() == "restored" and audio.restored(db)
-    turn_on(db, actor)
-    # The first check after the person's decision writes the count back.
-    assert not audio.restored(db)
+    assert mark.read_text() == "restored" and audio.restored(db) and setting(db) == "false"
+    return mark
+
+
+def test_turning_recording_on_again_lifts_the_hold_so_turning_it_off_keeps_listening(world):
+    db, actor, patient, _ = world
+    audio_id = recorded(db, actor, new_visit(db, actor, patient), now=time.time())
+    mark = held(db, actor)
+    # On, then off again, with no read and no purge in between: the save itself wrote the count back.
+    admin_sets(db, actor, True)
     assert mark.read_text() == str(audio.ledger_mark(db))
-    turn_off(db, actor)
+    admin_sets(db, actor, False)
     assert not audio.restored(db) and not audio.recording_enabled(db)
     assert audio.playable(db, whole(db, audio_id)), "recording off does not stop listening"
 
 
-def test_a_count_that_cannot_be_written_back_keeps_the_hold(world, monkeypatch):
+def test_a_count_that_cannot_be_written_back_keeps_everything_stopped_until_the_purge(world, monkeypatch):
     db, actor, patient, _ = world
     audio_id = recorded(db, actor, new_visit(db, actor, patient), now=time.time())
-    mark = audio.root_for(db) / ".ledger-mark"
-    mark.write_text(str(audio.ledger_mark(db) + 1))
-    retention.purge(db)
-    turn_on(db, actor)
+    mark = held(db, actor)
     real = os.replace
 
     def refuse(*args, **kwargs):
         raise OSError("合成の失敗")
     monkeypatch.setattr(os, "replace", refuse)
-    assert not audio.restored(db), "the person's decision still lets recording go on"
+    admin_sets(db, actor, True)
+    # Not written: recording, listening and summaries (which ask restored) stay stopped.
     assert mark.read_text() == "restored"
-    # Turned off again before the count could be written: it stops, on the safe side.
-    turn_off(db, actor)
-    assert audio.restored(db) and not audio.playable(db, whole(db, audio_id))
-    monkeypatch.setattr(os, "replace", real)
-    assert mark.read_text() == "restored"
+    assert audio.restored(db) and not audio.recording_enabled(db) and not audio.playable(db, whole(db, audio_id))
     assert not any(name.startswith(".ledger-mark.") for name in os.listdir(audio.root_for(db))), "no temporary left"
+    # The next periodic purge tries again.
+    monkeypatch.setattr(os, "replace", real)
+    retention.purge(db)
+    assert mark.read_text() == str(audio.ledger_mark(db))
+    assert not audio.restored(db) and audio.recording_enabled(db) and audio.playable(db, whole(db, audio_id))
+
+
+def test_a_ledger_whose_mark_alone_was_lost_stops_listening_before_any_purge(world):
+    """The folder and its sound are there, the mark is gone: nothing waits for the purge to notice."""
+    db, actor, patient, _ = world
+    audio_id = recorded(db, actor, new_visit(db, actor, patient), now=time.time())
+    assert audio.playable(db, whole(db, audio_id))
+    os.unlink(audio.root_for(db) / ".ledger-mark")
+    assert files(db), "the sound is still there"
+    # restored is what the summary of the conversation asks too (pharmacy_conversation.collect).
+    assert audio.restored(db) and not audio.recording_enabled(db) and not audio.playable(db, whole(db, audio_id))
+    # A later consent does not give the folder a fresh count: it is held instead.
+    another = records.create(db, "patient", {"name": "合成 次郎", "phone": "0"}, actor=actor,
+                             registry=REGISTRY)["patient_id"]
+    agree(db, actor, another)
+    assert (audio.root_for(db) / ".ledger-mark").read_text() == "restored"
 
 
 def test_a_ledger_with_consents_but_no_mark_is_held(world):

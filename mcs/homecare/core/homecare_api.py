@@ -57,6 +57,7 @@ import homecare_availability
 import homecare_check_results
 import homecare_checks
 import homecare_devices
+import homecare_audio
 import homecare_audio_routes as audio_routes
 import homecare_transcript_routes as transcript_routes
 import homecare_document_routes as document_routes
@@ -2116,9 +2117,15 @@ def _write_settings_update(db, body, op, ctx):
         raise ValueError("actor_required")  # the claimed actor must be the session's member, never someone else
     with transaction(db):
         admin = records.actor_is_admin(db, actor)
-        return homecare_settings.update_tx(db, ctx.registry, actor, body.get("changes"),
-                                           reason=body.get("reason"), admin=admin,
-                                           resident=context.get("resident") is True)
+        result = homecare_settings.update_tx(db, ctx.registry, actor, body.get("changes"),
+                                             reason=body.get("reason"), admin=admin,
+                                             resident=context.get("resident") is True)
+    # After the save: a person who turned recording on after a hold has looked at the consents, so the held mark
+    # becomes the count again now, not at the next read or purge (the purge tries again if this fails).
+    if any(isinstance(change, dict) and change.get("key") == homecare_audio.ENABLED_KEY and change.get("value") is True
+           for change in body.get("changes")):
+        homecare_audio.release(db)
+    return result
 
 
 def _write_map_update(db, body, op, ctx):

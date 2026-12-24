@@ -18,6 +18,8 @@ function visitRunButton(visit, reload, patient = null) {
       visit.visit_id === row.visit_id && visit.patient_id === row.patient_id;
     const close = () => leaveEditors(root, () => {
       root.remove(); voice.giveBack(); start.hidden = false; start.focus();
+      // The recording goes back into its (closed) row: it stops now, as closing the row would stop it.
+      if (typeof audioRecheck === "function") audioRecheck();
       if (row.version !== visit.version) return reload();
     }, {current: () => root.isConnected}).catch(fail);
     root.closeRun = close;

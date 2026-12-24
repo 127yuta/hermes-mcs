@@ -135,24 +135,35 @@ def listens(db):
         "SELECT actor_staff_id,kind,entity_id,before_json,after_json FROM audit_events WHERE kind='audio.listen'")]
 
 
-def test_hearing_a_recording_is_recorded_once_per_display_with_who_and_which_only(world):
+def test_hearing_a_recording_is_recorded_once_an_hour_with_who_and_which_only(world, monkeypatch):
     db, actor, (patient, _other) = world
     visit = new_visit(db, actor, patient)
     audio_id = recorded(db, actor, visit, seconds=12, statements=((0, 12 * 16000, "合成の長い話"),))
     params = {"patient": patient, "visit": visit, "audio": audio_id, "version": 1, "segment": 0}
-    # again=1 before anything was recorded still records: a first listen is never left out.
-    read(db, "audio-clip", {**params, "offset": 0, "again": 1}, actor=actor)
+    read(db, "audio-clip", {**params, "offset": 0}, actor=actor)
     assert listens(db) == [{"actor_staff_id": actor, "kind": "audio.listen", "entity_id": audio_id, "before_json": None,
                             "after_json": f'{{"patient_id": {patient}, "visit_id": {visit}}}'}]
-    # The rest of that statement and another play in the same display are not counted again.
-    read(db, "audio-clip", {**params, "offset": 160000, "again": 1}, actor=actor)
-    read(db, "audio-clip", {**params, "offset": 0, "again": 1}, actor=actor)
+    # The rest of that statement and another play within the hour are not counted again; the screen says nothing.
+    read(db, "audio-clip", {**params, "offset": 160000}, actor=actor)
+    read(db, "audio-clip", {**params, "offset": 0}, actor=actor)
     assert len(listens(db)) == 1
-    # A new display (no again) counts once more. The text, the position and the length are never kept.
+    # Past the hour it is recorded once more. The text, the position and the length are never kept.
+    import homecare_transcript_routes as routes
+    later = time.time() + routes.LISTEN_WINDOW + 1
+    monkeypatch.setattr(time, "time", lambda: later)  # the clock of the read and of the audit row alike
     read(db, "audio-clip", {**params, "offset": 0}, actor=actor)
     assert len(listens(db)) == 2
     assert all("合成" not in row["after_json"] and "sample" not in row["after_json"] for row in listens(db))
     assert homecare_api.homecare_history.kind_label("audio.listen") == "訪問の会話の音を聞いた記録"
+    # The administrator's audit list (and its CSV, which writes the same summary) names the patient from the ledger;
+    # the row itself keeps only the ids.
+    db.execute("UPDATE staff SET admin=1 WHERE staff_id=?", (actor,))
+    listed = homecare_api.read(db, "audit-log", {"actor": str(actor), "kind": "audio.listen"}, registry=REGISTRY,
+                               allowed=None)["items"]
+    name = db.execute("SELECT name FROM patients WHERE patient_id=?", (patient,)).fetchone()["name"]
+    assert [item["summary"] for item in listed] == [f"患者: {name} ／ 訪問ID: {visit}"] * 2
+    assert {item["kind_label"] for item in listed} == {"訪問の会話の音を聞いた記録"}
+    assert all(name not in row["after_json"] for row in listens(db))
 
 
 def test_sound_whose_listen_cannot_be_recorded_is_never_returned(world, monkeypatch):

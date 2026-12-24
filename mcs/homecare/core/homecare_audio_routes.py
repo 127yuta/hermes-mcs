@@ -35,33 +35,34 @@ def _withdrawn(db, row, previous, actor):
     return retention.discard_tx(db, reason="revoked", patient_id=row["patient_id"], actor=actor)
 
 
-def _after_withdrawal(db, deleted):
+def _after_withdrawal(db, deleted, *, held):
     """After the transaction closed: the folder learns the ledger's new mark (a later put-back is then seen), and the
-    files are removed. ``pending_segments`` are the ones still waiting to be deleted; the screen never calls them gone."""
-    audio.save_mark(db)
+    files are removed. A write whose transaction found no put-back (``held`` false) may give the folder its first mark.
+    ``pending_segments`` are the ones still waiting to be deleted; the screen never calls them gone."""
+    audio.save_mark(db, first=not held)
     return {"deleted_segments": len(deleted), "pending_segments": retention.purge_ids(db, deleted)}
 
 
 def write_consent_record(db, body, op, ctx):
     actor = body.get("actor")
     with transaction(db):
-        audio.check_tx(db, ctx.registry)
+        held = audio.check_tx(db, ctx.registry)
         row, previous = consent.record_tx(db, _id(body.get("patient")), body.get("values"),
                                           expected_version=body.get("expected_version"), actor=actor,
                                           allowed=ctx.allowed)
         deleted = _withdrawn(db, row, previous, actor)
-    return {"record": row, **_after_withdrawal(db, deleted)}
+    return {"record": row, **_after_withdrawal(db, deleted, held=held)}
 
 
 def write_consent_revoke(db, body, op, ctx):
     actor = body.get("actor")
     with transaction(db):
-        audio.check_tx(db, ctx.registry)
+        held = audio.check_tx(db, ctx.registry)
         row, previous = consent.revoke_tx(db, _id(body.get("patient")), revoked_on=body.get("revoked_on"),
                                           expected_version=body.get("expected_version"), actor=actor,
                                           allowed=ctx.allowed)
         deleted = _withdrawn(db, row, previous, actor)
-    return {"record": row, **_after_withdrawal(db, deleted)}
+    return {"record": row, **_after_withdrawal(db, deleted, held=held)}
 
 
 # ---- 訪問の録音 ----
@@ -98,7 +99,7 @@ def write_refuse(db, body, op, ctx):
     actor = body.get("actor")
     with transaction(db):
         visit_id = _visit_id(db, body, ctx)
-        audio.check_tx(db, ctx.registry)
+        held = audio.check_tx(db, ctx.registry)
         audio.refuse_tx(db, visit_id, actor=actor)
         deleted = retention.discard_tx(db, reason="refused", visit_id=visit_id, actor=actor)
-    return {"visit_id": visit_id, "refused": True, **_after_withdrawal(db, deleted)}
+    return {"visit_id": visit_id, "refused": True, **_after_withdrawal(db, deleted, held=held)}

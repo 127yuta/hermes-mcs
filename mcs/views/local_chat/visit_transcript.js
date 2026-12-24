@@ -29,7 +29,7 @@ const transcriptTime = sample => audioClock(Math.max(0, Math.floor(sample / AUDI
 
 // The one sound playing on the page. A new one stops the last; nothing of it outlives the stop.
 const transcriptPlayer = {
-  turn: 0, context: null, sources: [], abort: null, owner: null, onStop: null, watch: null,
+  turn: 0, context: null, sources: [], abort: null, owner: null, onStop: null, watch: null, check: null,
   stop() {
     this.turn += 1;
     for (const source of this.sources) {try {source.stop();} catch {/* already ended */}}
@@ -37,10 +37,11 @@ const transcriptPlayer = {
     this.abort?.abort();
     this.context?.close().catch(() => {});
     if (this.watch != null) clearInterval(this.watch);
+    if (this.check) audioWatch(this.check, false);
     document.removeEventListener("visibilitychange", transcriptAway);
     globalThis.removeEventListener?.("pagehide", transcriptAway);
     const done = this.onStop;
-    Object.assign(this, {context: null, abort: null, owner: null, onStop: null, watch: null});
+    Object.assign(this, {context: null, abort: null, owner: null, onStop: null, watch: null, check: null});
     done?.();
   },
 };
@@ -116,7 +117,6 @@ function visitTranscript(visit, patient) {
   const message = el("p", "", "hc-quiet", {role: "status", tabIndex: -1});
   box.append(head, message, list);
   let generation = 0;
-  const heard = new Set(); // recordings whose listen the board has recorded in this display
   let loaded = null; // Promise of the drawn recordings: [{row, items, next, rows: Map(n → li), marks}]
 
   // The visit names its patient; the patient object may be only what the screen had at hand.
@@ -180,8 +180,13 @@ function visitTranscript(visit, patient) {
     return section;
   }
 
-  // Reads the next page (100) of statements, with their marks the first time.
-  async function more(item) {
+  // Reads the next page (100) of statements, with their marks the first time. A page already being read is shared, so
+  // two pointers that need it read it once.
+  function more(item) {
+    if (!item.loading) item.loading = readPage(item).finally(() => {item.loading = null;});
+    return item.loading;
+  }
+  async function readPage(item) {
     const turn = generation;
     let page;
     try {
@@ -251,20 +256,20 @@ function visitTranscript(visit, patient) {
     }});
     // Leaving the screen, opening another patient or another visit row removes this list; the sound stops with it.
     // Closing the visit row or the visit run only hides it: the same rule as recording (audioShown) stops the sound.
-    transcriptPlayer.watch = setInterval(() => {if (!audioShown(play)) transcriptPlayer.stop();}, 1000);
+    // Asked when the screen changes (a closed row, a closed visit run, another patient), and every second.
+    transcriptPlayer.check = () => {if (!audioShown(play)) transcriptPlayer.stop();};
+    audioWatch(transcriptPlayer.check, true);
+    transcriptPlayer.watch = setInterval(transcriptPlayer.check, 1000);
     document.addEventListener("visibilitychange", transcriptAway);
     globalThis.addEventListener?.("pagehide", transcriptAway);
     play.textContent = "止める";
-    // The board records a listen once per recording in this display: the later reads say they follow one.
-    const audioId = item.row.audio_id;
-    const fetchClip = offset => api("hc/audio-clip", params({audio: audioId, version: item.row.version,
-      segment: segment.n, offset, ...(heard.has(audioId) ? {again: 1} : {})}), {signal: controller.signal});
+    const fetchClip = offset => api("hc/audio-clip", params({audio: item.row.audio_id, version: item.row.version,
+      segment: segment.n, offset}), {signal: controller.signal});
     try {
       await audioWithin(Promise.resolve(context.resume?.()));
       let at = 0, pending = fetchClip(0);
       for (;;) {
         const clip = await pending;
-        heard.add(audioId);
         if (turn !== transcriptPlayer.turn) return;
         if (!audioShown(play)) return transcriptPlayer.stop();
         const samples = transcriptSamples(clip.pcm);
@@ -326,7 +331,8 @@ function visitTranscript(visit, patient) {
       return false;
     }
     while (!item.items.some(segment => segment.n === ref.segment) && item.next != null && item.next < ref.segment) {
-      if (!await more(item) || turn !== opening) return false;
+      // A newer pointer came: this one reads no further page.
+      if (turn !== opening || !await more(item) || turn !== opening) return false;
     }
     if (turn !== opening) return false;
     const segment = item.items.find(entry => entry.n === ref.segment);

@@ -302,6 +302,17 @@ def _audit_summary(entry):
     return " ／ ".join(parts)
 
 
+def _listened_summary(db, entry):
+    """Who was heard, for a listen to a visit's conversation: the row keeps only the ids, and the patient's name is
+    looked up when the list is made (the audit tab is read office-wide by an administrator only). Other kinds: None."""
+    if entry["kind"] != "audio.listen" or not entry["after_json"]:
+        return None
+    after = json.loads(entry["after_json"])
+    patient = db.execute("SELECT name FROM patients WHERE patient_id=?", (after.get("patient_id"),)).fetchone()
+    who = f"患者: {patient['name']}" if patient else f"患者ID: {after.get('patient_id')}"
+    return f"{who} ／ 訪問ID: {after.get('visit_id')}"
+
+
 def audit_log(db, *, tab="audit", kind=None, staff_id=None, start_day=None, end_day=None, limit=50, offset=0,
               through=None, label=None):
     """Administrator read view across audit_events, output_events and staff_device_events.
@@ -372,7 +383,7 @@ def audit_log(db, *, tab="audit", kind=None, staff_id=None, start_day=None, end_
             "actor_staff_id": r["actor_staff_id"],
             "actor": r["actor_name"] if r["actor_name"] else SYSTEM_ACTOR_LABEL,
             "entity_id": r["entity_id"],
-            "summary": _audit_summary(r),
+            "summary": _listened_summary(db, r) or _audit_summary(r),
         } for r in rows[:limit]]
         kinds = [{"label": label} for label in labelled]
         return {"tab": "audit", "items": items, "more": len(rows) > limit, "offset": offset, "limit": limit,
