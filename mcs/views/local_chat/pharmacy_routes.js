@@ -101,10 +101,17 @@ function routeCandidatesList(data, selectDay, substitute, invalidate) {
       el("div", null, "", el("b", "選択中"), count), toConditions));
     review = el("div", null, "suggest-selection suggest-recap", el("div", null, "", conditions, recap), back);
   }
-  return {box, review, selection, prioritize(patient, previous) {
-    prioritizeRouteVisit(checks, patient, previous);
-    refresh();
-  }};
+  // A refreshed list can add or remove patients. Restore choices by identity, never by position.
+  const key = row => `${row.patient_id}/${row.visit_id || ""}`;
+  return {box, review, selection, choices: () => new Map(checks.map(({input, row}) => [key(row), input.checked])),
+    restore(choices, urgent) {
+      if (urgent) prioritizeRouteVisit(checks, urgent, 0);
+      for (const {input, row} of checks) if (!input.disabled && choices.has(key(row))) input.checked = choices.get(key(row));
+      refresh();
+    }, prioritize(patient, previous) {
+      prioritizeRouteVisit(checks, patient, previous);
+      refresh();
+    }};
 }
 
 function prioritizeRouteVisit(checks, patient, previous) {
@@ -171,7 +178,6 @@ function routeActivityPicker(data, invalidate) {
     el("div", null, "map-buttons", add, note));
   box.ontoggle = () => {if (box.open) return patient.load();};
   function draw() {
-    invalidate();
     rows.replaceChildren(...items.map((item, i) => {
       const label = kindLabel(item.kind) + "　" + patientRef(item)[1];
       const remove = mapAction("外す", () => {items.splice(i, 1); draw();});
@@ -179,6 +185,7 @@ function routeActivityPicker(data, invalidate) {
       return el("div", null, "suggest-item", el("span", null, "", el("b", label),
         el("small", (item.start_time || "時刻を自動提案") + " ・ " + item.minutes + "分" + (item.time_confirmed ? " ・ 連絡済み" : ""))), remove);
     }));
+    invalidate();
   }
   return {box, rows, values: () => items.map(({name, ...item}) => item),
     ready() {
@@ -244,7 +251,7 @@ function routeFixes(plan, request) {
   return {urgent, rows: urgent ? [urgent, ...rows] : rows};
 }
 
-function routeConfirmation(plan, request, substitute, reload, expired) {
+function routeConfirmation(plan, request, substitute, reload, expired, screen) {
   const excluded = plan.excluded.filter(row => row.visit_id < 0);
   const box = el("section", null, "suggest-confirm");
   const count = plan.changes.length;
@@ -279,6 +286,7 @@ function routeConfirmation(plan, request, substitute, reload, expired) {
       accept: count + "件を反映"
     },
     saved: "訪問予定に" + count + "件の変更を反映しました。自動提案の反映履歴から元に戻せます。",
+    clearDraft: screen.saved,
     failure: error => {
       if (error.code === "route_plan_expired") expired();
       return error.code === "outcome_unknown" ? error.message : routeFailure(error, {...SUGGEST_ERRORS, other: error.message});
@@ -287,10 +295,13 @@ function routeConfirmation(plan, request, substitute, reload, expired) {
   });
   let pending = false, concealed = false;
   actions.controls.append(mapAction("変更を確認して反映", async () => {
+    if (pending) return;
     pending = true;
+    screen.saving(true);
     try {await actions.submit(review());}
     finally {
       pending = false;
+      screen.saving(false);
       // A cancelled review leaves nothing to report, so an erased proposal does not come back.
       if (concealed && !actions.message.textContent) box.remove();
     }
@@ -324,7 +335,7 @@ function routeDraftView(plan, {previous, request, substitute, read, reload, agai
   const map = el("div", null, "map-drawing"), result = el("div", null, "route-result");
   const detail = el("div", null, "map-place-wrap"), {urgent, rows} = routeFixes(plan, request);
   const confirmation = routeConfirmation(plan, request, substitute, reload,
-    () => screen.retry(ROUTE_ERRORS.route_plan_expired, "もう一度計算する", again));
+    () => screen.retry(ROUTE_ERRORS.route_plan_expired, "もう一度計算する", again), screen);
   const heading = el("h4", null, "suggest-heading", el("span", "訪問ルートの自動提案"),
     el("span", longDay(plan.date)), el("span", staffLabel(plan.staff_id)));
   if (urgent) output.append(el("p", null, "state-note", {role: "alert"}, chip("緊急", "warn"),
@@ -441,8 +452,14 @@ function pharmacyRouteSuggestions(box, {date, staff, roads, current, restarted})
   const candidates = sectionRuntime({turn: 0}, "turn"), drafts = sectionRuntime({turn: 0}, "turn");
   let drawing = null, lastPlan = null, substitute = null, make = null;
   const fields = [person, day, lead, minutes, buffer];
-  let applied;
-  const reload = () => changeScheduleDay(day.value);
+  let applied, refreshPanel = null, saving = false, ready = false;
+  const restoreCriteria = () => fields.forEach((field, i) => {field.value = applied[i];});
+  function setSaving(on) {
+    saving = top.inert = inputs.inert = history.inert = editor.inert = on;
+    if (on) top.setAttribute("aria-busy", "true");
+    else top.removeAttribute("aria-busy");
+    trackEditor(top, on, "訪問予定の反映");
+  }
   function clearResult(keepOrder = false) {
     drafts.cancel(); drawing?.clear(); drawing = null; output.replaceChildren(); editor.hidden = editor.inert = false;
     if (make) make.disabled = false;
@@ -451,26 +468,44 @@ function pharmacyRouteSuggestions(box, {date, staff, roads, current, restarted})
   }
   function reset() {
     candidates.cancel(); clearResult(); inputs.replaceChildren(); history.replaceChildren(); status.textContent = "";
+    refreshPanel = make = null; ready = false;
+  }
+  function pause() {
+    if (saving) {restoreCriteria(); return;}
+    candidates.cancel();
+    // A changed criterion invalidates the calculation immediately, not the user's entries.
+    if (!hasEditors(output)) clearResult();
+    inputs.inert = history.inert = true;
   }
   function selectDay(value, id, alternate = null) {
-    return leaveEditors(inputs, () => {
+    if (saving || !ready || inputs.inert) return;
+    return leaveEditors(box, () => {
+      reset();
       day.value = value; person.value = String(id); substitute = alternate;
       top.scrollIntoView?.({block: "nearest"});
       return load();
     }, {current});
   }
   async function refreshCriteria() {
+    if (saving) {restoreCriteria(); return;}
+    if (!top.reportValidity()) return;
     const before = applied;
-    const moved = await leaveEditors(inputs, () => {
-      if (fields.some((field, i) => field.value !== before[i])) substitute = null;
+    const switching = person.value !== before[0] || day.value !== before[1];
+    const moved = await leaveEditors(switching ? box : output, () => {
+      if (switching) {reset(); substitute = null;}
       return load();
     }, {current});
-    if (moved === false && current() && before === applied) fields.forEach((field, i) => {field.value = before[i];});
+    if (moved === false && current() && before === applied) {
+      restoreCriteria();
+      if (ready) inputs.inert = history.inert = false;
+      else return load();
+    }
   }
   async function load() {
     restarted();
     applied = fields.map(field => field.value);
-    reset();
+    pause();
+    ready = false;
     if (!current() || !top.reportValidity()) return;
     const {current: active, signal} = candidates.begin(current);
     const params = {module: "pharmacy", date: day.value, staff: Number(person.value), ...patientFilter(),
@@ -482,13 +517,26 @@ function pharmacyRouteSuggestions(box, {date, staff, roads, current, restarted})
       if (data.staff_id !== params.staff || data.date !== params.date) throw Object.assign(new Error(), {code: "version_conflict"});
       status.textContent = [scopeLabel(), data.work_start + "〜" + data.work_end, "1日" + data.target + "件が目安",
         "薬切れ見込みの" + params.lead_days + "日前を優先", "予備" + params.buffer + "分／件"].join(" ・ ");
-      present(data, params, active);
-    } catch (error) {if (active()) status.textContent = routeFailure(error, SUGGEST_ERRORS);}
+      if (!refreshPanel) refreshPanel = present(data);
+      refreshPanel(data, params);
+      ready = true;
+      inputs.inert = history.inert = false;
+    } catch (error) {
+      if (!active()) return;
+      if (routeRevoked(error)) reset();
+      status.textContent = routeFailure(error, SUGGEST_ERRORS) + (refreshPanel ? "「候補を更新」で読み直してください。" : "");
+    }
   }
-  function present(data, params, active) {
+  function present(data) {
+    // The save receipt belongs to the submitted day and pharmacist, even after a substitution.
+    const {staff_id: savedStaff, date: savedDay} = data;
+    const reload = () => changeScheduleDay(() => {
+      hc.dayStaff = {actor: hc.actor, key: savedStaff};
+      return savedDay;
+    });
+    const active = () => current() && refreshPanel === refresh && ready && !inputs.inert;
     const flexible = el("input", null, "", {type: "checkbox"});
     const from = pickList([["", "薬局"]]);
-    if (data.previous) from.append(el("option", "直前の訪問先 ・ " + patientRef(data.previous)[1], "", {value: String(data.previous.visit_id)}));
     const timing = routeTiming(data.lunch_fallback), mode = pickList([["roads", "地域の道路で計算"], ["estimate", "直線距離で概算"]]);
     mode.value = roads ? "roads" : "estimate";
     const travel = el("p", null, "hc-quiet");
@@ -497,33 +545,61 @@ function pharmacyRouteSuggestions(box, {date, staff, roads, current, restarted})
       "道路の種類から移動時間を見積もります。渋滞や一時的な通行止めは反映しません。";};
     updateTravel(); mode.onchange = updateTravel;
     make = el("button", "ルートを提案", "button button-primary", {type: "submit"});
-    let urgent = 0;
-    const invalidate = () => {make.disabled = false; clearResult();};
-    const list = routeCandidatesList(data, selectDay, substitute, invalidate);
-    const activities = routeActivityPicker(data, invalidate);
+    let urgent = 0, list, params;
+    const invalidate = () => {if (!saving) clearResult();};
+    const edited = () => {invalidate(); guard.compare();};
+    const activities = routeActivityPicker(data, edited);
     const picker = !substitute && routeUrgentPicker(patient => {
       list.prioritize(patient, urgent);
       flexible.checked = Boolean(patient);
       urgent = patient;
       make.textContent = patient ? "緊急訪問を含めて再計算" : "ルートを提案";
-      invalidate();
+      edited();
     });
-    const controls = el("form", null, "suggest-form", picker ? picker.box : null, activities.box, activities.rows, list.box, list.review,
-      el("div", null, "map-tools", mapField("出発地", from), mapField("移動時間", mode)),
+    const departure = el("div", null, "map-tools", mapField("出発地", from), mapField("移動時間", mode));
+    const controls = el("form", null, "suggest-form", picker ? picker.box : null, activities.box, activities.rows, departure,
       travel, timing.timing, el("label", null, "hc-field hc-check", flexible, el("span", "未連絡の予定は時刻を組み直す")),
       el("p", "連絡済み・実施済み・開始時刻を過ぎた予定、巡回、訪問診療同行の時刻は固定します。", "hc-quiet"),
       picker?.reminder, el("div", null, "map-buttons", make));
-    const batches = routeHistory(data, reload);
-    if (batches) history.append(batches);
-    if (data.commitments.length) {
-      const fixed = el("ul", null, "visit-review-list", data.commitments.map(row => {
-        const kind = hc.meta.meeting_kinds?.[row.kind] || hc.meta.event_kinds?.[row.kind] || "職員の予定";
-        const time = row.start && row.end ? row.start + "〜" + row.end : "終日を確保";
-        return el("li", [time, kind, row.place, meetingTravelText(row)].filter(Boolean).join("　"));
-      }));
-      inputs.append(el("h4", "先に確保する時間"), fixed);
+    const guard = guardForm(controls, "訪問ルートの案", dirty => {
+      // Added activities are displayed as rows, not form fields.
+      if (!dirty && activities.rows.childElementCount) trackEditor(controls, true, "訪問先の用件");
+    });
+    const commitments = el("div");
+    inputs.append(commitments, scheduleConference(data.date, data.staff_id, reload, {inRoute: true}), controls);
+    function refresh(next, criteria) {
+      params = criteria;
+      const previous = from.value;
+      from.replaceChildren(el("option", "薬局", "", {value: ""}));
+      if (next.previous) from.append(el("option", "直前の訪問先 ・ " + patientRef(next.previous)[1], "", {value: String(next.previous.visit_id)}));
+      from.value = previous && previous === String(next.previous?.visit_id) ? previous : "";
+      if (previous && !from.value) status.textContent += "。直前の訪問が変わったため、出発地を薬局に戻しました。";
+      timing.explain(next.lunch_fallback);
+      const choices = list?.choices();
+      if (list) {
+        list.box.remove(); list.review?.remove();
+      }
+      list = routeCandidatesList(next, selectDay, substitute, edited);
+      controls.insertBefore(list.box, departure);
+      if (list.review) controls.insertBefore(list.review, departure);
+      guard.captureAdded();
+      if (choices) {
+        list.restore(choices, urgent);
+        guard.compare();
+      }
+      history.replaceChildren();
+      const batches = routeHistory(next, reload);
+      if (batches) history.append(batches);
+      commitments.replaceChildren();
+      if (next.commitments.length) {
+        const fixed = el("ul", null, "visit-review-list", next.commitments.map(row => {
+          const kind = hc.meta.meeting_kinds?.[row.kind] || hc.meta.event_kinds?.[row.kind] || "職員の予定";
+          const time = row.start && row.end ? row.start + "〜" + row.end : "終日を確保";
+          return el("li", [time, kind, row.place, meetingTravelText(row)].filter(Boolean).join("　"));
+        }));
+        commitments.append(el("h4", "先に確保する時間"), fixed);
+      }
     }
-    inputs.append(scheduleConference(data.date, data.staff_id, reload, {inRoute: true}), controls);
     controls.oninput = controls.onchange = invalidate;
     controls.onsubmit = event => {event.preventDefault(); return calculate();};
     // Keep the candidate, urgent visit, activity and meeting inputs mounted while a point is checked.
@@ -537,7 +613,8 @@ function pharmacyRouteSuggestions(box, {date, staff, roads, current, restarted})
       again.focus();
     }
     const say = text => {progress.textContent = text;};
-    const screen = {output, editor, make, stale, retry, reset, say, restarted, clearResult, editBreak: timing.editBreak};
+    const screen = {output, editor, make, stale, retry, reset, say, restarted, clearResult, editBreak: timing.editBreak,
+      saving: setSaving, saved() {guard(); setSaving(false);}};
     function draft() {
       const request = {...params, flexible: flexible.checked, ...list.selection(),
         options: {mode: mode.value, ...timing.values()}, ...(picker ? picker.values() : {})};
@@ -589,14 +666,18 @@ function pharmacyRouteSuggestions(box, {date, staff, roads, current, restarted})
         rejected(error, request);
       }
     }
+    return refresh;
   }
   top.onsubmit = event => {event.preventDefault(); return refreshCriteria();};
-  top.oninput = () => {if (!editingControls(inputs).length) reset();};
+  top.oninput = () => {
+    pause();
+    if (!saving && ready && fields.every((field, i) => field.value === applied[i])) inputs.inert = history.inert = false;
+  };
   top.onchange = refreshCriteria;
   load();
   return {dispose: reset, conceal() {
     if (!drawing?.conceal()) clearResult(editor.children.length > 0);
     progress.textContent = "";
-    if (!inputs.children.length) {candidates.cancel(); status.textContent = "「候補を更新」を押して読み直してください。";}
+    if (!ready) {candidates.cancel(); status.textContent = "「候補を更新」を押して読み直してください。";}
   }};
 }

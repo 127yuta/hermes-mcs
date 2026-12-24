@@ -4226,7 +4226,9 @@
     "documentPaper",
     "documentPaperTitle",
     "documentPatientLines",
+    "documentRecipientKey",
     "documentRecipientText",
+    "documentRowTarget",
     "documentRows",
     "documentStage",
     "documentText",
@@ -4239,7 +4241,8 @@
      "fmt"
     ],
     "homecare.js": [
-     "hc"
+     "hc",
+     "longDay"
     ],
     "document_editor.js": [
      "documentKinds"
@@ -4266,6 +4269,7 @@
     "documentNotices",
     "documentOperations",
     "documentProblem",
+    "documentRecipientChange",
     "documentSaving",
     "documentSourceLink",
     "documentSourceRow"
@@ -4314,7 +4318,9 @@
      "documentBlank",
      "documentLabel",
      "documentPaper",
+     "documentRecipientKey",
      "documentRecipientText",
+     "documentRowTarget",
      "documentStage",
      "documentTitle",
      "documentValueText"
@@ -4424,7 +4430,6 @@
     "documentMakers",
     "documentOpener",
     "documentRowRecipient",
-    "documentRowTarget",
     "documentRowText",
     "documentsEnabled",
     "patientDocuments",
@@ -4450,7 +4455,6 @@
     "homecare.js": [
      "adder",
      "hc",
-     "longDay",
      "registerCard",
      "registerRecord"
     ],
@@ -4458,6 +4462,7 @@
      "focusRegisterSection"
     ],
     "document_paper.js": [
+     "documentRowTarget",
      "documentStage",
      "documentTitle"
     ],
@@ -5840,10 +5845,12 @@
      "sectionRuntime"
     ],
     "record_forms.js": [
-     "editingControls",
+     "guardForm",
+     "hasEditors",
      "leaveEditors",
      "staffLabel",
-     "staffOptionLabel"
+     "staffOptionLabel",
+     "trackEditor"
     ],
     "absences.js": [
      "BATCH_SKIPS",
@@ -6224,6 +6231,7 @@
      "carePaper",
      "documentPaper",
      "documentPaperTitle",
+     "documentRecipientKey",
      "documentRecipientText"
     ],
     "document_editor.js": [
