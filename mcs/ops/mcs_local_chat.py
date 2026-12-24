@@ -1040,6 +1040,9 @@ class ChatHandler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
+        # Only the care board page may ask for the microphone (to record a visit with consent); it says so itself.
+        if not any(name.lower() == "permissions-policy" for name, _ in headers):
+            self.send_header("Permissions-Policy", "microphone=()")
         # a served PDF stays inline but runs in an opaque origin: no script or form reaches this site
         enrollment = data is ENROLL_PAGE or any(data is page for page in DEVICE_PAGES.values())
         scripts = ENROLL_SCRIPT_HASH if enrollment else ""

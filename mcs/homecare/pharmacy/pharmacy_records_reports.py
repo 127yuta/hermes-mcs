@@ -7,6 +7,7 @@
 import json
 import time
 
+import homecare_audio_retention as audio_retention
 import homecare_records as records
 import homecare_settings
 import homecare_states
@@ -167,6 +168,8 @@ def confirm_tx(db, registry, record_id, *, expected_version, actor, expected_vis
         "AND json_type(after_json,'$.inference_request')='integer'", (record_id,))]
     audit(db, actor, "visit_record.confirm", record_id, {"status": "draft"},
           {"status": "confirmed", **({"inference_requests": references} if references else {})})
+    # 訪問の録音は、記録を確定したときから保存期間を数える（#1421）。
+    audio_retention.mark_confirmed_tx(db, row["visit_id"], now)
     return dict(_record(db, record_id))
 
 
