@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "職員の空き時間をまとめて検索",
+  "summary": "空き時間や訪問の変更先を探すとき、対象の職員の勤務時間、訪問、会議、休みを期間ごとにまとめて読み込みます。職員や日数が増えたときに台帳を繰り返し読み込む処理を減らしました。",
+  "upgrade": "設定の変更は不要です。",
+  "details": [
+    "担当者の資格や勤務曜日、前日から続く訪問、会議前後の移動時間を考慮する条件は変わりません。",
+    "空き時間の計算では、会議の内容や場所、職員の予定の件名やメモは読み込みません。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_schedule.py",
+    "mcs/homecare/core/homecare_availability.py",
+    "mcs/homecare/core/homecare_meetings.py"
+  ]
+}

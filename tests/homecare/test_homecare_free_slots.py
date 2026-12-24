@@ -4,8 +4,10 @@ import datetime
 import pytest
 
 import homecare_api
+import homecare_availability
 import homecare_catalog
 import homecare_links
+import homecare_meetings
 import homecare_records
 import homecare_schedule
 import homecare_store
@@ -143,6 +145,45 @@ def test_week_keeps_work_from_a_day_off_and_matches_separate_day_searches(world)
                      not_before=None if i else "17:00")["staff"].get(actor, []))
     assert week == daily
     assert not homecare_schedule.booked_minutes(db, actor, "2026-12-22", include_done=True, moving_visit=late["visit_id"])
+
+
+def test_week_reads_each_calendar_once_without_mixing_staff_or_meeting_details(world):
+    db, actor, pid = world
+    day, tomorrow = "2026-12-21", "2026-12-22"
+    other = homecare_records.create(db, "staff", {"name": "合成 薬剤師", "qualifications": ["pharmacy.pharmacist"]},
+                                    actor=actor, registry=REGISTRY)["staff_id"]
+    clerk = homecare_records.create(db, "staff", {"name": "合成 事務", "qualifications": ["core.clerk"]},
+                                    actor=actor, registry=REGISTRY)["staff_id"]
+    with homecare_store.transaction(db):
+        homecare_availability.set_tx(db, other, dict(homecare_availability.DEFAULTS, weekdays="0,1", start_time="10:00"),
+                                     expected_version=0, actor=actor)
+        homecare_meetings.create_tx(db, REGISTRY, pid, {
+            "kind": "core.discharge_conference", "meeting_date": day, "staff_ids": [actor, other],
+            "start_time": "14:00", "end_time": "15:00", "travel_before": 15, "travel_after": 20,
+            "note": "合成 会議の内容"}, actor=actor)
+    homecare_schedule.create(db, REGISTRY, {"staff_id": other, "kind": "core.meeting", "event_date": tomorrow,
+                                            "all_day": True, "title": "合成 研修"}, actor=actor)
+    for member, minutes in ((actor, 30), (other, 60)):
+        homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": member, "kind": "pharmacy.home_visit",
+                               "visit_date": day, "start_time": "11:00", "planned_minutes": minutes}, actor=actor)
+    before = db.total_changes
+    reads = []
+    db.set_trace_callback(lambda sql: reads.append(sql) if sql.lstrip().upper().startswith("SELECT") else None)
+    try:
+        result = homecare_schedule.free_slots(db, REGISTRY, day, 15, kind="pharmacy.home_visit", horizon_days=7,
+                                              staff_ids={actor, other, clerk}, include_empty=True)
+    finally:
+        db.set_trace_callback(None)
+    assert len(reads) <= 4
+    assert "合成" not in str(result) and "patient_id" not in str(result)
+    assert set(result["staff"]) == {actor, other}
+    assert [(r["start"], r["end"]) for r in result["staff"][actor] if r["date"] == day] == [
+        ("09:00", "11:00"), ("11:30", "13:45"), ("15:20", "18:00")]
+    assert [(r["date"], r["start"], r["end"]) for r in result["staff"][other]] == [
+        (day, "10:00", "11:00"), (day, "12:00", "13:45"), (day, "15:20", "18:00")]
+    assert homecare_schedule.free_slots(db, REGISTRY, "2026-12-27", 15, staff_ids=[other],
+                                        include_empty=True)["staff"] == {other: []}
+    assert db.total_changes == before
 
 
 def test_blocking_events_close_the_day(world):
