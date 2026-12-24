@@ -2899,6 +2899,7 @@
     "record_forms.js": [
      "directoryKey",
      "field",
+     "formProblems",
      "formValues",
      "guardForm",
      "preserveEditors",
@@ -2908,6 +2909,9 @@
     ],
     "coordination.js": [
      "organizationLabel"
+    ],
+    "schedule_slots.js": [
+     "slotMinute"
     ],
     "resident_session.js": [
      "closingSession"

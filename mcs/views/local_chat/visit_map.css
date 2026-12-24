@@ -248,7 +248,11 @@
 .suggest-urgent .map-tools, .suggest-confirm, .suggest-candidates h4 { padding-block: 8px; }
 .suggest-activity .map-tools, .day-conference .map-tools, .day-conference .hc-checks { margin-block: 8px; }
 .day-conference .hc-field { min-width: 0; }
-.day-conference select, .day-conference input:not([type=checkbox]) { min-height: 40px; max-width: 100%; }
+.day-conference .conference-patient > label { flex-basis: 16rem; }
+.day-conference .map-tools > label:has(input:is([type=time], [type=number])) { flex-basis: 8rem; }
+.day-conference select, .day-conference input:not([type=checkbox]) { min-height: 44px; max-width: 100%; }
+.day-conference .form-problems { scroll-margin-block-start: max(92px, 6rem); }
+.day-conference .form-problems .text-button { min-height: 44px; }
 .suggest-activity .map-buttons { margin-top: 8px; }
 .suggest-activities:empty { display: none; }
 .suggest-selection, .suggest-new {

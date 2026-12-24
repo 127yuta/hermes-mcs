@@ -2800,6 +2800,61 @@ async function checkSuggestionKeepsInputsWhileAway() {
   });
 }
 
+async function checkConferenceFields() {
+  const home = vm.runInContext("hc", sandbox), before = {...home}, focused = document.activeElement;
+  const saved = {readPatientRows: sandbox.readPatientRows, recordActions: sandbox.recordActions};
+  try {
+    Object.assign(home, {actor: 1, scope: "all", staff: [1, 2].map(staff_id => ({staff_id, name: "合成" + staff_id, active: true})),
+      meta: {meeting_kinds: {"core.care_team_meeting": "サービス担当者会議"}}});
+    sandbox.readPatientRows = async () => [{patient_id: 5, name: "合成 花子", status: "active"}];
+    const submitted = [];
+    sandbox.recordActions = (...args) => ({...saved.recordActions(...args), submit: draft => submitted.push(draft)});
+    const form = sandbox.scheduleConference("2026-12-28", 1, () => {});
+    form.open = true;
+    await form.ontoggle();
+    form.fillSlot([1, 2], "09:00", "09:30");
+    const confirm = button(form, "会議の予定を確認");
+    const patient = form.querySelectorAll("select")[1], inputs = form.querySelectorAll("input");
+    const [start, end] = inputs.filter(input => input.type === "time");
+    const attendees = inputs.filter(input => input.name === "attendee");
+    const beforeTrip = form.querySelector('[name="travel_before"]'), afterTrip = form.querySelector('[name="travel_after"]');
+    for (const field of [beforeTrip, afterTrip]) field.reportValidity = () => true;
+    const issues = () => form.querySelector(".form-problems");
+    const edit = (field, value) => {
+      if (typeof value === "boolean") field.checked = value;
+      else field.value = value;
+      field.dispatchEvent(new StubEvent("input", {bubbles: true}));
+    };
+    confirm.onclick();
+    assert.equal(patient.getAttribute("aria-invalid"), "true");
+    assert.equal(issues().querySelectorAll("button").length, 1);
+    issues().querySelector("button").onclick();
+    assert.equal(document.activeElement, patient);
+    edit(patient, "5");
+    assert.ok(issues().hidden);
+    edit(end, "08:45");
+    for (const box of attendees) edit(box, false);
+    confirm.onclick();
+    assert.equal(issues().querySelectorAll("button").length, 2);
+    assert.equal(end.getAttribute("aria-invalid"), "true");
+    edit(attendees[1], true);
+    edit(start, "08:15");
+    assert.ok(issues().hidden);
+    edit(beforeTrip, "496");
+    edit(afterTrip, "916");
+    confirm.onclick();
+    assert.equal(submitted.length, 0);
+    for (const field of [beforeTrip, afterTrip]) assert.equal(field.getAttribute("aria-invalid"), "true");
+    edit(beforeTrip, "495");
+    edit(afterTrip, "915");
+    confirm.onclick();
+    assert.equal(submitted.length, 1);
+    const {patient: id, values} = submitted[0].body;
+    assert.deepEqual([id, values.start_time, values.end_time, ...values.staff_ids], [5, "08:15", "08:45", 2]);
+    assert.equal(submitted[0].review.accept, "会議を登録");
+  } finally {Object.assign(home, before); Object.assign(sandbox, saved); document.activeElement = focused;}
+}
+
 async function checkPatientPickerFailure() {
   const home = vm.runInContext("hc", sandbox), before = {...home}, saved = sandbox.readPatientRows, focused = document.activeElement;
   let fail = true;
@@ -2949,6 +3004,7 @@ module.exports = [
   whenPharmacy(collected("checkClaimHint", checkClaimHint)),
   direct(checkDayScheduleAndOutput),
   direct(checkDayAvailability),
+  direct(checkConferenceFields),
   direct(checkHistoryPages),
   direct(checkPatientVisitReview),
   direct(checkPatientLabels),
