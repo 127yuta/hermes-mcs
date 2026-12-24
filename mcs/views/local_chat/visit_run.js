@@ -16,13 +16,20 @@ function visitRunButton(visit, reload, patient = null) {
     const current = () => root.isConnected && hc.view === view && actor === hc.actor;
     const close = () => leaveEditors(root, () => {
       root.remove(); start.hidden = false; start.focus();
+      if (row.version !== visit.version) return reload();
     }, {current: () => root.isConnected}).catch(fail);
     root.closeRun = close;
     const row = {...visit, patient_name: visit.patient_name || person.name};
+    const place = row.manual_destination ? "訪問先は個別に確認" :
+      row.current_residency?.label || [row.address || person.address, row.residence || person.residence].filter(Boolean).join(" ");
+    const details = el("details", null, "hc-details", el("summary", "訪問先・連絡先・注意事項"));
+    for (const text of [place, person.phone || row.phone, row.caution_note || person.caution_note])
+      if (text) details.append(el("p", text));
     const head = el("header", null, "visit-run-head",
       el("strong", [row.patient_name, person.birth_date || row.birth_date, `患者ID ${row.patient_id}`].filter(Boolean).join(" ・ ")),
       el("div", `${visitWhen(row)} ・ ${kindLabel(row.kind)} ・ 予定`),
       el("button", "閉じる", "text-button", {type: "button", onclick: close}));
+    if (details.children.length > 1) head.append(details);
     const body = el("div", null, "visit-run-body");
     const foot = el("div", null, "visit-run-foot");
     root.append(head, body, foot);
@@ -42,8 +49,6 @@ function visitRunButton(visit, reload, patient = null) {
       if (!section.dataset.ready) {
         section.dataset.ready = "true";
         if (!index) {
-          const place = row.manual_destination ? "訪問先は個別に確認" :
-            row.current_residency?.label || [row.address || person.address, row.residence || person.residence].filter(Boolean).join(" ");
           for (const text of [place, person.phone || row.phone, row.caution_note || person.caution_note, row.note])
             if (text) section.append(el("p", text));
           const allergy = allergyNotice(row.allergies || person.allergies, "visit-caution", "visit-line");
@@ -55,7 +60,18 @@ function visitRunButton(visit, reload, patient = null) {
           if (part) section.append(part);
         }
         if (index === 2) {
-          const tasks = visitWork()?.control(row, () => leaveEditors(root, reload));
+          const tasks = visitWork()?.control(row, () => leaveEditors(root, reload), saved => {
+            if (!current() || saved.visit_id !== row.visit_id || !(saved.version > row.version)) return;
+            // A verified task-only write advances the visit version without changing its clinical fields.
+            row.version = saved.version;
+            row.visit_tasks = saved.visit_tasks;
+            const onsite = stages[1];
+            if (!hasEditors(onsite.section)) {
+              onsite.section.replaceChildren(onsite.heading);
+              delete onsite.section.dataset.ready;
+              if (!onsite.section.hidden) show(1);
+            }
+          });
           if (tasks) section.append(tasks);
           section.append(visitRunCompletion(row, root, reload));
         }
@@ -87,7 +103,8 @@ function visitRunCompletion(row, root, reload) {
   const actions = recordActions(title, () => leaveEditors(root, reload));
   const issues = formProblems(form);
   const input = key => form.querySelector(`[name="${key}"]`);
-  const staff = field(["staff_id", "実施した職員（必須）", "staff"], row.staff_id, "run");
+  const staffSpec = ["staff_id", "実施した職員（必須）", "staff"];
+  const staff = field(staffSpec, row.staff_id, "run");
   const times = visitActualGroup(VISIT_ACTUAL_SPEC.map(item => field(item, null, "run")));
   const submit = el("button", title, "button button-primary", {type: "submit"});
   actions.controls.append(staff, times, submit);
@@ -115,15 +132,22 @@ function visitRunCompletion(row, root, reload) {
     }
     const values = {status: "done", staff_id: staffId, ...actual};
     const changedRound = row.round_id && staffId !== row.staff_id;
-    return actions.submit({op: "visit.update", body: {id: row.visit_id, expected_version: row.version, values},
-      review: {title: "訪問を実施として記録しますか？", accept: title,
-        fields: [["患者", `${row.patient_name || ""}（患者ID ${row.patient_id}）`], ["訪問", visitWhen(row)],
-          ["種類", kindLabel(row.kind)], ["実施した職員", staffLabel(staffId)], ["実際の時刻", visitActualText(actual) || "未入力"]],
-        description: changedRound ? "担当が変わるため、施設の巡回から外れます。" : "訪問記録の下書きは確定しません。"},
-      failure: error => `保存できていません。${error.message}`,
-      verify: ({record}) => record?.visit_id === row.visit_id && record.patient_id === row.patient_id &&
-        record.version > row.version && Object.keys(values).every(key => record[key] === values[key]),
-      clearDraft: reset.captureSubmitted(), saved: "訪問を実施として記録しました。"});
+    const version = row.version;
+    return actions.submit(async () => {
+      const notice = await visitWork()?.review(row.patient_id, {...row, ...values}, row.visit_tasks);
+      return {op: "visit.update", body: {id: row.visit_id, expected_version: version, values},
+        review: {title: "訪問を実施として記録しますか？", accept: title, controls: notice ? [notice] : [],
+          fields: [["患者", `${row.patient_name || ""}（患者ID ${row.patient_id}）`], ["訪問", visitWhen(row)],
+            ["種類", kindLabel(row.kind)], ["実施した職員", staffLabel(staffId)], ["実際の時刻", visitActualText(actual) || "未入力"]],
+          description: changedRound ? "担当が変わるため、施設の巡回から外れます。" : "訪問記録の下書きは確定しません。"},
+        failure: error => {
+          if (error.code === "invalid_fields") issues.show(recordProblems(form, [staffSpec, ...VISIT_ACTUAL_SPEC], error));
+          return `保存できていません。${error.message}`;
+        },
+        verify: ({record}) => record?.visit_id === row.visit_id && record.patient_id === row.patient_id &&
+          record.version > version && Object.keys(values).every(key => record[key] === values[key]),
+        clearDraft: reset.captureSubmitted(), saved: "訪問を実施として記録しました。"};
+    });
   };
   return area;
 }

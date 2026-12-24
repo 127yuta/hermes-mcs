@@ -6,12 +6,18 @@ const {collected, whenPharmacy} = require("../registry");
 async function checkVisitRun() {
   const run = code => vm.runInContext(code, sandbox), hc = run("hc");
   const saved = {meta: hc.meta, staff: hc.staff, actor: hc.actor, readOnly: hc.readOnly};
+  const savedActions = {visitWork: sandbox.visitWork, reviewAction: sandbox.reviewAction, hcPost: sandbox.hcPost};
   const box = document.createElement("div");
   document.body.append(box);
   try {
     Object.assign(hc, {readOnly: false, actor: 1, staff: [{staff_id: 1, active: true, qualifications: []}],
       meta: {modules: [], visit_kinds: {care: "訪問"}, done_requires: {care: ["qualified"]}}});
-    const visit = {visit_id: 5, patient_id: 7, status: "planned", kind: "care", visit_date: "2026-12-23"};
+    const visit = {visit_id: 5, patient_id: 7, version: 3, status: "planned", kind: "care", visit_date: "2026-12-23"};
+    let updated, sent;
+    sandbox.visitWork = () => ({
+      control: (row, reload, afterSave) => {updated = afterSave; return null;},
+      review: async () => null,
+    });
     const start = run("visitRunButton")(visit, () => {}, {name: "合成 花子"});
     box.append(start);
     await start.onclick();
@@ -20,12 +26,24 @@ async function checkVisitRun() {
     assert.match(document.activeElement.textContent, /現地/);
     button(box, "後工程へ").onclick();
     assert.equal(box.querySelector("form").hidden, true);
+    hc.staff[0].qualifications.push("qualified");
+    const form = box.querySelector("form");
+    form.refreshActor();
+    form.querySelector('[name="staff_id"]').value = "1";
+    form.querySelector('[name="actual_start_time"]').value = "09:30";
+    updated({visit_id: 5, version: 4, visit_tasks: {}});
+    sandbox.reviewAction = async () => true;
+    sandbox.hcPost = async (op, body) => {sent = body; throw new Error("合成の失敗");};
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(sent.expected_version, 4);
+    assert.equal(sent.values.actual_start_time, "09:30");
+    assert.equal(form.querySelector('[name="actual_start_time"]').value, "09:30");
     button(box, "戻る").onclick();
     assert.match(document.activeElement.textContent, /現地/);
     await button(box, "閉じる").onclick();
     assert.equal(document.activeElement, start);
     assert.equal(run("visitRunButton")({...visit, status: "done"}), null);
-  } finally {box.remove(); Object.assign(hc, saved);}
+  } finally {box.remove(); Object.assign(hc, saved); Object.assign(sandbox, savedActions);}
 }
 
 function checkVisitChoices() {

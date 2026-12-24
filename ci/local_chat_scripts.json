@@ -1604,6 +1604,7 @@
      "guardForm",
      "hasEditors",
      "leaveEditors",
+     "recordProblems",
      "restrictToActor",
      "staffLabel",
      "VISIT_ACTUAL_SPEC",

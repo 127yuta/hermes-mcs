@@ -3861,3 +3861,4 @@ button.is-loading > .icon { display: none; }
 .visit-choices { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 8px; }
 .visit-choices .button { white-space: normal; text-align: start; max-width: 100%; }
 .visit-choice-field:has([aria-pressed="true"]) .button[aria-pressed="true"]::before { content: "✓ "; }
+.visit-run-head details { grid-column: 1 / -1; max-height: 24dvh; overflow: auto; }

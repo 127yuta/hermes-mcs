@@ -3,6 +3,6 @@
   "title": "訪問の準備から実施の記録までを同じ画面で進める",
   "summary": "訪問予定と患者の訪問履歴から「訪問を始める」を開き、訪問前の情報、現地の下書き、用件と実施の記録を順に扱えます。実施に必要な資格と職員の条件は変わりません。実際の時刻は任意で、下書きは別に確定します。",
   "upgrade": "追加の設定は不要です。更新後にケアボードを開き直してください。",
-  "details": ["入力中の内容は端末に保存しません。実施として記録する前に職員と実際の時刻を確認できます。"],
-  "refs": ["mcs/views/local_chat/visit_run.js", "mcs/views/local_chat/pharmacy_records.js", "docs/guides/LOCAL_CHAT.md"]
+  "details": ["入力中の内容は端末に保存しません。用件・集金を更新した後も入力中の時刻は残ります。実施として記録する前に職員と実際の時刻を確認できます。"],
+  "refs": ["mcs/views/local_chat/visit_run.js", "mcs/views/local_chat/pharmacy_visit_tasks.js", "mcs/views/local_chat/pharmacy_records.js", "docs/guides/LOCAL_CHAT.md"]
 }
