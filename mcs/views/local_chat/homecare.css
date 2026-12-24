@@ -4158,3 +4158,12 @@ button.is-loading > .icon { display: none; }
 .report-select label { flex: 1 1 18rem; min-width: 0; }
 .report-select small { display: block; }
 .report-outputs :is(button, .hc-check, input[type="date"]) { min-height: 44px; }
+
+.visit-run-options { display: grid; gap: 8px; min-width: 0; }
+.visit-run-options button { white-space: normal; }
+@media (min-width: 1200px) {
+  .visit-run { display: grid; max-width: 70rem; grid-template-columns: minmax(14rem, 1fr) minmax(0, 2fr);
+    grid-template-rows: minmax(0, 1fr) auto; }
+  .visit-run-head { grid-row: 1 / 3; align-content: start; overflow: auto; border-right: 1px solid var(--line); }
+  .visit-run-body, .visit-run-foot { grid-column: 2; }
+}

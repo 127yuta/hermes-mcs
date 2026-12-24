@@ -17,7 +17,7 @@ async function reportOutputs() {
     missing_visit_count: rows.length});
   let rows = [row(1), row(2), row(3, 3)], prints = 0, fail = "version_conflict", sent, finishCheck;
   const digest = id => String(id).padStart(64, '0');
-  const reads = [], writes = [];
+  const reads = [], writes = [], previews = [];
   let hold = false, issues = [], unavailable = [];
   try {
     Object.assign(hc, {actor: 1, enabled: true, readOnly: false, officeWide: true, scope: "all", printSheet: null});
@@ -41,7 +41,11 @@ async function reportOutputs() {
       assert.ok(!verify({records: records.map(r => ({...r, recipient: {organization_id: 1, contact_id: 3}}))}));
       return {records};
     };
-    sandbox.showPrintPreview = (title, trigger, ...papers) => {prints++; assert.equal(papers.length, sent.length);};
+    // Inspect the rendered papers outside the UI's catch for a failed print.
+    sandbox.showPrintPreview = (title, trigger, ...papers) => {
+      previews.push({title, trigger: trigger.textContent, papers: papers.map(content)});
+      prints++;
+    };
     const panel = sandbox.pharmacyReportOutputs("2026-12");
     host.append(panel);
     await settle();
@@ -101,6 +105,11 @@ async function reportOutputs() {
     await send(2).onclick();
     assert.deepEqual(sent, [1, 2]);
     assert.equal(prints, 3);
+    assert.deepEqual(previews.map(item => item.papers.length), [1, 1, 2]);
+    assert.equal(previews[2].trigger, "一覧を読み直す");
+    assert.match(previews[2].title, /合成 宛先/);
+    assert.match(previews[2].papers[0], /文書 1/);
+    assert.match(previews[2].papers[1], /文書 2/);
     assert.equal(writes.length, 5);
     issues = []; unavailable = []; hold = true;
     await daily.onclick();
@@ -112,7 +121,7 @@ async function reportOutputs() {
     assert.equal(send(2), null);
     checked.checked = true; checked.onchange();
     const priorDay = inspect(), n = reads.length;
-    const day = panel.querySelector("input");
+    const day = panel.querySelector(".output-filters").querySelector("input");
     day.value = day.value === "2026-12-01" ? "2026-12-02" : "2026-12-01";
     await day.onchange();
     finishCheck(); await priorDay;
