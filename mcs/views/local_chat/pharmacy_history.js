@@ -1,8 +1,6 @@
 "use strict";
 // Only the server may format a copy, and only after its output event has been stored.
-// New prescriptions are registered from a wide screen (design v4 decision 19): a full prescription is multi-line
-// entry where a mistake reaches the patient. Narrow screens keep reading and correction. Every create path carries
-// the `rx-create-entry` CSS gate, which reacts to rotation live in both directions.
+// Manual entry and copying use the wide-screen gate. The QR review also runs on the phone that took the photo.
 const RX_MOBILE_NOTE = "新しい処方の登録は、画面の広い端末で行えます。処方の参照と編集はこの画面で行えます。";
 function rxAsNeeded(line) {
   return line.direction ? line.direction.form === "2" : line.line_kind === "prn" || Boolean(line.times);
@@ -156,6 +154,7 @@ function rxTable(lines, prep = {}, copyFormat = "") {
 function rxEntryInfo(rx) {
   const details = [rx.prescription_kind ? RX_KINDS[rx.prescription_kind] : "定期・臨時　未入力",
     rx.entry_method ? RX_METHODS[rx.entry_method] : "登録方法　未入力"];
+  if (rx.dispensed_on) details.push("調剤日　" + dayLabel(rx.dispensed_on));
   if (rx.received_at) details.push("受付　" + rx.received_at.replace("T", " ") + "（日本時間）");
   if (rx.prescription_kind === "temporary") details.push("次回の見込み日には含めません");
   return el("p", details.join(" ／ "), "rx-entry-info hc-quiet");
@@ -299,21 +298,10 @@ function rxCopyButtons(rx, reload) {
   const actions = recordActions("処方を写す", reload);
   const area = el("div", null, "rx-output");
   const clear = () => area.replaceChildren();
-  const delivered = async ({record}) => {
-    const value = record.text;
-    try {
-      await navigator.clipboard.writeText(value);
-      actions.message.textContent = "患者名を含む内容を写しました。貼り付け先を確認してください。";
-    } catch {
-      if (!area.isConnected || !area.getClientRects().length) return;
-      const field = el("textarea", null, "rx-selectable", {readOnly: true, rows: 6, value});
-      const close = el("button", "写す内容を閉じる", "text-button", {type: "button"});
-      close.onclick = () => {clear(); full.focus();};
-      area.replaceChildren(reviewField("写す内容（患者名を含む）", field), close);
-      actions.message.textContent = "クリップボードに入れられませんでした。枠の文字を選択してコピーしてください。出力は記録済みです。";
-      field.focus(); field.select();
-    }
-  };
+  const delivered = ({record}) => copyOrSelect(record.text, {area, message: actions.message, label: "写す内容（患者名を含む）",
+    done: "患者名を含む内容を写しました。貼り付け先を確認してください。",
+    fallback: "クリップボードに入れられませんでした。枠の文字を選択してコピーしてください。出力は記録済みです。",
+    onClose: () => full.focus()});
   const choose = (format, index = null) => {
     clear();
     return actions.submit(async () => {
@@ -383,7 +371,7 @@ function rxDraftFrom(rx, reload) {
         lines: rx.lines.map(line => ({...line, started_on: null, ended_on: null}))};
       const form = rxForm(id, draft, async saved => {
         showNotice(`${patientRef(patient)[1]}に処方を登録しました。`, "done");
-        await reload(saved);
+        await reload(saved, {registered: true});
       }, {copiedFrom: {id: rx.prescription_id, version: rx.version, issued_on: rx.issued_on, patient}});
       box.replaceChildren(form);
       for (const row of form.grid.rows()) if (row.more.comment.value.trim()) {row.copiedComment = true; row.refreshMarks();}
@@ -670,13 +658,13 @@ function rxHistory(patientId, current, refreshBrief, readPart = api) {
           onclick: () => setScreen("pharmacy.dispensing", {patient: patientId, prescription})}));
         registered = null;
       }
-      const afterEntry = saved => {
-        if (saved?.patient_id === patientId && saved.copied_from) registered = saved.prescription_id;
+      const afterEntry = (saved, options) => {
+        if (options?.registered && saved?.patient_id === patientId) registered = saved.prescription_id;
         // The views beside the list hear of the save at once, even while another editor holds the list back.
         refreshBrief?.();
         return reload();
       };
-      list.append(el("p", RX_MOBILE_NOTE, "rx-mobile-note hc-quiet"));
+      list.append(el("p", section.scanEnabled ? "手入力と前回Doは、画面の広い端末で行えます。" : RX_MOBILE_NOTE, "rx-mobile-note hc-quiet"));
       if (!data.items.length) list.append(el("p", "処方の記録はまだありません。", "hc-quiet"));
       const more = historyPages(list, data, rx => rxEntry(rx, afterEntry), fetchPage, "以前の処方を表示",
         current, reload, "prescription_id");
@@ -690,7 +678,12 @@ function rxHistory(patientId, current, refreshBrief, readPart = api) {
     if (saved?.patient_id === patientId) registered = saved.prescription_id;
     refreshBrief?.();
     if (remaining?.length && redraw) await redraw(); else await added();
-  }, {doFrom: source})});
+  }, {doFrom: source, fromList: Boolean(source)})});
+  rxScanEntry(section, patientId, current, (area, drafts, close, active) =>
+    rxReadQueue(area, drafts, close, active, patientId, saved => {
+      registered = saved.prescription_id;
+      return redraw?.();
+    }));
   section.openPrevious = previous => {
     const area = section.querySelector(".hc-adder");
     if (!current() || !area || area.firstChild) return;

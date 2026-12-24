@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "会話の下書きで関連する発言と録音時刻を表示",
+  "summary": "診断や勧めなどを含む発言は要約に入れず、関連する発言から確認できます。同じ訪問の文字が画面にあるときはその一覧で開きます。",
+  "upgrade": "追加操作は不要です。会話の下書きは既定で無効です。評価と承認の条件は変わりません。",
+  "details": ["録音の開始時刻と発言までの経過時間を表示します。"],
+  "refs": ["mcs/views/local_chat/pharmacy_conversation.js", "mcs/homecare/pharmacy/pharmacy_conversation.py"]
+}

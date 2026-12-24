@@ -126,3 +126,42 @@ def test_instruction_correction_requires_reason_and_version(world):
         change(db, actor, row, "instruction", residual_instruction="inform", reason="合成理由")
     event = db.execute("SELECT before_json FROM audit_events WHERE kind='pharmacy.receipt.instruction'").fetchone()
     assert json.loads(event[0])["residual_instruction"] == "none"
+
+
+@pytest.mark.parametrize("op", ["unlink", "cancel"])
+def test_manual_reception_matching_receipt_is_not_a_copy(world, op):
+    db, actor, pid, _ = world
+    at = "2026-12-10T10:15"
+    saved = rx.create(db, {"patient_id": pid, "issued_on": "2026-12-10", "received_at": at,
+                           "lines": [line("合成薬A", days=7)]}, actor=actor)
+    rid = saved["prescription_id"]
+    linked = change(db, actor, record(db, actor, pid, at=at), "link", prescription=rid)
+    change(db, actor, record(db, actor, pid), "link", prescription=rid)
+    change(db, actor, linked, op, reason="合成の訂正")
+    assert rx.prescription(db, rid) == saved
+
+
+def test_only_source_reselects_and_transfers_even_at_equal_time(world):
+    db, actor, pid, _ = world
+    rid = prescription(db, actor, pid)
+    rows = [change(db, actor, record(db, actor, pid, at="2026-12-10T" + t), "link", prescription=rid)
+            for t in ("10:15", "10:15", "10:15", "11:00")]
+    change(db, actor, rows[1], "cancel", reason="合成の取消")
+    assert rx.prescription(db, rid)["version"] == 2
+    change(db, actor, rows[0], "unlink", reason="合成の訂正")
+    assert rx.prescription(db, rid)["received_at"] == rows[2]["received_at"]
+    change(db, actor, rows[2], "cancel", reason="合成の取消")
+    assert rx.prescription(db, rid)["received_at"] == rows[3]["received_at"]
+    change(db, actor, rows[3], "unlink", reason="合成の訂正")
+    assert rx.prescription(db, rid)["received_at"] is None
+
+
+def test_unlink_never_updates_voided_prescription(world):
+    db, actor, pid, _ = world
+    rid = prescription(db, actor, pid)
+    linked = change(db, actor, record(db, actor, pid, residual_instruction="reduce_inform"), "link", prescription=rid)
+    assert linked["residual_instruction"] == "reduce_inform"
+    rx.void(db, rid, "duplicate", "", expected_version=2, actor=actor)
+    voided = rx.prescription(db, rid)
+    change(db, actor, linked, "unlink", reason="合成の解除")
+    assert rx.prescription(db, rid) == voided

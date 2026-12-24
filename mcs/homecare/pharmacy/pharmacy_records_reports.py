@@ -7,6 +7,7 @@
 import json
 import time
 
+import homecare_audio_retention as audio_retention
 import homecare_records as records
 import homecare_settings
 import homecare_states
@@ -17,11 +18,16 @@ from homecare_store import Conflict, audit
 from mcs_util import positive
 from pharmacy_staff import require_pharmacist
 
-# Each field's limit, matching the CHECKs of migration 0012; the order is the record's field order.
+# Text fields are also the candidates for memo placement and free-text search.
+CONTACT_FIELDS = ("contact_physician", "contact_team")
+RECORD_CHOICES = {
+    "adverse_event": {"": "未記入", "yes": "あり", "no": "なし", "unknown": "確かめられなかった"},
+    "leftover_adjustment": {"": "未記入", "needed": "要る", "not_needed": "要らない"},
+}
 TEXT_LIMITS = {"adherence": 1000, "storage": 500, "leftover": 500, "concurrent": 500, "condition_change": 1000,
                "interactions": 500, "support": 500, "guidance": 1000, "consultation": 500, "points": 1000,
-               "patient_specific": 1000}
-RECORD_FIELDS = tuple(TEXT_LIMITS)
+               "patient_specific": 1000, **dict.fromkeys(CONTACT_FIELDS, 1000)}
+RECORD_FIELDS = (*TEXT_LIMITS, *RECORD_CHOICES)
 # The fields an old-form report (pharmacy_reports) copies, shows and compares. Written out rather than taken from the
 # record's fields: a column added to the record must not change the text, digest or source_changed of saved reports.
 REPORT_FIELDS = ("adherence", "storage", "leftover", "concurrent", "condition_change", "interactions", "support",
@@ -34,13 +40,23 @@ METHODS = {"hand": "手渡し", "fax": "FAX", "mail": "郵送", "electronic": "�
 TRANSITIONS = {"draft": frozenset({"confirmed"}), "confirmed": frozenset()}
 
 
-def _clean_texts(values):
+def _clean_record(values, previous=None):
     if not isinstance(values, dict):
         raise records.InvalidFields(["values"])
+    # Editors predating the new fields send a complete old-form record. Only explicit blanks clear these fields.
+    if previous is not None:
+        values = {key: previous[key] for key in (*CONTACT_FIELDS, *RECORD_CHOICES)} | values
     bad = []
     row = {}
+    for field, options in RECORD_CHOICES.items():
+        value = values.get(field, "")
+        if not isinstance(value, str) or value not in options:
+            bad.append(field)
+        row[field] = value
     for field, limit in TEXT_LIMITS.items():
-        value = values.get(field) or ""
+        value = values.get(field, "")
+        if field not in CONTACT_FIELDS:
+            value = value or ""
         if not isinstance(value, str) or len(value) > limit:
             bad.append(field)
         row[field] = value if isinstance(value, str) else ""
@@ -82,8 +98,8 @@ def _record_for_write(db, record_id, expected_version, expected_visit_version):
     return row
 
 
-def _write_texts(db, record_id, cleaned, values):
-    """Replace the record's text fields and its leftover-none mark, bumping the version."""
+def _write_record(db, record_id, cleaned, values):
+    """Replace the record's fields and its leftover-none mark, bumping the version."""
     assignments = ",".join(f"{field}=?" for field in RECORD_FIELDS)
     db.execute(f"UPDATE pharmacy_visit_records SET {assignments},leftover_none=?,version=version+1,updated_at=? "
                "WHERE record_id=?",
@@ -91,19 +107,56 @@ def _write_texts(db, record_id, cleaned, values):
                 time.time(), record_id))
 
 
-def _memo_reference(db, actor, visit_id, request):
+def _draft_reference(db, actor, visit_id, request):
+    """旧画面の番号1つと、用途ごとに1件の採否を受ける。候補の本文は保存しない。"""
     if request is None:
         return {}
-    from pharmacy_memo_draft import CODE
-    if not positive(request) or not db.execute(
-            "SELECT 1 FROM audit_events a JOIN visit_memos m ON m.memo_id=a.entity_id "
-            "JOIN audit_events r ON r.kind='inference.result' AND r.entity_id=m.memo_id "
-            "AND r.actor_staff_id=a.actor_staff_id AND json_extract(r.after_json,'$.request')=a.event_id "
-            "WHERE a.event_id=? AND a.actor_staff_id=? AND m.visit_id=? AND a.kind='inference.request' "
-            "AND json_extract(a.after_json,'$.purpose')=? AND json_extract(r.after_json,'$.state')='done'",
-            (request, actor, visit_id, CODE)).fetchone():
+    import pharmacy_conversation as conversation
+    import pharmacy_memo_draft as memo
+
+    legacy = positive(request)
+    entries = [{"request": request, "fields": {}}] if legacy else request
+    if type(entries) is not list or not 1 <= len(entries) <= 2:
         raise records.InvalidFields(["inference_request"])
-    return {"inference_request": request}
+    decisions = {}
+    used = []
+    for entry in entries:
+        if (type(entry) is not dict or entry.keys() != {"request", "fields"} or not positive(entry["request"])
+                or type(entry["fields"]) is not dict or not (legacy or entry["fields"])
+                or any(k not in memo.FIELDS or v not in ("accepted", "edited", "rejected")
+                       for k, v in entry["fields"].items())):
+            raise records.InvalidFields(["inference_request"])
+        key = entry["request"]
+        row = db.execute(
+            "SELECT json_extract(a.after_json,'$.purpose') AS purpose,a.entity_id FROM audit_events a "
+            "JOIN audit_events r ON r.kind='inference.result' AND r.entity_id=a.entity_id "
+            "AND r.actor_staff_id=a.actor_staff_id AND json_extract(r.after_json,'$.request')=a.event_id "
+            "WHERE a.event_id=? AND a.actor_staff_id=? AND a.kind='inference.request' "
+            "AND json_extract(r.after_json,'$.state')='done'", (key, actor)).fetchone()
+        if not row or row["purpose"] in decisions:
+            raise records.InvalidFields(["inference_request"])
+        purpose = row["purpose"]
+        if purpose == memo.CODE:
+            if not db.execute("SELECT 1 FROM visit_memos WHERE memo_id=? AND visit_id=?",
+                              (row["entity_id"], visit_id)).fetchone():
+                raise records.InvalidFields(["inference_request"])
+        elif purpose != conversation.CODE or row["entity_id"] != visit_id or legacy:
+            raise records.InvalidFields(["inference_request"])
+        if legacy or any(v != "rejected" for v in entry["fields"].values()):
+            used.append(key)
+        # 同じ依頼を保存し直しても、最初の採否だけを集計に残す。
+        seen = db.execute(
+            "SELECT 1 FROM audit_events a,json_each(a.after_json,'$.inference_decisions') d "
+            "WHERE a.kind IN ('visit_record.create','visit_record.update') "
+            "AND json_extract(d.value,'$.request')=? LIMIT 1", (key,)).fetchone()
+        decisions[purpose] = None if seen or legacy else entry
+    result = {"inference_request": used[0]} if used else {}
+    if len(used) > 1:
+        result["inference_requests"] = used
+    recorded = {k: v for k, v in decisions.items() if v}
+    if recorded:
+        result["inference_decisions"] = recorded
+    return result
 
 
 def create_tx(db, values, *, actor, expected_visit_version=None, inference_request=None):
@@ -111,7 +164,7 @@ def create_tx(db, values, *, actor, expected_visit_version=None, inference_reque
     if not db.in_transaction:
         raise RuntimeError("visit record write outside transaction")
     records.require_actor(db, actor)
-    row = _clean_texts(values)
+    row = _clean_record(values)
     visit_id, patient_id = values.get("visit_id"), values.get("patient_id")
     # The record belongs to a pharmacy visit of that very patient.
     if not positive(visit_id) or not positive(patient_id) or db.execute(
@@ -119,7 +172,7 @@ def create_tx(db, values, *, actor, expected_visit_version=None, inference_reque
             (visit_id, patient_id)).fetchone() is None:
         raise records.InvalidFields(["visit_id"])
     _visit_version(db, visit_id, expected_visit_version)
-    reference = _memo_reference(db, actor, visit_id, inference_request)
+    reference = _draft_reference(db, actor, visit_id, inference_request)
     if db.execute("SELECT 1 FROM pharmacy_visit_records WHERE visit_id=?", (visit_id,)).fetchone():
         raise Conflict("version_conflict")
     leftover_none = 1 if values.get("leftover_none") else 0
@@ -140,9 +193,9 @@ def update_tx(db, record_id, values, *, expected_version, actor, expected_visit_
     row = _record_for_write(db, record_id, expected_version, expected_visit_version)
     if row["status"] != "draft":
         raise Conflict("already_confirmed")
-    cleaned = _clean_texts(values)
-    reference = _memo_reference(db, actor, row["visit_id"], inference_request)
-    _write_texts(db, record_id, cleaned, values)
+    cleaned = _clean_record(values, row)
+    reference = _draft_reference(db, actor, row["visit_id"], inference_request)
+    _write_record(db, record_id, cleaned, values)
     audit(db, actor, "visit_record.update", record_id, None, {"version": expected_version + 1, **reference})
     return dict(_record(db, record_id))
 
@@ -161,12 +214,17 @@ def confirm_tx(db, registry, record_id, *, expected_version, actor, expected_vis
     now = time.time()
     db.execute("UPDATE pharmacy_visit_records SET status='confirmed',confirmed_by=?,confirmed_at=?,version=version+1,"
                "updated_at=? WHERE record_id=?", (actor, now, now, record_id))
-    references = [r[0] for r in db.execute(
-        "SELECT DISTINCT json_extract(after_json,'$.inference_request') FROM audit_events "
-        "WHERE entity_id=? AND kind IN ('visit_record.create','visit_record.update') "
-        "AND json_type(after_json,'$.inference_request')='integer'", (record_id,))]
+    references = []
+    for event in db.execute("SELECT after_json FROM audit_events WHERE entity_id=? "
+                            "AND kind IN ('visit_record.create','visit_record.update') ORDER BY event_id", (record_id,)):
+        data = json.loads(event[0])
+        for key in data.get("inference_requests", [data.get("inference_request")]):
+            if positive(key) and key not in references:
+                references.append(key)
     audit(db, actor, "visit_record.confirm", record_id, {"status": "draft"},
           {"status": "confirmed", **({"inference_requests": references} if references else {})})
+    # 訪問の録音は、記録を確定したときから保存期間を数える（#1421）。
+    audio_retention.mark_confirmed_tx(db, row["visit_id"], now)
     return dict(_record(db, record_id))
 
 
@@ -181,7 +239,7 @@ def correct_tx(db, record_id, values, *, reason, expected_version, actor, expect
         raise Conflict("not_confirmed")
     if not isinstance(reason, str) or not reason.strip() or len(reason) > 200:
         raise records.InvalidFields(["reason"])
-    cleaned = _clean_texts(values)
+    cleaned = _clean_record(values, row)
     if not cleaned["patient_specific"].strip():
         raise records.InvalidFields(["patient_specific"])  # a confirmed record keeps what made it confirmable
     snapshot = _snapshot(row)
@@ -189,7 +247,7 @@ def correct_tx(db, record_id, values, *, reason, expected_version, actor, expect
                "VALUES(?,?,?,?,?,?)",
                (record_id, row["version"], reason, json.dumps(snapshot, ensure_ascii=False, sort_keys=True),
                 actor, time.time()))
-    _write_texts(db, record_id, cleaned, values)
+    _write_record(db, record_id, cleaned, values)
     audit(db, actor, "visit_record.correct", record_id, None, {"reason": reason})
     return dict(_record(db, record_id))
 
@@ -229,6 +287,21 @@ def _source(db, record_id, patient_id=None, expected_record_version=None, expect
     return row
 
 
+def confirmed_record(db, record_id, *, patient_id=None, expected_record_version=None, expected_visit_version=None,
+                     document_form=True):
+    """The confirmed record a report is made from, checked against the record and visit versions the operator saw.
+
+    Shared by the old report form and the document form (pharmacy_visit_report_set)."""
+    # Both creation paths reach this check inside the transaction that opens the draft, including a retry.
+    enabled = homecare_settings.stored_value(db, pharmacy_settings.SETTINGS, pharmacy_settings.DOCUMENT_FORM) is True
+    if enabled != document_form:
+        raise Conflict("report_form_disabled" if document_form else "report_form_replaced")
+    row = _source(db, record_id, patient_id, expected_record_version, expected_visit_version)
+    if row["status"] != "confirmed":
+        raise Conflict("not_confirmed")
+    return row
+
+
 def draft_report_tx(db, registry, record_id, recipient_kind, *, recipient="", actor, patient_id=None,
                     expected_record_version=None, expected_visit_version=None, expected_report_count=None):
     """Freeze the confirmed record when the draft is created. Confirming a report never rewrites that snapshot."""
@@ -241,9 +314,8 @@ def draft_report_tx(db, registry, record_id, recipient_kind, *, recipient="", ac
     if bad:
         raise records.InvalidFields(bad)
     records.require_actor(db, actor)
-    row = _source(db, record_id, patient_id, expected_record_version, expected_visit_version)
-    if row["status"] != "confirmed":
-        raise Conflict("not_confirmed")
+    row = confirmed_record(db, record_id, document_form=False, patient_id=patient_id, expected_record_version=expected_record_version,
+                           expected_visit_version=expected_visit_version)
     # More than one recipient of a kind is allowed. Only add to the set the operator reviewed.
     if expected_report_count is not None:
         count = db.execute("SELECT COUNT(*) FROM pharmacy_reports WHERE record_id=? AND recipient_kind=?",
@@ -326,7 +398,9 @@ def reports_of_patient(db, patient_id, *, summary=False):
 LABELS = {"adherence": "服用の状況", "storage": "保管の状況", "leftover": "残薬の状況", "concurrent": "併用薬・併診",
           "condition_change": "体調の変化", "interactions": "重複・相互作用の確認", "support": "服薬支援の措置",
           "guidance": "指導の内容", "consultation": "相談の事項", "points": "今後の留意点",
-          "patient_specific": "患者個別の確認結果"}
+          "patient_specific": "患者個別の確認結果", "contact_physician": "医師への連絡・提案",
+          "contact_team": "ケアマネジャー・他職種への連絡", "adverse_event": "薬物有害事象の有無",
+          "leftover_adjustment": "残薬の調整の要否"}
 
 
 def render_report_html(db, report_id, *, patient_id=None, expected_version=None):

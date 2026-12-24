@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "振り分けを使えないときも訪問記録でメモを表示",
+  "summary": "保存済みのメモを見ながら手で記録できます。振り分けを依頼すると、空欄にメモの文が入ります。記入済みの欄には選んだ文だけを追加します。",
+  "upgrade": "追加操作は不要です。振り分けは既定で無効です。評価と承認の条件は変わりません。",
+  "details": ["処方にも辞書にもない薬名らしい語には波線を付け、原文を残します。", "下書きは自動で保存も確定もしません。"],
+  "refs": ["mcs/views/local_chat/pharmacy_conversation.js", "mcs/homecare/pharmacy/pharmacy_memo_draft.py"]
+}

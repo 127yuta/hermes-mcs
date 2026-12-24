@@ -41,7 +41,7 @@ class PreviousPrescription(unittest.TestCase):
         query = {"patient": self.patient_id, "id": self.old["prescription_id"]}
         self.assertNotIn("previous", pharmacy_api.read(self.db, "prescriptions", query))
         result = pharmacy_api.read(self.db, "prescriptions", {**query, "previous": "1"})
-        self.assertEqual(result["items"], [self.old])
+        self.assertEqual(result["items"], [{**self.old, "inquiry_count": 0}])
         self.assertEqual(result["previous"][0]["prescription_id"], new["prescription_id"])
         with self.assertRaises(homecare_store.Conflict):
             self.register(expected_previous_key=self.key)

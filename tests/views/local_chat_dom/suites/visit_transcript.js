@@ -1,0 +1,285 @@
+"use strict";
+// Visit statements (#1421 #1422): each recording lists its timed statements with a state that never reads as "no
+// conversation"; one statement is heard at a time through Web Audio, 10 seconds per read, and stops when it is
+// stopped, the page is hidden, the list leaves the screen or the consent is taken back. A pointer opens one
+// statement and marks its words; a changed text says so. Marks from the pharmacy are optional.
+const vm = require("node:vm"), assert = require("node:assert/strict");
+const {document, listeners, sandbox, content, find, findAll, button, settle, runTimers} = require("../runtime");
+const {collected} = require("../registry");
+
+const run = code => vm.runInContext(code, sandbox);
+const VISIT = {visit_id: 41, patient_id: 7, visit_date: "2026-12-24", start_time: "10:00", kind: "visit", status: "planned"};
+const PATIENT = {patient_id: 7, name: "合成 花子"};
+const KEYS = ["AudioContext", "AbortController", "atob", "setInterval", "clearInterval", "api", "hcPost"];
+const recording = (extra = {}) => ({audio_id: 5, version: 2, state: "ready", segment_count: 2, created_at: 1766538000,
+  samples: 16000 * 150, has_gap: false, playable: true, message: "", retryable: false, ...extra});
+const SEGMENTS = [{n: 0, start_sample: 0, end_sample: 16000 * 4, text: "合成の挨拶です"},
+  {n: 1, start_sample: 16000 * 134, end_sample: 16000 * 149, text: "合成薬を朝に1錠"}];
+
+function keep() {
+  return {values: Object.fromEntries(KEYS.filter(key => key in sandbox).map(key => [key, sandbox[key]])),
+    visibility: document.visibilityState, marks: run("visitTranscriptMarks")};
+}
+function restore(saved) {
+  run("transcriptPlayer.stop()");
+  for (const key of KEYS) {
+    if (key in saved.values) sandbox[key] = saved.values[key]; else delete sandbox[key];
+  }
+  document.visibilityState = saved.visibility;
+  sandbox.__marks = saved.marks;
+  run("visitTranscriptMarks = __marks");
+  delete sandbox.__marks;
+}
+// A browser that plays sound. Every buffer, start and stop is written to log.
+function fakeAudio(log) {
+  const made = {contexts: [], sources: [], clocks: []};
+  class AudioContext {
+    constructor() {this.currentTime = 0; this.destination = {}; made.contexts.push(this); log.push("context");}
+    async resume() {}
+    async close() {this.closed = true; log.push("context.close");}
+    createBuffer(channels, length, rate) {
+      log.push(`buffer ${channels} ${length} ${rate}`);
+      const data = new Float32Array(length);
+      return {duration: length / rate, getChannelData: () => data};
+    }
+    createBufferSource() {
+      const source = {connect() {}, start: at => log.push(`start ${at}`), stop: () => log.push("source.stop"), onended: null};
+      made.sources.push(source);
+      return source;
+    }
+  }
+  class AbortController {
+    constructor() {this.signal = {aborted: false};}
+    abort() {this.signal.aborted = true; log.push("abort");}
+  }
+  Object.assign(sandbox, {AudioContext, AbortController, atob: text => Buffer.from(text, "base64").toString("binary"),
+    setInterval: step => {made.clocks.push(step); return made.clocks.length;}, clearInterval: () => {}});
+  return made;
+}
+const pcm = samples => Buffer.from(new Int16Array(samples).buffer).toString("base64");
+// The board: one visit, its recordings and statements, and 10-second clips of a statement.
+function fakeBoard(reads, {recordings = [recording()], segments = SEGMENTS, blocked = null, clip = null} = {}) {
+  sandbox.api = async (path, query, options) => {
+    reads.push({path, query: {...query}, signal: options?.signal});
+    assert.equal(query.visit, 41);
+    assert.equal(query.patient, 7);
+    if (path === "hc/transcript") return {visit_id: 41, patient_id: 7, recordings, listen_blocked: blocked};
+    if (path === "hc/pharmacy/conversation-marks") return {marks: {}};
+    if (path === "hc/transcript-segments") {
+      const after = query.after ?? -1;
+      const later = segments.filter(item => item.n > after);
+      return {items: later.slice(0, 100), next: later.length > 100 ? later[99].n : null};
+    }
+    if (path === "hc/audio-clip") return clip ? clip(query) : {sample_rate: 16000, pcm: pcm(1600), next_offset: null};
+    throw new Error(`unexpected ${path}`);
+  };
+}
+const shown = async () => {
+  const handle = run("visitTranscript")(VISIT, PATIENT);
+  document.body.append(handle.box);
+  await settle();
+  return handle;
+};
+
+async function checkStatesSayWhatIsKnown() {
+  const saved = keep(), reads = [];
+  try {
+    fakeBoard(reads, {recordings: []});
+    const empty = await shown();
+    assert.equal(empty.box.hidden, true, "a visit without recordings or text shows nothing");
+    empty.box.remove();
+    fakeBoard(reads, {recordings: [recording({audio_id: 1, state: "queued", version: null, segment_count: 0}),
+      recording({audio_id: 2, state: "running"}), recording({audio_id: 3, state: "failed", retryable: true}),
+      recording({audio_id: 4, state: "failed", retryable: false}), recording({audio_id: 6, state: "silent", segment_count: 0}),
+      recording({audio_id: 8, state: "ready", has_gap: true, playable: false})]});
+    const {box} = await shown();
+    const text = content(box);
+    for (const line of [/文字にする順番待ちです。/, /文字にしています。/, /文字にできませんでした。訪問メモを入力できます。/,
+      /会話の声は見つかりませんでした。/, /この録音には届いていない区間があります。/,
+      /音声は保存期間が過ぎたか取り消されたため聞けません。/]) assert.match(text, line);
+    assert.doesNotMatch(text, /問題なし|会話がない|記録がない|AI/);
+    // Only the failed recording that may still be turned into text offers it again.
+    assert.equal(findAll(box, node => node.tagName === "button" && node.textContent === "もう一度文字にする").length, 1);
+    // Sound that is gone offers no listening; its text is still read.
+    assert.equal(find(box, node => node.tagName === "button" && /から聞く/.test(node.textContent)), null);
+    assert.match(text, /合成薬を朝に1錠/);
+    const posts = [];
+    sandbox.hcPost = async (op, body) => {posts.push({op, body: {...body}}); return {audio_id: 3, queued: true};};
+    await button(box, "もう一度文字にする").onclick({currentTarget: button(box, "もう一度文字にする")});
+    await settle();
+    assert.deepEqual(posts, [{op: "audio.transcribe", body: {visit: 41, audio: 3, expected_version: 2}}]);
+    assert.match(content(box), /もう一度文字にする順番待ちに入れました。/);
+    box.remove();
+  } finally {
+    restore(saved);
+  }
+}
+
+async function checkStatementsArePagedAndMarked() {
+  const saved = keep(), reads = [];
+  try {
+    const many = Array.from({length: 230}, (_, n) => ({n, start_sample: n * 16000, end_sample: n * 16000 + 8000, text: `合成の発言${n}`}));
+    sandbox.__marks = async ({patient, visit, audio, version}) => {
+      assert.deepEqual([patient, visit, audio, version], [7, 41, 5, 2]);
+      return {0: [{start: 3, end: 5, kind: "drug", match: false}], 1: [{start: 0, end: 2, kind: "number", match: true}]};
+    };
+    run("visitTranscriptMarks = __marks");
+    fakeBoard(reads, {segments: many});
+    const {box} = await shown();
+    assert.equal(findAll(box, node => node.tagName === "li").length, 100);
+    // The first page ends at statement 99, 99 seconds in.
+    assert.match(content(box), /01:39 から聞く/);
+    assert.doesNotMatch(content(box), /01:40 から聞く/);
+    // Not by colour alone: the unmatched word is read out and the wavy line is explained.
+    assert.match(content(box), /（処方と辞書に見つからない語）/);
+    assert.match(content(box), /波線の語は処方と辞書に見つからない語です。/);
+    await button(box, "続きの発言を読む").onclick({currentTarget: button(box, "続きの発言を読む")});
+    await settle();
+    await button(box, "続きの発言を読む").onclick({currentTarget: button(box, "続きの発言を読む")});
+    await settle();
+    assert.equal(findAll(box, node => node.tagName === "li").length, 230);
+    assert.equal(button(box, "続きの発言を読む"), null);
+    assert.deepEqual(reads.filter(read => read.path === "hc/transcript-segments").map(read => read.query.after), [null, 99, 199]);
+    box.remove();
+    // The board counts characters, so a name written outside the basic plane does not move the marks after it.
+    sandbox.__marks = async () => ({0: [{start: 5, end: 8, kind: "drug", match: true}]});
+    run("visitTranscriptMarks = __marks");
+    fakeBoard(reads, {segments: [{n: 0, start_sample: 0, end_sample: 16000, text: "𠮷野さんは合成薬を朝に"}]});
+    const wide = await shown();
+    assert.equal(find(wide.box, node => node.tagName === "mark").textContent, "合成薬");
+    wide.box.remove();
+    // Marks that fail leave the text as it is.
+    sandbox.__marks = async () => {throw new Error("合成の失敗");};
+    run("visitTranscriptMarks = __marks");
+    fakeBoard(reads);
+    const plain = await shown();
+    assert.match(content(plain.box), /合成の挨拶です/);
+    assert.equal(find(plain.box, node => node.tagName === "mark"), null);
+    plain.box.remove();
+  } finally {
+    restore(saved);
+  }
+}
+
+async function checkOneStatementIsHeardAndStops() {
+  const saved = keep(), reads = [], log = [];
+  try {
+    const made = fakeAudio(log);
+    // A 15-second statement comes in two reads: 10 seconds, then the rest.
+    fakeBoard(reads, {clip: query => query.offset === 0
+      ? {sample_rate: 16000, pcm: pcm(160000), next_offset: 160000}
+      : {sample_rate: 16000, pcm: pcm(80000), next_offset: null}});
+    const {box} = await shown();
+    const play = button(box, "02:14 から聞く");
+    play.onclick();
+    await settle();
+    assert.equal(play.textContent, "止める");
+    assert.deepEqual(log, ["context", "buffer 1 160000 16000", "start 0"]);
+    assert.deepEqual(reads.filter(read => read.path === "hc/audio-clip").map(read => [read.query.segment, read.query.offset]), [[1, 0]]);
+    // The next 10 seconds are asked for shortly before these end, not all at once.
+    await runTimers();
+    assert.deepEqual(reads.filter(read => read.path === "hc/audio-clip").map(read => read.query.offset), [0, 160000]);
+    assert.deepEqual(log.slice(3), ["buffer 1 80000 16000", "start 10"]);
+    made.sources.at(-1).onended();
+    assert.equal(play.textContent, "02:14 から聞く");
+    assert.equal(made.contexts[0].closed, true);
+    // Stop, a hidden page, a list that left the screen and a withdrawn consent each stop the sound.
+    for (const how of ["button", "hidden", "gone", "consent"]) {
+      log.length = 0;
+      const again = button(box, "02:14 から聞く") || box;
+      if (how === "gone") {
+        // A second list is drawn; the first leaves the screen while its sound plays.
+        fakeBoard(reads);
+        const other = await shown();
+        const sound = button(other.box, "00:00 から聞く");
+        sound.onclick();
+        await settle();
+        other.box.remove();
+        made.clocks.at(-1)();
+        assert.equal(sound.textContent, "00:00 から聞く");
+      } else {
+        again.onclick();
+        await settle();
+        if (how === "button") button(box, "止める").onclick();
+        if (how === "hidden") {
+          assert.ok((listeners.visibilitychange || []).includes(run("transcriptAway")));
+          document.visibilityState = "hidden";
+          run("transcriptAway")({type: "visibilitychange"});
+          document.visibilityState = "visible";
+          assert.ok(!(listeners.visibilitychange || []).includes(run("transcriptAway")), "the listener leaves with the sound");
+        }
+        if (how === "consent") run("visitTranscriptStop()");
+        await settle();
+      }
+      assert.ok(log.includes("source.stop"), how);
+      assert.ok(log.includes("context.close"), how);
+      assert.equal(button(box, "止める"), null, how);
+    }
+    box.remove();
+  } finally {
+    restore(saved);
+  }
+}
+
+async function checkSoundThatMayNotBeHeard() {
+  const saved = keep(), reads = [], log = [];
+  try {
+    fakeAudio(log);
+    // Not signed in: the text shows, with why it cannot be heard and nothing to tap.
+    fakeBoard(reads, {blocked: "auth_required"});
+    const signedOut = await shown();
+    assert.match(content(signedOut.box), /この端末のサインインでは音声を聞けません。/);
+    assert.equal(find(signedOut.box, node => node.tagName === "button" && /から聞く/.test(node.textContent)), null);
+    signedOut.box.remove();
+    // The sound went away while the list was open: one sentence, whatever the reason, and the list is read again.
+    fakeBoard(reads, {clip: () => {throw Object.assign(new Error("見つかりません。"), {code: "not_found"});}});
+    const {box} = await shown();
+    button(box, "02:14 から聞く").onclick();
+    await settle();
+    assert.match(content(box), /音声は保存期間が過ぎたか取り消されたため聞けません。/);
+    assert.ok(log.includes("context.close"));
+    assert.equal(button(box, "止める"), null);
+    box.remove();
+  } finally {
+    restore(saved);
+  }
+}
+
+async function checkOpenBringsOneStatementIntoView() {
+  const saved = keep(), reads = [];
+  try {
+    const many = Array.from({length: 150}, (_, n) => ({n, start_sample: n * 16000, end_sample: n * 16000 + 8000, text: `合成薬${n}を朝に`}));
+    fakeBoard(reads, {segments: many});
+    const handle = await shown();
+    const field = document.createElement("textarea");
+    document.body.append(field);
+    field.focus();
+    // A statement on the second page is read, its words marked and the focus moved to it.
+    assert.equal(await handle.open({audio_id: 5, version: 2, segment: 120, start: 0, end: 6}), true);
+    const row = find(handle.box, node => node.tagName === "li" && node.dataset.n === "120");
+    assert.equal(document.activeElement, row);
+    assert.equal(row.scrollOptions.block, "center");
+    assert.equal(find(row, node => node.tagName === "mark" && node.className === "transcript-focus").textContent, "合成薬120");
+    button(row, "欄に戻る").onclick({currentTarget: button(row, "欄に戻る")});
+    assert.equal(document.activeElement, field);
+    // A version or a statement that is no longer there says the text changed.
+    for (const ref of [{audio_id: 5, version: 1, segment: 3, start: 0, end: 2}, {audio_id: 9, version: 2, segment: 3, start: 0, end: 2},
+      {audio_id: 5, version: 2, segment: 400, start: 0, end: 2}]) {
+      assert.equal(await handle.open(ref), false);
+      assert.match(content(handle.box), /会話の文字が新しくなりました。読み直してください。/);
+    }
+    // Another part of the page finds the list of a visit on screen.
+    assert.equal(run("visitTranscriptFor")(41), handle);
+    handle.box.remove(); field.remove();
+  } finally {
+    restore(saved);
+  }
+}
+
+module.exports = [
+  collected("V6-1 checkStatesSayWhatIsKnown", checkStatesSayWhatIsKnown),
+  collected("V6-2 checkStatementsArePagedAndMarked", checkStatementsArePagedAndMarked),
+  collected("V6-3 checkOneStatementIsHeardAndStops", checkOneStatementIsHeardAndStops),
+  collected("V6-4 checkSoundThatMayNotBeHeard", checkSoundThatMayNotBeHeard),
+  collected("V6-5 checkOpenBringsOneStatementIntoView", checkOpenBringsOneStatementIntoView),
+];

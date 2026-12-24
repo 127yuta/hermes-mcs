@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "訪問報告書の文面を処方や訪問記録と照合",
+  "summary": "訪問報告書の薬名・規格・用量・日付・曜日・宛先・患者を台帳と比べ、確かめる箇所を返します。確定版の出力前には元の記録の変更と、承認した行に限って宛先ごとの報告の有無も確認します。",
+  "upgrade": "同梱の点検表は5行とも無効のままです。出力時に指摘があれば確認が必要です。",
+  "details": ["前回との違いの文は対象外です。併用薬・併診の欄では薬名と用量を比べません。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_report_review.py", "docs/specs/pharmacy-report-checklist.md"]
+}

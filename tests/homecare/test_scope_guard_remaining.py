@@ -118,10 +118,13 @@ def test_every_write_op_carries_a_scope_decision():
     direct = {"building.confirm", "care-plan.create", "count-exception.create", "coverage.create",
               "cooperation/enrollment.save", "cooperation/profile.save", "cooperation/profile.apply-patient",
               "cooperation/case.create", "cooperation/contact.create", "cooperation/incident.create",
-              "prescription.preview", "drug-timeline.print", "drug-link.create", "prep-default.save"}
+              "prescription.preview", "drug-timeline.print", "drug-link.create", "prep-default.save",
+              "prescription.scan"}
     reference = {"checklist.decide", "adopted-drug.add", "adopted-drug.remove", "adopted-drug.preview", "adopted-drug.import",
                  "usage-preset.create", "usage-preset.update", "usage-preset.remove", "usage-preset.restore",
-                 "usage-preset.reorder", "usage-preset.preview", "usage-preset.import"}
+                 "usage-preset.reorder", "usage-preset.preview", "usage-preset.import",
+                 # #1429: 取消は自分の撮影の番号だけを捨て、患者の行に触れない
+                 "prescription.scan-discard"}
     classified = direct | reference | pharmacy_api._OFFICE_WIDE_WRITES | set(pharmacy_api._WRITE_ROW_REFS)
     assert set(pharmacy_api.WRITES) == classified
     # 表の重複は分類の曖昧さなので許さない（office-wide と参照は indirect 参照を持たない）
@@ -154,6 +157,8 @@ def test_direct_patient_writes_are_refused_outside_the_scope(world):
         ("drug-link.create", {"actor": actor, "patient": outside, "a": "name:合成薬", "b": "name:合成薬B"}),
         ("building.confirm", {"actor": actor, "patient_a": inside, "patient_b": outside, "same_building": True}),
         ("building.confirm", {"actor": actor, "patient_a": outside, "patient_b": inside, "same_building": True}),
+        # #1429: 写真の経路の後半も、範囲の外の患者には片を足さない
+        ("prescription.scan", {"actor": actor, "patient_id": outside, "symbols": [], "unreadable": 0}),
     )
     for op, body in probes:
         with pytest.raises(ValueError, match="project_not_allowed"):
@@ -197,11 +202,16 @@ def test_record_id_writes_are_refused_outside_the_scope(world, rows):
         ("care-plan.revise", {"actor": actor, "id": rows["plan"]["plan_id"], "expected_version": 1, "values": {}}),
         ("care-plan-document.issue", {"actor": actor, "patient": outside, "plan_id": rows["plan"]["plan_id"]}),
         ("report.draft", {"actor": actor, "record_id": rows["record"]["record_id"], "recipient_kind": "care_manager"}),
+        ("visit-report.prepare", {"actor": actor, "record_id": rows["record"]["record_id"]}),
         ("visit-record.update", {"actor": actor, "id": rows["record"]["record_id"], "expected_version": 1,
                                  "values": {}}),
         ("visit-record.confirm", {"actor": actor, "id": rows["record"]["record_id"], "expected_version": 1}),
         ("visit-record.correct", {"actor": actor, "id": rows["record"]["record_id"], "expected_version": 1,
                                   "values": {}, "reason": "合成"}),
+        ("chart-copy.text", {"actor": actor, "id": rows["record"]["record_id"], "expected_version": 1,
+                             "expected_digest": "x"}),
+        ("chart-copy.mark", {"actor": actor, "id": rows["record"]["record_id"], "expected_version": 1,
+                             "expected_digest": "x"}),
         ("change-cause.create", {"actor": actor, "prescription_id": rows["rx"]["prescription_id"],
                                  "expected_prescription_version": 1, "visit_id": rows["visit"]["visit_id"],
                                  "expected_target_version": 1}),
@@ -303,6 +313,7 @@ def test_every_indirect_write_answers_a_missing_row_like_an_out_of_scope_one(wor
                                                   mcs_patients=lambda: ROOMS))
 
     tables = {"": homecare_api._WRITE_ROW_REFS, "pharmacy/": pharmacy_api._WRITE_ROW_REFS}
+    assert tables[""]["document.suggest"] == tables[""]["document.generate"]
     for prefix, refs in tables.items():
         for op, keys in refs.items():
             for key, table, column, nested in keys:
@@ -331,7 +342,12 @@ def test_every_indirect_read_answers_a_missing_row_like_an_out_of_scope_one(worl
         ("document-provisions", "id", "documents", "document_id"),
         ("pharmacy/residual.history", "item_key", "pharmacy_residual_items", "item_key"),
         ("pharmacy/residuals", "visit", "visits", "visit_id"),
+        ("pharmacy/conversation-marks", "visit", "visits", "visit_id"),
         ("pharmacy/visit-choices", "visit", "visits", "visit_id"),
+        ("audio-status", "visit", "visits", "visit_id"),
+        ("transcript", "visit", "visits", "visit_id"),
+        ("transcript-segments", "visit", "visits", "visit_id"),
+        ("audio-clip", "visit", "visits", "visit_id"),
         ("pharmacy/visit-tasks", "visit", "visits", "visit_id"),
         ("pharmacy/episodes", "visit", "visits", "visit_id"),
         ("pharmacy/work-items", "episode", "pharmacy_visit_episodes", "episode_id"),
@@ -340,6 +356,8 @@ def test_every_indirect_read_answers_a_missing_row_like_an_out_of_scope_one(worl
         ("pharmacy/receipts.of-prescription", "prescription", "pharmacy_prescriptions", "prescription_id"),
         ("pharmacy/prescription-copy", "id", "pharmacy_prescriptions", "prescription_id"),
         ("pharmacy/visit-record-revisions", "id", "pharmacy_visit_records", "record_id"),
+        ("pharmacy/visit-report-materials", "record_id", "pharmacy_visit_records", "record_id"),
+        ("pharmacy/chart-copy", "id", "pharmacy_visit_records", "record_id"),
         ("pharmacy/report-document", "id", "pharmacy_reports", "report_id"),
         ("pharmacy/care-plan-revisions", "id", "pharmacy_care_plans", "plan_id"),
         ("pharmacy/care-plan-review", "id", "pharmacy_care_plans", "plan_id"),
@@ -385,6 +403,21 @@ def test_handover_reverse_and_notice_ack_do_not_reveal_which_rows_exist(world, h
     # 範囲内のお知らせと、事業所全体の起動では従来どおり確認できる
     assert ack(_visit(db, actor, inside)["visit_id"], {11})[0] == "ok"
     assert ack(outside_visit, None)[0] == "ok"
+
+
+def test_a_bundled_output_refuses_a_missing_document_like_an_out_of_scope_one(world, hidden):
+    """一括の出力は文書の並びを指す。どれか1件が範囲外でも存在しなくても同じ符号で拒み、何も記録しない。"""
+    db, actor, *_ = world
+
+    def answer(document_id, allowed):
+        entry = {"id": document_id, "confirmed_version": 1, "expected_version": 1, "expected_digest": "0" * 64}
+        return _answer(lambda: homecare_api.write(db, "document.output-bundle", {"actor": actor, "documents": [entry]},
+                                                  registry=REGISTRY, allowed=allowed, mcs_patients=lambda: ROOMS))
+
+    for document_id in (hidden("documents", "document_id"), MISSING):
+        assert answer(document_id, {11}) == REFUSED
+    assert answer(MISSING, None) != REFUSED
+    assert not db.execute("SELECT 1 FROM output_events").fetchone()
 
 
 def test_incidents_without_a_patient_are_refused_by_id_in_a_restricted_launch(world):
@@ -515,7 +548,9 @@ def test_office_wide_writes_are_refused_in_a_restricted_launch(world, rows):
     for op, body in (("source.merge", {"actor": actor, "from": rx_out["source_id"], "into": other["source_id"],
                                        "expected_version": 1}),
                      ("source.unmerge", {"actor": actor, "id": rx_out["source_id"], "expected_version": 1}),
-                     ("source.backfill", {"actor": actor})):
+                     ("source.backfill", {"actor": actor}),
+                     # #1429: the office's usage mappings come from every patient's codes
+                     ("read-mapping.remove", {"actor": actor, "id": 1, "expected_version": 1})):
         with pytest.raises(ValueError, match="project_not_allowed"):
             _write(db, op, body, {11})
     # 事業所全体の起動では従来どおり動く

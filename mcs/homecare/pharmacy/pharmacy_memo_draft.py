@@ -1,6 +1,8 @@
 """訪問メモの文を、番号と欄の組から原文のまま訪問記録へ振り分ける。"""
 from homecare_document_checks import sentence_spans
 from homecare_inference_contract import Purpose
+import pharmacy_cloud_sources
+import pharmacy_conversation_terms as terms
 from homecare_visits import CARE_VISITS
 from mcs_util import canonical, locate_quote_span
 from pharmacy_records_reports import LABELS, TEXT_LIMITS
@@ -24,6 +26,16 @@ def collect(db, ids):
     if not row:
         raise ValueError("not_found")
     return {"memo": row["body"]}, [row["memo_id"], row["version"]]
+
+
+def memo_marks(db, visit, memo_id):
+    """訪問と患者を照合した保存済みの原文に対し、未知の薬名の位置だけを返す。"""
+    row = db.execute("SELECT body FROM visit_memos WHERE memo_id=? AND visit_id=? AND patient_id=?",
+                     (memo_id, visit["visit_id"], visit["patient_id"])).fetchone()
+    if not row:
+        raise ValueError("not_found")
+    marks = terms.display_marks(db, visit, [{"n": 0, "text": row["body"]}])["0"]
+    return {"memo_id": memo_id, "marks": [m for m in marks if m["kind"] == "drug" and not m["match"]]}
 
 
 def sentences(body):
@@ -81,4 +93,4 @@ PURPOSE = MemoPurpose(
         "items": {"type": "array", "items": {"type": "object", "additionalProperties": False,
             "required": ["number", "fields"], "properties": {"number": {"type": "integer", "minimum": 1},
                 "fields": {"type": "array", "items": {"type": "string", "enum": list(FIELDS)}}}}}}},
-    700, 4000, 1, accept)
+    700, 4000, 1, accept, cloud_read=pharmacy_cloud_sources.memo)
