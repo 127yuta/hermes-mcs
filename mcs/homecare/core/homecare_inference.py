@@ -18,7 +18,8 @@ FAILURES = ("busy", "unavailable", "timeout", "invalid", "too_long")
 
 def _environment(root):
     env = {key: os.environ[key] for key in ("HOME", "PATH", "MCS_LLM_ADMISSION") if key in os.environ}
-    env.update(MCS_ROOT=str(root), MCS_LLM_SCHEDULE_DIR=str(root / "data"), MCS_LLM_WORK_CLASS="BACKLOG")
+    env.update(MCS_ROOT=str(root), MCS_LLM_SCHEDULE_DIR=str(root / "data"), MCS_LLM_WORK_CLASS="BACKLOG",
+               MCS_LLM_RESERVE_REALTIME="1")
     return env
 
 
@@ -36,7 +37,7 @@ def ask(db, registry, code, material, cfg, *, root):
             return "too_long", None
         deadline = time.monotonic() + contract.WAIT + floor
         request = canonical(dict(code=code, contract=purpose.digest(), data=data,
-                                 target=payload_hash(local_llm.resolve(cfg)), deadline=deadline))
+                                 target=payload_hash(local_llm.resolve(cfg)), remaining=deadline - time.monotonic()))
         if len(request) > 16384:
             return "too_long", None
     except (TypeError, ValueError, RecursionError):

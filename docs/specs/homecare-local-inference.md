@@ -141,10 +141,13 @@
 （`data/homecare_inference/<用途>.json`、権限 0600）が必要です。
 用途・送り先・モデル名のハッシュ・契約・合成資料・合格基準を照合し、全指標が基準内のときだけ使えます。
 基準は `evaluation/homecare_inference_criteria.json` に置きます。未登録の用途は動きません。
-クラウド用の入力は別に許可した列に絞り、処方の写しは原処方まで出どころを確認できる場合に限ります。
-QR 読取りは手入力と同じ扱いです。クラウド送信は未実装です。
+現在の入口はローカル専用です。クラウド送信は後続の CLOUD-1 で実装し、それまで #1428 は未完了です。
+除外は表示名や呼び手の申告に頼らず、元の表と列、行ごとの出どころから決めます。
+上記の患者の列に加え、`patient_keypersons.note` と `pharmacy_cooperation_patient_profiles` の
+`shared_address`・`shared_contact`・`emergency_contact` を除外します。処方の写しは原処方までたどり、
+NSIPS 由来と由来が確認できない行を除外します。QR 読取りは手入力と同じ扱いです。
 
-- 台帳の入口は `mcs/homecare/core/homecare_inference.py` の `ask` です。ローカルは `local_llm.chat`、クラウドは既存の共通経路 `cloud_inference`・`cloud_policy` だけを使います。
+- 台帳の入口は `mcs/homecare/core/homecare_inference.py` の `ask` です。ローカルは `local_llm.formatted_chat` から受付の有効時に `admitted_chat` を経て `chat` を呼びます。クラウドは既存の共通経路 `cloud_inference`・`cloud_policy` だけを使います。
 - 台帳側からクラウドの経路を import しない検査は作りません。代わりに、クラウド送信が共通経路だけを通ること、NSIPS 由来の処方とクラウドへ渡さない項目が送信の入力に入らないことを、テストで確かめます。
 - 画面サーバー内で `local_llm.scheduling_scope` を直接使いません。環境変数で枠を切り替える現在の作りはスレッド全体へ影響するため、画面から待つ用途は次のどちらかにします。
   1. 枠の種類を環境に持たせた短命の子プロセス

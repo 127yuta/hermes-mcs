@@ -125,7 +125,7 @@ def _case(code, index, identity, confirm, reason_hash, measure=False):
     prompt = canonical(data).decode()
     floor = local_llm.wire_floor(purpose.system + prompt, purpose.max_tokens)
     require(len(canonical(dict(code=code, contract=purpose.digest(), data=data,
-                               target=payload_hash(endpoint), deadline=1.2345678901234567))) <= 16384)
+                               target=payload_hash(endpoint), remaining=123.45678901234567))) <= 16384)
     waits = []
     token = llm_slot_schedule.wait_observer.set(waits.append if measure else None)
     try:
@@ -218,6 +218,7 @@ def main():
         # Only a child launched with the isolated background environment may send.
         import os
         require(os.environ.get("MCS_LLM_WORK_CLASS") == "BACKLOG"
+                and os.environ.get("MCS_LLM_RESERVE_REALTIME") == "1"
                 and os.environ.get("MCS_LLM_SCHEDULE_DIR") == str(Path(HOME) / "data"))
         sys.stdout.buffer.write(canonical(_case(**request)))
         return
