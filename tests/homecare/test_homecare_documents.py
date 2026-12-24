@@ -232,6 +232,23 @@ def test_empty_values_are_removed_from_the_draft(world):
     assert save(db, actor, draft, {"memo": " \n", "count": None, "tasks": []})["values"] == {}
 
 
+def test_unfilled_required_items_are_listed_while_the_draft_is_open(world):
+    db, actor, pid = world
+    draft = open_draft(db, actor, pid)
+    assert draft["missing"] == ["visit_day", "memo"]  # スキーマの順。必須でない項目は挙げない
+    assert save(db, actor, draft, {"memo": "合成"})["missing"] == ["visit_day"]
+    for status, missing in (("correcting", ["visit_day", "memo"]), ("confirmed", []), ("discarded", [])):
+        set_status(db, draft, status)
+        assert documents.get(db, REGISTRY, draft["document_id"])["missing"] == missing
+
+
+def test_an_item_outside_the_recipients_set_is_not_missing(world):
+    db, actor, pid = world
+    manager = new_recipient(db, actor, pid, "caremanager")
+    letter = open_draft(db, actor, pid, kind="nursing.letter", recipient=Recipient(manager, relation="caremanager"))
+    assert letter["missing"] == ["memo"]  # 必須の visit_day は、この相手の組に無い
+
+
 def test_a_stale_or_missing_version_is_refused(world):
     db, actor, pid = world
     draft = open_draft(db, actor, pid)

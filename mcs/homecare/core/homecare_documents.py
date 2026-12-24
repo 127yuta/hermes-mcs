@@ -260,8 +260,15 @@ def _summary(row):
             "generated": row["binding_json"] is not None}
 
 
+def _missing_items(row, schema, items, values):
+    """確定までに要る未記入の項目（スキーマの順）。直せない状態の文書では空。"""
+    if row["status"] not in EDITABLE:
+        return []
+    return [f.item for f in schema.fields if f.required and f.item in items and is_blank(values.get(f.item))]
+
+
 def get(db, registry, document_id, *, allowed=None, today=None):
-    """文書1件。下書きの値、項目ごとの根拠、束縛の問題を含む。無効なモジュールの文書も読める。"""
+    """文書1件。下書きの値、未記入の必須項目、項目ごとの根拠、束縛の問題を含む。無効なモジュールの文書も読める。"""
     held = row(db, document_id)
     links.require_patient_scope(db, held["patient_id"], allowed)
     schema = registry.document_contract.schema(held["kind"], held["schema_version"])
@@ -269,8 +276,9 @@ def get(db, registry, document_id, *, allowed=None, today=None):
     evidence = {}
     if held["binding_json"] is not None and "invalid_binding" not in problems:
         evidence = load_binding(held["binding_json"])[1]
-    return {**_summary(held), "items": list(allowed_items(schema, request_of(held).recipient)),
-            "values": _draft_values(held), "evidence": evidence, "problems": problems}
+    items, values = allowed_items(schema, request_of(held).recipient), _draft_values(held)
+    return {**_summary(held), "items": list(items), "values": values,
+            "missing": _missing_items(held, schema, items, values), "evidence": evidence, "problems": problems}
 
 
 def of_patient(db, patient_id, *, allowed=None):
