@@ -74,6 +74,7 @@ class _MessageReads:
         self.db = db
         self.stamp = _message_read_stamp(db)
         self.cache = {}
+        self.ocr_document = None
         self.empty_extraction_messages = set()
         self.bytes = 0
 
@@ -81,6 +82,7 @@ class _MessageReads:
         self.db = None
         self.stamp = None
         self.cache.clear()
+        self.ocr_document = None
         self.empty_extraction_messages.clear()
         self.bytes = 0
 
@@ -110,10 +112,17 @@ class _MessageReads:
             self.bytes += cost
 
 
+def _can_share_message_reads(db):
+    # A readiness witness must observe its own SQL. Its authorizer also
+    # deliberately excludes the schema probe used to stamp a shared read.
+    return (isinstance(db, sqlite3.Connection) and not _proof_read_active.get()
+            and getattr(db, "read_witness", None) is None)
+
+
 @contextmanager
 def current_message_read_scope(db):
     """Share current documents only within one borrowed, bounded read snapshot."""
-    if not isinstance(db, sqlite3.Connection) or _proof_read_active.get():
+    if not _can_share_message_reads(db):
         yield
         return
     # Leave a row pending even for an empty table. Closing this statement ends
@@ -889,7 +898,7 @@ def current_message_extract(db, kind: str, mid: int) -> dict | None:
 
 def _current_message_document(db, params, *, facts):
     scope = _message_reads.get()
-    if (scope is not None and scope.db is db and not _proof_read_active.get()
+    if (scope is not None and scope.db is db and _can_share_message_reads(db)
             and ((facts and len(params) == 1 and type(params[0]) is int)
                  or (not facts and len(params) == 2
                      and type(params[0]) is str and type(params[1]) is int))
@@ -1064,6 +1073,46 @@ def attachment_ocr_sources(db, pid, *, mid=None, hydrate=True, cfg=None):
         yield _pin_scan_summaries(db, pid, record, hydrate=hydrate, cfg=cfg)
 
 
+def _ocr_read_scope(db):
+    scope = _message_reads.get()
+    return scope if scope is not None and scope.db is db and _can_share_message_reads(db) else None
+
+
+def _pinned_ocr_document(db, pid, artifact_id):
+    """Borrow only the one verified document already being read by this synchronous coverage check."""
+    scope = _ocr_read_scope(db)
+    doc = scope.ocr_document if scope is not None else None
+    if doc is not None and doc["project_id"] == pid and doc["artifact_id"] == artifact_id and scope.current():
+        return doc
+    return None
+
+
+def _attachment_page_status(db, pid, attachment_id, cfg):
+    """Read and verify the whole OCR document once. Evidence and readiness remain per page."""
+    import attachment_extraction
+    import attachment_ocr
+    import original_source_keys
+
+    with current_message_read_scope(db):
+        document = attachment_ocr.current(db, attachment_id, project_id=pid)
+        if document is None:
+            return attachment_ocr.view(db, attachment_id, project_id=pid, cfg=cfg), None, []
+        scope = _ocr_read_scope(db)
+        if scope is not None:
+            scope.ocr_document = document
+        identity = []
+        ready = True
+        for page in document["pages"]:
+            key = f"attachment_ocr:{document['artifact_id']}:{page['page']}"
+            analysis = None if not page["text"].strip() else attachment_extraction.current(db, pid, key, cfg=cfg)
+            page_ready = not page["text"].strip() or bool(analysis and analysis.get("ready") is True)
+            ready = ready and page_ready
+            identity.append([key, original_source_keys.binding(db, pid, key), page_ready,
+                             analysis.get("result_hash") if analysis else None])
+        status = {"state": document["state"], "tables_unrecovered": attachment_ocr.tables_unrecovered(document["pages"])}
+        return status, ready, identity
+
+
 def attachment_ocr_coverage(db, pid, cfg, *, mid=None, message_ids=None):
     """Distinguish excluded attachment formats from unknown or unfinished OCR work."""
     import attachment_ocr
@@ -1086,8 +1135,6 @@ def attachment_ocr_coverage(db, pid, cfg, *, mid=None, message_ids=None):
     identities = []
     unrecovered = 0
     if result["mode"] == "on" and table_exists(db, "attachments"):
-        import attachment_extraction
-        import original_source_keys
         for row in db.execute("SELECT a.attachment_id,a.state,a.sha256,a.bytes,a.downloaded_at "
                 "FROM attachments a JOIN messages m ON m.message_id=a.message_id "
                 "WHERE m.project_id=? AND a.state IS NOT 'withdrawn' "
@@ -1096,8 +1143,7 @@ def attachment_ocr_coverage(db, pid, cfg, *, mid=None, message_ids=None):
                 + "ORDER BY a.attachment_id",
                 (pid, mid) if mid is not None else (pid, json.dumps(message_ids)) if message_ids is not None else (pid,)):
             result["total"] += 1
-            document = attachment_ocr.current(db, row["attachment_id"], project_id=pid)
-            status = attachment_ocr.view(db, row["attachment_id"], project_id=pid, cfg=cfg)
+            status, ready, pages = _attachment_page_status(db, pid, row["attachment_id"], cfg)
             state = status["state"]
             identity = [row["attachment_id"], "retained" if row["state"] in ("downloaded", "pruned") else row["state"],
                         row["sha256"], row["bytes"], row["downloaded_at"], state]
@@ -1111,19 +1157,12 @@ def attachment_ocr_coverage(db, pid, cfg, *, mid=None, message_ids=None):
                     identity.extend([status["artifact_id"], status["proof"], policy])
             else:
                 result["eligible"] += 1
-                if document is None:
+                if ready is None:
                     result["pending"] += 1
                 else:
                     result["ocr_complete"] += 1
-                    unrecovered += attachment_ocr.tables_unrecovered(document["pages"])
-                    ready = True
-                    for page in document["pages"]:
-                        key = f"attachment_ocr:{document['artifact_id']}:{page['page']}"
-                        analysis = None if not page["text"].strip() else attachment_extraction.current(db, pid, key, cfg=cfg)
-                        page_ready = not page["text"].strip() or bool(analysis and analysis.get("ready") is True)
-                        ready = ready and page_ready
-                        identity.append([key, original_source_keys.binding(db, pid, key), page_ready,
-                                         analysis.get("result_hash") if analysis else None])
+                    unrecovered += status["tables_unrecovered"]
+                    identity.extend(pages)
                     result["clinical_pending"] += int(not ready)
             identities.append(identity)
         result["complete"] = not (result["pending"] or result["clinical_pending"])

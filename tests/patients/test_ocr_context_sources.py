@@ -91,6 +91,88 @@ def test_attachment_coverage_distinguishes_pending_ready_and_opt_out(source_stor
     assert 'original_pruned' not in unknown
 
 
+def test_coverage_validates_one_document_but_binds_every_page(source_store, monkeypatch):
+    import attachment_ocr
+    led, key, result = source_store
+    artifact = original_source_keys.parse(key)[1]
+    pages = []
+    for i, text in enumerate(("合成の1頁目", "", "合成の3頁目"), 1):
+        pages.append(dict(page=i, engine="pdf_text", text=text, text_hash=attachment_ocr._hash(text)))
+    _store_pages(led, key, pages, "complete")
+    keys = [f"attachment_ocr:{artifact}:{i}" for i in (1, 2, 3)]
+    originals = {k: original_source_keys.source(led.db, 1, k) for k in keys}
+    reads, checked = [], []
+    latest = attachment_ocr._latest
+
+    def counted(db, source):
+        reads.append(source["attachment_id"])
+        return latest(db, source)
+
+    def analyze(db, pid, page, **kwargs):
+        checked.append(page)
+        record = original_source_keys.source(db, pid, page)
+        assert record == originals[page]
+        record["body_text"] = "caller change"
+        assert original_source_keys.source(db, pid, page) == originals[page]
+        assert mcs_queries._pinned_ocr_document(db, 2, artifact) is None
+        assert mcs_queries._pinned_ocr_document(db, pid, artifact + 1) is None
+        return dict(result, ready=page != keys[2])
+
+    monkeypatch.setattr(sys.modules["attachment_extraction"], "current", analyze)
+    with monkeypatch.context() as direct:
+        direct.setattr(mcs_queries, "_pinned_ocr_document", lambda *args: None)
+        expected = mcs_queries.attachment_ocr_coverage(led.db, 1, OCR_CFG)
+    checked.clear()
+    monkeypatch.setattr(attachment_ocr, "_latest", counted)
+    assert mcs_queries.attachment_ocr_coverage(led.db, 1, OCR_CFG) == expected
+    assert reads == [1] and checked == [keys[0], keys[2]]
+    assert expected["clinical_pending"] == 1 and not expected["complete"]
+    assert mcs_queries._message_reads.get() is None
+
+
+def test_coverage_drops_the_document_on_withdrawal_and_interruption(source_store, monkeypatch):
+    led, key, _ = source_store
+    artifact = original_source_keys.parse(key)[1]
+    scopes = []
+
+    def interrupt(db, pid, page, **kwargs):
+        scopes.append(mcs_queries._message_reads.get())
+        assert mcs_queries._pinned_ocr_document(db, pid, artifact) is not None
+        db.execute("UPDATE attachments SET state='withdrawn' WHERE attachment_id=1")
+        assert original_source_keys.source(db, pid, page) is None
+        raise RuntimeError("interrupted")
+
+    monkeypatch.setattr(sys.modules["attachment_extraction"], "current", interrupt)
+    with mcs_queries.current_message_read_scope(led.db):
+        outer = mcs_queries._message_reads.get()
+        with pytest.raises(RuntimeError, match="interrupted"):
+            mcs_queries.attachment_ocr_coverage(led.db, 1, OCR_CFG)
+        assert mcs_queries._message_reads.get() is outer
+        assert scopes[0].db is None and scopes[0].ocr_document is None
+        assert led.db.in_transaction and original_source_keys.source(led.db, 1, key) is None
+    led.db.rollback()
+    assert original_source_keys.source(led.db, 1, key) is not None
+
+
+def test_coverage_witness_replays_its_own_reads_and_detects_withdrawal(source_store):
+    import time
+    import patient_readiness_witness as witness
+    led, _, _ = source_store
+    deadline = time.monotonic() + 60
+    expected = mcs_queries.attachment_ocr_coverage(led.db, 1, OCR_CFG)
+    with refresh._candidate_reader(led, deadline) as reader:
+        with witness.Recording(reader.db) as recording:
+            assert mcs_queries.attachment_ocr_coverage(reader.db, 1, OCR_CFG) == expected
+            proof = recording.seal()
+            assert proof is not None
+    with refresh._candidate_reader(led, deadline) as reader:
+        assert proof.matches(reader.db, deadline, time.monotonic)
+    with led.db:
+        led.db.execute("UPDATE attachments SET state='withdrawn' WHERE attachment_id=1")
+    with refresh._candidate_reader(led, deadline) as reader:
+        assert not proof.matches(reader.db, deadline, time.monotonic)
+
+
 def test_observed_unsupported_is_excluded_but_failed_is_pending(source_store, monkeypatch):
     import attachment_ocr
     led, _, _ = source_store
@@ -151,9 +233,14 @@ def _table_only_page(led, key, monkeypatch=None):
     import attachment_ocr
     pages = [{'page': 1, 'engine': 'yomitoku', 'text': '', 'text_hash': attachment_ocr._hash(''),
               'tables_unrecovered': 1}]
+    _store_pages(led, key, pages, "empty")
+
+
+def _store_pages(led, key, pages, state):
+    import attachment_ocr
     artifact_id = original_source_keys.parse(key)[1]
     doc = json.loads(led.db.execute('SELECT content FROM artifacts WHERE artifact_id=?', (artifact_id,)).fetchone()[0])
-    doc.update(state='empty', pages=pages,
+    doc.update(state=state, pages=pages,
                text_hash=attachment_ocr._hash(json.dumps(pages, ensure_ascii=False, sort_keys=True)))
     with led.db:
         led.db.execute('UPDATE artifacts SET content=? WHERE artifact_id=?', (json.dumps(doc), artifact_id))
