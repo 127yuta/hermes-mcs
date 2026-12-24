@@ -408,6 +408,7 @@ function pharmacyPart(title, current, read, render) {
 }
 
 hc.modules.pharmacy = {
+  reportOutputs: pharmacyReportOutputs,
   visitRun: {
     prepare: (row, current) => previsitReview(row.patient_id, current).node,
     onsite: (row, current) => row.kind.startsWith("pharmacy.") ?
