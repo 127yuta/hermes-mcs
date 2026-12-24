@@ -1,37 +1,30 @@
 // Exercise the real UI at its project path. Only the staged, static files can be requested.
 import assert from "node:assert/strict";
 import {readFileSync, readdirSync} from "node:fs";
-import {join, extname} from "node:path";
+import {join} from "node:path";
+import {parseArgs} from "node:util";
 import {chromium} from "playwright-core";
 
 const site = process.argv[2];
 const home = "https://demo.invalid/hermes-mcs/";
 const files = new Set(readdirSync(site));
 const version = JSON.parse(readFileSync(join(site, "version.json")));
-const types = {".js": "text/javascript", ".mjs": "text/javascript", ".wasm": "application/wasm",
-  ".css": "text/css", ".html": "text/html;charset=utf-8", ".json": "application/json",
-  ".svg": "image/svg+xml", ".png": "image/png", ".zip": "application/zip", ".gz": "application/gzip"};
-const errors = [];
-const browser = await chromium.launch({channel: "chrome", headless: true});
+const types = JSON.parse(readFileSync(new URL("./artifact_files.json", import.meta.url)));
+const {values} = parseArgs({args: process.argv.slice(3), options: {
+  measure: {type: "string"}, trials: {type: "string"}, "keep-profile": {type: "string"}, "next-day": {type: "string"}
+}});
+const options = {viewport: {width: 1366, height: 850}, locale: "ja-JP", timezoneId: "Asia/Tokyo", serviceWorkers: "block"};
 
-try {
-  const context = await browser.newContext({viewport: {width: 1366, height: 850}, locale: "ja-JP",
-    timezoneId: "Asia/Tokyo", serviceWorkers: "block"});
-  await context.route("**/*", route => {
-    const req = route.request();
-    const name = req.url().slice(home.length) || "index.html";
-    if (!req.url().startsWith(home) || req.method() !== "GET" || !files.has(name)) {
-      errors.push("unexpected network request");
-      return route.abort();
-    }
-    return route.fulfill({path: join(site, name), contentType: types[extname(name)]});
-  });
-  const page = await context.newPage();
+function observeErrors(page, errors) {
   page.setDefaultTimeout(15000);
   page.on("pageerror", error => errors.push(error.message));
   page.on("console", message => {
     if (message.type() === "error" && /Content Security Policy/i.test(message.text())) errors.push("CSP");
   });
+}
+
+// Both transports must exercise exactly the same patient, prescription, reset, map and narrow-screen actions.
+async function exercise(page, reset) {
   const button = name => page.getByRole("button", {name, exact: true}).first();
   const welcome = async () => {
     await page.locator("#demo-open, #demo-retry").filter({visible: true}).first().waitFor({timeout: 95000});
@@ -46,7 +39,6 @@ try {
     assert.match(await entries.first().innerText(), /みほん在宅クリニック/);
   };
 
-  await page.goto(home);
   await welcome();
   await page.locator("[data-path=patient]").click();
   await page.locator("input[name=name]:visible").fill("見本 つばさ");
@@ -64,6 +56,9 @@ try {
   await page.getByRole("listbox", {name: "薬剤の候補"}).getByRole("option").nth(7).waitFor();
   await medicine.fill("");
   await page.getByRole("button", {name: /前回Do/}).first().click();
+  // Copying checks the patient and prescription asynchronously. An edit during that read cancels the copy.
+  await page.locator(".rx-origin-note").filter({hasText: /^前回 .+ から作成$/}).waitFor({state: "attached"});
+  assert((await medicine.inputValue()).trim(), "previous prescription was not copied");
   const today = new Intl.DateTimeFormat("sv-SE", {timeZone: "Asia/Tokyo"}).format(new Date());
   await page.getByLabel("処方日（必須）").first().fill(today);
   await button("登録").click();
@@ -74,7 +69,7 @@ try {
   await button("キャンセル").click();
   await prescriptions(4);
   await page.locator("#demo-reset").click();
-  await Promise.all([page.waitForEvent("load"), button("初期化する").click()]);
+  await reset(() => Promise.all([page.waitForEvent("load"), button("初期化する").click()]));
   await welcome();
   await page.locator("[data-path=rx]").click();
   await prescriptions(3);
@@ -112,8 +107,38 @@ try {
   await button("メモを保存").click();
   await page.getByText("保存済み", {exact: true}).filter({visible: true}).first().waitFor();
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  assert.deepEqual(errors, []);
-  console.log(version.tag, "OK: patient, drug search, prescription, reset, map, mobile visit, static requests only");
-} finally {
-  await browser.close();
 }
+
+async function isolatedSmoke() {
+  const errors = [];
+  const browser = await chromium.launch({channel: "chrome", headless: true});
+  try {
+    const context = await browser.newContext(options);
+    await context.route("**/*", route => {
+      const req = route.request();
+      const name = req.url().slice(home.length) || "index.html";
+      if (!req.url().startsWith(home) || req.method() !== "GET" || !files.has(name) || !Object.hasOwn(types, name)) {
+        errors.push("unexpected network request");
+        return route.abort();
+      }
+      return route.fulfill({path: join(site, name), contentType: types[name]});
+    });
+    const page = await context.newPage();
+    observeErrors(page, errors);
+    await page.goto(home);
+    await exercise(page, action => action());
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+}
+
+if (values.measure) {
+  const {measureBrowser} = await import("./measure_browser.mjs");
+  await measureBrowser({site, version, options, exercise, observeErrors, values});
+} else {
+  assert.equal(Object.keys(values).length, 0, "measurement options require --measure FILE");
+  await isolatedSmoke();
+}
+console.log(version.tag, values["next-day"] ? "OK: next-day, UI-only update" :
+  "OK: patient, drug search, prescription, reset, map, mobile visit, static requests only");
