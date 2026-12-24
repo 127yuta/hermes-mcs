@@ -43,7 +43,7 @@ def test_every_table_is_either_counted_or_named_as_uncounted(owner):
     assert counted | owner.BACKUP_UNCOUNTED == set(owner.TABLES)
 
 
-@pytest.mark.parametrize("table", ["patient_absences", "pharmacy_usage_presets"])
+@pytest.mark.parametrize("table", ["patient_absences", "pharmacy_usage_presets", "pharmacy_checklist_decisions"])
 def test_a_backup_without_a_table_its_migrations_created_is_refused(tmp_path, table):
     with contextlib.closing(homecare_store.connect(tmp_path / "homecare.db", tuple(MODULES.values()))) as db:
         assert set(homecare_store.verified_backup_versions(db)) == set(MODULES)

@@ -8,6 +8,7 @@ _COOPERATION_AUDIT = "audited as pharmacy.cooperation.* through the import actor
 _ABBREVIATED_INDEXES = "indexes use an abbreviated table prefix (coop_/rx_lines), predating the <table>_* convention"
 
 TABLES = {
+    "pharmacy_checklist_decisions": Table(APPEND_ONLY),
     "pharmacy_prescriptions": Table(MUTABLE_ROOT, audit="audited as pharmacy.prescription.*"),
     "pharmacy_prescription_lines": Table(CHILD, allow=("naming.index",), note=_ABBREVIATED_INDEXES),
     # Rewritten with the lines on every save (#1084); audited inside the prescription's before/after.
@@ -72,6 +73,7 @@ BACKUP_TABLES = {
     "pharmacy_episode_events": 24,
     "pharmacy_work_items": 24,
     "pharmacy_usage_presets": 25,
+    "pharmacy_checklist_decisions": 31,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the
