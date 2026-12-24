@@ -68,6 +68,7 @@ from update_repository import (
 from update_services import (
     _agent_pid,
     _standalone_drainer_problems,
+    pending_restart,
 )
 
 def _commit_order(op: dict) -> tuple:
@@ -513,6 +514,7 @@ def _apply_record_success(tag: str, command_id: str | None) -> dict:
         state["executed"][command_id] = {"result": "applied",
                                          "at": time.time()}
     _record_attempt(state, tag, "applied")
-    state["stages"] = []
+    latest = (state.get("applied") or [{}])[-1]
+    pending_restart(state, latest.get("sha"))
     journal_store.save_state(STATE_PATH, state)
     return state
