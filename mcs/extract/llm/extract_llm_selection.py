@@ -1288,14 +1288,18 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
                 if len(rows) >= limit:
                     return rows, fresh_selected
                 if local_recent_walk and fresh is None:
+                    misses = 0
                     for pid in recent_pids:
-                        if len(rows) >= limit:
-                            return rows, fresh_selected
+                        if len(rows) >= limit or misses >= 8:
+                            break
                         selected = _select_recent_for_patient(
                             archived, rehold, pid, limit - len(rows), seen_ids)
                         if selected:
                             rows += selected
                             seen_ids.update(r["message_id"] for r in selected)
+                            misses = 0
+                        else:
+                            misses += 1
                     if len(rows) >= limit:
                         return rows, fresh_selected
                 scoped = fresh is False and not archived and rehold is False and focus
