@@ -143,6 +143,27 @@ def test_another_version_names_the_way_out_of_an_unfinished_first_install(home, 
         assert Path(here) == Path(cwd) == dest.resolve() and args == "--mode standalone"
 
 
+@pytest.mark.parametrize("change, stopped", [
+    ({}, True), ({"invocation": "update"}, False), ({"status": "complete", "stage": "done"}, False), ({"version": 2}, False),
+    (None, False),
+])
+def test_an_install_that_stopped_after_saving_settings_is_not_called_installed(home, source, capsys, change, stopped):
+    """Settings exist from stage 2 on: only the installer's own record tells a stopped install from a finished one."""
+    dest = home / ".mcs"
+    subprocess.run(["git", "clone", "-q", str(source), str(dest)], check=True)
+    (dest / "config.json").write_text("{}")
+    (dest / "data").mkdir()
+    record = {"version": 1, "status": "running", "stage": "llm", "invocation": "install",
+              "run_id": "synthetic", "updated_at": 0}
+    (dest / "data/install_progress.json").write_text("[" * 4000 if change is None else json.dumps({**record, **change}))
+    (source / "README").write_text("fictional newer revision")
+    _git(source, "commit", "-qam", "newer fictional commit")
+    assert install_local.main(["--mode", "standalone"], source=str(source)) == 2
+    err = capsys.readouterr().err
+    assert ("続きを行うコマンド:" in err) == stopped and ("導入済み" in err) != stopped
+    assert not (home / "install-ran").exists()
+
+
 @pytest.mark.parametrize("flag", ["--dry-run", "--preflight", "--check-only", None])
 def test_resume_command_keeps_read_only_mode_and_relative_hermes_location(home, source, monkeypatch, capsys, flag):
     # The only installer these commands can reach is this fixture's argument recorder.

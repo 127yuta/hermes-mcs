@@ -16,6 +16,7 @@ installed Python 3.14. Standard library only.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shlex
 import shutil
@@ -27,6 +28,7 @@ import tempfile
 RUNTIME_ROOT = "~/.mcs"                     # mcs_util.HOME default; never moved
 FALLBACK_SOURCE = "~/.local/share/hermes-mcs"  # when ~/.mcs holds data but no checkout
 RECORDED_REPO = "~/.mcs-recovery/repo_path"  # written by install.sh stage 6
+PROGRESS = "data/install_progress.json", 4096  # install.sh's own stage record under RUNTIME_ROOT, max bytes
 RUNTIME_ENTRIES = {"config.json", "data", "venv", ".env"}
 # Finder metadata macOS adds to empty folders, by name: (header, max bytes).
 # Only matching files may occupy a new installation directory.
@@ -45,7 +47,7 @@ class DataOnly(Refused):
 
 
 class Unfinished(Refused):
-    """Another version's checkout whose first install has not saved any settings yet."""
+    """Another version's checkout whose install stopped before its end."""
 
     def __init__(self, dest, message):
         super().__init__(message)
@@ -75,21 +77,36 @@ def _is_checkout(path):
     return result.returncode == 0 and os.path.realpath(result.stdout.strip()) == os.path.realpath(path)
 
 
+def _head(path, limit, count):
+    """The first bytes of a regular file of at most limit bytes, never through a link; else None."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        return os.read(fd, count) if stat.S_ISREG(info.st_mode) and info.st_size <= limit else None
+    finally:
+        os.close(fd)
+
+
 def _companion(path, name):
     """A regular file whose name, size and header match Finder metadata."""
     header, limit = OS_COMPANIONS.get(name, APPLEDOUBLE if name.startswith("._") else (None, 0))
-    if header is None:
-        return False
+    return header is not None and _head(os.path.join(path, name), limit, len(header)) == header
+
+
+def _stopped_midway(root):
+    """install.sh's record says an install run, not an update, has not reached its end.
+
+    config.json is written before the later stages, so its presence alone does not mean installed."""
+    name, limit = PROGRESS
     try:
-        fd = os.open(os.path.join(path, name), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except OSError:
+        record = json.loads(_head(os.path.join(root, name), limit, limit) or b"null")
+    except (ValueError, RecursionError):
         return False
-    try:
-        info = os.fstat(fd)
-        return (stat.S_ISREG(info.st_mode) and info.st_size <= limit
-                and os.read(fd, len(header)) == header)
-    finally:
-        os.close(fd)
+    return (isinstance(record, dict) and record.get("version") == 1
+            and record.get("status") == "running" and record.get("invocation") == "install")
 
 
 def _content(path):
@@ -196,13 +213,19 @@ def _judge(source, dest, notes):
             versions = f"（導入先 {dest_head[:8]} / 取得元 {source_head[:8]}）"
             # Running the destination's own (other-version) install.sh would leave the
             # requested version uninstalled; versions change only through the target updater.
-            if not os.path.lexists(os.path.join(os.path.expanduser(RUNTIME_ROOT), "config.json")):
-                # No settings yet means no installation the updater could work on: only the
-                # destination's own installer can finish what it started.
+            # The updater works on a finished installation: only the destination's own
+            # installer can finish what it started.
+            root = os.path.expanduser(RUNTIME_ROOT)
+            if not os.path.lexists(os.path.join(root, "config.json")):
                 raise Unfinished(dest, f"{dest} は初回導入の途中で止まっていて（設定は未作成）、取得元と版が違います"
                                        f"{versions}。ここでは導入も版の変更もしません。導入先の版のまま、"
                                        "導入先の install.sh で続きを行ってください。版を変える場合は、導入が完了してから "
                                        "docs/guides/UPGRADE_AGENT.md の手順を使います")
+            if _stopped_midway(root):
+                raise Unfinished(dest, f"{dest} の導入は途中の段階で止まった記録があり、取得元と版が違います"
+                                       f"{versions}。ここでは導入も版の変更もしません。導入が実行中なら終わるまで待ち、"
+                                       "終わっていれば導入先の版のまま、導入先の install.sh で続きを行ってください。"
+                                       "版を変える場合は、導入が完了してから docs/guides/UPGRADE_AGENT.md の手順を使います")
             raise Refused(f"{dest} は導入済みで、取得元と版が違います{versions}。ここでは導入も版の変更もしません。"
                           "docs/guides/UPGRADE_AGENT.md の手順で移行先の版の更新ツールを使ってください")
         return "reuse", dest
