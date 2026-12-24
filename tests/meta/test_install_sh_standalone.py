@@ -71,6 +71,25 @@ def test_empty_home_standalone_installs_and_checks_sdk_with_uv_or_pip(tmp_path, 
     assert not (home / '.mcs/venv/.mcs-pip-incomplete').exists()
 
 
+@pytest.mark.parametrize('earlier', ['sqlite', 'shim'])
+def test_python_beside_brew_replaces_an_unusable_one_earlier_in_path(tmp_path, earlier):
+    """PATH reaches python.org's 3.14 (a SQLite that stage 5 refuses) or a pyenv shim that cannot
+    start before Homebrew's python@3.14: the environment is created with Homebrew's."""
+    _, _, stub, env = _world(tmp_path)
+    first = stub / 'earlier-bin'
+    first.mkdir()
+    accepts = 'case "$*" in *sqlite_wal_safe*) exit {} ;; esac\nexec "$STUB_ROOT/bin/python3" "$@"\n'
+    for path, body in ((first / 'python3.14', accepts.format(1) if earlier == 'sqlite' else 'exit 127\n'),
+                       (first / 'python3', accepts.format(1)),
+                       (stub / 'bin/python3.14', accepts.format(0))):
+        path.write_text('#!/bin/sh\n' + body)
+        path.chmod(0o755)
+    env['PATH'] = f"{first}:{env['PATH']}"
+    result = _run(env, None, '--mode', 'standalone', '--no-llm', '--no-recovery')
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert any(call.startswith(f"uv venv --python {stub / 'bin/python3.14'} ") for call in _calls(stub))
+
+
 @pytest.mark.parametrize('missing', ['uv', 'git'])
 def test_standalone_ocr_tools_may_be_supplied_by_brew_before_use(tmp_path, missing):
     home, _, stub, env = _world(tmp_path)

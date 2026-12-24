@@ -1342,13 +1342,35 @@ if [ "$OS" = Darwin ] && [ "$RUNTIME_MODE" = standalone ] \
     fi
 fi
 
+# Whether the interpreter links a SQLite that stage 5 accepts; the rule itself lives in mcs_runtime.
+py_sqlite_ok() {
+    "$1" -I -B -c '
+import sqlite3, sys
+sys.path.insert(0, sys.argv[1] + "/mcs")
+import _mcs_path
+import mcs_runtime
+raise SystemExit(0 if mcs_runtime.sqlite_wal_safe(sqlite3.sqlite_version_info) else 1)
+' "$REPO" >/dev/null 2>&1
+}
+
 # hermes-agent requires >=3.14,<3.15 — prefer an explicitly versioned
-# interpreter over a possibly-too-new python3
+# interpreter over a possibly-too-new python3. PATH may reach another
+# distribution (python.org, pyenv) before the python@3.14 stage 1 installs,
+# so the one beside brew is a candidate too. The environment keeps the SQLite
+# of the interpreter that creates it: with a choice, the first accepted wins.
 find_py() {
-    for _c in python3.14 python3; do
-        if py_ok "$_c" 14 15; then command -v "$_c"; return 0; fi
+    set --
+    _fp_brew="$(command -v brew || true)"
+    for _c in python3.14 python3 "${_fp_brew%/*}/python3.14"; do
+        if py_ok "$_c" 14 15; then set -- "$@" "$(command -v "$_c")"; fi
     done
-    return 1
+    [ "$#" -gt 0 ] || return 1
+    if [ "$#" -gt 1 ]; then
+        for _c in "$@"; do
+            if py_sqlite_ok "$_c"; then printf '%s\n' "$_c"; return 0; fi
+        done
+    fi
+    printf '%s\n' "$1"
 }
 
 llm_serving() {
@@ -1458,6 +1480,8 @@ recovery_dir_loose() {  # own real directory, not 0700, but no group/other write
     [ -z "$(find "$RECOVERY_DIR" -prune \( -perm -0020 -o -perm -0002 \) -print)" ] || return 1
     [ -n "$(find "$RECOVERY_DIR" -prune ! -perm 0700 -print)" ]
 }
+# What the person can do about a refused recovery Python; stage 6 looks for Homebrew's python3.14 first.
+RECOVERY_PYTHON_FIX="brew install python@3.14 を実行し（導入済みなら brew upgrade python@3.14 sqlite）、同じコマンドを再実行してください。別の Python を使う場合は、SQLite の安全条件を満たすものを --recovery-python <絶対パス> で指定します"
 recovery_runtime_ok() {  # <probe host Python> [allow_loose_dir: 0|1]; never substitutes the template's executable
     "$1" -I -B -c '
 import hashlib, os, plistlib, sys
@@ -1746,7 +1770,7 @@ preflight() {
             pf_warn "python@3.14 の導入後、段階6で復旧用 Python を確認します" ""
         else
             pf_ng "復旧サービスのテンプレートに問題があります: Python の安全条件を満たさないか、確認できません" \
-                "安全条件を満たす独立した既存 Python を --recovery-python で指定してください。自動で別の Python を選択・導入することはありません"
+                "$RECOVERY_PYTHON_FIX"
         fi
     fi
     _need_clone=0
@@ -1984,7 +2008,7 @@ if recovery_wanted && recovery_dir_loose; then _pre_loose_rec=1; fi
 if recovery_wanted; then
     if _probe_host="$(find_py)"; then
         RECOVERY_PYTHON="$(recovery_runtime_ok "$_probe_host" "$_pre_loose_rec")" \
-            || die "指定した復旧用 Python の安全性が確認できないか、稼働設定と一致しません。変更は行っていません"
+            || die "復旧用 Python の安全性が確認できないか、稼働設定と一致しません。変更は行っていません。上に表示された理由を確認してください。Python や SQLite の版が理由の場合は、${RECOVERY_PYTHON_FIX}"
     elif [ -n "$RECOVERY_OPTION" ]; then
         die "--recovery-python は導入前に Python 3.14 で検証します。brew install python@3.14 などで導入して再実行してください。変更は行っていません"
     else
