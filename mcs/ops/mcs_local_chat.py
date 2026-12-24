@@ -872,7 +872,6 @@ class ChatServer(ThreadingHTTPServer):
         finally:
             with self._activity_lock:
                 self._active_requests = max(0, self._active_requests - 1)
-                self._last_activity = time.monotonic()
 
     def check_idle_exit(self, *, missing_after_s=1800.0):
         """Exit an unattended loopback server whose snapshot has been missing for ``missing_after_s``."""
@@ -888,6 +887,7 @@ class ChatServer(ThreadingHTTPServer):
             if self._snapshot_missing_since is None:
                 self._snapshot_missing_since = now
         except OSError:
+            self._snapshot_missing_since = None
             return False
         else:
             self._snapshot_missing_since = None

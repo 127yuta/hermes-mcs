@@ -1603,7 +1603,7 @@ def test_loopback_server_idle_exits_after_snapshot_missing_and_resets_when_resto
     snap = tmp_path / "missing.db"
     clock = [1000.0]
     monkeypatch.setattr(chat.time, "monotonic", lambda: clock[0])
-    server = chat.ChatServer(("127.0.0.1", 0), chat.ChatHandler, snapshot=snap)
+    server = chat.ChatServer(snap, None, port=0)
     exits = []
     server._on_idle_exit = exits.append
     try:
