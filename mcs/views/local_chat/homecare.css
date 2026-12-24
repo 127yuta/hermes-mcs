@@ -3478,6 +3478,12 @@ button.is-loading > .icon { display: none; }
   .feed-bulk-pair { flex-basis: 100%; }
   .feed-row-wrap { scroll-margin-block-start: 4rem; }
 }
+@container feed (width < 14rem) {
+  .collab-bulk-bar:not([hidden]) { padding-inline: 4px; }
+  .feed-bulk-options > summary { max-width: calc(100% - 5em); padding-block: 6px; line-height: 1.35; }
+  .feed-bulk-count { margin-inline-end: 0; }
+  .feed-bulk-options > summary > span:last-child { display: block; }
+}
 .feed-row {
   border: 0; border-radius: 0; margin: 0; display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0;
   background: transparent; text-align: left; color: var(--ink); gap: 2px; line-height: 1.42; padding: 6px 10px;
