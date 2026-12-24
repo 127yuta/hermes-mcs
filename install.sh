@@ -226,7 +226,7 @@ if [ -n "$ARG_HOME" ]; then ARG_HOME="$(abspath "$ARG_HOME")"; fi
 REPO="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
 # Read-only bootstrap modes do not require checkout companions.
 INSTALL_RUNTIME_STAGE="$REPO/deployment/install/runtime.sh"
-INSTALL_RUNTIME_SHA256="64168c62aab51df0052ba3c87c87703cc08e89f55e92638294044bf389c787d8"
+INSTALL_RUNTIME_SHA256="8a9529f75348c070769e85d4d53e6da71d33c686ebe346a71a53bca8c7299ba0"
 _install_stage_private_dir=""
 # shellcheck disable=SC2317,SC2329  # Invoked by EXIT after the sourced stage exits.
 _install_stage_cleanup() {
@@ -1692,7 +1692,10 @@ preflight() {
     if [ "$WITH_TAILSCALE" -eq 0 ]; then :
     elif [ "$OS" != Darwin ]; then pf_warn "macOS ではないため Tailscale は導入しません。別途導入してください" ""
     elif tailscale_installed; then pf_ok "Tailscale: 導入済みです。再インストールは不要です"
-    elif [ "$_brew_fills" -eq 1 ]; then pf_info "Tailscale は未導入です。段階1で導入します（固定URL用。手動でのインストールは不要です）"
+    elif [ "$_brew_fills" -eq 1 ]; then
+        pf_info "Tailscale は未導入です。段階1で導入します（固定URL用。導入時にこのMacの管理者パスワードを求められます）"
+        # The cask installs a system package: sudo has to ask at a terminal, which an agent's shell lacks.
+        { [ -t 0 ] && [ -t 1 ]; } || printf '        対処: %s\n' "ターミナル以外（AIエージェントなど）から導入する場合は、先に本人がターミナルで brew install --cask tailscale-app を実行してください。固定URLを使わない場合は --without-tailscale を付けます"
     elif [ "$SKIP_BREW" -eq 0 ]; then pf_ng "Tailscaleを自動で導入するにはHomebrewが必要です" "上のHomebrewの準備を済ませてから、同じコマンドを実行してください"
     else pf_ng "Tailscale が未導入です（他の端末から使うために必要です）" "自動で導入する場合は --no-brew を外します。手動なら https://tailscale.com/download を開いてください。固定URLを使わない場合は --with-tailscale を外し、--without-tailscale を付けて実行してください"
     fi
@@ -2006,6 +2009,8 @@ if [ "$REPAIR_LLM" -eq 0 ] && [ -t 0 ] && [ -t 1 ]; then
     fi
     if [ "$WITH_TAILSCALE" -eq 1 ] && [ "$OS" = Darwin ]; then
         printf '  固定URL用にTailscaleを準備します。この操作だけで固定URLは有効になりません。\n'
+        tailscale_installed || [ "$SKIP_BREW" -eq 1 ] \
+            || printf '  Tailscaleのインストール中に、このMacの管理者パスワードを求められます。\n'
     elif [ "$_fresh_install" -eq 1 ]; then
         printf '  今回は固定URLと職員登録を省きます。\n'
     fi
