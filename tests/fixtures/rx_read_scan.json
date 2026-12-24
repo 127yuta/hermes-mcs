@@ -174,5 +174,27 @@
       "birth_date"
     ],
     "drafts": []
+  },
+  "already_registered": {
+    "scan_id": "SyntheticScan000000000000000004",
+    "missing": [],
+    "ignored": 0,
+    "unreadable": 0,
+    "blocked": null,
+    "patient": "match",
+    "mismatch": [],
+    "drafts": [
+      {
+        "read_id": null,
+        "record": null,
+        "dispensed_on": null,
+        "checks": [],
+        "blocked": "already_registered",
+        "duplicate": {
+          "prescription_id": 1,
+          "issued_on": "2024-12-01"
+        }
+      }
+    ]
   }
 }
