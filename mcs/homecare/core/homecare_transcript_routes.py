@@ -17,6 +17,7 @@ from homecare_store import Conflict, audit, read_snapshot, transaction
 
 PAGE = 100
 CLIP_SAMPLES = 10 * audio.SAMPLE_RATE
+LISTEN_WINDOW = 3600  # seconds: one staff member hearing one recording again within this is not recorded again
 _LISTED = ("ready", "silent", "offsite_excluded")
 
 
@@ -125,15 +126,14 @@ def read_clip(db, params, ctx):
 def serve_clip(db, params, ctx):
     """``read_clip`` with the listen recorded, as a file view is (homecare_files.serve): the sound is read in one
     snapshot, the record is written in its own transaction, and the sound is returned only once that committed. The
-    screen sends ``again=1`` for the later reads of a recording it already played in this display, so a display
-    counts once; ``again`` is honoured only when this staff member's listen to this recording is already recorded,
-    so a first listen is never left out. Only who, when, and which patient, visit and recording are kept."""
+    board alone counts: a listen of the same recording by the same staff member recorded within the last hour is
+    not recorded again (one play reads many 10-second clips); after that it is. Only who, when, and which patient,
+    visit and recording are kept."""
     staff = (ctx.actor_context or {}).get("staff_id")
     with read_snapshot(db):
         clip = read_clip(db, params, ctx)
-        if params.get("again") == "1" and db.execute(
-                "SELECT 1 FROM audit_events WHERE kind='audio.listen' AND entity_id=? AND actor_staff_id=? LIMIT 1",
-                (clip["audio_id"], staff)).fetchone():
+        if db.execute("SELECT 1 FROM audit_events WHERE kind='audio.listen' AND entity_id=? AND actor_staff_id=? "
+                      "AND at>? LIMIT 1", (clip["audio_id"], staff, time.time() - LISTEN_WINDOW)).fetchone():
             return clip
     with transaction(db):
         # The scope, the sign-in or the consent may have changed during the read: asked again under the write lock.
