@@ -69,9 +69,17 @@ def bundle_entries(entries):
 def output_bundle_tx(db, registry, entries, *, actor, allowed=None, today=None):
     """bundle_entries で確かめた確定版の並びを、まとめて紙面へ出す記録を書く。1件でも拒めば例外で終わり、
     呼出し側の transaction ごと取り消される。1件ずつ呼ぶと、途中の失敗で印刷しない文書の記録だけが残るため、全件を1つの transaction で記録する。"""
-    return [output_tx(db, registry, entry["id"], entry["confirmed_version"], expected_version=entry["expected_version"],
-                      expected_digest=entry["expected_digest"], actor=actor, allowed=allowed, today=today)
-            for entry in entries]
+    result = []
+    for index, entry in enumerate(entries, 1):
+        try:
+            result.append(output_tx(db, registry, entry["id"], entry["confirmed_version"],
+                                    expected_version=entry["expected_version"], expected_digest=entry["expected_digest"],
+                                    actor=actor, allowed=allowed, today=today))
+        except ValueError as error:
+            # The route checks visibility of the whole bundle before entering this transaction.
+            error.batch_index = index
+            raise
+    return result
 
 
 # ---- 提供の記録 ----

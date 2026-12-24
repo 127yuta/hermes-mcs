@@ -15,6 +15,7 @@ import homecare_records as records
 import homecare_store
 import homecare_visit_batches as visit_batches
 import homecare_visits as visits
+from homecare_testkit import old_row
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 KIND = "pharmacy.home_visit"
@@ -82,7 +83,7 @@ def test_the_migration_only_adds_three_null_columns_and_keeps_existing_rows(tmp_
     old = homecare_store.connect(path, [dataclasses.replace(core, migrations=folder), *others])
     columns = [row["name"] for row in old.execute("PRAGMA table_info(visits)")]
     assert not set(ACTUAL) & set(columns)
-    actor, patient = _world(old)
+    actor, patient = _staff(old), old_row(old, "patients", name="合成 花子", phone="000")
     old.execute("INSERT INTO visits(patient_id,staff_id,kind,visit_date,start_time,status,note,created_at,updated_at) "
                 "VALUES(?,?,?,?,?,?,?,?,?)", (patient, actor, KIND, DAY, "09:30", "done", "合成", 1.0, 1.0))
     old.execute("INSERT INTO visits(patient_id,staff_id,kind,visit_date,start_time,status,note,created_at,updated_at) "

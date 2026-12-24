@@ -1,0 +1,212 @@
+"""合成台帳でクラウドの送信境界を検査する。提供者や原本には接続しない。"""
+from dataclasses import replace
+import sqlite3
+from types import SimpleNamespace
+
+import pytest
+
+import homecare_inference_cloud as cloud
+import homecare_inference_contract as contract
+import homecare_links
+import homecare_memos
+import homecare_testkit as kit
+import homecare_visits
+import pharmacy_cloud_sources as sources
+import pharmacy_conversation
+import pharmacy_memo_draft as memo
+from mcs_util import payload_hash
+
+
+@pytest.fixture
+def world(tmp_path):
+    db = kit.connect(tmp_path / "homecare.db")
+    actor = kit.first_staff(db)["staff_id"]
+    patient = kit.patient(db, actor)["patient_id"]
+    visit = homecare_visits.create(db, kit.REGISTRY, {"patient_id": patient, "staff_id": actor,
+        "visit_date": "2026-12-10", "kind": "pharmacy.home_visit", "start_time": "10:00"}, actor=actor)
+    row = homecare_memos.add(db, visit["visit_id"], "合成のメモ。", actor=actor)
+    data, versions = memo.collect(db, {"id": row["memo_id"]})
+    args = db, patient, row["memo_id"], payload_hash([versions, data])
+    assert cloud.reference(*args, None) is None
+    homecare_links.link(db, patient, 11, actor=actor)
+    assert cloud.reference(*args, {12}) is None
+    source = cloud.reference(*args, {11})
+    assert source["room"] == 11
+    yield db, source, data, actor, visit
+    db.close()
+
+
+def test_local_by_default_and_no_cloud_conversation(world):
+    db, source, data, actor, visit = world
+    assert not contract.uses_cloud(db, kit.REGISTRY, memo.CODE)
+    assert not cloud.cloud_policy.eligible({"cloud_llm": {"mode": "on", "project_ids": [11]}}, "homecare", 11)
+    cfg = {"cloud_llm": {"mode": "on", "project_ids": [11], "routes": ["homecare"]}}
+    assert cloud.cloud_policy.eligible(cfg, "homecare", 11)
+    assert not cloud.cloud_policy.eligible(cfg, "homecare", 12)
+    with pytest.raises(ValueError):
+        cloud.verified(db, pharmacy_conversation.PURPOSE, source)
+    assert cloud.verified(db, memo.PURPOSE, source) == data
+    for change in (dict(patient=999), dict(room=12), dict(revision="別の版"), dict(origin="manual")):
+        with pytest.raises(ValueError):
+            cloud.verified(db, memo.PURPOSE, {**source, **change})
+    for extra in ({"phone": "合成"}, {"memo": "別の文"}):
+        altered = replace(memo.PURPOSE, collect=lambda db, ids: ({**data, **extra}, [1]))
+        with pytest.raises(ValueError):
+            cloud.verified(db, altered, source)
+    homecare_memos.add(db, visit["visit_id"], "訂正。", actor=actor, expected_memo_id=source["target"])
+    with pytest.raises(ValueError):
+        cloud.verified(db, memo.PURPOSE, source)
+
+
+@pytest.mark.parametrize("table,column", [
+    ("patients", "phone"), ("patients", "address"), ("patients", "contact_phone"),
+    ("patients", "contact_note"), ("patients", "access_note"), ("patient_keypersons", "phone"),
+    ("patient_keypersons", "note"), ("pharmacy_cooperation_patient_profiles", "shared_address"),
+    ("pharmacy_cooperation_patient_profiles", "shared_contact"),
+    ("pharmacy_cooperation_patient_profiles", "emergency_contact"), ("audio", "transcript"), ("audio", "summary"),
+])
+def test_renaming_a_forbidden_column_does_not_allow_it(world, table, column):
+    db, source, *_ = world
+    with pytest.raises(ValueError, match="invalid_fields"):
+        sources.read(db, source["patient"], source["target"], {"safe": ("visit_memos", "body"), "memo": (table, column)})
+
+
+def test_prescription_ancestry():
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE pharmacy_prescriptions(prescription_id,patient_id,entry_method,copied_from,issued_on)")
+    for key, method, parent in [(1, "manual", None), (2, "read", None), (3, "import", None),
+                                (4, "copy", 3), (5, "copy", 4), (6, "copy", 2), (7, "", None),
+                                (8, "copy", 8), (9, "manual", 3), (10, "copy", 11), (11, "manual", None)]:
+        db.execute("INSERT INTO pharmacy_prescriptions VALUES (?,?,?,?,?)",
+                   (key, 2 if key == 11 else 1, method, parent, "2026-12-10"))
+    for key in (1, 2, 6):
+        assert sources.read(db, 1, key, {"date": ("pharmacy_prescriptions", "issued_on")}) == {"date": "2026-12-10"}
+    for key in (3, 4, 5, 7, 8, 9, 10, 11, 12):
+        with pytest.raises(ValueError):
+            sources.read(db, 1, key, {"date": ("pharmacy_prescriptions", "issued_on")})
+    db.close()
+
+
+def test_only_common_unit_with_bound_profile(world, monkeypatch):
+    db, source, data, *_ = world
+    selection = dict(provider="synthetic", model="合成", effort=None, profile=None, max_tokens=8192)
+    sent = []
+
+    class Stub:
+        def __init__(self, ledger, cfg, **kwargs):
+            assert kwargs["route"] == "homecare" and kwargs["project_id"] == 11
+            assert kwargs.get("input_binding") is None and kwargs["max_attempts"] == 1
+            self.selection = selection
+
+        def __call__(self, prompt, **kwargs):
+            sent.append(prompt)
+            return {"text": '{"items":[]}', "finish_reason": "stop"}
+
+    monkeypatch.setattr(cloud.cloud_inference, "CloudInferenceUnit", Stub)
+    args = SimpleNamespace(), None, {}, memo.CODE, memo.PURPOSE, source
+    prompt = memo.PURPOSE.prompt_text(cloud.verified(db, memo.PURPOSE, source))
+    for profile, current in (({**selection, "model": "別"}, True), (selection, False)):
+        assert cloud._send(*args, ("cloud", profile), prompt, 100, lambda: current)["state"] == "unavailable"
+    assert not sent
+    assert cloud._send(*args, ("cloud", selection), prompt, 100, lambda: True)["state"] == "answered"
+    assert sent == [memo.PURPOSE.prompt_text(data)]
+
+
+def test_cloud_ask_passes_only_a_bound_reference_to_the_child(world, tmp_path, monkeypatch):
+    import json
+    import homecare_inference as inference
+
+    db, source, data, *_ = world
+    calls = []
+    monkeypatch.setattr(contract, "uses_cloud", lambda *args: True)
+    monkeypatch.setattr(contract, "readiness", lambda *args, **kwargs: "ready")
+    monkeypatch.setattr(cloud, "profile", lambda *args: {"model": "合成"})
+
+    def run(*args, input_text, **kwargs):
+        request = json.loads(input_text)
+        assert request["source"] == source and "data" not in request and data["memo"] not in input_text
+        calls.append(request)
+        return SimpleNamespace(returncode=0, stdout='{"state":"answered","answer":{"items":[]}}')
+
+    monkeypatch.setattr(inference, "run_owned", run)
+
+    def ask(material, ref):
+        return inference.ask(db, kit.REGISTRY, memo.CODE, material, {}, root=tmp_path, source=ref)
+
+    assert ask(data, None)[0] == "unavailable"
+    assert ask({**data, "name": "合成"}, source)[0] == "invalid"
+    assert ask({"memo": "別の文"}, source)[0] == "invalid"
+    assert not calls
+    assert ask(data, source)[0] == "done"
+    assert len(calls) == 1
+
+
+def test_locked_work_releases_only_for_transport(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    import ledger
+    import notify_spool
+
+    events = []
+    path = tmp_path / "ledger.db"
+    path.touch()
+    monkeypatch.setattr(cloud.locked_command, "ledger_path", lambda: path)
+    monkeypatch.setattr(cloud.locked_command, "wait_writer", lambda *a: open_fd())
+    monkeypatch.setattr(cloud.writer_lock, "code_stamp", lambda: 1)
+    monkeypatch.setattr(notify_spool, "restore_writer_hold", lambda path: None)
+    monkeypatch.setattr(ledger, "Ledger", lambda path: SimpleNamespace(db="合成", close=lambda: events.append("closed")))
+
+    def open_fd():
+        import os
+        return os.open(path, os.O_RDONLY)
+
+    @contextmanager
+    def unlocked(db, lock, *, deadline):
+        assert db == "合成" and deadline == 123
+        events.append("release")
+        yield
+        events.append("reacquire")
+
+    monkeypatch.setattr(cloud.writer_lock, "unlocked_transport", unlocked)
+
+    def work(ledger, *, transport):
+        events.append("reserve")
+        transport(events.append, "stub")
+        events.append("settle")
+
+    cloud.locked_command.run_locked(work, transport_deadline=123)
+    assert events == ["reserve", "release", "stub", "reacquire", "settle", "closed"]
+
+
+def test_original_room_must_exist_and_be_active(world):
+    db, source, data, *_ = world
+    with sqlite3.connect(":memory:") as original:
+        original.row_factory = sqlite3.Row
+        original.execute("CREATE TABLE patients(project_id, patient_name, project_type, is_archived)")
+        with pytest.raises(ValueError):
+            cloud.verified(db, memo.PURPOSE, source, mcs_db=original)
+        original.execute("INSERT INTO patients VALUES (11,'合成','group',0)")
+        with pytest.raises(ValueError):
+            cloud.verified(db, memo.PURPOSE, source, mcs_db=original)
+        original.execute("UPDATE patients SET project_type='medical',is_archived=1")
+        with pytest.raises(ValueError):
+            cloud.verified(db, memo.PURPOSE, source, mcs_db=original)
+        original.execute("UPDATE patients SET is_archived=0")
+        assert cloud.verified(db, memo.PURPOSE, source, mcs_db=original) == data
+    original.close()
+
+
+def test_cloud_requires_its_own_approval():
+    purpose = memo.PURPOSE
+    level = dict(corpus=payload_hash("合成"), cases=1, maximum=dict.fromkeys(contract.METRICS, 0))
+    model = {"model": "合成", "provider": "合成提供者"}
+    report = dict(purpose=memo.CODE, destination="local", approval="owner_manual", cases=1, seconds=1,
+                  metrics=level["maximum"], model=payload_hash(model), contract=purpose.digest(),
+                  corpus=level["corpus"], criteria=payload_hash(level))
+
+    def check(target):
+        return contract._check(report, memo.CODE, purpose, target, level, destination="cloud")
+
+    assert check(model) == "report_invalid"
+    report["destination"] = "cloud"
+    assert check({**model, "provider": "別"}) == "model_changed"
+    assert check(model) == "ready"
