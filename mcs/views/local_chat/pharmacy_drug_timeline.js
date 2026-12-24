@@ -15,6 +15,10 @@ const DT_DERIVATION = {entered_end: "入力された終了日", started_days: "�
   issue_day_substituted: "開始日が未入力のため、交付日から数えた目安"};
 const DT_COMPARE_COLUMNS = 6;
 const DT_NEAR_VISIT_DAYS = 14;
+Object.assign(HC_ERRORS, {
+  drug_already_linked: "この2つの薬はすでに同じ行に結ばれています。年表を読み直してください。",
+  already_cancelled: "すでに取り消されています。最新の記録を確認してください。",
+});
 
 const dtDays = (from, to) => Math.round((dayOf(to) - dayOf(from)) / 864e5) + 1;
 const dtMonthEnd = date => monthDates(date).end;
@@ -55,7 +59,7 @@ function dtItemName(view, row, item) {
   const when = item.mark === "period" ? `服用期間 ${dtSpanText(item.start, item.end)}` :
     item.mark === "point" ? `処方日 ${dayLabel(item.start)}` : `開始 ${dayLabel(item.start)}`;
   const dose = line ? rxDose(line) : "";
-  return [row.name, when, dose, `処方元 ${dtSource(rx)}`, ...dtMarkWords(item)].filter(Boolean).join("、");
+  return [item.drug_name || row.name, when, dose, `処方元 ${dtSource(rx)}`, ...dtMarkWords(item)].filter(Boolean).join("、");
 }
 function dtBar(view, row, item) {
   const {line} = dtLine(view, item);
@@ -182,6 +186,7 @@ function dtGrid(view) {
   for (const row of data.rows) {
     const tr = el("tr", null, "dt-row"), name = el("th", row.name, "dt-name");
     name.scope = "row";
+    name.memberKeys = row.members || [row.key];
     const track = el("div", null, "dt-track");
     const lanes = Math.max(1, ...row.items.map(item => (item.lane || 0) + 1));
     track.style.setProperty("--lanes", String(lanes));
@@ -226,7 +231,8 @@ function dtDetail(view) {
     open.type = "button";
     open.onclick = () => openRegisterSearchHit({source: "prescriptions", patient_id: view.patientId,
       prescription_id: item.prescription_id}, "prescriptions");
-    show(row.name, [
+    show(item.drug_name || row.name, [
+      ["切替", item.switched_from ? `${item.switched_from.name} から切り替え（同じ薬の続きとして結んだ薬）` : ""],
       ["期間", item.mark === "period" ? `${dtSpanText(item.start, item.end)}（${DT_DERIVATION[item.derivation] || ""}）` :
         item.mark === "point" ? `処方日 ${longDay(item.start)}（期間を数えない薬）` :
         `開始 ${longDay(item.start)}・${DT_UNKNOWN[item.reason] || "終わりの日を計算できません"}`],
@@ -234,7 +240,7 @@ function dtDetail(view) {
       ["用量", line ? rxDose(line) : ""], ["用法", line?.usage || ""], ["日数・回数", line ? rxLineCount(line) : ""],
       ["処方", rx ? `${longDay(rx.issued_on)} ・ ${dtSource(rx)}` : ""],
       ["前回との違い", compared],
-    ], [open]);
+    ], [open, ...dtLinkAction(view, row, item)]);
   };
   view.showGap = (row, gap, label, mark) => {
     origin = mark;
@@ -275,7 +281,8 @@ function dtOnDay(view) {
 function dtLegendList() {
   const items = [["実線の棒", "服用期間。中は用量"], ["点線の棒", "開始日が未入力（交付日から数えた目安）"],
     ["臨時", "臨時の処方"], ["頓・外・注・他", "期間を数えない薬（処方日に置く）"], ["終わり不明", "終わりの日を計算できない処方"],
-    ["◆変更", "同じ処方元の前回から用量・用法・調剤方法が変わった"], ["記録なし（破線）", "処方の記録が無い期間"],
+    ["◆変更", "同じ処方元の前回から用量・用法・調剤方法が変わった"],
+    ["⇄切替", "同じ薬の続きとして結んだ別の薬に切り替わった"], ["記録なし（破線）", "処方の記録が無い期間"],
     ["斜線の帯", "入院・外泊・短期入所・休止"], ["訪・予", "実施した訪問・予定の訪問"]];
   const list = el("dl", null, "kv dt-legend");
   for (const [mark, meaning] of items) list.append(el("dt", mark), el("dd", meaning));
@@ -324,7 +331,8 @@ function dtChanges(view) {
     entry.append(el("h4", `${longDay(rx.issued_on)} ・ ${dtSource(rx)}`));
     const list = el("ul");
     for (const [row, item] of byRx.get(rx.prescription_id)) {
-      const what = item.added ? ["この処方元で新しく出た薬"] : item.changes;
+      const what = item.added ? ["この処方元で新しく出た薬"] : item.changes?.length ? item.changes :
+        [`${item.switched_from.name} から ${item.drug_name} へ切り替え`];
       list.append(el("li", `${row.name}：${what.join("、")}`));
     }
     entry.append(list);
@@ -376,7 +384,8 @@ function dtCompare(view) {
       tr.append(name);
       for (const rx of columns) {
         const lines = rx.lines.filter(line => row.items.some(item => item.prescription_id === rx.prescription_id && item.position === line.position));
-        tr.append(el("td", lines.length ? lines.map(line => [rxDose(line), line.usage, rxLineCount(line)].filter(Boolean).join("　")).join("\n")
+        tr.append(el("td", lines.length ? lines.map(line => [line.drug_name !== row.name && line.drug_name, rxDose(line), line.usage,
+          rxLineCount(line)].filter(Boolean).join("　")).join("\n")
           : "この処方に記載なし", lines.length ? "" : "hc-quiet"));
       }
       body.append(tr);
@@ -395,6 +404,77 @@ function dtCompare(view) {
   };
   draw();
   return box;
+}
+// 「同じ薬の続き」: a pharmacist joins two drugs the timeline keeps apart; candidates are the other rows on screen,
+// in the order the timeline shows them, never ranked or suggested.
+function dtLinkAction(view, row, item) {
+  const others = view.data.rows.filter(other => other.key !== row.key);
+  if (!others.length || item.temporary) return [];
+  if (!rxProfession()) return [el("p", "同じ薬の続きとして結ぶ操作は薬剤師が行います。", "hc-quiet")];
+  const button = el("button", "同じ薬の続きとして結ぶ", "button");
+  const problem = el("div");
+  button.type = "button";
+  button.onclick = async () => {
+    const select = el("select");
+    select.required = true;
+    select.append(el("option", "選んでください", "", {value: ""}));
+    for (const other of others) {
+      const newest = other.items.reduce((last, next) => next.issued_on > last.issued_on ? next : last);
+      select.append(el("option", `${other.name}（最新の処方日 ${dayLabel(newest.issued_on)}）`, "", {value: newest.drug_key}));
+    }
+    const chosen = await reviewAction({title: "同じ薬の続きとして結びますか？",
+      fields: [rxPatient(view.patientId), ["この薬", `${item.drug_name || row.name}（処方日 ${longDay(item.issued_on)}）`]],
+      description: "結ぶと年表で1つの行にまとまり、薬が変わった所に「⇄切替」の印が出ます。外すと元の行に戻ります。結んだ人と日時は記録に残ります。",
+      controls: [reviewField("続きとして結ぶ薬", select)], accept: "結ぶ", collect: () => select.value || null});
+    if (!chosen || !view.current()) return;
+    problem.replaceChildren();
+    try {
+      await hcPost("pharmacy/drug-link.create", {patient: view.patientId, a: item.drug_key, b: chosen}, {quiet: true});
+      if (view.current()) view.reload(item.drug_key);
+    } catch (error) {
+      if (view.current()) problem.replaceChildren(el("p", error.message, "state-note", {role: "alert"}));
+    }
+  };
+  return [button, problem];
+}
+function dtLinks(view) {
+  const links = view.data.links || [];
+  if (!links.length) return [];
+  const box = el("section", null, "dt-links");
+  const heading = el("h4", "結んだ薬");
+  heading.tabIndex = -1;
+  const list = el("ul");
+  const problem = el("div");
+  const pharmacist = rxProfession();
+  for (const link of links) {
+    const missing = [link.a, link.b].filter(side => !side.found).map(side => `${side.name}は有効な処方に見つかりません`);
+    const item = el("li");
+    item.append(`${link.a.name} ⇄ ${link.b.name}${missing.length ? `（${missing.join("・")}）` : ""}`);
+    if (pharmacist) {
+      const remove = el("button", "外す", "text-button", {"aria-label": `${link.a.name} と ${link.b.name} の結びを外す`});
+      remove.type = "button";
+      remove.onclick = async () => {
+        const accepted = await reviewAction({title: "結びを外しますか？",
+          fields: [rxPatient(view.patientId), ["結んだ薬", `${link.a.name} と ${link.b.name}`]],
+          description: "外すと、年表で元の別々の行に戻ります。外した人と日時は記録に残ります。", accept: "外す"});
+        if (!accepted || !view.current()) return;
+        problem.replaceChildren();
+        try {
+          await hcPost("pharmacy/drug-link.remove", {id: link.link_id, expected_version: link.version}, {quiet: true});
+          if (view.current()) view.reload(link.a.key);
+        } catch (error) {
+          if (!view.current()) return;
+          const text = error.code === "already_cancelled" ? "この結びはすでに外されています。年表を読み直してください。" : error.message;
+          problem.replaceChildren(el("p", text, "state-note", {role: "alert"}));
+        }
+      };
+      item.append(" ", remove);
+    }
+    list.append(item);
+  }
+  box.append(heading, list, problem);
+  if (!pharmacist) box.append(el("p", "結びを外す操作は薬剤師が行います。", "hc-quiet"));
+  return [box];
 }
 function dtNotes(view) {
   const {data} = view;
@@ -418,7 +498,7 @@ function dtBody(view, reload) {
   const detail = dtDetail(view);
   const grid = dtGrid(view);
   const panels = tabbedPanels([
-    ["timeline", "年表", [grid, detail, dtOnDay(view), dtLegend()]],
+    ["timeline", "年表", [grid, detail, ...dtLinks(view), dtOnDay(view), dtLegend()]],
     ["changes", "変化のあった回", [dtChanges(view)]],
     ["compare", "回ごとに比べる", [dtCompare(view)]],
   ], "timeline", {label: "年表の表示"});
@@ -437,9 +517,10 @@ function drugTimeline(patientId, current, readPart = api) {
   for (const [months, label] of DT_SPANS) span.append(el("option", label, "", {value: String(months)}));
   prev.type = next.type = "button";
   span.value = String(state.months);
-  const load = async (end, focusTo) => {
+  const load = async (end, focusTo, focusKey = null) => {
     const turn = ++generation;
-    const view = {patientId, months: state.months, ...dtWindow(end, state.months)};
+    const view = {patientId, months: state.months, ...dtWindow(end, state.months), current,
+      reload: key => load(state.end, null, key)};
     status.textContent = "年表を読み込んでいます…";
     try {
       const answer = await readPart("hc/pharmacy/drug-timeline", {patient: patientId, from: view.from, to: view.to});
@@ -464,6 +545,10 @@ function drugTimeline(patientId, current, readPart = api) {
     }
     if (focusTo?.isConnected) focusTo.focus();
     else if (focusTo) controls.querySelector("button")?.focus();
+    else if (focusKey) {
+      const name = [...body.querySelectorAll(".dt-name")].find(th => th.memberKeys?.includes(focusKey));
+      if (name) {name.tabIndex = -1; name.focus();}
+    }
   };
   const shift = (step, button) => {
     const moved = monthDates(state.end, step * state.months).end;
@@ -488,7 +573,7 @@ function drugTimeline(patientId, current, readPart = api) {
     } catch (error) {
       if (!current()) return;
       const changed = error.code === "version_conflict";
-      problem.replaceChildren(readProblem(changed ? "表示した後に処方・訪問・不在の記録が変わったため、印刷を止めました。年表を読み直してから印刷してください。"
+      problem.replaceChildren(readProblem(changed ? "表示した後に処方・訪問・不在・結んだ薬の記録が変わったため、印刷を止めました。年表を読み直してから印刷してください。"
         : "印刷の準備ができませんでした。", changed ? null : error, () => load(state.end, print)));
     } finally {
       print.removeAttribute("aria-busy");

@@ -4218,6 +4218,8 @@
     "dtLegend",
     "dtLegendList",
     "dtLine",
+    "dtLinkAction",
+    "dtLinks",
     "dtMarkWords",
     "dtMonthEnd",
     "dtMonths",
@@ -4236,6 +4238,8 @@
      "card",
      "el",
      "readProblem",
+     "reviewAction",
+     "reviewField",
      "tabbedPanels"
     ],
     "app.js": [
@@ -4245,6 +4249,7 @@
      "ABSENCE_KINDS"
     ],
     "homecare.js": [
+     "HC_ERRORS",
      "dayLabel",
      "dayOf",
      "hcPost",
@@ -4253,6 +4258,10 @@
      "setScreen",
      "showPrintPreview",
      "siteToday"
+    ],
+    "pharmacy_editor.js": [
+     "rxPatient",
+     "rxProfession"
     ],
     "pharmacy_history.js": [
      "rxComparisonLabel",
@@ -4263,7 +4272,11 @@
      "openRegisterSearchHit"
     ]
    },
-   "needs_at_load": {}
+   "needs_at_load": {
+    "homecare.js": [
+     "HC_ERRORS"
+    ]
+   }
   },
   {
    "name": "pharmacy_care_reviews.js",

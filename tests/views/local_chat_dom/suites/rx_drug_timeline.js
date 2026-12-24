@@ -246,11 +246,94 @@ async function checkDrugTimelinePrintsOnlyWhatWasRecorded() {
     await print.onclick();
     await settle();
     assert.equal(previews.length, 1, "a changed record stops the print");
-    assert.match(content(h.box), /表示した後に処方・訪問・不在の記録が変わったため、印刷を止めました。/);
+    assert.match(content(h.box), /表示した後に処方・訪問・不在・結んだ薬の記録が変わったため、印刷を止めました。/);
   } finally {
     sandbox.hcPost = originalPost;
     sandbox.showPrintPreview = originalPreview;
     h.leave();
+  }
+}
+
+// 「同じ薬の続き」: a joined row names each drug and the switch; only a pharmacist joins or removes, after review.
+function dtJoined() {
+  const base = dtData();
+  const item = (prescription_id, position, start, end, extra) => ({prescription_id, position, issued_on: start, temporary: false,
+    line_kind: "regular", mark: "period", start, end, derivation: "started_days", reason: null, lane: 0, changes: null,
+    added: false, comparison: "first", switched_from: null, ...extra});
+  return dtData({
+    prescriptions: [dtRx(11, "2026-08-01", [dtLine(1, "合成薬A錠", "1")]),
+      dtRx(12, "2026-09-01", [dtLine(1, "合成薬B錠", "2"), base.prescriptions[1].lines[1]])],
+    rows: [
+      {key: "code:a", name: "合成薬B錠", members: ["code:a", "code:c"], code_system: "mhlw_medicine", drug_code: "690000013",
+        items: [item(11, 1, "2026-08-01", "2026-08-14", {drug_key: "code:a", drug_name: "合成薬A錠"}),
+          item(12, 1, "2026-09-01", "2026-09-14", {drug_key: "code:c", drug_name: "合成薬B錠", comparison: "ok",
+            switched_from: {key: "code:a", name: "合成薬A錠"}, changes: ["薬 合成薬A錠 → 合成薬B錠"]})], gaps: []},
+      {key: "code:b", name: "合成頓服", members: ["code:b"], code_system: "mhlw_medicine", drug_code: "690000012",
+        items: [item(12, 2, "2026-09-01", null, {mark: "point", line_kind: "prn", derivation: null, drug_key: "code:b",
+          drug_name: "合成頓服"})], gaps: []},
+    ],
+    links: [{link_id: 5, version: 1, created_by: 7, created_at: 1797000000, a: {key: "code:a", name: "合成薬A錠", found: true},
+      b: {key: "code:c", name: "合成薬C錠", found: false}}],
+  });
+}
+
+async function checkDrugTimelineJoinsAndRemovesDrugs() {
+  const saved = {hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction, rxProfession: sandbox.rxProfession};
+  const posts = [], reviews = [];
+  sandbox.hcPost = (op, body) => {posts.push([op, body]); return Promise.resolve({record: {}});};
+  sandbox.reviewAction = async options => {
+    reviews.push(options);
+    const select = options.controls?.length ? find(options.controls[0], node => node.tagName === "select") : null;
+    if (select) select.value = "code:b";
+    return options.collect ? options.collect() : true;
+  };
+  sandbox.rxProfession = () => true;
+  const h = dtHarness([dtJoined(), dtJoined(), dtJoined()]);
+  try {
+    button(h.box, "年表を開く").onclick();
+    await settle();
+    const switched = marks(h.box).find(node => node.textContent.includes("⇄切替"));
+    assert.ok(switched, "the bar where the drug changes carries the switch in words");
+    assert.match(label(switched), /^合成薬B錠、服用期間.*、切替$/);
+    switched.onclick();
+    const detail = find(h.box, node => node.className === "dt-detail");
+    assert.match(content(detail), /切替[\s\S]*合成薬A錠 から切り替え/);
+    await button(detail, "同じ薬の続きとして結ぶ").onclick();
+    await settle();
+    assert.equal(reviews[0].title, "同じ薬の続きとして結びますか？");
+    assert.equal(reviews[0].fields[0][0], "患者");
+    const options = findAll(reviews[0].controls[0], node => node.tagName === "option").map(node => node.textContent);
+    assert.deepEqual(options, ["選んでください", `合成頓服（最新の処方日 ${day("2026-09-01")}）`], "only the other rows, unranked");
+    assert.deepEqual(posts, [["pharmacy/drug-link.create", {patient: 1, a: "code:c", b: "code:b"}]]);
+    assert.equal(h.requests.length, 2, "the timeline is read again after a join");
+    assert.equal(document.activeElement.textContent, "合成薬B錠", "focus returns to the joined row");
+    const links = find(h.box, node => node.className === "dt-links");
+    assert.match(content(links), /結んだ薬[\s\S]*合成薬A錠 ⇄ 合成薬C錠（合成薬C錠は有効な処方に見つかりません）/);
+    const remove = button(links, "外す");
+    assert.equal(remove.getAttribute("aria-label"), "合成薬A錠 と 合成薬C錠 の結びを外す");
+    await remove.onclick();
+    await settle();
+    assert.equal(reviews[1].title, "結びを外しますか？");
+    assert.deepEqual(posts[1], ["pharmacy/drug-link.remove", {id: 5, expected_version: 1}]);
+    assert.equal(h.requests.length, 3);
+  } finally {
+    h.leave();
+  }
+  sandbox.rxProfession = () => false;
+  const other = dtHarness([dtJoined()]);
+  try {
+    button(other.box, "年表を開く").onclick();
+    await settle();
+    marks(other.box).find(node => node.textContent.includes("⇄切替")).onclick();
+    const detail = find(other.box, node => node.className === "dt-detail");
+    assert.ok(!button(detail, "同じ薬の続きとして結ぶ"));
+    assert.match(content(detail), /同じ薬の続きとして結ぶ操作は薬剤師が行います。/);
+    const links = find(other.box, node => node.className === "dt-links");
+    assert.ok(!button(links, "外す") && /結びを外す操作は薬剤師が行います。/.test(content(links)));
+    assert.equal(posts.length, 2);
+  } finally {
+    Object.assign(sandbox, saved);
+    other.leave();
   }
 }
 
@@ -262,4 +345,5 @@ module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineDropsStaleAnswers", checkDrugTimelineDropsStaleAnswers)),
   whenPharmacy(collected("1425 checkDrugTimelineDayAndViews", checkDrugTimelineDayAndViews)),
   whenPharmacy(collected("1425 checkDrugTimelinePrintsOnlyWhatWasRecorded", checkDrugTimelinePrintsOnlyWhatWasRecorded)),
+  whenPharmacy(collected("1425 checkDrugTimelineJoinsAndRemovesDrugs", checkDrugTimelineJoinsAndRemovesDrugs)),
 ];

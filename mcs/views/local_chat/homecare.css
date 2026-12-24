@@ -3879,6 +3879,10 @@ button.is-loading > .icon { display: none; }
 .dt-visit-done { border-color: var(--done-line); color: var(--done-ink); background: var(--done-bg); }
 .dt-detail { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
 .dt-detail dd { white-space: pre-line; }
+.dt-detail > .button { margin: 8px 8px 0 0; }
+.dt-links { margin-top: 10px; }
+.dt-links ul { margin: 4px 0; padding-left: 1.2rem; }
+.dt-links .text-button { min-height: 44px; }
 .dt-day { display: grid; gap: 6px; margin-top: 10px; }
 .dt-day .field { display: inline-grid; gap: 2px; max-width: 14rem; }
 .dt-day input { min-height: 44px; }

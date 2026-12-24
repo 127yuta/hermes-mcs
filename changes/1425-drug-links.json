@@ -1,0 +1,20 @@
+{
+  "category": "added",
+  "title": "銘柄の違う薬を「同じ薬の続き」として年表の1行にまとめられるようにした",
+  "summary": "「薬の年表」で、銘柄や規格の違う薬を薬剤師が「同じ薬の続き」として結べるようにしました。結ぶと年表で1つの行にまとまり、薬が変わった所に「⇄切替」の印が出て、前回との違いも同じ薬として比べます。結んだ薬は「結んだ薬」の一覧から外せ、外すと元の別々の行に戻ります。結ぶ・外すは薬剤師が常駐ログインで行い、誰がいつ行ったかは記録に残ります。結ばれていない薬は、これまでどおり推定でまとめません。",
+  "upgrade": "薬局の台帳に表を1つ足します（migration 0031）。適用後の台帳は、この版より前のコードでは開けません。戻すにはバックアップからの復元が要ります。既存の行は書き換えません。",
+  "details": [
+    "書込みの経路 POST hc/pharmacy/drug-link.create（patient・a・b）と drug-link.remove（id・expected_version）を足した。どちらも臨床の確定と同じ水準で、薬剤師の資格と常駐ログインが要る。",
+    "結べるのは、その患者の取り消されていない処方にある2つの違う薬だけ。すでに同じ行にある薬（結びをたどって同じ行になる薬を含む）は drug_already_linked で断る。",
+    "外した結びは行を消さずに取消しの日時と人を残す。外した後に同じ組み合わせをもう一度結べる。",
+    "薬はコード体系とコードで、コードの無い古い行は名前で見分ける。訂正で処方から薬が無くなっても結びは残り、一覧に「有効な処方に見つかりません」と出て外せる。",
+    "年表の読取りの返す内容に links・行の members・棒の drug_key・drug_name・switched_from を足した。結びの変化は history_revision に入り、表示後に結びが変わった年表は印刷を止める。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/migrations/0031_drug_links.sql",
+    "mcs/homecare/pharmacy/pharmacy_drug_links.py",
+    "mcs/homecare/pharmacy/pharmacy_drug_timeline.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/views/local_chat/pharmacy_drug_timeline.js"
+  ]
+}
