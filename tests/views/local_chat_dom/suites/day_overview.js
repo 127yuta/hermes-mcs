@@ -157,6 +157,62 @@ async function checkTodayOperator() {
   }
 }
 
+async function checkReturningToNotice() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home};
+  const saved = {api: sandbox.api, setScreen: sandbox.setScreen}, focused = document.activeElement;
+  const row = id => ({notice_id: "test:" + id, patient_id: id, patient: "合成患者" + id,
+    rule: "core.no_next_visit", priority: "high", label: "次の訪問が決まっていない", detail: "合成内容"});
+  let request, notices = {items: [row(2), row(3)], acked_items: []};
+  try {
+    Object.assign(home, {enabled: true, mode: "today", actor: 1, scope: "all", scopeResolved: null,
+      todayKind: "", readOnly: false, todayPlaces: new Map()});
+    sandbox.api = async kind => kind === "hc/notices" ? notices : {items: [], visits: []};
+    sandbox.setScreen = (key, options) => {request = {key, ...options};};
+    await run("showToday()"); await tick();
+    const group = home.page.querySelector(".notice-group");
+    group.open = true;
+    group.querySelectorAll(".notice-patient")[1].onclick();
+    const {noticeOrigin: target} = request;
+    assert.deepEqual([request.key, request.patient, target.noticeId], ["patients", 3, "test:3"]);
+    assert.deepEqual(JSON.parse(JSON.stringify(target)), {patientId: 3, noticeId: "test:3"});
+    home.noticeOrigin = target;
+    assert.equal(run("patientNoticeOrigin(3)"), target);
+    assert.equal(run("patientNoticeOrigin(2)"), null);
+    const back = () => {
+      const reading = run("showToday")({noticeTarget: target, focusHeading: true});
+      document.getElementById("patient-name").focus();
+      return reading;
+    };
+    notices = {items: [row(3), row(1), row(2)], acked_items: []};
+    await back();
+    const current = () => document.activeElement?.closest(".notice-row");
+    assert.equal(current().noticeId, "test:3");
+    assert.equal(current().closest(".notice-group").open, true);
+    assert.equal(document.activeElement, current().querySelector(".notice-patient"));
+    notices = {items: [row(2)], acked_items: [{...row(3), ack: {ack_id: 9, note: "合成の理由"}}]};
+    await back();
+    assert.equal(current().closest(".hc-acked-notices").hidden, false, "the latest list decides where the notice is");
+    assert.equal(current().noticeId, "test:3");
+    notices = {items: [{...row(3), patient_id: 4}], acked_items: []};
+    await back();
+    assert.match(document.activeElement.textContent, /元のお知らせを今回の一覧で確認できません/);
+    assert.equal(current(), null, "a reused notice ID cannot select a different patient");
+    let finish;
+    notices = new Promise(resolve => {finish = resolve;});
+    const late = back();
+    home.actor = 2;
+    assert.equal(run("patientNoticeOrigin(3)"), null);
+    finish({items: [row(3)], acked_items: []});
+    await late;
+    assert.equal(document.activeElement, document.getElementById("patient-name"));
+  } finally {
+    if (!("noticeOrigin" in before)) delete home.noticeOrigin;
+    Object.assign(home, before);
+    Object.assign(sandbox, saved);
+    document.activeElement = focused;
+  }
+}
+
 async function checkTodayUncounted() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   const api = sandbox.api, home = run("hc"), before = {...home}, focused = document.activeElement;
@@ -505,6 +561,7 @@ function checkDayEntryForms() {
 module.exports = [
   collected("today visit line", checkTodayVisitLine),
   collected("today operator switch", checkTodayOperator),
+  collected("return to a ledger notice", checkReturningToNotice),
   collected("today uncounted rooms", checkTodayUncounted),
   collected("ledger notice groups", checkNoticeGroups),
   collected("post patient suggestion", checkPostPatientSuggestion),

@@ -649,9 +649,15 @@ function noticeRow(card, row, undo) {
   const patient = ledgerIdentity(row.patient || row.patient_name, row.patient_id);
   const line = el("li", null, "notice-row");
   line.noticeId = row.notice_id;
+  line.patientId = row.patient_id;
+  const open = tab => {
+    if (!line.isConnected || !scopeAllowsPatient(row.patient_id)) return;
+    const noticeOrigin = row.notice_id && {noticeId: row.notice_id, patientId: row.patient_id, current: careScopeGuard()};
+    return openPatient(row.patient_id, {noticeOrigin, tab});
+  };
   const head = el("button", patient, "text-button notice-patient");
   head.type = "button";
-  head.onclick = () => openPatient(row.patient_id);
+  head.onclick = () => open();
   const priority = row.priority === "high" ? chip("要対応", "warn") : chip("要確認");
   const info = el("div", null, "notice-info", el("div", null, "notice-title", priority, head));
   const description = row.detail || row.label;
@@ -666,7 +672,7 @@ function noticeRow(card, row, undo) {
   if (!undo && row.rule === NO_NEXT_VISIT && row.patient_id && !hc.readOnly) {
     actions.append(el("button", "訪問を予定する", "text-button notice-plan", {type: "button",
       "aria-label": `訪問を予定する　${patient}`,
-      onclick: () => setScreen("patients", {patient: row.patient_id, tab: "visits"})}));
+      onclick: () => open("visits")}));
   }
   const act = el("button", undo ? "確認を取り消す…" : "確認を記録…", "button notice-action");
   act.type = "button";
@@ -735,6 +741,20 @@ function focusNoticeTitle(card, reveal) {
   heading.tabIndex = -1;
   if (reveal) focusReadingStart(heading, card);
   else heading.focus({preventScroll: true});
+}
+// The target may have moved between lists, become a single notice, or left this scope altogether.
+function focusReturnedNotice(card, target) {
+  card.querySelector(".hc-acked-notices")?.revealNotice(target);
+  const matches = [...card.querySelectorAll(".notice-row")].filter(line =>
+    line.noticeId === target.noticeId && line.patientId === target.patientId);
+  if (matches.length !== 1) {
+    const note = el("p", "元のお知らせを今回の一覧で確認できませんでした。", "state-note", {role: "status", tabIndex: -1});
+    card.querySelector(".notice-toolbar").after(note);
+    return focusReadingStart(note, card);
+  }
+  const [line] = matches, group = line.closest(".notice-group");
+  if (group) group.open = true;
+  focusReadingStart(line.querySelector(".notice-patient"), line);
 }
 // Stay in the same list, even though a confirmed notice can also be present in the other list.
 // Prefer the next surviving patient to a new row inserted at the same index.
@@ -840,6 +860,12 @@ async function loadNotices(card, {showAcked = false, message = "", from = null, 
         if (showAcked && !saved.firstChild) saved.append(noticeList(card, acked, true));
       };
       toggle.onclick = () => {showAcked = !showAcked; update();};
+      saved.revealNotice = target => {
+        if (!showAcked && acked.some(row => row.notice_id === target.noticeId && row.patient_id === target.patientId)) {
+          showAcked = true;
+          update();
+        }
+      };
       update();
       tools.append(toggle);
       card.append(saved);
@@ -1014,8 +1040,8 @@ function todayHeaderReads() {
   return {read, current};
 }
 
-async function showToday({focusRound = false, focusFilter = false, focusNotices = false,
-                          focusQueue = false, focusUncounted = false} = {}, header = todayHeaderReads()) {
+async function showToday({focusRound = false, focusFilter = false, focusNotices = false, noticeTarget = null,
+                          focusQueue = false, focusUncounted = false, focusHeading = false} = {}, header = todayHeaderReads()) {
   const current = hcTurn(), {signal} = current;
   shell.heading("今日の対応");
   clearTodayNames();
@@ -1051,7 +1077,8 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   host.prepend(staleBand());
   hcMain(host);
   visits?.read();
-  const initialFocus = document.activeElement;
+  // Main navigation puts focus on the page heading just after the screen starts loading.
+  const initialFocus = focusHeading ? $("patient-name") : document.activeElement;
   // Focus a person moved while the screen was loading is left where they put it.
   const focusUntouched = () => host.isConnected && (document.activeElement === initialFocus ||
     !document.activeElement || document.activeElement === document.body);
@@ -1474,8 +1501,12 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   queue.append(uncounted);
 
   // The statistics shortcut can reveal the notices before the follow-ups or their marks arrive.
-  const noticeJump = focusNotices && notices && notices.loaded.then(() => {
-    if (current() && notices.isConnected && focusUntouched()) focusNoticeTitle(notices, true);
+  const returning = noticeTarget && !focusRound && !focusFilter && !focusQueue && !focusUncounted && !focusNotices;
+  const noticeJump = (focusNotices || returning) && notices && notices.loaded.then(total => {
+    if (!current() || !notices.isConnected || !focusUntouched()) return;
+    if (returning && !noticeTarget.current()) return;
+    if (returning && total != null) focusReturnedNotice(notices, noticeTarget);
+    else focusNoticeTitle(notices, true);
   });
   let loaded = false;
   try {await load(); loaded = true;}

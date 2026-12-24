@@ -965,7 +965,7 @@ function patientScopeDenied(error) {
 }
 function invalidatePatient() {
   hcViewReads.cancel();
-  hc.patientIdentity = hc.patientSection = hc.infoProject = hc.notice = null;
+  hc.patientIdentity = hc.patientSection = hc.infoProject = hc.notice = hc.noticeOrigin = null;
   stopPatientReads();
   hc.patient = null; closeDetail(); markPatient(null);
   shell.heading("患者を確認できません");
@@ -976,6 +976,7 @@ function invalidatePatient() {
 function showHcPatient(patientId, tab = defaultPatientTab(), section = "", onShown = null, answer = null) {
   if (hasEditors(hc.page)) return leaveEditors(hc.page, () => showHcPatient(patientId, tab, section, onShown));
   const current = hcScreen();
+  if (patientId !== hc.patient) hc.noticeOrigin = null;
   if (patientId == null || patientId !== hc.patient || tab === "profile" && hc.notice?.tone === "done") hc.notice = null;
   if (patientId != null && (!Number.isSafeInteger(patientId) || patientId <= 0 || !scopeAllowsPatient(patientId))) {
     return invalidatePatient();
@@ -1083,6 +1084,13 @@ function patientHeading(patient, tab, projectId = null) {
   }
   const chips = patient.status !== "active" && PATIENT_STATUS[patient.status] ? [chip(PATIENT_STATUS[patient.status], "muted")] : [];
   chips.push(...facilityReturnAction(patient.patient_id));
+  const notice = patientNoticeOrigin(patient_id);
+  if (notice) {
+    const current = () => patientNoticeOrigin(patient_id) === notice;
+    chips.push(restrictToActor(el("button", "お知らせに戻る", "button notice-return", {
+      type: "button", onclick: () => current() && setScreen("today"),
+    }), current));
+  }
   const actions = [];
   if (tab !== "sheet" && typeof patientComposeAction === "function" && hc.enabled && !hc.readOnly) {
     for (const task of [false, true]) actions.push(restrictToActor(patientComposeAction(task, patient), notifEnabled));
@@ -3272,6 +3280,9 @@ function setScreen(key, options = {}) {
   key = resolved.screen; options = resolved.options;
   const {keep, position} = patientListTransition(key, options);
   const definition = resolved.definition || hcScreens.definition(key);
+  // A notice is a return address only for this trip into the same patient's chart.
+  if (hc.mode === "patients" && key === "today") options.noticeTarget = patientNoticeOrigin(hc.patient);
+  hc.noticeOrigin = hc.mode === "today" && key === "patients" ? options.noticeOrigin : null;
   if (hc.mode !== key) hc.notice = null;  // a saved write's note belongs to the screen that saved it
   const previousPatient = hc.patient;
   const leavingChats = hc.mode === "chats" && key !== "chats";
@@ -3405,8 +3416,12 @@ function openMcs(projectId, linked = null) {
   return setScreen("patients", {view: "mcs", project: projectId, linked, openRoom: true});
 }
 // Patient links always open the same information shown from the directory.
-function openPatient(patientId) {
-  return setScreen("patients", {patient: patientId, fromPatient: true});
+function openPatient(patientId, options = {}) {
+  return setScreen("patients", {...options, patient: patientId, fromPatient: true});
+}
+function patientNoticeOrigin(patientId) {
+  const origin = hc.noticeOrigin;
+  return origin && origin.patientId === patientId && origin.current() ? origin : null;
 }
 // The selected screen is shown by style and exposed to assistive technology.
 function markMode(mode) {
@@ -3529,6 +3544,7 @@ async function initHomecare() {
         (hasEditors(hc.page) || [...hc.page?.querySelectorAll("form") || []].some(form => form.refreshActor));
       const change = () => {
         $("hc-actor").value = next;
+        hc.noticeOrigin = null;
         hc.actor = next ? Number(next) : null;
         updateAccountMenu();
         // Another operator: the chat deck forgets what the previous one read and saved.
