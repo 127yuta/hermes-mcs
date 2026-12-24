@@ -1425,19 +1425,65 @@ async function checkVisitFromChecks(visit, scheduleApi) {
   }
 }
 
+async function checkIncompleteDay(visit, staffEvent, scheduleApi) {
+  const run = code => vm.runInContext(code, sandbox), page = () => run("hc.page");
+  const date = visit.visit_date, previous = run("hc.dayStaff");
+  const other = "2026-06-17", none = {visits: [], events: []};
+  const meeting = {meeting_id: 1, meeting_date: date, patient_id: 1, staff_ids: [1], start_time: "09:00"};
+  const show = (schedule, rounds = {items: []}, meetings = {items: []}) => {
+    sandbox.api = async (key, params) => key === "hc/schedule" ? schedule : key === "hc/rounds" ? rounds :
+      key === "hc/meetings-on" ? meetings : scheduleApi(key, params);
+    return run("showDay")(date);
+  };
+  try {
+    run('hc.dayStaff = {actor: hc.actor, key: "all"}');
+    for (const [schedule, rounds, meetings] of [
+      [{visits: []}], [{visits: [], events: [{...staffEvent, event_date: other}]}],
+      [none, {}], [none, {items: {}}], [none, {items: [{round_id: 1, status: "planned", round_date: date, visits: [null]}]}],
+      [none, undefined, {}], [none, undefined, {items: [{...meeting, meeting_date: other}]}],
+      [none, undefined, {items: [{...meeting, staff_ids: "1"}]}], [none, undefined, {items: [meeting, meeting]}]
+    ]) {
+      await show(schedule, rounds, meetings);
+      assert.ok(page().querySelector(".read-problem"), JSON.stringify({schedule, rounds, meetings}));
+      assert.equal(page().querySelector(".visit-card"), null);
+      assert.doesNotMatch(content(page()), /予定がありません|予定は登録されていません/);
+    }
+    await show({visits: [visit], events: {}});
+    assert.ok(page().querySelector(".day-planned-target"));
+    assert.match(content(page()), /職員の予定を読み込めません/);
+    for (const bad of [null, {...visit, visit_date: other}, {...visit, start_time: []}]) {
+      await show({visits: [bad], events: [staffEvent]}, undefined, {items: [meeting]});
+      assert.ok(page().querySelector(".event-card") && page().querySelector(".meeting-card"));
+      assert.equal(page().querySelector(".day-planned-target"), null);
+      assert.equal(page().querySelector(".output-form"), null);
+    }
+    let release;
+    const loading = show(none, undefined, new Promise(resolve => {release = resolve;}));
+    await settle();
+    assert.doesNotMatch(content(page()), /予定がありません|予定は登録されていません/);
+    release({items: []}); await loading;
+    assert.match(content(page()), /表示中の範囲には予定がありません/);
+    assert.match(content(page()), /予定は登録されていません/);
+  } finally {sandbox.api = scheduleApi; run("hc").dayStaff = previous;}
+}
+
 async function checkDayScheduleAndOutput() {
   const run = code => vm.runInContext(code, sandbox), page = () => document.getElementById("panel-view");
   run('hc.enabled = true; hc.routes = false; hc.actor = 1; hc.csrf = "synthetic"; hc.notice = null; hc.mode = "visits"; hc.staff = [{staff_id:1,name:"合成 一",active:true},{staff_id:2,name:"合成 二",active:true}]; hc.meta = {qualifications:{},roles:{},visit_kinds:{},event_kinds:{"core.meeting":"会議","core.leave":"休み"}}');
-  const visit = (id, time, round) => ({visit_id: id, patient_id: id, patient_name: `合成 患者${id}`, kind: "pharmacy.home_visit", status: "planned", staff_id: 1, staff_name: "合成 一", start_time: time, round_id: round});
-  const events = [{event_id: 9, staff_id: 2, staff_name: "合成 二", kind: "core.leave", all_day: 1, start_time: null, end_time: null, title: "合成の休み", note: "", version: 1}];
-  sandbox.api = async kind => {
-    if (kind === "hc/schedule") return {visits: [visit(1, "10:00", 5), visit(2, null, null)], events};
+  const visit = (id, time, round, date = "2026-06-16") => ({visit_id: id, patient_id: id, patient_name: `合成 患者${id}`,
+    kind: "pharmacy.home_visit", status: "planned", staff_id: 1, staff_name: "合成 一", visit_date: date, start_time: time, round_id: round});
+  const events = [{event_id: 9, staff_id: 2, staff_name: "合成 二", kind: "core.leave", all_day: 1, start_time: null,
+    end_time: null, event_date: "2026-06-16", title: "合成の休み", note: "", version: 1}];
+  sandbox.api = async (kind, {date = run("hc.day")} = {}) => {
+    if (kind === "hc/schedule") return {visits: [visit(1, "10:00", 5, date), visit(2, null, null, date)],
+      events: events.map(row => ({...row, event_date: date}))};
     if (kind === "hc/rounds") throw new Error("rounds unavailable");
     return {days: Array.from({length: 7}, (_, i) => ({date: `2026-06-${16 + i}`, planned: 2, done: 0, cancelled: i === 3 ? 1 : 0}))};
   };
   // A disabled retry loses focus in browsers. Keep the day open, ignore a
   // second activation and restore the selected day only if the user waited.
   const scheduleApi = sandbox.api;
+  await checkIncompleteDay(visit(1, "10:00", null), events[0], scheduleApi);
   // Follow the exact staff event without overwriting the filter for the next day.
   // The same number may be issued again after a deletion, even on the same date.
   const originalStaff = run("hc.dayStaff"), originalFocus = document.activeElement;
@@ -1476,9 +1522,9 @@ async function checkDayScheduleAndOutput() {
     const todayTarget = {date: today, next: run("visitsLeft")([planned], "11:00").next, current: run("careScopeGuard")()};
     const follow = async (rows, {move = false, round = null, target = todayTarget} = {}) => {
       sandbox.api = async kind => {
-        if (kind === "hc/schedule") return {visits: [visit(1, "09:00", null), ...rows], events};
+        if (kind === "hc/schedule") return {visits: [visit(1, "09:00", null, today), ...rows], events: [{...events[0], event_date: today}]};
         if (kind === "hc/rounds") return {items: round ? [round] : []};
-        if (kind === "hc/meetings-on") return {items: [{meeting_id: 1, patient_id: 1, staff_ids: [7], start_time: "10:00"}]};
+        if (kind === "hc/meetings-on") return {items: [{meeting_id: 1, meeting_date: today, patient_id: 1, staff_ids: [7], start_time: "10:00"}]};
         return scheduleApi(kind);
       };
       document.body.focus();
@@ -1624,7 +1670,7 @@ async function checkDayScheduleAndOutput() {
     assert.ok(page().querySelector(".output-form"));
     sandbox.api = async (kind, params) => kind === "hc/rounds" ? {items: [{round_id: 5, round_date: params.date,
       staff_id: 1, staff_name: "合成 一", facility_name: "合成施設", start_time: "10:00", status: "planned",
-      visits: [visit(1, "10:00", 5)]}]} : scheduleApi(kind);
+      visits: [visit(1, "10:00", 5, params.date)]}]} : scheduleApi(kind, params);
     await run('showDay("2026-06-16")');
     run("Date.now = () => Date.UTC(2026, 5, 16, 15, 1)");
     assert.equal(run("hc.day"), "2026-06-16");
@@ -1698,7 +1744,8 @@ async function checkDayScheduleAndOutput() {
       const loaded = [];
       sandbox.api = async kind => {
         loaded.push(kind);
-        return {items: [{patient_id: 1, patient_name: "合成の会議", kind: "core.care_team_meeting", start_time: "12:00", staff_ids: [1]}]};
+        return {items: [{meeting_id: 1, meeting_date: "2026-06-16", patient_id: 1, patient_name: "合成の会議",
+          kind: "core.care_team_meeting", start_time: "12:00", staff_ids: [1]}]};
       };
       meetingsJump.onclick();
       assert.equal(document.activeElement, meetings.querySelector("button"));
@@ -1824,7 +1871,7 @@ async function checkDayScheduleAndOutput() {
       }
       if (kind === "hc/schedule" && params.date !== rows[0].date) {
         const visits = params.date === rows[1].date ? [4, 5, 6].map(id =>
-          ({...visit(id, `${id + 9}:00`, null), staff_id: 2, staff_name: "合成 二"})) : [];
+          ({...visit(id, `${id + 9}:00`, null, params.date), staff_id: 2, staff_name: "合成 二"})) : [];
         return {visits, events: []};
       }
       if (kind === "hc/schedule") return {visits: [visit(1, "11:00", null),

@@ -25,7 +25,7 @@ class Element {
   get previousElementSibling() {const siblings = this.parentNode?.children || []; return siblings[siblings.indexOf(this) - 1] || null;}
   remove() {if (!this.parentNode) return; this.parentNode.children = this.parentNode.children.filter(node => node !== this); this.parentNode = null; this.isConnected = false;}
   after(node) {if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(x => x !== node); const siblings = this.parentNode.children; node.parentNode = this.parentNode; reconnect(node); siblings.splice(siblings.indexOf(this) + 1, 0, node);}
-  before(...nodes) {const siblings = this.parentNode.children; for (const node of nodes) {if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(x => x !== node); node.parentNode = this.parentNode; reconnect(node);} siblings.splice(siblings.indexOf(this), 0, ...nodes);}
+  before(...nodes) {for (const node of nodes) if (node !== this) this.parentNode?.insertBefore(node, this);}
   insertBefore(node, ref) {
     if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(x => x !== node);
     node.parentNode = this;

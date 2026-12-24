@@ -26,6 +26,27 @@ function validVisitWeek(rows, dates) {
   });
 }
 
+// Validate each feed before filtering by patient or presenting an empty day. A round
+// may retain members from other dates, but the header must belong to the day requested.
+function scheduleDayRows(rows, type, date) {
+  if (!Array.isArray(rows)) return null;
+  const seen = new Set(), id = value => Number.isSafeInteger(value) && value > 0;
+  for (const row of rows) {
+    const key = row?.[type + "_id"];
+    if (!id(key) || seen.has(key) || (date && row[type + "_date"] !== date)) return null;
+    seen.add(key);
+    if (row.start_time != null && row.start_time !== "" &&
+        (typeof row.start_time !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(row.start_time))) return null;
+    if (row.staff_id != null && !id(row.staff_id)) return null;
+    if ((type === "visit" || type === "meeting") && !id(row.patient_id)) return null;
+    if ((type === "visit" || type === "round") && !Object.hasOwn(VISIT_STATUS, row.status)) return null;
+    if (type === "round" && !scheduleDayRows(row.visits, "visit", null)) return null;
+    if (type === "meeting" && (!Array.isArray(row.staff_ids) || !row.staff_ids.every(id))) return null;
+    if (type === "event" && !id(row.staff_id)) return null;
+  }
+  return rows;
+}
+
 // Replacing the day or refreshing a saved visit must protect unrelated event and round drafts.
 function changeScheduleDay(date, options) {
   const checkReturn = hc.page?.checkReturn;
@@ -153,16 +174,17 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
       api("hc/rounds", {date}, {signal}).catch(() => null),
     ]);
     if (!current()) return;
-    const data = Array.isArray(schedule?.visits) ? {items: schedule.visits, events: schedule.events} : null;
+    const data = {items: scheduleDayRows(schedule?.visits, "visit", date), events: scheduleDayRows(schedule?.events, "event", date)};
+    const groups = scheduleDayRows(rounds?.items, "round", date);
     const saved = savedTarget?.current() && canFocusCareTarget() && savedTarget.date === date ? savedTarget : null;
     const eventTarget = searchTarget?.active() ? searchTarget : saved?.event;
-    const hits = eventTarget && Array.isArray(data?.events) ?
+    const hits = eventTarget && data.events ?
       data.events.filter(event => event.event_date === date && event.event_id === eventTarget.id &&
         event.created_at === eventTarget.created && (eventTarget.version == null || event.version === eventTarget.version)) : [];
     const found = hits.length === 1 ? hits[0] : null;
     const fromList = shortcut?.current() && canFocusCareTarget() && shortcut.date === date ? shortcut : null;
     const visitTarget = saved?.visit ? {next: saved.visit, source: "saved"} : fromList;
-    board = dayBoard(date, data, rounds, meetingJump, {searchedEvent: found, visitTarget, signal, week: strip});
+    board = dayBoard(date, data, groups && {items: groups}, meetingJump, {searchedEvent: found, visitTarget, signal, week: strip});
     board.querySelector(".day-visits").append(meetings);
     placeUnassigned();
     placeMeetings();
@@ -182,7 +204,8 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
     const result = await api("hc/meetings-on", {day: date}, {signal}).catch(() => null);
     if (!current()) return;
     const restore = retry && document.activeElement === retry;
-    dayMeetings = Array.isArray(result?.items) ? scopedRows(result.items, "patient") : null;
+    const rows = scheduleDayRows(result?.items, "meeting", date);
+    dayMeetings = rows && scopedRows(rows, "patient");
     preserveFollowing(scroller(), body.querySelector(".day-entries"), () => {
       meetings.replaceChildren(...(dayMeetings ? [] :
         [readProblem("この日のカンファレンス・会議を読み込めませんでした。", null, readMeetings)]));
@@ -1101,7 +1124,7 @@ function gridVisitTime(item) {
 }
 // Preserve the actual start time within each half-hour row, including early and late appointments.
 // A meeting takes the time of everyone attending, so it appears once in each attendee's column. Null meetings are unread.
-function timeGrid(date, visits, rounds, events, meetings = [], cards = new Map()) {
+function timeGrid(date, visits, rounds, events, meetings = [], cards = new Map(), scheduleReady = true) {
   const entries = [
     ...visits.map(v => ({...v, gridKey: "visit:" + v.visit_id, gridTime: gridVisitTime(v), label: visitIdentity(v),
       gridState: [VISIT_STATUS[v.status] || v.status,
@@ -1113,7 +1136,11 @@ function timeGrid(date, visits, rounds, events, meetings = [], cards = new Map()
       gridKey: "meeting:" + m.meeting_id + ":" + id,
       staff_name: id && assignedName(id), label: [meetingKindName(m.kind), ledgerIdentity(m.patient_name, m.patient_id),
         meetingTravelTotal(m)].filter(Boolean).join("　")})))];
-  if (!entries.length) return el("p", meetings ? "この日の予定はありません。" : "この日の訪問と職員の予定はありません。", "hc-quiet");
+  if (!entries.length) {
+    const note = !scheduleReady ? "まだすべての予定を確認できていません。" :
+      meetings ? "表示中の範囲には予定がありません。" : "表示中の範囲に訪問と職員の予定はありません。会議はまだ確認できていません。";
+    return el("p", note, "hc-quiet");
+  }
   const staff = new Map(entries.map(item => [item.staff_id ?? "none", scheduledStaffName(item)]));
   const table = el("table", null, "time-grid"), head = el("thead"), body = el("tbody");
   const row = el("tr", null, null, el("th", "時刻", "time-grid-hour", {scope: "col"}));
@@ -1312,19 +1339,22 @@ function dayRoundsMatch(date, visits, rounds) {
 }
 
 function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarget, signal, week} = {}) {
-  if (data) data = {...data, items: scopedRows(data.items, "patient")};
+  if (data?.items) data = {...data, items: scopedRows(data.items, "patient")};
   if (roundsData) roundsData = {...roundsData, items: (roundsData.items || []).filter(roundInScope)};
   const board = el("div", null, "day-board"), list = el("section", null, "day-visits");
+  const entriesBox = el("div", null, "day-entries", {id: "day-entries"});
+  const retry = () => changeScheduleDay(date);
+  const targetLabel = visitTarget?.source === "saved" ? "変更した訪問" :
+    visitTarget?.source === "checks" ? "「予定チェック」で選んだ訪問" : "「今日の対応」で選んだ訪問予定";
   list.setAttribute("aria-label", "この日の訪問・会議と職員の予定");
   // Meetings do not depend on the visits below: a day whose visits cannot be shown still lists them.
   board.showMeetings = rows => list.append(...rows.map(meetingCard));
-  if (!data) {
-    list.append(readProblem("この日の訪問と職員の予定を読み込めませんでした。", null, () => changeScheduleDay(date)));
-    board.append(list);
-    return board;
-  }
-  if (roundsData && !dayRoundsMatch(date, data.items, roundsData.items)) {
-    list.append(readProblem("訪問と巡回の内容が一致しません。", null, () => changeScheduleDay(date)));
+  if (!data?.items || (roundsData && !dayRoundsMatch(date, data.items, roundsData.items))) {
+    const problem = data?.items ? "訪問と巡回の内容が一致しません。" :
+      data?.events ? "この日の訪問を読み込めませんでした。" : "この日の訪問と職員の予定を読み込めませんでした。";
+    list.append(readProblem(problem, null, retry), entriesBox);
+    for (const event of data?.events || []) entriesBox.append(eventCard(event, date, event === searchedEvent));
+    if (visitTarget?.next) board.focusVisit = () => focusScheduleEntry(entriesBox, null, targetLabel);
     board.append(list);
     return board;
   }
@@ -1336,9 +1366,10 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
   board.append(list, route.card);
   // A failed rounds read still leaves individual visits visible.
   const events = data.events || [], roundsFailed = !roundsData, tools = dayTools(date);
-  const roundNote = roundsFailed ? [readProblem("巡回を読み込めませんでした。巡回の訪問は1件ずつ表示しています。", null, () => changeScheduleDay(date))] : [];
+  const failures = [];
+  if (data.events === null) failures.push("職員の予定を読み込めませんでした。");
+  if (roundsFailed) failures.push("巡回を読み込めませんでした。巡回の訪問は1件ずつ表示しています。");
   const bar = el("div", null, "day-filters"), counts = el("span", null, "chips", {role: "status", "aria-atomic": "true"});
-  const entriesBox = el("div", null, "day-entries", {id: "day-entries"});
   const booked = new Map([...data.items, ...(roundsData?.items || []), ...events]
     .map(item => [item.staff_id ?? "none", scheduledStaffName(item)]));
   // Keep the roster in the same order on every date. Archived staff only appear on their own records.
@@ -1354,8 +1385,7 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
     if (who !== "all") who = visit && !allStaff ? (visit.staff_id ?? "none") : "all";
     if (visitTarget.next) board.focusVisit = () => {
       const row = visit && entriesBox.querySelector(`.day-planned-target[data-visit-id="${visit.visit_id}"]`);
-      const label = source === "saved" ? "変更した訪問" : source === "checks" ? "「予定チェック」で選んだ訪問" : "「今日の対応」で選んだ訪問予定";
-      focusScheduleEntry(entriesBox, row, label);
+      focusScheduleEntry(entriesBox, row, targetLabel);
     };
   }
   if (searchedEvent && who !== "all") who = searchedEvent.staff_id;
@@ -1408,11 +1438,15 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
   drawPeople();
   bar.append(el("div", null, "day-overview", counts), openings.button, controls);
   // Closing the filters must not conceal an active form, a pending save or its result.
-  list.append(people, bar, ...roundNote, openings.panel, ...tools.panels, entriesBox);
+  list.append(people, bar);
+  if (failures.length) list.append(readProblem(failures.join(""), null, retry));
+  list.append(openings.panel, ...tools.panels, entriesBox);
   // One order for everything on the day: all-day first (""), then by time, untimed last.
   const orderOf = entry => entry.time ?? "99:99";
   let meetings = null, placed = [], gridRows = [];
   const meetingCount = meetingJump || el("span", null, "chip");
+  const scheduleReady = !failures.length;
+  const empty = el("p", null, "empty");
   const shownMeetings = () => (meetings || []).filter(row => who === "all" ||
     meetingStaffSlots(row).some(id => (id ?? "none") === who));
   const meetingEntries = () => shownMeetings().map(row => ({time: row.start_time || null, card: meetingCard(row)}));
@@ -1426,7 +1460,15 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
     }
     const cards = new Map(placed.filter(entry => entry.source).map(entry => [entry.source, entry.card]));
     tools.drawGrid(timeGrid(date, ...gridRows, meetings &&
-      rows.map(row => who === "all" ? row : {...row, staff_ids: row.staff_ids?.filter(id => id === who)}), cards));
+      rows.map(row => who === "all" ? row : {...row, staff_ids: row.staff_ids?.filter(id => id === who)}), cards, scheduleReady));
+    const complete = scheduleReady && meetings !== null;
+    if (!placed.length && (complete || who !== "all")) {
+      empty.className = complete ? "empty" : "hc-quiet";
+      empty.textContent = !complete ? `${staff.get(who)}の予定をすべて確認できていません。` :
+        who === "all" ? "表示中の範囲に訪問・会議と職員の予定は登録されていません。" :
+        `${staff.get(who)}の予定は表示中の範囲にはありません。`;
+      entriesBox.append(empty);
+    } else empty.remove();
   };
   const addStaff = ids => {
     const before = staff.size;
@@ -1448,7 +1490,6 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
       if (chosen !== who && !typing) {who = chosen; route.pick(who); draw(); return;}
     }
     if (joining) markStaff();
-    if (rows.length && !placed.length) {drawEntries(); return;}
     for (const entry of meetingEntries()) {
       const at = placed.findIndex(other => orderOf(other) > orderOf(entry));
       if (at < 0) {entriesBox.append(entry.card); placed.push(entry);}
@@ -1514,11 +1555,9 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
     const work = visitWork()?.summary(shown);
     if (work) cards.unshift(work);
     gridRows = [separate, rounds, shownEvents];
-    drawMeetingTotals();
     const split = partial ? [el("p", "一部の患者だけが該当する巡回は、訪問ごとに表示します。一括操作には全員が見える範囲を選んでください。", "state-note")] : [];
-    const empty = who === "all" ? "この日の訪問と職員の予定は登録されていません。" :
-      `${staff.get(who)}の予定は表示中の範囲にはありません。`;
-    entriesBox.replaceChildren(...split, ...(cards.length ? cards : [el("p", empty, "empty")]));
+    entriesBox.replaceChildren(...split, ...cards);
+    drawMeetingTotals();
   };
   // The output and the uncollected list follow the staff filter. Meetings arriving later leave them as the reader set them.
   const draw = () => {
