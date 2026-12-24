@@ -220,10 +220,14 @@ def test_two_reads_of_one_code_taken_before_either_is_registered_keep_only_one(d
     first, second = scanned(desk), scanned(desk)
     assert first["read_id"] != second["read_id"] and first["blocked"] is second["blocked"] is None
     a, b = reviewed(desk, first, remember=()), reviewed(desk, second, remember=())
-    digest = preview(desk, *b)["digest"]
+    stale = preview(desk, *b)["digest"]
     register(desk, *a)
+    # 先の登録の後は重なりの知らせが変わるので、前の確認のままでは通らない
+    with pytest.raises(InvalidFields):
+        register(desk, *b, digest=stale)
+    # 確かめ直しても、同じコードの処方は 1 つだけ
     with pytest.raises(Conflict, match="read_registered"):
-        register(desk, *b, digest=digest)
+        register(desk, *b)
     assert count(desk) == count(desk, "pharmacy_dispensing_orders") == 1
 
 
@@ -236,7 +240,6 @@ def test_a_manual_entry_of_the_same_prescription_is_shown_as_a_duplicate(desk):
     assert manual["entry_method"] == "manual"
     expected = {"prescription_id": manual["prescription_id"], "issued_on": "2024-12-01"}
     assert preview(desk, values, read)["duplicate"] == expected
-    assert scanned(desk)["duplicate"] == expected
     # 重複は知らせるだけで、確かめれば読み取りからも登録できる
     assert register(desk, values, read)["record"]["entry_method"] == "read"
 

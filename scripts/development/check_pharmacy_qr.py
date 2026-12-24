@@ -171,7 +171,9 @@ def _documents(payloads, appends):
                 results.append({"format": name, "read": True})
             except pharmacy_jahis.JahisError as error:
                 results.append({"format": name, **_failure(error)})
-        results.extend({"format": name, "missing": count} for count in missing.values())
+        # QR の構造的連接の足りない片は、手帳か処方箋かを先頭の片で決めるまで区別しない。
+        results.extend({"format": name if name == "techo" else "qr_append", "missing": count}
+                       for count in missing.values())
     results.extend({"format": "techo", "error": "split", "rule": "split_conflict"} for _ in assembled["rejected_ids"])
     results.extend({"format": "techo", "error": "too_large", "rule": "size"} for _ in assembled["rejected_digests"])
     return results

@@ -100,7 +100,7 @@ class Store:
 
     撮影と初期値は、撮った職員・患者・起動の範囲に結び付け、番号は推測できない乱数にする。サインインの 1 回ごとには
     結び付けず、ログアウトではその職員の分を全部捨てる（``discard_staff``）。録音と違って端末に残るものが無いため
-    （所有者の判断）。"""
+    （独立レビュー Q2 の 8 は直さず、この扱いを仕様にした）。"""
 
     def __init__(self, clock=time.monotonic):
         self._lock = threading.Lock()
@@ -331,7 +331,7 @@ def _documents(scan, unreadable):
 
     QR の構造的連接でそろった組は ``pharmacy_jahis.assemble`` で順につなぎ、手帳なら手帳の片として、処方箋なら
     処方箋として読む。食い違った組の片は捨てて撮り直せるようにする。すべてそろったら、読めたかどうかに関わらず
-    持っている片を捨てる（読めなかった片を次の撮影で数え直さない）。"""
+    そろった組の片を捨てる（読めなかった片を次の撮影で数え直さない）。先頭をまだ撮っていない連接の片は残す。"""
     collected = jahis.collect(scan.pieces)
     rx_groups = []
     for members in collected["documents"]:
@@ -370,7 +370,9 @@ def _documents(scan, unreadable):
             continue
         if all(other["digest"] != item["digest"] for other in parsed):
             parsed.append(item)
-    scan.clear()
+    scan.parts.clear()
+    done = [part for members in rx_groups for part in members]
+    scan.pieces[:] = [part for part in scan.pieces if part not in done]
     return parsed, [], unreadable
 
 
