@@ -116,7 +116,7 @@ def test_a_receipt_code_in_the_master_fills_the_product_with_its_selection():
     ("2", "690000009", KNOWN, frozenset()),  # マスターに無い
     ("2", "690000001", KNOWN, frozenset({"690000001"})),  # 処方に使えないコード
     ("2", "690000001", {}, frozenset()),  # 承認済みの辞書が無い
-    ("4", "9990000F9999", KNOWN, frozenset()),  # YJ コードは結び方が未定
+    ("4", "9990000F9999", KNOWN, frozenset()),  # YJ コードは候補が無ければ当てない
     ("6", "999000001", KNOWN, frozenset()),
     ("1", "", KNOWN, frozenset()),
 ])
@@ -127,6 +127,45 @@ def test_a_drug_that_cannot_be_linked_stays_blank_for_a_person_to_choose(code_ty
     assert "selection_digest" not in line
     [check] = [check for check in item["checks"] if check["kind"] == "drug"]
     assert check["read"] == "合成薬A錠5mg" and check["line"] == 1
+
+
+CANDIDATE = {"code": {"9990000F9999": ("690000001", ITEM)}, "name": {"合成薬A錠5mg": ("690000001", ITEM)}}
+
+
+@pytest.mark.parametrize("code_type, code, basis", [("4", "9990000F9999", "code"), ("3", "9990000F9999", "code"),
+                                                   ("4", "9990000F1111", "name"), ("6", "999000001", "name"),
+                                                   ("1", "", "name")])
+def test_a_single_exact_candidate_is_filled_and_always_shown_for_checking(code_type, code, basis):
+    item = one(simple(oral_rp(1, code_type=code_type, code=code, usage=OFFICIAL)), known={})
+    item_with = draft.build(parsed(simple(oral_rp(1, code_type=code_type, code=code, usage=OFFICIAL))), LEDGER, OWN,
+                            {}, {}, frozenset(), CANDIDATE)["drafts"][0]
+    assert [c for c in item["checks"] if c["kind"] == "drug"]  # 候補が無ければ「薬を選んでください」のまま
+    [line] = item_with["record"]["lines"]
+    assert (line["drug_name"], line["code_system"], line["drug_code"]) == ("合成薬A錠５ｍｇ", "mhlw_medicine", "690000001")
+    assert line["selection_digest"] == products.selection_digest("mhlw_medicine", "690000001", ITEM)
+    [check] = [c for c in item_with["checks"] if c["kind"] in ("drug", "drug_candidate", "drug_conflict")]
+    assert (check["kind"], check["basis"], check["master"], check["read"]) == (
+        "drug_candidate", basis, "合成薬A錠５ｍｇ", "合成薬A錠5mg")
+
+
+@pytest.mark.parametrize("code_type, code, excluded, expected", [
+    ("2", "690000009", frozenset(), "drug"),  # レセプト電算コードの薬は名前で探さない
+    ("4", "9990000F9999", frozenset({"690000001"}), "drug"),  # 処方に使えない品目
+])
+def test_a_candidate_is_not_used_for_receipt_codes_or_excluded_products(code_type, code, excluded, expected):
+    result = draft.build(parsed(simple(oral_rp(1, code_type=code_type, code=code))), LEDGER, OWN, {}, {}, excluded,
+                         CANDIDATE)
+    [line] = result["drafts"][0]["record"]["lines"]
+    assert line["drug_code"] == "" and expected in kinds(result["drafts"][0])
+    assert "drug_candidate" not in kinds(result["drafts"][0])
+
+
+def test_a_code_candidate_with_another_strength_is_shown_as_a_conflict():
+    lines = simple(oral_rp(1, name="合成薬A錠10mg", code_type="4", code="9990000F9999"))
+    result = draft.build(parsed(lines), LEDGER, OWN, {}, {}, frozenset(), CANDIDATE)
+    [check] = [c for c in result["drafts"][0]["checks"] if c["kind"] == "drug_conflict"]
+    assert (check["read"], check["master"]) == ("合成薬A錠10mg", "合成薬A錠５ｍｇ")
+    assert result["drafts"][0]["record"]["lines"][0]["drug_code"] == ""
 
 
 def test_receipt_codes_lists_only_nine_digit_receipt_codes_of_non_materials():

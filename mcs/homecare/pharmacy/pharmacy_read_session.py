@@ -324,6 +324,36 @@ def _documents(scan, unreadable):
     return parsed, [], unreadable
 
 
+def _candidate_lookup(codes, names):
+    """厚労省・YJ・HOT・コードなしの薬の候補。1 件に決まったものだけ（``pharmacy_read_draft.build`` の ``candidates``）。
+
+    コードは検索用ファイルの薬価基準コードと文字どおり同じもの、名前は承認済みの辞書の品目名と完全に同じもの
+    （幅・空白はそろえる）。検索用ファイルが辞書と別の版なら、コードでは探さない。DB は開かない。"""
+    if not codes and not names:
+        return {}
+    import drug_catalog
+    import drug_search_file
+    import pharmacy_drug_search
+    cfg = pharmacy_drug_search.config()
+    by_code, by_name = {}, {}
+    hints = drug_search_file.load() if codes else None
+    if hints is not None:
+        for receipt, row in hints.rows.items():
+            if row[0] in codes:
+                by_code.setdefault(row[0], []).append(receipt)
+    grouped = drug_catalog.lookup_names(cfg, names) if names else {}
+    for name in names:
+        by_name[name] = [item["code"] for item in grouped.get(drug_catalog.exact_name_key(name), [])]
+    known = drug_catalog.lookup_many(cfg, {code for found in (*by_code.values(), *by_name.values()) for code in found})
+    if hints is not None:
+        by_code = {price: [code for code in found if code in known
+                           and known[code]["source_edition"]["dict_id"] == hints.dict_id]
+                   for price, found in by_code.items()}
+    return {kind: {key: (found[0], known[found[0]]) for key, found in table.items()
+                   if len(found) == 1 and found[0] in known}
+            for kind, table in (("code", by_code), ("name", by_name))}
+
+
 def _snapshot(db):
     """読むだけの一続き。呼び出す側の取引の中ならそれに加わる。"""
     return nullcontext() if db.in_transaction else read_snapshot(db)
@@ -367,6 +397,9 @@ def scan(db, registry, body, *, actor, staff_id, allowed, store=None):
             store.finish(scan_id, held)
             return result
         known = products._lookup(set().union(*(read_draft.receipt_codes(item) for item in parsed)))
+        queries = [read_draft.candidate_queries(item) for item in parsed]
+        candidates = _candidate_lookup(set().union(*(codes for codes, _ in queries)),
+                                       set().union(*(names for _, names in queries)))
         excluded = products.excluded_medicines()
         texts = {(block["usage"] or {}).get("name") or "" for item in parsed for rx in item["prescriptions"]
                  for block in rx["rps"]} - {""}
@@ -376,8 +409,9 @@ def scan(db, registry, body, *, actor, staff_id, allowed, store=None):
             code = homecare_settings.value(db, registry, SETTING_CODE)
             mappings = read_mappings.applicable(db, texts)
             versions = read_mappings.versions(db, texts)
-            built = [paper.build(item, patient, known, mappings, excluded) if item.get("format") == "rx"
-                     else read_draft.build(item, patient, code, known, mappings, excluded) for item in parsed]
+            built = [paper.build(item, patient, known, mappings, excluded, candidates) if item.get("format") == "rx"
+                     else read_draft.build(item, patient, code, known, mappings, excluded, candidates)
+                     for item in parsed]
             registered, voided = _registered(db, [read_key(item["digest"], index) for item in parsed
                                                   for index in range(len(item["prescriptions"]))])
             duplicates = {}

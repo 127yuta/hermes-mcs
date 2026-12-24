@@ -5,8 +5,8 @@ DB・設定・時計に依存しない。照合に要る値（台帳の患者・
 時点・回数は推定しない。読んだ患者の情報は照合だけに使い、結果には載せない。
 
 ``checks`` の種類: ``issued_on``・``patient``・``unknown``（版の表に無いレコードの件数）・``form``・``usage``・
-``quantity``・``drug``・``drug_conflict``・``material``・``unit``・``amount``・``potency``・``comment``・
-``institution``・``department``・``prescriber``。明細のものは ``line``、RP のものは ``rp`` を持つ。
+``quantity``・``drug``・``drug_conflict``・``drug_candidate``・``material``・``unit``・``amount``・``potency``・
+``comment``・``institution``・``department``・``prescriber``。明細のものは ``line``、RP のものは ``rp`` を持つ。
 """
 from __future__ import annotations
 
@@ -30,6 +30,11 @@ _KATAKANA = str.maketrans({i: i - 0x60 for i in range(0x30A1, 0x30F7)})
 # 規格の数と単位（幅・空白・大文字小文字はそろえてから読む）。名前の言葉の違いは比べない。
 _STRENGTH = re.compile(r"([0-9]+(?:\.[0-9]+)?)(万単位|単位|mg|μg|ug|mcg|g|ml|l|%|iu|meq|mmol|cm|mm)?")
 _TEXT_LIMITS = {"institution": 100, "department": 60, "prescriber": 60}
+# 検索用ファイルの薬価基準コードと文字どおりに比べる種別（24-104 表 3-20・26-101 表3-39）。規約はこれらと
+# 薬価基準コードの関係を定めていないので、桁を切る・変換するなどはせず、完全に同じ文字のときだけ候補にする。
+# HOT コードとコードなしは名前の完全一致だけで探す。
+PRICE_CODE_TYPES = frozenset({"mhlw", "yj"})
+CANDIDATE_CODE_TYPES = frozenset({"mhlw", "yj", "hot", "none"})
 COMMENT_LIMIT = 200
 
 
@@ -90,6 +95,32 @@ def receipt_codes(parsed) -> set:
             if drug["code_type"] == "receipt" and drug["code"] and re.fullmatch(r"[0-9]{9}", drug["code"])}
 
 
+def candidate_queries(parsed) -> tuple[set, set]:
+    """（薬価基準コードと比べるコード, 名前で探す薬名）。レセプト電算コードの薬と材料は含めない。"""
+    codes, names = set(), set()
+    for rx in parsed["prescriptions"]:
+        for block in rx["rps"]:
+            if (block["usage"] or {}).get("form") == "9":
+                continue
+            for drug in block["drugs"]:
+                if drug["code_type"] in CANDIDATE_CODE_TYPES and drug["name"]:
+                    names.add(drug["name"])
+                    if drug["code_type"] in PRICE_CODE_TYPES and drug["code"]:
+                        codes.add(drug["code"])
+    return codes, names
+
+
+def _candidate(drug, candidates):
+    """1 件に決まった候補の（品目のコード, 品目, 決め手）。コードが先、決まらなければ名前。"""
+    if drug["code_type"] not in CANDIDATE_CODE_TYPES:
+        return None
+    found = (candidates.get("code") or {}).get(drug["code"]) if drug["code_type"] in PRICE_CODE_TYPES else None
+    if found is not None:
+        return (*found, "code")
+    found = (candidates.get("name") or {}).get(drug["name"])
+    return (*found, "name") if found is not None else None
+
+
 def _usage(block, form, mappings):
     """正式名と文字どおり 1 件に一致するか、人が結んだ対応。剤形に合わない用法は当てない。"""
     text = (block["usage"] or {}).get("name") or ""
@@ -107,24 +138,31 @@ def _strengths(name):
                   for number, unit in _STRENGTH.findall(folded))
 
 
-def _drug(drug, form, known, excluded):
+def _drug(drug, form, known, excluded, candidates):
     """コードが合い、規格の数と単位も読んだ表示と同じ薬だけをマスターの名前にする。
 
     合わない薬は空欄にし、読んだ表示は確かめる所にだけ出す。規格が違えば、読んだ表示とマスターの名前の両方を出す。
-    材料（台帳の剤形 6）は材料のマスターと照合していないので、コードがあっても当てない。
-    戻り値は（明細の薬の欄, 処方の単位, 確かめる所の種類, マスターの名前）。"""
-    code = drug["code"] if drug["code_type"] == "receipt" else None
+    レセプト電算コードでない薬（厚労省・YJ・HOT・コードなし）は、``candidates`` で 1 件に決まった品目を候補として
+    入れ、必ず確かめる所（``drug_candidate``）に出す。材料（台帳の剤形 6）は材料のマスターと照合していないので、
+    コードがあっても当てない。戻り値は（明細の薬の欄, 処方の単位, 確かめる所の種類, マスターの名前, 決め手）。"""
     blank = {"drug_name": "", "code_system": "", "drug_code": ""}
     if form == "6":
-        return blank, None, "material", None
-    item = known.get(code) if code and code not in excluded else None
+        return blank, None, "material", None, None
+    if drug["code_type"] == "receipt":
+        code, basis = drug["code"], None
+        item = known.get(code) if code and code not in excluded else None
+    else:
+        code, item, basis = _candidate(drug, candidates) or (None, None, None)
+        if code in excluded:
+            item = None
     if item is None:
-        return blank, None, "drug", None
+        return blank, None, "drug", None, None
     if _strengths(drug["name"]) != _strengths(item["name"]):
-        return blank, None, "drug_conflict", item["name"]
+        return blank, None, "drug_conflict", item["name"], None
     line = {"drug_name": item["name"], "code_system": "mhlw_medicine", "drug_code": code,
             "selection_digest": products.selection_digest("mhlw_medicine", code, item)}
-    return line, products.prescription_unit(code, item.get("unit")), None, None
+    return (line, products.prescription_unit(code, item.get("unit")), "drug_candidate" if basis else None,
+            item["name"], basis)
 
 
 def _quantity(usage):
@@ -145,7 +183,7 @@ def _comment(parts):
     return "、".join(part for part in parts if part)
 
 
-def _draft(rx, known, excluded, mappings, notes):
+def _draft(rx, known, excluded, mappings, notes, candidates=None):
     lines, checks = [], [{"kind": "issued_on", "dispensed_on": rx["dispensed_on"]}, *notes]
     units = {}
     for number, block in enumerate(rx["rps"], 1):
@@ -160,10 +198,13 @@ def _draft(rx, known, excluded, mappings, notes):
             # 単位や値が表 3-23 に合わない数は意味が分からないので入れない。
             checks.append({"kind": "quantity", "rp": number, "read": quantity_read})
         for index, drug in enumerate(block["drugs"]):
-            fields, unit, problem, master_name = _drug(drug, form, known, excluded)
+            fields, unit, problem, master_name, basis = _drug(drug, form, known, excluded, candidates or {})
             position = len(lines) + 1
             if problem == "drug_conflict":
                 checks.append({"kind": problem, "line": position, "read": drug["name"], "master": master_name})
+            elif problem == "drug_candidate":
+                checks.append({"kind": problem, "line": position, "read": drug["name"], "master": master_name,
+                               "code_type": drug["code_type"], "code": drug["code"] or "", "basis": basis})
             elif problem:
                 checks.append({"kind": problem, "line": position, "read": drug["name"],
                                "code_type": drug["code_type"], "code": drug["code"] or ""})
@@ -200,12 +241,13 @@ def _draft(rx, known, excluded, mappings, notes):
     return record, checks
 
 
-def build(parsed, patient, institution_code, known, mappings, excluded=frozenset()) -> dict:
+def build(parsed, patient, institution_code, known, mappings, excluded=frozenset(), candidates=None) -> dict:
     """読んだデータ 1 件から、処方元・医師の区切りごとの初期値を作る。何も保存しない。
 
     ``known`` は ``receipt_codes`` を薬のマスターで引いた結果（コード → 品目）、``mappings`` は用法の文字 →
-    人が結んだ対応（``read_mappings.applicable``）、``excluded`` は処方に使えないコード。患者が合わなければ初期値を
-    作らない。戻り値は {``patient``: 照合の結果, ``mismatch``: 合わなかった項目, ``blocked``, ``drafts``, ``digest``}。
+    人が結んだ対応（``read_mappings.applicable``）、``excluded`` は処方に使えないコード、``candidates`` は
+    ``candidate_queries`` を引いて 1 件に決まった品目（{``code``: {コード: (品目のコード, 品目)}, ``name``: {薬名: …}}）。
+    患者が合わなければ初期値を作らない。戻り値は {``patient``: 照合の結果, ``mismatch``: 合わなかった項目, ``blocked``, ``drafts``, ``digest``}。
     ``drafts`` の各要素は {``record``, ``dispensed_on``, ``checks``, ``blocked``}。"""
     match, differs = patient_match(parsed["patient"], patient)
     result = {"patient": match, "mismatch": list(differs), "blocked": None, "drafts": [], "digest": parsed["digest"]}
@@ -226,7 +268,7 @@ def build(parsed, patient, institution_code, known, mappings, excluded=frozenset
         if not _is_own(rx["pharmacy"], code):
             result["drafts"].append({"record": None, "checks": [], "blocked": "not_own_pharmacy"})
             continue
-        record, checks = _draft(rx, known, excluded, mappings, notes)
+        record, checks = _draft(rx, known, excluded, mappings, notes, candidates)
         if len(record["lines"]) > prescriptions.MAX_LINES or len(rx["rps"]) > rp.MAX_RP:
             result["drafts"].append({"record": None, "checks": [], "blocked": "too_many_lines"})
         else:

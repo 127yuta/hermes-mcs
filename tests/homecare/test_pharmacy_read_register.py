@@ -33,6 +33,7 @@ def key():
 @pytest.fixture
 def desk(tmp_path, monkeypatch):
     monkeypatch.setattr(products, "_lookup", lambda codes: {code: ITEM for code in codes if code == "690000001"})
+    monkeypatch.setattr(read_session, "_candidate_lookup", lambda codes, names: {})
     monkeypatch.setattr(read_session, "STORE", read_session.Store())
     with closing(connect(tmp_path / "rx.db")) as db:
         pharmacist = first_staff(db)["staff_id"]

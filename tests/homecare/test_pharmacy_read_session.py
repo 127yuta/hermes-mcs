@@ -46,10 +46,36 @@ def world(tmp_path, monkeypatch):
     setting(db, admin, read_session.SETTING_ENABLED, True)
     setting(db, admin, read_session.SETTING_CODE, OWN)
     monkeypatch.setattr(products, "_lookup", lambda codes: {code: ITEM for code in codes if code == "690000001"})
+    monkeypatch.setattr(read_session, "_candidate_lookup", lambda codes, names: {})
     clock = Clock()
     yield {"db": db, "admin": admin, "clerk": clerk, "patient": patient, "other": other, "path": tmp_path,
            "store": read_session.Store(clock=clock), "clock": clock}
     db.close()
+
+
+def test_a_candidate_is_offered_only_when_one_product_matches_exactly(monkeypatch):
+    import drug_catalog
+    import drug_search_file
+    import pharmacy_drug_search
+    monkeypatch.setattr(pharmacy_drug_search, "config", lambda: {})
+    items = {code: {**ITEM, "code": code, "source_edition": {"dict_id": "d1"}}
+             for code in ("690000001", "690000002", "690000003", "690000004")}
+    rows = {"690000001": ("9990000F9999", "", False, "1"), "690000002": ("9990000F8888", "", False, "1"),
+            "690000003": ("9990000F8888", "", False, "1")}
+    edition = {"dict_id": "d1"}
+    monkeypatch.setattr(drug_search_file, "load", lambda where=None: type("H", (), {"rows": rows, **edition})())
+    monkeypatch.setattr(drug_catalog, "lookup_many", lambda cfg, codes: {c: items[c] for c in codes if c in items})
+    names = {drug_catalog.exact_name_key("合成薬D錠5mg"): [items["690000004"]],
+             drug_catalog.exact_name_key("合成薬B錠"): [items["690000002"], items["690000003"]]}
+    monkeypatch.setattr(drug_catalog, "lookup_names", lambda cfg, wanted: names)
+    codes, wanted = {"9990000F9999", "9990000F8888", "9990000F7777"}, {"合成薬Ｄ錠５ｍｇ", "合成薬B錠", "合成薬C錠"}
+    # 薬価基準コードが文字どおり同じで 1 件、名前が完全に同じで 1 件のときだけ。2 件に当たるものは候補にしない
+    assert read_session._candidate_lookup(codes, wanted) == {
+        "code": {"9990000F9999": ("690000001", items["690000001"])},
+        "name": {"合成薬Ｄ錠５ｍｇ": ("690000004", items["690000004"])}}
+    edition["dict_id"] = "d0"  # 検索用ファイルが辞書と別の版ならコードでは探さない
+    assert read_session._candidate_lookup(codes, set()) == {"code": {}, "name": {}}
+    assert read_session._candidate_lookup(set(), set()) == {}
 
 
 def setting(db, admin, key, value):
