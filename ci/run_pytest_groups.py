@@ -165,8 +165,8 @@ def _env_choice(parser, name, choices):
     return value
 
 
-def _ci_scope():
-    spec = importlib.util.spec_from_file_location("_mcs_ci_scope", ROOT / "ci/ci_scope.py")
+def _ci_module(name):
+    spec = importlib.util.spec_from_file_location(f"_mcs_{name}", ROOT / "ci" / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -180,14 +180,14 @@ def _junit_cases(path):
 
 
 def _same_plan(loaded):
-    return len({report["plan_digest"] for report in loaded.values()}) == 1
+    return len({(report["plan_digest"], report["files_total"]) for report in loaded.values()}) == 1
 
 
 def union_problems(loaded, total, required=()):
     """Problems that keep the reports of shards 1..total from proving one exact run.
 
     Every shard must have planned the same files for the same shards, every
-    planned file must be reported by the shards that own it, and those shards'
+    planned file must have matching independent collections, and the owners'
     selections must add up to the file's tests with each test selected once."""
     if sorted(loaded) != list(range(1, total + 1)):
         return [f"reports for shards {sorted(set(range(1, total + 1)) - set(loaded))} are missing"]
@@ -200,22 +200,34 @@ def union_problems(loaded, total, required=()):
     planned = loaded[1]["files_total"]
     if len(files) != planned:
         return [f"shards reported {len(files)} of {planned} planned test files"]
+    shards = _ci_module("pytest_shards")
+    owners = {}
     problems = []
     for name, entries in sorted(files.items()):
         first = next(iter(entries.values()))
-        if any(set(entries) != {owner + 1 for owner in entry["owners"]} for entry in entries.values()):
-            problems.append(f"{name}: reported by shards {sorted(entries)} instead of its owners")
+        assignments = owners[name] = first["owners"]
+        if (not isinstance(assignments, list) or not assignments
+                or any(type(i) is not int or not 0 <= i < total for i in assignments)
+                or any(entry["owners"] != assignments for entry in entries.values())
+                or {i - 1 for i in entries} != shards.collectors(assignments, total)):
+            problems.append(f"{name}: reported by shards {sorted(entries)} with inconsistent assignments")
         elif any((entry["total"], entry["total_sum"]) != (first["total"], first["total_sum"])
                  for entry in entries.values()):
             problems.append(f"{name}: its shards collected different tests")
-        elif (sum(entry["selected"] for entry in entries.values()) != first["total"]
+        elif (any(entry["selected"] for i, entry in entries.items() if i - 1 not in assignments)
+              or sum(entry["selected"] for entry in entries.values()) != first["total"]
               or sum(int(entry["selected_sum"], 16) for entry in entries.values()) % (1 << 256)
               != int(first["total_sum"], 16)):
             problems.append(f"{name}: its shards did not select every collected test exactly once")
     if problems:
         return problems
+    if shards.plan_digest(total, owners) != loaded[1]["plan_digest"]:
+        return ["reported files do not match the shard plan"]
     if not any(report["selected"] for report in loaded.values()):
         return ["no tests were collected"]
+    runnable = sum(next(iter(entries.values()))["total"] > 0 for entries in files.values())
+    if runnable >= total and any(report["selected"] == 0 for report in loaded.values()):
+        return ["empty shard despite enough runnable files"]
     if required:
         evidence = [report.get("passed_explicit") for report in loaded.values()]
         if not all(isinstance(ids, list) and all(isinstance(node, str) for node in ids) for ids in evidence):
@@ -242,8 +254,8 @@ def _check(results, reports, xmls, indexes, total, required=()):
             problems.append(f"{name}: the report describes shard {report.get('index')}/{report.get('count')}")
             continue
         loaded[index] = report
-        # pytest exits 5 without tests: more shards than files, or only files
-        # whose module is skipped. union_problems still accounts for each file.
+        # Exit 5 is provisional. The gate checks the independent collections
+        # and the number of runnable files before accepting an empty shard.
         empty = report["selected"] == 0
         if results[name] == 5 and empty:
             results[name] = 0
@@ -344,8 +356,8 @@ def _verify_main(parser, args):
           f" {sum(report['selected'] for report in loaded.values())} tests in {loaded[1]['files_total']} files,"
           f" each selected and run exactly once (plan sha256 {loaded[1]['plan_digest']})", flush=True)
     # Modules skipped on this platform, or files with perf tests only.
-    idle = sorted(name for report in loaded.values() for name, entry in report["files"].items()
-                  if not entry["total"])
+    idle = sorted({name for report in loaded.values() for name, entry in report["files"].items()
+                   if not entry["total"]})
     print(f"files without a test to run: {len(idle)}{''.join(f' {name}' for name in idle)}", flush=True)
     return 0
 
@@ -396,7 +408,7 @@ def main(argv=None):
         print("perf tests: deselected (MCS_CI_SKIP_PERF=1)", flush=True)
         extra += ["-m", "not perf"]
     if scope == "docs":
-        files = _ci_scope().doc_test_files(ROOT, LANES[args.lane])
+        files = _ci_module("ci_scope").doc_test_files(ROOT, LANES[args.lane])
         only = output / "only-files.txt"
         only.write_text("".join(f"{name}\n" for name in files))
         print(f"test scope: docs, {len(files)} test files that documents can affect:", flush=True)

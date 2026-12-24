@@ -211,10 +211,11 @@ def test_unreadable_durations_count_as_an_empty_table(tmp_path, text):
 
 def test_reports_account_for_every_test_of_every_planned_file():
     nodeids = [f"f{i % 4}.py::t{i}" for i in range(20)]
-    reports = _reports(nodeids, 3, {"f1.py": 9.0, "f2.py": 1.0}, {"f1.py"})
+    table = {"f0.py": 1.0, "f1.py": 9.0, "f2.py": 1.0, "f3.py": 1.0}
+    reports = _reports(nodeids, 3, table, {"f1.py"})
     assert sum(report["selected"] for report in reports.values()) == 20
     assert len({report["plan_digest"] for report in reports.values()}) == 1
-    assert sum("f1.py" in report["files"] for report in reports.values()) > 1   # the split file
+    assert sum(report["files"]["f1.py"]["selected"] > 0 for report in reports.values()) == 3
     assert groups.union_problems(reports, 3) == []
 
 
@@ -258,16 +259,14 @@ def test_only_a_passing_explicit_call_counts_as_evidence(tmp_path):
 
 
 def _shard_runs(tmp_path, count, *args):
-    """Run every shard of the synthetic tests: [(result, report or None, junit cases)]."""
-    runs = []
+    """Yield each result before a later shard can write to the same import log."""
     for index in range(1, count + 1):
         report, xml = tmp_path / f"r{index}.json", tmp_path / f"s{index}.xml"
         result = _nested(tmp_path, "tests", f"--mcs-shard={index}/{count}", f"--mcs-shard-report={report}",
                          "-o", "junit_family=xunit1", f"--junitxml={xml}", *args)
         data = json.loads(report.read_text()) if report.exists() else None
         cases = [(c.get("file"), c.get("name")) for c in ET.parse(xml).getroot().iter("testcase")]
-        runs.append((result, data, cases))
-    return runs
+        yield result, data, cases
 
 
 @pytest.mark.parametrize("count", [2, 7])
@@ -277,17 +276,17 @@ def test_conftest_shards_run_each_test_once(tmp_path, count):
     for index, (result, data, cases) in enumerate(_shard_runs(tmp_path, count), 1):
         reports[index] = data
         assert data["finished"] and data["ran"] == data["selected"]
-        # only the shard that owns the skipped module meets it
+        # Both the owner and its independent collector see the skipped module.
         assert data["collect_not_passed"] == ("tests/test_skipped_module.py" in data["files"])
         assert len(cases) == data["selected"] + data["collect_not_passed"]
         assert result.returncode == (5 if data["selected"] == 0 else 0), result.stdout + result.stderr
         seen += [case for case in cases if case[0] != "tests/test_skipped_module.py"]
     assert sorted(seen) == sorted((f"tests/test_f{i}.py", f"test_case[{n}]") for i in range(4) for n in range(3))
     assert groups.union_problems(reports, count) == []
-    assert (count > 5) is any(not report["files"] for report in reports.values())
+    assert sum(not report["selected"] for report in reports.values()) == max(0, count - 4)
 
 
-def test_a_shard_never_imports_the_files_of_other_shards(tmp_path):
+def test_shards_import_only_their_own_and_cross_checked_files(tmp_path):
     (tmp_path / "tests/sub").mkdir(parents=True)
     names = [f"tests/test_f{i}.py" for i in range(5)] + ["tests/sub/test_deep.py", "tests/sub/deep_test.py"]
     for name in names:
@@ -300,8 +299,23 @@ def test_a_shard_never_imports_the_files_of_other_shards(tmp_path):
         assert sorted((tmp_path / "imports.txt").read_text().split()) == sorted(data["files"])
         (tmp_path / "imports.txt").unlink()
         reports[index] = data
-    assert sorted(name for data in reports.values() for name in data["files"]) == sorted(names)
+    assert sorted(name for data in reports.values() for name in data["files"]) == sorted(names * 2)
+    for name in names:
+        readers = {i - 1 for i, data in reports.items() if name in data["files"]}
+        owner, = [i - 1 for i, data in reports.items() if data["files"].get(name, {}).get("selected")]
+        assert readers == {owner, (owner + 1) % 3}
     assert groups.union_problems(reports, 3) == []
+
+
+def test_collection_uses_path_patterns_and_recurses_into_directories_named_like_tests(tmp_path):
+    folder = tmp_path / "tests/test_folder.py"
+    folder.mkdir(parents=True)
+    (folder / "case.py").write_text("def test_case(): pass\n")
+    (tmp_path / "tests/test_unused.py").write_text("raise RuntimeError('not a matching file')\n")
+    result, data, _ = next(_shard_runs(tmp_path, 1, "-o", "python_files=tests/test_*.py/*.py test_*.py",
+                                      "--ignore=tests/test_unused.py"))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert list(data["files"]) == ["tests/test_folder.py/case.py"]
 
 
 def test_shards_share_the_tests_of_a_split_file(tmp_path):
@@ -331,13 +345,13 @@ def test_a_test_named_outside_the_directories_runs_in_one_shard(tmp_path):
     assert not any("other/test_neighbour.py" in data["files"] for data in reports.values())
 
 
-def test_an_import_error_fails_the_shard_that_owns_the_file(tmp_path):
+def test_an_import_error_fails_both_collectors_of_the_file(tmp_path):
     _synthetic_tests(tmp_path, 3)
     (tmp_path / "tests/test_broken.py").write_text("raise RuntimeError('synthetic import error')\n")
-    runs = _shard_runs(tmp_path, 2)
+    runs = list(_shard_runs(tmp_path, 3))
     for result, data, _ in runs:
         assert result.returncode == (2 if "tests/test_broken.py" in data["files"] else 0), result.stdout
-    assert sorted(result.returncode for result, _, _ in runs) == [0, 2]
+    assert sorted(result.returncode for result, _, _ in runs) == [0, 2, 2]
 
 
 def test_files_that_pytest_finds_differently_from_the_plan_stop_the_shard(tmp_path):
@@ -372,8 +386,7 @@ def test_conftest_rejects_invalid_shard_options(tmp_path, args, message):
 
 # ---------- the runner ----------
 
-STUB = '''import hashlib
-import json
+STUB = '''import json
 import os
 from pathlib import Path
 import subprocess
@@ -381,6 +394,8 @@ import sys
 import time
 
 args = sys.argv[1:]
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
+import pytest_shards as shards
 value = lambda prefix: next(arg.split("=", 1)[1] for arg in args if arg.startswith(prefix))
 xml = Path(value("--junitxml="))
 report = Path(value("--mcs-shard-report="))
@@ -407,15 +422,19 @@ if os.environ.get("SYNTHETIC_GROUP_CANCEL") or os.environ.get("SYNTHETIC_GROUP_O
     if os.environ.get("SYNTHETIC_GROUP_CANCEL"):
         time.sleep(60)
 empty = os.environ.get("SYNTHETIC_EMPTY", "")
-ids = [f"t{k}" for k in range(1, count + 1) if f"shard-{k}" != empty]
+owners = {f"f{k}.py": [k - 1] for k in range(1, count + 1) if f"shard-{k}" != empty}
 mine = [] if name == empty else [f"t{index}"]
 if name == os.environ.get("SYNTHETIC_DUPLICATE"):
     mine = ["t1"]
-id_sum = lambda items: format(sum(int.from_bytes(hashlib.sha256(i.encode()).digest(), "big") for i in items) % (1 << 256), "064x")
-# one file per shard with one test; every shard but an empty one owns its file
-own = {} if name == empty else {f"f{index}.py": {"owners": [index - 1], "total": 1, "total_sum": id_sum([f"t{index}"]),
-                                                "selected": len(mine), "selected_sum": id_sum(mine)}}
-data = {"index": index, "count": count, "plan_digest": "d", "files_total": len(ids), "files": own,
+id_sum = lambda items: format(shards.id_sum(items), "064x")
+own = {}
+for file, assignment in owners.items():
+    if index - 1 in shards.collectors(assignment, count):
+        chosen = mine if index - 1 in assignment else []
+        own[file] = {"owners": assignment, "total": 1, "total_sum": id_sum([f"t{assignment[0] + 1}"]),
+                     "selected": len(chosen), "selected_sum": id_sum(chosen)}
+data = {"index": index, "count": count, "plan_digest": shards.plan_digest(count, owners),
+        "files_total": len(owners), "files": own,
         "passed_explicit": [arg for arg in args if "::" in arg] if index == 1 else [],
         "selected": len(mine),
         "collect_not_passed": 0, "unit": "files", "planned": float(len(mine)), "target": 1.0,
@@ -447,6 +466,7 @@ def _synthetic_repo(tmp_path):
     (repo / "scripts").mkdir()
     script = repo / "ci/run_pytest_groups.py"
     script.write_text(SOURCE.read_text())
+    shutil.copy(ROOT / "ci/pytest_shards.py", repo / "ci/pytest_shards.py")
     stub = repo / "scripts/synthetic_group.py"
     stub.write_text(STUB)
     (repo / "scripts/run_tests.sh").write_text(
@@ -720,6 +740,29 @@ def _write(directory, reports, per_slice):
         (folder / f"shard-{index}.report.json").write_text(json.dumps(report))
 
 
+@pytest.mark.parametrize("remaining", [0, 1])
+def test_independent_collector_catches_partial_or_total_loss_in_single_owner_file(tmp_path, remaining):
+    files = ["tests/a.py", "tests/b.py"]
+    all_ids = ["tests/a.py::test_one", "tests/b.py::test_first", "tests/b.py::test_second"]
+    reports = _reports(all_ids, 2)
+    owners, info = shards.plan(files, 2)
+    # The owner's report is internally consistent, including an empty pytest exit 5.
+    result = shards.report(2, 2, owners, info, {files[0]: all_ids[:1], files[1]: all_ids[1:1 + remaining]}, 0)
+    result.update(finished=True, ran=remaining, exitstatus=0 if remaining else 5)
+    reports[2] = result
+    _write(tmp_path, reports, 1)
+    problems, _ = groups.verify_reports(tmp_path, 2, 1)
+    assert problems == ["tests/b.py: its shards collected different tests"]
+
+
+def test_empty_shard_fails_with_enough_runnable_files():
+    owners = {"a.py": [0], "b.py": [0]}
+    _, info = shards.plan(owners, 2)
+    collected = {name: [f"{name}::test_one"] for name in owners}
+    reports = {i: shards.report(i, 2, owners, info, collected, 0) for i in (1, 2)}
+    assert groups.union_problems(reports, 2) == ["empty shard despite enough runnable files"]
+
+
 @pytest.mark.parametrize("slices,per_slice", [(4, 2), (2, 3), (1, 2)])
 def test_slices_partition_the_shards_and_their_reports_prove_the_union(tmp_path, slices, per_slice):
     total = slices * per_slice
@@ -757,8 +800,12 @@ def test_macos_gate_requires_both_native_tests_across_slices(tmp_path, fault):
     ("short", "shard-2: ran 0 of"),
     ("failed", "shard-2: pytest exit status 1"),
     ("other plan", "shards planned different test files"),
+    ("file count", "shards planned different test files"),
+    ("renamed", "reported files do not match the shard plan"),
     ("lost file", "shards reported 5 of 6 planned test files"),
+    ("lost check", "tests/f0.py: reported by shards"),
     ("wrong owner", "tests/big.py: reported by shards"),
+    ("reordered owners", "tests/big.py: reported by shards"),
     ("other tests", "tests/big.py: its shards collected different tests"),
     ("double selection", "tests/big.py: its shards did not select every collected test exactly once"),
     ("dropped test", "tests/f0.py: its shards did not select every collected test exactly once"),
@@ -772,7 +819,7 @@ def test_verify_reports_fails_closed(tmp_path, fault, message):
     reports = _reports(nodeids, 4, table, {"tests/big.py"})
     big = {index: report["files"]["tests/big.py"] for index, report in reports.items()}
     assert len(big) == 4 and groups.union_problems(reports, 4) == []
-    holder = next(index for index, report in reports.items() if "tests/f0.py" in report["files"])
+    holder = next(index for index, report in reports.items() if report["files"].get("tests/f0.py", {}).get("selected"))
     small = reports[holder]["files"]["tests/f0.py"]
     if fault == "unfinished":
         reports[2]["finished"] = False
@@ -782,11 +829,22 @@ def test_verify_reports_fails_closed(tmp_path, fault, message):
         reports[2]["exitstatus"] = 1
     elif fault == "other plan":
         reports[3] = _reports(nodeids + ["tests/new.py::t"], 4, table, {"tests/big.py"})[3]
+    elif fault == "file count":
+        reports[3]["files_total"] += 1
+    elif fault == "renamed":
+        for report in reports.values():
+            if "tests/f0.py" in report["files"]:
+                report["files"]["tests/new.py"] = report["files"].pop("tests/f0.py")
     elif fault == "lost file":
-        del reports[holder]["files"]["tests/f0.py"]
+        for report in reports.values():
+            report["files"].pop("tests/f0.py", None)
         reports[holder]["selected"] = reports[holder]["ran"] = reports[holder]["selected"] - small["selected"]
+    elif fault == "lost check":
+        del reports[(holder - 1 + 2) % 4 + 1]["files"]["tests/f0.py"]
     elif fault == "wrong owner":
         big[2]["owners"] = [0, 0, 0, 0]
+    elif fault == "reordered owners":
+        big[2]["owners"] = big[2]["owners"][::-1]
     elif fault == "other tests":
         big[2]["total_sum"] = big[2]["selected_sum"]
     elif fault == "double selection":
@@ -871,7 +929,7 @@ def test_conftest_only_files_limits_the_shards_and_plain_runs(tmp_path, count):
         assert result.returncode == 0, result.stdout + result.stderr
         reports[index] = data
     assert groups.union_problems(reports, count) == []
-    assert sorted(name for data in reports.values() for name in data["files"]) == ["tests/test_f1.py", "tests/test_f3.py"]
+    assert sorted({name for data in reports.values() for name in data["files"]}) == ["tests/test_f1.py", "tests/test_f3.py"]
     assert sum(data["selected"] for data in reports.values()) == 6
     result = _nested(tmp_path, "tests", f"--mcs-only-files={listed}")
     assert "6 passed" in result.stdout and "skipped" not in result.stdout

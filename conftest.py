@@ -66,8 +66,8 @@ def _test_timeout():
 # CI sharding (ci/run_pytest_groups.py): --mcs-shard=I/N runs the I-th of N
 # deterministic parts of the test files, so N processes together run every
 # test exactly once. The parts are planned from the file names before
-# collection, and pytest_ignore_collect keeps the other parts' files from being
-# imported: importing the whole suite took a third of each Linux shard's time.
+# collection. Each file has an independent collector for comparison, without
+# importing the whole suite in every process (a third of each Linux shard's time).
 # The lane is still given by directory, so collect_ignore_glob stays active,
 # and a shard fails when pytest comes across other files than the plan has.
 # --mcs-only-files=PATH limits either kind of run to the listed files
@@ -138,7 +138,7 @@ def _configure_files(config):
     planned = found | named if listed is None else (found | named) & listed
     durations = config.getoption("--mcs-shard-durations")
     owners, info = shards.plan(planned, count, *(shards.load_durations(durations) if durations else ()))
-    _wanted = shards, {name for name, chunks in owners.items() if index - 1 in chunks}
+    _wanted = shards, {name for name, chunks in owners.items() if index - 1 in shards.collectors(chunks, count)}
     _shard = {"index": index, "count": count, "owners": owners, "info": info,
               "prefixes": prefixes, "found": found, "named": named, "seen": set(),
               "path": config.getoption("--mcs-shard-report"),
@@ -148,7 +148,7 @@ def _configure_files(config):
 
 @pytest.hookimpl(wrapper=True)
 def pytest_ignore_collect(collection_path, config):
-    """Leave the test files of other shards, or outside --mcs-only-files, unimported."""
+    """Skip discovery of files this shard neither runs nor cross-checks."""
     ignored = yield
     if ignored or _wanted is None or not _wanted[0].is_test_file(config, collection_path):
         return ignored
@@ -186,7 +186,7 @@ def pytest_collection_modifyitems(session, config, items):
         _shard["report"] = shards.report(_shard["index"], _shard["count"], _shard["owners"], _shard["info"],
                                          collected, _shard["collect_not_passed"])
         _write_shard_report(_shard)
-    # Left over: the other shards' part of a split file, and files given by name.
+    # Discard cross-checks, the rest of a split file and unassigned explicit nodes.
     drop = [item for item in items if item.nodeid not in keep]
     if drop:
         config.hook.pytest_deselected(items=drop)

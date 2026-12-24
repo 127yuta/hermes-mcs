@@ -1,7 +1,7 @@
 """Deterministic test-file shards for parallel CI pytest processes.
 
 Every shard process lists the same test files and computes the same plan
-before collection, then imports only the files it runs. The plan balances
+before collection, then imports the files it runs or cross-checks. The plan balances
 recorded per-file seconds with longest-processing-time-first assignment;
 files missing from the table weigh the table's median, every file weighs at
 least MIN_SECONDS so no shard is left empty while there are files for it, and
@@ -70,9 +70,20 @@ def file_of(nodeid):
 
 
 def is_test_file(config, path):
-    """True when pytest's python_files patterns make `path` a test module."""
-    return path.suffix == ".py" and any(fnmatch.fnmatch(path.name, pattern)
-                                        for pattern in config.getini("python_files"))
+    """Match pytest's python_files patterns against file names or paths."""
+    if path.suffix != ".py" or not path.is_file():
+        return False
+    for pattern in config.getini("python_files"):
+        pattern = pattern.replace("/", os.sep)
+        if os.sep not in pattern:
+            if fnmatch.fnmatch(path.name, pattern):
+                return True
+        else:
+            if not os.path.isabs(pattern):
+                pattern = "*" + os.sep + pattern
+            if fnmatch.fnmatch(str(path), pattern):
+                return True
+    return False
 
 
 def nodeid_path(config, path):
@@ -155,11 +166,19 @@ def plan(files, count, durations=None, split=()):
     return owners, info
 
 
+def collectors(owners, count):
+    """Also collect each file half a lane away, on a different runner in multi-slice CI."""
+    return set(owners) | {(owners[0] + count // 2) % count}
+
+
+def plan_digest(count, owners):
+    return hashlib.sha256(json.dumps([count, owners], sort_keys=True).encode()).hexdigest()
+
+
 def share(nodeids, owners, shard):
     """The node ids of one file that `shard` (0-based) runs, given the file's owners."""
-    assignment = {nodeid: owners[position % len(owners)] for position, nodeid in enumerate(sorted(nodeids))}
     # Selection only. The collection hook preserves pytest order within each shard.
-    return {nodeid for nodeid, owner in assignment.items() if owner == shard}
+    return {nodeid for position, nodeid in enumerate(sorted(nodeids)) if owners[position % len(owners)] == shard}
 
 
 def report(index, count, owners, info, collected, collect_not_passed):
@@ -169,7 +188,7 @@ def report(index, count, owners, info, collected, collect_not_passed):
     it; a file without tests (a skipped module) may be missing."""
     files = {}
     for name, shards in sorted(owners.items()):
-        if index - 1 in shards:
+        if index - 1 in collectors(shards, count):
             nodeids = collected.get(name, [])
             mine = share(nodeids, shards, index - 1)
             files[name] = {"owners": shards, "total": len(nodeids), "total_sum": format(id_sum(nodeids), "064x"),
@@ -177,7 +196,7 @@ def report(index, count, owners, info, collected, collect_not_passed):
     return {
         "index": index,
         "count": count,
-        "plan_digest": hashlib.sha256(json.dumps([count, owners], sort_keys=True).encode()).hexdigest(),
+        "plan_digest": plan_digest(count, owners),
         "files_total": len(owners),
         "files": files,
         "selected": sum(entry["selected"] for entry in files.values()),
