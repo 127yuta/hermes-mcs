@@ -28,6 +28,7 @@ from signal_evidence_queries import (
     SharedReads,
     _member_sql,
     _patient_med_source,
+    _pid_filter,
     _request_rows,
     _self_post_pred,
     _self_author_pred,
@@ -224,15 +225,18 @@ def _comm_concentration(db, now, th, sig_cfg, reads=None):
     """Non-archived rooms whose recent volume exceeds the patient baseline, or whose
     current window brings at least two professions absent from the preceding baseline.
     Volume is not severity."""
+    scope_pids = reads.project_ids if reads is not None else None
+    pid_sql, pid_params = _pid_filter(scope_pids, "m.project_id")
     # fetchall kept: GROUP BY project_id yields at most one row per room
     rows = db.execute(
-        """SELECT m.project_id, COUNT(*) FROM messages m
+        f"""SELECT m.project_id, COUNT(*) FROM messages m
            JOIN patients p ON p.project_id=m.project_id
            WHERE m.posted_at_ts >= ? AND m.posted_at_ts < ?
              AND m.body_state IS NOT 'deleted'
              AND COALESCE(p.is_archived,0)=0
+             {pid_sql}
            GROUP BY m.project_id""",
-        (now - th["conc_window_h"] * 3600, now)).fetchall()
+        (now - th["conc_window_h"] * 3600, now, *pid_params)).fetchall()
     pids = [pid for pid, _n in rows]
     baselines = concentration_baselines(db, pids, now, th)
     expansions = _profession_expansions(db, pids, now, th)
@@ -273,18 +277,22 @@ def _comm_concentration(db, now, th, sig_cfg, reads=None):
             "note": "。".join(note_parts)}
 
 
-def _coverage_gap_projects(db, now):
+def _coverage_gap_projects(db, now, project_ids=None):
     """Rooms with any recorded acquisition gap; never proof of missing source posts."""
     job_marks = ",".join("?" for _ in fetch_job_kinds.SOURCE_GAP_JOB_KINDS)
+    pid_sql, pid_params = _pid_filter(project_ids, "project_id")
     gaps = {row[0] for row in db.execute(
         "SELECT DISTINCT project_id FROM fetch_jobs WHERE "
-        f"(kind IN ({job_marks}) AND state IN ('pending','failed')) "
+        f"((kind IN ({job_marks}) AND state IN ('pending','failed')) "
         "OR (kind='history_head' AND (state='failed' OR "
-        "(state='pending' AND COALESCE(updated_at,0)<?)))",
-        (*fetch_job_kinds.SOURCE_GAP_JOB_KINDS, now - COVERAGE_STALL_S))}
+        "(state='pending' AND COALESCE(updated_at,0)<?))))" + pid_sql,
+        (*fetch_job_kinds.SOURCE_GAP_JOB_KINDS, now - COVERAGE_STALL_S, *pid_params))}
+    msg_pid_sql, msg_pid_params = _pid_filter(project_ids, "m.project_id")
     gaps.update(row[0] for row in db.execute(
         "SELECT DISTINCT m.project_id FROM messages m "
-        f"WHERE COALESCE(m.body_state,'') NOT IN ('full','deleted') OR ({REPLY_GAP})"))
+        f"WHERE (COALESCE(m.body_state,'') NOT IN ('full','deleted') OR ({REPLY_GAP}))"
+        + msg_pid_sql,
+        msg_pid_params))
     return gaps
 
 
@@ -294,19 +302,35 @@ def _posting_silence(db, now, th, sig_cfg, reads=None):
     reached the floor is observed zero; pending, incomplete, failed, forbidden and
     partially backfilled acquisition are not silence."""
     baseline_s = th["silence_baseline_days"] * DAY_S
-    coverage_gaps = _coverage_gap_projects(db, now)
-    for row in db.execute(
-            "SELECT project_id,fetch_state,history_floor FROM patients WHERE COALESCE(is_archived,0)=0"):
-        if row["fetch_state"] != "complete" or row["history_floor"] != -1:
-            continue
-        pid = row["project_id"]
-        if pid in coverage_gaps:
-            continue
-        last = db.execute(
-            "SELECT MAX(posted_at_ts) FROM messages WHERE project_id=? AND posted_at_ts<? "
-            "AND body_state IS NOT 'deleted'",
-            (pid, now)).fetchone()[0]
+    scope_pids = reads.project_ids if reads is not None else None
+    pid_sql, pid_params = _pid_filter(scope_pids, "project_id")
+    eligible = [
+        row["project_id"] for row in db.execute(
+            "SELECT project_id FROM patients WHERE COALESCE(is_archived,0)=0 "
+            "AND fetch_state='complete' AND history_floor=-1" + pid_sql,
+            pid_params)
+    ]
+    if not eligible:
+        return
+    coverage_gaps = _coverage_gap_projects(db, now, project_ids=eligible)
+    candidates = [pid for pid in eligible if pid not in coverage_gaps]
+    if not candidates:
+        return
+    marks = ",".join("?" for _ in candidates)
+    last_by_pid = {
+        row[0]: row[1] for row in db.execute(
+            f"SELECT project_id, MAX(posted_at_ts) FROM messages "
+            f"WHERE project_id IN ({marks}) AND posted_at_ts<? "
+            "AND body_state IS NOT 'deleted' GROUP BY project_id",
+            (*candidates, now))
+        if row[1] is not None
+    }
+    for pid in candidates:
+        last = last_by_pid.get(pid)
         if last is None:
+            continue
+        silence_days = int((now - last) / DAY_S)
+        if silence_days < th["silence_min_days"]:
             continue
         # The baseline ends at the last observed post; counting the silent days as part of
         # the ordinary rhythm would dilute exactly the cessation this detector looks for.
@@ -323,7 +347,6 @@ def _posting_silence(db, now, th, sig_cfg, reads=None):
         if not gaps:
             continue
         ordinary_gap = _median(gaps)
-        silence_days = int((now - last) / DAY_S)
         needed = max(th["silence_min_days"], ordinary_gap * th["silence_ratio"])
         if silence_days < needed:
             continue
@@ -341,10 +364,13 @@ def _posting_silence(db, now, th, sig_cfg, reads=None):
 
 def _request_overdue(db, now, th, sig_cfg, reads=None):
     """Formal register fact: open/in_progress requests past due_date."""
+    scope_pids = reads.project_ids if reads is not None else None
+    pid_sql, pid_params = _pid_filter(scope_pids, "project_id")
     # streamed: no other read happens while the rows are consumed
     rows = db.execute(
         "SELECT request_id, project_id, due_date FROM requests "
-        "WHERE status IN ('open','in_progress') AND due_date IS NOT NULL")
+        "WHERE status IN ('open','in_progress') AND due_date IS NOT NULL" + pid_sql,
+        pid_params)
     today = datetime.fromtimestamp(now, JST).date()
     for rid, pid, due in rows:
         try:
@@ -366,11 +392,13 @@ def _request_overdue(db, now, th, sig_cfg, reads=None):
 def _request_aging(db, now, th, sig_cfg, reads=None):
     """Open register items whose created_at is older than the aging
     threshold — regardless of due_date (register fact only)."""
+    scope_pids = reads.project_ids if reads is not None else None
+    pid_sql, pid_params = _pid_filter(scope_pids, "project_id")
     # streamed: no other read happens while the rows are consumed
     rows = db.execute(
         "SELECT request_id, project_id, created_at FROM requests "
-        "WHERE status IN ('open','in_progress') AND created_at <= ?",
-        (now - th["req_age_days"] * DAY_S,))
+        "WHERE status IN ('open','in_progress') AND created_at <= ?" + pid_sql,
+        (now - th["req_age_days"] * DAY_S, *pid_params))
     for rid, pid, created in rows:
         days = int((now - created) / DAY_S)
         yield _key("request_aging", pid, rid), {
@@ -446,6 +474,8 @@ def _transition_reconciliation(db, now, th, sig_cfg, reads=None):
     orgs, _, _ = self_sets(sig_cfg, db)
     self_pred, self_params = _self_author_pred(orgs, "d")
     grouped = reads.transitions()
+    if not grouped:
+        return
     others = {row[0] for row in db.execute(
         "SELECT d.message_id FROM messages d "
         f"WHERE d.message_id IN (SELECT value FROM json_each(?)){self_pred}",
@@ -485,7 +515,8 @@ def _pharmacist_request(db, now, th, sig_cfg, reads=None):
         db, now - th["fyi_max_age_d"] * DAY_S,
         until=now - th["request_response_days"] * DAY_S,
         fields=f"json_extract({JSON_OBJECT_SQL},'$.action') AS act",
-        where=target.sql, params=target.params)
+        where=target.sql, params=target.params,
+        project_ids=reads.project_ids if reads is not None else None)
     groups = {}
     for pid, mid, ts, act in rows:
         groups.setdefault((pid, mid, ts), []).append(act)
@@ -531,7 +562,8 @@ def _rx_request_visibility(db, now, th, sig_cfg, reads=None):
                    OR json_extract({JSON_OBJECT_SQL},'$.action') LIKE '%残薬%'
                    OR json_extract({JSON_OBJECT_SQL},'$.action') LIKE '%一包化%')
               {own_pred}""",
-        params=(*target.params, *own_params))
+        params=(*target.params, *own_params),
+        project_ids=reads.project_ids if reads is not None else None)
     groups = {}
     for pid, mid, ts, rto, act in rows:
         groups.setdefault((pid, mid, ts), []).append((rto, act))
@@ -647,7 +679,8 @@ def _pharmacist_inquiry(db, now, th, sig_cfg, reads=None):
                    json_extract({JSON_OBJECT_SQL},'$.action') AS act,
                    json_extract({JSON_OBJECT_SQL},'$.evidence') AS quote,
                    json_extract({json_or_null('a.content')},'$.meds') AS meds""",
-        where=own, params=own_params)
+        where=own, params=own_params,
+        project_ids=reads.project_ids if reads is not None else None)
     groups = {}
     for pid, mid, ts, target, act, quote, meds in rows:
         if not isinstance(target, str) or target.strip() not in PHYSICIAN_TARGETS:
@@ -760,6 +793,8 @@ def _adherence_concern(db, now, th, sig_cfg, reads=None):
     like_pred = " OR ".join(
         ["m.body_text LIKE ?"] * (len(ADHERENCE_PATTERNS)
                                 + len(ADHERENCE_TERMINAL)))
+    scope_pids = reads.project_ids if reads is not None else None
+    pid_sql, pid_params = _pid_filter(scope_pids, "m.project_id")
     # streamed: only phrase hits are kept, never every matching body
     phrase_rows = db.execute(
         f"""SELECT m.project_id, m.message_id, m.posted_at_ts,
@@ -769,9 +804,10 @@ def _adherence_concern(db, now, th, sig_cfg, reads=None):
             WHERE m.posted_at_ts IS NOT NULL AND m.posted_at_ts >= ?
               AND COALESCE(p.is_archived,0)=0 AND m.body_text IS NOT NULL
               AND m.body_state='full'
+              {pid_sql}
               AND ({like_pred})
               {self_pred}""",
-        (horizon,
+        (horizon, *pid_params,
          *(f"%{p}%" for p in ADHERENCE_PATTERNS + ADHERENCE_TERMINAL),
          *self_params))
     for pid, mid, ts, body, name in phrase_rows:
@@ -805,6 +841,7 @@ def _discharge_notice(db, now, th, sig_cfg, reads=None):
     covered = {mid for mid, (pid, mids) in reads.transitions().items()
                if reads.patient_transition(pid, mid)
                and any(reads.patient_change_message(pid, item) for item in mids)}
+    pid_sql, pid_params = _pid_filter(reads.project_ids, "d.project_id")
     rows = db.execute(
         f"""SELECT DISTINCT d.project_id, d.message_id, d.posted_at_ts
             FROM messages d
@@ -813,12 +850,13 @@ def _discharge_notice(db, now, th, sig_cfg, reads=None):
             CROSS JOIN json_each({json_or_null('da.content')},'$.events') ev
             WHERE da.kind IN ({FACT_KINDS_SQL})
               {current_fact_pred('da', 'd')}
+              {pid_sql}
               AND ev.value IN ({TRANSITION_EVENTS_SQL})
               AND d.posted_at_ts >= ?
               AND COALESCE(p.is_archived,0)=0
               {self_pred}
             ORDER BY d.project_id, d.message_id""",
-        (lookback, *self_params))
+        (*pid_params, lookback, *self_params))
 
     # the checker reads ahead in bounded batches over the same cursor, so
     # tee holds only that lag; the source-scope filters stay in the loop so
@@ -846,18 +884,21 @@ def _symptom_after_med(db, now, th, sig_cfg, reads=None):
     room-level window paired almost everything and meant nothing."""
     orgs, profs, _ = self_sets(sig_cfg, db)
     self_pred, self_params = _self_author_pred(orgs)
+    scope_pids = reads.project_ids if reads is not None else None
+    pid_sql, pid_params = _pid_filter(scope_pids, "m.project_id")
     rows = db.execute(
         f"""SELECT m.project_id, m.message_id, m.posted_at_ts, a.content,
                    m.body_text, p.patient_name
             {FACTS_BY_MESSAGE_SQL}
             WHERE a.kind IN ({FACT_KINDS_SQL})
               {current_fact_pred()}
+              {pid_sql}
               AND m.posted_at_ts IS NOT NULL
               AND m.posted_at_ts >= ?
               AND COALESCE(p.is_archived,0)=0
               {self_pred}
             ORDER BY m.project_id, m.message_id, a.artifact_id""",
-        (now - th["fyi_max_age_d"] * DAY_S, *self_params))
+        (*pid_params, now - th["fyi_max_age_d"] * DAY_S, *self_params))
     # Stream the content/body rows and keep only the coupled findings, so
     # the window's documents are never all held at once. Two coupled current
     # extractions of one message share a key: the last, newest artifact wins.
