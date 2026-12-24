@@ -9,10 +9,11 @@
 #   通常のユーザーで実行します。sudo は使いません。
 #
 # 接続方法を選ぶ
-#   --mode standalone   ケアボードを使う（新規導入の標準）。
+#   --mode standalone   ケアボードを使う（新規導入の標準）。こちらを推奨します。
 #                       専用の Python 環境を用意。外部チャットへの通知は任意です。
-#   --mode hermes       Hermes を通じて接続します。
-#   省略時は既存の設定を優先します。HERMES_HOME は Hermes の保存先です。
+#   --mode hermes       導入済みの Hermes を通じて接続します（新規導入では非推奨）。
+#   省略時は既存の設定を優先します。初期設定の前に対話で再実行したときは、
+#   接続方法をもう一度尋ねます。HERMES_HOME は Hermes の保存先です。
 #   保存先の指定は Hermes 接続時のみ可能です（省略時 ~/.hermes）。
 #
 # このMacで使う機能
@@ -34,6 +35,7 @@
 #   6. 更新に失敗したときの復旧ツールと独立した監視
 #
 # 導入範囲を変える
+#   --no-* の指定は次回に引き継ぎません。再実行するときも同じものを付けます。
 #   --no-brew           導入済みの場合に基本ソフトの導入を省略。
 #   --no-plugin         Hermes の操作カード用プラグインの導入を省略。
 #                       Hermes の Slack／Discord 連携には必要です。
@@ -226,7 +228,7 @@ if [ -n "$ARG_HOME" ]; then ARG_HOME="$(abspath "$ARG_HOME")"; fi
 REPO="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
 # Read-only bootstrap modes do not require checkout companions.
 INSTALL_RUNTIME_STAGE="$REPO/deployment/install/runtime.sh"
-INSTALL_RUNTIME_SHA256="3f53e4e6d28a1d880e12614f6b6b250e0691a81a03012e9ad230e51938083f10"
+INSTALL_RUNTIME_SHA256="47210936c1c449f926d4dfdd942a2049bf67e8c6d07541177a75695436fb8c32"
 _install_stage_private_dir=""
 # shellcheck disable=SC2317,SC2329  # Invoked by EXIT after the sourced stage exits.
 _install_stage_cleanup() {
@@ -913,9 +915,9 @@ if [ "$MODE" = install ] && [ "$REPAIR_LLM" -eq 0 ] && [ -t 0 ] && [ -t 1 ] && [
         "" "MCSをどのように使いますか？" \
         "  1) MCS 単独で使う（推奨）" \
         "     初めての方はこちら。ケアボードに必要なソフトをこのMacに用意します。" \
-        "  2) Hermes Agent と連携する" \
-        "     Hermes Agent と組み合わせて使う方はこちら。" \
-        "どちらでも、Slack・Discord・LINE WORKSへの通知は後から追加できます。"
+        "  2) Hermes Agent と連携する（新しく始める方には推奨していません）" \
+        "     Hermes Agent を導入済みで、続けて連携して使う方はこちら。" \
+        "どちらでも、外部チャットへの通知は後から追加できます（新しく使う場合の推奨はSlackです）。"
     choose '選択 [1・推奨 / 2 / 0・中止]: '
     case "$_answer" in
         1) RUNTIME_MODE=standalone ;;
@@ -928,7 +930,7 @@ DEFAULT_HERMES_HOME="$(abspath "$HOME")/.hermes"
 ENV_HERMES_HOME="${HERMES_HOME:-}"
 if [ -n "$ARG_HOME" ]; then HERMES_HOME="$(abspath "$ARG_HOME")"
 else HERMES_HOME="$DEFAULT_HERMES_HOME"; fi
-if [ -n "$ENV_HERMES_HOME" ] \
+if [ "$RUNTIME_MODE" = hermes ] && [ -n "$ENV_HERMES_HOME" ] \
         && [ "$(abspath "$ENV_HERMES_HOME")" != "$HERMES_HOME" ]; then
     warn "環境変数 HERMES_HOME=$ENV_HERMES_HOME は使用しません。導入先は $HERMES_HOME です（別の保存先は引数で指定してください）"
 fi
@@ -1333,7 +1335,7 @@ if [ "$OS" = Darwin ] && [ "$RUNTIME_MODE" = standalone ] \
         printf '%s\n' "     固定URLは初期設定で本人が同意してから有効になります。職員のログインが必要です。" \
             "  2) 今は固定URLを使わない" \
             "     Tailscaleの導入と職員登録を省きます。固定URLのケアボードは使えません（このMacで開く閲覧専用の画面は使えます）。" \
-            "     固定URLは後から --with-tailscale を付けて install.sh を再実行すると追加できます。"
+            "     固定URLは後から、今回と同じ指定に --with-tailscale を加えて install.sh を再実行すると追加できます。"
         choose '固定URLの選択 [1・推奨（Enter） / 2 / 0・中止]: '
         if [ "$_answer" = 2 ]; then
             WITH_TAILSCALE=0
@@ -1704,7 +1706,7 @@ preflight() {
 
     if [ "$SKIP_BREW" -eq 1 ]; then pf_info "Homebrew の導入を省略します（--no-brew）"
     elif command -v brew >/dev/null 2>&1; then pf_ok "Homebrew: $(command -v brew)"
-    else pf_ng "Homebrew が未導入です（導入済みならPATHに反映されていません）" "$BREW_INSTALL   （導入済みなら、インストーラの Next steps に表示された shellenv コマンドを実行してください）"
+    else pf_ng "Homebrew が未導入です。導入済みならPATHに反映されていないので、次の対処の代わりに、インストーラの Next steps に表示された shellenv コマンドを実行してください" "$BREW_INSTALL"
     fi
     _brew_fills=0
     if [ "$SKIP_BREW" -eq 0 ] && command -v brew >/dev/null 2>&1; then _brew_fills=1; fi
@@ -1777,7 +1779,7 @@ preflight() {
     if [ "$RUNTIME_MODE" = hermes ] && { [ -f "$CLONE_MARK" ] || [ ! -e "$HERMES_DIR" ]; }; then _need_clone=1; fi
     if command -v git >/dev/null 2>&1; then pf_ok "git: $(command -v git)"
     elif [ "$_brew_fills" -eq 1 ]; then pf_info "git は未導入です。段階1で導入します"
-    elif [ "$_need_clone" -eq 1 ] || [ "$WITH_YOMITOKU" -eq 1 ]; then pf_ng "git が未導入です" "xcode-select --install   （または brew install git）"
+    elif [ "$_need_clone" -eq 1 ] || [ "$WITH_YOMITOKU" -eq 1 ]; then pf_ng "git が未導入です（brew install git でも導入できます）" "xcode-select --install"
     fi
 
     # Binary KiB end to end: present files cost nothing and a .part only its
@@ -1831,7 +1833,7 @@ preflight() {
         pf_info "$HERMES_DIR の取得が途中で止まっています。段階2でやり直します"
     elif [ -e "$HERMES_DIR/.git" ]; then
         if ! _h="$(git -C "$HERMES_DIR" rev-parse HEAD 2>/dev/null)"; then
-            pf_ng "$HERMES_DIR の現在の版（HEAD）を読み取れません" "mv $(shell_quote "$HERMES_DIR") $(shell_quote "$HERMES_DIR.bak")   # 段階2で再取得します"
+            pf_ng "$HERMES_DIR の現在の版（HEAD）を読み取れません。別の名前へ移すと、段階2で再取得します" "mv $(shell_quote "$HERMES_DIR") $(shell_quote "$HERMES_DIR.bak")"
         elif [ "$_h" = "$HERMES_PIN" ]; then pf_ok "Hermes は検証済みの固定版です"
         else pf_warn "Hermes は $_h です。検証済み固定版 $HERMES_PIN と異なります（現状を保持します）" "版の変更はリリースの更新手順（更新ツール）で行ってください。手作業で checkout すると依存関係が更新されません"; fi
     elif [ -e "$HERMES_DIR" ]; then
@@ -1859,7 +1861,7 @@ preflight() {
         pf_warn "--force-repo: 導入先を $_c から $REPO へ切り替えます" ""
     fi
     case "$(mcs_shim_conflict)" in
-        foreign) pf_ng "$MCS_SHIM は MCS の起動コマンドではありません" "mv $(shell_quote "$MCS_SHIM") $(shell_quote "$MCS_SHIM.bak")   # 自動では上書きしません" ;;
+        foreign) pf_ng "$MCS_SHIM は MCS の起動コマンドではありません。自動では上書きしないため、別の名前へ移してください" "mv $(shell_quote "$MCS_SHIM") $(shell_quote "$MCS_SHIM.bak")" ;;
         other) if [ "$FORCE_REPO" -eq 0 ]; then
                    pf_ng "$MCS_SHIM は別のフォルダを参照しています" "$REPO へ切り替える場合は --force-repo を指定して再実行してください"
                else pf_warn "--force-repo: $MCS_SHIM の参照先を $REPO へ切り替えます" ""; fi ;;
@@ -1892,7 +1894,7 @@ preflight() {
             if [ "$SKIP_LLM" -eq 1 ]; then
                 pf_warn "ポート8080は使用中ですが /v1/models の応答がありません" ""
             else
-                pf_ng "ポート8080が AI サーバー以外の処理に使用されています" "lsof -nP -iTCP:8080 -sTCP:LISTEN   # 使用中の処理を確認して停止するか --no-llm を指定してください"
+                pf_ng "ポート8080が AI サーバー以外の処理に使用されています。使用中の処理を対処のコマンドで確認して停止するか、--no-llm を指定してください" "lsof -nP -iTCP:8080 -sTCP:LISTEN"
             fi ;;
         esac
     elif [ "$SKIP_LLM" -eq 1 ]; then

@@ -670,7 +670,7 @@ _CHOICE_LABELS = {
     "recommended": "必要な項目だけ設定する",
     "detailed": "すべての設定を一つずつ確認する（収集範囲や通知の表示を調整したい方）",
     "hermes": "Hermes と連携する（Hermes を導入済みの方）",
-    "standalone": "MCS だけで動かす（Hermes が不要）",
+    "standalone": "MCS だけで動かす（推奨。Hermes は不要）",
     "notify.preview_privacy=full": "患者名・発信者名を表示。要約や原文の一部も表示（full）",
     "notify.preview_privacy=initial": "患者名の各部分の先頭だけを残し、発信者名を省略（initial）。"
                                       "所属・要約や原文の一部は表示。本文中の氏名は伏せません",
