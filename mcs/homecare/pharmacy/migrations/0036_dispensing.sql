@@ -2,6 +2,7 @@ CREATE TABLE pharmacy_dispensing_orders (
   order_id INTEGER PRIMARY KEY,
   patient_id INTEGER NOT NULL REFERENCES patients(patient_id),
   prescription_id INTEGER NOT NULL REFERENCES pharmacy_prescriptions(prescription_id),
+  content_version INTEGER CHECK(content_version>0),
   content_digest TEXT CHECK(content_digest IS NULL OR length(content_digest)=64),
   episode_id INTEGER REFERENCES pharmacy_visit_episodes(episode_id),
   kind TEXT NOT NULL CHECK(kind IN ('regular','temporary','partial')),

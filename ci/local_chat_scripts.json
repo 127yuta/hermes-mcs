@@ -4110,6 +4110,7 @@
     "rxConflictScope",
     "rxDoSourceKey",
     "rxDrawMarks",
+    "rxEntryCounter",
     "rxEqual",
     "rxForm",
     "rxMatchesReview",
@@ -4131,6 +4132,7 @@
     "rxSourceLabel",
     "rxSourceName",
     "rxSourcePicker",
+    "rxVisibleTime",
     "rxWrite",
     "sameDoSource"
    ],
@@ -5348,6 +5350,7 @@
     "pharmacyPatientCell",
     "pharmacyPatientOpen",
     "pharmacyRxLabel",
+    "rxEntryStatsCard",
     "showPharmacyOfficeScreen",
     "uncomputableList",
     "usageReviewCard"
