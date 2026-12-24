@@ -1,10 +1,12 @@
 """文書の確定版の出力と提供の記録（documents B04, #1106）。合成の職種の作り手と一時台帳だけを使う。"""
+import contextlib
 import json
 import sqlite3
 from types import SimpleNamespace
 
 import pytest
 
+import backup_evidence
 import homecare_document_delivery as delivery
 import homecare_document_lifecycle as lifecycle
 import homecare_document_pipeline as pipeline
@@ -295,6 +297,26 @@ def test_a_provision_is_append_only(world):
     provide(db, actor, letter)
     for sql in ("UPDATE document_provisions SET note=''", "DELETE FROM document_provisions"):
         refuse(db, lambda: db.execute(sql), sqlite3.IntegrityError, "append_only")
+
+
+@pytest.mark.parametrize(("table", "lost"), [
+    ("document_versions", "document_id=(SELECT document_id FROM documents WHERE kind='nursing.note') AND confirmed_version=1"),
+    ("document_provisions", "reverses IS NOT NULL")])
+def test_a_backup_that_lost_a_confirmed_version_or_a_reversal_is_refused(world, tmp_path, table, lost):
+    """古い確定版や打ち消しの行の欠落は、最新の確定版の読取りでは分からない。件数の照合で見つける。"""
+    db, actor, _visit, note, letter = world
+    confirm_again(db, actor, note, "合成の追記")
+    reverse(db, actor, provide(db, actor, letter)["provision_id"])
+    copy = tmp_path / "copy.db"
+    with contextlib.closing(sqlite3.connect(copy)) as other:
+        db.backup(other)
+        other.execute("PRAGMA journal_mode=DELETE")
+        inventory = backup_evidence.homecare_inventory_snapshot(copy)
+        assert backup_evidence.homecare_inventory_matches(copy, inventory)
+        other.execute(f"DROP TRIGGER {table}_append_only_delete")
+        assert other.execute(f"DELETE FROM {table} WHERE {lost}").rowcount == 1
+        other.commit()
+    assert not backup_evidence.homecare_inventory_matches(copy, inventory)
 
 
 # ---- 共通の確認 ----
