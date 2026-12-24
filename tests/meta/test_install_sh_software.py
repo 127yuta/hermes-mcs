@@ -107,6 +107,8 @@ def test_foreign_broken_venv_stops_when_inventory_is_unknown(tmp_path):
     r = _run({**env, "STUB_FRESH_WORKERS_STATE": "unknown"}, hermes_home)
     assert r.returncode == 1
     assert "競合の有無を確認できません" in r.stderr
+    # Moving the unusable checkout aside is the way out, so the stop names it.
+    assert str(hermes_home / "hermes-agent") in r.stderr and "launchctl list" in r.stderr
     assert venv.exists() and not (hermes_home / "hermes-agent" / "venv.pre-python314").exists()
     assert not (hermes_home / ".hermes-agent.venv-install-in-progress").exists()
 

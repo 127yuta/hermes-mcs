@@ -367,6 +367,21 @@ if [ -e "$REPO/deployment/sdc-release-lock.json" ] || [ -L "$REPO/deployment/sdc
     locked_dependencies "$LOCK_CHECK_PY" --check-only \
         || die "固定依存の入力を確認できません。既存 SDK と実行環境は保持しました"
 fi
+# A first install runs the same read-only inventory twice: before an unusable
+# Hermes environment is replaced, and before the first config write. A rerun
+# alone clears neither stop, so both name what the person can check.
+# The process inventory matches command lines, so a shell line that chains
+# install.sh with another MCS command is itself seen as a running MCS process.
+FRESH_CONFLICT_HINT="以前の導入の常駐設定（~/Library/LaunchAgents の ai.mcs.*・local.mcs-*・org.mcs.recovery と launchctl list）、Hermes の定期ジョブ（hermes cron list --all）、実行中の MCS の処理（ps）を確認してください。install.sh と同じコマンド行に MCS のコマンド（mcs_standalone・mcs/ops/ を含むものなど）をつなげると、それも実行中の処理として検出されます。その場合は install.sh だけを単独で実行してください。"
+# The inventory names no cause on stdout, so list every reason this mode can meet.
+fresh_unknown_hint() {
+    printf '%s' "実行中の処理と常駐サービスの一覧（ps・launchctl list）を取得できないときに起きます。"
+    if [ "$RUNTIME_MODE" = standalone ] && { [ -e "$HERMES_HOME" ] || [ -L "$HERMES_HOME" ]; }; then
+        printf '%s' "MCS単独接続では Hermes を使いませんが、Hermes のフォルダー（${HERMES_HOME}）が残っていて、その定期ジョブに MCS の登録が無いことを確認できないとき（hermes コマンドが見つからない・応答しない・profiles フォルダーにプロファイルがある）にも起きます。Hermes を使っていなければ、このフォルダーを別の場所へ移してください。使っている場合は hermes cron list --all が応答する状態にしてください。"
+    elif [ "$RUNTIME_MODE" = hermes ]; then
+        printf '%s' "Hermes の定期ジョブの一覧（hermes cron list --all）を取得できないとき、Hermes の profiles フォルダーにプロファイルがあるときにも起きます。"
+    fi
+}
 if [ "$RUNTIME_MODE" = standalone ]; then
     say "【2/6】MCS 単独接続の実行環境"
     mkdir -p "$RUNTIME_HOME"
@@ -566,9 +581,10 @@ if [ "$_fresh_authorized" -eq 1 ] && { [ -e "$VENV" ] || [ -L "$VENV" ]; } \
         case "$_venv_precheck_outcome" in
             clear) ;;
             conflict)
-                die "既存の MCS の処理または登録を検出しました。既存の Hermes 実行環境は保持しています。競合を解消してから、同じ引数（--mode を含む）で install.sh を再実行してください" ;;
+                die "既存の MCS の処理または登録を検出しました。既存の Hermes 実行環境は保持しています。${FRESH_CONFLICT_HINT}競合を解消してから、同じ引数（--mode を含む）で install.sh を再実行してください" ;;
             *)
-                die "既存の Hermes 実行環境を確認できないため、処理や登録との競合の有無を確認できません。環境は保持しています。原因を解消してから、同じ引数（--mode を含む）で install.sh を再実行してください" ;;
+                # Without the checkout stage 2 fetches the pinned Hermes again, and the later inventory asks that one.
+                die "既存の Hermes 実行環境を確認できないため、処理や登録との競合の有無を確認できません。環境は保持しています。$(fresh_unknown_hint)この Hermes を使っていない場合は、$HERMES_DIR を別の場所へ移すと、再実行のときに固定版を取得し直します。原因を解消してから、同じ引数（--mode を含む）で install.sh を再実行してください" ;;
         esac
     fi
 fi
@@ -708,18 +724,9 @@ if [ "$_fresh_authorized" -eq 1 ]; then
         clear)
             ok "既存の処理や登録との競合はありません" ;;
         conflict)
-            # The process inventory matches command lines, so a shell line that chains install.sh with
-            # another MCS command is itself seen as a running MCS process.
-            die "既存の MCS の処理または登録を検出しました。設定は作成していません。以前の導入の常駐設定（~/Library/LaunchAgents の ai.mcs.*・local.mcs-*・org.mcs.recovery と launchctl list）、Hermes の定期ジョブ（hermes cron list --all）、実行中の MCS の処理（ps）を確認してください。install.sh と同じコマンド行に MCS のコマンド（mcs_standalone・mcs/ops/ を含むものなど）をつなげると、それも実行中の処理として検出されます。その場合は install.sh だけを単独で実行してください。競合を解消してから、同じ引数（--mode を含む）で install.sh を再実行してください" ;;
+            die "既存の MCS の処理または登録を検出しました。設定は作成していません。${FRESH_CONFLICT_HINT}競合を解消してから、同じ引数（--mode を含む）で install.sh を再実行してください" ;;
         *)
-            # The inventory names no cause on stdout, so list what the person can check.
-            _fresh_unknown_hint="実行中の処理と常駐サービスの一覧（ps・launchctl list）を取得できないときに起きます。"
-            if [ "$RUNTIME_MODE" = standalone ] && { [ -e "$HERMES_HOME" ] || [ -L "$HERMES_HOME" ]; }; then
-                _fresh_unknown_hint="MCS単独接続では Hermes を使いませんが、Hermes のフォルダー（$HERMES_HOME）が残っていて、その定期ジョブに MCS の登録が無いことを確認できないとき（hermes コマンドが見つからない・応答しない・profiles フォルダーにプロファイルがある）にも起きます。Hermes を使っていなければ、このフォルダーを別の場所へ移してください。使っている場合は hermes cron list --all が応答する状態にしてください。$_fresh_unknown_hint"
-            elif [ "$RUNTIME_MODE" = hermes ]; then
-                _fresh_unknown_hint="Hermes の定期ジョブの一覧（hermes cron list --all）を取得できないとき、Hermes の profiles フォルダーにプロファイルがあるときにも起きます。$_fresh_unknown_hint"
-            fi
-            die "既存の処理や登録との競合の有無を確認できません。設定は作成していません。${_fresh_unknown_hint}原因を解消してから、同じ引数（--mode を含む）で install.sh を再実行してください" ;;
+            die "既存の処理や登録との競合の有無を確認できません。設定は作成していません。$(fresh_unknown_hint)原因を解消してから、同じ引数（--mode を含む）で install.sh を再実行してください" ;;
     esac
 fi
 
