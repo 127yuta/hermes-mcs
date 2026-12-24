@@ -2,7 +2,7 @@
 
 確定した訪問記録・その訪問の処方・保険の別から、医師あてとケアマネジャーあての報告書の値を規則だけで起こす。推論は使わない。
 保存・生成・確定・訂正・提供の記録は文書基盤（homecare_documents・homecare_document_pipeline・
-homecare_document_lifecycle）がそのまま行う。旧い様式の報告（pharmacy_reports）には触れない。
+homecare_document_lifecycle）がそのまま行う。旧い様式の報告（pharmacy_reports）は読取りだけで扱う。
 規則の正本は docs/specs/pharmacy-visit-report.md。
 """
 import hashlib
@@ -21,6 +21,7 @@ from homecare_document_context import ContextError, EvidenceReader, EvidenceSour
 from homecare_document_contract import Confirmation, Field, Schema
 from homecare_document_pipeline import Drafter
 from homecare_store import Conflict
+from snapshot_access import table_exists
 
 KIND = "pharmacy.visit_report"
 NO_LEFTOVER = "残薬なし"
@@ -277,3 +278,35 @@ def header(db, request):
 
 DRAFTER = Drafter(sources=(VISIT_DAY, VISIT_RECORD, COVERAGE, PRESCRIPTION), collect=collect, compose=compose,
                   header=header)
+
+
+def report_rows(db, *, search=False):
+    """統計・検索・出力の確認で共有する、訪問記録にひも付く新旧の報告（1通1行）の副問合せ。"""
+    # 統計や一覧のために報告の本文を取り出さない。
+    old_text = ",snapshot_json,provided_note" if search else ""
+    old = f"""
+        SELECT record_id,patient_id,report_id,NULL AS document_id,recipient_kind,recipient,
+               NULL AS organization_id,NULL AS contact_id,status,provided_on,created_at,
+               version,0 AS confirmed_version,NULL AS digest {old_text}
+        FROM pharmacy_reports"""
+    if not table_exists(db, "documents"):
+        return f"({old})"
+    new_text = ",COALESCE(d.draft_json,c.values_json),''" if search else ""
+    return f"""({old}
+        UNION ALL
+        SELECT r.record_id,d.patient_id,NULL,d.document_id,d.recipient_relation,
+               CASE WHEN d.status='confirmed' THEN
+                 trim(json_extract(c.header_json,'$.recipient.organization') || ' ' ||
+                      COALESCE(json_extract(c.header_json,'$.recipient.contact'),''))
+               ELSE trim(o.name || ' ' || COALESCE(t.name,'')) END,
+               d.recipient_organization_id,d.recipient_contact_id,d.status,
+               (SELECT MIN(p.provided_on) FROM document_provisions p
+                WHERE p.document_id=d.document_id AND p.confirmed_version=d.confirmed_version
+                AND p.reverses IS NULL AND NOT EXISTS
+                    (SELECT 1 FROM document_provisions a WHERE a.reverses=p.provision_id)),
+               d.created_at,d.version,d.confirmed_version,c.digest {new_text}
+        FROM documents d JOIN pharmacy_visit_records r ON r.visit_id=d.visit_id AND r.patient_id=d.patient_id
+        LEFT JOIN document_versions c ON c.document_id=d.document_id AND c.confirmed_version=d.confirmed_version
+        LEFT JOIN organizations o ON o.organization_id=d.recipient_organization_id
+        LEFT JOIN organization_contacts t ON t.contact_id=d.recipient_contact_id AND t.organization_id=o.organization_id
+        WHERE d.kind='{KIND}' AND d.status<>'discarded')"""

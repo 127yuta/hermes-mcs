@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "新旧の訪問報告書をまとめて集計・検索",
+  "summary": "台帳の概況と期間別の統計、検索に新様式の訪問報告書も含めます。同じ訪問記録に新旧の報告がある場合、記録は1件、報告書は2通と数えます。",
+  "upgrade": "追加の設定は不要です。",
+  "details": ["訂正中は下書きに数えます。提供日は現在の確定版について、打ち消されていない最初の提供日を使います。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_visit_report.py", "mcs/homecare/pharmacy/pharmacy_statistics.py", "mcs/homecare/pharmacy/pharmacy_search.py"]
+}

@@ -603,3 +603,29 @@ def test_underscore_in_a_profession_is_a_literal_character(tmp_path, monkeypatch
             assert posts["投稿"] == (1,), token
     finally:
         view.close()
+
+
+def test_old_and_new_reports_count_one_record_and_two_letters(tmp_path, monkeypatch):
+    def mutate(db):
+        db.execute("INSERT INTO organizations(organization_id,name,kind,created_at,updated_at) "
+                   "VALUES(1,'合成 医院','medical',1,1)")
+        db.executemany("INSERT INTO documents(patient_id,kind,schema_version,visit_id,recipient_organization_id,"
+                       "recipient_relation,status,draft_json,created_by,created_at,updated_at) "
+                       "VALUES(1,?,1,1,1,'physician',?,'{}',1,1,1)",
+                       [("pharmacy.visit_report", "draft"), ("pharmacy.visit_report", "discarded"),
+                        ("other.kind", "draft")])
+
+    result = build_mutated(tmp_path, monkeypatch, mutate_homecare=mutate)
+    reports = rows_of(result["selected"], "報告書・訪問日基準")
+    assert reports["報告書あり（訪問記録数）"] == (1,)
+    assert reports["報告書合計（通数）"] == (2, "通")
+    assert reports["下書き"] == reports["医師へ提供"] == (1,)
+    assert rows_of(result["current"], "記録・報告書の残り・現在")["報告書下書き"] == (1,)
+
+
+def test_old_ledger_without_documents_keeps_legacy_counts(tmp_path, monkeypatch):
+    result = build_mutated(tmp_path, monkeypatch, mutate_homecare=lambda db: db.execute("DROP TABLE documents"))
+    reports = rows_of(result["selected"], "報告書・訪問日基準")
+    assert reports["報告書合計（通数）"] == (1, "通")
+    assert reports["医師へ提供"] == (1,)
+    assert reports["提供までの平均日数"] == (2.0, "日")

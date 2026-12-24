@@ -7,6 +7,7 @@ from collections import Counter, defaultdict
 from datetime import date
 import json
 
+import pharmacy_visit_report as visit_report
 from homecare_visits import CARE_VISITS
 from snapshot_access import table_exists
 
@@ -81,7 +82,7 @@ def overview(db, day, month_start, month_end):
                 "WHERE r.status='confirmed' AND v.visit_date>=? AND v.visit_date<=?", (month_start, month_end))
     if table_exists(db, "pharmacy_reports"):
         records["rx_reports_draft"] = _scalar(
-            db, "SELECT COUNT(*) FROM pharmacy_reports WHERE status='draft'")
+            db, f"SELECT COUNT(*) FROM {visit_report.report_rows(db)} WHERE status IN ('draft','correcting')")
     if table_exists(db, "pharmacy_care_plans"):
         records["care_plans_draft"] = _scalar(
             db, "SELECT COUNT(*) FROM pharmacy_care_plans WHERE status='draft'")
@@ -163,7 +164,7 @@ def documents(r, db, done, cohort, cohort_args):
     drafts = pending = report_total = 0
     for rid, recipient, state, day in db.execute(
             "SELECT rep.record_id,rep.recipient_kind,rep.status,rep.provided_on "
-            "FROM pharmacy_reports rep "
+            f"FROM {visit_report.report_rows(db)} rep "
             "JOIN pharmacy_visit_records pr ON pr.record_id=rep.record_id "
             f"JOIN {CARE_VISITS} v ON v.visit_id=pr.visit_id" + base_where,
             base_args):
@@ -171,9 +172,9 @@ def documents(r, db, done, cohort, cohort_args):
             continue
         report_total += 1
         reported.add(rid)
-        drafts += state == "draft"
+        drafts += state in ("draft", "correcting")
         pending += state == "confirmed" and not day
-        if day and state == "confirmed":
+        if day and state in ("confirmed", "correcting"):
             provided[recipient] += 1
             if day >= records[rid][0]:
                 lags.append((date.fromisoformat(day) - date.fromisoformat(records[rid][0])).days)
@@ -196,13 +197,13 @@ def current_documents(r, db, cohort, args):
     no_record = sum(row["record_state"] is None for row in rows)
     drafts = sum(row["record_state"] == "draft" for row in rows)
     report_rows = db.execute(
-        f"""SELECT r.status,r.provided_on FROM pharmacy_reports r
+        f"""SELECT r.status,r.provided_on FROM {visit_report.report_rows(db)} r
            JOIN pharmacy_visit_records vr USING(record_id)
            JOIN {CARE_VISITS} v ON v.visit_id=vr.visit_id
            WHERE v.status='done' AND v.kind LIKE 'pharmacy.%' AND v.kind!='pharmacy.delivery'
            AND v.visit_date<=?""" + cohort, [str(r.start), *args]).fetchall()
     r.add("記録・報告書の残り・現在", ("実施済み・記録なし", no_record), ("記録下書き", drafts),
-          ("報告書下書き", sum(row["status"] == "draft" for row in report_rows)),
+          ("報告書下書き", sum(row["status"] in ("draft", "correcting") for row in report_rows)),
           ("報告書確定・提供記録なし", sum(row["status"] == "confirmed" and not row["provided_on"]
                                       for row in report_rows)))
 
