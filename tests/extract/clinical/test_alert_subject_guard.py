@@ -39,6 +39,20 @@ def test_span_scope_inherits_person_and_qualifiers_without_reporter_mask(body, q
     assert clinical_scope.patient_source_scope(body, start, start + len(quote)) == scope
 
 
+@pytest.mark.parametrize("body", [
+    "妻の２０２６／９／１９測定でＳｐＯ２ ８８％。",
+    "合成例乙さんの２０２６／９／１９測定でＳｐＯ２ ８８％。",
+    "昨日はＳｐＯ２ ８８％でした。",
+    "本人のＳｐＯ２ ８８％なら連絡してください。",
+    "本人のＳｐＯ２ ９８％で安定。",
+])
+def test_full_width_cue_alone_cannot_release_a_held_high(body):
+    source = {"patient_name": "合成例甲", "body_text": body, "body_state": "full", "project_type": "patient"}
+    facts = {"urgency": "high", "urgency_evidence": [body[-25:]]}
+    details = clinical_urgency.message_urgency_details(object(), 1, facts=facts, rule={}, source=source)
+    assert details["source"] is None and details["held"] and details["verdict"] == "unclear"
+
+
 def test_known_patient_name_resolves_named_compound_but_unknown_name_does_not():
     body = "架空花子さんご本人が意識を失っています。"
     start, end = body.index("意識"), len(body)

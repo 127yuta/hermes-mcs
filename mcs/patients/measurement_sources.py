@@ -15,9 +15,9 @@ import initial_import_state
 from measurement_timeline import ambiguous_patient_context
 from clinical_scope import source_assertion_span, source_axes
 from clinical_measurements import (
-    _DECLINED_REPLACEMENT, _MAX_BODY_BYTES, _SENTENCE, _UNCERTAIN, _bounded_text,
+    _MAX_BODY_BYTES, _SENTENCE, _UNCERTAIN, _bounded_text,
     _correction_candidate, _readings, _vital_matches, _vital_unit,
-    measurement_retracted, measurement_sentence,
+    measurement_retracted, measurement_sentence, vital_asserted,
     uncertain_vital_tail as uncertain_vital_tail, unretracted_vitals as unretracted_vitals,
 )
 from mcs_queries import (current_extract_pred, current_fact_pred, decode_current_extractions,
@@ -44,10 +44,7 @@ def _source_record(message, ref, kind, key, value, unit, evidence, span, *, name
     else:
         quote = None
         span = None
-    # The denial applies to changing the number, not to the original reading.
-    # Keep the evidence verbatim and check every other uncertainty in it.
-    wording = _DECLINED_REPLACEMENT.sub(" ", quote) if kind == "vital" and quote and "訂正" in quote else quote
-    asserted = bool(wording and not _UNCERTAIN.search(wording))
+    asserted = bool(quote and (vital_asserted(quote, key) if kind == "vital" else not _UNCERTAIN.search(quote)))
     return {"project_id": message["project_id"], "message_id": message["message_id"],
             "content_hash": message["content_hash"], "kind": kind, "key": key,
             "name": name, "value": value, "unit": unit, "measured_on": measured_on, "condition": condition,

@@ -500,7 +500,23 @@ _PERIOD_BREAK = (
 )
 _SCOPE_BREAK = re.compile(rf"[。！？!?;；\n、,]|{_PERIOD_BREAK}|しかし|ただし|だが|けれど(?:も)?|(?<![一-龥ぁ-んァ-ヶ])一方(?:で)?(?=$|[、, \t　])")
 
-_REASON_CUE = re.compile(r"至急|緊急|救急|搬送|急変|意識|反応|呼吸|SpO2|血圧|体温|発熱|高熱|疼痛|痛み|[胸腹頭背腰]痛|苦し|出血|転倒|死亡|逝去|心肺|酸素|けいれん|痙攣|脱水|嘔吐|吐血|血尿|冷汗|(?:BP|BS|Glu)\s*\d", re.I)
+# The one width normalization every vital reading uses. Full-width ASCII (U+FF01-FF5E) and the ideographic
+# space become their half-width forms one character for one, so a position in the folded text is the same
+# position in the original and a quote is cut from the original there. Circled, superscript and subscript
+# digits (①, ², ₂) stay as written: they are no part of a reading.
+_WIDTH = {code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)} | {0x3000: 0x20}
+
+
+def fold_width(text):
+    """Text with full-width ASCII and the ideographic space in half width, character for character."""
+    return text.translate(_WIDTH) if isinstance(text, str) else text
+
+
+CLINICAL_CUE = (r"搬送|急変|意識|反応|呼吸|SpO[2₂]|血圧|体温|発熱|高熱|疼痛|痛み|[胸腹頭背腰]痛|苦し|"
+                r"出血|転倒|死亡|逝去|心肺|酸素|けいれん|痙攣|脱水|嘔吐|吐血|血尿|冷汗|(?:BP|BS|Glu)\s*\d")
+_REASON_CUE = re.compile(r"至急|緊急|救急|" + CLINICAL_CUE, re.I)
+_URGENCY_READING = re.compile(rf"(?:{_VITAL_OWNER}|SpO₂)(?:数|飽和度)?[ \t]*(?:[はが:][ \t]*)?(?=\d)", re.I)
+
 
 def person_scope(person, patient_name):
     # 「同居の娘さん」: _NAMED_PERSON also takes の, so read its relation tail, not the whole as a name.
@@ -1185,15 +1201,28 @@ def source_medication_doubts(text, name, *, others=(), period=None):
 def patient_urgency_quotes(body, quotes, *, patient_name=None, default="patient"):
     """Keep only source-located patient quotes; another person's urgency remains in the original record."""
     kept, scopes = [], []
+    if not quotes:
+        return kept, scopes
+    folded, patient_name = fold_width(body), fold_width(patient_name)
     for quote in quotes:
         span = locate_quote_span(body, quote) if isinstance(quote, str) and quote.strip() else None
         if span is None:
             scopes.append("unknown")
             continue
-        cuts = sorted({span[0], span[1], *[m.end() for m in _SCOPE_BREAK.finditer(body, *span)],
-                       *[m.start() for m in _PERSON.finditer(body, *span)]})
-        pieces = [(left, right, patient_source_scope(body, left, right, patient_name=patient_name, default=default))
-                  for left, right in zip(cuts, cuts[1:]) if body[left:right].strip()]
+        cuts = sorted({span[0], span[1], *[m.end() for m in _SCOPE_BREAK.finditer(folded, *span)],
+                       *[m.start() for m in _PERSON.finditer(folded, *span)]})
+        pieces = []
+        for left, right in zip(cuts, cuts[1:]):
+            if not folded[left:right].strip():
+                continue
+            # The quote may start inside a name or date. Resolve the owner
+            # at the reading in the full source, keeping the original quote.
+            reading = _URGENCY_READING.search(folded, left, right)
+            start, end = reading.span() if reading else (left, right)
+            scope = patient_source_scope(folded, start, end,
+                                         patient_name=patient_name, default=default,
+                                         measurement=bool(reading), dated_vital=bool(reading))
+            pieces.append((left, right, scope))
         if pieces and all(scope == "patient" for _, _, scope in pieces):
             text = body[span[0]:span[1]]
             scopes.append("patient")
@@ -1202,7 +1231,7 @@ def patient_urgency_quotes(body, quotes, *, patient_name=None, default="patient"
             continue
         for left, right, scope in pieces:
             text = body[left:right].strip()
-            if not text or (len(cuts) > 2 and not _REASON_CUE.search(text)):
+            if not text or (len(cuts) > 2 and not _REASON_CUE.search(folded, left, right)):
                 continue
             scopes.append(scope)
             if scope == "patient" and text not in kept:

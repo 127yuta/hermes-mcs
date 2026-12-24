@@ -338,6 +338,69 @@ def test_temperature_correction_does_not_also_withdraw_another_vital():
     assert measurement_sources.unretracted_vitals(body, {"bt": 36.5, "hr": 72}) == {"hr": 72}
 
 
+@pytest.mark.parametrize("body", [
+    "本人の SpO2 88%、血圧の記載は誤りです。",
+    "本人の SpO2 88%、血圧は、誤記です。",
+    "本人の SpO2 88%、血圧120/80の数値は誤りです。",
+    "本人の SpO2 88%、血圧120/80を130/85に訂正しました。",
+    "本人の SpO2 88%、血圧は未確認です。",
+    "血圧120/80は誤りです、本人の SpO2 88%。",
+    "本人の SpO2 88%、血圧の記載は誤り、脈拍も確認中です。",
+    "本日のSpO2 88%。昨日はSpO2 88%で未確認です。",
+    "本日はSpO2 88%。昨日のSpO2 88%は未確認です。",
+    "今日のSpO2 88%。昨日は、SpO2 88%で未確認です。",
+])
+def test_distinct_item_or_day_preserves_the_current_reading_across_consumers(body):
+    import clinical_display
+    import extract_validation
+
+    message = {"project_id": 1, "message_id": 1, "content_hash": "a" * 64,
+               "posted_at": "2026-09-20T09:00:00+09:00", "body_text": body}
+    values = {"spo2": 88}
+    spans = {}
+    assert clinical_display.scoped_vitals(values, (body, None, "patient"), source_spans=spans) == values
+    assert spans == {"spo2": (body.index("88"), body.index("88") + 2)}
+    [record], invalid = measurement_sources._vitals(message, {"vitals": values}, 1, True)
+    assert invalid == 0 and record["verification"] == "quote_supported" and record["status"] == "current"
+    assert record["evidence"] == body.split("。", 1)[0] + "。"
+    out = {"vitals": values, "urgency": "routine"}
+    extract_validation.apply_vital_policy(out, body, {"mode": "high", "thresholds": {"spo2_lte": 90}})
+    assert out["urgency"] == "high" and [f["key"] for f in out["vital_flags"]] == ["spo2"]
+    assert out["urgency_evidence"][0] in body
+    if "誤" in body:
+        assert measurement_sources._correction_candidate(body)
+
+
+@pytest.mark.parametrize("body", [
+    "本人のSpO2 88%、その数値は誤りです。",
+    "本人のSpO2 88%、記載は誤りです。",
+    "本人のSpO2 88%と血圧の記載は誤りです。",
+    "本人のSpO2 88%と、血圧の記載は誤りです。",
+    "本人のSpO2 88%、血圧とSpO2の記載は誤りです。",
+    "本人のSpO2 88%、血圧の記載も誤りです。",
+    "本人のSpO2 88%、血圧は誤り、SpO2も訂正します。",
+    "本人のSpO2 88%を98%に訂正、血圧の記載は誤りです。",
+    "本日のSpO2 88%。昨日は先ほどのSpO2が誤りと判明しました。",
+    "本日のSpO2 88%。昨日の記録によるとSpO2は誤りです。",
+    "本日のSpO2 88%。昨日はSpO2 88%で未確認です。先ほどのSpO2も未確認です。",
+    "本日のSpO2 88%。昨日はSpO2、今日もSpO2 88%は未確認です。",
+])
+def test_joint_or_ambiguous_retraction_cannot_trigger_a_patient_alert(body):
+    import extract_validation
+
+    values = {"spo2": 88}
+    assert measurement_sources.unretracted_vitals(body, values) == {}
+    out = {"vitals": values, "urgency": "routine"}
+    extract_validation.apply_vital_policy(out, body, {"mode": "high", "thresholds": {"spo2_lte": 90}})
+    assert out == {"vitals": values, "urgency": "routine"}
+
+
+def test_both_blood_pressure_numbers_share_the_correction_but_not_the_oxygen_reading():
+    body = "本人のSpO2 88%、血圧120/80の記載は誤りです。"
+    values = {"spo2": 88, "sbp": 120, "dbp": 80}
+    assert measurement_sources.unretracted_vitals(body, values) == {"spo2": 88}
+
+
 @pytest.mark.parametrize(("before", "after"), [
     ("昨日の体温38℃は未確認です。", ""),
     ("", "昨日の体温38℃は未確認です。"),

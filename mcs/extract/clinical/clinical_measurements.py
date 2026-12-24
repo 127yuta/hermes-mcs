@@ -90,6 +90,11 @@ _MEASUREMENT_REFERENCE = re.compile(r"(?:検査|測定|実測)(?:値|結果)|数
 # supplying a new measured value or qualifying another vital.
 _CORRECTION_LABELS = {**clinical_values._VITAL_LABELS,
                       "bt": re.compile(rf"{clinical_values._VITAL_LABELS['bt'].pattern}|検温の?(?:結果|値)")}
+_WRITTEN_READING = rf"{_REPLACEMENT_NUMBER.pattern}(?:\s*+{_WRITTEN_UNIT})?"
+_VITAL_SUBJECT_TAIL = re.compile(
+    rf"(?:数|値|飽和度)?\s*+(?:[はが:]\s*+)?(?:{_WRITTEN_READING}\s*+)?"
+    r"(?:の?(?:測定値|数値|値|結果|記録|記載|入力|測定))?(?:のみ|だけ)?"
+    rf"(?:(?:を|から)\s*+{_WRITTEN_READING}\s*+[にへと]|[はがをのにへ])?", re.I)
 _REFERS_BACK = re.compile(r"先ほど|先程|上記|直前|前述|その(?:数値|値|結果)|この(?:数値|値|結果)|同じ|ではなく")
 _LIMIT_AFTER_LABEL = re.compile(
     r"(?:数|度|値)?\s*+(?:の\s*+)?(?:(?:連絡|報告|受診|通知)の?)?(?:基準値?|閾値|しきい値|目標値)")
@@ -98,9 +103,12 @@ _ADJACENT_UNCERTAIN = re.compile(
     rf"{_MEASUREMENT_DOUBT}|確認(?:中|が必要|します|する)|"
     r"(?:です|ません|ない|でしょう)か(?:$|[、,。！？!?;；\n])"
 )
-# A pause before the predicate (本人の体温は、まだ未確認) keeps its subject.
+# A pause after a day (昨日は、体温…) or before a predicate (体温は、まだ未確認) keeps its subject.
 _READING_CLAUSE_BREAK = re.compile(
-    rf"[、，,](?!\s*+(?:まだ|やはり)?(?:{_ADJACENT_UNCERTAIN.pattern}|{_CORRECTION.pattern}|{_VALUE_CORRECTION.pattern}))")
+    rf"(?<!昨日)(?<!昨日は)[、，,](?!\s*+(?:まだ|やはり)?"
+    rf"(?:{_ADJACENT_UNCERTAIN.pattern}|{_CORRECTION.pattern}|{_VALUE_CORRECTION.pattern}))")
+_READING_TODAY = re.compile(r"(?:本日|今日)(?:は|の|に)?[ \t　]*+[、，,]?[ \t　]*+")
+_READING_YESTERDAY = re.compile(r"昨日(?:は|の|に)?[ \t　]*+[、，,]?[ \t　]*+")
 _FUTURE_FOLLOWUP = re.compile(
     rf"\s*(?:(?:明日|次回)(?:も|に)?\s*(?P<before>{_FOLLOWUP_ITEM})(?:を|の値を)"
     rf"|(?P<after>{_FOLLOWUP_ITEM})(?:を|の値を)(?:明日|次回)(?:も|に)?)"
@@ -169,7 +177,34 @@ def _instrument_failure(sentence, target_class):
     return False
 
 
-def _correction_candidate(body, *, measurement_context=False):
+def _names_another_vital(sentence, match, target_class):
+    """Read only an explicit, single subject of a correction or doubt. Lists stay ambiguous."""
+    start = max(0, match.start() - 192)
+    before = sentence[start:match.start()].rstrip(" \t　、,，")
+    boundary = max(before.rfind(mark) for mark in "、,，")
+    if ((boundary < 0 and start > 0)
+            or (boundary >= 0 and before[:boundary].rstrip().endswith(("と", "及び", "および")))):
+        return False
+    subject = clinical_values.fold_width(before[boundary + 1:].strip())
+    subject = re.sub(r"^(?:本人|患者|利用者)の\s*", "", subject)
+    if not subject or _CORRECTION_LABELS[target_class].search(match[0]):
+        return False
+    return any(kind != target_class and (named := label.match(subject))
+               and _VITAL_SUBJECT_TAIL.fullmatch(subject, named.end())
+               for kind, label in _CORRECTION_LABELS.items())
+
+
+def vital_asserted(quote, key):
+    """A declined correction negates the change. Doubt about a named different vital stays with it."""
+    wording = _DECLINED_REPLACEMENT.sub(" ", quote) if "訂正" in quote else quote
+    target_class = clinical_values._VITAL_CLASS[key]
+    for i, match in enumerate(_UNCERTAIN.finditer(wording)):
+        if (i >= 64 or match[0] in ("?", "？") or not _names_another_vital(wording, match, target_class)):
+            return False
+    return True
+
+
+def _correction_candidate(body, *, measurement_context=False, target_class=None):
     if not isinstance(body, str):
         return False
     for sentence in _SENTENCE.split(body):
@@ -181,6 +216,9 @@ def _correction_candidate(body, *, measurement_context=False):
             matches.extend(_VALUE_CORRECTION.finditer(sentence))
         other = _OTHER_MEASUREMENT.search(sentence)
         if not matches:
+            continue
+        if (target_class in _CORRECTION_LABELS and len(matches) <= 64
+                and all(_names_another_vital(sentence, match, target_class) for match in matches)):
             continue
         if (len(matches) == 1 and other and other.start() <= matches[0].start()
                 and not re.search(r"本人|患者|利用者", sentence[:other.start()] + sentence[other.end():])
@@ -276,9 +314,10 @@ def measurement_retracted(body, span, *, target, unit=None):
     whole = context
     if "訂正" in context:
         whole = _SCOPED_CORRECTION.sub(r"\1", clinical_values.fold_width(context))
-    if _correction_candidate(whole, measurement_context=True):
+    target_class = clinical_values._VITAL_CLASS.get(target)
+    if _correction_candidate(whole, measurement_context=True, target_class=target_class):
         return True
-    label = _target_label(target, clinical_values._VITAL_CLASS.get(target))
+    label = _target_label(target, target_class)
     for start in _REPLACEMENT_START.finditer(context):
         if _replacement_for(context, start, label, unit, target=target,
                             before=context[max(0, start.start() - 192):start.start()]):
@@ -318,8 +357,9 @@ def _separate_measurement_day(reading, clause, target_label):
         other = clinical_dates.measurement_day(clause)
         if not (first and other and first[0] == other[0] == "ymd" and first != other):
             return False
-    elif (marker := re.search(r"昨日の", clause)) and not re.search(r"本日|今日", clause):
-        if not re.search(r"(?:本日|今日)の", reading) or "昨日" in reading:
+    elif (marker := _READING_YESTERDAY.search(clause)) and not _READING_TODAY.search(clause):
+        today = _READING_TODAY.search(reading)
+        if not today or "昨日" in reading or not target_label.match(reading, today.end()):
             return False
     else:
         return False

@@ -3,6 +3,7 @@
 import re
 import unicodedata
 import clinical_scope
+from clinical_scope import fold_width as fold_width
 
 from mcs_util import locate_quote_span
 # patient_context_projection (owned elsewhere) still imports these names from here.
@@ -85,18 +86,6 @@ def patient_current_vitals(values, body, *, patient_name=None, unmentioned=True,
                   if unmentioned else {})
         return _possible({**legacy, **_current_only(grounded, body, patient_name, published_v12=published_v12), **kept})
     return _possible(kept)
-
-
-# The one width normalization every vital reading uses. Full-width ASCII (U+FF01-FF5E) and the ideographic
-# space become their half-width forms one character for one, so a position in the folded text is the same
-# position in the original and a quote is cut from the original there. Circled, superscript and subscript
-# digits (①, ², ₂) stay as written: they are no part of a reading.
-_WIDTH = {code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)} | {0x3000: 0x20}
-
-
-def fold_width(text):
-    """Text with full-width ASCII and the ideographic space in half width, character for character."""
-    return text.translate(_WIDTH) if isinstance(text, str) else text
 
 
 # The values each vital can physiologically take: a value outside them is a number of something else, never
