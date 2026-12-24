@@ -12,7 +12,6 @@ from __future__ import annotations
 import os
 import re
 import sqlite3
-import stat
 import time
 
 import homecare_audio as audio
@@ -81,19 +80,17 @@ def _purged(db, registry, row, now):
                  {"visit_id": row["visit_id"], "reason": row["deleted_reason"], "deleted_at": row["deleted_at"]})
 
 
-def _trim(dir_fd, row):
+def _trim(db, row):
     """Cut a tail no piece was counted for (a write cut short before its transaction rolled back), so the file
-    holds exactly the samples the ledger confirmed. Nothing else is written."""
-    if not _KEY.fullmatch(row["storage_key"]):
+    holds exactly the samples the ledger confirmed. Only a file the intake itself would write to (its name, not a
+    link, one name, this user's, 0600) is touched; anything else is left as it is."""
+    try:
+        fd, info = audio._open_private(db, row["storage_key"], os.O_WRONLY, "file_missing")
+    except ValueError:
         return
     try:
-        fd = os.open(row["storage_key"], os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
-    except (FileNotFoundError, NotADirectoryError):
-        return
-    try:
-        info = os.fstat(fd)
         size = row["samples"] * audio.SAMPLE_BYTES
-        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size > size:
+        if info.st_size > size:
             os.ftruncate(fd, size)
             os.fsync(fd)
     finally:
@@ -110,9 +107,7 @@ def purge(db, *, registry=None, now=None):
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='visit_audio'").fetchone() is None:
         return counts
     with transaction(db):
-        if audio.restored(db):
-            counts["restored"] = True
-            audio.disable_tx(db, registry, reason="台帳が前の状態に戻ったため。同意の記録を確かめてから有効にしてください")
+        counts["restored"] = audio.check_tx(db, registry)
         counts["expired"] = len(discard_tx(db, reason="expired", registry=registry, now=now))
         audio.close_idle(db, None, now)
         pending = db.execute("SELECT audio_id,visit_id,storage_key,deleted_at,deleted_reason FROM visit_audio "
@@ -147,7 +142,7 @@ def _sweep(db, registry, dir_fd, pending, counts, now):
         counts["removed"] += 1
     for row in db.execute("SELECT storage_key,samples FROM visit_audio WHERE state IN ('sealed','interrupted')"):
         try:
-            _trim(dir_fd, row)
+            _trim(db, row)
         except OSError:
             counts["failed"] += 1
     known = {row[0] for row in db.execute("SELECT storage_key FROM visit_audio WHERE purged_at IS NULL")}
@@ -178,7 +173,7 @@ def after_rollback(db, newer):
             discard_tx(db, reason="revoked", patient_id=patient_id, actor=actor)
         for visit_id, actor in refused:
             discard_tx(db, reason="refused", visit_id=visit_id, actor=actor)
-        audio.disable_tx(db, registry, reason="更新を戻して台帳が前の状態になったため。同意の記録を確かめてから有効にしてください")
+        audio.hold(db, registry, reason="更新を戻して台帳が前の状態になったため。同意の記録を確かめてから有効にしてください")
 
 
 def purge_ids(db, ids, *, now=None):

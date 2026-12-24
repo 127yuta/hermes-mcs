@@ -101,7 +101,8 @@ def test_the_text_and_the_sound_of_one_statement(world):
     [item] = listed["recordings"]
     assert (item["audio_id"], item["version"], item["state"], item["segment_count"], item["playable"],
             item["has_gap"]) == (audio_id, 1, "ready", 1, True, False)
-    page = read(db, "transcript-segments", {"patient": patient, "visit": visit, "audio": audio_id, "version": 1})
+    page = read(db, "transcript-segments", {"patient": patient, "visit": visit, "audio": audio_id, "version": 1},
+                actor=actor)
     assert page == {"items": [{"n": 0, "start_sample": 8000, "end_sample": 24000, "text": "合成の会話"}], "next": None}
     sound = clip(db, actor, patient, visit, audio_id)
     assert (sound["start_sample"], sound["end_sample"], sound["next_offset"], sound["sample_rate"]) == (
@@ -133,23 +134,29 @@ def test_another_visit_or_patient_cannot_reach_a_recording(world):
     audio_id = recorded(db, actor, visit)
     for params in ({"patient": other, "visit": visit}, {"patient": patient, "visit": elsewhere}):
         with pytest.raises(ValueError, match="not_found"):
-            read(db, "transcript", params)
+            read(db, "transcript", params, actor=actor)
     with pytest.raises(ValueError, match="not_found"):
         clip(db, actor, other, elsewhere, audio_id)
     with pytest.raises(ValueError, match="not_found"):
-        read(db, "transcript-segments", {"patient": other, "visit": elsewhere, "audio": audio_id, "version": 1})
+        read(db, "transcript-segments", {"patient": other, "visit": elsewhere, "audio": audio_id, "version": 1}, actor=actor)
     # A restricted launch is refused before anything is looked up.
     with pytest.raises(ValueError, match="project_not_allowed"):
         clip(db, actor, patient, visit, audio_id, allowed={12})
 
 
-def test_only_a_signed_in_staff_member_hears_the_sound(world):
+def test_only_a_signed_in_staff_member_reads_the_text_and_hears_the_sound(world):
     db, actor, (patient, _other) = world
     visit = new_visit(db, actor, patient)
     audio_id = recorded(db, actor, visit)
-    assert read(db, "transcript", {"patient": patient, "visit": visit})["listen_blocked"] == "auth_required"
+    # The text is shown only to a signed-in staff member too (owner, 2026-12-24): a launch without a sign-in gets neither.
+    with pytest.raises(ValueError, match="auth_required"):
+        read(db, "transcript", {"patient": patient, "visit": visit})
+    with pytest.raises(ValueError, match="auth_required"):
+        read(db, "transcript-segments", {"patient": patient, "visit": visit, "audio": audio_id, "version": 1})
     with pytest.raises(ValueError, match="auth_required"):
         clip(db, None, patient, visit, audio_id)
+    # A visit with nothing recorded answers an empty list, so such a launch shows nothing for it.
+    assert read(db, "transcript", {"patient": patient, "visit": new_visit(db, actor, patient)})["recordings"] == []
     # Not only the visit's staff member: anyone signed in may listen.
     other = records.create(db, "staff", {"name": "合成 二郎"}, actor=actor, registry=REGISTRY)["staff_id"]
     assert clip(db, other, patient, visit, audio_id)["start_sample"] == 0
@@ -164,7 +171,7 @@ def test_after_the_consent_is_taken_back_the_text_stays_and_the_sound_is_gone(wo
     [item] = read(db, "transcript", {"patient": patient, "visit": visit}, actor=actor)["recordings"]
     assert (item["state"], item["playable"], item["segment_count"]) == ("ready", False, 1)
     assert read(db, "transcript-segments", {"patient": patient, "visit": visit, "audio": audio_id,
-                                            "version": 1})["items"][0]["text"] == "合成の会話"
+                                            "version": 1}, actor=actor)["items"][0]["text"] == "合成の会話"
     with pytest.raises(ValueError, match="not_found"):
         clip(db, actor, patient, visit, audio_id)
 
@@ -186,10 +193,10 @@ def test_a_recording_with_neither_text_nor_sound_is_not_listed(world):
     audio_id = recorded(db, actor, visit)
     db.execute("DELETE FROM visit_transcript_segments WHERE audio_id=?", (audio_id,))
     db.execute("UPDATE visit_transcripts SET state='failed',segment_count=0 WHERE audio_id=?", (audio_id,))
-    [item] = read(db, "transcript", {"patient": patient, "visit": visit})["recordings"]
+    [item] = read(db, "transcript", {"patient": patient, "visit": visit}, actor=actor)["recordings"]
     assert (item["state"], item["message"]) == ("failed", homecare_transcription.FAILURE)
     homecare_api.write(db, "audio.refuse", {"actor": actor, "visit": visit}, registry=REGISTRY, allowed=None)
-    assert read(db, "transcript", {"patient": patient, "visit": visit})["recordings"] == []
+    assert read(db, "transcript", {"patient": patient, "visit": visit}, actor=actor)["recordings"] == []
 
 
 def test_a_gap_and_silence_are_said_as_they_are(world):
@@ -198,7 +205,7 @@ def test_a_gap_and_silence_are_said_as_they_are(world):
     recorded(db, actor, visit, gap=True)
     recorded(db, actor, visit, statements=())
     states = [(item["state"], item["has_gap"]) for item in
-              read(db, "transcript", {"patient": patient, "visit": visit})["recordings"]]
+              read(db, "transcript", {"patient": patient, "visit": visit}, actor=actor)["recordings"]]
     assert states == [("ready", True), ("silent", False)]
 
 
@@ -212,7 +219,7 @@ def test_more_than_a_hundred_statements_come_in_pages(world):
         params = {"patient": patient, "visit": visit, "audio": audio_id, "version": 1}
         if after is not None:
             params["after"] = after
-        page = read(db, "transcript-segments", params)
+        page = read(db, "transcript-segments", params, actor=actor)
         assert len(page["items"]) <= 100
         seen += [item["n"] for item in page["items"]]
         after = page["next"]
@@ -221,7 +228,8 @@ def test_more_than_a_hundred_statements_come_in_pages(world):
     assert seen == list(range(230))
     # A version that is no longer current reads as not found.
     with pytest.raises(ValueError, match="not_found"):
-        read(db, "transcript-segments", {"patient": patient, "visit": visit, "audio": audio_id, "version": 2})
+        read(db, "transcript-segments", {"patient": patient, "visit": visit, "audio": audio_id, "version": 2},
+             actor=actor)
 
 
 def test_a_failed_text_is_asked_for_again_once(world, monkeypatch):
@@ -233,7 +241,7 @@ def test_a_failed_text_is_asked_for_again_once(world, monkeypatch):
     monkeypatch.setattr(homecare_transcription, "_eligible",
                         lambda db, audio_id, root: (db.execute("SELECT * FROM visit_audio WHERE audio_id=?",
                                                                (audio_id,)).fetchone(), {"engine": "0" * 64}))
-    assert read(db, "transcript", {"patient": patient, "visit": visit})["recordings"][0]["retryable"] is True
+    assert read(db, "transcript", {"patient": patient, "visit": visit}, actor=actor)["recordings"][0]["retryable"] is True
     body = {"actor": actor, "visit": visit, "audio": audio_id}
     with pytest.raises(Conflict, match="version_conflict"):
         homecare_api.write(db, "audio.transcribe", {**body, "expected_version": 2}, registry=REGISTRY, allowed=None)
