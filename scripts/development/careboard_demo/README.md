@@ -21,7 +21,7 @@
 [公開ワークフロー](../../../.github/workflows/careboard-demo.yml) が最新の正式リリースのタグを取得し、そのコミットの画面とPythonの処理を使います。画面のリクエストはブラウザ内のWeb Workerに渡し、Pyodide上のケアボードとSQLiteで処理します。公開先にサーバーや患者用の保存領域は必要ありません。
 
 - 通常の正式リリース公開時と、リポジトリの `release-publish` 成功時に最新の正式版を確認します。下書きとプレリリースは公開対象外です。
-- 体験版の変更を含むPRでは、ビルドと画面テストだけを実行します。公開ジョブは、テストを通過した静的ファイルだけを受け取ります。
+- このディレクトリか公開ワークフローを変更するPRでは、最新の正式版とPRの統合候補を別々に生成し、画面の操作と通信量を確かめます。PRでは公開せず、計測結果のJSONをActionsに7日間保管します。[実測結果と判定方法](MEASUREMENTS.md)を参照してください。
 - 初回や復旧時は GitHub Pages の公開元を GitHub Actions にし、Actions から `careboard-demo` を `main` で実行します。ビルドや操作確認に失敗した場合は、原因を直して再実行してください。公開中の版は [version.json](https://127yuta.github.io/hermes-mcs/version.json) で確認できます。
 
 ## 手元で確認する
@@ -32,9 +32,40 @@
 demo=scripts/development/careboard_demo
 temporary=$(mktemp -d)
 python3 -IB "$demo/build.py" --tag v1.5.1 --output "$temporary/site"
-cp "$demo"/{package.json,package-lock.json,smoke.mjs} "$temporary/"
+cp "$demo"/{package.json,package-lock.json,artifact_files.json,smoke.mjs,measure_*.mjs} "$temporary/"
 (cd "$temporary" && npm ci --ignore-scripts --no-audit --no-fund)
 node "$temporary/smoke.mjs" "$temporary/site"
 ```
 
 出力先にはまだ存在しないディレクトリを指定します。未公開の変更との互換性を調べるときだけ `--tag HEAD` を指定できます。ビルドではGitに記録されたソースから合成データを作ります。稼働環境の設定やデータを置かないでください。画面テストではChromeに出力先のファイルだけを返し、それ以外へのリクエストがあれば失敗します。
+
+### 配布ファイルと起動時間を測る
+
+上の手順で用意した環境を使います。正式版と開発版を別々のプロセスで生成し、計測結果を配布ディレクトリの外に保存します。各ファイルのサイズは [Cloudflareの上限](https://developers.cloudflare.com/workers/platform/limits/) と照合します。20 MiB以上で予告し、25 MiBを超えると `cloudflare.eligible` が `false` になります。この判定だけで現在の配信は止まりません。
+
+```bash
+set -eu
+for tag in v1.5.1 HEAD; do
+  work="$temporary/$tag"
+  mkdir "$work"
+  python3 -IB "$demo/build.py" --tag "$tag" --output "$work/site" --timings "$work/build.json"
+  python3 -IB "$demo/inspect_artifact.py" "$work/site" --output "$work/artifact.json"
+  node "$temporary/smoke.mjs" "$work/site"
+  node "$temporary/smoke.mjs" "$work/site" --measure "$work/browser.json" --trials 3
+done
+```
+
+`--trials` は1〜10回、既定は1回です。計測時はChromeの通常のキャッシュを使い、試行ごとに新しいプロファイルで開始します。初回、再読み込み、初期化、ブラウザーの再起動、CSSだけの変更を順に試したあと、そのプロファイルを削除します。配布ファイルは書き換えません。
+
+翌日の再訪も測る場合は、初日に次のコマンドを実行します。保存先はこの試験用の新しいディレクトリに限ります。普段のブラウザーのプロファイルは使わないでください。
+
+```bash
+work="$temporary/v1.5.1"
+node "$temporary/smoke.mjs" "$work/site" --measure "$work/first.json" --keep-profile "$work/profile"
+```
+
+翌日（日本時間）に、同じ作業ディレクトリで次のコマンドを実行します。計測中にChromeの版や配布物が変わった場合や、元のポートが使えない場合は中止します。CSSの変更は再訪のあとに試します。`HEAD` も調べる場合は、初日から `work` を `"$temporary/HEAD"` に替えて別に実行します。計測後は試験用プロファイルを削除してください。
+
+```bash
+node "$temporary/smoke.mjs" "$work/site" --measure "$work/next.json" --next-day "$work/profile"
+```
