@@ -2,8 +2,8 @@
 
 鍵はコードに入っていた用法の文字そのもので、患者の前回の値ではない。手入力の候補（用法の定型）とは別に持ち、
 そちらには混ぜない。用法マスタの版が変わった対応は、人が選び直すまで当てない。外しても行は消さず、選び直すと
-戻る。覚える時は、確かめた時の行の版（行が無ければ None）とマスターの版を渡し、その間にほかの人が変えて
-いれば ``version_conflict`` で止める。監査には番号・正式なコード・版だけを残し、読んだ文字は載せない。
+戻る。読み取りからの登録で選んだ用法は自動で覚える。撮った後にほかの人が変えた対応はそのまま残し、登録は
+止めない。監査には番号・正式なコード・版だけを残し、読んだ文字は載せない。
 """
 from __future__ import annotations
 
@@ -62,7 +62,7 @@ def applicable(db, texts) -> dict:
 
 
 def versions(db, texts) -> dict:
-    """文字ごとの行の版。外した行・古い版の行も含める（覚える時に、確かめた後の変更を見つけるため）。"""
+    """文字ごとの行の版。外した行・古い版の行も含める（覚える時に、撮った後の変更を見つけるため）。"""
     return {row["source_text"]: row["version"] for row in _rows(db, texts)}
 
 
@@ -77,11 +77,27 @@ def listing(db) -> dict:
     return {"items": rows, "edition": master.EDITION}
 
 
-def remember_tx(db, text, code, *, actor, expected_version, edition):
+def _outcome(row, code, expected_version):
+    """覚えるとこの行がどうなるか。``kept`` は、撮った後にほかの登録か人が変えたのでそのまま残すこと。"""
+    if (None if row is None else row["version"]) != expected_version:
+        return "kept"
+    if row is None:
+        return "added"
+    return "unchanged" if row["removed_at"] is None and row["usage_code"] == code and _current(row) else "changed"
+
+
+def upcoming(db, chosen) -> list:
+    """登録すると増えるか変わる対応（確認の画面に出す）。``chosen`` は（文字, コード, 撮った時の行の版）の並び。"""
+    rows = {row["source_text"]: row for row in _rows(db, [text for text, _, _ in chosen])}
+    return [{"read": text, "usage": master.get(code)["name"]} for text, code, version in chosen
+            if _outcome(rows.get(text), code, version) in ("added", "changed")]
+
+
+def remember_tx(db, text, code, *, actor, expected_version):
     """登録の取引の中で、人が選んだ正式な用法を覚える。原文指定（ダミーのコード）は覚えない。
 
-    ``expected_version`` は確かめた時の行の版（行が無かったなら None）、``edition`` はその時の用法マスタの版。
-    どちらかが今と違えば ``version_conflict``。戻り値は（``added``・``unchanged``・``changed``, 対応の番号）。"""
+    ``expected_version`` は撮った時の行の版（行が無かったなら None）。戻り値は（``added``・``unchanged``・
+    ``changed``・``kept``, 対応の番号）。"""
     if not db.in_transaction:
         raise RuntimeError("remember_tx runs inside the registration transaction")
     require_master_editor(db, actor)
@@ -93,25 +109,22 @@ def remember_tx(db, text, code, *, actor, expected_version, edition):
     if expected_version is not None and type(expected_version) is not int:
         raise InvalidFields(["expected_version"])
     now = time.time()
-    before = db.execute("SELECT * FROM pharmacy_read_usage_mappings WHERE source_text=?", (text,)).fetchone()
-    if edition != master.EDITION or (None if before is None else before["version"]) != expected_version:
-        raise Conflict("version_conflict")
-    if before is None:
+    before = next(iter(_rows(db, [text])), None)
+    outcome = _outcome(before, code, expected_version)
+    if outcome in ("kept", "unchanged"):
+        return outcome, before["mapping_id"] if before else None
+    if outcome == "added":
         mapping_id = db.execute(
             "INSERT INTO pharmacy_read_usage_mappings(source_text,usage_code,usage_name,edition,chosen_at,chosen_by,"
             "created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
             (text, code, entry["name"], master.EDITION, now, actor, now, now)).lastrowid
         audit(db, actor, KIND_SAVE, mapping_id, None, _audited(get(db, mapping_id)))
-        return "added", mapping_id
-    before = dict(before)
-    if (before["removed_at"] is None and before["usage_code"] == code and before["edition"] == master.EDITION
-            and before["usage_name"] == entry["name"]):
-        return "unchanged", before["mapping_id"]
+        return outcome, mapping_id
     db.execute("UPDATE pharmacy_read_usage_mappings SET usage_code=?,usage_name=?,edition=?,chosen_at=?,chosen_by=?,"
                "removed_at=NULL,removed_by=NULL,version=version+1,updated_at=? WHERE mapping_id=?",
                (code, entry["name"], master.EDITION, now, actor, now, before["mapping_id"]))
     audit(db, actor, KIND_SAVE, before["mapping_id"], _audited(before), _audited(get(db, before["mapping_id"])))
-    return "changed", before["mapping_id"]
+    return outcome, before["mapping_id"]
 
 
 def remove(db, mapping_id, *, expected_version, actor):

@@ -193,7 +193,7 @@ def _rp(first, rows, number, divided):
     form, quantity = first[1], _count(first[3])
     _require(form == "9" or not first[2])
     # 手帳の形（1調剤）で渡し、元の調剤数量は下書きで各薬の総量に反映する。
-    # 剤形を決められない 9 は、読んだ数のまま渡して確かめる所に出させる。
+    # 剤形を決められない 9 は、読んだ数のまま渡して注意に出させる。
     unit = {"1": "日分", "2": "回分", "9": ""}.get(form, "調剤")
     usage = {"form": _FORMS[form], "quantity": 1 if unit == "調剤" else quantity, "unit": unit}
     block = {"usage": usage, "drugs": [], "instructions": [], "prep": []}
@@ -316,7 +316,7 @@ def _total(block, drug, line, checks, position):
 
 
 def _prep_groups(rx):
-    """一包化・粉砕の印を調剤グループの初期値にする（#1424 範囲4。人が確かめて保存するまで登録しない）。
+    """一包化・粉砕の印を調剤グループの初期値にする（#1424 範囲4）。
 
     薬品補足（281）はその明細、用法補足（181）はその RP の明細に当てる。備考（81）は薬を名指ししないので、
     内服の RP の明細に当てる。種類ごとに 1 つのグループにまとめ、服用時点・名前・メモは空のまま人が選ぶ。"""
@@ -334,7 +334,7 @@ def _prep_groups(rx):
 
 
 def build(parsed, patient, known, mappings, excluded=frozenset(), candidates=None):
-    """処方箋用の下書き。手帳の調剤日と自局照合は適用せず、患者・薬・用法の確認を残す。
+    """処方箋用の下書き。手帳の調剤日と自局照合は適用せず、患者・薬・用法の照合は手帳と同じにする。
 
     ``candidates`` は手帳と同じ（``pharmacy_read_draft.build``）。"""
     _require(parsed.get("format") == "rx")
@@ -349,7 +349,6 @@ def build(parsed, patient, known, mappings, excluded=frozenset(), candidates=Non
         result["drafts"].append({"record": None, "checks": [], "blocked": "too_many_lines"})
         return result
 
-    # 患者を確かめられないことも、共通の変換がどの行でも出す力価の確認も、ここで足し直さない。
     # 薬名・規格の照合は手帳と同じ（pharmacy_read_draft._drug）。
     record, checks = draft._draft({**rx, "dispensed_on": None}, known, excluded, mappings,
                                   [{"kind": "patient"}] if match == "unknown" else [], candidates)
@@ -357,10 +356,6 @@ def build(parsed, patient, known, mappings, excluded=frozenset(), candidates=Non
     groups = _prep_groups(rx)
     if groups:
         record["prep_groups"] = groups
-    for check in checks:
-        if check["kind"] == "issued_on":
-            check.pop("dispensed_on", None)
-            check["issued_on"] = rx["issued_on"]
     _instructions(checks, rx)
     position = 0
     for number, block in enumerate(rx["rps"], 1):

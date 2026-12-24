@@ -1762,7 +1762,7 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-grid :is(input, select):focus-visible { outline: 3px solid var(--focus); outline-offset: 1px; }
 .rx-grid tbody tr:focus-within > :is(td, th) { background: var(--accent-soft); }
 .rx-sheet { padding: 6px 8px; background: var(--tone-bg, var(--bg-soft)); border-bottom: 1px solid var(--line-strong); }
-.rx-sheet-fields { display: flex; flex-wrap: wrap; align-items: end; gap: 6px 10px; }
+.rx-sheet-fields { display: flex; flex-wrap: wrap; align-items: start; gap: 6px 10px; }
 .rx-sheet-fields .rx-field { flex: 0 1 9em; }
 .rx-sheet-fields .rx-field-date { flex-basis: 10em; }
 .rx-sheet-fields .rx-field-wide { flex: 1 1 15em; }
@@ -1801,6 +1801,11 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-recorded-text { margin-top: 4px; font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .rx-recorded-text summary, .rx-supplements summary { cursor: pointer; color: var(--accent-ink); font-weight: 600; }
 .rx-recorded-text p { margin: 3px 0; white-space: pre-wrap; }
+/* What a read code said, beside the field it belongs to. */
+.rx-read-text { margin: 4px 0 0; font-size: var(--fs-sm); color: var(--ink-2); overflow-wrap: anywhere; }
+.rx-read-notices { display: grid; gap: 4px; }
+.rx-read-notices > p { margin: 0; }
+.rx-read-notices > p:empty, .rx-read-notices:not(:has(> p:not(:empty))) { display: none; }
 .rx-review-note { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; margin: 2px 0 0; font-size: var(--fs-xs); color: var(--warn-ink); }
 .rx-usage > :is(td, th) { background: var(--bg-soft); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line-strong); }
 .rx-usage > th { font-size: var(--fs-xs); font-weight: 700; color: var(--tone-ink, var(--ink-2)); text-align: start; }

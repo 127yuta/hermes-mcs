@@ -1,12 +1,13 @@
 """読んだお薬手帳のデータを、患者・自分の薬局・薬・用法と照合し、処方登録の未保存の初期値にする（#1429）。
 
 DB・設定・時計に依存しない。照合に要る値（台帳の患者・設定の医療機関等コード・薬のマスターの引いた結果・
-用法の対応）は呼び出す側が渡す。結び付けられない値は空欄にし、「確かめる所」（``checks``）に出す。用法の文字から
+用法の対応）は呼び出す側が渡す。結び付けられない値は空欄にし、読んだ文字を注意（``checks``）として返す。画面は
+それを入力欄のそばに出すだけで、確認の操作は求めない（空欄は手入力の処方と同じ必須の確認で止まる）。用法の文字から
 時点・回数は推定しない。読んだ患者の情報は照合だけに使い、結果には載せない。
 
-``checks`` の種類: ``issued_on``・``patient``・``unknown``（版の表に無いレコードの件数）・``form``・``usage``・
-``quantity``・``drug``・``drug_conflict``・``drug_candidate``・``drug_name``・``material``・``unit``・``amount``・
-``potency``・``comment``・``institution``・``department``・``prescriber``。明細のものは ``line``、RP のものは ``rp`` を持つ。
+``checks`` の種類: ``patient``・``unknown``（版の表に無いレコードの件数）・``form``・``usage``・``quantity``・``drug``・
+``drug_conflict``・``drug_candidate``・``drug_name``・``material``・``unit``・``amount``・``comment``・``institution``・
+``department``・``prescriber``。明細のものは ``line``、RP のものは ``rp`` を持つ。
 """
 from __future__ import annotations
 
@@ -23,7 +24,7 @@ import pharmacy_usage_master as master
 # 別表 4 の剤形 → 台帳の剤形（pharmacy_directions.FORMS）。浸煎・湯（6・7）は扱いを決めていないので当てない。
 FORMS = {"1": "1", "2": "4", "3": "2", "4": "5", "5": "3", "9": "6", "10": "9"}
 # 表 3-23 の調剤単位。内服は日数、屯服は回数として入れる。浸煎・湯は日分か（屯服なら）回分で、台帳の剤形が
-# 決まらないので入れない。ほかの剤形は「1」「調剤」の固定で、違えば確かめる所に出す。
+# 決まらないので入れない。ほかの剤形は「1」「調剤」の固定で、違えば読んだ値を注意に出す。
 _QUANTITY = {"1": ("days", "日分"), "3": ("times", "回分")}
 _UNDECIDED = frozenset({"6", "7"})
 _FIXED_UNIT = "調剤"
@@ -40,6 +41,9 @@ _TEXT_LIMITS = {"institution": 100, "department": 60, "prescriber": 60}
 PRICE_CODE_TYPES = frozenset({"mhlw", "yj"})
 CANDIDATE_CODE_TYPES = frozenset({"mhlw", "yj", "hot", "none"})
 COMMENT_LIMIT = 200
+# 医薬品マスターの単位のうち、数で数えるもの。力価で量を書くことはない。
+_COUNTED_UNITS = frozenset(("錠", "カプセル", "丸", "包", "枚", "個", "本", "瓶", "管", "筒", "袋", "缶", "容器", "キット", "組",
+                            "セット", "シート", "カセット", "シリンジ", "ブリスター"))
 
 
 def _name_key(text):
@@ -164,10 +168,10 @@ def _strengths(name):
 def _drug(drug, form, known, excluded, candidates):
     """コードが合い、規格の数と単位も読んだ表示と同じ薬だけをマスターの名前にする。
 
-    合わない薬は空欄にし、読んだ表示は確かめる所にだけ出す。規格が違えば、読んだ表示とマスターの名前の両方を出す。
+    合わない薬は空欄にし、読んだ表示は注意にだけ出す。規格が違えば、読んだ表示とマスターの名前の両方を出す。
     レセプト電算コードでない薬（厚労省・YJ・HOT・コードなし）は、``candidates`` で 1 件に決まった品目を候補として
-    入れ、必ず確かめる所（``drug_candidate``）に出す。材料（台帳の剤形 6）は材料のマスターと照合していないので、
-    コードがあっても当てない。戻り値は（明細の薬の欄, 処方の単位, 確かめる所の種類, マスターの名前, 決め手）。"""
+    入れ、必ず注意（``drug_candidate``）に出す。材料（台帳の剤形 6）は材料のマスターと照合していないので、
+    コードがあっても当てない。戻り値は（明細の薬の欄, 処方の単位, 注意の種類, マスターの名前, 決め手）。"""
     blank = {"drug_name": "", "code_system": "", "drug_code": ""}
     if form == "6":
         return blank, None, "material", None, None
@@ -184,13 +188,13 @@ def _drug(drug, form, known, excluded, candidates):
         return blank, None, "drug_conflict", item["name"], None
     line = {"drug_name": item["name"], "code_system": "mhlw_medicine", "drug_code": code,
             "selection_digest": products.selection_digest("mhlw_medicine", code, item)}
-    # 規格が同じでも名前が違えば、明細は入れたまま読んだ名前とマスターの名前の両方を人に確かめさせる。
+    # 規格が同じでも名前が違えば、明細は入れたまま読んだ名前とマスターの名前の両方を注意に出す。
     problem = "drug_candidate" if basis else None if _same_drug(drug["name"], item["name"]) else "drug_name"
     return line, products.prescription_unit(code, item.get("unit")), problem, item["name"], basis
 
 
 def _quantity(usage):
-    """（日数か回数の欄, 入れる値）と、確かめる所に出す読んだ値（表 3-23 の調剤数量と調剤単位）。"""
+    """（日数か回数の欄, 入れる値）と、注意に出す読んだ値（表 3-23 の調剤数量と調剤単位）。"""
     form, quantity, unit = usage.get("form") or "", usage.get("quantity"), usage.get("unit") or ""
     read = f"{quantity if quantity is not None else ''}{unit}"
     if form in _QUANTITY:
@@ -203,12 +207,20 @@ def _quantity(usage):
     return None, None, (None if quantity == 1 and unit == _FIXED_UNIT else read)
 
 
+def _potency(drug):
+    """力価区分の初期値。処方箋のコードは区分を持つ（表3-39）。手帳のコードは持たないので、数で数える単位だけ
+    非力価とし、重さや容量の薬は人が選ぶ。"""
+    if "potency" in drug:
+        return "2" if drug["potency"] else "1"
+    return "1" if unicodedata.normalize("NFKC", drug["unit"] or "") in _COUNTED_UNITS else ""
+
+
 def _comment(parts):
     return "、".join(part for part in parts if part)
 
 
 def _draft(rx, known, excluded, mappings, notes, candidates=None):
-    lines, checks = [], [{"kind": "issued_on", "dispensed_on": rx["dispensed_on"]}, *notes]
+    lines, checks = [], [*notes]
     units = {}
     for number, block in enumerate(rx["rps"], 1):
         usage = block["usage"] or {}
@@ -243,8 +255,6 @@ def _draft(rx, known, excluded, mappings, notes, candidates=None):
                 units[str(position)] = unit
             if not drug["amount"]:
                 checks.append({"kind": "amount", "line": position})
-            # 力価（製剤量か成分量か）はコードに無いので、人が選ぶ。
-            checks.append({"kind": "potency", "line": position})
             comment = _comment([*drug["supplements"], *(usage.get("supplements", []) if index == 0 else [])])
             if len(comment) > COMMENT_LIMIT:
                 checks.append({"kind": "comment", "line": position})
@@ -252,12 +262,12 @@ def _draft(rx, known, excluded, mappings, notes, candidates=None):
                           **({"per_day": per_day} if per_day else {}),
                           "direction": {"form": form, "form_name": "", "code": entry["code"] if entry else "",
                                         "edition": master.EDITION, "supplements": []},
-                          "dosage": {"amount": drug["amount"] or "", "unit": drug["unit"], "potency": "",
+                          "dosage": {"amount": drug["amount"] or "", "unit": drug["unit"], "potency": _potency(drug),
                                      "standard_unit": "", "conversion": "", "portions": [], "single": ""},
                           "days": quantity if quantity_field == "days" else None,
                           "times": quantity if quantity_field == "times" else None,
                           "comment": comment})
-    # 交付日はコードに無い（#1429）。調剤した日を仮に置き、人が確かめるまで保存させない。
+    # 交付日はコードに無い（#1429）。調剤した日を初期値に置き、画面が処方日のそばでそのことを知らせる。
     record = {"issued_on": rx["dispensed_on"], "prescription_kind": "",
               "institution": (rx["institution"] or {}).get("name") or "",
               "department": rx["department"] or "", "prescriber": rx["prescriber"] or "",
@@ -281,7 +291,7 @@ def build(parsed, patient, institution_code, known, mappings, excluded=frozenset
     ``drafts`` の各要素は {``record``, ``dispensed_on``, ``checks``, ``blocked``}。"""
     match, differs = patient_match(parsed["patient"], patient)
     result = {"patient": match, "mismatch": list(differs), "blocked": None, "drafts": [], "digest": parsed["digest"]}
-    # 患者が確かめられない・版の表に無いレコードがある、はどの下書きでも人が確かめる。
+    # 患者を照合できない・版の表に無いレコードがある、はどの下書きの注意にも出す。
     notes = ([{"kind": "patient"}] if match == "unknown" else []) + (
         [{"kind": "unknown", "count": parsed["unknown"]}] if parsed.get("unknown") else [])
     code = own_code(institution_code)

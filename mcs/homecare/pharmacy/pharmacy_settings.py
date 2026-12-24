@@ -83,13 +83,13 @@ SETTINGS = {
     },
     # #1429: 実機で読めることを確かめてから管理者が有効にする。手入力の処方登録には関わらない。
     "pharmacy.read.enabled": {
-        "label": "お薬手帳のコードから処方の入力を始める", "type": "bool", "default": False, "clinical": True,
-        "description": "有効にすると、撮ったコードの内容を処方の入力の初期値に出します。登録は人が確かめてから行います",
+        "label": "お薬手帳・処方箋のコードから処方の入力を始める", "type": "bool", "default": False, "clinical": True,
+        "description": "有効にすると、撮ったコードの内容を処方の入力欄に入れます。登録は手入力と同じ確認画面で行います",
         "admin_only": True, "implemented": True,
     },
     "pharmacy.read.institution_code": {
         "label": "事業所の医療機関等コード（10桁）", "type": "str", "default": "", "max_length": 10,
-        "description": "都道府県番号2桁・点数表番号1桁・薬局コード7桁。コードの調剤した薬局と合うものだけを処方にできます",
+        "description": "都道府県番号2桁・点数表番号1桁・薬局コード7桁。お薬手帳のコードは、調剤した薬局がこの番号と合うものだけを使えます",
         "admin_only": True, "implemented": True,
     },
     "pharmacy.delivery.default_confirmation_required": {

@@ -635,7 +635,7 @@ async function checkNotebookRegistrationReachesTheTimeline() {
     const section = h.run("rxHistory")(1, () => true, () => {heard += 1;});
     document.body.append(section);
     await settle();
-    button(section, "お薬手帳QR").onclick();
+    button(section, "お薬手帳・処方箋のQR").onclick();
     onDraft(document.createElement("div"), [], () => {}, () => true);
     await afterSave({patient_id: 1, prescription_id: 50});
     await settle();

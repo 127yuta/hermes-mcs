@@ -4562,9 +4562,13 @@
   {
    "name": "pharmacy_read_review.js",
    "provides": [
+    "RX_READ_DRUG",
+    "RX_READ_HEADER",
+    "RX_READ_TEXT",
     "rxReadMappings",
+    "rxReadNotes",
     "rxReadQueue",
-    "rxReadReview"
+    "rxReadText"
    ],
    "needs": {
     "ui_kit.js": [
@@ -4575,14 +4579,14 @@
     "app.js": [
      "api"
     ],
-    "record_forms.js": [
-     "revealEditorField"
-    ],
     "homecare.js": [
      "recordActions"
     ],
-    "pharmacy_directions.js": [
-     "RX_EP_DUMMY"
+    "pharmacy_lines.js": [
+     "rxInput"
+    ],
+    "pharmacy_drugs.js": [
+     "rxDrugKey"
     ],
     "pharmacy_editor.js": [
      "rxForm"
@@ -4707,7 +4711,7 @@
      "rxDefaultBar"
     ],
     "pharmacy_read_review.js": [
-     "rxReadReview"
+     "rxReadNotes"
     ],
     "pharmacy_history.js": [
      "rxAdministration",

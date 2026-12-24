@@ -17,6 +17,7 @@ import homecare_store
 import pharmacy_read_draft as read_draft
 import pharmacy_read_session as read_session
 import pharmacy_rx_products as products
+import pharmacy_usage_master as master
 from homecare_document_contract import ContractError
 from homecare_records import InvalidFields
 from techo_testkit import PATIENT, encode, example, oral_rp, split
@@ -58,29 +59,29 @@ def world(tmp_path, monkeypatch):
 
 def _held(usages):
     return read_session.Read(staff_id=1, patient_id=1, patient_version=1, allowed=None, scan_id="s", read_key="0" * 64,
-                             dispensed_on=None, edition="e", institution_code="", checks=frozenset(),
-                             line_rps=tuple(range(1, len(usages) + 1)), usages=tuple(usages),
-                             sources=(None,) * len(usages), mapping_versions={}, expires=0.0)
+                             dispensed_on=None, edition="e", institution_code="",
+                             line_rps=tuple(range(1, len(usages) + 1)), usages=tuple(usages), mapping_versions={},
+                             expires=0.0)
 
 
-def _lines(*codes):
-    return [{"direction": code if not isinstance(code, str) else {"code": code}} for code in codes]
-
-
-def test_the_same_usage_text_is_remembered_once_and_different_choices_are_refused():
+@pytest.mark.parametrize("directions, remembered", [
+    ([{"code": "1012040400000000"}] * 2, [("【合成の用法】", "1012040400000000", None)]),
+    # 同じ文字に違う用法を選んだ時・片方が空欄の時・原文指定は、覚えずに登録へ進む
+    ([{"code": "1012040400000000"}, {"code": "1013044400000000"}], []),
+    ([{"code": "1012040400000000"}, {"code": ""}], []),
+    ([{"code": master.DUMMY_CODE}] * 2, []),
+    # 形の違う用法は、この後の登録の検査が欄の名前つきで断る
+    (["1012040400000000", None], []), ([{"code": ["1012040400000000"]}] * 2, []),
+])
+def test_only_one_official_choice_for_a_text_is_remembered(directions, remembered):
     held = _held(["【合成の用法】", "【合成の用法】"])
-    remembered = read_session._remembered(held, _lines("1012040400000000", "1012040400000000"), [1, 2], [1, 2])
-    assert remembered == [("【合成の用法】", "1012040400000000", None)]
-    with pytest.raises(ContractError, match="read_remember_conflict"):
-        read_session._remembered(held, _lines("1012040400000000", "1013040400000000"), [1, 2], [1, 2])
+    assert read_session._remembered(held, [{"direction": item} for item in directions], [1, 2]) == remembered
 
 
-@pytest.mark.parametrize("direction", ["1012040400000000", ["1012040400000000"]])
-def test_a_usage_of_the_wrong_shape_is_refused_as_a_field(direction):
-    lines = [{"direction": direction}] if isinstance(direction, str) else [{"direction": {"code": direction}}]
-    with pytest.raises(InvalidFields) as caught:
-        read_session._remembered(_held(["【合成の用法】"]), lines, [1], [1])
-    assert caught.value.fields == ["lines.1.direction"]
+def test_a_text_that_is_already_an_official_name_is_not_a_key_to_remember():
+    assert read_session._memorable("【合成の用法】") == "【合成の用法】"
+    for text in (master.get("1012040400000000")["name"], "", None, "区切り,入り"):
+        assert read_session._memorable(text) == ""
 
 
 def test_a_candidate_is_offered_only_when_one_product_matches_exactly(monkeypatch):
@@ -149,8 +150,7 @@ def test_parts_are_held_until_complete_and_then_dropped(world):
     assert scan_state.parts == [] and scan_state.reads == [draft["read_id"]]
     held = world["store"].read(draft["read_id"], staff_id=world["clerk"], patient_id=world["patient"], allowed=None)
     assert held.dispensed_on == "2024-12-01" and held.institution_code == OWN and len(held.line_rps) == 3
-    assert ("usage", "rp", 1) in held.checks and ("issued_on", "", 0) in held.checks
-    assert ("same_paper", "", 0) in held.checks
+    assert held.usages == ("【分２ 朝夕食後服用】", "【分３ 毎食後服用】")
     assert {"kind": "same_paper", "count": 2} in draft["checks"]
     together, = scan(world, [first, second])["drafts"]
     assert not any(c["kind"] == "same_paper" for c in together["checks"])

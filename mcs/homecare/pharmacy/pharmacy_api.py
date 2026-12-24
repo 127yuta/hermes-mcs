@@ -1268,8 +1268,7 @@ def _register_prescription(db, body, ctx, sample):
                                          expected_patient_version=body.get("expected_patient_version"), read=read)
         for text, code, version in read["remember"] if read else ():
             # 人が選んだ用法だけを、登録と同じ取引で覚える。
-            read_mappings.remember_tx(db, text, code, actor=ctx.actor, expected_version=version,
-                                      edition=read["edition"])
+            read_mappings.remember_tx(db, text, code, actor=ctx.actor, expected_version=version)
         if confirm:
             record = prescriptions.confirm_periods_tx(db, record["prescription_id"], expected_version=record["version"],
                                                       actor=ctx.actor, registry=ctx.registry)
@@ -1306,7 +1305,8 @@ def _write_prescription_preview(db, body, op, ctx):
                                 expected_previous_key=body.get("expected_previous_key"), read=read)
     selection = draft["selection"]
     previous = selection["previous"]
-    shown = {} if read is None else {"duplicate": draft["duplicate"]}
+    shown = {} if read is None else {"duplicate": draft["duplicate"],
+                                     "remember": read_mappings.upcoming(db, read["remember"])}
     return {**shown, "lines": draft["lines"], "prep_groups": draft["prep_groups"], "mixes": draft["mixes"],
             "header": {field: draft[field] for field in prescriptions.HEADER_FIELDS}, "digest": draft["digest"],
             "rp_numbers": draft["rp_numbers"], "unverified_products": draft["unverified_products"],

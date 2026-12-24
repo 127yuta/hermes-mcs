@@ -1,10 +1,10 @@
 """撮ったお薬手帳と院外処方箋のコードを、処方の入力の初期値に出して登録で確かめ直すまで、プロセスの中だけに持つ
-（#1429・#1424）。手帳か処方箋かは中身の形式で見分け、どちらも同じ初期値と確かめる所の形にする。
+（#1429・#1424）。手帳か処方箋かは中身の形式で見分け、どちらも同じ初期値と読み取りの注意の形にする。
 
 写真と読んだ文字は DB・ファイル・ログ・監査・再送の台帳に置かない。分割したデータの片は全部そろうまでの短い時間だけ
 ここに持ち、そろって初期値を作った時点で捨てる。その後に残すのは、登録の時に確かめ直すための最小の条件（だれが・
-どの患者の版で・どの設定と用法マスタの版で・人が確かめるべき項目・明細の数・読んだ用法の文字・対応表の版・
-重複を止める鍵）だけで、これも有効期限・取消・ログアウト・登録で捨てる。
+どの患者の版で・どの設定と用法マスタの版で・明細の数・覚える用法の文字・対応表の版・重複を止める鍵）だけで、
+これも有効期限・取消・ログアウト・登録で捨てる。
 
 番号（``scan_id``・``read_id``）は推測できない乱数で、職員と患者と起動の範囲に結び付く。ほかの職員・患者・範囲からは
 「無い」と同じに答える。拒否の符号は ``ContractError`` で返し、入力の一部を含めない。
@@ -38,7 +38,7 @@ import pharmacy_usage_master as master
 
 # 撮っている間（片がそろうまで）は、最後に撮ってからこの時間で消える。
 SCAN_SECONDS = 10 * 60
-# 初期値を出してから登録するまで。人が全部を確かめる時間を見込む。
+# 初期値を出してから登録するまで。人が原本と見比べて直す時間を見込む。
 READ_SECONDS = 30 * 60
 # 期限の切れた撮影・初期値を、操作がなくても捨てる間隔。
 PURGE_SECONDS = 60
@@ -48,12 +48,11 @@ MAX_READS = 64
 # 1 回の撮影で持つ片の数の上限（データの分割数の上限と同じ）。
 MAX_PARTS = techo.MAX_PARTS
 ERRORS = frozenset({"scan_unavailable", "scan_image_invalid", "scan_expired", "scan_limit",
-                    "read_unconfirmed", "read_rows", "read_registered", "read_remember_conflict"})
+                    "read_rows", "read_registered"})
 SETTING_ENABLED = "pharmacy.read.enabled"
 SETTING_CODE = "pharmacy.read.institution_code"
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{22,64}")
-_READ_KEYS = frozenset({"id", "checks", "row_ids", "excluded", "remember"})
-_MAX_CHECKS = 1000
+_READ_KEYS = frozenset({"id", "row_ids", "excluded"})
 
 
 @dataclass(frozen=True)
@@ -68,11 +67,9 @@ class Read:
     dispensed_on: str | None  # 処方箋のコードには調剤した日が無い
     edition: str
     institution_code: str
-    checks: frozenset        # 人が確かめる項目の（kind, 範囲, 番号）（_check_key）
     line_rps: tuple          # 下書きの明細ごとの RP 番号（1 から）
-    usages: tuple            # RP ごとの読んだ用法の文字（対応表に覚える時の鍵）
-    sources: tuple           # RP ごとに初期値の用法をどこから当てたか（name・mapping・None）
-    mapping_versions: dict   # 読んだ用法の文字 → 確かめた時の対応表の行の版
+    usages: tuple            # RP ごとの、対応表に覚える鍵にする用法の文字（覚えない文字は空。_memorable）
+    mapping_versions: dict   # その文字 → 撮った時の対応表の行の版
     expires: float
 
 
@@ -289,26 +286,18 @@ def _symbols(value):
     return value
 
 
-def _check_key(check):
-    """確かめる所 1 つの鍵:（種類, 範囲, 番号）。処方箋の指示は処方全体・RP・明細のどれにも付くので、範囲で分ける。"""
-    for scope in ("line", "rp"):
-        if scope in check:
-            return check["kind"], scope, check[scope]
-    return check["kind"], "", 0
+def _memorable(text):
+    """対応表に覚える鍵にする用法の文字。正式名と同じ文字は読めばそのまま当たるので、覚えられない文字と同じ空にする。"""
+    return text if read_mappings.valid_source(text) and master.official_name(text) is None else ""
 
 
 def _read_of(scan_id, scan, parsed, index, draft, patient, code, versions, now):
     """初期値 1 件を確かめ直す条件。読んだ用法の文字は対応表に覚える時の鍵としてだけ持つ。"""
-    rx = parsed["prescriptions"][index]
-    usages = tuple((block["usage"] or {}).get("name") or "" for block in rx["rps"])
-    sources = tuple(next((check["source"] for check in draft["checks"]
-                          if check["kind"] == "usage" and check.get("rp") == number), None)
-                    for number in range(1, len(usages) + 1))
+    usages = tuple(_memorable((block["usage"] or {}).get("name")) for block in parsed["prescriptions"][index]["rps"])
     return Read(staff_id=scan.staff_id, patient_id=scan.patient_id, patient_version=patient["version"],
                 allowed=scan.allowed, scan_id=scan_id, read_key=read_key(parsed["digest"], index),
                 dispensed_on=draft["dispensed_on"], edition=master.EDITION, institution_code=code,
-                checks=frozenset(_check_key(check) for check in draft["checks"]),
-                line_rps=tuple(line["rp_no"] for line in draft["record"]["lines"]), usages=usages, sources=sources,
+                line_rps=tuple(line["rp_no"] for line in draft["record"]["lines"]), usages=usages,
                 mapping_versions={text: versions.get(text) for text in usages if text},
                 expires=now + READ_SECONDS)
 
@@ -494,7 +483,6 @@ def scan(db, registry, body, *, actor, staff_id, allowed, store=None):
             # 起動の範囲も同じ一続きの中で確かめ直す（処理の間に患者の結び付けが外れたら何も返さない）。
             patient = gate(db, registry, actor=actor, patient_id=patient_id)
             homecare_links.require_patient_scope(db, patient_id, scope)
-            can_remember = scope is None and pharmacy_staff.can_edit_master(db, actor)
             code = homecare_settings.value(db, registry, SETTING_CODE)
             mappings = read_mappings.applicable(db, texts)
             versions = read_mappings.versions(db, texts)
@@ -525,16 +513,15 @@ def scan(db, registry, body, *, actor, staff_id, allowed, store=None):
                         drafts.append({"read_id": None, "record": None, "dispensed_on": None, "checks": [],
                                        "blocked": draft["blocked"] or "already_registered",
                                        "duplicate": done["shown"] if done and done["patient_id"] == patient_id
-                                       else None, "voided_before": False, "can_remember": False})
+                                       else None, "voided_before": False})
                         continue
                     # パリティが合っても、別の紙の片が混じっていないとは限らない。
                     if item["photo_count"] > 1:
                         draft["checks"].append({"kind": "same_paper", "count": item["photo_count"]})
                     reads.append(_read_of(scan_id, held, item, index, draft, patient, code, versions, now))
-                    # 用法の対応は事業所全体の表なので、患者を絞った起動では覚えさせない（一覧・解除と同じ）。
                     drafts.append({"read_id": None, "record": draft["record"], "dispensed_on": draft["dispensed_on"],
                                    "checks": draft["checks"], "blocked": None, "duplicate": duplicates[key],
-                                   "voided_before": key in voided, "can_remember": can_remember})
+                                   "voided_before": key in voided})
         # そろったデータは初期値にしたので、片はここで捨てる（止めたときも撮り直しから）。
         held.clear()
         ids = store.finish(scan_id, held, reads)
@@ -568,21 +555,7 @@ def _int_list(value, limit):
     return isinstance(value, list) and len(value) <= limit and all(type(item) is int for item in value)
 
 
-def _confirmed(checks):
-    if not isinstance(checks, list) or len(checks) > _MAX_CHECKS:
-        raise InvalidFields(["read"])
-    keys = set()
-    for check in checks:
-        if not isinstance(check, dict) or not isinstance(check.get("kind"), str) or len(check["kind"]) > 40:
-            raise InvalidFields(["read"])
-        if ("line" in check and "rp" in check) or any(
-                type(check[scope]) is not int for scope in ("line", "rp") if scope in check):
-            raise InvalidFields(["read"])
-        keys.add(_check_key(check))
-    return keys
-
-
-def _rows(held, lines, row_ids, excluded):
+def _require_rows(held, lines, row_ids, excluded):
     """明細と下書きの対応: 下書きの明細はどれも 1 度ずつ、いまの明細に使うか、意図して外す。"""
     count = len(held.line_rps)
     if (not isinstance(lines, list) or not isinstance(row_ids, list) or len(row_ids) != len(lines)
@@ -591,81 +564,56 @@ def _rows(held, lines, row_ids, excluded):
     used = [item for item in row_ids if item is not None]
     if Counter(used + excluded) != Counter(range(1, count + 1)):
         raise ContractError("read_rows")
-    return used
 
 
-def _remembered(held, lines, row_ids, remember):
-    """覚える用法:（読んだ用法の文字, 選んだ正式なコード, 確かめた時の対応の版）。読んだ文字ごとに 1 件。
+def _remembered(held, lines, row_ids):
+    """この登録で覚える用法:（読んだ用法の文字, 選んだ正式なコード, 撮った時の対応の版）。読んだ文字ごとに 1 件。
 
-    原文指定・用法の文字が無い RP・明細を全部外した RP は覚えない。同じ RP の明細で選んだ用法が違えば止める。
-    同じ文字の RP を複数覚えるとき、選んだ用法が同じなら 1 件にまとめ、違えば ``read_remember_conflict``。"""
-    if not _int_list(remember, len(held.usages)) or len(set(remember)) != len(remember):
-        raise InvalidFields(["read"])
+    同じ文字に違う用法を選んだときと、原文指定を選んだときは覚えない。用法の形はこの後の登録の検査が確かめる。"""
     chosen = {}
-    for rp_no in sorted(remember):
-        if not 1 <= rp_no <= len(held.usages):
-            raise InvalidFields(["read"])
-        text = held.usages[rp_no - 1]
-        codes = set()
-        for index, (line, source) in enumerate(zip(lines, row_ids), 1):
-            if source is None or held.line_rps[source - 1] != rp_no:
-                continue
+    for line, source in zip(lines, row_ids):
+        text = "" if source is None else held.usages[held.line_rps[source - 1] - 1]
+        if text:
             direction = line.get("direction") if isinstance(line, dict) else None
-            code = direction.get("code", "") if isinstance(direction, dict) else None
-            if not isinstance(code, str):
-                raise InvalidFields([f"lines.{index}.direction"])
-            codes.add(code)
-        if len(codes) > 1:
-            raise InvalidFields(["read"])
-        code = next(iter(codes), "")
-        if not codes or not code or code == master.DUMMY_CODE or not read_mappings.valid_source(text):
-            continue
-        if chosen.setdefault(text, code) != code:
-            raise ContractError("read_remember_conflict")
-    return [(text, code, held.mapping_versions.get(text)) for text, code in chosen.items()]
+            code = direction.get("code") if isinstance(direction, dict) else None
+            chosen.setdefault(text, set()).add(code if isinstance(code, str) else "")
+    return [(text, *codes, held.mapping_versions.get(text)) for text, codes in chosen.items()
+            if len(codes) == 1 and codes.isdisjoint({"", master.DUMMY_CODE})]
 
 
 def verify(db, registry, read, values, *, staff_id, allowed, store=None):
     """登録・確認の ``read`` を、撮った時の条件と照らす。何も消さない（直して送り直せる）。
 
-    戻り値は {``id``, ``terms``（確認の digest に入れる値）, ``dispensed_on``, ``read_key``, ``remember``,
-    ``edition``}。撮った職員・患者・起動の範囲でなければ、または期限が切れていれば ``scan_expired``。
-    人が確かめていない項目があれば ``read_unconfirmed``、下書きの明細の使い方が合わなければ ``read_rows``。
-    撮った後に患者の台帳・設定・用法マスタの版が変われば ``version_conflict``。"""
+    戻り値は {``id``, ``terms``（確認の digest に入れる値）, ``dispensed_on``, ``read_key``, ``remember``}。
+    撮った職員・患者・起動の範囲でなければ、または期限が切れていれば ``scan_expired``。下書きの明細の使い方が
+    合わなければ ``read_rows``。撮った後に患者の台帳・設定・用法マスタの版が変われば ``version_conflict``。
+
+    空欄のまま残した薬・用法・力価などは、手入力の処方と同じ登録の検査が断る。用法の対応は事業所全体の表なので、
+    患者を絞った起動と、共有の一覧を直せない職員の登録では覚えない（登録はできる）。"""
     store = STORE if store is None else store
     if not isinstance(read, dict) or set(read) - _READ_KEYS or not isinstance(values, dict):
         raise InvalidFields(["read"])
     scope = None if allowed is None else frozenset(allowed)
-    if scope is not None and read.get("remember"):
-        raise ValueError("project_not_allowed")  # 事業所全体の用法の対応は、患者を絞った起動では書かない
     held = store.read(token(read.get("id")), staff_id=staff_id, patient_id=values.get("patient_id"), allowed=scope)
     patient = gate(db, registry, actor=staff_id, patient_id=held.patient_id)
-    if read.get("remember"):
-        pharmacy_staff.require_master_editor(db, staff_id)
     if (patient["version"] != held.patient_version or master.EDITION != held.edition
             or homecare_settings.value(db, registry, SETTING_CODE) != held.institution_code):
         raise Conflict("version_conflict")
     lines, row_ids = values.get("lines"), read.get("row_ids")
     excluded = read.get("excluded", [])
-    used = _rows(held, lines, row_ids, excluded)
-    # 外した行と、全行を外した剤の確認は求めない。処方全体の指示は常に残す。
-    active = {"line": set(used), "rp": {held.line_rps[n - 1] for n in used}, "": {0}}
-    required = {key for key in held.checks if key[2] in active[key[1]]}
-    if required - _confirmed(read.get("checks", [])):
-        raise ContractError("read_unconfirmed")
+    _require_rows(held, lines, row_ids, excluded)
     for index, (line, source) in enumerate(zip(lines, row_ids), 1):
         # 下書きから来た薬は、選んだ時の証跡（selection_digest）で登録の時の品目と照らす。
         if (source is not None and isinstance(line, dict) and line.get("code_system") == "mhlw_medicine"
                 and "selection_digest" not in line):
             raise InvalidFields([f"lines.{index}.selection_digest"])
-    remember = _remembered(held, lines, row_ids, read.get("remember", []))
-    terms = {"checks": sorted(list(key) for key in required), "row_ids": row_ids,
-             "excluded": sorted(excluded), "remember": [[text, code] for text, code, _ in remember],
-             "dispensed_on": held.dispensed_on,
+    remember = (_remembered(held, lines, row_ids)
+                if scope is None and pharmacy_staff.can_edit_master(db, staff_id) else [])
+    terms = {"row_ids": row_ids, "excluded": sorted(excluded), "dispensed_on": held.dispensed_on,
              # 同じ確認の内容でも、別の初期値（別のコード・処方）の確認として使い回させない。
              "read_key": held.read_key}
     return {"id": read["id"], "terms": terms, "dispensed_on": held.dispensed_on, "read_key": held.read_key,
-            "remember": remember, "edition": held.edition}
+            "remember": remember}
 
 
 def consume(read_id, *, store=None):

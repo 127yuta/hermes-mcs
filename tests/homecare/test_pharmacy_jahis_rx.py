@@ -44,13 +44,12 @@ def test_same_record_numbers_are_format_specific():
     assert result["patient"] == "match" and result["blocked"] is None
     item, = result["drafts"]
     assert item["dispensed_on"] is None and item["blocked"] is None
-    assert item["checks"][0] == {"kind": "issued_on", "issued_on": "2026-12-17"}
     record = item["record"]
     assert record["issued_on"] == "2026-12-17" and record["institution"] == "合成診療所"
     assert record["department"] == "合成科" and record["prescriber"] == "合成 医師"
     line, = record["lines"]
     assert line["days"] == 8 and line["usage"] == "１日２回朝夕食後　服用"
-    assert line["drug_name"] == "合成薬A錠" and line["dosage"]["amount"] == "2"
+    assert line["drug_name"] == "合成薬A錠" and line["dosage"]["amount"] == "2" and line["dosage"]["potency"] == "1"
 
 
 def test_unused_fields_do_not_even_change_the_digest():
@@ -179,7 +178,7 @@ def test_instructions_are_scoped_checks_and_unknown_drugs_stay_empty():
     first, second = item["record"]["lines"]
     assert first["days"] == 8 and second["times"] == 4
     assert second["usage"] == second["drug_name"] == second["drug_code"] == ""
-    assert second["dosage"]["potency"] == "" and not first["comment"]
+    assert second["dosage"]["potency"] == "2" and not first["comment"]  # 201 の力価フラグ（表3-39）
     # 一包化・粉砕の印は調剤グループの初期値にもなる。備考（処方全体）は内服の RP だけに当て、屯服の 2 行目には当てない。
     blank = {"label": "", "timings": [], "note": ""}
     assert item["record"]["prep_groups"] == [{"group_no": 1, "kind": "one_pack", **blank, "positions": [1]},
@@ -187,7 +186,6 @@ def test_instructions_are_scoped_checks_and_unknown_drugs_stay_empty():
     instructions = {(c.get("rp"), c.get("line")): c["read"] for c in item["checks"] if c["kind"] == "instruction"}
     assert "一包化" in instructions[None, None] and "粉砕" in instructions[1, None]
     assert "今回3" in instructions[1, None] and "一包化" in instructions[None, 1]
-    assert {"kind": "potency", "line": 2} in item["checks"]
     assert any(c["kind"] == "drug" and c["line"] == 2 for c in item["checks"])
 
 

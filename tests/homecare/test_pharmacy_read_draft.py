@@ -76,11 +76,10 @@ def test_a_patient_who_does_not_match_stops_before_any_draft():
                       "digest": parsed(example())["digest"]}
 
 
-def test_without_patient_information_the_draft_is_made_and_the_patient_must_be_checked():
+def test_without_patient_information_the_draft_is_made_and_says_the_patient_was_not_matched():
     result = build(simple(oral_rp(1), patient=None))
     assert result["patient"] == "unknown" and result["blocked"] is None and result["drafts"][0]["record"]
-    assert result["drafts"][0]["checks"][:2] == [{"kind": "issued_on", "dispensed_on": "2024-12-01"},
-                                                  {"kind": "patient"}]
+    assert result["drafts"][0]["checks"][0] == {"kind": "patient"}
     assert "patient" not in kinds(one(simple(oral_rp(1))))
 
 
@@ -267,10 +266,9 @@ def test_a_quantity_in_another_unit_is_flagged():
     assert (item["record"]["lines"][0]["days"], item["record"]["lines"][0]["times"]) == (None, None)
 
 
-def test_the_issue_date_is_the_dispensing_date_until_a_person_confirms_it():
+def test_the_issue_date_starts_as_the_dispensing_date():
     item = one(example())
     assert item["record"]["issued_on"] == item["dispensed_on"] == "2024-12-01"
-    assert item["checks"][0] == {"kind": "issued_on", "dispensed_on": "2024-12-01"}
     assert "dispensed_on" not in item["record"]
 
 
@@ -296,16 +294,15 @@ def test_too_many_lines_for_one_prescription_are_refused():
     assert result["drafts"] == [{"record": None, "checks": [], "blocked": "too_many_lines"}]
 
 
-def test_a_fully_resolved_line_passes_the_save_validation_once_potency_is_chosen():
+def test_a_fully_resolved_line_passes_the_save_validation_as_read():
     [line] = one(simple(oral_rp(1, usage=OFFICIAL)))["record"]["lines"]
-    line["dosage"]["potency"] = "1"
     errors = []
     prescriptions._clean_line(line, errors, "lines.1")
     assert errors == []
 
 
-def test_an_unchosen_potency_is_left_for_the_editor_to_require():
-    [line] = one(simple(oral_rp(1, usage=OFFICIAL)))["record"]["lines"]
+def test_an_undecided_potency_is_left_for_the_editor_to_require():
+    [line] = one(simple(oral_rp(1, usage=OFFICIAL, unit="g")))["record"]["lines"]
     errors = []
     prescriptions._clean_line(line, errors, "lines.1")
     assert errors == ["lines.1.dosage.potency"]
@@ -333,9 +330,12 @@ def test_width_space_and_case_differences_in_the_strength_are_allowed(name):
     assert line["drug_code"] == "690000001"
 
 
-def test_the_potency_of_every_line_is_left_for_a_person():
-    item = one(example())
-    assert [check["line"] for check in item["checks"] if check["kind"] == "potency"] == [1, 2, 3]
+@pytest.mark.parametrize("unit, potency", [("錠", "1"), ("カプセル", "1"), ("包", "1"), ("g", ""), ("ｇ", ""),
+                                           ("mL", ""), ("単位", "")])
+def test_only_a_counted_unit_settles_the_potency(unit, potency):
+    """手帳のコードは力価の区分を持たない。数で数える薬だけ非力価とし、重さや容量の薬は人が選ぶ。"""
+    [line] = one(simple(oral_rp(1, unit=unit)))["record"]["lines"]
+    assert line["dosage"]["potency"] == potency
 
 
 def test_unknown_records_are_counted_on_every_draft_without_their_text():

@@ -34,7 +34,7 @@
               "dosage": {
                 "amount": "2",
                 "unit": "錠",
-                "potency": "",
+                "potency": "1",
                 "standard_unit": "",
                 "conversion": "",
                 "portions": [],
@@ -86,7 +86,7 @@
               "dosage": {
                 "amount": "3",
                 "unit": "錠",
-                "potency": "",
+                "potency": "1",
                 "standard_unit": "",
                 "conversion": "",
                 "portions": [],
@@ -104,18 +104,10 @@
         "dispensed_on": "2024-12-01",
         "checks": [
           {
-            "kind": "issued_on",
-            "dispensed_on": "2024-12-01"
-          },
-          {
             "kind": "usage",
             "rp": 1,
             "read": "【分２ 朝夕食後服用】",
             "source": null
-          },
-          {
-            "kind": "potency",
-            "line": 1
           },
           {
             "kind": "usage",
@@ -131,25 +123,16 @@
             "code": "690000002"
           },
           {
-            "kind": "potency",
-            "line": 2
-          },
-          {
             "kind": "drug",
             "line": 3,
             "read": "合成薬C錠",
             "code_type": "none",
             "code": ""
-          },
-          {
-            "kind": "potency",
-            "line": 3
           }
         ],
         "blocked": null,
         "duplicate": null,
-        "voided_before": false,
-        "can_remember": true
+        "voided_before": false
       }
     ]
   },
@@ -196,8 +179,7 @@
           "prescription_id": 1,
           "issued_on": "2024-12-01"
         },
-        "voided_before": false,
-        "can_remember": false
+        "voided_before": false
       }
     ]
   }

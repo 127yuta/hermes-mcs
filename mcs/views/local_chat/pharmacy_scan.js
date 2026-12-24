@@ -3,8 +3,8 @@
 // Keep the opaque session until the last prescription is registered or the operator leaves.
 function openScan(patientId, onDraft, current, onClose) {
   const actor = hc.actor, csrf = hc.csrf;
-  const root = el("section", null, "rx-scan", {"aria-label": "お薬手帳QR"});
-  const status = el("p", "お薬手帳のコードを1枚ずつ撮るか、写真を選んでください。", "state-note", {role: "status"});
+  const root = el("section", null, "rx-scan", {"aria-label": "お薬手帳・処方箋のQR"});
+  const status = el("p", "お薬手帳か処方箋のコードを1枚ずつ撮るか、写真を選んでください。", "state-note", {role: "status"});
   const video = el("video", null, "", {muted: true, playsInline: true, autoplay: true, hidden: true});
   const button = (label, onclick) => el("button", label, "button", {type: "button", onclick});
   const file = el("input", null, "", {type: "file", accept: "image/*", hidden: true});
@@ -52,7 +52,7 @@ function openScan(patientId, onDraft, current, onClose) {
   const blocked = {
     already_registered: "このコードの処方は登録済みです。重ねて登録できません。",
     patient_mismatch: "患者が一致しません。患者を確かめてください。",
-    institution_code_unset: "薬局の設定で医療機関等コードを登録してください。",
+    institution_code_unset: "事業所の設定で薬局の医療機関等コードを登録してください。",
     not_dispensed_here: "この薬局が調剤した記録ではありません。",
     not_own_pharmacy: "別の薬局が調剤した記録です。",
     too_many_lines: "処方の行数が上限を超えています。",
@@ -111,7 +111,7 @@ function openScan(patientId, onDraft, current, onClose) {
         const fields = [["name", "氏名"], ["birth_date", "生年月日"]]
           .filter(([key]) => data.mismatch?.includes(key)).map(([, label]) => label);
         status.textContent = data.blocked === "patient_mismatch" && fields.length
-          ? "患者の" + fields.join("・") + "が一致しません。患者とお薬手帳を確かめてください。"
+          ? "患者の" + fields.join("・") + "が一致しません。別の患者のコードでないか確かめてください。"
           : blocked[data.blocked] || "この記録は使えません。";
         return;
       }
@@ -192,7 +192,7 @@ function openScan(patientId, onDraft, current, onClose) {
 
 function rxScanEntry(section, patientId, current, onDraft) {
   if (!hc.resident || hc.readOnly) return;
-  const open = el("button", "お薬手帳QR", "button rx-open-scan", {type: "button", hidden: true});
+  const open = el("button", "お薬手帳・処方箋のQR", "button rx-open-scan", {type: "button", hidden: true});
   const host = el("div", null, "rx-scan-entry");
   section.querySelector(".card-actions").append(open);
   section.insertBefore(host, section.firstChild.nextElementSibling);
