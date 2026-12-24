@@ -78,7 +78,7 @@ function dtMarked(fields = {}) {
     prep_changes: [{kind: "prescription", date: "2026-09-01", prescription_id: 12, text: "一包化 朝", reason: "合成の理由"}],
     causes: [{cause_id: 31, version: 1, kind: "inquiry", prescription_id: 12, visit_id: null, inquiry_id: 22,
       created_at: 1797000000, created_by_name: "合成 薬剤師", visit_date: null, visit_status: null, visit_kind: null,
-      visit_purposes: []}],
+      visit_purposes: [], visit_purpose_note: null}],
     ...fields});
 }
 // The clock is fixed for every harness: the windows and the short dates never depend on the day the check runs.
@@ -707,7 +707,7 @@ async function checkDrugTimelineMarksCarryPurposeStateAndReason() {
       assert.deepEqual(names, [
         ["訪", `実施した訪問 ${day("2026-09-10")}・処方変更後の確認`, "img"],
         ["訪", `実施した訪問 ${day("2026-08-25")}・目的の記録なし`, "img"],
-        ["予", `予定の訪問 ${day("2026-11-01")}・目的の記録なし`, "img"],
+        ["予", `予定の訪問 ${day("2026-11-01")}・合成のメモ`, "img"],
         ["照", `${day("2026-08-28")} 疑義照会・結果は未確定・合成薬A錠`, "img"],
         ["提", `${day("2026-09-03")} 処方提案・結果確定（反映）・合成薬A錠`, "img"],
         ["調", `${day("2026-09-01")} 調剤方法の変更・一包化 朝・理由 合成の理由`, "img"]]);
@@ -733,7 +733,7 @@ async function checkDrugTimelineMarksCarryPurposeStateAndReason() {
       await button(h.box, "印刷").onclick();
       await settle();
       const sheet = previews[0][0];
-      assert.match(content(sheet), /訪問・照会・調剤方法の変更[\s\S]*処方変更後の確認[\s\S]*疑義照会・結果は未確定/);
+      assert.match(content(sheet), /訪問・照会・調剤方法の変更[\s\S]*疑義照会・結果は未確定[\s\S]*処方変更後の確認/);
       assert.match(content(sheet), /照・提/);
     } finally {
       sandbox.hcPost = originalPost;

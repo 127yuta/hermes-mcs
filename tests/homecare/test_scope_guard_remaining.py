@@ -96,9 +96,14 @@ def rows(world):
         plan_out = care_plans.create_tx(db, {"patient_id": outside}, actor=actor)
     import pharmacy_change_causes as change_causes
     with transaction(db):
+        # The versions as stored now: the rows above may have raised them.
+        rx_version, visit_version = (db.execute(f"SELECT version FROM {table} WHERE {key}=?", (ident,)).fetchone()[0]
+                                     for table, key, ident in (("pharmacy_prescriptions", "prescription_id",
+                                                                rx["prescription_id"]),
+                                                               ("visits", "visit_id", visit["visit_id"])))
         cause = change_causes.create_tx(db, {"prescription_id": rx["prescription_id"],
-                                             "expected_prescription_version": rx["version"],
-                                             "visit_id": visit["visit_id"], "expected_target_version": visit["version"]},
+                                             "expected_prescription_version": rx_version,
+                                             "visit_id": visit["visit_id"], "expected_target_version": visit_version},
                                         actor=actor, registry=REGISTRY)
     return {"rx": rx, "rx_in": rx_in, "visit": visit, "episode": episode, "item": item, "coverage": coverage,
             "case": case, "contact": contact, "incident": incident, "adjustment": adjustment, "record": record,

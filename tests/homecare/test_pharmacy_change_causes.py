@@ -171,7 +171,8 @@ def test_the_write_routes_need_a_signed_in_pharmacist(world):
                                   actor_context={"staff_id": pharmacist, **context})["record"]
 
     with pytest.raises(ValueError, match="^auth_required$"):
-        write("create", body, {"resident": False, "auth_method": "none"})
+        homecare_api.write(db, "pharmacy/change-cause.create", body, registry=REGISTRY, allowed=None,
+                           actor_context={"staff_id": None, "resident": False, "auth_method": "none"})
     made = write("create", body, SIGNED)
     gone = write("remove", {"actor": pharmacist, "id": made["cause_id"], "expected_version": made["version"]}, SIGNED)
     assert gone["cancelled_by"] == pharmacist

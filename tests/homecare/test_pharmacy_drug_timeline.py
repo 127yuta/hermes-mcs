@@ -335,7 +335,7 @@ def test_the_reply_keeps_the_shape_the_screen_material_is_checked_against(world)
     result = _read(db, pid, "2026-09-01", "2026-12-31")
     assert set(result) == set(SHAPE["top"])
     assert [set(entry) for entry in result["inquiries"]] == [set(SHAPE["inquiry"])]
-    assert [set(entry) for entry in result["causes"]] == [set(SHAPE["cause"])]
+    assert [set(entry) for entry in result["causes"]] == [set(SHAPE["cause"])] * 2
     for entry in result["prep_changes"]:
         assert set(SHAPE["prep_change"]) <= set(entry) <= {*SHAPE["prep_change"], *SHAPE["prep_change_optional"]}
     assert result["prep_changes"]

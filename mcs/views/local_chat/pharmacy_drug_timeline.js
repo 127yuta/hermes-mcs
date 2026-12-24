@@ -24,8 +24,9 @@ Object.assign(HC_ERRORS, {
 // result is confirmed, dispensing changes with their reason. Each is named in words, never by colour alone.
 const DT_RESOLVED = new Set(["reflected", "partial", "rejected"]);
 const dtPurposeLabel = code => hc.meta?.purpose_labels?.[code] || hc.meta?.visit_purposes?.[code] || code;
-// The main (first) purpose by its short name, the label before its explanation in brackets.
-const dtPurposeShort = purposes => purposes?.length ? dtPurposeLabel(purposes[0]).split("（")[0] : "目的の記録なし";
+// The main (first) purpose by its short name, the label before its explanation in brackets; a visit with only a
+// note is named by its note.
+const dtPurposeShort = (purposes, note) => purposes?.length ? dtPurposeLabel(purposes[0]).split("（")[0] : note || "目的の記録なし";
 const dtPurposeFull = visit => [...(visit.purposes || []).map(dtPurposeLabel), visit.purpose_note].filter(Boolean).join("、")
   || "目的の記録なし";
 const dtVisitKind = status => status === "cancelled" ? "取り消した訪問" : status === "done" ? "実施した訪問" : "予定の訪問";
@@ -165,7 +166,7 @@ function dtVisits(view, track) {
   for (const visit of view.data.visits) {
     const done = visit.status === "done";
     dtContextMark(view, track, visit.visit_date, done ? "訪" : "予", done && "dt-visit-done",
-      `${dtVisitKind(visit.status)} ${dayLabel(visit.visit_date)}・${dtPurposeShort(visit.purposes)}`);
+      `${dtVisitKind(visit.status)} ${dayLabel(visit.visit_date)}・${dtPurposeShort(visit.purposes, visit.purpose_note)}`);
   }
   for (const inquiry of view.data.inquiries || []) {
     dtContextMark(view, track, dtSentOn(inquiry), inquiry.kind === "proposal" ? "提" : "照", "dt-inquiry",
@@ -205,7 +206,7 @@ function dtEvents(view) {
 }
 function dtCauseName(view, cause) {
   if (cause.kind === "visit") {
-    return `${dtVisitKind(cause.visit_status)} ${longDay(cause.visit_date)}・${dtPurposeShort(cause.visit_purposes)}`;
+    return `${dtVisitKind(cause.visit_status)} ${longDay(cause.visit_date)}・${dtPurposeShort(cause.visit_purposes, cause.visit_purpose_note)}`;
   }
   const inquiry = (view.data.inquiries || []).find(row => row.inquiry_id === cause.inquiry_id);
   return inquiry ? `${longDay(dtSentOn(inquiry))} ${dtInquiryWords(inquiry)}` : "照会・提案の記録";
@@ -459,7 +460,7 @@ function dtChanges(view) {
       entry.append(el("p", `前後${DT_NEAR_VISIT_DAYS}日に訪問・照会の記録は見つかりません。`, "hc-quiet"));
     }
     for (const visit of visits) {
-      const name = `${dtVisitKind(visit.status)} ${longDay(visit.visit_date)}・${dtPurposeShort(visit.purposes)}`;
+      const name = `${dtVisitKind(visit.status)} ${longDay(visit.visit_date)}・${dtPurposeShort(visit.purposes, visit.purpose_note)}`;
       const go = el("button", `${dayLabel(visit.visit_date)} ${visit.status === "done" ? "実施" : "予定"}の訪問を開く`, "text-button");
       go.type = "button";
       go.onclick = () => dtOpenVisit(view, visit.visit_id, visit.visit_date);

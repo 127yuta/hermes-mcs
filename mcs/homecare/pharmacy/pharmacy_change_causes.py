@@ -104,7 +104,8 @@ def live(db, patient_id):
     cancelled or done), so a joined cause is named even when it left the timeline's window."""
     return [dict(row) for row in db.execute(
         "SELECT c.cause_id,c.version,c.prescription_id,c.visit_id,c.inquiry_id,c.created_at,s.name AS created_by_name,"
-        "v.visit_date,v.status AS visit_status,v.kind AS visit_kind,v.purposes AS visit_purposes "
+        "v.visit_date,v.status AS visit_status,v.kind AS visit_kind,v.purposes AS visit_purposes,"
+        "v.purpose_note AS visit_purpose_note "
         "FROM pharmacy_change_causes c LEFT JOIN staff s ON s.staff_id=c.created_by "
         "LEFT JOIN visits v ON v.visit_id=c.visit_id "
         "WHERE c.patient_id=? AND c.cancelled_at IS NULL ORDER BY c.cause_id", (patient_id,))]
