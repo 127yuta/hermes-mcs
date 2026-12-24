@@ -319,6 +319,9 @@ def test_figures_are_compared_as_numbers(value, source):
     # \u0665 はアラビア・インド数字の5。
     ("合成薬を\u0665mg服用。", "合成薬を2mg服用。", Finding("figure_not_in_source")),
     ("合成薬を\u0665mg服用。", "合成薬を5mg服用。", None),
+    # アラビア式の小数点（\u066b）で書いた 36.5。整数部だけを別の数として読まない。
+    ("体温は36℃です。", "体温は\u0663\u0666\u066b\u0665℃です。", Finding("figure_not_in_source")),
+    ("体温は36.5℃です。", "体温は\u0663\u0666\u066b\u0665℃です。", None),
 ])
 def test_figures_are_read_as_they_are_written(value, source, found):
     """小数点で始まる数は小数として読む。丸数字や上付きの数字を、隣の数字とつないで読まない。
