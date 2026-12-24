@@ -61,11 +61,10 @@ function transcriptSamples(text) {
 const transcriptWait = ms => new Promise(resolve => setTimeout(resolve, Math.max(0, ms)));
 
 // Every transcript on screen, so a withdrawn consent or a finished recording can draw them again.
-const transcriptBoxes = new Set();
 function visitTranscriptRefresh(visitId = null) {
+  audioForget();
   for (const item of [...transcriptBoxes]) {
-    if (!item.box.isConnected) transcriptBoxes.delete(item);
-    else if (visitId == null || item.visitId === visitId) item.reload();
+    if (visitId == null || item.visitId === visitId) item.reload();
   }
 }
 // The consent was taken back: no sound plays on, and every list is read again (its text stays).
@@ -120,7 +119,7 @@ function visitTranscript(visit, patient) {
   const list = el("div", null, "visit-transcript-list");
   const message = el("p", "", "hc-quiet", {role: "status", tabIndex: -1});
   box.append(head, message, list);
-  let generation = 0;
+  const reads = panelReads();
   let loaded = null; // Promise of the drawn recordings: [{row, items, next, rows: Map(n → li), marks}]
 
   // The visit names its patient; the patient object may be only what the screen had at hand.
@@ -128,15 +127,15 @@ function visitTranscript(visit, patient) {
   const say = text => {message.textContent = text;};
 
   async function reload() {
-    const turn = ++generation;
+    const {signal, current} = reads.begin(() => box.isConnected);
     loaded = (async () => {
       let data, refused = null;
       try {
-        data = await api("hc/transcript", params());
+        data = await api("hc/transcript", params(), {signal});
       } catch (error) {
         data = null; refused = error?.code;
       }
-      if (turn !== generation) return null;
+      if (!current()) return null;
       if (refused === "auth_required" || refused === "actor_required") {
         // This visit has a recording, but this device may not see it: one line says where it can be seen.
         list.replaceChildren();
@@ -151,7 +150,7 @@ function visitTranscript(visit, patient) {
         return null;
       }
       if (transcriptPlayer.owner && box.contains(transcriptPlayer.owner)) transcriptPlayer.stop();
-      const drawn = data.recordings.map(row => ({row, items: [], next: null, rows: new Map(), marks: null}));
+      const drawn = data.recordings.map(row => ({row, items: [], next: null, rows: new Map(), marks: null, signal, current}));
       list.replaceChildren(...drawn.map(drawRecording));
       box.hidden = !drawn.length;
       // A text still being made, or one that changed under a pointer, is read again from here.
@@ -193,12 +192,12 @@ function visitTranscript(visit, patient) {
     return item.loading;
   }
   async function readPage(item) {
-    const turn = generation;
-    const current = () => turn === generation && (item.pointer === null || item.pointer === opening);
+    const current = () => item.current() && (item.pointer === null || item.pointer === opening);
+    if (!current()) return false;
     let page;
     try {
       page = await api("hc/transcript-segments", params({audio: item.row.audio_id, version: item.row.version,
-        after: item.items.length ? item.items[item.items.length - 1].n : null}));
+        after: item.items.length ? item.items[item.items.length - 1].n : null}), {signal: item.signal});
     } catch (error) {
       if (!current()) return false;
       say(error?.code === "not_found" ? TRANSCRIPT_CHANGED : "会話の文字を読めませんでした。読み直してください。");
@@ -364,7 +363,11 @@ function visitTranscript(visit, patient) {
 
   const handle = {box, open};
   box.visitTranscript = handle;
-  transcriptBoxes.add({box, visitId: visit.visit_id, reload, api: handle});
+  audioObserve(transcriptBoxes, {box, visitId: visit.visit_id, reload, api: handle, cancel() {
+    ++opening;
+    reads.cancel();
+    loaded = null;
+  }});
   reload();
   return handle;
 }
