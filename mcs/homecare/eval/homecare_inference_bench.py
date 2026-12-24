@@ -26,7 +26,9 @@ from site_time import JST
 
 TAGS = {"negation", "correction", "third_party", "planned", "quotation", "unknown_time", "injection"}
 # Review and pin each synthetic corpus in source independently of the owner's passing levels.
-CORPORA = {"pharmacy.visit_memo": ("homecare_visit_memo_cases.json",
+CORPORA = {"pharmacy.report_shorten": ("homecare_report_shorten_cases.json",
+                                       "750c30560e844b98ad45ca344f791a85a103136f7d3e93b05e449b63ad712497"),
+           "pharmacy.visit_memo": ("homecare_visit_memo_cases.json",
                                   "df44830728e79aba006cab1b99b071a1cac2c7d91f778b73740f237f39397395")}
 
 
@@ -153,7 +155,7 @@ def invoke(code, index, purpose, row, digest, endpoint, *, confirm, reason, wait
         if reply["state"] != "answered":
             return reply["state"], None
         value = purpose.accept(row["material"], reply["answer"])
-        return ("done", value) if value is not None else ("invalid", None)
+        return ("done", purpose.evaluation(value)) if value is not None else ("invalid", None)
     except subprocess.TimeoutExpired:
         return "timeout", None
     except (ValueError, TypeError, KeyError, IndexError, RecursionError):

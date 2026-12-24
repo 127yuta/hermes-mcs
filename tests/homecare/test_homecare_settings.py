@@ -145,6 +145,7 @@ def test_the_pharmacy_keys_are_the_pharmacy_modules_declaration_and_keep_their_n
     assert pharmacy_keys == set(pharmacy_module.MODULE.settings) == {
         "pharmacy.inference.visit_conversation",
         "pharmacy.visit_memo.enabled",
+        "pharmacy.report_shorten.enabled",
         "pharmacy.spacing.six_days_for_all", "pharmacy.audit.allow_same_person_exception",
         "pharmacy.audit.exception_reason_required", "pharmacy.plan.require_before_first_visit",
         "pharmacy.plan.block_review_overdue", "pharmacy.report.footer_note", "pharmacy.filing.filed",

@@ -46,6 +46,7 @@ import pharmacy_plan_document as plan_document
 import pharmacy_previsit as previsit
 import pharmacy_visit_choices
 import pharmacy_memo_draft
+import pharmacy_report_shorten
 import pharmacy_records_reports as records_reports
 import pharmacy_requirements as requirements
 import pharmacy_visit_marks
@@ -54,7 +55,9 @@ import pharmacy_visit_report as visit_report
 import pharmacy_visit_tasks as visit_tasks
 
 
-INFERENCES = {pharmacy_memo_draft.CODE: pharmacy_memo_draft.PURPOSE}
+INFERENCES = {pharmacy_memo_draft.CODE: pharmacy_memo_draft.PURPOSE,
+              pharmacy_conversation.CODE: pharmacy_conversation.PURPOSE,
+              pharmacy_report_shorten.CODE: pharmacy_report_shorten.PURPOSE}
 
 
 def visit_prescription_exists(db, patient_id, prescription_id):
@@ -349,8 +352,6 @@ def _read_period_end(db, params, ctx):
     # The one calculation: start + days - 1. The screen shows it as the initial value; only people save dates.
     return {"ended_on": prescriptions.period_end(params.get("started_on") or None, _maybe_int(params.get("days")))}
 
-
-INFERENCES = {pharmacy_conversation.CODE: pharmacy_conversation.PURPOSE}
 
 # The office lists show this many rows, newest prescription first; one more row is read to tell a cut list apart.
 OFFICE_LIST_LIMIT = 200

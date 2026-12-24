@@ -42,6 +42,9 @@ class Purpose:
     def prompt_text(self, data):
         return canonical(data).decode()
 
+    def evaluation(self, value):
+        return value
+
     def digest(self):
         return payload_hash(dict(system=self.system, schema=self.schema, max_tokens=self.max_tokens,
                                  max_chars=self.max_chars, version=self.version,
