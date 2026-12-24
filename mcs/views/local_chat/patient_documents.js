@@ -60,10 +60,11 @@ function patientDocuments(patientId, {visitId = null, read = api, covered = () =
   const bundle = el("div", null, "document-bundle");
   const owner = {generation: 0}, reads = sectionRuntime(owner, "generation");
   const empty = visitId ? "この訪問の文書はまだありません。" : "この患者の文書はまだありません。";
-  let shown = null;
+  let shown = null, selection = 0;
   const valid = () => box.isConnected && hc.patient === patientId;
   const toggle = id => list.querySelector(`button[data-document="${id}"]`);
   function open(documentId, button) {
+    const intent = ++selection;
     leaveEditors(detail, () => {
       const previous = shown, closing = previous === documentId;
       shown = closing ? null : documentId;
@@ -80,7 +81,7 @@ function patientDocuments(patientId, {visitId = null, read = api, covered = () =
         focusRegisterSection(box, toggle(documentId) || list)});
       detail.replaceChildren(back, documentEditor(documentId, {patientId, onChanged: moved}));
       if (button) focusRegisterSection(box, detail);
-    }, {current: valid}).catch(fail);
+    }, {current: () => intent === selection && valid() && Boolean(toggle(documentId))}).catch(fail);
   }
   function row(item, organizations) {
     const button = el("button", null, "text-button", {type: "button", "data-document": String(item.document_id)});
@@ -98,13 +99,14 @@ function patientDocuments(patientId, {visitId = null, read = api, covered = () =
     return el("li", null, "document-row", {"data-document-id": String(item.document_id)},
       registerRecord(summary, item, "document_id"), button);
   }
-  async function refresh() {
-    const {current} = reads.begin(valid);
+  async function refresh(created = null) {
+    const intent = selection;
+    const {current, signal} = reads.begin(valid);
     status.textContent = "文書を読み込んでいます…";
     let rows, organizations;
     try {
-      const [answer, register] = await Promise.all([read("hc/documents", {patient_id: patientId}),
-        read("hc/organizations", {picker: "1"}).catch(() => null)]);
+      const [answer, register] = await Promise.all([read("hc/documents", {patient_id: patientId}, {signal}),
+        read("hc/organizations", {picker: "1"}, {signal}).catch(() => null)]);
       if (!current()) return;
       if (!Array.isArray(answer?.documents) || answer.documents.some(item => item.patient_id !== patientId)) {
         throw new Error("患者と文書を照合できませんでした。");
@@ -128,11 +130,15 @@ function patientDocuments(patientId, {visitId = null, read = api, covered = () =
     if (selected) toggle(selected)?.focus({preventScroll: true});
     if (shown != null && !rows.some(item => item.document_id === shown) && !hasEditors(detail)) {
       shown = null;
+      detail.dataset.editingDocument = "";
       detail.replaceChildren();
     }
+    if (created != null && selection === intent && shown !== created && rows.some(item => item.document_id === created)) {
+      open(created);
+    }
   }
-  const moved = () => {onChanged?.(); return refresh();};
-  const made = documentId => moved().then(() => {if (shown !== documentId) open(documentId);});
+  const moved = update => {onChanged?.(update); return refresh();};
+  const made = documentId => {onChanged?.(); return refresh(documentId);};
   const makers = documentMakers(patientId, visitId, made);
   box.append(...(makers ? [makers] : []), status, bundle, list, detail);
   const ready = refresh();

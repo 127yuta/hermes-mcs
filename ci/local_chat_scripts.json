@@ -3764,6 +3764,7 @@
     ],
     "panels.js": [
      "loadSections",
+     "loadSideStatus",
      "openPost",
      "panelNotes",
      "renderPanel",
@@ -5989,16 +5990,19 @@
      "guardForm",
      "hasEditors",
      "leaveEditors",
-     "recordControlId"
+     "recordControlId",
+     "trackEditor"
     ],
     "homecare.js": [
      "HC_ERRORS",
+     "WRITE_GUARD_MOVED",
      "focusOperator",
      "hc",
      "hcPost",
      "kindLabel",
      "longDay",
      "mcsRoomNotices",
+     "patientWriteGuard",
      "recordActions",
      "scopeAllowsProject",
      "setScreen",
@@ -6770,6 +6774,7 @@
     "buildNotificationPrefsForm",
     "buildRevalidateBar",
     "canDeliverBackgroundOsAlert",
+    "clearNotifDrawerPage",
     "clearNotifPollTimer",
     "closeNotifDrawer",
     "collabStaff",
@@ -6794,6 +6799,7 @@
     "mentionListSequence",
     "mentionQuickBar",
     "mentionStaff",
+    "notifDrawerReads",
     "notifState",
     "notifTime",
     "notificationBadge",
@@ -6847,6 +6853,7 @@
      "refillLoadedRange",
      "reviewAction",
      "reviewField",
+     "sectionRuntime",
      "setModal",
      "visibleListAnchor",
      "watchActionFocus"
@@ -6915,7 +6922,11 @@
      "chatScopeSig"
     ]
    },
-   "needs_at_load": {}
+   "needs_at_load": {
+    "ui_kit.js": [
+     "sectionRuntime"
+    ]
+   }
   },
   {
    "name": "collab.js",
@@ -6938,6 +6949,7 @@
     "buildStaffAvatar",
     "buildTaskCard",
     "buildTaskEditForm",
+    "clearCollabTab",
     "collabChanged",
     "collabListReads",
     "collabReactionPeople",
@@ -6959,7 +6971,6 @@
     "reactionMatches",
     "readPatientCollab",
     "refreshActiveCollabTab",
-    "renderCollabBody",
     "renderRichMessageBody",
     "replaceBrief",
     "resetCollabActor",
@@ -7020,6 +7031,7 @@
      "hcMain",
      "hcPost",
      "hcScreens",
+     "hcTurn",
      "ledgerIdentity",
      "notifEnabled",
      "openLinkedMessage",

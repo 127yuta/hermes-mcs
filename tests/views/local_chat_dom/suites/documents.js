@@ -1710,6 +1710,7 @@ async function checkDocumentListOpensTheEditor() {
     assert.equal(document.activeElement, box.querySelector(".document-detail"));
     const editor = find(box, node => node.className?.startsWith("document-editor"));
     assert.ok(editor);
+    assert.match(content(editor), /訪問番号 40/);
     assert.equal(named(editor, "observed").value, "<b>合成の所見</b>");
     button(box, "文書 12 の行に戻る").click();
     assert.equal(document.activeElement, opener);
@@ -1905,6 +1906,26 @@ async function checkDocumentMakersFollowTheOpener() {
     assert.equal(button(box, "合成で作る"), null, "the form closes once the document exists");
     assert.equal(button(rows(box)[0], "閉じる").getAttribute("aria-expanded"), "true");
     box.remove();
+    // The reader can move on before the refreshed list of the newly created document arrives.
+    const next = await list();
+    button(next, "＋ 合成の記録書を作る").onclick();
+    let release;
+    h.pending = new Promise(resolve => {release = resolve;});
+    button(next, "合成で作る").onclick();
+    button(rows(next)[1], "開く").onclick();
+    release();
+    await settle();
+    assert.ok(button(rows(next)[1], "閉じる"), "keep the document opened during refresh");
+    assert.ok(button(rows(next)[0], "開く"));
+    next.remove();
+    const absent = await list();
+    button(absent, "＋ 合成の記録書を作る").onclick();
+    h.rows = h.rows.slice(1);
+    const requests = h.reads.filter(path => path === "hc/document").length;
+    button(absent, "合成で作る").onclick();
+    await settle();
+    assert.equal(h.reads.filter(path => path === "hc/document").length, requests, "only open a matching row");
+    absent.remove();
     // Not enabled: the opener alone offers nothing.
     run(`hc.meta = Object.assign({}, hc.meta, {documents: {}})`);
     assert.equal(run(`documentOpener("${KIND}")`), null);
@@ -2142,6 +2163,60 @@ async function checkVisitReportMakerDrawsAndSends() {
 // A changed record or visit reads again and keeps the typed text; a failed recipient shows why; an answer that comes
 // after the patient changed is dropped; a non-pharmacist cannot write the key message; nothing confirmed, a blocker
 // and a failed read each say what to do.
+async function checkVisitReportMakerScopeAndPending() {
+  await withReportMaker(async h => {
+    h.materials.recipients[0].old_reports = [];
+    h.records.push({...h.records[0], record_id: 73, visit_id: 43});
+    const box = await maker(h, null);
+    const form = reportForm(box);
+    const key = find(form, node => node.name === "key_message");
+    const select = find(box, node => node.tagName === "select");
+    key.value = "合成の入力";
+    key.dispatchEvent({type: "input", bubbles: true});
+    run("hc.patient = null");
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(h.posts.length, 0, "a retained form cannot submit after the patient leaves the assigned scope");
+    assert.match(content(form), /表示する患者や範囲が変わった/);
+    assert.equal(key.value, "合成の入力");
+    assert.equal(form.dataset.unsaved, "true");
+    run('hc.patient = 3; hc.meta.write_level = "nonclinical_write"');
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(h.posts.length, 0, "recheck the current session before preparing");
+    run('hc.meta.write_level = "clinical_confirm"');
+    key.value = "";
+    key.dispatchEvent({type: "input", bubbles: true});
+    let finish;
+    h.write = (op, body) => new Promise(resolve => {finish = () => resolve(madeAnswer(body));});
+    const sent = form.onsubmit({preventDefault() {}});
+    h.review = () => false;
+    select.value = "73";
+    await select.onchange();
+    assert.equal(h.reviews.at(-1)?.title, "保存結果を確認しています");
+    assert.equal(select.value, "70");
+    finish();
+    await sent;
+    assert.notEqual(form.getAttribute("aria-busy"), "true");
+    assert.equal(key.readOnly, true);
+    assert.equal(run("changedEditors.size"), 0);
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(h.posts.length, 1, "an already completed form cannot resubmit");
+    box.remove();
+
+    const lost = await maker(h);
+    const pending = reportForm(lost);
+    find(pending, node => node.name === "key_message").value = "合成の結果待ち";
+    h.write = () => {throw Object.assign(new Error("合成の応答不明"), {code: "outcome_unknown"});};
+    await pending.onsubmit({preventDefault() {}});
+    await pending.onsubmit({preventDefault() {}});
+    assert.equal(h.posts.length, 2, "do not repeat a preparation whose result is unknown");
+    await button(pending, "作成状況を読み直す").onclick();
+    await settle();
+    assert.equal(find(lost, node => node.name === "key_message").value, "合成の結果待ち");
+    assert.equal(reportForm(lost).dataset.unsaved, "true");
+    lost.remove();
+  });
+}
+
 async function checkVisitReportMakerEdges() {
   await withReportMaker(async h => {
     const box = await maker(h);
@@ -2416,9 +2491,26 @@ async function checkVisitReportSetWaitsForEditor() {
     await button(box, "1通をまとめて確定").onclick();
     assert.deepEqual(h.posts.map(([op]) => op), ["document.save"]);
     assert.equal(h.reviews.length, 0);
+    const reads = () => h.reads.filter(([path]) => path === "hc/document").length;
+    const before = reads();
+    h.drafts[16] = {version: 3};
+    h.status = [setRow({version: 3})];
     finish({record: synthetic({document_id: 16, version: 3})});
     await saving;
     await settle();
+    assert.equal(reads() - before, 1, "the set and the editor share the same revision after a save");
+    h.write = (op, body) => {
+      assert.equal(op, "document.confirm");
+      h.drafts[body.id] = {version: 4, confirmed_version: 1, status: "confirmed"};
+      h.status = [setRow(h.drafts[body.id])];
+      return {record: {document_id: body.id, status: "confirmed"}};
+    };
+    await button(box, "1通をまとめて確定").onclick();
+    await settle();
+    assert.equal(h.posts.at(-1)[0], "document.confirm");
+    const editor = box.querySelector(".document-editor");
+    assert.match(content(editor), /確定 第1版/);
+    assert.equal(button(editor, "変更を保存"), null, "the open paper no longer offers the old draft");
     box.remove();
   });
 }
@@ -2452,6 +2544,11 @@ async function checkVisitReportSetPermissions() {
     const form = reportForm(make);
     assert.ok(box.classList.contains("actor-restricted"));
     assert.ok(button(box, "1通をまとめて確定"));
+    h.review = () => {run('hc.meta.write_level = "clinical_draft"'); return true;};
+    await button(box, "1通をまとめて確定").onclick();
+    assert.equal(h.posts.length, 0, "a confirmation cannot outrun a permission change during review");
+    assert.match(content(box), /操作を止めました/);
+    run('hc.meta.write_level = "clinical_confirm"');
     run("hc.actor = 2");
     await box.refreshActor();
     form.refreshActor();
@@ -2681,6 +2778,13 @@ async function checkVisitReportSetKeepsEachProvision() {
     assert.equal(field("provided_on", 1).value, "2026-06-09");
     assert.ok(run("hasEditors")(box));
     enter("method", 0, "fax");
+    h.review = () => {run('hc.meta.write_level = "read_only"'); return true;};
+    await sheet.querySelector("form").onsubmit({preventDefault() {}});
+    assert.deepEqual(h.posts.map(([op]) => op), ["document.confirm"]);
+    assert.equal(field("method", 0).value, "fax");
+    assert.equal(field("method", 1).value, "hand");
+    h.review = () => true;
+    run('hc.meta.write_level = "clinical_confirm"');
     h.write = (op, body) => {
       assert.equal(op, "document.provided");
       if (body.id === 16) throw Object.assign(new Error("合成の競合"), {code: "version_conflict"});
@@ -2842,6 +2946,7 @@ module.exports = [
   each(checkDocumentListFollowsTheEditor),
   whenPharmacy(each(checkOldReportEntryStepsAside)),
   whenPharmacy(each(checkVisitReportMakerDrawsAndSends)),
+  whenPharmacy(each(checkVisitReportMakerScopeAndPending)),
   whenPharmacy(each(checkVisitReportMakerEdges)),
   whenPharmacy(each(checkVisitReportMakerRereadsAndAsksBeforeLeaving)),
   whenPharmacy(each(checkVisitReportExcludedPrescriptionsAreChosen)),

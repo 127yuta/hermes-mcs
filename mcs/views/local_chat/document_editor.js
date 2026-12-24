@@ -144,11 +144,13 @@ function documentEditor(documentId, {patientId, read = params => api("hc/documen
       if (follow && !follow()) focus = null;
     }
     draw(record, focus, {kept, suggestion: stillAllowed?.() ? suggestion : null});
+    return record;
   }
   // After a save or an operation the whole editor is drawn again; the list is told the document changed.
   const changed = options => {
-    onChanged?.();
-    return load(options);
+    const reading = load(options);
+    onChanged?.({documentId, reading});
+    return reading;
   };
   function draw(record, focus, {kept, suggestion}) {
     const parts = documentEditorParts(record, {load: changed, onChanged, kept, suggestion,
@@ -162,6 +164,10 @@ function documentEditor(documentId, {patientId, read = params => api("hc/documen
     if (actor === hc.actor) return;
     if (!preserveEditors(box, () => load(), "文書")) load();
   };
+  // A batch can confirm the same paper from beside this editor. Never erase new input during that request.
+  box.refreshConfirmed = () => {
+    if (here() && !hasEditors(box)) return load();
+  };
   load();
   return box;
 }
@@ -174,7 +180,7 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, readFre
   const facts = [[`患者`, `${patient}（ID ${record.patient_id}）`]];
   const recipient = record.header?.recipient;
   if (recipient) facts.push(["宛先", documentRecipientText(recipient)]);
-  if (record.visit_id) facts.push(["訪問", `訪問記録 ${record.visit_id}`]);
+  if (record.visit_id) facts.push(["訪問", `訪問番号 ${record.visit_id}`]);
   if (record.period) facts.push(["期間", `${record.period[0]} 〜 ${record.period[1]}`]);
   const stage = el("strong", documentStage(record), draft || record.status === "discarded" ? "hc-caution" : "hc-quiet");
   const head = el("header", null, "document-head", heading, stage, kv(facts));
