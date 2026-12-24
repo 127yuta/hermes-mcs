@@ -5,6 +5,7 @@
 Object.assign(HC_ERRORS, {
   read_unconfirmed: "お薬手帳の「確かめる所」をすべて確認してください。",
   read_rows: "読み取った薬と入力した行が合いません。外した行も確かめてください。",
+  read_remember_conflict: "同じ用法の文字に、剤ごとに違う用法を選んで覚えようとしています。覚える用法を1つにしてください。",
   scan_expired: "読み取りの期限が切れました。最初から撮り直してください。",
   already_provided: "提供の記録があります。提供日と方法を読み直してください。",
   already_confirmed: "すでに確定済みです。最新の記録を確認してください。",

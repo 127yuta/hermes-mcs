@@ -53,6 +53,33 @@ def world(tmp_path, monkeypatch):
     db.close()
 
 
+def _held(usages):
+    return read_session.Read(staff_id=1, patient_id=1, patient_version=1, allowed=None, scan_id="s", read_key="0" * 64,
+                             dispensed_on=None, edition="e", institution_code="", checks=frozenset(),
+                             line_rps=tuple(range(1, len(usages) + 1)), usages=tuple(usages),
+                             sources=(None,) * len(usages), mapping_versions={}, expires=0.0)
+
+
+def _lines(*codes):
+    return [{"direction": code if not isinstance(code, str) else {"code": code}} for code in codes]
+
+
+def test_the_same_usage_text_is_remembered_once_and_different_choices_are_refused():
+    held = _held(["【合成の用法】", "【合成の用法】"])
+    remembered = read_session._remembered(held, _lines("1012040400000000", "1012040400000000"), [1, 2], [1, 2])
+    assert remembered == [("【合成の用法】", "1012040400000000", None)]
+    with pytest.raises(ContractError, match="read_remember_conflict"):
+        read_session._remembered(held, _lines("1012040400000000", "1013040400000000"), [1, 2], [1, 2])
+
+
+@pytest.mark.parametrize("direction", ["1012040400000000", ["1012040400000000"]])
+def test_a_usage_of_the_wrong_shape_is_refused_as_a_field(direction):
+    lines = [{"direction": direction}] if isinstance(direction, str) else [{"direction": {"code": direction}}]
+    with pytest.raises(InvalidFields) as caught:
+        read_session._remembered(_held(["【合成の用法】"]), lines, [1], [1])
+    assert caught.value.fields == ["lines.1.direction"]
+
+
 def test_a_candidate_is_offered_only_when_one_product_matches_exactly(monkeypatch):
     import drug_catalog
     import drug_search_file

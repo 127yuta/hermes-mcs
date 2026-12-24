@@ -7,6 +7,7 @@ import time
 import pytest
 
 import homecare_api
+import homecare_links
 import homecare_records as records
 import homecare_settings
 from homecare_records import InvalidFields
@@ -230,6 +231,64 @@ def test_a_manual_duplicate_is_shown_and_bound_to_the_review(desk):
     with pytest.raises(InvalidFields):
         write(desk, "prescription.create", {"request_key": key(), "values": values, "read": read,
                                             "expected_digest": shown["digest"]})
+
+
+def test_another_spelling_of_the_same_source_is_still_shown_as_a_duplicate(desk):
+    values, read = reviewed(desk, scanned(desk))
+    saved = register(desk, values, read)["record"]
+    values, read = reviewed(desk, scanned_fresh(desk))
+    values["institution"] = "合成医療法人　合成病院"  # 全角の空白: 処方元の記録では同じ処方元
+    assert preview(desk, values, read)["duplicate"]["prescription_id"] == saved["prescription_id"]
+
+
+def test_a_review_of_one_read_cannot_register_another(desk):
+    """確認の内容が同じでも、別のコードの初期値の確認として使い回させない（digest に読み取りの印が入る）。"""
+    first = scanned(desk)
+    other = scanned(desk, encode([line.replace("合成 薬剤師", "合成 薬剤士") for line in example()]))
+    values, read = reviewed(desk, first)
+    digest = preview(desk, values, read)["digest"]
+    with pytest.raises(InvalidFields):
+        write(desk, "prescription.create", {"request_key": key(), "values": values,
+                                            "read": {**read, "id": other["read_id"]}, "expected_digest": digest})
+    assert desk["db"].execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0] == 0
+
+
+def scoped(desk, op, body):
+    return homecare_api.write(desk["db"], "pharmacy/" + op, {"actor": desk["clerk"], **body}, registry=REGISTRY,
+                              allowed={11}, actor_context={"staff_id": desk["clerk"], "resident": True,
+                                                           "auth_method": "session"})
+
+
+def test_a_restricted_launch_registers_without_remembering_and_then_drops_the_read(desk):
+    homecare_links.link(desk["db"], desk["patient"], 11, actor=desk["pharmacist"])
+    draft, = scoped(desk, "prescription.scan", {"patient_id": desk["patient"], "unreadable": 0,
+                                                "symbols": [(encode(example()), None)]})["drafts"]
+    assert draft["can_remember"] is False
+    values, read = reviewed(desk, draft)
+    # 事業所全体の用法の対応は、患者を絞った起動では覚えない（一覧・解除と同じ）
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        scoped(desk, "prescription.preview", {"values": values, "read": read})
+    read["remember"] = []
+    digest = scoped(desk, "prescription.preview", {"values": values, "read": read})["digest"]
+    scoped(desk, "prescription.create", {"request_key": key(), "values": values, "read": read,
+                                         "expected_digest": digest})
+    assert mappings.applicable(desk["db"], [READ_USAGE]) == {}
+    # 外側の取引が確定した後で、初期値の条件を捨てる
+    assert draft["read_id"] not in read_session.STORE._reads
+
+
+def test_a_scan_rechecks_the_launch_scope_after_reading_the_photo(desk, monkeypatch):
+    homecare_links.link(desk["db"], desk["patient"], 11, actor=desk["pharmacist"])
+    looked_up = products._lookup
+
+    def unlink_meanwhile(codes):
+        homecare_links.unlink(desk["db"], desk["patient"], 11, actor=desk["pharmacist"])
+        return looked_up(codes)
+    monkeypatch.setattr(products, "_lookup", unlink_meanwhile)
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        scoped(desk, "prescription.scan", {"patient_id": desk["patient"], "unreadable": 0,
+                                           "symbols": [(encode(example()), None)]})
+    assert read_session.STORE._reads == {}
 
 
 @pytest.mark.parametrize("change", ["unconfirmed", "rows_missing", "rows_twice", "no_digest", "edited",

@@ -281,12 +281,16 @@ def _line_identity(line):
 def duplicate(db, patient_id, institution, department, issued_on, lines):
     """同じ患者・処方元・交付日・薬の、取り消していない処方（#1429）。無ければ None。
 
-    薬はコードがあればコードで、無ければ薬の名前で比べ、並び順と数量は見ない。"""
-    rows = db.execute(f"SELECT prescription_id, issued_on FROM pharmacy_prescriptions WHERE patient_id=? AND issued_on=? "
-                      f"AND institution=? AND department=? AND {EFFECTIVE} ORDER BY prescription_id DESC",
-                      (patient_id, issued_on, institution or "", department or "")).fetchall()
+    処方元は登録と同じ処方元の記録（表記のそろえ方と統合）で比べる。薬はコードがあればコードで、無ければ薬の
+    名前で比べ、並び順・数量・用法は見ない。"""
+    wanted_source = sources.group_key(sources.find(db, institution, department), institution or "", department or "")
+    rows = db.execute(f"SELECT prescription_id, issued_on, source_id, institution, department FROM pharmacy_prescriptions "
+                      f"WHERE patient_id=? AND issued_on=? AND {EFFECTIVE} ORDER BY prescription_id DESC",
+                      (patient_id, issued_on)).fetchall()
     wanted = Counter(_line_identity(line) for line in lines)
     for row in rows:
+        if sources.group_key(sources.key_of(db, row), row["institution"], row["department"] or "") != wanted_source:
+            continue
         stored = db.execute("SELECT code_system, drug_code, drug_name FROM pharmacy_prescription_lines "
                             "WHERE prescription_id=?", (row["prescription_id"],))
         if Counter(_line_identity(dict(line)) for line in stored) == wanted:

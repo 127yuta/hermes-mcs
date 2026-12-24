@@ -148,7 +148,8 @@
         ],
         "blocked": null,
         "duplicate": null,
-        "voided_before": false
+        "voided_before": false,
+        "can_remember": true
       }
     ]
   },
@@ -195,7 +196,8 @@
           "prescription_id": 1,
           "issued_on": "2024-12-01"
         },
-        "voided_before": false
+        "voided_before": false,
+        "can_remember": false
       }
     ]
   }

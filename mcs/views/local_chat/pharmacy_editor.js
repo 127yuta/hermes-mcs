@@ -711,6 +711,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       read_registered: "このコードの処方は登録済みです。「やめる」で閉じ、処方履歴を確認してください。",
       read_unconfirmed: "確認が不足しています。「確かめる所」を確認しても解消しない場合は撮り直してください。",
       read_rows: "読み取った薬と入力行が一致しません。外した行を確認し、必要なら撮り直してください。",
+      read_remember_conflict: "同じ用法の文字に違う用法を選んでいます。「この用法を覚える」を1つの剤だけにするか、同じ用法を選んでください。",
     };
     if (error.fields?.some(key => key.endsWith(".selection_digest"))) return "薬を検索し、候補から選び直してください。";
     return Object.hasOwn(reasons, error.code) ? reasons[error.code] : "";

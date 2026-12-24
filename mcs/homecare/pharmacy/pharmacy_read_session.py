@@ -22,6 +22,7 @@ import threading
 import time
 
 from homecare_document_contract import ContractError
+import homecare_links
 from homecare_records import InvalidFields, get, require_actor
 import homecare_settings
 from homecare_store import Conflict, read_snapshot
@@ -44,7 +45,7 @@ MAX_READS = 64
 # 1 回の撮影で持つ片の数の上限（データの分割数の上限と同じ）。
 MAX_PARTS = techo.MAX_PARTS
 ERRORS = frozenset({"scan_unavailable", "scan_image_invalid", "scan_expired", "scan_limit",
-                    "read_unconfirmed", "read_rows", "read_registered"})
+                    "read_unconfirmed", "read_rows", "read_registered", "read_remember_conflict"})
 SETTING_ENABLED = "pharmacy.read.enabled"
 SETTING_CODE = "pharmacy.read.institution_code"
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{22,64}")
@@ -405,7 +406,9 @@ def scan(db, registry, body, *, actor, staff_id, allowed, store=None):
                  for block in rx["rps"]} - {""}
         with _snapshot(db):
             # 写真を処理している間に変わった設定・患者・対応表で作り直す（処理の間は DB を開いていない）。
+            # 起動の範囲も同じ一続きの中で確かめ直す（処理の間に患者の結び付けが外れたら何も返さない）。
             patient = gate(db, registry, actor=actor, patient_id=patient_id)
+            homecare_links.require_patient_scope(db, patient_id, scope)
             code = homecare_settings.value(db, registry, SETTING_CODE)
             mappings = read_mappings.applicable(db, texts)
             versions = read_mappings.versions(db, texts)
@@ -436,12 +439,13 @@ def scan(db, registry, body, *, actor, staff_id, allowed, store=None):
                         drafts.append({"read_id": None, "record": None, "dispensed_on": None, "checks": [],
                                        "blocked": draft["blocked"] or "already_registered",
                                        "duplicate": done["shown"] if done and done["patient_id"] == patient_id
-                                       else None, "voided_before": False})
+                                       else None, "voided_before": False, "can_remember": False})
                         continue
                     reads.append(_read_of(scan_id, held, item, index, draft, patient, code, versions, now))
+                    # 用法の対応は事業所全体の表なので、患者を絞った起動では覚えさせない（一覧・解除と同じ）。
                     drafts.append({"read_id": None, "record": draft["record"], "dispensed_on": draft["dispensed_on"],
                                    "checks": draft["checks"], "blocked": None, "duplicate": duplicates[key],
-                                   "voided_before": key in voided})
+                                   "voided_before": key in voided, "can_remember": scope is None})
         # そろったデータは初期値にしたので、片はここで捨てる（止めたときも撮り直しから）。
         held.clear()
         ids = store.finish(scan_id, held, reads)
@@ -504,26 +508,34 @@ def _rows(held, lines, row_ids, excluded):
 
 
 def _remembered(held, lines, row_ids, remember):
-    """覚える用法:（読んだ用法の文字, 選んだ正式なコード, 確かめた時の対応の版）。
+    """覚える用法:（読んだ用法の文字, 選んだ正式なコード, 確かめた時の対応の版）。読んだ文字ごとに 1 件。
 
-    原文指定・用法の文字が無い RP・明細を全部外した RP は覚えない。同じ RP の明細で選んだ用法が違えば止める。"""
+    原文指定・用法の文字が無い RP・明細を全部外した RP は覚えない。同じ RP の明細で選んだ用法が違えば止める。
+    同じ文字の RP を複数覚えるとき、選んだ用法が同じなら 1 件にまとめ、違えば ``read_remember_conflict``。"""
     if not _int_list(remember, len(held.usages)) or len(set(remember)) != len(remember):
         raise InvalidFields(["read"])
-    chosen = []
+    chosen = {}
     for rp_no in sorted(remember):
         if not 1 <= rp_no <= len(held.usages):
             raise InvalidFields(["read"])
         text = held.usages[rp_no - 1]
-        codes = {((line.get("direction") or {}).get("code") or "") if isinstance(line, dict) else ""
-                 for line, source in zip(lines, row_ids)
-                 if source is not None and held.line_rps[source - 1] == rp_no}
+        codes = set()
+        for index, (line, source) in enumerate(zip(lines, row_ids), 1):
+            if source is None or held.line_rps[source - 1] != rp_no:
+                continue
+            direction = line.get("direction") if isinstance(line, dict) else None
+            code = direction.get("code", "") if isinstance(direction, dict) else None
+            if not isinstance(code, str):
+                raise InvalidFields([f"lines.{index}.direction"])
+            codes.add(code)
         if len(codes) > 1:
             raise InvalidFields(["read"])
         code = next(iter(codes), "")
         if not codes or not code or code == master.DUMMY_CODE or not read_mappings.valid_source(text):
             continue
-        chosen.append((text, code, held.mapping_versions.get(text)))
-    return chosen
+        if chosen.setdefault(text, code) != code:
+            raise ContractError("read_remember_conflict")
+    return [(text, code, held.mapping_versions.get(text)) for text, code in chosen.items()]
 
 
 def verify(db, registry, read, values, *, staff_id, allowed, store=None):
@@ -537,6 +549,8 @@ def verify(db, registry, read, values, *, staff_id, allowed, store=None):
     if not isinstance(read, dict) or set(read) - _READ_KEYS or not isinstance(values, dict):
         raise InvalidFields(["read"])
     scope = None if allowed is None else frozenset(allowed)
+    if scope is not None and read.get("remember"):
+        raise ValueError("project_not_allowed")  # 事業所全体の用法の対応は、患者を絞った起動では書かない
     held = store.read(token(read.get("id")), staff_id=staff_id, patient_id=values.get("patient_id"), allowed=scope)
     patient = gate(db, registry, actor=staff_id, patient_id=held.patient_id)
     if (patient["version"] != held.patient_version or master.EDITION != held.edition
@@ -556,7 +570,9 @@ def verify(db, registry, read, values, *, staff_id, allowed, store=None):
     remember = _remembered(held, lines, row_ids, read.get("remember", []))
     terms = {"checks": sorted(list(key) for key in held.checks), "row_ids": row_ids,
              "excluded": sorted(excluded), "remember": [[text, code] for text, code, _ in remember],
-             "dispensed_on": held.dispensed_on}
+             "dispensed_on": held.dispensed_on,
+             # 同じ確認の内容でも、別の初期値（別のコード・処方）の確認として使い回させない。
+             "read_key": held.read_key}
     return {"id": read["id"], "terms": terms, "dispensed_on": held.dispensed_on, "read_key": held.read_key,
             "remember": remember, "edition": held.edition}
 
