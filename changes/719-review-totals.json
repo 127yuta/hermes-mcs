@@ -1,0 +1,7 @@
+{
+  "category": "changed",
+  "title": "報告書に書いた薬の総数を処方と照合",
+  "summary": "薬を特定できるときに「計」「合計」「全部で」「総数」「全量」に続く錠・包・枚・カプセルの数を処方と比べます。残薬や単位が異なる数は比べません。",
+  "upgrade": "設定や確認の手順に変更はありません。",
+  "refs": ["mcs/homecare/core/homecare_precheck.py", "mcs/homecare/pharmacy/pharmacy_report_review.py"]
+}

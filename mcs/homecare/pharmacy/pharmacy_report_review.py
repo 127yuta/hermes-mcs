@@ -1,4 +1,6 @@
 """訪問報告書の自由記述を同じ患者の処方・訪問と照合し、確定版には宛先の点検を加える。"""
+from decimal import Decimal
+
 import drug_map
 import homecare_links as links
 import homecare_precheck as check
@@ -35,7 +37,12 @@ def _drug(line, previous):
     daily = ()
     if line["daily_quantity"] is not None:
         daily = (with_unit(str(line["daily_quantity"]), line["quantity_unit"] or ""),)
-    return check.Drug(line["drug_name"], previous=previous, daily_dose=daily,
+    quantity, unit = line.get("total_quantity"), line.get("total_unit")
+    if quantity is None and daily and line["days"] and not line.get("times"):
+        quantity = Decimal(str(line["daily_quantity"])) * line["days"]
+        unit = line["quantity_unit"]
+    total = (with_unit(str(quantity), unit),) if quantity is not None and unit else ()
+    return check.Drug(line["drug_name"], previous=previous, daily_dose=daily, total=total,
                       per_dose=(line["dose"],) if line["dose"] else (),
                       per_day=(f"{line['per_day']}回",) if line["per_day"] else (),
                       days=(f"{line['days']}日",) if line["days"] and not line.get("times") else ())

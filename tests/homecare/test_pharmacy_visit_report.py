@@ -940,3 +940,10 @@ def test_the_prescription_day_not_the_start_day_decides_the_visit(world):
     visited_before(world)
     chosen = visit_report.visit_prescriptions(world.db, world.pid, VISIT_DAY)
     assert (chosen["state"], chosen["prescription_ids"]) == ("latest", [before["prescription_id"]])
+
+
+def test_report_checks_the_total_of_the_selected_course(world):
+    world.rx("2026-12-01")
+    _, _, document = drafted(world, guidance="合成薬A錠5mg、計82錠。")
+    issue, = reviewed(world, document)["issues"]
+    assert issue["found"] == "82錠" and issue["against"].endswith("錠")

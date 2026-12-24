@@ -102,3 +102,20 @@ def test_drug_names_are_prepared_once_and_missing_master_is_explained(monkeypatc
     assert len(calls) == 1
     assert [issue.against for issue in result.issues] == ["5mg"]
     assert result.notices == ("医薬品マスターが使えないため、文中の薬の名前は一部だけ照合しています。",)
+
+
+@pytest.mark.parametrize("label", ["計", "合計", "全部で", "総数", "全量"])
+def test_explicit_total(label):
+    drug = check.Drug("合成薬A錠", total=("28錠",))
+    for gap in ("、", "\r\n"):
+        value = f"合成薬A錠{gap}{label} ８２錠"
+        issue, = run(value, check.Material((drug,))).issues
+        assert issue.found == value[issue.start:issue.end] == "８２錠"
+        assert issue.against == "28錠"
+
+
+@pytest.mark.parametrize("value", ["82錠", "残薬は計82錠", "計28錠", "計82枚", "計82錠/日",
+                                   "合成薬B錠、合計82錠", "\n\n計82錠", "\n備考\n計82錠"])
+def test_no_ambiguous_total(value):
+    data = check.Material((check.Drug("合成薬A錠", total=("28錠",)), check.Drug("合成薬B錠", total=("2錠",))))
+    assert not run("合成薬A錠、" + value, data).issues

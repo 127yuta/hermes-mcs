@@ -27,6 +27,7 @@ class Drug:
     days: tuple[str, ...] = ()
     previous: bool = False
     daily_dose: tuple[str, ...] = ()
+    total: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -67,6 +68,7 @@ _CHANGE = re.compile(rf"前回|→|変更|増量|減量|中止|\d(?:{_DOSE_UNIT}
 _RATIO = re.compile(r"\s*/\s*(?:dl|ml|l|kg|g)(?![a-z])")
 _DAILY = re.compile(r"\s*/\s*日")
 _REMAINDER = re.compile(r"残(?:薬|り)?(?:は|が|の|:)?(?:あと)?(?:約|およそ)?$")
+_TOTAL = re.compile(r"(?<!集)(?:合計|計|全部で|総数|全量):?$")
 _COUNT_FORM = re.compile(rf"[\d半一二三四五六七八九十](?:{medication.MED_FORMS})$")
 _ROLE = re.compile("変更|開始|中止|処方|訪問|次回")
 _DATE = re.compile(
@@ -96,7 +98,7 @@ def _quantity(value):
     return None
 
 
-def _amounts(value, offset, drugs, emit):
+def _amounts(value, offset, drugs, emit, *, totals=False, totals_only=False):
     for start, end, number in figure_spans(value):
         match = _UNIT.match(value, end)
         if not match:
@@ -107,7 +109,14 @@ def _amounts(value, offset, drugs, emit):
                 _RATIO.match(value, match.end())):
             continue
         daily = _DAILY.match(value, match.end())
-        if daily and unit not in ("日", "回"):
+        total = _TOTAL.search(prefix)
+        if total and unit in ("錠", "包", "枚", "カプセル"):
+            if not totals or daily or "残" in prefix or len(drugs) != 1:
+                continue
+            field = "total"
+        elif totals_only:
+            continue
+        elif daily and unit not in ("日", "回"):
             field = "daily_dose"
         elif unit == "日":
             if match[1] == "日" or prefix.endswith("月"):
@@ -125,7 +134,7 @@ def _amounts(value, offset, drugs, emit):
             field = "strengths"
         expected = [v for drug in drugs for v in getattr(drug, field)]
         # 1回量を錠数から重量へ換算するには、ここで扱わない薬学的な判断が要る。
-        if field in ("per_dose", "daily_dose"):
+        if field in ("per_dose", "daily_dose", "total"):
             expected = [v for v in expected if (q := _quantity(v)) and q[1] in (unit, "")]
         if expected and not any(_quantity(v) in ((number, unit), (number, "")) for v in expected):
             emit("amount", offset + start, offset + (daily or match).end(), "、".join(expected))
@@ -146,7 +155,7 @@ def _drug_names(drugs):
     return names, pattern
 
 
-def _medicines(raw, material, drug_index, emit):
+def _medicines(raw, material, drug_index, emit, previous):
     folded, starts, ends = fold_map(raw, casefold=True)
     names, pattern = drug_index
     spans = [m.span() for m in pattern.finditer(folded)] if pattern else []
@@ -160,6 +169,9 @@ def _medicines(raw, material, drug_index, emit):
     for start, end in sorted(set(spans), key=lambda pair: (pair[0], -pair[1])):
         if not mentions or mentions[-1][1] <= start:
             mentions.append((start, end))
+    if not mentions and previous:
+        _amounts(raw.translate(_WIDTH).lower(), 0, previous, emit, totals=True, totals_only=True)
+    carry = ()
     change = _CHANGE.search(folded)
     for index, (start, end) in enumerate(mentions):
         drugs = [d for d in names.get(folded[start:end], ()) if change or not d.previous]
@@ -169,7 +181,10 @@ def _medicines(raw, material, drug_index, emit):
             continue
         left = ends[end - 1]
         right = starts[mentions[index + 1][0]] if index + 1 < len(mentions) else len(raw)
-        _amounts(raw[left:right].translate(_WIDTH).lower(), left, drugs, emit)
+        if len(mentions) == 1:
+            carry = drugs
+        _amounts(raw[left:right].translate(_WIDTH).lower(), left, drugs, emit, totals=bool(carry))
+    return carry
 
 
 _WIDTH = str.maketrans("ＭＧｍｇＬｌＤｄＫｋ％／－（）", "MGmgLlDdKk%/-()")
@@ -231,6 +246,7 @@ def compare(texts, material):
 
         if "party" in text.kinds:
             _parties(text.value, material, emit)
+        previous, last = (), 0
         for sentence in _SENTENCE.finditer(text.value):
             def report(*args, base=sentence.start(), send=emit):
                 send(*args, base=base)
@@ -239,6 +255,10 @@ def compare(texts, material):
                 unread += _dates(sentence[0], material, report)
             if "drug" in text.kinds or "amount" in text.kinds:
                 limited |= material.recognise is None
-                _medicines(sentence[0], material, index, report)
+                gap = text.value[last:sentence.start()]
+                if gap not in ("\n", "\r", "\r\n"):
+                    previous = ()
+                previous = _medicines(sentence[0], material, index, report, previous)
+                last = sentence.end()
     notices = ("医薬品マスターが使えないため、文中の薬の名前は一部だけ照合しています。",) if limited else ()
     return Result(tuple(issues), unread, notices)
