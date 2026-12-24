@@ -253,15 +253,15 @@ def _publish(home: str, status: dict, brief: str | None) -> None:
 # The probes discard their own output, so the brief names the command that shows
 # each failure in full. Fixed text only: no output, value or path of this host.
 _DETAIL_COMMANDS = {
-    "check": "mcs setup check --require-accounts",
-    "doctor": "mcs doctor --probe services --probe data",
+    "check": "~/.local/bin/mcs setup check --require-accounts --offline",
+    "doctor": "~/.local/bin/mcs doctor --probe services --probe data",
 }
 _PROBE_NOTES = {
     "check": "設定確認が「問題」を報告しています。固定URLを使う構成では、専用ChromeでのMCSログイン、固定URLの有効化、"
-             "テナント管理者の登録が済むまで問題として数えます（`mcs setup accounts` は本人がターミナルで実行します）",
+             "テナント管理者の登録が済むまで問題として数えます（`~/.local/bin/mcs setup accounts` は本人がターミナルで実行します）",
 }
 _REASON_NOTES = {
-    "services": "常駐サービスの確認が正常ではありません。内容は `mcs setup check` の「注意」「問題」の行に出ます。"
+    "services": "常駐サービスの確認が正常ではありません。内容は `~/.local/bin/mcs setup check --offline` の「注意」「問題」の行に出ます。"
                 "独立動作（standalone）では、注意が1件でも残る間は正常になりません",
     "card_worker": "通知カードの配送処理の状態を確認できません",
     "restore_delivery": "復元後の配信保留の状態を確認できません",
@@ -270,9 +270,9 @@ _REASON_NOTES = {
     "deadline": "確認時間内に、連続して正常になりませんでした",
     # Waiting reasons reach the brief only at the deadline: first check the sign-in, then give it time.
     "first_collection_pending": "初回の収集がまだ結果を記録していません。専用ChromeでMCSにログイン済みか"
-                                "（`mcs setup browser`）を確認し、ログイン済みなら時間を置いて再実行してください",
+                                "（`~/.local/bin/mcs setup browser`）を確認し、ログイン済みなら時間を置いて再実行してください",
     "first_collection_converging": "初回の取込みが続いている可能性があります。時間を置いて再実行し、"
-                                   "変わらなければ `mcs doctor` で収集の状態を確認してください",
+                                   "変わらなければ `~/.local/bin/mcs doctor` で収集の状態を確認してください",
 }
 
 
@@ -281,12 +281,12 @@ def _agent_brief(cycle: int, probes: list[dict]) -> str:
     parts = [
         "# MCS 初期導入後の動作確認: 修正依頼",
         "",
-        "このファイルは `mcs setup postinstall` が失敗を検出したときに更新します。",
+        "このファイルは `~/.local/bin/mcs setup postinstall` が失敗を検出したときに更新します。",
         "AIエージェントはリポジトリのセッションを終了せず、以下の失敗を修正してから同じコマンドを再実行してください。",
         "",
         f"- リポジトリURL: {REPOSITORY_URL}",
         "- 実行手順: docs/guides/SETUP_AGENT.md",
-        "- 確認コマンド: `mcs setup postinstall`",
+        "- 確認コマンド: `~/.local/bin/mcs setup postinstall`",
         f"- 失敗した確認回: {cycle}",
         "",
         "## 失敗した確認",
@@ -301,14 +301,14 @@ def _agent_brief(cycle: int, probes: list[dict]) -> str:
             parts.append(f"  - 詳細を表示するコマンド: `{command}`")
         if probe.get("attention"):
             parts.append("  - 自動では解消しない取得未完了の理由: " + ", ".join(probe["attention"])
-                         + "（`mcs doctor` で収集の状態を確認してから対処）")
+                         + "（`~/.local/bin/mcs doctor` で収集の状態を確認してから対処）")
     parts.extend([
         "",
         "## 修正の境界",
         "",
         "設定値・秘密値・患者データをこのファイルや会話へ貼らないでください。",
         "実データ・稼働サービス・外部送信を変える操作は、利用者の明示承認がある範囲だけで行ってください。",
-        "修正後は `mcs setup postinstall` が終了コード0になるまで確認を続けてください。",
+        "修正後は `~/.local/bin/mcs setup postinstall` が終了コード0になるまで確認を続けてください。",
         "同じ失敗が続くときは修正を繰り返さず、docs/guides/SETUP_AGENT.md の「7-1」にある"
         "正常にならない条件（固定URLの見送り、復旧監視を省いた導入など）を確認し、利用者へ報告してください。",
     ])
@@ -392,5 +392,5 @@ def run(*, home: str, repo: str, duration: float = 600.0, interval: float = 60.0
             except OSError:
                 out("確認結果の保存先を準備できませんでした。保存先の権限と空き容量を確認してください")
                 return 1
-            out("導入後の動作確認: 正常終了を確認できませんでした。修正後に `mcs setup postinstall` を再実行してください")
+            out("導入後の動作確認: 正常終了を確認できませんでした。修正後に `~/.local/bin/mcs setup postinstall` を再実行してください")
             return 1
