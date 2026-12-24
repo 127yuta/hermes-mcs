@@ -437,6 +437,22 @@ class VisitMapTest(VisitMapCase):
         for window in staff[self.actor]:
             self.assertEqual(set(window), {"date", "start", "end", "minutes"})
         self.assertNotIn("合成", str(reply))
+        self.assertEqual(reply["days"], 1)
+        week = read(compare="1", days="7")
+        self.assertEqual(week["days"], 7)
+        self.assertNotIn("合成", str(week))
+        for person, windows in week["slots"]["staff"].items():
+            self.assertEqual([w for w in windows if w["date"] == DAY], staff[person])
+            self.assertEqual([w["date"] for w in windows if w["date"] != DAY],
+                             ["2026-12-22", "2026-12-23", "2026-12-24", "2026-12-25"])
+            for window in windows:
+                self.assertEqual(set(window), {"date", "start", "end", "minutes"})
+        for days in ("", "0", "-1", "2", "08", "999", "week"):
+            with self.assertRaisesRegex(ValueError, "bad_request"):
+                read(compare="1", days=days)
+        with self.assertRaisesRegex(ValueError, "bad_request"):
+            homecare_api.read(self.db, "free-slots", dict(day="9999-12-26", minutes="5", compare="1", days="7"),
+                              registry=self.registry, allowed=set())
         with self.assertRaisesRegex(ValueError, "bad_request"):
             read(compare="1", kind="pharmacy.home_visit")
 

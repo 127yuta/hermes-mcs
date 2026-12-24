@@ -1,0 +1,17 @@
+{
+  "category": "added",
+  "title": "職員の共通の空き時間を7日分比較",
+  "summary": "「訪問予定」の「空き時間」で「7日間で探す」を押すと、選んだ職員全員が集まれる最初の時刻を日ごとに確認できます。別の日を選ぶと、同じ条件でその日の予定と空き時間を読み直します。",
+  "upgrade": "更新後にケアボードを開き直してください。追加の設定は不要です。",
+  "details": [
+    "初めは表示日の1日分を調べます。「7日間で探す」を押したときに表示日から7日分をまとめて取得します。職員、所要時間、開始時刻、昼休みの条件を変えるたびに通信することはありません。",
+    "候補がない日と、空き時間を取得できなかった場合を区別します。日付を移るときは、選んだ条件だけを引き継ぎ、会議や職員の予定を自動で登録しません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/schedule_slots.js",
+    "mcs/views/local_chat/schedule.js",
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/homecare/core/homecare_schedule.py",
+    "docs/guides/LOCAL_CHAT.md"
+  ]
+}

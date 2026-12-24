@@ -1029,6 +1029,64 @@ async function checkDayAvailability() {
     assert.equal(own.querySelector('[name="end_time"]').value, "11:20");
     assert.equal(own.querySelector("form").dataset.unsaved, "true");
     assert.equal(home.actor, 1);
+    // Opt-in week comparison reuses its reply for filtering. Only filters travel to another day.
+    const week = show(2), next = "2026-12-25";
+    const weekDays = week.panel.querySelector(".day-slot-week");
+    const range = week.panel.querySelector(".day-slot-range");
+    const requests = [];
+    sandbox.api = async (key, query) => {
+      assert.equal(key, "hc/free-slots");
+      requests.push([query.day, query.days]);
+      if (query.days === 1) return reply;
+      const staff = {...reply.slots.staff, 2: [...reply.slots.staff[2],
+        {date: next, start: "13:30", end: "15:00", minutes: 90}]};
+      return {...reply, days: 7, slots: {...reply.slots, staff}};
+    };
+    await week.toggle.onclick();
+    await range.onclick();
+    assert.equal(weekDays.children.length, 7);
+    assert.match(content(weekDays.children[1]), /13:30/);
+    assert.match(content(weekDays.children[2]), /候補なし/);
+    change(week.inputs[0], true);
+    assert.match(content(weekDays.children[1]), /候補なし/);
+    change(week.inputs[0], false);
+    change(week.duration, "60");
+    change(week.panel.querySelector(".hc-check").querySelector("input"), false);
+    await range.onclick(); await range.onclick();
+    assert.deepEqual(requests, [[date, 1], [date, 7]]);
+    const original = sandbox.changeScheduleDay;
+    let opened;
+    try {
+      sandbox.changeScheduleDay = (day, options) => {opened = [day, options];};
+      const link = weekDays.children[1];
+      link.onclick();
+      assert.equal(opened[0], next);
+      const {availability} = opened[1];
+      assert.deepEqual([...availability.ids], [2]);
+      assert.equal(availability.minutes, 60);
+      assert.equal(availability.lunch, false);
+      assert.equal(availability.slots, undefined);
+      const target = run("dayBoard")(next, {items: [], events: []}, {items: []});
+      cases.push(target);
+      sandbox.api = async (key, query) => {
+        assert.equal(query.day, next); assert.equal(query.days, 1);
+        return {compare: true, days: 1, slots: {day: next, minutes: 5, staff:
+          {1: [], 2: [{date: next, start: "16:00", end: "17:45", minutes: 105}], 3: []}}};
+      };
+      await target.showAvailability(availability);
+      assert.match(content(target.querySelector(".day-slot")), /16:00〜17:00/);
+      assert.doesNotMatch(content(target.querySelector(".day-openings")), /13:30/);
+      opened = null;
+      week.toggle.onclick();
+      link.onclick();
+      assert.equal(opened, null, "closed comparisons cannot move to another day");
+    } finally {sandbox.changeScheduleDay = original;}
+    sandbox.api = async () => reply;
+    await week.toggle.onclick();
+    await range.onclick();
+    assert.match(content(week.panel), /確認できません/, "a one-day response cannot stand for a week");
+    assert.equal(weekDays.children.length, 0);
+    assert.equal(week.results().length, 0);
     const failure = show("all");
     sandbox.api = async () => ({...reply, slots: {...reply.slots, staff: {1: [], 2: []}}});
     await failure.toggle.onclick();

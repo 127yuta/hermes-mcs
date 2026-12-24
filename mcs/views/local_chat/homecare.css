@@ -2114,12 +2114,31 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .day-slot-params :is(select, input[type="time"]) { min-height: 44px; width: 100%; }
 .day-slot-params .hc-check { display: flex; align-items: center; min-height: 44px; gap: 4px; font-size: var(--fs-sm); }
 .day-slot-status { font-weight: 650; overflow-wrap: anywhere; }
+.day-slot-summary { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; }
+.day-slot-summary .day-slot-status { flex: 1 1 14rem; }
+.day-slot-range { min-height: 44px; }
+.day-slot-week { display: grid; gap: 6px; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.day-slot-week:empty { display: none; }
+.day-slot-week .button {
+  display: grid; gap: 2px; padding: 6px 2px; min-width: 0; white-space: normal; font-size: var(--fs-sm);
+  overflow-wrap: anywhere; font-variant-numeric: tabular-nums;
+}
+.day-slot-week .no-opening:not(:hover) { color: var(--ink-2); border-color: var(--line); }
+.day-slot-week .no-opening b { font-weight: 400; }
+.day-slot-week .button[aria-current="date"] { color: var(--accent-ink); border-color: var(--accent); background: var(--accent-soft); }
+.day-slot-choices h4 { margin: 2px 0 6px; }
+@container visit-day (max-width: 48rem) {
+  .day-slot-week { grid-template-columns: repeat(auto-fit, minmax(min(7rem, 100%), 1fr)); }
+}
 .day-slot-choices:empty { display: none; }
 .day-slot { padding-block: 6px; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
 .day-slot-times { display: grid; margin-inline-end: auto; }
 .day-slot .button { min-height: 44px; }
 @container visit-day (max-width: 31rem) {
   .day-overview:not(:has([hidden].chips)) { flex-basis: 100%; }
+  .day-slot-heading { gap: 4px; }
+  .day-slot-heading h3 { font-size: var(--fs); }
+  .day-slot-heading button { padding-inline: 4px; min-width: 44px; }
   .day-openings-toggle { margin-inline-start: 0; }
   .day-slot .button { padding-inline: 8px; }
   .day-slot:has(.button + .button) .day-slot-times { flex-basis: 100%; }

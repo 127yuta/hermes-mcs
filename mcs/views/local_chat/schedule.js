@@ -7,7 +7,7 @@
 function changeScheduleDay(date, options) {
   return leaveEditors(hc.page, () => showDay(typeof date === "function" ? date() : date, options));
 }
-async function showDay(date, {from = date, focus = "", weekOpen = false, range = null, searchTarget = null} = {}) {
+async function showDay(date, {from = date, focus = "", weekOpen = false, range = null, searchTarget = null, availability = null} = {}) {
   const current = hcScreen();
   const {signal} = current;
   closeDetail(); markPatient(null);
@@ -112,6 +112,7 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
     placeMeetings();
     body.replaceChildren(board);
     board.showSelectedStaff?.();
+    if (availability) board.showAvailability?.(availability);
     if (searchTarget && board.querySelector(".day-entries")) {
       const row = found && board.querySelector('.event-card[data-search-match="1"]');
       searchTarget.show(board.querySelector(".day-visits"), row, row?.querySelector(".visit-body"));
@@ -1239,6 +1240,7 @@ function dayBoard(date, data, roundsData, meetingJump, searchedEvent = null, sig
   };
   const controls = boardTools("時間表・予定追加", tools.box);
   const openings = dayAvailability(date, () => who, tools.draft, signal);
+  board.showAvailability = openings.show;
   const people = el("div", null, "day-staff");
   const strip = tabs([["all", "全員"]], who, selectStaff, {label: "予定を見る職員", controls: entriesBox.id});
   const buttons = new Map([["all", strip.firstElementChild]]);

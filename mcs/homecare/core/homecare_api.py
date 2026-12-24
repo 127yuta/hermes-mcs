@@ -395,11 +395,13 @@ def _read_free_slots(db, params, ctx):
         raise ValueError("bad_request")
     kind = params.get("kind") or None
     if params.get("compare") == "1":
-        # An all-staff, single-day availability view. A missing key is not a confirmed busy day.
-        if kind:
+        # An explicit horizon lets a client distinguish an older one-day answer from six busy days.
+        horizon = params.get("days", "1")
+        if kind or horizon not in ("1", "7") or (horizon == "7" and day > "9999-12-25"):
             raise ValueError("bad_request")
-        slots = homecare_schedule.free_slots(db, ctx.registry, day, minutes, include_done=True, include_empty=True)
-        return {"slots": slots, "compare": True}
+        slots = homecare_schedule.free_slots(db, ctx.registry, day, minutes, horizon_days=int(horizon),
+                                             include_done=True, include_empty=True)
+        return {"slots": slots, "compare": True, "days": int(horizon)}
     return {"slots": homecare_schedule.free_slots(db, ctx.registry, day, minutes, kind=kind)}
 
 
