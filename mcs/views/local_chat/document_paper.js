@@ -9,7 +9,11 @@ function carePaper({title, head, rows, watermark = "", className = "pharmacy-doc
   table.append(el("colgroup", null, "", el("col"), el("col")), thead, body);
   for (const row of rows) {
     if (Array.isArray(row)) body.append(el("tr", null, "", el("th", row[0], "", {scope: "row"}), el("td", row[1])));
-    else body.append(el("tr", null, "paper-group", el("th", row.group, "", {colSpan: 2, scope: "colgroup"})));
+    else if (row.lead) {
+      // A lead item: its heading row, then its text across the whole width.
+      body.append(el("tr", null, "paper-group paper-lead", el("th", row.lead, "", {colSpan: 2, scope: "colgroup"})),
+        el("tr", null, "paper-lead-body", el("td", row.text, "", {colSpan: 2})));
+    } else body.append(el("tr", null, "paper-group", el("th", row.group, "", {colSpan: 2, scope: "colgroup"})));
   }
   const paper = el("article", null, className, el("h1", title), table);
   if (watermark) paper.append(el("div", watermark, "draft-watermark", {"aria-hidden": "true"}));
@@ -52,13 +56,21 @@ function documentPaperTitle(record) {
   const own = (record.form || []).some(entry => entry.item === DOCUMENT_TITLE_ITEM) && record.values?.[DOCUMENT_TITLE_ITEM];
   return typeof own === "string" && own.trim() ? own.trim() : documentTitle(record);
 }
-// Rows in the form's order, with a heading row wherever the group changes.
+// Rows in the form's order, with a heading row wherever the group changes. An item the form marks paper "none" is an
+// operation (which prescriptions to leave out) and never reaches paper; a "lead" item opens the body and is left out
+// while blank.
 function documentRows(record) {
   const rows = [];
   let group = "";
   const titled = documentPaperTitle(record) !== documentTitle(record);
   for (const entry of record.form || []) {
     if (titled && entry.item === DOCUMENT_TITLE_ITEM) continue;
+    if (entry.paper === "none") continue;
+    if (entry.paper === "lead") {
+      const value = record.values?.[entry.item];
+      if (!documentBlank(value)) rows.push({lead: documentLabel(entry), text: documentValueText(entry, value)});
+      continue;
+    }
     if (entry.group && entry.group !== group) rows.push({group: entry.group});
     group = entry.group;
     rows.push([documentLabel(entry), documentValueText(entry, record.values?.[entry.item])]);

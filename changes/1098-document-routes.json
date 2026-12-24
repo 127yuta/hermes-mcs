@@ -1,7 +1,7 @@
 {
   "category": "added",
   "title": "在宅台帳の文書を読み書きする経路を追加",
-  "summary": "在宅台帳の文書（下書き・確定版・提供の記録）を読み書きする経路ができます。今後追加する文書の作成画面が使う土台で、文書を開く経路と画面はまだ無いので、普段の操作は変わりません。出力履歴では、文書の出力を「文書」と表示します。",
+  "summary": "在宅台帳の文書（下書き・確定版・提供の記録）を読み書きする経路ができます。最初に使うのは訪問の報告書の新しい様式で、設定「訪問の報告書に新しい様式を使う」（既定は無効）を有効にするまで、普段の操作は変わりません。出力履歴では、文書の出力を「文書」と表示します。",
   "upgrade": "追加の操作は不要です。",
   "details": [
     "読取りの経路は5つ（documents・document・document-version・document-versions・document-provisions）、書込みの経路は9つ（document.save・document.generate・document.discard・document.confirm・document.correct・document.correct-cancel・document.output・document.provided・document.provision-reverse）である。",

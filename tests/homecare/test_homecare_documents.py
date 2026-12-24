@@ -272,7 +272,8 @@ def test_the_form_carries_only_the_items_of_the_recipients_relation(world):
     letter = open_draft(db, actor, pid, kind="nursing.letter", recipient=Recipient(manager, relation="caremanager"))
     assert [entry["item"] for entry in letter["form"]] == letter["items"] == ["memo"]
     assert letter["form"][0] == {"item": "memo", "label": "", "group": "", "type": "multiline", "required": True,
-                                 "choices": [], "max_length": 500, "method": "manual"}
+                                 "choices": [], "max_length": 500, "method": "manual",
+                                 "paper": "row", "qualification": ""}
 
 
 def test_a_document_is_described_by_the_form_of_its_own_schema_version(world):

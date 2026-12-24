@@ -18,10 +18,17 @@ const DOCUMENT_PROBLEMS = {
   item_not_allowed: "この宛先に出せない欄が含まれています。画面を読み直してください。",
   invalid_instance: "入力の形が合わない欄があります。画面を読み直して入力を確かめてください。",
   document_too_large: "文書全体が長すぎます。長い欄を短くしてください。",
-  not_qualified: "この文書を確定できるのは、必要な資格と担当を持つ職員だけです。",
+  not_qualified: "この欄の保存やこの文書の確定には、必要な資格（確定では担当も）が要ります。資格を持つ職員が操作してください。",
 };
 const documentProblem = error => DOCUMENT_PROBLEMS[error?.code] || error?.message || "保存できませんでした。";
 const EDITABLE_DOCUMENT = ["draft", "correcting"];
+// An item that declares a qualification is written only by staff who hold it. While the staff list is not read the
+// item stays open and the save answers instead.
+function documentMayWrite(entry) {
+  if (!entry.qualification) return true;
+  const staff = hc.staff.find(row => row.staff_id === hc.actor);
+  return !staff || !!staff.qualifications?.includes(entry.qualification);
+}
 
 // ---------- One control per item type. Its value is always a string, so the shared draft guard compares it. ----------
 function documentControlText(entry, value) {
@@ -182,7 +189,8 @@ function documentEditorParts(record, {load, readFresh, belongs, here = () => tru
     const id = `document-${record.document_id}-${entry.item}-${++recordControlId}`;
     const label = documentLabel(entry) + (entry.required && editable ? "（必須）" : "");
     const wrap = el("div", null, "hc-field document-field");
-    if (editable && entry.method !== "rule") {
+    const writer = documentMayWrite(entry);
+    if (editable && entry.method !== "rule" && writer) {
       const input = documentControl(entry, value, id);
       input.setAttribute("aria-labelledby", `${id}-label`);
       wrap.append(el("label", label, "", {id: `${id}-label`, htmlFor: id}), input);
@@ -193,6 +201,7 @@ function documentEditorParts(record, {load, readFresh, belongs, here = () => tru
       wrap.append(el("span", label, "", {id: `${id}-label`}), output);
       output.setAttribute("aria-labelledby", `${id}-label`);
       outputs.set(entry.item, output);
+      if (editable && entry.method !== "rule") wrap.append(el("p", `${qualificationLabel(entry.qualification)}が書く欄です。`, "hc-quiet"));
     }
     const source = sources.get(entry.item);
     if (source) wrap.append(documentSourceLink(source, wrap));
