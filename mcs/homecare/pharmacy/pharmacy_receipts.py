@@ -9,7 +9,8 @@ from homecare_store import Conflict, audit
 import pharmacy_prescriptions as prescriptions
 
 CHANNELS = ("fax", "original", "visit_physician", "visit_family", "office", "other")
-FIELDS = ("patient_id", "channel", "received_at", "visit_id", "received_by", "institution",
+INSTRUCTIONS = ("", "none", "inquiry", "inform")
+FIELDS = ("residual_instruction", "patient_id", "channel", "received_at", "visit_id", "received_by", "institution",
           "prescriber", "issued_on", "file_id", "note")
 
 
@@ -41,9 +42,7 @@ def _get(db, ident):
     row = db.execute("SELECT * FROM pharmacy_rx_receipts WHERE receipt_id=?", (ident,)).fetchone()
     if row is None:
         raise ValueError("not_found")
-    result = dict(row)
-    del result["residual_instruction"]
-    return result
+    return dict(row)
 
 
 def record_tx(db, values, *, actor):
@@ -59,6 +58,9 @@ def record_tx(db, values, *, actor):
     file_id = patient_reference(db, patient, "patient_files", "file_id", values.get("file_id"))
     receiver = record_id(values.get("received_by", actor))
     get(db, "staff", receiver)
+    instruction = values.get("residual_instruction", "")
+    if instruction not in INSTRUCTIONS:
+        bad.append("residual_instruction")
     channel = values.get("channel")
     if channel not in CHANNELS:
         bad.append("channel")
@@ -77,9 +79,9 @@ def record_tx(db, values, *, actor):
     now = time.time()
     ident = db.execute(
         "INSERT INTO pharmacy_rx_receipts(patient_id,channel,received_at,visit_id,received_by,institution,"
-        "prescriber,issued_on,file_id,note,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "prescriber,issued_on,file_id,note,residual_instruction,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (patient, channel, values["received_at"], visit, receiver, institution, prescriber, issued,
-         file_id, note, actor, now, now)).lastrowid
+         file_id, note, instruction, actor, now, now)).lastrowid
     after = _get(db, ident)
     audit(db, actor, "pharmacy.receipt.record", ident, None, after)
     return after
@@ -88,6 +90,15 @@ def record_tx(db, values, *, actor):
 def link_tx(db, receipt_id, prescription_id, *, expected_version, actor):
     return change_tx(db, "receipt.link", {"id": receipt_id, "prescription": prescription_id,
                                          "expected_version": expected_version}, actor=actor)
+
+
+def _set_reception(db, rx, received, actor, now):
+    if rx["received_at"] == received:
+        return
+    ident = rx["prescription_id"]
+    db.execute("UPDATE pharmacy_prescriptions SET received_at=?,version=version+1,updated_at=? "
+               "WHERE prescription_id=?", (received, now, ident))
+    audit(db, actor, "pharmacy.prescription.update", ident, rx, prescriptions.prescription(db, ident, for_review=True))
 
 
 def change_tx(db, op, body, *, actor):
@@ -102,6 +113,7 @@ def change_tx(db, op, body, *, actor):
     now = time.time()
     rx_id = before["prescription_id"]
     cancelled = cancelled_by = None
+    instruction = before["residual_instruction"]
     extra = {}
     if op == "receipt.link":
         if rx_id is not None:
@@ -109,29 +121,38 @@ def change_tx(db, op, body, *, actor):
         rx_id = record_id(body.get("prescription"))
         rx = active_prescription(db, before["patient_id"], rx_id)
         if rx["received_at"] is None and not db.execute(
-                "SELECT 1 FROM pharmacy_rx_receipts WHERE prescription_id=?", (rx_id,)).fetchone():
-            db.execute("UPDATE pharmacy_prescriptions SET received_at=?,version=version+1,updated_at=? "
-                       "WHERE prescription_id=?", (before["received_at"], now, rx_id))
-            audit(db, actor, "pharmacy.prescription.update", rx_id, rx, prescriptions.prescription(db, rx_id))
+                "SELECT 1 FROM pharmacy_rx_receipts WHERE prescription_id=? AND cancelled_at IS NULL", (rx_id,)).fetchone():
+            _set_reception(db, rx, before["received_at"], actor, now)
     else:
         bad = []
         extra["reason"] = text_field(body, bad, "reason", 200, required=True)
         if bad:
             raise InvalidFields(bad)
-        if op == "receipt.cancel":
+        if op == "receipt.instruction":
+            instruction = body.get("residual_instruction")
+            if instruction not in INSTRUCTIONS or instruction == before["residual_instruction"]:
+                raise InvalidFields(["residual_instruction"])
+        elif op == "receipt.cancel":
             cancelled, cancelled_by = now, actor
         elif op == "receipt.unlink" and rx_id is not None:
             rx_id = None
         else:
             raise Conflict("bad_transition")
     db.execute("UPDATE pharmacy_rx_receipts SET prescription_id=?,cancelled_at=?,cancelled_by=?,"
-               "version=version+1,updated_at=? WHERE receipt_id=?", (rx_id, cancelled, cancelled_by, now, ident))
+               "residual_instruction=?,version=version+1,updated_at=? WHERE receipt_id=?",
+               (rx_id, cancelled, cancelled_by, instruction, now, ident))
+    if op in ("receipt.unlink", "receipt.cancel") and before["prescription_id"]:
+        old = prescriptions.prescription(db, before["prescription_id"], for_review=True)
+        if old["received_at"] == before["received_at"]:
+            earliest = db.execute("SELECT MIN(received_at) FROM pharmacy_rx_receipts WHERE prescription_id=? "
+                                  "AND cancelled_at IS NULL", (old["prescription_id"],)).fetchone()[0]
+            _set_reception(db, old, earliest, actor, now)
     after = _get(db, ident)
     audit(db, actor, "pharmacy." + op, ident, before, {**after, **extra})
     return after
 
 
-def listing(db, params, *, allowed, pending):
+def listing(db, params, *, allowed, pending, prescription=None):
     clause, args = homecare_links.scope_clause(db, allowed, "r.patient_id")
     if pending:
         where = "r.prescription_id IS NULL AND r.cancelled_at IS NULL"
@@ -139,12 +160,15 @@ def listing(db, params, *, allowed, pending):
     else:
         where = "r.patient_id=?"
         args = (record_id(params.get("patient")), *args)
+        if prescription is not None:
+            where += " AND r.prescription_id=?"
+            args = (args[0], prescription, *args[1:])
         order = "r.received_at DESC,r.receipt_id DESC"
 
     def fetch(limit, offset):
         rows = db.execute(
             "SELECT r.receipt_id,r.patient_id,r.channel,r.received_at,r.visit_id,r.received_by,r.institution,"
-            "r.prescriber,r.issued_on,r.file_id,r.note,r.prescription_id,r.cancelled_at,r.cancelled_by,r.version,"
+            "r.residual_instruction,r.prescriber,r.issued_on,r.file_id,r.note,r.prescription_id,r.cancelled_at,r.cancelled_by,r.version,"
             "p.name,s.name AS receiver,x.voided_at,x.issued_on AS prescription_date,v.visit_date "
             "FROM pharmacy_rx_receipts r JOIN patients p USING(patient_id) JOIN staff s ON s.staff_id=r.received_by "
             "LEFT JOIN pharmacy_prescriptions x ON x.prescription_id=r.prescription_id "

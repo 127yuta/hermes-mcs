@@ -2,7 +2,7 @@
   "category": "added",
   "title": "銘柄の違う薬を「同じ薬の続き」として年表の1行にまとめられるようにした",
   "summary": "「薬の年表」で、銘柄や規格の違う薬を薬剤師が「同じ薬の続き」として結べるようにしました。結ぶと年表で1つの行にまとまり、薬が変わった所に「⇄切替」の印が出て、前回との違いも同じ薬として比べます。結んだ薬は「結んだ薬」の一覧から外せ、外すと元の別々の行に戻ります。結ぶ・外すは薬剤師が常駐ログインで行い、誰がいつ行ったかは記録に残ります。結ばれていない薬は、これまでどおり推定でまとめません。",
-  "upgrade": "薬局の台帳に表を1つ足します（migration 0034）。適用後の台帳は、この版より前のコードでは開けません。戻すにはバックアップからの復元が要ります。既存の行は書き換えません。",
+  "upgrade": "薬局の台帳に表を1つ足します（migration 0039）。適用後の台帳は、この版より前のコードでは開けません。戻すにはバックアップからの復元が要ります。既存の行は書き換えません。",
   "details": [
     "書込みの経路 POST hc/pharmacy/drug-link.create（patient・a・b・a_members・b_members）と drug-link.remove（id・expected_version）を足した。どちらも臨床の確定と同じ水準で、薬剤師の資格と常駐ログインが要る。",
     "結べるのは、その患者の取り消されていない処方にある2つの違う薬だけ。すでに同じ行にある薬（結びをたどって同じ行になる薬を含む）は drug_already_linked で断る。",
@@ -12,7 +12,7 @@
     "結ぶときは確認した2つの行の構成を送り、保存の時点で変わっていれば version_conflict で断って確かめ直させる。結ぶ・外すのボタンは送信が終わるまで二重に押せない。"
   ],
   "refs": [
-    "mcs/homecare/pharmacy/migrations/0034_drug_links.sql",
+    "mcs/homecare/pharmacy/migrations/0039_drug_links.sql",
     "mcs/homecare/pharmacy/pharmacy_drug_links.py",
     "mcs/homecare/pharmacy/pharmacy_drug_timeline.py",
     "mcs/homecare/pharmacy/pharmacy_api.py",

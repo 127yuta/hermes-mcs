@@ -107,8 +107,8 @@ def test_every_write_op_carries_a_scope_decision():
     direct = {"building.confirm", "care-plan.create", "count-exception.create", "coverage.create",
               "cooperation/enrollment.save", "cooperation/profile.save", "cooperation/profile.apply-patient",
               "cooperation/case.create", "cooperation/contact.create", "cooperation/incident.create",
-              "prescription.preview", "drug-timeline.print", "drug-link.create"}
-    reference = {"adopted-drug.add", "adopted-drug.remove", "adopted-drug.preview", "adopted-drug.import",
+              "prescription.preview", "drug-timeline.print", "drug-link.create", "prep-default.save"}
+    reference = {"checklist.decide", "adopted-drug.add", "adopted-drug.remove", "adopted-drug.preview", "adopted-drug.import",
                  "usage-preset.create", "usage-preset.update", "usage-preset.remove", "usage-preset.restore",
                  "usage-preset.reorder", "usage-preset.preview", "usage-preset.import"}
     classified = direct | reference | pharmacy_api._OFFICE_WIDE_WRITES | set(pharmacy_api._WRITE_ROW_REFS)
@@ -126,6 +126,7 @@ def test_direct_patient_writes_are_refused_outside_the_scope(world):
                                                             "lines": [{"drug_name": "合成薬"}]}}),
         ("prescription.create", {"actor": actor, "values": {"patient_id": unlinked, "issued_on": "2026-02-01",
                                                             "lines": [{"drug_name": "合成薬"}]}}),
+        ("prep-default.save", {"actor": actor, "patient": outside}),
         ("coverage.create", {"actor": actor, "values": {"patient_id": outside, "kind": "medical",
                                                         "started_on": "2026-02-01", "confirmed_on": "2026-02-01",
                                                         "confirmed_method": "card"}}),
@@ -255,7 +256,9 @@ def hidden(world):
             ("documents", "document_id"): document,
             ("document_provisions JOIN documents USING(document_id)", "document_provisions.provision_id"): provision,
             ("pharmacy_visit_episodes", "episode_id"): episode}
-    links_to = {"visit_id": visit, "episode_id": episode}
+    rx = _insert(db, "pharmacy_prescriptions", patient_id=outside)
+    made["pharmacy_prescriptions", "prescription_id"] = rx
+    links_to = {"visit_id": visit, "episode_id": episode, "prescription_id": rx}
 
     def find(table, column):
         if (table, column) not in made:
@@ -293,7 +296,9 @@ def test_every_indirect_write_answers_a_missing_row_like_an_out_of_scope_one(wor
 def test_every_indirect_read_answers_a_missing_row_like_an_out_of_scope_one(world, hidden):
     db, *_ = world
     probes = (
+        ("pharmacy/dispensing.order", "id", "pharmacy_dispensing_orders", "order_id"),
         ("external-visit-occurrences", "id", "external_visits", "external_id"),
+        ("visit-carryovers", "visit", "visits", "visit_id"),
         ("history/visit", "id", "visits", "visit_id"),
         ("visit-move-preview", "id", "visits", "visit_id"),
         ("visit-move-slots", "id", "visits", "visit_id"),
@@ -301,13 +306,19 @@ def test_every_indirect_read_answers_a_missing_row_like_an_out_of_scope_one(worl
         ("visit-batches", "absence", "patient_absences", "absence_id"),
         ("absence-visits", "absence", "patient_absences", "absence_id"),
         ("document", "id", "documents", "document_id"),
+        ("document-review", "id", "documents", "document_id"),
         ("document-version", "id", "documents", "document_id"),
         ("document-versions", "id", "documents", "document_id"),
         ("document-provisions", "id", "documents", "document_id"),
+        ("pharmacy/residual.history", "item_key", "pharmacy_residual_items", "item_key"),
+        ("pharmacy/residuals", "visit", "visits", "visit_id"),
+        ("pharmacy/visit-choices", "visit", "visits", "visit_id"),
         ("pharmacy/visit-tasks", "visit", "visits", "visit_id"),
         ("pharmacy/episodes", "visit", "visits", "visit_id"),
         ("pharmacy/work-items", "episode", "pharmacy_visit_episodes", "episode_id"),
         ("pharmacy/visit-candidates", "prescription_id", "pharmacy_prescriptions", "prescription_id"),
+        ("pharmacy/inquiries.of-prescription", "prescription", "pharmacy_prescriptions", "prescription_id"),
+        ("pharmacy/receipts.of-prescription", "prescription", "pharmacy_prescriptions", "prescription_id"),
         ("pharmacy/prescription-copy", "id", "pharmacy_prescriptions", "prescription_id"),
         ("pharmacy/visit-record-revisions", "id", "pharmacy_visit_records", "record_id"),
         ("pharmacy/report-document", "id", "pharmacy_reports", "report_id"),

@@ -56,7 +56,7 @@ def _is_resent(latest, expected_version, expected_digest, actor):
 
 def _require_binding(db, registry, schema, row, values, *, actor, allowed, today):
     """下書きの束縛が台帳と合い、rule の値がその束縛の出力であること。"""
-    problems = documents.binding_problems(db, registry, row, actor=actor, allowed=allowed, today=today)
+    problems = documents.binding_problems(db, registry, row, actor=actor, allowed=allowed, today=today, values=values)
     if problems:
         raise ContextError(problems[0])
     rules = {f.item for f in schema.fields if schema.method(f.item) == "rule"}
@@ -91,7 +91,7 @@ def confirm_tx(db, registry, document_id, *, expected_version, expected_digest, 
     records.require_same_version(row, expected_version)
     if not states.allows(states.DOCUMENT, row["status"], "confirmed"):
         raise Conflict("document_not_editable")
-    values, header = documents.draft_values(row), documents.header(db, row)
+    values, header = documents.draft_values(row), documents.header(db, registry, row)
     digest = documents.content_digest(row, values, header, row["binding_json"])
     if digest != expected_digest:
         raise Conflict("version_conflict")

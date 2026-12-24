@@ -79,6 +79,7 @@ def test_reviewed_residents_are_compared_when_creating_and_when_adding(db):
     now = _read(db, "round-candidates", params)
     saved = _write(db, "round.create", {"values": values, "expected_candidates": now["digest"]}, actor)["record"]
     assert saved["absent"][0]["patient_id"] == one
+    assert [visit["purposes"] for visit in saved["visits"]] == [[]]
     add = {"id": saved["round_id"], "values": {"patient_id": two}, "expected_version": saved["version"]}
     _write(db, "unit.update", {"id": unit, "values": {"name": "別の棟名"}}, actor)
     with pytest.raises(homecare_store.Conflict, match="version_conflict"):

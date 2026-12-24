@@ -10,6 +10,8 @@ import backup_evidence
 import homecare_document_delivery as delivery
 import homecare_document_lifecycle as lifecycle
 import homecare_document_pipeline as pipeline
+import homecare_document_review as review
+import homecare_precheck as precheck
 import homecare_documents as documents
 import homecare_links as links
 import homecare_organizations as organizations
@@ -137,7 +139,8 @@ def test_an_output_is_recorded_without_text_and_returns_the_confirmed_version(wo
         "document", "print", "document", 1, actor)
     assert json.loads(event["scope_json"]) == {
         "document_id": note["document_id"], "confirmed_version": 1, "patient_id": visit["patient_id"],
-        "kind": "nursing.note", "digest": note["digest"]}
+        "kind": "nursing.note", "digest": note["digest"],
+        "check": {"v": 1, "n": {}, "ok": [], "table": 0, "rows": {}}}
     assert result == documents.version(db, REGISTRY, note["document_id"]) | {"output_id": event["output_id"]}
     assert (result["values"], result["header"], result["current"], result["problems"]) == (
         note["values"], note["header"], True, [])
@@ -171,10 +174,18 @@ def test_an_earlier_version_is_output_as_not_current(world):
     assert output(db, actor, second, 2)["current"]
 
 
-def test_evidence_corrected_after_the_confirmation_does_not_stop_the_output(world):
+def test_evidence_corrected_after_confirmation_requires_current_review(world):
     db, actor, visit, note, _letter = world
     visits.update(db, REGISTRY, visit["visit_id"], {"note": "合成の訂正"}, expected_version=visit["version"], actor=actor)
-    result = output(db, actor, note)
+    refuse(db, lambda: output(db, actor, note), ContractError, "check_required")
+    first = review.read(db, REGISTRY, note["document_id"], 1)
+    assert [issue["kind"] for issue in first["issues"]] == ["source_changed"]
+    checked = {"kinds": ["source_changed"]}
+    visits.update(db, REGISTRY, visit["visit_id"], {"note": "合成の再訂正"}, expected_version=visit["version"] + 1, actor=actor)
+    refuse(db, lambda: output(db, actor, note, expected_check=first["digest"], checked=checked),
+           Conflict, "version_conflict")
+    latest = review.read(db, REGISTRY, note["document_id"], 1)
+    result = output(db, actor, note, expected_check=latest["digest"], checked=checked)
     assert (result["problems"], result["values"]) == (["visit_changed", "evidence_corrected"], note["values"])
 
 
@@ -346,3 +357,31 @@ def test_the_operations_need_a_transaction(world):
                  lambda: delivery.provide_tx(db, REGISTRY, document_id, 1, HANDED, **seen),
                  lambda: delivery.reverse_provision_tx(db, REGISTRY, record["provision_id"], actor=actor)):
         refuse(db, step, RuntimeError, "document write outside transaction")
+
+
+def test_module_review_requires_the_exact_answers_and_records_only_codes(world, monkeypatch):
+    db, actor, _, note, _letter = world
+
+    def provider(db, registry, document, *, allowed):
+        assert allowed == {11}
+        return review.Inputs(
+            (precheck.Text("memo", "所見", document["values"]["memo"], ("party",)),),
+            precheck.Material(other_patients=("合成の所見",)),
+            (precheck.Issue("required", "", 0, 0, "合成の事項", "合成の根拠", "K2", (("meeting", "合成の選択"),)),),
+            table=42)
+
+    monkeypatch.setitem(REGISTRY.document_reviews, "nursing.note", provider)
+    shown = review.read(db, REGISTRY, note["document_id"], 1, allowed={11})
+    assert [issue["kind"] for issue in shown["issues"]] == ["party", "required"]
+
+    def submit(checked):
+        return output(db, actor, note, allowed={11}, expected_check=shown["digest"], checked=checked)
+
+    for answer in ({}, {"kinds": ["party"]}, {"rows": {"K2": "meeting"}},
+                   {"kinds": ["party"], "rows": {"K2": "合成の自由記述"}}):
+        refuse(db, lambda: submit(answer), ContractError, "check_required")
+    submit({"kinds": ["party"], "rows": {"K2": "meeting"}})
+    scope, = db.execute("SELECT scope_json FROM output_events").fetchone()
+    assert len(scope) <= 1000 and "合成" not in scope
+    assert json.loads(scope)["check"] == {"v": 1, "table": 42, "n": {"party": 1, "required": 1},
+                                          "ok": ["party"], "rows": {"K2": "meeting"}}

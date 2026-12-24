@@ -629,3 +629,26 @@ def test_chat_marks_an_unconfirmed_slot_and_clears_it_on_an_answer(tmp_path, mon
     assert schedule._health_path(tmp_path, 1).exists()
     assert call() is not None
     assert not schedule._health_path(tmp_path, 1).exists()
+
+
+def test_homecare_leaves_realtime_capacity_even_at_night(tmp_path, monkeypatch):
+    monkeypatch.setattr(schedule, "night", lambda: True)
+    monkeypatch.delenv(local_llm.TURN_LOCK_ENV, raising=False)
+    monkeypatch.setenv("MCS_LLM_RESERVE_REALTIME", "1")
+    with local_llm.scheduling_scope(tmp_path):
+        with os.fdopen(schedule._open(tmp_path, "llm_realtime.lock"), "w") as intent:
+            fcntl.flock(intent.fileno(), fcntl.LOCK_SH)
+            with local_llm._request_turn(time.monotonic() + 0.02, 0, 1) as blocked:
+                assert blocked is None
+        with local_llm._request_turn(time.monotonic() + 1, 0, 0) as available:
+            assert available in (1, 2)
+        with turn(tmp_path, preferred=0) as borrowed, turn(tmp_path) as other:
+            assert borrowed == 0 and other == 1
+            with local_llm._request_turn(time.monotonic() + 0.02, 0, 2) as blocked:
+                assert blocked is None
+            with turn(tmp_path, realtime=True) as realtime:
+                assert realtime == 2
+        with turn(tmp_path) as one, turn(tmp_path) as two:
+            assert {one, two} == {1, 2}
+            with local_llm._request_turn(time.monotonic() + 0.02, 0, 0) as blocked:
+                assert blocked is None

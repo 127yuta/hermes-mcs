@@ -60,7 +60,7 @@
 - `Module.drafters` に、種別と同じ符号で表示名を挙げる。
 - モジュールの `api` に `DRAFTERS`（種別 → 作り手）を持つ。
 
-`Registry` は、`api.DRAFTERS` の種別がそのモジュールの `documents` と `drafters` の両方にあることと、作り手の形を、同梱の全モジュールで確かめる。作り手の形とは、`sources` が読み手（符号 `code` と `observe` を持つもの）の組であること、`collect` と `compose` を呼べること、`candidates` があれば呼べることである。生成に使うのは有効なモジュールの作り手だけである。
+`Registry` は、`api.DRAFTERS` の種別がそのモジュールの `documents` と `drafters` の両方にあることと、作り手の形を、同梱の全モジュールで確かめる。作り手の形とは、`sources` が読み手（符号 `code` と `observe` を持つもの）の組であること、`collect` と `compose` を呼べること、`candidates` と `header` があれば呼べることである。生成に使うのは有効なモジュールの作り手だけである。
 
 作り手（`homecare_document_pipeline.Drafter`）は次を持つ。
 
@@ -70,8 +70,11 @@
 | `collect(db, reading)` | 読取りスナップショットの中 | 台帳を読み、使った行を `reading.pin(source, row_id, items=…, text=…)` で固定して、材料を返す。材料は台帳の接続を持たない値にする |
 | `compose(materials, items)` | transaction の外 | 材料から `rule` の項目の値を作る。台帳には触れない |
 | `candidates(materials, items)`（任意） | transaction の外 | `manual`・`llm_candidate` の項目の候補を返す。職種はここから推論を呼ぶ。B02 の時点で実装する職種は無い |
+| `header(db, request)`（任意） | 見出しを作るとき（読取りと確定） | 種別だけが見出しに足す表示名を返す。JSON にできる値で、同じ台帳からは同じ値を返す。見出しの `drafter` に入り、確定のときに固定される（`homecare-document-lifecycle.md`） |
 
 `reading` は用途（`request`）と、この文書が持てる項目（`items`）を持つ。`pin` に `items` を渡すと、その行が項目の根拠として残り、画面が欄から元の記録を開けるようになる。`text` に行の文面を渡すと、その項目の候補を検査する原文になる（`homecare-document-checks.md`）。原文は台帳に保存しない。
+
+作り手が、人の書く項目の値によって起こす値を変えるとき（載せ方の選択など）は、`reading.choice(item)` で下書きに保存された値を読む（未記入なら `None`）。持てない項目は `item_not_allowed` で拒む。読んだ値は束縛に残る。生成の後に人がその値を変えると、下書きの読取りと確定の点検が `selection_changed` を返し、生成をやり直すまで確定できない。生成の途中で保存された値も、読んだ値と違えば同じになる。
 
 ## 生成の流れ
 
@@ -144,6 +147,7 @@
 - 生成の束縛（`document_sessions`）の期限は、開始から終了までに掛かる。B01 が定める上限はこの幅の上限である。
 - 終了した束縛は下書きに写る。下書きの束縛は期限を持たない。
 - 下書きを読むときと確定するときは、下書きの束縛を台帳と照合する。翌日でも、根拠が変わっていなければ問題は出ない。根拠の版か確認状態が変わっていれば `evidence_corrected`、行が無ければ `evidence_missing` になり、`session_expired` にはならない。直すには生成をやり直す（人が書いた項目は残る）。
+- 作り手が読んだ人の選択（`reading.choice`）が、見せている値（下書きか確定版）と違えば `selection_changed` になる。直すには生成をやり直す。
 - 下書きの束縛は開いたときに入力 digest を計算し直して確かめる。合わない束縛と、固定していない行を項目の根拠に挙げる束縛は使わない（`invalid_binding`）。入力 digest の計算（B01）が変わると、前の形の束縛は `invalid_binding` になる。生成をやり直すと直る。
 - 作り手の無い種別（モジュールが無効）の下書きは、根拠を読めないので照合しない。読むことはでき、問題として `drafter_unavailable` を返す。
 

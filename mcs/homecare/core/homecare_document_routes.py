@@ -3,6 +3,7 @@
 どの handler も要求の値を文書の関数へ渡すだけで、規則は渡す先が持つ（homecare_documents・homecare_document_pipeline・
 homecare_document_lifecycle・homecare_document_delivery）。文書を開く経路はここに置かず、職種が自分の条件を課して開く。
 """
+import homecare_document_review as review
 import homecare_document_delivery as delivery
 import homecare_document_lifecycle as lifecycle
 import homecare_document_pipeline as pipeline
@@ -34,6 +35,12 @@ def read_version(db, params, ctx):
     document_id = _document_id(db, params, ctx)
     number = _id(params["confirmed_version"]) if "confirmed_version" in params else None
     return {"record": documents.version(db, ctx.registry, document_id, number, allowed=ctx.allowed)}
+
+
+def read_review(db, params, ctx):
+    document_id = _document_id(db, params, ctx)
+    number = _id(params["confirmed_version"]) if "confirmed_version" in params else None
+    return review.read(db, ctx.registry, document_id, number, allowed=ctx.allowed)
 
 
 def read_versions(db, params, ctx):
@@ -97,6 +104,7 @@ def write_output(db, body, op, ctx):
         return {"record": delivery.output_tx(
             db, ctx.registry, _id(body.get("id")), _id(body.get("confirmed_version")),
             expected_version=body.get("expected_version"), expected_digest=body.get("expected_digest"),
+            expected_check=body.get("expected_check"), checked=body.get("checked"),
             actor=body.get("actor"), allowed=ctx.allowed)}
 
 

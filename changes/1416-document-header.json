@@ -1,0 +1,21 @@
+{
+  "category": "changed",
+  "title": "在宅文書の見出しに生年月日と事業所の連絡先を入れる",
+  "summary": "在宅台帳の文書の見出しに、患者の生年月日と、事業所の名前・住所・電話番号・FAX番号が入り、確定のときに固定されます。事業所の住所・電話番号・FAX番号は設定に項目ができますが、書面に出すのは文書を作る経路ができてからで、設定の画面では「今後の版で動作連携予定」と出ます。文書を作る経路はまだ無いので、普段の操作は変わりません。",
+  "upgrade": "追加の操作は不要です。新しい3つの設定（core.office.address・core.office.phone・core.office.fax）の既定値は空欄で、管理者だけが変えられます。",
+  "details": [
+    "見出しが変わると、確定の前に画面が見た digest と合わず version_conflict で止まる。生年月日や事業所の設定を変えたときも同じで、文書を開き直せば確定できる。",
+    "確定した文書の見出しは確定のときの値のままで、後から設定や生年月日を変えても変わらない。前からある確定版は、持っていない見出しを無いものとして読む。",
+    "職種の作り手は、種別だけが見出しに足す表示名を返す関数（header）を持てる。モジュールが無効なときの下書きは、その分なしで読める。",
+    "文書の読取り（document・document-version）が、変わった根拠の行を changed（[符号, 行ID] の並び）で返す。作り手が無いときと束縛が使えないときは null になり、確かめられないと分かる。",
+    "文書の作り手が、人が下書きに保存した選択（載せ方など）を読めるようにした。生成の後にその選択を変えると、読取りと確定の点検が selection_changed を返し、生成をやり直すまで確定できない。"
+  ],
+  "refs": [
+    "#1416",
+    "#1107",
+    "mcs/homecare/core/homecare_documents.py",
+    "mcs/homecare/core/homecare_settings.py",
+    "docs/specs/homecare-document-lifecycle.md",
+    "mcs/homecare/core/homecare_document_pipeline.py"
+  ]
+}
