@@ -55,6 +55,22 @@ export function observeStartup() {
   watcher.observe(document, {childList: true, subtree: true, attributes: true, attributeFilter: ["aria-busy", "hidden", "disabled"]});
 }
 
+export async function navigateAndObserve(page, navigate) {
+  const start = Date.now();
+  try {
+    await navigate();
+  } catch (error) {
+    // There may not even be a document yet. Never reuse timings from the previous page.
+    return {
+      startedAt: new Date(start).toISOString(), startMs: 0, failureMs: Date.now() - start,
+      startup: error.name === "TimeoutError" ? "navigation_timeout" : "navigation_failed",
+      map: "unobserved", workerReadyMs: null, chatsMs: null, interactiveMs: null,
+      mapReadyMs: null, memoryBytes: null,
+    };
+  }
+  return observation(page);
+}
+
 export async function observation(page) {
   // The board itself has a 90 s boot timeout. A map can still be loading after interaction is available.
   await page.waitForFunction(() => window.__boardSample && window.__boardSample.startup !== "pending", undefined, {timeout: 100000})

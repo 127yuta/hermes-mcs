@@ -65,7 +65,8 @@ export function summarize(samples) {
       trials: rows.length,
       startupSuccesses: rows.filter(row => row.startup === "ready").length,
       mapSuccesses: rows.filter(row => row.map === "ready").length,
-      successes: rows.filter(row => row.startup === "ready" && row.map === "ready").length,
+      successes: rows.filter(row => row.startup === "ready" && row.map === "ready" &&
+        (row.scenario !== "ui-only" || row.uiDownloaded === true)).length,
       ...Object.fromEntries(metrics.map(key => [key, stats(rows.map(row => row[key]))])),
       bodyBytes: stats(rows.map(row => row.traffic?.bodyBytes)),
       groups: Object.fromEntries(groups.map(group => [group, stats(rows.map(row => row.traffic?.groups?.[group]?.bodyBytes))])),

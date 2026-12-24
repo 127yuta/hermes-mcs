@@ -69,7 +69,9 @@ async function exercise(page, reset) {
   await button("キャンセル").click();
   await prescriptions(4);
   await page.locator("#demo-reset").click();
-  await reset(() => Promise.all([page.waitForEvent("load"), button("初期化する").click()]));
+  await reset(() => Promise.all([
+    page.waitForEvent("load", {timeout: 95000}), button("初期化する").click({timeout: 95000}),
+  ]));
   await welcome();
   await page.locator("[data-path=rx]").click();
   await prescriptions(3);
@@ -125,7 +127,7 @@ async function isolatedSmoke() {
     });
     const page = await context.newPage();
     observeErrors(page, errors);
-    await page.goto(home);
+    await page.goto(home, {timeout: 95000});
     await exercise(page, action => action());
     assert.deepEqual(errors, []);
   } finally {

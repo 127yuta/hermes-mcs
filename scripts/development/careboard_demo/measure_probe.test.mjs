@@ -1,6 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {observation, observeStartup} from "./measure_probe.mjs";
+import {navigateAndObserve, observation, observeStartup} from "./measure_probe.mjs";
+
+test("an interrupted reload cannot reuse timings from the previous document", async () => {
+  for (const [name, expected] of [["TimeoutError", "navigation_timeout"], ["Error", "navigation_failed"]]) {
+    const row = await navigateAndObserve(null, async () => {throw Object.assign(new Error(), {name});});
+    assert.equal(row.startup, expected);
+    assert.equal(row.map, "unobserved");
+    assert.equal(row.workerReadyMs, null);
+    assert.equal(row.chatsMs, null);
+    assert.equal(row.interactiveMs, null);
+    assert.equal(row.mapReadyMs, null);
+    assert(row.failureMs >= 0);
+  }
+});
 
 function probe(t) {
   let time = 0, notify;

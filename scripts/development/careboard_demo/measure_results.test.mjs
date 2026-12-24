@@ -58,3 +58,11 @@ test("scenario summaries count partial startup separately and omit unavailable v
   assert.deepEqual(first.groups.map, first.bodyBytes);
   assert.deepEqual(reload.interactiveMs, {count: 1, median: 7, max: 7});
 });
+
+test("a server inventory alone does not confirm a UI update", () => {
+  const row = {scenario: "ui-only", startup: "ready", map: "ready", traffic: traffic([], [], files)};
+  const result = summarize([row, {...row, uiDownloaded: false},
+    {...row, uiDownloaded: true, traffic: traffic([delivered("workspace.css")], [], files)}]);
+  assert.equal(result["ui-only"].trials, 3);
+  assert.equal(result["ui-only"].successes, 1);
+});

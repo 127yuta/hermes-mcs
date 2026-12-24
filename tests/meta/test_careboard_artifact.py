@@ -28,7 +28,8 @@ class ArtifactTest(unittest.TestCase):
         self.raw = b"fictional-map" * 73
         (self.site / "kitakyushu.sqlite.gz").write_bytes(gzip.compress(self.raw))
         self.version = {"tag": "v1.5.1", "commit": "a" * 40,
-                        "map": {"bytes": len(self.raw), "digest": hashlib.sha256(self.raw).hexdigest()}}
+                        "map": {"edition": "2026-10-20", "bytes": len(self.raw),
+                                "digest": hashlib.sha256(self.raw).hexdigest()}}
         (self.site / "version.json").write_text(json.dumps(self.version), encoding="utf-8")
         self.office = {"map.json": json.dumps(self.version["map"]).encode(), "fictional.db": b"private-test-body",
                        "browser.py": b"x", "scenarios.py": b"y", "kitakyushu.tsv": b"z"}
@@ -75,8 +76,19 @@ class ArtifactTest(unittest.TestCase):
         self.assertEqual(report["office"], {"compressed_bytes": len(before["office.zip"]),
                                             "expanded_bytes": sum(map(len, self.office.values())),
                                             "entries": len(self.office)})
-        self.assertEqual(report["map"], {"compressed_bytes": len(before["kitakyushu.sqlite.gz"]),
+        self.assertEqual(report["map"], {"edition": "2026-10-20",
+                                         "compressed_bytes": len(before["kitakyushu.sqlite.gz"]),
                                          "expanded_bytes": len(self.raw), "sha256": self.version["map"]["digest"]})
+
+    def test_map_comparison_requires_the_same_valid_edition_in_both_manifests(self):
+        manifest = self.site / "version.json"
+        for edition, problem in (("2026-02-29", "invalid:version.json"), ("2026-10-22", "map_manifest_mismatch")):
+            with self.subTest(edition=edition):
+                self.version["map"]["edition"] = edition
+                manifest.write_text(json.dumps(self.version), encoding="utf-8")
+                result = inspector.inspect_artifact(self.site)
+                self.assertIn(problem, result["errors"])
+                self.assertNotIn("edition", result["map"])
 
     def test_per_asset_boundaries_do_not_block_the_legacy_build(self):
         def resize(name, size):

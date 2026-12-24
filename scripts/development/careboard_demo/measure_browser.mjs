@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {closeSync, openSync, writeFileSync} from "node:fs";
 import {arch, cpus, platform, release, totalmem} from "node:os";
 import {chromium} from "playwright-core";
-import {observation, observeStartup} from "./measure_probe.mjs";
+import {navigateAndObserve, observeStartup} from "./measure_probe.mjs";
 import {resumeInfo, settings, trialProfile} from "./measure_profile.mjs";
 import {summarize, traffic} from "./measure_results.mjs";
 import {startServer} from "./measure_server.mjs";
@@ -51,13 +51,18 @@ async function runSession(profile, server, config, report, prior, trial, first) 
     const cache = await cacheEvidence(context, page, server.home);
     const record = async (scenario, navigate) => {
       const from = server.entries.length, event = cache.length;
-      await navigate();
-      const row = await observation(page);
+      const row = await navigateAndObserve(page, navigate);
       const entries = server.entries.slice(from);
       const counts = traffic(entries, cache.slice(event), server.files);
+      if (scenario === "ui-only") {
+        const css = server.files.find(file => file.path === "workspace.css");
+        row.uiDownloaded = entries.some(entry => entry.name === css.path && entry.sha256 === css.sha256 &&
+          entry.outcome === "completed" && entry.status === 200 && entry.method === "GET" && entry.bodyBytes === css.bytes);
+      }
       report.samples.push({trial, scenario, ...row, traffic: counts});
       assert.equal(row.startup, "ready", scenario + " startup: " + row.startup);
       assert.equal(row.map, "ready", scenario + " map: " + row.map);
+      if (scenario === "ui-only") assert(row.uiDownloaded, "updated stylesheet transfer unconfirmed");
       assert([row.chatsMs, row.workerReadyMs, row.interactiveMs, row.mapReadyMs].every(Number.isFinite),
         "startup observations incomplete");
       assert.equal(errors.length, 0, "unexpected traffic, console or page error");

@@ -1,5 +1,6 @@
 """Measure an existing static care-board build, without changing its files or its publication policy."""
 import argparse
+from datetime import date
 import gzip
 import hashlib
 import json
@@ -70,6 +71,10 @@ def _version(path):
         raise ValueError("tag")
     if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("commit")
+    region = version.get("map")
+    edition = region.get("edition") if isinstance(region, dict) else None
+    if not isinstance(edition, str) or date.fromisoformat(edition).isoformat() != edition:
+        raise ValueError("map_edition")
     return version
 
 
@@ -120,6 +125,8 @@ def inspect_artifact(site: Path) -> dict:
             errors.append("invalid:" + name)
     if version and embedded is not None and version.get("map") != embedded:
         errors.append("map_manifest_mismatch")
+    elif version and embedded is not None and region:
+        region["edition"] = embedded["edition"]
     if region and embedded is not None and (embedded.get("bytes") != region["expanded_bytes"]
                                             or embedded.get("digest") != region["sha256"]):
         errors.append("map_content_mismatch")
