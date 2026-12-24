@@ -112,7 +112,7 @@ REVIEWED = {
     'clinical_labs': 'f31e3d018472fec56337a859d5531e60aafd06b7a3cced4af8125084fd1d673a',
     # Generation 13 applies the shared source and correction check to vital urgency.
     # Retained generation 12 evidence is still replayed under its original policy.
-    'clinical_measurements': '761e5d8dd678e4f02cf9a84513d2fa4360d5c5629cef5df34a505c982ff5ec92',
+    'clinical_measurements': '5a37406b42001e3658be79ad467d039ac9071abfd10a55581e3e32754907fb4d',
     # Only readers check divided daily totals. The post/page validator is unchanged from v1.5.1.
     'clinical_medication_text': '9d9d15e408bc47d12c3afe348a4fc1b58ec3b1a8f5604a8e071961b7b7c11463',
     # Generation 13: questions, risks, past times, plans and the owners a sentence names are read into
@@ -124,8 +124,8 @@ REVIEWED = {
     # A question or condition about taking a medicine is not a correction to an earlier report.
     # Only a report of use can stand on its own before a question, not an inventory count.
     # An explicit symptom or ongoing use can precede a separate proposal in the same sentence.
-    'clinical_scope': 'f64d705e6f7bee9aed7a6e1cb6f3f57ec28459e2580ba932aff631f9b137ac67',
-    'clinical_urgency': 'f3ae62a5b810e1be0d7e2eccd35f43cb189db5b0a89c2e901291174134e7c862',
+    'clinical_scope': '90869b75858d4ecc6e49ad4a743b835b78a843c9d0e945f45f115d6e56e84e62',
+    'clinical_urgency': 'c194d8a632ceb88b0d11364debb5a0b65909eec96dced074af2210f92e21d09b',
     # Generation 13: the person of a page item can leave out a provider assignment or signature field.
     'clinical_values': '38ff37b10ffd859f21de22ffeff97968baa81b120c999f6a0a22b4e5546bb4d3',
     # The dictionary binding is built by one helper. Mentions and their stored binding are unchanged.

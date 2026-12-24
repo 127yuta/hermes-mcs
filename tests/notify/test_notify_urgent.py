@@ -147,6 +147,9 @@ def test_e1_is_durable_and_independent_of_signals_switch(world):
     ("合成例甲さんの２０２６／９／１９測定でＳｐＯ２ ８８％。", True),
     ("本人のＳｐＯ２ ８８％、妻の血圧は120/80。", True),
     ("本人の SpO2 88%、血圧の記載は誤りです。", True),
+    ("本人のSpO2 88%ならびに 血圧120/80を実測しました。", True),
+    ("本人のSpO2 88%ならびに 妻のSpO2 98%は誤記です。", False),
+    ("本人のSpO2 88%並びに 妻のSpO2 98%は誤記です。", False),
     ("本人のSpO2 88%。先ほどのSpO2は誤りではなく、実測値です。", True),
     ("本人のSpO2 88%。先ほどのSpO2は誤りではありませんか？", False),
     ("本日のSpO2 88%。昨日はSpO2 88%で未確認です。", True),
@@ -187,6 +190,12 @@ def test_current_vital_threshold_reaches_the_notice_queue_once(world, body, elig
 
 @pytest.mark.parametrize("body,quote,eligible", [
     ("朝のSpO2 88%は誤記です。夕方のSpO2 88%を実測しました。", "夕方のSpO2 88%", True),
+    ("本人のＳｐＯ２＝８８％です。", "本人のＳｐＯ２＝８８％です。", True),
+    ("本人のＳｐＯ２＝８８％は誤記です。", "本人のＳｐＯ２＝８８％は誤記です。", False),
+    ("本人のSpO2=88%は誤記です。", "SpO2=88%", False),
+    ("今朝のSpO2 88%、午後のSpO2 98%は誤記です。", "今朝のSpO2 88%", True),
+    ("今朝のSpO2 88%、午後のSpO2 98%も誤記です。", "今朝のSpO2 88%", False),
+    ("今朝のSpO2 88%、午後のSpO2 98%も誤記です。", "午後のSpO2 98%", False),
     ("朝のSpO2 88%は未確認です。夕方のSpO2 88%を実測しました。", "夕方のSpO2 88%", True),
     ("朝のSpO2 88%は誤記で、夕方のSpO2 88%を実測しました。", "夕方のSpO2 88%", True),
     ("朝のSpO2 88%を実測しました。夕方のSpO2 88%は誤記です。", "朝のSpO2 88%", True),

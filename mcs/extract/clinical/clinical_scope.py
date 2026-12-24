@@ -489,8 +489,12 @@ def condition_prefix(lead, condition):
     return lead[:owner.start()]
 
 
-def _has_condition(body, start, end, span=None):
+def _has_condition(body, start, end, span=None, *, dated_vital=False):
     for match in _CONDITIONAL_MARK.finditer(body, start, end):
+        # 「SpO2 88%ならびに血圧…」 lists observations. Keep the old
+        # conditional reading for historical extraction proofs.
+        if dated_vital and body.startswith("ならびに", match.start()):
+            continue
         if (not match.group().startswith("もし") or not _ADDITIVE_MOSHI.match(body, match.start())
                 or _CONSEQUENT.match(body, match.end())):
             return True
@@ -536,7 +540,7 @@ CLINICAL_CUE = (r"搬送|急変|意識|反応|呼吸|SpO[2₂]|血圧|体温|発
 _REASON_CUE = re.compile(r"至急|緊急|救急|" + CLINICAL_CUE, re.I)
 URGENCY_LABEL = re.compile(rf"(?:{_VITAL_OWNER}|SpO₂)(?:数|値|飽和度)?", re.I)
 URGENCY_READING = re.compile(
-    rf"{URGENCY_LABEL.pattern}[ \t　]*+(?:[はが:][ \t　]*+)?(?:[、,][ \t　]*+)?(?=(?P<number>\d+(?:\.\d+)?))", re.I)
+    rf"{URGENCY_LABEL.pattern}[ \t　]*+(?:[はが:=][ \t　]*+)?(?:[、,][ \t　]*+)?(?=(?P<number>\d+(?:\.\d+)?))", re.I)
 
 
 def person_scope(person, patient_name):
@@ -817,7 +821,7 @@ def _source_scope_axes(body, start, end, *, patient_name=None, default="patient"
     sentence = _sentence_start(body, start, boundaries.sentences)
     condition_start = max((m.end() for m in _SCOPE_BREAK.finditer(body, sentence, start)
                            if m.group() not in "、,"), default=sentence)
-    if _has_condition(body, condition_start, right.start() if right else len(body), start):
+    if _has_condition(body, condition_start, right.start() if right else len(body), start, dated_vital=dated_vital):
         return scope, "conditional"
     if _QUESTION.search(clause) or right is not None and body[right.start()] in "？?":
         return scope, "unknown"
@@ -921,7 +925,7 @@ def source_axes(body, start, end, *, default="patient", axis_version=11, medicat
         return subject, period
     left = assertion_start(body, start)
     before = body[left:start]
-    if _has_condition(body, left, start, start):
+    if _has_condition(body, left, start, start, dated_vital=dated_vital):
         return subject, "conditional"
     own = label or (start, end)
     if axis_version >= 13 and (_AXIS13_QUESTION.match(body, own[1])
