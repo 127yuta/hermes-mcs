@@ -326,7 +326,7 @@ PHARMACY_ERRORS = ("prescription_voided", "not_voided", "pharmacist_required", "
                    "source_merged", "episode_exists", "invalid_visit_kind", "visit_not_planned",
                    "billing_on_hold", "visit_settled", "bad_transition", "episode_closed",
                    "supply_adjustment_exists", "already_cancelled", "visit_not_done", "drug_already_linked",
-                   "order_exists", "audit_incomplete", "same_person_audit",
+                   "order_exists", "audit_incomplete", "same_person_audit", "cause_already_linked",
                    "office_profile_missing", "report_form_disabled", "report_form_replaced")
 
 

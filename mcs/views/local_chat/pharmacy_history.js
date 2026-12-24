@@ -648,7 +648,6 @@ function rxHistory(patientId, current, refreshBrief, readPart = api) {
   const section = registerSection("処方", async (box, reload, initial) => {
     redraw = reload;
     const turn = ++generation;
-    if (!initial) refreshBrief?.();
     try {
       const data = await fetchPage(0);
       if (turn !== generation || !current() || preserveEditors(box, reload, "処方")) return;
@@ -661,6 +660,8 @@ function rxHistory(patientId, current, refreshBrief, readPart = api) {
       }
       const afterEntry = (saved, options) => {
         if (options?.registered && saved?.patient_id === patientId) registered = saved.prescription_id;
+        // The views beside the list hear of the save at once, even while another editor holds the list back.
+        refreshBrief?.();
         return reload();
       };
       list.append(el("p", section.scanEnabled ? "手入力と前回Doは、画面の広い端末で行えます。" : RX_MOBILE_NOTE, "rx-mobile-note hc-quiet"));
@@ -675,6 +676,7 @@ function rxHistory(patientId, current, refreshBrief, readPart = api) {
     }
   }, {label: "＋ 処方を受け付ける", cls: "rx-create-entry", form: added => rxForm(patientId, null, async (saved, {remaining} = {}) => {
     if (saved?.patient_id === patientId) registered = saved.prescription_id;
+    refreshBrief?.();
     if (remaining?.length && redraw) await redraw(); else await added();
   }, {doFrom: source, fromList: Boolean(source)})});
   rxScanEntry(section, patientId, current, (area, drafts, close, active) =>

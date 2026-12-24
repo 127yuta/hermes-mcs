@@ -113,6 +113,13 @@ def _seed(db, actor, patient_id, facility_id, text):
         "category": "other", "kind": "proposal" if text == MARK else "inquiry", "prescription_id": rx}}, actor=actor)["record"]
     pharmacy_api.write(db, "inquiry.send", {"id": inquiry["inquiry_id"], "expected_version": 1,
                                            "sent_at": TODAY + "T09:00"}, actor=actor, registry=REGISTRY)
+    # The visit and the inquiry joined as causes of the prescription's change, as the drug timeline lists them.
+    for key, target, table in (("visit_id", visit, "visits"), ("inquiry_id", inquiry["inquiry_id"], "pharmacy_inquiries")):
+        current = {name: db.execute(f"SELECT version FROM {name} WHERE {column}=?", (ident,)).fetchone()[0]
+                   for name, column, ident in (("pharmacy_prescriptions", "prescription_id", rx), (table, key, target))}
+        pharmacy_api.write(db, "change-cause.create", {
+            "prescription_id": rx, "expected_prescription_version": current["pharmacy_prescriptions"], key: target,
+            "expected_target_version": current[table]}, actor=actor, registry=REGISTRY)
     facilities.start_residency(db, {"patient_id": patient_id, "facility_id": facility_id, "started_on": TODAY},
                                actor=actor)
     absence = absences.create(db, {"patient_id": patient_id, "kind": "hospital", "started_on": TODAY, "note": text},
