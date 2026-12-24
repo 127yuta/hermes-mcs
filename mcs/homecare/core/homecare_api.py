@@ -54,6 +54,7 @@ import homecare_availability
 import homecare_check_results
 import homecare_checks
 import homecare_devices
+import homecare_audio_routes as audio_routes
 import homecare_document_routes as document_routes
 import homecare_duties
 import homecare_external_visits as external
@@ -101,6 +102,8 @@ ERRORS = frozenset({"version_conflict", "offboarding_changed", "already_linked",
                     "link_changed", "visit_changed", "session_closed", "session_expired", "invalid_generation",
                     "already_reversed", "not_reversible", "period_too_long", "overlapping_period", "already_confirmed", "not_confirmed",
                     "already_decided", "no_open_absence", "organization_inactive", "stale_client", "auth_required",
+                    # 録音（#1421）: 同意・断り・設定で録れない、片の順序の乱れ、長さの上限。
+                    "audio_not_allowed", "audio_out_of_order", "audio_too_long",
                     "payload_too_large"})
 
 MAX_CHECK_DAYS = 93  # 予定チェックの期間の上限（日）: 3か月
@@ -1376,6 +1379,7 @@ READS = {
     "document-version": homecare_registry.read(document_routes.read_version, subject="patient"),
     "document-versions": homecare_registry.read(document_routes.read_versions, subject="patient"),
     "document-provisions": homecare_registry.read(document_routes.read_provisions, subject="patient"),
+    "audio-consent": homecare_registry.read(audio_routes.read_consent, subject="patient"),
     "notices": homecare_registry.read(_read_notices, subject="office"),
     "patients": homecare_registry.read(_read_patients, subject="self"),
     "patient": homecare_registry.read(_read_patient, subject="self"),
@@ -1644,6 +1648,7 @@ _DIRECT_OR_NO_PATIENT_WRITES = frozenset({
     "notification.snooze", "notification.snooze-ack", "bookmark.toggle", "notification-prefs.update",
     "message.create", "message.update", "message.react", "message.resolve", "message.ack", "message.pin",
     "message.archive", "task.create", "task.update", "task.toggle-check", "task.comment", "task.bulk-update",
+    "audio-consent.record", "audio-consent.revoke",
 })
 
 
@@ -2815,6 +2820,11 @@ WRITES = {
     "document.provided": homecare_registry.write(document_routes.write_provided, level="nonclinical_write"),
     "document.provision-reverse": homecare_registry.write(document_routes.write_provision_reverse,
                                                           level="nonclinical_write"),
+    # 同意を外す記録は同じ要求の中で音声を消すので、消すのは取引を閉じた後（範囲は呼ぶ前と取引の中で確かめる）。
+    "audio-consent.record": homecare_registry.write(audio_routes.write_consent_record, transactional=False,
+                                                    level="nonclinical_write"),
+    "audio-consent.revoke": homecare_registry.write(audio_routes.write_consent_revoke, transactional=False,
+                                                    level="nonclinical_write"),
     "notice.ack": homecare_registry.write(_write_notice_ack, level="nonclinical_write"),
     "notice.unack": homecare_registry.write(_write_notice_unack, level="nonclinical_write"),
     "visit.create": homecare_registry.write(_write_visit_create, level="nonclinical_write"),

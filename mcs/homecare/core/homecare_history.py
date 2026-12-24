@@ -40,6 +40,7 @@ KIND_LABELS = {
     "pharmacy.prescription.confirm-periods": "服用期間の確定",
     "pharmacy.care-review.record": "介護保険の申請状況・証の確認",
     "pharmacy.visit-tasks.save": "訪問時の用件・集金状況の変更",
+    "audio_consent.record": "録音の同意の記録",
 }
 BATCH_KIND_LABELS = {
     "core.series": "繰り返しの生成", "core.facility_visit": "施設訪問", "core.absence": "不在のまとめての取り消し",
