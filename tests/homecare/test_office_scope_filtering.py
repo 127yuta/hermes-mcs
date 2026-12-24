@@ -12,6 +12,7 @@ import homecare_links as links
 import homecare_meetings as meetings
 import homecare_records as records
 import homecare_store
+import homecare_team
 import homecare_visits as visits
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
@@ -71,6 +72,44 @@ def test_days_overview_counts_only_in_scope_visits(world):
     assert _read(db, "days", params, {13})["days"][0]["by_staff"] == {}
     assert _read(db, "days", params, None)["days"][0]["by_staff"] == {str(actor): {"planned": 2}}
     assert _read(db, "days", {**params, "view": "badge"}, {11})["days"] == [days[TODAY]]
+
+
+def test_today_overview_intersects_scopes_before_returning_only_shortcut_fields(world):
+    db, actor, inside, outside = world
+    homecare_team.assign(db, REGISTRY, inside, actor, "pharmacy.primary_pharmacist",
+                         expected_assignments=[], actor=actor)
+    for pid in (inside, outside):
+        _visit(db, actor, pid)
+    for status, kind in (("cancelled", "pharmacy.home_visit"), ("done", "pharmacy.home_visit"),
+                         ("planned", "pharmacy.task.collection")):
+        visits.create(db, REGISTRY, {"patient_id": inside, "staff_id": actor, "kind": kind, "status": status,
+                                     "visit_date": TODAY, "note": "合成の記録"}, actor=actor)
+    full = _read(db, "schedule", {"date": TODAY}, None)
+    assert "events" in full and len(full["visits"]) == 5 and "caution_note" in full["visits"][0]
+    params = {"view": "overview", "date": TODAY}
+    queries = []
+    db.set_trace_callback(queries.append)
+    try:
+        all_rows = _read(db, "schedule", params, None)
+    finally:
+        db.set_trace_callback(None)
+    assert len([q for q in queries if q.strip().upper().startswith("SELECT")]) == 1
+    assert set(all_rows) == {"visits"}
+    fields = ("visit_id", "patient_id", "patient_name", "visit_date", "start_time", "status", "kind", "created_at", "version")
+    expected = [{key: row[key] for key in fields} for row in full["visits"] if row["status"] != "cancelled"
+                and not visits.is_errand(row["kind"])]
+    assert [row["status"] for row in expected] == ["planned", "planned", "done"]
+    expected[-1]["patient_name"] = None
+    assert all_rows["visits"] == expected
+    mine = {**params, "scope": "mine", "actor": str(actor)}
+    assert _read(db, "schedule", mine, None)["visits"] == [expected[0], expected[2]]
+    assert _read(db, "schedule", params, {12})["visits"] == [expected[1]]
+    assert _read(db, "schedule", mine, {12}) == {"visits": []}
+    assert _read(db, "schedule", {**params, "scope": f"person:{outside}"}, {11}) == {"visits": []}
+    with pytest.raises(ValueError, match="actor_required"):
+        _read(db, "schedule", {**params, "scope": "mine"}, {11})
+    with pytest.raises(ValueError, match="bad_request"):
+        _read(db, "schedule", {**params, "view": "unknown"}, None)
 
 
 def test_meetings_on_drop_out_of_scope_rows(world):

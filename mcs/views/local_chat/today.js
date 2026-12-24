@@ -898,13 +898,14 @@ function visitsLeft(visits, now) {
     if (visit.start_time >= now && (!next || visit.start_time < next.start_time)) next = visit;
   }
   if (!next) return {text};
-  const name = sameNameLabels(left, visit => visit.patient_name || "")(next);
-  return {text: `${text}・次は ${next.start_time} ${name}${next.patient_name ? "さん" : ""}`,
-    next: dayVisitRef(next)};
+  const patient = sameNameLabels(left, visit => visit.patient_name ? visit.patient_name + "さん" : "")(next);
+  return {text: `${text}・次は ${next.start_time} ${patient}`, total: text, patient, next: dayVisitRef(next)};
 }
 function todayVisitLine(signal, readHeader) {
   const line = el("section", null, "today-collab-banner today-visit-line", {"aria-label": "今日の訪問", role: "status"});
-  const label = el("span"), button = el("button", null, "today-metric", {type: "button"}, label, icon("chevron"));
+  const label = el("span", null, "today-visit-summary");
+  const button = el("button", null, "today-metric", {type: "button"}, label,
+    el("span", null, "today-visit-action", el("span", "予定を見る"), icon("chevron")));
   let date, visits, current, next;
   function problem(message) {
     visits = next = null;
@@ -920,7 +921,14 @@ function todayVisitLine(signal, readHeader) {
     if (date !== siteToday()) return read();
     const summary = visitsLeft(visits, siteDateTime().slice(11));
     next = summary.next;
-    if (label.textContent !== summary.text) label.textContent = summary.text;
+    const title = summary.text + "。訪問予定を開く";
+    if (button.getAttribute("aria-label") !== title) {
+      button.setAttribute("aria-label", title);
+      label.replaceChildren(el("b", summary.total || summary.text));
+      if (next) label.append(el("span", null, "today-visit-next",
+        el("time", "次は " + next.start_time, "", {dateTime: date + "T" + next.start_time}),
+        el("span", summary.patient)));
+    }
     if (line.firstElementChild !== button) line.replaceChildren(button);
   };
   button.onclick = () => {
@@ -929,17 +937,21 @@ function todayVisitLine(signal, readHeader) {
   };
   async function read() {
     visits = next = null;
+    button.removeAttribute("aria-label");
     label.textContent = "";
     line.replaceChildren(el("span", "今日の訪問予定を読み込んでいます…", "hc-quiet"));
     date = siteToday();
     current = careScopeGuard();
     try {
-      const data = await readHeader("hc/schedule", {date}, {signal});
+      const data = await readHeader("hc/schedule", scopeParams({date, view: "overview"}), {signal});
       if (signal?.aborted || !line.isConnected) return;
       if (!current()) return problem("表示範囲が変わりました。");
-      if (!Array.isArray(data?.visits)) throw new Error("invalid_schedule");
+      const rows = scheduleDayRows(data?.visits, "visit", date);
+      if (!rows || rows.some(v => typeof v.kind !== "string" || !v.kind ||
+          !Number.isSafeInteger(v.version) || v.version < 1 || !Number.isFinite(v.created_at)) ||
+          (hc.scope !== "all" && !Array.isArray(hc.scopeResolved?.patients))) throw new Error("invalid_schedule");
       // Keep only the fields the minute tick needs, never the address, notes or clinical details.
-      visits = scopedRows(data.visits, "patient").map(({visit_id, patient_id, patient_name, start_time, kind, status, version, created_at}) =>
+      visits = scopedRows(rows, "patient").map(({visit_id, patient_id, patient_name, start_time, kind, status, version, created_at}) =>
         ({visit_id, patient_id, patient_name, start_time, kind, status, version, created_at}));
       return line.updateVisit();
     } catch {

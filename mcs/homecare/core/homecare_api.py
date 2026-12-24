@@ -526,10 +526,7 @@ def _read_schedule_checks(db, params, ctx):
         raise records.InvalidFields(["start", "end"])
     if (datetime.date.fromisoformat(end) - datetime.date.fromisoformat(start)).days >= MAX_CHECK_DAYS:
         raise ValueError("period_too_long")
-    scope, actor = _ledger_scope(params)
-    patients = homecare_scope.visit_filter(db, scope, actor=actor)
-    patients = links.compose_scope(links.in_scope_patient_ids(db, ctx.allowed), patients)
-    result = homecare_checks.run(db, ctx.registry, start, end, patient_ids=patients)
+    result = homecare_checks.run(db, ctx.registry, start, end, patient_ids=_visit_patients(db, params, ctx))
     result.update(max_days=MAX_CHECK_DAYS, overlap_minutes=homecare_checks.OVERLAP_MINUTES)
     return {"check": result}
 
@@ -642,10 +639,14 @@ def _ledger_scope(params):
     return scope, None if actor in (None, "") else _id(actor)
 
 
-def _read_days(db, params, ctx):
+def _visit_patients(db, params, ctx):
     scope, actor = _ledger_scope(params)
-    patients = links.compose_scope(links.in_scope_patient_ids(db, ctx.allowed),
-                                   homecare_scope.visit_filter(db, scope, actor=actor))
+    return links.compose_scope(links.in_scope_patient_ids(db, ctx.allowed),
+                               homecare_scope.visit_filter(db, scope, actor=actor))
+
+
+def _read_days(db, params, ctx):
+    patients = _visit_patients(db, params, ctx)
     view = params.get("view")
     return {"days": visits.week(db, params.get("from"), patients=patients,
                                 days=1 if view == "badge" else 7, by_staff=view == "staff")}
@@ -869,6 +870,10 @@ def _read_facility_candidates(db, params, ctx):
 
 def _read_schedule(db, params, ctx):
     day = params.get("date") or visits.site_today()
+    if params.get("view") == "overview":
+        return {"visits": visits.day_overview(db, day, patients=_visit_patients(db, params, ctx))}
+    if params.get("view") is not None:
+        raise ValueError("bad_request")
     result = homecare_schedule.for_day(db, day)
     result["visits"] = _day_cards(db, result["visits"], day, ctx, schedule=True)
     return result

@@ -3788,6 +3788,26 @@ button.is-loading > .icon { display: none; }
 .today-warn strong { color: var(--warn-ink); background: var(--warn-bg); }
 .today-planned strong { color: var(--planned-ink); background: var(--planned-bg); }
 .today-info strong { color: var(--info-ink); background: var(--info-bg); }
+.today-visit-line { container: today-visit / inline-size; }
+.today-visit-line:has(> .today-metric) { padding: 0; }
+.today-visit-line .today-metric {
+  width: 100%; min-width: 0; min-height: max(44px, var(--control)); padding: 9px 12px;
+  justify-content: space-between; flex-wrap: nowrap; gap: 8px; border-radius: inherit;
+}
+.today-visit-summary, .today-visit-next {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 16px; min-width: 0;
+  overflow-wrap: anywhere; word-break: keep-all; text-wrap: balance;
+}
+.today-visit-summary b { color: var(--ink); font-size: var(--fs); }
+.today-visit-next { gap: 2px 8px; }
+.today-visit-next time { color: var(--planned-ink); font-weight: 700; font-variant-numeric: tabular-nums; }
+.today-visit-action {
+  display: inline-flex; flex: none; gap: 4px; align-items: center; font-weight: 600; color: var(--accent-ink);
+}
+@container today-visit (width < 35rem) {
+  .today-visit-summary { flex-direction: column; }
+  .today-visit-action span { display: none; }
+}
 @media (max-width: 1120px) {
   .today-collab-banner { gap: 0 8px; padding-block: 2px 6px; }
   .today-metrics { order: 1; flex: 1 1 100%; display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); }

@@ -913,7 +913,8 @@
      "observedCount"
     ],
     "schedule.js": [
-     "dayVisitRef"
+     "dayVisitRef",
+     "scheduleDayRows"
     ],
     "resident_session.js": [
      "closingSession"

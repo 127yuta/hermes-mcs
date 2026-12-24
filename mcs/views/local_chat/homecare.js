@@ -206,9 +206,13 @@ function ledgerIdentity(name, id) {
 }
 // In one list, two patients of one name carry their patient IDs; everyone else is named alone.
 function sameNameLabels(rows, nameOf = row => row.name) {
-  const count = new Map();
-  for (const row of rows) count.set(nameOf(row), (count.get(nameOf(row)) || 0) + 1);
-  return row => count.get(nameOf(row)) > 1 ? ledgerIdentity(nameOf(row), row.patient_id) : nameOf(row) || "氏名未取得";
+  const first = new Map(), shared = new Set();
+  for (const row of rows) {
+    const name = nameOf(row);
+    if (!first.has(name)) first.set(name, row.patient_id);
+    else if (first.get(name) !== row.patient_id) shared.add(name);
+  }
+  return row => shared.has(nameOf(row)) ? ledgerIdentity(nameOf(row), row.patient_id) : nameOf(row) || "氏名未取得";
 }
 // A patient whose care ended may still hold planned visits; they are shown, never silently dropped.
 function endedPatientVisits(status, count) {
