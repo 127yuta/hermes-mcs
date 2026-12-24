@@ -360,6 +360,10 @@ function pharmacyPart(title, current, read, render) {
 }
 
 hc.modules.pharmacy = {
+  visitRun: {
+    prepare: (row, current) => previsitReview(row.patient_id, current).node,
+    onsite: pharmacyRunRecord,
+  },
   visitWork: pharmacyVisitWork,
   reviewEvents: rxReviewEvents,
   get patientTab() {return hc.mode === EPISODE_TAB.key ? EPISODE_TAB : null;},

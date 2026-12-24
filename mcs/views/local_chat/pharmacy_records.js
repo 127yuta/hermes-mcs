@@ -251,7 +251,7 @@ function visitRecordForm(patientId, visit, record, limits, reload) {
       description: correction ? "訂正前の記録と理由を残します。作成済みの報告の本文は変わりません。" : "この操作では確定しません。",
       accept: correction ? "訂正を保存" : "下書きを保存"};
     const acknowledge = reset.captureSubmitted();
-    if (!timesChanged) return actions.submit({op, body, review, saved, clearDraft: acknowledge});
+    if (!timesChanged) return actions.submit({op, body, review, saved, failure: error => "保存できていません。" + error.message, clearDraft: acknowledge});
     // The times go to the visit first. Its new version is what the record is then saved against.
     return actions.submit({op: "visit.update", body: {id: visit.visit_id, values: actual, expected_version: visitVersion},
       verify: ({record: row}) => row?.visit_id === visit.visit_id && row.patient_id === patientId && row.status === "done" &&
@@ -375,4 +375,18 @@ function pharmacyVisitRecords(patientId, current, read, changed) {
     return el("div", null, "pharmacy-notes-wrap", add.button, add.area, list);
   });
   return registerCard(title, [part.box], part.ready);
+}
+
+function pharmacyRunRecord(visit, current) {
+  if (!visit.kind.startsWith("pharmacy.")) return null;
+  const patientId = visit.patient_id;
+  return pharmacyPart("訪問記録", current, () => api("hc/pharmacy/visit-records", {patient_id: patientId}),
+    ({records, limits}, reload) => {
+      const record = records.find(item => item.visit_id === visit.visit_id);
+      if (record && (record.patient_id !== patientId || record.visit_version !== visit.version))
+        return el("p", "予定が変わりました。訪問予定を読み直してください。", "state-note", {role: "alert"});
+      if (record?.status === "confirmed") return el("div", null, "", el("p", "確定済み"), pharmacyRecordContents(record));
+      const form = visitRecordForm(patientId, {...visit, actual_start_time: null}, record, limits, reload);
+      return el("div", null, "", record ? el("p", "下書き保存済み", "hc-quiet") : null, form);
+    }).box;
 }

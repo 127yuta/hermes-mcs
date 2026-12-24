@@ -13,7 +13,7 @@ _CSS = "text/css; charset=utf-8"
 _SCRIPTS = (
     "ui_kit.js", "app.js", "panels.js", "ops.js", "boot.js", "today.js", "record_forms.js", "clinical.js", "patient_profile.js",
     "visit_memos.js", "series.js", "absences.js", "coordination.js", "organizations.js",
-    "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js",
+    "relationships.js", "patient_files.js", "patient_visits.js", "visit_run.js", "facility_residents.js",
     "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js",
     "schedule_checks.js", "office_status.js", "llm_status.js", "llm_keys.js", "model_runs.js", "system_news.js", "map_settings.js", "settings.js", "monthly_outputs.js", "recipient_output.js",
     "statistics.js", "meetings.js", "visit_map.js", "visit_route.js", "schedule_slots.js", "schedule.js", "resident_session.js", "homecare.js", "operations.js", "pharmacy_lines.js",

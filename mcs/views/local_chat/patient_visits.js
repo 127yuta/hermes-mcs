@@ -199,6 +199,8 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
           editor.prepend(el("div", null, "schedule-buttons",
             visitQuickTaskButton({...visit, patient_id: patient.patient_id, patient_name: patient.name})));
         }
+        const run = visitRunButton(visit, reload, patient);
+        if (run) editor.prepend(run);
         return editor;
       }, 5);
     // The visit is found by its ID only, never by its day or time.
