@@ -186,6 +186,37 @@ const checks = {
     await page.press("plan", "submit");
     assert.equal(page.notes.at(-1), undefined);
   },
+  async "retained or unverified visit audio blocks undo until a fresh review is possible"() {
+    for (const [reason, message] of [
+      ["rollback_audio_retained", /訪問の録音が残っています.*期限後に音声を削除/],
+      ["rollback_audio_unverified", /訪問の録音の保管状況を確認できません/],
+    ]) {
+      const page = await open({update: [200, state({undo: UNDO})]});
+      page.$("undo").open = true;
+      page.answers[`${UPDATE}/undo`] = [200, {payload: {cmd: "ops.update_undo", tag: UNDO.tag, not_after: 1,
+        reason: "合成の確認"}, payload_hash: "h"}];
+      await page.press("undo-form", "submit");
+      assert.equal(page.$("accept").disabled, false);
+      await page.answer([200, state({undo: {...UNDO, reach: "none", reason}})], 60);
+      assert.equal(page.$("undo").hidden, false);
+      assert.match(page.$("undo-lead").textContent, message);
+      assert.equal(page.$("undo-form").hidden, true);
+      assert.equal(page.$("confirm").hidden, true);
+      assert.equal(page.$("accept").disabled, true);
+      await page.press("accept");
+      assert.equal(page.count(`${UPDATE}/confirm`), 0);
+
+      await page.answer([200, state({undo: UNDO})], 60);
+      assert.doesNotMatch(page.$("undo-lead").textContent, message);
+      assert.equal(page.$("undo-form").hidden, false);
+      assert.equal(page.$("undo-review").disabled, false);
+      assert.equal(page.$("accept").disabled, true, "a cleared block must not revive an old confirmation");
+      await page.press("undo-form", "submit");
+      assert.equal(page.count(`${UPDATE}/undo`), 2);
+      assert.equal(page.$("confirm").hidden, false);
+      assert.equal(page.$("accept").disabled, false);
+    }
+  },
   async "a newer loss count requires another look before an undo"() {
     const undo = {...UNDO, reach: "homecare", lost: {events: 2, since: 1, until: 2}};
     const page = await open({update: [200, state({undo})]});

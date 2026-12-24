@@ -202,6 +202,16 @@ def test_failed_preparation_keeps_live_ledger_and_audio_folder_untouched(world, 
                           "WHERE key='core.audio.recording_enabled'").fetchone()[0] == "true"
 
 
+def test_a_target_that_retains_audio_can_still_receive_its_ledger(world):
+    directory = world.data / "homecare_audio"
+    directory.mkdir()
+    segment = directory / ("c" * 32)
+    segment.write_bytes(b"synthetic")
+    assert update_restore.rollback_outlook(world.entry)["audio_retention"] is True
+    assert update_homecare.plan_restore(world.entry)["error"] is None
+    assert segment.read_bytes() == b"synthetic"
+
+
 def test_a_return_that_fails_too_keeps_and_tells_where_the_records_are(world, updater, monkeypatch):
     _reset_raises(monkeypatch, update_restore.UpdateError("synthetic reset failure"))
     read = local_backup.last_homecare_entry

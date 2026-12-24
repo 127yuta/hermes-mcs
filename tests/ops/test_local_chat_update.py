@@ -342,6 +342,22 @@ def test_an_undo_the_page_cannot_do_is_refused(updated, monkeypatch, why):
     assert updated.ask(UNDO, _why()) == (409, {"error": expected})
 
 
+def test_undo_rechecks_later_audio_before_accepting_the_confirmation(updated):
+    status, shown = updated.ask(UNDO, _why())
+    assert status == 200
+    directory = updated.data / "homecare_audio"
+    directory.mkdir()
+    segment = directory / ("a" * 32)
+    segment.write_bytes(b"synthetic")
+    undo = updated.ask("api/developer/update")[1]["undo"]
+    assert (undo["reach"], undo["reason"]) == ("none", "rollback_audio_retained")
+    assert updated.ask(CONFIRM, shown) == (409, {"error": "undo_needs_terminal"})
+    assert not list(updated.inbox.iterdir()) and segment.read_bytes() == b"synthetic"
+    segment.unlink()
+    (directory / ".ledger-mark").write_text("restored")
+    assert updated.ask(UNDO, _why())[0] == 200
+
+
 def test_an_undo_that_gives_up_records_shows_how_many_and_needs_its_own_acknowledgement(updated):
     with sqlite3.connect(updated.path) as db, sqlite3.connect(updated.data / "copy.db") as copy:
         db.backup(copy)

@@ -121,10 +121,31 @@ def copy_error(copy, prev) -> str | None:
         return "homecare_copy_unreadable"
 
 
+def supports_audio_retention(migrations: dict) -> bool:
+    """A rollback to code before the consent and sound tables would abandon the files."""
+    core = {name for _, name, _ in migrations.get("core", ())}
+    return {"0064_audio_consent.sql", "0065_visit_audio.sql"} <= core
+
+
+def audio_rollback_error(prev: str) -> str | None:
+    """Losing later entries and deleting private audio are separate decisions. Never delete it here."""
+    blocked = homecare_audio_retention.legacy_rollback_blocker(DATA)
+    if not blocked:
+        return None
+    try:
+        if supports_audio_retention(target_migrations(prev)):
+            return None
+    except (UpdateError, ValueError, OSError):
+        blocked = "rollback_audio_unverified"
+    if blocked == "rollback_audio_retained":
+        return f"{blocked}: 訪問の録音が残っています。前の版では期限を過ぎても音声を削除できません。管理者が利用者の了承を得て対処してください"
+    return f"{blocked}: 訪問の録音の保管状況か、前の版での削除機能を確認できません。管理者に確認してください"
+
+
 def plan_restore(entry: dict) -> dict:
     """Whether returning to ``entry``'s previous version also needs its home-care copy, why that is
     impossible (``error``), and how much was entered since (``lost``, no names or contents)."""
-    error = _rollback_homecare_error(entry)
+    error = audio_rollback_error(entry["prev_sha"]) or _rollback_homecare_error(entry)
     if error is None:
         return {"needed": False, "error": None, "lost": None}
     if error.startswith(_BLOCKED):

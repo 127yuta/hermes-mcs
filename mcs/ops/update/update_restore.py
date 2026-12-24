@@ -250,13 +250,19 @@ def _rollback_reach(ref: str, schema_bump, back_to: str = "HEAD") -> str:
     ``homecare`` ledger, ``none`` (another ledger changes its form), or ``unverified``."""
     if schema_bump:
         return "none"
+    return _homecare_rollback_support(ref, back_to)[0]
+
+
+def _homecare_rollback_support(ref: str, back_to: str) -> tuple[str, bool]:
+    """Record the destination's retention capability, not today's (changeable) presence of audio."""
     try:
         if not os.path.lexists(homecare_store.default_path(Path(DATA).parent)):
-            return "program"
+            return "program", False
         now, then = update_homecare.target_migrations(back_to), update_homecare.target_migrations(ref)
     except (UpdateError, OSError, ValueError):
-        return "unverified"
-    return "homecare" if any(len(steps) > len(now.get(module, ())) for module, steps in then.items()) else "program"
+        return "unverified", False
+    needs_copy = any(len(steps) > len(now.get(module, ())) for module, steps in then.items())
+    return ("homecare" if needs_copy else "program"), update_homecare.supports_audio_retention(now)
 
 
 def _rollback_refusal(entry: dict) -> str | None:
@@ -289,7 +295,7 @@ def rollback_outlook(entry: dict) -> dict:
         _provider_rollback_preflight(prev)
         _check_runtime_restore(entry)
         refused = _rollback_refusal(entry)
-        reach = _rollback_reach(entry["sha"], None, prev)
+        reach, outlook["audio_retention"] = _homecare_rollback_support(entry["sha"], prev)
         if refused is None and reach == "homecare":
             # The ledger may not have been opened by the new version yet, so ask about the copy itself.
             refused = update_homecare.copy_error(entry.get("homecare_backup"), prev)

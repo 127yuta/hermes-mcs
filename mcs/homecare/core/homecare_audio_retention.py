@@ -21,6 +21,28 @@ SYSTEM = "core.audio_retention"
 _KEY = re.compile(r"[0-9a-f]{32}")
 
 
+def legacy_rollback_blocker(data_dir):
+    """Why an older program without audio retention cannot take over. Check orphaned segments too.
+
+    No ledger, file contents or permission changes: even the developer page can ask while work continues.
+    """
+    try:
+        directory = os.open(os.path.join(data_dir, "homecare_audio"), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return "rollback_audio_unverified"
+    try:
+        with os.scandir(directory) as entries:
+            if any(_KEY.fullmatch(entry.name) for entry in entries):
+                return "rollback_audio_retained"
+    except OSError:
+        return "rollback_audio_unverified"
+    finally:
+        os.close(directory)
+    return None
+
+
 def discard_tx(db, *, reason, patient_id=None, visit_id=None, actor=None, registry=None, now=None):
     """Mark the patient's or the visit's segments deleted inside the caller's transaction; the ids to purge.
 
