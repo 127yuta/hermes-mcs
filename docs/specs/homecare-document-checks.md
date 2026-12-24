@@ -14,10 +14,10 @@
 
 | 確かめること | どの段が確かめるか |
 | --- | --- |
-| 患者 | 開くときと生成の開始は B01 の `validate_request`、生成の終了は B01 の `inspect_session`、下書きを読むときは B02 の `binding_problems` |
+| 患者 | 開くときと生成の開始は B01 の `validate_request`、生成の終了は B01 の `inspect_session`、下書きを読むときは B02 の `binding_problems`。確定の前に B04 が `validate_request` と `binding_problems` でもう一度確かめる |
 | 権限 | 職員の失効は B01、生成を始めた本人かどうかと起動の範囲は B02。確定する人の資格と役割は B04（`homecare-document-lifecycle.md`） |
 | 必須項目 | B03 が `get` の `missing` で読めるようにする。未記入のままの確定は B04 が拒む |
-| 根拠の版 | 生成の終了は B01 の `inspect_session`、下書きを読むときは B02 の `binding_problems` |
+| 根拠の版 | 生成の終了は B01 の `inspect_session`、下書きを読むときは B02 の `binding_problems`。確定の前に B04 が `binding_problems` でもう一度確かめる |
 | 提供範囲 | 保存・生成・候補は B02 の `allowed_items`。確定と出力の前に B04 がもう一度確かめる |
 
 `missing` は、この文書が持てる項目のうち、必須で未記入のものをスキーマの順に並べる。提供先の項目の組にない項目は挙げない。状態が `draft` か `correcting` でない文書では空になる。
