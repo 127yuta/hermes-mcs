@@ -138,19 +138,18 @@ function dtBar(view, row, item) {
   return dtMark(view, fill, item.start, item.mark === "period" ? item.end : null, item.lane || 0,
     dtItemName(view, row, item), hit => view.showDetail(row, item, hit));
 }
-// On paper a bar too short for its text is cut, so a row joining several drugs also names each run of one drug
-// in the name column with the days its bars are drawn on, which tells which bar is which.
+// A clipped bar cannot identify its drug. Keep separate courses separate, even for the same drug.
 function dtRuns(view, row) {
-  const drawn = item => dtLater(view, item) ? [item.issued_on, item.issued_on] : [item.start, item.mark === "period" ? item.end : item.start];
-  const items = [...row.items].sort((a, b) => drawn(a)[0] < drawn(b)[0] ? -1 : drawn(a)[0] > drawn(b)[0] ? 1 : 0);
-  if (items.every(item => !item.drug_name || item.drug_name === row.name)) return [];
-  const runs = [];
-  for (const item of items) {
-    const [first, last] = drawn(item), name = item.drug_name || row.name, run = runs[runs.length - 1];
-    if (run?.name === name) run.last = last > run.last ? last : run.last;
-    else runs.push({name, first, last});
-  }
-  return runs.map(run => `${run.name} ${dtSpanText(run.first < view.from ? view.from : run.first, run.last > view.to ? view.to : run.last)}`);
+  const joined = row.members?.length > 1 || row.items.some(item => item.drug_name && item.drug_name !== row.name);
+  const items = row.items.filter(item => joined || dtLater(view, item) || item.mark === "unknown");
+  const drawn = item => dtLater(view, item) ? item.issued_on : item.start;
+  return items.sort((a, b) => drawn(a) < drawn(b) ? -1 : drawn(a) > drawn(b) ? 1 : 0).map(item => {
+    const name = item.drug_name || row.name;
+    const start = dtLater(view, item) ? `${dayLabel(item.issued_on)}交付・開始予定 ` : "";
+    const period = item.mark === "unknown" ? `${dayLabel(item.start)}〜終わり不明` :
+      item.mark === "point" ? `処方日 ${dayLabel(item.start)}` : dtSpanText(item.start, item.end);
+    return `${name} ${start}${period}`;
+  });
 }
 const dtGapLabel = gap => `処方の記録が無い期間 ${dtSpanText(gap.from, gap.to)}（${gap.days}日間）${gap.estimated ? "・交付日から数えた目安を含む" : ""}`;
 function dtGap(view, row, gap) {
@@ -477,19 +476,14 @@ function dtLegend() {
   return box;
 }
 // The sheet is drawn only from what the print write returned, after its output record was stored.
-// Its height follows the print stylesheet's fixed sizes (homecare.css, 薬の年表の印刷), every text at 12px a line:
-// a drug row is as tall as its lanes (14px each) or its name's lines (the name column holds 9 full-width characters
-// a line, and a name is never shortened, nor are the drugs a joined row names under it), plus 3px; the legend is
-// four pairs a line, each as tall as its longer side (5 characters a line for the mark, 20 for its meaning); the
-// list takes its lines (48 characters each) in two columns, and the notes under it 100 characters a line. One A4
-// landscape sheet leaves about 571px for these, so more says that it takes a second sheet.
-const DT_PRINT_SPACE = 571, DT_PRINT_LANE = 14, DT_PRINT_LINE = 12, DT_PRINT_NAME_CHARS = 9, DT_PRINT_LIST_CHARS = 48,
-  DT_PRINT_NOTE_CHARS = 100, DT_PRINT_TERM_CHARS = 5, DT_PRINT_MEANING_CHARS = 20, DT_PRINT_HEADING = 14;
-// A full-width character takes one place, a half-width one (ASCII and half-width kana) half of one.
-const dtTextLines = (text, per) => Math.max(1, Math.ceil([...text || ""].reduce((sum, ch) => {
-  const code = ch.codePointAt(0);
-  return sum + (code < 0x2000 || (code >= 0xff61 && code <= 0xff9f) ? 0.5 : 1);
-}, 0) / per));
+// A4 landscape with 10mm margins gives 718px. Reserve 20 for the title, 16 for the patient header,
+// 24 for two notes, 15 for the month header, 45 for context, 32 for two headings and 8 for rounding.
+// The 9em name cell also holds 5px of padding and border (see homecare.css).
+const DT_PRINT_SPACE = 558, DT_PRINT_LANE = 14, DT_PRINT_LINE = 12, DT_PRINT_NAME_CHARS = 8, DT_PRINT_LIST_CHARS = 48,
+  DT_PRINT_NOTE_CHARS = 100, DT_PRINT_TERM_CHARS = 5, DT_PRINT_MEANING_CHARS = 20, DT_PRINT_HEADING = 16;
+// Allow two thirds of an em for date digits and separators. Count even Latin letters at full width.
+const dtTextLines = (text, per) => (text || "").split("\n").reduce((total, line) =>
+  total + Math.max(1, Math.ceil([...line].reduce((sum, ch) => sum + (/[0-9/()]/.test(ch) ? 2 : 3), 0) / (3 * per))), 0);
 function dtPrintHeight(view) {
   const lines = (texts, per) => texts.reduce((sum, text) => sum + dtTextLines(text, per), 0);
   const rows = view.data.rows.reduce((sum, row) => sum + Math.max((row.lanes || 1) * DT_PRINT_LANE,
@@ -502,17 +496,18 @@ function dtPrintHeight(view) {
   const events = dtEventLines(view), causes = dtCauseLines(view);
   const listed = Math.ceil(lines(events, DT_PRINT_LIST_CHARS) / 2) + Math.ceil(lines(causes, DT_PRINT_LIST_CHARS) / 2)
     + lines(dtEventNotes(view, events.length > 0).map(note => note.textContent), DT_PRINT_NOTE_CHARS);
-  return rows + (legend + listed) * DT_PRINT_LINE + (causes.length ? DT_PRINT_HEADING : 0);
+  const extraHeader = (dtTextLines(view.patientName, 30) - 1) * DT_PRINT_LINE;
+  return extraHeader + rows + (legend + listed) * DT_PRINT_LINE + (causes.length ? DT_PRINT_HEADING : 0);
 }
 function dtPrintSheet(answer, patientId) {
   const data = answer.timeline;
-  const view = {patientId, printing: true, from: data.from, to: data.to, data,
+  const view = {patientId, patientName: answer.patient_name, printing: true, from: data.from, to: data.to, data,
     byId: new Map(data.prescriptions.map(rx => [rx.prescription_id, rx]))};
   const sheet = el("div", null, "dt-print");
   sheet.append(el("h1", "薬の年表"), el("dl", null, "kv dt-print-head", [
     el("dt", "患者"), el("dd", answer.patient_name), el("dt", "期間"), el("dd", `${longDay(data.from)}〜${longDay(data.to)}`),
     el("dt", "作成日"), el("dd", longDay(answer.printed_on))]));
-  if (dtPrintHeight(view) > DT_PRINT_SPACE) sheet.append(el("p", "薬や記録が多いため2枚以上になります。見出しは各ページに繰り返します。薬の名前は省きません。", "hc-note"));
+  if (dtPrintHeight(view) > DT_PRINT_SPACE) sheet.append(el("p", "薬や記録が多いため2枚以上になる場合があります。薬の名前は省きません。", "hc-note"));
   sheet.append(...dtNotes(view));
   if (data.rows.length) sheet.append(dtGrid(view));
   else sheet.append(el("p", "この期間に処方の記録は見つかりません。"));

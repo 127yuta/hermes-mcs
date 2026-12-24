@@ -740,11 +740,11 @@ async function checkDrugTimelineTargetsStopAtTheNextMarkAndTheDayListOpensThem()
 // The paper counts each drug row by its lanes or its name's wrapped lines, never shortening the name.
 async function checkDrugTimelinePrintCountsWrappedNamesIntoTheSheets() {
   const answer = data => ({timeline: data, patient_name: "合成 花子", printed_on: "2026-12-24"});
-  const note = sheet => /2枚以上になります/.test(content(sheet));
+  const note = sheet => content(sheet).includes("2枚以上になる場合があります");
   assert.ok(!note(sandbox.dtPrintSheet(answer(dtData()), 1)), "two short rows fit one sheet");
   const rows = (name, count) => Array.from({length: count}, (_, d) => dtRow(`name:${name}${d}`, `${name}${d}`,
     [dtItem(11, 1, "2026-08-01", "2026-08-14", {drug_key: `name:${name}${d}`, drug_name: `${name}${d}`})]));
-  // Twenty one-line names (17px each) fit; the same twenty with names of four lines (51px each) do not.
+  // Twenty one-line names (17px each) fit. Long names must wrap, never disappear.
   assert.ok(!note(sandbox.dtPrintSheet(answer(dtData({rows: rows("合成薬", 20)})), 1)));
   const long = "合成の長い名前の薬剤合成の長い名前の薬剤合成の長い名前の薬剤合成";
   const sheet = sandbox.dtPrintSheet(answer(dtData({rows: rows(long, 20)})), 1);
@@ -755,6 +755,12 @@ async function checkDrugTimelinePrintCountsWrappedNamesIntoTheSheets() {
   const changes = reason => Array.from({length: 16}, (_, d) => ({...dtSample().prep_changes[1],
     date: `2026-10-${String(d + 1).padStart(2, "0")}`, text: "BOX", reason}));
   assert.ok(!note(sandbox.dtPrintSheet(answer(dtData({rows: rows("合成薬", 20), prep_changes: changes("合成")})), 1)));
+  const nine = Array.from({length: 20}, (_, d) => {
+    const name = "合成薬の名前見本" + String.fromCharCode(0xff21 + d);
+    return dtRow(`name:${name}`, name, [dtItem(11, 1, "2026-08-01", "2026-08-14", {drug_key: `name:${name}`, drug_name: name})]);
+  });
+  assert.ok(note(sandbox.dtPrintSheet(answer(dtData({rows: nine, prep_changes: changes("合成")})), 1)),
+    "the 9em column includes padding and border, so nine full-width characters wrap");
   assert.ok(note(sandbox.dtPrintSheet(answer(dtData({rows: rows("合成薬", 20), prep_changes: changes("合成の理由".repeat(40))})), 1)));
   // A joined row names each drug's run under its name, by the days its bars are drawn on; the runs count as lines.
   const label = vm.runInContext("dayLabel", sandbox);
@@ -765,6 +771,19 @@ async function checkDrugTimelinePrintCountsWrappedNamesIntoTheSheets() {
   const head = find(joined, node => node.tagName === "th" && node.textContent.startsWith("合成薬B錠"));
   assert.deepEqual(findAll(head, node => node.className === "dt-print-drug").map(node => node.textContent),
     [`合成薬A錠 ${label("2026-08-01")}〜${label("2026-08-14")}`, `合成薬B錠 ${label("2026-09-01")}〜${label("2026-09-14")}`]);
+  const separate = {...switched, items: [
+    dtItem(10, 1, "2026-06-01", null, {mark: "unknown", derivation: null}),
+    dtItem(11, 1, "2026-08-01", "2026-08-07"), dtItem(14, 1, "2026-08-20", "2026-08-26"),
+    switched.items[1], dtItem(15, 1, "2027-01-05", "2027-01-18", {issued_on: "2026-12-20"}),
+  ]};
+  const courses = sandbox.dtPrintSheet(answer(dtData({rows: [separate]})), 1);
+  assert.deepEqual(findAll(courses, node => node.className === "dt-print-drug").map(node => node.textContent), [
+    `合成薬A錠 ${label("2026-06-01")}〜終わり不明`,
+    `合成薬A錠 ${label("2026-08-01")}〜${label("2026-08-07")}`,
+    `合成薬A錠 ${label("2026-08-20")}〜${label("2026-08-26")}`,
+    `合成薬B錠 ${label("2026-09-01")}〜${label("2026-09-14")}`,
+    `合成薬A錠 ${label("2026-12-20")}交付・開始予定 ${label("2027-01-05")}〜${label("2027-01-18")}`,
+  ]);
   const plain = sandbox.dtPrintSheet(answer(dtData({rows: rows("合成薬", 1)})), 1);
   assert.equal(findAll(plain, node => node.className === "dt-print-drug").length, 0, "a row of one drug names nothing more");
   // Each run wraps to two lines (three when the dates carry the year): five such rows fit, nine do not, though
