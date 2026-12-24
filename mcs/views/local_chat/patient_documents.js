@@ -3,7 +3,7 @@
 // The list never makes a document by itself. A profession offers a kind by registering documentKinds[kind].open.
 
 // Existing documents stay readable even when the server stops offering this kind for creation.
-// open({patientId, visitId, done}) returns the form that makes the document; done(documentId) is called once it exists.
+// done(documentId) opens the result when the maker closes. Its editors can signal earlier changes via onChanged.
 function documentOpener(kind) {
   const open = documentKinds[kind]?.open;
   return hc.meta?.documents?.[kind] && hc.meta.open_documents?.includes(kind) && typeof open === "function" ? open : null;
@@ -25,14 +25,14 @@ function documentRowText(row, organizations) {
 }
 
 // The kinds this operator can start here: one 「＋ …を作る」 each, with the limits the profession states.
-function documentMakers(patientId, visitId, made) {
+function documentMakers(patientId, visitId, made, onChanged) {
   const box = el("div", null, "document-makers");
   for (const kind of Object.keys(hc.meta?.documents || {})) {
     const open = documentOpener(kind);
     if (!open) continue;
     if (!canDraftClinical()) return el("p", canWriteNonclinical() ?
       "下書きを作るには、常駐モードでログインしてください。" : "閲覧のみです。作成済みの文書を確認できます。", "hc-quiet");
-    const add = adder(`＋ ${documentTitle({kind})}を作る`, () => open({patientId, visitId, done: documentId => {
+    const add = adder(`＋ ${documentTitle({kind})}を作る`, () => open({patientId, visitId, onChanged, done: documentId => {
       add.close();
       made(documentId);
     }}));
@@ -53,6 +53,7 @@ function patientDocuments(patientId, {visitId = null, read = api, covered = () =
   const bundle = el("div", null, "document-bundle");
   const owner = {generation: 0}, reads = sectionRuntime(owner, "generation");
   const empty = visitId ? "この訪問の文書はまだありません。" : "この患者の文書はまだありません。";
+  const pendingConfirmations = new Map();
   let shown = null, selection = 0;
   const valid = () => box.isConnected && hc.patient === patientId;
   const toggle = id => list.querySelector(`button[data-document="${id}"]`);
@@ -92,9 +93,11 @@ function patientDocuments(patientId, {visitId = null, read = api, covered = () =
     return el("li", null, "document-row", {"data-document-id": String(item.document_id)},
       registerRecord(summary, item, "document_id"), button);
   }
-  async function refresh(created = null) {
+  async function refresh(created = null, uncertain = null) {
     const intent = selection;
-    const {current, signal} = reads.begin(valid);
+    const scope = careScopeGuard();
+    if (uncertain != null) pendingConfirmations.set(uncertain, scope);
+    const {current, signal} = reads.begin(() => valid() && scope() && scopeAllowsPatient(patientId));
     status.textContent = "文書を読み込んでいます…";
     let rows, organizations;
     try {
@@ -121,6 +124,16 @@ function patientDocuments(patientId, {visitId = null, read = api, covered = () =
     const selected = list.contains(document.activeElement) && document.activeElement.closest(".document-row")?.dataset.documentId;
     list.replaceChildren(...(rows.length ? rows.map(item => row(item, organizations)) : [el("li", empty, "hc-quiet")]));
     if (selected) toggle(selected)?.focus({preventScroll: true});
+    // The sender closed before its receipt was lost. Only this patient's fresh list can establish confirmation.
+    // Failed or superseded reads must leave this check to the next successful list read.
+    if (pendingConfirmations.size) {
+      for (const item of rows) {
+        if (item.status === "confirmed" && pendingConfirmations.get(item.document_id)?.()) {
+          refreshDocumentConfirmation(item);
+        }
+      }
+      pendingConfirmations.clear();
+    }
     if (shown != null && !rows.some(item => item.document_id === shown) && !hasEditors(detail)) {
       shown = null;
       detail.dataset.editingDocument = "";
@@ -130,9 +143,13 @@ function patientDocuments(patientId, {visitId = null, read = api, covered = () =
       open(created);
     }
   }
-  const moved = update => {onChanged?.(update); return refresh();};
+  const moved = update => {
+    if (!valid() || !scopeAllowsPatient(patientId)) return;
+    onChanged?.(update);
+    return refresh(null, update?.uncertain ? update.documentId : null);
+  };
   const made = documentId => {onChanged?.(); return refresh(documentId);};
-  const makers = documentMakers(patientId, visitId, made);
+  const makers = documentMakers(patientId, visitId, made, moved);
   box.append(...(makers ? [makers] : []), status, bundle, list, detail);
   const ready = refresh();
   return {node: box, refresh, ready};

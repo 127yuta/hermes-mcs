@@ -104,6 +104,29 @@ function documentInputIssue(entry, input) {
 }
 
 // ---------- The editor ----------
+// The patient list and the results of creating a set can show the same document at once.
+const documentEditors = id => [...document.body.querySelectorAll(`[data-editing-document="${id}"]`)]
+  .map(holder => holder.querySelector(".document-editor")).filter(Boolean);
+const documentHasEdits = id => documentEditors(id).some(editor =>
+  hasEditors(editor.querySelector(".document-form")) || hasEditors(editor.querySelector(".record-operations")));
+// The sender can close and reopen while a receipt is outstanding. Only the numbers, never the papers,
+// remain reserved until this decision ends. A batch owns the papers still waiting for their turn too.
+const confirmingDocuments = new Set();
+function holdDocumentConfirmations(records) {
+  const ids = records.map(record => record.document_id);
+  for (const id of ids) confirmingDocuments.add(id);
+  return () => {for (const id of ids) confirmingDocuments.delete(id);};
+}
+function documentConfirmationBlock(id, name = "同じ文書") {
+  if (confirmingDocuments.has(id)) return `${name}を確定しています。結果を待ってください。`;
+  return documentHasEdits(id) ? `${name}に未保存の入力があります。保存してからもう一度押してください。` : "";
+}
+function refreshDocumentConfirmation(record, source = null) {
+  for (const editor of documentEditors(record.document_id)) {
+    if (!source || !editor.contains(source)) editor.refreshConfirmed();
+  }
+}
+
 // Opens document `documentId` of the patient shown now. Answers that arrive after the patient, the operator or the
 // editor itself changed are dropped. Returns the editor's node; it reads by itself. `onChanged` is called when a save
 // or an operation has changed the document, so a list beside it can read again.
@@ -122,11 +145,12 @@ function documentEditor(documentId, {patientId, read = params => api("hc/documen
     const typing = box.querySelector(".document-provision-sheet");
     return typing && (hasEditors(typing) || typing.querySelector("form[aria-busy]")) ? typing : null;
   };
-  async function load({focus = null, suggestion = null} = {}) {
+  async function load({focus = null, suggestion = null, reconcile = false} = {}) {
     actor = hc.actor;
-    const current = reads.begin(() => box.isConnected && hc.actor === actor && hc.patient === patientId).current;
+    const inScope = patientWriteGuard(patientId);
+    const current = reads.begin(() => box.isConnected && inScope()).current;
     const kept = typingProvision();
-    const stillAllowed = suggestion && patientWriteGuard(patientId);
+    const stillAllowed = suggestion && inScope;
     const origin = document.activeElement;
     if (focus && origin?.isConnected && origin !== document.body && !box.contains(origin)) focus = null;
     const follow = focus && watchActionFocus(origin, {reading: true});
@@ -137,13 +161,16 @@ function documentEditor(documentId, {patientId, read = params => api("hc/documen
       if (!current()) return;
       if (!belongs(record)) throw new Error("表示を始めた後に文書の対象が変わりました。");
     } catch (error) {
-      if (current()) box.replaceChildren(readProblem("文書を読み込めませんでした。", error,
-        () => load({focus, suggestion: stillAllowed?.() ? suggestion : null})), ...(kept ? [kept] : []));
+      if (current()) {
+        const retry = () => load({focus, suggestion: stillAllowed?.() ? suggestion : null, reconcile: reconcile && inScope()});
+        box.replaceChildren(readProblem("文書を読み込めませんでした。", error, retry), ...(kept ? [kept] : []));
+      }
       return;
     } finally {
       if (follow && !follow()) focus = null;
     }
     draw(record, focus, {kept, suggestion: stillAllowed?.() ? suggestion : null});
+    if (reconcile && record.status === "confirmed" && current()) refreshDocumentConfirmation(record, box);
     return record;
   }
   // After a save or an operation the whole editor is drawn again; the list is told the document changed.
@@ -165,9 +192,9 @@ function documentEditor(documentId, {patientId, read = params => api("hc/documen
     if (actor === hc.actor) return;
     if (!preserveEditors(box, () => load(), "文書")) load();
   };
-  // A batch can confirm the same paper from beside this editor. Never erase new input during that request.
+  // Another editor or a batch can confirm the same paper. Never erase new input during that request.
   box.refreshConfirmed = () => {
-    if (!here()) return;
+    if (!here() || actor !== hc.actor) return;
     if (!hasEditors(box.querySelector(".document-form"))) return load();
     box.querySelector(".document-notice").textContent = "書面は確定済みです。確定中に入力した内容は保存されていません。書き留めてから書面を開き直してください。";
   };
@@ -263,8 +290,16 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
   const live = {record, saving: false, operating: false};
   const hold = flag => {live.operating = flag; form.inert = flag;};
   const dirty = () => form.dataset.unsaved === "true";
-  const action = recordActions("文書の操作", () => load());
-  const onDirty = documentOperations(live, {action, readFresh, belongs, load, markMissing, hold, dirty, suggestion, here});
+  const action = recordActions("文書の操作", () => {
+    const current = patientWriteGuard(record.patient_id);
+    return leaveEditors(form, () => load({reconcile: true}),
+      {current: () => form.isConnected && current(), reloading: true});
+  });
+  const onDetached = data => {
+    if (belongs(data?.record) && data.record.status === "confirmed") refreshDocumentConfirmation(data.record);
+    onChanged?.(data ? null : {documentId: record.document_id, uncertain: true});
+  };
+  const onDirty = documentOperations(live, {action, readFresh, belongs, load, onDetached, markMissing, hold, dirty, suggestion, here});
   let save = null;
   if (editable && editors.size) {
     save = el("button", "変更を保存", "button button-primary", {type: "button"});
@@ -467,7 +502,7 @@ async function documentCompare(held, draft, original, texts, readFresh, shown, r
 // Confirm, correct, stop correcting, withdraw and make the draft again. One main button per state. Each reads the
 // version it sends from `live` at the moment it is pressed, so a comparison that moved the draft on is honoured.
 // Returns what the form calls when its unsaved state changes.
-function documentOperations(live, {action, readFresh, belongs, load, markMissing, hold, dirty, suggestion, here}) {
+function documentOperations(live, {action, readFresh, belongs, load, onDetached, markMissing, hold, dirty, suggestion, here}) {
   if (!canDraftClinical()) return;
   const record = live.record;
   const button = (text, primary = false) => el("button", text, primary ? "button button-primary" : "button", {type: "button"});
@@ -482,7 +517,7 @@ function documentOperations(live, {action, readFresh, belongs, load, markMissing
   let afterHold = null;
   // Each operation checks, from the press to the answer, that this patient is still shown and in range (as printing
   // and provisions do). The input stays on screen when it is not; nothing is sent.
-  const scope = () => ({guard: patientWriteGuard(record.patient_id)});
+  const scope = () => ({guard: patientWriteGuard(record.patient_id), pending: `文書 ${id} の操作`, onDetached});
   const guarded = start => () => {
     if (live.saving || live.operating) return;
     hold(true);
@@ -656,10 +691,20 @@ function documentOperations(live, {action, readFresh, belongs, load, markMissing
       await load({focus: "heading"});
     }}, scope()));
   const confirm = button("確定する", record.generated);
+  const requirement = documentKinds[record.kind]?.confirmation;
+  const mayConfirm = () => canConfirmClinical() && (!requirement || requirement.allowed());
+  const blocked = () => {
+    if (!mayConfirm()) return "文書を確定する権限が変わりました。確定していません。";
+    if (dirty()) return unsaved;
+    return documentConfirmationBlock(id);
+  };
   // Each 確定 reads the document again and shows all of it as the paper will: the review is for this version only.
   confirm.onclick = guarded(() => action.submit(async () => {
-    if (dirty()) return {notice: unsaved};
+    const waiting = blocked();
+    if (waiting) return {notice: waiting};
     const {record: fresh} = await readFresh();
+    const changed = blocked();
+    if (changed) return {notice: changed};
     if (!belongs(fresh) || fresh.version !== live.record.version || fresh.digest !== live.record.digest) {
       return {notice: "表示の後に文書が変わりました。読み直してから確定してください。", stale: true};
     }
@@ -674,7 +719,7 @@ function documentOperations(live, {action, readFresh, belongs, load, markMissing
         ...(recipient ? [["宛先", documentRecipientText(recipient)]] : [])],
       controls: [documentPaper(fresh, {stage: "確定する内容"})],
       description: "確定した版は変えられません。直すときは「訂正する」で次の版を作ります。", accept: "確定する"},
-      progress: "確定しています…", failure,
+      progress: "確定しています…", failure, blocked, hold: () => holdDocumentConfirmations([fresh]),
       onResult: async data => {
         if (!belongs(data?.record) || data.record.status !== "confirmed") {
           action.message.textContent = "確定の結果を確かめられません。確定し直さず、画面を読み直してください。";
@@ -682,6 +727,7 @@ function documentOperations(live, {action, readFresh, belongs, load, markMissing
           return;
         }
         showNotice("文書を確定しました。", "done");
+        refreshDocumentConfirmation(data.record, action.box);
         await load({focus: "heading"});
       }};
   }, scope()));
@@ -704,8 +750,7 @@ function documentOperations(live, {action, readFresh, belongs, load, markMissing
     failure, onResult: () => load({focus: "heading"})}, scope()));
 
   if (EDITABLE_DOCUMENT.includes(record.status)) {
-    const requirement = documentKinds[record.kind]?.confirmation;
-    const showConfirm = canConfirmClinical() && (!requirement || requirement.allowed());
+    const showConfirm = mayConfirm();
     if (canConfirmClinical() && !showConfirm) controls.push(el("p", requirement.note, "hc-quiet"));
     controls.push(generate);
     if (showConfirm) {
