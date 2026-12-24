@@ -121,6 +121,20 @@ async function checkOutstandingVisitList() {
     button(box, "自分").onclick();
     await tick();
     assert.deepEqual([asked.at(-1).staff, asked.at(-1).task, asked.at(-1).method], [1, "collection", "cash"]);
+    const payments = sandbox.api;
+    sandbox.api = async (route, params) => {
+      assert.equal(route, "hc/pharmacy/work-items");
+      assert.equal(params.assignee, 1);
+      assert.equal(params.through, "2026-12-21");
+      return {items: [{...visit, title: "合成の入力", work_item_id: 8, assignee_name: "合成 一",
+        due_date: null, status: "open"}], more: false};
+    };
+    home.readOnly = false;
+    task.value = "work"; task.onchange(); await settle();
+    assert.match(content(box), /合成の入力/);
+    assert.ok(button(box, "担当を割り当てる") && button(box, "済みにする") && button(box, "中断する"));
+    sandbox.api = payments;
+    task.value = "collection"; task.onchange(); await settle();
     // Open one visit, then come back to the same list with the same filters.
     button(box, run("visitIdentity")(visit)).onclick();
     assert.equal(moves.at(-1)[1].section.visit, 31);

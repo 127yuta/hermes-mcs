@@ -1,6 +1,7 @@
 """The pharmacy module's routes under api/hc/pharmacy/, reached through the core's dispatcher."""
 from __future__ import annotations
 
+import homecare_scope
 import homecare_locations
 import homecare_registry
 import homecare_write_requests
@@ -754,6 +755,13 @@ def _read_work_items(db, params, ctx):
             raise ValueError("bad_request")
         filters["visit_date"] = params["on"]
     inside = homecare_links.in_scope_patient_ids(db, ctx.allowed)
+    assignee = params.get("assignee")
+    if "through" in params:
+        if not calendar_date(params["through"]):
+            raise ValueError("bad_request")
+        filters["through"] = params["through"]
+        inside = homecare_links.compose_scope(inside, homecare_scope.visit_filter(
+            db, params.get("scope", "all"), actor=_optional_id(params.get("actor"))))
 
     def fetch(limit, offset):
         return episodes.work_items(
@@ -761,8 +769,10 @@ def _read_work_items(db, params, ctx):
             patient_ids=inside, **filters,
             episode_id=_optional_id(params.get("episode")),
             status=params.get("status") or None,
-            assignee=_optional_id(params.get("assignee")), before=before, limit=limit, offset=offset)
+            assignee="none" if assignee == "none" and "through" in params else _optional_id(assignee), before=before, limit=limit, offset=offset)
     result = page(fetch, params, size=episodes.PAGE_SIZE)
+    if "through" in params:
+        result["history_revision"] = homecare_scope.ledger_version(db)
     if "offset" not in params:
         result["next_before"] = result["items"][-1]["work_item_id"] if result["more"] else None
     return result

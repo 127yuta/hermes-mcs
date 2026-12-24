@@ -125,3 +125,20 @@ def test_receipt_without_episode_and_rejected_no(desk):
         write(w, run, "save", receipt="no")
     assert read(w, vid)["episode"] is None
     assert set(start(w, "online")) == {"supported", "visit"}
+
+
+def test_unfinished_board_filters_before_paging(desk):
+    w = desk
+    run = write(w, start(w, "emergency_visit"), "progress", to="departed")["run"]
+
+    def items(day="2026-11-24", **filters):
+        return homecare_api.read(w.db, "pharmacy/work-items", dict(through=day, **filters),
+                                 allowed=None, registry=REGISTRY)["items"]
+
+    assert not items("2026-11-23")
+    item, = items(assignee="none")
+    assert item["visit_date"] == "2026-11-24" and item["visit_id"] == run["visit"]["visit_id"]
+    assigned = w.write("work_item.assign", dict(id=item["work_item_id"], staff_id=w.clerk, expected_version=1))
+    assert not items(assignee="none") and items(assignee=str(w.clerk)) == [assigned]
+    w.turn(assigned, "done")
+    assert items() == []

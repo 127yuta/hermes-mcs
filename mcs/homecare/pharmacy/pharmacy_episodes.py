@@ -102,7 +102,7 @@ def work_item(db, work_item_id):
 
 
 def work_items(db, *, patient_id=None, episode_id=None, status=None, assignee=None, before=None,
-               record_id=None, visit_date=None, limit=PAGE_SIZE, offset=0, patient_ids=None):
+               record_id=None, visit_date=None, through=None, limit=PAGE_SIZE, offset=0, patient_ids=None):
     clauses, args = [], []
     if patient_ids is not None:
         clauses.append("x.patient_id IN (" + ",".join("?" for _ in patient_ids) + ")" if patient_ids else "0")
@@ -113,6 +113,11 @@ def work_items(db, *, patient_id=None, episode_id=None, status=None, assignee=No
     if record_id is not None:
         clauses.append("x.work_item_id=?")
         args.append(record_id)
+    if through is not None:
+        clauses.append("v.visit_date<=? AND v.status!='cancelled' AND x.status IN (?,?,?)")
+        args.extend((through, *UNFINISHED))
+        clauses.append(f"v.kind IN ({','.join('?' * len(EPISODE_KINDS))})")
+        args.extend(EPISODE_KINDS)
     if visit_date is not None:
         clauses.append("v.visit_date=?")
         args.append(visit_date)
@@ -124,7 +129,9 @@ def work_items(db, *, patient_id=None, episode_id=None, status=None, assignee=No
             raise ValueError("bad_request")
         clauses.append("x.status=?")
         args.append(status)
-    if assignee is not None:
+    if assignee == "none":
+        clauses.append("x.assignee_staff_id IS NULL")
+    elif assignee is not None:
         clauses.append("x.assignee_staff_id=?")
         args.append(assignee)
     if before is not None:
