@@ -158,3 +158,46 @@ def test_holiday_prep_rows_carry_the_provenance(world):
     due = prep.due_during(db, "2026-01-20", "2026-02-05")["patients"]
     assert due and due[0]["basis"]["prescription_id"] == rows[0]["basis"]["prescription_id"]
 
+
+
+def _bare(**fields):
+    row = {"line_kind": "regular", "started_on": None, "ended_on": None, "days": None, "interval_days": None,
+           "direction": None}
+    return {**row, **fields}
+
+
+@pytest.mark.parametrize(("fields", "want"), [
+    ({"started_on": "2026-01-31", "days": 14}, {"mark": "period", "start": "2026-01-31", "derivation": "started_days"}),
+    ({"days": 14}, {"mark": "period", "start": "2026-01-10", "derivation": "issue_day_substituted"}),
+    ({"started_on": "2026-01-12", "ended_on": "2026-01-20"}, {"mark": "period", "start": "2026-01-12",
+                                                               "derivation": "entered_end"}),
+    ({"line_kind": "prn", "times": 10}, {"mark": "point", "start": "2026-01-10"}),
+    ({"line_kind": "topical", "days": 30}, {"mark": "point", "start": "2026-01-10"}),
+    ({"line_kind": "injection", "days": 7}, {"mark": "point", "start": "2026-01-10"}),
+    ({"started_on": "2026-01-10"}, {"mark": "unknown", "reason": "no_days"}),
+    ({"started_on": "2026-01-10", "days": 14, "interval_days": 2}, {"mark": "unknown", "reason": "spacing"}),
+    ({"started_on": "2026-01-10", "days": 14, "unreadable_direction": True}, {"mark": "unknown", "reason": "unreadable"}),
+    ({"started_on": "9999-12-31", "days": 2}, {"mark": "unknown", "reason": "out_of_range"}),
+    ({"started_on": "9999-12-30", "days": 2}, {"mark": "unknown", "reason": "out_of_range"}),
+])
+def test_line_period_names_every_outcome(fields, want):
+    found = expected.line_period(_bare(**fields), "2026-01-10")
+    assert {key: found[key] for key in want} == want
+    if found["mark"] == "unknown":
+        assert set(found) == {"mark", "reason"}
+
+
+def test_line_period_crosses_month_and_leap_day():
+    found = expected.line_period(_bare(started_on="2028-02-20", days=14), "2028-02-20")
+    assert found["end"].isoformat() == "2028-03-04"
+
+
+def test_only_unreadable_or_out_of_range_lines_stop_the_whole_expectation():
+    good = {**_bare(started_on="2026-01-10", days=14), "drug_name": "合成薬A", "position": 1}
+    skipped = [{**_bare(started_on="2026-01-10"), "drug_name": "合成薬B", "position": 2},
+               {**_bare(started_on="2026-01-10", days=28, interval_days=2), "drug_name": "合成薬C", "position": 3}]
+    assert expected.expected_after([good, *skipped], "2026-01-10") == "2026-01-24"
+    for reason, stopper in (("unreadable", _bare(started_on="2026-01-10", days=7, unreadable_direction=True)),
+                            ("out_of_range", _bare(started_on="9999-12-31", days=2))):
+        assert reason in expected.WHOLE_UNKNOWN
+        assert expected.expected_after([good, {**stopper, "drug_name": "合成薬D", "position": 4}], "2026-01-10") is None

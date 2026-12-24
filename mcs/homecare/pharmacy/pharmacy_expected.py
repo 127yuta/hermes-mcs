@@ -57,25 +57,47 @@ def _expected_after(lines, issued_on):
     return expected
 
 
+# A line that cannot be counted either stops its whole prescription (an instruction may have been lost, or a
+# date is out of range: a shorter line from the same day must never stand in) or is only skipped by itself.
+WHOLE_UNKNOWN = frozenset({"unreadable", "out_of_range"})
+
+
+def line_period(line, issued_on):
+    """One line's dosing period by the rule the expectation uses, for any reader of a prescription's lines.
+
+    ``mark`` is ``period`` for a counted line with a computable end, ``point`` for a line whose period is not
+    counted (as-needed, topical, injection, other: shown on its issue day), and ``unknown`` with a ``reason``
+    otherwise. The reasons in ``WHOLE_UNKNOWN`` make the whole prescription uncountable; ``no_days`` and
+    ``spacing`` (an interval without an entered end) only skip the line."""
+    if (line["line_kind"] or "") not in _COUNTED_KINDS:
+        return {"mark": "point", "start": issued_on}
+    if line.get("unreadable_direction"):
+        return {"mark": "unknown", "reason": "unreadable"}
+    try:
+        found = _line_end(line, issued_on)
+    except (ValueError, OverflowError):
+        return {"mark": "unknown", "reason": "out_of_range"}
+    if found is None:
+        return {"mark": "unknown", "reason": "spacing" if _interval_without_end(line) else "no_days"}
+    if found["end"] == datetime.date.max:
+        # Neither date can be inferred safely if a counted period or its following day is out of range.
+        return {"mark": "unknown", "reason": "out_of_range"}
+    return {"mark": "period", "start": line["started_on"] or issued_on, **found}
+
+
 def _counted_ends(lines, issued_on):
     """Every counted line's end with its derivation; uncountable lines (no period) are absent, never zero."""
     ends = []
     for line in lines:
-        if (line["line_kind"] or "") not in _COUNTED_KINDS:
+        found = line_period(line, issued_on)
+        if found["mark"] == "point":
             continue
-        if line.get("unreadable_direction"):
-            # An alternate-day instruction may have been lost. A different, shorter line is not a fallback.
-            return None
-        try:
-            found = _line_end(line, issued_on)
-        except (ValueError, OverflowError):
-            return None
-        if found:
-            # Neither date can be inferred safely if a counted period or its following
-            # day is out of range. Never substitute a shorter line from the same day.
-            if found["end"] == datetime.date.max:
+        if found["mark"] == "unknown":
+            if found["reason"] in WHOLE_UNKNOWN:
                 return None
-            ends.append({**found, "drug_name": line.get("drug_name") or "", "position": line.get("position")})
+            continue
+        ends.append({"end": found["end"], "derivation": found["derivation"], "days": found["days"],
+                     "drug_name": line.get("drug_name") or "", "position": line.get("position")})
     return ends
 
 
