@@ -2128,8 +2128,8 @@ def _write_settings_update(db, body, op, ctx):
     # After the save: a person who turned recording on after a hold has looked at the consents, so the held mark
     # becomes the count again now, not at the next read or purge. The save is already committed: a busy ledger or a
     # folder that cannot be written leaves the hold, and the periodic purge tries again.
-    if any(isinstance(change, dict) and change.get("key") == homecare_audio.ENABLED_KEY and change.get("value") is True
-           for change in body.get("changes")):
+    if not db.in_transaction and any(change["key"] == homecare_audio.ENABLED_KEY and change["value"] is True
+                                     for change in body["changes"]):
         try:
             homecare_audio.release(db)
         except (sqlite3.Error, OSError):
@@ -2815,7 +2815,7 @@ WRITES = {
     "series.update": homecare_registry.write(_write_series_update, level="nonclinical_write"),
     "series.stop": homecare_registry.write(_write_series_stop, level="nonclinical_write"),
     "series.generate": homecare_registry.write(_write_series_generate, level="nonclinical_write"),
-    "settings.update": homecare_registry.write(_write_settings_update, level="nonclinical_write"),
+    "settings.update": homecare_registry.write(_write_settings_update, transactional=False, level="nonclinical_write"),
     "inference.start": homecare_registry.write(inference_runs.change, transactional=False, level="clinical_draft"),
     "inference.cancel": homecare_registry.write(inference_runs.change, transactional=False, level="clinical_draft"),
     "map.download": homecare_registry.write(_write_map_update, transactional=False, level="nonclinical_write"),

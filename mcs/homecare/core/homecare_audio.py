@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+from contextlib import contextmanager
 import hashlib
 import os
 import re
@@ -97,45 +98,56 @@ def _released(db, since):
     return row is not None and row["value_json"] == "true" and row["updated_by"] is not None and row["updated_at"] > since
 
 
-def restored(db):
-    """Whether recording, listening and summaries stop because this ledger may have gone back to an earlier state.
-    Read only. True while the folder keeps a held mark (until ``release`` writes the count back after a person turned
-    recording on), when consents or refusals exist but the folder has no mark (the ledger was put on another Mac, or
-    the folder went away), when the folder's count is above the ledger's, and when the folder cannot be read safely
-    (a link in its place). The text kept stays readable, and consents can still be recorded."""
+def _checked_mark(db):
     try:
-        kind, value = _mark_state(db)
+        return _mark_state(db)
     except OSError:
-        return True
-    if kind == "held":
+        return "unreadable", None
+
+
+def _needs_hold(db, kind, value):
+    if kind in ("held", "unreadable"):
         return True
     mark = ledger_mark(db)
     return mark > 0 if kind == "none" else value > mark
 
 
+def restored(db):
+    """Whether recording, listening and summaries stop because this ledger may have gone back to an earlier state.
+    Read only. True while the folder keeps a held mark (until ``release`` writes the count back after a person turned
+    recording on), when consents or refusals exist but the folder has no mark (the ledger was put on another Mac, or
+    the folder went away), when the folder's count is above the ledger's, and when the folder cannot be read safely
+    (a link in its place). The text kept stays readable."""
+    return _needs_hold(db, *_checked_mark(db))
+
+
 def hold(db, registry, *, reason):
     """Stop recording because the ledger went back: the folder keeps a held mark until a person turns recording on
     again, and inside a transaction the setting is turned off as the system. A mark already held is left as it is,
-    so the time it was held stays (a person's later decision is read against it). Writing the mark may fail (the
-    folder cannot be used); recording is off either way, and the write that asked goes on. Without ``registry`` (a
-    start, which is refused and rolled back anyway) only the mark is written."""
+    so the time it was held stays. Return whether the hold is recorded outside the ledger. Without ``registry``
+    (a start, which is refused and rolled back anyway) only the mark is written."""
     if db.in_transaction and registry is not None:
         disable_tx(db, registry, reason=reason)
     try:
         if _mark_state(db)[0] == "held":
-            return
+            return True
         directory = open_root(db, create=True)
     except OSError:
-        return
-    _write_mark(directory, "restored")
+        return False
+    return _write_mark(directory, "restored")
 
 
-def check_tx(db, registry):
+def check_tx(db, registry, *, require_hold=False):
     """Before a consent, a refusal or a start is written in this transaction, and in the periodic purge: a ledger that
     went back is held first, so the row about to be added cannot make the counts look even again. Whether it was."""
-    if not restored(db):
+    kind, since = _checked_mark(db)
+    if not _needs_hold(db, kind, since):
         return False
-    hold(db, registry, reason="台帳が前の状態に戻ったため。同意の記録を確かめてから有効にしてください")
+    if kind == "held" and _released(db, since):
+        return True  # Keep the administrator's decision until the count can be written.
+    saved = hold(db, registry, reason="台帳が前の状態に戻ったため。同意の記録を確かめてから有効にしてください")
+    if require_hold and not saved:
+        raise OSError("storage_unavailable")
     return True
 
 
@@ -160,19 +172,31 @@ def _write_mark(directory, text):
         os.close(directory)
 
 
-def save_mark(db, *, first=False):
+@contextmanager
+def consent_change(db, registry):
+    """A consent or refusal must never conceal a put-back by bringing the count up to the old mark."""
+    with transaction(db):
+        held = check_tx(db, registry, require_hold=True)
+        first = not held and ledger_mark(db) == 0
+        yield
+        # Seed with the committed count before unlocking. A rollback leaves a valid zero, and a concurrent
+        # purge after commit sees a count, not a missing mark. Only the first write may initialize it.
+        if first and _mark_state(db)[0] == "none" and not _write_mark(open_root(db, create=True), "0"):
+            raise OSError("storage_unavailable")
+    save_mark(db)
+
+
+def save_mark(db):
     """Write the ledger's count into the audio folder, after the transaction that changed it closed. Counted and
     written under the write lock, so two writers never put an older count over a newer one. A held mark, or a count
-    above the ledger's, is left for the hold. A folder without a mark gets one only after the write that added the
-    office's first consent or refusal (``first``: the consent and refusal routes, whose transaction found no put-back);
-    elsewhere it stays as it is, so a lost mark keeps reading as a ledger moved. A failure never stops the caller."""
+    above the ledger's, is left for the hold. A missing mark is never recreated here."""
     try:
         with transaction(db):
             kind, value = _mark_state(db)
             mark = ledger_mark(db)
-            if kind == "held" or (kind == "count" and value >= mark) or (kind == "none" and (not first or not mark)):
+            if kind != "count" or value >= mark:
                 return
-            directory = open_root(db, create=True)
+            directory = open_root(db)
             _write_mark(directory, str(mark))
     except (OSError, sqlite3.Error):
         return
