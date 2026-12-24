@@ -166,6 +166,8 @@ def _named(route, ids):
         return {"patient": str(ids["patient"]), "prescription": str(ids["rx"])}
     if route == "pharmacy/visit-marks":
         return {"patient": str(ids["patient"]), "visits": str(ids["visit"])}
+    if route == "inference-run":
+        return {"patient": str(ids["patient"]), "actor": "1", "run": "synthetic"}
     if route in BY_RECORD:
         key, kind = BY_RECORD[route]
         return {key: str(ids[kind]), **({"format": "full"} if route == "pharmacy/prescription-copy" else {})}
@@ -205,7 +207,7 @@ def test_the_probe_reaches_every_patient_route(world):
     assert {route for route in asked if _ask(db, route, _named(route, outside), {11}) is not None} == set()
     # Dates, revision lists and fixed candidates carry no text of the patient; no file or event is seeded.
     assert {route for route in asked if not _marked(_ask(db, route, _named(route, outside), None))} == {
-        "pharmacy/visit-marks", "pharmacy/visits-missing-marks",
+        "inference-run", "pharmacy/visit-marks", "pharmacy/visits-missing-marks",
         "external-visit-occurrences", "files", "pharmacy/care-plan-revisions", "pharmacy/cooperation/events",
         "pharmacy/usage-candidates", "pharmacy/visit-record-revisions", "visit-move-slots"}
 

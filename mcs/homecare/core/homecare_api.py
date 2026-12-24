@@ -36,6 +36,7 @@ import homecare_outputs
 import homecare_scope
 import homecare_mcs_context
 import homecare_identities
+import homecare_inference_runs as inference_runs
 import homecare_keypersons
 import homecare_conditions
 import homecare_profiles
@@ -134,7 +135,7 @@ def _empty_list(*_args, **_kwargs):
 @_module_errors
 def read(db, route, params, *, registry, mcs_patients=_empty_list, identity_candidates=_empty_list,
          followup_items=_no_items, mcs_activity=_empty_list, allowed=None, due_snoozes=None,
-         professional_posts=None, sheet_reader=None, map_downloads=None):
+         professional_posts=None, sheet_reader=None, map_downloads=None, inference_runs=None):
     """GET api/hc/<route> from one ledger snapshot; ``mcs_patients`` lists the MCS rooms inside the launch scope,
     ``mcs_activity(project_ids=...)`` the metadata-only recent posting counts of the rooms the read uses, and
     ``followup_items(ids)`` the follow-up item ids inside it."""
@@ -155,7 +156,7 @@ def read(db, route, params, *, registry, mcs_patients=_empty_list, identity_cand
             if spec["subject"] != "self":
                 links.require_params_in_scope(db, allowed, params)
             ctx = homecare_registry.context(registry=registry, mcs_patients=visible_rooms,
-                                            map_downloads=map_downloads,
+                                            map_downloads=map_downloads, inference_runs=inference_runs,
                                             identity_candidates=identity_candidates, followup_items=followup_items,
                                             mcs_activity=mcs_activity, allowed=allowed, due_snoozes=due_snoozes,
                                             professional_posts=professional_posts, sheet_reader=sheet_reader)
@@ -1300,6 +1301,8 @@ READS = {
     "stats": homecare_registry.read(_read_stats, subject="office"),
     "settings": homecare_registry.read(_read_settings, subject="reference"),
     "settings-history": homecare_registry.read(_read_settings_history, subject="reference"),
+    "inference-purposes": homecare_registry.read(inference_runs.purposes, subject="reference"),
+    "inference-run": homecare_registry.read(inference_runs.read, subject="patient", actor="required"),
     "map-status": homecare_registry.read(_read_map_status, subject="office", actor="required"),
     "recipient-schedule": homecare_registry.read(_read_recipient_schedule, subject="office"),
     "meetings": homecare_registry.read(_read_meetings, subject="patient"),
@@ -1478,7 +1481,7 @@ def _round_answer(db, registry, record):
 
 @_module_errors
 def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_settings=None, followup_items=_no_items,
-          actor_context=None, room_posts=None, professional_posts=None, map_downloads=None):
+          actor_context=None, room_posts=None, professional_posts=None, map_downloads=None, inference_runs=None):
     """POST api/hc/<op>; the body names its actor, and updates carry the version they edit.
 
     A new link must name an MCS room in the current snapshot and scope; an unlink only needs the scope, so a
@@ -1490,7 +1493,7 @@ def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_se
     spec = WRITES.get(op)
     if spec is not None:
         ctx = homecare_registry.context(registry=registry, allowed=allowed, mcs_patients=mcs_patients,
-                                        map_downloads=map_downloads,
+                                        map_downloads=map_downloads, inference_runs=inference_runs,
                                         route_settings=route_settings, followup_items=followup_items,
                                         actor_context=actor_context, room_posts=room_posts,
                                         professional_posts=professional_posts)
@@ -1610,6 +1613,7 @@ _WRITE_ROW_REFS = {
 _DIRECT_OR_NO_PATIENT_WRITES = frozenset({
     "meeting.create", "visit-suggestions.generate", "suggestion.propose", "visit-proposal.confirm",
     "route.map", "route.location", "route.location.save", "route.candidates", "route.suggest", "route.apply",
+    "inference.start", "inference.cancel",
     "map.download", "map.cancel", "map.restore", "route.background",
     "visit-proposal.preview",
     "external-visit.create", "patient-preferences.update", "organization.create", "organization.update",
@@ -2747,6 +2751,8 @@ WRITES = {
     "series.stop": homecare_registry.write(_write_series_stop, level="nonclinical_write"),
     "series.generate": homecare_registry.write(_write_series_generate, level="nonclinical_write"),
     "settings.update": homecare_registry.write(_write_settings_update, level="nonclinical_write"),
+    "inference.start": homecare_registry.write(inference_runs.change, transactional=False, level="clinical_draft"),
+    "inference.cancel": homecare_registry.write(inference_runs.change, transactional=False, level="clinical_draft"),
     "map.download": homecare_registry.write(_write_map_update, transactional=False, level="nonclinical_write"),
     "map.cancel": homecare_registry.write(_write_map_update, level="nonclinical_write"),
     "map.restore": homecare_registry.write(_write_map_update, transactional=False, level="nonclinical_write"),

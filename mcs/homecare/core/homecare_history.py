@@ -33,6 +33,7 @@ KIND_LABELS = {
     "organization_contact.create": "機関担当者の登録", "organization_contact.update": "機関担当者の変更",
     "patient_organization.link": "関係機関の紐付け", "patient_organization.end": "関係機関の紐付け終了",
     "settings.update": "設定の変更",
+    "inference.request": "下書きの依頼", "inference.result": "下書きの作成結果",
     "map.download": "訪問地図のダウンロード開始", "map.cancel": "訪問地図のダウンロード中止依頼",
     "map.restore": "訪問地図の復元", "map.result": "訪問地図の更新結果",
     "route.map": "訪問マップの閲覧", "route.location": "訪問先の位置の閲覧",

@@ -7,6 +7,7 @@ import re
 
 import homecare_document_checks as document_checks
 import homecare_document_contract as document_contract
+import homecare_inference_contract as inference_contract
 from homecare_schema_contract import Table
 from homecare_settings import CORE_SCHEMA
 import homecare_states
@@ -244,6 +245,8 @@ class Registry:
                     raise ValueError(f"{module.name} drafts a kind it does not declare in documents and drafters")
                 if not _is_drafter(drafter):
                     raise ValueError(f"{kind} has a malformed drafter: sources, collect and compose are required")
+        purposes = {module.name: inference_contract.declarations(module) for module in self.bundled}
+        self.inferences = {code: p for module in self.modules for code, p in purposes[module.name].items()}
         self.document_drafters = {kind: drafter for module in self.modules
                                   for kind, drafter in self._drafters_of(module).items()}
         # The checks a field may name for its candidates (#1105): the core's and its own module's, nothing else.
