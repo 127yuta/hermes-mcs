@@ -308,13 +308,6 @@ def _key(value):
     return "".join(unicodedata.normalize("NFKC", value or "").split())
 
 
-def _patient_match(read, ledger):
-    names = [_key(row.get("name")) for row in (read, ledger)]
-    if all(re.search(r"[㐀-鿿々]", name) for name in names) and names[0] != names[1]:
-        return "mismatch"
-    return draft.patient_match(read, ledger)
-
-
 def _instructions(checks, item, **target):
     if item["instructions"]:
         checks.append({"kind": "instruction", **target, "read": "、".join(item["instructions"])})
@@ -323,8 +316,8 @@ def _instructions(checks, item, **target):
 def build(parsed, patient, known, mappings, excluded=frozenset()):
     """処方箋用の下書き。手帳の調剤日と自局照合は適用せず、患者・薬・用法の確認を残す。"""
     _require(parsed.get("format") == "rx")
-    match = _patient_match(parsed["patient"], patient)
-    result = {"patient": match, "blocked": None, "drafts": [], "digest": parsed["digest"]}
+    match, differs = draft.patient_match(parsed["patient"], patient)
+    result = {"patient": match, "mismatch": list(differs), "blocked": None, "drafts": [], "digest": parsed["digest"]}
     if match == "mismatch":
         result["blocked"] = "patient_mismatch"
         return result
