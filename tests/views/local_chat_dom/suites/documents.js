@@ -1926,6 +1926,124 @@ async function checkVisitReportSetFollowsOneDocument() {
   });
 }
 
+async function checkVisitReportSetKeepsEachProvision() {
+  await withReportMaker(async h => {
+    const confirmed = {status: "confirmed", version: 3, confirmed_version: 1, digest: "合成1", message: ""};
+    const doctor = setRow(confirmed);
+    const manager = setRow({document_id: 15, recipient_kind: "caremanager", recipient: "合成 居宅", organization_id: 6});
+    h.status = [doctor, manager];
+    const box = await reportSet();
+    const sheet = box.querySelector(".document-provision-sheet");
+    sheet.open = true;
+    await sheet.ontoggle();
+    const field = (name, index) => [...box.querySelectorAll(`[name="${name}"]`)][index];
+    const enter = (name, index, value) => {
+      const input = field(name, index);
+      input.value = value;
+      input.dispatchEvent({type: "input", bubbles: true});
+    };
+    enter("method", 0, "hand");
+    enter("provided_on", 0, "2026-06-09");
+    h.write = (op, body) => {
+      assert.equal(op, "document.confirm");
+      Object.assign(manager, confirmed, {digest: "合成2"});
+      h.status.reverse();
+      return {record: {document_id: body.id, status: "confirmed"}};
+    };
+    await button(box, "1通をまとめて確定").onclick();
+    assert.equal(field("method", 0).value, "");
+    assert.equal(field("method", 1).value, "hand");
+    assert.equal(field("provided_on", 1).value, "2026-06-09");
+    assert.ok(run("hasEditors")(box));
+    enter("method", 0, "fax");
+    h.write = (op, body) => {
+      assert.equal(op, "document.provided");
+      if (body.id === 16) throw Object.assign(new Error("合成の競合"), {code: "version_conflict"});
+      manager.provided_on = body.values.provided_on;
+      return {record: {document_id: body.id, confirmed_version: 1}};
+    };
+    await sheet.querySelector("form").onsubmit({preventDefault() {}});
+    assert.equal(field("provide", 0).checked, false);
+    assert.equal(field("method", 0).value, "");
+    assert.equal(field("method", 1).value, "hand");
+    assert.equal(field("provided_on", 1).value, "2026-06-09");
+    assert.ok(run("hasEditors")(box));
+    doctor.confirmed_version++;
+    await box.refresh();
+    assert.equal(field("method", 1).value, "", "a new confirmed version never inherits the earlier input");
+    assert.equal(run("hasEditors")(box), false);
+    box.remove();
+  });
+}
+
+async function checkVisitReportSetResumesFollow() {
+  await withReportMaker(async h => {
+    h.status = [setRow({status: "confirmed", version: 3, confirmed_version: 1, digest: "合成1", message: ""})];
+    const box = await reportSet();
+    const sheet = box.querySelector(".document-provision-sheet");
+    sheet.open = true;
+    await sheet.ontoggle();
+    const input = named(sheet, "method");
+    input.value = "fax";
+    input.dispatchEvent({type: "change", bubbles: true});
+    h.status[0].provided_on = "2026-06-09";
+    box.follow();
+    box.follow();
+    await settle();
+    assert.equal(named(sheet, "provide").checked, true);
+    input.value = "";
+    input.dispatchEvent({type: "change", bubbles: true});
+    await settle();
+    assert.equal(h.reads.filter(([path]) => path === "hc/pharmacy/report-status").length, 2);
+    assert.equal(named(sheet, "provide").checked, false);
+    assert.match(content(box), /提供した（2026-06-09）/);
+    box.remove();
+  });
+}
+
+async function checkVisitReportSetWaitsForReadBack() {
+  await withReportMaker(async h => {
+    h.status = [setRow(), setRow({document_id: 15, status: "confirmed", version: 3, confirmed_version: 1,
+      digest: "合成2", recipient_kind: "caremanager", recipient: "合成 居宅", message: ""})];
+    const box = await reportSet();
+    const tools = box.querySelector(".visit-report-set-tools");
+    const sheet = tools.querySelector(".document-provision-sheet");
+    sheet.open = true;
+    await sheet.ontoggle();
+    const form = sheet.querySelector("form");
+    const method = named(sheet, "method");
+    method.value = "hand";
+    method.dispatchEvent({type: "change", bubbles: true});
+    const submit = () => form.onsubmit({preventDefault() {}});
+    const confirm = () => button(tools, "1通をまとめて確定").onclick();
+    h.write = () => {throw Object.assign(new Error("合成の不明"), {code: "outcome_unknown"});};
+    await submit();
+    assert.equal(tools.hidden, true);
+    const base = sandbox.api;
+    sandbox.api = async (path, params) => path === "hc/pharmacy/report-status" ? null : base(path, params);
+    await button(box, "画面を読み直す").onclick();
+    assert.equal(tools.hidden, true);
+    await submit();
+    await confirm();
+    assert.equal(h.posts.length, 1);
+    sandbox.api = base;
+    await button(box, "画面を読み直す").onclick();
+    assert.equal(tools.hidden, false);
+    assert.equal(named(sheet, "method").value, "hand");
+    await confirm();
+    assert.equal(tools.hidden, true);
+    await submit();
+    await confirm();
+    assert.deepEqual(h.posts.map(([op]) => op), ["document.provided", "document.confirm"]);
+    h.status[0] = setRow({status: "confirmed", version: 3, confirmed_version: 1, digest: "合成1", message: ""});
+    await button(box, "画面を読み直す").onclick();
+    assert.equal(tools.hidden, false);
+    assert.ok(button(tools, "確定した2件をまとめて印刷"));
+    assert.equal(button(tools, "1通をまとめて確定"), null);
+    box.remove();
+  });
+}
+
 // Confirmed reports print together, and their provision is recorded per recipient with its own method and day: no
 // value is carried from one to the other, and an unchosen method stops before anything is sent.
 async function checkVisitReportSetRecordsEachProvision() {
@@ -2001,6 +2119,9 @@ module.exports = [
   whenPharmacy(each(checkVisitReportSetPermissions)),
   whenPharmacy(each(checkVisitReportSetConfirmsInOrder)),
   whenPharmacy(each(checkVisitReportSetFollowsOneDocument)),
+  whenPharmacy(each(checkVisitReportSetKeepsEachProvision)),
+  whenPharmacy(each(checkVisitReportSetResumesFollow)),
+  whenPharmacy(each(checkVisitReportSetWaitsForReadBack)),
   whenPharmacy(each(checkVisitReportSetRecordsEachProvision)),
   whenPharmacy(each(checkVisitReportOpensTheCitedRow)),
   each(checkDocumentPrintRecordsThenOpens),
