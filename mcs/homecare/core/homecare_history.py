@@ -11,6 +11,8 @@ _JST = datetime.timezone(datetime.timedelta(hours=9))
 # 画面の語と項目の対応（#583 の語に合わせる）。知らない列は列名のまま出す（設計5）。
 FIELD_LABELS = {
     "staff_id": "担当", "visit_date": "日付", "start_time": "時刻", "status": "状態",
+    "purposes": "目的", "purpose_note": "目的の一言", "cause": "きっかけ", "cause_ref": "関連する記録",
+    "request_on": "要請を受けた日", "request_note": "要請の内容", "outcome": "結果",
     "kind": "種類", "note": "備考", "patient_id": "患者", "round_id": "巡回",
     "planned_minutes": "所要時間（分）", "time_confirmed": "訪問時刻の連絡済み",
     "actual_start_time": "実際の開始", "actual_end_time": "実際の終了", "actual_end_next_day": "終了は翌日",
@@ -59,7 +61,7 @@ _KIND_NOUNS = {
     "residency": "入居", "route": "訪問ルート", "series": "繰り返しの予定", "staff": "職員",
     "staff_duty": "当番", "staff_event": "職員の予定", "staff_identity": "外部ID", "statistics": "統計",
     "suggestion": "提案", "tenant_message": "連絡", "tenant_task": "依頼", "visit_record": "訪問記録",
-    "visit_round": "巡回", "pharmacy": "薬局の記録",
+    "visit_carryover": "次回への申し送り", "visit_round": "巡回", "pharmacy": "薬局の記録",
     # The prescription series of #1084 (the adopted drugs and usage presets come with later groups).
     "pharmacy.prescription": "処方", "pharmacy.adopted-drug": "採用薬", "pharmacy.usage-preset": "用法の候補",
 }
@@ -116,8 +118,8 @@ def _row(entry, *, visible_visits=None):
         if key in ("version", "updated_at"):
             continue
         label = FIELD_LABELS.get(key, key)  # 知らない列は落とさず列名のまま
-        if key == "note":
-            if before is not None or after.get("note"):
+        if key in ("note", "purpose_note", "request_note", "outcome"):
+            if before is not None or after.get(key):
                 fields.append({"field": label, "changed": True})
         else:
             fields.append({"field": label, "before": None if before is None else before.get(key),

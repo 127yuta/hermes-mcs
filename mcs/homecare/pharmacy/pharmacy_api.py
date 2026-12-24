@@ -37,6 +37,7 @@ import pharmacy_plan_document as plan_document
 import pharmacy_previsit as previsit
 import pharmacy_records_reports as records_reports
 import pharmacy_requirements as requirements
+import pharmacy_visit_marks
 import pharmacy_visit_candidates
 import pharmacy_visit_tasks as visit_tasks
 
@@ -637,6 +638,8 @@ READS = {
     "visit-counts": homecare_registry.read(_read_visit_counts, subject="patient"),
     "coverages": homecare_registry.read(_read_coverages, subject="patient"),
     "coverage-on": homecare_registry.read(_read_coverage_on, subject="patient"),
+    "visit-marks": homecare_registry.read(pharmacy_visit_marks.read, subject="patient"),
+    "visits-missing-marks": homecare_registry.read(pharmacy_visit_marks.missing, subject="patient"),
     "visit-tasks": homecare_registry.read(_read_visit_tasks, subject="patient"),
     "outstanding-visits": homecare_registry.read(_read_outstanding, subject="office"),
     "care-holds": homecare_registry.read(_read_care_holds, subject="office"),

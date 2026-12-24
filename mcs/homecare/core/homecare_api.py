@@ -19,6 +19,7 @@ import homecare_links as links
 import homecare_records as records
 import homecare_store
 import homecare_carryovers as carryovers
+import homecare_visit_history as visit_history
 import homecare_visit_batches
 import homecare_write_requests
 import homecare_route as route
@@ -578,19 +579,6 @@ def _read_history_batch(db, params, ctx):
     return homecare_history.of_batch(db, _id(params.get("id")), patients=links.in_scope_patient_ids(db, ctx.allowed))
 
 
-def _visit_tasks(db, items, registry):
-    """Only enabled modules may attach a checklist to already scoped appointments."""
-    for row in items:
-        if row["kind"] in registry.manual_destinations:
-            row.update(address="", residence="", current_residency=None, manual_destination=True,
-                       primary_condition=None, allergies=None, absence_kind=None, caution_note="")
-    for module in registry.modules:
-        tasks = getattr(module.api, "visit_tasks", None)
-        if tasks is not None:
-            tasks.attach(db, items)
-    return items
-
-
 def _day_cards(db, items, day, ctx, *, schedule):
     """Enrich only visible visits. The schedule needs display fields, not editable records."""
     scope = links.in_scope_patient_ids(db, ctx.allowed)
@@ -614,7 +602,7 @@ def _day_cards(db, items, day, ctx, *, schedule):
         pid = row["patient_id"]
         row.update(current_residency=residencies.get(pid), primary_condition=conditions.get(pid),
                    allergies=allergies.get(pid))
-    return _visit_tasks(db, items, ctx.registry)
+    return visit_history.attach_tasks(db, items, ctx.registry)
 
 
 def _read_carryovers(db, params, ctx):
@@ -632,36 +620,11 @@ def _read_visits(db, params, ctx):
         items = homecare_schedule.visits_for_day(db, params["date"])
         return {"items": _day_cards(db, items, params["date"], ctx, schedule=False)}
     patient_id = _id(params.get("patient"))
-    conditions = homecare_conditions.primary_of(db, [patient_id])
-    allergies = homecare_conditions.allergies_of(db, [patient_id])
 
-    def _visit_page(limit, offset):
-        rows = visits.for_patient(db, patient_id, limit=limit, offset=offset, visit_id=visit_id, on=params.get("on"))
-        memos = homecare_memos.for_visits(db, [row["visit_id"] for row in rows])
-        # Each visit shows where the patient lived on that visit's day (#787), not where they live today.
-        residencies = {day: homecare_facilities.residencies_on(db, [patient_id], day).get(patient_id)
-                       for day in {row["visit_date"] for row in rows}}
-        return [{**row, "current_residency": residencies[row["visit_date"]],
-                 "primary_condition": conditions.get(patient_id), "allergies": allergies.get(patient_id),
-                 "memo": memos.get(row["visit_id"])} for row in rows]
-    result = records.page(_visit_page, params, size=50)
-    by_visit = {row["visit_id"]: row for row in result["items"]}
-    for row in by_visit.values():
-        row["carryovers"] = []
-    if by_visit:
-        for item in carryovers.for_patient(db, patient_id, visit_id=visit_id):
-            if item["from_visit_id"] in by_visit:
-                by_visit[item["from_visit_id"]]["carryovers"].append(
-                    {key: item[key] for key in ("carryover_id", "from_visit_id", "body", "state", "carried")})
-    _visit_tasks(db, result["items"], ctx.registry)
-    if visit_id is None:
-        result["history_revision"] = visits.history_revision(db, patient_id)
-    if visit_id is None and str(params.get("offset", 0)) == "0":
-        # The first page carries the next planned visit, whatever day the list is narrowed to.
-        upcoming = visits.upcoming(db, patient_id, visits.site_today(), limit=1)
-        result["next_visit"] = ({"visit_date": upcoming[0]["visit_date"], "start_time": upcoming[0]["start_time"]}
-                                if upcoming else None)
-    return result
+    def fetch(limit, offset):
+        return visits.for_patient(db, patient_id, limit=limit, offset=offset, visit_id=visit_id, on=params.get("on"))
+
+    return visit_history.page(db, ctx.registry, patient_id, params, fetch, visit_id=visit_id)
 
 
 def _ledger_scope(params):

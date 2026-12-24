@@ -61,8 +61,6 @@ class Module:
     migrations: Path | None = None
     qualifications: dict[str, str] = field(default_factory=dict)
     roles: dict[str, Role] = field(default_factory=dict)
-    visit_purposes: dict[str, str] = field(default_factory=dict)
-    urgent_kinds: tuple[str, ...] = ()
     visit_kinds: dict[str, str] = field(default_factory=dict)
     # Which visit kinds count toward the month/week tallies of the schedule checks (#646); labels for grouping only.
     visit_counting: dict[str, tuple[str, ...]] = field(default_factory=dict)
@@ -109,6 +107,8 @@ class Module:
     manual_destinations: tuple[str, ...] = ()
     # Keep all existing positional fields stable. The fee rules set the first weekday (date.weekday(), #1342).
     week_first_day: int = 0
+    visit_purposes: dict[str, str] = field(default_factory=dict)
+    urgent_kinds: tuple[str, ...] = ()
 
     def __post_init__(self):
         if not _NAME.match(self.name):

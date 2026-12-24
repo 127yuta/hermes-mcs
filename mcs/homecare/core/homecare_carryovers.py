@@ -27,6 +27,22 @@ def for_patient(db, patient_id, *, visit_id=None):
     return sorted(items.values(), key=lambda item: item["state"] != "open")
 
 
+def attach(db, patient_id, rows):
+    """Read summaries only for this page, without loading the patient's entire mark history."""
+    by_visit = {row["visit_id"]: row for row in rows}
+    for row in rows:
+        row["carryovers"] = []
+    if not by_visit:
+        return
+    for item in db.execute(
+            "SELECT c.carryover_id,c.from_visit_id,c.body,COUNT(CASE WHEN m.action='carried' THEN 1 END) AS carried,"
+            "COALESCE(MAX(CASE WHEN m.action!='carried' THEN m.action END),'open') AS state "
+            "FROM visit_carryovers c LEFT JOIN visit_carryover_marks m USING(carryover_id) "
+            f"WHERE c.patient_id=? AND c.from_visit_id IN ({','.join('?' * len(by_visit))}) "
+            "GROUP BY c.carryover_id ORDER BY c.carryover_id", (patient_id, *by_visit)):
+        by_visit[item["from_visit_id"]]["carryovers"].append(dict(item))
+
+
 def _text(body, field):
     bad = []
     text = records.text_field(body, bad, field, 200, required=field == "body")
