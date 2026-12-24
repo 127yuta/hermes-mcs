@@ -589,7 +589,9 @@ function tabs(items, current, onPick, {label = "表示の切替", controls = ""}
   const strip = el("div", null, "tabs");
   strip.setAttribute("role", "tablist");
   strip.setAttribute("aria-label", label);
-  for (const [key, title] of items) {
+  // A later read can add options without replacing a focused tab.
+  const buttons = [];
+  strip.appendTab = (key, title) => {
     const tab = el("button", title, "tab");
     tab.type = "button"; tab.tabIndex = key === current ? 0 : -1;
     tab.setAttribute("role", "tab");
@@ -597,8 +599,10 @@ function tabs(items, current, onPick, {label = "表示の切替", controls = ""}
     if (controls) tab.setAttribute("aria-controls", controls);
     tab.onclick = () => onPick(key);
     strip.append(tab);
-  }
-  const buttons = [...strip.children];
+    buttons.push(tab);
+    return tab;
+  };
+  for (const [key, title] of items) strip.appendTab(key, title);
   if (!buttons.some(button => button.tabIndex === 0) && buttons.length) buttons[0].tabIndex = 0;
   const selected = buttons.find(button => button.tabIndex === 0);
   function setStop(button) {

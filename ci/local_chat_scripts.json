@@ -2857,7 +2857,7 @@
      "icon",
      "readProblem",
      "reviewAction",
-     "setBoardToolsActive"
+     "tabs"
     ],
     "app.js": [
      "acquisitionLabel",
@@ -2869,6 +2869,9 @@
      "scroller",
      "shell",
      "trackEarlierPage"
+    ],
+    "panels.js": [
+     "revealTab"
     ],
     "record_forms.js": [
      "VISIT_ACTUAL_SPEC",

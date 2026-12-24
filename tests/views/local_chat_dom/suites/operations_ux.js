@@ -186,8 +186,10 @@ async function checkDailyWorkUx() {
   assert.match(content(next.querySelector(".day-visits")), /合成患者3/);
   assert.doesNotMatch(content(next.querySelector(".day-visits")), /合成患者4/);
   const absent = run("dayBoard")("2026-06-18", {items: [visit(5, 2), visit(6, 3)]}, {items: []});
-  assert.match(content(absent.querySelector(".day-visits")), /合成患者5[\s\S]*合成患者6/, "a chosen person absent that day shows everyone");
+  assert.match(content(absent.querySelector(".day-visits")), /合成患者5[\s\S]*合成患者6/, "a person no longer on the roster or schedule is unavailable");
   run('hc.actor = 3');
+  await button(day.querySelector(".day-staff"), "全員").onclick();
+  assert.equal(run("hc.dayStaff.actor"), 2, "a stale schedule cannot change the new operator's filter");
   const other = run("dayBoard")("2026-06-18", {items: [visit(7, 2), visit(8, 3)]}, {items: []});
   assert.doesNotMatch(content(other.querySelector(".day-visits")), /合成患者7/, "another operator does not inherit the choice");
   const unassigned = {...visit(9, null), staff_name: null};

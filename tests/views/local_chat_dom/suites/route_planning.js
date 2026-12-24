@@ -696,16 +696,24 @@ function checkMeetingOnlyStaff() {
       staff: [1, 2].map(id => ({staff_id: id, name: "合成 " + id, active: true})),
       meta: {qualifications: {}, roles: {}, visit_kinds: {}, event_kinds: {}, meeting_kinds: {"core.care_team_meeting": "サービス担当者会議"}}});
     const board = draw([visit]), people = () => board.querySelector(".day-staff").querySelectorAll("button").map(node => node.textContent);
-    assert.deepEqual(people(), [], "one person needs no filter");
+    assert.deepEqual(people(), ["全員", "合成 1", "合成 2"], "active staff can be chosen before a meeting or first visit");
+    const staffTabs = board.querySelector(".day-staff").querySelector(".tabs");
+    assert.equal(staffTabs.getAttribute("role"), "tablist");
+    assert.equal(staffTabs.closest(".board-options"), null, "the picker is visible without opening the toolbar");
     board.showMeetings([meeting]);
     assert.deepEqual(people(), ["全員", "合成 1", "合成 2"], "someone with only a meeting can be chosen");
-    assert.match(content(board.querySelector(".board-tools-label")), /担当・時間表/);
+    assert.match(content(board.querySelector(".board-tools-label")), /時間表・予定追加/);
     board.querySelector(".day-staff").querySelectorAll("button").at(-1).onclick();
     assert.match(content(board.querySelector(".day-entries")), /合成患者9/);
     assert.doesNotMatch(content(board.querySelector(".day-entries")), /合成患者1/);
-    // The choice is kept across days, and applies once the meetings say this person is there.
+    assert.equal(staffTabs.children[2].getAttribute("aria-selected"), "true");
+    assert.equal(staffTabs.children[2].tabIndex, 0);
+    assert.equal(staffTabs.children[2].getAttribute("aria-controls"), board.querySelector(".day-entries").id);
+    assert.equal(home.actor, 7, "viewing a colleague must not switch operators");
+    // The choice is kept across days, including the time before the meetings arrive.
     const next = draw([visit]);
-    assert.match(content(next.querySelector(".day-entries")), /合成患者1/);
+    assert.doesNotMatch(content(next.querySelector(".day-entries")), /合成患者1/);
+    assert.match(content(next.querySelector(".day-entries")), /合成 2の予定/);
     next.showMeetings([meeting]);
     assert.doesNotMatch(content(next.querySelector(".day-entries")), /合成患者1/);
     home.dayStaff = undefined;
@@ -720,9 +728,9 @@ function checkMeetingOnlyStaff() {
     const unassigned = draw([visit]), nobody = {...meeting, staff_ids: []};
     unassigned.showMeetings([nobody]);
     const buttons = unassigned.querySelector(".day-staff").querySelectorAll("button");
-    assert.deepEqual(buttons.map(node => node.textContent), ["全員", "合成 1", "未定"]);
+    assert.deepEqual(buttons.map(node => node.textContent), ["全員", "合成 1", "合成 2", "未定"]);
     assert.equal(unassigned.querySelector(".meeting-card"), null, "the individual filter is still in effect");
-    buttons[2].onclick();
+    buttons.at(-1).onclick();
     assert.ok(unassigned.querySelector(".meeting-card"));
     assert.equal(unassigned.querySelector(".visit-wrap"), null);
     assert.equal(unassigned.querySelectorAll(".time-grid-visit").length, 1);
@@ -742,8 +750,8 @@ function checkMeetingOnlyStaff() {
     const three = draw([1, 2, 3].map(id => ({...visit, visit_id: id, staff_id: id})));
     three.querySelector(".day-staff").querySelector("button").focus();
     three.showMeetings([nobody]);
-    assert.equal(document.activeElement, three.querySelector(".day-staff").querySelector("select"));
-    assert.equal(document.activeElement.options.length, 5);
+    assert.equal(document.activeElement, three.querySelector(".day-staff").querySelector("button"));
+    assert.equal(three.querySelector(".day-staff").querySelector("select").options.length, 5);
   } finally {Object.assign(home, before); document.activeElement = previousFocus;}
 }
 

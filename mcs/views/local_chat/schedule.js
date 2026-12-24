@@ -111,6 +111,7 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
     board.querySelector(".day-visits").append(meetings);
     placeMeetings();
     body.replaceChildren(board);
+    board.showSelectedStaff?.();
     if (searchTarget && board.querySelector(".day-entries")) {
       const row = found && board.querySelector('.event-card[data-search-match="1"]');
       searchTarget.show(board.querySelector(".day-visits"), row, row?.querySelector(".visit-body"));
@@ -1171,60 +1172,60 @@ function dayBoard(date, data, roundsData, meetingJump, searchedEvent = null) {
   const events = data.events || [], roundsFailed = !roundsData, tools = dayTools(date);
   const roundNote = roundsFailed ? [readProblem("巡回を読み込めませんでした。巡回の訪問は1件ずつ表示しています。", null, () => changeScheduleDay(date))] : [];
   const bar = el("div", null, "day-filters"), counts = el("span", null, "chips", {role: "status", "aria-atomic": "true"});
-  const people = el("span", null, "chips day-staff", {role: "group", "aria-label": "この日の担当で絞り込む"});
-  const entriesBox = el("div", null, "day-entries");
-  const staff = new Map([...data.items, ...(roundsData?.items || []), ...events]
+  const entriesBox = el("div", null, "day-entries", {id: "day-entries"});
+  const booked = new Map([...data.items, ...(roundsData?.items || []), ...events]
     .map(item => [item.staff_id ?? "none", scheduledStaffName(item)]));
-  let who = dayStaffStart(staff);
+  // Keep the roster in the same order on every date. Archived staff only appear on their own records.
+  const staff = new Map(hc.staff.filter(person => person.active).map(person => [person.staff_id, staffOptionLabel(person)]));
+  for (const [key, name] of booked) staff.set(key, name);
+  let who = dayStaffStart(staff, booked);
   // Only this day follows the selected event. Preserve the operator's saved filter
   // for other days, even if today's meeting participants arrive after the event.
   if (searchedEvent && who !== "all") who = searchedEvent.staff_id;
-  const filters = new Map();
+  const operator = hc.actor, turn = hc.view;
   const selectStaff = key => {
+    const current = () => hc.actor === operator && hc.view === turn;
+    if (!current()) return false;
     if (who === key) {searchedEvent = null; hc.dayStaff = {actor: hc.actor, key}; return;}
     return leaveEditors(entriesBox, () => {
       searchedEvent = null;
       who = key; hc.dayStaff = {actor: hc.actor, key}; route.pick(key); draw();
-    }, {also: route.panel});
+    }, {also: route.panel, current});
   };
-  const controls = boardTools("時間表・予定追加", people, tools.box);
+  const controls = boardTools("時間表・予定追加", tools.box);
+  const people = el("div", null, "day-staff");
+  const strip = tabs([["all", "全員"]], who, selectStaff, {label: "予定を見る職員", controls: entriesBox.id});
+  const buttons = new Map([["all", strip.firstElementChild]]);
+  const select = el("select", null, null, {"aria-label": "職員一覧から予定を見る"});
+  const picker = el("label", null, "day-staff-picker", el("span", "職員一覧"), icon("chevron"), select);
+  select.append(new Option("全員", "all"));
+  select.onchange = async () => {
+    const key = [...buttons.keys()][select.selectedIndex];
+    if (key === undefined || await selectStaff(key) === false) select.value = String(who);
+  };
+  people.append(strip, picker);
+  board.showSelectedStaff = () => {
+    const tab = buttons.get(who);
+    if (tab && strip.isConnected && !people.hidden) revealTab(strip, tab, 4);
+  };
   const drawPeople = () => {
-    const options = [["all", "全員"], ...staff];
-    // The late meeting read can only add staff. Keep the reader's button or
-    // select mounted while they choose, even when an attendee arrives.
-    if (staff.size > 3) {
-      const existing = people.querySelector("select");
-      const select = existing || el("select", null, null, {"aria-label": "この日の担当"});
-      for (const [key, name] of options.slice(select.options.length)) select.append(new Option(name, String(key)));
-      select.onchange = () => {
-        const prev = String(who);
-        Promise.resolve(selectStaff(options[select.selectedIndex][0])).then(moved => {
-          if (moved === false) select.value = prev;
-        });
-      };
-      if (!existing) {
-        const refocus = people.contains(document.activeElement);
-        filters.clear();
-        select.value = String(who);
-        people.replaceChildren(el("label", "担当", null, select));
-        if (refocus) select.focus({preventScroll: true});
+    for (const [key, name] of staff) {
+      if (buttons.has(key)) continue;
+      const pick = strip.appendTab(key, name);
+      if (key === hc.actor) {
+        pick.classList.add("day-staff-self");
+        pick.setAttribute("aria-label", name + "（自分）");
       }
-    } else if (staff.size > 1 || who === "none") {
-      for (const [key, name] of options) {
-        if (filters.has(key)) continue;
-        const pick = el("button", name, "chip chip-filter", {type: "button"});
-        pick.onclick = () => selectStaff(key);
-        people.append(pick);
-        filters.set(key, pick);
-      }
+      buttons.set(key, pick);
+      select.append(new Option(name, String(key)));
     }
-    people.hidden = !people.children.length;
-    controls.querySelector(".board-tools-label").textContent = people.hidden ? "時間表・予定追加" : "担当・時間表・予定追加";
+    people.hidden = !staff.size;
+    picker.hidden = staff.size <= 3;
   };
   drawPeople();
   bar.append(el("div", null, "day-overview", counts), controls);
   // Closing the filters must not conceal an active form, a pending save or its result.
-  list.append(bar, ...roundNote, ...tools.panels, entriesBox);
+  list.append(people, bar, ...roundNote, ...tools.panels, entriesBox);
   // One order for everything on the day: all-day first (""), then by time, untimed last.
   const orderOf = entry => entry.time ?? "99:99";
   let meetings = null, placed = [], gridRows = [];
@@ -1234,7 +1235,7 @@ function dayBoard(date, data, roundsData, meetingJump, searchedEvent = null) {
   const meetingEntries = () => shownMeetings().map(row => ({time: row.start_time || null, card: meetingCard(row)}));
   const drawMeetingTotals = () => {
     const rows = shownMeetings();
-    counts.hidden = !(data.items.length || events.length || staff.size || meetings?.length || (meetingJump && !meetingJump.hidden));
+    counts.hidden = !(booked.size || meetings?.length || (meetingJump && !meetingJump.hidden));
     if (meetings) {
       meetingCount.hidden = !rows.length;
       meetingCount.textContent = "会議 " + rows.length + "件";
@@ -1251,7 +1252,7 @@ function dayBoard(date, data, roundsData, meetingJump, searchedEvent = null) {
     if (joining.size) {
       for (const id of joining) staff.set(id ?? "none", assignedName(id));
       drawPeople();
-      const chosen = hc.dayStaff && !searchedEvent ? dayStaffStart(staff) : who;
+      const chosen = hc.dayStaff && !searchedEvent ? dayStaffStart(staff, booked) : who;
       // Redrawing the day would throw away a form being typed in, so the choice then waits.
       const typing = editingControls(entriesBox).length || editingControls(route.panel).length;
       if (chosen !== who && !typing) {who = chosen; route.pick(who); draw(); return;}
@@ -1267,10 +1268,17 @@ function dayBoard(date, data, roundsData, meetingJump, searchedEvent = null) {
   };
   const shownVisits = () => data.items.filter(visit => who === "all" || (visit.staff_id ?? "none") === who);
   const markStaff = () => {
-    setBoardToolsActive(controls, !people.hidden && who !== "all");
-    const staffSelect = people.querySelector("select");
-    if (staffSelect && staffSelect.value !== String(who)) staffSelect.value = String(who);
-    for (const [key, pick] of filters) pick.setAttribute("aria-pressed", String(who === key));
+    const changed = buttons.get(who)?.getAttribute("aria-selected") !== "true";
+    if (select.value !== String(who)) select.value = String(who);
+    for (const [key, pick] of buttons) {
+      pick.setAttribute("aria-selected", String(who === key));
+      pick.tabIndex = who === key ? 0 : -1;
+    }
+    if (!people.hidden) {
+      entriesBox.setAttribute("role", "tabpanel");
+      entriesBox.setAttribute("aria-label", (staff.get(who) || "全員") + "の予定");
+      if (changed || !strip.contains(document.activeElement) || document.activeElement === buttons.get(who)) board.showSelectedStaff();
+    }
   };
   const drawEntries = () => {
     const shown = shownVisits();
@@ -1282,7 +1290,7 @@ function dayBoard(date, data, roundsData, meetingJump, searchedEvent = null) {
       clear.onclick = async () => {
         const focused = document.activeElement === clear;
         if (await selectStaff("all") === false || !focused || !controls.isConnected) return;
-        controls.querySelector("summary").focus();
+        buttons.get("all").focus({preventScroll: true});
       };
       counts.append(clear);
     }
@@ -1320,7 +1328,9 @@ function dayBoard(date, data, roundsData, meetingJump, searchedEvent = null) {
     gridRows = [separate, rounds, shownEvents];
     drawMeetingTotals();
     const split = partial ? [el("p", "一部の患者だけが該当する巡回は、訪問ごとに表示します。一括操作には全員が見える範囲を選んでください。", "state-note")] : [];
-    entriesBox.replaceChildren(...split, ...(cards.length ? cards : [el("p", data.items.length || roundsData?.items?.length || events.length ? "この職員の訪問と予定は登録されていません。" : "この日の訪問と職員の予定は登録されていません。", "empty")]));
+    const empty = who === "all" ? "この日の訪問と職員の予定は登録されていません。" :
+      `${staff.get(who)}の予定は表示中の範囲にはありません。`;
+    entriesBox.replaceChildren(...split, ...(cards.length ? cards : [el("p", empty, "empty")]));
   };
   // The output and the uncollected list follow the staff filter. Meetings arriving later leave them as the reader set them.
   const draw = () => {
@@ -1333,10 +1343,9 @@ function dayBoard(date, data, roundsData, meetingJump, searchedEvent = null) {
   draw();
   return board;
 }
-// The day's staff filter starts on the person last chosen by this operator (kept across days), or on the
-// operator when they have something that day. A chosen person absent that day shows everyone, keeping the choice.
-function dayStaffStart(staff) {
+// Follow an explicit choice even on an empty day. Initially show one's own entries only when present.
+function dayStaffStart(staff, booked) {
   const chosen = hc.dayStaff?.actor === hc.actor ? hc.dayStaff.key : undefined;
   if (chosen !== undefined) return chosen === "all" || staff.has(chosen) ? chosen : "all";
-  return hc.actor != null && staff.has(hc.actor) ? hc.actor : "all";
+  return hc.actor != null && booked.has(hc.actor) ? hc.actor : "all";
 }
