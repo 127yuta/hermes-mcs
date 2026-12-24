@@ -726,6 +726,7 @@ def test_api_scopes_links_and_returns_browser_safe_errors(db):
                              mcs_patients=scope)["items"][0]["project_id"] == 11
     meta = homecare_api.read(db, "meta", {}, registry=REGISTRY, mcs_patients=scope)
     assert meta == {**REGISTRY.describe(), "facility_kinds": dict(facilities.FACILITY_KINDS),
+                    "write_level": "clinical_confirm",
                     "meeting_reasons": dict(meetings.REASONS), "meeting_attendance": dict(meetings.ATTENDANCE),
                     "specified_labels": dict(facilities.SPECIFIED_LABELS),
                     "specified_kinds": list(facilities.SPECIFIED_KINDS),

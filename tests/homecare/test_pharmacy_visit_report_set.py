@@ -191,6 +191,9 @@ def test_a_successor_in_the_same_office_takes_over_the_draft(world):
     record = done_record(world)
     first = prepare(world, record)
     newer = succeed(world, world.manager)
+    shown = report_set.materials(world.db, REGISTRY, record["record_id"], today=TODAY)
+    manager = next(entry for entry in shown["recipients"] if entry["relation"] == "caremanager")
+    assert manager["document"]["retarget"] and not manager["former"]
     again = prepare(world, record)  # both() は今の結びつきの後任を宛先にする
     assert states(again)["caremanager"] == "regenerated" and count(world) == 2
     assert document_of(again, "caremanager") == document_of(first, "caremanager")

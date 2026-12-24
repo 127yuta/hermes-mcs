@@ -95,9 +95,16 @@ def test_read_only_stops_every_write_of_a_launch_without_a_session(world):
 
 def test_the_launch_level_never_reaches_confirmation_without_a_session(world):
     db, actor, _pid = world
+
+    def shown(context):
+        return homecare_api.read(db, "meta", {}, registry=REGISTRY, actor_context=context)["write_level"]
+
+    assert shown(NORMAL) == "nonclinical_write"
+    assert shown(session(actor)) == "clinical_confirm"
     assert homecare_api.launch_level(db, REGISTRY, NORMAL) == "nonclinical_write"
     assert homecare_api.launch_level(db, REGISTRY, session(actor)) == "clinical_confirm"
     level(db, actor, "read_only")
+    assert shown(NORMAL) == "read_only"
     assert homecare_api.launch_level(db, REGISTRY, NORMAL) == "read_only"
 
 
