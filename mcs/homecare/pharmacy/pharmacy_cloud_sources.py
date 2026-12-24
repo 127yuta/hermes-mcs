@@ -25,10 +25,12 @@ _CLINICAL = re.compile(
     rf"|(?:朝|昼|夕|就寝前|毎食後|毎食前|残薬|用法|服用|内服)\s*{_DOSE}"
     rf"|{_DOSE}(?=\s*(?:錠|包|で(?:就寝前|内服|服用)))"
     rf"|{_DATE}(?!{_DIGIT})|(?:[01]?[0-9]|2[0-3]):[0-5][0-9](?!{_DIGIT})"
-    rf"|{_RANGE}\s*{_UNIT}|SpO2|[1一]番(?!{_DIGIT}|地|号)|一緒|一包化",
+    rf"|HbA1c(?:(?:は|:)?\s*{_RANGE})?|SpO2|{_RANGE}\s*{_UNIT}|[1一]番(?!{_DIGIT}|地|号)|一(?:緒|包化|部|般|定)|三食",
     re.IGNORECASE,
 )
 _ADDRESS = re.compile(r"街区|[都道府県市区町村郡字]|通り|マンション|アパート|ハイツ|コーポ|メゾン|ビル|団地|レジデンス")
+# 町名や道の名前と同じ字を含む、服薬の記録でふつうに使う語。
+_NOT_ADDRESS = re.compile(r"市販薬|[食尿気]道|都[合度]|区[別分]|(?:指示|処方|これまで|今まで|いつも|従来)の?通り")
 _PRIVATE_TEXT = re.compile(
     r"〒|住所|丁目|番地|号室|部屋|電話|携帯|連絡|緊急時|メール|@|内線|呼出|呼び出|入館|入構|入り口|入口|入る|入って|門から"
     r"|(?<![a-z])(?:tel|fax|pin|sms)(?![a-z])"
@@ -139,7 +141,7 @@ def _check_text(db, patient, value):
     if _PRIVATE_TEXT.search(norm) or _PRIVATE_TEXT.search(no_space):
         raise ValueError("invalid_fields")
     for sentence in re.split(r"[。\n]", no_space):
-        if _ADDRESS.search(sentence.replace("市販薬", "")) and re.search(_DIGIT, sentence):
+        if _ADDRESS.search(_NOT_ADDRESS.sub(" ", sentence)) and re.search(_DIGIT, sentence):
             raise ValueError("invalid_fields")
     if any(char.isnumeric() for char in _CLINICAL.sub(" ", norm)):
         raise ValueError("invalid_fields")
