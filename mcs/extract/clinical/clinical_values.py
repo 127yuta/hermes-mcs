@@ -10,7 +10,7 @@ from clinical_dates import _is_unambiguous_bp_date_marker as _is_unambiguous_bp_
 from clinical_medication_text import medication_source_dose_unrecorded as medication_source_dose_unrecorded
 
 
-def patient_item_scope(item, body, *, patient_name=None, surface=None, default="patient"):
+def patient_item_scope(item, body, *, patient_name=None, surface=None, default="patient", provider_fields=False):
     """Resolve one stored item's original span before using it as patient current data."""
     if not isinstance(item, dict) or not isinstance(body, str):
         return "unknown"
@@ -25,7 +25,8 @@ def patient_item_scope(item, body, *, patient_name=None, surface=None, default="
         if not body:
             return "unknown"  # no clause end to check (a non-empty body always has `$`)
         scopes = (clinical_scope.patient_source_scope(body, max(0, m.start() - 1), m.start(),
-                                               patient_name=patient_name, default=default)
+                                               patient_name=patient_name, default=default,
+                                               provider_fields=provider_fields)
                   for m in re.finditer(r"[。！？!?;；、,\n]|$", body) if m.start() > 0)
         return "patient" if all(scope == "patient" for scope in scopes) else "unknown"
     # A full-sentence quote may start before its explicit subject. Locate the
@@ -40,7 +41,8 @@ def patient_item_scope(item, body, *, patient_name=None, surface=None, default="
         if inner is not None:
             span = (span[0] + inner[0], span[0] + inner[1])
             break
-    return clinical_scope.patient_source_scope(body, *span, patient_name=patient_name, default=default)
+    return clinical_scope.patient_source_scope(body, *span, patient_name=patient_name, default=default,
+                                               provider_fields=provider_fields)
 
 
 def patient_current_vitals(values, body, *, patient_name=None, unmentioned=True):

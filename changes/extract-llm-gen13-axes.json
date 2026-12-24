@@ -1,0 +1,28 @@
+{
+  "category": "changed",
+  "title": "抽出の世代を13に上げ、対象者・時期・否定の確かめ方を変更",
+  "summary": "保存済みの抽出結果と添付ページの解析結果は古い世代になり、通常の処理枠で順に抽出し直します。薬と症状は、誰の・いつの話か、否定かを必ずモデルに書かせ、本文から裏付けられない主張は未確認として残します。家族や別の利用者の話、疑問、過去、中止や希望の記載を、本人の現在の事実として確定しにくくなります。",
+  "upgrade": "追加の移行コマンドは不要です。抽出の世代は12から13、添付ページの世代は2から3、保留の世代（HOLD_EPOCH）は3から4、意味の契約（MEANING_CONTRACT_VERSION）は3から4になります。既存の投稿・保留中の投稿・添付ページは、通常の処理枠で順に抽出し直します。保存済みの結果は削除しません。意味解析の候補指紋が変わるため、fact_source=canonical で承認済みの環境では、承認を更新するまで意味解析が止まります。shadow の環境では、保存済みの結果と品質確認の合格記録を現行として再利用しなくなります。Hermes モードは gateway、standalone は常駐処理の再起動後に反映されます。",
+  "details": [
+    "extract_schema.py・extract_llm_prompts.py: 薬の status・subject・negated と、症状の status・subject を必須にし、例もそろえた。",
+    "clinical_scope.py・clinical_values.py・extract_evidence_checks.py・extract_field_validator.py・extract_med_grounding.py・extract_request_grounding.py: 対象者・時期・否定、薬の中止・希望・使用不可、依頼の宛先の確かめ方を変えた。",
+    "extraction_context.py・extract_llm_local_rebuild.py: 世代12の契約を一覧に残し、以前の文脈の記録と、承認済みのローカルでの作り直しを引き続き認識する。"
+  ],
+  "refs": [
+    "mcs/core/inference_version.py",
+    "mcs/extract/attachment_extraction.py",
+    "mcs/extract/clinical/clinical_scope.py",
+    "mcs/extract/clinical/clinical_values.py",
+    "mcs/extract/llm/extract_evidence_checks.py",
+    "mcs/extract/llm/extract_field_validator.py",
+    "mcs/extract/llm/extract_llm_local_rebuild.py",
+    "mcs/extract/llm/extract_llm_prompts.py",
+    "mcs/extract/llm/extract_llm_source_contract.py",
+    "mcs/extract/llm/extract_med_grounding.py",
+    "mcs/extract/llm/extract_request_grounding.py",
+    "mcs/extract/llm/extract_schema.py",
+    "mcs/extract/llm/extraction_context.py",
+    "mcs/semantic/semantic_candidate.py"
+  ],
+  "stored_results": "invalidated"
+}

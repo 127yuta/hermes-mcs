@@ -10,6 +10,16 @@ from extract_validation_vocab import _KNOWN_SUBJECTS
 from mcs_util import locate_quote_span, quote_ambiguous
 
 
+def _label_span(body, start, end, label):
+    """The span of the item's own label around the located term (頭痛 inside 咽頭痛 is that label's
+    part), or None when the body does not hold the label there: a paraphrase is read by no rule
+    that needs the words after it."""
+    at = label.find(body[start:end]) if isinstance(label, str) else -1
+    if at < 0 or body[start - at:start - at + len(label)] != label:
+        return None
+    return start - at, start - at + len(label)
+
+
 class EvidenceChecks:
     """Evidence verifier + drop accounting shared by every item validator."""
 
@@ -56,6 +66,19 @@ class EvidenceChecks:
             item.pop(key, None)
         item["unverified"] = True
 
+    def request_period(self, assertion):
+        """The period of a request's sentence. A request or question is often worded
+        as a question (〜お願いできますか？); that question mark alone does not leave
+        the period unknown, while a hedge or condition in the sentence still does."""
+        period = clinical_scope.source_axes(self.body, assertion[1], assertion[2])[1]
+        if period != "unknown":
+            return period
+        stop = re.search(r"[。！？!?;；\n]", self.body[assertion[2]:])
+        if stop is None or stop[0] not in "？?":
+            return period
+        mark = assertion[2] + stop.start()
+        return clinical_scope.source_axes(self.body[:mark] + "。" + self.body[mark + 1:], assertion[1], assertion[2])[1]
+
     def assertion(self, item, surfaces=(), *, request=False, sender=None, medication=False):
         """Locate one target assertion inside its exact evidence, never another item's clause."""
         quote = item.get("evidence")
@@ -71,10 +94,13 @@ class EvidenceChecks:
                  for text in re.split(r"[、,]", quote)) > 1:
             segments = [(left + m.start(), left + m.end(), m[0])
                         for left, _, text in segments for m in re.finditer(r"[^、,]+", text) if m[0].strip()]
+        # A medicine no strict whole-name reading places anywhere in the quote is read as a note writes it.
+        note = medication and not any(_med_name_spans(quote, term) for term in surfaces if isinstance(term, str))
+
         def supports(term, text):
             wanted, source = normalize(term), normalize(text)
             if not request:
-                return bool(_med_name_spans(text, term)) if medication else wanted in source
+                return bool(_med_name_spans(text, term, claimed=note)) if medication else wanted in source
             if _listed_request_covers(term, text) or _direct_request_covers(term, text):
                 return True
             # A suffix inside a different object name is not the same request.
@@ -97,9 +123,9 @@ class EvidenceChecks:
         else:
             (left, right), (text, term) = next(iter(selected.items()))
         if medication and term is not None:
-            in_segment = _med_name_spans(text, term)
+            in_segment = _med_name_spans(text, term, claimed=note)
             inner = in_segment[0] if len(in_segment) == 1 else None
-            if inner is None or len(_med_name_spans(quote, term)) != 1:
+            if inner is None or len(_med_name_spans(quote, term, claimed=note)) != 1:
                 return None
         else:
             inner = locate_quote_span(text, term, dashes=True) if term is not None else None
@@ -126,8 +152,8 @@ class EvidenceChecks:
                 return True
         return any(flat_text(match[0]) != target_flat for match in clinical_medication_text.written_medication_mentions(clause))
 
-    def _med_attribute_region(self, item, assertion, med_names) -> str:
-        """Source text bounding one drug's own attribute wording.
+    def _med_attribute_region(self, item, assertion, med_names) -> tuple:
+        """Source span bounding one drug's own attribute wording.
 
         From the clause holding the drug name through the following
         clauses of the same quote, stopping before the first clause that
@@ -135,7 +161,7 @@ class EvidenceChecks:
         """
         quote_span = locate_quote_span(self.body, item.get("evidence"), dashes=True)
         if quote_span is None:
-            return ""
+            return assertion[2], assertion[2]
         start = assertion[1]
         left = max(self.body.rfind(mark, 0, start)
                    for mark in "。！？!?;；\n") + 1
@@ -159,7 +185,7 @@ class EvidenceChecks:
                 break
             right = clause_end + (1 if stop else 0)
             pos = right
-        return self.body[left:right]
+        return left, right
 
     def medication_continuation(self, item, assertion):
         """Prove one positive current medication continuation inside a complete quoted sentence."""
@@ -189,7 +215,9 @@ class EvidenceChecks:
 
     def identity_attributes(self, item, assertion, *, symptom=False):
         text, start, end, assertion_end = assertion
-        subject, period = clinical_scope.source_axes(self.body, start, end)
+        own = _label_span(self.body, start, end, item.get("text")) if symptom else None
+        subject, period = clinical_scope.source_axes(self.body, start, end, axis_version=13, medication=not symptom,
+                                                     label=own, provider_fields=True)
         item_subject = item.get("subject")
         if item_subject in _KNOWN_SUBJECTS and subject in _KNOWN_SUBJECTS and item_subject != subject:
             self.uncertain(item, "subject")
@@ -211,13 +239,22 @@ class EvidenceChecks:
         tail = self.body[end:assertion_end]
         # The same source-bound polarity helper is also used by context views.
         polarity = clinical_scope.source_polarity(self.body, start, assertion_end,
-                                                  target_end=end, medication=not symptom)
+                                                  target_end=end, medication=not symptom, listed=True)
         if item.get("negated") is None:
             item["unverified"] = True
         elif polarity is not None and item["negated"] != polarity:
             self.uncertain(item, "negated", conflict=True)
         elif re.search(r"かもしれ|不明|疑い|ではない|ない(?:こと|わけ|訳)はない", tail):
             self.uncertain(item, "negated")
+        if own is not None and polarity is None and type(item.get("negated")) is bool:
+            # The reader settled nothing. A denial claimed where the finding's own wording holds
+            # none, or a presence claimed where the next words deny it, stays an unconfirmed claim:
+            # the value is kept, since this reading doubts it and does not refute it.
+            if (not clinical_scope.denial_after(self.body, *own) if item["negated"]
+                    else clinical_scope.denial_bound(self.body, *own)):
+                item["unverified"] = True
+        if own is not None and item.get("status") not in (None, "unknown") and clinical_scope.risk_target(self.body, own[1]):
+            self.uncertain(item, "status")
         if symptom:
             resolved = clinical_scope.source_resolution(self.body, start, assertion_end, target_end=end)
             continuing = clinical_scope.target_continuing(self.body, end, assertion_end)

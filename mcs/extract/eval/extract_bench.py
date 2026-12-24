@@ -581,7 +581,8 @@ def _synthetic_cases() -> list:
     """Read the checked-in, wholly fictional benchmark cases."""
     return [case for name in ("extract_cases.json", "extract_cases_labs.json", "extract_cases_patient_state.json",
                              "extract_cases_injection.json", "extract_cases_safety_history.json",
-                             "extract_cases_gen12_fields.json", "extract_cases_local_model.json")
+                             "extract_cases_gen12_fields.json", "extract_cases_local_model.json",
+                             "extract_cases_gen13_axes.json")
             for case in _load_cases(str(Path(DEFAULT_CASES).with_name(name)))]
 
 

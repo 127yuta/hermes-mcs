@@ -30,7 +30,7 @@ SCHEMA = 'attachment-inference/v1'
 # generation, so stored page results stay current across releases.
 # tests/extract/test_attachment_contract_generation.py makes every edit of those sources state
 # which of the two it is.
-GENERATION = 2
+GENERATION = 3
 
 
 def contract():

@@ -285,7 +285,7 @@ _LOADED_SOURCE_DIGESTS = {
 # the model, which ended held again. Raise HOLD_EPOCH when an edit of a source
 # below can change that outcome; tests/extract/test_attachment_contract_generation.py
 # makes every such edit state whether it does.
-HOLD_EPOCH = 3
+HOLD_EPOCH = 4
 _HOLD_SOURCES = frozenset({
     "inference_version", "extract", "extract_schema", "extract_validation", "extract_quality",
     "extract_llm_engine", "extract_llm_prompts", "extraction_medications", "drug_mentions",

@@ -293,7 +293,7 @@ def loaded_source_contract():
 # to this constant instead of the module code bytes, so such edits no longer
 # invalidate every stored candidate (owner-approved #899). ci/meaning_contract_gate.py forces an
 # explicit decision whenever the pipeline modules change.
-MEANING_CONTRACT_VERSION = 3
+MEANING_CONTRACT_VERSION = 4
 
 # Extract settings that only select which work runs, never how a fact is read.
 # Leaving them out of the fingerprint narrows when an owner-approved promotion

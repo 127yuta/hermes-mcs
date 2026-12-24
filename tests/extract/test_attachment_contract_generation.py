@@ -83,10 +83,11 @@ UNBOUND = frozenset({
 # schema, the model and the source. An edit that changes what a post stores raises
 # inference_version.CURRENT_VERSION, EXTRACT_VERSION, PATIENT_CONTEXT_VERSION or PLAN_VERSION;
 # recording the new digest alone keeps every stored post result and paid answer current.
-REVIEWED_GENERATION = 2
-REVIEWED_HOLD_EPOCH = 3
+REVIEWED_GENERATION = 3
+REVIEWED_HOLD_EPOCH = 4
 REVIEWED = {
-    'attachment_extraction': '53786540461b956eedfa3364d873d4fe8554d1ecc9ed77eac26999a97d322c6c',
+    # Generation 13: GENERATION is 3, because the entries below change what a page stores.
+    'attachment_extraction': 'e0b7779bd8314e3bc5c8bdf2fbb0842676addb640e9eee2f189b143011e26809',
     'attachment_feedback': 'ad9c9e4ca07834c0c8eff2e9ceb76e9fce15a2c2205a99a3ce8019b44a6b5f91',
     # Local admission and hold accounting only. Stored results and extraction rules are unchanged.
     # The operator's retry time also reaches the local checkpoints, to send a finished repair again.
@@ -106,36 +107,45 @@ REVIEWED = {
     'clinical_labs': 'f31e3d018472fec56337a859d5531e60aafd06b7a3cced4af8125084fd1d673a',
     # Only readers check divided daily totals. The post/page validator is unchanged from v1.5.1.
     'clinical_medication_text': '9d9d15e408bc47d12c3afe348a4fc1b58ec3b1a8f5604a8e071961b7b7c11463',
-    # Medication evidence is bound only when projecting clinical records.
-    # The page and post readers, their source axes and their holds are unchanged.
-    'clinical_scope': '543e08f1fa791ca1f59c030a2983239a21c477eddf4b211c4a17e488513d5f9f',
+    # Generation 13: questions, risks, past times, plans and the owners a sentence names are read into
+    # the person and period of a claim, and a denial is bound to the finding or medicine it is told of.
+    'clinical_scope': '7c7d243b227ff40b085ea1afb9e5504f52b4e76fa011655eb86cab5437660e03',
     'clinical_urgency': '92c467dd6bd8045cee6511d94ab180db6a64e527b3a0ff3cab5633935bd18364',
-    'clinical_values': 'c6b3e0b325f3742fdd2748a509aa03f3bba5472da69e4380ab519a80218116f0',
+    # Generation 13: the person of a page item can leave out a provider assignment or signature field.
+    'clinical_values': '1dcae39a622ae76f2ddcb6225301247340114b6e9e5c15d136acc601870d697a',
     # The dictionary binding is built by one helper. Mentions and their stored binding are unchanged.
     'drug_mentions': 'c5e11b72e142464ef48a993393eb79f3559f6102a13657b4b659cec7f895dfef',
     'extract': 'f3fe32977e776aeabaea2e2283768ae9c415a6b32b612a4e520109c5f429791c',
-    'extract_evidence_checks': 'da961ca9c31719f1ab6df1ac2075e2e3ed75aca88758dbebda23440b511c465c',
-    'extract_field_validator': '832449be27a9e8ca8da83c41ea65c28fde8e8cde75e792201440ca77d65c1511',
+    # Generation 13: subject, status and negation are checked under the generation-13 axes, and a
+    # claim whose own wording does not settle them stays unconfirmed.
+    'extract_evidence_checks': '50e5a6586f6a91c879640f49e18012e67daa3df620ca0c5fd968b17668e418eb',
+    # Generation 13: a stop, wish or bar bound to a medicine leaves its use unconfirmed, and a request
+    # reads its address line.
+    'extract_field_validator': 'f121d0c01bd9391ef53b27415f756698604140e2f19a29d1a50bc41f04e15d3c',
     # Engine and extract_quality count validation issues even without repair. Stored results and holds agree.
     # Only the order of fully cached local OCR repairs changes. Original order still determines
     # the merged result. Completed pages, paid responses and the held-post path stay current.
     'extract_llm_engine': 'a0728497c09973b6ea9ed1cf460c22afee7a16fb7326c450d55d7250c482f314',
-    'extract_llm_prompts': 'df5c90a47ee58bcfaa184b46d8862a05a1a8e75fd569f74f88833b8c66d8c6ca',
-    'extract_med_grounding': '1a00db7c4de9708a15aa09cd180b9520205e2025f64d1d88bf79b6f913eee5c3',
+    # Generation 13: the prompt asks for the subject, status and negation of every medicine and symptom.
+    'extract_llm_prompts': '7584513365de901c48e327252a7b1fa8277220d08f5b91fc28eecc709231b311',
+    # Generation 13: a medicine name is also placed where a note writes its usage or action right after it.
+    'extract_med_grounding': 'e689745e85904e4edea3e033ef39cc82df5742e41d210257763e09488c05cc5c',
     'extract_quality': '7b6ed7082ef74fbea9781a4b0f0e9c32602f56404a1c79875f32737a357739cb',
     'extract_request_cues': 'cfd6e1ecd2c3b382a421c0c225e19f47f95b7ae36e6555ce9b4ef0d1d310b2de',
-    'extract_request_grounding': '32c9fb57c5d36f8b7a8344bb243e06ad96b839c2a2987c690ee57c6e77b59f0a',
+    # Generation 13: the closing words of a request (お願いします) are no plan of the writer.
+    'extract_request_grounding': '6a5bafc55ba3ef780b292bb782b25100ab138eb0536cfb480f9ea8086eeb0318',
     'extract_rx_actions': '4480f27bfe02f745fa87e2fdf1f99417202233da83ec2ce37e8fa261c33f9196',
-    'extract_schema': 'a52a3ef7a94a3a175727aab6b98ebd7eba600903290f0082ea5bc906e498b541',
+    # Generation 13: status, subject and negated are required for medicines, status and subject for symptoms.
+    'extract_schema': 'a6d03fb03b769a394ec5ca48bbd804522b756e1c2da52b110ae692a6bdfb4efb',
     'extract_validation': '32fb4b3fcb9192b4e47ec6b90286d5e58c545eda7bf02450919d633f1623c0a9',
     'extract_validation_vocab': 'a77feed976d2f0c2417b81ab680afd07691372b4605c478ae54bcb5fc8c452fa',
     'extraction_medications': '7dc4e4ee48756d850523cf4f5adf6343a21db7a84624018c86f8c1be63eca62f',
-    # Only SQL selection changed (including rejection of NUL-truncated versions).
-    # Page outputs, held-post processing and CURRENT_VERSION are unchanged.
-    'inference_version': 'dc79f8ce97d8449ebbfdcce7d67857b8017c500278028c5d745492eb57179311',
+    # Generation 13: LLM_EXTRACT_VERSION is 13. The currentness predicates are unchanged.
+    'inference_version': '21b8e06d1e92866062dea715a9936eb8a232e272d92fbf65b6c8d5b151160c85',
     'intervention_schedule': '264bb5b3c8832e45a0922900320127eee7a855a203f002285d6fa862d5cc14d6',
     'patient_context': '9b6db02d496ff470cb5132ded74221f55c12be7e5e60c2adca9defa800ab44a2',
-    'patient_state_context': '7d8a9208ef252d4c5e41676c53a1db700272a4f7883fe2507293c22c63c5e716',
+    # Generation 13: the generation-12 frame contract joined the retired ones. The frame is unchanged.
+    'patient_state_context': '32adb2f571fd87c95d3b3d8648527ecc0cb57779e221d7527350d1f612a991aa',
     'rules_message': 'c8e59533738aff8c53c2fa7df90d58e7809dfe8d53c061f706c3e9a595e1f600',
     'semantic_facts': '476d9f760cce58459285dfb636b4685171dfc660ac11039b69cd415dc2871160',
     'semantic_quantities': '3c0c5ad5979619e1290342ebbffd2c601cbbd70cd85e57eabcca3b6e71042110',

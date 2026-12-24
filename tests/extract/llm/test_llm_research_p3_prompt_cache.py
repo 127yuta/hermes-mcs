@@ -24,11 +24,11 @@ POSTED = "2026-01-01T09:00:00+09:00"
 def test_next_prompt_builders_preserve_existing_cloud_cache_head_bytes():
     extract_llm_prompts.gen12_prompt_heads()
     extract_llm_prompts.gen12_repair_head()
-    # Fixed cloud batch prefixes and the existing repair prefix, from the X6a baseline.
+    # Fixed cloud batch prefixes and the existing repair prefix, as generation 13 writes them.
     heads = (extract_llm._PROMPT_HEAD, extract_llm._BATCH_HEAD, extract_llm._REPAIR_HEAD)
     assert tuple(sha256(head.encode("utf-8")).hexdigest() for head in heads) == (
-        "f86fa5fbfb2b98996e36dc07a2ffa88e48324a6b51fec9c7514ab7bb5ac2ec2b",
-        "f250be4a789460c0e836e8660b13db5b7ca76e7ee7917becbc88cec0d64ad270",
+        "cfe008cd07620c5cd2721d46731916209dd825d4b9b57de6b0849ad412d9b73a",
+        "e1b992fa4832d1fdfb57a9f53b11aa27c626231b903953f18fdad4adff0ebbf1",
         "510ba8d646b45446cfdd7cdb0864d0ea574d99e2109bfea8a367f3a580d76b77",
     )
 

@@ -122,6 +122,147 @@ _UNCERTAIN_ADDITIVE = re.compile(
     r"なくては(?:ならない|いけない|だめ|ダメ|駄目)|ないと(?:ならない|いけない|だめ|ダメ|駄目)|"
     r"ま(?:した|す|せん(?:でした)?)(?:か|でしょうか))")
 
+# Generation 13 reads more forms that keep a model's claim from standing as the patient's own
+# present fact: a sentence-final question, an owner the target's own sentence names, a time
+# before the present, and a risk that has not happened.
+_AXIS13_QUESTION = re.compile(r"(?:ます|ません|ました|ませんでした|です|でした|でしょう|ない|ある|いる)か(?![らもど]|な[いく])")
+_AXIS13_COUNT = r"(?:[0-9０-９一二三四五六七八九十数]+(?:名|人)|二人|三人|お二人)"
+_AXIS13_OTHER = (r"(?:(?:別|他|ほか)の(?:入居者|利用者|患者|方|人)|他(?:利用者|入居者|患者)|同室(?:者|の(?:方|人))|隣室の(?:方|人|入居者)"
+                 r"|(?:隣|向かい)の(?:部屋|ベッド|席)の(?:方|人|患者|入居者|利用者))(?:さん|様|さま)?")
+# These owners hold for their own sentence only, unlike a named person, who owns what follows.
+_AXIS13_OWNER = re.compile(
+    rf"(?P<other>{_AXIS13_OTHER}(?:は|が|も|に|の|{_AXIS13_COUNT})|(?:利用者|入居者)(?:さん|様)?{_AXIS13_COUNT})"
+    rf"|(?P<family>(?:{FAMILY_PERSON})(?:さん|様|さま)?[、,])"
+    r"|(?P<writer>(?:私|わたし|自分)(?:の(?:ほう|方))?(?:が|も)|(?:私|わたし|自分|当方)自身(?:は|が|も)?|当方(?:が|も)?)")
+_AXIS13_PAST = re.compile(
+    r"(?:退院|入院|手術)(?:前|直後|当初)(?!から|より)|[0-9０-９一二三四五六七八九十数]+(?:年|か月|ヶ月|カ月)(?:ほど|くらい|ぐらい)?前(?!から|より)"
+    r"|かつて|昔|若い(?:頃|ころ)|(?:頃|ころ)は|当時|(?:服用|内服|使用|投与|治療)した?歴|歴あり")
+# A history word is told of its own completed clause: what follows 〜ましたが、 is told of another time.
+_AXIS13_TURN = re.compile(r"た(?:のです)?(?:が|けど)[、,]|ものの[、,]")
+_AXIS13_RISK = re.compile(r"(?:おそれ|恐れ|可能性|リスク)(?:が|も|は)?(?:ある|あり|高)")
+
+# A denial follows what it denies, so a clause with none of these after the target cannot deny it.
+_AXIS13_DENIAL = re.compile(
+    r"(?<![少危])な[いく]|無[いく]|(?<![のおは])なし|(?<=[はもがを])なし|無し|な(?:かっ|ければ)|無かっ|ませ[んぬ]"
+    r"|(?<=[かがさざただなばらわえけげせぜてでねべめれいきぎしじちにびみり])ず(?![かつっれ])|(?<=[一-龥]ま)ず"
+    r"|ぬ(?=[、,。 ]|$)|ゼロ|否定|陰性|消失|消退|見当たら|[(（][-−－ー―‐][)）]")
+# A denied recovery, a denied omission or "no problem" is not a denial of the target itself.
+_AXIS13_NOT_DENIAL = re.compile(
+    r"(?:おさま|治ま|収ま|改善(?:し|しき|され)?|軽快(?:し)?|消失(?:し)?|消え|治|止ま|取れ|引か|引け|抜け|下が|さが|やま"
+    r"|[な無]くな|[良よ]くな|変わ|減|落ち着か)(?:ら|り|き|せ|れ|え)?(?:ず|な[いく]|ませ[んぬ]|なかっ)"
+    r"|(?:忘れ|残し|漏れ|問題|支障|変わり|変化)(?:は|も|が)?(?:なし|無し|な[いく]|ありませ[んぬ]|ございませ[んぬ])")
+# Care that names what it guards against states a risk, not a finding.
+_AXIS13_RISK_TARGET = re.compile(
+    r"^(?:等|など)?(?:に|には|へ|への|の)?(?:十分|充分|引き続き|特に|も)?(?:注意|気を[つ付]け|留意|警戒|用心|備え)"
+    r"|^(?:等|など)?(?:の)?(?:予防|防止|対策|リスク|危険性?|おそれ|恐れ|可能性|懸念)"
+    r"|^(?:が|も|は)(?:心配|懸念|不安)|^(?:が|も|は|に|を)?(?:出|起き|起こり|なり|つながり|生じ|招き)(?:やす|かね|うる|得る)"
+    r"|^(?:に|へ)つなが|^を(?:防|避け)")
+# One listed finding: a noun with at most a short kana ending (痛み, 吐き気), or a common kana-only one.
+_AXIS13_ITEM = (r"(?:(?:[一-龥々ァ-ヶーA-Za-z0-9]+[ぁ-ゖ]{0,2}){1,3}|しびれ|むくみ|めまい|ふらつき|かゆみ|だるさ|ほてり|のぼせ|むせ(?:込み)?"
+                r"|せき|たん|げっぷ|しゃっくり|ただれ|かぶれ|あざ|はれ|ふるえ|けいれん|くしゃみ|はきけ|むかつき|しこり|やけど)")
+# A denial whose subject is the target: through listed neighbours and a report noun, with nothing else between.
+_AXIS13_BOUND_DENIAL = re.compile(
+    rf"(?:(?:[、，,・/／]|や|と|及び|および)\s*{_AXIS13_ITEM})*(?:等|など)?(?:の(?:訴え|自覚|症状|所見|出現|徴候|兆候|様子|有無|異常|問題))?"
+    r"\s*(?:[:：]\s*|(?:は|が|も|を|とも|共に|ともに|いずれも|どちらも)?(?:特に|とくに|全く|まったく|一切|一度も|少しも|現在|今のところ|いまのところ)?)"
+    r"(?:なし|無し|な[いく](?!な[りっる])|無[いく](?!な[りっる])|なかっ|無かっ|ありませ|ございませ|認め(?:ず|な[いく]|ませ|られ(?:ず|ませ|な))"
+    r"|[見み]られ(?:ず|ませ|な)|聞かれ(?:ず|ませ|な)|見当た(?:らず|らな|りませ)|確認(?:され|でき)(?:ず|ませ|な|て(?:い|お[りら])?(?:ませ|な[いく]|ず))"
+    r"|訴え(?:ず|なし|ませ|な[いく]|て(?:い|お[りら])?(?:ませ|な[いく]|ず)|られ(?:ず|な|ませ))"
+    r"|出て(?:い|お[りら](?:れ)?)?(?:ませ|な[いく]|ず)|[(（][-−－ー―‐][)）]|否定|陰性|ゼロ)")
+# A function that should be there: its absence (食欲がない) is the finding itself, not a denial of one.
+_AXIS13_FUNCTION = re.compile(r"(?:食欲|便|尿|排便|排尿|便意|尿意|睡眠|意識|反応|元気|活気|発語|会話|返事|応答|体動|意欲|気力|体力"
+                              r"|水分|食事|摂取|嚥下|開眼|追視|表情|笑顔|発汗|飲水)$")
+# 発熱なし copied whole as the finding's name carries its own denial; a verb's negative (眠れない) is a finding.
+_AXIS13_LABEL_DENIED = re.compile(r"(?:なし|無し|(?:は|が|も)(?:な[いく]|無[いく]|ありませ[んぬ]?|ございませ[んぬ]?)|[(（][-−－ー―‐][)）])$")
+# The one a relayed 自分/ご自身 points back to: the person the sentence names as its source.
+_AXIS13_SOURCE = re.compile(
+    rf"(?P<person>{FAMILY_PERSON}|{STAFF_PERSON})(?:さん|様|さま)?(?:から|より|いわく|曰く|によると|によれば|の話では|の話だと)")
+_AXIS13_SELF = re.compile(r"(?:ご自身|自分|自身)(?:の|が|は|も)")
+_AXIS13_PLANNED = re.compile(r"検討(?:中|し|を)|方向で(?:調整|検討|進め|考え)|調整中|導入(?:を|する)?(?:予定|方向)|追加(?:を|する)?(?:予定|方向)")
+_AXIS13_USE_DENIED = re.compile(
+    r"(?:服用|内服|服薬|使用|投与|投薬|与薬|処方|貼付|貼用|塗布|点眼|点鼻|吸入|注射|点滴|継続|再開|追加|開始|導入|頓用|頓服|屯用)(?:は|を|も)?"
+    r"(?:(?:して|されて|できて)(?:い|お[りら])?(?:な[いく]|ませ|ず)|せず|しな[いく]|しませ|されず|されな[いく]|されませ|できず"
+    r"|なし|無し|な[くい](?!な[りっる])|無[くい](?!な[りっる]))"
+    r"|飲(?:んで(?:い|お[りら])?(?:な[いく]|ませ|ず)|まず|まな[いく]|みませ|めて(?:い|お[りら])?(?:な[いく]|ませ|ず)|めず|めな[いく]|めませ)"
+    r"|使(?:わず|わな[いく]|いませ|って(?:い|お[りら])?(?:な[いく]|ませ|ず)|えて(?:い|お[りら])?(?:な[いく]|ませ|ず)|えず|えな[いく])"
+    r"|(?:貼|塗)(?:らず|らな[いく]|りませ|って(?:い|お[りら])?(?:な[いく]|ませ|ず))")
+
+
+# A predicate in its linking form followed by a new phrase (強まり会話も…) closes the target's own predicate.
+_AXIS13_LINKED = re.compile(r"[一-龥々][ぁ-ん]{0,3}?(?:(?<!よ)り|し|き|ち|み|び|ぎ|い|え|け|せ|(?<!に)て|れ|め|く)(?=[一-龥々ァ-ヶーA-Za-z0-9])")
+_AXIS13_RELATION = re.compile(r"に(?:関し|対し|つき|伴い|より|よる|際し|応じ)て?|として|を(?:通じ|含め)て?")
+
+
+def target_clause(body, target_end):
+    """The words after a target that can state its predicate: its own 、-clause up to where a
+    linked predicate hands over to another phrase, or through the predicate a bare list of
+    findings shares (咳、痰、呼吸困難いずれも認めず)."""
+    stop = re.search(r"[。！？!?;；\n]", body[target_end:])
+    rest = body[target_end:target_end + stop.start()] if stop else body[target_end:]
+    parts = re.split(r"[、，,]", rest)
+    own = parts[0]
+    listed = re.search(rf"{_AXIS13_ITEM}[）)]?$", body[:target_end]) is not None
+    for part in parts[1:]:
+        last = own.rsplit("、", 1)[-1]
+        if not listed or len(last) > 14 or not re.fullmatch(rf"\s*(?:(?:や|・|と|及び|および|／|/)?{_AXIS13_ITEM})?\s*", last):
+            break
+        own += "、" + part
+    linked = _AXIS13_LINKED.search(_AXIS13_RELATION.sub(lambda m: "　" * len(m[0]), own))
+    return own[:linked.end()] if linked else own
+
+
+def denial_after(body, target_start, target_end):
+    """Whether the target's own wording or its predicate region holds a denial that could apply to it."""
+    label = body[target_start:target_end]
+    written = _AXIS13_LABEL_DENIED.search(label)
+    if written is not None and not _AXIS13_FUNCTION.search(label[:written.start()]):
+        return True
+    return _AXIS13_DENIAL.search(_AXIS13_NOT_DENIAL.sub("", target_clause(body, target_end))) is not None
+
+
+def denial_bound(body, target_start, target_end):
+    """Whether the words right after the target deny it (咳、痰なし／痛みの訴えはありません)."""
+    if _AXIS13_FUNCTION.search(body[target_start:target_end]):
+        return False
+    return _AXIS13_BOUND_DENIAL.match(body, target_end) is not None
+
+
+def use_denied(text):
+    """Whether the words after a medicine deny its use (…は飲めていません／…は使用せず)."""
+    return re.match(r"\s*(?:は|も)?\s*(?:なし|無し|不要)", text) is not None or _AXIS13_USE_DENIED.search(text) is not None
+
+
+def risk_target(body, target_end):
+    """Whether the words right after the target make it something guarded against (脱水に注意)."""
+    return _AXIS13_RISK_TARGET.search(target_clause(body, target_end)) is not None
+
+
+def _axis13_owner(body, start, end, medication):
+    """The owner the target's own sentence names for it, as (position, subject), or None."""
+    left = max(body.rfind(mark, 0, start) for mark in "。！？!?;；\n") + 1
+    found = None
+    for match in _AXIS13_OWNER.finditer(body, left, start):
+        if match["writer"]:
+            between = body[match.end():start]
+            # The writer owns what their own clause states of them; as the one who visited,
+            # looked or set the drug they are no owner.
+            if (re.search(r"[、，,]|(?:した|する|している|していた)(?:際|時|とき|ところ|折|後|前)", between)
+                    or medication and not re.search(r"(?:も|自身(?:は|が|も)?)$", match[0])
+                    or match[0] == "当方" and between.strip()):
+                continue
+        found = (match.start(), "other" if match["other"] else "family" if match["family"] else "unknown")
+    own = max(_AXIS13_SELF.finditer(body, left, start), key=lambda m: m.start(), default=None)
+    if own is not None and (found is None or own.start() > found[0]):
+        source = max(_AXIS13_SOURCE.finditer(body, left, own.start()), key=lambda m: m.start(), default=None)
+        if source is not None:
+            found = (own.start(), person_scope(source["person"], None))
+    if re.match(rf"の(?:方|人|者)(?:が|は|も)?(?:{_AXIS13_COUNT}|出|い(?:る|ます|て)|お(?:り|られ))", body[end:]):
+        return end, "other"
+    if medication and re.match(rf"(?:は|も)?(?:{FAMILY_PERSON})(?:さん|様|さま)?の(?:もの|物|薬|お薬|分)", body[end:]):
+        return end, "family"
+    return found
+
+
+
 # Causal から is not a question; indirect questions (したか確認) still are.
 _QUESTION = re.compile(r"(?:しました|した|します|していました|している|しています|しません|しませんでした|です|でした)"
                        r"(?:か|でしょうか)(?!ら)|かどうか")
@@ -344,7 +485,7 @@ def _scope_events(body, patient_name, provider_fields, axis_version=11):
     return tuple(sorted(events, key=lambda event: event[0]))
 
 def _source_scope_axes(body, start, end, *, patient_name=None, default="patient", provider_fields=False,
-                         measurement=False, axis_version=11):
+                         measurement=False, axis_version=11, medication=False, label=None):
     """Parse the existing person and period axes without collapsing either one."""
     if not isinstance(body, str) or not 0 <= start < end <= len(body):
         return "unknown", "unknown"
@@ -358,12 +499,16 @@ def _source_scope_axes(body, start, end, *, patient_name=None, default="patient"
     if owner is not None:  # after equal positions, as a stable sort of an appended event
         bisect.insort_right(events, (owner.start(), person_scope(owner["person"], patient_name), None),
                             key=lambda event: event[0])
-    scope, period = default, "current"
+    scope, period, named = default, "current", -1
     for position, subject, phase in events[:bisect.bisect_right(events, start, key=lambda event: event[0])]:
         if subject is not None:
-            scope = subject
+            scope, named = subject, position
         if phase is not None:
             period = phase
+    if axis_version >= 13:
+        mark = _axis13_owner(body, *(label or (start, end)), medication)
+        if mark is not None and mark[0] >= named:
+            scope = mark[1]
     if axis_version >= 12 and any(left <= start < right for left, right in _axis12_planned_ranges(body)):
         period = "planned"
     # Qualifiers are evaluated in the span's own source clause, not from an
@@ -378,7 +523,8 @@ def _source_scope_axes(body, start, end, *, patient_name=None, default="patient"
                            if m.group() not in "、,"), default=sentence)
     if _has_condition(body, condition_start, right.start() if right else len(body), start):
         return scope, "conditional"
-    if (_QUESTION.search(clause) or right is not None and body[right.start()] in "？?"):
+    if (_QUESTION.search(clause) or right is not None and body[right.start()] in "？?"
+            or axis_version >= 13 and (_AXIS13_QUESTION.search(clause) or _AXIS13_RISK.search(clause))):
         return scope, "unknown"
     if _UNCERTAIN_ADDITIVE.search(clause):
         return scope, "unknown"
@@ -395,7 +541,7 @@ def _source_scope_axes(body, start, end, *, patient_name=None, default="patient"
                       + [(m.end(), "current") for m in CURRENT_MARK.finditer(before)], default=None)
         if nearest is not None:
             return scope, nearest[1]
-    if (_NONCURRENT_MARK.search(clause)
+    if (_NONCURRENT_MARK.search(clause) or axis_version >= 13 and _AXIS13_PAST.search(clause)
             or (measurement and (_MEASURED_PAST_MARK.search(clause)
                                  or _SENTENCE_PAST_LEAD.match(body, sentence, start)))) \
             and not (CURRENT_MARK.search(clause) or URGENT_REQUEST.search(clause)):
@@ -451,9 +597,14 @@ def axis_version_for_extraction(extract_version):
     return extract_version if type(extract_version) is int and extract_version >= 12 else 11
 
 
-def source_axes(body, start, end, *, default="patient", axis_version=11):
-    """Return independent reported person and period axes for a grounded assertion."""
-    subject, period = _source_scope_axes(body, start, end, default=default, axis_version=axis_version)
+def source_axes(body, start, end, *, default="patient", axis_version=11, medication=False, label=None,
+                provider_fields=False):
+    """Return independent reported person and period axes for a grounded assertion.
+
+    ``label`` is the span of the item's whole label when the located target is a part of it.
+    ``provider_fields`` leaves a provider assignment or signature field (担当看護師：…) out of the owners."""
+    subject, period = _source_scope_axes(body, start, end, default=default, axis_version=axis_version,
+                                         medication=medication, label=label, provider_fields=provider_fields)
     if period in ("conditional", "unknown"):
         return subject, period
     left = assertion_start(body, start)
@@ -461,15 +612,18 @@ def source_axes(body, start, end, *, default="patient", axis_version=11):
     if _has_condition(body, left, start, start):
         return subject, "conditional"
     times = [(m.end(), "current") for m in CURRENT_MARK.finditer(before)]
-    times += [(m.end(), "past") for rx in (_NONCURRENT_MARK, _MEASURED_PAST_MARK)
-              for m in rx.finditer(before)]
+    times += [(m.end(), "past") for rx in (_NONCURRENT_MARK, _MEASURED_PAST_MARK) for m in rx.finditer(before)]
+    if axis_version >= 13:
+        times += [(m.end(), "past") for m in _AXIS13_PAST.finditer(before)
+                  if not _AXIS13_TURN.search(before, m.end())]
     times += [(m.end(), "planned") for m in re.finditer(r"明日|翌日|来週|来月|予定|計画", before)
               if axis_version < 12 or _axis12_planned_time_applies(body, m.start(), start)]
     if times:
         period = max(times)[1]
     stop = _SCOPE_BREAK.search(body, end)
     tail = body[start:stop.start() if stop else len(body)]
-    if re.search(r"予定|計画|検討中|見込み", tail) and not CURRENT_MARK.search(tail):
+    if ((re.search(r"予定|計画|検討中|見込み", tail) or axis_version >= 13 and _AXIS13_PLANNED.search(tail))
+            and not CURRENT_MARK.search(tail)):
         period = "planned"
     return subject, period
 
@@ -525,8 +679,11 @@ def current_medication_continuation(tail):
     return re.fullmatch(r"し(?:て)?(?:服用|内服|使用|投与)(?:しています|している|中(?:です)?)[。．\s]*", tail) is not None
 
 
-def source_polarity(body, start, end, *, target_end=None, medication=False):
-    """Return direct target-bound negation, affirmation or unknown without defaulting omitted polarity."""
+def source_polarity(body, start, end, *, target_end=None, medication=False, listed=False):
+    """Return direct target-bound negation, affirmation or unknown without defaulting omitted polarity.
+
+    ``listed`` (generation 13) also reads a predicate the target shares with a listed neighbour
+    (発熱や咳はなく) or reaches through a report noun (痛みの訴えはありません)."""
     if (not isinstance(body, str) or type(target_end) is not int
             or not 0 <= start < target_end <= end <= len(body)):
         return None
@@ -544,6 +701,12 @@ def source_polarity(body, start, end, *, target_end=None, medication=False):
     lead = r"^(?:は|が|も|を)?(?:現在|今は|特に|全く)?"
     negative = r"(?:なし|無し|ない|なく|ありません|認めず|認めません|認められない|見られない|みられません|して(?:いない|いません)|されて(?:いない|いません)|しない|しません|せず)"
     positive = r"(?:あり|有り|ある|出現|持続|続いて|認める|しています|している|しました|した(?!い|ら|場合|とき|予定|つもり)|済み)"
+    if listed and not medication:
+        lead = (r"^(?:(?:や|・|と|及び|および)[一-龥々ァ-ヶー]{1,10})*(?:の(?:訴え|自覚|症状|所見|出現|徴候|兆候))?"
+                r"(?:は|が|も|を)?(?:現在|今は|特に|全く)?")
+        negative = negative[:-1] + r"|ありませんでした|認めませんでした|[見み]られず|[見み]られません(?:でした)?)"
+        positive = positive[:-1] + (r"|認め(?:ます|ました|ています|られ(?:る|ます|ました))"
+                                    r"|[見み]られ(?:る|ます|ました|ています)|出て(?:いる|います|おり))")
     if medication:
         from extract_schema import RX_DOSE, RX_PARTICLE
         lead = "^" + RX_PARTICLE + RX_DOSE + RX_PARTICLE + r"(?:で)?"

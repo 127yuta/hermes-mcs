@@ -69,7 +69,8 @@ def _request_expression_covers(body, assertion, action, kind):
                    r"してほしい|して欲しい|(?:して)?(?:いただけ|頂け|もらえ)(?:ますか|ませんか|ると(?:助かります|幸いです|ありがたいです)))",
         "question": r"(?:してください|して下さい|ください|下さい|お願い(?:します|いたします|致します|できますか|できませんか)|"
                     r"(?:して)?(?:いただけ|頂け|もらえ)(?:ますか|ませんか)|できますか|しますか|ですか|でしょうか)",
-        "self_plan": r"(?:する予定です|する予定|します|いたします)",
+        # お願いします asks the reader; its します is no plan of the writer's.
+        "self_plan": r"(?:する予定です|する予定|(?<!お願い)(?:します|いたします))",
     }
     wanted = clinical_values.request_action_key(action)
     if not wanted:

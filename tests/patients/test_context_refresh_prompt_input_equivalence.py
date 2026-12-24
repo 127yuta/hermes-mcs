@@ -227,7 +227,7 @@ def test_detail_key_prompt_invalidates_prior_success_via_existing_checks(runtime
     assert new_route['contract'] != old_route['contract']
     assert {**old_route['contract'], 'scan_code': patient_context_refresh_state._SCAN_CODE} == new_route['contract']
     assert inference_version.CURRENT_VERSION == '1.0'
-    assert inference_version.LLM_EXTRACT_VERSION == extract_llm.EXTRACT_VERSION == 12
+    assert inference_version.LLM_EXTRACT_VERSION == extract_llm.EXTRACT_VERSION == 13
     snapshot = patient_context_refresh_sources._snapshot(led.db, 1, CFG)
     assert patient_context_refresh_sources._current_scans(
         led.db, 1, snapshot['sources'], new_route, cfg=CFG) == {}
