@@ -8,8 +8,9 @@ function pharmacyReportOutputs(month) {
   const monthly = el("button", "月の確認", "button", {type: "button"});
   const daily = el("button", "1日ぶんの印刷", "button", {type: "button"});
   const body = el("div"), status = el("p", "", "hc-quiet", {role: "status"});
-  const valid = careScopeGuard();
-  let generation = 0, printing = false, writable = canWriteNonclinical();
+  const scope = careScopeGuard(), view = hc.view;
+  const valid = () => scope() && hc.view === view;
+  let generation = 0, printing = false, savingDay = null, writable = canWriteNonclinical();
   const current = turn => turn === generation && valid() && root.isConnected;
   root.refreshActor = () => {
     if (!valid()) {generation++; root.replaceChildren();}
@@ -62,7 +63,7 @@ function pharmacyReportOutputs(month) {
       if (writable !== canWriteNonclinical()) {load(); return false;}
       return writable && Boolean(hc.actor);
     };
-    for (const rows of groups.values()) body.append(reportPrintGroup(rows, canPrint, load));
+    for (const rows of groups.values()) body.append(reportPrintGroup(rows, canPrint, showDay, setSaving));
     if (other.length) body.append(el("h4", "まとめて印刷できない報告"),
       el("p", "下書き・訂正中は確定していないため印刷できません。旧様式は報告ごとに確認してください。", "hc-quiet"),
       outputList(other, line, ""));
@@ -97,9 +98,22 @@ function pharmacyReportOutputs(month) {
         "報告書の状態を読み込めませんでした。", error, load));
     }
   }
-  monthly.onclick = () => {printing = false; return load();};
-  daily.onclick = () => {printing = true; return load();};
-  day.onchange = load;
+  // Only the final output write owns the panel. Checks may still be cancelled and access changes always take effect.
+  function setSaving(busy) {
+    if (busy && savingDay !== null) return false;
+    savingDay = busy ? day.value : null;
+    monthly.disabled = daily.disabled = day.disabled = busy;
+    for (const group of body.querySelectorAll(".report-group")) group.disabled = busy;
+    return true;
+  }
+  function show(mode) {
+    if (savingDay !== null) {day.value = savingDay; return;}
+    printing = mode;
+    return load();
+  }
+  function showDay() {return show(true);}
+  monthly.onclick = () => show(false);
+  daily.onclick = day.onchange = showDay;
   load();
   return root;
 }
@@ -112,7 +126,7 @@ function reportDocumentLink(row, label) {
     openRegisterSearchHit(item, "reports", {caption: title, openDocument: Boolean(document_id)})});
 }
 
-function reportPrintGroup(rows, canPrint, reload) {
+function reportPrintGroup(rows, canPrint, reload, setSaving) {
   const first = rows[0];
   const title = first.recipient + "（事業所 " + first.organization_id +
     (first.contact_id ? "・担当者 " + first.contact_id : "") + "）";
@@ -204,12 +218,10 @@ function reportPrintGroup(rows, canPrint, reload) {
     }
 
     async function submit(send) {
-      const panel = group.closest(".report-outputs");
-      if (!active() || !panel || panel.dataset.busy || !send.isConnected || !ready.size || hc.printSheet) return;
+      if (!active() || !send.isConnected || !ready.size || hc.printSheet) return;
       const batch = [...ready.keys()];
       const documents = batch.map(row => ({...outputBody(row), expected_check: ready.get(row).digest}));
-      panel.dataset.busy = "true";
-      group.disabled = true;
+      if (!setSaving(true)) return;
       const progress = el("p", "出力を記録しています…");
       message.append(progress);
       try {
@@ -246,8 +258,7 @@ function reportPrintGroup(rows, canPrint, reload) {
           message.focus();
         }
       } finally {
-        delete panel.dataset.busy;
-        group.disabled = false;
+        setSaving(false);
       }
     }
   };

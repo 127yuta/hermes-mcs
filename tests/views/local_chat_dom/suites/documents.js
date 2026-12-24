@@ -2954,6 +2954,80 @@ async function checkVisitReportSetKeepsEachProvision() {
   });
 }
 
+async function checkVisitReportSetUpdatesOpenHistory() {
+  await withReportMaker(async h => {
+    const confirmed = {status: "confirmed", version: 3, confirmed_version: 1, digest: "合成1", message: ""};
+    const row = setRow(confirmed);
+    h.status = [row];
+    h.drafts[16] = {...confirmed, header: {recipient: {organization: row.recipient}}};
+    const history = [], base = sandbox.api;
+    let holdHistory;
+    sandbox.api = async (path, params) => {
+      if (path === "hc/document-version") return {record: synthetic({...h.drafts[params.id], document_id: params.id, current: true})};
+      const data = await base(path, params);
+      if (path === "hc/document-provisions") {
+        if (holdHistory) await holdHistory;
+        data.provisions = structuredClone(history);
+      }
+      return data;
+    };
+    const box = run("visitReportResults")(3, madeAnswer({record_id: 70}).record.results,
+      h.materials.recipients, () => {}, h.materials.visit, () => {}).node;
+    document.body.append(box);
+    try {
+      button(box, "書面を開く").onclick();
+      await settle();
+      const editor = box.querySelector(".document-editor");
+      assert.match(content(editor), /提供の記録はまだありません/);
+      const note = named(editor, "note");
+      note.value = "合成の入力中のメモ";
+      note.dispatchEvent({type: "input", bubbles: true});
+      const sheet = box.querySelector(".visit-report-set").querySelector(".document-provision-sheet");
+      sheet.open = true;
+      await sheet.ontoggle();
+      named(sheet, "method").value = "fax";
+      named(sheet, "provided_on").value = "2026-06-09";
+      h.write = (op, body) => {
+        assert.equal(op, "document.provided");
+        const record = {document_id: body.id, confirmed_version: body.confirmed_version, provision_id: 27 + history.length, ...body.values};
+        history.push(record);
+        Object.assign(row, {provided_on: record.provided_on, state: "provided"});
+        if (history.length === 2) throw Object.assign(new Error("合成の応答不明"), {code: "outcome_unknown"});
+        return {record};
+      };
+      await sheet.querySelector("form").onsubmit({preventDefault() {}});
+      await settle();
+      assert.equal(history.length, 1);
+      assert.match(content(box), /提供した（2026-06-09）/);
+      assert.ok(editor.querySelector('[data-provision-id="27"]'), "the open paper follows a batch provision");
+      assert.doesNotMatch(content(editor), /提供の記録はまだありません/);
+      named(sheet, "provide").checked = true;
+      named(sheet, "method").value = "hand";
+      await sheet.querySelector("form").onsubmit({preventDefault() {}});
+      assert.equal(editor.querySelector('[data-provision-id="28"]'), null);
+      await button(box.querySelector(".visit-report-set"), "画面を読み直す").onclick();
+      await settle();
+      assert.ok(editor.querySelector('[data-provision-id="28"]'), "read-back also updates the open history");
+      assert.equal(h.posts.length, 2);
+      assert.equal(named(editor, "note"), note);
+      assert.equal(note.value, "合成の入力中のメモ");
+      assert.ok(run("hasEditors")(editor));
+      assert.equal(h.reads.filter(([path]) => path === "hc/document").length, 1);
+      const hc = run("hc"), reader = {actor: hc.actor, scope: hc.scope, view: hc.view, patient: hc.patient};
+      history.push({...history[0], provision_id: 29});
+      for (const change of [{actor: 2}, {scope: "mine"}, {view: hc.view + 1}, {patient: 4}]) {
+        let finish;
+        holdHistory = new Promise(done => {finish = done;});
+        const pending = editor.querySelector(".document-provisions").refresh();
+        Object.assign(hc, change);
+        finish();
+        try {await pending;} finally {Object.assign(hc, reader);}
+        assert.equal(editor.querySelector('[data-provision-id="29"]'), null, "ignore late history for another reader or screen");
+      }
+    } finally {box.remove();}
+  });
+}
+
 async function checkVisitReportSetResumesFollow() {
   await withReportMaker(async h => {
     h.status = [setRow({status: "confirmed", version: 3, confirmed_version: 1, digest: "合成1", message: ""})];
@@ -3113,6 +3187,7 @@ module.exports = [
   whenPharmacy(each(checkVisitReportSetConfirmsInOrder)),
   whenPharmacy(each(checkVisitReportSetFollowsOneDocument)),
   whenPharmacy(each(checkVisitReportSetKeepsEachProvision)),
+  whenPharmacy(each(checkVisitReportSetUpdatesOpenHistory)),
   whenPharmacy(each(checkVisitReportSetResumesFollow)),
   whenPharmacy(each(checkVisitReportSetWaitsForReadBack)),
   whenPharmacy(each(checkVisitReportSetRecordsEachProvision)),

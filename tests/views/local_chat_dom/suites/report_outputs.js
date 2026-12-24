@@ -18,7 +18,7 @@ async function reportOutputs() {
   let rows = [row(1), row(2), row(3, 3)], prints = 0, fail = "version_conflict", sent, finishCheck;
   const digest = id => String(id).padStart(64, '0');
   const reads = [], writes = [], previews = [];
-  let hold = false, issues = [], unavailable = [];
+  let hold = false, issues = [], unavailable = [], waitForOutput;
   try {
     Object.assign(hc, {actor: 1, enabled: true, readOnly: false, officeWide: true, scope: "all", printSheet: null,
       meta: {...hc.meta, write_level: "nonclinical_write"}});
@@ -34,6 +34,7 @@ async function reportOutputs() {
       assert.equal(op, "document.output-bundle");
       sent = Array.from(body.documents, item => item.id);
       writes.push(body.documents);
+      if (waitForOutput) await waitForOutput;
       if (fail) throw Object.assign(new Error(), {code: fail, batchIndex: 2});
       const records = sent.map(id => ({...rows[id - 1], output_id: id, current: true, kind: "pharmacy.visit_report",
         form: [], values: {}, recipient: {organization_id: 1, contact_id: 2}}));
@@ -129,6 +130,52 @@ async function reportOutputs() {
     assert.equal(reads.length, n);
     assert.equal(send(2), null);
     hold = false;
+    const monthly = button(panel, "月の確認");
+    const saveLater = async () => {
+      await daily.onclick();
+      await inspect();
+      const other = panel.querySelectorAll(".report-group")[1];
+      await button(other, "まとめて印刷").onclick();
+      let resolve;
+      waitForOutput = new Promise(done => {resolve = done;});
+      const saving = send(2).onclick();
+      return {other, finish: async () => {resolve(); await saving; waitForOutput = null;}};
+    };
+    const batch = await saveLater();
+    const original = group(), printedDay = day.value;
+    await monthly.onclick();
+    await daily.onclick();
+    day.value = "2026-12-03";
+    await day.onchange();
+    await button(batch.other, "一覧を読み直す").onclick();
+    const duplicate = button(batch.other, "1件を印刷する").onclick();
+    const locked = monthly.disabled && daily.disabled && day.disabled && batch.other.disabled;
+    await batch.finish();
+    await duplicate;
+    assert.equal(prints, 4, "changing a filter must not lose the saved papers");
+    assert.ok(locked);
+    assert.equal(group(), original);
+    assert.equal(day.value, printedDay);
+    assert.ok(!monthly.disabled && !daily.disabled && !day.disabled && !batch.other.disabled);
+    assert.equal(writes.length, 6);
+    for (const change of [{scope: "mine"}, {actor: 2}, {view: hc.view + 1}]) {
+      const savedState = {...hc};
+      const pending = await saveLater();
+      Object.assign(hc, change);
+      await pending.finish();
+      Object.assign(hc, savedState);
+      assert.equal(prints, 4, "do not open a paper for a different scope, operator or screen");
+      assert.ok(!day.disabled && !monthly.disabled);
+    }
+    const accessChanged = await saveLater();
+    hc.meta.write_level = "read_only";
+    await panel.refreshActor();
+    await accessChanged.finish();
+    assert.equal(prints, 4);
+    assert.ok(group().querySelector("input").disabled);
+    assert.match(content(panel), /閲覧のみのため、印刷はできません/);
+    hc.meta.write_level = "nonclinical_write";
+    await panel.refreshActor();
     const beforeAccessChange = {checked: reads.length, submitted: writes.length};
     const verifyReadOnly = () => {
       assert.match(content(panel), /閲覧のみのため、印刷はできません/);

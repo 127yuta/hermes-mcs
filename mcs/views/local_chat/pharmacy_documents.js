@@ -547,6 +547,13 @@ const visitReportSetIssues = (record, check) => check.issues.length || check.not
     (check.issues.length ? `照合の指摘 ${check.issues.length}件` : "照合の注意")),
   ...documentReview.details(record, check))] : [];
 
+// Both the creation results and the visit's document list can have the same paper open.
+const visitReportEditors = id => [...document.body.querySelectorAll(`[data-editing-document="${id}"]`)]
+  .map(holder => holder.querySelector(".document-editor")).filter(Boolean);
+function refreshVisitReportHistory(id) {
+  for (const editor of visitReportEditors(id)) editor.querySelector(".document-provisions")?.refresh();
+}
+
 function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
   const box = el("section", null, "visit-report-set", {"aria-label": "この訪問の報告書"}, el("h4", "この訪問の報告書"));
   const status = el("div", "", "hc-quiet", {role: "status"});
@@ -555,17 +562,19 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
   const message = el("div", null, "record-result", {role: "status", tabIndex: -1});
   box.append(status, list, tools, message);
   const owner = {generation: 0}, reads = sectionRuntime(owner, "generation");
-  const valid = () => box.isConnected && hc.patient === patientId;
-  let busy = false, deferred = false, uncertain = false, drawn = "", ready = [];
+  const view = hc.view;
+  const valid = () => box.isConnected && hc.view === view && hc.patient === patientId && scopeAllowsPatient(patientId);
+  let busy = false, deferred = false, uncertain = null, drawn = "", ready = [];
   const available = () => valid() && !busy && !tools.hidden && !uncertain;
   function lock(value) {
     busy = value;
     tools.inert = value;
     if (!busy) resume();
   }
-  function unknown() {
+  function unknown(documentId) {
     reads.cancel();
-    uncertain = tools.hidden = true;
+    uncertain = documentId;
+    tools.hidden = true;
   }
   const provisions = visitReportProvisions({patientId, refresh, changed, valid, message, available, lock, unknown});
   box.classList.add("actor-restricted");
@@ -576,7 +585,8 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
 
   async function refresh(update = null) {
     deferred = false;
-    const {current, signal} = reads.begin(valid);
+    const scope = careScopeGuard();
+    const {current, signal} = reads.begin(() => valid() && scope());
     status.replaceChildren("報告書の状態を読み込んでいます…");
     let rows, drafts;
     try {
@@ -615,7 +625,8 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
     draw(rows, drafts);
     tools.hidden = false;
     if (uncertain) {
-      uncertain = false;
+      refreshVisitReportHistory(uncertain);
+      uncertain = null;
       changed();
       message.replaceChildren("読み直しました。宛先ごとの結果を確かめてから続けてください。");
       message.focus();
@@ -679,9 +690,7 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
     const current = patientWriteGuard(patientId);
     if (!current()) {message.textContent = WRITE_GUARD_MOVED; return;}
     // The editor keeps its dirty guard until the save succeeds, including while it waits for the answer.
-    const editors = id => [...document.body.querySelectorAll(`[data-editing-document="${id}"]`)]
-      .map(holder => holder.querySelector(".document-editor")).filter(Boolean);
-    const unsaved = id => editors(id).some(editor => hasEditors(editor.querySelector(".document-form")));
+    const unsaved = id => visitReportEditors(id).some(editor => hasEditors(editor.querySelector(".document-form")));
     const editing = () => {
       const held = targets.find(({row}) => unsaved(row.document_id));
       if (!held) return false;
@@ -733,7 +742,7 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
         data => data?.record?.document_id === record.document_id && data.record.status === "confirmed"],
       {message, here, unknown, progress: "確定しています", done: "確定しました",
         skip: record => unsaved(record.document_id) && "未保存の入力があるため、確定していません",
-        recorded: record => editors(record.document_id).forEach(editor => editor.refreshConfirmed())});
+        recorded: record => visitReportEditors(record.document_id).forEach(editor => editor.refreshConfirmed())});
       if (!outcome) return;
       changed();
       await refresh();
@@ -774,7 +783,7 @@ async function visitReportRun(targets, request, {message, here, progress, done, 
     } catch (error) {
       if (!here()) return null;
       if (error.code === "outcome_unknown") {
-        unknown();
+        unknown(target.document_id);
         lines.append(el("li", `${name}：応答が届かず、記録できたかどうか分かりません`, "hc-caution"));
         for (const rest of targets.slice(index + 1)) {
           lines.append(el("li", `${visitReportRunName(rest)}：まだ送っていません`, "hc-quiet"));
@@ -888,11 +897,12 @@ function visitReportProvisions({patientId, refresh, changed, valid, message, ava
       if (!choice) return;
       const targets = chosen.map(entry => ({...entry.row, entry, name: visitReportSetName(entry.row),
         values: {method: entry.method.value, provided_on: entry.date.value, note: ""}}));
-      const recorded = ({entry}) => {
+      const recorded = ({entry, document_id}) => {
         entry.pick.checked = false;
         entry.method.value = "";
         entry.date.value = siteToday();
         entry.reset();
+        refreshVisitReportHistory(document_id);
       };
       const outcome = await visitReportRun(targets, target => ["document.provided",
         {id: target.document_id, confirmed_version: target.confirmed_version, expected_version: target.version, values: target.values},
