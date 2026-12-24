@@ -188,6 +188,19 @@ async function checkDrugTimelineEmptyAndFailed() {
     assert.match(content(never.box), /処方の記録はまだありません。/);
     assert.ok(!button(never.box, "前の記録（2026年6月）を見る"));
   } finally {never.leave();}
+  // No prescription in the window: its visits, inquiries and dispensing changes are still listed, as on paper,
+  // with the inquiries it could not read.
+  const quiet = dtHarness([dtMarked({rows: [], prescriptions: [], causes: [], inquiries_through: "2026-11-30"})]);
+  try {
+    button(quiet.box, "年表を開く").onclick();
+    await settle();
+    const events = find(quiet.box, node => node.className === "dt-events");
+    assert.ok(events, "the events are listed without a prescription");
+    assert.match(content(events), /実施した訪問・目的/);
+    assert.match(content(events), /疑義照会・結果は未確定/);
+    assert.match(content(events), /調剤方法の変更・BOX/);
+    assert.match(content(events), /照会・提案が多いため、.*までを示しています。/);
+  } finally {quiet.leave();}
   const h = dtHarness([dtData({rows: [], prescriptions: []}), dtData(), new Error("合成の失敗")]);
   try {
     button(h.box, "年表を開く").onclick();

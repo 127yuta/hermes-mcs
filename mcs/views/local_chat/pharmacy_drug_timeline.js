@@ -857,8 +857,9 @@ function dtBody(view, reload) {
       back.onclick = () => reload(dtMonthEnd(data.earlier_on), back);
       nodes.push(back);
     }
-    // Joins whose drugs left every prescription stay listed, so they can still be removed.
-    return [...nodes, ...dtLinks(view)];
+    // Joins whose drugs left every prescription stay listed, so they can still be removed; the visits, inquiries
+    // and dispensing changes of the window are listed as on paper, with what could not be read.
+    return [...nodes, ...dtLinks(view), dtEvents(view)];
   }
   const detail = dtDetail(view);
   const grid = dtGrid(view);
