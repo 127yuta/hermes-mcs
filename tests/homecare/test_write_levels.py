@@ -104,7 +104,7 @@ def test_the_launch_level_never_reaches_confirmation_without_a_session(world):
 # The permission table (#457): every write not named here is non-clinical. A new or moved op changes this pin.
 CLINICAL_DRAFT = {"pharmacy/visit-record.create", "pharmacy/visit-record.update", "pharmacy/report.draft",
                   "pharmacy/care-plan.create", "pharmacy/care-plan.update",
-                  "document.save", "document.generate", "document.discard"}
+                  "inference.start", "inference.cancel", "document.save", "document.generate", "document.discard"}
 CLINICAL_CONFIRM = {"pharmacy/visit-record.confirm", "pharmacy/visit-record.correct", "pharmacy/report.confirm",
                     "pharmacy/care-plan.confirm", "pharmacy/care-plan.revise", "pharmacy/prescription.confirm-periods",
                     "pharmacy/supply.adjust", "pharmacy/supply.clear",
