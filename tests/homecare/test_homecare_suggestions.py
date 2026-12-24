@@ -102,12 +102,14 @@ def test_accept_runs_target_op_in_same_entry(world):
 
 
 def test_accept_refuses_an_op_that_works_outside_the_transaction(world):
-    """採用は候補の決定と同じ取引で実行する。自分で取引を区切る操作（生成・経路の試算）は、始める前に断る。"""
+    """採用は候補の決定と同じ取引で実行する。自分で取引を区切る操作（生成・経路の試算・職種の下見）は、始める前に断る。"""
     import homecare_api
     db, actor, pid = world
     homecare_links.link(db, pid, 11, actor=actor)
-    outside = [op for op, spec in homecare_api.WRITES.items() if not spec["transactional"]]
-    assert {"document.generate", "route.plan"} <= set(outside)
+    modules = [(f"{module.name}/", module.api.WRITES) for module in REGISTRY.modules if getattr(module.api, "WRITES", None)]
+    outside = [prefix + op for prefix, writes in [("", homecare_api.WRITES), *modules]
+               for op, spec in writes.items() if not spec["transactional"]]
+    assert {"document.generate", "route.plan", "pharmacy/prescription.preview"} <= set(outside)
     for op in outside:
         with homecare_store.transaction(db):
             sid = suggestions.propose_tx(db, "house_call_visit", pid, {"op": op, "body": {"id": 1}}, {"post_id": 42},

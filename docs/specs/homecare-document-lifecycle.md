@@ -210,6 +210,7 @@
 - `document.generate` は transaction を自分で区切る（`homecare-document-pipeline.md`）。1つの transaction の中で操作を実行する候補の採用（`suggestion.accept`）は、この経路を対象にした候補を `invalid_fields` で断る。
 - 起動の範囲の外にある文書と提供の記録は、ほかの経路と同じ決まりで拒む（`homecare-module-contract.md` の「起動の範囲と応答」）。
 - 拒否の応答は符号だけを返し、例外が持つ詳細（項目の名前など）は返さない。入力エラー（`InvalidFields`）だけは、合わない項目の名前も返す。`homecare_api.py` の `ERRORS` に無い符号は `bad_request` になる。
+- 要求の本文は1回64KBまでで、超えると 413 で拒む（`mcs/ops/mcs_local_chat.py` の `MAX_BODY`）。下書き全体の上限（10万文字、`document_too_large`）より先に当たるので、大きい下書きは項目を分けて保存する。
 
 ## 非目標
 
