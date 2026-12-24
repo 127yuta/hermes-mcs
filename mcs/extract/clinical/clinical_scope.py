@@ -87,11 +87,13 @@ _CONTINUING = re.compile(r"持続|続いて|残って")
 # time word and/or an affirmative presence/continuation that ends the predicate. Another noun or
 # predicate in between never lends its time, and any other ending (はいません, おりません) is unknown.
 _LEADING_CURRENT = re.compile(rf"(?:{CURRENT_MARK.pattern})(?:は|も|に|の)?[、,\s　]*$")
+_PRESENT_FINDING = (
+    rf"(?:(?P<cont>(?:{_CONTINUING.pattern})(?:して)?(?:いる|います|おり(?:ます)?)?)"
+    r"|あり(?:ます)?|ある|(?:みられ|見られ)(?:る|ます)?)")
 _TARGET_PREDICATE = re.compile(
     rf"(?:は|が|も)?[\s　]*(?:(?:いたしました|しました|した|して|し)(?:が|けど|けれど(?:も)?)?[、,\s　]*)?"
     rf"(?P<now>{CURRENT_MARK.pattern})?(?:は|も)?[\s　]*"
-    rf"(?:(?P<cont>(?:{_CONTINUING.pattern})(?:して)?(?:いる|います|おり(?:ます)?)?)"
-    rf"|あり(?:ます)?|ある|(?:みられ|見られ)(?:る|ます)?)"
+    rf"{_PRESENT_FINDING}"
     rf"(?=[。！？!?;；\n、,]|$|が|けど|けれど)")
 
 HISTORICAL_MARK = r"過去|既往|以前(?!から|より)|先月(?!から|より)|先週(?!から|より)|昨年|一昨年"
@@ -230,7 +232,11 @@ _AXIS13_RESUMED_REPORT = re.compile(
     r"(?:です|でした|だった|だ|てい(?:ます|ました|る|た))(?:が|けれど(?:も)?|けど)[ \t　]*(?=現在|本日|今日|今朝)")
 _AXIS13_REPORTED_FINDING = re.compile(
     rf"(?:は|が|も|を)?(?:{CURRENT_MARK.pattern})?(?:は|も)?"
-    r"(?:出て(?:いる|います)|認め(?:る|ます|られる|られます)|ない|ありません|認めません)")
+    # Keep the modifier tied to an affirmative predicate. An intervening
+    # question, condition or second subject cannot complete the report.
+    r"(?:(?:やや|かなり|とても|少し|時々|頻繁に)?(?:強く|弱く|激しく|ひどく|軽く)?"
+    rf"(?:{_PRESENT_FINDING}|出て(?:いる|います|おり(?:ます)?)|認め(?:る|ます|られる|られます))"
+    r"|ない|ありません|認めません)")
 _CLAUSE_PUNCTUATION = re.compile(r"[。！？!?;；\n、，,]")
 _AXIS13_BARE_DENIAL = re.compile(r"\s*(?:は|も)?\s*(?:なし|無し|不要)")
 _AXIS13_USE_DENIED = re.compile(

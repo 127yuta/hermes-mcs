@@ -121,7 +121,7 @@ REVIEWED = {
     # A question or condition about taking a medicine is not a correction to an earlier report.
     # Only a report of use can stand on its own before a question, not an inventory count.
     # An explicit symptom or ongoing use can precede a separate proposal in the same sentence.
-    'clinical_scope': '838690d5849677a1c9934dd04e5e06ecd2dc9d8fbb16ea7b89d2401f47a4404e',
+    'clinical_scope': '07d9a6ada5d82598b0074ae044277071af4c57a9cb7ebaf2544d1e6619d7bb4e',
     'clinical_urgency': 'c59e4e462b761bd8e28deff1ebab62a0a52ba69fba1f9a00c5a4ba67b6f38096',
     # Generation 13: the person of a page item can leave out a provider assignment or signature field.
     'clinical_values': '18914628ef7ad1ae68b867f996503abdd171942ff986a26b0c9906b77ef20b54',
