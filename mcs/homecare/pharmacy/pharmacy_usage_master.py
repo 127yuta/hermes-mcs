@@ -110,6 +110,20 @@ def _by_official_name():
     return names
 
 
+def direction_masters(lines) -> dict:
+    """The current entries a record's lines name, keyed by code: the hint every reader of a record attaches.
+
+    Only a line on this edition whose usage still reads as the entry's name gets one; the saved line stays as it was."""
+    masters = {}
+    for line in lines:
+        direction = line.get("direction") or {}
+        if direction.get("edition") == EDITION:
+            entry = get(direction.get("code"))
+            if entry and entry["name"] == line.get("usage"):
+                masters[entry["code"]] = entry
+    return masters
+
+
 def official_name(name: str) -> dict | None:
     """The one entry whose official name is exactly this text, without folding width or spaces (#1429).
 

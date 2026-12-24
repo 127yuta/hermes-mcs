@@ -1,4 +1,8 @@
 "use strict";
+Object.assign(HC_ERRORS, {
+  residual_duplicate: "この薬はすでに記録されています。残薬の記録と活用先を確認してください。",
+  residual_recounted: "新しい残薬の記録があります。最新の数量を確認してください。"
+});
 const RESIDUAL_ACTIONS = {unknown: "未定", continue: "継続使用", adjust: "調整", return: "返納",
   disposal_consult: "廃棄相談", take_back: "持ち帰り"};
 const RESIDUAL_REASONS = {"": "未記入", forgot: "飲み忘れ", stopped: "中止", prn: "頓服", surplus: "余り", other: "その他"};
@@ -67,7 +71,10 @@ function residualEntry(row, reload) {
   const active = uses.some(use => !use.cancelled_at);
   if (row.remaining != null) node.append(el("p", "残り " + row.remaining + row.unit));
   for (const use of uses) node.append(residualUseEntry(row, use, reload));
-  if (row.reuse && !row.taken_at && row.remaining > 0) {
+  if (row.recounted_on) {
+    const [year, month, day] = row.recounted_on.split("-");
+    node.append(el("p", year + "年" + Number(month) + "月" + Number(day) + "日に数え直しています。", "hc-caution"));
+  } else if (row.reuse && !row.taken_at && row.remaining > 0) {
     node.append(restrictToActor(rxPaperAction("使った残薬を記録", () => residualUseForm(row, reload)),
       () => hc.resident && rxProfession()));
   }
@@ -130,14 +137,25 @@ function residualPeriod(plan) {
 }
 
 async function residualUseForm(row, reload) {
-  const versions = new Map(), choices = await rxPaperChoices(row.patient_id, false, versions);
+  const records = new Map(), labels = await rxPaperChoices(row.patient_id, false, records);
+  const choices = {"": "選択してください"};
+  for (const [id, rx] of records) {
+    rx.lines.forEach((line, index) => {
+      const matches = row.drug_code ? row.code_system === line.code_system && row.drug_code === line.drug_code :
+        row.drug_name === line.drug_name;
+      if (!matches) return;
+      choices[id + ":" + (index + 1)] = [labels[id], line.rp_no && "Rp." + line.rp_no,
+        (index + 1) + "行目", line.drug_name, line.usage, line.started_on].filter(Boolean).join(" ・ ");
+    });
+  }
+  if (Object.keys(choices).length === 1) return el("p", "直近の処方にこの薬の行が見つかりません。");
   const form = rxPaperForm("活用を記録", "residual.use", [
-    ["prescription", "反映した処方（必須）", "select", choices],
+    ["prescription", "反映した処方と薬の行（必須）", "select", choices],
     ["measure", "入力単位", "select", {quantity: row.unit, days: "日分"}],
     ["amount", "使った量（必須）", "number"]
   ], {measure: "quantity"}, reload, values => {
-    const prescription = Number(values.prescription);
-    return {...residualBase(row), prescription, prescription_version: versions.get(prescription),
+    const [prescription, line_no] = values.prescription.split(":").map(Number);
+    return {...residualBase(row), prescription, line_no, prescription_version: records.get(prescription).version,
       [values.measure === "days" ? "days" : "used_quantity"]: Number(values.amount)};
   }, [rxPatient(row.patient_id), ["薬剤", row.drug_name], ["残り", row.remaining + row.unit]], {preview: async body => {
     const {plan} = await hcPost("pharmacy/residual.preview", body, {quiet: true});
@@ -149,8 +167,9 @@ async function residualUseForm(row, reload) {
 }
 
 function residualUseEntry(row, use, reload) {
-  const label = [use.issued_on, use.institution, use.used_quantity + row.unit, use.cancelled_at ? "活用取消済み" : "活用済み",
-    use.voided_at ? "処方は取消済み" : use.current_version !== use.prescription_version && "処方の版が更新されました"].filter(Boolean).join("・");
+  const label = [use.issued_on, use.institution, use.rp_no && "Rp." + use.rp_no,
+    use.line_no && use.line_no + "行目", use.used_quantity + row.unit, use.cancelled_at ? "活用取消済み" : "活用済み",
+    use.voided_at ? "処方は取消済み" : use.content_changed && "処方の内容が変わりました"].filter(Boolean).join("・");
   const area = el("div", null, "", el("p", label));
   if (use.cancelled_at) {area.append(el("p", use.reason)); return area;}
   area.append(el("p", "残薬分の服用期間案　" + residualPeriod(use)));
@@ -268,7 +287,7 @@ function visitResiduals(visit, current) {
       return {rx, forms};
     }, ({rx, forms}) => el("div", null, "",
       el("p", rx ? "直近の処方　" + rx.issued_on : "直近の処方が見つかりません。", "hc-quiet"),
-      el("p", "空欄は未確認です。数えて残っていなければ0を入れ、薬ごとに保存します。", "hc-quiet"), forms));
+      el("p", "未確認の薬は空欄のままにします。保存済みの未計数の薬は残薬ありに含めます。数えて残っていなければ0を入れ、薬ごとに保存します。", "hc-quiet"), forms));
     counts.append(part.box);
     box.append(counts, status.box);
   };

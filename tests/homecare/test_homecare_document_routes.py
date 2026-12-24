@@ -201,10 +201,10 @@ def test_a_bundle_records_nothing_when_one_document_has_changed(world):
     first, second = confirmed_plan(db, actor, pid), confirmed_plan(db, actor, pid)
     stale = {**bundled(second), "expected_digest": "0" * 64}
     assert refused(Conflict, lambda: write(db, actor, "document.output-bundle",
-                                           documents=[bundled(first), stale])) == {"error": "version_conflict"}
+                                           documents=[bundled(first), stale])) == {"error": "version_conflict", "batch_index": 2}
     draft = open_draft(db, actor, pid, "nursing.plan")
     assert refused(ValueError, lambda: write(db, actor, "document.output-bundle", documents=[
-        bundled(first), {**bundled(draft, 1), "expected_digest": draft["digest"]}])) == {"error": "not_found"}
+        bundled(first), {**bundled(draft, 1), "expected_digest": draft["digest"]}])) == {"error": "not_found", "batch_index": 2}
     assert outputs(db) == 0
 
 

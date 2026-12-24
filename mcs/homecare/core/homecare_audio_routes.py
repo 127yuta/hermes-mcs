@@ -8,7 +8,7 @@ import homecare_audio_consent as consent
 import homecare_audio_retention as retention
 import homecare_links as links
 from homecare_records import record_id as _id
-from homecare_store import transaction
+from homecare_store import Conflict, transaction
 
 
 def _visit_id(db, values, ctx):
@@ -24,7 +24,7 @@ def read_consent(db, params, ctx):
     patient_id = _id(params.get("patient"))
     return {"patient_id": patient_id, "consent": consent.latest(db, patient_id),
             "history": consent.history(db, patient_id), "recording_enabled": audio.recording_enabled(db),
-            "choices": {"recipient": consent.RECIPIENTS, "recording": consent.DECISIONS, "cloud_text": consent.CLOUD}}
+            "choices": {"recipient": consent.RECIPIENTS, "recording": consent.DECISIONS}}
 
 
 def _withdrawn(db, row, previous, actor):
@@ -35,6 +35,13 @@ def _withdrawn(db, row, previous, actor):
     return retention.discard_tx(db, reason="revoked", patient_id=row["patient_id"], actor=actor)
 
 
+def _after_withdrawal(db, deleted):
+    """After the transaction closed: the folder learns the ledger's new mark (a later put-back is then seen), and the
+    files are removed. ``pending_segments`` are the ones still waiting to be deleted; the screen never calls them gone."""
+    audio.save_mark(db)
+    return {"deleted_segments": len(deleted), "pending_segments": retention.purge_ids(db, deleted)}
+
+
 def write_consent_record(db, body, op, ctx):
     actor = body.get("actor")
     with transaction(db):
@@ -42,8 +49,7 @@ def write_consent_record(db, body, op, ctx):
                                           expected_version=body.get("expected_version"), actor=actor,
                                           allowed=ctx.allowed)
         deleted = _withdrawn(db, row, previous, actor)
-    retention.purge_ids(db, deleted)
-    return {"record": row, "deleted_segments": len(deleted)}
+    return {"record": row, **_after_withdrawal(db, deleted)}
 
 
 def write_consent_revoke(db, body, op, ctx):
@@ -53,8 +59,7 @@ def write_consent_revoke(db, body, op, ctx):
                                           expected_version=body.get("expected_version"), actor=actor,
                                           allowed=ctx.allowed)
         deleted = _withdrawn(db, row, previous, actor)
-    retention.purge_ids(db, deleted)
-    return {"record": row, "deleted_segments": len(deleted)}
+    return {"record": row, **_after_withdrawal(db, deleted)}
 
 
 # ---- 訪問の録音 ----
@@ -66,19 +71,25 @@ def read_status(db, params, ctx):
 def write_start(db, body, op, ctx):
     with transaction(db):
         return {"segment": audio.start_tx(db, _visit_id(db, body, ctx), actor=body.get("actor"),
-                                          actor_context=ctx.actor_context)}
+                                          actor_context=ctx.actor_context,
+                                          expected_version=body.get("expected_visit_version"),
+                                          consent_id=body.get("consent_id"))}
 
 
 def write_piece(db, body, op, ctx):
+    """A piece that may not be added closes its segment with a gap; the close is committed, then the piece refused."""
     with transaction(db):
-        return audio.piece_tx(db, _visit_id(db, body, ctx), _id(body.get("audio")), body.get("seq"), body.get("pcm"),
-                              actor=body.get("actor"), actor_context=ctx.actor_context)
+        answer = audio.piece_tx(db, _visit_id(db, body, ctx), _id(body.get("audio")), body.get("seq"), body.get("pcm"),
+                                actor=body.get("actor"), actor_context=ctx.actor_context)
+    if "closed" in answer:
+        raise Conflict(answer["closed"])
+    return answer
 
 
 def write_stop(db, body, op, ctx):
     with transaction(db):
         return {"segment": audio.stop_tx(db, _visit_id(db, body, ctx), _id(body.get("audio")), body.get("last_seq"),
-                                         actor=body.get("actor"))}
+                                         actor=body.get("actor"), reason=body.get("reason"))}
 
 
 def write_refuse(db, body, op, ctx):
@@ -87,5 +98,4 @@ def write_refuse(db, body, op, ctx):
         visit_id = _visit_id(db, body, ctx)
         audio.refuse_tx(db, visit_id, actor=actor)
         deleted = retention.discard_tx(db, reason="refused", visit_id=visit_id, actor=actor)
-    retention.purge_ids(db, deleted)
-    return {"visit_id": visit_id, "refused": True, "deleted_segments": len(deleted)}
+    return {"visit_id": visit_id, "refused": True, **_after_withdrawal(db, deleted)}

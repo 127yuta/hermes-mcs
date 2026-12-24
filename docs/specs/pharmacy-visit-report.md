@@ -2,7 +2,9 @@
 
 この文書は、薬局の訪問の報告書の新しい様式（種別 `pharmacy.visit_report`）について、**項目・宛先ごとの組・値の起こし方・根拠**の正本である。実装の正本は `mcs/homecare/pharmacy/pharmacy_visit_report.py` で、ここに書く規則はコードが機械的に強制する。保存・生成・確定・訂正・提供の記録は文書基盤がそのまま行う（`homecare-document-pipeline.md`・`homecare-document-lifecycle.md`）。
 
-作る画面は、患者の「書類」と訪問記録の「この訪問の文書」から開く（`mcs/views/local_chat/pharmacy_documents.js` の `visitReportMaker`、下の「作る画面」）。画面が出るのは、開く経路（W6）がこの種別を今始めてよいと示すとき（`hc.meta.open_documents`）だけ。旧い様式の報告（`pharmacy_reports`）は変えずに残る。
+管理者が `pharmacy.report.document_form` を有効にすると、新しく作る報告がこの様式に替わる。既定は無効。切替えは新規作成だけに適用し、旧い様式の報告（`pharmacy_reports`）も、作成済みの文書も残す。閲覧・確定・提供の記録・訂正の条件は変わらない。
+
+作る画面は、患者の「書類」と訪問記録の「この訪問の文書」から開く（`mcs/views/local_chat/pharmacy_documents.js` の `visitReportMaker`、下の「作る画面」）。画面が出るのは、この設定が有効で、開く経路がこの種別を今始めてよいと示すとき（`hc.meta.open_documents`）だけ。
 
 ## 文書の単位
 
@@ -55,6 +57,7 @@
 | `points` | 複数行 | | 訪問記録の「今後の留意点」 | 訪問記録 |
 
 - 訪問記録の選択欄は、選ばなくても保存・確定できる。書面には選んだ言葉を写し、選んでいないときは「未記入」と記す。残薬の量や「残薬なし」の印から調整の要否を決めない。自由記述の空欄は空のままにする。
+- 報告書の「残薬なし」は確定した訪問記録の `leftover_none` を使う。残薬画面では `pharmacy_residual_checks` を優先し、確認結果が未登録のときだけ訪問記録の印を参照する。未計数か数量が正の行があれば「残薬あり」とし、記録間の食い違いを表示する。
 - 上限は訪問記録の列の上限と同じ。`leftover` だけは「残薬なし」を前に付ける分だけ広い。
 
 ### 処方
@@ -103,6 +106,8 @@
 
 見出しは digest に入るので、下書きの後に注記・名前・担当を変えると、確定は `version_conflict` で止まる。確定した後は確定のときの見出しのまま変わらない。
 
+紙面では `pharmacist` を事業所の下に「訪問した薬剤師」、`care_manager` を患者の下に「担当ケアマネジャー」、`footer_note` を本文の後に、値があるときだけ出す。確定した日は「報告日」と書く。並べ方は画面の種別の登録（`pharmacy_documents.js` の `paper`）が決め、共通の紙面（`document_paper.js`）はこれらの名前を読まない。
+
 ## 根拠と変化の見方
 
 | 根拠の符号 | 読む行 | 変わったと見るとき |
@@ -126,7 +131,11 @@
 
 ## 宛先のセット
 
-確定した訪問記録1件から、宛先ごとの下書きを1回の呼出しでそろえる処理と、その前に見せる材料の読取りは `mcs/homecare/pharmacy/pharmacy_visit_report_set.py` にある。読取りの経路 `hc/pharmacy/visit-report-materials`（`record_id`）と書込みの操作 `pharmacy/visit-report.prepare`（W6）は、次の関数をそのまま呼ぶ。
+確定した訪問記録1件から、宛先ごとの下書きを1回の呼出しでそろえる処理と、その前に見せる材料の読取りは `mcs/homecare/pharmacy/pharmacy_visit_report_set.py` にある。
+
+- `pharmacy/visit-report-materials` は `record_id` を受け、`materials` の辞書を返す。制限起動では、範囲外と存在しない番号を共通の範囲検査で同じ `project_not_allowed` として拒む。
+- `pharmacy/visit-report.prepare` は `record_id`、`expected_record_version`、`expected_visit_version`、`recipients`、`seen_old_reports` と任意の文字列 `key_message` を受け、`prepare` の結果を `record` に入れて返す。書込みの段階は `clinical_draft`。応答を受け取れなければ同じ内容を再送できる。
+- 下書きを開く取引の中で設定を確かめる。無効なら新様式の作成は `report_form_disabled`、有効なら旧様式の `pharmacy/report.draft` は `report_form_replaced` で拒む。生成は取引を終えてから行う。
 
 ### 材料の読取り `materials(db, registry, record_id, *, allowed=None, today=None)`
 
@@ -192,5 +201,19 @@
 ## 非目標（後の単位で足す）
 
 - 次回の訪問の日。
-- 新旧の様式の切替えの設定と、開く経路（W6）。
 - 施設あての報告。いまのコードに施設向けの報告の経路は無い（`pharmacy_reports` の宛先は医師とケアマネジャーだけ）。
+
+## ケアマネジャーへの短縮案（#664、REP-1）
+
+医師とケアマネジャーに載せる項目は同じで、相互作用の確認も両方に載せる。
+短縮案の対象は確定した訪問記録の指導内容・相談事項・今後の留意点だけ。
+各欄で残す文の番号を選び、原文の順で文全体を写す。数字、薬名、日付、否定の書き方は変えない。
+既定は無効で、合格基準は未決。文書の生成処理と画面にはまだ接続しない。
+
+後続の文書ワーカーは、ケアマネジャーあてで職員が短縮を選んだときだけ、
+固定済みの材料で `pharmacy_report_shorten.candidates(materials, items, *, ask)` を呼ぶ。
+`materials` は作り手の収集結果、`items` は許可項目、`ask(code, data)` は共通入口に実行環境を束縛した関数で、
+状態と検査済みの結果の組を返す。利用できないときは `CandidateUnavailable`、不正な応答は `ValueError`。
+戻り値は文書基盤と同じ `candidates`・`held`・`dropped`・`candidate_state` の辞書。
+`core.excerpt` を通った候補だけを原文の横に提示し、保留・却下・空欄は元の値を保つ。
+3欄は現行の様式では規則で作る項目なので、短縮案を規則の値に混ぜず、採用操作まで書面を変えない。

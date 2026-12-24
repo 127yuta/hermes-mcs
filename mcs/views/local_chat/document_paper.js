@@ -48,13 +48,23 @@ function documentRecipientText(recipient) {
   const contact = [recipient.contact, recipient.contact_role].filter(Boolean).join("・");
   return `${recipient.organization}${contact ? `（${contact}）` : ""}`;
 }
+// A form that holds its own title (the visit report's title follows the insurance) names the paper with that value,
+// which a confirmed version keeps as it was confirmed; that item is then not repeated as a row. Other kinds are named
+// by their kind as the office calls it now.
+const DOCUMENT_TITLE_ITEM = "title";
+function documentPaperTitle(record) {
+  const own = (record.form || []).some(entry => entry.item === DOCUMENT_TITLE_ITEM) && record.values?.[DOCUMENT_TITLE_ITEM];
+  return typeof own === "string" && own.trim() ? own.trim() : documentTitle(record);
+}
 // Rows in the form's order, with a heading row wherever the group changes. An item the form marks paper "none" is an
 // operation (which prescriptions to leave out) and never reaches paper; a "lead" item opens the body and is left out
 // while blank.
 function documentRows(record) {
   const rows = [];
   let group = "";
+  const titled = documentPaperTitle(record) !== documentTitle(record);
   for (const entry of record.form || []) {
+    if (titled && entry.item === DOCUMENT_TITLE_ITEM) continue;
     if (entry.paper === "none") continue;
     if (entry.paper === "lead") {
       const value = record.values?.[entry.item];
@@ -67,14 +77,56 @@ function documentRows(record) {
   }
   return rows;
 }
+// The heading of the first page, in this order: the recipient and the day, the issuing office, the patient, then the
+// body and the lines after it. The core heading (header.patient, office, recipient) is printed for every kind; a kind
+// adds its own lines by registering documentKinds[kind].paper = {date, lines(header)}, where lines returns the lines
+// for each place ({issuer, patient, closing}) as [label, value] or plain text. The paper never reads a kind's keys.
+// A line without a value is left out; the patient's own items read 「未登録」 instead.
+const documentText = value => typeof value === "string" ? value.trim() : "";
+const DOCUMENT_UNREGISTERED = "未登録";
+const DOCUMENT_DATE_PENDING = "確定した日が入ります";
+const documentLine = line => Array.isArray(line) ? (documentText(line[1]) ? `${line[0]}　${documentText(line[1])}` : "")
+  : documentText(line);
+const documentLines = (lines, className) => {
+  const shown = (lines || []).map(documentLine).filter(Boolean);
+  return shown.length ? el("div", null, className, shown.map(line => el("p", line))) : null;
+};
+// The day a confirmed version was confirmed (Japan time). A draft, a document being corrected and the content about
+// to be confirmed have no such day yet; the previous version's day is never shown for them.
+function documentDate(record, stage) {
+  const at = documentIsVersion(record) ? record.confirmed_at
+    : record.status === "confirmed" ? record.confirmed?.confirmed_at : null;
+  return stage || at == null ? DOCUMENT_DATE_PENDING : fmt(at, {year: "numeric", month: "long", day: "numeric"});
+}
+function documentPatientLines(patient) {
+  const known = value => documentText(value) || DOCUMENT_UNREGISTERED;
+  const address = [documentText(patient?.postal_code) && `〒${documentText(patient.postal_code)}`,
+    documentText(patient?.address)].filter(Boolean).join(" ");
+  return [["患者", documentText(patient?.name)], ["生年月日", known(patient?.birth_date)], ["性別", known(patient?.sex)],
+    ["住所", address || DOCUMENT_UNREGISTERED], ["電話", known(patient?.phone)]];
+}
+function documentOfficeLines(office) {
+  if (!office || typeof office !== "object") return [];
+  const contact = [["電話", office.phone], ["FAX", office.fax]].map(documentLine).filter(Boolean).join("　");
+  return [office.name, office.address, contact];
+}
 // The paper of a document read through api/hc/document or document-version: only what the answer itself carries.
 // `stage` replaces the stage text, as the confirm review does for the content about to be confirmed.
 function documentPaper(record, {stage = null} = {}) {
-  const title = documentTitle(record), patient = record.header?.patient?.name || "";
-  const recipient = record.header?.recipient, final = documentFinal(record);
-  const head = [{text: `${patient}　文書 ${record.document_id}・${stage || documentStage(record)}`,
+  const title = documentPaperTitle(record), header = record.header || {}, final = documentFinal(record);
+  const own = documentKinds[record.kind]?.paper, added = own?.lines?.(header) || {};
+  const head = [{text: `${documentText(header.patient?.name)}　文書 ${record.document_id}・${stage || documentStage(record)}`,
     className: final || stage ? "" : "draft-label"}];
-  if (recipient) head.push({text: `宛先　${documentRecipientText(recipient)}`});
-  return carePaper({title, head, rows: documentRows(record), watermark: final || stage ? "" : "下書き",
+  const paper = carePaper({title, head, rows: documentRows(record), watermark: final || stage ? "" : "下書き",
     className: "care-paper"});
+  const recipient = header.recipient ? documentRecipientText(header.recipient) : "";
+  const heading = [
+    documentLines([["宛先", recipient], [own?.date || "確定日", documentDate(record, stage)]], "paper-meta"),
+    documentLines([...documentOfficeLines(header.office), ...added.issuer || []], "paper-office"),
+    documentLines([...documentPatientLines(header.patient), ...added.patient || []], "paper-patient"),
+  ].filter(Boolean);
+  paper.children[0].after(el("div", null, "paper-heading", heading));
+  const closing = documentLines(added.closing, "paper-closing");
+  if (closing) paper.querySelector("table").after(closing);
+  return paper;
 }

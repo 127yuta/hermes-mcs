@@ -99,8 +99,7 @@ class Module:
     # ``<name>_...`` (findings are stored by it), so this slot is checked for that prefix rather than ``<name>.``.
     check_rules: dict[str, str] = field(default_factory=dict)
     # Typed document kinds the module declares (#1101): a tuple of homecare_document_contract.Schema, every
-    # kind namespaced ``<module>.``. The registry loads them into one contract that resolves kinds and versions;
-    # creation and confirmation paths are the later document issues' work.
+    # kind namespaced ``<module>.``. The registry loads them into one contract that resolves kinds and versions.
     documents: tuple = ()
     api: object = None
     statistics: object = None
@@ -110,6 +109,8 @@ class Module:
     week_first_day: int = 0
     visit_purposes: dict[str, str] = field(default_factory=dict)
     urgent_kinds: tuple[str, ...] = ()
+    # Creation only. Existing documents keep their schema and lifecycle after the switch is turned off.
+    document_open_settings: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self):
         if not _NAME.match(self.name):
@@ -154,6 +155,12 @@ class Module:
                 raise ValueError(f"{self.name} declares a document that is not a schema")
             if not isinstance(schema.kind, str) or not schema.kind.startswith(self.name + "."):
                 raise ValueError(f"{self.name} declares a document kind outside its namespace: {schema.kind}")
+        if not isinstance(self.document_open_settings, dict):
+            raise ValueError(f"{self.name} requires a mapping of document opening settings")
+        for kind, key in self.document_open_settings.items():
+            if (kind not in {schema.kind for schema in self.documents} or not isinstance(key, str)
+                    or self.settings.get(key, {}).get("type") != "bool"):
+                raise ValueError(f"{self.name} requires its own document kind and boolean opening setting")
 
 
 CONFERENCES = {"core.discharge_conference": "退院前カンファレンス", "core.care_team_meeting": "サービス担当者会議",
@@ -170,7 +177,8 @@ CORE = Module("core", "共通", Path(__file__).resolve().parent / "migrations",
               system_actors={"core.import": SystemActor("取込", ("import.",)),
                              "core.suggestions": SystemActor("候補の作成", ("suggestion.",)),
                              "core.transcription": SystemActor("訪問会話の文字起こし", ("transcription.state",)),
-                             "core.audio_retention": SystemActor("録音の保存期限", ("audio.delete",))},
+                             "core.audio_retention": SystemActor("録音の保存期限",
+                                                                 ("audio.delete", "audio.purged", "settings.update"))},
               tables=CORE_TABLES, transitions=homecare_states.CORE, settings=CORE_SCHEMA)
 
 

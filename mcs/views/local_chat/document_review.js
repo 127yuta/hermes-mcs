@@ -1,0 +1,129 @@
+"use strict";
+// Keep the review beside the confirmed version. Nothing here is part of the printed paper or a saved draft.
+const documentReview = (() => {
+  const labels = {party: "宛先・患者", source_changed: "元の記録", drug: "薬の名前",
+    amount: "規格・用量・日数", date: "日付・曜日", required: "報告の記録"};
+  const failed = "出力前の点検を読み込めませんでした。";
+  const changed = "確認中に内容が変わりました。出力していません。";
+
+  async function readCheck(version, read = api) {
+    const result = await read("hc/document-review", {id: version.document_id, confirmed_version: version.confirmed_version});
+    if (!/^[a-f0-9]{64}$/.test(result?.digest) || !Array.isArray(result.issues) || !Array.isArray(result.notices) ||
+        result.issues.some(issue => !Object.hasOwn(labels, issue.kind) || typeof issue.found !== "string" ||
+          (issue.kind === "required" && (!issue.row || !Array.isArray(issue.choices) || !issue.choices.length)))) {
+      throw new Error(failed);
+    }
+    return result;
+  }
+
+  function details(version, result, answers = null) {
+    const nodes = [];
+    for (const [kind, label] of Object.entries(labels)) {
+      const issues = result.issues.filter(issue => issue.kind === kind);
+      if (!issues.length) continue;
+      const group = el("section", null, "document-check", el("strong", label));
+      for (const issue of issues) {
+        if (kind === "required") {
+          group.append(el("p", issue.found));
+          if (answers) {
+            const select = el("select", null, "", {required: true}, el("option", "回答を選ぶ", "", {value: ""}),
+              issue.choices.map(([value, text]) => el("option", text, "", {value})));
+            group.append(reviewField(issue.against, select));
+            answers.push({input: select, row: issue.row});
+          } else group.append(el("p", issue.against, "hc-quiet"));
+        } else if (kind === "source_changed") group.append(el("p", issue.found));
+        else {
+          const field = version.form?.find(entry => entry.item === issue.item);
+          const comparison = kind === "party" ? issue.against : "台帳　" + issue.against;
+          group.append(el("p", null, "", el("span", (field?.label || label) + "の文面　"),
+            el("mark", issue.found || "未記入"), el("span", "　" + comparison, "hc-quiet")));
+        }
+      }
+      if (answers && kind !== "required") {
+        const input = el("input", null, "", {type: "checkbox", required: true});
+        group.append(el("label", null, "review-reason document-check-mark", el("span", label + "を確かめました"), input));
+        answers.push({input, kind});
+      }
+      nodes.push(group);
+    }
+    for (const note of result.notices) nodes.push(el("p", note, "hc-quiet"));
+    if (result.unread_dates) nodes.push(el("p", `読み取れなかった日付が${result.unread_dates}件あります。`, "hc-quiet"));
+    return nodes;
+  }
+
+  function single(record, action, print) {
+    const panel = el("div", null, "document-checks", {"aria-live": "polite"});
+    action.box.append(panel);
+    const reads = sectionRuntime({generation: 0}, "generation");
+    async function refresh(version) {
+      const actor = hc.actor;
+      const {current} = reads.begin(() => panel.isConnected && hc.patient === version.patient_id && actor === hc.actor);
+      try {
+        const result = await readCheck(version);
+        if (!current()) return null;
+        const nodes = details(version, result);
+        if (result.issues.length) nodes.unshift(el("h5", `確定 第${version.confirmed_version}版を確かめてください`));
+        panel.replaceChildren(...nodes);
+        return result;
+      } catch {
+        if (current()) panel.replaceChildren(readProblem(failed, null, () => refresh(version)));
+        return null;
+      }
+    }
+    refresh(record);
+    return async (version, request) => {
+      const result = await refresh(version);
+      if (!result) return {notice: "出力していません。点検を読み直してください。"};
+      request.cancelFocus = print;
+      request.onReviewChanged = async () => {
+        await refresh(version);
+        return changed;
+      };
+      if (!result.issues.length) return request;
+      const answers = [];
+      const controls = details(version, result, answers);
+      const body = request.body;
+      request.body = checked => ({...body, expected_check: result.digest, checked});
+      request.review = {...request.review, title: "出力の前に確かめてください", accept: "確かめて印刷へ",
+        controls: [...controls, ...request.review.controls],
+        collect(problems) {
+          const missing = answers.filter(({input, row}) => row ? !input.value : !input.checked);
+          if (problems.show(missing.map(({input, row}) => ({input, text: row ? "回答を選んでください。" : "確かめた項目に印を付けてください。"})))) return null;
+          return {kinds: answers.filter(a => a.kind).map(a => a.kind),
+            rows: Object.fromEntries(answers.filter(a => a.row).map(a => [a.row, a.input.value]))};
+        }};
+      return request;
+    };
+  }
+
+  async function bundle(versions, read, print, prepare) {
+    const describe = v => [documentPaperTitle(v), documentRecipientText(v.header?.recipient), `文書 ${v.document_id}`].filter(Boolean).join(" ・ ");
+    async function partition() {
+      const results = await Promise.all(versions.map(v => readCheck(v, read)));
+      const keep = [], separate = [];
+      versions.forEach((v, i) => (results[i].issues.length ? separate : keep).push(v));
+      return {keep, separate};
+    }
+    const retry = failed + "もう一度まとめて印刷のボタンを押してください。";
+    const explain = rows => "次の文書は1件ずつ開いて確かめてください。" + rows.map(describe).join("、");
+    let selection;
+    try {selection = await partition();} catch {return {notice: retry};}
+    const {keep, separate} = selection;
+    if (!keep.length) return {notice: explain(separate)};
+    const request = prepare(keep);
+    request.cancelFocus = print;
+    if (separate.length) {
+      request.review.title = `個別に確かめる${separate.length}件を外して印刷しますか`;
+      request.review.fields.push(["今回印刷しない文書", explain(separate)]);
+      request.review.accept = `残り${keep.length}件を記録して印刷画面へ`;
+    }
+    request.onReviewChanged = async () => {
+      try {
+        const fresh = await partition();
+        return changed + (fresh.separate.length ? explain(fresh.separate) : "文書を読み直してください。");
+      } catch {return changed + retry;}
+    };
+    return request;
+  }
+  return {single, bundle};
+})();

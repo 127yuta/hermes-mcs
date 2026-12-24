@@ -10,6 +10,24 @@ _JST = datetime.timezone(datetime.timedelta(hours=9))
 
 # 画面の語と項目の対応（#583 の語に合わせる）。知らない列は列名のまま出す（設計5）。
 FIELD_LABELS = {
+    "receipt_id": "受取番号", "received_at": "受付日時", "received_by": "受領者", "channel": "経路",
+    "residual_instruction": "残薬確認時の指示", "reception_source": "受付日時の転記元", "next_source_id": "次の転記元",
+    "institution": "医療機関", "prescriber": "処方医", "issued_on": "交付日", "file_id": "添付",
+    "prescription_id": "処方", "visit_id": "訪問", "inquiry_id": "提案・照会番号", "target_drug": "対象薬剤",
+    "category": "区分", "content": "内容", "rationale": "根拠", "to_whom": "相手", "sent_at": "実施日時",
+    "sent_by": "実施者", "answered_at": "回答日時", "answer": "回答", "answer_source": "回答元",
+    "reflected_scope": "反映範囲", "reflected_prescription_id": "反映先の処方", "reflected_version": "反映時の版",
+    "residual_item_key": "関連する残薬", "item_key": "残薬番号", "drug_name": "薬剤名", "drug_code": "薬剤コード",
+    "code_system": "コード体系", "quantity": "数量", "unit": "単位", "reason": "理由", "storage": "保管状態",
+    "appearance": "外観", "action": "対応", "reuse": "活用する", "taken_at": "持ち帰り・返納日時",
+    "taken_by": "持ち帰り・返納担当", "taken_quantity": "持ち帰り・返納数量", "disposition": "処分区分",
+    "disposition_to": "処分・返納・保管先", "removed": "取消済み", "removal_reason": "取消理由",
+    "use_id": "活用番号", "used_quantity": "活用数量", "suggested_days": "日数案", "suggested_end": "終了日案",
+    "started_on": "開始日", "drug_system": "薬剤コード体系", "drug_key": "薬剤識別子", "line_no": "処方の行",
+    "rp_no": "剤番号", "prescription_version": "処方の版", "prescription_digest": "調剤内容の照合値",
+    "state": "確認結果", "declared": "申告結果", "conflict": "食い違い", "actor_staff_id": "記録者",
+    "cancelled_at": "取消日時", "cancelled_by": "取消者", "version": "版", "created_by": "登録者",
+    "created_at": "登録日時", "updated_at": "更新日時",
     "staff_id": "担当", "visit_date": "日付", "start_time": "時刻", "status": "状態",
     "purposes": "目的", "purpose_note": "目的の一言", "cause": "きっかけ", "cause_ref": "関連する記録",
     "request_on": "要請を受けた日", "request_note": "要請の内容", "outcome": "結果",
@@ -63,7 +81,7 @@ KIND_LABELS = {
     "pharmacy.visit-tasks.save": "訪問時の用件・集金状況の変更",
     "audio_consent.record": "録音の同意の記録",
     "audio.start": "録音の開始", "audio.stop": "録音の終了", "audio.refuse": "この訪問の録音を断る記録",
-    "audio.delete": "録音の削除",
+    "audio.delete": "録音の削除の受付", "audio.purged": "録音の音声の削除",
     "transcription.state": "訪問会話の文字起こし",
     "pharmacy.chart-copy.mark": "薬歴へ写した印の記録", "pharmacy.chart-copy.reverse": "薬歴へ写した印の打ち消し",
 }
@@ -88,7 +106,7 @@ _KIND_NOUNS = {
     "visit_carryover": "次回への申し送り", "visit_round": "巡回", "pharmacy": "薬局の記録",
     # The prescription series of #1084 (the adopted drugs and usage presets come with later groups).
     "pharmacy.prescription": "処方", "pharmacy.adopted-drug": "採用薬", "pharmacy.usage-preset": "用法の候補",
-    "pharmacy.drug-link": "同じ薬の結び",
+    "pharmacy.drug-link": "同じ薬の結び", "pharmacy.change-cause": "処方の変化のきっかけ",
     "pharmacy.read-mapping": "読み取りの用法の対応",
 }
 _KIND_VERBS = {

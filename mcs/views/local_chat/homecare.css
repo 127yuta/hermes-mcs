@@ -1723,6 +1723,11 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-missing:empty { display: none; }
 .rx-main-area .rx-diff { display: block; width: fit-content; max-width: 100%; white-space: normal; overflow-wrap: anywhere; margin-block: 3px; }
 .rx-grid :is(.rx-days, .rx-times):has(.rx-diff) { flex-wrap: wrap; }
+.rx-scan { min-width: 0; overflow-wrap: anywhere; }
+.rx-scan video { display: block; width: 100%; max-height: 55vh; object-fit: contain; }
+.rx-scan video[hidden], .rx-scan-actions[hidden] { display: none; }
+.rx-scan-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.rx-scan button, .rx-open-scan, .rx-read-mappings button { min-height: 44px; }
 .rx-default-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; overflow-wrap: anywhere; }
 .rx-default-bar button { min-height: 44px; max-width: 100%; white-space: normal; }
 .rx-prep-editor [hidden] { display: none; }
@@ -2598,12 +2603,20 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
 :is(.pharmacy-document, .care-paper) th, :is(.pharmacy-document, .care-paper) td { border: 1px solid var(--line-strong); padding: 9px 12px; vertical-align: top; text-align: left; white-space: pre-wrap; }
 :is(.pharmacy-document, .care-paper) col:first-child { width: 30%; }
 :is(.pharmacy-document, .care-paper) thead th { font-size: var(--fs-sm); color: var(--muted); }
+/* The first page's heading stays tight so the body starts at once: plain lines, no frame of its own. */
+.care-paper .paper-heading { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 4px 16px; margin-top: 8px; font-size: var(--fs-sm); }
+.care-paper .paper-office { grid-column: 2; grid-row: 1 / span 2; text-align: end; }
+.care-paper .paper-patient { grid-column: 1; }
+.care-paper :is(.paper-heading, .paper-closing) p { margin: 0; white-space: pre-wrap; }
+.care-paper .paper-closing { font-size: var(--fs-sm); }
 :is(.pharmacy-document, .care-paper) .draft-label { color: var(--warn-ink); background: var(--warn-bg); font-size: 1rem; }
 .draft-watermark { position: absolute; inset: 36% 0 auto; width: max-content; max-width: 80%; margin-inline: auto; text-align: center; transform: rotate(-15deg); pointer-events: none; font-size: 3.5rem; opacity: .09; }
 @media screen and (max-width: 560px) {
   :is(.pharmacy-document, .care-paper) col:first-child { width: 38%; }
   :is(.pharmacy-document, .care-paper) th, :is(.pharmacy-document, .care-paper) td { padding: 9px 6px; }
   :is(.pharmacy-document, .care-paper) tbody th { font-size: var(--fs-sm); }
+  .care-paper .paper-heading { grid-template-columns: minmax(0, 1fr); }
+  .care-paper .paper-office { grid-column: auto; grid-row: auto; text-align: start; }
 }
 @media print {
   :is(.pharmacy-document, .care-paper) { max-width: none; font-size: 11pt; }
@@ -2651,6 +2664,14 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
 .document-makers { display: grid; gap: 6px; justify-items: start; }
 .document-makers p { margin: 0; }
 .document-detail:not(:empty) { border-top: 1px solid var(--line); padding-top: 12px; }
+.document-checks:empty { display: none; }
+.document-checks, .document-check { display: grid; min-width: 0; gap: 8px; overflow-wrap: anywhere; }
+.document-check { padding-block: 8px; border-top: 1px solid var(--line); }
+.document-check p, .document-checks h5 { margin: 0; }
+.document-check select { min-width: 0; width: 100%; min-height: 44px; }
+.document-check .document-check-mark { grid-template-columns: auto 1fr; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; }
+.document-check-mark input { grid-column: 1; grid-row: 1; }
+.document-check-mark .field-problem { grid-column: 1 / -1; }
 .document-delivery { display: grid; gap: 8px; border-top: 1px solid var(--line); padding-top: 12px; }
 .document-delivery h4, .document-provisions h5 { margin: 0; }
 .document-provision-list { margin: 0; padding: 0; list-style: none; }
@@ -3995,9 +4016,10 @@ button.is-loading > .icon { display: none; }
 .dt-track > * { position: absolute; left: calc(var(--from) * 1%); width: calc(var(--span) * 1%); box-sizing: border-box; }
 .dt-month { top: 0; padding-inline: 4px; border-left: 1px solid var(--line-strong); font-size: var(--fs-xs); font-weight: 550; white-space: nowrap; overflow: hidden; }
 /* The fill is drawn with its true width (days); the press target is a separate transparent button of at least
-   2.75rem over the fill's start. The lane comes from the server as --lane on both. */
+   2.75rem over the fill's start, but never past the next mark of its lane (--room, set by the screen). The lane
+   comes from the server as --lane on both. */
 .dt-fill { top: calc(var(--lane, 0) * var(--lane-h) + 4px); min-height: 40px; padding: 2px 4px; overflow: hidden; font-size: var(--fs-xs); line-height: 1.2; white-space: nowrap; text-overflow: ellipsis; border-radius: 5px; color: var(--ink); pointer-events: none; }
-.dt-hit { top: calc(var(--lane, 0) * var(--lane-h) + 2px); z-index: 1; min-width: 2.75rem; min-height: 44px; padding: 0; border: 0; border-radius: 5px; background: transparent; cursor: pointer; }
+.dt-hit { top: calc(var(--lane, 0) * var(--lane-h) + 2px); z-index: 1; min-width: min(2.75rem, calc(var(--room, 100) * 1%)); min-height: 44px; padding: 0; border: 0; border-radius: 5px; background: transparent; cursor: pointer; }
 .dt-period { border: 2px solid var(--accent); background: var(--accent-soft); color: var(--accent-ink); }
 .dt-period.dt-estimated { border-style: dotted; }
 .dt-temporary { border-color: var(--warn-line); background: var(--warn-bg); color: var(--warn-ink); }
@@ -4012,6 +4034,17 @@ button.is-loading > .icon { display: none; }
 .dt-today { top: 0; bottom: 0; width: 0 !important; border-left: 2px solid var(--focus); pointer-events: none; }
 .dt-visit { bottom: 2px; width: auto !important; min-width: 1.4rem; padding: 0 3px; font-size: var(--fs-xs); text-align: center; border: 1px solid var(--planned-line); border-radius: 4px; color: var(--planned-ink); background: var(--planned-bg); }
 .dt-visit-done { border-color: var(--done-line); color: var(--done-ink); background: var(--done-bg); }
+/* Inquiries and dispensing changes sit on their own height of the context row, so a visit on the same day stays
+   readable; each differs from a visit by its letter and its border style as well as its colour. */
+.dt-context .dt-track { min-height: 66px; }
+.dt-inquiry { bottom: 23px; border-style: dashed; border-color: var(--warn-line); color: var(--warn-ink); background: var(--warn-bg); }
+.dt-prep { bottom: 44px; border-style: double; border-width: 3px; border-color: var(--line-strong); color: var(--ink); background: var(--bg); }
+.dt-events { margin-top: 10px; }
+.dt-events ul { margin: 4px 0; padding-left: 1.2rem; }
+.dt-candidate { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; padding: 4px 0; }
+.dt-candidate > p { flex: 1 1 16rem; margin: 0; }
+.dt-candidate > div:empty { display: none; }
+.dt-candidate > div:not(:empty) { flex-basis: 100%; }
 .dt-detail { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
 .dt-detail dd { white-space: pre-line; }
 .dt-detail > .button { margin: 8px 8px 0 0; }
@@ -4021,6 +4054,7 @@ button.is-loading > .icon { display: none; }
 .dt-day { display: grid; gap: 6px; margin-top: 10px; }
 .dt-day .field { display: inline-grid; gap: 2px; max-width: 14rem; }
 .dt-day input { min-height: 44px; }
+.dt-day .text-button { min-height: 44px; text-align: left; }
 .dt-legend-box { margin-top: 10px; }
 .dt-legend-box summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; }
 .dt-change { padding: 8px 0; border-bottom: 1px solid var(--line); }
@@ -4040,13 +4074,17 @@ button.is-loading > .icon { display: none; }
   .dt-print .dt-scroll { overflow: visible; max-height: none; border: 0; }
   .dt-print .dt-grid { width: 100%; font-size: 8pt; }
   .dt-print .dt-grid thead { display: table-header-group; }
-  .dt-print .dt-grid thead th, .dt-print .dt-grid tbody th { position: static; width: 7rem; background: none; }
+  .dt-print .dt-grid thead th, .dt-print .dt-grid tbody th { position: static; background: none; }
   .dt-print .dt-grid tr { break-inside: avoid; }
-  /* One A4 landscape sheet for 6 months and 20 drugs, by arithmetic (the sheet count is checked in a browser
-     separately): the printable height is 210mm - 20mm = 190mm, about 718px at 96dpi. Title 20px, patient line 14px,
-     notes up to 24px, month head 16px, absence/visit row 17px, 20 drug rows of 17px (14px lane, 1px padding twice,
-     1px border) 340px, legend heading 14px and the legend in four columns (12 items, three lines) 36px: about 481px,
-     which leaves about 237px (a third of the sheet) for rows that stack more than one lane. */
+  /* One A4 landscape sheet for 6 months and 20 drugs, by arithmetic with the fixed sizes below (the sheet count is
+     checked in a browser separately): the printable height is 210mm - 20mm = 190mm, about 718px at 96dpi. Title
+     20px, patient line 14px, notes up to 24px, month head 16px, the absence/visit/inquiry/dispensing row 45px, legend
+     heading 14px, the legend in four columns (14 items, four lines) 48px, the list heading 14px: about 195px. That
+     leaves about 523px for the drug rows and the list (pharmacy_drug_timeline.js DT_PRINT_SPACE, which adds them up
+     and says when it takes a second sheet). A drug row is the larger of its lanes (14px each) and its name's lines
+     (12px each, 9 full-width characters a line in a 9em column at 7pt), plus 3px of padding and border; 20 one-lane
+     rows with short names are 340px. A list line is 12px, in two columns. */
+  .dt-print .dt-grid tbody th, .dt-print .dt-grid thead th:first-child { width: 9em; padding: 1px 2px; font-size: 7pt; line-height: 12px; white-space: normal; overflow-wrap: anywhere; }
   .dt-print h1 { margin: 0 0 2mm; font-size: 12pt; }
   .dt-print h2 { margin: 2mm 0 1mm; font-size: 9pt; }
   .dt-print .dt-print-head { display: flex; flex-wrap: wrap; gap: 0 4mm; font-size: 8pt; }
@@ -4057,6 +4095,11 @@ button.is-loading > .icon { display: none; }
   .dt-print .dt-period, .dt-print .dt-temporary { background: none; color: #000; }
   .dt-print .dt-absence { background: none; border-inline: 1px dashed #000; }
   .dt-print .dt-visit { background: none; color: #000; border-color: #000; }
+  .dt-print .dt-context .dt-track { min-height: 42px; }
+  .dt-print .dt-inquiry { bottom: 14px; }
+  .dt-print .dt-prep { bottom: 27px; border-width: 3px; }
+  .dt-print .dt-events { font-size: 7.5pt; line-height: 12px; }
+  .dt-print .dt-events ul { columns: 2; column-gap: 6mm; }
   .dt-print .dt-today { display: none; }
   .dt-print .dt-print-head { margin-bottom: 4px; }
   .dt-print .dt-legend { display: grid; grid-template-columns: repeat(4, auto 1fr); gap: 0 2mm; font-size: 7pt; }
@@ -4066,11 +4109,33 @@ button.is-loading > .icon { display: none; }
 .note-memo-item { border-top: 1px solid var(--line); padding-block: 12px; }
 .note-memo-draft :is(button, summary) { min-height: 44px; max-width: 100%; overflow-wrap: anywhere; }
 .note-memo-draft p:empty { display: none; }
-/* Visit recording (visit_audio.js): while the microphone is open the state stays in view and reads as live. */
+/* Visit recording (visit_audio.js). While the microphone is open its clock and stop button sit in one band fixed to
+   the bottom of the screen, so they stay in view when the list scrolls or the visit row closes. */
 .visit-audio { margin-bottom: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); }
 .visit-audio h4 { margin: 0 0 4px; }
 .visit-audio-status:empty, .visit-audio .hc-quiet:empty { display: none; }
-.visit-audio.is-recording { position: sticky; top: 0; z-index: 2; border: 2px solid var(--danger); }
-.visit-audio.is-recording .visit-audio-status { color: var(--danger); font-weight: 600; font-variant-numeric: tabular-nums; }
+.visit-audio.is-recording { border: 2px solid var(--danger); }
+.visit-audio.is-recording .visit-audio-status { color: var(--danger); font-weight: 600; }
+.visit-audio-band {
+  position: fixed; left: 50%; bottom: max(12px, env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 66;
+  width: min(34rem, calc(100% - 16px)); display: grid; gap: 4px; padding: 10px 14px;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--ink);
+  box-shadow: 0 12px 28px rgb(16 47 60 / 22%);
+}
+.visit-audio-band.is-recording { border: 2px solid var(--danger); }
+.visit-audio-band-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.visit-audio-band.is-recording .visit-audio-band-line { color: var(--danger); }
+.visit-audio-clock { font-weight: 600; font-variant-numeric: tabular-nums; }
+.visit-audio-notice { margin: 0; }
+.visit-audio-notice:empty { display: none; }
+.visit-audio-band .schedule-buttons :is(button) { min-height: 44px; }
 .visit-audio-consent { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 0 0 6px; color: var(--muted); }
 .visit-audio-warning { font-weight: 600; }
+
+.report-outputs, .report-group { min-width: 0; overflow-wrap: anywhere; }
+.report-group { margin: 1rem 0; padding: .75rem; border: 1px solid var(--line); }
+.report-group legend { max-width: 100%; font-weight: 600; }
+.report-select { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.report-select label { flex: 1 1 18rem; min-width: 0; }
+.report-select small { display: block; }
+.report-outputs :is(button, .hc-check, input[type="date"]) { min-height: 44px; }

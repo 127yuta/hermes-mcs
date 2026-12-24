@@ -3,7 +3,8 @@
 // Every kind uses it; a profession adds only what its records mean (documentKinds). Patient text stays textContent
 // and is never kept in browser storage.
 
-// A profession names the records a kind cites: documentKinds[kind] = {evidence: {code: {label}}}.
+// A profession names the records a kind cites (evidence: {code: {label}}) and the lines its own heading adds to the
+// paper (paper: {date, lines}, document_paper.js): documentKinds[kind] = {evidence, paper, open, note}.
 const documentKinds = {};
 // Refusals the editor explains itself. A stale state (version, not editable, not correcting) reads again instead.
 const DOCUMENT_PROBLEMS = {
@@ -97,8 +98,9 @@ function documentInputIssue(entry, input) {
 
 // ---------- The editor ----------
 // Opens document `documentId` of the patient shown now. Answers that arrive after the patient, the operator or the
-// editor itself changed are dropped. Returns the editor's node; it reads by itself.
-function documentEditor(documentId, {patientId, read = params => api("hc/document", params)} = {}) {
+// editor itself changed are dropped. Returns the editor's node; it reads by itself. `onChanged` is called when a save
+// or an operation has changed the document, so a list beside it can read again.
+function documentEditor(documentId, {patientId, read = params => api("hc/document", params), onChanged = null} = {}) {
   const box = el("section", null, "document-editor actor-restricted", {"aria-label": "文書"});
   const owner = {generation: 0}, reads = sectionRuntime(owner, "generation");
   let actor = hc.actor;
@@ -121,8 +123,21 @@ function documentEditor(documentId, {patientId, read = params => api("hc/documen
     }
     draw(record, focus);
   }
+  // After a save or an operation the whole editor is drawn again; the list is told the document changed.
+  const changed = options => {
+    onChanged?.();
+    return load(options);
+  };
   function draw(record, focus) {
-    const parts = documentEditorParts(record, {load, readFresh: () => read({id: documentId}), belongs, here});
+    // A provision being typed or sent lives in its own form: the redraw keeps that part as it is. The part reads the
+    // confirmed version again when it sends, so it never records against what the redraw replaced.
+    const typing = box.querySelector(".document-delivery");
+    const kept = typing && (hasEditors(typing) || typing.querySelector("form[aria-busy]")) ? typing : null;
+    const parts = documentEditorParts(record, {load: changed, readFresh: () => read({id: documentId}), belongs, here});
+    if (kept) {
+      const at = parts.nodes.findIndex(node => node.className === "document-delivery");
+      if (at >= 0) parts.nodes[at] = kept; else parts.nodes.push(kept);
+    }
     box.replaceChildren(...parts.nodes);
     if (focus === "heading") parts.heading.focus();
     else if (focus === "save") parts.save?.focus();
@@ -387,10 +402,17 @@ function documentOperations(live, {action, readFresh, belongs, load, markMissing
   const waitForSave = el("p", "", "hc-quiet");
   const controls = [];
   // From the press to the end of the answer the form is held; a save in progress keeps the operations waiting.
+  // What must wait for the release, such as moving the focus into the form, runs once the form is released.
+  let afterHold = null;
   const guarded = start => () => {
     if (live.saving || live.operating) return;
     hold(true);
-    return Promise.resolve(start()).finally(() => hold(false));
+    return Promise.resolve(start()).finally(() => {
+      hold(false);
+      const next = afterHold;
+      afterHold = null;
+      next?.();
+    });
   };
   const generate = button(record.generated ? "下書きを作り直す" : "記録から下書きを作る", !record.generated);
   generate.onclick = guarded(() => action.submit(() => dirty() ? {notice: unsaved} : {op: "document.generate", body: {id},
@@ -409,7 +431,11 @@ function documentOperations(live, {action, readFresh, belongs, load, markMissing
     if (!belongs(fresh) || fresh.version !== live.record.version || fresh.digest !== live.record.digest) {
       return {notice: "表示の後に文書が変わりました。読み直してから確定してください。", stale: true};
     }
-    if (fresh.missing?.length) {markMissing(fresh.missing); return {notice: DOCUMENT_PROBLEMS.document_incomplete};}
+    if (fresh.missing?.length) {
+      // The form is held until this answer ends; the summary takes the focus once it is released.
+      afterHold = () => markMissing(fresh.missing);
+      return {notice: DOCUMENT_PROBLEMS.document_incomplete};
+    }
     const recipient = fresh.header?.recipient;
     return {op: "document.confirm", body: {id, expected_version: fresh.version, expected_digest: fresh.digest},
       review: {title: "この内容で確定しますか", fields: [["患者", patient], ["文書", documentTitle(fresh)],

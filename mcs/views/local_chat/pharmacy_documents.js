@@ -1,15 +1,26 @@
 "use strict";
 // The visit report (pharmacy.visit_report): the records it cites and what its first version cannot make.
-// Its opener (open, visitReportMaker below) is offered only while the form switch uses this kind (documentOpener), so the
-// old 「報告を作る」 and the new entry never show together.
-// A cited visit record or prescription opens the patient's own screen for it.
+// Its opener (open, visitReportMaker below) is registered with the form switch (documentOpener), so the old
+// 「報告を作る」 and the new entry never show together.
+// A cited visit record or prescription opens that very row in the patient's register, as a search hit does.
 documentKinds["pharmacy.visit_report"] = {
   evidence: {"pharmacy.visit_day": {label: "訪問"},
-    "pharmacy.visit_record": {label: "訪問記録", open: (row, record) => setScreen("pharmacy.episode", {patient: record.patient_id})},
+    "pharmacy.visit_record": {label: "訪問記録", open: (row, record) =>
+      openRegisterSearchHit({source: "records", patient_id: record.patient_id, record_id: row}, "records")},
     "pharmacy.coverage": {label: "保険の別"}, "pharmacy.visit_purpose": {label: "訪問の目的と依頼"},
     "pharmacy.visit_report_selection": {label: "この訪問で選んだ処方と保険"},
-    "pharmacy.prescription": {label: "処方", open: (row, record) => pharmacyPatientOpen(record.patient_id, "prescriptions")()}},
+    "pharmacy.prescription": {label: "処方", open: (row, record) =>
+      openRegisterSearchHit({source: "prescriptions", patient_id: record.patient_id, prescription_id: row}, "prescriptions")}},
   note: "医師あては主治医だけに作れます。主治医以外の医師・歯科医師あての報告書は、最初の版では作れません。",
+  // The report's own heading (header.drafter, fixed at confirmation): the pharmacist who visited under the office, the
+  // care manager in charge on the visit day after the patient, and the office's fixed note after the body. An older
+  // version without these, or a blank one, adds nothing.
+  paper: {date: "報告日", lines: header => {
+    const drafter = header.drafter || {}, manager = drafter.care_manager;
+    const managerText = manager?.organization ? `${manager.organization}${manager.contact ? `（${manager.contact}）` : ""}` : "";
+    return {issuer: [["訪問した薬剤師", drafter.pharmacist]], patient: [["担当ケアマネジャー", managerText]],
+      closing: [drafter.footer_note]};
+  }},
 };
 
 // ---------- Making the visit reports of one confirmed visit record: choose the recipients once, one draft each ----------
@@ -35,6 +46,7 @@ const VISIT_REPORT_PROBLEMS = {...VISIT_REPORT_BLOCKERS,
   not_qualified: "「一番伝えたいこと」を書けるのは薬剤師だけです。欄を空にして作るか、薬剤師が操作してください。",
   unlinked_recipient: "宛先の事業所との関係が変わりました。最新の内容を読み直したので、宛先を選び直してください。",
   not_found: "この訪問記録を確かめられません。画面を読み直してください。",
+  report_form_disabled: "新しい様式の報告書は、いま作れない設定になっています。画面を読み直してください。",
 };
 const VISIT_REPORT_STATES = {created: "作成しました", regenerated: "作り直しました", kept: "既にあります", failed: "作れませんでした"};
 // materials names a document by its status only (no version number), so the stage is worded here.
