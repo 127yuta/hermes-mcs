@@ -26,7 +26,7 @@ VISIT_DAY = "2026-12-10"
 RECORD = {"adherence": "合成の服用", "storage": "合成の保管", "leftover": "合成薬A錠5mg 3錠", "concurrent": "",
           "condition_change": "合成の変化", "interactions": "合成の相互作用", "support": "合成の支援",
           "guidance": "合成の指導", "consultation": "合成の相談", "points": "合成の留意点",
-          "patient_specific": "合成の確認結果"}
+          "patient_specific": "合成の確認結果", "contact_physician": "合成の提案", "contact_team": "合成の連絡"}
 
 
 class World:
@@ -150,7 +150,10 @@ def test_the_record_fields_are_copied_as_recorded_and_blank_ones_stay_blank(worl
     visit, record, document = drafted(world)
     values = document["values"]
     for item in visit_report.RECORD_ITEMS:
-        if RECORD[item]:
+        if item in ("adverse_event", "leftover_adjustment"):
+            assert values[item] == "未記入"
+            assert document["evidence"][item] == [["pharmacy.visit_record", record["record_id"]]]
+        elif RECORD[item]:
             assert values[item] == RECORD[item]
             assert document["evidence"][item] == [["pharmacy.visit_record", record["record_id"]]]
         else:
@@ -158,6 +161,16 @@ def test_the_record_fields_are_copied_as_recorded_and_blank_ones_stay_blank(worl
     assert (values["visit_date"], document["evidence"]["visit_date"]) == (
         VISIT_DAY, [["pharmacy.visit_day", visit["visit_id"]]])
     assert document["problems"] == [] and document["missing"] == []
+
+
+@pytest.mark.parametrize("event,adjustment,shown_event,shown_adjustment", [
+    ("yes", "needed", "あり", "要る"), ("no", "not_needed", "なし", "要らない"),
+    ("unknown", "", "確かめられなかった", "未記入"), ("", "needed", "未記入", "要る")])
+def test_the_two_selections_are_independent_of_leftover_amount(world, event, adjustment, shown_event, shown_adjustment):
+    _visit, _record, document = drafted(world, adverse_event=event, leftover_adjustment=adjustment)
+    assert document["values"]["adverse_event"] == shown_event
+    assert document["values"]["leftover_adjustment"] == shown_adjustment
+    assert world.confirm(document)["status"] == "confirmed"
 
 
 def test_no_leftover_is_written_before_the_leftover_text(world):

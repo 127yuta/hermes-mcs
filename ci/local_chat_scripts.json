@@ -1521,7 +1521,8 @@
     "visitHistoryFilter",
     "visitHistoryMarks",
     "visitPurposePicker",
-    "visitPurposeText"
+    "visitPurposeText",
+    "visitRequestText"
    ],
    "needs": {
     "ui_kit.js": [
@@ -1536,9 +1537,11 @@
      "api"
     ],
     "record_forms.js": [
+     "RESEND_WINDOW_MS",
      "VISIT_ACTUAL_SPEC",
      "guardForm",
      "leaveEditors",
+     "newRequestKey",
      "preserveEditors",
      "recordForm",
      "recordWrite",
@@ -5025,6 +5028,9 @@
      "registerRecord",
      "showNotice",
      "visitWhen"
+    ],
+    "pharmacy_rp_table.js": [
+     "rxSelect"
     ],
     "pharmacy_editor.js": [
      "rxPatient",
