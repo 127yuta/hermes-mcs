@@ -1,6 +1,7 @@
 """Add visible room identities, validated records and reference material to the existing MCS search."""
 from __future__ import annotations
 
+from itertools import batched
 import sqlite3
 import time
 
@@ -74,26 +75,36 @@ class SnapshotSearch:
                                   patient_name=name, sender_name=row["sender_name"], project_id=row["project_id"],
                                   message_id=row["message_id"], attachment_id=row["attachment_id"])
 
+    def _visible_items(self, rows):
+        """Recheck saved previews in their original order, including the room of each cited post."""
+        for batch in batched(rows, 96):
+            self._check_time()
+            visible = self.visible_posts((row["project_id"], row["message_id"])
+                                         for row in batch if row.get("message_id") is not None)
+            for row in batch:
+                self._check_time()
+                if row.get("message_id") is None or (row["project_id"], row["message_id"]) in visible:
+                    yield row
+
+    @staticmethod
+    def _summary_rows(summaries):
+        for summary in summaries:
+            for section in summary["sections"]:
+                for item in section["entries"]:
+                    yield {**item, "title": section["short"], "text": item["summary"], "at": item["posted_at"]}
+            for item in (summary.get("morning_brief") or {}).get("rows", []):
+                yield {**item, "title": "朝の確認事項", "text": item.get("reason"), "at": summary["slot"]}
+
     def _summaries(self):
         cursor = None
+        name_for = periodic_summary_view.room_names(self.view)
         while True:
             self._check_time()
-            page = periodic_summary_view.summaries(self.view, self.rooms, cursor=cursor)
-            for summary in page["items"]:
-                for section in summary["sections"]:
-                    for item in section["entries"]:
-                        if not self.visible_post(item["project_id"], item["message_id"]):
-                            continue
-                        self.results.add("summaries", title=section["short"], text=item["summary"],
-                                         names=(item["name"],), at=item["posted_at"],
-                                         project_id=item["project_id"], message_id=item["message_id"],
-                                         patient_name=item["name"])
-                for item in (summary.get("morning_brief") or {}).get("rows", []):
-                    if item.get("message_id") and not self.visible_post(item["project_id"], item["message_id"]):
-                        continue
-                    self.results.add("summaries", title="朝の確認事項", text=item.get("reason"),
-                                     names=(item["name"],), at=summary["slot"], project_id=item["project_id"],
-                                     message_id=item.get("message_id"), patient_name=item["name"])
+            page = periodic_summary_view.summaries(self.view, self.rooms, cursor=cursor, name_for=name_for)
+            for row in self._visible_items(self._summary_rows(page["items"])):
+                self.results.add("summaries", title=row["title"], text=row["text"], names=(row["name"],),
+                                 at=row["at"], project_id=row["project_id"], message_id=row.get("message_id"),
+                                 patient_name=row["name"])
             cursor = page.get("next_cursor")
             if not cursor:
                 break
@@ -106,9 +117,7 @@ class SnapshotSearch:
             if not page["computed"]:
                 self.results.problem("followups", "unavailable")
                 return
-            for row in page["items"]:
-                if row.get("message_id") and not self.visible_post(row["project_id"], row["message_id"]):
-                    continue
+            for row in self._visible_items(page["items"]):
                 self.results.add("followups", title=row["title"], text=row["reason"], at=row["last_seen_at"],
                                  names=(row["patient_name"],), patient_name=row["patient_name"],
                                  project_id=row["project_id"], item_id=row["item_id"], message_id=row["message_id"])
@@ -281,6 +290,10 @@ class SnapshotSearch:
                 self.results.include(source)
                 try:
                     self._check_time()
+                    if source == "attachments" and self.results.group == "attachments":
+                        scope = scope_temp.project_filter(self.view.db, self.rooms, "p.project_id")
+                        count = local_chat_view.incomplete_room_count(self.view, patient_available_sql("p"), scope)
+                        coverage = {"rooms_incomplete": count, "range_complete": count == 0}
                     collect()
                 except sqlite3.Error as exc:
                     self.results.problem(source, "interrupted" if "interrupted" in str(exc).lower() else "unavailable")

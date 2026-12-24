@@ -118,7 +118,7 @@ class RankingTest(unittest.TestCase):
         self.assertIsNotNone(care_search.Query("架空 左 測定").match_detail("測定", "架空単位", "架空 左"))
 
 
-def _snapshot(directory):
+def _snapshot(directory, *, prepare=None):
     live = directory / "source.db"
     with closing(ledger.Ledger(str(live))) as store, store.db as db:
         for pid, mid, label in ((101, 111, "左"), (102, 112, "右"), (103, 113, "退室")):
@@ -184,6 +184,8 @@ def _snapshot(directory):
             store.artifact_add_tx("signal_v1", json.dumps({
                 "project_id": pid, "state": state, "type": "request_overdue", "evidence": {"message_ids": mids},
                 "detected_at": 1050, "note": note}), project_id=pid, meta={"key": key})
+        if prepare:
+            prepare(store)
     return ledger.publish_snapshot(str(live), str(directory / "snapshots"))
 
 
@@ -307,6 +309,56 @@ class SearchReadTest(unittest.TestCase):
                                  [(111, "左見本資料.pdf")])
                 files = [g for g in result["groups"] if g["source"] == "attachments"]
                 self.assertEqual(files, [{"source": "attachments", "count": 1, "more": False}])
+
+    def test_filename_coverage_uses_only_authorized_room_history_not_ocr_or_body_state(self):
+        def prepare(store):
+            store.db.execute("UPDATE patients SET history_floor=-1")
+            store.db.execute("UPDATE patients SET fetch_state='incomplete',history_floor=20 WHERE project_id IN (101,103)")
+            store.db.execute("UPDATE messages SET body_state='pending' WHERE message_id=112")
+
+        self.server.snapshot = _snapshot(Path(self.enterContext(TemporaryDirectory())), prepare=prepare)
+        for allowed, expected in ((None, 1), ({101}, 1), ({102}, 0), ({103}, 0), (set(), 0)):
+            self.server.allowed = allowed
+            with self.subTest(allowed=allowed):
+                whole = self.read("合成空欄", "group=all")
+                only = self.read("合成空欄", "group=attachments")
+                self.assertEqual(whole["coverage"]["rooms_incomplete"], expected)
+                self.assertEqual(only["coverage"], {"rooms_incomplete": expected, "range_complete": not expected})
+                self.assertEqual(only["items"], [])
+                self.assertFalse(only["missing"])
+
+    def test_summary_and_followup_reads_are_batched_and_keep_room_post_pairs(self):
+        def prepare(store):
+            entries = []
+            section = next(iter(periodic_summary_view.SECTIONS))
+            for i in range(200):
+                pid, mid = ((101, 111), (102, 112), (101, 210), (103, 113), (101, 112))[i % 5]
+                entries.append(dict(project_id=pid, message_id=mid, posted_at=123, section=section, summary="合成のまとめ"))
+                store.db.execute("INSERT INTO followup_items(item_id,source_key,kind,project_id,message_id,priority,"
+                                 "first_seen_at,last_seen_at,opened_at) VALUES(?,?,?,?,?,3,1,1,1)",
+                                 (f"{2000+i:032x}", f"urgent:{2000+i}", "urgent", pid, mid))
+            store.artifact_add_tx(periodic_summary_view.KIND, json.dumps({"slot": "2026-10-01", "entries": entries}))
+
+        self.server.snapshot = _snapshot(Path(self.enterContext(TemporaryDirectory())), prepare=prepare)
+        view = local_chat_search.View
+        reads = []
+
+        def counted(path):
+            opened = view(path)
+            opened.db.set_trace_callback(lambda sql: reads.append(sql.lower()) if "patients" in sql.lower() else None)
+            return opened
+
+        with patch.object(local_chat_search, "View", counted):
+            for allowed in (None, {101}):
+                self.server.allowed = allowed
+                expected = {(101, 111), (102, 112)} if allowed is None else {(101, 111)}
+                for source in ("summaries", "followups"):
+                    with self.subTest(source=source, allowed=allowed):
+                        reads.clear()
+                        found = self.read("架空", "group=" + source + "&limit=100")
+                        self.assertEqual({(item["project_id"], item["message_id"]) for item in found["items"]}, expected)
+                        self.assertEqual(found["groups"][0]["count"], len(expected) * (40 if source == "summaries" else 41))
+                        self.assertLessEqual(len(reads), 10)
 
     def test_current_handoffs_and_open_signals_recheck_all_references(self):
         for source, term, text in (("handoffs", "連携文", "最後に取得した連携文"),

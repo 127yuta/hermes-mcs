@@ -22,7 +22,8 @@ OLD, NEW, HOST = "a" * 40, "b" * 40, "c" * 32
 
 class RestartHandoff(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(TemporaryDirectory()))
+        # The host resolves its root. Use the same directory spelling for the recovery tool on macOS.
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve(strict=True)
         self.enterContext(patch.dict(os.environ, HOME=str(self.root), MCS_ROOT=str(self.root)))
         self.tool = _load()
         core = self.tool.mcs_recovery_core
@@ -261,10 +262,12 @@ class RestartHandoff(unittest.TestCase):
             raw = json.dumps({"generation": HOST, "request_id": "e" * 32, "requested_at": time.time() - 20})
             path.write_text(raw)
             path.chmod(0o600)
+            original = path.stat()
             self.assertEqual(recover(), 1)
             self.assertEqual(json.loads(self.report.read_bytes())["result"], "restart_request_failed")
             self.assertEqual(self.load(), pending)
             self.assertEqual(path.read_text(), raw)
+            self.assertTrue(os.path.samestat(original, path.stat()))
             self.assertEqual(list(self.data.glob("standalone-restart.request*")), [path])
             path.unlink()
 
@@ -293,6 +296,20 @@ class RestartHandoff(unittest.TestCase):
         self.assertEqual(update_recovery.recover_interrupted(), 0)
         self.assertFalse(list(self.data.glob("standalone-restart.request*")))
         self.assertEqual(self.load(), state)
+
+    def test_same_restart_preserves_completed_phase_across_retries_only(self):
+        pending = self.interrupt_apply()
+        restart = self.tool.StandaloneRestart
+        report = self.tool.mcs_recovery_core._report
+        previous = {"result": "restart_request_failed", "completed": "resumed", "restart_key": restart.key(pending)}
+        for success in (False, True):
+            restart.report(pending, success, report, previous)
+            previous = json.loads(self.report.read_bytes())
+            self.assertEqual(previous["completed"], "resumed")
+            self.assertEqual(previous["result"], "restart_handoff_completed" if success else "restart_request_failed")
+        unrelated = dict(previous, result="restart_request_failed", restart_key="0" * 32)
+        restart.report(pending, False, report, unrelated)
+        self.assertNotIn("completed", json.loads(self.report.read_bytes()))
 
     def test_unrelated_report_is_not_replaced_on_success(self):
         self.interrupt_apply()

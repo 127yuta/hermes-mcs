@@ -182,10 +182,14 @@ function visitReportRecipient(entry, index) {
 // What prepare answered, one line per recipient. 「書面を開く」 draws that document's editor inside its line, so the
 // other lines stay readable, and closing it returns focus to the button. 「作成を終える」 hands the first document to
 // done, which closes this form and reads the patient's list again.
-function visitReportResults(patientId, results, recipients, done, visit, retry) {
+function visitReportResults(patientId, results, recipients, done, visit, retry, onChanged) {
   const heading = el("h4", "作成の結果", "", {tabIndex: -1});
   const list = el("ul", null, "visit-report-results");
-  const set = visitReportSet({patientId, visitId: visit.visit_id, visitDate: visit.visit_date});
+  const set = visitReportSet({patientId, visitId: visit.visit_id, visitDate: visit.visit_date, changed: onChanged});
+  const moved = update => {
+    if (set.isConnected) set.follow(update);
+    onChanged?.(update);
+  };
   for (const result of results) {
     const recipient = recipients.find(entry => entry.relation === result.relation);
     const name = `${VISIT_REPORT_RELATIONS[result.relation]}　${recipient?.organization || `事業所ID ${result.organization_id}`}`;
@@ -207,7 +211,7 @@ function visitReportResults(patientId, results, recipients, done, visit, retry) 
     holder.dataset.editingDocument = String(result.document_id);
     opener.onclick = () => {
       if (!holder.firstChild) {
-        holder.append(documentEditor(result.document_id, {patientId, onChanged: set.follow}));
+        holder.append(documentEditor(result.document_id, {patientId, onChanged: moved}));
         opener.textContent = "書面を閉じる"; opener.setAttribute("aria-expanded", "true");
         return;
       }
@@ -236,7 +240,7 @@ function visitReportResults(patientId, results, recipients, done, visit, retry) 
 }
 
 // Keep the message and the exact recipients across a re-read, never an earlier check of the old reports.
-function visitReportForm(patientId, materials, {reread, done, kept}) {
+function visitReportForm(patientId, materials, {reread, done, kept, onChanged}) {
   const form = el("form", null, "hc-form visit-report-form", {noValidate: true});
   const problems = formProblems(form);
   const status = el("div", null, "visit-report-status", {role: "status"});
@@ -380,7 +384,7 @@ function visitReportForm(patientId, materials, {reread, done, kept}) {
     form.refreshActor();
     set.disabled = true;
     make.hidden = true;
-    const shown = visitReportResults(patientId, answer.record.results, materials.recipients || [], done, visit, retry);
+    const shown = visitReportResults(patientId, answer.record.results, materials.recipients || [], done, visit, retry, onChanged);
     result.replaceChildren(shown.node);
     shown.heading.focus();
   };
@@ -393,7 +397,7 @@ function visitReportForm(patientId, materials, {reread, done, kept}) {
 
 // The opener of the patient's 「書類」 and of a visit record's 「この訪問の文書」: pick the confirmed record (only that
 // visit's when visitId is given), read its materials, then draw the form. done(documentId) opens a made document.
-function visitReportMaker({patientId, visitId = null, done}) {
+function visitReportMaker({patientId, visitId = null, done, onChanged}) {
   const box = el("div", null, "visit-report-maker");
   const owner = {generation: 0}, reads = sectionRuntime(owner, "generation");
   const valid = () => box.isConnected && hc.patient === patientId;
@@ -421,7 +425,7 @@ function visitReportMaker({patientId, visitId = null, done}) {
       return;
     }
     trackEditor(area, false);
-    const form = visitReportForm(patientId, materials, {reread: readMaterials, done, kept});
+    const form = visitReportForm(patientId, materials, {reread: readMaterials, done, kept, onChanged});
     area.replaceChildren(...(notice ? [el("p", notice, "hc-caution", {role: "alert"})] : []), form);
     if (notice || wantFocus) form.focusEntry();
     wantFocus = false;
@@ -547,14 +551,8 @@ const visitReportSetIssues = (record, check) => check.issues.length || check.not
     (check.issues.length ? `照合の指摘 ${check.issues.length}件` : "照合の注意")),
   ...documentReview.details(record, check))] : [];
 
-// Both the creation results and the visit's document list can have the same paper open.
-const visitReportEditors = id => [...document.body.querySelectorAll(`[data-editing-document="${id}"]`)]
-  .map(holder => holder.querySelector(".document-editor")).filter(Boolean);
-function refreshVisitReportConfirmation(record) {
-  for (const editor of visitReportEditors(record.document_id)) editor.refreshConfirmed();
-}
 function refreshVisitReportHistory(id) {
-  for (const editor of visitReportEditors(id)) editor.querySelector(".document-provisions")?.refresh();
+  for (const editor of documentEditors(id)) editor.querySelector(".document-provisions")?.refresh();
 }
 
 function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
@@ -631,7 +629,7 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
       const {documentId, op} = uncertain;
       if (op === "document.confirm") {
         const row = rows.find(item => item.document_id === documentId);
-        if (row?.status === "confirmed") refreshVisitReportConfirmation(row);
+        if (row?.status === "confirmed") refreshDocumentConfirmation(row);
       } else refreshVisitReportHistory(documentId);
       uncertain = null;
       changed();
@@ -697,13 +695,12 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
     const current = patientWriteGuard(patientId);
     if (!current()) {message.textContent = WRITE_GUARD_MOVED; return;}
     // The editor keeps its dirty guard until the save succeeds, including while it waits for the answer.
-    const unsaved = id => visitReportEditors(id).some(editor => hasEditors(editor.querySelector(".document-form")));
     const editing = () => {
-      const held = targets.find(({row}) => unsaved(row.document_id));
-      if (!held) return false;
-      message.textContent = `${visitReportSetName(held.row)}の書面に未保存の入力があります。保存してからもう一度押してください。`;
-      message.focus();
-      return true;
+      for (const {row} of targets) {
+        const reason = documentConfirmationBlock(row.document_id, `${visitReportSetName(row)}の書面`);
+        if (reason) {message.textContent = reason; message.focus(); return true;}
+      }
+      return false;
     };
     if (editing()) return;
     lock(true);
@@ -744,12 +741,16 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
       if (!here()) {if (box.isConnected) message.textContent = WRITE_GUARD_MOVED; return;}
       if (!choice) {trigger.focus(); return;}
       if (editing()) return;
+      const release = holdDocumentConfirmations(fresh);
       const outcome = await visitReportRun(fresh, record => ["document.confirm",
         {id: record.document_id, expected_version: record.version, expected_digest: record.digest},
         data => data?.record?.document_id === record.document_id && data.record.status === "confirmed"],
       {message, here, unknown, progress: "確定しています", done: "確定しました",
-        skip: record => unsaved(record.document_id) && "未保存の入力があるため、確定していません",
-        recorded: refreshVisitReportConfirmation});
+        skip: record => documentHasEdits(record.document_id) && "未保存の入力があるため、確定していません",
+        detached: target => {
+          if (current() && hc.view === view) changed({documentId: target.document_id, uncertain: true});
+        },
+        recorded: refreshDocumentConfirmation}).finally(release);
       if (!outcome) return;
       changed();
       await refresh();
@@ -772,7 +773,7 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
 // a lost answer stops the run, since whether it was written is not known, and asks for a re-read before going on.
 const visitReportRunName = target => target.name || (target.header?.recipient ? documentRecipientText(target.header.recipient) : "") ||
   `文書 ${target.document_id}`;
-async function visitReportRun(targets, request, {message, here, progress, done, unknown, recorded, skip}) {
+async function visitReportRun(targets, request, {message, here, progress, done, unknown, recorded, skip, detached}) {
   const lines = el("ul", null, "visit-report-run");
   message.replaceChildren(el("p", `${progress}…`), lines);
   for (const [index, target] of targets.entries()) {
@@ -793,7 +794,11 @@ async function visitReportRun(targets, request, {message, here, progress, done, 
     try {await hcPost(op, body, {quiet: true, verify});}
     catch (failure) {error = failure || {code: "outcome_unknown"};}
     try {
-      if (!await editorCanContinue(message) || !here()) return null;
+      if (!await editorCanContinue(message)) {
+        if (!error || error.code === "outcome_unknown") detached?.(target);
+        return null;
+      }
+      if (!here()) return null;
       if (!error) {
         recorded?.(target);
         lines.append(el("li", `${name}：${done}`));

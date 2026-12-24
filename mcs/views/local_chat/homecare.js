@@ -266,7 +266,7 @@ function recordActions(label, reload, refreshScope = null) {
     message.focus();
   };
   let busy = false;
-  const submit = async (decision, {guard = null} = {}) => {
+  const submit = async (decision, {guard = null, pending = null, onDetached = null} = {}) => {
     if (busy || controls.disabled || !box.isConnected) return;
     const allowed = () => !guard || guard();
     if (!allowed()) {message.textContent = WRITE_GUARD_MOVED; return;}
@@ -298,16 +298,28 @@ function recordActions(label, reload, refreshScope = null) {
       if (!choice && box.isConnected && actor === hc.actor) request.cancelFocus?.focus();
       if (!choice || !box.isConnected || actor !== hc.actor) return;
       if (!allowed()) {message.textContent = WRITE_GUARD_MOVED; return;}
+      const blocked = request.blocked?.();
+      if (blocked) {message.textContent = blocked; message.focus(); return;}
       controls.disabled = true;
       message.textContent = request.progress || "保存しています…";
       box.closest("form")?.setAttribute("aria-busy", "true");
+      // An operation beside the editing form needs its own leave guard, even for an unchanged draft.
+      if (pending) {
+        message.setAttribute("aria-busy", "true");
+        trackEditor(message, true, pending);
+      }
       let data;
+      const release = request.hold?.();
       try {
         data = await hcPost(op, typeof body === "function" ? body(choice) : body, {quiet: true, verify: request.verify});
       } catch (error) {
         // A lost response does not mean an assignment was left unchanged.
         if (refreshScope && error.code === "outcome_unknown" && !closingSession) {
           await refreshAfterWrite(refreshScope, false);
+        }
+        if (pending && error.code === "outcome_unknown" && !await editorCanContinue(message)) {
+          if (actor === hc.actor && allowed()) onDetached?.();
+          return;
         }
         if (!box.isConnected || actor !== hc.actor) return;
         if (request.onReviewChanged && ["version_conflict", "check_required"].includes(error.code)) {
@@ -328,10 +340,12 @@ function recordActions(label, reload, refreshScope = null) {
         if (stale || error.code === "outcome_unknown") readBack();
         else controls.disabled = false;
         return;
-      }
+      } finally {release?.();}
       // A draft held outside the screen is settled by the save itself, wherever the operator is now.
       request.clearPageDraft?.();
-      if (!box.isConnected || actor !== hc.actor || !allowed()) {
+      const attached = (!pending || await editorCanContinue(message)) && box.isConnected;
+      if (!attached || actor !== hc.actor || !allowed()) {
+        if (!attached && actor === hc.actor && allowed()) onDetached?.(data);
         // The assignment can commit after navigation. Invalidate the reading scope even then.
         if (refreshScope) await refreshAfterWrite(refreshScope);
         if (box.isConnected && actor === hc.actor) {
@@ -357,6 +371,10 @@ function recordActions(label, reload, refreshScope = null) {
       message.textContent = saved || "保存しました。";
       await refreshAfterWrite(readCurrent);
     } finally {
+      if (pending) {
+        trackEditor(message, false);
+        message.removeAttribute("aria-busy");
+      }
       box.closest("form")?.removeAttribute("aria-busy");
       controls.inert = false;
       busy = false;

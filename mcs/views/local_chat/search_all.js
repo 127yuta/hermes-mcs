@@ -852,7 +852,14 @@ function careSearchSection(current, close = null) {
     if (picked === "all") return data;
     const group = data.groups.find(g => g.source === picked);
     if (!group || group.more || group.problem || data.missing?.length) return null;
-    const coverage = picked === "chat" || picked === "attachment_ocr" ? data.coverage : null;
+    let coverage = null;
+    if (picked === "chat" || picked === "attachment_ocr") coverage = data.coverage;
+    if (picked === "attachments") {
+      // File names depend on fetched history, not on body visibility or OCR settings.
+      const rooms = data.coverage?.rooms_incomplete;
+      if (data.coverage?.scan_interrupted || !Number.isSafeInteger(rooms) || rooms < 0) return null;
+      coverage = {rooms_incomplete: rooms, range_complete: rooms === 0};
+    }
     return {items: data.items.filter(item => item.source === picked), groups: [group], coverage, snapshot: data.snapshot};
   }
   // A longer list can reveal a withdrawal or edit since the first search. A related

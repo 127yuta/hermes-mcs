@@ -65,7 +65,8 @@ function focusChangedEditor(controls) {
 async function leaveEditors(root, proceed, {closing = false, reloading = false, current = () => true, also = null} = {}) {
   const controls = editingControls(root);
   if (also) controls.push(...editingControls(also));
-  const drafts = reloading ? [...pageDrafts] : [];
+  // Refreshing one record keeps drafts owned by other screens.
+  const drafts = reloading && root === document.body ? [...pageDrafts] : [];
   if (!controls.length && !drafts.length) return current() && proceed();
   const active = controls.some(control => control.getAttribute("aria-busy") === "true") || drafts.some(([draft]) => draft.pending);
   const labels = [...new Set([...controls.map(control => changedEditors.get(control)), ...drafts.map(([, label]) => label)])];
@@ -73,7 +74,9 @@ async function leaveEditors(root, proceed, {closing = false, reloading = false, 
   const review = reviewAction({
     title: active ? "保存結果を確認しています" : "未保存の入力があります",
     fields: [["入力中", labels.join("、")], ["未保存", `${controls.length + drafts.length}か所`]],
-    description: active ? "送信済みの内容は取り消せません。結果を確認するには「戻る」を押してください。" : "このまま閉じると入力中の内容は失われます。「戻る」で編集を続けられます。",
+    description: active ? "送信済みの内容は取り消せません。結果を確認するには「戻る」を押してください。" :
+      reloading ? "更新すると、ここでの入力は失われます。「戻る」で編集を続けられます。" :
+        "このまま閉じると入力中の内容は失われます。「戻る」で編集を続けられます。",
     accept: active ? "結果を待たずに閉じる" : reloading ? "入力を破棄して更新" : closing ? "入力を破棄して閉じる" : "入力を破棄して移動",
   });
   for (const control of controls) editorLeaveDecisions.set(control, review);

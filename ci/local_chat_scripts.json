@@ -3841,11 +3841,13 @@
     ],
     "record_forms.js": [
      "directoryKey",
+     "editorCanContinue",
      "hasEditors",
      "leaveEditors",
      "preserveEditors",
      "restrictToActor",
-     "staffOptionLabel"
+     "staffOptionLabel",
+     "trackEditor"
     ],
     "patient_profile.js": [
      "loadProfileFields",
@@ -4259,12 +4261,16 @@
    "provides": [
     "DOCUMENT_PROBLEMS",
     "EDITABLE_DOCUMENT",
+    "confirmingDocuments",
     "documentChoiceText",
     "documentCompare",
+    "documentConfirmationBlock",
     "documentControl",
     "documentControlText",
     "documentEditor",
     "documentEditorParts",
+    "documentEditors",
+    "documentHasEdits",
     "documentInputIssue",
     "documentInputValue",
     "documentKinds",
@@ -4276,7 +4282,9 @@
     "documentRecipientChange",
     "documentSaving",
     "documentSourceLink",
-    "documentSourceRow"
+    "documentSourceRow",
+    "holdDocumentConfirmations",
+    "refreshDocumentConfirmation"
    ],
    "needs": {
     "ui_kit.js": [
@@ -4458,9 +4466,11 @@
     ],
     "homecare.js": [
      "adder",
+     "careScopeGuard",
      "hc",
      "registerCard",
-     "registerRecord"
+     "registerRecord",
+     "scopeAllowsPatient"
     ],
     "patient_register.js": [
      "focusRegisterSection"
@@ -4473,7 +4483,8 @@
     "document_editor.js": [
      "EDITABLE_DOCUMENT",
      "documentEditor",
-     "documentKinds"
+     "documentKinds",
+     "refreshDocumentConfirmation"
     ],
     "document_delivery.js": [
      "documentBundlePrint"
@@ -6162,10 +6173,8 @@
     "pharmacyDocument",
     "planDocumentAction",
     "planRef",
-    "refreshVisitReportConfirmation",
     "refreshVisitReportHistory",
     "visitReportContext",
-    "visitReportEditors",
     "visitReportExcludedInput",
     "visitReportForm",
     "visitReportMaker",
@@ -6247,11 +6256,16 @@
     ],
     "document_editor.js": [
      "DOCUMENT_PROBLEMS",
+     "documentConfirmationBlock",
      "documentControlText",
      "documentEditor",
+     "documentEditors",
+     "documentHasEdits",
      "documentKinds",
      "documentNotices",
-     "documentProblem"
+     "documentProblem",
+     "holdDocumentConfirmations",
+     "refreshDocumentConfirmation"
     ],
     "document_review.js": [
      "documentReview"

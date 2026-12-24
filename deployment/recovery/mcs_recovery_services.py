@@ -246,7 +246,7 @@ def _restart_lineworks():
     return True
 
 
-def _restart_services(result, gateway, lineworks=True):
+def _restart_services(result, gateway, lineworks=True, *, restart_key=None):
     """= mcs_update.restart_services after the durable bookkeeping of a
     completed recovery. A lost gateway/host restart request is reported,
     never returned as success (the journal is already consumed)."""
@@ -256,8 +256,10 @@ def _restart_services(result, gateway, lineworks=True):
         ok = _restart_lineworks() and ok
     if ok:
         return 0
+    # Publish the completed phase and the retry identity together, even if notification fails.
+    extra = {"restart_key": restart_key} if restart_key else {}
     mcs_recovery_core._report("restart_request_failed", "restart request not saved or started",
-            completed=result)
+                              completed=result, **extra)
     _notify("[MCS] 更新の復旧後に再起動要求を保存・起動できません。"
             "更新記録と稼働プロセスを確認し、常駐プロセスを再起動してください。")
     return 1
