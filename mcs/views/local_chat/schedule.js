@@ -338,6 +338,10 @@ function visitReviewList(rows, label) {
 }
 
 const visitIdentity = visit => ledgerIdentity(visit.patient_name, visit.patient_id);
+function visitActionLabel(action, visit) {
+  const when = visit.visit_date ? visitWhen(visit) : visit.start_time;
+  return [action, visitIdentity(visit), when, visit.duplicate_patient && `訪問番号 ${visit.visit_id}`].filter(Boolean).join("　");
+}
 function visitWork() {
   return hc.meta?.modules?.map(module => hc.modules[module.name]?.visitWork).find(Boolean);
 }
@@ -391,6 +395,11 @@ function focusDayChartPlace(board, target) {
 function dayVisitButton(visit, cls, planned) {
   const button = el("button", null, planned ? cls + " day-planned-target" : cls, {type: "button"});
   if (planned) button.dataset.visitId = String(visit.visit_id);
+  // Tab can center a tall visit or round member's notes behind the pinned day heading.
+  button.onfocus = () => {
+    if (button.matches(":focus-visible") && postStart(scroller(), button) < 0)
+      button.scrollIntoView({block: "start", inline: "nearest"});
+  };
   return dayChartLink(button, visit);
 }
 function focusDayVisit(target) {
@@ -408,14 +417,6 @@ function focusScheduleEntry(list, row, label) {
 }
 function visitCard(visit) {
   const box = dayVisitButton(visit, `visit-card visit-${visit.status}`, visit.status === "planned");
-  // When a whole visit is taller than the reading area, Tab may center its
-  // notes and hide the patient and time behind the pinned date.
-  box.onfocus = () => {
-    if (!box.matches(":focus-visible")) return;
-    const header = $("page-head");
-    if (getComputedStyle(header).position === "sticky" && box.getBoundingClientRect().top < header.getBoundingClientRect().bottom)
-      box.scrollIntoView({block: "start", inline: "nearest"});
-  };
   const body = el("span", null, "visit-body"), top = el("span", null, "visit-top");
   top.append(el("b", visit.patient_name || "氏名未取得", "visit-name"), el("span", `患者ID ${visit.patient_id}`, "visit-id"), visitChip(visit));
   appendConfirmedTime(top, visit);
@@ -709,11 +710,10 @@ function roundCard(round, date = round.round_date) {
     item.append(link);
     const marks = visitWork()?.marks(visit);
     if (marks) person.append(marks);
-    const tasks = visitWork()?.control({...visit, visit_date: visit.visit_date || round.round_date},
-      () => changeScheduleDay(round.round_date));
+    const appointment = {...visit, visit_date: visit.visit_date || round.round_date};
+    const tasks = visitWork()?.control(appointment, () => changeScheduleDay(round.round_date));
     if (tasks) item.append(tasks);
-    if (notifEnabled()) item.append(visitQuickTaskButton({...visit, visit_date: visit.visit_date || round.round_date}));
-    if (typeof chatOpenButton === "function" && chatFlowAvailable()) item.append(chatOpenButton(visit.patient_id, visit.patient_name));
+    appendVisitShortcuts(item, appointment);
     rows.append(item);
   }
   box.append(el("span", round.start_time || "時刻未定", round.start_time ? "visit-time" : "visit-time visit-time-none"), head, rows);
@@ -1101,26 +1101,27 @@ async function changeVisit(visit, button, status, reload) {
     }
   }
 }
+function appendVisitShortcuts(parent, visit) {
+  const tools = el("div", null, "visit-shortcuts");
+  // Quick task creation keeps the visit's patient, day and time as context; it never navigates away.
+  if (notifEnabled()) tools.append(visitQuickTaskButton(visit));
+  if (typeof chatOpenButton === "function" && chatFlowAvailable()) tools.append(chatOpenButton(visit.patient_id, visit.patient_name));
+  if (tools.children.length) parent.append(tools);
+}
 function visitMoveWrap(visit, reload, {allowMove = true} = {}) {
   const wrap = el("div", null, "visit-wrap", visitCard(visit));
   const tasks = visitWork()?.control(visit, reload);
   if (tasks) wrap.append(tasks);
-  const tools = el("div", null, "schedule-buttons");
-  // Quick task creation keeps the visit's patient, day and time as context; it never navigates away.
-  if (notifEnabled()) tools.append(visitQuickTaskButton(visit));
-  if (typeof chatOpenButton === "function" && chatFlowAvailable()) tools.append(chatOpenButton(visit.patient_id, visit.patient_name));
   const movable = allowMove && visit.status === "planned" && !hc.readOnly;
-  if (!movable) {
-    if (tools.children.length) wrap.append(tools);
-    return wrap;
+  if (movable) {
+    const button = el("button", "変更", "button visit-move-toggle", {type: "button"});
+    button.setAttribute("aria-label", `変更　${visitIdentity(visit)}　${visit.start_time || "時刻未定"}の訪問日時・担当`);
+    button.setAttribute("aria-haspopup", "dialog");
+    const status = el("div", null, "visit-result", {role: "status"});
+    button.onclick = () => changeVisit(visit, button, status, reload);
+    wrap.append(button, status);
   }
-  const button = el("button", "変更", "button visit-move-toggle", {type: "button"});
-  button.setAttribute("aria-label", `変更　${visitIdentity(visit)}　${visit.start_time || "時刻未定"}の訪問日時・担当`);
-  button.setAttribute("aria-haspopup", "dialog");
-  const status = el("div", null, "visit-result", {role: "status"});
-  button.onclick = () => changeVisit(visit, button, status, reload);
-  wrap.append(button, status);
-  if (tools.children.length) wrap.append(tools);
+  appendVisitShortcuts(wrap, visit);
   return wrap;
 }
 // A meeting without any attendees belongs to 未定 in the staff picker, list and time grid.

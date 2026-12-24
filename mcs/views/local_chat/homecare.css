@@ -2302,11 +2302,12 @@ button.visit-card:hover { background: var(--bg-soft); border-color: var(--line-s
 .event-card { border-left-color: var(--line-strong); }
 :is(.round-card, .event-card) .visit-note { color: var(--ink-2); white-space: pre-line; }
 .round-visits, .record-operations { grid-column: 1 / -1; min-width: 0; }
-.round-visits { padding: 0; margin: 0; list-style: none; }
-.round-visits li { border-top: 1px solid var(--line); display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap; }
-.round-visits li .round-patient { flex: 1 1 14rem; width: auto; min-width: 0; }
-.round-visits li .visit-task-open { flex: none; margin-inline-start: auto; }
-.visit-wrap > .schedule-buttons { padding: 2px 8px 8px; }
+.round-visits { padding: 0; margin: 0; list-style: none; container: round-visits / inline-size; }
+.round-visits > li { border-top: 1px solid var(--line); display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap; }
+.round-visits > li:focus-within { background: var(--bg-soft); }
+.round-visits .round-patient { flex: 1 1 14rem; width: auto; min-width: 0; }
+.round-visits .visit-shortcuts { margin-inline-start: auto; min-width: 0; column-gap: 8px; }
+.visit-wrap > .visit-shortcuts { padding: 2px 8px 8px; }
 .round-patient {
   display: flex;
   gap: 5px 10px;
@@ -2321,7 +2322,24 @@ button.visit-card:hover { background: var(--bg-soft); border-color: var(--line-s
 }
 .round-patient:hover { background: var(--bg-hover); }
 .round-person { flex: 1 1 10rem; min-width: 0; overflow-wrap: anywhere; }
+.round-person b { display: block; text-wrap: balance; }
 .round-person small { color: var(--ink-2); }
+/* Keep the patient's actions together. A collection history has its own list inside the row. */
+@container round-visits (width < 39rem) {
+  .round-visits > li { padding-bottom: 6px; }
+  .round-visits .round-patient { flex-basis: 100%; }
+  .round-visits .visit-task-control:not([open]) { padding-inline: 3px; }
+}
+@container round-visits (width < 22rem) {
+  .round-visits > li, .round-visits .visit-shortcuts { column-gap: 5px; }
+  .round-visits .visit-shortcuts button { padding-inline: 4px; }
+}
+@container round-visits (width < 20rem) {
+  .round-visits .visit-shortcuts .icon { display: none; }
+}
+@container round-visits (width < 13rem) {
+  .round-visits .visit-shortcuts, .round-visits .visit-shortcuts > *, .round-visits .chat-open-chat { width: 100%; }
+}
 .round-alert { padding: 10px; border-left: 3px solid var(--warn-line); color: var(--warn-ink); background: var(--warn-bg); margin: 0; }
 .round-confirm { margin: 0; padding-inline-start: 1.5rem; }
 .round-confirm li { padding-block: 8px; border-top: 1px solid var(--line); }
@@ -2340,8 +2358,8 @@ button.visit-card:hover { background: var(--bg-soft); border-color: var(--line-s
 .record-result { margin-block-start: 8px; padding: 10px; color: var(--warn-ink); background: var(--warn-bg); border-radius: var(--radius-sm); overflow-wrap: anywhere; }
 .record-result .text-button { min-height: 44px; margin-left: .3em; text-decoration: underline; }
 .record-result:empty { display: none; }
-.schedule-buttons { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; }
-.schedule-buttons button, .record-actions summary { min-height: 44px; font-size: var(--fs-sm); }
+.schedule-buttons, .visit-shortcuts { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; }
+.schedule-buttons button, .visit-shortcuts button, .record-actions summary { min-height: 44px; font-size: var(--fs-sm); }
 .schedule-buttons .text-button:last-child { color: var(--danger); }
 .event-card .schedule-buttons { justify-content: end; }
 .round-card .schedule-buttons { justify-content: space-between; margin-bottom: 4px; }

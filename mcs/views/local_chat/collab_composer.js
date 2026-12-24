@@ -879,11 +879,11 @@ function openVisitTaskDialog(visit, {onCreated = null} = {}) {
 }
 
 function visitQuickTaskButton(visit, {onCreated = null} = {}) {
-  const who = ledgerIdentity(visit.patient_name, visit.patient_id);
+  const label = visitActionLabel("タスク作成", visit);
   return el("button", null, "button visit-task-open", {
     type: "button",
-    title: `${who}の訪問からタスクを作成`,
-    "aria-label": `${who}の訪問からタスクを作成`,
+    title: label,
+    "aria-label": label,
     onclick: () => openVisitTaskDialog(visit, {onCreated}),
   }, icon("task"), el("span", "タスク作成"));
 }

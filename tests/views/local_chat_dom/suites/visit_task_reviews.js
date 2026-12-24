@@ -10,6 +10,10 @@ async function checkVisitTaskSummaryAndCancellation() {
   const run = code => vm.runInContext(code, sandbox);
   const held = {state: "changing", revision: 1, reason: "changing", no_claim: true, collection_hold: true};
   const row = {visit_id: 21, patient_id: 3, patient_name: "合成 患者", status: "planned"};
+  const onDay = {...row, visit_date: "2026-12-21", start_time: "09:30", visit_tasks: visitTasksOf({})};
+  const control = run("visitTaskControl")(onDay, () => {});
+  assert.match(control.querySelector("summary").getAttribute("aria-label"), /^用件・集金.*合成 患者（患者ID 3）.*12\/21.*09:30/);
+  assert.equal(run("visitTaskControl")(row, () => {}), null, "missing task data does not create a collection control");
   const summary = run("dayWorkSummary");
   assert.equal(summary([{...row, visit_tasks: visitTasksOf({billing: held})}]), null, "a hold alone is not a task to do");
   const box = summary([{...row, visit_tasks: visitTasksOf({billing: held})},

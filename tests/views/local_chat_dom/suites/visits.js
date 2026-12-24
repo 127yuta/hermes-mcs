@@ -1670,6 +1670,9 @@ async function checkDayScheduleAndOutput() {
     const members = board([one, confirmed], [confirmed, one]).querySelectorAll(".round-patient");
     assert.match(content(members[0]), /時刻連絡済み/);
     assert.doesNotMatch(content(members[1]), /時刻連絡済み/);
+    const taskFor = link => link.closest("li").querySelector(".visit-shortcuts").querySelector(".visit-task-open");
+    assert.match(taskFor(members[0]).getAttribute("aria-label"), /患者ID 2.*23:30/);
+    assert.match(taskFor(members[1]).getAttribute("aria-label"), /患者ID 1.*23:30/);
     const closed = {...done, time_confirmed: true};
     assert.doesNotMatch(content(board([closed], [closed]).querySelector(".round-patient")), /時刻連絡済み/);
     assert.equal(board([done, cancelled], [cancelled, done]).querySelector(".day-planned-jump"), null);

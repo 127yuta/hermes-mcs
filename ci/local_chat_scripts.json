@@ -2885,6 +2885,7 @@
     "ROUND_ISSUES",
     "ROUND_MISMATCH",
     "absentLabel",
+    "appendVisitShortcuts",
     "assignedName",
     "bindVisitTime",
     "changeScheduleDay",
@@ -2940,6 +2941,7 @@
     "timeGrid",
     "timeGridPicker",
     "validVisitWeek",
+    "visitActionLabel",
     "visitCard",
     "visitChecks",
     "visitIdentity",
@@ -2954,7 +2956,6 @@
    ],
    "needs": {
     "ui_kit.js": [
-     "$",
      "boardTools",
      "chip",
      "el",
@@ -3064,6 +3065,7 @@
      "siteToday",
      "visitChip",
      "visitWarning",
+     "visitWhen",
      "warningText",
      "writeScreenHash"
     ],
@@ -4359,6 +4361,7 @@
     ],
     "schedule.js": [
      "scheduledStaffName",
+     "visitActionLabel",
      "visitIdentity"
     ],
     "resident_session.js": [
@@ -5643,6 +5646,9 @@
     ],
     "settings.js": [
      "TASK_DUE_SETTING"
+    ],
+    "schedule.js": [
+     "visitActionLabel"
     ],
     "homecare.js": [
      "HC_ERRORS",

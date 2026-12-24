@@ -137,7 +137,10 @@ async function checkVisitTaskNotices(run) {
       throw Object.assign(new Error("合成の競合"), {code: "version_conflict"});
     };
     for (const [id, status, label] of [[41, "cancelled", "中止"], [42, "planned", "予定"]]) {
-      sandbox.openVisitTaskDialog({...visit, visit_id: id, status});
+      const create = sandbox.visitQuickTaskButton({...visit, visit_id: id, status, duplicate_patient: true});
+      assert.match(create.getAttribute("aria-label"), /^タスク作成.*合成 同名（患者ID 13）.*10:00.*訪問番号 /);
+      assert.ok(create.getAttribute("aria-label").endsWith("訪問番号 " + id));
+      create.onclick();
       dialog = document.body.querySelector(".compose-dialog");
       const header = content(dialog.querySelector(".review-header"));
       assert.ok(header.includes("訪問番号 " + id) && header.includes(label) && header.includes("10:00"));
