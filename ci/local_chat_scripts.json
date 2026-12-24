@@ -2543,6 +2543,9 @@
      "recordActions",
      "setScreen",
      "siteToday"
+    ],
+    "pharmacy_read_review.js": [
+     "rxReadMappings"
     ]
    },
    "needs_at_load": {}
@@ -4375,6 +4378,60 @@
    "needs_at_load": {}
   },
   {
+   "name": "pharmacy_scan.js",
+   "provides": [
+    "openScan",
+    "rxScanEntry"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "csrfPost",
+     "el"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "leaveEditors"
+    ],
+    "homecare.js": [
+     "hc"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "pharmacy_read_review.js",
+   "provides": [
+    "rxReadMappings",
+    "rxReadQueue",
+    "rxReadReview"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "card",
+     "el",
+     "readProblem"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "revealEditorField"
+    ],
+    "homecare.js": [
+     "recordActions"
+    ],
+    "pharmacy_directions.js": [
+     "RX_EP_DUMMY"
+    ],
+    "pharmacy_editor.js": [
+     "rxForm"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "pharmacy_editor.js",
    "provides": [
     "RX_EP_ERRORS",
@@ -4489,6 +4546,9 @@
     ],
     "pharmacy_defaults.js": [
      "rxDefaultBar"
+    ],
+    "pharmacy_read_review.js": [
+     "rxReadReview"
     ],
     "pharmacy_history.js": [
      "rxAdministration",
@@ -4779,6 +4839,12 @@
     ],
     "pharmacy_rp_table.js": [
      "rxPeriodText"
+    ],
+    "pharmacy_scan.js": [
+     "rxScanEntry"
+    ],
+    "pharmacy_read_review.js": [
+     "rxReadQueue"
     ],
     "pharmacy_editor.js": [
      "RX_KINDS",
