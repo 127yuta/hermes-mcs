@@ -399,8 +399,8 @@ async function showOfficeSettings(savedKey = null) {
   };
 
   const sections = [form, settingsHistoryCard(history, settings, current)];
-  if (byModule.has("pharmacy")) sections.push(reportChecklistSettings(current));
-  if (byModule.has("pharmacy") && hc.officeWide && settings["pharmacy.read.enabled"]?.value === true) sections.push(rxReadMappings(current));
+  // An occupation's own cards of this page, for the modules whose settings the office has.
+  for (const name of byModule.keys()) sections.push(...hc.modules[name]?.officeSettings?.(settings, current) || []);
   if (localAIAllowed()) {
     const models = el("button", "LLM稼働状況を開く", "text-button");
     models.type = "button";
@@ -534,85 +534,4 @@ function stampOperatorSettings(current) {
   }
   panel.ontoggle = () => {if (panel.open) load();};
   return panel;
-}
-
-// 点検表は事業所の設定の一括保存に含めず、表示した版を1行ずつ確認する。
-function reportChecklistSettings(current) {
-  const list = el("div", null, "settings-list");
-  const status = el("p", "", "hc-quiet", {role: "status", tabIndex: -1});
-  const open = el("button", "点検表を開く", "button", {type: "button"});
-  const actor = hc.actor;
-  const canDecide = () => hc.resident && hc.staffAdmin && !hc.readOnly && actor && actor === hc.actor &&
-    actor === hc.user?.staff_id && hc.staff.some(s => s.staff_id === actor && s.active &&
-      s.qualifications?.includes("pharmacy.pharmacist"));
-  let busy = false;
-  function entry(row) {
-    const active = row.state === "approved";
-    const state = active ? "承認済み" : row.state === "stopped" ? "停止" : "案";
-    const title = row.code + "　" + row.item;
-    const details = el("details", null, "", el("summary", title + "（" + state + "）", "button"));
-    const target = [row.insurances.map(k => k === "medical" ? "医療保険" : "介護保険").join("・") || "保険の別を問わない",
-      ...row.visit_kinds.map(k => hc.meta.visit_kinds[k] || k), row.care_levels.join("・")].filter(Boolean).join("　");
-    const fields = [["対象", target], ["適用開始日", row.effective_from || row.effective_from_notice]];
-    if (active) fields.push(["適用終了日", row.decision.effective_until || "指定なし"]);
-    for (const source of [row.source, ...row.additional_sources]) {
-      fields.push([source.origin, source.title + "　" + source.section], ["原文", source.quotation],
-        ["確認日", source.checked_on || "未確認"]);
-    }
-    for (const [label, value] of fields) details.append(el("p", label + "　" + value));
-    if (!canDecide() || !(active || row.can_approve)) return details;
-    const action = active ? "この行を停止" : "この行を承認";
-    const button = el("button", action, "button", {type: "button"});
-    details.append(button);
-    button.onclick = async () => {
-      if (busy || !current() || !canDecide() || !list.contains(button)) return;
-      const until = active ? null : el("input", null, "", {type: "date", min: row.effective_from});
-      const accepted = await reviewAction({title: action, fields: [["事項", title], ...fields], accept: action,
-        controls: until ? [reviewField("適用終了日（任意）", until, "開始日以降の日付を選びます。空欄なら期限はありません。")] : [],
-        description: active ? "過去の訪問も点検の対象から外れます。" : "この行だけを適用開始日から使います。"});
-      if (!accepted || busy || !current() || !canDecide() || !list.contains(button)) return;
-      busy = true;
-      open.disabled = button.disabled = true;
-      const values = {code: row.code, edition: row.edition, expected_decision_id: row.decision_id,
-        row_digest: row.row_digest, state: active ? "stopped" : "approved"};
-      if (!active) {
-        values.effective_from = row.effective_from;
-        values.effective_until = until.value;
-      }
-      let message;
-      try {
-        await hcPost("pharmacy/checklist.decide", {values}, {quiet: true, verify: data =>
-          data.record?.row_code === row.code && data.record.state === values.state});
-        message = row.code + (active ? " を停止しました。" : " を承認しました。");
-      } catch (error) {
-        message = error.message + " 点検表の状態を確かめてください。";
-      }
-      busy = false;
-      if (current()) await load(message);
-    };
-    return details;
-  }
-  async function load(message = "") {
-    if (busy || !current()) return;
-    busy = open.disabled = true;
-    status.textContent = "点検表を読み込んでいます。";
-    list.replaceChildren();
-    try {
-      const data = await api("hc/pharmacy/checklist");
-      if (!current()) return;
-      list.replaceChildren(...data.items.map(entry));
-      open.textContent = "点検表を読み直す";
-      status.textContent = message || (canDecide() ? "行を開いて根拠と適用開始日を確認してください。" :
-        "閲覧専用です。承認と停止には管理者権限を持つ薬剤師のサインインが必要です。");
-    } catch {
-      if (!current()) return;
-      status.textContent = message + " 点検表を読み込めませんでした。";
-      open.textContent = "点検表を再読み込み";
-    } finally {
-      busy = open.disabled = false;
-      if (current()) status.focus();
-    }
-  }
-  open.onclick = () => load();
-  return card("報告の点検表", [open, status, list], {wide: true});
 }

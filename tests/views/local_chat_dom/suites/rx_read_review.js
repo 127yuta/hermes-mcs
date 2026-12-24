@@ -148,6 +148,20 @@ async function checkReadMappings() {
   try {
     const item = {mapping_id: 1, version: 3, source_text: "合成の用法", usage_name: RX_TEST_AM.name, current: true};
     h.answers["hc/pharmacy/read-mappings"] = {items: [item]};
+    // The settings page takes its pharmacy cards from the module; the mappings need the switch and the whole office.
+    const cards = (enabled, officeWide) => {
+      h.run("hc").officeWide = officeWide;
+      return h.run("hc.modules.pharmacy").officeSettings({"pharmacy.read.enabled": {value: enabled}}, () => true)
+        .map(node => content(node));
+    };
+    const wide = h.run("hc").officeWide;
+    for (const [enabled, office, count] of [[true, true, 2], [false, true, 1], [true, false, 1]]) {
+      const shown = cards(enabled, office);
+      assert.equal(shown.length, count);
+      assert.match(shown[0], /報告の点検表/);
+      if (count === 2) assert.match(shown[1], /用法の対応/);
+    }
+    h.run("hc").officeWide = wide;
     const card = h.run("rxReadMappings")(() => true);
     await button(card, "一覧を開く").onclick();
     assert.match(content(card), /合成の用法/);

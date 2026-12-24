@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "事業所の設定に出す薬局の欄を、職種の登録口から読む",
+  "summary": "「事業所」→「設定」の「報告の点検表」と「用法の対応」を、薬局の画面の側で宣言します。表示・並び・操作は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["settings.js は hc.modules の officeSettings を読み、薬局の関数を直接呼ばない。点検表の欄は settings.js から pharmacy_reports.js へ移した。"],
+  "refs": ["mcs/views/local_chat/settings.js", "mcs/views/local_chat/pharmacy.js", "mcs/views/local_chat/pharmacy_reports.js"]
+}

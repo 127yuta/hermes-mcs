@@ -47,9 +47,6 @@ hcScreens.register(EPISODE_TAB.key, {
 
 // A patient name that opens the register at one section. Rows outside the chosen patient range say so, keep the name
 // hidden, and offer switching the range to 全体 before opening, through the same scoped opener as the cooperation screen.
-function pharmacyPatientOpen(patientId, section) {
-  return () => setScreen("patients", {patient: patientId, tab: "edit", section});
-}
 function pharmacyPatientCell(row, section = "prescriptions") {
   const cell = el("td");
   const allowed = row.name !== null && scopeAllowsPatient(row.patient_id);
@@ -57,12 +54,6 @@ function pharmacyPatientCell(row, section = "prescriptions") {
   if (row.name === null) cell.textContent = label;
   else cell.append(...coopScopedOpen(label, allowed, pharmacyPatientOpen(row.patient_id, section)));
   return cell;
-}
-// A prescription is named the way the office reads it: issue date and institution, never an internal number.
-function pharmacyRxLabel(row, position = null) {
-  const source = scopeAllowsPatient(row.patient_id) && row.institution !== null && (row.institution || "医療機関の登録なし");
-  return [row.issued_on ? dayLabel(row.issued_on) : "処方日なし", source,
-    position != null && `${position}行目`].filter(Boolean).join("・");
 }
 // The next-prescription expectation, drawn the same way on the one-page review and the office lists: the trend-adjusted
 // day leads when the patient's history gives one (the office lists select and sort by it), the plain calculation follows.
@@ -384,32 +375,6 @@ hcScreens.register("pharmacy.office", {
   listKind: "none", show: options => showPharmacyOfficeScreen(options)
 });
 
-// Independent register reads. An unavailable part must not turn into an empty list or erase a sibling draft.
-function pharmacyPart(title, current, read, render) {
-  const box = el("div", null, "pharmacy-part");
-  let generation = 0;
-  async function load(focus) {
-    if (preserveEditors(box, reload, title)) return;
-    const turn = ++generation;
-    box.replaceChildren(el("p", `${title}を読み込んでいます…`, "state-note"));
-    try {
-      const data = await read();
-      if (!current() || turn !== generation) return;
-      box.replaceChildren(render(data, reload));
-    } catch (error) {
-      if (!current() || turn !== generation) return;
-      box.replaceChildren(readProblem(`${title}を読み込めませんでした。`, error, reload));
-    }
-    if (focus && box.isConnected) {
-      box.tabIndex = -1;
-      box.focus({preventScroll: true});
-      box.scrollIntoView({block: "nearest"});
-    }
-  }
-  const reload = () => load(true);
-  return {box, ready: load(false), refresh: () => load(false)};
-}
-
 hc.modules.pharmacy = {
   reportOutputs: pharmacyReportOutputs,
   visitRun: {
@@ -422,6 +387,12 @@ hc.modules.pharmacy = {
   reviewEvents: rxReviewEvents,
   get patientTab() {return hc.mode === EPISODE_TAB.key ? EPISODE_TAB : null;},
   accompany: "pharmacy/external-visit.accompany",
+  // Cards of the office settings page, below the settings themselves.
+  officeSettings(settings, current) {
+    const cards = [reportChecklistSettings(current)];
+    if (hc.officeWide && settings["pharmacy.read.enabled"]?.value === true) cards.push(rxReadMappings(current));
+    return cards;
+  },
   // The kinds the board's search finds here, in the order of its menu. A record opens in the patient's register
   // "section", keyed by the one numeric field of "records" its row names. "id" keys a row of a list instead:
   // the visit's work, or an office-wide "screen".

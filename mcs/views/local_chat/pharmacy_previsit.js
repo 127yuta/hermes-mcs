@@ -1,33 +1,6 @@
 "use strict";
 // The one-page review compares the newest non-temporary prescription with the one before it of the same
 // source only. A different source is never compared silently: the sheet says why and references it instead.
-function pharmacyEvidence(label, read, refresh) {
-  const details = el("details", null, "review-evidence", el("summary", label));
-  const body = el("div", null, "pharmacy-evidence");
-  details.append(body);
-  // The live region is in place before the first read so the loading text is announced.
-  const status = el("p", "", "hc-quiet", {role: "status"}), result = el("div");
-  body.append(status, result);
-  let turn = 0;
-  const load = async () => {
-    const now = ++turn;
-    if (!details.open) {status.textContent = ""; result.replaceChildren(); return;}
-    status.textContent = "元の記録を読み込んでいます…";
-    result.replaceChildren();
-    try {
-      const value = await read();
-      if (turn !== now || !details.isConnected) return;
-      status.textContent = "";
-      result.replaceChildren(value || readProblem("表示後に記録が変わりました。最新の記録を読み直してください。", null, refresh));
-    } catch (error) {
-      if (turn !== now || !details.isConnected) return;
-      status.textContent = "";
-      result.replaceChildren(readProblem("元の記録を読み込めませんでした。", error, load));
-    }
-  };
-  details.ontoggle = load;
-  return details;
-}
 function previsitReview(patientId, current, readPart = api) {
   const title = "訪問前の1枚";
   const part = pharmacyPart(title, current, async () => {
