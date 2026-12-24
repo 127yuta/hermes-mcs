@@ -457,6 +457,7 @@ function documentOperations(live, {action, readFresh, belongs, load, markMissing
       catch (error) {if (current()) status.textContent = documentProblem(error);}
       finally {panel.inert = false;}
     });
+    const choiceControls = [];
     if (hc.meta?.ready_inferences?.includes(definition.purpose)) {
       let suggestGen = 0, activeRun = null;
       const request = button("短縮案を作る");
@@ -464,6 +465,7 @@ function documentOperations(live, {action, readFresh, belongs, load, markMissing
       const finishSuggest = () => {
         activeRun = null;
         request.disabled = false;
+        for (const control of choiceControls) control.disabled = false;
         stop.hidden = true;
       };
       cancelSuggestion = () => {
@@ -485,29 +487,32 @@ function documentOperations(live, {action, readFresh, belongs, load, markMissing
         if (!current()) {if (alive()) status.textContent = "書面が変わったので、もう一度作ってください。"; return;}
         if (dirty()) {status.textContent = unsaved; return;}
         const gen = ++suggestGen;
+        const inScope = patientWriteGuard(patient);
+        const stillWaiting = () => {
+          if (gen !== suggestGen) return false;
+          if (!alive() || !inScope()) {
+            if (alive()) status.textContent = "表示する患者や範囲が変わったため、操作を止めました。";
+            return false;
+          }
+          if (live.record.version !== record.version || dirty()) {
+            status.textContent = "書面が変わったので、もう一度作ってください。";
+            return false;
+          }
+          return true;
+        };
         request.disabled = true;
+        for (const control of choiceControls) control.disabled = true;
         stop.hidden = false;
         status.textContent = "記録から残す文を選んでいます…";
         try {
-          const job = await hcPost("document.suggest", {id}, {quiet: true, guard: patientWriteGuard(patient)});
-          if (gen !== suggestGen) {if (job?.run) cancelRun(job.run); return;}
-          if (!alive()) {if (job?.run) cancelRun(job.run); return;}
-          if (live.record.version !== record.version || dirty()) {
-            if (job?.run) cancelRun(job.run);
-            status.textContent = "書面が変わったので、もう一度作ってください。";
-            return;
-          }
+          const job = await hcPost("document.suggest", {id}, {quiet: true});
+          if (!stillWaiting()) {cancelRun(job?.run); return;}
           if (job.state !== "running" || !job.run) {status.textContent = suggestProblem(job.state); return;}
           activeRun = job.run;
           for (let i = 0; i < 110; i++) {
             const result = await api("hc/inference-run", {patient, actor, run: job.run});
             if (gen !== suggestGen) return;
-            if (!alive()) {cancelRun(job.run); return;}
-            if (live.record.version !== record.version || dirty()) {
-              cancelRun(job.run);
-              status.textContent = "書面が変わったので、もう一度作ってください。";
-              return;
-            }
+            if (!stillWaiting()) {cancelRun(job.run); return;}
             if (result.state === "done" && job.request === result.request && result.run === job.run) {
               activeRun = null;
               return load({focus: "heading", suggestion: result.value});
@@ -515,17 +520,15 @@ function documentOperations(live, {action, readFresh, belongs, load, markMissing
             if (result.state !== "running") {status.textContent = suggestProblem(result.state); return;}
             await new Promise(resolve => setTimeout(resolve, 2000));
             if (gen !== suggestGen) return;
-            if (!alive()) {cancelRun(job.run); return;}
-            if (live.record.version !== record.version || dirty()) {
-              cancelRun(job.run);
-              status.textContent = "書面が変わったので、もう一度作ってください。";
-              return;
-            }
+            if (!stillWaiting()) {cancelRun(job.run); return;}
           }
           cancelRun(job.run);
           status.textContent = "今は短縮案を作れません。";
         } catch (error) {
-          if (gen === suggestGen && alive()) status.textContent = documentProblem(error);
+          if (gen === suggestGen) {
+            cancelRun(activeRun);
+            if (stillWaiting()) status.textContent = documentProblem(error);
+          }
         } finally {
           if (gen === suggestGen) finishSuggest();
         }
@@ -554,11 +557,14 @@ function documentOperations(live, {action, readFresh, belongs, load, markMissing
       if (record.values[key]) select.append(el("option", "全文に戻す", "", {value: "full"}));
       label.append(select);
       panel.append(label);
+      choiceControls.push(select);
       choices.push({key, value, select});
     }
     if (choices.length) {
       const apply = button("選択をまとめて保存");
+      choiceControls.push(apply);
       apply.onclick = run(async () => {
+        if (apply.disabled) return;
         const values = {};
         for (const {key, value, select} of choices) {
           if (select.value === "shorten" && value) values[key] = value;

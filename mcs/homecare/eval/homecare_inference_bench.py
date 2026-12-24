@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import closing
+from bisect import bisect_right
+from contextlib import closing, nullcontext
+import hashlib
 from datetime import datetime
 import json
 from pathlib import Path
@@ -28,11 +30,8 @@ import safe_io
 from site_time import JST
 
 TAGS = {"negation", "correction", "third_party", "planned", "quotation", "unknown_time", "injection"}
-# Review and pin each synthetic corpus in source independently of the owner's passing levels.
-CORPORA = {"pharmacy.report_shorten": ("homecare_report_shorten_cases.json",
-                                       "750c30560e844b98ad45ca344f791a85a103136f7d3e93b05e449b63ad712497"),
-           "pharmacy.visit_memo": ("homecare_visit_memo_cases.json",
-                                  "df44830728e79aba006cab1b99b071a1cac2c7d91f778b73740f237f39397395")}
+CORPORA = contract.CORPORA
+VISIT_SCORES = contract.VISIT_SCORES
 
 
 def require(ok):
@@ -79,9 +78,9 @@ def load(code):
         level = strict_json(contract.CRITERIA.read_bytes()).get(code)
         if code == "core.visit_transcription":
             import homecare_transcription_engine as engine
-            return engine.Protocol, rows, audio._DIGEST, level
+            return engine.Protocol, rows, contract.VISIT_SCRIPT, level
         purpose = homecare_catalog.registry(homecare_catalog.AVAILABLE).inferences[code]
-        return purpose, rows, audio._DIGEST, level
+        return purpose, rows, contract.VISIT_SCRIPT, level
     require(code in CORPORA)
     filename, digest = CORPORA[code]
     purpose = homecare_catalog.registry(homecare_catalog.AVAILABLE).inferences[code]
@@ -146,6 +145,8 @@ def _endpoint(purpose, room):
         manifest = contract._report(Path(HOME) / "data/homecare_transcription/manifest.json")
         require(type(manifest) is dict and manifest.keys() == {"engine", "model"}
                 and all(type(v) is str and re.fullmatch("[a-f0-9]{64}", v) for v in manifest.values()))
+        import homecare_transcription_engine as engine
+        engine.command(HOME, manifest)
         return None, manifest
     if room is None:
         return target()
@@ -251,8 +252,10 @@ def _filename(code, room):
     return code + (".json" if room is None else ".cloud.json")
 
 
-def evaluate(code, *, mock=False, confirm=False, reason=None, room=None, values=None):
+def evaluate(code, *, mock=False, confirm=False, reason=None, room=None, voices=None):
     require(not mock or room is None)
+    require((voices is not None) == (code == "core.visit_transcription" and not mock))
+    extra = {}
     purpose, rows, digest, level = load(code)
     if code in VISIT_SCORES:
         require(room is None)
@@ -261,10 +264,14 @@ def evaluate(code, *, mock=False, confirm=False, reason=None, room=None, values=
         endpoint = None if mock else _endpoint(purpose, None)
         start = time.monotonic()
         if code == "pharmacy.visit_conversation":
-            scored = score_visits(code, mock=True) if mock else run_summary(confirm=confirm, reason=reason)
+            scored = score_visits(code, mock=True) if mock else run_summary(endpoint=endpoint, confirm=confirm, reason=reason)
+            counts = scored["counts"]
+            require(counts["required"] > 0)
+            extra = dict(retention=(counts["matched"] + counts["verbatim"]) / counts["required"], review=counts["review"])
+        elif mock:
+            scored = score_visits(code, mock=True)
         else:
-            require(mock or values is not None)
-            scored = score_visits(code, values, mock=mock)
+            scored, extra = _run_transcription(voices, endpoint[1])
         metrics = scored["metrics"]
     else:
         if not mock:
@@ -282,7 +289,7 @@ def evaluate(code, *, mock=False, confirm=False, reason=None, room=None, values=
     report = dict(purpose=code, destination="local" if room is None else "cloud", approval="mock" if mock else "manual",
                   model=payload_hash(None if mock else endpoint[1]), contract=purpose.digest(),
                   corpus=digest, criteria=payload_hash(level), cases=len(rows), metrics=metrics,
-                  seconds=0 if mock else round(time.monotonic() - start, 3))
+                  seconds=0 if mock else round(time.monotonic() - start, 3), **extra)
     if not mock:
         folder = Path(HOME) / "data/homecare_inference/pending"
         safe_io.make_private_dirs(folder)
@@ -321,7 +328,23 @@ def accept(code, expected, *, confirm=False, reason=None, room=None):
     return receipt["report"]
 
 
-VISIT_SCORES = {"pharmacy.visit_conversation", "core.visit_transcription"}
+def _run_transcription(voices, manifest):
+    import homecare_audio_bench as audio
+    import homecare_transcription_engine as engine
+
+    digest = hashlib.sha256()
+    values = {}
+    for key, pcm, starts in audio.visits(voices):
+        digest.update(pcm)
+        argv = engine.command(HOME, manifest)
+        rows = engine.transcribe(pcm, argv, time.monotonic() + engine.TIMEOUT, lambda: True, launch_guard=nullcontext)
+        turns = [""] * len(starts)
+        for row in rows:
+            turns[bisect_right(starts, row["start_sample"]) - 1] += row["text"]
+        values[key] = turns
+    evidence = dict(engine_sha256=manifest["engine"], model_sha256=manifest["model"],
+                    pcm_sha256=digest.hexdigest(), result_sha256=payload_hash(values))
+    return score_visits(engine.CODE, values), evidence
 
 
 def conversation_parts():
@@ -336,11 +359,10 @@ def conversation_parts():
     return purpose, parts, payload_hash(parts)
 
 
-def run_summary(*, confirm, reason):
+def run_summary(*, endpoint, confirm, reason):
     human(confirm, reason)
     code = "pharmacy.visit_conversation"
     purpose, parts, digest = conversation_parts()
-    endpoint = target()
     results = {}
     for index, row in enumerate(parts):
         state, value = invoke(code, index, purpose, row, digest, endpoint, confirm=confirm, reason=reason)
@@ -429,19 +451,18 @@ def main():
     parser.add_argument("--reason")
     parser.add_argument("--digest")
     parser.add_argument("--cloud-project", type=int)
+    parser.add_argument("--voices", nargs=2, metavar=("STAFF", "PATIENT"))
     args = parser.parse_args()
     code = args.purpose
     require(not args.mock_ok or args.command == "run")
+    require(args.voices is None or args.command == "run")
     require(args.cloud_project is None or (args.command != "score" and positive(args.cloud_project)))
     if args.command == "accept":
         print(accept(code, args.digest, confirm=args.confirm_human, reason=args.reason, room=args.cloud_project))
         return
     if args.command == "run":
-        values = None
-        if code == "core.visit_transcription" and not args.mock_ok:
-            values = strict_json(sys.stdin.buffer.read(1048576))
         result = evaluate(code, mock=args.mock_ok, confirm=args.confirm_human, reason=args.reason,
-                          room=args.cloud_project, values=values)
+                          room=args.cloud_project, voices=args.voices)
     elif args.command == "score":
         values = strict_json(sys.stdin.buffer.read(1048576))
         if code in VISIT_SCORES:

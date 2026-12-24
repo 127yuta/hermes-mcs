@@ -482,6 +482,8 @@ def test_cancellation_while_waiting_for_inference_discards_the_late_answer(defer
 
 def test_cloud_suggest_refusal_consumes_no_session_version_or_daily_count(deferred, monkeypatch):
     w = deferred
+    cfg = {"cloud_llm": {"mode": "on", "project_ids": [12], "routes": ["homecare"]}}
+    monkeypatch.setattr(runs, "load_config_checked", lambda **kw: cfg)
     monkeypatch.setattr(runs.contract, "uses_cloud", lambda *a, **kw: True)
     monkeypatch.setattr(runs.contract, "resolve", lambda *a, **kw: ("cloud", {"model": "合成"}))
     purpose = runs.contract.Purpose(
@@ -492,6 +494,11 @@ def test_cloud_suggest_refusal_consumes_no_session_version_or_daily_count(deferr
     monkeypatch.setitem(REGISTRY.document_drafters, "nursing.note", replace(
         REGISTRY.document_drafters["nursing.note"],
         collect=lambda db, reading: {"candidate_target": 1}))
+    with monkeypatch.context() as blocked:
+        blocked.setitem(REGISTRY.inferences, w.code, replace(
+            purpose, cloud_read=lambda *a: pytest.fail("対象外の部屋")))
+        assert w.start() == {"state": "unavailable"}
+    cfg["cloud_llm"]["project_ids"] = [11]
     assert w.start() == {"state": "unavailable"}
     assert not w.queue
     assert w.db.execute("SELECT count(*) FROM document_sessions").fetchone()[0] == 0

@@ -8,38 +8,35 @@ from snapshot_access import table_exists
 _DASH = r"[-‐‑‒–—―−ーｰ﹣]"
 _SEP_CLASS = r"[\s\-‐‑‒–—―−ーｰ﹣()（）.・/、，,:：_]"
 _SEPARATORS = re.compile(_SEP_CLASS + r"+")
-# 年月日のほか「12/24 14:00」の形も、つながると電話番号の桁数になるので先に外す。
-_DATE = re.compile(
-    r"(?<!\d)(?:19|20)\d{2}[-/.](?:0?[1-9]|1[0-2])[-/.](?:0?[1-9]|[12]\d|3[01])(?![\d\-‐‑‒–—―−ーｰ﹣])"
-    r"|(?<![\d/:])(?:(?:0?[1-9]|1[0-2])/(?:0?[1-9]|[12]\d|3[01])|(?:[01]?\d|2[0-3]):[0-5]\d)(?![\d/:])")
-_DIGIT = r"[0-9〇零一二三四五六七八九十百千]"
-_NUM = _DIGIT + "+"
-# 「便通1日1回」「普通2〜3錠」のように、すぐ後ろが日数・回数・用量の単位なら番地ではない。
-_NOT_COUNT = (r"(?!(?:" + _DASH + r"|[~〜])?" + _DIGIT + r"|[日月](?!曜)|本(?!人)|[かカヵヶケ]月"
-              r"|回|錠|包|個|枚|時|分|週|年|歳|人|つ|割|倍|種|度|mg|ml|g|%)")
-_ADDR_HEAD = r"(?:[都道府県市区町村郡字通]|通り|マンション|アパート|ハイツ|コーポ|メゾン|ビル|団地|レジデンス)"
-_ADDR_WORD = r"(?:住所|番地|丁目|市|区|町|村|郡|通り|マンション|アパート|ハイツ|コーポ|メゾン|ビル|団地|レジデンス)"
-_PRIVATE_TEXT = re.compile(
-    "(?:"
-    + r"\d{7,}"
-    + r"|(?:\+?81|0)\d{1,4}" + _SEP_CLASS + r"\d{1,4}" + _SEP_CLASS + r"\d{3,4}"
-    + r"|〒\s*\d{3}" + _DASH + r"?\d{4}"
-    + r"|(?:[〇零一二三四五六七八九]" + _SEP_CLASS + r"*){7,}"
-    + r"|" + _NUM + r"(?:丁目|番地|番(?=" + _DIGIT + r")|号|室|街区)"
-    + r"|" + _NUM + r"[のノ之]" + _NUM
-    + r"|(?<![\d])[1-9]\d*" + _DASH + r"[1-9]\d*" + _DASH + r"[1-9]\d*" + _NOT_COUNT
-    + r"|" + _ADDR_HEAD + r"\s*" + _NUM + r"(?:" + _DASH + _NUM + r")*" + _NOT_COUNT
-    + r"|(?<![\d])[1-9]\d*" + _DASH + r"[1-9]\d*" + _NOT_COUNT + r".{0,8}" + _ADDR_WORD
-    + r"|" + _ADDR_WORD + r".{0,8}(?<![\d])[1-9]\d*" + _DASH + r"[1-9]\d*" + _NOT_COUNT
-    + r"|電話|携帯|連絡先|連絡方法|住所|番地|丁目|メール|@"
-    + r"|(?<![a-z])(?:tel|fax|pin)(?![a-z])"
-    + r"|暗証|パスワード|鍵|カギ|かぎ|合鍵|解錠|施錠|キーボックス|入り方|入室|玄関|裏口|通用口|勝手口"
-    + r"|呼び鈴|インターホン|チャイム|ピンポン|ポスト|郵便受け|管理人室|番号で開|開け方"
-    + r"|(?:オート|スマート|ダイヤル|キー|ドア)ロック|(?<![ァ-ヴー])ロック(?![ァ-ヴー])"
-    + ")",
+_DIGIT = r"[\d〇零一二三四五六七八九十百千万億兆壱弐参拾]"
+# 数の途中から別の用途として読み始めない。許可した表現の外に数字が残れば依頼ごと断る。
+_DAY = r"(?:0?[1-9]|[12][0-9]|3[01])"
+_MONTH = r"(?:0?[1-9]|1[0-2])"
+_DATE = rf"(?:(?:19|20)[0-9]{{2}}(?:[-/.]{_MONTH}[-/.]{_DAY}|(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01]))|{_MONTH}/{_DAY})"
+_QUANTITY = r"(?:[0-9]{1,4}(?:\.[0-9]{1,3})?|[一二三四五六七八九十百千]{1,5})"
+_RANGE = rf"{_QUANTITY}(?:\s*(?:{_DASH}|[~〜])\s*{_QUANTITY})?"
+_UNIT = (r"(?:日(?!曜)|月(?!曜)|本(?!人)|[かカヵヶケ]月|回|錠|包|個|枚|時|分|週|年|歳|人|つ|割|倍|種|度"
+         r"|mmHg|mg|μg|ml|kg|g|cm|%|°C)")
+_BP = r"[1-9][0-9]{1,2}[/\-][1-9][0-9]{1,2}"
+_DOSE = r"[0-9]-[0-9]-[0-9]"
+_CLINICAL = re.compile(
+    rf"血圧(?:は|:)?\s*{_BP}(?:\s*[、,]\s*(?:{_BP}|[1-9][0-9]{{1,2}}))*"
+    rf"|(?:血糖値?|脈拍|心拍数|体温|体重)(?:は|:)?\s*{_RANGE}(?:\s*[、,]\s*{_RANGE})*"
+    rf"|(?:朝|昼|夕|就寝前|毎食後|毎食前|残薬|用法|服用|内服)\s*{_DOSE}"
+    rf"|{_DOSE}(?=\s*(?:錠|包|で(?:就寝前|内服|服用)))"
+    rf"|{_DATE}(?!{_DIGIT})|(?:[01]?[0-9]|2[0-3]):[0-5][0-9](?!{_DIGIT})"
+    rf"|{_RANGE}\s*{_UNIT}|SpO2|[1一]番(?!{_DIGIT}|地|号)|一緒|一包化",
     re.IGNORECASE,
 )
-_PRIVATE_COMPACT = re.compile(r"\d{7,}|(?:\+?81|0)\d{8,}|[〇零一二三四五六七八九]{7,}")
+_ADDRESS = re.compile(r"街区|[都道府県市区町村郡字]|通り|マンション|アパート|ハイツ|コーポ|メゾン|ビル|団地|レジデンス")
+_PRIVATE_TEXT = re.compile(
+    r"〒|住所|丁目|番地|号室|部屋|電話|携帯|連絡|緊急時|メール|@|内線|呼出|呼び出|入館|入構|入り口|入口|入る|入って|門から"
+    r"|(?<![a-z])(?:tel|fax|pin|sms)(?![a-z])"
+    r"|暗証|パスワード|鍵|カギ|かぎ|合鍵|解錠|施錠|キーボックス|入り方|入室|玄関|裏口|通用口|勝手口"
+    r"|呼び鈴|インターホン|インターフォン|チャイム|ピンポン|ポスト|郵便受け|管理人室|番号で開|開け方"
+    r"|(?:オート|スマート|ダイヤル|キー|ドア)ロック|(?<![ァ-ヴー])ロック(?![ァ-ヴー])",
+    re.IGNORECASE,
+)
 _GENERIC = frozenset({
     "なし", "特になし", "とくになし", "無し", "特記事項なし", "不明", "未確認", "未登録",
     "未記入", "未設定", "該当なし", "不要", "あり", "有り", "同上", "同じ", "本人", "家族",
@@ -137,16 +134,18 @@ def _private_tokens(db, patient):
 
 def _check_text(db, patient, value):
     norm = unicodedata.normalize("NFKC", value)
-    no_date = _DATE.sub(" ", norm)
-    no_space = re.sub(r"\s+", "", no_date)
     compact = _compact(norm)
-    compact_no_date = _compact(no_date)
-    if (_PRIVATE_TEXT.search(no_date) or _PRIVATE_TEXT.search(no_space)
-            or _PRIVATE_COMPACT.search(compact_no_date)):
+    no_space = re.sub(r"\s+", "", norm)
+    if _PRIVATE_TEXT.search(norm) or _PRIVATE_TEXT.search(no_space):
+        raise ValueError("invalid_fields")
+    for sentence in re.split(r"[。\n]", no_space):
+        if _ADDRESS.search(sentence.replace("市販薬", "")) and re.search(_DIGIT, sentence):
+            raise ValueError("invalid_fields")
+    if any(char.isnumeric() for char in _CLINICAL.sub(" ", norm)):
         raise ValueError("invalid_fields")
     tokens, towns = _private_tokens(db, patient)
     if (any(token in compact for token in tokens)
-            or any(re.search(re.escape(town) + _DIGIT, compact_no_date)
+            or any(re.search(re.escape(town) + _DIGIT, compact)
                    for town in towns)):
         raise ValueError("invalid_fields")
 

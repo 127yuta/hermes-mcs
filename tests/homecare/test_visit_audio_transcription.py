@@ -222,10 +222,12 @@ def test_installed_report_requires_receipt_and_matching_model(tmp_path, monkeypa
         path.chmod(0o600)
 
     put(folder / "manifest.json", MANIFEST)
-    level = dict(corpus=payload_hash(1), cases=60, maximum=dict.fromkeys(contract.METRICS, 0))
+    level = dict(corpus=contract.VISIT_SCRIPT, cases=80, maximum=dict.fromkeys(contract.METRICS, 0))
     put(criteria, {engine.CODE: level})
-    record = dict(purpose=engine.CODE, destination="local", approval="owner_manual", cases=60, seconds=10,
+    record = dict(purpose=engine.CODE, destination="local", approval="owner_manual", cases=80, seconds=10,
                   metrics=level["maximum"], model=payload_hash(MANIFEST), contract=engine.Protocol.digest(),
+                  engine_sha256=MANIFEST["engine"], model_sha256=MANIFEST["model"],
+                  pcm_sha256=payload_hash("合成音声"), result_sha256=payload_hash("合成結果"),
                   corpus=level["corpus"], criteria=payload_hash(level))
     put(report, record)
     assert engine.approved(tmp_path) is None

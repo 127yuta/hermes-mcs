@@ -485,6 +485,45 @@ async function checkReportSuggestionNonBlockingCancelAndStates() {
       assert.match(content(box), /短縮案の作成をやめました。/);
       assert.deepEqual(h.posts.at(-1), ["inference.cancel", {patient: 3, run: "sample"}]);
 
+      const poll = sandbox.api;
+      sandbox.api = async path => {
+        assert.equal(path, "hc/inference-run");
+        throw new Error("合成の照会失敗");
+      };
+      await start.onclick();
+      assert.deepEqual(h.posts.slice(-2), [["document.suggest", {id: 12}], ["inference.cancel", {patient: 3, run: "sample"}]]);
+      assert.equal(start.disabled, false);
+      let rejectOld;
+      sandbox.api = () => new Promise((resolve, reject) => {rejectOld = reject;});
+      const old = start.onclick();
+      await settle();
+      stop.onclick();
+      sandbox.api = poll;
+      const fresh = start.onclick();
+      await settle();
+      const writes = h.posts.length;
+      rejectOld(new Error("合成の古い照会失敗"));
+      await old;
+      assert.equal(h.posts.length, writes);
+      assert.equal(start.disabled, true);
+      stop.onclick();
+      releasePoll({state: "gone"});
+      await fresh;
+
+      const revision = run("hc.assignmentRevision");
+      try {
+        const moved = start.onclick();
+        await settle();
+        run("hc.assignmentRevision = (hc.assignmentRevision || 0) + 1");
+        releasePoll({state: "done", request: 4, run: "sample", value: {document: report, candidates: {points_excerpt: "合成の旧案"}}});
+        await moved;
+        assert.doesNotMatch(content(box), /合成の旧案/);
+        assert.deepEqual(h.posts.at(-1), ["inference.cancel", {patient: 3, run: "sample"}]);
+      } finally {
+        sandbox.savedRevision = revision;
+        run("hc.assignmentRevision = savedRevision");
+      }
+
       // Editing while waiting discards the late suggestion instead of overwriting or showing stale candidates.
       const pendingEdit = start.onclick();
       await settle();
@@ -494,6 +533,24 @@ async function checkReportSuggestionNonBlockingCancelAndStates() {
       assert.match(content(box), /書面が変わったので、もう一度作ってください。/);
       assert.equal(named(box, "observed").value, "合成の編集");
       box.remove();
+
+      pollAnswer = {state: "done", request: 4, run: "sample", value: {document: report, candidates: {points_excerpt: "合成の案"}}};
+      const retry = await open(h);
+      await button(retry, "短縮案を作る").onclick();
+      pollAnswer = null;
+      const select = named(retry, "points_excerpt"), apply = button(retry, "選択をまとめて保存");
+      select.value = "shorten";
+      const another = button(retry, "短縮案を作る").onclick();
+      await settle();
+      assert.ok(select.disabled && apply.disabled);
+      assert.ok(!button(retry, "変更を保存").disabled && !retry.querySelector("form").inert);
+      await apply.onclick();
+      assert.equal(h.posts.at(-1)[0], "document.suggest");
+      button(retry, "やめる").onclick();
+      assert.ok(!select.disabled && !apply.disabled);
+      releasePoll({state: "gone"});
+      await another;
+      retry.remove();
 
       // Distinguish unavailable/invalid candidates, empty none, busy and daily_limit.
       for (const [reply, expected] of [

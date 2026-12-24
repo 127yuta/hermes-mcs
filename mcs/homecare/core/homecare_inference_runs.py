@@ -158,8 +158,8 @@ class Runs:
                 data, revision = _material(db, purpose, patient, target, allowed)
                 source = None
                 if contract.uses_cloud(db, self.registry, code):
-                    from homecare_inference_cloud import reference
-                    source = reference(db, patient, target, revision, allowed)
+                    from homecare_inference_cloud import eligible_reference
+                    source = eligible_reference(db, patient, target, revision, allowed, cfg)
                     if not source:
                         return {"state": "unavailable"}
                     try:
@@ -207,13 +207,13 @@ class Runs:
             def check_cloud(materials):
                 if not cloud:
                     return
-                from homecare_inference_cloud import reference
+                from homecare_inference_cloud import eligible_reference
                 candidate_target = materials.get("candidate_target") if isinstance(materials, dict) else None
                 if not positive(candidate_target):
                     raise _CloudUnavailable
                 try:
                     data, revision = _material(db, purpose, patient, candidate_target, allowed)
-                    source = reference(db, patient, candidate_target, revision, allowed)
+                    source = eligible_reference(db, patient, candidate_target, revision, allowed, cfg)
                     if not source or purpose.cloud_read(db, patient, candidate_target) != data:
                         raise _CloudUnavailable
                 except ValueError as error:
@@ -278,12 +278,12 @@ class Runs:
             asked = True
             source = None
             if job.source is not None:
-                from homecare_inference_cloud import reference
+                from homecare_inference_cloud import eligible_reference
                 purpose = self.registry.inferences[job.code]
                 target = work.materials["candidate_target"]
                 try:
                     data, revision = _material(db, purpose, job.patient, target, allowed)
-                    source = reference(db, job.patient, target, revision, allowed)
+                    source = eligible_reference(db, job.patient, target, revision, allowed, cfg)
                     if not source or data != material or purpose.cloud_read(db, job.patient, target) != data:
                         raise pipeline.CandidateUnavailable
                 except ValueError as error:

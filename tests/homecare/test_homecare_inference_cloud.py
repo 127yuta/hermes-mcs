@@ -197,7 +197,7 @@ def test_original_room_must_exist_and_be_active(world):
 
 def test_cloud_requires_its_own_approval():
     purpose = memo.PURPOSE
-    level = dict(corpus=payload_hash("合成"), cases=1, maximum=dict.fromkeys(contract.METRICS, 0))
+    level = dict(corpus=contract.CORPORA[memo.CODE][1], cases=1, maximum=dict.fromkeys(contract.METRICS, 0))
     model = {"model": "合成", "provider": "合成提供者"}
     report = dict(purpose=memo.CODE, destination="local", approval="owner_manual", cases=1, seconds=1,
                   metrics=level["maximum"], model=payload_hash(model), contract=purpose.digest(),
@@ -210,6 +210,9 @@ def test_cloud_requires_its_own_approval():
     report["destination"] = "cloud"
     assert check({**model, "provider": "別"}) == "model_changed"
     assert check(model) == "ready"
+    level["corpus"] = report["corpus"] = payload_hash("以前の資料")
+    report["criteria"] = payload_hash(level)
+    assert check(model) == "corpus_changed"
 
 
 @pytest.mark.parametrize("column", ["body", "guidance", "consultation", "points"])
@@ -221,6 +224,9 @@ def test_cloud_requires_its_own_approval():
     "鍵は箱に", "合鍵を預かる", "暗 証 番 号", "オートロック", "オ ー ト ロ ッ ク", "ロック解除",
     "ポストの中の箱から取る", "PIN1234で開く", "P I N 1234", "チャイムを2回押す", "ピンポンを押す",
     "番号で開く", "連絡先", "合成通り", "内線１２３", "合成の目印", "合成の経路",
+    "090-〇〇〇〇-0000", "090。0000。0000", "桜台一ー二ー三", "桜台1-2-03", "入館コード1234", "インターフォンは2回",
+    "緊急時は長男へ", "合成町2026-1-2", "裏の門から入る", "呼出ボタンを押して入る", "長女へ連絡", "家族へはSMSのみ",
+    "部屋は12/24", "合成町一日一回", "一二3四", "12345678錠", "2026122420261224", "090-1234-5678mg", "桜台1-2-3",
     "連携の連絡手順", "連携の緊急手順", "連携の入室注意",
 ])
 def test_refuse_the_entire_cloud_request_for_private_text(world, column, private):
@@ -243,6 +249,8 @@ def test_refuse_the_entire_cloud_request_for_private_text(world, column, private
 
 
 @pytest.mark.parametrize("text", [
+    "毎食後1-1-1で継続", "血圧120/80、72", "血圧120/80、125/85", "血糖120-140、130-150",
+    "残薬は朝昼夕2-1-3", "20261224に受診", "一日三回、一回二錠", "合成薬A錠5mgを服用",
     "2026-12-24に次回訪問予定。",
     "2026/12/24に処方変更あり。",
     "2026.12.24の採血結果を確認。",
