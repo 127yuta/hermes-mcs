@@ -12,7 +12,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 import hashlib
 import itertools
@@ -136,7 +136,22 @@ class Store:
             for read_id in scan.reads:
                 self._reads.pop(read_id, None)
 
-    def begin(self, scan_id, *, staff_id, patient_id, allowed):
+    @contextmanager
+    def reserve(self, requested, *, staff_id, patient_id, allowed):
+        """復号の前に枠を取り、通常の書込み経路に渡す。受け渡し前の失敗では続きの片を残す。"""
+        scope = None if allowed is None else frozenset(allowed)
+        scan_id, scan = self.begin(requested, staff_id=staff_id, patient_id=patient_id, allowed=scope)
+        reservation = scan.busy
+        try:
+            yield scan_id, reservation
+        finally:
+            with self._lock:
+                if self._scans.get(scan_id) is scan and scan.busy is reservation:
+                    scan.busy = False
+                    if requested is None:
+                        self._drop_scan(scan_id)
+
+    def begin(self, scan_id, *, staff_id, patient_id, allowed, reservation=None):
         """続きの撮影は同じ職員・患者・範囲のものだけを開く。新しい撮影は職員ごと・全体の数に上限がある。"""
         with self._lock:
             now = self._clock()
@@ -145,9 +160,11 @@ class Store:
                 scan = self._scans.get(scan_id)
                 if scan is None or (scan.staff_id, scan.patient_id, scan.allowed) != (staff_id, patient_id, allowed):
                     raise ContractError("scan_expired")
-                if scan.busy:
+                if reservation is not None and scan.busy is not reservation:
+                    raise ContractError("scan_expired")
+                if scan.busy and reservation is None:
                     raise ContractError("scan_limit")
-                scan.busy = True
+                scan.busy = object()
                 return scan_id, scan
             own = sorted(((scan.expires, scan.order, key) for key, scan in self._scans.items()
                           if scan.staff_id == staff_id and not scan.busy))
@@ -159,7 +176,7 @@ class Store:
                 raise ContractError("scan_limit")
             scan_id = secrets.token_urlsafe(24)
             scan = _Scan(staff_id, patient_id, allowed, now)
-            scan.busy = True
+            scan.busy = object()
             self._scans[scan_id] = scan
             self._arm()
             return scan_id, scan
@@ -171,7 +188,7 @@ class Store:
             scan.busy = False
             scan.expires = now + SCAN_SECONDS
             if self._scans.get(scan_id) is not scan:
-                return []  # 処理の間に取り消された
+                raise ContractError("scan_expired")
             if reads:
                 scan.clear()
             ids = []
@@ -445,7 +462,8 @@ def scan(db, registry, body, *, actor, staff_id, allowed, store=None):
     with _snapshot(db):
         gate(db, registry, actor=actor, patient_id=patient_id)
     scope = None if allowed is None else frozenset(allowed)
-    scan_id, held = store.begin(requested, staff_id=staff_id, patient_id=patient_id, allowed=scope)
+    scan_id, held = store.begin(requested, staff_id=staff_id, patient_id=patient_id, allowed=scope,
+                                reservation=body.get("_reservation"))
     try:
         ignored, unreadable = _parts(held, symbols, unreadable)
         parsed, missing, unreadable = _documents(held, unreadable)
@@ -510,8 +528,6 @@ def scan(db, registry, body, *, actor, staff_id, allowed, store=None):
         # そろったデータは初期値にしたので、片はここで捨てる（止めたときも撮り直しから）。
         held.clear()
         ids = store.finish(scan_id, held, reads)
-        if len(ids) != len(reads):
-            raise ContractError("scan_expired")  # 処理の間に取り消された
         ids = iter(ids)
         for draft in drafts:
             if draft["record"] is not None:
