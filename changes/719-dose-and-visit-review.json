@@ -1,0 +1,7 @@
+{
+  "category": "fixed",
+  "title": "訪問報告書の用量と日付の照合を修正",
+  "summary": "「1日計」「1回合計」などはそれぞれ1日量と1回量に照らし、「朝夕計」などの数は処方の総数と比べません。",
+  "upgrade": "設定や出力時の確認手順は変わりません。",
+  "refs": ["mcs/homecare/core/homecare_precheck.py"]
+}

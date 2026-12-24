@@ -159,3 +159,18 @@ def test_subtotals_and_remaining_stock_are_not_course_totals(text):
 def test_two_courses_of_the_same_drug_do_not_identify_a_total():
     data = check.Material((check.Drug("合成薬A錠", total=("28錠",)), check.Drug("合成薬A錠", total=("14錠",))))
     assert not run("合成薬A錠、計82錠", data).issues
+
+
+@pytest.mark.parametrize(("label", "count"), [("1日計", 4), ("１日合計", 4), ("1回計", 2), ("1回合計", 2), ("合計", 56)])
+def test_dose_sums_have_their_own_quantity(label, count):
+    drug = check.Drug("合成薬A錠", per_dose=("2錠",), daily_dose=("4錠",), total=("56錠",))
+    data = check.Material((drug,))
+    assert not run(f"合成薬A錠 {label}{count}錠", data).issues
+    issue, = run(f"合成薬A錠 {label}8錠", data).issues
+    assert (issue.kind, issue.found, issue.against) == ("amount", "8錠", f"{count}錠")
+
+
+@pytest.mark.parametrize("label", ["朝夕計", "朝昼夕計", "朝・夕合計", "朝と寝る前計", "朝食後合計"])
+def test_partial_timing_sum_is_not_a_daily_or_course_total(label):
+    data = check.Material((check.Drug("合成薬A錠", daily_dose=("6錠",), total=("84錠",)),))
+    assert not run(f"合成薬A錠 {label}4錠", data).issues

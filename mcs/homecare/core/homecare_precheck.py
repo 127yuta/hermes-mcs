@@ -68,6 +68,8 @@ _CHANGE = re.compile(rf"前回|→|変更|増量|減量|中止|\d(?:{_DOSE_UNIT}
 _RATIO = re.compile(r"\s*/\s*(?:dl|ml|l|kg|g)(?![a-z])")
 _DAILY = re.compile(r"\s*/\s*日")
 _REMAINDER = re.compile(r"残(?:薬|り)?(?:は|が|の|:)?(?:あと)?(?:約|およそ)?$")
+_DOSE_SUM = re.compile(r"(?<!\d)1(日|回)合?計:?$")
+_TIMED_SUM = re.compile(r"(?:朝|昼|夕|夜|寝る前|就寝前)(?:食[前後]?)?合?計:?$")
 _TOTAL = re.compile(r"(?:合計|(?<![時集統会設推累小])計|全部で|総数|全量):?$")
 _COUNT_FORM = re.compile(rf"[\d半一二三四五六七八九十](?:{medication.MED_FORMS})$")
 _ROLE = re.compile(r"次回(?:の?訪問)?|変更|開始|終了|中止|処方|調剤|訪問|依頼")
@@ -112,8 +114,14 @@ def _amounts(value, offset, drugs, emit, *, totals=False, totals_only=False):
                 _RATIO.match(value, match.end())):
             continue
         daily = _DAILY.match(value, match.end())
-        total = _TOTAL.search(prefix)
-        if total and unit in ("錠", "包", "枚", "カプセル"):
+        dose_sum = _DOSE_SUM.search(prefix)
+        if _TIMED_SUM.search(prefix):
+            continue
+        if dose_sum and unit not in ("回", "日"):
+            if "残" in prefix or (daily and dose_sum[1] == "回"):
+                continue
+            field = "daily_dose" if dose_sum[1] == "日" else "per_dose"
+        elif _TOTAL.search(prefix) and unit in ("錠", "包", "枚", "カプセル"):
             if not totals or daily or "残" in prefix or len(drugs) != 1:
                 continue
             field = "total"
