@@ -45,6 +45,8 @@ ocr-venv/
 /scripts/mcs_offsite.sh
 /scripts/mcs_release_auto.sh
 /scripts/mcs_update.sh
+# Standalone keeps the local AI model in <root>/models, the checkout in the default layout.
+/models/
 
 # Generated release video artifacts
 docs/screenshots/*.mp4
