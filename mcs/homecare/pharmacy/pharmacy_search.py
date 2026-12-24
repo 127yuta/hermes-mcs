@@ -24,6 +24,7 @@ def _adopted(search):
 
     match = None
     query = search.results.query
+    highlight = drug_catalog.amount_highlight(query.text)
     for row in search.rows("SELECT adopted_id,code_system,name,drug_code,adopted_at FROM pharmacy_adopted_drugs "
                            "WHERE removed_at IS NULL ORDER BY adopted_id"):
         if match is None:
@@ -45,7 +46,7 @@ def _adopted(search):
         score = query.match(name, text, ids=(row["drug_code"],)) or (55, "alias")
         status = {True: "current", False: "unlisted", None: "recorded"}[product["in_master"]]
         search.results.keep("adopted", score, title=name, text=text, at=row["adopted_at"],
-                            adopted_id=row["adopted_id"], status=status)
+                            highlight=highlight, adopted_id=row["adopted_id"], status=status)
 
 
 def _coverage(search):
@@ -65,7 +66,9 @@ def _prescriptions(search):
     import drug_catalog
 
     query = search.results.query
+    highlight = None
     if drug_catalog.contains_strength(query.text):
+        highlight = drug_catalog.amount_highlight(query.text)
         query = care_search.Query(query.text, prepare=drug_catalog.prescription_text, locate=drug_catalog.prescription_span)
     rows = search.patient_rows(
         "pharmacy_prescriptions", "x.prescription_id, x.issued_on, x.institution, x.department, x.prescriber, "
@@ -87,7 +90,8 @@ def _prescriptions(search):
         title = "・".join(dict.fromkeys(row["drug_name"] for row in entries if row["drug_name"]))
         voided = first["voided_at"] is not None
         search.patient_item("prescriptions", first, (title[:78] + "…" if len(title) > 78 else title) or "処方",
-                            *parts, ids=codes, matcher=query, at=first["issued_on"], prescription_id=key, voided=voided)
+                            *parts, ids=codes, matcher=query, highlight=highlight, at=first["issued_on"], prescription_id=key,
+                            voided=voided)
 
 
 def _records(search):

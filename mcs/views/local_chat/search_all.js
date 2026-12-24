@@ -139,25 +139,15 @@ function searchLabelKey(value) {
 }
 // Only text nodes are inserted. Keep the original spelling and offsets through NFKC expansions,
 // half-width voiced kana and supplementary characters. Never interpret a search term as a regexp.
-function searchResultText(value, terms, className, name = false, medicine = false) {
-  const text = String(value || ""), node = el("span", text, className);
+function searchResultText(value, terms, className, name = false) {
+  const text = String(value || "");
   const key = raw => {
-    let s = searchLabelKey(raw);
-    if (name) s = s.replace(/[ぁ-ゖ]/gu, c => String.fromCodePoint(c.codePointAt(0) + 96));
-    if (medicine) s = s.replace(/(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+/gu, token => {
-      const n = token.replaceAll(",", "").replace(/^\./u, "0.");
-      return "\0" + (n.includes(".") ? n.replace(/0+$/u, "").replace(/\.$/u, "") : n) + "\0";
-    });
-    return s;
+    const s = searchLabelKey(raw);
+    return name ? s.replace(/[ぁ-ゖ]/gu, c => String.fromCodePoint(c.codePointAt(0) + 96)) : s;
   };
   let folded = "";
   const offsets = [];
-  // Map the whole written strength to one number. The 5 in a separate 15mg line
-  // of the same prescription must never be highlighted for a 5mg search.
-  const chunks = medicine ?
-    /(?:[0-9０-９]{1,3}(?:[,，][0-9０-９]{3})+|[0-9０-９]+)(?:[.．][0-9０-９]+)?|[.．][0-9０-９]+|.[\p{M}ﾞﾟ]*/gsu :
-    /.[\p{M}ﾞﾟ]*/gsu;
-  for (const {0: chunk, index} of text.matchAll(chunks)) {
+  for (const {0: chunk, index} of text.matchAll(/.[\p{M}ﾞﾟ]*/gsu)) {
     const part = key(chunk);
     folded += part;
     for (let i = 0; i < part.length; ++i) offsets.push([index, index + chunk.length]);
@@ -170,19 +160,25 @@ function searchResultText(value, terms, className, name = false, medicine = fals
       spans.push([offsets[at][0], offsets[at + word.length - 1][1]]);
     }
   }
-  if (!spans.length) return node;
   const merged = [];
   for (const span of spans.sort((a, b) => a[0] - b[0])) {
     const last = merged.at(-1);
     if (last && last[1] >= span[0]) last[1] = Math.max(last[1], span[1]);
     else merged.push(span);
   }
-  node.textContent = "";
-  markBody(node, text, merged);
-  if (medicine) {
-    for (const mark of node.querySelectorAll("mark")) {
-      if (/\d/u.test(searchLabelKey(mark.textContent))) mark.className += " hit-amount";
-    }
+  return searchMarkedText(text, merged, className);
+}
+function searchMarkedText(text, spans, className) {
+  const node = el("span", text, className);
+  if (spans.length) markBody(node, text, spans);
+  return node;
+}
+// A source that compares whole amounts, as 5mg against 15mg, says which part it hit. Its offsets count code points.
+function searchAmountText(text, spans, className) {
+  const letters = Array.from(text), offset = at => letters.slice(0, at).join("").length;
+  const node = searchMarkedText(text, spans.map(([start, end]) => [offset(start), offset(end)]), className);
+  for (const mark of node.querySelectorAll("mark")) {
+    if (/\d/u.test(searchLabelKey(mark.textContent))) mark.className += " hit-amount";
   }
   return node;
 }
@@ -448,10 +444,12 @@ function searchHitRow(item, terms, follow) {
   const date = searchHitDate(item);
   const heading = title || name || item.author || CARE_SEARCH_GROUPS[source];
   const kind = MODULE_SEARCH[source];
-  const medicine = (source === "drugs" || kind?.medicine) && terms.some(term => /\d/u.test(term));
-  const words = medicine ? terms.join(" ").replace(/(\d) (?=mcg|mg|μg|g|ml|%|錠|カプセル|包|滴|単位)/gu, "$1").split(" ") : terms;
-  const headingText = searchResultText(heading, words, "hit-title", true, medicine);
-  const excerpt = item.excerpt && item.excerpt !== heading && searchResultText(item.excerpt, words, "hit-excerpt", false, medicine);
+  // The amounts a source located are already marked. A digit of the query must not also mark a patient's number.
+  const {highlight} = item, words = highlight ? terms.filter(term => !/\d/u.test(term)) : terms;
+  const headingText = highlight && title ? searchAmountText(title, highlight.title, "hit-title") :
+    searchResultText(heading, words, "hit-title", true);
+  const excerpt = item.excerpt && item.excerpt !== heading && (highlight ?
+    searchAmountText(item.excerpt, highlight.excerpt, "hit-excerpt") : searchResultText(item.excerpt, words, "hit-excerpt"));
   // A long heading, such as a list of medicines, may end before the actual match.
   // Keep the identity and date together, then show the evidence before unrelated names.
   const lead = kind?.titleLabel && name && title && name !== title && excerpt &&

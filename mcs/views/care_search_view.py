@@ -221,6 +221,7 @@ class SnapshotSearch:
             self.results.problem("drugs", "unavailable")
             return
         query = self.results.query
+        highlight = drug_catalog.amount_highlight(query.text)
         dictionary, _ = drug_map.active_dictionary(self.view.db, cfg)
         try:
             if dictionary is not None:
@@ -230,7 +231,7 @@ class SnapshotSearch:
                     text = kind + ("　別名 " + "、".join(shown[:3]) if shown else "")
                     ids = (entry.id, entry.id.rsplit(":", 1)[-1])
                     match = query.match(entry.display, "", ids=ids) or (55, "alias")
-                    self.results.keep("drugs", match, title=entry.display, text=text)
+                    self.results.keep("drugs", match, title=entry.display, text=text, highlight=highlight)
                 return
             products = drug_catalog.product_matches(cfg, query.text, check=self._check_time)
             if products is None:
@@ -240,7 +241,7 @@ class SnapshotSearch:
                 name = row.product.name
                 text = "　".join(part for part in (row.generic_name, row.product.unit) if part)
                 match = query.match(name, text, ids=(row.product.medicine,)) or (55, "alias")
-                self.results.keep("drugs", match, title=name, text=text)
+                self.results.keep("drugs", match, title=name, text=text, highlight=highlight)
         except ValueError as exc:
             if str(exc) != "drug_catalog_query":
                 raise

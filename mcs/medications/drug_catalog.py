@@ -68,7 +68,8 @@ _INDEX: list = [None, {}]
 
 _NUMBER_BREAK = re.compile(r"(?<=[0-9])[()・\s]+(?=[0-9])")
 _GROUPED = re.compile(r"(?<![0-9.,])[0-9]{1,3}(?:,[0-9]{3})+(?![0-9,])")
-_STRENGTH = re.compile(rf"(?<![0-9.])({_GROUPED.pattern}(?:\.[0-9]+)?|{_NUMBER.pattern})"
+_AMOUNT = re.compile(rf"{_GROUPED.pattern}(?:\.[0-9]+)?|{_NUMBER.pattern}")
+_STRENGTH = re.compile(rf"(?<![0-9.])({_AMOUNT.pattern})"
                        r"[ \t]*(mcg|mg|μg|g|ml|%|錠|カプセル|包|滴|単位)")
 
 
@@ -151,6 +152,52 @@ def prescription_span(text, terms):
     # ５．００㎎ or 1,005mg whose lengths change after normalization.
     index = key.count("\x00", 0, min(positions))
     return _original_span(text, original, *spans[index]) if index < len(spans) else None
+
+
+def _amount_key(text: str) -> str:
+    return _AMOUNT.sub(lambda match: "\x00" + _decimal(match[0].replace(",", "")) + "\x00", text)
+
+
+class AmountHighlight:
+    """Every place in a displayed text that a search with whole numbers hits: 5mg never marks part of 15mg."""
+
+    def __init__(self, query):
+        # The words as they were compared: a number typed apart from its unit is one word.
+        self._words = tuple(dict.fromkeys(_STRENGTH.sub(r"\1\2", _strength_spelling(query)).split()))
+
+    def spans(self, text, fold):
+        """Merged [start, end) code-point ranges. ``fold`` is the spelling the caller's field is compared in."""
+        # One character stays one character, so the offsets are still those of the displayed text.
+        flat = "".join(key if len(key := unicodedata.normalize("NFKC", char)) == 1 else char for char in text)
+        pieces, at = [], 0
+        for number in _AMOUNT.finditer(flat):
+            pieces += [(at + start, block) for start, block in fold_blocks(flat[at:number.start()], 1)]
+            pieces.append((number.start(), number[0]))
+            at = number.end()
+        pieces += [(at + start, block) for start, block in fold_blocks(flat[at:], 1)]
+        key, sources = "", []
+        for start, piece in pieces:
+            part = _amount_key(fold(piece))
+            key += part
+            sources += [(start, start + len(piece))] * len(part)
+        found = []
+        for word in filter(None, (_amount_key(fold(word)) for word in self._words)):
+            hit = key.find(word)
+            while hit >= 0:
+                found.append((sources[hit][0], sources[hit + len(word) - 1][1]))
+                hit = key.find(word, hit + len(word))
+        merged = []
+        for start, end in sorted(found):
+            if merged and merged[-1][1] >= start:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end])
+        return merged
+
+
+def amount_highlight(query):
+    """The highlight of a search that compares whole numbers, or None if the query has no number."""
+    return AmountHighlight(query) if _NUMBER.search(_strength_spelling(query)) else None
 
 
 def _text_key(text: str) -> str:
