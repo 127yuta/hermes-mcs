@@ -267,7 +267,7 @@ export function board(page, version, release = version.tag) {
 }
 
 /** Nothing a visitor entered may stay on the device. Only the verified, public files may. */
-export async function storage(page, site) {
+export async function storage(page, ...sites) {
   const state = await page.evaluate(async markers => {
     const kept = [];
     for (const name of await caches.keys()) {
@@ -287,8 +287,11 @@ export async function storage(page, site) {
   assert.equal(state.databases, 0, "an unexpected browser database");
   assert.equal((await page.context().cookies()).length, 0, "an unexpected cookie");
   return state.kept.map(({cache, url, sha256}) => {
-    const name = Object.keys(site.manifest.assets).find(name => url.endsWith("/" + name));
-    const {role, sha256: digest} = site.manifest.assets[name] ?? {};
+    const match = sites.map(site => {
+      const name = Object.keys(site.manifest.assets).find(name => url.endsWith("/" + name));
+      return name ? site.manifest.assets[name] : null;
+    }).find(Boolean) ?? {};
+    const {role, sha256: digest} = match;
     assert(cache === "careboard-assets-1" && ["seed", "map"].includes(role) && digest === sha256, "an unexpected saved file");
     return role;
   }).sort();

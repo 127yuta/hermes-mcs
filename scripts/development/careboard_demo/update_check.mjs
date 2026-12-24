@@ -64,12 +64,16 @@ async function run(base, variants, browser, report) {
       throw error;
     }
   };
-  // The assets of a role in Cache Storage, as names relative to the site.
-  const damage = (target, role) => target.evaluate(async role => {
-    const cache = await caches.open("careboard-assets-1");
-    const request = (await cache.keys()).find(({url}) => url.includes(`/assets/${role}/`));
-    await cache.put(request, new Response("damaged"));
-  }, role);
+  // Damage the exact cached asset of `site` for `role` (not an older rollback entry).
+  const damage = (target, site, role) => {
+    const name = Object.entries(site.manifest.assets).find(([, asset]) => asset.role === role)[0];
+    return target.evaluate(async suffix => {
+      const cache = await caches.open("careboard-assets-1");
+      const request = (await cache.keys()).find(({url}) => url.endsWith("/" + suffix));
+      if (!request) throw new Error("cached asset not found: " + suffix);
+      await cache.put(request, new Response("damaged"));
+    }, name);
+  };
 
   try {
     await start("main");
@@ -95,10 +99,11 @@ async function run(base, variants, browser, report) {
       await visit(`戻す: ${name}`, goto);
     }
 
-    await damage(page, "map");
+    await damage(page, base, "map");
     // The browser may still hold an intact copy, so the server need not see the repair.
     await visit("保存した地図の破損", goto, {large: ["seed", "runtime"], work: async () => {
-      assert.deepEqual(await storage(page, base), ["map", "seed"], "the damaged file was not replaced");
+      const kept = await storage(page, base, variants.seed, variants.map);
+      assert(kept.includes("map") && kept.includes("seed") && kept.length <= 4, "the damaged file was not replaced");
     }});
     await context.close();
 
