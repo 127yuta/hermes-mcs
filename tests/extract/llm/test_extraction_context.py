@@ -61,6 +61,83 @@ def test_prior_reports_are_bounded_dated_and_bound_to_the_exact_source(tmp_path)
         led.close()
 
 
+@pytest.mark.parametrize("change", [
+    None, "quality", "edited", "replacement", "held12", "held13", "human", "qc",
+    "failed13", "invalidated_failure", "stale_failure", "foreign_failure",
+])
+def test_published_generation_12_frame_accepts_only_unchanged_frozen_references(tmp_path, change):
+    import extract_llm_context
+    import extract_llm_historical
+    import extract_llm_progress
+    from mcs_queries import EXTRACT_FEEDBACK_KIND
+
+    led = _ledger(tmp_path)
+    try:
+        aid = seed(led)
+        prior = json.loads(led.db.execute("SELECT meta FROM artifacts WHERE artifact_id=?", (aid,)).fetchone()[0])
+        prior["extract_version"] = 12
+        with led.db:
+            led.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?", (json.dumps(prior), aid))
+        source = target(led)
+        model = prior["actual_model"]
+        source["_target"] = ("", model)
+        frozen = state.prepare(led, source, model=model, contract="synthetic-contract/12",
+                               attempt={"human": None, "qc": None, "thin": None}, enabled=True,
+                               base_context=None, version=12)
+        assert frozen["refs"]["S1"]["message_id"] == 1
+        assert not extract_llm_context._frame_references_current(led.db, source, frozen)
+        source["_frame"] = frozen
+        head, schema = extract_llm_historical.published_scan_input_v12()
+        meta = {**prior, **extract_llm_context._frame_meta(source), "hash": source["content_hash"],
+                "source_binding": source["_source_binding"], "plan_version": extract_llm.PLAN_VERSION,
+                "context_binding": extract_llm_context._chunk_context(
+                    source, frozen["text"], prompt_head=head, schema=schema)}
+        content = {"summary": "合成の残薬記録"}
+        saved = led.artifact_add("extract_llm", json.dumps(content), project_id=1, message_id=999,
+                                 model=model, meta=meta)
+        if change == "edited":
+            led.save_messages([_message(mid=1, body="合成薬Aの残薬は7錠。")])
+        elif change == "quality":
+            with led.db:
+                led.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.integrity.validation.items_dropped',1) "
+                               "WHERE artifact_id=?", (aid,))
+        elif change == "replacement":
+            led.artifact_add("extract_llm", json.dumps({"summary": "合成の更新"}), project_id=1,
+                             message_id=1, model=model, meta=prior)
+        elif change in ("failed13", "invalidated_failure", "stale_failure", "foreign_failure"):
+            failure = {**prior, "extract_version": 13, "error": True}
+            if change == "invalidated_failure":
+                failure["invalidated"] = True
+            if change == "stale_failure":
+                failure["hash"] = "b" * 64
+            pid, mid = (2, 2) if change == "foreign_failure" else (1, 1)
+            if change == "foreign_failure":
+                seed(led, mid=mid, pid=pid)
+                failure["hash"] = _hash(led, mid)
+                failure["source_binding"] = source_binding(led.db, pid, mid)
+            led.artifact_add("extract_llm", '{"_error":true}', project_id=pid,
+                             message_id=mid, model=model, meta=failure)
+        elif change in ("held12", "held13"):
+            led.artifact_add("extract_upgrade_v1", json.dumps({"state": "held_prior", "hash": prior["hash"],
+                "prior_artifact_id": aid, "target_version": int(change[-2:])}), project_id=1, message_id=1)
+        elif change == "human":
+            led.artifact_add(EXTRACT_FEEDBACK_KIND, json.dumps({"artifact_id": aid}),
+                             project_id=1, message_id=1, meta=prior)
+        elif change == "qc":
+            led.artifact_add("extract_qc", json.dumps({"qc": "done", "items": [{"verdict": "NO_MATCH"}]}),
+                             project_id=1, message_id=1, meta={**prior, "source_artifact_id": aid})
+        row = led.db.execute("SELECT * FROM artifacts WHERE artifact_id=?", (saved,)).fetchone()
+        before = led.db.total_changes
+        expected = change in (None, "invalidated_failure", "stale_failure", "foreign_failure")
+        assert extract_llm_progress.retained_scan_input_matches(
+            led.db, 1, 999, row, content, meta) is expected
+        assert not extract_llm_progress._load_frame(
+            led.db, source, frozen["artifact_id"], check_references=True)
+        assert led.db.total_changes == before
+    finally:
+        led.close()
+
+
 @pytest.mark.parametrize("options", [
     {"clean": False}, {"subject": "family"}, {"subject": "other"}, {"subject": "unspecified"},
     {"body": "家族の合成薬Aの残薬は3錠。", "subject": "patient"},

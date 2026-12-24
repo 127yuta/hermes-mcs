@@ -1,0 +1,13 @@
+{
+  "category": "changed",
+  "title": "文字を大きくしたときもタスクの一括操作と件数を読みやすくしました",
+  "summary": "画面が狭いときは、選択中のタスク数と「一括操作」を別の行に表示します。上限に達したときも「選択解除」を同じ場所で押せます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "選べる件数の上限、一括変更の内容と確認手順は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/homecare.css"
+  ],
+  "meaning_contract": "unchanged"
+}

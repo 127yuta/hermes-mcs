@@ -24,6 +24,117 @@ def test_a_family_members_blood_pressure_is_not_the_patients():
     assert _validated(FAMILY, {"hr": 72, "sbp": 180, "dbp": 110}) == {"hr": 72.0}
 
 
+def test_dated_family_measurement_keeps_the_original_rule_input_only_for_published_replay():
+    import copy
+    import json
+
+    import extract_llm_prompts as prompts
+    import rules_message
+
+    body = "妻の2026-09-19測定でSpO2 88%。"
+    hints = rules_message.extract_message(body, "")
+    original = copy.deepcopy(hints)
+    block = prompts._hint_block(hints, body=body)
+    current = json.loads(block)
+    assert "vitals" not in current and current["vital_mentions"][0]["scope"] == "family"
+    assert block in extract_llm_engine.first_request_prompt(
+        body, context=None, hints=hints, medication_hints=None, references=None, feedback=None, posted_at=None)
+    assert block in prompts._batch_prompt([(body, None, hints)])
+    assert block in prompts._repair_prompt(None, [], {}, hints, body=body)
+    assert prompts._hint_coverage({}, hints, body)["remaining_hint_candidates"] == 0
+    assert "vitals" not in extract_quality.thin_cue_gaps({}, body)
+    raw = {"vitals": {"spo2": 88}, "summary": "SpO2 88%"}
+    result = extract_validation.validate(raw, body) or {}
+    assert "vitals" not in result and "summary" not in result
+    assert not clinical_values.vital_threshold_flags(raw["vitals"], body, {"spo2_lte": 90})
+    # The stored v1 artifact and both paid prompts have to reproduce exactly.
+    assert hints == original and hints["vitals"] == raw["vitals"]
+    legacy = prompts._hint_block(hints)
+    assert legacy in prompts._repair_prompt(None, [], {}, hints, body=body, published_v12=True)
+    assert prompts._hint_coverage({}, hints, body, published_v12=True)["remaining_hint_candidates"] == 1
+    assert "vitals" in extract_quality.thin_cue_gaps({}, body, published_v12=True)
+    saved = extract_validation.validate(raw, body, published_v12=True)
+    assert saved["vitals"] == raw["vitals"] and saved["summary"] == raw["summary"]
+    extract_validation.apply_vital_policy(saved, body, {"mode": "high", "thresholds": {"spo2_lte": 90}},
+                                          published_v12=True)
+    assert saved["urgency"] == "high"
+
+
+@pytest.mark.parametrize("day", ["２０２６／９／１９", "２０２６－０９－１９", "2026年9月19日"])
+def test_current_dated_hints_use_the_same_width_as_validation_without_rewriting_quotes(day):
+    import copy
+    import json
+
+    import extract_llm_prompts as prompts
+    import rules_message
+
+    for reading in ("SpO2 89%", "ＳｐＯ２ ８９％"):
+        body = f"本人の{reading}。妻の{day}測定でSpO2 88%。"
+        hints = rules_message.extract_message(body, "")
+        saved = copy.deepcopy(hints)
+        current = json.loads(prompts._hint_block(hints, body=body))
+        assert current["vitals"] == {"spo2": 89}
+        patient, family = current["vital_mentions"]
+        assert patient == {"scope": "patient", "evidence": reading, "values": {"spo2": 89}}
+        assert family == {"scope": "family", "evidence": "SpO2 88%", "values": {"spo2": 88}}
+        assert _validated(body, {"spo2": 89}) == {"spo2": 89}
+        assert not _validated(body, {"spo2": 88})
+        missing, = extract_quality.completeness_issues({}, hints, body)
+        assert "spo2=89" in missing
+        assert hints == saved and hints["vitals"] == {"spo2": 88}
+        assert json.loads(prompts._hint_block(hints))["vitals"] == hints["vitals"]
+
+
+def test_dated_patient_measurement_can_follow_the_same_value_in_a_family_report():
+    import rules_message
+
+    body = "母のSpO2 88%。本人の2026-09-19測定でSpO2 88%。"
+    hints = rules_message.extract_message(body, "")
+    vitals = {"spo2": 88}
+    assert _validated(body, vitals) == vitals
+    assert rules_message.scoped_vital_hints(hints, body)["vitals"] == vitals
+    assert extract_quality.completeness_issues({}, hints, body)
+    assert not extract_quality.completeness_issues({"vitals": vitals}, hints, body)
+    assert clinical_values.vital_threshold_flags(vitals, body, {"spo2_lte": 90})
+    assert not clinical_values.vital_threshold_flags(vitals, body, {"spo2_lte": 90}, published_v12=True)
+
+
+@pytest.mark.parametrize(("body", "flagged"), [
+    ("昨日のSpO2 88%は未確認。本日のSpO2 88%。", True),
+    ("昨日のSpO2 88%。本日のSpO2 88%は未確認。", False),
+    ("合成例甲さんの2026-09-19測定でSpO2 88%は未確認です。", False),
+    ("合成例甲さんの2026-09-19測定でSpO2 88%。先ほどのSpO2は誤りです。", False),
+    ("合成例甲さんの2026-09-19測定でSpO2 88%。妻のSpO2 88%は未確認です。", True),
+    ("合成例乙さんの2026-09-19測定でSpO2 88%。合成例甲さんの2026-09-19測定でSpO2 88%。", True),
+    ("合成例甲さんの2026-09-19測定でSpO2 88%。合成例乙さんの2026-09-19測定でSpO2 88%。", True),
+    ("合成例乙さんの2026-09-19測定でSpO2 88%。", False),
+])
+def test_only_the_current_supported_reading_can_raise_urgency(body, flagged):
+    values = {"spo2": 88}
+    result = clinical_display.scoped_vitals(values, (body, "合成例甲", "patient"))
+    output = {"vitals": values, "urgency": "routine"}
+    policy = {"mode": "high", "thresholds": {"spo2_lte": 90}}
+    extract_validation.apply_vital_policy(output, body, policy, patient_name="合成例甲")
+    assert bool(result) == bool(output.get("vital_flags")) == flagged
+    assert output["urgency"] == ("high" if flagged else "routine")
+
+
+def test_published_threshold_does_not_use_new_registration_or_retraction_rules():
+    old = {"vitals": {"spo2": 88}, "urgency": "routine"}
+    policy = {"mode": "high", "thresholds": {"spo2_lte": 90}}
+    extract_validation.apply_vital_policy(old, "本人のSpO2 88%。先ほどのSpO2は誤りです。", policy, published_v12=True)
+    assert old["urgency"] == "high"
+    assert old["urgency_evidence"] == ["本人のSpO2 88%。先ほどのSpO2は誤りです。"]
+
+
+def test_threshold_quote_does_not_include_the_next_dated_owner():
+    body = "本人のＳｐＯ２ ８８％ 妻の２０２６／９／１９測定でＳｐＯ２ ９８％で安定。"
+    out = {"vitals": {"spo2": 88}, "urgency": "routine"}
+    extract_validation.apply_vital_policy(out, body, {"mode": "high", "thresholds": {"spo2_lte": 90}})
+    assert out["urgency"] == "high"
+    assert out["urgency_evidence"] == [out["vital_flags"][0]["evidence"]] == ["本人のＳｐＯ２ ８８％"]
+
+
 @pytest.mark.parametrize("vitals,expected", [
     ({"sbp": 120, "dbp": 80}, {}),
     ({"sbp": 90, "dbp": 80}, {"sbp": 90}),

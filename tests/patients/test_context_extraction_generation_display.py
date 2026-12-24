@@ -1,16 +1,21 @@
 """Synthetic: a raised extraction generation keeps the published overview while its posts are unchanged."""
+import hashlib
 import json
 
 import pytest
 
 import extract_llm
+import extract_llm_context
+import extract_llm_historical
+import extract_llm_provider
+import extract_llm_source_contract
 import inference_dependency_loss
 import mcs_queries
 import patient_context_plan as context_plan
 import patient_context_refresh_readiness as readiness
 import patient_context_refresh_sources as sources
 import patient_context_refresh_state as state
-from extraction_provenance import internal_proof_hash
+from extraction_provenance import internal_proof_hash, provider_result_hash
 from inference_version import CURRENT_VERSION, VERSION_KEY
 from test_context_refresh_generation_reuse import _bump
 from test_patient_context_refresh import CFG, _raw_proof, document, finish, runtime as runtime, seed
@@ -145,18 +150,161 @@ def test_a_new_extraction_that_is_not_adopted_hides_the_overview(runtime, monkey
     assert _view(led) is None
 
 
-@pytest.mark.parametrize('damaged', [False, True])
-def test_a_sealed_earlier_extraction_needs_its_own_seal(runtime, monkeypatch, damaged):
-    led, _, _ = runtime
-    _publish(runtime)
-    _raise_generation(monkeypatch)
-    artifact_id, content, meta = _extraction(led, 1)
-    proof = {'synthetic': 'proof'}
-    meta.update(internal_proof_version=1, internal_proof_hash='9' * 64 if damaged else internal_proof_hash(proof))
+def _prior_input(led, mid, *, v12=False):
+    artifact_id, content, meta = _extraction(led, mid)
+    source = dict(led.db.execute('SELECT * FROM messages WHERE message_id=?', (mid,)).fetchone())
+    source.update(_target=('', meta['actual_model']), _source_binding=meta['source_binding'])
+    context = extract_llm._thread_context(led.db, source)
+    args = {}
+    if v12:
+        head, schema = extract_llm_historical.published_scan_input_v12()
+        args = {'prompt_head': head, 'schema': schema}
+        meta.update(extract_version=12, context_binding=extract_llm._chunk_context(source, context, **args))
+    checkpoint = extract_llm._chunk_context(source, context, checkpoint=True, **args)
+    return artifact_id, content, meta, source, checkpoint
+
+
+def _write_prior(led, artifact_id, content, meta):
     with led.db:
         led.db.execute('UPDATE artifacts SET content=?,meta=? WHERE artifact_id=?',
-                       (json.dumps({**content, mcs_queries._INTERNAL_PROOF: proof}), json.dumps(meta), artifact_id))
-    assert (_view(led) is None) is damaged
+                       (json.dumps(content), json.dumps(meta), artifact_id))
+
+
+def test_display_contract_is_the_shipped_generation_12_and_cannot_authorize_material_or_resume():
+    head, schema = extract_llm_historical.published_scan_input_v12()
+    frame = [CURRENT_VERSION, 12, extract_llm_context.PATIENT_CONTEXT_VERSION, extract_llm.PLAN_VERSION,
+             head, schema, extract_llm_context._ERA_CONTEXT_SOURCE, extract_llm_context._ERA_INFERENCE_SOURCE]
+    digest = hashlib.sha256(json.dumps(frame, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+    assert digest == '272d85b9a3fdc06ce05e1466526051a1000e1e59e2ba9b51821341562e1fc94b'
+    for contracts in (extract_llm_historical.material_contracts(), extract_llm_historical.known_old_contracts()):
+        assert (head, schema) not in [pair[1:] for pair in contracts]
+
+
+def _seal_local_claims(content, meta, claims):
+    content[extract_llm_source_contract._INTERNAL_LEAF_CLAIMS] = claims
+    meta['provider_provenance'] = {
+        'stage': 'extract', 'version': 1, 'providers': ['local'], 'complete': True,
+        'source_binding': meta['source_binding'], 'result_hash': provider_result_hash(json.dumps(content))}
+
+
+@pytest.mark.parametrize('seal', ['unmarked', 'leaf', 'damaged_hash', 'changed_claims', 'changed_context'])
+def test_generation_12_scan_uses_its_original_prompt_and_schema_only_for_display(runtime, seal):
+    led, _, _ = runtime
+    published = _publish(runtime)
+    for mid in (1, 2):
+        aid, content, meta, source, _ = _prior_input(led, mid, v12=True)
+        assert meta['context_binding'] != extract_llm._chunk_context(source, extract_llm._thread_context(led.db, source))
+        if seal != 'unmarked':
+            claims = {} if seal == 'changed_claims' and mid == 1 else meta['integrity']['completeness']
+            _seal_local_claims(content, meta, claims)
+            if mid == 1 and seal == 'damaged_hash':
+                meta['provider_provenance']['result_hash'] = 'e' * 64
+            if mid == 1 and seal == 'changed_context':
+                meta['context_binding'] = 'e' * 64
+        _write_prior(led, aid, content, meta)
+    before = led.db.total_changes
+    view = _view(led)
+    if seal in ('unmarked', 'leaf'):
+        assert view is not None and view['summary'] == published['summary'] and view['coverage']['partial']
+        assert readiness._pending(led.db, 1, CFG, now=None)[2]['B']
+    else:
+        assert view is None
+    assert led.db.total_changes == before
+
+
+def test_gen12_partial_scan_restores_only_its_sealed_items_and_never_the_prose(runtime):
+    led, _, calls = runtime
+    quote = '本人の血圧120/80です。'
+    seed(led, body=quote + '本人の脈拍は72回/分です。')
+    aid, content, meta = _extraction(led, 1)
+    content['patient_context'] = [{'category': 'observations', 'subject': 'patient', 'text': quote,
+                                   'evidence': quote, 'details': []}]
+    content['vitals'] = {'sbp': 120, 'dbp': 80}
+    claims = {'0': {'state': 'unresolved', 'remaining_hint_candidates': 1}}
+    meta['integrity']['completeness'] = claims
+    _seal_local_claims(content, meta, claims)
+    _write_prior(led, aid, content, meta)
+    scanned = next(mcs_queries.patient_context_sources(led.db, 1, cfg=CFG))
+    assert scanned['extraction_partial']['remaining_hint_candidates'] == 1
+    assert any(item['text'] == quote for item in scanned['items'])
+    assert content['summary'] and all(s['kind'] != 'extract_llm' for s in scanned['derived_summaries'])
+    finish(runtime)
+    before = _view(led)
+    assert before is not None and before['facts']
+    aid, content, meta, _, _ = _prior_input(led, 1, v12=True)
+    _write_prior(led, aid, content, meta)
+    writes, sends = led.db.total_changes, len(calls)
+    shown = _view(led)
+    assert shown and shown['summary'] == before['summary'] and shown['coverage']['partial']
+    assert shown['coverage']['unreflected'] == 1 and len(calls) == sends and led.db.total_changes == writes
+    assert readiness._pending(led.db, 1, CFG, now=None)[2]['B']
+
+    # No terminal claims, no verified input. An interrupted repair cannot
+    # substitute for one that exhausted its single retry, even if sealed.
+    for state_name in ('pending', 'started', 'dispatch_unknown', 'skipped_budget'):
+        claims['0']['state'] = state_name
+        meta['integrity']['completeness'] = claims
+        _seal_local_claims(content, meta, claims)
+        _write_prior(led, aid, content, meta)
+        assert _view(led) is None
+    claims['0']['state'] = 'unresolved'
+    _seal_local_claims(content, meta, claims)
+    meta['integrity']['validation'] = {'items_dropped': 0, 'evidence_dropped': True}
+    _write_prior(led, aid, content, meta)
+    assert _view(led) is None
+    del meta['integrity']['validation']
+    # A previously unrecorded validation loss must also block a matching scan.
+    content['symptoms'] = [{'text': '頭痛', 'evidence': '頭痛', 'subject': 'patient', 'status': 'ongoing'}]
+    _seal_local_claims(content, meta, claims)
+    _write_prior(led, aid, content, meta)
+    assert _view(led) is None
+    del content['symptoms']
+    del content[extract_llm_source_contract._INTERNAL_LEAF_CLAIMS]
+    del meta['provider_provenance']
+    _write_prior(led, aid, content, meta)
+    assert _view(led) is None
+
+
+@pytest.mark.parametrize('damage', [None, 'hash', 'unreadable', 'leaf', 'version', 'context'])
+def test_a_sealed_earlier_extraction_needs_its_own_seal(runtime, monkeypatch, damage):
+    led, _, _ = runtime
+    _publish(runtime)
+    aid, content, meta, row, checkpoint = _prior_input(led, 1)
+    raw = json.dumps(content)
+    leaf = {VERSION_KEY: CURRENT_VERSION, 'ver': meta['extract_version'], 'hash': meta['hash'],
+            'chunk': 0, 'context': checkpoint, 'plan_version': meta['plan_version'],
+            'chunk_size': extract_llm._CHUNK_SIZE, 'actual_model': meta['actual_model'],
+            'piece_sha256': hashlib.sha256(row['body_text'].encode()).hexdigest()}
+    leaf['provider_leaf'] = extract_llm_provider._leaf_record(
+        leaf, row, {'providers': ['local'], 'complete': True}, raw)
+    if damage == 'leaf':
+        leaf['provider_leaf']['result_hash'] = 'a' * 64
+    elif damage == 'version':
+        leaf['ver'] += 1
+    elif damage == 'context':
+        leaf['context'] = 'b' * 64
+    proof = {'version': 1, 'chunk_size': leaf['chunk_size'], 'vital_policy': None, 'qc': None, 'rows': [
+        {'artifact_id': 1, 'kind': 'extract_llm_chunk', 'project_id': 1, 'message_id': 1,
+         'content': raw, 'model': meta['actual_model'], 'meta': json.dumps(leaf)}]}
+    if damage == 'unreadable':
+        proof = {'synthetic': 'proof'}
+    meta.update(internal_proof_version=1, internal_proof_hash='9' * 64 if damage == 'hash' else internal_proof_hash(proof))
+    _write_prior(led, aid, {**content, '_model': meta['actual_model'], mcs_queries._INTERNAL_PROOF: proof}, meta)
+    _raise_generation(monkeypatch)
+    assert (_view(led) is None) is (damage is not None)
+
+
+@pytest.mark.parametrize('same_source', [True, False])
+def test_an_unsuccessful_newer_attempt_on_the_same_post_cannot_revive_an_earlier_scan(runtime, monkeypatch, same_source):
+    led, _, _ = runtime
+    _publish(runtime)
+    _, _, meta = _extraction(led, 1)
+    if not same_source:
+        meta['hash'] = 'a' * 64
+    led.artifact_add('extract_llm', '{}', project_id=1, message_id=1, model=meta['actual_model'],
+                     meta={**meta, 'error': 'synthetic'})
+    _raise_generation(monkeypatch)
+    assert (_view(led) is None) is same_source
 
 
 @pytest.mark.parametrize('raised', [False, True])

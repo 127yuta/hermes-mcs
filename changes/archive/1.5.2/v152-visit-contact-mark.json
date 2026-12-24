@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "巡回と患者別の訪問一覧で時刻を連絡済みの予定を見分けられます",
+  "summary": "「訪問予定」の施設巡回では患者名の下に、患者情報の「訪問・業務」では日時の横に「時刻連絡済み」と表示します。同じ巡回でも、連絡済みの記録がある訪問にだけ印が付きます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "予定中で開始時刻がある訪問が対象です。実施済みや中止の訪問には表示しません。",
+    "連絡済みの記録、訪問時刻、ルートの計算方法は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/schedule.js",
+    "mcs/views/local_chat/patient_visits.js"
+  ],
+  "meaning_contract": "unchanged"
+}

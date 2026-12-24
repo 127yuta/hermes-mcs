@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "全体検索で一覧の途中から種類の絞り込みを解除",
+  "summary": "検索する種類の隣に「すべての種類に戻る」を移しました。スマートフォンなどでは「解除」と表示します。長い一覧を読んでいる途中でも、先頭まで戻らずにほかの種類を確認できます。",
+  "upgrade": "追加操作は不要です。検索対象や表示順、閲覧できる範囲は変わりません。",
+  "details": [
+    "キーボードで画面が狭くなると、種類の数や検索範囲を短く表示して候補の見出しを読みやすくしました。",
+    "上下キーで表示欄より長い候補に移ると、見出しから表示します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/search_all.js",
+    "mcs/views/local_chat/homecare.css",
+    "docs/guides/LOCAL_CHAT.md"
+  ],
+  "meaning_contract": "unchanged"
+}

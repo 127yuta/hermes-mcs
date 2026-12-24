@@ -12,6 +12,17 @@ _DRUG = dict(name="合成薬A", subject="patient", status="current", action="non
 
 
 class ReconciliationProperties(unittest.TestCase):
+    def test_condition_keeps_the_recipient_of_a_call(self):
+        for trigger, expected in (("電話があったら", "hold"), ("発熱があれば", "supported")):
+            body = f"本人に{trigger}、医師に連絡してください。"
+            for condition, decision in ((trigger, expected), ("本人に" + trigger, "supported")):
+                with self.subTest(condition=condition):
+                    item = dict(kind="request", action="医師に連絡", evidence=body, condition=condition)
+                    result, = compare(body, {"requests": [item]}).assertions
+                    self.assertEqual(result.decision, decision)
+                    if decision == "hold":
+                        self.assertIn("condition", result.reasons)
+
     def test_condition_requires_the_entire_numeric_boundary_at_either_width(self):
         for threshold in ("38.5℃", "３８．５℃"):
             condition = threshold + "以上なら"

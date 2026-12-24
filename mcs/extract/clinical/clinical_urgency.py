@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import re
 
+import clinical_measurements
 import clinical_scope
 import clinical_values
 import mcs_queries
 from mcs_queries import item_unverified
+from mcs_util import locate_quote_span
 
 _URGENT = re.compile(
     r"至急|緊急(?!時|連絡(?:先|網|票|カード)|用|体制)(?:搬送|受診|対応)?|早急|すぐに|急ぎ|"
@@ -49,7 +51,7 @@ _URGENT_INACTIVE = re.compile(
     r"|^の?可能性|^(?:を|は)?希望(?:され)?(?:て)?(?:い(?:ない|ません)|ない|しない|しません|せず)"
     r"|^(?:され|し)[、,]?[^、,。]{1,12}?(?:していました|していた|しました|でした)$")
 
-_CLINICAL_REASON_CUE = re.compile(r"救急(?:搬送|受診)|搬送|急変|意識|反応|呼吸|SpO2|血圧|体温|発熱|高熱|疼痛|痛み|[胸腹頭背腰]痛|苦し|出血|転倒|死亡|逝去|心肺|酸素|けいれん|痙攣|脱水|嘔吐|吐血|血尿|冷汗|(?:Cr|eGFR|K|Na|血糖|BP|BS|Glu)\s*\d", re.I)
+_CLINICAL_REASON_CUE = re.compile(rf"救急(?:搬送|受診)|{clinical_scope.CLINICAL_CUE}|(?:Cr|eGFR|K|Na|血糖)\s*\d", re.I)
 # An absent response to a call or stimulus is the acute sign itself, not a
 # symptom denial — the stimulus word must own the negated 「反応」 directly
 # (「呼びかけに反応がない」). An intervening object (「声かけをしたが、
@@ -71,10 +73,23 @@ _CLINICAL_NORMAL = re.compile(
 
 
 
-def clinical_urgency_quote(quote, *, symptom=None):
+def clinical_urgency_quote(quote, *, symptom=None, body=None, patient_name=None):
     """A medical report/event is separate from an urgent reply request; this is not a severity threshold."""
     if not isinstance(quote, str):
         return False
+    original = quote
+    folded = quote = clinical_values.fold_width(original)
+    offset = 0
+    checked = {}
+    if body is not None and body != original and clinical_scope.URGENCY_LABEL.search(quote):
+        # Look beyond truncated evidence (even a label alone) for the actual
+        # number, its subject and any correction. Preserve literal offsets.
+        span = locate_quote_span(body, original)
+        offset = span[0] if span is not None else None
+        if span is not None:
+            folded = clinical_values.fold_width(body)
+            quote = folded[slice(*span)]
+    symptom = clinical_values.fold_width(symptom)
     pattern = (_CLINICAL_REASON_CUE if not isinstance(symptom, str) or not symptom.strip() else
                re.compile(_CLINICAL_REASON_CUE.pattern + "|" + re.escape(symptom), re.I))
     for match in pattern.finditer(quote):
@@ -82,6 +97,14 @@ def clinical_urgency_quote(quote, *, symptom=None):
         prefix = r"(?:障害|消失|低下)" if match[0] == "意識" else r"困難" if match[0] == "呼吸" else ""
         if _CLINICAL_NORMAL.match(tail):
             continue
+        if clinical_scope.URGENCY_LABEL.match(quote, match.start()):
+            if offset is None:
+                continue
+            reading = clinical_scope.URGENCY_READING.match(folded, offset + match.start())
+            if reading and (_CLINICAL_NORMAL.match(folded, reading.start("number"))
+                            or not clinical_measurements.confirmed_vital_at(
+                                folded, reading.span("number"), checked, patient_name=patient_name)):
+                continue
         if re.match(
                 prefix + r"(?:は|も|が|を)?(?:して|認めて|認め|はして)?(?:では|で|じゃ)?"
                 r"(?:いません|ありません|ません|ない|なかった|なし|なく|られ(?:ず|ない|ません)"
@@ -118,10 +141,8 @@ def patient_clinical_quotes(body, *, patient_name=None):
                          + _RESPONSE_ABSENCE_STIMULUS.pattern + r")"
                          + _RESPONSE_ABSENCE_LINK + r"反応", clause):
             continue
-        if not clinical_urgency_quote(clause):
-            continue
         kept, _ = clinical_scope.patient_urgency_quotes(body, [clause], patient_name=patient_name)
-        quotes.extend(quote for quote in kept if clinical_urgency_quote(quote))
+        quotes.extend(quote for quote in kept if clinical_urgency_quote(quote, body=body, patient_name=patient_name))
     return list(dict.fromkeys(quotes))
 
 
@@ -160,8 +181,6 @@ def patient_rule_urgency_quotes(body):
 
 
 def _typed_urgency_reasons(document, reasons, context):
-    from mcs_util import locate_quote_span
-
     body, patient_name, default = context
     kept = []
     items = document.get("symptoms")
@@ -180,7 +199,8 @@ def _typed_urgency_reasons(document, reasons, context):
             reason_span = locate_quote_span(body, reason)
             if (reason_span is not None and reason_span[0] <= span[0] + inner[0]
                     and span[0] + inner[1] <= reason_span[1]
-                    and clinical_urgency_quote(reason, symptom=text) and reason not in kept):
+                    and clinical_urgency_quote(reason, symptom=text, body=body, patient_name=patient_name)
+                    and reason not in kept):
                 kept.append(reason)
     return kept
 
@@ -201,13 +221,14 @@ class _Unset:
     """Marks an omitted preloaded read; a class because the fingerprint accepts no object() constant."""
 
 
-def message_urgency_details(db, mid: int, *, facts=_Unset, rule=_Unset, source=_Unset) -> dict:
+def message_urgency_details(db, mid: int, *, facts=_Unset, rule=_Unset, source=_Unset, extraction=_Unset) -> dict:
     """Report guarded urgency separately from the model's raw verdict and preserve review holds."""
-    # facts/rule/source: preloaded reads (None included); omitted ones are read here
+    # Preloaded reads include None. Only omitted inputs are read here.
     document = (mcs_queries.current_message_facts(db, mid) if facts is _Unset else facts) or {}
     verdict = document.get("urgency")
     if verdict not in ("high", "routine", "unclear"):
-        document = mcs_queries.current_message_extract(db, "extract_llm", mid) or {}
+        document = (mcs_queries.current_message_extract(db, "extract_llm", mid)
+                    if extraction is _Unset else extraction) or {}
         verdict = document.get("urgency")
     result = {"source": None, "subject": "unknown", "reasons": [], "raw_verdict": verdict,
               "verdict": verdict, "held": False, "kind": "clinical"}
@@ -234,13 +255,16 @@ def message_urgency_details(db, mid: int, *, facts=_Unset, rule=_Unset, source=_
         if verdict == "high":
             result.update(verdict="unclear", held=True, scopes=["unknown"])
         return result
+    patient_name = row["patient_name"]
     if verdict == "high":
         quotes = document.get("urgency_evidence")
         reasons, scopes = clinical_scope.patient_urgency_quotes(
-            body, quotes if isinstance(quotes, list) else [], patient_name=row["patient_name"], default=default)
-        clinical = [quote for quote in reasons if clinical_urgency_quote(quote)]
-        clinical += [quote for quote in _typed_urgency_reasons(document, reasons, (body, row["patient_name"], default))
-                     if quote not in clinical]
+            body, quotes if isinstance(quotes, list) else [], patient_name=patient_name, default=default)
+        clinical = [quote for quote in reasons
+                    if clinical_urgency_quote(quote, body=body, patient_name=patient_name)]
+        remaining = [quote for quote in reasons if quote not in clinical]
+        if remaining:
+            clinical += _typed_urgency_reasons(document, remaining, (body, patient_name, default))
         if clinical:
             return {**result, "source": "llm", "subject": "patient", "reasons": clinical[:2]}
         if reasons and any(urgent_request_quote(quote) for quote in reasons):
@@ -250,10 +274,11 @@ def message_urgency_details(db, mid: int, *, facts=_Unset, rule=_Unset, source=_
     # the lexical net exactly like a missing verdict does.
     if rule.get("urgency") == "high":
         reasons = patient_rule_urgency_quotes(body)
-        scoped, _ = clinical_scope.patient_urgency_quotes(body, reasons, patient_name=row["patient_name"], default=default)
-        clinical = [quote for quote in scoped if clinical_urgency_quote(quote)]
+        scoped, _ = clinical_scope.patient_urgency_quotes(body, reasons, patient_name=patient_name, default=default)
+        clinical = [quote for quote in scoped
+                    if clinical_urgency_quote(quote, body=body, patient_name=patient_name)]
         if not clinical and any(urgent_request_quote(quote) for quote in scoped):
-            clinical = patient_clinical_quotes(body, patient_name=row["patient_name"])
+            clinical = patient_clinical_quotes(body, patient_name=patient_name)
         if clinical:
             result.update(source="rule", subject="patient", reasons=clinical[:2])
         elif reasons:

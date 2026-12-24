@@ -471,6 +471,13 @@ def _fresh_anchor(path, *, private=False):
     return [info.st_dev, info.st_ino, info.st_uid, stat.S_IMODE(info.st_mode)]
 
 
+def _same_anchor(recorded, current):
+    """Whether a saved directory record still names this directory: a restart or a remount
+    renumbers st_dev without moving anything, so the inode, owner and mode decide."""
+    return (isinstance(recorded, list) and len(recorded) == len(current)
+            and all(type(number) is int for number in recorded) and recorded[1:] == current[1:])
+
+
 def _fresh_root_clean(root):
     for entry in os.scandir(root):
         if entry.name.startswith(('.env.', '.env-')) and entry.name not in ('.env.example', '.env.template'):
@@ -505,8 +512,8 @@ def _fresh_marker_read(root, name=_FRESH_MARKER):
     value = _parse_json(raw)
     if (not isinstance(value, dict) or set(value) != {'version', 'root', 'data', 'config'}
             or type(value['version']) is not int or value['version'] != 1 or value['config'] is not None
-            or value['root'] != _fresh_anchor(root)
-            or value['data'] != _fresh_anchor(root / 'data', private=True)):
+            or not _same_anchor(value['root'], _fresh_anchor(root))
+            or not _same_anchor(value['data'], _fresh_anchor(root / 'data', private=True))):
         raise ValueError('fresh_marker_invalid')
     return value, raw, _identity(named)
 

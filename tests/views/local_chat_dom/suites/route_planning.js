@@ -842,6 +842,7 @@ function checkMeetingOnlyStaff() {
       meta: {qualifications: {}, roles: {}, visit_kinds: {}, event_kinds: {}, meeting_kinds: {"core.care_team_meeting": "サービス担当者会議"}}});
     const board = draw([visit]), people = () => board.querySelector(".day-staff").querySelectorAll("button").map(node => node.textContent);
     assert.deepEqual(people(), ["全員", "合成 1", "合成 2"], "active staff can be chosen before a meeting or first visit");
+    assert.equal(board.querySelector(".day-staff-mine"), null, "do not offer a shortcut to a staff member outside the picker");
     const staffTabs = board.querySelector(".day-staff").querySelector(".tabs");
     assert.equal(staffTabs.getAttribute("role"), "tablist");
     assert.equal(staffTabs.closest(".board-options"), null, "the picker is visible without opening the toolbar");

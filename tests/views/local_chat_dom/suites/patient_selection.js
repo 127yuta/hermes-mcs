@@ -1345,7 +1345,7 @@ async function checkScreenRegistryAndHash() {
   assert.equal(document.body.dataset.view, "");
   const expectedModes = ["チャット", "今日", "患者", "連絡・タスク", "訪問"];
   const navButtons = byId("hc-modes").children.filter(node => node.tagName === "button");
-  assert.deepEqual(navButtons.filter(node => !node.className).map(node => node.textContent.replace(/\u200b/g, "")), expectedModes);
+  assert.deepEqual(navButtons.map(button => button.querySelector(".nav-label").textContent.replace(/\u200b/g, "")), expectedModes);
   assert.equal(byId("hc-scope-bar").parentElement, byId("hc-tools"), "the reading scope is one of the global controls");
   const globalControls = byId("hc-tools").children;
   assert.ok(globalControls.indexOf(byId("hc-modes")) < globalControls.indexOf(byId("hc-scope-bar")), "scope follows navigation");

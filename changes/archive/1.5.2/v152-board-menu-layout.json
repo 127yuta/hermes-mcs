@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "文字を大きくしても通知件数とメニューを読みやすく",
+  "summary": "通知ベルと未読件数が重ならず、スマホを横向きにしても操作者のメニューを画面内で操作できます。文字の大きさと画面幅に応じてメニューを並べ直し、本文を広く使えるようにしました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "狭い画面では、下部のボタンのアイコンと件数が収まらないときに、件数と画面名を優先します。未読が100件以上のときは「99+」と表示し、読み上げには未読の実数を使います。",
+    "閲覧専用のメニューでも項目が画面からはみ出さないようにしました。連絡・タスクの作成権限や、通知の取得・既読の条件は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/style.css",
+    "mcs/views/local_chat/homecare.css",
+    "mcs/views/local_chat/homecare.js",
+    "docs/guides/LOCAL_CHAT.md",
+    "tests/views/local_chat_dom/suites/collab.js",
+    "tests/views/local_chat_dom/suites/patient_selection.js"
+  ],
+  "meaning_contract": "unchanged"
+}

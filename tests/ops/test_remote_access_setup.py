@@ -864,6 +864,14 @@ def test_launch_agent_uses_the_tailscale_cli_even_without_a_shell(monkeypatch):
     assert remote.os.environ.get("TAILSCALE_BE_CLI") == "0"
 
 
+@pytest.mark.parametrize("installed", ["/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale", None])
+def test_launch_agent_finds_the_homebrew_tailscale_without_a_path(monkeypatch, installed):
+    # launchd gives the resident workspace no Homebrew bin on PATH, and the formula installs no app bundle.
+    monkeypatch.setattr(remote.shutil, "which", lambda *_: None)
+    monkeypatch.setattr(remote.os, "access", lambda path, _mode: path == installed)
+    assert remote.tailscale_cli() == installed
+
+
 def test_a_refused_publication_is_never_retried_as_root(monkeypatch):
     # The tailscale command comes from PATH or a user-replaceable app bundle: retrying it under sudo
     # would hand root to whatever this user's processes put there.

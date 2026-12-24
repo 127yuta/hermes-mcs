@@ -57,6 +57,7 @@ def _reject_old_approval(approved):
     ("inference_version", "read_version"),
     ("clinical_events", "validate_record"),
     ("rollup_coverage", "inference_coverage"),
+    ("clinical_measurements", "unretracted_vitals"),
     ("measurement_sources", "_labs"),
     ("measurement_timeline", "project_measurements"),
     ("intervention_schedule", "project"),

@@ -249,7 +249,8 @@ function visitTaskEditor(visit, read, reload, afterSave = null) {
 
 function visitTaskControl(visit, reload, afterSave = null) {
   if (!visit.visit_tasks) return null;
-  const box = el("details", null, "visit-task-control", el("summary", "用件・集金"));
+  const box = el("details", null, "visit-task-control", el("summary", "用件・集金", null,
+    {"aria-label": visitActionLabel("用件・集金", visit)}));
   box.dataset.workVisit = String(visit.visit_id);
   const content = el("div");
   box.append(content);

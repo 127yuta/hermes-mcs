@@ -15,7 +15,9 @@ _STOP = {
     "failed": (
         "専用Chromeを起動できないか、応答がありませんでした。",
         "Google Chromeが /Applications に入っているか確認し、同じ専用Chromeが固まっている場合は"
-        "そのウィンドウを閉じてから、もう一度 mcs setup browser を実行してください。"),
+        "そのウィンドウを閉じてから、もう一度 mcs setup browser を実行してください。"
+        "それでも同じ表示になる場合は、別のソフトがポート9333を使っていないかを"
+        "次のコマンドで確認し、管理担当者に相談してください。\n    lsof -nP -iTCP:9333 -sTCP:LISTEN"),
 }
 
 
@@ -91,8 +93,9 @@ def collection_never_succeeded(home: str) -> bool:
     """Whether no collection has succeeded yet: no health record, or one with no unread fetch and no success.
 
     The services start before the first sign-in, so a scheduled run usually
-    records session_expired first; that record still means nothing was
-    collected. An unreadable or linked record is not treated as a first run."""
+    records session_expired or bootstrap_error first; that record still means
+    nothing was collected. An unreadable or linked record is not treated as a
+    first run."""
     import safe_io
     health = os.path.join(home, "data", "health.json")
     if not os.path.lexists(health):
@@ -145,6 +148,7 @@ def run(*, adapter=None, ask=input, platform: str = sys.platform,
         adapter = MCSAdapter(token_cache=mcs_util.CACHE)
     os.makedirs(profile_dir, mode=0o700, exist_ok=True)
     os.chmod(profile_dir, 0o700)
+    confirming = False
     while True:
         state = adapter.open_browser_session(profile_dir, chrome_bin)
         if state == "ok":
@@ -161,6 +165,10 @@ def run(*, adapter=None, ask=input, platform: str = sys.platform,
             reason, action = _STOP.get(state, _STOP["failed"])
             print(f"  停止: {reason}\n  対処: {action}")
             return 1
+        if confirming:
+            # login_needed also covers a check that could not reach MCS: Chrome may use a proxy, the check never does.
+            print("  ログインを確認できませんでした。Chromeでログイン済みなら、少し待ってからもう一度 Enter を押してください。"
+                  "\n  続く場合は、このMacからMCSへプロキシを通さずに接続できるかを管理担当者に確認してください。")
         print("\n  開いた専用ChromeでMCSのログイン画面に、ログインIDとパスワードを入力してログインしてください。"
               "\n  パスワードはChromeの画面にだけ入力し、ここやチャットには入力しません。")
         try:
@@ -168,7 +176,9 @@ def run(*, adapter=None, ask=input, platform: str = sys.platform,
         except (EOFError, KeyboardInterrupt):
             answer = "q"
         if answer in ("q", "quit", "中止"):
-            print("  中止しました。ログインが確認できるまで収集は始まりません。"
+            print("  中止しました。ログインの確認は終わっていません。"
+                  "\n  専用ChromeでMCSにログイン済みなら、定期収集（添付の取得と既読化を含む）は自動で始まります。"
                   "\n  再開するコマンド: mcs setup browser")
             return 130
         print("  ログインを確認しています…")
+        confirming = True

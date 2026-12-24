@@ -56,7 +56,8 @@ class SnapshotSearch:
         for row in self.view.db.execute(
                 "SELECT m.project_id, m.message_id, m.sender_name, m.posted_at_ts, a.name, a.attachment_id "
                 "FROM attachments a JOIN messages m USING(message_id) WHERE m.body_state IS NOT 'deleted' "
-                "AND a.name IS NOT NULL AND a.name!=''" + scope + " ORDER BY a.attachment_id DESC"):
+                "AND a.state IS NOT 'withdrawn' AND a.name IS NOT NULL AND a.name!=''"
+                + scope + " ORDER BY a.attachment_id DESC"):
             self._check_time()
             name = self.rooms[row["project_id"]]
             match = self.results.query.match(row["name"], "", names=(name, row["sender_name"]))

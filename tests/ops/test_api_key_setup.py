@@ -283,7 +283,9 @@ def test_init_handles_key_failure_without_hiding_partial_state(tmp_path, termina
     terminal.setattr(mcs_setup, '_apply_plugin_integration', lambda *a: called.append(True) or True)
     assert mcs_setup.main(['init']) == expected
     assert bool(called) is proceeds
-    assert '設定は保存済み' in capsys.readouterr().out
+    out = capsys.readouterr().out
+    # stopping here leaves the sign-in and account steps undone, which the key menu alone never finishes
+    assert '設定は保存済み' in out and ('初期設定は途中です' in out) is not proceeds
 @pytest.mark.parametrize("key", api_key_setup.KNOWN_PREFIXES)
 def test_prefix_alone_is_not_a_complete_key(key):
     assert "先頭部分" in api_key_setup._format_warning(key, api_key_setup.KNOWN_PREFIXES[key])

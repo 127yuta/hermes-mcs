@@ -5,7 +5,7 @@ import re
 from clinical_report import REPORT_REFERENCE, received_report
 import clinical_scope
 import clinical_values as values
-import measurement_sources as sources
+import clinical_measurements as sources
 from measurement_timeline import ambiguous_patient_context, measurement_sentence
 
 

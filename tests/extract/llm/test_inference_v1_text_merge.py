@@ -57,10 +57,12 @@ def test_prose_at_the_limit_keeps_the_complete_negation_and_subject(field, limit
 
 
 def test_summary_and_point_prompt_limits_come_from_validator_contract():
-    assert f'要点を{validation_vocab.SUMMARY_MAX_CHARS}字以内' in llm._PROMPT_SPEC
-    assert f'各{validation_vocab.POINT_MAX_CHARS}字以内' in llm._PROMPT_SPEC
-    assert "__SUMMARY_MAX_CHARS__" not in llm._PROMPT_HEAD
-    assert "__POINT_MAX_CHARS__" not in llm._PROMPT_HEAD
+    for prompt in (llm._PROMPT_SPEC, llm._PROMPT_HEAD, llm._BATCH_HEAD):
+        assert f'要点を{validation_vocab.SUMMARY_MAX_CHARS}字以内' in prompt
+        assert f'各{validation_vocab.POINT_MAX_CHARS}字以内' in prompt
+        assert "__SUMMARY_MAX_CHARS__" not in prompt
+        assert "__POINT_MAX_CHARS__" not in prompt
+        assert "宛先・期限・条件から" in prompt
 
 
 def test_points_keep_valid_siblings_and_count_every_invalid_value():

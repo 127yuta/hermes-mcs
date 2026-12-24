@@ -531,9 +531,11 @@ async function checkOfficeReloads() {
     assert.equal(visibleStaff().length, 2, "keep the saved member visible outside the current search");
     assert.match(content(home.page.querySelector(".directory-results")), /条件外/);
     assert.equal(visibleStaff()[1].open, true);
+    findStaff().dispatchEvent(new StubEvent("compositionstart"));
     findStaff().value = "変換中"; findStaff().oninput({isComposing: true});
+    findStaff().oninput({});
     assert.equal(visibleStaff().length, 2);
-    findStaff().oncompositionend();
+    findStaff().dispatchEvent(new StubEvent("compositionend"));
     assert.equal(visibleStaff().length, 0);
     button(home.page, "検索条件をリセット").click();
     assert.equal(visibleStaff().length, 2);

@@ -16,6 +16,7 @@ pytestmark = pytest.mark.usefixtures('audit_before_overview')
 
 
 DENIED = "本人は合成薬Aを内服していません。"
+UNSTATED = "本人は合成薬Aを内服中です。"
 NO_HEADACHE = "本人に頭痛はありません。"
 # What the answer affirms although the text denies it, by the field that holds it.
 REFUTED = {
@@ -128,6 +129,41 @@ def _rewrite(led, row, change):
     with led.db:
         led.db.execute("UPDATE artifacts SET content=?, meta=? WHERE artifact_id=?",
                        (content, json.dumps(meta, ensure_ascii=False), row["artifact_id"]))
+
+
+def _unstated_dose(tmp_path, monkeypatch):
+    """The answer gives a dose the text never states. The stored final keeps the medicine without
+    it and counts a removed detail, which no later read counts again."""
+    led, row = _unresolved_extraction(tmp_path, monkeypatch, lead=UNSTATED, meds=[{
+        "name": "合成薬A", "dose": "10mg", "status": "current", "subject": "patient", "action": "none",
+        "negated": False, "evidence": UNSTATED}])
+    document = json.loads(row["content"])
+    assert document["meds"][-1]["dose"] is None and document["_details_dropped"] == 1
+    return led, row
+
+
+def test_a_removed_descriptive_attribute_keeps_partial_material(tmp_path, monkeypatch):
+    led, row = _unstated_dose(tmp_path, monkeypatch)
+    try:
+        assert not selected_artifact_proof_valid(led.db, row["artifact_id"], material=True)
+        assert selected_artifact_proof_valid(led.db, row["artifact_id"], material=True, allow_partial=True)
+    finally:
+        led.close()
+
+
+@pytest.mark.parametrize("counted", [True, False])
+def test_a_result_that_states_a_removed_attribute_again_is_not_partial_material(tmp_path, monkeypatch, counted):
+    led, row = _unstated_dose(tmp_path, monkeypatch)
+    try:
+        def restate(document):
+            # Reading this result again removes the dose again: its content does not reproduce.
+            document["meds"][-1].update(dose="10mg")
+            if not counted:
+                document.pop("_details_dropped")
+        _rewrite(led, row, restate)
+        assert not selected_artifact_proof_valid(led.db, row["artifact_id"], material=True, allow_partial=True)
+    finally:
+        led.close()
 
 
 @pytest.mark.parametrize("field", ["meds", "symptoms"])

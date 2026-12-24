@@ -9,7 +9,7 @@ import time
 import clinical_chunking
 import extract_rx_actions
 import extract_schema
-import rollup_vitals
+import measurement_sources
 import rules_message
 
 
@@ -55,7 +55,8 @@ def test_blank_runs_after_a_reading_or_a_date_are_read_once():
     _fast(lambda: rules_message._PLANNED_AFTER.match(blanks))
     _fast(lambda: rules_message._NEXT_CANCELLED.match(blanks))
     _fast(lambda: extract_rx_actions._RX_PLAN_DENIED.match(blanks))
-    _fast(lambda: rollup_vitals._VITAL_UNCERTAIN_TAIL.search(blanks))
+    _fast(lambda: measurement_sources.uncertain_vital_tail(blanks, 0))
+    _fast(lambda: measurement_sources.uncertain_vital_tail("38℃訂正" + blanks, 2))
 
 
 def test_blank_tolerant_patterns_keep_their_matches():
@@ -81,8 +82,9 @@ def test_blank_tolerant_patterns_keep_their_matches():
     denied = extract_rx_actions._RX_PLAN_DENIED
     assert all(denied.match(text) for text in ("はありません", " も して いない", "されていません", "なし", " が 無し"))
     assert not any(denied.match(text) for text in ("です", "は あります", "しあり ません"))
-    uncertain = rollup_vitals._VITAL_UNCERTAIN_TAIL
     for text in ("ではありません", " は現在 未確認", "　本日 測定していない", "も 不明", "　かもしれません", "現在　の可能性"):
-        assert uncertain.search(text), text
+        assert measurement_sources.uncertain_vital_tail(text, 0), text
+        assert measurement_sources.uncertain_vital_tail("体温38℃" + text, 4), text
     for text in ("です", " は 現在 安定", "現在本日 不明"):
-        assert not uncertain.search(text), text
+        assert not measurement_sources.uncertain_vital_tail(text, 0), text
+        assert not measurement_sources.uncertain_vital_tail("体温38℃" + text, 4), text

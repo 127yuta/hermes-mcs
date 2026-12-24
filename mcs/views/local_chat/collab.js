@@ -2045,19 +2045,18 @@ function resetMessageFilters({unacked = false, unresolved = false} = {}) {
   collabState.msgQuery = "";
 }
 
-function attachTodayCollabStrip(host) {
+function attachTodayCollabStrip(host, screenSignal, read = api) {
   if (!hc.enabled || hc.readOnly || !host) return;
   const slot = el("div", null, "today-collab-slot actor-restricted");
   host.prepend(slot);
-  let stripSeq = 0;
+  const reads = panelReads(screenSignal);
   const loadStrip = async () => {
-    const seq = ++stripSeq;
+    const actor = hc.actor;
+    const {signal, current} = reads.begin(() => hc.actor === actor && slot.isConnected);
     slot.replaceChildren();
     slot.hidden = true;
     slot.syncUnread = null;
-    if (!notifEnabled()) return;
-    const actor = hc.actor;
-    const current = () => seq === stripSeq && hc.actor === actor && slot.isConnected;
+    if (!notifEnabled() || screenSignal?.aborted) return;
     const metric = (label, tone, onclick) => el("button", null, `today-metric today-${tone}`,
       {type: "button", onclick}, el("span", label), el("strong"));
     const unread = metric("未読通知", "info", () => {
@@ -2083,7 +2082,7 @@ function attachTodayCollabStrip(host) {
     slot.append(banner);
     slot.syncUnread();
     try {
-      const data = await api("hc/handover", {actor, overview: 1});
+      const data = await read("hc/handover", {actor, overview: 1}, {signal});
       if (!current()) return;
       if (!data?.counts) throw new Error("missing_counts");
       const c = data.counts;

@@ -71,6 +71,28 @@ def test_empty_home_standalone_installs_and_checks_sdk_with_uv_or_pip(tmp_path, 
     assert not (home / '.mcs/venv/.mcs-pip-incomplete').exists()
 
 
+@pytest.mark.parametrize('earlier', ['sqlite', 'shim', 'link'])
+def test_homebrew_python_replaces_an_unusable_one_earlier_in_path(tmp_path, earlier):
+    """PATH reaches python.org's 3.14 (a SQLite that stage 5 refuses; on Intel it may own the link beside
+    brew) or a pyenv shim that cannot start before Homebrew's python@3.14: the environment is created
+    with Homebrew's."""
+    _, _, stub, env = _world(tmp_path)
+    first, homebrew = stub / 'earlier-bin', stub / 'opt/python@3.14/bin/python3.14'
+    first.mkdir()
+    homebrew.parent.mkdir(parents=True)
+    accepts = 'case "$*" in *sqlite_wal_safe*) exit {} ;; esac\nexec "$STUB_ROOT/bin/python3" "$@"\n'
+    unusable = stub / 'bin/python3.14' if earlier == 'link' else first / 'python3.14'
+    for path, body in ((unusable, 'exit 127\n' if earlier == 'shim' else accepts.format(1)),
+                       (first / 'python3', accepts.format(1)),
+                       (homebrew, accepts.format(0))):
+        path.write_text('#!/bin/sh\n' + body)
+        path.chmod(0o755)
+    env['PATH'] = f"{first}:{env['PATH']}"
+    result = _run(env, None, '--mode', 'standalone', '--no-llm', '--no-recovery')
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert any(call.startswith(f"uv venv --python {homebrew} ") for call in _calls(stub))
+
+
 @pytest.mark.parametrize('missing', ['uv', 'git'])
 def test_standalone_ocr_tools_may_be_supplied_by_brew_before_use(tmp_path, missing):
     home, _, stub, env = _world(tmp_path)

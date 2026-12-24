@@ -1,18 +1,19 @@
-"""Keep the first displaced inference in the private ledger, outside every live result kind."""
+"""Keep the comparison baseline and displaced extraction generations outside every live result kind."""
 import json
 import time
 
 from extraction_predicates import current_extract_pred, json_or_null
-from inference_version import CURRENT_VERSION, current_meta_pred
+from inference_version import CURRENT_VERSION, LLM_EXTRACT_VERSION, current_meta_pred
 from mcs_util import loads_dict, payload_hash
 import patient_context_artifacts as context_artifacts
 
 
 EXTRACTION = "inference_baseline_extract_v1"
+UPGRADE_EXTRACTION = "inference_baseline_upgrade_extract_v1"
 OVERVIEW = "inference_baseline_overview_v1"
 SCAN = "inference_baseline_scan_v1"
 CHUNK = "inference_baseline_chunk_v1"
-KINDS = (EXTRACTION, OVERVIEW, SCAN, CHUNK)
+KINDS = (EXTRACTION, UPGRADE_EXTRACTION, OVERVIEW, SCAN, CHUNK)
 
 
 def scan_completed(doc):
@@ -82,6 +83,30 @@ def current_extraction(db, pid, mid):
         "WHERE a.kind='extract_llm' AND a.message_id=? AND m.project_id=? " + current_extract_pred()
         + f" AND COALESCE(json_extract({json_or_null('a.content')},'$._error'),0)=0"
         + " ORDER BY a.artifact_id DESC LIMIT 1", (mid, pid)).fetchone()
+
+
+def retain_extraction_tx(db, pid, original):
+    """Protect the original comparison and the live result at a generation boundary.
+
+    A backend switch may already have filled the comparison slot. In that case the
+    old generation's last successful result needs its own copy. It cannot join the
+    comparison kind, where two rows for one message would be ambiguous.
+    """
+    witnesses = retain_group_tx(db, EXTRACTION, pid, [original], slot="")
+    if witnesses[0]["inserted"] or (loads_dict(original["meta"]) or {}).get("extract_version") == LLM_EXTRACT_VERSION:
+        return witnesses
+
+    def matches(row):
+        saved = loads_dict(row["meta"]) or {}
+        return (row["content"] == original["content"] and row["model"] == original["model"]
+                and all(saved.get(key) == original[key] for key in ("artifact_id", "project_id", "kind", "meta", "created_at")))
+
+    if not any(matches(row) for row in witnesses):
+        copies = retain_group_tx(db, UPGRADE_EXTRACTION, pid, [original], slot=str(original["artifact_id"]))
+        if len(copies) != 1 or not matches(copies[0]):
+            raise RuntimeError("inference_baseline_unverified")
+        witnesses.extend(copies)
+    return witnesses
 
 
 def retain_tx(db, kind, pid, original, *, slot=""):

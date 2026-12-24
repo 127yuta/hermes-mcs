@@ -143,6 +143,46 @@ def test_e1_is_durable_and_independent_of_signals_switch(world):
     assert notify_urgent.maybe_enqueue(store, cfg)["queued"] == 0
 
 
+@pytest.mark.parametrize("body,eligible", [
+    ("合成例甲さんの２０２６／９／１９測定でＳｐＯ２ ８８％。", True),
+    ("本人のＳｐＯ２ ８８％、妻の血圧は120/80。", True),
+    ("本人の SpO2 88%、血圧の記載は誤りです。", True),
+    ("本日のSpO2 88%。昨日はSpO2 88%で未確認です。", True),
+    ("本日の測定でSpO2 88%。昨日のSpO2 88%は未確認です。", True),
+    ("本人のSpO2 88%、血圧は、誤記です。", True),
+    ("本人のSpO2 88% 妻の2026/9/19測定でSpO2 98%は誤記です。", True),
+    ("本人のSpO2 88%、血圧120/80、訂正します。", False),
+    ("本人のSpO2 88%、血圧120/80、未確認です。", False),
+    ("合成例乙さんの２０２６／９／１９測定でＳｐＯ２ ８８％。", False),
+    ("母の２０２６／９／１９測定でＳｐＯ２ ８８％。", False),
+    ("昨日はＳｐＯ２ ８８％でした。", False),
+    ("本人のＳｐＯ２ ８８％なら連絡してください。", False),
+    ("本人のＳｐＯ２ ８８％は誤りです。", False),
+])
+def test_current_vital_threshold_reaches_the_notice_queue_once(world, body, eligible):
+    import extract_validation
+    from notify_testkit import _extract
+
+    store, cfg, _, calls = world
+    with store.db:
+        store.db.execute("UPDATE patients SET patient_name='合成例甲' WHERE project_id=1")
+        store.db.execute("UPDATE messages SET body_text=? WHERE message_id=100", (body,))
+    _base(store, interactive=False)
+    doc = {"vitals": {"spo2": 88}, "urgency": "routine"}
+    policy = {"mode": "high", "thresholds": {"spo2_lte": 90}}
+    extract_validation.apply_vital_policy(doc, body, policy, patient_name="合成例甲")
+    _extract(store, 100, doc, kind="extract_llm")
+    detail = clinical_urgency.message_urgency_details(store.db, 100)
+    assert detail["source"] == ("llm" if eligible else None)
+    if eligible:
+        quote, = detail["reasons"]
+        assert quote in body and ("８８％" in quote or "88%" in quote) and "昨日" not in quote
+    assert notify_urgent.maybe_enqueue(store, cfg)["queued"] == int(eligible)
+    assert notify_urgent.maybe_enqueue(store, cfg)["queued"] == 0
+    assert [json.loads(e["payload"])["stage"] for e in _events(store)] == (["E1"] if eligible else [])
+    assert not calls
+
+
 def test_e2_exact_deadline_repeat_interval_and_cap(world):
     store, cfg, clock, calls = world
     _base(store, interactive=True)

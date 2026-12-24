@@ -483,6 +483,7 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
     const key = el("span", null, "memo-key", el("span", visitWhen(visit)), memo);
     const actual = visitActualText(visit);
     if (actual) key.append(el("small", actual, "visit-actual-time"));
+    appendConfirmedTime(key, visit);
     if (visit.round_id) key.append(chip("施設巡回"));
     if (visit.series_id) key.append(chip("繰り返し"));
     const marks = visitWork()?.marks(visit);

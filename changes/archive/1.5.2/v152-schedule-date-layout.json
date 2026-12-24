@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "訪問予定の日付と曜日を小さな画面でも見やすく",
+  "summary": "スマホで文字を大きくしたときも、訪問予定の見出しと日付を一緒に確認しやすくなりました。横向きのときに上部メニューが画面の半分に押し込まれる問題も直しました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "日付の入力欄と「7日分」を、表示できる幅に合わせて並べます。日付やIDだけが改行されるときは、1行で収まる見出しを省略しません。",
+    "職員の選択、訪問予定の取得範囲、入力中の内容を保護する確認は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/style.css",
+    "mcs/views/local_chat/boot.js",
+    "mcs/views/local_chat/homecare.css"
+  ],
+  "meaning_contract": "unchanged"
+}

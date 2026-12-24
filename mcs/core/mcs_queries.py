@@ -640,10 +640,7 @@ def source_patient_context(db, message, *, by_kind=None, art_rows=None,
         return []
     art_rows, by_kind, body = inputs
     v1, llm, addition = _selected_context_documents(art_rows, by_kind)
-    items = merged_context(v1, llm, body)
-    if addition is not None:
-        items = merged_context({"patient_context": items}, addition, body)
-    return items
+    return merged_context(v1, llm, body, addition=addition)
 
 
 def _scan_item(item):
@@ -860,8 +857,39 @@ def current_message_extract_meta(db, kind: str, mid: int) -> dict | None:
 
 def current_message_extract_version(db, kind: str, mid: int) -> int | None:
     """The integer extraction generation of the current extraction artifact, when recorded."""
-    meta = current_message_extract_meta(db, kind, mid)
+    return _extract_version(current_message_extract_meta(db, kind, mid))
+
+
+def _extract_version(meta):
     return meta.get('extract_version') if isinstance(meta, dict) and type(meta.get('extract_version')) is int else None
+
+
+def current_summary_inputs(db, mid):
+    """Read rule, selected facts, original LLM and its generation under one source fence.
+
+    Use the regular SQL selectors verbatim. An unshadowed LLM result supplies
+    facts, urgency, flags and the generation with one proof. A failed proof
+    never falls back to another document. No decision survives this call.
+    """
+    extract = current_message_artifact_query(field='artifact_id')
+    facts = current_message_artifact_query(field='artifact_id', facts=True)
+    db.execute('SAVEPOINT current_summary_inputs')
+    try:
+        rule, selected, original = db.execute(
+            f'SELECT ({extract}), ({facts}), ({extract})', ('extract_v1', mid, mid, 'extract_llm', mid)).fetchone()
+        documents = {}
+        version = None
+        for aid in dict.fromkeys((rule, selected, original)):
+            if aid is None or not selected_artifact_proof_valid(db, aid):
+                continue
+            row = db.execute('SELECT content,meta FROM artifacts WHERE artifact_id=?', (aid,)).fetchone()
+            if row is not None:
+                documents[aid] = _message_document(row[0])
+                if aid == original:
+                    version = _extract_version(loads_dict(row[1]))
+        return documents.get(rule), documents.get(selected), documents.get(original), version
+    finally:
+        db.execute('RELEASE current_summary_inputs')
 
 
 def message_extraction_candidates(db, message_ids):
@@ -1212,6 +1240,23 @@ def _derived_summary_proof_valid(db, row, fresh, *, material=False, proof_cache=
                            allow_partial=allow_partial)
 
 
+def _scan_summary(row, *, allow_partial, content=None, meta=None):
+    """Partial material can supply verified items but never a post's summary prose."""
+    if allow_partial and row[2] == "extract_llm":
+        import extract_quality
+
+        if meta is None:
+            meta = loads_dict(row[5]) or {}
+        if not extract_quality.completeness_resolved(meta):
+            return None
+    if content is None:
+        content = loads_dict(row[3]) or {}
+    text = content.get("summary")
+    if not isinstance(text, str) or not text.strip():
+        return None
+    return {"kind": row[2], "artifact_id": row[1], "text": text}
+
+
 def _context_derived_summaries(db, message, rows, cfg, *, proof_state=None,
                                material=False, proof_cache=None, allow_partial=False):
     summaries = []
@@ -1219,6 +1264,9 @@ def _context_derived_summaries(db, message, rows, cfg, *, proof_state=None,
     fresh_checked = False
     for row in sorted(rows, key=lambda row: (row[2], row[1])):
         if row[2] not in ("extract_v1", "extract_llm"):
+            continue
+        summary = _scan_summary(row, allow_partial=allow_partial)
+        if summary is None:
             continue
         if row[2] == "extract_llm":
             if not fresh_checked:
@@ -1232,19 +1280,10 @@ def _context_derived_summaries(db, message, rows, cfg, *, proof_state=None,
                         # A changed, rolled-back or failed read disables the aggregate's
                         # exclusion for the rest of this generator; it never revives.
                         proof_state[0] = None
-            meta = loads_dict(row[5]) or {}
-            import extract_quality
-            # A partially accepted extraction never contributes prose: its summary
-            # may mention items the incomplete completeness proof could not confirm.
-            if (allow_partial and not extract_quality.completeness_resolved(meta)
-                    or not _derived_summary_proof_valid(
-                        db, row, fresh, material=material, proof_cache=proof_cache,
-                        allow_partial=allow_partial)):
+            if not _derived_summary_proof_valid(db, row, fresh, material=material, proof_cache=proof_cache,
+                                                allow_partial=allow_partial):
                 continue
-        text = (loads_dict(row[3]) or {}).get("summary")
-        if not isinstance(text, str) or not text.strip():
-            continue
-        summaries.append({"kind": row[2], "artifact_id": row[1], "text": text})
+        summaries.append(summary)
     scfg = _semantic_summary_config(db, cfg, message["project_id"], message["parent_id"] or message["message_id"])
     if scfg is not None:
         import semantic_policy
@@ -1547,10 +1586,10 @@ def retained_scan_signature(db, source, cfg, *, scan_id, input_matches):
     by_kind = extraction_kind_map(current, source["content_hash"], db=db, material=True, allow_partial=True)
     v1, _, addition = _selected_context_documents(current, by_kind)
     summaries = _context_derived_summaries(db, source, current, cfg, material=True, allow_partial=True)
-    text = content.get("summary")
-    if isinstance(text, str) and text.strip():
+    summary = _scan_summary(retained, allow_partial=True, content=content, meta=meta)
+    if summary is not None:
         # _context_derived_summaries sorts extract_llm before extract_v1.
-        summaries.insert(0, {"kind": "extract_llm", "artifact_id": retained["artifact_id"], "text": text})
+        summaries.insert(0, summary)
     return source_signature({**source,
         "extraction_sig": context_items_signature([(doc or {}).get("patient_context") for doc in (v1, content, addition)]),
         "derived_summary_sig": derived_summaries_signature(summaries)})

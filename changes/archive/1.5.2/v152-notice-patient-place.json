@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "患者情報や訪問の登録画面から元のお知らせに戻れます",
+  "summary": "「今日」のお知らせから患者名や「訪問を予定する」を押すと、患者画面に「お知らせに戻る」が出ます。「今日」を押しても、最新の一覧で同じ患者の同じお知らせに戻れます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "お知らせの順番が変わったり、確認済みの一覧に移ったりしても、該当する行を開いて患者名に枠を表示します。元のお知らせを確認できないときは、その旨を表示します。",
+    "操作者や患者の表示範囲が変わったときは自動で移りません。戻り先のために患者名やお知らせの本文を保存したり、URLに情報を追加したりすることはありません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/today.js",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/homecare.css",
+    "docs/guides/LOCAL_CHAT.md"
+  ],
+  "meaning_contract": "unchanged"
+}

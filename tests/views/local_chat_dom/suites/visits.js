@@ -8,6 +8,36 @@ const {direct, collected, whenPharmacy} = require("../registry");
 async function checkBulkLinkReview() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; hc.mode = "patients"; hc.patientView = "unified"; hc.patientSection = "links"; hc.patients = []');
+  {
+    const row = (patient_id, project_id) => ({patient_id, name: "合成 同名", candidates: [{project_id, patient_name: "合成 同名"}]});
+    const draw = rows => run("linkReviewForm")(rows, () => true, 0), prior = document.activeElement;
+    const [table, summary, , form, , first] = draw([row(1, 11), row(2, 12), row(3, 11), row(4, 12), row(5, 11)]);
+    const choices = table.querySelectorAll(".hc-link-choice");
+    const confirm = form.querySelector("button"), jump = i => choices[i].closest("tr").querySelector(".hc-link-jump");
+    assert.ok(first.hidden && confirm.disabled);
+    for (const choice of choices) button(choice, "結ぶ").onclick();
+    assert.ok(!first.hidden && confirm.disabled);
+    first.onclick();
+    assert.equal(document.activeElement, choices[0].closest("tr"));
+    for (const [from, to] of [[0, 2], [2, 4], [4, 0], [1, 3], [3, 1]]) {
+      jump(from).onclick();
+      assert.equal(document.activeElement, choices[to].closest("tr"), "follow just this MCS ID, including wraparound");
+    }
+    assert.match(content(summary), /結ぶ 5 件/);
+    button(choices[2], "後で").onclick();
+    button(choices[4], "結ばない").onclick();
+    assert.ok(!jump(0) && confirm.disabled, "the second room is still duplicated");
+    button(choices[1], "後で").onclick();
+    assert.ok(!jump(3) && first.hidden && !confirm.disabled);
+    assert.match(content(summary), /結ぶ 2 件・結ばない 1 件・後で 2 件/);
+    document.activeElement = prior;
+    const [many, , , batch] = draw(Array.from({length: 201}, (_, i) => row(i + 1, i + 1)));
+    const all = many.querySelectorAll(".hc-link-choice");
+    for (const choice of all.slice(0, 200)) button(choice, "結ぶ").onclick();
+    assert.equal(batch.querySelector("button").disabled, false);
+    button(all[200], "結ぶ").onclick();
+    assert.equal(batch.querySelector("button").disabled, true, "the 200-person limit also applies to unique IDs");
+  }
   sandbox.api = async kind => {
     if (kind === "hc/link-candidates") return {
       patients: [{patient_id: 7, name: "合成 花子", kana: "ゴウセイ ハナコ", candidates: [
@@ -948,6 +978,19 @@ async function checkVisitActualTimesDisplay() {
     assert.equal(toggles.length, 2);
     assert.match(content(toggles[0]), /実際 23:40〜翌 00:25/, "the patient's visit list shows the actual times");
     assert.doesNotMatch(content(toggles[1]), /実際/);
+    // The flag is per appointment, even when two rows belong to the same person on the same day.
+    const planned = {...base, status: "planned", time_confirmed: 1};
+    const rows = [planned, {...planned, time_confirmed: 0}, {...planned, start_time: null},
+      {...planned, status: "done"}, {...planned, status: "cancelled"}].map((row, i) => ({...row, visit_id: 31 + i}));
+    await run("patientVisits")(box, {patient_id: 3, name: "合成 三"}, async () => {}, () => true, true, "", async () => {},
+      async () => ({items: rows, more: false, next_visit: null}));
+    const listed = box.querySelectorAll(".hc-toggle");
+    assert.equal(listed.length, rows.length);
+    rows.forEach((row, i) => {
+      for (const node of [listed[i], sandbox.visitItem(row), sandbox.visitCard(row)]) {
+        assert.equal(content(node).match(/時刻連絡済み/g)?.length || 0, i === 0 ? 1 : 0);
+      }
+    });
   } finally {restore();}
 }
 // Two rows that carry the same visit ID (never expected) land on the first, not the last.
@@ -1795,6 +1838,15 @@ async function checkDayScheduleAndOutput() {
     const sameName = {...two, patient_name: done.patient_name};
     const people = board([done, sameName], [done, sameName]).querySelectorAll(".round-patient");
     assert.deepEqual(people.map(button => content(button).match(/患者ID \d+/g)), [["患者ID 1"], ["患者ID 2"]]);
+    const confirmed = {...sameName, time_confirmed: true};
+    const members = board([one, confirmed], [confirmed, one]).querySelectorAll(".round-patient");
+    assert.match(content(members[0]), /時刻連絡済み/);
+    assert.doesNotMatch(content(members[1]), /時刻連絡済み/);
+    const taskFor = link => link.closest("li").querySelector(".visit-shortcuts").querySelector(".visit-task-open");
+    assert.match(taskFor(members[0]).getAttribute("aria-label"), /患者ID 2.*23:30/);
+    assert.match(taskFor(members[1]).getAttribute("aria-label"), /患者ID 1.*23:30/);
+    const closed = {...done, time_confirmed: true};
+    assert.doesNotMatch(content(board([closed], [closed]).querySelector(".round-patient")), /時刻連絡済み/);
     assert.equal(board([done, cancelled], [cancelled, done]).querySelector(".day-planned-jump"), null);
     let refreshed = false;
     sandbox.api = async (kind, params) => {
@@ -1962,9 +2014,9 @@ async function checkDayScheduleAndOutput() {
   try {
     sandbox.AbortController = AbortController;
     let countReads = 0, finish;
-    const earlier = [], waiting = new Promise(resolve => {finish = resolve;});
+    const earlier = [], weeks = [], waiting = new Promise(resolve => {finish = resolve;});
     sandbox.api = async (kind, values, options) => {
-      if (kind === "hc/days") {countReads++; await waiting;}
+      if (kind === "hc/days") {countReads++; weeks.push(options.signal); await waiting;}
       if (["hc/schedule", "hc/rounds", "hc/meetings-on"].includes(kind)) earlier.push(options.signal);
       return scheduleApi(kind);
     };
@@ -1977,6 +2029,10 @@ async function checkDayScheduleAndOutput() {
     assert.ok(earlier.slice(0, 3).every(signal => signal.aborted));
     assert.ok(earlier.slice(3).every(signal => !signal.aborted));
     assert.equal(countReads, 1, "one in-flight week read serves both days");
+    let departed = false;
+    comparing.then(() => {departed = true;});
+    await new Promise(setImmediate);
+    assert.ok(departed && !weeks[0].aborted, "the previous day leaves while the displayed day still needs the counts");
     const third = targets()[2], fourth = targets()[3];
     assert.equal(document.activeElement, third);
     third.onkeydown({key: "ArrowRight", preventDefault() {}});
@@ -1989,6 +2045,22 @@ async function checkDayScheduleAndOutput() {
     await fourth.onclick();
     assert.equal(countReads, 2, "a settled count is never reused as today's data");
     assert.equal(run("hc.day"), "2026-06-19");
+    const stalled = [];
+    sandbox.api = async (kind, values, options) => {
+      if (kind !== "hc/days") return scheduleApi(kind, values);
+      stalled.push(options.signal);
+      return new Promise(() => {}); // Even if the transport does not settle, release the old view.
+    };
+    const previous = run('showDay("2026-06-16")');
+    const outside = page().querySelector(".day-prev").onclick();
+    await new Promise(setImmediate);
+    assert.deepEqual(stalled.map(signal => signal.aborted), [true, false]);
+    run("hcTurn()");
+    let released = false;
+    Promise.all([previous, outside]).then(() => {released = true;});
+    await new Promise(setImmediate);
+    assert.ok(released, "leaving the week does not wait for a stalled network");
+    assert.ok(stalled[1].aborted);
     sandbox.api = async kind => kind === "hc/days" ? {days: [{date: "2026-06-10", planned: 99}]} : scheduleApi(kind);
     await run('showDay("2026-06-16")');
     assert.match(content(page().querySelector(".day-week-content")), /読み込めませんでした/);
@@ -2030,6 +2102,27 @@ async function checkDayScheduleAndOutput() {
     finish(); await shown;
     assert.match(content(summary), /合成 二の7日間.*予定 3件.*実施 1件.*中止 1件/s);
     assert.match(dates[0].getAttribute("aria-label"), /合成 二 予定0件 実施1件/);
+    const mine = page().querySelector(".day-staff-mine");
+    assert.match(mine.getAttribute("aria-label"), /自分の予定.*合成 一/);
+    const rail = page().querySelector(".day-staff").querySelector(".tabs");
+    const selected = tabs.find(tab => tab.textContent === "合成 二");
+    const owner = page().querySelector(".day-staff-owner");
+    Object.assign(rail, {clientWidth: 140, scrollLeft: 0});
+    Object.assign(selected, {offsetLeft: 100, offsetWidth: 110});
+    rail.listeners.scroll();
+    assert.equal(owner.hidden, false, "browsing the tabs must not hide whose schedule is shown");
+    assert.equal(owner.textContent, "合成 二の予定");
+    rail.clientWidth = 260;
+    rail.updateSelectionLabel();
+    assert.equal(owner.hidden, true, "the label is redundant once the whole selected tab fits");
+    mine.focus();
+    await mine.onclick();
+    assert.equal(run("hc.actor"), 1);
+    assert.equal(run("hc.dayStaff.key"), 1);
+    assert.equal(page().querySelector(".day-staff").querySelector("select").value, "1");
+    assert.equal(document.activeElement, tabs.find(tab => tab.textContent === "合成 一"));
+    assert.equal(page().querySelector(".day-staff-mine"), null);
+    assert.match(content(summary), /合成 一の7日間\s+予定 1件\s+実施 0件\s+中止 0件/);
     await selectTab("未定");
     assert.match(content(summary), /担当未定の7日間.*予定 1件/s);
     await selectTab("合成 一");

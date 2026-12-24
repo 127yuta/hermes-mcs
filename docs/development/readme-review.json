@@ -2,7 +2,7 @@
   "version": "1.5.2",
   "sections": {
     "features": {
-      "notes": "訪問順の提案と更新予約の操作を手引きと照合しました。機能表に「LLM稼働状況」で確認できる人数や通信結果と、APIキーを登録したときの影響を加えました。全体検索の範囲と絞り込み、スマホとパソコンでの連絡とタスクの作成手順を画面と照合しました。担当者別のタブと共通の空き時間から会議を入力する手順を確認しました。訪問の変更で、選んだ担当と開始時刻で候補を絞り、重なりの警告から入力に戻る操作も確認しました。",
+      "notes": "訪問順の提案と更新予約の操作を手引きと照合しました。機能表に「LLM稼働状況」で確認できる人数や通信結果と、APIキーを登録したときの影響を加えました。全体検索の範囲と絞り込み、スマホとパソコンでの連絡とタスクの作成手順を画面と照合しました。担当者別のタブと共通の空き時間から会議を入力する手順を確認しました。訪問の変更で、選んだ担当と開始時刻で候補を絞り、重なりの警告から入力に戻る操作も確認しました。投稿の要約と明細が参照する記録と、要約に載せる件数と文字数を確認しました。",
       "sources": [
         "README.md",
         "CHANGELOG.md",
@@ -13,7 +13,10 @@
         "mcs/views/local_chat/pharmacy_routes.js",
         "docs/guides/CLOUD_LLM.md",
         "mcs/views/local_chat/schedule.js",
-        "mcs/views/local_chat/schedule_slots.js"
+        "mcs/views/local_chat/schedule_slots.js",
+        "mcs/views/post_summary.py",
+        "mcs/views/post_summary_tiers.py",
+        "mcs/core/mcs_queries.py"
       ]
     },
     "demos": {
@@ -33,7 +36,7 @@
       ]
     },
     "quickstart": {
-      "notes": "新規導入のコマンドと固定URLの手順は変わりません。v1.5.1からはインストーラーが変わるため、更新計画に従って再導入する手順を案内しました。更新予約はv1.5.2を導入した後に使えます。",
+      "notes": "新規導入のコマンドと固定URLの手順は変わりません。必要な空き容量に、メモリが32GB以上のMacの目安（約36GB以上）を加えました。v1.5.1からはインストーラーが変わるため、更新計画に従って再導入する手順を案内しました。更新予約はv1.5.2を導入した後に使えます。",
       "sources": [
         "README.md",
         "docs/guides/INSTALLATION.md",
@@ -45,13 +48,16 @@
       ]
     },
     "safety": {
-      "notes": "訪問順を端末内で計算すること、地図データを取得する条件、更新と復旧の承認者を確認しました。クラウドのAPIキーを登録する前に送信範囲と費用上限を確認できる手順へのリンクを加えました。",
+      "notes": "訪問順を端末内で計算すること、地図データを取得する条件、更新と復旧の承認者を確認しました。クラウドのAPIキーを登録する前に送信範囲と費用上限を確認できる手順へのリンクを加えました。旧結果の保管、再解析中の表示条件と、意味解析の再承認が必要な設定を照合しました。",
       "sources": [
         "README.md",
         "SECURITY.md",
         "docs/guides/CLOUD_LLM.md",
         "docs/specs/lifecycle-spec.md",
-        "docs/guides/UPGRADE_AGENT.md"
+        "docs/guides/UPGRADE_AGENT.md",
+        "docs/specs/SEALED_CANDIDATE_EVALUATION.md",
+        "mcs/core/ledger/inference_baseline.py",
+        "mcs/semantic/semantic_candidate.py"
       ]
     },
     "docs": {

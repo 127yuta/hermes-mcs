@@ -1,5 +1,7 @@
 # LINE WORKS 接続・導入手順
 
+LINE WORKSは非推奨です。この手順は、既存の接続を続ける方向けに残しています。外部チャットを新しく使う場合は、[Slack](STANDALONE.md#slackとdiscordの接続準備)を推奨します。
+
 LINE WORKSには、このリポジトリの独立アダプターで接続します。HermesのLINE WORKSアダプターや追加のPythonパッケージは不要です。通知を始める前に、患者名・本文・添付を受け取る人と、操作できる人を確認してください。
 
 | 目的 | 進め方 |
@@ -16,7 +18,13 @@ LINE WORKSには、このリポジトリの独立アダプターで接続しま�
 LINE WORKS の通知には Hermes の通知 plugin・gateway を使いません。
 既存の Slack/Discord plugin 設定や gateway を削除する必要もありません。
 
-Hermesアドオン形態（Path A）の場合:
+MCS単独の形態（Path B。新規導入の推奨）の場合は、同ガイドのB-1〜B-2で本体・Pythonと
+定期実行を設定し、`PY="$HOME/.mcs/venv/bin/python3"`を使います。LINE WORKSの接続手順は共通です。
+通知を送る実行には`--no-notify`を付けません。カード・操作を使う場合は、
+`notify.interactive=lineworks`のとき独立hostがアダプターを起動するため、
+別に常駐させません（二重起動になります）。テキストだけなら常駐は不要です。
+
+Hermesアドオン形態（Path A。新規導入では非推奨）の場合:
 
 ```bash
 ./install.sh --mode hermes --preflight
@@ -25,12 +33,6 @@ PY="$HOME/.hermes/hermes-agent/venv/bin/python"
 ```
 
 `HERMES_HOME`を変更した場合は、`<Hermesホーム>/hermes-agent/venv/bin/python`を使います。
-
-Hermesなしの形態（Path B）の場合は、同ガイドのB-1〜B-2で本体・Pythonと
-定期実行を設定し、`PY="$HOME/.mcs/venv/bin/python3"`を使います。LINE WORKSの接続手順は共通です。
-通知を送る実行には`--no-notify`を付けません。カード・操作を使う場合は、
-`notify.interactive=lineworks`のとき独立hostがアダプターを起動するため、
-別に常駐させません（二重起動になります）。テキストだけなら常駐は不要です。
 
 設定とdataの既定保存先は本体と共通の `~/.mcs` です。checkoutが別の場所でも
 同じ設定を使います。保存先を変更する場合は全コマンドへ `--root <保存先>` を

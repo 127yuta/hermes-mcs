@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "台帳のお知らせとMCSの確認項目を行き来しやすくしました",
+  "summary": "画面が狭いときや文字を大きくしたときは、台帳のお知らせの操作ボタンを本文の下に並べます。「確認項目へ」で開いたグループや絞り込みを保ったまま、MCSの確認項目に戻れます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "画面下でグループを開くと、最初のお知らせが見える位置に移ります。確認を記録した後は、続きの患者を確認できます。",
+    "統計からお知らせを開くと、MCSの確認項目の読み込みを待たずにお知らせを読めます。確認項目が後から届いても、選択中のお知らせが画面外に押し出されないようにしました。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/today.js",
+    "mcs/views/local_chat/homecare.css",
+    "docs/guides/LOCAL_CHAT.md"
+  ],
+  "meaning_contract": "unchanged"
+}

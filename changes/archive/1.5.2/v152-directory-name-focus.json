@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "患者一覧へ戻ったときや上の行に移ったときに氏名が見えるよう修正",
+  "summary": "画面に収まらない高さの患者行では、氏名のある先頭を表示します。一覧へ戻ったときや上下キーで移動したときに、氏名が固定の検索欄に隠れにくくなりました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "患者情報から上部の「一覧」を開いたときも、選んだ患者の氏名を優先します。表示人数の数字が途中で改行されないようにしました。",
+    "行の移動だけで別の患者情報を開くことはありません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/app.js",
+    "mcs/views/local_chat/boot.js",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/style.css",
+    "mcs/views/local_chat/ui_kit.js"
+  ],
+  "meaning_contract": "unchanged"
+}

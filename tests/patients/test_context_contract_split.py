@@ -70,8 +70,7 @@ REVIEWED = {
              # group and retain grounded replies before a later page stops. scan_plan
              # locates known quotes in the full source; scan_source reuses those originals
              # and gives chunk-relative positions only to new answers (test_context_scan_wire).
-             # Generations 2 to 5 are unreleased (the latest tag, v1.4.3, ships generation 1), so
-             # fixes that change what a scan stores kept generation 5 and recorded its digest again.
+             # This digest includes the last fixes made before generation 5 shipped in v1.5.0.
              5: 'd4f6062e00b382263c031bca0643106cc909d1c37d972bd8238c943eaa834ca1'},
     # The history reader batches the original fields and revision at one snapshot.
     # The occurrence digest and the inputs selected for a patient summary are unchanged.

@@ -201,6 +201,45 @@ async function checkPatientDirectory() {
   const preview = (q, isComposing = false) => {search.value = q; return search.oninput({isComposing});};
   const ids = () => visible().map(b => b.dataset.patient);
   {
+    const saved = {visualViewport: sandbox.visualViewport, innerHeight: sandbox.innerHeight,
+      submitPatientSearch: sandbox.submitPatientSearch};
+    const previous = document.body.dataset.directory, browser = byId("patient-browser");
+    const form = byId("patient-form"), submit = document.createElement("button");
+    submit.className = "search-submit";
+    const host = document.createElement("section");
+    const viewport = {height: 235, scale: 1, offsetTop: 0};
+    let submissions = 0;
+    try {
+      document.body.dataset.directory = "true";
+      document.body.classList.add("pin-directory");
+      host.append(browser); form.append(submit);
+      Object.assign(sandbox, {visualViewport: viewport, innerHeight: 844, submitPatientSearch: () => {submissions++;}});
+      search.focus();
+      search.value = "同名";
+      run("revealDirectorySearch()");
+      assert.equal(list.scrollOptions.block, "start", "move even a short match list above the keyboard");
+      form.onsubmit({preventDefault() {}, isComposing: true});
+      assert.equal(submissions, 0);
+      assert.equal(document.activeElement, search);
+      form.onsubmit({preventDefault() {}});
+      assert.equal(document.activeElement, submit, "release the keyboard without choosing a patient");
+      assert.equal(search.value, "同名");
+      search.focus();
+      viewport.scale = 2;
+      form.onsubmit({preventDefault() {}});
+      assert.equal(document.activeElement, search, "pinch zoom alone is not a software keyboard");
+      assert.equal(submissions, 2);
+    } finally {
+      search.value = "";
+      submit.remove();
+      byId("sidebar").append(browser);
+      document.body.classList.remove("pin-directory");
+      if (previous) document.body.dataset.directory = previous;
+      else delete document.body.dataset.directory;
+      Object.assign(sandbox, saved);
+    }
+  }
+  {
     const browser = byId("patient-browser"), [first, second] = visible();
     const arrow = (key, extra = {}) => {
       let handled = false;
@@ -268,6 +307,9 @@ async function checkPatientDirectory() {
     [sidebar.scrollHeight, sidebar.clientHeight, sidebar.scrollTop, filters.open] = layout;
     delete sidebar.getBoundingClientRect;
     assert.equal(list.scrollTop, top + 400, "leave a visible patient in place");
+    second.getBoundingClientRect = () => ({top: 40, bottom: 510, height: 470});
+    run("revealSidebarPatient()");
+    assert.equal(list.scrollTop, top + 340, "an oversized row starts with the name, even when moving up");
     delete list.getBoundingClientRect; delete second.getBoundingClientRect;
     second.className = name; list.scrollTop = top;
     if (directory) document.body.dataset.directory = directory;
@@ -394,13 +436,32 @@ async function checkPatientDirectory() {
     while (idle.length) idle.shift()();
     assert.equal(document.activeElement, search, "late rows never interrupt typing");
     byId("patient-name").focus();
+    const returnHint = () => list.querySelector(".directory-return");
+    const move = "連携状態を「すべて」にして移動";
+    const hidden = {...back, filter: "ledger"};
+    run("renderHcPatients")(many, true, "", {selected: "ledger", position: hidden});
+    assert.match(content(returnHint()), /ケアボードのみ/);
+    assert.equal(document.activeElement, byId("patient-name"), "preserve the filter until the user requests the row");
+    button(list, move).onclick();
+    while (idle.length) idle.shift()();
+    assert.equal(returnHint(), null);
+    assert.equal(document.activeElement.dataset.patient, "153");
+    assert.equal(run("hc.patient"), null, "clearing a linkage filter must not open the chart");
+    byId("patient-name").focus();
+    run("renderHcPatients")([...many, many.at(-1)], true, "", {position: back});
+    while (idle.length) idle.shift()();
+    assert.equal(document.activeElement, byId("patient-name"), "do not choose among duplicate IDs");
+    assert.equal(button(list, move), null);
     run("renderHcPatients")(many, true, "", {position: {...back, project: 701}});
     while (idle.length) idle.shift()();
     assert.equal(document.activeElement, byId("patient-name"), "a different link cannot inherit the shortcut focus");
+    assert.match(content(returnHint()), /この一覧で確認できません/);
+    assert.equal(button(list, move), null);
     scroll.scrollTop = 900;
     document.body.classList.add("pin-directory");
     search.focus();
     preview("７００");
+    assert.equal(returnHint(), null);
     assert.equal(list.scrollOptions.block, "start");
     assert.equal(document.activeElement, search);
     assert.deepEqual(ids(), ["153"]);
@@ -425,6 +486,18 @@ async function checkPatientDirectory() {
     run("hc.actor = 501");
     assert.equal(resume(), undefined, "a different operator cannot inherit the return target");
     assert.equal(go("patients", {openRoom: true}).keep, undefined);
+    // The first selection after choosing an operator belongs to that operator, even on an older list.
+    run('hc.patientView = "unified"; hc.patient = null; state.project = null');
+    preview("合成 ７００");
+    filter("both");
+    const open = sandbox.showHcPatient;
+    sandbox.showHcPatient = id => {run("hc").patient = id;};
+    try {visible()[0].onclick();} finally {sandbox.showHcPatient = open;}
+    assert.equal(resume().patient, 153);
+    assert.equal(resume().filter, "both");
+    assert.equal(go("patients", {openRoom: true}).keep, undefined, "refresh the original operator's rows");
+    run("hc.actor = 502");
+    assert.equal(resume(), undefined, "a selection cannot follow a subsequent operator switch");
     Object.assign(run("hc"), {actor, patientView: "unified", patient: null});
     run("state").project = previous;
     search.value = "";
@@ -464,6 +537,13 @@ async function checkPatientDirectory() {
     late({items: rows.slice(1)}); await editing;
     assert.deepEqual(ids(), [], "the old row cannot survive a change in access");
     assert.equal(document.activeElement, byId("patient-name"));
+    const actor = run("hc.actor");
+    const changing = run("loadHcPatients")({position});
+    run("hc.actor = 502");
+    late({items: rows}); await changing;
+    assert.deepEqual(ids(), ["1", "2"], "do not apply the previous operator's linkage filter after a late reply");
+    assert.equal(document.activeElement, byId("patient-name"));
+    run("hc").actor = actor;
     delete document.body.dataset.directory;
     search.value = "";
     run("renderHcPatients")(rows, true, "");

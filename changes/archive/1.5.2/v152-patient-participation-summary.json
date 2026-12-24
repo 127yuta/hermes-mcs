@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "患者一覧でMCSの連携状況と集計外の内訳を確認しやすく",
+  "summary": "患者一覧の上部を小さくまとめ、集計外の理由が複数あるときは内訳を開けるようにしました。取得未完了の件数は閉じた状態でも確認できます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "連携状況の読み込みが遅れても、入力中の検索欄や選択中の患者行がずれにくくなりました。集計に必要な情報が欠けている場合は、再読み込みを案内します。",
+    "対象者を開くと、狭い画面でも氏名と患者IDを折り返して表示します。長い一覧は末尾からも閉じられます。患者の表示範囲と全体の集計対象は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/homecare.css",
+    "docs/guides/LOCAL_CHAT.md"
+  ],
+  "meaning_contract": "unchanged"
+}

@@ -462,9 +462,8 @@ def _build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LI
             # Context is additive to canonical facts, never a diagnosis or a
             # confirmed current state. Keep every item from the newest report
             # per category; the detail read model retains all prior reports.
-            context_doc = {"patient_context": merged_context(llm, lm, m["body_text"] or "")}
             message_context = {}
-            reported_context = (merged_context(v1, context_doc, m["body_text"] or "")
+            reported_context = (merged_context(v1, llm, m["body_text"] or "", addition=lm)
                                 if m["body_state"] in (None, "full") else [])
             for item in reported_context:
                 message_context.setdefault(item["category"], []).append({
