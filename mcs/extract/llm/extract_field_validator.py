@@ -19,7 +19,7 @@ from extract_med_grounding import (
     flat_text,
     nonspecific_med_name,
     note_use,
-    scheduled_use,
+    scheduled_use_end,
     use_unconfirmed,
 )
 from extract_request_grounding import (
@@ -210,8 +210,9 @@ class Validator(EvidenceChecks):
                 # For a located medicine the very same span determines who received
                 # it and whether the answer conflicts with that person. The older
                 # quote-level check can instead pick the administering professional.
+                reader = None
                 if assertion is not None and not self.published_v12:
-                    scope = self.identity_attributes(item, assertion)
+                    scope, reader = self.identity_attributes(item, assertion)
                 else:
                     scope = clinical_values.patient_item_scope(item, self.body, surface=item["name"], default="unknown",
                                                                provider_fields=not self.published_v12)
@@ -244,7 +245,7 @@ class Validator(EvidenceChecks):
                     item["unverified"] = True
                 else:
                     if self.published_v12:
-                        self.identity_attributes(item, assertion)
+                        _, reader = self.identity_attributes(item, assertion)
                     # form/timing/days/period survive only as the source's
                     # own wording inside this drug's attribute region —
                     # its name clause plus following clauses up to the
@@ -260,8 +261,19 @@ class Validator(EvidenceChecks):
                                 key, value, region, surface=item["name"]):
                             item[key] = value
                     continuation = self.medication_continuation(item, assertion)
+                    at_comma = reader is None and self.body[assertion[3]:].lstrip().startswith(("、", ","))
+                    report_end = continuation[1] if continuation else None
+                    if not self.published_v12 and item.get("negated") is False:
+                        if report_end is None and at_comma:
+                            report_end = scheduled_use_end(self.body, assertion, item)
+                        # A full dose/schedule proves use only up to the end of its
+                        # sentence. A following correction still applies to it.
+                        if clinical_scope.use_denied(self.body, report_end or assertion[2], denial_end,
+                                                     name=item["name"], subject=item.get("subject"),
+                                                     affirmed=reader is False or report_end is not None):
+                            self.uncertain(item, "negated")
                     if continuation is not None:
-                        for key, supported in continuation.items():
+                        for key, supported in continuation[0].items():
                             value = m.get(key) if key == "prn" else item.get(key)
                             matches = type(value) is type(supported) and (
                                 flat_text(value).casefold() == supported if isinstance(value, str) else value == supported)
@@ -285,12 +297,8 @@ class Validator(EvidenceChecks):
                         item["unverified"] = True
                     supported_plan = item.get("status") == "planned" and re.search(
                         r"予定|計画|検討|提案|(?:処方医|主治医|医師)(?:に|へ)相談(?:しました|した)(?=$|[が。．\s])", assertion[0])
-                    reader = clinical_scope.source_polarity(self.body, assertion[1], assertion[3],
-                                                            target_end=assertion[2], medication=True)
-                    if (not supported_plan and self.body[assertion[3]:].lstrip().startswith(("、", ","))
-                            and reader is None
-                            and not _compound_medication_done(self.body, item, assertion[1], assertion[2])
-                            and (self.published_v12 or not scheduled_use(self.body, assertion, item))):
+                    if (not supported_plan and at_comma and report_end is None
+                            and not _compound_medication_done(self.body, item, assertion[1], assertion[2])):
                         source_action = _compound_medication_action(self.body, item, assertion[1], assertion[2])
                         if source_action is not None and item.get("action") in ("start", "stop") \
                                 and item["action"] != source_action:
@@ -300,11 +308,6 @@ class Validator(EvidenceChecks):
                             item["unverified"] = True
                         else:
                             self.uncertain(item, "negated")
-                    elif (not self.published_v12 and item.get("negated") is False
-                          and clinical_scope.use_denied(self.body, assertion[2], denial_end, name=item["name"],
-                                                       subject=item.get("subject"), affirmed=reader is False)):
-                        # Only a denial about the same medicine can contradict this use.
-                        self.uncertain(item, "negated")
                     if not self.published_v12 and item.get("negated") is False:
                         # The drug's own completed stop, in the closed forms the views read too
                         # (中止しません, 中止を検討 hold no completed stop).

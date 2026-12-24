@@ -119,7 +119,8 @@ REVIEWED = {
     # A numeric condition may start at the first digit after a named measurement.
     # Request and period validation share the same numeric threshold grammar.
     # A question or condition about taking a medicine is not a correction to an earlier report.
-    'clinical_scope': 'd6e54b36587c1b1e277227d9388b30e876f1d975949ef578ef30110c86dace5e',
+    # Only a report of use can stand on its own before a question, not an inventory count.
+    'clinical_scope': '5ba02f671719a3b26e9c912ad8f271c63986316cc95fdedf1a54d408d477784f',
     'clinical_urgency': '92c467dd6bd8045cee6511d94ab180db6a64e527b3a0ff3cab5633935bd18364',
     # Generation 13: the person of a page item can leave out a provider assignment or signature field.
     'clinical_values': '1dcae39a622ae76f2ddcb6225301247340114b6e9e5c15d136acc601870d697a',
@@ -132,12 +133,14 @@ REVIEWED = {
     # A presence claimed where the next words deny the label stays unconfirmed whatever the label names.
     # A denial after 同薬は、 or before the repeated drug name may qualify use, never a dose or schedule.
     # An action may follow a threshold directly (38度以上で医師に連絡).
-    'extract_evidence_checks': 'a53074b451557994af6a2e3c08ea68ce1daf5813ed3a37680fb423d267bb0ae0',
+    # Keep the checked polarity and the end of a full dose/frequency statement for a later correction.
+    'extract_evidence_checks': '84fcdcb97634dc0d6a10b53b61838f0b5ed51662b4e87b0c6ea798c067de2f6a',
     # Generation 13: a stop, wish or bar bound to a medicine leaves its use unconfirmed, and a request
     # reads its address line, also where that line ends its own sentence (薬剤師さんへ。).
     # A quoted medication denial is checked against the original predicate ending and owner.
     # A continued condition can span the quoted measurement and contact clauses.
-    'extract_field_validator': '3560ae23db11951486705ef072f84acbde1c1bc85051627ee429439c49cc18aa',
+    # Use the same denial check after a simple statement, a dose or a schedule.
+    'extract_field_validator': '0457613df3e4a54b416c831a3131a5aeb6f7efe8e6207e3fcb82357c59524ac5',
     # Engine and extract_quality count validation issues even without repair. Stored results and holds agree.
     # Only the order of fully cached local OCR repairs changes. Original order still determines
     # the merged result. Completed pages, paid responses and the held-post path stay current.
@@ -150,7 +153,8 @@ REVIEWED = {
     # a stored result keeps its hint coverage.
     'extract_llm_prompts': 'f31a366ab4faef65f7f74a301f6bd83c48084da96bd36c5f4fb074014f50febf',
     # Generation 13: a medicine name is also placed where a note writes its usage or action right after it.
-    'extract_med_grounding': 'a15858e138429b87d2085bbd51807585fac8cc301c6524481477a9d35fa12739',
+    # A count of remaining stock or a wish does not establish current use.
+    'extract_med_grounding': '7732c46c993f5ad1dfa65a6e0b1dfb978f0186438d18a82325f3375865ff729a',
     # Generation 13: drop_total adds the removed descriptive attributes, so the choice between a
     # first answer and its repair weighs the same removals as before.
     # Only a published scan replays its protection check with the generation-12 validator.

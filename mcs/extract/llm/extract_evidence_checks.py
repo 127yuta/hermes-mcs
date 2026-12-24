@@ -220,7 +220,7 @@ class EvidenceChecks:
         return self.body[left:right], right
 
     def medication_continuation(self, item, assertion):
-        """Prove one positive current medication continuation inside a complete quoted sentence."""
+        """Return the proven attributes and end of one complete, quoted statement of current use."""
         quote = item.get("evidence")
         span = locate_quote_span(self.body, quote, dashes=True)
         start, end = assertion[1:3]
@@ -243,10 +243,10 @@ class EvidenceChecks:
         if match is None or clinical_scope.source_axes(self.body, start, end, default="unknown") != (subject, "current"):
             return None
         return {"dose": match["dose"], "freq": match["freq"], "route": "oral",
-                "prn": bool(match["prn"]), "subject": subject, "status": "current", "negated": False}
+                "prn": bool(match["prn"]), "subject": subject, "status": "current", "negated": False}, right
 
     def identity_attributes(self, item, assertion, *, symptom=False):
-        """Check identity once and return the explicit owner for reporting a contradicted subject."""
+        """Return the explicit owner and polarity already read while checking the item's identity."""
         text, start, end, assertion_end = assertion
         own = _label_span(self.body, start, end, item.get("text")) if symptom and not self.published_v12 else None
         if self.published_v12:
@@ -310,7 +310,7 @@ class EvidenceChecks:
                 self.uncertain(item, "status")
             elif status == "resolved" and (continuing or resolved is not True):
                 self.uncertain(item, "status")
-        return stated
+        return stated, polarity
 
     def _note(self, bucket, value):
         if self.drops is not None:

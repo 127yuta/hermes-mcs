@@ -297,6 +297,11 @@ def use_denied(body, start, end, *, name, subject, affirmed):
         return True
     if stop is None:
         return False
+    if affirmed and stop[0] in "、，,":
+        # A count after a report of use still belongs to this medicine.
+        after = _CLAUSE_PUNCTUATION.search(body, stop.end(), end)
+        if after and medication_stock_only(body[stop.end():after.start()]):
+            stop = after
     lead = _AXIS13_CONTINUATION_LEAD.match(body, stop.end(), end)
     if not lead or (lead["patient"] and subject != "patient"):
         return False
@@ -307,8 +312,9 @@ def use_denied(body, start, end, *, name, subject, affirmed):
     # sentence so dropping か？ or 場合 from the quote never turns it into fact.
     focus = _AXIS13_DENIAL_FOCUS.match(body, denial.end())
     if _AXIS13_DENIAL_NONREPORT.match(body, focus.end() if focus else denial.end()):
-        # 合成薬Aは、飲めていませんか？ alone cannot establish current use.
-        return not affirmed and not body[start:stop.start()].strip(" \t　はがもを")
+        # A question is neither a correction nor evidence of use. The
+        # preceding clause must report use of this medicine on its own.
+        return not affirmed and not _reported_medication_use(body[start:stop.start()])
     if focus:
         target = focus["focus"]
         if re.fullmatch(_SELF_PERSON, target):
@@ -838,9 +844,31 @@ def source_resolution(body, start, end, *, target_end=None):
     return True if re.search(lead + resolved, tail) else None
 
 
+MEDICATION_SCHEDULE = (r"分[1-4]|[0-9]+日[0-9]+(?:回|錠|枚|包|個|本)|[0-9]+回|(?:朝|昼|夕|毎)?食(?:前|後|間)|毎(?:食|朝|晩|夕|日)|[朝昼夕晩夜]|眠前|就寝前?|寝る前|起床時?"
+                       r"|隔日|連日|週[0-9]回?|[0-9]+日分|頓用|頓服|屯用|定期|臨時")
 _CURRENT_MED_USE = r"(?:服用|内服|使用|投与)(?:しています|している|中(?:です)?)"
 _AXIS13_CONTINUED = re.compile(
     rf"(?:を|は|も)?(?:開始|再開|導入)し(?:て)?[、,，]?[ \t　]*(?:現在|今|今日|本日)も{_CURRENT_MED_USE}[ \t　]*(?=[。．！!;；\n]|$)")
+_MEDICATION_STOCK = re.compile(
+    r"(?:の|は|が|を|も)?(?:(?:残薬|残数|残量|残り|在庫|ストック)(?:は|が|も|を|[:：])?"
+    r"(?:\d+(?:錠|包|枚|個|本|カプセル|日分))?(?:です|あり|あります|残っています|確認しました)?"
+    r"|手元にあります|残っています|持参しました)")
+
+
+def medication_stock_only(clause):
+    """A complete inventory clause does not say whether the medicine was taken."""
+    return _MEDICATION_STOCK.fullmatch("".join(clause.split())) is not None
+
+
+def _reported_medication_use(tail):
+    """A timing or dose may intervene, but no other medicine or person may supply the predicate."""
+    from extract_schema import RX_DOSE_ONE
+
+    schedule = rf"(?:(?:{MEDICATION_SCHEDULE})(?:に|の)?)?"
+    return re.fullmatch(
+        rf"(?:の残薬を|を|は|も|の)?{schedule}(?:{RX_DOSE_ONE}(?:ずつ|を)?{schedule})?"
+        rf"(?:{_CURRENT_MED_USE}|(?:服用|内服|使用|投与)を?継続して(?:います|いる)|(?:飲んで|飲めて|使って)(?:います|いる))",
+        "".join(tail.split())) is not None
 
 
 def medication_continues_after_start(body, end):

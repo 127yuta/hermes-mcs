@@ -14,10 +14,9 @@ def flat_text(text: str) -> str:
 
 # What a note writes straight after a medicine with no particle: how much and how it is taken, what is done with it,
 # how it is kept. Each list is closed, because an unknown word after a name may deny, stop or only ask for it.
-_NOTE_USAGE = (r"分[1-4]|[0-9]+日[0-9]+(?:回|錠|枚|包|個|本)|[0-9]+回|(?:朝|昼|夕|毎)?食(?:前|後|間)|毎(?:食|朝|晩|夕|日)|[朝昼夕晩夜]|眠前|就寝前?|寝る前|起床時?"
-               r"|隔日|連日|週[0-9]回?|[0-9]+日分|頓用|頓服|屯用|定期|臨時"
+_NOTE_USAGE = (clinical_scope.MEDICATION_SCHEDULE
                # 1T, 2個, 3×毎食後, 1-0-1 and the first amount of 5→10mg
-               r"|[0-9]+(?:[./][0-9]+)?(?:T|A|P|C|個|滴|吸入)(?![A-Za-z])|[0-9]+/[0-9]+(?:錠|包|枚|本)|[0-9]+(?:×|[xX](?=[0-9朝昼夕晩夜毎眠就食]))|[0-9](?:-[0-9]){2,3}|[0-9]+(?:\.[0-9]+)?(?=→)")
+               + r"|[0-9]+(?:[./][0-9]+)?(?:T|A|P|C|個|滴|吸入)(?![A-Za-z])|[0-9]+/[0-9]+(?:錠|包|枚|本)|[0-9]+(?:×|[xX](?=[0-9朝昼夕晩夜毎眠就食]))|[0-9](?:-[0-9]){2,3}|[0-9]+(?:\.[0-9]+)?(?=→)")
 _NOTE_SITE = r"(?:(?:背|腰|胸|腹|臀|殿|頸|患)部|創内)(?:に|へ)?"
 # In use. A change (変更, 切替, 交換) may be a change away from the medicine, so it only ends a name.
 _NOTE_USE = (r"内服|服用|服薬|使用|継続|開始|再開|追加|減量|増量|投与|処方|塗布|貼付|貼用|点眼|点鼻|吸入|注射|投薬|与薬|導入|併用"
@@ -67,12 +66,13 @@ def _note_grammar():
 
 
 def use_unconfirmed(tail):
-    """A request or a barrier about this medicine alone does not establish use.
+    """A stock record, request or barrier about this medicine alone does not establish use.
 
     Require the whole predicate. 拒否なく内服 and アレルギーなし are not barriers.
     """
     clause = re.split(r"[。！？!?;；\n、，,]", tail, maxsplit=1)[0]
-    return re.fullmatch(
+    return clinical_scope.medication_stock_only(clause) or re.fullmatch(
+        r"(?:を|は|も)?(?:(?:服用|内服|使用|投与)し|飲み|使い)たい(?:です)?|"
         r"(?:を|は|も)?(?:[春夏秋冬]|先月|先週|昨日|本日|今日|今朝)に(?:やめ|止め)(?:ました|た)|"
         r"(?:を|は|に|の|が|も)?(?:(?:服用|使用|投与|内服|処方|開始|追加|頓用|頓服)(?:を|は|の|として)?)?"
         r"(?:希望|依頼|提案|相談|検討|お願い|拒否|拒薬|禁忌|アレルギー|未使用|未開始|未服用|未内服|不可)"
@@ -137,21 +137,22 @@ def note_use(body, start, end, others=()):
                                   or re.search(rf"(?:{_NOTE_BEFORE})(?:は|の|に|で|も)?$", lead) is not None)
 
 
-def scheduled_use(body, assertion, item):
-    """A comma can join a schedule or a past start to the same drug's quoted affirmative use."""
+def scheduled_use_end(body, assertion, item):
+    """Return the end of a quoted affirmative use joined to a schedule or a past start by a comma."""
     if item.get("status") != "current" or item.get("negated") is not False or item.get("action") not in (None, "none"):
-        return False
+        return None
     _, start, end, comma = assertion
     # No second medicine, other person or continuation outside the quote may supply the use.
     end_mark = re.search(r"[。！？!?;；\n]", body[comma:])
     right = comma + end_mark.start() if end_mark else len(body)
     if body[start:right] not in item["evidence"]:
-        return False
-    if clinical_scope.medication_continues_after_start(body, end):
-        return True
-    return bool(re.fullmatch(rf"(?:を|は)?(?:{_NOTE_USAGE})", flat_text(body[end:comma]))
-                and re.search(r"(?:内服|服用|使用|投与)(?:中(?:です)?|しています|している)$", flat_text(body[comma:right]))
-                and note_use(body, start, end))
+        return None
+    if clinical_scope.medication_continues_after_start(body, end) or (
+            re.fullmatch(rf"(?:を|は)?(?:{_NOTE_USAGE})", flat_text(body[end:comma]))
+            and re.search(r"(?:内服|服用|使用|投与)(?:中(?:です)?|しています|している)$", flat_text(body[comma:right]))
+            and note_use(body, start, end)):
+        return right
+    return None
 
 
 def _med_name_spans(text, name, *, claimed=False):

@@ -628,6 +628,95 @@ def test_a_denial_cannot_establish_current_use_without_an_earlier_report(ending)
     assert item["unverified"]
 
 
+@pytest.mark.parametrize(("first", "in_use"), [
+    ("合成薬Aの残薬は3錠です。", False),
+    ("合成薬Aを持参しました。", False),
+    ("合成薬Aの保管場所を確認しました。", False),
+    ("合成薬Aは朝食後です。", False),
+    ("合成薬Aは妻が服用しています。", False),
+    ("合成薬Aの代わりに合成薬Bを内服しています。", False),
+    ("合成薬Aを内服しています。", True),
+    ("合成薬Aは毎朝内服中です。", True),
+    ("合成薬Aを朝食後に内服しています。", True),
+    ("合成薬Aを朝1錠服用している。", True),
+    ("合成薬Aを朝食後に飲んでいます。", True),
+    ("合成薬Aは服用を継続しています。", True),
+    ("合成薬Aを1錠ずつ毎朝服用しています。", True),
+    ("合成薬Aの残薬を服用しています。", True),
+    ("合成薬Aを服用したい。", False),
+])
+@pytest.mark.parametrize(("predicate", "ending"), [
+    ("服用できていません", "か？"), ("服用できていない", "場合は連絡してください。"),
+])
+def test_a_denial_in_a_question_needs_an_independent_report_of_use(first, in_use, predicate, ending):
+    import extract_quality
+    from medication_queries import med_is_patient_current
+
+    prefix = first + "同薬は、" + predicate
+    body = prefix + ending
+    for quote in (body, prefix):
+        drops = {}
+        raw = dict(IN_USE, name="合成薬A", evidence=quote)
+        result = extract_validation.validate({"meds": [raw]}, body, drops)
+        item, = result["meds"]
+        assert med_is_patient_current(item) is in_use
+        assert not extract_quality.repair_drops(drops)
+        assert extract_validation.validate(copy.deepcopy(result), body)["meds"] == [item]
+
+
+@pytest.mark.parametrize("stock", [
+    "の残薬は3錠です。", "の残数は3錠。", "は在庫が３錠あります。", "の残薬を確認しました。", "の残薬が3錠残っています。",
+])
+def test_a_denial_omitted_from_a_stock_only_quote_does_not_change_the_patient_context(stock):
+    import extract_quality
+    from medication_queries import med_is_patient_current
+
+    record = "合成薬A" + stock
+    detail = {"key": "drug_name", "value": "合成薬A", "evidence": record}
+    details = [detail]
+    if "3錠" in stock:
+        details.append({"key": "residual_quantity", "value": "3錠", "evidence": record})
+    context = dict(category="medication_management", text=record, evidence=record, subject="patient", details=details)
+    for body in (record, record + "同薬は、服用できていませんか？"):
+        drops = {}
+        raw = dict(IN_USE, name="合成薬A", evidence=record)
+        result = extract_validation.validate({"meds": [raw], "patient_context": [context]}, body, drops)
+        item, = result["meds"]
+        assert item["unverified"] and not med_is_patient_current(item)
+        assert result["patient_context"][0]["details"] == details
+        assert not extract_quality.repair_drops(drops)
+        assert extract_validation.validate(copy.deepcopy(result), body)["meds"] == [item]
+
+
+@pytest.mark.parametrize(("first", "attrs"), [
+    ("本人は合成薬Aを1回1錠、1日2回服用しています。", {"dose": "1錠", "freq": "1日2回", "route": "oral"}),
+    ("本人は合成薬Aを5mg頓服で、1日3回まで内服しています。", {"dose": "5mg", "freq": "1日3回まで", "prn": True}),
+    ("合成薬Aは朝食後、夕食後に内服中。", {}),
+    ("数年前に合成薬Aを開始して、現在も内服しています。", {}),
+    ("合成薬Aを内服中、残薬3錠。", {}),
+])
+@pytest.mark.parametrize(("following", "in_use"), [
+    ("同薬は、服用できていません。", False),
+    ("同薬は、服用できていませんか？", True),
+    ("同薬は、服用できていない場合は相談してください。", True),
+    ("合成薬Bは服用できていません。", True),
+    ("現在は、服用していないのは妻です。", True),
+])
+def test_a_denial_checks_the_whole_report_across_a_dose_or_schedule(first, attrs, following, in_use):
+    import extract_quality
+    from medication_queries import med_is_patient_current
+
+    body = first + following
+    raw = dict(IN_USE, name="合成薬A", evidence=body, **attrs)
+    drops = {}
+    result = extract_validation.validate({"meds": [raw]}, body, drops)
+    item, = result["meds"]
+    assert med_is_patient_current(item) is in_use
+    assert all(item.get(key) == value for key, value in attrs.items())
+    assert not extract_quality.repair_drops(drops)
+    assert extract_validation.validate(copy.deepcopy(result), body)["meds"] == [item]
+
+
 def test_a_denial_can_follow_a_reference_without_widening_the_timing_evidence():
     body = "合成薬Aを朝食後に内服しています。同薬は、服用できていません。就寝前の記録です。"
     raw = dict(IN_USE, name="合成薬A", evidence=body, timing="就寝前")
