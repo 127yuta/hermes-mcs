@@ -198,7 +198,7 @@ async function checkDrugTimelineEmptyAndFailed() {
     assert.match(content(events), /実施した訪問・目的/);
     assert.match(content(events), /疑義照会・結果は未確定/);
     assert.match(content(events), /調剤方法の変更・BOX/);
-    assert.match(content(events), /照会・提案が多いため、.*までを示しています。/);
+    assert.ok(content(events).includes("の途中までを示しています。残りは「提案・照会」の一覧で確かめてください。"));
   } finally {quiet.leave();}
   const h = dtHarness([dtData({rows: [], prescriptions: []}), dtData(), new Error("合成の失敗")]);
   try {
@@ -902,7 +902,10 @@ async function checkDrugTimelineSaysWhereInquiriesWereCutAndReadsAChangesOwn() {
       await settle();
       const long = vm.runInContext("longDay", sandbox);
       const events = find(h.box, node => node.className === "dt-events");
-      assert.ok(content(events).includes(`照会・提案が多いため、${long("2026-08-20")}までを示しています。`));
+      const warning = `照会・提案が多いため、${long("2026-08-20")}の途中までを示しています。残りは「提案・照会」の一覧で確かめてください。`;
+      assert.ok(content(events).includes(warning));
+      const sheet = sandbox.dtPrintSheet({timeline: data, patient_name: "合成 花子", printed_on: "2026-12-24"}, 1);
+      assert.ok(content(sheet).includes(warning));
       const changes = find(h.box, node => node.className === "dt-changes");
       const entry = findAll(changes, node => node.className === "dt-change").find(node => content(node.firstChild).startsWith(long("2026-09-01")));
       assert.ok(!content(entry).includes("照会の記録は見つかりません"), "a cut span is never read as empty");
@@ -916,6 +919,19 @@ async function checkDrugTimelineSaysWhereInquiriesWereCutAndReadsAChangesOwn() {
       assert.match(content(entry), /前後14日の照会・提案をすべて読みました。/);
       assert.ok(!button(entry, "この回の前後14日の照会・提案を読む"), "nothing is left to read");
     } finally {h.leave();}
+    const partial = dtHarness([data, () => Promise.resolve({day: "2026-09-01", inquiries: [near], inquiries_through: "2026-08-28"})]);
+    try {
+      button(partial.box, "年表を開く").onclick();
+      await settle();
+      const entry = find(partial.box, node => node.className === "dt-change");
+      const read = "この回の前後14日の照会・提案を読む";
+      await button(entry, read).onclick();
+      await settle();
+      const long = vm.runInContext("longDay", sandbox);
+      assert.ok(content(entry).includes(`${long("2026-08-28")}の途中までを示しています。残りは「提案・照会」の一覧で確かめてください。`));
+      assert.ok(content(entry).includes("疑義照会・結果は未確定・合成薬A錠"));
+      assert.ok(!button(entry, read), "repeating the same read cannot fetch the rest");
+    } finally {partial.leave();}
   });
 }
 

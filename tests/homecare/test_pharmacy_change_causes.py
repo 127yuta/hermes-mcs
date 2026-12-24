@@ -218,6 +218,18 @@ def test_a_joined_inquiry_sent_far_from_the_window_is_still_returned(world):
     assert [c["inquiry_id"] for c in result["causes"]] == [inquiry["inquiry_id"]]
 
 
+def test_inquiries_cut_within_the_same_day_stay_partial_even_on_a_near_read(world, monkeypatch):
+    db, pharmacist, _clerk, a, _b = world
+    day = "2026-09-01"
+    _rx(db, pharmacist, a, day)
+    first = _inquiry(db, pharmacist, a, sent_at=day + "T09:00")
+    _inquiry(db, pharmacist, a, sent_at=day + "T09:00")
+    monkeypatch.setattr(inquiries, "TIMELINE_LIMIT", 1)
+    for result in (timeline.timeline(db, a, start=day, end=day, today=day), timeline.near_inquiries(db, a, day)):
+        assert result["inquiries_through"] == day
+        assert [row["inquiry_id"] for row in result["inquiries"]] == [first["inquiry_id"]]
+
+
 def test_more_inquiries_than_one_read_say_how_far_they_reach_and_a_change_reads_its_own(world, monkeypatch):
     db, pharmacist, _clerk, a, b = world
     _rx(db, pharmacist, a, "2026-09-01")

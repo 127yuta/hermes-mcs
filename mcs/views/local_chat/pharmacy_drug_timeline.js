@@ -36,7 +36,7 @@ function dtInquiryWords(inquiry) {
   return [INQUIRY_KIND[inquiry.kind] || "照会", state, inquiry.target_drug].filter(Boolean).join("・");
 }
 // More inquiries than one read returns: those after ``through`` are not read, and that day may be partly read.
-const dtInquiriesCut = through => `照会・提案が多いため、${longDay(through)}までを示しています。それより後は「変化のあった回」の各回か、提案・照会の一覧で確かめてください。`;
+const dtInquiriesCut = through => `照会・提案が多いため、${longDay(through)}の途中までを示しています。残りは「提案・照会」の一覧で確かめてください。`;
 const dtInquiriesReach = (through, day) => !through || day < through;
 const dtPrepWords = change => `調剤方法の変更・${change.text}・理由 ${change.reason}`;
 
@@ -619,9 +619,9 @@ function dtReadNearInquiries(view, rx, near, joined, listed) {
       const found = dtNearInquiries(answer.inquiries, near, joined);
       listed.replaceChildren(...found.map(inquiry => dtInquiryCandidate(view, rx, inquiry)));
       note.textContent = answer.inquiries_through ? dtInquiriesCut(answer.inquiries_through)
-        : found.length ? `前後${DT_NEAR_VISIT_DAYS}日の照会・提案をすべて読みました。` : `前後${DT_NEAR_VISIT_DAYS}日に照会・提案の記録は見つかりません。`;
-      if (!answer.inquiries_through) go.remove();
-      (listed.querySelector("button") || note).focus?.();
+        : found.length ? `前後${DT_NEAR_VISIT_DAYS}日の照会・提案をすべて読みました。` : `前後${DT_NEAR_VISIT_DAYS}日にほかに結べる照会・提案はありません。`;
+      go.remove();
+      (answer.inquiries_through ? note : listed.querySelector("button") || note).focus();
     } catch (error) {
       if (!view.current()) return;
       status.replaceChildren(readProblem("照会・提案を読み込めませんでした。", error, () => go.onclick()));
