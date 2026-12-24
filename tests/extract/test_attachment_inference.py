@@ -299,6 +299,147 @@ def _rescan(ledger):
     (attachment_ocr._data_root(ledger) / 'attachment_inference_local_cursor.json').unlink()
 
 
+def _unsupported_answer():
+    # "current" is a medication status, not a symptom status. The only item is invalid.
+    return {'symptoms': [{'text': '頭痛', 'negated': False, 'subject': 'patient',
+                           'status': 'current', 'evidence': '完全合成の経過記録です。'}]}
+
+
+def test_an_unlocated_quote_alone_keeps_the_candidate_for_replay(page_store):
+    ledger, cfg, key, calls, _, answers = page_store
+    answers['local'] = {'symptoms': [{'text': '頭痛', 'negated': False, 'subject': 'patient',
+                                      'status': 'ongoing', 'evidence': '頭痛の訴えあり。'}]}
+    for _ in range(3):
+        assert _visit_local(ledger, cfg)['defer_reasons'] == {'quality_unresolved': 1}
+    assert _visit_local(ledger, cfg)['defer_reasons'] == {'quality_paused': 1}
+    assert len(calls) == 2 and ledger.artifacts(worker.attachment_inference_checkpoints.KIND)
+    assert worker.current(ledger.db, 1, key, cfg=cfg) is None
+
+
+@pytest.mark.parametrize('resume', ['operator', 'correction', 'endpoint'])
+def test_two_rejected_local_answers_do_not_restart_the_page(page_store, resume):
+    ledger, cfg, key, calls, cloud, answers = page_store
+    cp = worker.attachment_inference_checkpoints
+    answers['local'] = _unsupported_answer()
+    assert _visit_local(ledger, cfg)['defer_reasons'] == {'quality_unresolved': 1}
+    for _ in range(3):
+        assert _visit_local(ledger, cfg)['defer_reasons'] == {'quality_paused': 1}
+    assert len(calls) == 2 and not cloud
+    assert not ledger.artifacts(worker.KIND) and not ledger.artifacts(cp.KIND)
+    record, = ledger.artifacts(cp.REPAIR_KIND)
+    saved = json.loads(record['content'])
+    assert saved == {'basis': saved['basis'], 'rejected_pair': True} and cp.valid_hash(saved['basis'])
+    source = original_source_keys.source(ledger.db, 1, key)
+    source['_feedback_revision'] = 0
+    assert not cp.repair_paused(ledger.db, {**source, '_source_binding': 'changed'}, cfg)
+    options = {}
+    if resume == 'correction':
+        meta = {'source_key': key, 'source_binding': source['_source_binding']}
+        ledger.artifact_add(worker.attachment_feedback.KIND, json.dumps(
+            {**meta, 'field': 'symptoms', 'reason': '合成の訂正'}), project_id=1, message_id=1, meta=meta)
+    elif resume == 'endpoint':
+        model = worker.attachment_extraction.local_model(cfg)
+        cfg['local_llm'] = {'url': 'http://127.0.0.1:47911/v1/chat/completions', 'model': model}
+        assert worker.attachment_extraction.local_model(cfg) == model
+    else:
+        options['retry_failed_before'] = time.time() + 1
+    answers['local'] = {'symptoms': []}
+    assert _visit_local(ledger, cfg, **options)['done'] == 1
+    assert len(calls) == 3 and worker.current(ledger.db, 1, key, cfg=cfg)['ready']
+    assert ('OCR correction report' in calls[-1]) == (resume == 'correction')
+
+
+def test_operator_retry_of_a_rejected_page_survives_a_timeout_before_its_first_checkpoint(page_store, monkeypatch):
+    ledger, cfg, key, calls, _, answers = page_store
+    cp = worker.attachment_inference_checkpoints
+    answers['local'] = _unsupported_answer()
+    assert _visit_local(ledger, cfg)['defer_reasons'] == {'quality_unresolved': 1}
+    assert _visit_local(ledger, cfg)['defer_reasons'] == {'quality_paused': 1}
+
+    def interrupted(*args, **kwargs):
+        assert any(json.loads(row['content']).get('retry_open') is True for row in ledger.artifacts(cp.REPAIR_KIND))
+        extract_llm_engine._CALL_NOTES.defer_reason = 'deadline'
+        return worker.extract_llm._DEFERRED
+
+    with monkeypatch.context() as scope:
+        scope.setattr(extract_llm_engine, '_llm_call', interrupted)
+        assert _visit_local(ledger, cfg, retry_failed_before=time.time() + 1)['defer_reasons'] == {'llm_deadline': 1}
+    assert not ledger.artifacts(cp.KIND) and worker.current(ledger.db, 1, key, cfg=cfg) is None
+    answers['local'] = {'symptoms': []}
+    assert _visit_local(ledger, cfg)['done'] == 1 and len(calls) == 3
+
+
+def test_a_lost_retry_marker_refuses_dispatch_and_keeps_the_previous_pause(page_store):
+    ledger, cfg, key, calls, _, answers = page_store
+    cp = worker.attachment_inference_checkpoints
+    answers['local'] = _unsupported_answer()
+    assert _visit_local(ledger, cfg)['defer_reasons'] == {'quality_unresolved': 1}
+    ledger.db.execute(f"""CREATE TEMP TRIGGER ignore_reopening BEFORE INSERT ON artifacts
+                          WHEN NEW.kind='{cp.REPAIR_KIND}' BEGIN SELECT RAISE(IGNORE); END""")
+    answers['local'] = {'symptoms': []}
+    assert _visit_local(ledger, cfg, retry_failed_before=time.time() + 1)['defer_reasons'] == {'save_deferred': 1}
+    assert _visit_local(ledger, cfg)['defer_reasons'] == {'quality_paused': 1}
+    assert len(calls) == 2 and worker.current(ledger.db, 1, key, cfg=cfg) is None
+
+
+@pytest.mark.parametrize('page_store', [('完全合成の経過記録です。\n' * 2,)], indirect=True)
+@pytest.mark.parametrize('failures', [1, 3])
+def test_rejected_chunk_keeps_its_sibling_and_retries_before_the_page_pauses(page_store, monkeypatch, failures):
+    ledger, cfg, key, calls, _, answers = page_store
+    cp = worker.attachment_inference_checkpoints
+    monkeypatch.setattr(worker.extract_llm, '_CHUNK_SIZE', len('完全合成の経過記録です。\n'))
+    original = extract_llm_engine._llm_call
+
+    def reject_second(*args, **kwargs):
+        answers['local'] = _unsupported_answer() if calls else {'symptoms': []}
+        return original(*args, **kwargs)
+
+    with monkeypatch.context() as scope:
+        scope.setattr(extract_llm_engine, '_llm_call', reject_second)
+        for attempt in range(1, failures + 1):
+            assert _visit_local(ledger, cfg)['defer_reasons'] == {'quality_unresolved': 1}
+            assert len(calls) == 1 + 2 * attempt and len(ledger.artifacts(cp.KIND)) == 1
+            assert worker.current(ledger.db, 1, key, cfg=cfg) is None
+    options = {}
+    if failures == cp.REPAIR_LIMIT:
+        assert _visit_local(ledger, cfg)['defer_reasons'] == {'quality_paused': 1}
+        options['retry_failed_before'] = time.time() + 1
+    answers['local'] = {'symptoms': []}
+    assert _visit_local(ledger, cfg, **options)['done'] == 1
+    assert len(calls) == 2 + 2 * failures
+    assert worker.current(ledger.db, 1, key, cfg=cfg)['document']['_chunks_total'] == 2
+
+
+@pytest.mark.parametrize('failure', ['unanswered', 'deadline', 'missing_fields', 'unknown_provider'])
+def test_incomplete_or_unproven_repair_never_pauses_an_invalid_first_answer(page_store, monkeypatch, failure):
+    ledger, cfg, key, calls, _, answers = page_store
+    answers['local'] = _unsupported_answer()
+    real = extract_llm_engine._llm_call
+    repairs = []
+
+    def call(*args, **kwargs):
+        if kwargs.get('kind') != 'repair':
+            return real(*args, **kwargs)
+        repairs.append(True)
+        if failure == 'unanswered':
+            return None
+        if failure == 'deadline':
+            extract_llm_engine._CALL_NOTES.defer_reason = 'deadline'
+            return worker.extract_llm._DEFERRED
+        if failure == 'missing_fields':
+            extract_llm_engine._CALL_NOTES.provider_response = 'local'
+            return {}
+        return _unsupported_answer()
+
+    with monkeypatch.context() as scope:
+        scope.setattr(extract_llm_engine, '_llm_call', call)
+        assert _visit_local(ledger, cfg)['deferred'] == 1
+    assert repairs == [True] and not ledger.artifacts(worker.attachment_inference_checkpoints.REPAIR_KIND)
+    answers['local'] = {'symptoms': []}
+    assert _visit_local(ledger, cfg)['done'] == 1
+    assert len(calls) == 2 and worker.current(ledger.db, 1, key, cfg=cfg)['ready']
+
+
 @pytest.mark.parametrize('page_store', [('体温は38.5℃。発熱あり。', '合成の経過記録。', '別の合成記録。')], indirect=True)
 def test_replayed_visit_leaves_its_slot_to_the_next_page(page_store):
     ledger, cfg, key, local_calls, cloud_calls, _ = page_store

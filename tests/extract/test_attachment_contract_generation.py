@@ -96,7 +96,8 @@ REVIEWED = {
     # A visit that only replays finished chunks leaves its slot to the next page.
     # A local answer waits for the run lock until the job's own deadline instead of being dropped.
     # What a page must satisfy to be stored, and what is stored, stay the same.
-    'attachment_inference': 'f872162dae60199ff3224d1cd1adc164ef00708c2915e22aaed6c0d9058d7029',
+    # A fully rejected local pair can pause the page, without saving either answer.
+    'attachment_inference': 'e9ee7d89c3a2629284bcf6fc681603fd16eeba30de6b867bac155b76e2997543',
     'clinical_allergies': 'ad15fad18f19e153f607066f3634cd46b32e3597b3e5bccb70c1bba37df7f29b',
     'clinical_care_detail': '54c015cc26708059b452425121dced189fdac6bfb528d977f8d0fa080cb70d3a',
     'clinical_chunking': '2cbb005ec370c38fdd633f29c63d04d5686447bf3994e59b4d860dfc9b5b8a02',
@@ -131,9 +132,10 @@ REVIEWED = {
     # Engine and extract_quality count validation issues even without repair. Stored results and holds agree.
     # Only the order of fully cached local OCR repairs changes. Original order still determines
     # the merged result. Completed pages, paid responses and the held-post path stay current.
+    # A private failure marker distinguishes two rejected local answers from a missed call.
     # Generation 13: only an item or evidence loss demotes a replayed completeness record, and a
     # checkpoint read again keeps the detail count it already carried.
-    'extract_llm_engine': '987bb81cefd8a146009fa4cdd82afd8bc0e9c28c1d298efc2f5d55d975dfa901',
+    'extract_llm_engine': '9f82ce70606a24053b6f454b6fa6803b2844fc6921e9444bdf5abb2a16297900',
     # Generation 13: the prompt asks for the subject, status and negation of every medicine and symptom.
     # A result that lost only descriptive attributes keeps the hint coverage it reached; the prompt
     # heads are unchanged.
