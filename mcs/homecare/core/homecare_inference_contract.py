@@ -34,6 +34,7 @@ class Purpose:
     max_chars: int
     version: int
     accept: Callable
+    cloud_read: Callable | None = None
 
     @property
     def system(self):
@@ -65,6 +66,11 @@ def declarations(module):
         if setting.get("type") != "bool" or setting.get("default") is not False or p.setting in settings:
             raise ValueError(f"{code} requires its own disabled boolean setting")
         settings.add(p.setting)
+        if p.cloud_read is not None:
+            switch = module.settings.get(code + ".cloud", {})
+            if (not callable(p.cloud_read) or switch.get("type") != "bool"
+                    or switch.get("default") is not False or p.setting == code + ".cloud"):
+                raise ValueError(f"{code} requires a separate disabled cloud switch")
         if (not isinstance(p.fields, dict) or not p.fields
                 or any(not re.fullmatch("[a-z][a-z0-9_]*", key) or kind not in (str, int, bool)
                        for key, kind in p.fields.items())
@@ -101,11 +107,11 @@ def _rates(values):
             and all(type(n) in (int, float) and 0 <= n <= 1 for n in values.values()))
 
 
-def _check(report, code, purpose, model, level):
+def _check(report, code, purpose, model, level, *, destination="local"):
     hashes = ("contract", "model", "corpus", "criteria")
     if (type(report) is not dict or report.keys() != {*hashes, "purpose", "destination", "approval",
                                                        "cases", "metrics", "seconds"}
-            or report["purpose"] != code or report["destination"] != "local"
+            or report["purpose"] != code or report["destination"] != destination
             or report["approval"] != "owner_manual" or not positive(report["cases"])
             or type(report["seconds"]) not in (int, float) or report["seconds"] < 0
             or not _rates(report["metrics"])
@@ -126,6 +132,18 @@ def _check(report, code, purpose, model, level):
     return "ready"
 
 
+def uses_cloud(db, registry, code):
+    purpose = registry.inferences.get(code)
+    return bool(purpose and purpose.cloud_read and homecare_settings.value(db, registry, code + ".cloud") is True)
+
+
+def resolve(db, registry, code, cfg, root):
+    if not uses_cloud(db, registry, code):
+        return local_llm.resolve(cfg)
+    from homecare_inference_cloud import profile
+    return "cloud", profile(cfg, root)
+
+
 def readiness(db, registry, code, cfg, *, root, target=None):
     """Read only the installed acceptance record. Never start evaluation here."""
     purpose = registry.inferences.get(code)
@@ -135,10 +153,11 @@ def readiness(db, registry, code, cfg, *, root, target=None):
     except sqlite3.Error:
         return "unavailable"
     try:
-        report = _report(Path(root) / "data/homecare_inference" / (code + ".json"))
+        cloud = uses_cloud(db, registry, code)
+        report = _report(Path(root) / "data/homecare_inference" / (code + (".cloud.json" if cloud else ".json")))
     except FileNotFoundError:
         return "no_report"
-    except (OSError, ValueError, RecursionError):
+    except (OSError, ValueError, RecursionError, sqlite3.Error):
         return "report_invalid"
     try:
         digest = payload_hash(report)
@@ -148,9 +167,9 @@ def readiness(db, registry, code, cfg, *, root, target=None):
                 or not re.fullmatch("[a-f0-9]{64}", receipt["reason"])):
             return "report_invalid"
         levels = strict_json(CRITERIA.read_text(encoding="utf-8"))
-        resolved = local_llm.resolve(cfg)
+        resolved = resolve(db, registry, code, cfg, root)
         if target is not None and target != resolved:
             return "model_changed"
-        return _check(report, code, purpose, resolved[1], levels.get(code))
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return _check(report, code, purpose, resolved[1], levels.get(code), destination="cloud" if cloud else "local")
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, sqlite3.Error):
         return "report_invalid"

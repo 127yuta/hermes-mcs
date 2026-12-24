@@ -34,6 +34,7 @@ class Run:
     state: str = "running"
     value: object = None
     expires: float = 0
+    source: dict | None = None
 
     def answer(self, token):
         return {"state": self.state, "request": self.request, "run": token}
@@ -106,6 +107,12 @@ class Runs:
                     return {"state": "unavailable"}
                 purpose = self.registry.inferences[code]
                 data, revision = _material(db, purpose, patient, target, allowed)
+                source = None
+                if contract.uses_cloud(db, self.registry, code):
+                    from homecare_inference_cloud import reference
+                    source = reference(db, patient, target, revision, allowed)
+                    if not source or purpose.cloud_read(db, patient, target) != data:
+                        return {"state": "unavailable"}
                 active = [(key, j) for key, j in self.jobs.items() if not j.expires]
                 for key, j in active:
                     if (j.actor, j.patient, j.code, j.target) == (actor, patient, code, target):
@@ -118,10 +125,12 @@ class Runs:
                     return {"state": "daily_limit"}
                 store.audit(db, actor, "inference.request", target, None, {
                     "purpose": code, "fields": sorted(data), "contract": purpose.digest(),
-                    "model": payload_hash(local_llm.resolve(cfg)[1])})
+                    "model": payload_hash((contract.resolve(db, self.registry, code, cfg, self.root)
+                                           if source else local_llm.resolve(cfg))[1]),
+                    "destination": "cloud" if source else "local"})
                 request = db.execute("SELECT last_insert_rowid()").fetchone()[0]
             token = secrets.token_urlsafe(32)
-            job = Run(actor, patient, code, target, revision, request, time.monotonic())
+            job = Run(actor, patient, code, target, revision, request, time.monotonic(), source=source)
             self.jobs[token] = job
             try:
                 threading.Thread(target=self._work, args=(job, data, cfg), daemon=True).start()
@@ -140,7 +149,7 @@ class Runs:
         state, value = "unavailable", None
         try:
             with closing(store.connect(self.path, self.registry.modules, migrate=False)) as db:
-                state, value = inference.ask(db, self.registry, job.code, data, cfg, root=self.root)
+                state, value = inference.ask(db, self.registry, job.code, data, cfg, root=self.root, source=job.source)
         except Exception:
             # Never put exception text or fragments of the material in a log.
             pass

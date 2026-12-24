@@ -1,7 +1,8 @@
-"""在宅台帳からローカル推論を一度だけ依頼し、検査済みの値か理由を返す。"""
+"""在宅台帳から推論を一度だけ依頼し、検査済みの値か理由を返す。"""
 from __future__ import annotations
 
 import os
+import sqlite3
 from pathlib import Path
 import subprocess
 import sys
@@ -23,7 +24,7 @@ def _environment(root):
     return env
 
 
-def ask(db, registry, code, material, cfg, *, root):
+def ask(db, registry, code, material, cfg, *, root, source=None):
     """Blocking call for a background worker only. No ledger writes or transaction while waiting."""
     root = Path(root).resolve()
     try:
@@ -31,16 +32,26 @@ def ask(db, registry, code, material, cfg, *, root):
             return "unavailable", None
         purpose = registry.inferences[code]
         data = contract.project(purpose, material)
+        if contract.uses_cloud(db, registry, code) != (source is not None):
+            return "unavailable", None
+        if source is not None:
+            from homecare_inference_cloud import verified
+            if material != data or verified(db, purpose, source) != data:
+                return "invalid", None
         prompt = purpose.prompt_text(data)
         floor = local_llm.wire_floor(purpose.system + prompt, purpose.max_tokens)
         if len(prompt) > purpose.max_chars or floor + contract.WAIT > contract.LIMIT:
             return "too_long", None
         deadline = time.monotonic() + contract.WAIT + floor
-        request = canonical(dict(code=code, contract=purpose.digest(), data=data,
-                                 target=payload_hash(local_llm.resolve(cfg)), remaining=deadline - time.monotonic()))
+        target = contract.resolve(db, registry, code, cfg, root)
+        payload = {"data": data} if source is None else {"source": source}
+        request = canonical(dict(code=code, contract=purpose.digest(), **payload,
+                                 target=payload_hash(target), remaining=deadline - time.monotonic()))
         if len(request) > 16384:
             return "too_long", None
-    except (TypeError, ValueError, RecursionError):
+    except (sqlite3.Error, OSError):
+        return "unavailable", None
+    except (TypeError, ValueError, KeyError, RecursionError):
         return "invalid", None
     try:
         result = run_owned([sys.executable, "-I", "-B", str(WORKER)], contract.LIMIT + 30,

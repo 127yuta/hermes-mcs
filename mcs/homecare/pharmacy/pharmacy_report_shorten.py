@@ -2,6 +2,7 @@
 import homecare_document_checks as checks
 from homecare_document_pipeline import CandidateUnavailable
 from homecare_inference_contract import Purpose
+import pharmacy_cloud_sources
 from mcs_util import canonical, positive
 from pharmacy_memo_draft import sentences
 
@@ -82,4 +83,4 @@ PURPOSE = ReportPurpose(
     "別人の話、引用や予定を本人の現状としない。判断できない欄は空配列にする。",
     {"type": "object", "additionalProperties": False, "required": list(FIELDS),
      "properties": {key: {"type": "array", "items": {"type": "integer", "minimum": 1}} for key in FIELDS}},
-    512, 4000, 1, accept)
+    512, 4000, 1, accept, cloud_read=pharmacy_cloud_sources.report)
