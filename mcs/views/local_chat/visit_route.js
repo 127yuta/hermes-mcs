@@ -165,17 +165,25 @@ function routeJourneyToggle(list) {
 }
 
 // ``fixes`` are the excluded visits that keep a draft from being saved. They lead, ahead of the timetable.
-function routeTable(result, plan, choose, previous, fixes = [], editor = null) {
+function routeTable(result, plan, choose, {previous, fixes = [], editor, editBreak} = {}) {
   result.replaceChildren();
-  if (fixes.length) result.append(el("h4", `次の${fixes.length}件を直すと反映できます`), routeExclusionList(fixes, choose));
+  if (plan.break_unavailable) {
+    result.append(el("div", null, "route-break route-break-missing", {tabIndex: -1},
+      el("strong", "1時間の昼休憩を確保できません"),
+      el("span", "昼休憩を入れずに試算しました。休憩時刻やほかの予定を調整して、もう一度計算してください。"),
+      editBreak ? mapAction("休憩時刻を調整", editBreak) : null));
+  }
+  if (fixes.length) result.append(el("h4", plan.break_unavailable ? `次の${fixes.length}件も調整が必要です` :
+    `次の${fixes.length}件を直すと反映できます`), routeExclusionList(fixes, choose));
   if (plan.stops.length) {
     if (plan.totals) {
+      const all = plan.placed === plan.targets, locations = new Set(plan.stops.map(stop => stop.key));
       result.append(el("h4", `${plan.departure} 出発　${plan.return_at} 帰着予定`),
-        el("p", `${plan.targets}件中${plan.placed}件・${plan.stops.length}か所　${plan.ready ? "全件を試算" : "一部を除外して試算"}`),
+        el("p", `${plan.targets}件中${plan.placed}件・${locations.size}か所　${all ? "全件を試算" : "一部を除外して試算"}`),
         ...routeTotals(plan));
       if (previous?.return_at && plan.version === previous.version) {
-        const moved = plan.stops.filter((s, i) => previous.stops[i]?.id !== s.id).length;
-        result.append(el("p", `前の案から順番が変わった地点 ${moved}か所　帰着 ${previous.return_at} → ${plan.return_at}　対象 ${previous.placed}件 → ${plan.placed}件`, "state-note"));
+        const moved = new Set(plan.stops.filter((s, i) => previous.stops[i]?.id !== s.id).map(stop => stop.key));
+        result.append(el("p", `前の案から順番が変わった地点 ${moved.size}か所　帰着 ${previous.return_at} → ${plan.return_at}　対象 ${previous.placed}件 → ${plan.placed}件`, "state-note"));
       }
     }
     const edit = editor && plan.choices?.length > 2;
@@ -384,7 +392,11 @@ function routeTiming(fallback) {
     if (!lunch.disabled && lunch.checked && (options.break_start || options.break_end)) options.lunch_return = true;
     return options;
   };
-  return {timing, times, lunch, values, explain};
+  const editBreak = () => {
+    timing.open = true;
+    focusReadingStart(times[2], timing);
+  };
+  return {timing, times, lunch, values, explain, editBreak};
 }
 
 // Bind the read and the confirmed write to one target, service date and patient scope. An input survives any failure
@@ -568,7 +580,7 @@ function routeTrial({date, person, refusal, snapshot, places, reset, onward}) {
   const mode = el("select", null, "", {name: "mode"}, el("option", "地域の道路で計算", "", {value: "roads"}),
     el("option", "移動時間を手入力", "", {value: "manual"}));
   mode.value = "roads";
-  const {timing, times, lunch, values, explain} = routeTiming(), hint = el("p", null, "hc-quiet");
+  const {timing, times, lunch, values, explain, editBreak} = routeTiming(), hint = el("p", null, "hc-quiet");
   const make = el("button", "ルートを試算", "button button-primary", {type: "submit"});
   const form = el("form", null, "route-form",
     el("p", `${longDay(date)}　${scopeLabel()}の予定を職員ごとに試算します。住所や位置は外部に送りません。`, "route-scope"),
@@ -593,7 +605,7 @@ function routeTrial({date, person, refusal, snapshot, places, reset, onward}) {
     result.replaceChildren(el("p", "変更した内容は再計算後に反映されます。", "state-note"));
   }
   function present(plan, options, previous) {
-    routeTable(result, plan, places.choose, previous, [], order);
+    routeTable(result, plan, places.choose, {previous, editor: order, editBreak});
     const next = plan.stops.length ? onward() : null;
     if (next) result.append(el("div", null, "route-onward",
       el("p", "この結果は予定に反映されません。反映するには「自動提案・緊急訪問」で組み直します。", "hc-quiet"), next));

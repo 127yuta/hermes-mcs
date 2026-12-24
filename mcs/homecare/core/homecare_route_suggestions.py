@@ -215,18 +215,21 @@ def _changes(data, result):
 def _review(data, controls, result, body):
     changes, operations = _changes(data, result)
     requested = set(body.get("unassigned_ids", ())) | {data["draft"]["urgent"]}
-    blocked = any(row["visit_id"] in requested
-                  or row["visit_id"] > 0 and row["reason"] not in ("started", "manual_destination")
-                  or row["visit_id"] < 0 and row["start_time"] for row in result["excluded"])
+    blocked = result["break_unavailable"] or any(
+        row["visit_id"] in requested
+        or row["visit_id"] > 0 and row["reason"] not in ("started", "manual_destination")
+        or row["visit_id"] < 0 and row["start_time"] for row in result["excluded"])
     added = sum(not row["assigned"] for row in changes)
     result.update(changes=changes, can_apply=bool(operations) and not blocked, blocked=blocked,
                   urgent_visit_id=data["draft"]["urgent"],
                   over_target=data["planned_count"] + added > data["work"]["daily_target"])
     # The digest binds the exact operation, including unchanged appointments and ordered travel.
+    # Distinguish an impossible break from a short trip that never needed one.
+    rest = {"break_unavailable": True} if result["break_unavailable"] else result["break_info"]
     result["review"] = visit_map.version((data["version"], controls["mode"], controls["start"], controls["end"],
                                          controls["rest"], controls["lunch"], body.get("substitute_for"), changes,
                                          [(s["id"], s["arrival"], s["leave"], s["travel_seconds"]) for s in result["stops"]],
-                                         result["excluded"], result["totals"], result["break_info"]))
+                                         result["excluded"], result["totals"], rest))
     return operations
 
 

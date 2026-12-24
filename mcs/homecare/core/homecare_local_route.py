@@ -353,15 +353,28 @@ def calculate(data, settings, options, deadline):
     """Order the stops (or keep the given order), and account for every visit left out."""
     matrix = _matrix(data, settings, options["mode"], options["jobs"], deadline)
     plan = _fit_route(data, options, matrix, deadline, late=False)
-    if (options["automatic_break"] and data["lunch_fallback"] == "shift_return"
-            and (plan is None or plan.missed_booking)):
-        # Compare complete plans. Restoring a dropped booking's slot can invalidate later drives.
-        other = _fit_route(data, options, matrix, deadline, late=True)
-        if other and (plan is None or other.booked > plan.booked and other.confirmed >= plan.confirmed):
-            plan = other
+    unavailable = False
+    if options["automatic_break"] and (plan is None or plan.missed_booking):
+        if data["lunch_fallback"] == "shift_return":
+            # Compare complete plans. Restoring a dropped booking's slot can invalidate later drives.
+            other = _fit_route(data, options, matrix, deadline, late=True)
+            if other and (plan is None or (other.confirmed, other.booked) > (plan.confirmed, plan.booked)):
+                plan = other
+        # An announced appointment must remain visible if lunch alone prevents it. Never
+        # drop a break for an untimed stop or allow this diagnostic timetable to be applied.
+        if (plan is None or plan.missed_confirmed) and any(job["time_confirmed"] for job in options["jobs"]):
+            direct = _fit_route(data, {**options, "automatic_break": False, "rest": None, "lunch": False},
+                                matrix, deadline, late=False)
+            if direct and direct.trip.finish > _NOON and direct.confirmed > (plan.confirmed if plan else 0):
+                plan, unavailable = direct, True
     if plan is None:
         raise ValueError("route_failed")
-    return _report(data, options, matrix, plan.trip, plan.busy, plan.excluded)
+    return _report(data, options, matrix, plan, break_unavailable=unavailable)
+
+
+def _confirmed_count(data, jobs):
+    # A shared stop is locked even if only one of the residents was promised a time.
+    return sum(bool(data["sources"][vid]["time_confirmed"]) for job in jobs for vid in job["visit_ids"])
 
 
 def _fit_route(data, options, matrix, deadline, *, late):
@@ -407,6 +420,7 @@ def _fit_route(data, options, matrix, deadline, *, late):
     # Reserve its original slot and refit the remaining route, reusing the same road matrix.
     # Each repeat removes at least one stop. Manual plans are all-or-nothing.
     bookings = sum(job["visits"] for job in jobs if job["start_time"])
+    promised = _confirmed_count(data, jobs)
     while True:
         busy = data["busy"] + [span for job in reserved for span in [_slot(job), *job["worked"]]]
         missed = {}
@@ -445,11 +459,10 @@ def _fit_route(data, options, matrix, deadline, *, late):
                     start = shown.get(clash["id"], clash["start_time"])
                     row["conflict"] = {"type": "visit", "name": clash["name"], "start_time": start} if start else None
             booked = sum(s.job["visits"] for s in trip.stops if s.job["start_time"])
-            # A shared stop is locked even if only one of the residents was promised a time.
-            confirmed = sum(bool(data["sources"][vid]["time_confirmed"])
-                            for stop in trip.stops for vid in stop.job["visit_ids"])
+            confirmed = _confirmed_count(data, (s.job for s in trip.stops))
             return SimpleNamespace(trip=trip, busy=busy, excluded=excluded, booked=booked,
-                                   confirmed=confirmed, missed_booking=booked < bookings)
+                                   confirmed=confirmed, missed_booking=booked < bookings,
+                                   missed_confirmed=confirmed < promised)
         jobs = [job for job in jobs if job["id"] not in missed or not job["start_time"]]
 
 
@@ -501,8 +514,8 @@ def _with_lunch(data, options, matrix, order, reservations, run, late):
     if best and not best.missed:
         return best
 
-    # A no-break pass supplies candidate times, never a plan for the user. All trials
-    # reuse the same directed travel matrix, time windows, working hours and deadline.
+    # This pass supplies candidate times only. A blocked preview requires a separate
+    # comparison of complete routes in calculate(), including restored reservations.
     direct = run(None, False)
     if not direct or best and len(direct.stops) <= len(best.stops):
         return best
@@ -636,7 +649,8 @@ def _break_info(data, options, trip, pause):
             "automatic": options["automatic_break"]}
 
 
-def _report(data, options, matrix, trip, busy, excluded):
+def _report(data, options, matrix, plan, *, break_unavailable):
+    trip, busy, excluded = plan.trip, plan.busy, plan.excluded
     start, rest, mode = options["start"], trip.rest, options["mode"]
     pause = max(0, min(trip.finish, rest[1]) - rest[0]) if rest else 0
     # Restoring a missed booking can eliminate the entire afternoon.
@@ -671,7 +685,8 @@ def _report(data, options, matrix, trip, busy, excluded):
         raise ValueError("route_failed")
     untimely = _LOCATION_REASONS | {"invalid_round", "manual_destination"}
     return {"date": data["day"], "staff_id": data["staff"], "version": data["version"], "mode": mode,
-            "ready": bool(stops) and not excluded, "targets": data["total"], "placed": len(placed),
+            "ready": bool(stops) and not excluded and not break_unavailable, "break_unavailable": break_unavailable,
+            "targets": data["total"], "placed": len(placed),
             "departure": _clock(start), "return_at": legs[-1]["arrival"] if stops else None,
             "stops": stops, "legs": legs, "break_info": _break_info(data, options, trip, pause),
             "choices": [_public(job) for job in data["jobs"]],

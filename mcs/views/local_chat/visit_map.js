@@ -216,8 +216,22 @@ function visitDrawing(box, data, choose, overlap = null) {
   const extentPoints = () => [...positions.map(p => p.point), data.origin, data.start_point, framed,
     ...legs().flatMap(leg => leg.line)].filter(Boolean);
   function overall() {zoom = 1; center = null; whole = false; framed = candidate;}
+  function showBreakFlag(caption, detail, action = "　時刻表で確認") {
+    if (flag.dataset.label !== caption + detail) {
+      flag.dataset.label = caption + detail;
+      flag.replaceChildren(el("span", caption), el("b", detail));
+      flag.setAttribute("aria-label", caption + " " + detail + action);
+    }
+    flag.hidden = false;
+  }
   function paintBreak(xy, w, h) {
     const rest = route?.break_info;
+    if (route?.break_unavailable && !pickPoint && !candidate) {
+      // There is no time or point to mark. Keep the warning outside the route.
+      flag.classList.add("docked");
+      showBreakFlag("昼休憩を確保できません", "時刻表を確認", "");
+      return;
+    }
     if (!rest || pickPoint || candidate) {flag.hidden = true; return;}
     const key = route.stops[rest.after_stop - 1]?.key;
     const point = rest.location === "office" ? data.origin : rest.location === "start" ? data.start_point :
@@ -226,13 +240,7 @@ function visitDrawing(box, data, choose, overlap = null) {
     const [x, y] = xy(point);
     if (x < 0 || y < 0 || x > w || y > h) {flag.hidden = true; return;}
     const {place, time, title} = visitBreakLabel(rest);
-    const caption = `${title}　${place}`;
-    if (flag.dataset.label !== caption + time) {
-      flag.dataset.label = caption + time;
-      flag.replaceChildren(el("span", caption), el("b", time));
-      flag.setAttribute("aria-label", caption + " " + time + "　時刻表で確認");
-    }
-    flag.hidden = false;
+    showBreakFlag(`${title}　${place}`, time);
     const width = flag.offsetWidth || 126, height = flag.offsetHeight || 48;
     const points = [...hits.map(hit => [hit.x, hit.y]), ...[data.origin, data.start_point].filter(Boolean).map(xy)];
     const frame = visitBreakPosition([x, y], w, h, width, height, points);

@@ -249,6 +249,10 @@ function routeConfirmation(plan, request, substitute, reload, expired) {
   const box = el("section", null, "suggest-confirm");
   const count = plan.changes.length;
   if (plan.over_target) box.append(el("p", "この日の訪問件数が担当者の目安を超えます。", "state-note"));
+  if (plan.break_unavailable) {
+    box.append(el("p", "1時間の昼休憩を確保できないため、訪問予定には反映できません。休憩時刻や予定を調整して再計算してください。", "state-note"));
+    return box;
+  }
   if (plan.blocked) box.append(el("p", "このままでは反映できません。「直すと反映できます」に並ぶ訪問を直して、もう一度計算してください。", "state-note"));
   else if (!count) box.append(el("p", "反映する変更はありません。", "hc-quiet"));
   if (!plan.can_apply || !count) return box;
@@ -327,7 +331,7 @@ function routeDraftView(plan, {previous, request, substitute, live, reload, agai
   output.append(heading, el("p", [plan.from_previous ? "直前の訪問先から出発" : "薬局から出発",
     plan.mode === "estimate" ? "直線距離からの概算" : "地域の道路で試算"].join(" ・ "), "hc-quiet"),
     el("div", null, "map-split", map, el("div", null, "map-side", detail, result)), confirmation);
-  routeTable(result, plan, highlight, previous, rows, editor);
+  routeTable(result, plan, highlight, {previous, fixes: rows, editor, editBreak: screen.editBreak});
   const choices = el("div", null, "route-map-choices", {hidden: true, role: "group", "aria-label": "選んだ地点の訪問"});
   const entries = [...(result.querySelector(".route-list")?.children || [])];
   let drawing = visitDrawing(map, plan.map, highlight, keys => {
@@ -531,7 +535,7 @@ function pharmacyRouteSuggestions(box, {date, staff, roads, current, restarted})
       again.focus();
     }
     const say = text => {progress.textContent = text;};
-    const screen = {output, editor, make, stale, retry, reset, say, restarted, clearResult};
+    const screen = {output, editor, make, stale, retry, reset, say, restarted, clearResult, editBreak: timing.editBreak};
     function draft() {
       const request = {...params, flexible: flexible.checked, ...list.selection(),
         options: {mode: mode.value, ...timing.values()}, ...(picker ? picker.values() : {})};
@@ -574,7 +578,8 @@ function pharmacyRouteSuggestions(box, {date, staff, roads, current, restarted})
         editor.replaceChildren();
         if (plan.choices.length) editor.append(routeOrderEditor(plan, request.options, calculate, () => clearResult(true)));
         lastPlan = plan;
-        say(plan.placed + "件を配置しました。まだ訪問予定には反映していません。");
+        say(plan.break_unavailable ? `${plan.placed}件を試算しました。1時間の昼休憩を確保できないため反映できません。` :
+          plan.placed + "件を配置しました。まだ訪問予定には反映していません。");
         output.focus({preventScroll: true}); output.scrollIntoView?.({block: "start"});
       } catch (error) {
         if (!live()) return;

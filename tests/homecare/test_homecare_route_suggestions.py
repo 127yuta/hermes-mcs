@@ -252,7 +252,91 @@ class SuggestionTest(VisitMapCase):
         plan = self.preview(buffer=5)
         self.assertEqual(plan["placed"], 2)
         self.assertFalse(plan["break_info"].get("after_return"))
+        self.assertFalse(plan["break_unavailable"])
         self.assertEqual(plan["totals"]["break_seconds"], 3600)
+
+    def test_equal_booking_count_prefers_the_break_that_keeps_more_confirmed_times(self):
+        self.lunch_visits("12:55", "14:40")
+        self.visit(self.a, "15:00", minutes=20)
+        schedule.create(self.db, self.registry, {"kind": "core.meeting", "staff_id": self.actor,
+                        "event_date": DAY, "start_time": "11:00", "end_time": "12:00", "title": "合成会議"},
+                        actor=self.actor)
+        # Both alternatives fit two bookings. A 13:32 lunch loses the 14:40 promise.
+        plan = self.preview(buffer=5)
+        self.assertEqual([s["arrival"] for s in plan["stops"]], ["12:55", "14:40"])
+        self.assertEqual([row["start_time"] for row in plan["excluded"]], ["15:00"])
+        self.assertFalse(plan["break_unavailable"])
+        self.assertTrue(plan["break_info"]["after_return"])
+        self.assertEqual((plan["break_info"]["start"], plan["break_info"]["end"]), ("15:30", "16:30"))
+        self.assertTrue(plan["blocked"])  # The third visit still needs to be rescheduled.
+
+    def full_lunch_calendar(self):
+        self.lunch_visits("10:20", "17:00")
+        return schedule.create(self.db, self.registry, {"kind": "core.meeting", "staff_id": self.actor,
+                               "event_date": DAY, "start_time": "11:00", "end_time": "16:30", "title": "合成会議"},
+                               actor=self.actor)
+
+    def test_impossible_lunch_keeps_announced_appointments_visible_for_both_office_policies(self):
+        self.full_lunch_calendar()
+        for policy in ("shift_return", "near_stop"):
+            if policy == "near_stop":
+                self.lunch_policy(policy)
+            preview = self.preview(buffer=5)
+            ordered = self.preview(buffer=5, options={"order": [1, 2], "version": preview["version"]})
+            for plan in (preview, ordered, self.preview(buffer=5, options={"mode": "estimate"}), self.plan()):
+                self.assertEqual([s["arrival"] for s in plan["stops"]], ["10:20", "17:00"])
+                self.assertEqual(plan["placed"], 2)
+                self.assertFalse(plan["excluded"])
+                self.assertTrue(plan["break_unavailable"])
+                self.assertFalse(plan["ready"])
+                self.assertIsNone(plan["break_info"])
+                self.assertEqual(plan["totals"]["break_seconds"], 0)
+                self.assertNotIn("lunch", [leg["to"] for leg in plan["legs"]])
+            self.assertTrue(preview["blocked"])
+            self.assertFalse(preview["can_apply"])
+            with self.assertRaises(store.Conflict):
+                self.apply(preview, buffer=5)
+        # A user-specified break stays authoritative. No automatic replacement is allowed.
+        custom = self.preview(buffer=5, options={"break_start": "09:10", "break_end": "10:10", "lunch_return": True})
+        self.assertFalse(custom["break_unavailable"])
+        self.assertEqual(custom["break_info"]["start"], "09:10")
+        self.assertEqual(custom["placed"], 2)
+
+    def test_no_lunch_exception_just_to_fit_an_unconfirmed_booking(self):
+        self.full_lunch_calendar()
+        visits.update(self.db, self.registry, 2, {"time_confirmed": False}, actor=self.actor, expected_version=2)
+        plan = self.preview(buffer=5)
+        self.assertFalse(plan["break_unavailable"])
+        self.assertEqual([s["arrival"] for s in plan["stops"]], ["10:20"])
+        self.assertEqual([row["start_time"] for row in plan["excluded"]], ["17:00"])
+        self.assertTrue(plan["blocked"])
+
+    def test_unavailable_lunch_blocks_writes_until_a_fresh_calculation_with_a_break(self):
+        meeting = self.full_lunch_calendar()
+        addition = {"kind": "pharmacy.task.contract", "patient_id": self.a, "minutes": 10, "start_time": "09:30"}
+        params = {"activities": [addition], "buffer": 5}
+        plan = self.preview(**params)
+        self.assertEqual(len(plan["changes"]), 1)
+        self.assertEqual(plan["placed"], 3)
+        self.assertTrue(plan["break_unavailable"])
+        self.assertTrue(plan["blocked"])
+        self.assertFalse(plan["can_apply"])
+        self.assertFalse(plan["excluded"])
+        with self.assertRaises(store.Conflict):
+            self.apply(plan, **params)
+        self.assertEqual(len(visits.for_day(self.db, DAY)), 2)
+        self.assertFalse(self.request()["history"])
+        schedule.update(self.db, self.registry, meeting["event_id"], {"end_time": "12:00"},
+                        expected_version=1, actor=self.actor)
+        with self.assertRaises(store.Conflict):
+            self.apply(plan, **params)
+        fixed = self.preview(**params)
+        self.assertNotEqual(fixed["review"], plan["review"])
+        self.assertFalse(fixed["break_unavailable"])
+        self.assertEqual(fixed["totals"]["break_seconds"], 3600)
+        self.assertTrue(fixed["can_apply"])
+        self.assertEqual(self.apply(fixed, **params)["count"], 1)
+        self.assertEqual(len(visits.for_day(self.db, DAY)), 3)
 
     def test_custom_lunch_overrides_policy_and_invalid_policy_never_becomes_a_default(self):
         self.lunch_visits("11:20")

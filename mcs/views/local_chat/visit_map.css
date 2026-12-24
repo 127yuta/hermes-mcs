@@ -213,6 +213,9 @@
   padding: 8px 12px; border-radius: var(--radius-sm); font-variant-numeric: tabular-nums; text-wrap: pretty;
 }
 .route-break:focus { outline: 3px solid var(--focus); outline-offset: 2px; }
+.route-break-missing { display: grid; gap: 6px; justify-items: start; }
+.route-break-missing .button { min-height: 44px; color: inherit; border-color: currentColor; background: transparent; }
+.route-break-missing .button:hover { background: #ffedc3; }
 .route-break-title { display: flex; align-items: baseline; gap: 2px 12px; flex-wrap: wrap; }
 .route-break-times, .route-break-adjusted { font-size: var(--fs-sm); }
 .route-break-times { margin-top: 3px; }

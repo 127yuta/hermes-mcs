@@ -133,7 +133,7 @@ async function checkRouteExclusions() {
   try {routeExclusionRows(run); routeLunchRows(run);} finally {home.meta = meta;}
 }
 function routeLunchRows(run) {
-  const {timing, lunch, times, values, explain} = run("routeTiming")("near_stop");
+  const {timing, lunch, times, values, explain, editBreak} = run("routeTiming")("near_stop");
   assert.match(content(timing), /12:00〜13:00[\s\S]*直前の訪問先付近/);
   assert.equal(lunch.parentNode.hidden, true);
   assert.deepEqual({...values()}, {}, "the server decides the fallback for this office");
@@ -169,6 +169,18 @@ function routeLunchRows(run) {
   table(result, routePlan({break_info: {...rest, after_return: true}}), () => {});
   assert.equal(result.querySelector(".route-list").querySelector(".route-break"), null);
   assert.match(content(result.querySelector(".route-break")), /帰着後の昼休憩[\s\S]*時間には含みません/);
+  const stops = [routeStopRow(1), routeStopRow(2), routeStopRow(3, {key: "p-2"})];
+  table(result, routePlan({ready: false, break_unavailable: true, targets: 3, placed: 3, stops}), () => {},
+    {editBreak, previous: routePlan({stops: [stops[0], stops[2], stops[1]]})});
+  const missing = result.querySelector(".route-break-missing");
+  assert.match(content(missing), /1時間の昼休憩を確保できません/);
+  assert.doesNotMatch(content(result), /一部を除外|帰着後の昼休憩/);
+  assert.match(content(result), /3件中3件・2か所[\s\S]*順番が変わった地点 1か所/);
+  assert.equal(result.querySelector(".route-list").children.length, 3);
+  missing.querySelector("button").onclick();
+  assert.equal(timing.open, true);
+  assert.equal(document.activeElement, times[2]);
+  assert.deepEqual({...values()}, {}, "editing the lunch time does not choose a time automatically");
 }
 function routeExclusionRows(run) {
   const result = new Element("div"), table = run("routeTable");
@@ -177,7 +189,7 @@ function routeExclusionRows(run) {
   const meeting = routeVisit(32, {reason: "availability", conflict: {type: "commitment"}});
   const collect = routeVisit(33, {key: null, reason: "manual_destination"});
   table(result, routePlan({stops: [routeStopRow(21, {outside_preference: true})], excluded: [collect, clash, meeting]}),
-    () => {}, null, [clash]);
+    () => {}, {fixes: [clash]});
   const text = content(result);
   assert.ok(text.indexOf("次の1件を直すと反映できます") < text.indexOf("帰着予定"), "what to fix comes before the timetable");
   assert.match(text, /ほかに試算に含めていない訪問　2件/);
@@ -357,7 +369,7 @@ async function checkRoutePositions() {
     const result = new Element("div"), container = new Element("div");
     container.append(editor);
     editor.open = false;
-    run("routeTable")(result, routePlan({...initial, stops: choices.slice(2)}), () => {}, null, [], container);
+    run("routeTable")(result, routePlan({...initial, stops: choices.slice(2)}), () => {}, {editor: container});
     const journeys = result.querySelectorAll(".route-journey");
     assert.equal(journeys.length, 2);
     assert.ok(journeys.every(item => !item.open));
@@ -467,6 +479,25 @@ async function checkRouteDraftFailures() {
 
 async function checkRouteDraftApply() {
   const change = {visit_id: 21, patient_id: 21, name: "合成 21", kind: "pharmacy.home_visit", before: "10:30", after: "10:00", assigned: true};
+  await withRouteScreen((op, params, n) => op === "route.map" ? routeMap() : op === "route.candidates" ? routeCandidates(params) :
+    routePlan({changes: [change], break_unavailable: n < 3, blocked: n === 1, can_apply: n !== 1}), async view => {
+    const {form, propose} = await openRouteDraft(view);
+    const output = view.panel.querySelector(".suggest-output");
+    for (let i = 0; i < 2; i++) {
+      await propose();
+      assert.match(content(output.querySelector(".suggest-confirm")), /昼休憩を確保できないため.*反映できません/);
+      assert.doesNotMatch(content(output), /直すと反映できます/);
+      assert.equal(view.find("変更を確認して反映"), undefined, "a contradictory response cannot offer a write");
+      view.find("休憩時刻を調整").onclick();
+      assert.equal(document.activeElement.name, "break_start");
+      assert.equal(document.activeElement.closest(".map-times").open, true);
+      assert.equal(document.activeElement.closest("form"), form);
+    }
+    assert.equal(view.sent("route.apply").length, 0);
+    await propose();
+    assert.equal(output.querySelector(".route-break-missing"), null);
+    assert.ok(view.find("変更を確認して反映"));
+  });
   let apply = () => {throw routeError("route_plan_expired");};
   const answer = (op, params) => op === "route.map" ? routeMap() : op === "route.candidates" ? routeCandidates(params) :
     op === "route.suggest" ? routePlan({review: "digest", can_apply: true, changes: [change]}) : apply();
@@ -557,6 +588,16 @@ async function checkVisitMapView() {
     const flag = box.querySelector(".map-break-flag");
     assert.match(content(flag), /昼休憩[\s\S]*2番の付近[\s\S]*12:00〜13:00/);
     assert.equal(flag.hidden, false);
+    drawing.draw("p-1", null, {...plan, break_info: null, break_unavailable: true});
+    assert.equal(flag.hidden, false);
+    assert.ok(flag.classList.contains("docked"));
+    assert.match(content(flag), /昼休憩を確保できません.*時刻表を確認/s);
+    assert.doesNotMatch(content(flag), /2番の付近|12:00/);
+    drawing.draw("p-1", null, {...plan, break_info: null});
+    assert.equal(flag.hidden, true);
+    drawing.draw("p-1", null, plan);
+    assert.match(content(flag), /12:00〜13:00/);
+    assert.doesNotMatch(content(flag), /確保できません/);
     tap(marks.get("1·3"));
     assert.deepEqual(overlaps.at(-1), ["p-2", "p-3"]);
     assert.match(content(box), /1・3番が重なっています/, "a drawn route is read by its visiting order");

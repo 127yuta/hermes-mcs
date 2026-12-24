@@ -2754,6 +2754,9 @@
      "holdFocus",
      "icon"
     ],
+    "app.js": [
+     "focusReadingStart"
+    ],
     "record_forms.js": [
      "editingControls",
      "field",
