@@ -43,17 +43,21 @@ class Field:
 
     required は確定のときに値が要るかどうか。choice では choices が許容値、
     text・multiline・lines では max_length が1要素の上限（既定は500文字）。
-    generation はこの項目の生成方式で、空ならスキーマの生成方式を使う（Schema.method）。"""
+    generation はこの項目の生成方式で、空ならスキーマの生成方式を使う（Schema.method）。
+    checks は候補を原文と突き合わせる検査の名前（homecare_document_checks）で、推論の候補の項目には1つ以上要る。"""
     item: str
     type: str
     required: bool = True
     choices: tuple = ()
     max_length: int = 500
     generation: str = ""
+    checks: tuple = ()
 
     def __post_init__(self):
-        if isinstance(self.choices, list):
-            object.__setattr__(self, "choices", tuple(self.choices))
+        for name in ("choices", "checks"):
+            values = getattr(self, name)
+            if isinstance(values, list):
+                object.__setattr__(self, name, tuple(values))
 
 
 @dataclass(frozen=True)
@@ -155,6 +159,18 @@ def _check_field(kind, version, seen, f):
         raise ContractError("invalid_field", f"{kind} v{version}: {f.item} の max_length")
     if f.generation not in ("", *GENERATION_METHODS):
         raise ContractError("unknown_generation", f"{kind} v{version}: {f.item} は {f.generation!r}")
+    if (not isinstance(f.checks, tuple) or any(not isinstance(name, str) or not _KIND.fullmatch(name) for name in f.checks)
+            or len(set(f.checks)) != len(f.checks)):
+        raise ContractError("invalid_field", f"{kind} v{version}: {f.item} の checks")
+
+
+def _check_candidate_checks(schema, f):
+    """検査は候補に掛けるもの。rule の項目は持てず、推論の候補の項目は検査なしでは宣言できない。"""
+    method = schema.method(f.item)
+    if method == "rule" and f.checks:
+        raise ContractError("invalid_field", f"{schema.kind} v{schema.version}: {f.item} は rule なのに checks がある")
+    if method == "llm_candidate" and not f.checks:
+        raise ContractError("candidate_checks_required", f"{schema.kind} v{schema.version}: {f.item}")
 
 
 def _check_audiences(schema, declared):
@@ -203,6 +219,7 @@ def _check_schema(schema):
     seen = set()
     for f in schema.fields:
         _check_field(schema.kind, schema.version, seen, f)
+        _check_candidate_checks(schema, f)
     _check_audiences(schema, seen)
 
 

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import homecare_document_checks as document_checks
 import homecare_modules
 from homecare_document_contract import Confirmation, ContractError, Field, Schema
 from homecare_modules import Module, Role
@@ -222,3 +223,53 @@ def test_a_schema_for_writing_needs_an_enabled_module():
     disabled = homecare_modules.Registry([nursing_module()], bundled=[pharmacy])
     with pytest.raises(ValueError, match="module_disabled"):
         disabled.document_schema("pharmacy.care_plan", 1)
+
+
+# ---- 候補の検査の登録（#1105）----
+
+def passing(value, texts):
+    return None
+
+
+def checking(declared, *names):
+    """declared を検査として登録し、names を名指しする項目を持つモジュール。"""
+    schema = Schema("pharmacy.memo", 1, "llm_candidate", (Field("memo", "multiline", checks=names or ("core.excerpt",)),))
+    return pharmacy_like(documents=(schema,), api=SimpleNamespace(DOCUMENT_CHECKS=declared))
+
+
+def test_an_enabled_modules_checks_join_the_core_checks():
+    module = checking({"pharmacy.dose": passing}, "core.excerpt", "pharmacy.dose")
+    registry = homecare_modules.Registry([module])
+    assert registry.document_checks == {**document_checks.CORE_CHECKS, "pharmacy.dose": passing}
+    assert homecare_modules.Registry([pharmacy_like()]).document_checks == document_checks.CORE_CHECKS
+    disabled = homecare_modules.Registry([nursing_module()], bundled=[module])
+    assert disabled.document_checks == document_checks.CORE_CHECKS
+
+
+def refuse_checks(module, match, *others):
+    """有効なモジュールでも、同梱だけの無効なモジュールでも拒む。"""
+    with pytest.raises(ValueError, match=match):
+        homecare_modules.Registry([module, *others])
+    with pytest.raises(ValueError, match=match):
+        homecare_modules.Registry(list(others), bundled=[module])
+
+
+def test_a_schema_may_not_name_an_unregistered_check():
+    refuse_checks(checking({}, "pharmacy.dose"), "unregistered check")
+    refuse_checks(checking({}, "core.unknown"), "unregistered check")
+    refuse_checks(checking(None, "pharmacy.dose"), "unregistered check")
+
+
+def test_a_schema_may_not_name_another_modules_check():
+    other = nursing_module(api=SimpleNamespace(DOCUMENT_CHECKS={"nursing.any": passing}))
+    refuse_checks(checking({}, "nursing.any"), "unregistered check", other)
+
+
+@pytest.mark.parametrize("declared,match", [
+    ({"nursing.any": passing}, "namespace"), ({"core.excerpt": passing}, "namespace"), ({"dose": passing}, "namespace"),
+    ({1: passing}, "namespace"),
+    ({"pharmacy.dose": None}, "callable"), ({"pharmacy.dose": "合成"}, "callable"),
+    ([], "dict of document checks"), (("pharmacy.dose",), "dict of document checks"),
+])
+def test_a_malformed_check_declaration_is_refused(declared, match):
+    refuse_checks(checking(declared), match)

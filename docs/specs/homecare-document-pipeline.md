@@ -51,7 +51,7 @@
 - 文書が持てる項目はその関係の組に挙げた項目だけになる。組にない項目は作り手に求めず、生成の結果にあれば拒み、人の保存でも拒む（`item_not_allowed`）。
 - 項目を足して組に挙げ忘れたときは、その項目はどの相手にも出ない。
 
-確定の前と出力の前の検証は、B03・B04 が同じ組で行う。
+確定の前と出力の前の検証は、B04 が同じ組で行う。
 
 ## 職種の宣言
 
@@ -67,11 +67,11 @@
 | 属性 | 呼ばれ方 | 役割 |
 | --- | --- | --- |
 | `sources` | — | この種別が固定してよい根拠の読み手（B01 の `EvidenceReader`）の並び |
-| `collect(db, reading)` | 読取りスナップショットの中 | 台帳を読み、使った行を `reading.pin(source, row_id, items=…)` で固定して、材料を返す。材料は台帳の接続を持たない値にする |
+| `collect(db, reading)` | 読取りスナップショットの中 | 台帳を読み、使った行を `reading.pin(source, row_id, items=…, text=…)` で固定して、材料を返す。材料は台帳の接続を持たない値にする |
 | `compose(materials, items)` | transaction の外 | 材料から `rule` の項目の値を作る。台帳には触れない |
 | `candidates(materials, items)`（任意） | transaction の外 | `manual`・`llm_candidate` の項目の候補を返す。職種はここから推論を呼ぶ。B02 の時点で実装する職種は無い |
 
-`reading` は用途（`request`）と、この文書が持てる項目（`items`）を持つ。`pin` に `items` を渡すと、その行が項目の根拠として残り、画面が欄から元の記録を開けるようになる。
+`reading` は用途（`request`）と、この文書が持てる項目（`items`）を持つ。`pin` に `items` を渡すと、その行が項目の根拠として残り、画面が欄から元の記録を開けるようになる。`text` に行の文面を渡すと、その項目の候補を検査する原文になる（`homecare-document-checks.md`）。原文は台帳に保存しない。
 
 ## 生成の流れ
 
@@ -79,7 +79,7 @@
 
 1. 開始（`begin`）: 読取りスナップショットの中で、用途を検証し（B01 の `open_session`）、作り手の `collect` が根拠を固定する。続く短い transaction で、生成の束縛を `document_sessions` に `running` として保存する。
 2. 生成: transaction の外で `compose` を呼ぶ。`candidates` があれば続けて呼ぶ。
-3. 終了（`finish`）: 短い transaction で束縛を点検し（B01 の `inspect_session`）、保たれていれば `rule` の値を下書きへ入れ、束縛を閉じて下書きに写す。
+3. 終了（`finish`）: 短い transaction で束縛を点検し（B01 の `inspect_session`）、保たれていれば `rule` の値を下書きへ入れ、束縛を閉じて下書きに写す。項目が挙げた検査（`Field.checks`）は、commit の後に transaction の外で掛ける。
 
 `generate` はこの3段を続けて行う。`begin` と `finish` を分けて呼べば、生成の部分を別の場所で動かせる。
 
@@ -110,6 +110,9 @@
 
 - `manual`・`llm_candidate` でない項目、組にない項目、型の合わない値
 - `llm_candidate` の項目で、`collect` がその項目の根拠を1行も固定していないもの
+- 項目が挙げた検査（`Field.checks`）が捨てたもの
+
+検査が保留にした候補は落とさずに理由を付けて返す。検査の規則と符号の正本は `homecare-document-checks.md` である。
 
 候補を作る先が止まっている・混んでいるとき（`candidates` が `CandidateUnavailable` か `OSError` を出す）と、`candidates` が壊れた値を返したとき（`ValueError` を出す、または辞書でない値を返す）は、候補なしで `rule` の値だけを入れる。`candidates` と `compose` がそれ以外の例外を出したときは、束縛を `failed` にして、その例外をそのまま返す。`generate` の中で、終了が拒否でない例外（台帳の待ち切れなど）で終わったときも同じにする。台帳に書けず `failed` の印を付けられなかった束縛は、期限を過ぎてから `failed` になる。
 
@@ -117,10 +120,11 @@
 
 | 名前 | 内容 |
 | --- | --- |
-| `document` | 生成を入れた後の文書（`get` と同じ形） |
+| `document` | 生成を入れた後の文書（`get` と同じ形。未記入の必須項目は `missing` に入る） |
 | `candidates` | 検査を通った候補（項目 → 値）。保存はしていない |
-| `dropped` | 落とした候補（項目 → 理由）。理由は `unknown_item`・`not_candidate_item`・`item_not_allowed`・`empty`・`invalid_value`・`no_evidence` |
-| `candidate_state` | `ok`（返す候補がある）・`none`（候補が無い。すべて落とした場合を含む）・`unavailable`（作る先が止まっている・混んでいる）・`invalid`（候補の形が壊れている） |
+| `held` | 検査が保留にした候補（項目 → `{"value": 値, "reason": 符号}`）。保存はしていない |
+| `dropped` | 落とした候補（項目 → 理由）。理由は `unknown_item`・`not_candidate_item`・`item_not_allowed`・`empty`・`invalid_value`・`no_evidence` と、検査の符号 |
+| `candidate_state` | `ok`（返す候補か保留の候補がある）・`none`（候補が無い。すべて落とした場合を含む）・`unavailable`（作る先が止まっている・混んでいる）・`invalid`（候補の形が壊れている） |
 
 ## 人の入力の保存
 
@@ -141,6 +145,6 @@
 
 ## 非目標
 
-- 確定・訂正・出力・提供（B04）、共通の検証と職種の検証（B03）、API の経路と画面（C 系列）。
+- 確定・訂正・出力・提供（B04）、候補の検査の規則（B03、`homecare-document-checks.md`）、API の経路と画面（C 系列）。
 - 推論の入口（`homecare-local-inference.md` の「入口と枠」）。`candidates` は職種が推論を呼ぶ場所を決めるだけで、渡す項目の宣言・枠・回数の上限・使ったモデルの記録は入口の側が持つ。
 - 施設・患者本人を提供先にする文書。提供先は関係事業所に限る。

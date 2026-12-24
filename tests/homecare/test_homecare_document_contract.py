@@ -295,3 +295,37 @@ def test_a_partial_reading_only_forgives_missing_items():
     reject(lambda: c.read_instance("nursing.letter", 1, {"count": "1"}, partial=True), "invalid_instance")
     reject(lambda: c.read_instance("nursing.letter", 1, {"unknown": 1}, partial=True), "unknown_item")
     reject(lambda: c.read_instance("nursing.letter", 1, {"memo": "合成"}), "invalid_instance")
+
+
+# ---- 候補の検査の名指し（#1105）----
+
+def checked(checks, generation="manual"):
+    return letter(fields=(Field("memo", "multiline", generation=generation, checks=checks),))
+
+
+def test_a_field_names_its_checks():
+    names = ["core.excerpt", "nursing.dose"]
+    schema = Contract([checked(names, "llm_candidate")]).schema("nursing.letter", 1)
+    names.append("core.figures")
+    assert schema.fields[0].checks == ("core.excerpt", "nursing.dose")
+    assert Contract([checked(("core.excerpt",))]).schema("nursing.letter", 1).fields[0].checks == ("core.excerpt",)
+
+
+@pytest.mark.parametrize("checks", [
+    "core.excerpt", None, {"core.excerpt"}, ("excerpt",), ("core.excerpt\n",), ("Core.excerpt",), (1,), (["core.excerpt"],),
+    ("core.excerpt", "core.excerpt"),
+])
+def test_malformed_checks_are_refused(checks):
+    reject(lambda: Contract([checked(checks)]), "invalid_field")
+
+
+def test_a_rule_item_takes_no_checks():
+    reject(lambda: Contract([checked(("core.excerpt",), "rule")]), "invalid_field")
+    inherited = Schema("nursing.letter", 1, "rule", (Field("memo", "multiline", checks=("core.excerpt",)),))
+    reject(lambda: Contract([inherited]), "invalid_field")
+
+
+def test_an_llm_candidate_item_must_name_a_check():
+    reject(lambda: Contract([checked((), "llm_candidate")]), "candidate_checks_required")
+    inherited = Schema("nursing.letter", 1, "llm_candidate", (Field("memo", "multiline"),))
+    reject(lambda: Contract([inherited]), "candidate_checks_required")
