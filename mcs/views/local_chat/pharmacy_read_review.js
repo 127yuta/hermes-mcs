@@ -4,14 +4,21 @@
 // empty, and the fields required of a typed prescription are what stop the registration.
 const RX_READ_DRUG = ["drug", "drug_conflict", "drug_name", "drug_candidate", "material"];
 const RX_READ_HEADER = {institution: "医療機関", department: "診療科", prescriber: "処方医"};
+const rxReadDrug = c => c.read ? "読取 " + c.read : c.code && `読取 コード ${c.code}（薬名の記載なし）`;
 const RX_READ_TEXT = {
-  drug: c => c.read ? "読取 " + c.read : c.code && `読取 コード ${c.code}（薬名の記載なし）`,
+  drug: rxReadDrug,
+  material: rxReadDrug,
   drug_name: c => c.read ? "読取 " + c.read : "コードに薬名の記載がありません",
+  drug_candidate: c => {
+    const why = c.basis === "code" ? "コードが一致した薬" : c.basis === "name" ? "名前が一致した薬" : "候補の薬";
+    return c.read ? `読取 ${c.read}（${why}）` : why;
+  },
   drug_conflict: c => `読取 ${c.read}　マスター ${c.master}（規格が違います）`,
+  amount: c => c.read ? "読取 " + c.read : "用量の記載がありません",
   // The official name is already in the field.
   usage: c => c.source !== "name" && (c.read || c.per_day) &&
     ["読取", c.read, c.per_day && `1日${c.per_day}回`].filter(Boolean).join(" "),
-  form: c => ({"6": "読取 浸煎", "7": "読取 湯"})[c.read],
+  form: c => ({"6": "読取 浸煎", "7": "読取 湯"})[c.read] || (c.name ? "読取 " + c.name : "剤形の記載が分かりません"),
   comment: () => "コメントが200字を超えています。「内訳」で短くしてください。",
   patient: () => "患者の氏名か生年月日を照合できませんでした。患者を見直してください。",
   unknown: c => `読み取れない項目が${c.count}件ありました。原本を見てください。`,

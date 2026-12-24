@@ -97,28 +97,40 @@ async function checkReadRows() {
     item.record.lines.push(rxElectronicLine("合成錠B", {drug_code: "690000002", selection_digest: "e".repeat(64)}));
     item.record.lines.push(rxElectronicLine("合成錠5mg", {drug_code: "690000003", selection_digest: "f".repeat(64)}));
     item.record.lines.push(rxElectronicLine("", {code_system: "", drug_code: ""}));
+    item.record.lines.push(rxElectronicLine("", {form: "6", code_system: "", drug_code: "", amount: ""}));
+    item.record.lines.push(rxElectronicLine("合成錠C5mg", {drug_code: "690000005", selection_digest: "c".repeat(64)}));
+    item.record.lines.push(rxElectronicLine("合成錠D5mg", {drug_code: "690000006", selection_digest: "a".repeat(64)}));
     item.checks = [{kind: "drug_name", line: 2, read: "合成錠Bの別名", master: "合成錠B"},
       {kind: "drug_name", line: 3, read: "", master: "合成錠5mg"},
-      {kind: "drug", line: 4, read: "", code_type: "receipt", code: "612170709"}];
+      {kind: "drug", line: 4, read: "", code_type: "receipt", code: "612170709"},
+      {kind: "material", line: 5, read: "", code_type: "material", code: "710010001"},
+      {kind: "amount", line: 5},
+      {kind: "drug_candidate", line: 6, read: "合成錠C5mg", master: "合成錠C5mg", code_type: "yj", code: "9990000F9999", basis: "code"},
+      {kind: "drug_candidate", line: 7, read: "合成錠D5mg", master: "合成錠D5mg", code_type: "none", code: "", basis: "name"}];
     const form = h.run("rxForm")(1, item.record, () => {});
     const grid = form.grid, read = h.run("rxReadNotes")(form, item);
     const sent = () => JSON.stringify([read.request().row_ids, read.request().excluded]);
     const shown = () => new Map(read.review({}));
-    const [a, b, omitted, unknown] = grid.rows();
+    const [a, b, omitted, unknown, material, byCode, byName] = grid.rows();
     assert.match(content(b.querySelector(".rx-c-name")), /読取 合成錠Bの別名/);
     assert.match(content(omitted.querySelector(".rx-c-name")), /コードに薬名の記載がありません/);
     assert.match(content(unknown.querySelector(".rx-c-name")), /読取 コード 612170709（薬名の記載なし）/);
+    assert.match(content(material.querySelector(".rx-c-name")), /読取 コード 710010001（薬名の記載なし）/);
+    assert.match(content(material.querySelector(".rx-c-qty")), /用量の記載がありません/);
+    assert.match(content(byCode.querySelector(".rx-c-name")), /読取 合成錠C5mg（コードが一致した薬）/);
+    assert.match(content(byName.querySelector(".rx-c-name")), /読取 合成錠D5mg（名前が一致した薬）/);
     assert.equal(shown().get("読み取った名前と違う薬"), "合成錠Bの別名 → 合成錠B");
     h.type(form, "手動選択錠", unknown.inputs.drug_name);
+    h.type(form, "手動材料", material.inputs.drug_name);
     assert.equal(shown().get("読み取った名前と違う薬"), "合成錠Bの別名 → 合成錠B");
     grid.insertRow(grid.rpOf(a), a, null, rxElectronicLine("合成錠C", {drug_code: "690000004"}));
     grid.moveRow(a, null);
-    assert.equal(sent(), "[[null,2,3,4,1],[]]");
+    assert.equal(sent(), "[[null,2,3,4,5,6,7,1],[]]");
     grid.removeRow(b);
-    assert.equal(sent(), "[[null,3,4,1],[2]]");
+    assert.equal(sent(), "[[null,3,4,5,6,7,1],[2]]");
     assert.equal(shown().get("外した薬"), "合成錠Bの別名");
     grid.undo();
-    assert.equal(sent(), "[[null,2,3,4,1],[]]");
+    assert.equal(sent(), "[[null,2,3,4,5,6,7,1],[]]");
     assert.ok(!shown().has("外した薬"));
     h.type(form, "選び直した錠", a.inputs.drug_name);
     assert.match(shown().get("読み取った名前と違う薬"), /合成錠 → 選び直した錠/);
@@ -204,6 +216,15 @@ async function checkPrescriptionCode() {
     assert.match(content(row.querySelector(".rx-c-qty")), /読取 1錠 × 7 ＝ 7錠/);
     assert.match(content(form.querySelector(".rx-read-notices")), /2枚の写真をつないで読みました[\s\S]*処方全体の指示　分割の指示/);
     assert.equal(JSON.stringify(form.grid.collect().prep_groups.map(group => [group.kind, group.positions])), '[["one_pack",[1]]]');
+    // 不明な剤形は読んだ剤形名を出し、名前が無ければ分からない旨を出す。
+    for (const [check, pattern] of [[{kind: "form", rp: 1, read: "", name: "貼付"}, /読取 貼付/],
+      [{kind: "form", rp: 1, read: ""}, /剤形の記載が分かりません/]]) {
+      const unknownForm = draft("rx-form");
+      unknownForm.checks = [check];
+      const probe = h.run("rxForm")(1, unknownForm.record, () => {});
+      h.run("rxReadNotes")(probe, unknownForm);
+      assert.match(content(usageOf(probe)), pattern);
+    }
     h.writes["pharmacy/prescription.create"] = ({values}) => saved(values, {dispensed_on: null});
     await submit(form);
     await settle();

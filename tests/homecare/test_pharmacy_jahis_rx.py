@@ -274,6 +274,24 @@ def test_material_is_not_selected_but_its_total_is_filled():
     assert not item["record"]["lines"][0]["drug_name"]
 
 
+def test_omitted_name_material_keeps_its_code_for_display():
+    data = raw(HEAD + ["101,1,6,,1", "111,1,1,,合成用法,", "201,1,1,2,2,710010001,,1,1,本"])
+    item, = build(data)["drafts"]
+    assert not item["record"]["lines"][0]["drug_name"]
+    assert {"kind": "material", "line": 1, "read": "", "code_type": "material", "code": "710010001"} in item["checks"]
+
+
+@pytest.mark.parametrize("form_name, expected", [
+    ("貼付", {"kind": "form", "rp": 1, "read": "", "name": "貼付"}),
+    ("", {"kind": "form", "rp": 1, "read": ""}),
+])
+def test_unknown_form_carries_the_read_form_name_when_present(form_name, expected):
+    data = raw(HEAD + [f"101,1,9,{form_name},1", "111,1,1,,合成用法,", "201,1,1,1,2,690000001,合成薬A錠,2,1,錠"])
+    item, = build(data)["drafts"]
+    assert item["record"]["lines"][0]["direction"]["form"] == ""
+    assert expected in item["checks"]
+
+
 @pytest.mark.parametrize("form", ["3", "4", "5"])
 def test_each_total_is_the_exact_product_of_the_read_amount_and_count(form):
     data = raw(HEAD + [f"101,1,{form},,3", "111,1,1,,合成用法,", "201,1,1,1,1,,合成薬A,10,1,g",
