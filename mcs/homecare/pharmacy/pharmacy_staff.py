@@ -20,9 +20,12 @@ def require_pharmacist(db, actor, registry):
         raise ValueError("pharmacist_required")
 
 
+def can_edit_master(db, actor):
+    """事業所の共有一覧を変更できる職員か。"""
+    return actor_is_admin(db, actor) or not set(MASTER_EDITORS).isdisjoint(qualifications(db, actor))
+
+
 def require_master_editor(db, actor):
     """An administrator, a pharmacist or a clerk; core.other alone or no qualification is refused (not_qualified)."""
-    if actor_is_admin(db, actor):
-        return
-    if not set(qualifications(db, actor)) & set(MASTER_EDITORS):
+    if not can_edit_master(db, actor):
         raise ValueError("not_qualified")

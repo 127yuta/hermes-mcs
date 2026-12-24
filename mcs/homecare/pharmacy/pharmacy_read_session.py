@@ -32,6 +32,7 @@ import pharmacy_read_draft as read_draft
 import pharmacy_prescriptions as prescriptions
 import pharmacy_read_mappings as read_mappings
 import pharmacy_rx_products as products
+import pharmacy_staff
 import pharmacy_techo as techo
 import pharmacy_usage_master as master
 
@@ -465,6 +466,7 @@ def scan(db, registry, body, *, actor, staff_id, allowed, store=None):
             # 起動の範囲も同じ一続きの中で確かめ直す（処理の間に患者の結び付けが外れたら何も返さない）。
             patient = gate(db, registry, actor=actor, patient_id=patient_id)
             homecare_links.require_patient_scope(db, patient_id, scope)
+            can_remember = scope is None and pharmacy_staff.can_edit_master(db, actor)
             code = homecare_settings.value(db, registry, SETTING_CODE)
             mappings = read_mappings.applicable(db, texts)
             versions = read_mappings.versions(db, texts)
@@ -504,7 +506,7 @@ def scan(db, registry, body, *, actor, staff_id, allowed, store=None):
                     # 用法の対応は事業所全体の表なので、患者を絞った起動では覚えさせない（一覧・解除と同じ）。
                     drafts.append({"read_id": None, "record": draft["record"], "dispensed_on": draft["dispensed_on"],
                                    "checks": draft["checks"], "blocked": None, "duplicate": duplicates[key],
-                                   "voided_before": key in voided, "can_remember": scope is None})
+                                   "voided_before": key in voided, "can_remember": can_remember})
         # そろったデータは初期値にしたので、片はここで捨てる（止めたときも撮り直しから）。
         held.clear()
         ids = store.finish(scan_id, held, reads)
@@ -612,6 +614,8 @@ def verify(db, registry, read, values, *, staff_id, allowed, store=None):
         raise ValueError("project_not_allowed")  # 事業所全体の用法の対応は、患者を絞った起動では書かない
     held = store.read(token(read.get("id")), staff_id=staff_id, patient_id=values.get("patient_id"), allowed=scope)
     patient = gate(db, registry, actor=staff_id, patient_id=held.patient_id)
+    if read.get("remember"):
+        pharmacy_staff.require_master_editor(db, staff_id)
     if (patient["version"] != held.patient_version or master.EDITION != held.edition
             or homecare_settings.value(db, registry, SETTING_CODE) != held.institution_code):
         raise Conflict("version_conflict")

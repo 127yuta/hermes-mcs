@@ -344,6 +344,20 @@ def scoped(desk, op, body):
                                                            "auth_method": "session"})
 
 
+@pytest.mark.parametrize("codes", [(), ("core.other",)])
+def test_staff_without_master_access_can_register_without_remembering(desk, codes):
+    other = staff(desk["db"], desk["pharmacist"], name="合成 職員", codes=codes)
+    desk = {**desk, "clerk": other["staff_id"]}
+    draft = scanned(desk)
+    assert draft["can_remember"] is False
+    values, read = reviewed(desk, draft)
+    with pytest.raises(ValueError, match="not_qualified"):
+        preview(desk, values, read)
+    read["remember"] = []
+    assert register(desk, values, read)["record"]["entry_method"] == "read"
+    assert mappings.applicable(desk["db"], [READ_USAGE]) == {}
+
+
 def test_a_restricted_launch_registers_without_remembering_and_then_drops_the_read(desk):
     homecare_links.link(desk["db"], desk["patient"], 11, actor=desk["pharmacist"])
     draft, = scoped(desk, "prescription.scan", {"patient_id": desk["patient"], "unreadable": 0,
