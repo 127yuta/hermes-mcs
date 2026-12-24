@@ -182,28 +182,31 @@ function visitTranscript(visit, patient) {
 
   // Reads the next page (100) of statements, with their marks the first time. A page already being read is shared, so
   // two pointers that need it read it once.
-  function more(item) {
+  function more(item, pointer = null) {
+    // A newer pointer can take over the same page. Initial and manual reads stay independent of pointers.
+    if (!item.loading || item.pointer !== null) item.pointer = pointer;
     if (!item.loading) item.loading = readPage(item).finally(() => {item.loading = null;});
     return item.loading;
   }
   async function readPage(item) {
     const turn = generation;
+    const current = () => turn === generation && (item.pointer === null || item.pointer === opening);
     let page;
     try {
       page = await api("hc/transcript-segments", params({audio: item.row.audio_id, version: item.row.version,
         after: item.items.length ? item.items[item.items.length - 1].n : null}));
     } catch (error) {
-      if (turn !== generation) return false;
+      if (!current()) return false;
       say(error?.code === "not_found" ? TRANSCRIPT_CHANGED : "会話の文字を読めませんでした。読み直してください。");
       return false;
     }
-    if (turn !== generation) return false;
+    if (!current()) return false;
     if (!Array.isArray(page?.items)) {
       say("会話の文字を読めませんでした。読み直してください。");
       return false;
     }
     if (item.marks === null) item.marks = await transcriptMarks(item.row);
-    if (turn !== generation) return false;
+    if (!current()) return false;
     item.items.push(...page.items);
     item.next = page.next;
     for (const segment of page.items) item.ol.append(drawSegment(item, segment));
@@ -332,7 +335,7 @@ function visitTranscript(visit, patient) {
     }
     while (!item.items.some(segment => segment.n === ref.segment) && item.next != null && item.next < ref.segment) {
       // A newer pointer came: this one reads no further page.
-      if (turn !== opening || !await more(item) || turn !== opening) return false;
+      if (turn !== opening || !await more(item, turn) || turn !== opening) return false;
     }
     if (turn !== opening) return false;
     const segment = item.items.find(entry => entry.n === ref.segment);

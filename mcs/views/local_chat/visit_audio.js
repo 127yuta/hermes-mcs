@@ -174,13 +174,9 @@ function audioChanged(visitId = null, {stop = false, released = false} = {}) {
   audioForget();
   for (const item of [...audioRecorders]) if (item.box.isConnected && item.visitId !== visitId) item.redraw();
 }
-const audioRecorders = new Set(); // {box, visitId, redraw, placed}: the recording parts drawn on this page
-// A part that was on the page and has left it is forgotten (a part just made and not yet placed is kept).
+const audioRecorders = new Set(); // Only mounted controls that have received their first status.
 function audioForget() {
-  for (const item of [...audioRecorders]) {
-    if (item.box.isConnected) item.placed = true;
-    else if (item.placed) audioRecorders.delete(item);
-  }
+  for (const item of audioRecorders) if (!item.box.isConnected) audioRecorders.delete(item);
 }
 // The one rule for recording and listening: only while the part is on the screen. A closed visit row, a closed visit
 // run (its part goes back into the closed row) and a left patient screen all hide it.
@@ -263,7 +259,7 @@ function visitRecorder(visit, patient) {
   let starting = false; // a second tap while the microphone is being opened does nothing
   let drawn = false; // once shown, a failed read keeps what is on screen
   let closedId = null; // the segment this screen just stopped; the board may still list it as recording briefly
-  const listed = {box, visitId: visit.visit_id, placed: false,
+  const listed = {box, visitId: visit.visit_id,
     redraw: () => {if (!live && !starting) draw().catch(() => {});}};
 
   function button(text, tone, onclick) {
@@ -272,8 +268,8 @@ function visitRecorder(visit, patient) {
   }
   async function draw(focus = false) {
     const data = await audioStatus(visit.visit_id);
-    if (box.isConnected) listed.placed = true;
-    if (focus && !box.isConnected) return;
+    if (!box.isConnected) {audioRecorders.delete(listed); return;}
+    audioRecorders.add(listed);
     if (!data) {
       if (!drawn) box.hidden = true;
       return;
@@ -381,7 +377,7 @@ function visitRecorder(visit, patient) {
         audioOwner = null;
         audioChanged(visit.visit_id, {released: true});
       }
-      if (text) message.textContent = text;
+      message.textContent = text;
       if (box.isConnected) draw(focus).catch(() => {});
     }
     const gone = () => {watch(); return prep.done;};
@@ -421,15 +417,24 @@ function visitRecorder(visit, patient) {
       } catch (error) {
         return quit(error.code ? error.message : error.timeout ? AUDIO_ENDED.gap : AUDIO_ENDED.unsupported);
       }
-      if (gone()) {
-        // The Mac already opened a segment: it is closed at once rather than left to run silent.
-        audioPost("audio.stop", {visit: visit.visit_id, audio: segment.audio_id, last_seq: -1, reason: "interrupted"}).catch(() => {});
-        return;
+      if (!Number.isSafeInteger(segment?.audio_id) || segment.audio_id <= 0 || segment.state !== "recording")
+        return quit(AUDIO_ENDED.gap);
+      // The Mac already opened a segment. Close it even if the local recorder never took ownership.
+      const cancel = () => audioPost("audio.stop", {visit: visit.visit_id, audio: segment.audio_id,
+        last_seq: -1, reason: "interrupted"}).catch(() => {});
+      if (gone()) return cancel();
+      try {
+        record(stream, prep.context, node, segment, data);
+      } catch {
+        if (!live) {
+          quit(AUDIO_ENDED.unsupported);
+          return cancel();
+        }
+        end("interrupted", AUDIO_ENDED.unsupported);
       }
       prep.done = true;
       unwatch();
       starting = false;
-      record(stream, prep.context, node, segment, data);
     } catch {
       quit(AUDIO_ENDED.unsupported); // a browser that cannot make the sound context at all
     }
@@ -543,7 +548,8 @@ function visitRecorder(visit, patient) {
     if (live === current) live = null;
     if (audioOwner?.visitId === visit.visit_id) audioOwner = null;
     box.classList.remove("is-recording");
-    audioBand().ended(current.note || text);
+    status.textContent = current.note || text;
+    audioBand().ended(status.textContent);
     current.done();
     audioChanged(visit.visit_id, {released: true});
     if (box.isConnected) draw().catch(() => {});
@@ -555,6 +561,9 @@ function visitRecorder(visit, patient) {
     current.closing = true; current.ending = reason; current.note = note;
     current.deadline = audioNow() + AUDIO_WAIT_MS;
     current.finished = new Promise(resolve => {current.done = resolve;});
+    // Release the microphone before unwinding listeners, including after a partial start.
+    current.stream.getTracks().forEach(track => track.stop());
+    current.context.close().catch(() => {});
     clearInterval(current.timer);
     audioWatch(current.watch, false);
     trackEditor(box, false);
@@ -563,9 +572,6 @@ function visitRecorder(visit, patient) {
     current.node.port.onmessage = null;
     const keep = reason === "stopped" || reason === "closed";
     if (keep && current.filled) current.pending.push(current.buffer.slice(0, current.filled));
-    // The microphone closes at once, whatever is still being sent.
-    current.stream.getTracks().forEach(track => track.stop());
-    current.context.close().catch(() => {});
     if (!keep) current.pending = [];
     audioBand().stopping();
     if (box.isConnected) status.textContent = "録音を止めています…";
@@ -588,7 +594,6 @@ function visitRecorder(visit, patient) {
   // Locking the screen, switching apps or leaving the page stops the microphone; what was not sent is a gap.
   function away(event) {if (event.type === "pagehide" || document.visibilityState === "hidden") end("hidden");}
   audioForget();
-  audioRecorders.add(listed);
   draw().catch(() => {box.hidden = true;});
   return box;
 }

@@ -330,6 +330,36 @@ async function checkOnlyTheLatestPointerDraws() {
     assert.equal(find(handle.box, node => node.tagName === "li" && node.dataset.n === "120"), null, "the older pointer read no more pages");
     assert.equal(findAll(handle.box, node => node.tagName === "mark" && node.className === "transcript-focus").length, 1);
     assert.deepEqual(reads.filter(read => read.path === "hc/transcript-segments").map(read => read.query.after), [null]);
+    // Now the older pointer has already requested the next page. Its reply must not draw or report a stale error.
+    const api = sandbox.api;
+    let release, requests = 0;
+    sandbox.api = async (path, query) => {
+      if (path === "hc/transcript-segments" && query.after === 99) {
+        requests++;
+        await new Promise((resolve, reject) => {release = failed => failed ? reject(new Error("合成")) : resolve();});
+      }
+      return api(path, query);
+    };
+    const open = segment => handle.open({audio_id: 5, version: 2, segment});
+    for (const failed of [false, true]) {
+      const stale = open(120);
+      await settle();
+      assert.equal(await open(5), true);
+      release(failed);
+      assert.equal(await stale, false);
+      assert.equal(find(handle.box, node => node.dataset.n === "120"), null);
+      assert.doesNotMatch(content(handle.box), /読めませんでした/);
+      assert.equal(document.activeElement.dataset.n, "5");
+    }
+    const earlier = open(120);
+    await settle();
+    const latest = open(130);
+    await settle();
+    release(false);
+    assert.equal(await earlier, false);
+    assert.equal(await latest, true);
+    assert.equal(document.activeElement.dataset.n, "130");
+    assert.equal(requests, 3, "two pointers that need the same page share one request");
     handle.box.remove();
   } finally {
     restore(saved);
